@@ -31,11 +31,20 @@ export class HealthController {
   imports: [
     TypeOrmModule.forRoot({
       type: 'postgres',
-      host: process.env.DB_HOST ?? 'localhost',
-      port: Number(process.env.DB_PORT ?? 5432),
-      username: process.env.DB_USER ?? 'diarbnegm',
-      password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
-      database: process.env.DB_NAME ?? 'diarbnegm',
+      // Hosted Postgres (e.g. Supabase): set DATABASE_URL (full URI, SSL on).
+      // Local dev: DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME as before.
+      ...(process.env.DATABASE_URL
+        ? {
+            url: process.env.DATABASE_URL,
+            ssl: { rejectUnauthorized: false },
+          }
+        : {
+            host: process.env.DB_HOST ?? 'localhost',
+            port: Number(process.env.DB_PORT ?? 5432),
+            username: process.env.DB_USER ?? 'diarbnegm',
+            password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
+            database: process.env.DB_NAME ?? 'diarbnegm',
+          }),
       entities: ALL_ENTITIES,
       synchronize: process.env.DB_SYNCHRONIZE !== 'false', // dev only; production: migrations
       logging: false,
