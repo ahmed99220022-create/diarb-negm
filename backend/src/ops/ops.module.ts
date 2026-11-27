@@ -1,0 +1,1015 @@
+// Ops module — friend-prompt expansion (2026-11-25).
+// Trusted merchant badges (§12), support tickets (§17), vendor team (§27.8),
+// internal company tasks (§27.9), operations center (§27.11), ads &
+// sponsorship (§14), unified «طلباتي وحجوزاتي» (§10), employee records
+// & departments (§4). Every endpoint is server-enforced (PermissionsGuard
+// and/or service-level scope checks); sensitive ops write audit_log rows.
+// Points & rewards stay HIDDEN — no loyalty endpoints exist anywhere.
+import {
+  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body,
+  UseGuards, NotFoundException, ForbiddenException, BadRequestException,
+  ConflictException, ValidationPipe, Query,
+} from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource, QueryFailedError, In } from 'typeorm';
+import { IsString, IsOptional, IsNumber, IsArray, IsIn, IsDateString } from 'class-validator';
+import * as bcrypt from 'bcrypt';
+import {
+  Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
+  Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
+  VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
+  VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
+  EmployeeActivity, Subscription, Notification,
+} from '../entities';
+import type { BadgeStatus, TicketStatus, TicketPriority } from '../entities';
+import { JwtAuthGuard, CurrentUser } from '../common';
+import type { AuthedUser } from '../common';
+import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
+
+function ref(prefix: string) {
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+// ---------------- DTOs ----------------
+export class CreateDocDto {
+  @IsString() docType!: string;
+  @IsOptional() @IsString() fileUrl?: string;
+}
+export class GrantBadgeDto {
+  @IsString() @IsIn(['verified', 'trusted', 'premium_partner']) status!: BadgeStatus;
+  // Any payment-related flag in the body is REJECTED (see grantBadge).
+  @IsOptional() subscriptionPaid?: unknown;
+  @IsOptional() adPaid?: unknown;
+  @IsOptional() paidForBadge?: unknown;
+}
+export class ViolationDto {
+  @IsString() reason!: string;
+  @IsOptional() @IsIn(['minor', 'major', 'critical']) severity?: 'minor' | 'major' | 'critical';
+  @IsOptional() @IsString() ticketId?: string;
+}
+export class CreateTicketDto {
+  @IsString() @IsIn(['order_issue', 'booking_issue', 'payment', 'delivery', 'account', 'other']) type!: string;
+  @IsOptional() @IsString() orderId?: string;
+  @IsOptional() @IsString() bookingId?: string;
+  @IsString() subject!: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
+}
+export class TicketReplyDto {
+  @IsString() body!: string;
+  @IsOptional() visibleToCustomer?: boolean;
+}
+export class TeamMemberDto {
+  @IsString() userId!: string;
+  @IsOptional() @IsString() role?: string;
+  @IsOptional() @IsArray() permissions?: string[];
+}
+export class CreateTaskDto {
+  @IsString() @IsIn(['complaint', 'order', 'booking', 'ops_issue']) sourceType!: string;
+  @IsOptional() @IsString() sourceId?: string;
+  @IsString() titleAr!: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() assigneeId?: string;
+  @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
+  @IsOptional() @IsDateString() dueDate?: string;
+}
+export class CreateAdDto {
+  @IsString() vendorId!: string;
+  @IsString() @IsIn(['weekly', 'monthly']) package!: 'weekly' | 'monthly';
+  @IsString() titleAr!: string;
+  @IsOptional() @IsString() imageUrl?: string;
+  @IsOptional() @IsString() targetSectionId?: string;
+  @IsOptional() @IsString() targetZone?: string;
+  @IsNumber() price!: number;
+  /** Amount the customer paid while creating the ad (the app's ad packages
+   *  are 150 EGP weekly / 500 EGP monthly). Recorded with the payment time;
+   *  the ad still stays hidden until the owner approves it. */
+  @IsOptional() @IsNumber() paidAmount?: number;
+  @IsOptional() @IsDateString() startsAt?: string;
+  @IsOptional() @IsDateString() endsAt?: string;
+}
+export class DepartmentDto {
+  @IsString() nameAr!: string;
+  @IsOptional() @IsString() description?: string;
+}
+export class EmployeeDto {
+  @IsString() userId!: string;
+  @IsString() jobTitle!: string;
+  @IsOptional() @IsString() departmentId?: string;
+  @IsOptional() @IsString() managerId?: string;
+  @IsOptional() @IsDateString() hireDate?: string;
+}
+/** Owner creates an employee WITH the login account in one call (the app's
+ *  employee form: name + phone + job). A temporary password is generated
+ *  and returned ONCE — the employee must change it on first login. */
+export class EmployeeWithUserDto {
+  @IsString() fullName!: string;
+  @IsString() phone!: string;
+  @IsOptional() @IsString() email?: string;
+  @IsString() jobTitle!: string;
+  @IsOptional() @IsString() departmentId?: string;
+  @IsOptional() @IsString() managerId?: string;
+  @IsOptional() @IsDateString() hireDate?: string;
+}
+
+const TICKET_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
+  new: ['under_review', 'in_progress', 'closed'],
+  under_review: ['in_progress', 'waiting_customer', 'resolved', 'closed'],
+  in_progress: ['waiting_customer', 'resolved', 'closed'],
+  waiting_customer: ['in_progress', 'resolved', 'closed'],
+  resolved: ['closed', 'in_progress'],
+  closed: [],
+};
+
+@Injectable()
+export class OpsService {
+  constructor(
+    @InjectRepository(Vendor) private vendors: Repository<Vendor>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(Order) private orders: Repository<Order>,
+    @InjectRepository(OrderStatusHistory) private history: Repository<OrderStatusHistory>,
+    @InjectRepository(Booking) private bookings: Repository<Booking>,
+    @InjectRepository(BookableResource) private resources: Repository<BookableResource>,
+    @InjectRepository(Delivery) private deliveries: Repository<Delivery>,
+    @InjectRepository(Courier) private couriers: Repository<Courier>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(VendorVerification) private verifs: Repository<VendorVerification>,
+    @InjectRepository(VerificationDocument) private docs: Repository<VerificationDocument>,
+    @InjectRepository(VendorViolation) private violations: Repository<VendorViolation>,
+    @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
+    @InjectRepository(TicketReply) private replies: Repository<TicketReply>,
+    @InjectRepository(TicketInternalNote) private notes: Repository<TicketInternalNote>,
+    @InjectRepository(VendorTeamMember) private team: Repository<VendorTeamMember>,
+    @InjectRepository(CompanyTask) private tasks: Repository<CompanyTask>,
+    @InjectRepository(AdCampaign) private ads: Repository<AdCampaign>,
+    @InjectRepository(Department) private departments: Repository<Department>,
+    @InjectRepository(Employee) private employees: Repository<Employee>,
+    @InjectRepository(EmployeeActivity) private empActivity: Repository<EmployeeActivity>,
+    @InjectRepository(Subscription) private subs: Repository<Subscription>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectDataSource() private ds: DataSource,
+  ) {}
+
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) await this.notify(a.id, type, titleAr, bodyAr, data);
+  }
+
+  private async log(actorId: string, action: string, resourceType: string, resourceId: string, details: Record<string, unknown> = {}) {
+    await this.audit.save(this.audit.create({ actorId, action, resourceType, resourceId, details }));
+  }
+  private async hasPerm(user: AuthedUser, perm: string) {
+    const { permissions } = await effectivePermissions(this.ds, user);
+    return permissions.includes('*') || permissions.includes(perm);
+  }
+  private async vendorOrAdmin(vendorId: string, user: AuthedUser) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
+    return v;
+  }
+  private async verificationFor(vendorId: string) {
+    let v = await this.verifs.findOne({ where: { vendorId } });
+    if (!v) v = await this.verifs.save(this.verifs.create({ vendorId }));
+    return v;
+  }
+  private async refreshCompletedOrders(v: VendorVerification) {
+    const n = await this.orders.count({ where: { vendorId: v.vendorId, status: 'delivered' } });
+    v.completedOrders = n;
+    const vendor = await this.vendors.findOne({ where: { id: v.vendorId } });
+    if (vendor) v.avgRating = Number(vendor.ratingAvg ?? 0);
+    // Open complaints ABOUT THIS VENDOR only (tickets linked to its orders).
+    const vendorOrderIds = (await this.orders.find({ where: { vendorId: v.vendorId }, select: { id: true } })).map((o) => o.id);
+    v.openComplaints = vendorOrderIds.length
+      ? await this.tickets.count({
+          where: { orderId: In(vendorOrderIds), status: In(['new', 'under_review', 'in_progress', 'waiting_customer']) },
+        })
+      : 0;
+    return v;
+  }
+
+  // ---------------- TRUSTED BADGES (§12) ----------------
+  async getBadge(vendorId: string) {
+    const v = await this.verificationFor(vendorId);
+    const docs = await this.docs.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const viols = await this.violations.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    return { verification: v, documents: docs, violations: viols };
+  }
+  async submitDocument(vendorId: string, user: AuthedUser, dto: CreateDocDto) {
+    await this.vendorOrAdmin(vendorId, user);
+    const d = await this.docs.save(this.docs.create({ vendorId, docType: dto.docType, fileUrl: dto.fileUrl, status: 'pending' }));
+    const v = await this.verificationFor(vendorId);
+    if (v.status === 'unverified') { v.status = 'docs_pending'; await this.verifs.save(v); }
+    return d;
+  }
+  async reviewDocument(vendorId: string, docId: string, user: AuthedUser, status: 'approved' | 'rejected', note?: string) {
+    const d = await this.docs.findOne({ where: { id: docId, vendorId } });
+    if (!d) throw new NotFoundException('Document not found');
+    d.status = status; d.reviewedBy = user.id; d.reviewedAt = new Date(); d.reviewNote = note ?? undefined;
+    await this.docs.save(d);
+    const v = await this.verificationFor(vendorId);
+    const all = await this.docs.find({ where: { vendorId } });
+    v.documentsComplete = all.length > 0 && all.every((x) => x.status === 'approved');
+    await this.verifs.save(v);
+    await this.log(user.id, `verification_document.${status}`, 'verification_document', docId, { vendorId });
+    return d;
+  }
+  async verifyPhone(vendorId: string, user: AuthedUser) {
+    const v = await this.verificationFor(vendorId);
+    v.phoneVerified = true;
+    await this.verifs.save(v);
+    await this.log(user.id, 'vendor.phone_verified', 'vendor', vendorId);
+    return v;
+  }
+  /** Grant a badge. HARD RULE: a badge is NEVER granted for paying a
+   *  subscription or an ad — any payment flag in the request is rejected
+   *  outright, and the grant requires the verification criteria. */
+  async grantBadge(vendorId: string, user: AuthedUser, dto: GrantBadgeDto) {
+    if (dto.subscriptionPaid || dto.adPaid || dto.paidForBadge) {
+      throw new BadRequestException({
+        error: 'BADGE_NOT_FOR_PAYMENT',
+        message: 'A trust badge is never granted for paying a subscription or an ad — verification criteria only.',
+      });
+    }
+    const v = await this.refreshCompletedOrders(await this.verificationFor(vendorId));
+    const missing: string[] = [];
+    if (!v.documentsComplete) missing.push('documentsComplete');
+    if (!v.phoneVerified) missing.push('phoneVerified');
+    if (dto.status !== 'verified') {
+      if (v.violationsCount > 0) missing.push('noViolations');
+      if (v.openComplaints > 0) missing.push('noOpenComplaints');
+      if (v.completedOrders < 10) missing.push('completedOrders>=10');
+    }
+    if (dto.status === 'premium_partner') {
+      if (Number(v.avgRating) < 4.5) missing.push('avgRating>=4.5');
+      if (v.completedOrders < 50) missing.push('completedOrders>=50');
+    }
+    if (missing.length) {
+      throw new BadRequestException(`Badge criteria not met: ${missing.join(', ')}`);
+    }
+    v.status = dto.status; v.grantedBy = user.id; v.grantedAt = new Date();
+    v.revokedAt = undefined; v.revokeReason = undefined;
+    await this.verifs.save(v);
+    await this.log(user.id, 'badge.granted', 'vendor', vendorId, { badge: dto.status });
+    return v;
+  }
+  async revokeBadge(vendorId: string, user: AuthedUser, reason?: string) {
+    const v = await this.verificationFor(vendorId);
+    v.status = 'unverified'; v.revokedAt = new Date(); v.revokeReason = reason ?? undefined;
+    await this.verifs.save(v);
+    await this.log(user.id, 'badge.revoked', 'vendor', vendorId, { reason: reason ?? null });
+    return v;
+  }
+  async addViolation(vendorId: string, user: AuthedUser, dto: ViolationDto) {
+    const viol = await this.violations.save(this.violations.create({
+      vendorId, reason: dto.reason, severity: dto.severity ?? 'minor',
+      reportedBy: user.id, ticketId: dto.ticketId,
+    }));
+    const v = await this.verificationFor(vendorId);
+    v.violationsCount += 1;
+    if ((dto.severity === 'major' || dto.severity === 'critical') && v.status !== 'unverified') {
+      v.status = 'unverified'; v.revokedAt = new Date();
+      v.revokeReason = `Auto-revoked: ${dto.severity} violation`;
+    }
+    await this.verifs.save(v);
+    await this.log(user.id, 'vendor.violation', 'vendor', vendorId, { severity: dto.severity ?? 'minor', reason: dto.reason });
+    return viol;
+  }
+
+  // ---------------- SUPPORT TICKETS (§17) ----------------
+  async createTicket(user: AuthedUser, dto: CreateTicketDto) {
+    if (dto.orderId) {
+      const o = await this.orders.findOne({ where: { id: dto.orderId } });
+      if (!o) throw new NotFoundException('Order not found');
+      if (o.userId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your order');
+    }
+    if (dto.bookingId) {
+      const b = await this.bookings.findOne({ where: { id: dto.bookingId } });
+      if (!b) throw new NotFoundException('Booking not found');
+      if (b.userId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your booking');
+    }
+    const t = await this.tickets.save(this.tickets.create({
+      ticketNumber: ref('TK'), createdById: user.id, type: dto.type as SupportTicket['type'],
+      orderId: dto.orderId, bookingId: dto.bookingId, subject: dto.subject,
+      description: dto.description, priority: dto.priority ?? 'medium', status: 'new',
+    }));
+    // Owner must act: a new ticket lands in his bell with an action.
+    await this.notifyAdmins('ticket', 'تذكرة دعم جديدة', `تذكرة جديدة: «${dto.subject}» — راجعها ورد عليها`, { ticketId: t.id, actionKind: 'ticket_review' });
+    return t;
+  }
+  async listTickets(user: AuthedUser) {
+    if (await this.hasPerm(user, 'tickets.manage')) {
+      return this.tickets.find({ order: { createdAt: 'DESC' } });
+    }
+    return this.tickets.find({ where: { createdById: user.id }, order: { createdAt: 'DESC' } });
+  }
+  private async ticketOr404(id: string) {
+    const t = await this.tickets.findOne({ where: { id } });
+    if (!t) throw new NotFoundException('Ticket not found');
+    return t;
+  }
+  /** Customer view: replies + public fields only — internal notes are NEVER
+   *  included (they live in a separate table/endpoint). */
+  async getTicket(id: string, user: AuthedUser) {
+    const t = await this.ticketOr404(id);
+    const staff = await this.hasPerm(user, 'tickets.manage');
+    if (t.createdById !== user.id && t.assigneeId !== user.id && !staff) {
+      throw new ForbiddenException('Not your ticket');
+    }
+    const replies = await this.replies.find({ where: { ticketId: id }, order: { createdAt: 'ASC' } });
+    const visible = staff ? replies : replies.filter((r) => r.visibleToCustomer);
+    return { ...t, replies: visible };
+  }
+  async listInternalNotes(id: string, user: AuthedUser) {
+    const t = await this.ticketOr404(id);
+    if (!(await this.hasPerm(user, 'tickets.manage')) && t.assigneeId !== user.id) {
+      throw new ForbiddenException('Internal notes are staff-only');
+    }
+    return this.notes.find({ where: { ticketId: id }, order: { createdAt: 'ASC' } });
+  }
+  async addInternalNote(id: string, user: AuthedUser, body: string) {
+    const t = await this.ticketOr404(id);
+    if (!(await this.hasPerm(user, 'tickets.manage')) && t.assigneeId !== user.id) {
+      throw new ForbiddenException('Internal notes are staff-only');
+    }
+    return this.notes.save(this.notes.create({ ticketId: id, authorId: user.id, body }));
+  }
+  async addReply(id: string, user: AuthedUser, dto: TicketReplyDto) {
+    const t = await this.ticketOr404(id);
+    const staff = await this.hasPerm(user, 'tickets.manage');
+    if (t.createdById !== user.id && t.assigneeId !== user.id && !staff) {
+      throw new ForbiddenException('Not your ticket');
+    }
+    if (t.status === 'closed') throw new BadRequestException('Ticket is closed — reopen it first');
+    const r = await this.replies.save(this.replies.create({
+      ticketId: id, authorId: user.id, body: dto.body,
+      visibleToCustomer: dto.visibleToCustomer ?? true,
+    }));
+    if (staff && !t.firstResponseAt) {
+      t.firstResponseAt = new Date();
+      if (t.status === 'new') t.status = 'under_review';
+      await this.tickets.save(t);
+    }
+    return r;
+  }
+  async assignTicket(id: string, user: AuthedUser, assigneeId: string) {
+    const t = await this.ticketOr404(id);
+    const emp = await this.users.findOne({ where: { id: assigneeId } });
+    if (!emp) throw new NotFoundException('Assignee user not found');
+    t.assigneeId = assigneeId;
+    if (t.status === 'new') t.status = 'under_review';
+    await this.tickets.save(t);
+    await this.log(user.id, 'ticket.assigned', 'support_ticket', id, { assigneeId });
+    return t;
+  }
+  async setTicketStatus(id: string, user: AuthedUser, status: TicketStatus) {
+    const t = await this.ticketOr404(id);
+    const staff = await this.hasPerm(user, 'tickets.manage');
+    if (t.assigneeId !== user.id && !staff) throw new ForbiddenException('Only the assignee or support staff can change ticket status');
+    if (status === 'closed' && t.status === 'closed') throw new BadRequestException('Ticket already closed');
+    if (!TICKET_TRANSITIONS[t.status].includes(status)) {
+      throw new BadRequestException(`Invalid transition ${t.status} -> ${status}`);
+    }
+    t.status = status;
+    if (status === 'resolved') t.resolvedAt = new Date();
+    if (status === 'closed') t.closedAt = new Date();
+    await this.tickets.save(t);
+    return t;
+  }
+  async reopenTicket(id: string, user: AuthedUser) {
+    const t = await this.ticketOr404(id);
+    const staff = await this.hasPerm(user, 'tickets.manage');
+    if (t.createdById !== user.id && !staff) throw new ForbiddenException('Only the ticket owner or support staff can reopen');
+    if (!['resolved', 'closed'].includes(t.status)) {
+      throw new BadRequestException(`Ticket is ${t.status} — only resolved/closed tickets can be reopened`);
+    }
+    if (t.status === 'closed' && t.closedAt) {
+      const days = (Date.now() - new Date(t.closedAt).getTime()) / 86400000;
+      if (days > 7) throw new BadRequestException('Closed tickets can only be reopened within 7 days of closing — open a new ticket instead');
+    }
+    t.status = 'in_progress'; t.resolvedAt = undefined; t.closedAt = undefined;
+    await this.tickets.save(t);
+    return t;
+  }
+  async ticketKpis() {
+    const all = await this.tickets.find();
+    const open = all.filter((t) => !['resolved', 'closed'].includes(t.status)).length;
+    const resp = all.filter((t) => t.firstResponseAt).map((t) =>
+      (new Date(t.firstResponseAt!).getTime() - new Date(t.createdAt).getTime()) / 60000);
+    const res = all.filter((t) => t.resolvedAt).map((t) =>
+      (new Date(t.resolvedAt!).getTime() - new Date(t.createdAt).getTime()) / 60000);
+    const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+    return {
+      total: all.length, open, resolved: all.filter((t) => t.status === 'resolved').length,
+      closed: all.filter((t) => t.status === 'closed').length,
+      avgFirstResponseMinutes: avg(resp), avgResolutionMinutes: avg(res),
+    };
+  }
+
+  // ---------------- VENDOR TEAM (§27.8) ----------------
+  async listTeam(vendorId: string, user: AuthedUser) {
+    await this.vendorOrAdmin(vendorId, user);
+    return this.team.find({ where: { vendorId }, order: { createdAt: 'ASC' } });
+  }
+  async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
+    await this.vendorOrAdmin(vendorId, user);
+    const u = await this.users.findOne({ where: { id: dto.userId } });
+    if (!u) throw new NotFoundException('User not found');
+    try {
+      return await this.team.save(this.team.create({
+        vendorId, userId: dto.userId, role: dto.role ?? 'staff',
+        permissions: dto.permissions ?? [], status: 'active', addedBy: user.id,
+      }));
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        throw new ConflictException('User is already a team member of this vendor');
+      }
+      throw e;
+    }
+  }
+  async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, dto: Partial<TeamMemberDto> & { status?: 'active' | 'inactive' }) {
+    await this.vendorOrAdmin(vendorId, user);
+    const m = await this.team.findOne({ where: { id: memberId, vendorId } });
+    if (!m) throw new NotFoundException('Team member not found');
+    Object.assign(m, dto);
+    return this.team.save(m);
+  }
+  async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
+    await this.vendorOrAdmin(vendorId, user);
+    const m = await this.team.findOne({ where: { id: memberId, vendorId } });
+    if (!m) throw new NotFoundException('Team member not found');
+    await this.team.remove(m);
+    return { deleted: true };
+  }
+
+  // ---------------- INTERNAL COMPANY TASKS (§27.9) ----------------
+  async createTask(user: AuthedUser, dto: CreateTaskDto) {
+    if (dto.assigneeId) {
+      const u = await this.users.findOne({ where: { id: dto.assigneeId } });
+      if (!u) throw new NotFoundException('Assignee user not found');
+    }
+    if (dto.sourceType === 'complaint' && dto.sourceId) {
+      const t = await this.tickets.findOne({ where: { id: dto.sourceId } });
+      if (!t) throw new NotFoundException('Source ticket not found');
+    }
+    const task = await this.tasks.save(this.tasks.create({
+      sourceType: dto.sourceType as CompanyTask['sourceType'], sourceId: dto.sourceId,
+      titleAr: dto.titleAr, description: dto.description,
+      assigneeId: dto.assigneeId, priority: dto.priority ?? 'medium',
+      dueDate: dto.dueDate ?? null, status: 'open', createdById: user.id,
+    }));
+    if (dto.assigneeId) {
+      await this.log(user.id, 'task.assigned', 'company_task', task.id, { assigneeId: dto.assigneeId });
+    }
+    return task;
+  }
+  async listTasks(user: AuthedUser) {
+    if (await this.hasPerm(user, 'tasks.manage')) {
+      return this.tasks.find({ order: { createdAt: 'DESC' } });
+    }
+    const mine = await this.tasks.find({ where: { assigneeId: user.id }, order: { createdAt: 'DESC' } });
+    if (mine.length) return mine;
+    throw new ForbiddenException('No tasks assigned to you');
+  }
+  async updateTask(id: string, user: AuthedUser, dto: Partial<CreateTaskDto> & { status?: CompanyTask['status'] }) {
+    const t = await this.tasks.findOne({ where: { id } });
+    if (!t) throw new NotFoundException('Task not found');
+    const staff = await this.hasPerm(user, 'tasks.manage');
+    if (t.assigneeId !== user.id && !staff) throw new ForbiddenException('Only the assignee or ops staff can update this task');
+    const oldAssignee = t.assigneeId;
+    if (dto.status) t.status = dto.status;
+    if (dto.priority) t.priority = dto.priority;
+    if (dto.dueDate !== undefined) t.dueDate = dto.dueDate;
+    if (dto.titleAr) t.titleAr = dto.titleAr;
+    if (dto.description !== undefined) t.description = dto.description;
+    if (dto.assigneeId !== undefined) {
+      if (!staff) throw new ForbiddenException('Only ops staff can reassign a task');
+      t.assigneeId = dto.assigneeId;
+    }
+    const saved = await this.tasks.save(t);
+    if (dto.assigneeId !== undefined && dto.assigneeId !== oldAssignee) {
+      await this.log(user.id, 'task.assigned', 'company_task', id, { assigneeId: dto.assigneeId });
+    }
+    return saved;
+  }
+
+  // ---------------- OPERATIONS CENTER (§27.11) ----------------
+  async opsCenter() {
+    const lateCutoff = new Date(Date.now() - 60 * 60 * 1000);
+    const lateOrders = await this.orders.find({
+      where: { status: In(['confirmed', 'preparing', 'on_way']) },
+      order: { createdAt: 'ASC' },
+    });
+    const late = lateOrders.filter((o) => new Date(o.createdAt) < lateCutoff);
+    const openTickets = await this.tickets.find({
+      where: { status: In(['new', 'under_review', 'in_progress', 'waiting_customer']) },
+      order: { priority: 'DESC', createdAt: 'ASC' },
+    });
+    const couriers = await this.couriers.find();
+    const activeDeliveries = await this.deliveries.find({
+      where: { status: In(['accepted', 'picked_up', 'on_way']) },
+    });
+    const busyCourierIds = new Set(activeDeliveries.map((d) => d.courierId));
+    const courierStatus = {
+      total: couriers.length,
+      approved: couriers.filter((c) => c.status === 'approved').length,
+      available: couriers.filter((c) => c.status === 'approved' && c.availability === 'available').length,
+      busy: couriers.filter((c) => busyCourierIds.has(c.id)).length,
+      pendingApproval: couriers.filter((c) => c.status === 'pending_approval').length,
+      busyCouriers: couriers.filter((c) => busyCourierIds.has(c.id)).map((c) => ({
+        courierId: c.id, userId: c.userId,
+        activeDeliveryIds: activeDeliveries.filter((d) => d.courierId === c.id).map((d) => d.id),
+      })),
+    };
+    const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const staleBookings = (await this.bookings.find({
+      where: { status: 'awaiting_payment_confirmation' }, order: { createdAt: 'ASC' },
+    })).filter((b) => new Date(b.createdAt) < dayAgo);
+    return {
+      generatedAt: new Date().toISOString(),
+      lateOrders: { count: late.length, orders: late.map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, createdAt: o.createdAt })) },
+      openIssues: { count: openTickets.length, tickets: openTickets.slice(0, 10).map((t) => ({ id: t.id, ticketNumber: t.ticketNumber, priority: t.priority, status: t.status, subject: t.subject })) },
+      courierStatus,
+      bookingsNeedingIntervention: {
+        count: staleBookings.length,
+        bookings: staleBookings.map((b) => ({ id: b.id, bookingNumber: b.bookingNumber, date: b.date, startTime: b.startTime, createdAt: b.createdAt })),
+      },
+    };
+  }
+
+  // ---------------- ADS & SPONSORSHIP (§14) ----------------
+  async createAd(user: AuthedUser, dto: CreateAdDto) {
+    await this.vendorOrAdmin(dto.vendorId, user);
+    const ad = await this.ads.save(this.ads.create({
+      vendorId: dto.vendorId, package: dto.package, titleAr: dto.titleAr,
+      imageUrl: dto.imageUrl, targetSectionId: dto.targetSectionId,
+      targetZone: dto.targetZone, price: dto.price,
+      startsAt: dto.startsAt ?? null, endsAt: dto.endsAt ?? null, status: 'pending',
+      // Paid at creation (the customer pays while creating the ad).
+      paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,
+    }));
+    // Owner must act: a new ad lands in his bell with an action.
+    await this.notifyAdmins('ad', 'إعلان جديد بانتظار الموافقة', `إعلان جديد: «${dto.titleAr}» — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review' });
+    return ad;
+  }
+  async listAds(user: AuthedUser) {
+    if (user.role === 'admin' || (await this.hasPerm(user, 'ads.manage'))) {
+      return this.ads.find({ order: { createdAt: 'DESC' } });
+    }
+    const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    const ids = mine.map((v) => v.id);
+    return ids.length ? this.ads.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'DESC' } }) : [];
+  }
+  /** Public active ads — always labelled sponsored by the frontend; only
+   *  approved campaigns inside their date window are served. */
+  async activeAds(sectionId?: string, zone?: string) {
+    const today = new Date().toISOString().slice(0, 10);
+    const all = await this.ads.find({ where: { status: 'approved' } });
+    return all.filter((a) =>
+      (!sectionId || !a.targetSectionId || a.targetSectionId === sectionId) &&
+      (!zone || !a.targetZone || a.targetZone === zone) &&
+      (!a.startsAt || a.startsAt <= today) &&
+      (!a.endsAt || a.endsAt >= today),
+    ).map((a) => ({ ...a, sponsored: true }));
+  }
+  async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped', note?: string) {
+    const a = await this.ads.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('Ad not found');
+    a.status = status; a.reviewedBy = user.id; a.reviewNote = note ?? undefined;
+    await this.ads.save(a);
+    await this.log(user.id, `ad.${status}`, 'ad_campaign', id, { vendorId: a.vendorId, price: Number(a.price) });
+    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
+    if (v) {
+      await this.notify(v.ownerId, 'ad',
+        status === 'approved' ? 'تمت الموافقة على إعلانك' : status === 'rejected' ? 'تم رفض إعلانك' : 'تم إيقاف إعلانك',
+        status === 'approved'
+          ? `إعلان «${a.titleAr}» أصبح ظاهرًا الآن`
+          : `إعلان «${a.titleAr}» — ${note ?? 'راجعه المالك'}`,
+        { adId: id, actionKind: 'ad_review' });
+    }
+    return a;
+  }
+  async getAd(id: string) {
+    const a = await this.ads.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('Ad not found');
+    return a;
+  }
+  async bumpAd(id: string, field: 'impressions' | 'clicks') {
+    const a = await this.ads.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('Ad not found');
+    a[field] += 1;
+    await this.ads.save(a);
+    return { id: a.id, [field]: a[field] };
+  }
+  async adReport() {
+    const all = await this.ads.find();
+    return {
+      total: all.length,
+      approved: all.filter((a) => a.status === 'approved').length,
+      pending: all.filter((a) => a.status === 'pending').length,
+      totalImpressions: all.reduce((s, a) => s + a.impressions, 0),
+      totalClicks: all.reduce((s, a) => s + a.clicks, 0),
+      revenueAds: all.filter((a) => a.status === 'approved').reduce((s, a) => s + Number(a.price), 0),
+    };
+  }
+
+  // ---------------- UNIFIED «طلباتي وحجوزاتي» (§10) ----------------
+  async myOrders(user: AuthedUser) {
+    const orders = await this.orders.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    const bookings = await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    const vendorNames = new Map<string, string>();
+    const resources = bookings.length ? await this.resources.find({ where: bookings.map((b) => ({ id: b.resourceId })) }) : [];
+    const resVendorIds = [...new Set(resources.map((r) => r.vendorId))];
+    const allVendorIds = [...new Set([...orders.map((o) => o.vendorId), ...resVendorIds])];
+    if (allVendorIds.length) {
+      const vs = await this.vendors.find({ where: allVendorIds.map((id) => ({ id })) });
+      vs.forEach((v) => vendorNames.set(v.id, v.nameAr));
+    }
+    const resById = new Map(resources.map((r) => [r.id, r]));
+    const items: Record<string, unknown>[] = [];
+    for (const o of orders) {
+      const hist = await this.history.find({ where: { orderId: o.id }, order: { createdAt: 'ASC' } });
+      items.push({
+        kind: 'order', id: o.id, number: o.orderNumber, status: o.status,
+        vendorId: o.vendorId, vendorName: vendorNames.get(o.vendorId) ?? null,
+        amount: Number(o.total), deliveryFee: Number(o.deliveryFee),
+        paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus,
+        createdAt: o.createdAt,
+        timeline: hist.map((h) => ({ status: h.status, at: h.createdAt, note: h.note ?? null })),
+        cancel: o.status === 'cancelled' ? { reason: o.cancelReason ?? null, at: o.cancelledAt ?? null } : null,
+        refund: o.paymentStatus === 'refunded' ? { amount: o.refundAmount != null ? Number(o.refundAmount) : null, reason: o.refundReason ?? null, at: o.refundedAt ?? null } : null,
+      });
+    }
+    for (const b of bookings) {
+      const r = resById.get(b.resourceId);
+      items.push({
+        kind: 'booking', id: b.id, number: b.bookingNumber, status: b.status,
+        vendorId: r?.vendorId ?? null, vendorName: r ? (vendorNames.get(r.vendorId) ?? null) : null,
+        resourceName: r?.nameAr ?? null, resourceType: r?.type ?? null,
+        amount: Number(b.totalPrice), deliveryFee: 0,
+        paymentMethod: b.paymentMethod, paymentStatus: b.paymentStatus,
+        date: b.date, startTime: b.startTime, endTime: b.endTime,
+        createdAt: b.createdAt,
+        timeline: [
+          { status: 'awaiting_payment_confirmation', at: b.createdAt, note: 'Booking created' },
+          ...(b.status !== 'awaiting_payment_confirmation' ? [{ status: b.status, at: b.updatedAt, note: null }] : []),
+        ],
+        cancel: b.status === 'cancelled' ? { reason: null, at: b.updatedAt } : null,
+        refund: null,
+      });
+    }
+    items.sort((a, b) => new Date(b.createdAt as string).getTime() - new Date(a.createdAt as string).getTime());
+    return items;
+  }
+
+  // ---------------- DEPARTMENTS & EMPLOYEES (§4) ----------------
+  listDepartments() { return this.departments.find({ order: { nameAr: 'ASC' } }); }
+  async createDepartment(dto: DepartmentDto) {
+    try {
+      return await this.departments.save(this.departments.create(dto));
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        throw new ConflictException('Department already exists');
+      }
+      throw e;
+    }
+  }
+  async updateDepartment(id: string, dto: Partial<DepartmentDto> & { isActive?: boolean }) {
+    const d = await this.departments.findOne({ where: { id } });
+    if (!d) throw new NotFoundException('Department not found');
+    Object.assign(d, dto); return this.departments.save(d);
+  }
+  async deleteDepartment(id: string) {
+    const d = await this.departments.findOne({ where: { id } });
+    if (!d) throw new NotFoundException('Department not found');
+    const used = await this.employees.count({ where: { departmentId: id } });
+    if (used > 0) throw new BadRequestException(`Department has ${used} employee(s) — reassign them first`);
+    await this.departments.remove(d); return { deleted: true };
+  }
+
+  async createEmployee(user: AuthedUser, dto: EmployeeDto) {
+    const u = await this.users.findOne({ where: { id: dto.userId } });
+    if (!u) throw new NotFoundException('User not found');
+    if (dto.departmentId) {
+      const d = await this.departments.findOne({ where: { id: dto.departmentId } });
+      if (!d) throw new NotFoundException('Department not found');
+    }
+    if (dto.managerId) {
+      const m = await this.employees.findOne({ where: { id: dto.managerId } });
+      if (!m) throw new NotFoundException('Manager employee record not found');
+    }
+    try {
+      const e = await this.employees.save(this.employees.create({
+        userId: dto.userId, jobTitle: dto.jobTitle, departmentId: dto.departmentId,
+        managerId: dto.managerId, hireDate: dto.hireDate ?? null, accountStatus: 'active',
+      }));
+      await this.empActivity.save(this.empActivity.create({
+        employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle },
+      }));
+      await this.log(user.id, 'employee.created', 'employee', e.id, { userId: dto.userId, jobTitle: dto.jobTitle });
+      return e;
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        throw new ConflictException('User already has an employee record');
+      }
+      throw e;
+    }
+  }
+  async listEmployees() {
+    const list = await this.employees.find({ order: { createdAt: 'DESC' } });
+    const users = await this.users.find();
+    const uById = new Map(users.map((u) => [u.id, { phone: u.phone, fullName: u.fullName, role: u.role, status: u.status }]));
+    const deps = await this.departments.find();
+    const dById = new Map(deps.map((d) => [d.id, d.nameAr]));
+    return list.map((e) => ({ ...e, user: uById.get(e.userId) ?? null, departmentName: e.departmentId ? (dById.get(e.departmentId) ?? null) : null }));
+  }
+  async getEmployee(id: string) {
+    const e = await this.employees.findOne({ where: { id } });
+    if (!e) throw new NotFoundException('Employee not found');
+    return e;
+  }
+  async updateEmployee(id: string, user: AuthedUser, dto: Partial<EmployeeDto> & { accountStatus?: Employee['accountStatus'] }) {
+    const e = await this.employees.findOne({ where: { id } });
+    if (!e) throw new NotFoundException('Employee not found');
+    if (dto.departmentId) {
+      const d = await this.departments.findOne({ where: { id: dto.departmentId } });
+      if (!d) throw new NotFoundException('Department not found');
+    }
+    if (dto.managerId) {
+      const m = await this.employees.findOne({ where: { id: dto.managerId } });
+      if (!m) throw new NotFoundException('Manager employee record not found');
+      if (dto.managerId === id) throw new BadRequestException('An employee cannot be their own manager');
+    }
+    Object.assign(e, dto);
+    const saved = await this.employees.save(e);
+    await this.empActivity.save(this.empActivity.create({
+      employeeId: id, action: 'employee.updated', details: { by: user.id, changes: dto },
+    }));
+    await this.log(user.id, 'employee.updated', 'employee', id, { changes: dto });
+    return saved;
+  }
+  /** Owner creates an employee + login account in one call. The temporary
+   *  password (`Diarb-Temp-####`) is returned ONCE — the owner shows it to
+   *  the employee, who must change it on first login. */
+  private makeTempPassword() {
+    return `Diarb-Temp-${String(Math.floor(1000 + Math.random() * 9000))}`;
+  }
+  async createEmployeeWithUser(user: AuthedUser, dto: EmployeeWithUserDto) {
+    const phone = dto.phone.trim();
+    const existing = await this.users.findOne({ where: { phone } });
+    if (existing) throw new ConflictException('Phone already registered');
+    if (dto.departmentId) {
+      const d = await this.departments.findOne({ where: { id: dto.departmentId } });
+      if (!d) throw new NotFoundException('Department not found');
+    }
+    if (dto.managerId) {
+      const m = await this.employees.findOne({ where: { id: dto.managerId } });
+      if (!m) throw new NotFoundException('Manager employee record not found');
+    }
+    const tempPassword = this.makeTempPassword();
+    const u = await this.users.save(this.users.create({
+      phone, email: dto.email?.trim().toLowerCase() ?? null,
+      passwordHash: await bcrypt.hash(tempPassword, 10),
+      fullName: dto.fullName, role: 'customer', mustChangePassword: true,
+    }));
+    const e = await this.employees.save(this.employees.create({
+      userId: u.id, jobTitle: dto.jobTitle, departmentId: dto.departmentId,
+      managerId: dto.managerId, hireDate: dto.hireDate ?? null, accountStatus: 'active',
+    }));
+    await this.empActivity.save(this.empActivity.create({
+      employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle },
+    }));
+    await this.log(user.id, 'employee.created', 'employee', e.id, { userId: u.id, jobTitle: dto.jobTitle });
+    return { employee: e, tempPassword };
+  }
+  /** Owner re-issues a temporary password any time (old one stops working).
+   *  Returned ONCE; the employee must change it on next login. */
+  async tempPasswordForEmployee(id: string, user: AuthedUser) {
+    const e = await this.employees.findOne({ where: { id } });
+    if (!e) throw new NotFoundException('Employee not found');
+    const u = await this.users.findOne({ where: { id: e.userId } });
+    if (!u) throw new NotFoundException('Employee user not found');
+    const tempPassword = this.makeTempPassword();
+    u.passwordHash = await bcrypt.hash(tempPassword, 10);
+    u.mustChangePassword = true;
+    await this.users.save(u);
+    await this.empActivity.save(this.empActivity.create({
+      employeeId: id, action: 'employee.password_reset', details: { by: user.id },
+    }));
+    await this.log(user.id, 'employee.password_reset', 'employee', id, {});
+    return { tempPassword };
+  }
+  async resetEmployeePassword(id: string, user: AuthedUser, newPassword: string) {
+    if (!newPassword || newPassword.length < 6) throw new BadRequestException('New password must be at least 6 characters');
+    const e = await this.employees.findOne({ where: { id } });
+    if (!e) throw new NotFoundException('Employee not found');
+    const u = await this.users.findOne({ where: { id: e.userId } });
+    if (!u) throw new NotFoundException('Employee user not found');
+    u.passwordHash = await bcrypt.hash(newPassword, 10);
+    u.mustChangePassword = true;
+    await this.users.save(u);
+    await this.empActivity.save(this.empActivity.create({
+      employeeId: id, action: 'employee.password_reset', details: { by: user.id },
+    }));
+    await this.log(user.id, 'employee.password_reset', 'employee', id, {});
+    return { reset: true };
+  }
+  async employeeActivity(id: string) {
+    const e = await this.employees.findOne({ where: { id } });
+    if (!e) throw new NotFoundException('Employee not found');
+    return this.empActivity.find({ where: { employeeId: id }, order: { createdAt: 'DESC' }, take: 200 });
+  }
+}
+
+// ---------------- Controllers ----------------
+@Controller('badges')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class BadgesController {
+  constructor(private svc: OpsService) {}
+  @RequirePermissions('badges.view')
+  @Get('vendors/:vendorId') get(@Param('vendorId') id: string) { return this.svc.getBadge(id); }
+  @RequirePermissions('vendors.update_own')
+  @Post('vendors/:vendorId/documents') submitDoc(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateDocDto) {
+    return this.svc.submitDocument(id, u, dto);
+  }
+  @RequirePermissions('badges.manage')
+  @Post('vendors/:vendorId/documents/:docId/review') reviewDoc(@Param('vendorId') vid: string, @Param('docId') did: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected'; note?: string }) {
+    return this.svc.reviewDocument(vid, did, u, b.status, b.note);
+  }
+  @RequirePermissions('badges.manage')
+  @Post('vendors/:vendorId/verify-phone') verifyPhone(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.verifyPhone(id, u);
+  }
+  @RequirePermissions('badges.manage')
+  @Post('vendors/:vendorId/grant') grant(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: GrantBadgeDto) {
+    return this.svc.grantBadge(id, u, dto);
+  }
+  @RequirePermissions('badges.manage')
+  @Post('vendors/:vendorId/revoke') revoke(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+    return this.svc.revokeBadge(id, u, b?.reason);
+  }
+  @RequirePermissions('badges.manage')
+  @Post('vendors/:vendorId/violations') violation(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ViolationDto) {
+    return this.svc.addViolation(id, u, dto);
+  }
+}
+
+@Controller('tickets')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class TicketsController {
+  constructor(private svc: OpsService) {}
+  @RequirePermissions('tickets.create')
+  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateTicketDto) {
+    return this.svc.createTicket(u, dto);
+  }
+  @RequirePermissions('tickets.view')
+  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listTickets(u); }
+  @RequirePermissions('tickets.manage')
+  @Get('kpis') kpis() { return this.svc.ticketKpis(); }
+  @RequirePermissions('tickets.view')
+  @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getTicket(id, u); }
+  @RequirePermissions('tickets.manage')
+  @Get(':id/internal-notes') notes(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.listInternalNotes(id, u); }
+  @RequirePermissions('tickets.manage')
+  @Post(':id/internal-notes') addNote(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('body') body: string) {
+    return this.svc.addInternalNote(id, u, body);
+  }
+  @RequirePermissions('tickets.view')
+  @Post(':id/replies') reply(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: TicketReplyDto) {
+    return this.svc.addReply(id, u, dto);
+  }
+  @RequirePermissions('tickets.assign')
+  @Post(':id/assign') assign(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('assigneeId') assigneeId: string) {
+    return this.svc.assignTicket(id, u, assigneeId);
+  }
+  @RequirePermissions('tickets.view')
+  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('status') status: TicketStatus) {
+    return this.svc.setTicketStatus(id, u, status);
+  }
+  @RequirePermissions('tickets.view')
+  @Post(':id/reopen') reopen(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.reopenTicket(id, u);
+  }
+}
+
+@Controller('vendors/:vendorId/team')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequirePermissions('vendor_team.manage')
+export class VendorTeamController {
+  constructor(private svc: OpsService) {}
+  @Get() list(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) { return this.svc.listTeam(id, u); }
+  @Post() add(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: TeamMemberDto) {
+    return this.svc.addTeamMember(id, u, dto);
+  }
+  @Patch(':memberId') update(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<TeamMemberDto> & { status?: 'active' | 'inactive' }) {
+    return this.svc.updateTeamMember(id, mid, u, dto);
+  }
+  @Delete(':memberId') remove(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.removeTeamMember(id, mid, u);
+  }
+}
+
+@Controller('tasks')
+@UseGuards(JwtAuthGuard)
+export class TasksController {
+  constructor(private svc: OpsService) {}
+  @UseGuards(PermissionsGuard) @RequirePermissions('tasks.manage')
+  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateTaskDto) {
+    return this.svc.createTask(u, dto);
+  }
+  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listTasks(u); }
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<CreateTaskDto> & { status?: CompanyTask['status'] }) {
+    return this.svc.updateTask(id, u, dto);
+  }
+}
+
+@Controller('ops')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class OpsCenterController {
+  constructor(private svc: OpsService) {}
+  @RequirePermissions('ops.view')
+  @Get('center') center() { return this.svc.opsCenter(); }
+}
+
+@Controller('ads')
+export class AdsController {
+  constructor(private svc: OpsService) {}
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.create')
+  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateAdDto) {
+    return this.svc.createAd(u, dto);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
+  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listAds(u); }
+  @Get('active') active(@Query('sectionId') sectionId?: string, @Query('zone') zone?: string) {
+    return this.svc.activeAds(sectionId, zone);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
+  @Get('report') report() { return this.svc.adReport(); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
+  @Get(':id') get(@Param('id') id: string) { return this.svc.getAd(id); }
+  @Post(':id/impression') impression(@Param('id') id: string) { return this.svc.bumpAd(id, 'impressions'); }
+  @Post(':id/click') click(@Param('id') id: string) { return this.svc.bumpAd(id, 'clicks'); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
+  @Post(':id/review') review(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected' | 'stopped'; note?: string }) {
+    return this.svc.reviewAd(id, u, b.status, b.note);
+  }
+}
+
+@Controller('my-orders')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequirePermissions('myorders.view')
+export class MyOrdersController {
+  constructor(private svc: OpsService) {}
+  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.myOrders(u); }
+}
+
+@Controller('admin')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class OpsAdminController {
+  constructor(private svc: OpsService) {}
+  @RequirePermissions('departments.manage') @Get('departments') deps() { return this.svc.listDepartments(); }
+  @RequirePermissions('departments.manage') @Post('departments')
+  createDep(@Body(new ValidationPipe({ whitelist: true })) dto: DepartmentDto) { return this.svc.createDepartment(dto); }
+  @RequirePermissions('departments.manage') @Patch('departments/:id')
+  updateDep(@Param('id') id: string, @Body() dto: Partial<DepartmentDto> & { isActive?: boolean }) { return this.svc.updateDepartment(id, dto); }
+  @RequirePermissions('departments.manage') @Delete('departments/:id')
+  deleteDep(@Param('id') id: string) { return this.svc.deleteDepartment(id); }
+
+  @RequirePermissions('employees.manage') @Get('employees') emps() { return this.svc.listEmployees(); }
+  @RequirePermissions('employees.manage') @Post('employees')
+  createEmp(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeDto) { return this.svc.createEmployee(u, dto); }
+  @RequirePermissions('employees.manage') @Post('employees/with-user')
+  createEmpWithUser(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeWithUserDto) { return this.svc.createEmployeeWithUser(u, dto); }
+  @RequirePermissions('employees.manage') @Get('employees/:id')
+  getEmp(@Param('id') id: string) { return this.svc.getEmployee(id); }
+  @RequirePermissions('employees.manage') @Patch('employees/:id')
+  updateEmp(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<EmployeeDto> & { accountStatus?: Employee['accountStatus'] }) { return this.svc.updateEmployee(id, u, dto); }
+  @RequirePermissions('employees.manage') @Post('employees/:id/reset-password')
+  resetPw(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('newPassword') pw: string) { return this.svc.resetEmployeePassword(id, u, pw); }
+  @RequirePermissions('employees.manage') @Post('employees/:id/temp-password')
+  tempPw(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.tempPasswordForEmployee(id, u); }
+  @RequirePermissions('employees.manage') @Get('employees/:id/activity')
+  activity(@Param('id') id: string) { return this.svc.employeeActivity(id); }
+}
+
+@Module({
+  imports: [TypeOrmModule.forFeature([
+    Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
+    Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
+    VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
+    VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
+    EmployeeActivity, Subscription, Notification,
+  ])],
+  providers: [OpsService],
+  controllers: [
+    BadgesController, TicketsController, VendorTeamController,
+    TasksController, OpsCenterController, AdsController,
+    MyOrdersController, OpsAdminController,
+  ],
+  exports: [OpsService],
+})
+export class OpsModule {}

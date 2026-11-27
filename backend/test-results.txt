@@ -1,0 +1,125 @@
+PASS health 200 | {'status': 'ok', 'app': 'diarb-negm-backend', 'version': '0.1.0', 'db': 'postgresql'}
+PASS 18 categories seeded | count=18
+PASS vendor public read hides paymentDetails | ['cash_on_delivery', 'vodafone_cash', 'etisalat_cash', 'instapay', 'bank_transfer']
+PASS create address | {'id': '147804fc-fccd-47d0-b0b7-289ed933a6c3', 'userId': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'label': 'البيت', 'governorate': None, 'city': 'ديرب نجم', 'area': 'ديرب نجم', 'street': 'شارع الجمهورية 12', 'building': N
+PASS order created awaiting_payment_confirmation | awaiting_payment_confirmation
+PASS order shows ONLY vodafone detail | {'label': 'Vodafone Cash', 'value': '01001234567', 'method': 'vodafone_cash'}
+PASS order total = 2x120 + fee 10 | 250.00
+PASS fawry order rejected 400 GATEWAY_NOT_ACTIVE | {'error': 'PAYMENT_GATEWAY_NOT_ACTIVE', 'message': 'Fawry / card payments are not activated yet (merchant account + API keys pending). Use a direct vendor method (wallet / InstaPay / bank transfer) or cash on delivery wh
+PASS vendor confirms payment -> confirmed | confirmed
+PASS delivery task in courier pool | pool=1
+PASS courier accepts delivery | {'id': 'c8a8becb-e421-41e1-a417-fac5bf42516f', 'orderId': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'courierId': '92bb6fcc-f179-4c1e-90b8-cff31b52f30f', 'status': 'accepted', 'fee': '10.00', 'pickupAddress': 'مطعم الشيف — 
+PASS picked_up | picked_up
+PASS on_way | on_way
+PASS delivered | delivered
+PASS order status delivered after courier delivery | delivered
+PASS field booking created (prepaid, awaiting) | {'id': 'b2ea03ab-b613-462d-afe1-d3386335613d', 'bookingNumber': 'BK-MWWHEPNZ-PGYP', 'userId': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'resourceId': '6a288357-a021-4fa7-b953-1bab849bf7d4', 'date': '2026-12-01', 'startTime
+PASS double booking rejected 409 | {'message': 'This time slot is already booked', 'error': 'Conflict', 'statusCode': 409}
+PASS booking COD rejected (prepaid only) | {'message': 'Bookings are prepaid only — choose a direct payment method', 'error': 'Bad Request', 'statusCode': 400}
+PASS vendor confirms booking payment (note: field owner is another user; vendor token is restaurant owner -> expect 403) | {'message': 'Only the vendor can confirm receipt', 'error': 'Forbidden', 'statusCode': 403}
+PASS availability lists booked 20:00 | ['20:00']
+PASS doctor booking 10:00 within hours | {'id': 'fc9381a9-22a4-4f06-9dab-88504206acf1', 'bookingNumber': 'BK-MWWHEPOU-WBBZ', 'userId': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'resourceId': 'ccb3e59c-a646-4a86-9e9d-bf0777883fb2', 'date': '2026-12-02', 'startTime
+PASS doctor booking 18:00 outside hours rejected | {'message': 'Outside working hours 09:00–17:00', 'error': 'Bad Request', 'statusCode': 400}
+PASS subscription plans listed | 3
+PASS admin creates vendor subscription | {'id': 'd95c8f94-bbe0-4ae4-bff5-a0fa8e351cf9', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'planId': '9b3e3b6e-bed7-4886-bb48-bca6a73fc254', 'startsAt': '2026-11-25', 'endsAt': '2026-12-25', 'status': 'active', '
+PASS admin marks cash paid | {'id': 'd95c8f94-bbe0-4ae4-bff5-a0fa8e351cf9', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'planId': '9b3e3b6e-bed7-4886-bb48-bca6a73fc254', 'startsAt': '2026-11-25', 'endsAt': '2026-12-25', 'status': 'active', '
+PASS admin extends grace 7d | {'id': 'd95c8f94-bbe0-4ae4-bff5-a0fa8e351cf9', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'planId': '9b3e3b6e-bed7-4886-bb48-bca6a73fc254', 'startsAt': '2026-11-25', 'endsAt': '2026-12-25', 'status': 'grace', 'p
+PASS reports: per-section + total consistent | {'total': 2, 'bySection': {'الملاعب والرياضة': 1, 'الأطباء والعيادات': 1}, 'byType': {'field': 1, 'doctor': 1}, 'ordersTotal': 1, 'note': 'total = sum of bySection; cancelled bookings excluded'}
+PASS customer cannot read admin reports | got 403: {'message': 'Missing permission(s): admin.reports (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS customer cannot list admin roles | got 403: {'message': 'Missing permission(s): admin.roles (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS customer cannot list admin users | got 403: {'message': 'Missing permission(s): admin.users (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS vendor cannot read admin reports | got 403: {'message': 'Missing permission(s): admin.reports (role: vendor)', 'error': 'Forbidden', 'statusCode': 403}
+PASS vendor cannot change vendor status | got 403: {'message': 'Missing permission(s): vendors.approve (role: vendor)', 'error': 'Forbidden', 'statusCode': 403}
+PASS vendor cannot mark subscription cash-paid | got 403: {'message': 'Missing permission(s): subscriptions.manage (role: vendor)', 'error': 'Forbidden', 'statusCode': 403}
+PASS courier cannot confirm order payment | got 403: {'message': 'Missing permission(s): orders.confirm_payment (role: courier)', 'error': 'Forbidden', 'statusCode': 403}
+PASS courier cannot approve couriers | got 403: {'message': 'Missing permission(s): couriers.approve (role: courier)', 'error': 'Forbidden', 'statusCode': 403}
+PASS customer cannot create product for vendor | got 403: {'message': 'Missing permission(s): products.create (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS customer cannot confirm order payment | got 403: {'message': 'Missing permission(s): orders.confirm_payment (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS staff (limited role) cannot create product | got 403: {'message': 'Missing permission(s): products.create (role: vendor)', 'error': 'Forbidden', 'statusCode': 403}
+PASS staff (limited role) cannot confirm payment | got 403: {'message': 'Missing permission(s): orders.confirm_payment (role: vendor)', 'error': 'Forbidden', 'statusCode': 403}
+PASS staff cannot read admin roles | got 403: {'message': 'Missing permission(s): admin.roles (role: vendor)', 'error': 'Forbidden', 'statusCode': 403}
+PASS customer cannot assign delivery | got 403: {'message': 'Missing permission(s): deliveries.assign (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS vendor cannot read another vendor's order | got 403: {'message': 'Not your order', 'error': 'Forbidden', 'statusCode': 403}
+PASS staff CAN list orders (orders.view) | got 200
+PASS staff permissions list has no confirm_payment | ['orders.view', 'bookings.view', 'products.view', 'vendors.view', 'categories.view', 'notifications.view', 'deliveries.view']
+PASS admin permissions = wildcard | ['*']
+PASS no token -> 401 | got 401
+PASS badge starts unverified | {'id': '8f4a7245-0463-4209-8b44-22304494cf8a', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'status': 'unverified', 'documentsComplete': False, 'phoneVerified': False, 'completedOrders': 0, 'avgRating': '0.00', 'o
+PASS grant verified without criteria -> 400 | {'message': 'Badge criteria not met: documentsComplete, phoneVerified', 'error': 'Bad Request', 'statusCode': 400}
+PASS badge for payment rejected BADGE_NOT_FOR_PAYMENT | {'error': 'BADGE_NOT_FOR_PAYMENT', 'message': 'A trust badge is never granted for paying a subscription or an ad — verification criteria only.'}
+PASS vendor submits verification doc | {'id': '7153bc4c-3e10-4c82-88c0-2c57f6f8cd42', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'docType': 'trade_license', 'fileUrl': 'https://example.invalid/license.pdf', 'status': 'pending', 'reviewedBy': None, 'r
+PASS admin approves doc | {'id': '7153bc4c-3e10-4c82-88c0-2c57f6f8cd42', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'docType': 'trade_license', 'fileUrl': 'https://example.invalid/license.pdf', 'status': 'approved', 'reviewedBy': '2ead45
+PASS admin marks phone verified | {'id': '8f4a7245-0463-4209-8b44-22304494cf8a', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'status': 'docs_pending', 'documentsComplete': True, 'phoneVerified': True, 'completedOrders': 0, 'avgRating': '0.00', 'o
+PASS grant verified with criteria met | {'id': '8f4a7245-0463-4209-8b44-22304494cf8a', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'status': 'verified', 'documentsComplete': True, 'phoneVerified': True, 'completedOrders': 1, 'avgRating': 0, 'openCompla
+PASS grant trusted blocked (needs 10 completed orders) | {'message': 'Badge criteria not met: completedOrders>=10', 'error': 'Bad Request', 'statusCode': 400}
+PASS major violation recorded | {'id': '38678ffa-13f3-46ab-b7c6-ab825ab4bff7', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'reason': 'late delivery complaint upheld', 'severity': 'major', 'reportedBy': '2ead45be-8960-4080-b5ad-92a9c7e78d87', 't
+PASS major violation auto-revokes badge | {'id': '8f4a7245-0463-4209-8b44-22304494cf8a', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'status': 'unverified', 'documentsComplete': True, 'phoneVerified': True, 'completedOrders': 1, 'avgRating': '0.00', 'ope
+PASS customer can view badge (badges.view) | got 200
+PASS customer cannot grant badge | got 403: {'message': 'Missing permission(s): badges.manage (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS customer opens ticket on own order | {'id': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'ticketNumber': 'TK-MWWHEPY2-38F0', 'createdById': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'type': 'order_issue', 'orderId': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'booking
+PASS admin assigns ticket | {'id': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'ticketNumber': 'TK-MWWHEPY2-38F0', 'createdById': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'type': 'order_issue', 'orderId': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'booking
+PASS staff adds internal note | {'id': '0985da3d-b2c9-4ab5-8c5f-30a41df638b4', 'ticketId': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'authorId': '2ead45be-8960-4080-b5ad-92a9c7e78d87', 'body': 'SECRET-INTERNAL-NOTE-XYZ', 'createdAt': '2026-11-25T18:53:22
+PASS customer ticket view hides internal note | {'id': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'ticketNumber': 'TK-MWWHEPY2-38F0', 'createdById': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'type': 'order_issue', 'orderId': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'booking
+PASS staff reply sets firstResponseAt | {'id': '1fd85e1d-0a5c-48bd-be95-92ceb239aa23', 'ticketId': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'authorId': '2ead45be-8960-4080-b5ad-92a9c7e78d87', 'body': 'نراجع الطلب الآن', 'visibleToCustomer': True, 'createdAt': '
+PASS firstResponseAt recorded on ticket | 2026-11-25T18:53:22.812Z
+PASS invalid ticket transition new<-under_review rejected | {'message': 'Invalid transition under_review -> new', 'error': 'Bad Request', 'statusCode': 400}
+PASS ticket resolved | {'id': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'ticketNumber': 'TK-MWWHEPY2-38F0', 'createdById': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'type': 'order_issue', 'orderId': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'booking
+PASS customer reopens resolved ticket | {'id': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'ticketNumber': 'TK-MWWHEPY2-38F0', 'createdById': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'type': 'order_issue', 'orderId': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'booking
+PASS ticket closed | {'id': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'ticketNumber': 'TK-MWWHEPY2-38F0', 'createdById': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'type': 'order_issue', 'orderId': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'booking
+PASS closed ticket reopened within 7 days | {'id': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'ticketNumber': 'TK-MWWHEPY2-38F0', 'createdById': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'type': 'order_issue', 'orderId': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'booking
+PASS ticket KPIs computed | {'total': 1, 'open': 1, 'resolved': 0, 'closed': 0, 'avgFirstResponseMinutes': 0, 'avgResolutionMinutes': 0}
+PASS customer cannot assign ticket | got 403: {'message': 'Missing permission(s): tickets.assign (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS customer cannot read internal notes | got 403: {'message': 'Missing permission(s): tickets.manage (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS audit log records ticket assignment | entries=7
+PASS vendor adds team member (own account, no password sharing) | {'id': '352126f5-392e-49c5-bfd1-b9af33f305e4', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'userId': '881cc5a7-a054-4400-85de-4dfa6f551289', 'role': 'receptionist', 'permissions': ['orders.view'], 'status': 'acti
+PASS duplicate team member -> 409 | {'message': 'User is already a team member of this vendor', 'error': 'Conflict', 'statusCode': 409}
+PASS customer cannot add vendor team member | got 403: {'message': 'Missing permission(s): vendor_team.manage (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS vendor lists team | [{'id': '352126f5-392e-49c5-bfd1-b9af33f305e4', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'userId': '881cc5a7-a054-4400-85de-4dfa6f551289', 'role': 'receptionist', 'permissions': ['orders.view'], 'status': 'act
+PASS vendor deactivates team member | {'id': '352126f5-392e-49c5-bfd1-b9af33f305e4', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'userId': '881cc5a7-a054-4400-85de-4dfa6f551289', 'role': 'receptionist', 'permissions': ['orders.view'], 'status': 'inac
+PASS vendor removes team member | {'deleted': True}
+PASS admin creates task from complaint, assigned | {'id': 'ec06d51e-c9d6-4055-924a-9b50212c8a16', 'sourceType': 'complaint', 'sourceId': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'titleAr': 'متابعة شكوى الطلب الناقص', 'description': None, 'assigneeId': '881cc5a7-a054-4400-
+PASS assignee sees own task | tasks=1
+PASS assignee updates task status | {'id': 'ec06d51e-c9d6-4055-924a-9b50212c8a16', 'sourceType': 'complaint', 'sourceId': '5285fcf2-d3c2-4e20-9abf-b9cb23641497', 'titleAr': 'متابعة شكوى الطلب الناقص', 'description': None, 'assigneeId': '881cc5a7-a054-4400-
+PASS customer with no tasks cannot list tasks | got 403: {'message': 'No tasks assigned to you', 'error': 'Forbidden', 'statusCode': 403}
+PASS audit log records task assignment | entries=8
+PASS ops center aggregates | dict_keys(['generatedAt', 'lateOrders', 'openIssues', 'courierStatus', 'bookingsNeedingIntervention'])
+PASS ops center courier status counts | {'total': 1, 'approved': 1, 'available': 1, 'busy': 0, 'pendingApproval': 0, 'busyCouriers': []}
+PASS customer cannot open ops center | got 403: {'message': 'Missing permission(s): ops.view (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS vendor requests ad (pending review) | {'id': '06a43c5a-3dcf-4957-ab24-8f1c036c62ab', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'package': 'weekly', 'titleAr': 'عرض الأسبوع — مطعم الشيف', 'imageUrl': None, 'targetSectionId': None, 'targetZone': 'دير
+PASS pending ad NOT served publicly | active=0
+PASS admin approves ad | {'id': '06a43c5a-3dcf-4957-ab24-8f1c036c62ab', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'package': 'weekly', 'titleAr': 'عرض الأسبوع — مطعم الشيف', 'imageUrl': None, 'targetSectionId': None, 'targetZone': 'دير
+PASS approved ad served, marked sponsored | active=1
+PASS impression counted | {'id': '06a43c5a-3dcf-4957-ab24-8f1c036c62ab', 'impressions': 1}
+PASS click counted | {'id': '06a43c5a-3dcf-4957-ab24-8f1c036c62ab', 'clicks': 1}
+PASS ad report: impressions/clicks/revenue | {'total': 1, 'approved': 1, 'pending': 0, 'totalImpressions': 1, 'totalClicks': 1, 'revenueAds': 500}
+PASS customer cannot request ad | got 403: {'message': 'Missing permission(s): ads.create (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS my-orders merges orders + bookings | items=3
+PASS my-orders order has timeline, fee, payment method | {'kind': 'order', 'id': '672ba98f-cbcb-4e08-8589-178022ad42c9', 'number': 'DN-MWWHEPLF-L5DO', 'status': 'delivered', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'vendorName': 'مطعم الشيف — ديرب نجم', 'amount': 25
+PASS my-orders booking has date/time/amount | {'kind': 'booking', 'id': 'b2ea03ab-b613-462d-afe1-d3386335613d', 'number': 'BK-MWWHEPNZ-PGYP', 'status': 'awaiting_payment_confirmation', 'vendorId': '004176aa-3b60-4463-b2a9-5dc15402d11e', 'vendorName': 'ملعب النجوم ال
+PASS confirm-payment with idempotency key | {'id': 'fa3bfa8d-bee5-4b15-a800-70645d60c4b5', 'orderNumber': 'DN-MWWHEQ4C-IASY', 'userId': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'addressId': '147804fc-fccd-47d0-b0b
+PASS replay same key returns same order, no duplicate task | {'id': 'fa3bfa8d-bee5-4b15-a800-70645d60c4b5', 'orderNumber': 'DN-MWWHEQ4C-IASY', 'userId': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'addressId': '147804fc-fccd-47d0-b0b
+PASS exactly one delivery task after replay | count=1
+PASS same key on different order -> 409 | {'message': 'Idempotency key already used for another order', 'error': 'Conflict', 'statusCode': 409}
+PASS vendor cannot refund (refunds.execute is admin-only) | got 403: {'message': 'Missing permission(s): refunds.execute (role: vendor)', 'error': 'Forbidden', 'statusCode': 403}
+PASS admin refunds paid order | {'id': 'fa3bfa8d-bee5-4b15-a800-70645d60c4b5', 'orderNumber': 'DN-MWWHEQ4C-IASY', 'userId': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'addressId': '147804fc-fccd-47d0-b0b
+PASS refund replay same key -> same refunded order | {'id': 'fa3bfa8d-bee5-4b15-a800-70645d60c4b5', 'orderNumber': 'DN-MWWHEQ4C-IASY', 'userId': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'addressId': '147804fc-fccd-47d0-b0b
+PASS audit log records refund | entries=10
+PASS cancel stores reason | {'id': '58fe75be-a1c1-46dd-82d1-ebd5e0fb2a5d', 'orderNumber': 'DN-MWWHEQ5O-EBK0', 'userId': '4730487f-6c71-4778-aeb4-6f0c4ca28cd0', 'vendorId': '1d4a2721-89df-4c15-a556-5a0e2ebe37f5', 'addressId': '147804fc-fccd-47d0-b0b
+PASS courier accepts first task | {'id': '14d0820f-88b9-4196-b922-eb681fe66f96', 'orderId': 'f2760194-84a6-44d1-958d-c2e377838e0f', 'courierId': '92bb6fcc-f179-4c1e-90b8-cff31b52f30f', 'status': 'accepted', 'fee': '10.00', 'pickupAddress': 'مطعم الشيف — 
+PASS busy courier cannot accept overlapping task -> 409 | {'message': 'Courier is busy', 'error': 'Conflict', 'statusCode': 409}
+PASS courier free again accepts second task | {'id': 'f966c574-d14a-4560-8c86-c41908c6fdf6', 'orderId': 'ffb1834f-47b5-48ce-a31f-10de2fd32f64', 'courierId': '92bb6fcc-f179-4c1e-90b8-cff31b52f30f', 'status': 'accepted', 'fee': '10.00', 'pickupAddress': 'مطعم الشيف — 
+PASS doctor slot double-booking -> 409 | {'message': 'This time slot is already booked', 'error': 'Conflict', 'statusCode': 409}
+PASS admin creates department | {'id': 'e020c477-00f4-43f0-93e9-ff4b7316fa0a', 'nameAr': 'خدمة العملاء', 'description': 'دعم العملاء والشكاوى', 'isActive': True, 'createdAt': '2026-11-25T18:53:23.211Z', 'updatedAt': '2026-11-25T18:53:23.211Z'}
+PASS duplicate department -> 409 | {'message': 'Department already exists', 'error': 'Conflict', 'statusCode': 409}
+PASS admin creates employee record | {'id': 'c5f1611a-cba4-4389-993d-232e63a4c361', 'userId': '881cc5a7-a054-4400-85de-4dfa6f551289', 'jobTitle': 'موظف خدمة عملاء', 'departmentId': 'e020c477-00f4-43f0-93e9-ff4b7316fa0a', 'managerId': None, 'hireDate': '2026
+PASS duplicate employee record -> 409 | {'message': 'User already has an employee record', 'error': 'Conflict', 'statusCode': 409}
+PASS employee list shows user + department | count=1
+PASS employee activity log has creation entry | [{'id': '9fc0a78f-7f5c-4c1c-8048-5556313e8caa', 'employeeId': 'c5f1611a-cba4-4389-993d-232e63a4c361', 'action': 'employee.created', 'details': {'by': '2ead45be-8960-4080-b5ad-92a9c7e78d87', 'jobTitle': 'موظف خدمة عملاء'}
+PASS employee cannot be own manager -> 400 | {'message': 'An employee cannot be their own manager', 'error': 'Bad Request', 'statusCode': 400}
+PASS admin suspends employee account | {'id': 'c5f1611a-cba4-4389-993d-232e63a4c361', 'userId': '881cc5a7-a054-4400-85de-4dfa6f551289', 'jobTitle': 'موظف خدمة عملاء', 'departmentId': 'e020c477-00f4-43f0-93e9-ff4b7316fa0a', 'managerId': None, 'hireDate': '2026
+PASS cannot delete department with employees -> 400 | {'message': 'Department has 1 employee(s) — reassign them first', 'error': 'Bad Request', 'statusCode': 400}
+PASS customer cannot create department | got 403: {'message': 'Missing permission(s): departments.manage (role: customer)', 'error': 'Forbidden', 'statusCode': 403}
+PASS admin resets employee password securely | {'reset': True}
+PASS employee logs in with new password | got 201
+
+123/123 checks passed

@@ -1,0 +1,369 @@
+// Admin module: the owner's control panel API.
+// Ahmed (super_admin) manages roles/permissions here — the `roles` table is
+// the single source of truth the PermissionsGuard enforces (see rbac.ts).
+// Also: users, delivery fees, app config, audit log, reports.
+import {
+  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
+  UseGuards, NotFoundException, ValidationPipe,
+} from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource, In } from 'typeorm';
+import { IsString, IsOptional, IsNumber, IsArray, IsObject } from 'class-validator';
+import {
+  RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
+  BookableResource, Category, Order, Employee, Vendor, Subscription,
+  SubscriptionPlan, SupportTicket, AdCampaign, Courier, Department,
+} from '../entities';
+import { JwtAuthGuard, CurrentUser } from '../common';
+import type { AuthedUser } from '../common';
+import { PermissionsGuard, RequirePermissions } from '../rbac';
+
+export class RoleDto {
+  @IsString() name!: string;
+  @IsArray() permissions!: string[];
+  @IsOptional() @IsString() description?: string;
+}
+export class AssignRoleDto {
+  @IsOptional() @IsString() customRoleId?: string | null;
+  @IsOptional() @IsString() scopeVendorId?: string | null;
+}
+export class DeliveryFeeDto {
+  @IsString() placeName!: string;
+  @IsString() placeType!: string;
+  @IsNumber() fee!: number;
+}
+export class ConfigDto {
+  @IsString() key!: string;
+  @IsObject() value!: unknown;
+  @IsOptional() @IsString() description?: string;
+}
+
+@Injectable()
+export class AdminService {
+  constructor(
+    @InjectRepository(RoleEntity) private roles: Repository<RoleEntity>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
+    @InjectRepository(AppConfig) private config: Repository<AppConfig>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(Booking) private bookings: Repository<Booking>,
+    @InjectRepository(BookableResource) private resources: Repository<BookableResource>,
+    @InjectRepository(Category) private categories: Repository<Category>,
+    @InjectRepository(Order) private orders: Repository<Order>,
+    // Directory/search reads entities owned by other modules (Employee,
+    // Vendor, Subscription, tickets, ads, courier) via the shared DataSource
+    // so this module needs no new forFeature registrations.
+    @InjectDataSource() private ds: DataSource,
+  ) {}
+
+  // ---- roles (single source of truth for permissions) ----
+  listRoles() { return this.roles.find({ order: { createdAt: 'ASC' } }); }
+  async createRole(dto: RoleDto) {
+    return this.roles.save(this.roles.create(dto));
+  }
+  async updateRole(id: string, dto: Partial<RoleDto>, admin: AuthedUser) {
+    const r = await this.roles.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Role not found');
+    Object.assign(r, dto);
+    const saved = await this.roles.save(r);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'role.updated', resourceType: 'role',
+      resourceId: id, details: { permissions: saved.permissions },
+    }));
+    return saved;
+  }
+  async deleteRole(id: string) {
+    const r = await this.roles.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Role not found');
+    await this.roles.remove(r); return { deleted: true };
+  }
+  async assignRole(userId: string, dto: AssignRoleDto, admin: AuthedUser) {
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u) throw new NotFoundException('User not found');
+    if (dto.customRoleId) {
+      const r = await this.roles.findOne({ where: { id: dto.customRoleId } });
+      if (!r) throw new NotFoundException('Role not found');
+    }
+    // Explicit null (not undefined): revoking must CLEAR the column.
+    // `?? undefined` used to leave the old role in place on revoke.
+    u.customRoleId = dto.customRoleId ?? null;
+    u.scopeVendorId = dto.scopeVendorId ?? null;
+    const saved = await this.users.save(u);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id,
+      action: dto.customRoleId ? 'user.role_assigned' : 'user.role_revoked',
+      resourceType: 'user',
+      resourceId: userId, details: { customRoleId: dto.customRoleId, scopeVendorId: dto.scopeVendorId },
+    }));
+    return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, scopeVendorId: saved.scopeVendorId };
+  }
+
+  // ---- users ----
+  async listUsers() {
+    const list = await this.users.find({ order: { createdAt: 'DESC' } });
+    return list.map(({ passwordHash: _h, ...rest }) => rest);
+  }
+
+  /** Owner directory search (Ahmed 2026-11-27): find people by name, email
+   *  or phone (partial, case-insensitive). The phone also matches a
+   *  merchant's BUSINESS contact number (vendors.phone), because that is
+   *  often the only number Ahmed knows for a merchant. Returns the same
+   *  safe user rows as listUsers, plus the custom-role name. Minimum 2
+   *  characters. */
+  async searchUsers(q: string) {
+    const term = (q ?? '').trim();
+    if (term.length < 2) return [];
+    const like = `%${term}%`;
+    const vendorOwners = await this.ds.getRepository(Vendor).createQueryBuilder('v')
+      .select('v.ownerId', 'ownerId')
+      .where('v.phone ILIKE :q', { q: like })
+      .getRawMany();
+    const ownerIds = (vendorOwners || []).map((r) => r.ownerId).filter(Boolean);
+    const qb = this.users.createQueryBuilder('u')
+      .where('u.fullName ILIKE :q', { q: like })
+      .orWhere('u.email ILIKE :q', { q: like })
+      .orWhere('u.phone ILIKE :q', { q: like });
+    if (ownerIds.length) qb.orWhere('u.id IN (:...ownerIds)', { ownerIds });
+    const list = await qb.orderBy('u.createdAt', 'DESC').limit(50).getMany();
+    const roles = await this.roles.find();
+    const rById = new Map(roles.map((r) => [r.id, r.name]));
+    return list.map(({ passwordHash: _h, ...rest }) => ({
+      ...rest,
+      customRoleName: rest.customRoleId ? (rById.get(rest.customRoleId) ?? null) : null,
+    }));
+  }
+
+  /** Full person details for the owner directory (Ahmed 2026-11-27): profile
+   *  + role/permissions + employee record + owned vendors (with subscription
+   *  + commission) + courier record + activity (orders, bookings, tickets,
+   *  ads). Payment details are reduced to method NAMES only — the owner
+   *  already sees full details via GET /vendors/:id when he needs them. */
+  async userDetails(id: string) {
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    const { passwordHash: _h, ...user } = u;
+    const customRole = u.customRoleId
+      ? await this.roles.findOne({ where: { id: u.customRoleId } }) : null;
+    const employees = this.ds.getRepository(Employee);
+    const vendorsRepo = this.ds.getRepository(Vendor);
+    const subsRepo = this.ds.getRepository(Subscription);
+    const plansRepo = this.ds.getRepository(SubscriptionPlan);
+    const ticketsRepo = this.ds.getRepository(SupportTicket);
+    const adsRepo = this.ds.getRepository(AdCampaign);
+    const couriersRepo = this.ds.getRepository(Courier);
+    const departmentsRepo = this.ds.getRepository(Department);
+
+    const emp = await employees.findOne({ where: { userId: id } });
+    const empDept = emp?.departmentId
+      ? await departmentsRepo.findOne({ where: { id: emp.departmentId } }) : null;
+    const myVendors = await vendorsRepo.find({ where: { ownerId: id }, order: { createdAt: 'DESC' } });
+    const vendorDetails: Array<Record<string, unknown>> = [];
+    for (const v of myVendors) {
+      const sub = await subsRepo.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      const plan = sub ? await plansRepo.findOne({ where: { id: sub.planId } }) : null;
+      const pd = v.paymentDetails as { bankAccount?: string; wallets?: Record<string, string>; instapay?: string } | null;
+      const methods: string[] = [];
+      if (pd?.bankAccount) methods.push('bank');
+      if (pd?.wallets) methods.push(...Object.keys(pd.wallets));
+      if (pd?.instapay) methods.push('instapay');
+      vendorDetails.push({
+        id: v.id, nameAr: v.nameAr, status: v.status, categoryId: v.categoryId,
+        phone: v.phone ?? null, commissionPercent: Number(v.commissionPercent),
+        paymentMethods: methods,
+        subscription: sub ? {
+          id: sub.id, planId: sub.planId, planName: plan?.nameAr ?? null,
+          amountMonthly: plan ? Number(plan.priceMonthly) : null,
+          status: sub.status, startsAt: sub.startsAt, endsAt: sub.endsAt,
+          graceUntil: sub.graceUntil ?? null,
+        } : null,
+      });
+    }
+    const courier = await couriersRepo.findOne({ where: { userId: id } });
+    const ordersCount = await this.orders.count({ where: { userId: id } });
+    const recentOrders = (await this.orders.find({
+      where: { userId: id }, order: { createdAt: 'DESC' }, take: 10,
+    })).map((o) => ({ id: o.id, orderNumber: o.orderNumber, vendorId: o.vendorId, status: o.status, total: Number(o.total), paymentStatus: o.paymentStatus, createdAt: o.createdAt }));
+    const bookingsCount = await this.bookings.count({ where: { userId: id } });
+    const recentBookingsRaw = await this.bookings.find({
+      where: { userId: id }, order: { createdAt: 'DESC' }, take: 10,
+    });
+    const recentBookings: Array<Record<string, unknown>> = [];
+    for (const b of recentBookingsRaw) {
+      const r = await this.resources.findOne({ where: { id: b.resourceId } });
+      recentBookings.push({
+        id: b.id, bookingNumber: b.bookingNumber, resourceId: b.resourceId,
+        resourceName: r?.nameAr ?? null, resourceType: r?.type ?? null,
+        date: b.date, startTime: b.startTime, totalPrice: Number(b.totalPrice),
+        status: b.status, paymentStatus: b.paymentStatus, createdAt: b.createdAt,
+      });
+    }
+    const ticketsCount = await ticketsRepo.count({ where: { createdById: id } });
+    const recentTickets = (await ticketsRepo.find({
+      where: { createdById: id }, order: { createdAt: 'DESC' }, take: 10,
+    })).map((t) => ({ id: t.id, ticketNumber: t.ticketNumber, subject: t.subject, type: t.type, priority: t.priority, status: t.status, createdAt: t.createdAt }));
+    const vendorIds = myVendors.map((v) => v.id);
+    const adsCount = vendorIds.length
+      ? await adsRepo.count({ where: { vendorId: In(vendorIds) } }) : 0;
+    const recentAds = vendorIds.length ? (await adsRepo.find({
+      where: { vendorId: In(vendorIds) }, order: { createdAt: 'DESC' }, take: 10,
+    })).map((a) => ({ id: a.id, vendorId: a.vendorId, titleAr: a.titleAr, package: a.package, price: Number(a.price), paidAmount: a.paidAmount ? Number(a.paidAmount) : null, status: a.status, startsAt: a.startsAt, endsAt: a.endsAt, impressions: a.impressions, clicks: a.clicks, createdAt: a.createdAt })) : [];
+
+    return {
+      user,
+      role: {
+        base: u.role,
+        customRole: customRole ? { id: customRole.id, name: customRole.name, permissions: customRole.permissions, description: customRole.description ?? null } : null,
+        scopeVendorId: u.scopeVendorId ?? null,
+      },
+      employee: emp ? {
+        id: emp.id, jobTitle: emp.jobTitle, departmentId: emp.departmentId ?? null,
+        departmentName: empDept?.nameAr ?? null, accountStatus: emp.accountStatus,
+        hireDate: emp.hireDate ?? null, createdAt: emp.createdAt,
+      } : null,
+      vendors: vendorDetails,
+      courier: courier ? {
+        id: courier.id, status: courier.status, availability: courier.availability,
+        vehicleType: courier.vehicleType ?? null, coverageAreas: courier.coverageAreas ?? [],
+        gpsAcknowledged: courier.gpsAcknowledged, ratingAvg: Number(courier.ratingAvg),
+      } : null,
+      activity: {
+        orders: { count: ordersCount, recent: recentOrders },
+        bookings: { count: bookingsCount, recent: recentBookings },
+        tickets: { count: ticketsCount, recent: recentTickets },
+        ads: { count: adsCount, recent: recentAds },
+      },
+    };
+  }
+  async setUserStatus(id: string, status: User['status'], admin: AuthedUser) {
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    u.status = status; await this.users.save(u);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: `user.${status}`, resourceType: 'user', resourceId: id,
+    }));
+    return { id: u.id, phone: u.phone, status: u.status };
+  }
+
+  // ---- delivery fees (fixed per place) ----
+  listFees() { return this.fees.find({ order: { placeName: 'ASC' } }); }
+  async createFee(dto: DeliveryFeeDto) { return this.fees.save(this.fees.create(dto)); }
+  async updateFee(id: string, dto: Partial<DeliveryFeeDto>) {
+    const f = await this.fees.findOne({ where: { id } });
+    if (!f) throw new NotFoundException('Delivery fee not found');
+    Object.assign(f, dto); return this.fees.save(f);
+  }
+  async deleteFee(id: string) {
+    const f = await this.fees.findOne({ where: { id } });
+    if (!f) throw new NotFoundException('Delivery fee not found');
+    await this.fees.remove(f); return { deleted: true };
+  }
+
+  // ---- app config (owner-changeable settings) ----
+  listConfig() { return this.config.find(); }
+  async setConfig(dto: ConfigDto) {
+    const existing = await this.config.findOne({ where: { key: dto.key } });
+    if (existing) { existing.value = dto.value; return this.config.save(existing); }
+    return this.config.save(this.config.create(dto));
+  }
+
+  // ---- audit log (read-only, never editable) ----
+  listAudit() {
+    return this.audit.find({ order: { createdAt: 'DESC' }, take: 200 });
+  }
+
+  // ---- reports: bookings counters per section + total ----
+  // One counting rule for dashboard AND reports (fixes the prototype scope
+  // difference): bySection counts ALL bookings grouped by the resource's
+  // category; byType breaks the same total down by resource type
+  // (field/table/doctor/hall/lesson) so the dashboard card (fields+tables)
+  // and the report total can both be derived from the same numbers.
+  async bookingsCounts() {
+    const all = await this.bookings.find();
+    const resources = await this.resources.find();
+    const cats = await this.categories.find();
+    const resById = new Map(resources.map((r) => [r.id, r]));
+    const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
+    const bySection: Record<string, number> = {};
+    const byType: Record<string, number> = {};
+    let total = 0;
+    for (const b of all) {
+      if (b.status === 'cancelled') continue;
+      total += 1;
+      const r = resById.get(b.resourceId);
+      const section = r ? (catName.get(r.categoryId) ?? r.categoryId) : 'unknown';
+      bySection[section] = (bySection[section] ?? 0) + 1;
+      if (r) byType[r.type] = (byType[r.type] ?? 0) + 1;
+    }
+    const ordersTotal = await this.orders.count();
+    return { total, bySection, byType, ordersTotal, note: 'total = sum of bySection; cancelled bookings excluded' };
+  }
+}
+
+const ADMIN = [JwtAuthGuard, PermissionsGuard];
+
+@Controller('admin')
+@UseGuards(...ADMIN)
+export class AdminController {
+  constructor(private svc: AdminService) {}
+
+  // roles
+  @RequirePermissions('admin.roles') @Get('roles') roles() { return this.svc.listRoles(); }
+  @RequirePermissions('admin.roles') @Post('roles')
+  createRole(@Body(new ValidationPipe({ whitelist: true })) dto: RoleDto) { return this.svc.createRole(dto); }
+  @RequirePermissions('admin.roles') @Patch('roles/:id')
+  updateRole(@Param('id') id: string, @Body() dto: Partial<RoleDto>, @CurrentUser() u: AuthedUser) {
+    return this.svc.updateRole(id, dto, u);
+  }
+  @RequirePermissions('admin.roles') @Delete('roles/:id')
+  deleteRole(@Param('id') id: string) { return this.svc.deleteRole(id); }
+  @RequirePermissions('admin.roles') @Post('users/:id/assign-role')
+  assignRole(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: AssignRoleDto, @CurrentUser() u: AuthedUser) {
+    return this.svc.assignRole(id, dto, u);
+  }
+
+  // users
+  @RequirePermissions('admin.users') @Get('users') users() { return this.svc.listUsers(); }
+  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@Query('q') q?: string) {
+    return this.svc.searchUsers(q ?? '');
+  }
+  @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string) {
+    return this.svc.userDetails(id);
+  }
+  @RequirePermissions('admin.users') @Patch('users/:id/status')
+  setUserStatus(@Param('id') id: string, @Body('status') status: User['status'], @CurrentUser() u: AuthedUser) {
+    return this.svc.setUserStatus(id, status, u);
+  }
+
+  // delivery fees
+  @RequirePermissions('admin.delivery_fees') @Get('delivery-fees') fees() { return this.svc.listFees(); }
+  @RequirePermissions('admin.delivery_fees') @Post('delivery-fees')
+  createFee(@Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeDto) { return this.svc.createFee(dto); }
+  @RequirePermissions('admin.delivery_fees') @Patch('delivery-fees/:id')
+  updateFee(@Param('id') id: string, @Body() dto: Partial<DeliveryFeeDto>) { return this.svc.updateFee(id, dto); }
+  @RequirePermissions('admin.delivery_fees') @Delete('delivery-fees/:id')
+  deleteFee(@Param('id') id: string) { return this.svc.deleteFee(id); }
+
+  // config
+  @RequirePermissions('admin.config') @Get('config') config() { return this.svc.listConfig(); }
+  @RequirePermissions('admin.config') @Post('config')
+  setConfig(@Body(new ValidationPipe({ whitelist: true })) dto: ConfigDto) { return this.svc.setConfig(dto); }
+
+  // audit
+  @RequirePermissions('admin.audit') @Get('audit-log') audit() { return this.svc.listAudit(); }
+
+  // reports
+  @RequirePermissions('admin.reports') @Get('reports/bookings-counts') counts() {
+    return this.svc.bookingsCounts();
+  }
+}
+
+@Module({
+  imports: [TypeOrmModule.forFeature([
+    RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
+    BookableResource, Category, Order,
+  ])],
+  providers: [AdminService],
+  controllers: [AdminController],
+})
+export class AdminModule {}

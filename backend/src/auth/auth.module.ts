@@ -1,0 +1,356 @@
+// Auth module: register/login (phone + password, JWT), OTP stub.
+// OTP: SMS provider is NOT connected yet (see README § "Not yet connected").
+// In dev, /auth/otp/request returns the code in the response flagged
+// devOnly:true so flows can be tested; in production it must be delivered
+// by SMS only and the code must never be returned.
+import {
+  Module, Injectable, Controller, Post, Get, Body, BadRequestException,
+  UnauthorizedException, UseGuards, ValidationPipe,
+} from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { JwtModule, JwtService } from '@nestjs/jwt';
+import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
+import { IsString, IsOptional, IsIn, MinLength, IsEmail, IsBoolean } from 'class-validator';
+import { User, OtpCode, Employee } from '../entities';
+import type { Role } from '../entities';
+import { JwtAuthGuard, CurrentUser } from '../common';
+import type { AuthedUser } from '../common';
+import { effectivePermissions } from '../rbac';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+
+export class RegisterDto {
+  @IsString() phone!: string;
+  @IsString() @MinLength(6) password!: string;
+  @IsString() fullName!: string;
+  @IsOptional() @IsIn(['customer', 'vendor', 'courier']) role?: Role;
+  @IsOptional() @IsString() city?: string;
+}
+export class LoginDto {
+  @IsString() phone!: string;
+  @IsString() password!: string;
+}
+/** Email signup (the app's form: name + email + password, no role choice).
+ *  The account is created UNVERIFIED; a 6-digit activation code is issued
+ *  (POST /auth/verify-email) and NO token is returned until it is verified. */
+export class RegisterEmailDto {
+  @IsString() fullName!: string;
+  @IsEmail() email!: string;
+  @IsString() @MinLength(6) password!: string;
+}
+export class VerifyEmailDto {
+  @IsEmail() email!: string;
+  @IsString() code!: string;
+}
+export class ResendCodeDto {
+  @IsEmail() email!: string;
+}
+/** Email login. The identifier may also be the username `admin`, which is
+ *  an alias for the owner account (email ahmed99220022@gmail.com, role
+ *  admin) — so it is validated as a plain string, not as an email address. */
+export class LoginEmailDto {
+  @IsString() email!: string;
+  @IsString() password!: string;
+}
+export class ChangePasswordDto {
+  @IsString() currentPassword!: string;
+  @IsString() @MinLength(6) newPassword!: string;
+}
+/** Employee login (the app's «دخول الموظف» screen: name select + password).
+ *  Resolved server-side via the employee record — no phone is exposed. */
+export class EmployeeLoginDto {
+  @IsString() employeeId!: string;
+  @IsString() password!: string;
+}
+
+@Injectable()
+export class AuthService {
+  constructor(
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(OtpCode) private otps: Repository<OtpCode>,
+    @InjectRepository(Employee) private employees: Repository<Employee>,
+    private jwt: JwtService,
+  ) {}
+
+  private token(u: User) {
+    return this.jwt.sign({ sub: u.id, phone: u.phone ?? null, role: u.role });
+  }
+  private authPayload(u: User) {
+    return {
+      id: u.id, phone: u.phone ?? null, email: u.email ?? null,
+      fullName: u.fullName, role: u.role, token: this.token(u),
+      mustChangePassword: u.mustChangePassword ?? false,
+    };
+  }
+  private makeCode() { return String(Math.floor(100000 + Math.random() * 900000)); }
+
+  async register(dto: RegisterDto) {
+    const existing = await this.users.findOne({ where: { phone: dto.phone } });
+    if (existing) throw new BadRequestException('Phone already registered');
+    const u = this.users.create({
+      phone: dto.phone,
+      passwordHash: await bcrypt.hash(dto.password, 10),
+      fullName: dto.fullName,
+      role: dto.role ?? 'customer',
+      city: dto.city,
+    });
+    await this.users.save(u);
+    return { id: u.id, phone: u.phone, fullName: u.fullName, role: u.role, token: this.token(u) };
+  }
+
+  async login(dto: LoginDto) {
+    const u = await this.users.findOne({ where: { phone: dto.phone } });
+    if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
+      throw new UnauthorizedException('Invalid phone or password');
+    }
+    if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    return this.authPayload(u);
+  }
+
+  // ---- email signup + activation (the app's registration form) ----
+  private async issueEmailCode(email: string, purpose = 'activation') {
+    const code = this.makeCode();
+    await this.otps.save(this.otps.create({
+      email, purpose, codeHash: await bcrypt.hash(code, 10),
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    }));
+    // DEV ONLY: no email provider is connected yet — the code is returned
+    // so the flow can be tested (the app shows it on screen, marked as a
+    // demo). Production must send it by email and never return it.
+    return { email, purpose, devOnly: true, code, note: 'Email provider not connected — code returned for dev testing only' };
+  }
+
+  async registerEmail(dto: RegisterEmailDto) {
+    const email = dto.email.trim().toLowerCase();
+    const existing = await this.users.findOne({ where: { email } });
+    if (existing) throw new BadRequestException('Email already registered');
+    const u = this.users.create({
+      phone: null,
+      email,
+      passwordHash: await bcrypt.hash(dto.password, 10),
+      fullName: dto.fullName,
+      role: 'customer',
+      emailVerified: false,
+    });
+    await this.users.save(u);
+    const code = await this.issueEmailCode(email, 'activation');
+    return { ...code, id: u.id, email: u.email, fullName: u.fullName };
+  }
+
+  async resendEmailCode(email: string) {
+    const u = await this.users.findOne({ where: { email: email.trim().toLowerCase() } });
+    if (!u) throw new BadRequestException('Email not registered');
+    if (u.emailVerified) throw new BadRequestException('Email already verified');
+    return this.issueEmailCode(u.email!, 'activation');
+  }
+
+  async verifyEmail(email: string, code: string) {
+    const em = email.trim().toLowerCase();
+    const otp = await this.otps.findOne({
+      where: { email: em, purpose: 'activation' }, order: { createdAt: 'DESC' },
+    });
+    if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
+      throw new BadRequestException('Activation code invalid or expired');
+    }
+    if (!(await bcrypt.compare(code, otp.codeHash))) {
+      otp.attempts += 1; await this.otps.save(otp);
+      throw new BadRequestException('Wrong activation code');
+    }
+    otp.usedAt = new Date(); await this.otps.save(otp);
+    const u = await this.users.findOne({ where: { email: em } });
+    if (!u) throw new BadRequestException('Email not registered');
+    u.emailVerified = true;
+    await this.users.save(u);
+    return this.authPayload(u);
+  }
+
+  async loginEmail(dto: LoginEmailDto) {
+    const ident = dto.email.trim();
+    // Username alias (Ahmed 2026-11-27): `admin` logs in as the owner
+    // account (email ahmed99220022@gmail.com, role admin). Anything else is
+    // resolved as an email address, as before.
+    const u = ident.toLowerCase() === 'admin'
+      ? await this.users.findOne({ where: { role: 'admin' } })
+      : await this.users.findOne({ where: { email: ident.toLowerCase() } });
+    if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+    if (!u.emailVerified) {
+      throw new UnauthorizedException('Account not activated — enter the 6-digit code sent to your email');
+    }
+    if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    return this.authPayload(u);
+  }
+
+  /** Self password change. Accepts the current password — which may be a
+   *  temporary one (employee temp password / admin reset) — and clears the
+   *  forced-change flag. */
+  async changePassword(userId: string, dto: ChangePasswordDto) {
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u) throw new UnauthorizedException('User not found');
+    if (!(await bcrypt.compare(dto.currentPassword, u.passwordHash))) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+    u.passwordHash = await bcrypt.hash(dto.newPassword, 10);
+    u.mustChangePassword = false;
+    await this.users.save(u);
+    return { changed: true };
+  }
+
+  async me(userId: string) {
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u) throw new UnauthorizedException('User not found');
+    return {
+      id: u.id, phone: u.phone ?? null, email: u.email ?? null,
+      fullName: u.fullName, role: u.role, status: u.status,
+      emailVerified: u.emailVerified ?? false,
+      mustChangePassword: u.mustChangePassword ?? false,
+    };
+  }
+
+  /** Employee login by employee-record id (the app's name-select screen). */
+  async employeeLogin(dto: EmployeeLoginDto) {
+    const e = await this.employees.findOne({ where: { id: dto.employeeId } });
+    if (!e) throw new UnauthorizedException('Invalid employee or password');
+    if (e.accountStatus !== 'active') throw new UnauthorizedException('Employee account is ' + e.accountStatus);
+    const u = await this.users.findOne({ where: { id: e.userId } });
+    if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
+      throw new UnauthorizedException('Invalid employee or password');
+    }
+    if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    return { ...this.authPayload(u), employeeId: e.id, jobTitle: e.jobTitle };
+  }
+
+  /** Public name list for the «دخول الموظف» select — names only, no
+   *  credentials, phones or emails. Only active employee accounts. */
+  async listPublicEmployees() {
+    const list = await this.employees.find({ where: { accountStatus: 'active' }, order: { createdAt: 'ASC' } });
+    const users = await this.users.find();
+    const uById = new Map(users.map((u) => [u.id, u.fullName]));
+    return list
+      .filter((e) => uById.has(e.userId))
+      .map((e) => ({ id: e.id, fullName: uById.get(e.userId)! }));
+  }
+
+  async requestOtp(phone: string, purpose = 'login') {
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    await this.otps.save(this.otps.create({
+      phone, purpose, codeHash: await bcrypt.hash(code, 10),
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    }));
+    // DEV ONLY: no SMS provider connected yet — return the code so the flow
+    // can be tested. Production must send it by SMS and never return it.
+    return { phone, purpose, devOnly: true, code, note: 'SMS provider not connected — code returned for dev testing only' };
+  }
+
+  async verifyOtp(phone: string, code: string, purpose = 'login') {
+    const otp = await this.otps.findOne({
+      where: { phone, purpose }, order: { createdAt: 'DESC' },
+    });
+    if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
+      throw new BadRequestException('OTP invalid or expired');
+    }
+    if (!(await bcrypt.compare(code, otp.codeHash))) {
+      otp.attempts += 1; await this.otps.save(otp);
+      throw new BadRequestException('Wrong OTP code');
+    }
+    otp.usedAt = new Date(); await this.otps.save(otp);
+    return { phone, verified: true };
+  }
+}
+
+@Controller('auth')
+export class AuthController {
+  constructor(private svc: AuthService, @InjectDataSource() private ds: DataSource) {}
+
+  @Post('register')
+  register(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterDto) {
+    return this.svc.register(dto);
+  }
+
+  @Post('login')
+  login(@Body(new ValidationPipe({ whitelist: true })) dto: LoginDto) {
+    return this.svc.login(dto);
+  }
+
+  @Post('otp/request')
+  requestOtp(@Body('phone') phone: string) {
+    if (!phone) throw new BadRequestException('phone is required');
+    return this.svc.requestOtp(phone);
+  }
+
+  @Post('otp/verify')
+  verifyOtp(@Body() b: { phone: string; code: string }) {
+    return this.svc.verifyOtp(b.phone, b.code);
+  }
+
+  @Post('register-email')
+  registerEmail(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterEmailDto) {
+    return this.svc.registerEmail(dto);
+  }
+
+  @Post('verify-email')
+  verifyEmail(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyEmailDto) {
+    return this.svc.verifyEmail(dto.email, dto.code);
+  }
+
+  @Post('resend-code')
+  resendCode(@Body(new ValidationPipe({ whitelist: true })) dto: ResendCodeDto) {
+    return this.svc.resendEmailCode(dto.email);
+  }
+
+  @Post('login-email')
+  loginEmail(@Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto) {
+    return this.svc.loginEmail(dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('change-password')
+  changePassword(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ChangePasswordDto) {
+    return this.svc.changePassword(u.id, dto);
+  }
+
+  @Post('employee-login')
+  employeeLogin(@Body(new ValidationPipe({ whitelist: true })) dto: EmployeeLoginDto) {
+    return this.svc.employeeLogin(dto);
+  }
+
+  @Get('employees')
+  publicEmployees() {
+    return this.svc.listPublicEmployees();
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me')
+  me(@CurrentUser() u: AuthedUser) {
+    return this.svc.me(u.id);
+  }
+
+  /** Effective permissions for the caller — the frontend uses this exact
+   *  list to HIDE screens/buttons the role may not use. The server still
+   *  enforces the same list on every endpoint (see rbac.ts). */
+  @UseGuards(JwtAuthGuard)
+  @Get('permissions')
+  async permissions(@CurrentUser() u: AuthedUser) {
+    const eff = await effectivePermissions(this.ds, u);
+    return { role: u.role, permissions: eff.permissions, scopeVendorId: eff.scopeVendorId };
+  }
+}
+
+@Module({
+  imports: [
+    TypeOrmModule.forFeature([User, OtpCode, Employee]),
+    JwtModule.register({
+      global: true,
+      secret: process.env.JWT_SECRET ?? 'diarb-negm-dev-secret-change-me',
+      signOptions: { expiresIn: '30d' },
+    }),
+  ],
+  providers: [AuthService],
+  controllers: [AuthController],
+  exports: [AuthService],
+})
+export class AuthModule {}

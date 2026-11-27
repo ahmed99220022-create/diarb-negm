@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""Diarb Negm backend e2e test — real HTTP against http://localhost:3000.
+Covers: auth, order flow with direct payment (method-only detail),
+vendor payment confirmation, courier pool accept->deliver, booking
+conflict (409), Fawry-not-active (400), and RBAC 403 denials per role.
+Prints PASS/FAIL per check; exit code 0 only if all pass."""
+import json, sys, urllib.request, urllib.error, datetime, random, time, os
+# Idempotency (2026-11-27, W4): this suite must be re-runnable against the same DB.
+# Booking dates are computed per run (fixed dates collided with the prior run's
+# bookings -> 409); per-run email/phone keep register/with-user unique.
+_OFF = random.randint(30, 90)  # random per run: same-day re-runs must not collide either
+FIELD_DATE = (datetime.date.today() + datetime.timedelta(days=_OFF)).isoformat()
+DOC_DATE = (datetime.date.today() + datetime.timedelta(days=_OFF + 1)).isoformat()
+MAIL = f"mailtest{int(time.time())}@example.com"
+EMP_PHONE = "0100000" + str(random.randint(1000, 9999))
+IDEM = f"idem-{int(time.time())}"
+REF = f"ref-{int(time.time())}"
+
+BASE = "http://localhost:3000"
+results = []
+
+def call(method, path, token=None, body=None):
+    req = urllib.request.Request(BASE + path, method=method)
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    data = json.dumps(body).encode() if body is not None else None
+    try:
+        with urllib.request.urlopen(req, data=data, timeout=10) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except Exception:
+            return e.code, {}
+
+def check(name, cond, detail=""):
+    results.append((name, bool(cond), detail))
+    print(("PASS " if cond else "FAIL ") + name + ((" | " + str(detail)[:220]) if detail else ""))
+
+def login(phone, pw):
+    s, b = call("POST", "/auth/login", body={"phone": phone, "password": pw})
+    assert s in (200, 201), f"login {phone} -> {s} {b}"
+    return b["token"]
+
+# Owner password comes from the OWNER_PASSWORD env var when the backend was
+# started with it (Ahmed 2026-11-27); otherwise the local-dev fallback.
+admin = login("01000000000", os.environ.get("OWNER_PASSWORD") or "admin123")
+vendor = login("01000000001", "vendor123")
+try:
+    staff = login("01000000002", "staff123")
+except AssertionError:
+    # E2E is not idempotent: a previous full run reset this seed user's
+    # password to staff456 (reset-password check, line ~388). Accept it.
+    staff = login("01000000002", "staff456")
+customer = login("01000000003", "cust123")
+courier = login("01000000004", "cour123")
+
+# --- health & public catalog ---
+s, b = call("GET", "/health")
+check("health 200", s == 200 and b.get("status") == "ok", b)
+s, cats = call("GET", "/categories")
+check("18 categories seeded", s == 200 and len(cats) == 18, f"count={len(cats)}")
+
+# --- ids ---
+s, vendors = call("GET", "/vendors")
+rest = next(v for v in vendors if "الشيف" in v["nameAr"])
+pharm = next(v for v in vendors if "النور" in v["nameAr"])
+check("vendor public read hides paymentDetails", "paymentDetails" not in rest and "01001234567" not in json.dumps(rest) and "EG00" not in json.dumps(rest), rest.get("paymentMethods"))
+s, prods = call("GET", f"/vendors/{rest['id']}/products")
+p1 = next(p for p in prods if 'فراخ' in p['nameAr'])
+s, resources = call("GET", "/resources?type=field")
+field_res = resources[0]
+s, doc_resources = call("GET", "/resources?type=doctor")
+doc_res = doc_resources[0]
+
+# --- customer address ---
+s, addr = call("POST", "/addresses", customer, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
+check("create address", s in (200, 201) and addr.get("isDefault") is True, addr)
+
+# --- ORDER FLOW: direct payment, method-only detail ---
+s, order = call("POST", "/orders", customer, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 2}],
+    "addressId": addr["id"], "deliveryType": "delivery",
+    "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+})
+check("order created awaiting_payment_confirmation", s in (200, 201) and order.get("status") == "awaiting_payment_confirmation", order.get("status"))
+detail = order.get("vendorPaymentDetail") or {}
+check("order shows ONLY vodafone detail", detail.get("value") == "01001234567" and "etisalat" not in json.dumps(order) and "EG00" not in json.dumps(order) and "instapay" not in json.dumps(order).lower().replace("vodafone_cash", ""), detail)
+check("order total = 2x120 + fee 15 (city rate)", float(order.get("total")) == 255, order.get("total"))
+oid = order["id"]
+
+# --- Fawry / card NOT active ---
+s, b = call("POST", "/orders", customer, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+    "paymentMethod": "fawry",
+})
+check("fawry order rejected 400 GATEWAY_NOT_ACTIVE", s == 400 and "PAYMENT_GATEWAY_NOT_ACTIVE" in json.dumps(b), b)
+
+# --- vendor confirms receipt -> confirmed + delivery task in pool ---
+s, b = call("POST", f"/orders/{oid}/confirm-payment", vendor)
+check("vendor confirms payment -> confirmed", s in (200, 201) and b.get("status") == "confirmed" and b.get("paymentStatus") == "paid", b.get("status"))
+s, pool = call("GET", "/deliveries/pool", courier)
+check("delivery task in courier pool", s == 200 and any(d["orderId"] == oid for d in pool), f"pool={len(pool)}")
+delivery = next(d for d in pool if d["orderId"] == oid)
+
+# --- courier accepts -> picked_up -> on_way -> delivered ---
+s, b = call("POST", f"/deliveries/{delivery['id']}/accept", courier)
+check("courier accepts delivery", s in (200, 201) and b.get("status") == "accepted", b)
+s, b = call("PATCH", f"/deliveries/{delivery['id']}/status", courier, {"status": "picked_up"})
+check("picked_up", s == 200 and b.get("status") == "picked_up", b.get("status"))
+s, b = call("PATCH", f"/deliveries/{delivery['id']}/status", courier, {"status": "on_way"})
+check("on_way", s == 200 and b.get("status") == "on_way", b.get("status"))
+s, b = call("PATCH", f"/deliveries/{delivery['id']}/status", courier, {"status": "delivered"})
+check("delivered", s == 200 and b.get("status") == "delivered", b.get("status"))
+s, b = call("GET", f"/orders/{oid}", customer)
+check("order status delivered after courier delivery", b.get("status") == "delivered", b.get("status"))
+
+# --- BOOKINGS: field booking + double-booking conflict ---
+s, bk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "20:00",
+    "hoursCount": 2, "paymentMethod": "vodafone_cash",
+})
+check("field booking created (prepaid, awaiting)", s in (200, 201) and bk.get("status") == "awaiting_payment_confirmation" and bk.get("totalPrice") in (400, 400.0), bk)
+s, b = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "20:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("double booking rejected 409", s == 409, b)
+s, b = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "21:00",
+    "hoursCount": 1, "paymentMethod": "cash_on_delivery",
+})
+check("booking COD rejected (prepaid only)", s == 400, b)
+s, b = call("POST", f"/bookings/{bk['id']}/confirm-payment", vendor)
+check("vendor confirms booking payment (note: field owner is another user; vendor token is restaurant owner -> expect 403)", s == 403, b)
+s, avail = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE}")
+check("availability lists booked 20:00", s == 200 and "20:00" in (avail.get("bookedStartTimes") or []), avail.get("bookedStartTimes"))
+# doctor booking inside working hours (09:00-17:00, 30-min slots)
+s, dbk = call("POST", "/bookings", customer, {
+    "resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "10:00",
+    "paymentMethod": "instapay",
+})
+check("doctor booking 10:00 within hours", s in (200, 201) and dbk.get("status") == "awaiting_payment_confirmation", dbk)
+s, b = call("POST", "/bookings", customer, {
+    "resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "18:00",
+    "paymentMethod": "instapay",
+})
+check("doctor booking 18:00 outside hours rejected", s == 400, b)
+
+# --- SUBSCRIPTIONS ---
+s, plans = call("GET", "/subscriptions/plans", admin)
+check("subscription plans listed", s == 200 and len(plans) >= 3, len(plans))
+s, sub = call("POST", f"/subscriptions/vendor/{rest['id']}", admin, {"planId": plans[0]["id"]})
+check("admin creates vendor subscription", s in (200, 201) and sub.get("status") == "active", sub)
+s, b = call("POST", f"/subscriptions/{sub['id']}/mark-cash-paid", admin)
+check("admin marks cash paid", s in (200, 201) and b.get("paymentMethod") == "cash", b)
+s, b = call("POST", f"/subscriptions/{sub['id']}/extend-grace", admin, {"days": 7})
+check("admin extends grace 7d", s in (200, 201) and b.get("status") == "grace" and b.get("graceUntil"), b)
+
+# --- REPORTS (per-section + total) ---
+s, rep = call("GET", "/admin/reports/bookings-counts", admin)
+check("reports: per-section + total consistent", s == 200 and rep.get("total") == sum((rep.get("bySection") or {}).values()), rep)
+
+# --- RBAC: expected 403s ---
+def expect403(name, method, path, token, body=None):
+    s, b = call(method, path, token, body)
+    check(name, s == 403, f"got {s}: {str(b)[:120]}")
+
+expect403("customer cannot read admin reports", "GET", "/admin/reports/bookings-counts", customer)
+expect403("customer cannot list admin roles", "GET", "/admin/roles", customer)
+expect403("customer cannot list admin users", "GET", "/admin/users", customer)
+expect403("vendor cannot read admin reports", "GET", "/admin/reports/bookings-counts", vendor)
+expect403("vendor cannot change vendor status", "PATCH", f"/vendors/{rest['id']}/status", vendor, {"status": "suspended"})
+expect403("vendor cannot mark subscription cash-paid", "POST", f"/subscriptions/{sub['id']}/mark-cash-paid", vendor)
+expect403("courier cannot confirm order payment", "POST", f"/orders/{oid}/confirm-payment", courier)
+expect403("courier cannot approve couriers", "PATCH", "/couriers/00000000-0000-0000-0000-000000000000/approve", courier)
+expect403("customer cannot create product for vendor", "POST", f"/vendors/{rest['id']}/products", customer, {"nameAr": "x", "categoryId": rest["categoryId"], "price": 1})
+expect403("customer cannot confirm order payment", "POST", f"/orders/{oid}/confirm-payment", customer)
+expect403("staff (limited role) cannot create product", "POST", f"/vendors/{rest['id']}/products", staff, {"nameAr": "x", "categoryId": rest["categoryId"], "price": 1})
+expect403("staff (limited role) cannot confirm payment", "POST", f"/orders/{oid}/confirm-payment", staff)
+expect403("staff cannot read admin roles", "GET", "/admin/roles", staff)
+expect403("customer cannot assign delivery", "POST", f"/deliveries/{delivery['id']}/assign", customer, {"courierId": "x"})
+expect403("vendor cannot read another vendor's order", "GET", f"/orders/{oid}", login("01000000005", "vendor123"))
+
+# --- RBAC: allowed for limited staff ---
+s, b = call("GET", "/orders", staff)
+check("staff CAN list orders (orders.view)", s == 200, f"got {s}")
+s, b = call("GET", "/auth/permissions", staff)
+check("staff permissions list has no confirm_payment", s == 200 and "orders.confirm_payment" not in (b.get("permissions") or []), b.get("permissions"))
+s, b = call("GET", "/auth/permissions", admin)
+check("admin permissions = wildcard", s == 200 and "*" in (b.get("permissions") or []), b.get("permissions"))
+
+# --- auth required ---
+s, b = call("GET", "/orders")
+check("no token -> 401", s == 401, f"got {s}")
+
+# --- NEW (friend-prompt expansion): badges, tickets, team, tasks, ops, ads,
+# --- unified orders, employees/departments, idempotency, courier conflict ---
+def me(token):
+    s, b = call("GET", "/auth/me", token)
+    assert s == 200, f"/auth/me -> {s} {b}"
+    return b["id"]
+
+admin_id = me(admin); staff_id = me(staff); customer_id = me(customer); vendor_id = me(vendor)
+
+# ===== TRUSTED BADGES (§12) =====
+# Fresh vendor per run: the seed restaurant accumulates delivered orders across
+# runs, so reusing it would eventually satisfy the "trusted" criteria (>=10
+# completed orders) and break the "trusted blocked" check below.
+s, _bv = call("POST", "/vendors", vendor, {"nameAr": "مطعم اختبار الشارة", "categoryId": cats[1]["id"], "city": "ديرب نجم"})
+assert s in (200, 201), f"badge vendor -> {s} {_bv}"
+badge_vid = _bv["id"]
+s, badge = call("GET", f"/badges/vendors/{badge_vid}", admin)
+check("badge starts unverified", s == 200 and badge["verification"]["status"] == "unverified", badge.get("verification"))
+s, b = call("POST", f"/badges/vendors/{badge_vid}/grant", admin, {"status": "verified"})
+check("grant verified without criteria -> 400", s == 400, b)
+s, b = call("POST", f"/badges/vendors/{badge_vid}/grant", admin, {"status": "verified", "subscriptionPaid": True})
+check("badge for payment rejected BADGE_NOT_FOR_PAYMENT", s == 400 and "BADGE_NOT_FOR_PAYMENT" in json.dumps(b), b)
+s, doc = call("POST", f"/badges/vendors/{badge_vid}/documents", vendor, {"docType": "trade_license", "fileUrl": "https://example.invalid/license.pdf"})
+check("vendor submits verification doc", s in (200, 201) and doc.get("status") == "pending", doc)
+s, b = call("POST", f"/badges/vendors/{badge_vid}/documents/{doc['id']}/review", admin, {"status": "approved"})
+check("admin approves doc", s in (200, 201) and b.get("status") == "approved", b)
+s, b = call("POST", f"/badges/vendors/{badge_vid}/verify-phone", admin)
+check("admin marks phone verified", s in (200, 201) and b.get("phoneVerified") is True, b)
+s, b = call("POST", f"/badges/vendors/{badge_vid}/grant", admin, {"status": "verified"})
+check("grant verified with criteria met", s in (200, 201) and b.get("status") == "verified", b)
+s, b = call("POST", f"/badges/vendors/{badge_vid}/grant", admin, {"status": "trusted"})
+check("grant trusted blocked (needs 10 completed orders)", s == 400, b)
+s, viol = call("POST", f"/badges/vendors/{badge_vid}/violations", admin, {"reason": "late delivery complaint upheld", "severity": "major"})
+check("major violation recorded", s in (200, 201) and viol.get("severity") == "major", viol)
+s, badge = call("GET", f"/badges/vendors/{badge_vid}", admin)
+check("major violation auto-revokes badge", badge["verification"]["status"] == "unverified" and badge["verification"]["violationsCount"] == 1, badge["verification"])
+s, b = call("GET", f"/badges/vendors/{badge_vid}", customer)
+check("customer can view badge (badges.view)", s == 200, f"got {s}")
+expect403("customer cannot grant badge", "POST", f"/badges/vendors/{badge_vid}/grant", customer, {"status": "verified"})
+
+# ===== SUPPORT TICKETS (§17) =====
+s, tk = call("POST", "/tickets", customer, {"type": "order_issue", "orderId": oid, "subject": "الطلب وصل ناقص", "priority": "high"})
+check("customer opens ticket on own order", s in (200, 201) and tk.get("status") == "new" and tk.get("ticketNumber", "").startswith("TK-"), tk)
+tid = tk["id"]
+s, b = call("POST", f"/tickets/{tid}/assign", admin, {"assigneeId": admin_id})
+check("admin assigns ticket", s in (200, 201) and b.get("assigneeId") == admin_id and b.get("status") == "under_review", b)
+s, b = call("POST", f"/tickets/{tid}/internal-notes", admin, {"body": "SECRET-INTERNAL-NOTE-XYZ"})
+check("staff adds internal note", s in (200, 201), b)
+s, mine = call("GET", f"/tickets/{tid}", customer)
+check("customer ticket view hides internal note", s == 200 and "SECRET-INTERNAL-NOTE-XYZ" not in json.dumps(mine), mine)
+s, b = call("POST", f"/tickets/{tid}/replies", admin, {"body": "نراجع الطلب الآن"})
+check("staff reply sets firstResponseAt", s in (200, 201) and True, b)
+s, mine = call("GET", f"/tickets/{tid}", admin)
+check("firstResponseAt recorded on ticket", mine.get("firstResponseAt") is not None, mine.get("firstResponseAt"))
+s, b = call("PATCH", f"/tickets/{tid}/status", admin, {"status": "new"})
+check("invalid ticket transition new<-under_review rejected", s == 400, b)
+s, b = call("PATCH", f"/tickets/{tid}/status", admin, {"status": "resolved"})
+check("ticket resolved", s == 200 and b.get("status") == "resolved" and b.get("resolvedAt"), b)
+s, b = call("POST", f"/tickets/{tid}/reopen", customer)
+check("customer reopens resolved ticket", s in (200, 201) and b.get("status") == "in_progress", b)
+s, b = call("PATCH", f"/tickets/{tid}/status", admin, {"status": "closed"})
+check("ticket closed", s == 200 and b.get("status") == "closed" and b.get("closedAt"), b)
+s, b = call("POST", f"/tickets/{tid}/reopen", customer)
+check("closed ticket reopened within 7 days", s in (200, 201) and b.get("status") == "in_progress", b)
+s, kpi = call("GET", "/tickets/kpis", admin)
+check("ticket KPIs computed", s == 200 and kpi.get("total") >= 1 and kpi.get("avgFirstResponseMinutes") is not None, kpi)
+expect403("customer cannot assign ticket", "POST", f"/tickets/{tid}/assign", customer, {"assigneeId": admin_id})
+expect403("customer cannot read internal notes", "GET", f"/tickets/{tid}/internal-notes", customer)
+s, b = call("GET", "/admin/audit-log", admin)
+check("audit log records ticket assignment", s == 200 and any(x.get("action") == "ticket.assigned" for x in b), f"entries={len(b)}")
+
+# ===== VENDOR TEAM (§27.8) =====
+s, m = call("POST", f"/vendors/{rest['id']}/team", vendor, {"userId": staff_id, "role": "receptionist", "permissions": ["orders.view"]})
+check("vendor adds team member (own account, no password sharing)", s in (200, 201) and m.get("userId") == staff_id, m)
+mid = m["id"]
+s, b = call("POST", f"/vendors/{rest['id']}/team", vendor, {"userId": staff_id, "role": "staff"})
+check("duplicate team member -> 409", s == 409, b)
+expect403("customer cannot add vendor team member", "POST", f"/vendors/{rest['id']}/team", customer, {"userId": customer_id})
+s, team = call("GET", f"/vendors/{rest['id']}/team", vendor)
+check("vendor lists team", s == 200 and len(team) == 1, team)
+s, b = call("PATCH", f"/vendors/{rest['id']}/team/{mid}", vendor, {"status": "inactive"})
+check("vendor deactivates team member", s == 200 and b.get("status") == "inactive", b)
+s, b = call("DELETE", f"/vendors/{rest['id']}/team/{mid}", vendor)
+check("vendor removes team member", s == 200 and b.get("deleted") is True, b)
+
+# ===== INTERNAL COMPANY TASKS (§27.9) =====
+s, task = call("POST", "/tasks", admin, {"sourceType": "complaint", "sourceId": tid, "titleAr": "متابعة شكوى الطلب الناقص", "assigneeId": staff_id, "priority": "high", "dueDate": "2026-12-10"})
+check("admin creates task from complaint, assigned", s in (200, 201) and task.get("status") == "open" and task.get("assigneeId") == staff_id, task)
+task_id = task["id"]
+s, mine = call("GET", "/tasks", staff)
+check("assignee sees own task", s == 200 and any(t["id"] == task_id for t in mine), f"tasks={len(mine)}")
+s, b = call("PATCH", f"/tasks/{task_id}", staff, {"status": "in_progress"})
+check("assignee updates task status", s == 200 and b.get("status") == "in_progress", b)
+expect403("customer with no tasks cannot list tasks", "GET", "/tasks", customer)
+s, b = call("GET", "/admin/audit-log", admin)
+check("audit log records task assignment", s == 200 and any(x.get("action") == "task.assigned" for x in b), f"entries={len(b)}")
+
+# ===== OPERATIONS CENTER (§27.11) =====
+s, ops = call("GET", "/ops/center", admin)
+check("ops center aggregates", s == 200 and all(k in ops for k in ("lateOrders", "openIssues", "courierStatus", "bookingsNeedingIntervention")), ops.keys() if s == 200 else ops)
+check("ops center courier status counts", s == 200 and ops["courierStatus"]["total"] >= 1 and ops["courierStatus"]["available"] >= 1, ops.get("courierStatus"))
+expect403("customer cannot open ops center", "GET", "/ops/center", customer)
+
+# ===== ADS & SPONSORSHIP (§14) =====
+s, _adbase = call("GET", "/ads/report", admin)
+_adbase = _adbase if s == 200 else {"totalImpressions": 0, "totalClicks": 0, "revenueAds": 0}
+s, ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "عرض الأسبوع — مطعم الشيف", "price": 500, "targetZone": "ديرب نجم"})
+check("vendor requests ad (pending review)", s in (200, 201) and ad.get("status") == "pending", ad)
+ad_id = ad["id"]
+s, active = call("GET", "/ads/active")
+check("pending ad NOT served publicly", s == 200 and not any(a["id"] == ad_id for a in active), f"active={len(active)}")
+s, b = call("POST", f"/ads/{ad_id}/review", admin, {"status": "approved"})
+check("admin approves ad", s in (200, 201) and b.get("status") == "approved", b)
+s, active = call("GET", "/ads/active")
+check("approved ad served, marked sponsored", s == 200 and any(a["id"] == ad_id and a.get("sponsored") is True for a in active), f"active={len(active)}")
+s, b = call("POST", f"/ads/{ad_id}/impression")
+check("impression counted", s in (200, 201) and b.get("impressions") == 1, b)
+s, b = call("POST", f"/ads/{ad_id}/click")
+check("click counted", s in (200, 201) and b.get("clicks") == 1, b)
+s, rep = call("GET", "/ads/report", admin)
+check("ad report: impressions/clicks/revenue", s == 200 and rep.get("totalImpressions") == _adbase["totalImpressions"] + 1 and rep.get("totalClicks") == _adbase["totalClicks"] + 1 and float(rep.get("revenueAds")) == float(_adbase["revenueAds"]) + 500, rep)
+expect403("customer cannot request ad", "POST", "/ads", customer, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 1})
+
+# ===== UNIFIED «طلباتي وحجوزاتي» (§10) =====
+s, mine = call("GET", "/my-orders", customer)
+kinds = {(x.get("kind"), x.get("number")) for x in mine}
+check("my-orders merges orders + bookings", s == 200 and ("order", order["orderNumber"]) in kinds and ("booking", bk["bookingNumber"]) in kinds, f"items={len(mine)}")
+o_item = next(x for x in mine if x.get("kind") == "order" and x.get("id") == oid)
+check("my-orders order has timeline, fee, payment method", o_item.get("timeline") and float(o_item.get("deliveryFee")) == 15 and o_item.get("paymentMethod") == "vodafone_cash" and o_item.get("status") == "delivered", o_item)
+b_item = next(x for x in mine if x.get("kind") == "booking" and x.get("number") == bk["bookingNumber"])
+check("my-orders booking has date/time/amount", b_item.get("date") == FIELD_DATE and b_item.get("startTime") == "20:00" and float(b_item.get("amount")) == 400, b_item)
+
+# ===== IDEMPOTENCY: payment confirmation + refund =====
+def mk_order():
+    s, o = call("POST", "/orders", customer, {
+        "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+        "addressId": addr["id"], "deliveryType": "delivery",
+        "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+    })
+    assert s in (200, 201), f"mk_order -> {s} {o}"
+    return o
+
+o2 = mk_order()
+s, b = call("POST", f"/orders/{o2['id']}/confirm-payment", vendor, {"idempotencyKey": IDEM})
+check("confirm-payment with idempotency key", s in (200, 201) and b.get("status") == "confirmed", b)
+s, pool = call("GET", "/deliveries/pool", courier)
+n_before = len([d for d in pool if d["orderId"] == o2["id"]])
+s, b = call("POST", f"/orders/{o2['id']}/confirm-payment", vendor, {"idempotencyKey": IDEM})
+check("replay same key returns same order, no duplicate task", s in (200, 201) and b.get("status") == "confirmed", b)
+s, pool = call("GET", "/deliveries/pool", courier)
+check("exactly one delivery task after replay", len([d for d in pool if d["orderId"] == o2["id"]]) == n_before == 1, f"count={len([d for d in pool if d['orderId'] == o2['id']])}")
+o3 = mk_order()
+s, b = call("POST", f"/orders/{o3['id']}/confirm-payment", vendor, {"idempotencyKey": IDEM})
+check("same key on different order -> 409", s == 409, b)
+expect403("vendor cannot refund (refunds.execute is admin-only)", "POST", f"/orders/{o2['id']}/refund", vendor, {"reason": "x", "idempotencyKey": REF})
+s, b = call("POST", f"/orders/{o2['id']}/refund", admin, {"reason": "customer cancelled after payment", "idempotencyKey": REF})
+check("admin refunds paid order", s in (200, 201) and b.get("paymentStatus") == "refunded" and float(b.get("refundAmount")) == float(b.get("total")), b)
+s, b = call("POST", f"/orders/{o2['id']}/refund", admin, {"reason": "replay", "idempotencyKey": REF})
+check("refund replay same key -> same refunded order", s in (200, 201) and b.get("paymentStatus") == "refunded", b)
+s, b = call("GET", "/admin/audit-log", admin)
+check("audit log records refund", s == 200 and any(x.get("action") == "order.refunded" for x in b), f"entries={len(b)}")
+# cancel with reason recorded
+s, b = call("POST", f"/orders/{o3['id']}/cancel", customer, {"reason": "غيرت رأيي"})
+check("cancel stores reason", s in (200, 201) and b.get("status") == "cancelled" and b.get("cancelReason") == "غيرت رأيي", b)
+
+# ===== COURIER CONFLICT (§22 rule 2) =====
+o4 = mk_order(); o5 = mk_order()
+for o in (o4, o5):
+    s, b = call("POST", f"/orders/{o['id']}/confirm-payment", vendor)
+    assert s in (200, 201), f"confirm {o['id']} -> {s} {b}"
+s, pool = call("GET", "/deliveries/pool", courier)
+d4 = next(d for d in pool if d["orderId"] == o4["id"])
+d5 = next(d for d in pool if d["orderId"] == o5["id"])
+s, b = call("POST", f"/deliveries/{d4['id']}/accept", courier)
+check("courier accepts first task", s in (200, 201) and b.get("status") == "accepted", b)
+s, b = call("POST", f"/deliveries/{d5['id']}/accept", courier)
+check("busy courier cannot accept overlapping task -> 409", s == 409, b)
+for st in ("picked_up", "on_way", "delivered"):
+    s, b = call("PATCH", f"/deliveries/{d4['id']}/status", courier, {"status": st})
+    assert s == 200, f"deliver {st} -> {s} {b}"
+s, b = call("POST", f"/deliveries/{d5['id']}/accept", courier)
+check("courier free again accepts second task", s in (200, 201) and b.get("status") == "accepted", b)
+for st in ("picked_up", "on_way", "delivered"):
+    s, b = call("PATCH", f"/deliveries/{d5['id']}/status", courier, {"status": st})
+    assert s == 200, f"deliver {st} -> {s} {b}"
+
+# ===== DOUBLE-BOOKING: doctor slot =====
+s, b = call("POST", "/bookings", customer, {
+    "resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "10:00",
+    "paymentMethod": "instapay",
+})
+check("doctor slot double-booking -> 409", s == 409, b)
+
+# ===== DEPARTMENTS & EMPLOYEES (§4) =====
+s, dep = call("POST", "/admin/departments", admin, {"nameAr": "خدمة العملاء", "description": "دعم العملاء والشكاوى"})
+if s == 409:  # re-run: department already exists from the previous run
+    s, _deps = call("GET", "/admin/departments", admin)
+    dep = next(d for d in _deps if d.get("nameAr") == "خدمة العملاء")
+check("admin creates department", dep.get("nameAr") == "خدمة العملاء", dep)
+dep_id = dep["id"]
+s, b = call("POST", "/admin/departments", admin, {"nameAr": "خدمة العملاء"})
+check("duplicate department -> 409", s == 409, b)
+s, emp = call("POST", "/admin/employees", admin, {"userId": staff_id, "jobTitle": "موظف خدمة عملاء", "departmentId": dep_id, "hireDate": "2026-11-25"})
+if s == 409:  # re-run: record already exists from the previous run
+    s, _emps = call("GET", "/admin/employees", admin)
+    emp = next(e for e in _emps if e.get("userId") == staff_id)
+check("admin creates employee record", emp.get("jobTitle") == "موظف خدمة عملاء", emp)
+emp_id = emp["id"]
+s, b = call("POST", "/admin/employees", admin, {"userId": staff_id, "jobTitle": "x"})
+check("duplicate employee record -> 409", s == 409, b)
+s, emps = call("GET", "/admin/employees", admin)
+check("employee list shows user + department", s == 200 and any(e["id"] == emp_id and e.get("departmentName") == "خدمة العملاء" for e in emps), f"count={len(emps)}")
+s, act = call("GET", f"/admin/employees/{emp_id}/activity", admin)
+check("employee activity log has creation entry", s == 200 and any(a.get("action") == "employee.created" for a in act), act)
+s, b = call("PATCH", f"/admin/employees/{emp_id}", admin, {"managerId": emp_id})
+check("employee cannot be own manager -> 400", s == 400, b)
+s, b = call("PATCH", f"/admin/employees/{emp_id}", admin, {"accountStatus": "suspended"})
+check("admin suspends employee account", s == 200 and b.get("accountStatus") == "suspended", b)
+s, b = call("DELETE", f"/admin/departments/{dep_id}", admin)
+check("cannot delete department with employees -> 400", s == 400, b)
+expect403("customer cannot create department", "POST", "/admin/departments", customer, {"nameAr": "x"})
+s, b = call("POST", f"/admin/employees/{emp_id}/reset-password", admin, {"newPassword": "staff456"})
+check("admin resets employee password securely", s in (200, 201) and b.get("reset") is True, b)
+s, b = call("POST", "/auth/login", body={"phone": "01000000002", "password": "staff456"})
+check("employee logs in with new password", s in (200, 201) and b.get("token"), f"got {s}")
+
+# ===== WIRING (2026-11-27): email auth + activation, vendor terms, GPS gate,
+# paid ads, employee temp passwords, owner notifications =====
+# email register -> login blocked until activation -> verify -> login works
+s, reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي", "email": MAIL, "password": "secret123"})
+check("email register returns activation code, no token", s in (200, 201) and reg.get("code") and not reg.get("token"), reg)
+s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret123"})
+check("email login rejected before activation", s == 401, b)
+s, b = call("POST", "/auth/verify-email", body={"email": MAIL, "code": "000000"})
+check("wrong activation code rejected", s == 400, b)
+s, ver = call("POST", "/auth/verify-email", body={"email": MAIL, "code": reg["code"]})
+check("email verify activates + returns token", s in (200, 201) and ver.get("token"), ver)
+mail_token = ver["token"]
+s, me = call("GET", "/auth/me", mail_token)
+check("me shows email + verified flag", s == 200 and me.get("email") == MAIL and me.get("emailVerified") is True, me)
+s, b = call("POST", "/auth/change-password", mail_token, {"currentPassword": "secret123", "newPassword": "secret456"})
+check("self password change works", s in (200, 201) and b.get("changed") is True, b)
+s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret456"})
+check("login works with new password", s in (200, 201) and b.get("token"), b)
+
+# vendor join request -> admin bell -> approve -> owner sets terms (commission + sub)
+s, jv = call("POST", "/vendors", customer, {"nameAr": "مطعم اختبار الواجهة", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "paymentDetails": {"wallets": {"vodafone": "01009998877"}}})
+check("vendor join request created pending", s in (200, 201) and jv.get("status") == "pending", jv)
+jv_id = jv["id"]
+s, pend = call("GET", "/vendors?status=pending")
+check("pending queue lists the new request", s == 200 and any(v["id"] == jv_id for v in pend), len(pend))
+s, notes = call("GET", "/notifications", admin)
+check("admin bell has vendor-approval notification", s == 200 and any((n.get("data") or {}).get("actionKind") == "vendor_approval" for n in notes), len(notes))
+s, uc = call("GET", "/notifications/unread-count", admin)
+check("admin unread count > 0", s == 200 and uc.get("unread", 0) > 0, uc)
+s, pub = call("GET", f"/vendors/{jv_id}")
+check("public vendor read hides paymentDetails", s == 200 and "paymentDetails" not in pub, pub.get("paymentMethods"))
+s, own = call("GET", f"/vendors/{jv_id}", customer)
+check("owner vendor read shows payment details", s == 200 and (own.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", own)
+s, b = call("PATCH", f"/vendors/{jv_id}/status", admin, {"status": "approved"})
+check("admin approves vendor", s == 200 and b.get("status") == "approved", b)
+s, terms = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
+check("owner sets terms: commission 10 + 500 sub", s == 200 and float(terms["vendor"].get("commissionPercent")) == 10 and terms.get("subscription", {}).get("status") == "active", terms)
+s, audit = call("GET", "/admin/audit-log", admin)
+check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") == "vendor.approved" for a in audit) and any(a.get("action") == "vendor.terms_set" for a in audit), len(audit))
+
+# Phase 2 backend: approval promotes owner customer -> vendor; phone; ownerId filter; product delete
+s, me2 = call("GET", "/auth/me", customer)
+check("approval promotes join owner to vendor role", s == 200 and me2.get("role") == "vendor", me2)
+check("audit has user promotion row", s == 200 and any(a.get("action") == "user.promoted_to_vendor" for a in audit), len(audit))
+s, b = call("POST", "/vendors", customer, {"nameAr": "نشاط برقم خاطئ", "categoryId": cats[1]["id"], "phone": "12345"})
+check("vendor join with bad phone rejected", s == 400, b)
+s, jv2 = call("POST", "/vendors", customer, {"nameAr": "مخبز اختبار الهاتف", "categoryId": cats[1]["id"], "city": "ديرب نجم", "phone": "01012345678"})
+check("vendor join with valid phone stores it", s in (200, 201) and jv2.get("phone") == "01012345678", jv2)
+s, mine = call("GET", f"/vendors?ownerId={me2['id']}")
+check("ownerId filter lists my requests", s == 200 and any(v["id"] == jv_id for v in mine) and any(v["id"] == jv2["id"] for v in mine), len(mine))
+s, np = call("POST", f"/vendors/{jv_id}/products", customer, {"nameAr": "منتج اختبار الحذف", "categoryId": cats[1]["id"], "price": 42})
+check("promoted vendor adds product to own business", s in (200, 201) and np.get("nameAr") == "منتج اختبار الحذف", np)
+np_id = np["id"]
+s, b = call("PATCH", f"/products/{np_id}", customer, {"price": 50})
+check("promoted vendor edits own product", s == 200 and float(b.get("price")) == 50, b)
+s, b = call("DELETE", f"/products/{p1['id']}", customer)
+check("vendor cannot delete another vendor product", s == 403, b)
+s, b = call("DELETE", f"/products/{np_id}", customer)
+check("promoted vendor deletes own product", s == 200 and b.get("deleted") is True, b)
+s, b = call("GET", f"/products/{np_id}")
+check("deleted product is gone", s == 404, b)
+
+# courier GPS gate
+s, b = call("POST", "/couriers/register", customer, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"]})
+check("courier register without GPS ack rejected", s == 400, b)
+s, cour = call("POST", "/couriers/register", customer, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+if s == 400 and "already exists" in str(cour.get("message")):  # re-run: profile from previous run
+    s, cour = call("GET", "/couriers/me", customer)
+check("courier register with GPS ack -> pending", s in (200, 201) and cour.get("status") == "pending_approval" and cour.get("gpsAcknowledged") is True, cour)
+
+# paid ad: paid at creation, hidden until owner approval
+s, ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 500, "paidAmount": 500})
+check("ad created pending with payment recorded", s in (200, 201) and ad2.get("status") == "pending" and float(ad2.get("paidAmount")) == 500 and ad2.get("paidAt"), ad2)
+s, active = call("GET", "/ads/active")
+check("pending ad NOT in active ads", s == 200 and not any(a["id"] == ad2["id"] for a in active), len(active))
+s, b = call("POST", f"/ads/{ad2['id']}/review", admin, {"status": "approved"})
+check("owner approves ad", s in (200, 201) and b.get("status") == "approved", b)
+s, active = call("GET", "/ads/active")
+check("approved ad IS in active ads", s == 200 and any(a["id"] == ad2["id"] for a in active), len(active))
+
+# employee with-user: temp password once, forced change on first login
+s, emp2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار", "phone": EMP_PHONE, "jobTitle": "كاشير"})
+check("employee created with temp password once", s in (200, 201) and (emp2.get("tempPassword") or "").startswith("Diarb-Temp-"), emp2)
+emp2_id = emp2["employee"]["id"]
+temp2 = emp2["tempPassword"]
+s, pub_emps = call("GET", "/auth/employees")
+check("public employee list has the new name", s == 200 and any(e["id"] == emp2_id and "موظف اختبار" in e["fullName"] for e in pub_emps), len(pub_emps))
+s, elog = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": temp2})
+check("employee logs in with temp password, must change", s in (200, 201) and elog.get("token") and elog.get("mustChangePassword") is True, elog)
+s, b = call("POST", "/auth/change-password", elog["token"], {"currentPassword": temp2, "newPassword": "empnew123"})
+check("employee forced password change works", s in (200, 201) and b.get("changed") is True, b)
+s, elog2 = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": "empnew123"})
+check("employee logs in with new password, flag cleared", s in (200, 201) and elog2.get("token") and elog2.get("mustChangePassword") is False, elog2)
+s, b = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": temp2})
+check("old temp password rejected after change", s == 401, b)
+
+failed = [r for r in results if not r[1]]
+print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
+sys.exit(1 if failed else 0)

@@ -1,0 +1,383 @@
+// Catalog module: categories (18 sections), vendors (+ payment details),
+// products. Vendor payment details are NEVER returned in public reads —
+// only the list of available method names; the actual numbers are returned
+// only inside an order/booking payment context (see commerce.ts).
+import {
+  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
+  UseGuards, NotFoundException, ForbiddenException, BadRequestException,
+  ValidationPipe,
+} from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, Matches } from 'class-validator';
+import {
+  Category, Vendor, Product, User, Notification, AuditLog,
+  Subscription, SubscriptionPlan, availablePaymentMethods,
+} from '../entities';
+import type { PaymentDetails } from '../entities';
+import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '../common';
+import type { AuthedUser } from '../common';
+import { PermissionsGuard, RequirePermissions } from '../rbac';
+
+export class CategoryDto {
+  @IsString() nameAr!: string;
+  @IsOptional() @IsString() nameEn?: string;
+  @IsString() slug!: string;
+  @IsOptional() @IsString() icon?: string;
+  @IsOptional() @IsNumber() sortOrder?: number;
+}
+export class VendorDto {
+  @IsString() nameAr!: string;
+  @IsOptional() @IsString() nameEn?: string;
+  @IsString() categoryId!: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() hours?: string;
+  @IsOptional() @IsString() city?: string;
+  @IsOptional() @IsString() area?: string;
+  /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
+  @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'phone must be an Egyptian mobile (01 + 9 digits)' }) phone?: string;
+  @IsOptional() @IsNumber() lat?: number;
+  @IsOptional() @IsNumber() lng?: number;
+  @IsOptional() @IsObject() paymentDetails?: PaymentDetails;
+}
+/** Owner-only terms for a vendor (step 2 of the join approval):
+ *  commission % on online-buy sections + the monthly subscription.
+ *  The owner may pass a planId, or an amountMonthly (a plan with that
+ *  monthly price is found or created) — the app's panel sets an amount. */
+export class VendorTermsDto {
+  @IsOptional() @IsNumber() commissionPercent?: number;
+  @IsOptional() @IsString() planId?: string;
+  @IsOptional() @IsNumber() amountMonthly?: number;
+}
+export class PaymentDetailsDto {
+  @IsObject() paymentDetails!: PaymentDetails;
+}
+export class ProductDto {
+  @IsString() nameAr!: string;
+  @IsOptional() @IsString() description?: string;
+  @IsString() categoryId!: string;
+  @IsNumber() price!: number;
+  @IsOptional() @IsNumber() oldPrice?: number;
+  @IsOptional() @IsString() unit?: string;
+  @IsOptional() @IsNumber() stock?: number;
+  @IsOptional() @IsString() imageUrl?: string;
+  @IsOptional() @IsBoolean() isAvailable?: boolean;
+}
+
+function publicVendor(v: Vendor) {
+  const { paymentDetails: _pd, ...rest } = v as Vendor & { paymentDetails: PaymentDetails };
+  return { ...rest, paymentMethods: availablePaymentMethods(v.paymentDetails) };
+}
+
+@Injectable()
+export class CatalogService {
+  constructor(
+    @InjectRepository(Category) private cats: Repository<Category>,
+    @InjectRepository(Vendor) private vendors: Repository<Vendor>,
+    @InjectRepository(Product) private products: Repository<Product>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(Subscription) private subs: Repository<Subscription>,
+    @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
+  ) {}
+
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+  /** The owner's bell: every admin user is notified of join requests. */
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) await this.notify(a.id, type, titleAr, bodyAr, data);
+  }
+
+  // categories
+  listCategories() { return this.cats.find({ order: { sortOrder: 'ASC' } }); }
+  async createCategory(dto: CategoryDto) {
+    return this.cats.save(this.cats.create(dto));
+  }
+  async updateCategory(id: string, dto: Partial<CategoryDto>) {
+    const c = await this.cats.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Category not found');
+    Object.assign(c, dto); return this.cats.save(c);
+  }
+  async deleteCategory(id: string) {
+    const c = await this.cats.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Category not found');
+    await this.cats.remove(c); return { deleted: true };
+  }
+
+  // vendors
+  async createVendor(ownerId: string, dto: VendorDto) {
+    const v = this.vendors.create({ ...dto, ownerId, paymentDetails: dto.paymentDetails ?? {} });
+    const saved = await this.vendors.save(v);
+    // Owner must act: a join request lands in his bell with an action.
+    await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد: ${saved.nameAr}`, { vendorId: saved.id, actionKind: 'vendor_approval' });
+    return publicVendor(saved);
+  }
+  async listVendors(categoryId?: string, status?: string, ownerId?: string) {
+    const list = await this.vendors.find({
+      where: {
+        ...(categoryId ? { categoryId } : {}),
+        ...(status ? { status: status as Vendor['status'] } : {}),
+        ...(ownerId ? { ownerId } : {}),
+      },
+      order: { createdAt: 'DESC' },
+    });
+    return list.map(publicVendor);
+  }
+  async getVendor(id: string, requester?: AuthedUser) {
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    // Owner + admin see full payment details; everyone else sees method names only.
+    if (requester && (requester.id === v.ownerId || requester.role === 'admin')) return v;
+    return publicVendor(v);
+  }
+  /** Raw vendor row (with paymentDetails) for internal use — the
+   *  payment-methods endpoint must read the real details: getVendor()
+   *  without a requester returns the PUBLIC view, whose paymentDetails
+   *  are stripped, so availablePaymentMethods() saw nothing and every
+   *  vendor looked COD-only (found by Phase 3 wiring, 2026-11-27). */
+  async getVendorRaw(id: string) {
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    return v;
+  }
+  async updatePaymentDetails(vendorId: string, ownerId: string, dto: PaymentDetailsDto) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
+    v.paymentDetails = dto.paymentDetails;
+    return publicVendor(await this.vendors.save(v));
+  }
+  async setVendorStatus(id: string, status: Vendor['status'], adminId?: string) {
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    v.status = status;
+    const saved = await this.vendors.save(v);
+    // Approval promotes the owner from customer to vendor (so he gains
+    // products.create/update/delete + vendors.update_own for HIS business
+    // only — the service still checks ownerId on every write). Never
+    // demote an admin and never touch a user with a custom role.
+    if (status === 'approved') {
+      const owner = await this.users.findOne({ where: { id: v.ownerId } });
+      if (owner && owner.role === 'customer' && !owner.customRoleId) {
+        owner.role = 'vendor';
+        await this.users.save(owner);
+        await this.audit.save(this.audit.create({
+          actorId: adminId ?? undefined, action: 'user.promoted_to_vendor',
+          resourceType: 'user', resourceId: owner.id,
+          details: { vendorId: id, nameAr: v.nameAr },
+        }));
+      }
+    }
+    await this.audit.save(this.audit.create({
+      actorId: adminId ?? undefined, action: `vendor.${status}`, resourceType: 'vendor',
+      resourceId: id, details: { nameAr: v.nameAr },
+    }));
+    await this.notify(v.ownerId, 'vendor',
+      status === 'approved' ? 'تم قبول طلب انضمام نشاطك' : 'تحديث على طلب انضمام نشاطك',
+      status === 'approved'
+        ? `تمت الموافقة على نشاط «${v.nameAr}» — حدّد المالك شروط الاشتراك والعمولة`
+        : `حالة طلب انضمام نشاط «${v.nameAr}» أصبحت: ${status}`,
+      { vendorId: id, actionKind: 'vendor_approval' });
+    return publicVendor(saved);
+  }
+
+  /** Owner sets subscription + commission for a vendor (step 2 of approval).
+   *  Commission is owner-only (even 0% goes through the owner). A planId
+   *  subscribes the vendor to that plan; an amountMonthly finds or creates
+   *  a plan with that monthly price and subscribes the vendor to it. */
+  async setVendorTerms(id: string, dto: VendorTermsDto, admin: AuthedUser) {
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (dto.commissionPercent !== undefined) {
+      if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
+        throw new BadRequestException('Commission percent must be 0–100');
+      }
+      v.commissionPercent = dto.commissionPercent;
+    }
+    await this.vendors.save(v);
+    let sub: Subscription | null = null;
+    let plan: SubscriptionPlan | null = null;
+    if (dto.planId) {
+      plan = await this.plans.findOne({ where: { id: dto.planId } });
+      if (!plan) throw new NotFoundException('Plan not found');
+    } else if (dto.amountMonthly !== undefined) {
+      if (dto.amountMonthly < 0) throw new BadRequestException('Monthly amount must be >= 0');
+      plan = await this.plans.findOne({ where: { priceMonthly: dto.amountMonthly, isActive: true } });
+      if (!plan) {
+        plan = await this.plans.save(this.plans.create({
+          nameAr: `باقة ${dto.amountMonthly} جنيه`, priceMonthly: dto.amountMonthly,
+          features: { custom: true },
+        }));
+      }
+    }
+    if (plan) {
+      const now = new Date();
+      const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
+      sub = await this.subs.save(this.subs.create({
+        vendorId: v.id, planId: plan.id,
+        startsAt: now.toISOString().slice(0, 10),
+        endsAt: ends.toISOString().slice(0, 10),
+        status: 'active',
+      }));
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'vendor.terms_set', resourceType: 'vendor',
+      resourceId: id, details: {
+        commissionPercent: Number(v.commissionPercent),
+        planId: plan?.id ?? null, amountMonthly: plan ? Number(plan.priceMonthly) : null,
+      },
+    }));
+    await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
+      `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
+      { vendorId: id, actionKind: 'vendor_terms' });
+    return { vendor: publicVendor(v), subscription: sub, plan };
+  }
+
+  // products
+  async createProduct(vendorId: string, ownerId: string, dto: ProductDto) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
+    return this.products.save(this.products.create({ ...dto, vendorId }));
+  }
+  listVendorProducts(vendorId: string) {
+    return this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+  }
+  /** Public product catalog (optional vendor filter) — the app boots its
+   *  product lists from here instead of one request per vendor. */
+  listProducts(vendorId?: string) {
+    return this.products.find({
+      where: vendorId ? { vendorId } : {},
+      order: { createdAt: 'DESC' },
+    });
+  }
+  async getProduct(id: string) {
+    const p = await this.products.findOne({ where: { id } });
+    if (!p) throw new NotFoundException('Product not found');
+    return p;
+  }
+  async updateProduct(id: string, ownerId: string, dto: Partial<ProductDto>) {
+    const p = await this.products.findOne({ where: { id } });
+    if (!p) throw new NotFoundException('Product not found');
+    const v = await this.vendors.findOne({ where: { id: p.vendorId } });
+    if (!v || v.ownerId !== ownerId) throw new ForbiddenException('Not your product');
+    Object.assign(p, dto); return this.products.save(p);
+  }
+  async deleteProduct(id: string, ownerId: string) {
+    const p = await this.products.findOne({ where: { id } });
+    if (!p) throw new NotFoundException('Product not found');
+    const v = await this.vendors.findOne({ where: { id: p.vendorId } });
+    if (!v || v.ownerId !== ownerId) throw new ForbiddenException('Not your product');
+    await this.products.remove(p); return { deleted: true };
+  }
+  async comparePrices(nameAr: string) {
+    if (!nameAr) throw new BadRequestException('nameAr query is required');
+    const rows = await this.products
+      .createQueryBuilder('p')
+      .leftJoinAndSelect('p.vendor', 'v')
+      .where('p.nameAr ILIKE :n', { n: `%${nameAr}%` })
+      .andWhere('p.isAvailable = true')
+      .orderBy('p.price', 'ASC')
+      .getMany();
+    return rows.map((p) => ({
+      productId: p.id, nameAr: p.nameAr, price: Number(p.price),
+      vendorId: p.vendorId, vendorName: (p as Product & { vendor: Vendor }).vendor?.nameAr,
+    }));
+  }
+}
+
+@Controller('categories')
+export class CategoriesController {
+  constructor(private svc: CatalogService) {}
+  @Get() list() { return this.svc.listCategories(); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
+  @Post() create(@Body(new ValidationPipe({ whitelist: true })) dto: CategoryDto) {
+    return this.svc.createCategory(dto);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
+  @Patch(':id') update(@Param('id') id: string, @Body() dto: Partial<CategoryDto>) {
+    return this.svc.updateCategory(id, dto);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
+  @Delete(':id') remove(@Param('id') id: string) { return this.svc.deleteCategory(id); }
+}
+
+@Controller('vendors')
+export class VendorsController {
+  constructor(private svc: CatalogService) {}
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.create')
+  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: VendorDto) {
+    return this.svc.createVendor(u.id, dto);
+  }
+  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string) {
+    return this.svc.listVendors(categoryId, status, ownerId);
+  }
+  @UseGuards(OptionalJwtGuard)
+  @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
+    // Public read: payment details hidden (method names only) — except the
+    // owner and the admin, who get the full details.
+    return this.svc.getVendor(id, u);
+  }
+  @UseGuards(JwtAuthGuard)
+  @Get(':id/payment-methods') methods(@Param('id') id: string) {
+    return this.svc.getVendorRaw(id).then((v) => ({
+      vendorId: id,
+      paymentMethods: availablePaymentMethods((v as Vendor).paymentDetails),
+    }));
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.update_own')
+  @Patch(':id/payment-details')
+  updatePd(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: PaymentDetailsDto) {
+    return this.svc.updatePaymentDetails(id, u.id, dto);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
+  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('status') status: Vendor['status']) {
+    return this.svc.setVendorStatus(id, status, u.id);
+  }
+  /** Owner-only: subscription + commission terms (step 2 of join approval). */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Patch(':id/terms') setTerms(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: VendorTermsDto) {
+    return this.svc.setVendorTerms(id, dto, u);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.create')
+  @Post(':id/products') addProduct(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ProductDto) {
+    return this.svc.createProduct(id, u.id, dto);
+  }
+  @Get(':id/products') listProducts(@Param('id') id: string) {
+    return this.svc.listVendorProducts(id);
+  }
+}
+
+@Controller('products')
+export class ProductsController {
+  constructor(private svc: CatalogService) {}
+  @Get() list(@Query('vendorId') vendorId?: string) { return this.svc.listProducts(vendorId); }
+  @Get('compare') compare(@Query('nameAr') nameAr: string) { return this.svc.comparePrices(nameAr ?? ''); }
+  @Get(':id') get(@Param('id') id: string) { return this.svc.getProduct(id); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.update')
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<ProductDto>) {
+    return this.svc.updateProduct(id, u.id, dto);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteProduct(id, u.id);
+  }
+}
+
+@Module({
+  imports: [TypeOrmModule.forFeature([
+    Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
+  ])],
+  providers: [CatalogService],
+  controllers: [CategoriesController, VendorsController, ProductsController],
+  exports: [CatalogService],
+})
+export class CatalogModule {}

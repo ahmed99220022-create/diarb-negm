@@ -1,0 +1,391 @@
+// Seed data — DEMO ONLY, clearly labelled. Runs on first boot when the
+// users table is empty (see main.ts), or via `npm run seed`.
+// Demo accounts (phone / password):
+//   admin    01000000000 / (OWNER_PASSWORD env var when set, else admin123)
+//            username `admin` also works as the login identifier for this
+//            account; email ahmed99220022@gmail.com (email login works too)
+//   vendor   01000000001 / vendor123  (restaurant owner, approved, has payment details)
+//   staff    01000000002 / staff123   (vendor staff, LIMITED role: orders.view only)
+//   customer 01000000003 / cust123
+//   courier  01000000004 / cour123    (approved + available)
+//   demo owners 01000000010/11/12 / vendor123 (own the demo catalog businesses)
+// Delivery fees follow Ahmed's fixed schedule (city 15 / near villages 25 /
+// far villages 35 / hamlet 45 EGP) — see CITY_CONFIG in the frontend.
+import { DataSource } from 'typeorm';
+import * as bcrypt from 'bcrypt';
+import {
+  User, Category, Vendor, Product, BookableResource, Courier,
+  SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, ALL_ENTITIES,
+} from './entities';
+import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
+
+export const CATEGORIES_18: [string, string, string][] = [
+  ['sports', 'الملاعب والرياضة', 'Sports & Fields'],
+  ['restaurants', 'المطاعم والكافيهات', 'Restaurants & Cafes'],
+  ['fashion', 'الملابس والأزياء', 'Fashion'],
+  ['mobiles', 'الموبايلات والإلكترونيات', 'Mobiles & Electronics'],
+  ['doctors', 'الأطباء والعيادات', 'Doctors & Clinics'],
+  ['pharmacies', 'الصيدليات', 'Pharmacies'],
+  ['supermarkets', 'السوبر ماركت والمواد الغذائية', 'Supermarkets'],
+  ['real-estate', 'العقارات', 'Real Estate'],
+  ['cars', 'السيارات والمركبات', 'Cars & Vehicles'],
+  ['jobs', 'الوظائف والتوظيف', 'Jobs'],
+  ['education', 'التعليم', 'Education'],
+  ['home-services', 'الخدمات المنزلية', 'Home Services'],
+  ['events', 'المناسبات والأفراح', 'Events & Weddings'],
+  ['transport', 'النقل والتوصيل', 'Transport & Delivery'],
+  ['shops', 'المحلات والمولات', 'Shops & Malls'],
+  ['government', 'الخدمات الحكومية والمجتمعية', 'Government Directory'],
+  ['classifieds', 'الإعلانات المبوبة', 'Classifieds'],
+  ['news', 'الأخبار والفعاليات المحلية', 'Local News & Events'],
+];
+
+export async function seed(ds: DataSource) {
+  const users = ds.getRepository(User);
+  if (await users.count()) return { seeded: false, reason: 'users already exist' };
+
+  const hash = (p: string) => bcrypt.hash(p, 10);
+  const mkUser = async (phone: string, password: string, fullName: string, role: User['role'], email?: string) =>
+    users.save(users.create({
+      phone, passwordHash: await hash(password), fullName, role, city: 'ديرب نجم',
+      email: email ?? null, emailVerified: !!email,
+    }));
+
+  // Owner password: OWNER_PASSWORD env var when set (production/deployment),
+  // else the local-dev fallback admin123. Never commit a real password here.
+  const admin = await mkUser('01000000000', process.env.OWNER_PASSWORD || 'admin123', 'أحمد — مالك المنصة', 'admin', 'ahmed99220022@gmail.com');
+  const vendorOwner = await mkUser('01000000001', 'vendor123', 'صاحب مطعم الشيف', 'vendor');
+  const staffUser = await mkUser('01000000002', 'staff123', 'موظف استقبال المطعم', 'vendor');
+  const customer = await mkUser('01000000003', 'cust123', 'مستخدم تجريبي', 'customer');
+  const courierUser = await mkUser('01000000004', 'cour123', 'مسؤول توصيل تجريبي', 'courier');
+  const doctorOwner = await mkUser('01000000005', 'vendor123', 'د. أحمد — عيادة', 'vendor');
+  const fieldOwner = await mkUser('01000000006', 'vendor123', 'صاحب ملعب النجوم', 'vendor');
+  // Extra demo owners for the catalog businesses below.
+  const owner2 = await mkUser('01000000010', 'vendor123', 'صاحب نشاط تجريبي 2', 'vendor');
+  const owner3 = await mkUser('01000000011', 'vendor123', 'صاحب نشاط تجريبي 3', 'vendor');
+  const owner4 = await mkUser('01000000012', 'vendor123', 'صاحب نشاط تجريبي 4', 'vendor');
+
+  // Roles table (single source of truth). Base roles mirror BASE_ROLE_PERMISSIONS;
+  // staff role is LIMITED: view orders only — no payment confirmation, no revenue.
+  const roles = ds.getRepository(RoleEntity);
+  for (const [name, perms] of Object.entries(BASE_ROLE_PERMISSIONS)) {
+    await roles.save(roles.create({
+      name,
+      permissions: name === 'admin' ? ['*'] : [...perms, ...(name === 'vendor' ? [] : [])],
+      description: `Base role: ${name}`,
+    }));
+  }
+  await roles.save(roles.create({
+    name: 'vendor_receptionist',
+    permissions: ['orders.view', 'bookings.view', 'products.view', 'vendors.view', 'categories.view', 'notifications.view', 'deliveries.view'],
+    description: 'موظف استقبال: رؤية الطلبات والحجوزات فقط — بلا تأكيد دفع وبلا إيرادات',
+  }));
+  const staffRole = await roles.findOne({ where: { name: 'vendor_receptionist' } });
+
+  // Categories
+  const cats = ds.getRepository(Category);
+  const catBySlug = new Map<string, Category>();
+  for (let i = 0; i < CATEGORIES_18.length; i++) {
+    const [slug, nameAr, nameEn] = CATEGORIES_18[i];
+    const c = await cats.save(cats.create({ slug, nameAr, nameEn, sortOrder: i + 1 }));
+    catBySlug.set(slug, c);
+  }
+
+  // Demo catalog — the app's BIZ_SEED (frontend), reused as the DB seed so a
+  // fresh deploy shows the same businesses. [bizId, nameAr, frontendCat, area,
+  // rating, phone, hours, description]. b-sports1 is SKIPPED on purpose: the
+  // E2E vendor 'ملعب النجوم الخماسي' below already is that business (same
+  // name) and owns the field resource + its products. Seeded FIRST so the
+  // four E2E vendors below stay the newest (the E2E suite looks vendors up
+  // by name substring in createdAt-DESC order).
+  const CAT_MAP: Record<string, string> = {
+    sports: 'sports', food: 'restaurants', fashion: 'fashion', mobiles: 'mobiles',
+    doctors: 'doctors', pharmacy: 'pharmacies', grocery: 'supermarkets',
+    estate: 'real-estate', cars: 'cars', jobs: 'jobs', edu: 'education',
+    homesvc: 'home-services', events: 'events', transport: 'transport',
+    shops: 'shops', gov: 'government', classified: 'classifieds', news: 'news',
+  };
+  const OWNER_BY_CAT: Record<string, { id: string }> = {
+    sports: fieldOwner, food: vendorOwner, fashion: vendorOwner, mobiles: vendorOwner,
+    doctors: doctorOwner, pharmacy: doctorOwner, grocery: vendorOwner,
+    estate: owner2, cars: owner2, jobs: owner2, edu: owner2,
+    homesvc: owner3, events: owner3, transport: owner3,
+    shops: vendorOwner, gov: owner4, classified: owner4, news: owner4,
+  };
+  const BIZ_SEED: [string, string, string, string, number, string, string, string][] = [
+    ['b-sports2', 'أكاديمية المستقبل لكرة القدم', 'sports', 'طريق صفط زريق', 4.6, '0100 000 0102', '4 عصرًا — 10 مساءً', 'أكاديمية لتدريب الناشئين من 6 إلى 16 سنة مع مدربين معتمدين.'],
+    ['b-food1', 'مطعم دار الضيافة', 'food', 'وسط البلد — شارع النصر', 4.9, '0100 000 0201', '10 صباحًا — 12 منتصف الليل', 'مشويات وطواجن ومأكولات شرقية. هذا هو النشاط التجريبي الخاص بحساب «صاحب النشاط» في هذا النموذج.'],
+    ['b-food2', 'كافيه ليالي ديرب', 'food', 'شارع الجمهورية', 4.5, '0100 000 0202', '9 صباحًا — 1 صباحًا', 'قهوة مختصة ومشروبات وحلويات مع جلسات عائلية.'],
+    ['b-food3', 'مشويات الحاج محمود', 'food', 'المناحريت', 4.7, '0100 000 0203', '11 صباحًا — 11 مساءً', 'كباب وكفتة وريش على الفحم، لحوم بلدية يوميًا.'],
+    ['b-fash1', 'أزياء الأميرة', 'fashion', 'مول ديرب — الدور الثاني', 4.6, '0100 000 0301', '10 صباحًا — 10 مساءً', 'فساتين سهرة وعبايات وملابس محجبات بأحدث الموديلات.'],
+    ['b-fash2', 'النور للملابس الرجالي', 'fashion', 'شارع النصر', 4.4, '0100 000 0302', '10 صباحًا — 11 مساءً', 'بدل وقمصان وبناطيل رجالي، خامات قطنية مصرية.'],
+    ['b-mob1', 'فون ستور', 'mobiles', 'وسط البلد — شارع الجمهورية', 4.7, '0100 000 0401', '10 صباحًا — 11 مساءً', 'موبايلات جديدة ومستعملة بضمان، وإكسسوارات أصلية.'],
+    ['b-mob2', 'عالم الموبايلات والصيانة', 'mobiles', 'بهنيا', 4.3, '0100 000 0402', '10 صباحًا — 10 مساءً', 'صيانة فورية للشاشات والبطاريات مع ضمان على الإصلاح.'],
+    ['b-doc1', 'عيادة د. أحمد سامي — طب الأطفال', 'doctors', 'شارع النصر — برج الأطباء', 4.9, '0100 000 0501', '5 مساءً — 10 مساءً', 'استشاري طب الأطفال وحديثي الولادة. الحجز المسبق بالتليفون.'],
+    ['b-doc2', 'مركز النور الطبي', 'doctors', 'وسط البلد', 4.5, '0100 000 0502', '9 صباحًا — 11 مساءً', 'عيادات باطنة وأسنان وجلدية ومعمل تحاليل في مكان واحد.'],
+    ['b-pha1', 'صيدلية الشفاء', 'pharmacy', 'شارع الجمهورية', 4.8, '0100 000 0601', '24 ساعة', 'توصيل للمنازل داخل ديرب نجم، وقياس ضغط وسكر مجانًا.'],
+    ['b-pha2', 'صيدلية الحياة', 'pharmacy', 'صفط زريق', 4.6, '0100 000 0602', '8 صباحًا — 2 صباحًا', 'أدوية ومستحضرات تجميل ومنتجات أطفال.'],
+    ['b-gro1', 'سوبر ماركت الخير', 'grocery', 'وسط البلد — شارع النصر', 4.7, '0100 000 0701', '7 صباحًا — 1 صباحًا', 'بقالة وخضروات ولحوم مجمدة، وتوصيل مجاني داخل المدينة للطلبات فوق 200 ج.'],
+    ['b-gro2', 'خضار وفاكهة البلد', 'grocery', 'سوق ديرب نجم', 4.5, '0100 000 0702', '6 صباحًا — 10 مساءً', 'خضروات وفاكهة طازجة يوميًا من المزارع المحلية.'],
+    ['b-gro3', 'مخبز التنور البلدي', 'grocery', 'المناحريت', 4.8, '0100 000 0703', '5 صباحًا — 9 مساءً', 'عيش بلدي وفينو ومخبوزات بالسمن البلدي.'],
+    ['b-est1', 'مكتب النجم للعقارات', 'estate', 'شارع الجمهورية', 4.4, '0100 000 0801', '10 صباحًا — 9 مساءً', 'شقق وأراضٍ ومحلات للبيع والإيجار في ديرب نجم وقراها.'],
+    ['b-est2', 'عقارات المستقبل', 'estate', 'طحا المرج', 4.2, '0100 000 0802', '10 صباحًا — 9 مساءً', 'تسويق عقاري وتشطيبات، مع معاينة مجانية.'],
+    ['b-car1', 'معرض النور للسيارات', 'cars', 'طريق ديرب — الزقازيق', 4.5, '0100 000 0901', '10 صباحًا — 10 مساءً', 'سيارات جديدة ومستعملة مع إمكانية التقسيط عبر البنوك.'],
+    ['b-car2', 'مركز الأمان لصيانة السيارات', 'cars', 'العصايد', 4.6, '0100 000 0902', '9 صباحًا — 9 مساءً', 'ميكانيكا وكهرباء وعفشة، وكشف كمبيوتر.'],
+    ['b-job1', 'شركة النخبة للتوظيف', 'jobs', 'برج الأطباء — الدور الثالث', 4.1, '0100 000 1001', '9 صباحًا — 5 مساءً', 'فرص عمل داخل الشرقية والقاهرة للمؤهلات المختلفة.'],
+    ['b-job2', 'بوابة وظائف ديرب', 'jobs', 'أونلاين', 4.0, '0100 000 1002', 'على مدار الساعة', 'إعلانات وظائف محلية محدثة من أصحاب الأعمال في المدينة والقرى.'],
+    ['b-edu1', 'مركز التفوق التعليمي', 'edu', 'شارع النصر', 4.7, '0100 000 1101', '12 ظهرًا — 9 مساءً', 'دروس تقوية لجميع المراحل، ومجموعات صغيرة.'],
+    ['b-edu2', 'حضانة براعم المستقبل', 'edu', 'كفر الجنيدي', 4.8, '0100 000 1102', '7 صباحًا — 3 عصرًا', 'حضانة مرخصة بمنهج منتسوري وحديقة ألعاب آمنة.'],
+    ['b-hsv1', 'أبو يوسف — كهرباء وصيانة', 'homesvc', 'يغطي ديرب نجم وقراها', 4.9, '0100 000 1201', 'على مدار الساعة للطوارئ', 'تأسيس وتشطيب كهرباء وصيانة أجهزة، زيارة منزلية بنفس اليوم.'],
+    ['b-hsv2', 'شركة اللمسة للنظافة ونقل الأثاث', 'homesvc', 'وسط البلد', 4.4, '0100 000 1202', '8 صباحًا — 8 مساءً', 'تنظيف منازل وشقق ونقل أثاث بسيارات مجهزة.'],
+    ['b-evt1', 'قاعة ليالينا للأفراح', 'events', 'طريق صفط زريق', 4.8, '0100 000 1301', 'بالحجز المسبق', 'قاعة مكيفة تسع 500 فرد مع بوفيه مفتوح وديكور كامل.'],
+    ['b-evt2', 'استوديو النجم للتصوير', 'events', 'شارع الجمهورية', 4.6, '0100 000 1302', '10 صباحًا — 10 مساءً', 'تصوير أفراح ومناسبات وفيديو احترافي.'],
+    ['b-trn1', 'ديرب إكسبريس للتوصيل', 'transport', 'يغطي المدينة والقرى', 4.5, '0100 000 1401', '8 صباحًا — 12 منتصف الليل', 'توصيل طلبات وطرود داخل ديرب نجم وقراها.'],
+    ['b-trn2', 'النور لنقل الأثاث', 'transport', 'وسط البلد', 4.3, '0100 000 1402', '8 صباحًا — 8 مساءً', 'نقل أثاث داخل المحافظة بعمالة مدربة.'],
+    ['b-shp1', 'مول ديرب التجاري', 'shops', 'وسط البلد', 4.4, '0100 000 1501', '10 صباحًا — 11 مساءً', 'أكثر من 40 محلًا: ملابس وعطور وأجهزة كهربائية وهدايا.'],
+    ['b-shp2', 'العطور الملكية', 'shops', 'مول ديرب — الدور الأرضي', 4.7, '0100 000 1502', '10 صباحًا — 10 مساءً', 'عطور شرقية وفرنسية وتركيب عطور حسب الطلب.'],
+    ['b-gov1', 'مكتب بريد ديرب نجم', 'gov', 'وسط البلد', 4.0, '—', '8 صباحًا — 3 عصرًا', 'خدمات بريدية وحوالات وصرف معاشات. إدخال إرشادي ضمن الدليل المجتمعي.'],
+    ['b-gov2', 'الوحدة الصحية بصفط زريق', 'gov', 'صفط زريق', 4.1, '—', '8 صباحًا — 2 ظهرًا', 'رعاية أولية وتطعيمات ومتابعة حمل. إدخال إرشادي ضمن الدليل المجتمعي.'],
+    ['b-cls1', 'سوق ديرب المستعمل', 'classified', 'أونلاين', 4.2, '0100 000 1701', 'على مدار الساعة', 'بيع وشراء الأثاث والأجهزة المستعملة بين الأهالي.'],
+    ['b-cls2', 'إعلانات أهالي ديرب', 'classified', 'أونلاين', 4.0, '0100 000 1702', 'على مدار الساعة', 'إعلانات محلية: خدمات، مفقودات، ومنتجات منزلية.'],
+    ['b-nws1', 'أخبار ديرب نجم', 'news', 'أونلاين', 4.3, '—', 'على مدار الساعة', 'أخبار المدينة والقرى التابعة من مصادر معتمدة إداريًا قبل النشر.'],
+    ['b-nws2', 'فعاليات ومناسبات الشرقية', 'news', 'أونلاين', 4.2, '—', 'على مدار الساعة', 'فعاليات رياضية وثقافية ومبادرات مجتمعية في ديرب نجم والشرقية.'],
+  ];
+  const vendors = ds.getRepository(Vendor);
+  const vendorByBiz = new Map<string, Vendor>();
+  for (const [bizId, nameAr, fcat, area, rating, phone, hours, description] of BIZ_SEED) {
+    const slug = CAT_MAP[fcat];
+    const cleanPhone = phone.replace(/\s+/g, '');
+    const v = await vendors.save(vendors.create({
+      ownerId: OWNER_BY_CAT[fcat].id, nameAr,
+      categoryId: catBySlug.get(slug)!.id, city: 'ديرب نجم', area,
+      status: 'approved', description, hours,
+      phone: cleanPhone === '—' ? undefined : cleanPhone,
+      ratingAvg: rating, ratingCount: 0,
+      paymentDetails: cleanPhone === '—' ? {} : { wallets: { vodafone: cleanPhone } },
+    }));
+    vendorByBiz.set(bizId, v);
+  }
+
+  // Vendors (demo, with REAL-shaped payment details — demo numbers only).
+  // These four are the E2E suite's fixtures (names + payment details are
+  // asserted by test-e2e.py) — keep them exactly as they were.
+  const restaurant = await vendors.save(vendors.create({
+    ownerId: vendorOwner.id, nameAr: 'مطعم الشيف — ديرب نجم', categoryId: catBySlug.get('restaurants')!.id,
+    city: 'ديرب نجم', area: 'وسط البلد', status: 'approved',
+    paymentDetails: { bankAccount: 'EG001234567890123456789', wallets: { vodafone: '01001234567', etisalat: '01111234567' }, instapay: 'chef@instapay' },
+  }));
+  const pharmacy = await vendors.save(vendors.create({
+    ownerId: vendorOwner.id, nameAr: 'صيدلية النور', categoryId: catBySlug.get('pharmacies')!.id,
+    city: 'ديرب نجم', area: 'وسط البلد', status: 'approved',
+    paymentDetails: { wallets: { vodafone: '01007654321' }, instapay: 'nour-pharmacy@instapay' },
+  }));
+  const clinic = await vendors.save(vendors.create({
+    ownerId: doctorOwner.id, nameAr: 'عيادة د. أحمد — أطفال', categoryId: catBySlug.get('doctors')!.id,
+    city: 'ديرب نجم', area: 'حي السلام', status: 'approved',
+    paymentDetails: { wallets: { orange: '01223456789' }, instapay: 'dr-ahmed@instapay' },
+  }));
+  const field = await vendors.save(vendors.create({
+    ownerId: fieldOwner.id, nameAr: 'ملعب النجوم الخماسي', categoryId: catBySlug.get('sports')!.id,
+    city: 'ديرب نجم', area: 'أطراف المدينة', status: 'approved',
+    paymentDetails: { wallets: { vodafone: '01009876543' } },
+  }));
+
+  // Staff user is scoped to the restaurant with the limited role
+  staffUser.customRoleId = staffRole!.id;
+  staffUser.scopeVendorId = restaurant.id;
+  await users.save(staffUser);
+
+  // Products
+  const products = ds.getRepository(Product);
+  const p1 = await products.save(products.create({
+    vendorId: restaurant.id, categoryId: restaurant.categoryId, nameAr: 'وجبة فراخ مشوية',
+    description: 'فراخ مشوية + أرز + سلطة', price: 120, unit: 'piece', stock: 50,
+  }));
+  const p2 = await products.save(products.create({
+    vendorId: restaurant.id, categoryId: restaurant.categoryId, nameAr: 'بيتزا خضار كبيرة',
+    price: 150, unit: 'piece', stock: 30,
+  }));
+  await products.save(products.create({
+    vendorId: pharmacy.id, categoryId: pharmacy.categoryId, nameAr: 'فيتامين سي 1000',
+    price: 85, unit: 'piece', stock: 100,
+  }));
+
+  // Products — the app's PROD_SEED (frontend), with the verified photo URLs.
+  // [id, biz, nameAr, price, oldPrice|null, description, stock]
+  // p17/p18 (field-hour products) belong to the E2E field vendor, which IS
+  // b-sports1 ('ملعب النجوم الخماسي').
+  const U = 'https://images.unsplash.com/';
+  const PROD_IMG: Record<string, string> = {
+    p1: U + 'photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70',
+    p2: U + 'photo-1512058564366-18510be2db19?auto=format&fit=crop&w=640&q=70',
+    p3: U + 'photo-1547592180-85f173990554?auto=format&fit=crop&w=640&q=70',
+    p4: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c8/K%C3%BCnefe.jpg/500px-K%C3%BCnefe.jpg',
+    p5: U + 'photo-1600271886742-f049cd451bba?auto=format&fit=crop&w=640&q=70',
+    p6: U + 'photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=640&q=70',
+    p7: U + 'photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=640&q=70',
+    p8: U + 'photo-1586201375761-83865001e31c?auto=format&fit=crop&w=640&q=70',
+    p9: U + 'photo-1610725664285-7c57e6eeac3f?auto=format&fit=crop&w=640&q=70',
+    p10: U + 'photo-1592924357228-91a4daadcfea?auto=format&fit=crop&w=640&q=70',
+    p11: U + 'photo-1445205170230-053b83016050?auto=format&fit=crop&w=640&q=70',
+    p12: U + 'photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=640&q=70',
+    p13: U + 'photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=640&q=70',
+    p19: U + 'photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=640&q=70',
+    p21: U + 'photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70',
+    p22: U + 'photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70',
+    p14: U + 'photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=640&q=70',
+    p20: U + 'photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=640&q=70',
+    p15: U + 'photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70',
+    p16: U + 'photo-1556228720-195a672e8a03?auto=format&fit=crop&w=640&q=70',
+    p17: U + 'photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
+    p18: U + 'photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=640&q=70',
+  };
+  const PROD_SEED: [string, string, string, number, number | null, string, number][] = [
+    ['p1', 'b-food1', 'مشويات مشكلة (1 كجم)', 250, 300, 'كباب وكفتة وريش على الفحم مع أرز بسمتي وسلطات.', 12],
+    ['p2', 'b-food1', 'كبسة فراخ', 120, null, 'فرخة كاملة على أرز كبسة بالمكسرات.', 20],
+    ['p3', 'b-food1', 'طاجن لحمة بالبصل', 180, null, 'لحم بلدي مطهو ببطء في طاجن فخاري.', 8],
+    ['p4', 'b-food1', 'كنافة نابلسية', 60, 75, 'كنافة بالجبن العكاوي وقطر خفيف.', 15],
+    ['p5', 'b-food1', 'عصير مانجو طبيعي', 30, null, 'مانجو زبدة طازجة بدون إضافات.', 30],
+    ['p6', 'b-food1', 'سلطة خضراء مشكلة', 25, null, 'خضروات طازجة مع زيت زيتون وليمون.', 25],
+    ['p7', 'b-gro1', 'زيت عباد الشمس 1 لتر', 95, 115, 'زيت نقي للطهي والقلي.', 40],
+    ['p8', 'b-gro1', 'أرز مصري 5 كجم', 185, null, 'أرز أبيض فاخر حبة قصيرة.', 22],
+    ['p9', 'b-gro1', 'سكر أبيض 1 كجم', 32, null, 'سكر ناعم معبأ.', 60],
+    ['p10', 'b-gro2', 'طماطم بلدي (1 كجم)', 18, null, 'طماطم طازجة من مزارع ديرب.', 50],
+    ['p11', 'b-fash1', 'فستان سهرة', 850, 1100, 'فستان سهرة بقصّة عصرية، مقاسات 38–46.', 5],
+    ['p12', 'b-fash1', 'عباية خليجية', 620, null, 'عباية سوداء بتطريز ذهبي هادئ.', 7],
+    ['p13', 'b-mob1', 'سماعات بلوتوث لاسلكية', 450, 550, 'عزل ضوضاء وبطارية 30 ساعة.', 14],
+    ['p19', 'b-mob2', 'سماعات بلوتوث لاسلكية', 420, 520, 'نفس الموديل التجريبي — عزل ضوضاء وبطارية 30 ساعة.', 9],
+    ['p21', 'b-mob1', 'هاتف سمارت X5 — 128 جيجا', 8500, null, 'شاشة 6.5 بوصة، رام 8 جيجا، ضمان سنة (موديل تجريبي للمقارنة).', 6],
+    ['p22', 'b-mob2', 'هاتف سمارت X5 — 128 جيجا', 8299, null, 'نفس الموديل التجريبي — شاشة 6.5 بوصة، رام 8 جيجا، ضمان سنة.', 4],
+    ['p20', 'b-mob2', 'شاحن سريع 25 واط', 265, null, 'شاحن سريع بضمان 6 أشهر (للتجربة والمقارنة).', 21],
+    ['p14', 'b-mob1', 'شاحن سريع 25 واط', 240, null, 'شاحن أصلي بضمان سنة.', 35],
+    ['p15', 'b-pha1', 'فيتامين سي 1000 (20 قرص فوار)', 145, null, 'مكمل غذائي لدعم المناعة.', 28],
+    ['p16', 'b-pha1', 'كريم مرطب طبي 100 مل', 95, null, 'ترطيب عميق للبشرة الجافة.', 19],
+    ['p17', 'b-sports1', 'حجز ملعب خماسي — ساعة', 150, null, 'حجز ساعة في الفترة النهارية.', 10],
+    ['p18', 'b-sports1', 'حجز ملعب خماسي — ساعة ليلية', 200, null, 'حجز ساعة مع إضاءة ليلية كاملة.', 10],
+  ];
+  for (const [pid, bizId, nameAr, price, oldPrice, description, stock] of PROD_SEED) {
+    const v = bizId === 'b-sports1' ? field : vendorByBiz.get(bizId)!;
+    await products.save(products.create({
+      vendorId: v.id, categoryId: v.categoryId, nameAr, description,
+      price, oldPrice: oldPrice ?? null, unit: 'piece', stock,
+      imageUrl: PROD_IMG[pid],
+    }));
+  }
+
+  // Bookable resources: field, restaurant table (50 EGP deposit), doctor
+  const resources = ds.getRepository(BookableResource);
+  await resources.save(resources.create({
+    vendorId: field.id, categoryId: field.categoryId, type: 'field',
+    nameAr: 'ملعب النجوم الخماسي', pricePerUnit: 200,
+    workingHours: { from: '08:00', to: '23:00', slotMinutes: 60 },
+  }));
+  await resources.save(resources.create({
+    vendorId: restaurant.id, categoryId: restaurant.categoryId, type: 'table',
+    nameAr: 'طاولة عائلية — مطعم الشيف', pricePerUnit: 0, depositAmount: 50,
+    depositRefundPolicy: 'يُخصم من الفاتورة عند الحضور؛ يُسترد عند الإلغاء قبل 24 ساعة؛ لا يُسترد عند عدم الحضور',
+    workingHours: { from: '10:00', to: '23:00', slotMinutes: 60 },
+  }));
+  await resources.save(resources.create({
+    vendorId: clinic.id, categoryId: clinic.categoryId, type: 'doctor',
+    nameAr: 'د. أحمد — أطفال', pricePerUnit: 150,
+    workingHours: { from: '09:00', to: '17:00', slotMinutes: 30 },
+  }));
+
+  // Extra bookable resources for the demo catalog businesses. Hours/prices
+  // match the three above on purpose (the E2E suite takes resources[0] by
+  // type, so any doctor here must keep 09:00–17:00 / 150 EGP).
+  for (const bizId of ['b-food1', 'b-food2', 'b-food3']) {
+    const v = vendorByBiz.get(bizId)!;
+    await resources.save(resources.create({
+      vendorId: v.id, categoryId: v.categoryId, type: 'table',
+      nameAr: `طاولة — ${v.nameAr}`, pricePerUnit: 0, depositAmount: 50,
+      depositRefundPolicy: 'يُخصم من الفاتورة عند الحضور؛ يُسترد عند الإلغاء قبل 24 ساعة؛ لا يُسترد عند عدم الحضور',
+      workingHours: { from: '10:00', to: '23:00', slotMinutes: 60 },
+    }));
+  }
+  for (const bizId of ['b-doc1', 'b-doc2']) {
+    const v = vendorByBiz.get(bizId)!;
+    await resources.save(resources.create({
+      vendorId: v.id, categoryId: v.categoryId, type: 'doctor',
+      nameAr: v.nameAr, pricePerUnit: 150,
+      workingHours: { from: '09:00', to: '17:00', slotMinutes: 30 },
+    }));
+  }
+  // Events hall: the occasion books as ONE unit at the 3000 EGP deposit.
+  const hallVendor = vendorByBiz.get('b-evt1')!;
+  await resources.save(resources.create({
+    vendorId: hallVendor.id, categoryId: hallVendor.categoryId, type: 'hall',
+    nameAr: 'قاعة ليالينا للأفراح', pricePerUnit: 3000,
+    depositAmount: 3000,
+    depositRefundPolicy: 'عربون حجز القاعة 3000 جنيه — يُخصم من إجمالي الحجز',
+    workingHours: { from: '08:00', to: '23:00', slotMinutes: 60 },
+  }));
+
+  // Courier (approved + available)
+  const couriers = ds.getRepository(Courier);
+  await couriers.save(couriers.create({
+    userId: courierUser.id, vehicleType: 'motorcycle', licenseNo: 'DEMO-123',
+    coverageAreas: ['ديرب نجم', 'قرية بهنيا', 'عزبة النور'], status: 'approved', availability: 'available',
+  }));
+
+  // Subscription plans (tiers by category)
+  const plans = ds.getRepository(SubscriptionPlan);
+  await plans.save(plans.create({ nameAr: 'باقة مطعم', priceMonthly: 300, features: { category: 'restaurants' } }));
+  await plans.save(plans.create({ nameAr: 'باقة محل', priceMonthly: 200, features: { category: 'shops' } }));
+  await plans.save(plans.create({ nameAr: 'باقة عيادة', priceMonthly: 250, features: { category: 'doctors' } }));
+
+  // Fixed delivery fees per place (admin-configurable) — Ahmed's schedule:
+  // city 15 / near villages 25 / far villages 35 / hamlet 45 EGP.
+  // Place names match the frontend CITY_CONFIG zone names; the 'ديرب نجم'
+  // row covers orders that send the city name itself as the place.
+  const fees = ds.getRepository(DeliveryFee);
+  await fees.save(fees.create({ placeName: 'داخل مدينة ديرب نجم', placeType: 'center', fee: 15 }));
+  await fees.save(fees.create({ placeName: 'ديرب نجم', placeType: 'center', fee: 15 }));
+  await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'village', fee: 25 }));
+  await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'village', fee: 35 }));
+  await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', fee: 45 }));
+
+  // App config
+  const cfg = ds.getRepository(AppConfig);
+  await cfg.save(cfg.create({ key: 'default_delivery_fee', value: { fee: 15 }, description: 'Default delivery fee when place has no fixed fee (city rate)' }));
+  await cfg.save(cfg.create({ key: 'table_deposit', value: { amount: 50 }, description: 'Default restaurant table deposit (EGP)' }));
+  await cfg.save(cfg.create({ key: 'fawry', value: { active: false, note: 'Fawry merchant account not activated yet — see README' }, description: 'Fawry integration status' }));
+  // Points & rewards (Ahmed 2026-11-25 20:16): HIDDEN entirely — no loyalty
+  // endpoints exist in this API at all. Owner-only flag; Ahmed can later
+  // choose whom to show it to and what rewards exist.
+  await cfg.save(cfg.create({ key: 'loyalty', value: { visible: false, note: 'Points & rewards hidden by owner decision 2026-11-25' }, description: 'Loyalty visibility — owner control only' }));
+
+  return {
+    seeded: true,
+    adminPhone: admin.phone, adminEmail: admin.email,
+    vendorPhone: vendorOwner.phone,
+    staffPhone: staffUser.phone, customerPhone: customer.phone,
+    courierPhone: courierUser.phone,
+    restaurantId: restaurant.id, pharmacyId: pharmacy.id,
+    productIds: [p1.id, p2.id],
+    demoVendors: BIZ_SEED.length + 4, demoProducts: PROD_SEED.length + 3,
+  };
+}
+
+/** Owner-password upsert (Ahmed 2026-11-27): when the OWNER_PASSWORD env var
+ *  is set, (re)apply it — bcrypt-hashed — to the EXISTING owner account
+ *  (email ahmed99220022@gmail.com, role admin) on every boot, WITHOUT a DB
+ *  reset. seed() above only runs on an empty users table, so it cannot do
+ *  this by itself. When the env var is absent this is a no-op (the local-dev
+ *  fallback admin123 from seed() stays in force). The plaintext value is
+ *  never stored anywhere — only its bcrypt hash reaches the database. */
+export async function applyOwnerPassword(ds: DataSource) {
+  const pw = process.env.OWNER_PASSWORD;
+  if (!pw) return { applied: false, reason: 'OWNER_PASSWORD not set' };
+  const users = ds.getRepository(User);
+  const owner = await users.findOne({ where: { email: 'ahmed99220022@gmail.com' } })
+    ?? await users.findOne({ where: { role: 'admin' } });
+  if (!owner) return { applied: false, reason: 'owner account not found' };
+  owner.passwordHash = await bcrypt.hash(pw, 10);
+  owner.mustChangePassword = false;
+  await users.save(owner);
+  return { applied: true, ownerId: owner.id };
+}
+
+export { ALL_ENTITIES, ADMIN_PERMISSIONS };

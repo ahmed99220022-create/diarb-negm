@@ -1,0 +1,658 @@
+// Diarb Negm backend — entities (TypeORM + PostgreSQL)
+// Design follows diarb-negm-phase1-analysis.md §4 (table names kept close to the
+// analysis where practical). Money is stored as integer piasters? No — as numeric
+// EGP with 2 decimals (type 'decimal'), matching the spec currency EGP.
+import {
+  Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn,
+  Index, ManyToOne, OneToMany, JoinColumn,
+} from 'typeorm';
+
+export type Role = 'customer' | 'vendor' | 'courier' | 'admin';
+export type UserStatus = 'active' | 'blocked' | 'suspended';
+export type PaymentMethod =
+  | 'vodafone_cash' | 'etisalat_cash' | 'orange_cash'
+  | 'instapay' | 'bank_transfer'
+  | 'visa' | 'mastercard' | 'fawry'
+  | 'cash_on_delivery' | 'cash_on_site';
+export type OrderStatus =
+  | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
+  | 'on_way' | 'delivered' | 'cancelled';
+export type PaymentStatus =
+  | 'awaiting_payment_confirmation' | 'paid' | 'pending_cod' | 'refunded';
+export type BookingStatus =
+  | 'awaiting_payment_confirmation' | 'confirmed' | 'cancelled'
+  | 'completed' | 'no_show';
+export type DeliveryStatus =
+  | 'pending' | 'accepted' | 'picked_up' | 'on_way' | 'delivered' | 'cancelled';
+export type VendorStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
+export type CourierStatus = 'pending_approval' | 'approved' | 'rejected' | 'suspended';
+export type SubscriptionStatus = 'active' | 'grace' | 'past_due' | 'suspended';
+export type BadgeStatus = 'unverified' | 'docs_pending' | 'verified' | 'trusted' | 'premium_partner';
+export type TicketType = 'order_issue' | 'booking_issue' | 'payment' | 'delivery' | 'account' | 'other';
+export type TicketStatus = 'new' | 'under_review' | 'in_progress' | 'waiting_customer' | 'resolved' | 'closed';
+export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
+export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelled';
+export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
+export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped';
+export type AdPackage = 'weekly' | 'monthly';
+export type EmployeeAccountStatus = 'active' | 'suspended' | 'terminated';
+
+/** Vendor direct-payment details (Ahmed 2026-11-25 20:07).
+ *  The vendor registers ONLY the methods he actually has. Money goes
+ *  DIRECTLY to the vendor — the platform never holds customer money. */
+export interface PaymentDetails {
+  bankAccount?: string;
+  wallets?: { vodafone?: string; etisalat?: string; orange?: string };
+  instapay?: string;
+}
+
+/** The ONLY direct-payment methods (customer transfers from his own app). */
+export const DIRECT_PAYMENT_METHODS: PaymentMethod[] = [
+  'vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer',
+];
+
+/** Return ONLY the vendor payment detail for the chosen method — never the whole object. */
+export function paymentDetailForMethod(
+  method: PaymentMethod,
+  d: PaymentDetails | null | undefined,
+): { method: PaymentMethod; label: string; value: string } | null {
+  if (!d) return null;
+  switch (method) {
+    case 'vodafone_cash': return d.wallets?.vodafone ? { method, label: 'Vodafone Cash', value: d.wallets.vodafone } : null;
+    case 'etisalat_cash': return d.wallets?.etisalat ? { method, label: 'Etisalat Cash', value: d.wallets.etisalat } : null;
+    case 'orange_cash': return d.wallets?.orange ? { method, label: 'Orange Cash', value: d.wallets.orange } : null;
+    case 'instapay': return d.instapay ? { method, label: 'InstaPay', value: d.instapay } : null;
+    case 'bank_transfer': return d.bankAccount ? { method, label: 'Bank account', value: d.bankAccount } : null;
+    default: return null;
+  }
+}
+
+export function availablePaymentMethods(d: PaymentDetails | null | undefined): PaymentMethod[] {
+  const out: PaymentMethod[] = ['cash_on_delivery'];
+  if (!d) return out;
+  if (d.wallets?.vodafone) out.push('vodafone_cash');
+  if (d.wallets?.etisalat) out.push('etisalat_cash');
+  if (d.wallets?.orange) out.push('orange_cash');
+  if (d.instapay) out.push('instapay');
+  if (d.bankAccount) out.push('bank_transfer');
+  return out;
+}
+
+@Entity('users')
+@Index(['phone'], { unique: true })
+export class User {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Phone is the login identity for the phone path. NULL for email-only
+   *  accounts (registered by name + email, the app's signup form). */
+  @Column({ type: 'varchar', nullable: true }) phone?: string | null;
+  @Column() passwordHash!: string;
+  @Column() fullName!: string;
+  @Column({ type: 'varchar', default: 'customer' }) role!: Role;
+  @Column({ type: 'varchar', default: 'active' }) status!: UserStatus;
+  /** True once the user completed the 6-digit email activation code flow
+   *  (POST /auth/verify-email). Email login is rejected until then. */
+  @Column({ default: false }) emailVerified!: boolean;
+  /** True while a temporary password (employee temp password or an admin
+   *  reset) is in force — the user MUST change it on next login. */
+  @Column({ default: false }) mustChangePassword!: boolean;
+  /** Custom staff role (e.g. vendor receptionist with limited permissions).
+   *  When set, the user's effective permissions come from this role instead
+   *  of the base role — Ahmed manages these roles from the admin panel. */
+  @Column({ type: 'varchar', nullable: true }) customRoleId?: string | null;
+  /** Vendor this staff user is scoped to (null = no vendor scope). */
+  @Column({ type: 'varchar', nullable: true }) scopeVendorId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) email?: string | null;
+  @Column({ nullable: true }) city?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+  @OneToMany(() => Address, (a) => a.user) addresses!: Address[];
+  @OneToMany(() => Vendor, (v) => v.owner) vendors!: Vendor[];
+}
+
+@Entity('otp_codes')
+export class OtpCode {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Phone path (login OTP) — null for email codes. */
+  @Column({ type: 'varchar', nullable: true }) phone?: string | null;
+  /** Email path (registration activation code) — null for phone codes. */
+  @Column({ type: 'varchar', nullable: true }) email?: string | null;
+  @Column() codeHash!: string;
+  @Column() purpose!: string; // 'login' | 'activation'
+  @Column() expiresAt!: Date;
+  @Column({ default: 0 }) attempts!: number;
+  @Column({ nullable: true }) usedAt?: Date;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+@Entity('categories')
+@Index(['slug'], { unique: true })
+export class Category {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() nameAr!: string;
+  @Column({ nullable: true }) nameEn?: string;
+  @Column() slug!: string;
+  @Column({ nullable: true }) icon?: string;
+  @Column({ nullable: true }) parentId?: string;
+  @Column({ default: 0 }) sortOrder!: number;
+  @Column({ default: true }) isActive!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('vendors')
+export class Vendor {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @ManyToOne(() => User, (u) => u.vendors) @JoinColumn({ name: 'ownerId' }) owner!: User;
+  @Column() ownerId!: string;
+  @Column() nameAr!: string;
+  @Column({ nullable: true }) nameEn?: string;
+  @Column() categoryId!: string;
+  /** Short description shown on the business page (from the app's demo catalog). */
+  @Column({ nullable: true }) description?: string;
+  /** Working hours as shown on the business page, e.g. '10 صباحًا — 10 مساءً'. */
+  @Column({ nullable: true }) hours?: string;
+  @Column({ nullable: true }) city?: string;
+  @Column({ nullable: true }) area?: string;
+  /** Business contact mobile (mandatory at join-request time: 01 + 9 digits).
+   *  Shown on the business page; also the number Ahmed is notified about on
+   *  ad views / contact taps. Stored separately from paymentDetails. */
+  @Column({ type: 'varchar', nullable: true }) phone?: string | null;
+  @Column({ type: 'varchar', default: 'pending' }) status!: VendorStatus;
+  /** Owner-set commission % on online-buy sections (Ahmed 2026-11-26:
+   *  fixed at 10%, adjustable any time, owner-only). 0 = no commission. */
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  /** Real coordinates, collected later at REAL vendor registration.
+   *  Ahmed 2026-11-25 21:50 («مش هادخل بطاقات خالص»): Google Maps is
+   *  REJECTED entirely — no Maps key field/setting anywhere in this backend
+   *  or API. Geography stays PostGIS-only (no external key); the frontend
+   *  draws its own map from the city-centre coordinates, no external library. */
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lat?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?: number | null;
+  @Column({ type: 'jsonb', default: {} }) paymentDetails!: PaymentDetails;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
+  @Column({ default: 0 }) ratingCount!: number;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+  @OneToMany(() => Product, (p) => p.vendor) products!: Product[];
+}
+
+@Entity('products')
+export class Product {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @ManyToOne(() => Vendor, (v) => v.products) @JoinColumn({ name: 'vendorId' }) vendor!: Vendor;
+  @Column() vendorId!: string;
+  @Column() categoryId!: string;
+  @Column() nameAr!: string;
+  @Column({ nullable: true }) description?: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
+  /** Price before discount (shown struck through on the product card). */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) oldPrice?: number | null;
+  @Column({ nullable: true }) imageUrl?: string;
+  @Column({ default: 'piece' }) unit!: string;
+  @Column({ default: 0 }) stock!: number;
+  @Column({ default: true }) isAvailable!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('addresses')
+export class Address {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @ManyToOne(() => User, (u) => u.addresses) @JoinColumn({ name: 'userId' }) user!: User;
+  @Column() userId!: string;
+  @Column({ default: 'البيت' }) label!: string;
+  @Column({ nullable: true }) governorate?: string;
+  @Column({ nullable: true }) city?: string;
+  @Column({ nullable: true }) area?: string;
+  @Column() street!: string;
+  @Column({ nullable: true }) building?: string;
+  @Column({ nullable: true }) floor?: string;
+  @Column({ nullable: true }) apartment?: string;
+  @Column({ nullable: true }) phone?: string;
+  @Column({ default: false }) isDefault!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('orders')
+@Index(['orderNumber'], { unique: true })
+export class Order {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() orderNumber!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  @Column({ nullable: true }) addressId?: string;
+  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: OrderStatus;
+  @Column({ type: 'varchar', default: 'delivery' }) deliveryType!: string;
+  @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
+  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
+  /** Snapshot of ONLY the chosen method's vendor payment detail (audit + re-display). */
+  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) deliveryFee!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
+  @Column({ nullable: true }) notes?: string;
+  @Column({ nullable: true }) place?: string;
+  /** Cancellation / refund detail (unified «طلباتي وحجوزاتي» view). */
+  @Column({ nullable: true }) cancelReason?: string;
+  @Column({ nullable: true }) cancelledAt?: Date;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) refundAmount?: number | null;
+  @Column({ nullable: true }) refundReason?: string;
+  @Column({ nullable: true }) refundedAt?: Date;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+  @OneToMany(() => OrderItem, (i) => i.order, { cascade: true }) items!: OrderItem[];
+  @OneToMany(() => OrderStatusHistory, (h) => h.order, { cascade: true }) history!: OrderStatusHistory[];
+}
+
+@Entity('order_items')
+export class OrderItem {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @ManyToOne(() => Order, (o) => o.items) @JoinColumn({ name: 'orderId' }) order!: Order;
+  @Column() orderId!: string;
+  @Column() productId!: string;
+  @Column() nameSnapshot!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) priceSnapshot!: number;
+  @Column() quantity!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) total!: number;
+}
+
+@Entity('order_status_history')
+export class OrderStatusHistory {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @ManyToOne(() => Order, (o) => o.history) @JoinColumn({ name: 'orderId' }) order!: Order;
+  @Column() orderId!: string;
+  @Column() status!: string;
+  @Column({ nullable: true }) changedBy?: string;
+  @Column({ nullable: true }) note?: string;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+@Entity('bookable_resources')
+export class BookableResource {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() categoryId!: string;
+  @Column({ type: 'varchar' }) type!: string; // field | table | doctor | hall | lesson
+  @Column() nameAr!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) pricePerUnit!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositAmount!: number;
+  @Column({ nullable: true }) depositRefundPolicy?: string;
+  /** Doctor/field working hours: { from: "09:00", to: "17:00", slotMinutes: 30 } */
+  @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string; slotMinutes: number } | null;
+  @Column({ default: true }) isActive!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('bookings')
+@Index(['bookingNumber'], { unique: true })
+// DB-level double-booking guard (phase-1 §4.6): one confirmed/awaiting booking
+// per resource+date+start_time. Cancelled/completed bookings do not block.
+@Index(['resourceId', 'date', 'startTime'], {
+  unique: true,
+  where: `"status" IN ('confirmed','awaiting_payment_confirmation')`,
+})
+export class Booking {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() bookingNumber!: string;
+  @Column() userId!: string;
+  @Column() resourceId!: string;
+  @Column({ type: 'date' }) date!: string;
+  @Column() startTime!: string; // "HH:MM"
+  @Column() endTime!: string;
+  @Column({ default: 1 }) hoursCount!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) totalPrice!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositPaid!: number;
+  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: BookingStatus;
+  @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
+  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
+  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('couriers')
+export class Courier {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column({ nullable: true }) vehicleType?: string;
+  @Column({ nullable: true }) licenseNo?: string;
+  @Column({ type: 'jsonb', default: [] }) coverageAreas!: string[];
+  @Column({ type: 'varchar', default: 'pending_approval' }) status!: CourierStatus;
+  @Column({ type: 'varchar', default: 'available' }) availability!: 'available' | 'busy';
+  /** Courier GPS acknowledgement (Ahmed 2026-11-26): the courier must keep
+   *  location ON at all times so the merchant sees the nearest courier.
+   *  Registration is REJECTED without it. */
+  @Column({ default: false }) gpsAcknowledged!: boolean;
+  @Column({ nullable: true }) gpsAckAt?: Date;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('deliveries')
+@Index(['orderId'], { unique: true })
+export class Delivery {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() orderId!: string;
+  @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
+  @Column({ type: 'varchar', default: 'pending' }) status!: DeliveryStatus;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;
+  @Column({ nullable: true }) pickupAddress?: string;
+  @Column({ nullable: true }) deliveryAddress?: string;
+  @Column({ nullable: true }) proofImageUrl?: string;
+  @Column({ nullable: true }) deliveredAt?: Date;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('subscription_plans')
+export class SubscriptionPlan {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() nameAr!: string;
+  @Column({ nullable: true }) categoryId?: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) priceMonthly!: number;
+  @Column({ type: 'jsonb', default: {} }) features!: Record<string, unknown>;
+  @Column({ default: true }) isActive!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+@Entity('subscriptions')
+export class Subscription {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() planId!: string;
+  @Column({ type: 'date' }) startsAt!: string;
+  @Column({ type: 'date' }) endsAt!: string;
+  @Column({ type: 'varchar', default: 'active' }) status!: SubscriptionStatus;
+  @Column({ nullable: true }) paymentMethod?: string; // fawry | cash | manual_transfer
+  @Column({ nullable: true }) paidAt?: Date;
+  @Column({ type: 'date', nullable: true }) graceUntil?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('delivery_fees')
+@Index(['placeName'], { unique: true })
+export class DeliveryFee {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() placeName!: string; // village / hamlet / center name
+  @Column({ type: 'varchar' }) placeType!: string; // village | hamlet | center
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) fee!: number;
+  @Column({ default: true }) isActive!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('notifications')
+export class Notification {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() type!: string;
+  @Column() titleAr!: string;
+  @Column() bodyAr!: string;
+  @Column({ type: 'jsonb', default: {} }) data!: Record<string, unknown>;
+  @Column({ default: false }) isRead!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+@Entity('roles')
+@Index(['name'], { unique: true })
+export class RoleEntity {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() name!: string;
+  @Column({ type: 'jsonb', default: [] }) permissions!: string[];
+  @Column({ nullable: true }) description?: string;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+@Entity('audit_log')
+export class AuditLog {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ nullable: true }) actorId?: string;
+  @Column() action!: string;
+  @Column() resourceType!: string;
+  @Column({ nullable: true }) resourceId?: string;
+  @Column({ type: 'jsonb', default: {} }) details!: Record<string, unknown>;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+@Entity('app_config')
+@Index(['key'], { unique: true })
+export class AppConfig {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() key!: string;
+  @Column({ type: 'jsonb' }) value!: unknown;
+  @Column({ nullable: true }) description?: string;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+// ---------------------------------------------------------------------------
+// Friend-prompt expansion (2026-11-25): trusted badges, support tickets,
+// vendor team, internal company tasks, ads, employees/departments.
+// Points & rewards stay HIDDEN (Ahmed 2026-11-25 20:16) — no loyalty entities.
+// ---------------------------------------------------------------------------
+
+/** Trusted-merchant verification per vendor.
+ *  RULE (friend prompt §12, enforced in code): a badge is NEVER granted for
+ *  paying a subscription or an ad. Grant requires the verification criteria
+ *  below (documents complete + phone verified + clean record); the grant
+ *  endpoint rejects any request that mentions payment/subscription/ad. */
+@Entity('vendor_verifications')
+@Index(['vendorId'], { unique: true })
+export class VendorVerification {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar', default: 'unverified' }) status!: BadgeStatus;
+  /** Verification criteria (all must be true for `verified` and above). */
+  @Column({ default: false }) documentsComplete!: boolean;
+  @Column({ default: false }) phoneVerified!: boolean;
+  @Column({ default: 0 }) completedOrders!: number;
+  @Column({ type: 'decimal', precision: 3, scale: 2, default: 0 }) avgRating!: number;
+  @Column({ default: 0 }) openComplaints!: number;
+  @Column({ default: 0 }) violationsCount!: number;
+  @Column({ nullable: true }) grantedBy?: string;
+  @Column({ nullable: true }) grantedAt?: Date;
+  @Column({ nullable: true }) revokedAt?: Date;
+  @Column({ nullable: true }) revokeReason?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** One submitted verification document (ID, trade licence, ...). */
+@Entity('verification_documents')
+export class VerificationDocument {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() docType!: string; // national_id | trade_license | tax_card | shop_photo | other
+  @Column({ nullable: true }) fileUrl?: string;
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'approved' | 'rejected';
+  @Column({ nullable: true }) reviewedBy?: string;
+  @Column({ nullable: true }) reviewedAt?: Date;
+  @Column({ nullable: true }) reviewNote?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** Vendor violation log — a proven violation can revoke a badge. */
+@Entity('vendor_violations')
+export class VendorViolation {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() reason!: string;
+  @Column({ type: 'varchar', default: 'minor' }) severity!: 'minor' | 'major' | 'critical';
+  @Column({ nullable: true }) reportedBy?: string;
+  @Column({ nullable: true }) ticketId?: string;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+/** Support ticket (friend prompt §17). Internal notes live in a SEPARATE
+ *  table (TicketInternalNote) and are never returned to customers. */
+@Entity('support_tickets')
+@Index(['ticketNumber'], { unique: true })
+export class SupportTicket {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() ticketNumber!: string;
+  @Column() createdById!: string;
+  @Column({ type: 'varchar' }) type!: TicketType;
+  @Column({ nullable: true }) orderId?: string;
+  @Column({ nullable: true }) bookingId?: string;
+  @Column() subject!: string;
+  @Column({ nullable: true }) description?: string;
+  @Column({ type: 'varchar', default: 'medium' }) priority!: TicketPriority;
+  @Column({ type: 'varchar', default: 'new' }) status!: TicketStatus;
+  @Column({ nullable: true }) assigneeId?: string;
+  @Column({ nullable: true }) firstResponseAt?: Date;
+  @Column({ nullable: true }) resolvedAt?: Date;
+  @Column({ nullable: true }) closedAt?: Date;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('ticket_replies')
+export class TicketReply {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() ticketId!: string;
+  @Column() authorId!: string;
+  @Column() body!: string;
+  @Column({ default: true }) visibleToCustomer!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+/** Internal staff notes — invisible to customers by construction (separate
+ *  table, separate endpoint, never joined into the customer ticket view). */
+@Entity('ticket_internal_notes')
+export class TicketInternalNote {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() ticketId!: string;
+  @Column() authorId!: string;
+  @Column() body!: string;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+/** Vendor team member (friend prompt §27 item 8): staff log in with their
+ *  OWN account linked to the vendor — passwords are never shared. */
+@Entity('vendor_team_members')
+@Index(['vendorId', 'userId'], { unique: true })
+export class VendorTeamMember {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() userId!: string;
+  @Column({ default: 'staff' }) role!: string; // manager | cashier | receptionist | staff
+  @Column({ type: 'jsonb', default: [] }) permissions!: string[];
+  @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
+  @Column({ nullable: true }) addedBy?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** Internal company task (friend prompt §27 item 9): a complaint, order or
+ *  ops issue turned into a task for a named employee. */
+@Entity('company_tasks')
+export class CompanyTask {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar' }) sourceType!: TaskSourceType;
+  @Column({ nullable: true }) sourceId?: string;
+  @Column() titleAr!: string;
+  @Column({ nullable: true }) description?: string;
+  @Column({ nullable: true }) assigneeId?: string;
+  @Column({ type: 'varchar', default: 'medium' }) priority!: TicketPriority;
+  @Column({ type: 'date', nullable: true }) dueDate?: string | null;
+  @Column({ type: 'varchar', default: 'open' }) status!: TaskStatus;
+  @Column() createdById!: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** Ad / sponsorship campaign (friend prompt §14). Revenue is tracked
+ *  separately from subscriptions; commissions stay disabled. */
+@Entity('ad_campaigns')
+export class AdCampaign {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar' }) package!: AdPackage; // weekly | monthly
+  @Column() titleAr!: string;
+  @Column({ nullable: true }) imageUrl?: string;
+  @Column({ nullable: true }) targetSectionId?: string;
+  @Column({ nullable: true }) targetZone?: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
+  @Column({ type: 'varchar', default: 'pending' }) status!: AdStatus;
+  /** Payment recorded at creation (Ahmed 2026-11-26: the customer pays
+   *  while creating the ad; the ad appears ONLY after owner approval).
+   *  No gateway is connected — this is the manual/direct payment record
+   *  (amount + time), set when the caller passes paidAmount. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) paidAmount?: number | null;
+  @Column({ type: 'timestamp', nullable: true }) paidAt?: Date | null;
+  @Column({ type: 'date', nullable: true }) startsAt?: string | null;
+  @Column({ type: 'date', nullable: true }) endsAt?: string | null;
+  @Column({ default: 0 }) impressions!: number;
+  @Column({ default: 0 }) clicks!: number;
+  @Column({ nullable: true }) reviewedBy?: string;
+  @Column({ nullable: true }) reviewNote?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** Company department — CRUD from the admin panel (friend prompt §4). */
+@Entity('departments')
+@Index(['nameAr'], { unique: true })
+export class Department {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() nameAr!: string;
+  @Column({ nullable: true }) description?: string;
+  @Column({ default: true }) isActive!: boolean;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** Company employee record (friend prompt §4). One user account per
+ *  employee; job title, department, direct manager, hire date, status. */
+@Entity('employees')
+@Index(['userId'], { unique: true })
+export class Employee {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() jobTitle!: string;
+  @Column({ nullable: true }) departmentId?: string;
+  @Column({ nullable: true }) managerId?: string; // Employee.id of direct manager
+  @Column({ type: 'date', nullable: true }) hireDate?: string | null;
+  @Column({ type: 'varchar', default: 'active' }) accountStatus!: EmployeeAccountStatus;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+@Entity('employee_activity')
+export class EmployeeActivity {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() employeeId!: string;
+  @Column() action!: string;
+  @Column({ type: 'jsonb', default: {} }) details!: Record<string, unknown>;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+/** Idempotency record for payment confirmations and refunds (friend prompt
+ *  §22 rule 3 / §15): the same idempotency key can never execute twice.
+ *  Unique on (kind, idempotencyKey). */
+@Entity('payment_confirmations')
+@Index(['kind', 'idempotencyKey'], { unique: true })
+export class PaymentConfirmation {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar' }) kind!: 'payment_confirmation' | 'refund';
+  @Column() orderId!: string;
+  @Column() idempotencyKey!: string;
+  @Column({ nullable: true }) actorId?: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) amount?: number | null;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+export const ALL_ENTITIES = [
+  User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
+  OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
+  SubscriptionPlan, Subscription, DeliveryFee, Notification, RoleEntity,
+  AuditLog, AppConfig,
+  VendorVerification, VerificationDocument, VendorViolation,
+  SupportTicket, TicketReply, TicketInternalNote,
+  VendorTeamMember, CompanyTask, AdCampaign,
+  Department, Employee, EmployeeActivity, PaymentConfirmation,
+];

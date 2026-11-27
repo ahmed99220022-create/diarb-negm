@@ -1,0 +1,140 @@
+// Server-enforced RBAC (Ahmed 2026-11-25 20:14).
+// The SAME permission model the frontend uses: read/write/approve/delete
+// per section, managed by Ahmed (super admin) from the admin panel via the
+// `roles` table. The `roles` table is the SINGLE source of truth — the
+// server loads the caller's effective permissions from the DB on every
+// guarded request, so a change Ahmed makes in the panel applies
+// immediately, and no role can bypass the server by calling the API
+// directly (the frontend only HIDES UI; the server DECIDES).
+//
+// Permission codes: "<section>.<action>"
+//   sections: orders, bookings, products, vendors, categories, deliveries,
+//             couriers, subscriptions, addresses, notifications,
+//             admin.users, admin.reports, admin.config, admin.roles,
+//             admin.audit, admin.delivery_fees
+//   actions: view, create, update, approve, delete, manage
+// Wildcard "*" = everything (super_admin only).
+import {
+  Injectable, CanActivate, ExecutionContext, SetMetadata, ForbiddenException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { RoleEntity, User } from './entities';
+import type { AuthedUser } from './common';
+
+export const PERMISSIONS_KEY = 'permissions';
+export const RequirePermissions = (...perms: string[]) =>
+  SetMetadata(PERMISSIONS_KEY, perms);
+
+/** Base permissions per primary role. Admin-created custom roles (roles table)
+ *  override these for staff users; super_admin always has "*". */
+export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
+  admin: ['*'],
+  customer: [
+    'vendors.create',
+    'orders.create', 'orders.view', 'orders.cancel',
+    'bookings.create', 'bookings.view', 'bookings.cancel',
+    'products.view', 'vendors.view', 'categories.view',
+    'addresses.manage', 'notifications.view',
+    'deliveries.view',
+    'badges.view',
+    'tickets.create', 'tickets.view',
+    'ads.view', 'myorders.view',
+  ],
+  vendor: [
+    'vendors.create', 'resources.create',
+    'orders.create', 'orders.view', 'orders.confirm_payment', 'orders.update_status', 'orders.cancel',
+    'bookings.create', 'bookings.view', 'bookings.confirm_payment', 'bookings.cancel',
+    'products.view', 'products.create', 'products.update', 'products.delete',
+    'vendors.view', 'vendors.update_own', 'categories.view',
+    'addresses.manage', 'notifications.view',
+    'deliveries.view', 'deliveries.assign',
+    'subscriptions.view',
+    'badges.view',
+    'tickets.create', 'tickets.view',
+    'vendor_team.manage',
+    'ads.create', 'ads.view', 'myorders.view',
+  ],
+  courier: [
+    'vendors.create',
+    'orders.create', 'orders.view',
+    'bookings.create', 'bookings.view',
+    'products.view', 'vendors.view', 'categories.view',
+    'addresses.manage', 'notifications.view',
+    'deliveries.view', 'deliveries.accept', 'deliveries.update_status',
+    'badges.view',
+    'tickets.create', 'tickets.view',
+    'ads.view', 'myorders.view',
+  ],
+};
+
+export const ADMIN_PERMISSIONS = [
+  'vendors.approve', 'vendors.manage',
+  'categories.manage',
+  'couriers.approve', 'couriers.manage',
+  'subscriptions.manage',
+  'admin.users', 'admin.reports', 'admin.config', 'admin.roles',
+  'admin.audit', 'admin.delivery_fees',
+  // Friend-prompt expansion (2026-11-25): admin-only management perms.
+  'badges.manage', 'tickets.manage', 'tickets.assign',
+  'tasks.manage', 'ops.view', 'ads.manage',
+  'employees.manage', 'departments.manage', 'refunds.execute',
+];
+
+/** Resolve a user's effective permissions from the DB (single source of truth).
+ *  - admin role -> ['*']
+ *  - customRoleId set (staff) -> that role's permissions (scoped to scopeVendorId)
+ *  - otherwise -> base permissions of the primary role, UNION any DB role
+ *    row whose name matches the primary role (so Ahmed can edit base roles too). */
+export async function effectivePermissions(
+  ds: DataSource, user: AuthedUser,
+): Promise<{ permissions: string[]; scopeVendorId: string | null }> {
+  // The DB user is the single source of truth — the JWT only identifies the
+  // user (id). The role MUST come from the DB: a token issued before Ahmed
+  // approved a merchant (role customer) would otherwise keep resolving to
+  // customer permissions forever, and the merchant could never add products
+  // until he logged in again (found by E2E 2026-11-27).
+  const dbUser = await ds.getRepository(User).findOne({ where: { id: user.id } });
+  if (!dbUser) return { permissions: [], scopeVendorId: null };
+  if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null };
+  if (dbUser.customRoleId) {
+    const r = await ds.getRepository(RoleEntity).findOne({ where: { id: dbUser.customRoleId } });
+    return {
+      permissions: r ? r.permissions : [],
+      scopeVendorId: dbUser.scopeVendorId ?? null,
+    };
+  }
+  const dbRole = await ds.getRepository(RoleEntity).findOne({ where: { name: dbUser.role } });
+  const base = BASE_ROLE_PERMISSIONS[dbUser.role] ?? [];
+  const extra = dbRole ? dbRole.permissions : [];
+  return {
+    permissions: [...new Set([...base, ...extra])],
+    scopeVendorId: dbUser.scopeVendorId ?? null,
+  };
+}
+
+@Injectable()
+export class PermissionsGuard implements CanActivate {
+  constructor(private reflector: Reflector, @InjectDataSource() private ds: DataSource) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const required = this.reflector.getAllAndOverride<string[]>(PERMISSIONS_KEY, [
+      ctx.getHandler(), ctx.getClass(),
+    ]);
+    if (!required?.length) return true; // no permission metadata -> auth only
+    const req = ctx.switchToHttp().getRequest();
+    const user = req.user as AuthedUser;
+    if (!user) throw new ForbiddenException('Not authenticated');
+    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    req.effectivePermissions = permissions;
+    req.scopeVendorId = scopeVendorId;
+    const ok = permissions.includes('*') || required.every((p) => permissions.includes(p));
+    if (!ok) {
+      throw new ForbiddenException(
+        `Missing permission(s): ${required.join(', ')} (role: ${user.role})`,
+      );
+    }
+    return true;
+  }
+}

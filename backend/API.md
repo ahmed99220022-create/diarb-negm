@@ -1,0 +1,342 @@
+# Diarb Negm API — عقد الواجهة (API Contract) للفريق الآخر
+
+**Base URL (تطوير محلي):** `http://localhost:3000`
+**CORS:** مفتوح للتطوير المحلي (`origin: *`). في الإنتاج يجب تقييده على دومينات التطبيق ولوحات الإدارة فقط.
+**المصادقة:** كل الطلبات ما عدا `GET /health` و`GET /categories` و`GET /vendors` و`GET /vendors/:id/products` و`GET /resources` و`GET /products/:id` تحتاج هيدر:
+`Authorization: Bearer <JWT>` — يُستلم من `POST /auth/login` أو `POST /auth/register` (صالح 30 يومًا).
+**الأخطاء:** `{ "statusCode": 400|401|403|404|409, "message": "...", "error": "Bad Request|..." }`.
+**الأرقام العشرية (الأسعار):** تُرجع قاعدة البيانات `decimal` كنص (مثل `"250.00"`) — حوّلها بـ `parseFloat` في الواجهة.
+**التواريخ:** `YYYY-MM-DD`، والأوقات `HH:MM` (24 ساعة).
+
+---
+
+## 1. نموذج الصلاحيات (يطبَّق من الخادم — ليس من الواجهة فقط)
+
+كل endpoint يتحقق من صلاحية المستخدم **قبل** تنفيذ العملية. الواجهة **تخفي** فقط ما لا يملكه الدور (عبر `GET /auth/permissions`)؛ الخادم هو الذي **يقرر**، فاستدعاء الـ API مباشرة دون واجهة لا يفتح شيئًا.
+
+- **المرجع الواحد:** جدول `roles` في قاعدة البيانات. أحمد (Super Admin) يدير الأدوار من `POST/PATCH /admin/roles` ويسندها للموظفين من `POST /admin/users/:id/assign-role`؛ التغيير يسري فورًا على الخادم.
+- **الأدوار ليست حصرية** (أحمد 2026-11-25 20:13): التاجر يستطيع الطلب كعميل من أنشطة أخرى — إنشاء الطلبات/الحجوزات مفتوح لأي مستخدم موثَّق.
+- **الموظف المحدود:** مستخدم بدور `vendor` + `customRoleId` يشير لدور مخصص (مثل `vendor_receptionist`: رؤية الطلبات فقط) + `scopeVendorId` يقيّده بنشاط واحد. صلاحياته الفعلية = صلاحيات الدور المخصص فقط.
+- **Admin = `*`** (كل الصلاحيات).
+
+| الصلاحية | من يملكها افتراضيًا |
+|---|---|
+| `orders.create/view/cancel` | كل الأدوار (ضمن نطاقه: عميل يرى طلباته، تاجر يرى طلبات نشاطه) |
+| `orders.confirm_payment`, `orders.update_status` | مالك النشاط + admin (الموظف المحدود: لا) |
+| `bookings.create/view/cancel` | كل الأدوار (ضمن نطاقه) |
+| `bookings.confirm_payment` | مالك النشاط + admin |
+| `products.create/update/delete` | مالك النشاط + admin |
+| `vendors.create` | أي مستخدم موثَّق (طلب انضمام) |
+| `vendors.approve`, `vendors.update_own` | approve: admin فقط / update_own: مالك النشاط |
+| `categories.manage` | admin فقط |
+| `deliveries.view/accept/update_status` | accept/update: المندوب المعتمد / view: حسب الدور |
+| `deliveries.assign` | مالك النشاط + admin |
+| `couriers.approve/manage` | admin فقط |
+| `subscriptions.view` | التاجر (اشتراكه) + admin |
+| `subscriptions.manage` | admin فقط (تسجيل كاش / تمديد / تعطيل) |
+| `admin.users/reports/config/roles/audit/delivery_fees` | admin فقط |
+| `addresses.manage`, `notifications.view` | صاحب الحساب |
+
+**فحوصات النطاق داخل الخدمة (إضافة للحارس):** التاجر لا يرى طلب/حجز نشاط آخر (403 `Not your order`)؛ بيانات دفع التاجر لا تظهر إلا لصاحب الطلب ومالك النشاط والـ admin؛ المندوب لا يحدّث إلا مهمته هو.
+
+---
+
+## 2. المصادقة والحسابات
+
+| Endpoint | الصلاحية | Body / Response |
+|---|---|---|
+| `POST /auth/register` | عام | `{phone, password (≥6), fullName, role?: customer\|vendor\|courier, city?}` → `{id, phone, fullName, role, token}` |
+| `POST /auth/login` | عام | `{phone, password}` → نفس الرد |
+| `POST /auth/otp/request` | عام | `{phone}` → `{phone, purpose, devOnly: true, code, note}` — **مؤقت للتطوير فقط**: لا يوجد مزود SMS بعد، والكود يُرجع في الرد للاختبار. في الإنتاج يجب إرساله SMS وعدم إرجاعه أبدًا |
+| `POST /auth/otp/verify` | عام | `{phone, code}` → `{phone, verified: true}` |
+| `GET /auth/me` | موثَّق | `{id, phone, role}` |
+| `GET /auth/permissions` | موثَّق | `{role, permissions: [...], scopeVendorId}` — **تستخدمها الواجهة لإخفاء الشاشات/الأزرار غير المسموحة** |
+
+## 3. الأقسام والتجار والمنتجات
+
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET /categories` | عام | الأقسام الـ18 مرتبة |
+| `POST /categories` `PATCH /categories/:id` `DELETE /categories/:id` | `categories.manage` | `{nameAr, nameEn?, slug, icon?, sortOrder?}` |
+| `POST /vendors` | `vendors.create` | `{nameAr, nameEn?, categoryId, city?, area?, lat?, lng?, paymentDetails?}` — الحالة الأولى `pending`؛ `lat`/`lng` اختياريان (إحداثيات حقيقية عند التسجيل؛ بلا Google Maps إطلاقًا — انظر §11.8) |
+| `GET /vendors?categoryId=` | عام | **لا يعيد `paymentDetails` أبدًا** — يعيد `paymentMethods: [...]` (أسماء الطرق فقط) |
+| `GET /vendors/:id` | عام | المالك والـ admin فقط يريان `paymentDetails` كاملة |
+| `GET /vendors/:id/payment-methods` | موثَّق | قائمة طرق الدفع المتاحة لذلك التاجر فقط |
+| `PATCH /vendors/:id/payment-details` | `vendors.update_own` | `{paymentDetails: {bankAccount?, wallets?: {vodafone?, etisalat?, orange?}, instapay?}}` |
+| `PATCH /vendors/:id/status` | `vendors.approve` | `{status: pending\|approved\|rejected\|suspended}` |
+| `POST /vendors/:id/products` | `products.create` | `{nameAr, description?, categoryId, price, unit?, stock?, imageUrl?, isAvailable?}` |
+| `GET /vendors/:id/products` | عام | |
+| `GET /products/:id` | عام | |
+| `PATCH /products/:id` | `products.update` | |
+| `GET /products/compare?nameAr=...` | عام | مقارنة أسعار منتج واحد بين المحلات (مرتبة بالأرخص) |
+
+## 4. العناوين
+
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET /addresses` | `addresses.manage` | مرتبة: الافتراضي أولًا |
+| `POST /addresses` | `addresses.manage` | `{label? (البيت/الشغل), governorate?, city?, area?, street, building?, floor?, apartment?, phone?, isDefault?}` — أول عنوان يصبح افتراضيًا تلقائيًا |
+| `PATCH /addresses/:id` `DELETE /addresses/:id` | `addresses.manage` | صاحب العنوان فقط |
+
+## 5. الطلبات — الدفع المباشر للتاجر
+
+**القاعدة:** أموال العميل تذهب **مباشرة للتاجر**، وليس للمنصة. العميل يحوّل من تطبيقه الخاص (محفظته/بنكه/إنستا باي) إلى بيانات التاجر، والتاجر يؤكد الاستلام من لوحته.
+
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `POST /orders` | `orders.create` | انظر الجدول أدناه |
+| `GET /orders` | `orders.view` | العميل: طلباته / التاجر: طلبات نشاطه / admin: الكل |
+| `GET /orders/:id` | `orders.view` | يعرض `vendorPaymentDetail` (طريقة واحدة فقط) لصاحب الطلب ومالك النشاط والـ admin |
+| `POST /orders/:id/confirm-payment` | `orders.confirm_payment` | **التاجر يؤكد استلام التحويل** → `confirmed` + `paid` + تُنشأ مهمة توصيل في المجمّع فورًا (بلا مراجعة إدارية). يقبل body اختياريًا `{idempotencyKey}` (انظر §11.5) |
+| `PATCH /orders/:id/status` | `orders.update_status` | `{status: preparing\|on_way\|...}` |
+| `POST /orders/:id/cancel` | `orders.cancel` | قبل التسليم |
+
+**`POST /orders` — body:**
+```json
+{ "vendorId": "uuid", "items": [{ "productId": "uuid", "quantity": 2 }],
+  "addressId": "uuid?", "deliveryType": "delivery|pickup",
+  "paymentMethod": "vodafone_cash|etisalat_cash|orange_cash|instapay|bank_transfer|cash_on_delivery",
+  "place": "ديرب نجم", "notes": "?" }
+```
+**الرد:** الطلب + `vendorPaymentDetail: {method, label, value}` — **بيانات الطريقة المختارة فقط** (مثال: `vodafone_cash` تعيد رقم فودافون فقط، ولا تعيد رقم اتصالات ولا الحساب البنكي ولا إنستا باي). رسوم التوصيل تُحسب من جدول الرسوم الثابتة حسب `place` (أو `area` العنوان)، والافتراضي من الإعدادات `default_delivery_fee = 10`.
+**حالات الطلب:** `awaiting_payment_confirmation` → `confirmed` → `preparing` → `on_way` → `delivered` | `cancelled`. الدفع عند الاستلام: الحالة الأولى `new` و`paymentStatus: pending_cod`.
+**`fawry` / `visa` / `mastercard`:** تعيد `400 {error: "PAYMENT_GATEWAY_NOT_ACTIVE", message: "..."}` — البوابة غير مفعّلة بعد (لا حساب تاجر ولا مفاتيح). لا تدّعِ الواجهة أنها تعمل.
+
+## 6. الموارد والحجوزات (ملعب/طاولة/طبيب/قاعة)
+
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET /resources?vendorId=&type=` | عام | `type: field\|table\|doctor\|hall\|lesson` |
+| `GET /resources/:id` | عام | يتضمن `workingHours` و`depositAmount` |
+| `GET /resources/:id/availability?date=YYYY-MM-DD` | عام | `{workingHours, pricePerUnit, depositAmount, bookedStartTimes: [...]}` |
+| `POST /resources/vendor/:vendorId` | `resources.create` | `{categoryId, type, nameAr, pricePerUnit, depositAmount?, depositRefundPolicy?, workingHours?: {from, to, slotMinutes}}` |
+| `POST /bookings` | `bookings.create` | `{resourceId, date, startTime, hoursCount?, paymentMethod}` — **مدفوع مسبقًا فقط**: `cash_on_delivery`/`cash_on_site` مرفوضة (400)؛ الحجز المكرر لنفس المورد+التاريخ+الساعة مرفوض **409** (فحص داخل معاملة + قيد UNIQUE جزئي في قاعدة البيانات) |
+| `GET /bookings` | `bookings.view` | حسب النطاق |
+| `POST /bookings/:id/confirm-payment` | `bookings.confirm_payment` | التاجر يؤكد الاستلام → `confirmed` |
+| `POST /bookings/:id/cancel` | `bookings.cancel` | |
+
+**حساب السعر:** ملعب: `pricePerUnit × hoursCount`؛ طبيب: `pricePerUnit` (كشف واحد، مدة `slotMinutes` من `workingHours`)؛ طاولة: `depositAmount` (الافتراضي 50 جنيهًا، قابل للتعديل من المورد). الحجز خارج ساعات العمل مرفوض (400).
+
+## 7. المناديب ومهام التوصيل (مجمّع واحد لكل الأقسام)
+
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `POST /couriers/register` | موثَّق | `{vehicleType?, licenseNo?, coverageAreas?}` — الحالة الأولى `pending_approval` |
+| `GET /couriers/me` | موثَّق | ملف المندوب الحالي |
+| `PATCH /couriers/me/availability` | موثَّق | `{availability: available\|busy}` |
+| `GET /couriers` | `couriers.manage` | admin |
+| `PATCH /couriers/:id/approve` `PATCH /couriers/:id/reject` | `couriers.approve` | admin |
+| `GET /deliveries/pool` | `deliveries.view` | مهام **كل الأقسام** بحالة `pending` (الأقدم أولًا) — المندوب المعتمد فقط |
+| `GET /deliveries/available-couriers` | `deliveries.assign` | كل المناديب المتاحين ليختار التاجر واحدًا |
+| `POST /deliveries/:id/assign` | `deliveries.assign` | `{courierId}` — التاجر يعرض المهمة على مندوب محدد |
+| `POST /deliveries/:id/accept` | `deliveries.accept` | أول من يقبل يأخذها (قفل صف + منع مهمتين نشطتين معًا)؛ المندوب يصبح `busy` |
+| `POST /deliveries/:id/reject` | `deliveries.accept` | تعود المهمة للمجمّع (`courierId` يُمسح) ليختار التاجر مندوبًا آخر |
+| `PATCH /deliveries/:id/status` | `deliveries.update_status` | `{status: picked_up\|on_way\|delivered, proofImageUrl?}` — عند `delivered` يصبح الطلب `delivered` والمندوب `available` |
+| `GET /deliveries/mine` | `deliveries.view` | مهام المندوب الحالي |
+
+## 8. الاشتراكات (إيراد المنصة — اشتراك شهري فقط، بلا عمولة)
+
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET /subscriptions/plans` | موثَّق | شرائح الاشتراك حسب القسم |
+| `POST /subscriptions/plans` | `subscriptions.manage` | `{nameAr, categoryId?, priceMonthly, features?}` |
+| `GET /subscriptions/vendor/:vendorId` | `subscriptions.view` | اشتراك التاجر الحالي |
+| `POST /subscriptions/vendor/:vendorId` | `subscriptions.manage` | `{planId}` — إنشاء اشتراك شهري |
+| `GET /subscriptions/due/list` | `subscriptions.manage` | اشتراكات تنتهي خلال 7 أيام (للتذكير قبل التعطيل) |
+| `POST /subscriptions/:id/mark-cash-paid` | `subscriptions.manage` | admin يسجّل دفعًا نقديًا (البديل المؤقت حتى تفعيل Fawry) |
+| `POST /subscriptions/:id/extend-grace` | `subscriptions.manage` | `{days}` — تمديد فترة السماح |
+| `POST /subscriptions/vendor/:vendorId/suspend` | `subscriptions.manage` | تعطيل مؤقت (وليس حذفًا) |
+
+## 9. الإدارة والتقارير والإشعارات
+
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET /admin/roles` `POST /admin/roles` `PATCH /admin/roles/:id` `DELETE /admin/roles/:id` | `admin.roles` | `{name, permissions: [...], description?}` — **المرجع الواحد للصلاحيات** |
+| `POST /admin/users/:id/assign-role` | `admin.roles` | `{customRoleId?, scopeVendorId?}` — إسناد/إلغاء دور موظف |
+| `GET /admin/users` `PATCH /admin/users/:id/status` | `admin.users` | `{status: active\|blocked\|suspended}` |
+| `GET/POST/PATCH/DELETE /admin/delivery-fees` | `admin.delivery_fees` | رسوم ثابتة حسب المكان `{placeName, placeType: village\|hamlet\|center, fee}` |
+| `GET /admin/config` `POST /admin/config` | `admin.config` | إعدادات عامة `{key, value, description?}` — منها `default_delivery_fee` و`table_deposit` و`fawry.active=false` و`loyalty.visible=false` |
+| `GET /admin/audit-log` | `admin.audit` | قراءة فقط (لا تعديل ولا حذف) |
+| `GET /admin/reports/bookings-counts` | `admin.reports` | `{total, bySection: {...}, byType: {...}, ordersTotal}` — **قاعدة عد واحدة**: `total` = مجموع الأقسام؛ الحجوزات الملغاة مستبعدة؛ `byType` يفصل (field/table/doctor/...) حتى تطابق بطاقة لوحة المعلومات (ملاعب+طاولات) مع إجمالي التقرير من نفس الأرقام |
+| `GET /notifications` `POST /notifications/:id/read` | `notifications.view` | إشعارات المستخدم الحالي (آخر 50) |
+
+## 11. التوسعة الجديدة (برومبت الصديق — 2026-11-25)
+
+### 11.1 الشارات الموثوقة
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET /badges/vendors/:vendorId` | `badges.view` | الشارة + المستندات + المخالفات |
+| `POST /badges/vendors/:vendorId/documents` | `vendors.update_own` | `{docType: national_id\|trade_license\|tax_card\|shop_photo\|other, fileUrl?}` — الحالة الأولى `pending` |
+| `POST /badges/vendors/:vendorId/documents/:docId/review` | `badges.manage` | `{status: approved\|rejected, note?}` — `documentsComplete` تُحسب تلقائيًا (مستند واحد معتمد على الأقل ولا مستند معلّق) |
+| `POST /badges/vendors/:vendorId/verify-phone` | `badges.manage` | توثيق الهاتف |
+| `POST /badges/vendors/:vendorId/grant` | `badges.manage` | `{status: verified\|trusted\|premium_partner}` — الشروط: `verified` = مستندات مكتملة + هاتف موثق؛ `trusted` += بلا مخالفات + بلا شكاوى مفتوحة + ≥10 طلبات مكتملة؛ `premium_partner` += تقييم ≥4.5 + ≥50 طلبًا. **أي علامة دفع في الطلب (`subscriptionPaid`/`adPaid`/`paidForBadge`) تُرفض بـ `400 BADGE_NOT_FOR_PAYMENT` — الشارة لا تُشترى أبدًا** |
+| `POST /badges/vendors/:vendorId/revoke` | `badges.manage` | `{reason?}` → `unverified` |
+| `POST /badges/vendors/:vendorId/violations` | `badges.manage` | `{reason, severity?: minor\|major\|critical, ticketId?}` — مخالفة major/critical تسحب الشارة تلقائيًا |
+
+### 11.2 تذاكر الدعم
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `POST /tickets` | `tickets.create` | `{type: order_issue\|booking_issue\|payment\|delivery\|account\|other, orderId?, bookingId?, subject, description?, priority?: low\|medium\|high\|urgent}` → `ticketNumber: TK-...`، الحالة الأولى `new` |
+| `GET /tickets` | `tickets.view` | العميل: تذاكره / موظف الدعم والـ admin: الكل |
+| `GET /tickets/:id` | `tickets.view` | الردود الظاهرة للعميل فقط — **الملاحظات الداخلية لا تظهر هنا أبدًا** |
+| `GET /tickets/:id/internal-notes` `POST /tickets/:id/internal-notes` | `tickets.manage` | `{body}` — للموظفين فقط |
+| `POST /tickets/:id/replies` | `tickets.view` | `{body, visibleToCustomer?}` — أول رد موظف يسجّل `firstResponseAt` |
+| `POST /tickets/:id/assign` | `tickets.assign` | `{assigneeId}` |
+| `PATCH /tickets/:id/status` | `tickets.view` | انتقالات مسموحة فقط (مثال: `new` → `under_review`/`in_progress`/`closed`؛ غيرها 400). `resolved` يسجّل `resolvedAt`، و`closed` يسجّل `closedAt` |
+| `POST /tickets/:id/reopen` | `tickets.view` | من `resolved` دائمًا؛ ومن `closed` خلال 7 أيام فقط من الإغلاق |
+| `GET /tickets/kpis` | `tickets.manage` | `{total, open, resolved, closed, avgFirstResponseMinutes, avgResolutionMinutes}` |
+
+### 11.3 فريق التاجر والمهام الداخلية ومركز العمليات
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET /vendors/:vendorId/team` `POST /vendors/:vendorId/team` | `vendor_team.manage` | إضافة عضو: `{userId, role?: manager\|cashier\|receptionist\|staff, permissions?: [...]}` — بحسابه الخاص (لا مشاركة كلمة مرور)؛ تكرار العضو → 409 |
+| `PATCH /vendors/:vendorId/team/:memberId` `DELETE /vendors/:vendorId/team/:memberId` | `vendor_team.manage` | `{role?, permissions?, status?: active\|inactive}` |
+| `POST /tasks` | `tasks.manage` | `{sourceType: complaint\|order\|booking\|ops_issue, sourceId?, titleAr, description?, assigneeId?, priority?, dueDate?}` |
+| `GET /tasks` | موثَّق | موظف الدعم: الكل / غيره: مهامه المسندة فقط (وإلا 403) |
+| `PATCH /tasks/:id` | موثَّق | المسؤول يحدّث الحالة/الأولوية/الموعد؛ إعادة الإسناد للموظفين فقط |
+| `GET /ops/center` | `ops.view` | `{lateOrders (>60د), openIssues, courierStatus {total/approved/available/busy/pendingApproval/busyCouriers}, bookingsNeedingIntervention (بانتظار الدفع >24س)}` |
+
+### 11.4 الإعلانات والرعاية
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `POST /ads` | `ads.create` | `{vendorId, package: weekly\|monthly, titleAr, imageUrl?, targetSectionId?, targetZone?, price, startsAt?, endsAt?}` — الحالة الأولى `pending` |
+| `GET /ads` | `ads.view` | التاجر: إعلاناته / admin: الكل |
+| `GET /ads/active?sectionId=&zone=` | عام | المعتمدة داخل نافذة التواريخ فقط، وكل عنصر موسوم `sponsored: true` |
+| `POST /ads/:id/impression` `POST /ads/:id/click` | عام | عدّاد الظهور/النقر (+1) |
+| `POST /ads/:id/review` | `ads.manage` | `{status: approved\|rejected\|stopped, note?}` |
+| `GET /ads/report` | `ads.manage` | `{total, approved, pending, totalImpressions, totalClicks, revenueAds}` — إيراد الإعلانات منفصل عن الاشتراكات |
+
+### 11.5 «طلباتي وحجوزاتي» الموحد + عدم تكرار الدفع + الاسترداد
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET /my-orders` | `myorders.view` | طلبات + حجوزات المستخدم مرتبة زمنيًا؛ كل عنصر: `{kind: order\|booking, id, number, status, vendorName, amount, deliveryFee, paymentMethod, paymentStatus, createdAt, timeline: [{status, at, note}], cancel: {reason, at}\|null, refund: {amount, reason, at}\|null}` |
+| `POST /orders/:id/confirm-payment` | `orders.confirm_payment` | يقبل الآن body اختياريًا `{idempotencyKey}` — إعادة نفس المفتاح تعيد نفس الطلب **دون إنشاء مهمة توصيل ثانية**؛ نفس المفتاح لطلب آخر → 409 |
+| `POST /orders/:id/refund` | `refunds.execute` (admin فقط) | `{amount?, reason?, idempotencyKey?}` — يُسجَّل فقط عند التنفيذ الفعلي؛ إعادة المفتاح تعيد نفس الاسترداد |
+| `POST /orders/:id/cancel` | `orders.cancel` | يقبل الآن `{reason?}` — يُحفظ في `cancelReason` + `cancelledAt` |
+
+### 11.6 الأقسام والموظفون
+| Endpoint | الصلاحية | ملاحظات |
+|---|---|---|
+| `GET/POST/PATCH/DELETE /admin/departments` | `departments.manage` | `{nameAr, description?}` — لا يُحذف قسم فيه موظفون (400)؛ تكرار الاسم → 409 |
+| `GET /admin/employees` `POST /admin/employees` | `employees.manage` | `{userId, jobTitle, departmentId?, managerId?, hireDate?}` — سجل واحد لكل مستخدم (تكرار → 409)؛ القائمة تعيد اسم المستخدم والقسم |
+| `GET /admin/employees/:id` `PATCH /admin/employees/:id` | `employees.manage` | `{jobTitle?, departmentId?, managerId?, hireDate?, accountStatus?: active\|suspended\|terminated}` — لا يجوز أن يكون الموظف مدير نفسه (400) |
+| `POST /admin/employees/:id/reset-password` | `employees.manage` | `{newPassword (≥6)}` — إعادة تعيين آمنة (bcrypt) |
+| `GET /admin/employees/:id/activity` | `employees.manage` | سجل نشاط الموظف (إنشاء/تحديث/إعادة كلمة مرور) |
+
+### 11.7 الصلاحيات الجديدة (تُضاف لقائمة §1)
+`badges.view/manage`, `tickets.create/view/manage/assign`, `vendor_team.manage`, `tasks.manage`, `ops.view`, `ads.create/view/manage`, `myorders.view`, `employees.manage`, `departments.manage`, `refunds.execute`. العميل/التاجر/المندوب يملكون افتراضيًا: `badges.view`, `tickets.create/view`, `ads.view`, `myorders.view` (+ التاجر: `vendor_team.manage`, `ads.create`). الباقي admin (أو دور مخصص يمنحه أحمد من لوحة الأدوار).
+
+### 11.8 الخرائط والإحداثيات — قرار أحمد 2026-11-25 21:50 («مش هادخل بطاقات خالص»)
+- **Google Maps مرفوض تمامًا: لا يوجد أي خانة مفتاح Google Maps ولا أي إعداد مفتاح خرائط في هذا الـ API أو الباك إند — ولن يُضاف.** لا ترسل أي مفتاح خرائط ولا تطلبه.
+- **الجغرافيا PostGIS فقط** (بلا أي مفتاح خارجي) عند الحاجة لاستعلامات مكانية لاحقًا.
+- **إحداثيات التاجر:** `POST /vendors` يقبل اختياريًا `lat`/`lng` (أرقام عشرية، nullable) — تُجمع عند تسجيل التجار الحقيقيين وتظهر في قراءة التاجر العامة. الواجهة ترسم الخريطة داخليًا من إحداثيات مركز المدينة فقط دون أي مكتبة خارجية.
+
+## 12. ملاحظات لفريق الواجهة
+
+- **أسماء الحقول:** تعذّر فحص مفاتيح `localStorage` في الواجهة الحالية من هنا (كود الـ Space مع فريق الواجهة، وليس في هذا المجلد) — لذا **لا يوجد تأكيد لتعارض أسماء**؛ العقد أعلاه هو المرجع، وأسماء الحقول الأساسية: `paymentDetails: {bankAccount, wallets: {vodafone, etisalat, orange}, instapay}` — انتبه: مفاتيح المحافظ هي `vodafone` / `etisalat` / `orange` (وليس `vodafoneCash` أو `vodafone_cash`)، وطريقة الدفع تُرسل كـ `paymentMethod: "vodafone_cash"` إلخ. `vendorPaymentDetail` (مفرد) في الطلب/الحجز مقابل `paymentDetails` (جمع) في ملف التاجر. حالات الطلب/الحجز بالإنجليزية كما في §5/§6 (وليس بالعربية).
+- **النقاط والمكافآت (أحمد 2026-11-25 20:16): مخفية تمامًا** — لا توجد أي endpoints للولاء/النقاط في هذا الـ API، والإعداد `loyalty.visible=false` تحت تحكم المالك فقط.
+- **الأصوات وصور القوائم وعنوان التطبيق («المنصة الخدمية - ديرب نجم»):** أمور واجهة فقط، لا علاقة لها بالـ API.
+- **بيانات تجريبية:** حسابات الـ seed في `README.md` — غيّر كلمات المرور و`JWT_SECRET` قبل أي نشر.
+
+## 13. التوصيل الكامل للواجهة (2026-11-27) — endpoints المضافة/المعدّلة
+
+### 13.1 المصادقة بالإيميل + التفعيل (جديد)
+| Method | Path | Auth | Body → Response |
+|---|---|---|---|
+| POST | `/auth/register-email` | public | `{fullName, email, password≥6}` → `{id, email, fullName, devOnly:true, code, note}` — **لا يُرجع token** قبل التفعيل. الكود 6 أرقام، 10 دقائق، يُرجع في الرد (dev فقط — لا مزود إيميل بعد، والتطبيق يعرضه على الشاشة موسومًا «تجريبي» كما كان) |
+| POST | `/auth/verify-email` | public | `{email, code}` → `{id, phone, email, fullName, role, token, mustChangePassword}` — يفعّل الحساب |
+| POST | `/auth/resend-code` | public | `{email}` → كود جديد (نفس شكل register-email) |
+| POST | `/auth/login-email` | public | `{email, password}` → نفس شكل verify-email؛ **401 قبل التفعيل** |
+| POST | `/auth/change-password` | JWT | `{currentPassword, newPassword≥6}` → `{changed:true}` — يقبل كلمة المرور المؤقتة كـ current، ويصفّر `mustChangePassword` |
+| POST | `/auth/employee-login` | public | `{employeeId, password}` → `{..., token, mustChangePassword, employeeId, jobTitle}` — الدخول بالاسم من قائمة الموظفين |
+| GET | `/auth/employees` | public | `[{id, fullName}]` — أسماء فقط لقائمة «دخول الموظف» (الحسابات النشطة) |
+| GET | `/auth/me` | JWT | الآن `{id, phone, email, fullName, role, status, emailVerified, mustChangePassword}` |
+
+- `POST /auth/login` (الهاتف) لم يتغير سلوكه، لكن رده الآن يشمل `email` و`mustChangePassword`.
+- `User.phone` أصبح nullable (حسابات الإيميل فقط بلا هاتف)؛ `User.emailVerified` + `User.mustChangePassword` جديدان (افتراضي false).
+- `OtpCode` أعيد استخدامه لأكواد الإيميل: `phone` nullable + `email` nullable + `purpose='activation'`.
+
+### 13.2 التجّار: الشروط والعمولة + الإشعارات (جديد/معدّل)
+| Method | Path | Auth/perm | Notes |
+|---|---|---|---|
+| GET | `/vendors?status=` | public | فلتر جديد بالحالة (`pending` لقائمة اعتماد المالك) |
+| GET | `/vendors?ownerId=` | public | **جديد (المرحلة 2):** فلتر بمالك النشاط — «طلباتي» عند صاحب النشاط |
+| GET | `/vendors/:id` | optional JWT | **إصلاح:** كان يتجاهل الطالب؛ الآن المالك والأدمن يحصلان على `paymentDetails` الكاملة، والضيف على أسماء الطرق فقط |
+| DELETE | `/products/:id` | `products.delete` | **جديد (المرحلة 2):** حذف منتج — الخادم يتحقق أن الحاذف مالك نشاط المنتج (403 لغيره) |
+| PATCH | `/vendors/:id/terms` | `subscriptions.manage` (admin) | **جديد — خطوة 2 من الاعتماد:** `{commissionPercent? (0–100), planId?, amountMonthly?}` — يضبط العمولة (مالك فقط حتى لو 0%)؛ `planId` يشترك التاجر في الباقة؛ `amountMonthly` يجد أو ينشئ باقة بذلك المبلغ الشهري ويشترك التاجر فيها. يعيد `{vendor, subscription, plan}` + سجل تدقيق `vendor.terms_set` + إشعار لصاحب النشاط |
+| PATCH | `/vendors/:id/status` | `vendors.approve` | الآن يكتب سجل تدقيق `vendor.<status>` + **يشعر صاحب النشاط** |
+| POST | `/vendors` | `vendors.create` | الآن **يشعر كل الأدمن** (طلب انضمام — `data.actionKind='vendor_approval'`) |
+
+- `Vendor.commissionPercent` (decimal 5,2، افتراضي 0) + `Vendor.description` + `Vendor.hours` حقول جديدة.
+- **المرحلة 2 (2026-11-27):** `Vendor.phone` (nullable) + `VendorDto.phone` (اختياري، بصيغة `01 + 9 أرقام` — غير المطابق يُرفض 400)؛ الـ seed يخزّن هاتف كل نشاط تجريبي فيه أيضًا (ويبقى في `paymentDetails.wallets.vodafone` كما كان). **الموافقة على التاجر ترقّي مالكه من `customer` إلى `vendor`** (في `setVendorStatus` عند `approved` — لا يمسّ أدمن ولا صاحب دور مخصص؛ سجل تدقيق `user.promoted_to_vendor`) فيحصل فورًا على `products.create/update/delete` + `vendors.update_own` لنشاطه هو فقط. **إصلاح أمني:** كانت `effectivePermissions()` تحلّ الدور من حمولة الـ JWT القديمة لا من قاعدة البيانات — فتاجر وُوفق عليه أثناء جلسة مفتوحة كان يبقى بصلاحيات زبون (403 على إضافة منتج) حتى يعيد الدخول؛ الآن الدور والدور المخصص والنطاق تُقرأ كلها من مستخدم قاعدة البيانات، والـ JWT يحدد الهوية فقط (اكتشفه الـ E2E).
+- `Product.oldPrice` (nullable) جديد — السعر قبل الخصم (يُعرض مشطوبًا).
+- `GET /products` (public، `?vendorId=`) جديد — كتالوج المنتجات الكامل لتمهيد الواجهة.
+
+### 13.3 المناديب: إقرار GPS (جديد)
+- `POST /couriers/register` يتطلب الآن `gpsAcknowledged: true` (غيابه/خطأه → 400). `Courier.gpsAcknowledged` + `gpsAckAt` جديدان. التسجيل **يشعر كل الأدمن** (`actionKind='courier_approval'`).
+
+### 13.4 الإعلانات: الدفع عند الإنشاء (جديد)
+- `POST /ads` يقبل اختياريًا `paidAmount` — عند تمريره يُسجَّل `paidAt=now` (الدفع أثناء الإنشاء، والإعلان يبقى مخفيًا حتى اعتماد المالك). `AdCampaign.paidAmount` + `paidAt` جديدان.
+- `POST /ads` الآن يشعر الأدمن (`actionKind='ad_review'`)؛ `POST /ads/:id/review` يشعر صاحب النشاط بالنتيجة.
+
+### 13.5 الموظفون: كلمات المرور المؤقتة (جديد)
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/admin/employees/with-user` | `employees.manage` — `{fullName, phone, email?, jobTitle, departmentId?, managerId?, hireDate?}` → ينشئ حساب المستخدم + سجل الموظف معًا، ويعيد `{employee, tempPassword}` — كلمة المرور `Diarb-Temp-####` تُعرض **مرة واحدة**، وتفرض التغيير عند أول دخول |
+| POST | `/admin/employees/:id/temp-password` | `employees.manage` — يصدر مؤقتة جديدة (القديمة تتوقف) ويعيد `{tempPassword}` مرة واحدة |
+| POST | `/admin/employees/:id/reset-password` | الآن يضبط أيضًا `mustChangePassword=true` |
+
+### 13.6 إشعارات + تدقيق (جديد/معدّل)
+- `GET /notifications/unread-count` (JWT) → `{unread}` — عدّاد جرس المالك.
+- إشعارات جديدة: طلب انضمام تاجر، طلب انضمام مندوب، إعلان جديد، نتيجة مراجعة إعلان، اعتماد تاجر، تحديد شروط تاجر. `data.actionKind` يحدد زر الإجراء في الواجهة (`vendor_approval` / `courier_approval` / `ad_review` / `vendor_terms`).
+- سجلات تدقيق جديدة: `vendor.approved/rejected/...`، `vendor.terms_set`، `order.payment_confirmed`، `booking.payment_confirmed`.
+
+### 13.7 إصلاحات
+- `POST /bookings/:id/confirm-payment`: كان عليه ديكوراتورا صلاحية متداخلان (الثاني يلغي الأول بصمت) — الآن ديكوراتور واحد `bookings.confirm_payment`. سلوك الـ 403 لغير المالك لم يتغير (يأتي من الخدمة).
+- رسوم التوصيل في الـ seed أصبحت جدول أحمد الثابت: مدينة 15 / قرى قريبة 25 / قرى بعيدة 35 / عزبة 45 جنيه، والافتراضي 15. (كان 10/20/25 — فحصا الـ E2E الخاصان بالإجمالي حُدّثا: إجمالي الطلب 255 بدل 250، ورسوم my-orders 15 بدل 10.)
+
+### 13.8 الـ seed الموسّع (تشغيل جديد)
+- **الأمر:** `bash setup.sh` من مجلد الـ backend (يعيد بناء الخادم ويشغّله مع `SEED=true`)؛ الـ seed يعمل فقط عندما يكون جدول `users` فارغًا. لقاعدة جديدة: احذف قاعدة `diarbnegm` وأعد إنشاءها ثم شغّل `setup.sh`.
+- **المحتوى الآن:** 18 قسمًا + **41 تاجرًا** (كتالوج التطبيق التجريبي الكامل BIZ_SEED — 37 نشاطًا — + 4 تجار الـ E2E الأربعة) + **25 منتجًا** (PROD_SEED الـ 22 + 3 منتجات الـ E2E) بصورهم + **9 موارد قابلة للحجز** (ملعب + 3 طاولات + 3 أطباء + قاعة بعر بون 3000) + المندوب والباقات والرسوم والإعدادات كما قبل.
+- حساب المالك في الـ seed: الهاتف `01000000000` / كلمة المرور من متغير البيئة `OWNER_PASSWORD` عند ضبطه (وإلا `admin123` للتطوير المحلي فقط) **و** الإيميل `ahmed99220022@gmail.com` (نفس كلمة المرور، مفعّل) — ويقبل الدخول أيضًا بالمعرف `admin`. غيّر كلمة المرور و`JWT_SECRET` قبل أي نشر.
+- ترتيب الـ seed: أنشطة الكتالوج أولًا ثم تجار الـ E2E (ليبقى `GET /vendors` بترتيب الأحدث أولًا متوافقًا مع بحث الـ E2E بالاسم).
+
+### 13.9 CORS
+`origin: true` (يعكس أي origin) — يسمح بـ origin معاينة الـ Space وlocalhost للاختبار. يُقيَّد في الإنتاج لنطاق التطبيق.
+
+### 13.10 المرحلة 3 — الطلبات / الحجوزات / التوصيل / رسوم الأماكن (2026-11-27)
+**جديد:**
+| Method | Path | Auth/perm | Notes |
+|---|---|---|---|
+| GET | `/delivery-fees` | public | **جديد:** رسوم التوصيل النشطة مرتبة بالرسوم — `{placeName, fee}` — للواجهة قبل الدخول (المدينة 15 / قرى قريبة 25 / قرى بعيدة 35 / عزبة 45) |
+| GET | `/deliveries/vendor` | `deliveries.assign` | **جديد:** توصيلات طلبات صاحب النشاط نفسه (الأدمن يرى الكل) — مُثراة بـ `orderNumber`/`vendorName`/`total`/`courierName` |
+
+**معدّل:**
+- `GET /orders` الآن يضم `items` (سابقًا كان يرجع الطلب بلا أصناف).
+- `GET /deliveries/pool` و`GET /deliveries/mine` و`GET /deliveries/available-couriers` و`GET /couriers` الآن **مُثراة**: التوصيلة تحمل `orderNumber`/`vendorName`/`vendorId`/`total`/`paymentMethod`/`courierName`، والمندوب المتاح يحمل `name`/`phone` من المستخدم.
+- `PATCH /couriers/:id/approve` عند الاعتماد **يرقّي المستخدم من `customer` إلى `courier`** (فقط إن كان دوره `customer` وبلا دور مخصص — لا يمسّ أدمن/تاجر/موظف؛ سجل تدقيق `user.promoted_to_courier` + إشعار لمسؤول التوصيل «تم اعتماد حساب التوصيل»).
+- `POST /orders/:id/confirm-payment` / `POST /bookings/:id/confirm-payment` يعيدان **201** (الافتراضي في Nest لـ POST) لا 200 — والواجهة تقبل الاثنين.
+- `PATCH /orders/:id/status` إلى `confirmed`/`preparing` لطلب COD (`paymentStatus='pending_cod'`) بلا توصيلة **ينشئ التوصيلة** في الحوض تلقائيًا (مرة واحدة فقط).
+- `GET /vendors/:id/payment-methods` **إصلاح:** كان يستدعي `getVendor()` بلا طالب فيرجع العرض العام بلا `paymentDetails`، فكانت الطرق المتاحة دائمًا `['cash_on_delivery']` فقط لكل تاجر — الآن يستخدم `getVendorRaw(id)` فيرجع طرق التاجر المسجلة فعلًا.
+
+### 13.11 المرحلة 4 — متابعة أحمد 2026-11-27 (دخول المالك / كلمات المرور / بيانات الدفع / تعيين موظفين / دليل المالك)
+**دخول المالك:**
+- `POST /auth/login-email` يقبل الآن المعرف `admin` كاسم مستخدم بديل عن الإيميل — يحلّ إلى حساب المالك (الإيميل `ahmed99220022@gmail.com`، الدور `admin`). أي قيمة أخرى تُعامل كإيميل كما قبل. (حقل `email` في الـ DTO أصبح `@IsString()` بدل `@IsEmail()` لهذا السبب.)
+- كلمة مرور المالك: تُقرأ من متغير البيئة `OWNER_PASSWORD` وتُحفظ bcrypt-hashed فقط؛ **لا تُخزَّن نصًا صريحًا في أي ملف**. عند غياب المتغير يبقى الاحتياطي المحلي `admin123` (للتطوير فقط). الـ seed يطبّق المتغير على حساب المالك الموجود عند كل إقلاع (upsert — بلا إعادة ضبط للقاعدة) عبر `applyOwnerPassword()` في `main.ts`. عند النشر يُضبط `OWNER_PASSWORD` كمتغير بيئة على المضيف.
+
+**تغيير كلمة المرور للجميع:** `POST /auth/change-password` (موجود) — `{currentPassword, newPassword}` (الجديد 6 أحرف على الأقل)؛ يقبل الحالية المؤقتة أيضًا ويصفّي `mustChangePassword`. الواجهة مربوطة به من بطاقة «حسابي وصلاحياتي» (زر «تغيير الرقم السري») لكل الأدوار.
+
+**بيانات دفع التاجر:** `PATCH /vendors/:id/payment-details` (موجود، `vendors.update_own`) — `{paymentDetails: {bankAccount?, wallets?: {vodafone?, etisalat?, orange?}, instapay?}}`؛ الخدمة ترفض 403 إن لم يكن التاجر ملكًا للمتصل. الواجهة (تبويب «بيانات الدفع الخاصة بي») تحفظ عبره وتقرأ القيم الحالية من `GET /vendors/:id` (المالك نفسه يرى التفاصيل الكاملة).
+
+**تعيين موظفين من أي مستخدم مسجل:** `POST /admin/employees` (`employees.manage`) — `{userId, jobTitle, departmentId?, managerId?, hireDate?}` ينشئ سجل موظف لمستخدم موجود (409 إن كان له سجل)؛ ثم `POST /admin/users/:id/assign-role` (`admin.roles`) — `{customRoleId, scopeVendorId?}` يمنح الدور المخصص بصلاحياته الحبيبة؛ **إلغاء الدور: نفس الـ endpoint بـ `{customRoleId: null}`** — يُصفّي العمود صراحةً (إصلاح: كان `?? undefined` فيترك الدور القديم)، وسجل التدقيق يصبح `user.role_revoked` بدل `user.role_assigned`.
+
+**دليل المالك + البحث (جديد):**
+| Method | Path | Auth/perm | Notes |
+|---|---|---|---|
+| GET | `/admin/users/search?q=` | `admin.users` | بحث جزئي غير حساس لحالة الأحرف في الاسم أو الإيميل أو الهاتف (حد أدنى حرفان، 50 نتيجة) — يرجع صفوف المستخدمين الآمنة + `customRoleName`؛ رقم الهاتف يطابق أيضًا رقم التواصل التجاري للتاجر (`vendors.phone`) |
+| GET | `/admin/users/:id/details` | `admin.users` | ملف كامل: `user` + `role` (الأساسي + الدور المخصص + صلاحياته + `scopeVendorId`) + `employee` (المسمى/القسم/الحالة) + `vendors[]` (الحالة + `commissionPercent` + طرق الدفع بالأسماء فقط + `subscription` الأحدث: الخطة/المبلغ الشهري/الحالة/التواريخ/`graceUntil`) + `courier` + `activity` (عدادات + آخر 10: طلبات/حجوزات/تذاكر/إعلانات) |
+- `POST /deliveries/:id/reject` **إصلاح:** كان يضبط `d.courierId = undefined` فيتجاهل TypeORM الحفظ الصامت فيبقى الرفض بلا أثر (التوصيلة تظل مسندة) — الآن `= null`. (تطلب تغيير نوع العمود: `Delivery.courierId` أصبح `@Column({type:'uuid', nullable:true}) courierId?: string | null` — النوع الصريح `uuid` ضروري وإلا فشل الإقلاع بـ `DataTypeNotSupportedError`.)
+- صياغة الإشعارات بلا كلمات الأدوار: «طلب انضمام مندوب جديد» → «طلب انضمام مسؤول توصيل جديد»، «التاجر أكد استلام دفعة الطلب» → «صاحب النشاط أكد استلام دفعة الطلب»؛ وأسماء الـ seed: «عميل تجريبي» → «مستخدم تجريبي»، «مندوب تجريبي» → «مسؤول توصيل تجريبي».
+- **ملاحظة (خارج نطاق المرحلة 3، لم يُغيَّر):** النمط نفسه `= undefined` + `save()` موجود مسبقًا في `src/ops/ops.module.ts` (`v.revokedAt`/`v.revokeReason`، `t.resolvedAt`/`t.closedAt`) — يتجاهل الحفظ الصامت هناك أيضًا.
+
+**مؤكد سلوكه في المرحلة 3 (بلا تغيير كود):** `POST /orders` يحسب الرسوم من `place` (مطابقة تامة لاسم المكان وإلا الافتراضي 15)، يخصم المخزون (400 عند النقص)، ويرجع `vendorPaymentDetail` للطريقة المختارة فقط؛ `confirm-payment` غير قابل للتكرار بـ `idempotencyKey` (إعادة نفس المفتاح ترجع نفس الطلب بلا توصيلة ثانية؛ نفس المفتاح لطلب آخر → 409)؛ `POST /bookings` يرفض COD/cash_on_site (400) وfawry/visa/mastercard (400 `PAYMENT_GATEWAY_NOT_ACTIVE`) وخارج ساعات العمل (400)، والحجز المزدوج → 409 (معاملة + فهرس فريد جزئي)؛ `GET /couriers/me` يرجع **200 بجسم فارغ (null)** عند غياب المندوب لا 404؛ `POST /deliveries/:id/assign` يضبط `courierId` ويبقي الحالة `pending` (عرضٌ على المندوب).

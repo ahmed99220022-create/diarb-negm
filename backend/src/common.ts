@@ -1,0 +1,85 @@
+// Shared auth helpers: JWT guard, role guard, current-user decorator.
+// NOTE (Ahmed 2026-11-25 20:13): roles are NOT exclusive — a vendor may also
+// act as a customer. So order/booking creation is open to ANY authenticated
+// active user; role checks only gate admin/vendor-owner/courier-owner scopes.
+import {
+  Injectable, CanActivate, ExecutionContext, SetMetadata,
+  UnauthorizedException, ForbiddenException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
+import { createParamDecorator } from '@nestjs/common';
+import type { Role } from './entities';
+
+export const ROLES_KEY = 'roles';
+export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
+
+export interface JwtPayload { sub: string; phone: string | null; role: Role }
+export interface AuthedUser extends JwtPayload { id: string }
+
+export const CurrentUser = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): AuthedUser => {
+    const req = ctx.switchToHttp().getRequest();
+    return req.user as AuthedUser;
+  },
+);
+
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(private jwt: JwtService, private reflector: Reflector) {}
+  canActivate(ctx: ExecutionContext): boolean {
+    const req = ctx.switchToHttp().getRequest();
+    const auth = req.headers?.authorization as string | undefined;
+    if (!auth?.startsWith('Bearer ')) throw new UnauthorizedException('Missing token');
+    try {
+      const payload = this.jwt.verify<JwtPayload>(auth.slice(7));
+      req.user = { ...payload, id: payload.sub };
+      return true;
+    } catch {
+      throw new UnauthorizedException('Invalid or expired token');
+    }
+  }
+}
+
+/** Optional auth: sets req.user when a valid Bearer token is present,
+ *  leaves it undefined for guests — never throws. Used by public reads
+ *  that show MORE to the owner/admin (e.g. GET /vendors/:id returns full
+ *  payment details only to the owner/admin, method names to everyone). */
+@Injectable()
+export class OptionalJwtGuard implements CanActivate {
+  constructor(private jwt: JwtService) {}
+  canActivate(ctx: ExecutionContext): boolean {
+    const req = ctx.switchToHttp().getRequest();
+    const auth = req.headers?.authorization as string | undefined;
+    if (auth?.startsWith('Bearer ')) {
+      try {
+        const payload = this.jwt.verify<JwtPayload>(auth.slice(7));
+        req.user = { ...payload, id: payload.sub };
+      } catch { /* invalid token -> treat as guest */ }
+    }
+    return true;
+  }
+}
+
+@Injectable()
+export class RolesGuard implements CanActivate {
+  constructor(private reflector: Reflector) {}
+  canActivate(ctx: ExecutionContext): boolean {
+    const roles = this.reflector.getAllAndOverride<Role[]>(ROLES_KEY, [
+      ctx.getHandler(), ctx.getClass(),
+    ]);
+    if (!roles?.length) return true;
+    const user = ctx.switchToHttp().getRequest().user as AuthedUser;
+    if (!user || !roles.includes(user.role)) {
+      throw new ForbiddenException('Role not allowed for this action');
+    }
+    return true;
+  }
+}
+
+/** Standard error body helper — every error returns { statusCode, message, error }. */
+export function err(message: string, statusCode = 400) {
+  const e: Error & { statusCode?: number } = new Error(message);
+  e.statusCode = statusCode;
+  return e;
+}
