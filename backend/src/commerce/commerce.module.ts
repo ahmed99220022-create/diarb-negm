@@ -652,7 +652,7 @@ export class CommerceService {
    *  `b.slotMinutes || b.durationMinutes`, got 0/undefined there, and
    *  its end-time arithmetic produced NaN. Verified by E2E on create,
    *  GET /bookings/:id and GET /bookings. */
-  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null) {
+  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null) {
     const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
     const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
     // Fix round 6, I3 — HEAL: rows written before endTime was always
@@ -670,6 +670,10 @@ export class CommerceService {
       endHour: hourNum(endTime),
       // Fix round 8 — the driving product, when one was chosen.
       productName: product?.nameAr ?? null,
+      // Fix round 9 — the customer's REAL name (resolved from the user
+      // record, bulk-loaded by presentBookings). The owner/vendor list
+      // rendered a generic «صاحب الحجز» because no name was returned.
+      customerName: customerName ?? null,
     };
   }
   private async presentBookings(list: Booking[]) {
@@ -682,7 +686,11 @@ export class CommerceService {
     const pids = [...new Set(list.map((b) => b.productId).filter((x): x is string => !!x))];
     const prods = pids.length ? await this.products.find({ where: pids.map((id) => ({ id })) }) : [];
     const byPid = new Map(prods.map((p) => [p.id, p]));
-    return list.map((b) => this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null));
+    // Fix round 9 — bulk-load the customers' names (one query, no N+1).
+    const uids = [...new Set(list.map((b) => b.userId).filter((x): x is string => !!x))];
+    const users = uids.length ? await this.users.find({ where: uids.map((id) => ({ id })) }) : [];
+    const byUid = new Map(users.map((u) => [u.id, u.fullName]));
+    return list.map((b) => this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, byUid.get(b.userId) ?? null));
   }
   /** Single-booking presenter (fix round 8): the list path batch-loads
    *  products, but the single reads (get / mark-paid / confirm / cancel)
@@ -692,7 +700,9 @@ export class CommerceService {
   private async presentBookingLoaded(b: Booking) {
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const product = b.productId ? await this.products.findOne({ where: { id: b.productId } }) : null;
-    return this.presentBooking(b, r, product ?? null);
+    // Fix round 9 — the single-read path carries the customer name too.
+    const customer = await this.users.findOne({ where: { id: b.userId } });
+    return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null);
   }
 
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {

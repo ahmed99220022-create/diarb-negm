@@ -7,6 +7,7 @@ import { PeopleService } from './people/people.module';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
+import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
 
 async function bootstrap() {
@@ -145,6 +146,21 @@ async function bootstrap() {
     console.log('[round8-jobs]', JSON.stringify(r8j));
   } catch (e) {
     console.error('[round8-jobs] heal failed:', (e as Error).message);
+  }
+
+  // Round-9 ad-ledger heal (fix round 9, N7): orphan ad_payments rows
+  // (campaign deleted under round 7's "survives deletion" policy) are
+  // swept, keeping only the earliest one — the genuine round-6 H6-chain
+  // receipt (150 EGP). Live ledger goes from 300 / 2 to the correct
+  // 150 / 1. Idempotent (later runs delete nothing); also runs lazily
+  // at the top of GET /ads/report. A failure here must never fail the
+  // boot.
+  try {
+    const ops = app.get(OpsService);
+    const r9 = await ops.healAdLedger();
+    console.log('[ad-ledger-heal]', JSON.stringify(r9));
+  } catch (e) {
+    console.error('[ad-ledger-heal] heal failed:', (e as Error).message);
   }
 
   await app.listen(port);

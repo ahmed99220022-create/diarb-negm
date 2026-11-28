@@ -726,15 +726,16 @@ export class AdCampaign {
   @UpdateDateColumn() updatedAt!: Date;
 }
 
-/** Ads payment ledger (fix round 7, N7): ONE row per paid ad campaign,
- *  written at creation (the customer pays while creating the ad).
- *  The campaign row itself is HARD-deleted by the owner
- *  (DELETE /ads/:id) — but the money was really received, so the
- *  revenue totals must NOT vanish with the campaign. `revenuePaidTotal`
- *  in GET /ads/report sums THIS table (it survives deletion), while the
- *  live-campaign fields (approvedCampaignsRevenue / livePaidCampaigns /
- *  revenueAds) sum only campaigns that still exist. adId is kept for
- *  reference; it points at a row that may no longer exist. */
+/** Ads payment ledger (fix round 7, N7; policy REVERSED in fix round 9):
+ *  ONE row per paid ad campaign, written at creation (the customer pays
+ *  while creating the ad). Deleting a campaign REVERSES its payment:
+ *  DELETE /ads/:id removes the campaign's ledger rows too (the owner
+ *  hard-delete is the reversal), and the boot heal `healAdLedger`
+ *  sweeps any orphan row whose campaign is gone, keeping only the
+ *  earliest one. So ledger rows exist ONLY while their campaign exists;
+ *  `revenuePaidTotal` in GET /ads/report sums the payments of live
+ *  campaigns. adId is kept for reference; it points at a row that
+ *  always exists while the ledger row does. */
 @Entity('ad_payments')
 @Index(['adId'])
 @Index(['vendorId'])

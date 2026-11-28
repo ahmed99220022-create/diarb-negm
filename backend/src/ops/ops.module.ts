@@ -713,9 +713,11 @@ export class OpsService {
       paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,
     }));
     // Fix round 7, N7 — the payment is REAL money received at creation,
-    // so it goes to the ads ledger (ad_payments) at once: the campaign
-    // row itself can later be hard-deleted, and the revenue totals must
-    // survive that (deleting a campaign is not a refund).
+    // so it goes to the ads ledger (ad_payments) at once. Fix round 9:
+    // the ledger row lives only while the campaign lives — deleting the
+    // campaign (DELETE /ads/:id) reverses the payment and removes the
+    // ledger row with it (round 7's "survives deletion" policy was
+    // reversed by the round-8 live re-check).
     if (dto.paidAmount != null && Number(dto.paidAmount) > 0) {
       await this.adPayments.save(this.adPayments.create({
         adId: ad.id, vendorId: dto.vendorId,
@@ -799,13 +801,26 @@ export class OpsService {
   /** Owner hard-delete of an ad campaign (Ahmed 2026-11-28: the owner
    *  can delete ANYTHING). Removes the campaign row entirely — it
    *  disappears from the public lists, the review queue and the
-   *  «كل الإعلانات» list. Audit-logged. */
+   *  «كل الإعلانات» list. Fix round 9, N7 — POLICY REVERSED (round 7
+   *  said deletion is not a refund and the ledger survived; the round-8
+   *  live re-check reversed it): deleting an approved paid campaign
+   *  REVERSES its ledger entry, so the campaign's ad_payments rows go
+   *  with it and revenuePaidTotal / paidCampaignsEver drop back.
+   *  Audit-logged, including the reversal. */
   async deleteAd(id: string, user: AuthedUser) {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
+    const ledgerRows = await this.adPayments.find({ where: { adId: id } });
+    const reversedAmount = ledgerRows.reduce((s, p) => s + Number(p.amount), 0);
+    if (ledgerRows.length) await this.adPayments.remove(ledgerRows);
     await this.ads.remove(a);
     await this.log(user.id, 'ad.deleted', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
-    return { deleted: true, adId: id };
+    if (ledgerRows.length) {
+      await this.log(user.id, 'ad.ledger_reversed', 'ad_campaign', id, {
+        vendorId: a.vendorId, titleAr: a.titleAr, amount: reversedAmount, rows: ledgerRows.length,
+      });
+    }
+    return { deleted: true, adId: id, ledgerReversed: ledgerRows.length, reversedAmount };
   }
   /** Owner hard-delete of a support ticket (fix round 4, G2 — contract
    *  pin: DELETE /tickets/:id, owner-only, same pattern as
@@ -833,17 +848,53 @@ export class OpsService {
     await this.ads.save(a);
     return { id: a.id, [field]: a[field] };
   }
-  /** Ads revenue (fix round 4, G10; fix round 7, N7): revenue is the
-   *  REAL money PAID, not the package list price. The old code summed
-   *  `price` for approved ads — a paid campaign whose price was 0 (or
-   *  whose package price changed after creation) showed 0 revenue while
-   *  the owner had actually received the payment.
+  /** Fix round 9, N7 — one-time ad-ledger heal. The round-8 live
+   *  re-check found the ledger at 300 / 2 (two 150 EGP rows) because
+   *  re-check test campaigns were deleted under round 7's
+   *  "survives deletion" policy; the correct value is 150 / 1 (the
+   *  genuine round-6 H6-chain receipt). This heal deletes every orphan
+   *  ledger row (adId whose campaign no longer exists) EXCEPT the
+   *  earliest one by paidAt (then createdAt) — that earliest row is the
+   *  genuine receipt and is kept. Idempotent: after the first run only
+   *  one orphan remains, so later runs delete nothing. Runs at boot
+   *  (main.ts) and lazily at the top of adReport(), like
+   *  cleanupOrphanSubscriptions on the subscribers reads. A failure
+   *  must never fail the boot (callers wrap it in try/catch). */
+  async healAdLedger() {
+    const rows = await this.adPayments.find({ order: { paidAt: 'ASC', createdAt: 'ASC' } });
+    if (!rows.length) return { checked: 0, orphans: 0, kept: 0, deleted: 0, deletedAmount: 0 };
+    const campaignIds = new Set((await this.ads.find({ select: { id: true } })).map((a) => a.id));
+    // Only rows that point at a (now missing) campaign are orphans;
+    // a null adId row cannot be attributed to a campaign, so it stays.
+    const orphans = rows.filter((p) => p.adId && !campaignIds.has(p.adId));
+    if (orphans.length <= 1) {
+      return { checked: rows.length, orphans: orphans.length, kept: orphans.length, deleted: 0, deletedAmount: 0 };
+    }
+    const [kept, ...toDelete] = orphans;
+    const deletedAmount = toDelete.reduce((s, p) => s + Number(p.amount), 0);
+    await this.adPayments.remove(toDelete);
+    const out = {
+      checked: rows.length, orphans: orphans.length, kept: 1, deleted: toDelete.length,
+      deletedAmount, keptAdId: kept.adId, keptAmount: Number(kept.amount),
+    };
+    console.log('[ad-ledger-heal]', JSON.stringify(out));
+    return out;
+  }
+
+  /** Ads revenue (fix round 4, G10; fix round 7, N7; policy REVERSED
+   *  in fix round 9): revenue is the REAL money PAID, not the package
+   *  list price. The old code summed `price` for approved ads — a paid
+   *  campaign whose price was 0 (or whose package price changed after
+   *  creation) showed 0 revenue while the owner had actually received
+   *  the payment.
    *  TWO truths, kept separate on purpose (N7):
-   *  - LEDGER (money actually received, survives campaign deletion):
+   *  - LEDGER (money actually received for campaigns that still exist):
    *    `revenuePaidTotal` sums the ad_payments ledger, and
-   *    `paidCampaignsEver` counts its rows. Deleting an approved paid
-   *    campaign is NOT a refund, so these stay — the 150 EGP stays 150
-   *    after the campaign is deleted.
+   *    `paidCampaignsEver` counts its rows. Deleting a campaign
+   *    REVERSES its payment — the ledger rows go with the campaign
+   *    (DELETE /ads/:id), so these totals drop back. Round 7's
+   *    "deleting a campaign is NOT a refund, so these stay" policy was
+   *    reversed by the round-8 live re-check.
    *  - LIVE (campaigns that still exist): `revenueAds` sums
    *    `paidAmount ?? price` over campaigns that went live (approved +
    *    stopped); `approvedCampaignsRevenue` sums the same over
@@ -854,8 +905,15 @@ export class OpsService {
    *  `revenuePending` sums paidAmount of pending campaigns (money
    *  received for not-yet-approved campaigns). Backfill: campaigns
    *  created before the ledger existed get one ledger row each (deduped
-   *  by adId), so old paid campaigns are not lost from the totals. */
+   *  by adId), so old paid campaigns are not lost from the totals.
+   *  The backfill only touches campaigns that still exist, so it can
+   *  never resurrect a reversed row (the campaign row is gone). */
   async adReport() {
+    // Fix round 9, N7 — one-time ledger heal, also lazy here (same
+    // pattern as cleanupOrphanSubscriptions on the subscribers reads):
+    // orphan ledger rows whose campaign is gone are swept, keeping only
+    // the earliest one. Idempotent; a no-op once the ledger is clean.
+    await this.healAdLedger();
     const all = await this.ads.find();
     const paid = (a: AdCampaign) =>
       a.paidAmount != null ? Number(a.paidAmount) : Number(a.price);
@@ -885,7 +943,8 @@ export class OpsService {
       totalImpressions: all.reduce((s, a) => s + a.impressions, 0),
       totalClicks: all.reduce((s, a) => s + a.clicks, 0),
       revenueAds: live.reduce((s, a) => s + paid(a), 0),
-      // LEDGER (survives deletion) — money actually received.
+      // LEDGER (reversed on campaign delete) — money actually received
+      // for campaigns that still exist.
       revenuePaidTotal,
       paidCampaignsEver: ledger.length,
       // LIVE (0 when there are 0 campaigns) — the "sum of approved
@@ -921,6 +980,11 @@ export class OpsService {
       vs.forEach((v) => vendorNames.set(v.id, v.nameAr));
     }
     const resById = new Map(resources.map((r) => [r.id, r]));
+    // Fix round 9 — the customer's name on booking rows (the
+    // owner/vendor views rendered «صاحب الحجز» without it). These rows
+    // are the caller's own, so one lookup of the caller suffices.
+    const me = await this.users.findOne({ where: { id: user.id } });
+    const customerName = me?.fullName ?? null;
     const items: Record<string, unknown>[] = [];
     for (const o of orders) {
       const hist = await this.history.find({ where: { orderId: o.id }, order: { createdAt: 'ASC' } });
@@ -949,6 +1013,7 @@ export class OpsService {
       items.push({
         kind: 'booking', id: b.id, number: b.bookingNumber, status: b.status,
         vendorId, vendorName: vendorId ? (vendorNames.get(vendorId) ?? null) : null,
+        customerName,
         resourceName: r?.nameAr ?? p?.nameAr ?? null,
         resourceType: r?.type ?? (b.vendorId ? 'service' : null),
         productId: b.productId ?? null, productName: p?.nameAr ?? null,

@@ -1633,7 +1633,9 @@ s, _t7 = call("PATCH", f"/vendors/{_r7_vid}/terms", admin, {"amountMonthly": 500
 check("N5 PATCH terms with amountMonthly=500 + planId=600 still applies 500",
       s == 200 and float((_t7.get("vendor") or {}).get("subscriptionAmount") or 0) == 500, _t7)
 
-# --- N7: deleting a paid ad keeps the ledger revenue, zeroes the live-campaign fields ---
+# --- N7: deleting a paid ad REVERSES the ledger (policy reversed in fix round 9 —
+# round 7 said deletion is not a refund and the ledger survived; the round-8 live
+# re-check reversed it: ledger rows exist only while the campaign exists) ---
 s, _rep0 = call("GET", "/ads/report", admin)
 _r7_base = {k: float(_rep0.get(k) or 0) for k in ("revenuePaidTotal", "revenueAds", "approvedCampaignsRevenue", "paidCampaignsEver", "livePaidCampaigns", "paidCampaigns", "total")}
 s, _ad7 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار ر7", "price": 150, "paidAmount": 150})
@@ -1649,9 +1651,9 @@ check("N7 report while live: ledger +150 AND live approved-campaign revenue +150
 s, _b = call("DELETE", f"/ads/{_ad7_id}", admin)
 check("N7 paid ad deleted by owner", s == 200 and _b.get("deleted") is True, _b)
 s, _rep2 = call("GET", "/ads/report", admin)
-check("N7 report after delete: ledger revenue KEEPS the 150 (money was paid, not refunded)",
-      s == 200 and float(_rep2.get("revenuePaidTotal") or 0) == _r7_base["revenuePaidTotal"] + 150
-      and float(_rep2.get("paidCampaignsEver") or 0) == _r7_base["paidCampaignsEver"] + 1, _rep2)
+check("N7 report after delete: ledger revenue is REVERSED (back to base, not kept)",
+      s == 200 and float(_rep2.get("revenuePaidTotal") or 0) == _r7_base["revenuePaidTotal"]
+      and float(_rep2.get("paidCampaignsEver") or 0) == _r7_base["paidCampaignsEver"], _rep2)
 check("N7 report after delete: live-campaign fields read 0 (no campaigns left)",
       s == 200 and float(_rep2.get("approvedCampaignsRevenue") or 0) == _r7_base["approvedCampaignsRevenue"]
       and float(_rep2.get("livePaidCampaigns") or 0) == _r7_base["livePaidCampaigns"]
@@ -2054,6 +2056,110 @@ for _i in range(10):
         _burst_ok = False
         break
 check("D5 burst of 10 vendor-list reads all return 200 (pool does not stall)", _burst_ok, "")
+
+# ================= FIX ROUND 9 — 2026-11-28 (N7 ad-ledger reversal + heal, D1 delete timings, booking customerName) =================
+# N7 (a) — create a paid ad (150) -> approve -> ledger +150/+1 -> delete -> ledger drops back
+s, _r9rep0 = call("GET", "/ads/report", admin)
+_r9p0 = float((_r9rep0 or {}).get("revenuePaidTotal", 0))
+_r9c0 = int((_r9rep0 or {}).get("paidCampaignsEver", 0))
+s, _r9ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R9 مدفوع", "price": 150, "paidAmount": 150})
+check("R9 N7 paid ad created (150)", s in (200, 201) and _r9ad.get("id"), _r9ad)
+s, _b = call("POST", f"/ads/{_r9ad['id']}/review", admin, {"status": "approved"})
+check("R9 N7 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
+s, _r9rep1 = call("GET", "/ads/report", admin)
+check("R9 N7 approved paid ad adds +150/+1 to the ledger",
+      s == 200 and abs(float(_r9rep1.get("revenuePaidTotal", 0)) - _r9p0 - 150) < 0.01
+      and int(_r9rep1.get("paidCampaignsEver", 0)) == _r9c0 + 1, _r9rep1)
+s, _b = call("DELETE", f"/ads/{_r9ad['id']}", admin)
+check("R9 N7 owner deletes the paid ad (ledger reversal reported)",
+      s == 200 and _b.get("deleted") is True and _b.get("ledgerReversed") == 1
+      and abs(float(_b.get("reversedAmount", 0)) - 150) < 0.01, _b)
+s, _r9rep2 = call("GET", "/ads/report", admin)
+check("R9 N7 ledger totals drop back after delete (revenuePaidTotal / paidCampaignsEver)",
+      s == 200 and abs(float(_r9rep2.get("revenuePaidTotal", 0)) - _r9p0) < 0.01
+      and int(_r9rep2.get("paidCampaignsEver", 0)) == _r9c0, _r9rep2)
+
+# N7 (b) — heal: orphan ledger rows (adId campaign gone) -> keeps the earliest, deletes the later ones.
+# The two inserted rows carry FUTURE paidAt so they sort after any pre-existing orphan (the genuine
+# receipt, if one is kept); the survivor must be the earliest orphan overall.
+import uuid as _uuid
+_ORPH_Q = "SELECT id FROM ad_payments WHERE \"adId\" IS NOT NULL AND \"adId\" NOT IN (SELECT id::text FROM ad_campaigns) ORDER BY \"paidAt\" ASC, \"createdAt\" ASC;"
+_orph_before = [x for x in psql(_ORPH_Q).splitlines() if x.strip()]
+_kept_before = _orph_before[0] if _orph_before else None
+_r9o1, _r9o2 = str(_uuid.uuid4()), str(_uuid.uuid4())
+psql(f"INSERT INTO ad_payments (id, \"adId\", \"vendorId\", amount, \"paidAt\", source, \"createdAt\") VALUES "
+     f"('{_r9o1}', '{_uuid.uuid4()}', '{rest['id']}', 111, NOW() + interval '1 day', 'live', NOW()), "
+     f"('{_r9o2}', '{_uuid.uuid4()}', '{rest['id']}', 222, NOW() + interval '2 days', 'live', NOW());")
+s, _r9rep3 = call("GET", "/ads/report", admin)  # triggers the lazy heal, then reads post-heal totals
+_orph_after = [x for x in psql(_ORPH_Q).splitlines() if x.strip()]
+_expected_kept = _kept_before if _kept_before else _r9o1
+check("R9 N7 heal keeps the earliest orphan and deletes the later ones",
+      s == 200 and len(_orph_after) == 1 and _orph_after[0] == _expected_kept
+      and _r9o2 not in _orph_after, f"before={_orph_before} after={_orph_after}")
+check("R9 N7 report totals back to baseline after the heal",
+      s == 200 and abs(float(_r9rep3.get("revenuePaidTotal", 0)) - _r9p0) < 0.01
+      and int(_r9rep3.get("paidCampaignsEver", 0)) == _r9c0, _r9rep3)
+
+# Booking customerName — a fresh customer books a service; the vendor list, the single read
+# and /my-orders must all carry his REAL name (the round-8 re-check saw «صاحب الحجز»).
+_r9_tok, _r9_uid, _r9_mail = _mk_email_user("r9cust", "زبون اختبار R9")
+s, _r9bk = call("POST", "/bookings/service", _r9_tok, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "timeSlot": "18:00", "paymentMethod": "vodafone_cash",
+})
+check("R9 scratch service booking created", s in (200, 201) and _r9bk.get("id"), _r9bk)
+s, _r9bkv = call("GET", "/bookings", hsv_owner)
+_r9bkrow = next((b for b in _r9bkv if b.get("id") == _r9bk["id"]), None) if s == 200 else None
+check("R9 vendor bookings list carries the customer name",
+      s == 200 and _r9bkrow and _r9bkrow.get("customerName") == "زبون اختبار R9", _r9bkrow)
+s, _r9bkg = call("GET", f"/bookings/{_r9bk['id']}", admin)
+check("R9 single booking read carries the customer name",
+      s == 200 and _r9bkg.get("customerName") == "زبون اختبار R9", _r9bkg)
+s, _r9mo = call("GET", "/my-orders", _r9_tok)
+_r9morow = next((b for b in _r9mo if b.get("id") == _r9bk["id"]), None) if s == 200 else None
+check("R9 /my-orders booking row carries the customer name",
+      s == 200 and _r9morow and _r9morow.get("customerName") == "زبون اختبار R9", _r9morow)
+
+# Tickets confirmation — a customer's own tickets are returned by GET /tickets, so the frontend
+# can surface a studio-inspection request the moment it is created (it lands as a ticket).
+s, _r9tk = call("POST", "/tickets", _r9_tok, {"type": "other", "subject": "طلب فحص استوديو — اختبار R9"})
+check("R9 studio-inspection request created as a ticket", s in (200, 201) and _r9tk.get("id"), _r9tk)
+s, _r9tks = call("GET", "/tickets", _r9_tok)
+check("R9 GET /tickets returns the customer's own tickets",
+      s == 200 and any(t.get("id") == _r9tk["id"] for t in _r9tks), len(_r9tks) if s == 200 else _r9tks)
+s, _b = call("DELETE", f"/tickets/{_r9tk['id']}", admin)
+check("R9 fixture ticket cleaned up", s in (200, 404), _b)
+
+# Cart confirmation — there is NO server cart (no cart entity/endpoint in src); the cart is
+# local-only, so a guest add-to-cart fix is frontend-only. Negative check: no /cart route.
+s, _b = call("GET", "/cart", admin)
+check("R9 no server cart endpoint (GET /cart -> 404; cart is local-only)", s == 404, _b)
+
+# D1 — delete-endpoint timings (server side). The round-8 re-check saw 6-9s before the UI
+# reflected a delete; time the API itself. A timeout is recorded as a failure, not a crash.
+def _timed(method, path, token, body=None):
+    _t0 = time.time()
+    try:
+        _s, _b = call(method, path, token, body)
+    except Exception as e:
+        return 0, {"error": str(e)[:120]}, time.time() - _t0
+    return _s, _b, time.time() - _t0
+s, _r9dv = call("POST", "/vendors", admin, {"nameAr": "نشاط حذف R9 — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+_r9dv_id = _r9dv.get("id") if s in (200, 201) else None
+if _r9dv_id:
+    s, _b = call("PATCH", f"/vendors/{_r9dv_id}/status", admin, {"status": "approved"})
+    s, _dvp = call("POST", f"/vendors/{_r9dv_id}/products", admin, {"nameAr": "منتج حذف R9", "categoryId": cats[1]["id"], "price": 30, "stock": 5})
+    if s in (200, 201) and _dvp.get("id"):
+        s, _dord = call("POST", "/orders", customer, {"vendorId": _r9dv_id, "items": [{"productId": _dvp["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery"})
+_s, _b, _el = _timed("DELETE", f"/vendors/{_r9dv_id}", admin) if _r9dv_id else (0, {}, 0)
+check("R9 D1 DELETE /vendors/:id is fast (<1s server-side)",
+      _s == 200 and _b.get("deleted") is True and _el < 1.0, f"{_el*1000:.0f}ms {_b}")
+_s, _b, _el = _timed("DELETE", f"/bookings/{_r9bk['id']}", admin)
+check("R9 D1 DELETE /bookings/:id is fast (<1s server-side)",
+      _s == 200 and _b.get("deleted") is True and _el < 1.0, f"{_el*1000:.0f}ms {_b}")
+_s, _b, _el = _timed("DELETE", f"/admin/users/{_r9_uid}", admin)
+check("R9 D1 DELETE /admin/users/:id is fast (<1s server-side)",
+      _s == 200 and _b.get("deleted") is True and _el < 1.0, f"{_el*1000:.0f}ms {_b}")
 
 # --- ROUND 8 cleanup (test fixtures only; seeded demo data untouched) ---
 for _bid in (_bk8.get("id"), _bk8p.get("id"), _svc1.get("id"), _svc2.get("id")):
