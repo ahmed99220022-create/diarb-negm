@@ -241,7 +241,11 @@ export class CommerceService {
   async getOrder(id: string, user?: AuthedUser) {
     const o = await this.orders.findOne({ where: { id }, relations: { items: true, history: true } });
     if (!o) throw new NotFoundException('Order not found');
-    if (user && user.role !== 'admin' && user.id !== o.userId) {
+    // Employees on duty (JWT carries employeeId) may open ANY order
+    // read-only — the ops center's «فتح الطلب» needs it, and the local
+    // mirrors only hold the signed-in user's own orders (fix round 2,
+    // 2026-11-28). The controller guard still requires 'orders.view'.
+    if (user && user.role !== 'admin' && user.id !== o.userId && !user.employeeId) {
       const v = await this.vendors.findOne({ where: { id: o.vendorId } });
       if (!v || v.ownerId !== user.id) throw new ForbiddenException('Not your order');
     }
@@ -573,6 +577,24 @@ export class CommerceService {
     return this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
   }
 
+  /** Single booking read — same scoping as listBookings, plus employees
+   *  on duty (JWT carries employeeId) may open ANY booking read-only,
+   *  mirroring getOrder (fix round 2, 2026-11-28: the ops center's
+   *  «فتح الحجز» failed on the local mirrors). */
+  async getBooking(id: string, user: AuthedUser) {
+    const b = await this.bookings.findOne({ where: { id } });
+    if (!b) throw new NotFoundException('Booking not found');
+    if (user.role === 'admin' || user.employeeId) return b;
+    if (user.role === 'vendor') {
+      const mine = await this.vendors.find({ where: { ownerId: user.id } });
+      const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
+      if (res.some((r) => r.id === b.resourceId)) return b;
+      throw new ForbiddenException('Not your booking');
+    }
+    if (b.userId !== user.id) throw new ForbiddenException('Not your booking');
+    return b;
+  }
+
   async confirmBookingPayment(bookingId: string, user: AuthedUser) {
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
@@ -827,6 +849,8 @@ export class BookingsController {
   }
   @RequirePermissions('bookings.view')
   @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listBookings(u); }
+  @RequirePermissions('bookings.view')
+  @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getBooking(id, u); }
   @RequirePermissions('bookings.confirm_payment')
   @Post(':id/confirm-payment') confirm(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.confirmBookingPayment(id, u);

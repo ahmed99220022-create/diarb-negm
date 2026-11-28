@@ -8,12 +8,15 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource, In } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, Matches } from 'class-validator';
 import {
   Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, availablePaymentMethods,
+  BookableResource, AdCampaign, VendorTeamMember, Order, OrderItem,
+  OrderStatusHistory, Booking, Delivery, VendorVerification,
+  VerificationDocument, VendorViolation, PaymentConfirmation,
 } from '../entities';
 import type { PaymentDetails } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '../common';
@@ -109,6 +112,7 @@ export class CatalogService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
+    @InjectDataSource() private ds: DataSource,
   ) {}
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -279,6 +283,61 @@ export class CatalogService {
     return { vendor: await enrichVendor(this.subs, this.plans, v), subscription: sub, plan };
   }
 
+  /** Owner hard-delete of a business (Ahmed 2026-11-28: the owner can
+   *  delete ANYTHING, even a confirmed booking or purchase). Removes the
+   *  vendor and everything that belongs to it — products, bookable
+   *  resources + their bookings, subscriptions, ads, team members,
+   *  verifications/violations, and its orders (with items, history,
+   *  deliveries and payment-confirmation records). The USER account
+   *  stays (roles are not exclusive: the person remains a customer);
+   *  if the user was promoted to role 'vendor' by this business alone,
+   *  the role falls back to 'customer'. Audit-logged + the owner
+   *  notified. One transaction: nothing is half-deleted. */
+  async deleteVendor(id: string, admin: AuthedUser) {
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const nameAr = v.nameAr;
+    const ownerId = v.ownerId;
+    await this.ds.transaction(async (tx) => {
+      const resources = await tx.find(BookableResource, { where: { vendorId: id } });
+      const resIds = resources.map((r) => r.id);
+      if (resIds.length) await tx.delete(Booking, { resourceId: In(resIds) });
+      const orders = await tx.find(Order, { where: { vendorId: id } });
+      const orderIds = orders.map((o) => o.id);
+      if (orderIds.length) {
+        await tx.delete(OrderItem, { orderId: In(orderIds) });
+        await tx.delete(OrderStatusHistory, { orderId: In(orderIds) });
+        await tx.delete(Delivery, { orderId: In(orderIds) });
+        await tx.delete(PaymentConfirmation, { orderId: In(orderIds) });
+        await tx.delete(Order, { vendorId: id });
+      }
+      await tx.delete(Product, { vendorId: id });
+      await tx.delete(BookableResource, { vendorId: id });
+      await tx.delete(Subscription, { vendorId: id });
+      await tx.delete(AdCampaign, { vendorId: id });
+      await tx.delete(VendorTeamMember, { vendorId: id });
+      await tx.delete(VendorVerification, { vendorId: id });
+      await tx.delete(VerificationDocument, { vendorId: id });
+      await tx.delete(VendorViolation, { vendorId: id });
+      await tx.delete(Vendor, { id });
+    });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'vendor.deleted', resourceType: 'vendor',
+      resourceId: id, details: { nameAr },
+    }));
+    const owner = await this.users.findOne({ where: { id: ownerId } });
+    if (owner && owner.role === 'vendor' && !owner.customRoleId) {
+      const remaining = await this.vendors.count({ where: { ownerId } });
+      if (remaining === 0) {
+        owner.role = 'customer';
+        await this.users.save(owner);
+      }
+    }
+    await this.notify(ownerId, 'vendor', 'تم حذف نشاطك من المنصة',
+      `حذف مالك المنصة النشاط «${nameAr}» نهائيًا مع كل بياناته.`, { vendorId: id });
+    return { deleted: true, vendorId: id, nameAr };
+  }
+
   // products
   async createProduct(vendorId: string, ownerId: string, dto: ProductDto) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -386,6 +445,13 @@ export class VendorsController {
   @Patch(':id/terms') setTerms(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: VendorTermsDto) {
     return this.svc.setVendorTerms(id, dto, u);
+  }
+  /** Owner-only hard delete: the business and everything under it
+   *  (products, resources + bookings, subscriptions, ads, team,
+   *  orders). The user account itself stays. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.manage')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteVendor(id, u);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.create')
   @Post(':id/products') addProduct(

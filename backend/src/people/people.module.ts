@@ -207,6 +207,36 @@ export class PeopleService {
     }
     return c;
   }
+  /** Owner hard-delete of a courier (Ahmed 2026-11-28: the owner can
+   *  delete ANYTHING). Removes the courier record; his past deliveries
+   *  keep their history but lose the courier link (courierId → null)
+   *  so no delivery points at a deleted courier. The USER account
+   *  stays (roles are not exclusive: the person remains a customer);
+   *  if the user was promoted to role 'courier' by this record alone,
+   *  the role falls back to 'customer'. */
+  async deleteCourier(id: string, admin: AuthedUser) {
+    const c = await this.couriers.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Courier not found');
+    const userId = c.userId;
+    await this.deliveries.update({ courierId: id }, { courierId: null });
+    await this.couriers.remove(c);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'courier.deleted', resourceType: 'courier', resourceId: id,
+    }));
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (u && u.role === 'courier' && !u.customRoleId) {
+      const remaining = await this.couriers.count({ where: { userId } });
+      if (remaining === 0) {
+        u.role = 'customer';
+        await this.users.save(u);
+      }
+    }
+    await this.notifications.save(this.notifications.create({
+      userId, type: 'courier', titleAr: 'تم حذف حساب التوصيل',
+      bodyAr: 'حذف مالك المنصة حساب التوصيل الخاص بك نهائيًا.', data: { courierId: id },
+    }));
+    return { deleted: true, courierId: id };
+  }
   async setAvailability(userId: string, availability: 'available' | 'busy') {
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) throw new NotFoundException('Courier profile not found');
@@ -442,6 +472,12 @@ export class CouriersController {
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
   @Patch(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.setCourierStatus(id, 'rejected', u.id);
+  }
+  /** Owner-only hard delete: the courier record is removed and his past
+   *  deliveries lose the courier link (history kept). The user account stays. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteCourier(id, u);
   }
 }
 

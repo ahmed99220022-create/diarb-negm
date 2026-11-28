@@ -675,6 +675,73 @@ check("D-AVAIL manual busy stays out of free list", s == 200 and not any(c["id"]
 s, b = call("PATCH", "/couriers/me/availability", courier, {"availability": "available"})
 check("D-AVAIL courier toggles back available", s == 200 and b.get("availability") == "available", b.get("availability"))
 
+# ===== FIX BATCH ROUND 2 — 2026-11-28 (R2 labels, R3 booked display, R4 price control, R7 employee open, R11 hard deletes) =====
+# R2 — free ads are NOT sponsored; paid ads are
+s, active = call("GET", "/ads/active")
+free_row = next((a for a in active if a["id"] == free_id), None)
+check("R2 approved FREE ad served with sponsored=false", s == 200 and free_row is not None and free_row.get("isFree") is True and free_row.get("sponsored") is False, free_row)
+paid_row = next((a for a in active if a["id"] == ad2["id"]), None)
+check("R2 approved PAID ad served with sponsored=true", s == 200 and paid_row is not None and paid_row.get("sponsored") is True and not paid_row.get("isFree"), paid_row)
+
+# R3 — the availability endpoint lists booked starts (the slot grid renders them unavailable)
+s, fav2 = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE}")
+check("R3 availability lists booked 15:00 + 20:00 starts", s == 200 and "15:00" in (fav2.get("bookedStartTimes") or []) and "20:00" in (fav2.get("bookedStartTimes") or []), fav2.get("bookedStartTimes"))
+
+# R4 — owner edits resource prices (the new UI control's backend); restore afterwards
+s, b = call("PATCH", f"/resources/{field_res['id']}", admin, {"nightPricePerUnit": 210})
+check("R4 owner PATCHes night price 200 -> 210", s == 200 and float(b.get("nightPricePerUnit")) == 210, b.get("nightPricePerUnit"))
+s, fav3 = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE}")
+check("R4 availability reflects the edited night price", s == 200 and float(fav3.get("nightPricePerUnit")) == 210, fav3.get("nightPricePerUnit"))
+s, b = call("PATCH", f"/resources/{field_res['id']}", admin, {"nightPricePerUnit": 200})
+check("R4 night price restored to 200", s == 200 and float(b.get("nightPricePerUnit")) == 200, b.get("nightPricePerUnit"))
+expect403("R4 plain customer cannot edit resource prices", "PATCH", f"/resources/{field_res['id']}", mail_token, {"nightPricePerUnit": 999})
+
+# R7 — an employee on duty opens ANY order / booking read-only (ops center)
+s, b = call("GET", f"/orders/{o6['id']}", elog2["token"])
+check("R7 employee opens another user's order", s == 200 and b.get("id") == o6["id"], f"got {s}")
+s, b = call("GET", f"/bookings/{day_bk['id']}", elog2["token"])
+check("R7 employee opens another user's booking", s == 200 and b.get("id") == day_bk["id"], f"got {s}")
+expect403("R7 plain customer cannot open another user's order", "GET", f"/orders/{o6['id']}", mail_token)
+
+# R11 — owner hard-deletes a vendor (cascades to its order + product)
+s, dv = call("POST", "/vendors", admin, {"nameAr": "نشاط حذف — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("R11 scratch vendor created", s in (200, 201) and dv.get("id"), dv)
+dv_id = dv["id"]
+s, b = call("PATCH", f"/vendors/{dv_id}/status", admin, {"status": "approved"})
+check("R11 scratch vendor approved", s == 200 and b.get("status") == "approved", b.get("status"))
+s, dvp = call("POST", f"/vendors/{dv_id}/products", admin, {"nameAr": "منتج حذف", "categoryId": cats[1]["id"], "price": 30, "stock": 5})
+check("R11 product on scratch vendor", s in (200, 201) and dvp.get("id"), dvp)
+s, dord = call("POST", "/orders", customer, {"vendorId": dv_id, "items": [{"productId": dvp["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery"})
+check("R11 order on scratch vendor", s in (200, 201) and dord.get("id"), dord)
+expect403("R11 customer cannot delete a vendor", "DELETE", f"/vendors/{dv_id}", mail_token)
+s, b = call("DELETE", f"/vendors/{dv_id}", admin)
+check("R11 owner hard-deletes vendor", s == 200 and b.get("deleted") is True, b)
+s, b = call("GET", f"/vendors/{dv_id}")
+check("R11 deleted vendor is gone", s == 404, b)
+s, b = call("GET", f"/orders/{dord['id']}", admin)
+check("R11 vendor's order is gone with it", s == 404, b)
+s, b = call("GET", f"/products/{dvp['id']}")
+check("R11 vendor's product is gone with it", s == 404, b)
+
+# R11 — owner hard-deletes a courier (scratch profile on the mail user)
+s, sc = call("POST", "/couriers/register", mail_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("R11 scratch courier registered", s in (200, 201) and sc.get("id"), sc)
+sc_id = sc["id"]
+expect403("R11 customer cannot delete a courier", "DELETE", f"/couriers/{sc_id}", mail_token)
+s, b = call("DELETE", f"/couriers/{sc_id}", admin)
+check("R11 owner hard-deletes courier", s == 200 and b.get("deleted") is True, b)
+s, team = call("GET", "/couriers", admin)
+check("R11 deleted courier is gone from team list", s == 200 and not any(c["id"] == sc_id for c in team), f"count={len(team)}")
+
+# R11 — owner hard-deletes an ad
+s, dad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان حذف — اختبار", "price": 0})
+check("R11 scratch ad created", s in (200, 201) and dad.get("id"), dad)
+expect403("R11 customer cannot delete an ad", "DELETE", f"/ads/{dad['id']}", mail_token)
+s, b = call("DELETE", f"/ads/{dad['id']}", admin)
+check("R11 owner hard-deletes ad", s == 200 and b.get("deleted") is True, b)
+s, b = call("GET", f"/ads/{dad['id']}", admin)
+check("R11 deleted ad is gone", s == 404, b)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

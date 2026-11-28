@@ -578,15 +578,17 @@ export class OpsService {
     const ids = mine.map((v) => v.id);
     return ids.length ? this.ads.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'DESC' } }) : [];
   }
-  /** Public active ads — always labelled sponsored by the frontend; only
-   *  approved campaigns inside their date window are served.
-   *  D-ADS (2026-11-28): owner APPROVAL is the ONLY gate — payment is
-   *  never a filter, so an approved FREE ad (price 0, no paidAmount) is
-   *  served exactly like a paid one. The date comparison is type-safe:
-   *  Postgres `date` columns can arrive as JS Date objects, and
-   *  `Date <= 'YYYY-MM-DD'` coerces to NaN (always false) — which used
-   *  to hide every approved ad that had dates set. Dates are normalised
-   *  to 'YYYY-MM-DD' strings before comparing. */
+  /** Public active ads — only approved campaigns inside their date
+   *  window are served. The response marks each ad `sponsored`
+   *  (paid campaign) or `isFree` (no payment) so the frontend never
+   *  labels a free ad «ممول». Owner APPROVAL is the ONLY gate —
+   *  payment is never a filter, so an approved FREE ad (price 0, no
+   *  paidAmount) is served exactly like a paid one. The date
+   *  comparison is type-safe: Postgres `date` columns can arrive as
+   *  JS Date objects, and `Date <= 'YYYY-MM-DD'` coerces to NaN
+   *  (always false) — which used to hide every approved ad that had
+   *  dates set. Dates are normalised to 'YYYY-MM-DD' strings before
+   *  comparing. */
   async activeAds(sectionId?: string, zone?: string) {
     const today = new Date().toISOString().slice(0, 10);
     const toDay = (v: unknown): string | null => {
@@ -604,11 +606,16 @@ export class OpsService {
         (!start || start <= today) &&
         (!end || end >= today)
       );
-    }).map((a) => ({
-      ...a,
-      sponsored: true,
-      isFree: a.paidAmount == null || Number(a.paidAmount) === 0,
-    }));
+    }).map((a) => {
+      // A FREE ad (no package price and no payment recorded) is NOT
+      // sponsored — only a paid campaign is. The frontend labels from
+      // this flag; a free ad must never render «ممول» (fix round 2,
+      // 2026-11-28). "Free" is priced by the package price: a paid
+      // package (price > 0) is sponsored even when the payment record
+      // was not attached at creation.
+      const isFree = Number(a.price) === 0 && (a.paidAmount == null || Number(a.paidAmount) === 0);
+      return { ...a, sponsored: !isFree, isFree };
+    });
   }
   async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped', note?: string) {
     const a = await this.ads.findOne({ where: { id } });
@@ -631,6 +638,17 @@ export class OpsService {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
     return a;
+  }
+  /** Owner hard-delete of an ad campaign (Ahmed 2026-11-28: the owner
+   *  can delete ANYTHING). Removes the campaign row entirely — it
+   *  disappears from the public lists, the review queue and the
+   *  «كل الإعلانات» list. Audit-logged. */
+  async deleteAd(id: string, user: AuthedUser) {
+    const a = await this.ads.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('Ad not found');
+    await this.ads.remove(a);
+    await this.log(user.id, 'ad.deleted', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
+    return { deleted: true, adId: id };
   }
   async bumpAd(id: string, field: 'impressions' | 'clicks') {
     const a = await this.ads.findOne({ where: { id } });
@@ -990,6 +1008,11 @@ export class AdsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Post(':id/review') review(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected' | 'stopped'; note?: string }) {
     return this.svc.reviewAd(id, u, b.status, b.note);
+  }
+  /** Owner-only hard delete of an ad campaign. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteAd(id, u);
   }
 }
 
