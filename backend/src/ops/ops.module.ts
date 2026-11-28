@@ -20,7 +20,7 @@ import {
   Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
-  EmployeeActivity, Subscription, Notification,
+  EmployeeActivity, Subscription, Notification, AdPayment,
 } from '../entities';
 import type { BadgeStatus, TicketStatus, TicketPriority } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -185,6 +185,7 @@ export class OpsService {
     @InjectRepository(VendorTeamMember) private team: Repository<VendorTeamMember>,
     @InjectRepository(CompanyTask) private tasks: Repository<CompanyTask>,
     @InjectRepository(AdCampaign) private ads: Repository<AdCampaign>,
+    @InjectRepository(AdPayment) private adPayments: Repository<AdPayment>,
     @InjectRepository(Department) private departments: Repository<Department>,
     @InjectRepository(Employee) private employees: Repository<Employee>,
     @InjectRepository(EmployeeActivity) private empActivity: Repository<EmployeeActivity>,
@@ -703,6 +704,16 @@ export class OpsService {
       // Paid at creation (the customer pays while creating the ad).
       paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,
     }));
+    // Fix round 7, N7 — the payment is REAL money received at creation,
+    // so it goes to the ads ledger (ad_payments) at once: the campaign
+    // row itself can later be hard-deleted, and the revenue totals must
+    // survive that (deleting a campaign is not a refund).
+    if (dto.paidAmount != null && Number(dto.paidAmount) > 0) {
+      await this.adPayments.save(this.adPayments.create({
+        adId: ad.id, vendorId: dto.vendorId,
+        amount: Number(dto.paidAmount), paidAt: new Date(), source: 'live',
+      }));
+    }
     // Owner must act: a new ad lands in his bell with an action.
     await this.notifyAdmins('ad', 'إعلان جديد بانتظار الموافقة', `إعلان جديد: «${dto.titleAr}» — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review' });
     return ad;
@@ -814,31 +825,67 @@ export class OpsService {
     await this.ads.save(a);
     return { id: a.id, [field]: a[field] };
   }
-  /** Ads revenue (fix round 4, G10): revenue is the REAL money PAID,
-   *  not the package list price. The old code summed `price` for
-   *  approved ads — a paid campaign whose price was 0 (or whose
-   *  package price changed after creation) showed 0 revenue while the
-   *  owner had actually received the payment. `revenueAds` now sums
-   *  `paidAmount ?? price` over campaigns that went live (approved +
-   *  stopped — a stopped campaign's money was still received);
-   *  pending/rejected campaigns contribute 0 to revenueAds but their
-   *  received money is visible in `revenuePending` /
-   *  `revenuePaidTotal` (all paidAmount, any status). */
+  /** Ads revenue (fix round 4, G10; fix round 7, N7): revenue is the
+   *  REAL money PAID, not the package list price. The old code summed
+   *  `price` for approved ads — a paid campaign whose price was 0 (or
+   *  whose package price changed after creation) showed 0 revenue while
+   *  the owner had actually received the payment.
+   *  TWO truths, kept separate on purpose (N7):
+   *  - LEDGER (money actually received, survives campaign deletion):
+   *    `revenuePaidTotal` sums the ad_payments ledger, and
+   *    `paidCampaignsEver` counts its rows. Deleting an approved paid
+   *    campaign is NOT a refund, so these stay — the 150 EGP stays 150
+   *    after the campaign is deleted.
+   *  - LIVE (campaigns that still exist): `revenueAds` sums
+   *    `paidAmount ?? price` over campaigns that went live (approved +
+   *    stopped); `approvedCampaignsRevenue` sums the same over
+   *    APPROVED campaigns only (the "sum of approved campaigns" card —
+   *    0 when there are 0 campaigns); `livePaidCampaigns` counts live
+   *    campaigns with paidAmount > 0; `paidCampaigns` is the same live
+   *    count (kept for backwards compatibility).
+   *  `revenuePending` sums paidAmount of pending campaigns (money
+   *  received for not-yet-approved campaigns). Backfill: campaigns
+   *  created before the ledger existed get one ledger row each (deduped
+   *  by adId), so old paid campaigns are not lost from the totals. */
   async adReport() {
     const all = await this.ads.find();
     const paid = (a: AdCampaign) =>
       a.paidAmount != null ? Number(a.paidAmount) : Number(a.price);
     const live = all.filter((a) => a.status === 'approved' || a.status === 'stopped');
+    const approved = all.filter((a) => a.status === 'approved');
+    // Fix round 7, N7 — backfill the ledger from campaigns that were
+    // created before it existed (idempotent: one row per adId).
+    const existingLedger = await this.adPayments.find();
+    const ledgerAdIds = new Set(existingLedger.map((p) => p.adId).filter(Boolean));
+    let backfilled = false;
+    for (const a of all) {
+      if (a.paidAmount != null && Number(a.paidAmount) > 0 && !ledgerAdIds.has(a.id)) {
+        await this.adPayments.save(this.adPayments.create({
+          adId: a.id, vendorId: a.vendorId,
+          amount: Number(a.paidAmount), paidAt: a.paidAt ?? a.createdAt, source: 'backfill',
+        }));
+        ledgerAdIds.add(a.id);
+        backfilled = true;
+      }
+    }
+    const ledger = backfilled ? await this.adPayments.find() : existingLedger;
+    const revenuePaidTotal = ledger.reduce((s, p) => s + Number(p.amount), 0);
     return {
       total: all.length,
-      approved: all.filter((a) => a.status === 'approved').length,
+      approved: approved.length,
       pending: all.filter((a) => a.status === 'pending').length,
       totalImpressions: all.reduce((s, a) => s + a.impressions, 0),
       totalClicks: all.reduce((s, a) => s + a.clicks, 0),
       revenueAds: live.reduce((s, a) => s + paid(a), 0),
-      revenuePaidTotal: all.reduce((s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0), 0),
+      // LEDGER (survives deletion) — money actually received.
+      revenuePaidTotal,
+      paidCampaignsEver: ledger.length,
+      // LIVE (0 when there are 0 campaigns) — the "sum of approved
+      // campaigns" card must read THESE, not the ledger totals.
+      approvedCampaignsRevenue: approved.reduce((s, a) => s + paid(a), 0),
+      livePaidCampaigns: live.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
       revenuePending: all.filter((a) => a.status === 'pending').reduce((s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0), 0),
-      paidCampaigns: all.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
+      paidCampaigns: live.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
     };
   }
 
@@ -1298,7 +1345,7 @@ export class OpsAdminController {
     Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
     VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
-    EmployeeActivity, Subscription, Notification,
+    EmployeeActivity, Subscription, Notification, AdPayment,
   ])],
   providers: [OpsService],
   controllers: [

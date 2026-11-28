@@ -1593,17 +1593,148 @@ check("I8 batched subscribers row agrees with the single-vendor view (owed/stand
       and _row.get("status") == _single.get("standing")
       and float(_row.get("totalPaidLifetime") or 0) == float(_single.get("totalPaidLifetime") or 0), (_row, _single))
 
+# ================= FIX ROUND 7 (N5/N7/N8/N2/N1) =================
+_R7_DATE = (datetime.date.today() + datetime.timedelta(days=_OFF + 7)).isoformat()
+
+# --- N5: join-approval amountMonthly WINS over the category-tier planId ---
+# The frontend approval form always sends BOTH (the typed amount + the
+# category-tier planId from w4PlanForCategory). The old setVendorTerms
+# preferred planId, so typing 500 for a sports vendor applied 600.
+_r7_tok, _r7_uid, _r7_mail = _mk_email_user("r7vendor", "صاحب نشاط اختبار R7")
+s, _r7v = call("POST", "/vendors", _r7_tok, {"nameAr": "ملعب اختبار ر7 — انضمام", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345672"})
+check("N5 sports join request created pending", s in (200, 201) and _r7v.get("status") == "pending", _r7v)
+_r7_vid = _r7v["id"]
+s, _plans = call("GET", "/subscriptions/plans", admin)
+_sport_tier = next((p for p in _plans if (p.get("features") or {}).get("category") == "sports" and float(p.get("priceMonthly") or 0) == 600), None)
+check("N5 sports tier plan (600) exists to reproduce the frontend's planId",
+      s == 200 and _sport_tier is not None, _sport_tier)
+s, _ap7 = call("POST", f"/vendors/{_r7_vid}/approve", admin,
+               {"ownerId": _r7_uid, "amountMonthly": 500, "commissionPercent": 10, "planId": (_sport_tier or {}).get("id")})
+check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier) + commission 10%",
+      s in (200, 201) and float((_ap7.get("vendor") or {}).get("subscriptionAmount") or 0) == 500
+      and float((_ap7.get("vendor") or {}).get("commissionPercent") or 0) == 10
+      and (_ap7.get("vendor") or {}).get("subscriptionStanding") == "owed", _ap7.get("vendor"))
+s, _r7gv = call("GET", f"/vendors/{_r7_vid}", admin)
+check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 10%",
+      s == 200 and float(_r7gv.get("subscriptionAmount") or 0) == 500 and float(_r7gv.get("commissionPercent") or 0) == 10, _r7gv)
+s, _r7vs = call("GET", f"/subscriptions/vendor/{_r7_vid}", admin)
+check("N5 single-vendor subscription view agrees: amountMonthly 500, standing owed",
+      s == 200 and float(_r7vs.get("amountMonthly") or 0) == 500 and _r7vs.get("standing") == "owed", _r7vs)
+s, _r7subs = call("GET", "/subscriptions/admin/subscribers", admin)
+_r7row = next((r for r in (_r7subs.get("subscribers") or []) if r.get("vendorId") == _r7_vid), None)
+check("N5 subscribers row agrees: amount 500",
+      s == 200 and _r7row is not None and float(_r7row.get("amount") or 0) == 500, _r7row)
+s, _bad = call("PATCH", f"/vendors/{_r7_vid}/terms", admin, {"amountMonthly": -5})
+check("N5 negative amountMonthly is a 400", s == 400, _bad)
+s, _t7 = call("PATCH", f"/vendors/{_r7_vid}/terms", admin, {"amountMonthly": 500, "planId": (_sport_tier or {}).get("id")})
+check("N5 PATCH terms with amountMonthly=500 + planId=600 still applies 500",
+      s == 200 and float((_t7.get("vendor") or {}).get("subscriptionAmount") or 0) == 500, _t7)
+
+# --- N7: deleting a paid ad keeps the ledger revenue, zeroes the live-campaign fields ---
+s, _rep0 = call("GET", "/ads/report", admin)
+_r7_base = {k: float(_rep0.get(k) or 0) for k in ("revenuePaidTotal", "revenueAds", "approvedCampaignsRevenue", "paidCampaignsEver", "livePaidCampaigns", "paidCampaigns", "total")}
+s, _ad7 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار ر7", "price": 150, "paidAmount": 150})
+check("N7 paid ad created pending (150 EGP)", s in (200, 201) and float(_ad7.get("paidAmount") or 0) == 150, _ad7)
+_ad7_id = _ad7["id"]
+s, _b = call("POST", f"/ads/{_ad7_id}/review", admin, {"status": "approved"})
+check("N7 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
+s, _rep1 = call("GET", "/ads/report", admin)
+check("N7 report while live: ledger +150 AND live approved-campaign revenue +150",
+      s == 200 and float(_rep1.get("revenuePaidTotal") or 0) == _r7_base["revenuePaidTotal"] + 150
+      and float(_rep1.get("approvedCampaignsRevenue") or 0) == _r7_base["approvedCampaignsRevenue"] + 150
+      and float(_rep1.get("livePaidCampaigns") or 0) == _r7_base["livePaidCampaigns"] + 1, _rep1)
+s, _b = call("DELETE", f"/ads/{_ad7_id}", admin)
+check("N7 paid ad deleted by owner", s == 200 and _b.get("deleted") is True, _b)
+s, _rep2 = call("GET", "/ads/report", admin)
+check("N7 report after delete: ledger revenue KEEPS the 150 (money was paid, not refunded)",
+      s == 200 and float(_rep2.get("revenuePaidTotal") or 0) == _r7_base["revenuePaidTotal"] + 150
+      and float(_rep2.get("paidCampaignsEver") or 0) == _r7_base["paidCampaignsEver"] + 1, _rep2)
+check("N7 report after delete: live-campaign fields read 0 (no campaigns left)",
+      s == 200 and float(_rep2.get("approvedCampaignsRevenue") or 0) == _r7_base["approvedCampaignsRevenue"]
+      and float(_rep2.get("livePaidCampaigns") or 0) == _r7_base["livePaidCampaigns"]
+      and float(_rep2.get("revenueAds") or 0) == _r7_base["revenueAds"]
+      and float(_rep2.get("paidCampaigns") or 0) == _r7_base["paidCampaigns"]
+      and float(_rep2.get("total") or 0) == _r7_base["total"], _rep2)
+
+# --- N8: booking prepaid at confirmation — customer marks the transfer, receipt reads paid ---
+_r7c_tok, _r7c_uid, _r7c_mail = _mk_email_user("r7cust", "عميل اختبار ر7")
+s, _bk7 = call("POST", "/bookings", _r7c_tok, {
+    "resourceId": field_res["id"], "date": _R7_DATE, "startTime": "16:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("N8 field booking created with Vodafone Cash (prepaid, awaiting)",
+      s in (200, 201) and _bk7.get("status") == "awaiting_payment_confirmation"
+      and _bk7.get("paymentStatus") == "awaiting_payment_confirmation"
+      and float(_bk7.get("totalPrice") or 0) == 150, _bk7)
+_bk7_id = _bk7["id"]
+s, _b = call("POST", f"/bookings/{_bk7_id}/mark-paid", vendor)
+check("N8 a stranger (not the booking owner) cannot mark it paid", s == 403, _b)
+s, _mp = call("POST", f"/bookings/{_bk7_id}/mark-paid", _r7c_tok)
+check("N8 owner marks the transfer done -> paymentStatus paid, status still awaiting vendor confirmation",
+      s in (200, 201) and _mp.get("paymentStatus") == "paid"
+      and _mp.get("status") == "awaiting_payment_confirmation", _mp)
+s, _mp2 = call("POST", f"/bookings/{_bk7_id}/mark-paid", _r7c_tok)
+check("N8 mark-paid is idempotent (second call still 200 + paid)", s in (200, 201) and _mp2.get("paymentStatus") == "paid", _mp2)
+s, _bk7r = call("GET", f"/bookings/{_bk7_id}", _r7c_tok)
+check("N8 receipt read: paymentStatus reads paid after the payment step",
+      s == 200 and _bk7r.get("paymentStatus") == "paid", _bk7r)
+_field_owner = login("01000000006", "vendor123")
+s, _cf7 = call("POST", f"/bookings/{_bk7_id}/confirm-payment", _field_owner)
+check("N8 vendor confirms receipt -> booking confirmed, still paid",
+      s in (200, 201) and _cf7.get("status") == "confirmed" and _cf7.get("paymentStatus") == "paid", _cf7)
+
+# --- N2: after re-activation every subscription standing agrees (ledger, not the stale row) ---
+s, _off7 = call("PATCH", f"/vendors/{_r7_vid}/active", admin, {"active": False})
+check("N2 toggle OFF suspends the business", s == 200 and _off7.get("status") == "suspended", _off7)
+s, _det7a = call("GET", f"/admin/users/{_r7_uid}/details", admin)
+_det7a_sub = next((v.get("subscription") for v in (_det7a.get("vendors") or []) if v.get("id") == _r7_vid), None) if s == 200 else None
+check("N2 directory detail while suspended: ledger status suspended (row agrees)",
+      s == 200 and _det7a_sub and _det7a_sub.get("status") == "suspended" and _det7a_sub.get("subscriptionRowStatus") == "suspended", _det7a_sub)
+s, _on7 = call("PATCH", f"/vendors/{_r7_vid}/active", admin, {"active": True})
+check("N2 toggle ON re-activates the business", s == 200 and _on7.get("status") == "approved" and _on7.get("active") is True, _on7)
+s, _vs7 = call("GET", f"/subscriptions/vendor/{_r7_vid}", admin)
+check("N2 single-vendor view after re-activation: standing owed (NOT suspended)",
+      s == 200 and _vs7.get("standing") == "owed" and _vs7.get("status") == "owed", _vs7)
+s, _det7b = call("GET", f"/admin/users/{_r7_uid}/details", admin)
+_det7b_sub = next((v.get("subscription") for v in (_det7b.get("vendors") or []) if v.get("id") == _r7_vid), None) if s == 200 else None
+check("N2 directory detail after re-activation: ledger status owed, row status active (no stale suspended)",
+      s == 200 and _det7b_sub and _det7b_sub.get("status") == "owed" and _det7b_sub.get("subscriptionRowStatus") == "active", _det7b_sub)
+s, _vl7 = call("GET", "/vendors?withSubs=1", admin)
+_v7row = next((v for v in _vl7 if v.get("id") == _r7_vid), None) if s == 200 else None
+check("N2 vendors?withSubs=1 after re-activation: subscriptionStatus + standing both owed",
+      s == 200 and _v7row and _v7row.get("subscriptionStatus") == "owed" and _v7row.get("subscriptionStanding") == "owed", _v7row)
+# The reactivate endpoint must clear the row too (payment suspension, not a toggle-off).
+s, _sp7 = call("POST", f"/subscriptions/vendor/{_r7_vid}/suspend", admin)
+check("N2 payment suspension sets the vendor suspended", s in (200, 201) and _sp7.get("status") == "suspended", _sp7)
+s, _re7 = call("POST", f"/subscriptions/vendor/{_r7_vid}/reactivate", admin)
+check("N2 reactivate endpoint clears the payment suspension", s in (200, 201) and _re7.get("vendor", {}).get("status") == "approved", _re7)
+s, _det7c = call("GET", f"/admin/users/{_r7_uid}/details", admin)
+_det7c_sub = next((v.get("subscription") for v in (_det7c.get("vendors") or []) if v.get("id") == _r7_vid), None) if s == 200 else None
+check("N2 directory detail after reactivate: ledger owed, row active",
+      s == 200 and _det7c_sub and _det7c_sub.get("status") == "owed" and _det7c_sub.get("subscriptionRowStatus") == "active", _det7c_sub)
+
+# --- N1: the plain vendor list never leaks the raw row status as the standing ---
+s, _vl_plain = call("GET", "/vendors", admin)
+check("N1 plain GET /vendors carries the ledger standing (never the raw 'active' row status)",
+      s == 200 and all(v.get("subscriptionStatus") != "active" for v in _vl_plain)
+      and all(v.get("subscriptionStatus") in ("paid", "owed", "grace", "suspended", "none", None) for v in _vl_plain), len(_vl_plain) if s == 200 else _vl_plain)
+_v7plain = next((v for v in _vl_plain if v.get("id") == _r7_vid), None) if s == 200 else None
+check("N1 plain list and withSubs list agree for the same vendor (owed, amount 500)",
+      s == 200 and _v7plain and _v7plain.get("subscriptionStatus") == "owed"
+      and float(_v7plain.get("subscriptionAmount") or 0) == 500
+      and _v7plain.get("subscriptionStanding") == "owed", _v7plain)
+
 # --- ROUND 6 cleanup (test fixtures only; seeded demo data untouched) ---
-for _vid in (_r6_vid2, _r6t_vid):
+for _vid in (_r6_vid2, _r6t_vid, _r7_vid):
     s, _b = call("DELETE", f"/vendors/{_vid}", admin)
     check("R6 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
-for _bid in (_bk6_id,):
+for _bid in (_bk6_id, _bk7_id):
     s, _b = call("DELETE", f"/bookings/{_bid}", admin)
     check("R6 fixture bookings cleaned up", s in (200, 404), _b)
 for _tid in (_tk1.get("id"), _tk6.get("id")):
     s, _b = call("DELETE", f"/tickets/{_tid}", admin)
     check("R6 fixture tickets cleaned up", s in (200, 404), _b)
-for _uid in (_r6_uid, _r6tk_uid):
+for _uid in (_r6_uid, _r6tk_uid, _r7_uid, _r7c_uid):
     s, _b = call("DELETE", f"/admin/users/{_uid}", admin)
     check("R6 fixture users cleaned up", s == 200 and _b.get("deleted") is True, _b)
 

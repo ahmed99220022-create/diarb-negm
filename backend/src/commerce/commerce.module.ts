@@ -741,6 +741,53 @@ export class CommerceService {
     return this.presentBooking(b, r);
   }
 
+  /** Fix round 7, N8 — the CUSTOMER declares the direct transfer is
+   *  done ("أكدت التحويل"). Bookings are prepaid-only and there is no
+   *  payment gateway: the customer transfers the money himself to the
+   *  vendor's wallet/bank/InstaPay details shown after booking, and
+   *  until now he had NO way to record that — the booking stayed
+   *  `paymentStatus: 'awaiting_payment_confirmation'` (receipt: «غير
+   *  مدفوع — ادفع من حجوزاتي») until the vendor confirmed receipt,
+   *  even though the confirm dialog had just told him the booking is
+   *  prepaid-only. This endpoint closes that gap:
+   *  - caller must own the booking (or be the owner/admin);
+   *  - only from `awaiting_payment_confirmation` (cancelled/confirmed
+   *    bookings are 400; already-paid returns the booking as-is, so a
+   *    double tap is harmless);
+   *  - sets `paymentStatus = 'paid'` (money SENT by the customer) and
+   *    leaves `status = 'awaiting_payment_confirmation'` — the slot is
+   *    still only CONFIRMED when the vendor confirms receipt via the
+   *    existing POST /bookings/:id/confirm-payment (which sets
+   *    status='confirmed' and keeps paymentStatus='paid').
+   *  The receipt reads `paymentStatus`, so after this call it reads
+   *  «مدفوع» and agrees with the dialog. */
+  async markBookingPaid(bookingId: string, user: AuthedUser) {
+    const b = await this.bookings.findOne({ where: { id: bookingId } });
+    if (!b) throw new NotFoundException('Booking not found');
+    if (b.userId !== user.id && user.role !== 'admin') {
+      throw new ForbiddenException('Only the booking owner can mark it paid');
+    }
+    const r = await this.getResource(b.resourceId);
+    if (b.paymentStatus === 'paid') return this.presentBooking(b, r);
+    if (b.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
+    if (b.status !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Booking is ${b.status}`);
+    }
+    b.paymentStatus = 'paid';
+    await this.bookings.save(b);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'booking.payment_marked_paid', resourceType: 'booking',
+      resourceId: b.id, details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice), paymentMethod: b.paymentMethod },
+    }));
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (v) {
+      await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
+        `أكّد العميل تحويل ${Number(b.totalPrice)} جنيه لحجز ${b.bookingNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
+        { bookingId: b.id });
+    }
+    return this.presentBooking(b, r);
+  }
+
   async confirmBookingPayment(bookingId: string, user: AuthedUser) {
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
@@ -1049,6 +1096,15 @@ export class BookingsController {
   @RequirePermissions('bookings.confirm_payment')
   @Post(':id/confirm-payment') confirm(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.confirmBookingPayment(id, u);
+  }
+  /** Fix round 7, N8 — the booking owner declares the direct transfer
+   *  is done (prepaid at confirmation). Guarded by `bookings.create`
+   *  (every customer who can create a booking holds it); the service
+   *  additionally enforces ownership. Sets paymentStatus='paid' while
+   *  the booking stays awaiting the vendor's receipt confirmation. */
+  @RequirePermissions('bookings.create')
+  @Post(':id/mark-paid') markPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.markBookingPaid(id, u);
   }
   @RequirePermissions('bookings.cancel')
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser) {

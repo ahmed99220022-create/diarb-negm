@@ -696,8 +696,29 @@ export class AdCampaign {
   @UpdateDateColumn() updatedAt!: Date;
 }
 
-/** Company department — CRUD from the admin panel (friend prompt §4). */
-@Entity('departments')
+/** Ads payment ledger (fix round 7, N7): ONE row per paid ad campaign,
+ *  written at creation (the customer pays while creating the ad).
+ *  The campaign row itself is HARD-deleted by the owner
+ *  (DELETE /ads/:id) — but the money was really received, so the
+ *  revenue totals must NOT vanish with the campaign. `revenuePaidTotal`
+ *  in GET /ads/report sums THIS table (it survives deletion), while the
+ *  live-campaign fields (approvedCampaignsRevenue / livePaidCampaigns /
+ *  revenueAds) sum only campaigns that still exist. adId is kept for
+ *  reference; it points at a row that may no longer exist. */
+@Entity('ad_payments')
+@Index(['adId'])
+@Index(['vendorId'])
+export class AdPayment {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar', nullable: true }) adId?: string | null;
+  @Column() vendorId!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  @Column({ type: 'timestamp' }) paidAt!: Date;
+  @Column({ type: 'varchar', default: 'live' }) source!: 'live' | 'backfill';
+  @CreateDateColumn() createdAt!: Date;
+}
+
+/** Company department — CRUD from the admin panel (friend prompt §4). */@Entity('departments')
 @Index(['nameAr'], { unique: true })
 export class Department {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -756,6 +777,6 @@ export const ALL_ENTITIES = [
   AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
-  VendorTeamMember, CompanyTask, AdCampaign,
+  VendorTeamMember, CompanyTask, AdCampaign, AdPayment,
   Department, Employee, EmployeeActivity, PaymentConfirmation,
 ];

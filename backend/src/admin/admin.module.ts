@@ -22,6 +22,7 @@ import {
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PeopleModule, PeopleService } from '../people/people.module';
 
 export class RoleDto {
   @IsString() name!: string;
@@ -59,6 +60,9 @@ export class AdminService {
     // Vendor, Subscription, tickets, ads, courier) via the shared DataSource
     // so this module needs no new forFeature registrations.
     @InjectDataSource() private ds: DataSource,
+    // Fix round 7, N2 — the ledger-derived subscription standing for the
+    // directory detail (PeopleService owns the ONE subscription truth).
+    private people: PeopleService,
   ) {}
 
   // ---- roles (single source of truth for permissions) ----
@@ -203,6 +207,15 @@ export class AdminService {
     const empDept = emp?.departmentId
       ? await departmentsRepo.findOne({ where: { id: emp.departmentId } }) : null;
     const myVendors = await vendorsRepo.find({ where: { ownerId: id }, order: { createdAt: 'DESC' } });
+    // Fix round 7, N2 — the directory detail's subscription line used
+    // to carry the RAW subscription-row status (`sub.status`, e.g.
+    // 'suspended' after a toggle-off), so after a re-activation it
+    // kept reading «موقوف» while every ledger-derived surface said
+    // «مستحق»: the row status is a stale stored value, not the
+    // standing. The line now reads the ledger-derived standing from
+    // the ONE subscription truth (PeopleService), with the raw row
+    // status kept only as `subscriptionRowStatus`.
+    const subSummaries = await this.people.subscriptionSummariesFor(myVendors.map((v) => v.id));
     const vendorDetails: Array<Record<string, unknown>> = [];
     for (const v of myVendors) {
       const sub = await subsRepo.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
@@ -212,6 +225,7 @@ export class AdminService {
       if (pd?.bankAccount) methods.push('bank');
       if (pd?.wallets) methods.push(...Object.keys(pd.wallets));
       if (pd?.instapay) methods.push('instapay');
+      const standing = subSummaries[v.id]?.status ?? null;
       vendorDetails.push({
         id: v.id, nameAr: v.nameAr, status: v.status, categoryId: v.categoryId,
         phone: v.phone ?? null, commissionPercent: Number(v.commissionPercent),
@@ -219,7 +233,10 @@ export class AdminService {
         subscription: sub ? {
           id: sub.id, planId: sub.planId, planName: plan?.nameAr ?? null,
           amountMonthly: plan ? Number(plan.priceMonthly) : null,
-          status: sub.status, startsAt: sub.startsAt, endsAt: sub.endsAt,
+          status: standing, standing,
+          subscriptionStatus: standing,
+          subscriptionRowStatus: sub.status,
+          startsAt: sub.startsAt, endsAt: sub.endsAt,
           graceUntil: sub.graceUntil ?? null,
         } : null,
       });
@@ -579,7 +596,7 @@ export class AdminController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PeopleModule, TypeOrmModule.forFeature([
     RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
     BookableResource, Category, Order,
   ])],

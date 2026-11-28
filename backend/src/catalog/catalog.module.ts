@@ -71,7 +71,10 @@ export class VendorTermsDto {
  *  two-step flow (PATCH status, then PATCH terms) let the frontend
  *  approve the wrong row — or a row whose ownerId was never the
  *  requester — and left the vendor's home stuck on «قيد مراجعة» with
- *  the business owned by someone else. */
+ *  the business owned by someone else.
+ *  Fix round 7, N5 — when BOTH amountMonthly and planId are passed,
+ *  amountMonthly WINS (the owner's typed amount is the decision; the
+ *  planId the frontend sends is only the category-tier default). */
 export class VendorApproveDto {
   @IsOptional() @IsString() ownerId?: string;
   @IsOptional() @IsNumber() amountMonthly?: number;
@@ -121,10 +124,14 @@ function publicVendor(v: Vendor) {
  *  is the LEDGER-derived standing (paid/owed/grace/suspended/none) —
  *  it used to be the raw subscription-row status ('active'), which
  *  the frontend read as «مدفوع» for vendors that never paid a pound;
- *  the raw row status now lives only in `subscriptionRowStatus`. On
- *  the light public list (no summary loaded) `subscriptionStatus`
- *  falls back to the raw row status and MUST NOT be read as "paid" —
- *  money surfaces must use ?withSubs=1 or the single read. */
+ *  the raw row status now lives only in `subscriptionRowStatus`.
+ *  Fix round 7, N1 — the light public list used to skip the summary
+ *  (no ?withSubs=1), so `subscriptionStatus` fell back to the raw row
+ *  status there: the SAME business read «مدفوع» from the plain list
+ *  and «متأخر» from ?withSubs=1, and the business-management label
+ *  flapped between renders. listVendors now ALWAYS loads the batched
+ *  summary (10 queries for 41 vendors after the round-6 I8 batching),
+ *  so there is no summary-less fallback left anywhere. */
 async function enrichVendor(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>,
   v: Vendor, keepPaymentDetails = false,
@@ -159,7 +166,12 @@ async function enrichVendor(
     manuallySuspended: (v as Vendor).manuallySuspended ?? false,
     commissionPercent: Number(v.commissionPercent),
     subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
-    subscriptionStatus: summary ? (summary.status ?? null) : (sub?.status ?? null),
+    // Fix round 7, N1 — when no summary was loaded (no caller does
+    // that any more — listVendors always loads it), the standing is
+    // null ("unknown"), NEVER the raw subscription-row status: the old
+    // fallback (`sub?.status`, e.g. 'active') is what the frontend
+    // read as «مدفوع» for vendors that never paid.
+    subscriptionStatus: summary ? (summary.status ?? null) : null,
     subscriptionRowStatus: sub?.status ?? null,
     subscriptionEndsAt: sub?.endsAt ?? null,
     subscriptionPlanName: plan?.nameAr ?? null,
@@ -221,9 +233,18 @@ export class CatalogService {
 
   /** Ledger-derived summaries for vendor objects (fix round 4, G1):
    *  loaded only when the caller asked for them (owner panel / single
-   *  vendor) — the public list stays light. */
+   *  vendor) — the public list stays light.
+   *  Fix round 7, N1 — listVendors ALWAYS passes withSubs=true now
+   *  (see below): the ?withSubs flag is kept for compatibility but no
+   *  longer gates the standing, because a summary-less vendor object
+   *  fell back to the raw row status as `subscriptionStatus` and the
+   *  business list flapped «مدفوع»/«متأخر» between renders. */
   private async summariesFor(ids: string[], withSubs: boolean) {
-    if (!withSubs || !ids.length) return undefined;
+    if (!ids.length) return undefined;
+    // Fix round 7, N1 — always load: the batched summary is ~6 extra
+    // queries for the whole list (round 6, I8), and it is the only way
+    // every vendor object carries the ONE ledger-derived standing.
+    void withSubs;
     return this.people.subscriptionSummariesFor(ids);
   }
   private async summaryFor(id: string) {
@@ -487,8 +508,18 @@ export class CatalogService {
       };
     }
     const owner = await this.users.findOne({ where: { id: vendor.ownerId } });
+    // Fix round 7, N5 — `vendor` above was enriched BEFORE the terms
+    // were applied (setVendorStatus runs first, so it still carried the
+    // category-tier amount); the frontend mirrors res.vendor straight
+    // into the business card and the vendor home, so a stale 600 there
+    // made the approval LOOK ignored even when the terms were right.
+    // Re-read the vendor after the terms so the response IS the truth.
+    const freshRow = await this.vendors.findOne({ where: { id } });
+    const freshVendor = freshRow
+      ? await enrichVendor(this.subs, this.plans, freshRow, false, await this.summaryFor(id), this.users)
+      : vendor;
     return {
-      vendor,
+      vendor: freshVendor,
       owner: owner ? { id: owner.id, fullName: owner.fullName, email: owner.email, phone: owner.phone, role: owner.role } : null,
       subscription: terms.subscription,
       plan: terms.plan,
@@ -524,7 +555,14 @@ export class CatalogService {
   /** Owner sets subscription + commission for a vendor (step 2 of approval).
    *  Commission is owner-only (even 0% goes through the owner). A planId
    *  subscribes the vendor to that plan; an amountMonthly finds or creates
-   *  a plan with that monthly price and subscribes the vendor to it. */
+   *  a plan with that monthly price and subscribes the vendor to it.
+   *  Fix round 7, N5 — when BOTH are passed, the explicit amountMonthly
+   *  WINS: the frontend's approval form always sends both (the typed
+   *  amount + the category-tier planId from w4PlanForCategory), and the
+   *  old planId-first order silently discarded the typed amount — the
+   *  owner typed 500 for a sports vendor and the approval applied the
+   *  600 tier plan. amountMonthly must be a finite number >= 0 (0 is a
+   *  legitimate owner decision — "صفر مسموح"; negatives/NaN are 400). */
   async setVendorTerms(id: string, dto: VendorTermsDto, admin: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
@@ -537,11 +575,11 @@ export class CatalogService {
     await this.vendors.save(v);
     let sub: Subscription | null = null;
     let plan: SubscriptionPlan | null = null;
-    if (dto.planId) {
-      plan = await this.plans.findOne({ where: { id: dto.planId } });
-      if (!plan) throw new NotFoundException('Plan not found');
-    } else if (dto.amountMonthly !== undefined) {
-      if (dto.amountMonthly < 0) throw new BadRequestException('Monthly amount must be >= 0');
+    if (dto.amountMonthly !== undefined) {
+      // Fix round 7, N5 — explicit amount wins over planId (see header).
+      if (!Number.isFinite(dto.amountMonthly) || dto.amountMonthly < 0) {
+        throw new BadRequestException('Monthly amount must be a number >= 0');
+      }
       plan = await this.plans.findOne({ where: { priceMonthly: dto.amountMonthly, isActive: true } });
       if (!plan) {
         plan = await this.plans.save(this.plans.create({
@@ -549,6 +587,9 @@ export class CatalogService {
           features: { custom: true },
         }));
       }
+    } else if (dto.planId) {
+      plan = await this.plans.findOne({ where: { id: dto.planId } });
+      if (!plan) throw new NotFoundException('Plan not found');
     }
     if (plan) {
       const now = new Date();
