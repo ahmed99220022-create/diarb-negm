@@ -796,6 +796,201 @@ check("R11 owner hard-deletes ad", s == 200 and b.get("deleted") is True, b)
 s, b = call("GET", f"/ads/{dad['id']}", admin)
 check("R11 deleted ad is gone", s == 404, b)
 
+# ===== FIX BATCH ROUND 3 — 2026-11-28 (F1 price source, F2 subscribers truth,
+# F3 notification scoping, F6 owner deletes, F7 cancel latency, F12 tickets,
+# F16 courier affiliation, F17 live location) =====
+FIELD_DATE2 = (datetime.date.today() + datetime.timedelta(days=_OFF + 2)).isoformat()
+
+# F1 — ONE price source: the booking charge comes from the resource's
+# day/night rates by slot start hour; client-supplied prices are ignored.
+s, b = call("PATCH", f"/resources/{field_res['id']}", admin, {"dayPricePerUnit": 150, "nightPricePerUnit": 200, "nightFromHour": 18})
+check("F1 PATCH accepts dayPricePerUnit alias (lands as pricePerUnit 150)", s == 200 and float(b.get("pricePerUnit")) == 150 and float(b.get("nightPricePerUnit")) == 200, b)
+s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE2}")
+check("F1 availability priceByHour: 15:00=150 day, 20:00=200 night", s == 200 and float((fav.get("priceByHour") or {}).get("15")) == 150 and float((fav.get("priceByHour") or {}).get("20")) == 200, fav.get("priceByHour"))
+s, f1_day = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "15:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    "totalPrice": 999, "price": 1,
+})
+check("F1 daytime booking charges 150, client-supplied price ignored", s in (200, 201) and float(f1_day.get("totalPrice")) == 150 and f1_day.get("unitPrice") == 150, f1_day)
+s, f1_night = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "20:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("F1 night booking charges 200", s in (200, 201) and float(f1_night.get("totalPrice")) == 200, f1_night)
+
+# F2 — subscribers: one amount everywhere, real start date, ledger status
+s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
+mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
+check("F2 subscriber row carries contract fields", s == 200 and mine and all(k in mine[0] for k in ("vendorId", "businessName", "ownerName", "ownerEmail", "ownerPhone", "category", "amount", "status", "startsAt", "endsAt", "pattern", "paidMonths", "totalPaidLifetime", "totalCommissionLifetime", "owedMonths", "owedAmount", "payments")), mine[0] if mine else subs)
+if mine:
+    m = mine[0]
+    check("F2 amount is 500 + owner is a real person name", float(m["amount"]) == 500 and m["ownerName"] and "أحمد" in m["ownerName"], (m["amount"], m["ownerName"]))
+    check("F2 startsAt is set (first subscription date)", m["startsAt"] is not None and m["startsAt"] == today, m["startsAt"])
+    check("F2 status is ledger-derived 'paid' after this month's payment", m["status"] == "paid", m["status"])
+    check("F2 lifetime paid/commission from the ledger", abs(m["totalPaidLifetime"] - 500) < 0.01 and abs(m["totalCommissionLifetime"] - 100) < 0.01, (m["totalPaidLifetime"], m["totalCommissionLifetime"]))
+    check("F2 payments list carries this month's payment", any(float(p["amount"]) == 500 for p in m["payments"]), m["payments"])
+# one amount, four views: vendor object, subscription, owner directory, subscribers
+s, vj2 = call("GET", f"/vendors/{sv_id}")
+s, vs2 = call("GET", f"/subscriptions/vendor/{sv_id}", admin)
+s, det = call("GET", f"/admin/users/{admin_id}/details", admin)
+det_sub = next((v["subscription"] for v in det.get("vendors", []) if v["id"] == sv_id), None) if s == 200 else None
+check("F2 amount agrees across all four views (500)", s == 200 and float(vj2.get("subscriptionAmount")) == 500 and float(vs2.get("amountMonthly")) == 500 and det_sub is not None and float(det_sub.get("amountMonthly")) == 500, (vj2.get("subscriptionAmount"), vs2.get("amountMonthly"), det_sub))
+# terms change updates the amount in place: one row, startsAt preserved
+s, terms2 = call("PATCH", f"/vendors/{sv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 600})
+check("F2 terms change to 600", s in (200, 201) and terms2.get("subscription", {}).get("status") == "active", terms2)
+s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
+mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
+check("F2 after terms change: amount 600, startsAt unchanged", s == 200 and mine and float(mine[0]["amount"]) == 600 and mine[0]["startsAt"] == today, mine[0] if mine else subs)
+s, vj2 = call("GET", f"/vendors/{sv_id}")
+check("F2 vendor object agrees after terms change (600)", s == 200 and float(vj2.get("subscriptionAmount")) == 600, vj2.get("subscriptionAmount"))
+s, terms3 = call("PATCH", f"/vendors/{sv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
+check("F2 terms restored to 500", s in (200, 201), terms3)
+# vendor with terms but no payment yet: pattern none, status owed
+s, nv = call("POST", "/vendors", admin, {"nameAr": "نشاط بلا دفع — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("F2 unpaid scratch vendor created", s in (200, 201) and nv.get("id"), nv)
+nv_id = nv["id"]
+s, b = call("PATCH", f"/vendors/{nv_id}/status", admin, {"status": "approved"})
+s, terms = call("PATCH", f"/vendors/{nv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
+check("F2 unpaid vendor terms set", s in (200, 201) and terms.get("subscription", {}).get("status") == "active", terms)
+s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
+mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == nv_id] if s == 200 else []
+check("F2 unpaid vendor: pattern none, status owed, 1 owed month", s == 200 and mine and mine[0]["pattern"] == "none" and mine[0]["status"] == "owed" and mine[0]["owedMonths"] == 1 and float(mine[0]["owedAmount"]) == 500, mine[0] if mine else subs)
+s, b = call("DELETE", f"/vendors/{nv_id}", admin)
+check("F2 unpaid scratch vendor cleaned up", s == 200 and b.get("deleted") is True, b)
+
+# F3 — notification scoping: impersonated employee sees ONLY his own bell
+s, imp = call("POST", "/auth/impersonate", admin, {"employeeId": emp2_id})
+check("F3 owner impersonates an employee (token issued)", s in (200, 201) and imp.get("token") and imp.get("impersonated") is True and imp.get("employeeId") == emp2_id, f"got {s}")
+imp_token = imp.get("token") if s in (200, 201) else None
+expect403("F3 plain customer cannot impersonate", "POST", "/auth/impersonate", mail_token, {"employeeId": emp2_id})
+s, b = call("POST", "/auth/impersonate", admin, {"employeeId": "00000000-0000-0000-0000-000000000000"})
+check("F3 impersonating an unknown employee is 404", s == 404, f"got {s}")
+s, admin_notes = call("GET", "/notifications", admin)
+s, imp_notes = call("GET", "/notifications", imp_token)
+admin_ids = {n["id"] for n in admin_notes} if s == 200 else set()
+check("F3 impersonated bell contains NONE of the owner's notifications", s == 200 and not (admin_ids & {n["id"] for n in imp_notes}), f"imp={len(imp_notes)} admin={len(admin_notes)}")
+check("F3 impersonated bell carries no action metadata", s == 200 and not any((n.get("data") or {}).get("actionKind") for n in imp_notes), imp_notes[:2])
+check("F3 owner bell DOES carry action metadata", len(admin_notes) > 0 and any((n.get("data") or {}).get("actionKind") for n in admin_notes), f"admin notes={len(admin_notes)}")
+s, cust_notes = call("GET", "/notifications", customer)
+own_approval = [n for n in cust_notes if (n.get("data") or {}).get("vendorId") == jv_id]
+check("F3 vendor's own approval notification has no approve/reject actions", s == 200 and own_approval and not any((n.get("data") or {}).get("actionKind") for n in own_approval), own_approval[:1])
+
+# F6 — owner hard-deletes: order, booking, user
+s, jvp_now = call("GET", f"/products/{jvp['id']}")
+stock_before = float(jvp_now.get("stock")) if s == 200 else None
+s, del_ord = call("POST", "/orders", customer, {
+    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+    "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
+})
+check("F6 scratch order created for delete test", s in (200, 201) and del_ord.get("id"), del_ord)
+del_oid = del_ord["id"]
+expect403("F6 customer cannot delete an order", "DELETE", f"/orders/{del_oid}", mail_token)
+s, b = call("DELETE", f"/orders/{del_oid}", admin)
+check("F6 owner hard-deletes the order", s == 200 and b.get("deleted") is True, b)
+s, b = call("GET", f"/orders/{del_oid}", admin)
+check("F6 deleted order is gone", s == 404, b)
+s, jvp_after = call("GET", f"/products/{jvp['id']}")
+check("F6 deleted order returns its stock", s == 200 and stock_before is not None and float(jvp_after.get("stock")) == stock_before, (stock_before, jvp_after.get("stock")))
+s, del_bk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "16:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("F6 scratch booking created for delete test", s in (200, 201) and del_bk.get("id"), del_bk)
+del_bid = del_bk["id"]
+expect403("F6 customer cannot delete a booking", "DELETE", f"/bookings/{del_bid}", mail_token)
+s, b = call("DELETE", f"/bookings/{del_bid}", admin)
+check("F6 owner hard-deletes the booking", s == 200 and b.get("deleted") is True, b)
+s, b = call("GET", f"/bookings/{del_bid}", admin)
+check("F6 deleted booking is gone", s == 404, b)
+s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE2}")
+check("F6 deleted booking frees its slot", s == 200 and "16:00" not in (fav.get("bookedStartTimes") or []), fav.get("bookedStartTimes"))
+# user delete: fresh account, then owner deletes it; owner account itself is protected
+DEL_MAIL = f"deluser{int(time.time())}@example.com"
+s, dreg = call("POST", "/auth/register-email", body={"fullName": "مستخدم حذف", "email": DEL_MAIL, "password": "secret123"})
+check("F6 delete-test user registered", s in (200, 201) and dreg.get("code"), dreg)
+s, dver = call("POST", "/auth/verify-email", body={"email": DEL_MAIL, "code": dreg["code"]})
+check("F6 delete-test user verified", s in (200, 201) and dver.get("token"), dver)
+del_uid = dver["id"]
+expect403("F6 customer cannot delete a user", "DELETE", f"/admin/users/{del_uid}", mail_token)
+s, b = call("DELETE", f"/admin/users/{del_uid}", admin)
+check("F6 owner hard-deletes the user", s == 200 and b.get("deleted") is True, b)
+s, b = call("POST", "/auth/login-email", body={"email": DEL_MAIL, "password": "secret123"})
+check("F6 deleted user can no longer log in", s == 401, f"got {s}")
+s, b = call("DELETE", f"/admin/users/{admin_id}", admin)
+check("F6 owner account itself cannot be deleted (400)", s == 400, f"got {s}: {str(b)[:120]}")
+# user delete cascades to a business he owns
+DEL_MAIL2 = f"delbiz{int(time.time())}@example.com"
+s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نشاط حذف", "email": DEL_MAIL2, "password": "secret123"})
+s, dver2 = call("POST", "/auth/verify-email", body={"email": DEL_MAIL2, "code": dreg2["code"]})
+biz_token = dver2["token"]
+biz_uid = dver2["id"]
+s, dbv = call("POST", "/vendors", biz_token, {"nameAr": "نشاط حذف مع صاحبه — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("F6 business owned by delete-test user created", s in (200, 201) and dbv.get("id"), dbv)
+s, b = call("DELETE", f"/admin/users/{biz_uid}", admin)
+check("F6 owner deletes the business owner user", s == 200 and b.get("deleted") is True, b)
+s, b = call("GET", f"/vendors/{dbv['id']}")
+check("F6 the deleted user's business is gone with him", s == 404, b)
+
+# F7 — booking cancellation latency (server-side): timed, must be fast
+s, f7_bk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "17:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("F7 scratch booking created for cancel timing", s in (200, 201) and f7_bk.get("id"), f7_bk)
+_t0 = time.time()
+s, f7_cx = call("POST", f"/bookings/{f7_bk['id']}/cancel", customer)
+_f7_elapsed = time.time() - _t0
+check("F7 booking cancel is fast server-side (<5s)", s in (200, 201) and f7_cx.get("status") == "cancelled" and _f7_elapsed < 5, f"elapsed={_f7_elapsed:.2f}s status={f7_cx.get('status')}")
+
+# F12 — tickets carry the real sender name + booking code
+s, me_cust = call("GET", "/auth/me", customer)
+cust_name = me_cust.get("fullName") if s == 200 else None
+s, tk12 = call("POST", "/tickets", customer, {"type": "order_issue", "orderId": cash_order["id"], "subject": "تذكرة اختبار F12 — طلب"})
+check("F12 ticket on own order created", s in (200, 201) and tk12.get("id"), tk12)
+s, tk12d = call("GET", f"/tickets/{tk12['id']}", admin)
+check("F12 ticket detail shows real senderName + orderNumber", s == 200 and tk12d.get("senderName") == cust_name and tk12d.get("orderNumber") == cash_order["orderNumber"], (tk12d.get("senderName"), tk12d.get("orderNumber")))
+s, tk12b = call("POST", "/tickets", customer, {"type": "booking_issue", "bookingId": day_bk["id"], "subject": "تذكرة اختبار F12 — حجز"})
+check("F12 ticket on own booking created", s in (200, 201) and tk12b.get("id"), tk12b)
+s, tk12bd = call("GET", f"/tickets/{tk12b['id']}", admin)
+check("F12 ticket detail shows bookingCode (BK-... not UUID)", s == 200 and tk12bd.get("bookingCode") == day_bk["bookingNumber"] and str(tk12bd.get("bookingCode", "")).startswith("BK-"), tk12bd.get("bookingCode"))
+s, tk_list = call("GET", "/tickets", admin)
+tk_row = next((t for t in tk_list if t["id"] == tk12b["id"]), None) if s == 200 else None
+check("F12 ticket list row also carries senderName + bookingCode", s == 200 and tk_row is not None and tk_row.get("senderName") == cust_name and tk_row.get("bookingCode") == day_bk["bookingNumber"], tk_row)
+
+# F16 — courier affiliation: company field + derived label
+s, aff = call("POST", "/couriers/register", mail_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "company": "شركة النور للتوصيل", "gpsAcknowledged": True})
+check("F16 courier registers with a company", s in (200, 201) and aff.get("company") == "شركة النور للتوصيل" and aff.get("affiliationLabel") == "شركة شركة النور للتوصيل", aff)
+aff_id = aff["id"]
+expect403("F16 customer cannot set a courier company", "PATCH", f"/couriers/{aff_id}", mail_token, {"company": "شركة أخرى"})
+s, b = call("PATCH", f"/couriers/{aff_id}", admin, {"company": "شركة الأمل"})
+check("F16 owner changes the courier company", s == 200 and b.get("company") == "شركة الأمل" and b.get("affiliationLabel") == "شركة شركة الأمل", b)
+s, b = call("PATCH", f"/couriers/{aff_id}", admin, {"company": ""})
+check("F16 clearing the company makes the courier freelance", s == 200 and b.get("company") is None and b.get("affiliationLabel") == "حر", b)
+s, b = call("DELETE", f"/couriers/{aff_id}", admin)
+check("F16 affiliation-test courier cleaned up", s == 200 and b.get("deleted") is True, b)
+s, free_aff = call("POST", "/couriers/register", promo_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("F16 courier without a company is freelance", s in (200, 201) and free_aff.get("company") is None and free_aff.get("affiliationLabel") == "حر", free_aff)
+s, b = call("DELETE", f"/couriers/{free_aff['id']}", admin)
+check("F16 freelance-test courier cleaned up", s == 200 and b.get("deleted") is True, b)
+
+# F17 — live location: stored + fresh couriers sort first in available-couriers
+s, loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+check("F17 courier posts live location, lastLocationAt stored", s in (200, 201) and float(loc.get("lat")) == 30.7515 and loc.get("lastLocationAt"), loc)
+s, me_cour = call("GET", "/couriers/me", courier)
+check("F17 courier profile carries the stored location", s == 200 and me_cour is not None and me_cour.get("lastLocationAt"), me_cour)
+s, aff2 = call("POST", "/couriers/register", promo_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "company": "شركة ترتيب", "gpsAcknowledged": True})
+check("F17 second courier registered (no location yet)", s in (200, 201) and aff2.get("id"), aff2)
+s, b = call("PATCH", f"/couriers/{aff2['id']}/approve", admin)
+check("F17 second courier approved", s == 200 and b.get("status") == "approved", b.get("status"))
+s, free = call("GET", "/deliveries/available-couriers", vendor)
+seed_idx = next((i for i, c in enumerate(free) if c.get("userId") == me_cour.get("userId")), None) if s == 200 else None
+new_idx = next((i for i, c in enumerate(free) if c["id"] == aff2["id"]), None) if s == 200 else None
+check("F17 available-couriers puts the fresh-location courier first", s == 200 and seed_idx is not None and new_idx is not None and seed_idx < new_idx and free[seed_idx].get("hasFreshLocation") is True and free[new_idx].get("hasFreshLocation") is False, [(c.get("name"), c.get("hasFreshLocation")) for c in free[:4]])
+check("F17 available-couriers rows carry company + affiliationLabel", s == 200 and all("affiliationLabel" in c and "company" in c for c in free), free[:1])
+s, b = call("DELETE", f"/couriers/{aff2['id']}", admin)
+check("F17 ordering-test courier cleaned up", s == 200 and b.get("deleted") is True, b)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

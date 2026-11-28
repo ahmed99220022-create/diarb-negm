@@ -80,6 +80,8 @@ export const ADMIN_PERMISSIONS = [
   'badges.manage', 'tickets.manage', 'tickets.assign',
   'tasks.manage', 'ops.view', 'ads.manage',
   'employees.manage', 'departments.manage', 'refunds.execute',
+  // Fix round 3 (F6): owner-only hard deletes — admin role only.
+  'orders.delete', 'bookings.delete',
 ];
 
 /** Resolve a user's effective permissions from the DB (single source of truth).

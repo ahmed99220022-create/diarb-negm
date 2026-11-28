@@ -35,10 +35,18 @@ export class CourierRegisterDto {
   @IsOptional() @IsString() vehicleType?: string;
   @IsOptional() @IsString() licenseNo?: string;
   @IsOptional() @IsArray() coverageAreas?: string[];
+  /** Delivery company the courier belongs to (F16). Optional; null/empty
+   *  = freelance («حر»). Visible attribute only — couriers stay pooled. */
+  @IsOptional() @IsString() company?: string;
   /** Mandatory (Ahmed 2026-11-26): the courier must keep location ON at
    *  all times so the merchant sees the nearest courier. Registration is
    *  rejected when this is missing or false. */
   @IsBoolean() gpsAcknowledged!: boolean;
+}
+export class CourierUpdateDto {
+  /** Owner sets/changes the courier's company (F16). Empty string or
+   *  null clears it → freelance («حر»). */
+  @IsOptional() @IsString() company?: string | null;
 }
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
@@ -132,6 +140,19 @@ export class PeopleService {
   }
 
   // ---- couriers ----
+  /** F16 — one view shape for every courier response: the stored
+   *  `company` (null = freelance) plus the derived `affiliationLabel`
+   *  («شركة X» or «حر»). */
+  private courierView(c: Courier) {
+    const company = c.company?.trim() ? c.company.trim() : null;
+    return { ...c, company, affiliationLabel: company ? `شركة ${company}` : 'حر' };
+  }
+  /** Owner-only guard (F6/F16): the DB role must be admin — a JWT claim
+   *  alone is not trusted, and no custom role may hold these powers. */
+  private async assertOwner(user: AuthedUser) {
+    const u = await this.users.findOne({ where: { id: user.id } });
+    if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
   async registerCourier(userId: string, dto: CourierRegisterDto) {
     if (!dto.gpsAcknowledged) {
       throw new BadRequestException('GPS acknowledgement is required — the courier must keep location ON at all times');
@@ -141,6 +162,7 @@ export class PeopleService {
     const saved = await this.couriers.save(this.couriers.create({
       userId, vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
       coverageAreas: dto.coverageAreas ?? [], status: 'pending_approval',
+      company: dto.company?.trim() ? dto.company.trim() : null,
       gpsAcknowledged: true, gpsAckAt: new Date(),
     }));
     // Owner must act: a courier request lands in his bell with an action.
@@ -152,7 +174,21 @@ export class PeopleService {
         data: { courierId: saved.id, actionKind: 'courier_approval' },
       }));
     }
-    return saved;
+    return this.courierView(saved);
+  }
+  /** Owner sets/changes a courier's company (F16, PATCH /couriers/:id).
+   *  Empty/null clears it → freelance («حر»). Owner-only (DB role check). */
+  async updateCourier(id: string, admin: AuthedUser, dto: CourierUpdateDto) {
+    await this.assertOwner(admin);
+    const c = await this.couriers.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Courier not found');
+    c.company = dto.company?.trim() ? dto.company.trim() : null;
+    const saved = await this.couriers.save(c);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'courier.company_set', resourceType: 'courier',
+      resourceId: id, details: { company: saved.company ?? null },
+    }));
+    return this.courierView(saved);
   }
   listCouriers(status?: string) {
     return this.couriers.find({ where: status ? { status: status as Courier['status'] } : {}, order: { createdAt: 'DESC' } });
@@ -171,7 +207,7 @@ export class PeopleService {
     const byId: Record<string, (typeof users)[number]> = {};
     users.forEach((u) => { byId[u.id] = u; });
     return list.map((c) => ({
-      ...c,
+      ...this.courierView(c),
       availability: eff.get(c.id)?.availability ?? c.availability,
       hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false,
       name: byId[c.userId]?.fullName ?? '',
@@ -207,7 +243,7 @@ export class PeopleService {
         data: { courierId: c.id },
       }));
     }
-    return c;
+    return this.courierView(c);
   }
   /** Owner hard-delete of a courier (Ahmed 2026-11-28: the owner can
    *  delete ANYTHING). Removes the courier record; his past deliveries
@@ -245,7 +281,7 @@ export class PeopleService {
     // Manual toggle (courier going off duty) — never auto-healed by the
     // effective-availability read (see effectiveAvailability).
     c.availability = availability; c.availabilitySource = 'manual';
-    return this.couriers.save(c);
+    return this.courierView(await this.couriers.save(c));
   }
   /** D7 — courier posts his live position (free browser geolocation API:
    *  no key, no card). Auth: the courier himself (userId from the JWT).
@@ -256,10 +292,11 @@ export class PeopleService {
     if (!c) throw new NotFoundException('Courier profile not found');
     if (c.status !== 'approved') throw new ForbiddenException('Courier not approved');
     c.lat = lat; c.lng = lng; c.lastLocationAt = new Date();
-    return this.couriers.save(c);
+    return this.courierView(await this.couriers.save(c));
   }
   async myCourier(userId: string) {
-    return this.couriers.findOne({ where: { userId } });
+    const c = await this.couriers.findOne({ where: { userId } });
+    return c ? this.courierView(c) : null;
   }
 
   // ---- subscriptions ----
@@ -341,8 +378,24 @@ export class PeopleService {
       if (kind === 'commission') {
         amount = Number(det.amount ?? 0); method = String(det.method ?? 'cash');
       } else {
-        const sub = await this.vendorSubscription(vendorId);
-        amount = Number(sub?.amountMonthly ?? 0); subscriptionId = sub?.id ?? null;
+        // F2 — the amount of a pre-ledger subscription payment is the
+        // plan price of THE subscription row this audit line was written
+        // for (resourceId = the subscription id at write time), NOT the
+        // vendor's CURRENT plan price: terms can change (e.g. 350 → 500)
+        // and backfilling old payments at the new price both inflates
+        // lifetime paid and makes the subscriber row disagree with the
+        // business-management view, which shows the same plan price.
+        // Fallback to the current plan only when that row is gone.
+        const rowId = String(e.resourceId ?? '');
+        const rowSub = rowId ? await this.subs.findOne({ where: { id: rowId } }) : null;
+        if (rowSub) {
+          subscriptionId = rowSub.id;
+          const rowPlan = await this.plans.findOne({ where: { id: rowSub.planId } });
+          amount = Number(rowPlan?.priceMonthly ?? 0);
+        } else {
+          const sub = await this.vendorSubscription(vendorId);
+          amount = Number(sub?.amountMonthly ?? 0); subscriptionId = sub?.id ?? null;
+        }
       }
       if (!amount || amount <= 0) continue;
       await this.recordPayment({ vendorId, subscriptionId, kind: kind as any, amount, method, paidAt, source: 'backfill' });
@@ -435,13 +488,47 @@ export class PeopleService {
       const rangeComm = commPayments.filter(inRange);
       const totalPaidLifetime = subPayments.reduce((a, p) => a + Number(p.amount), 0);
       const totalCommissionLifetime = commPayments.reduce((a, p) => a + Number(p.amount), 0);
+      // F2 — startsAt is the FIRST subscription date, never null when a
+      // subscription exists: the earliest subscription row's startsAt
+      // (terms changes and reactivations must NOT move it — see
+      // setVendorTerms/createSubscription/reactivateVendor below). Legacy
+      // fallbacks: earliest payment date, then earliest row's createdAt.
+      // Previously startsAt came from the LATEST subscription row, and
+      // reactivateVendor reset it to "today" whenever a period ended —
+      // so the live tab showed «—»/a fresh date instead of the real start.
+      const toDayStr = (d: unknown): string | null => {
+        if (d == null) return null;
+        if (d instanceof Date) return d.toISOString().slice(0, 10);
+        return String(d).slice(0, 10);
+      };
+      let startsAt: string | null = subs.length ? toDayStr(subs[0].startsAt) : null;
+      if (!startsAt && subPayments.length) startsAt = toDayStr(subPayments[0].paidAt);
+      if (!startsAt && subs.length) startsAt = toDayStr(subs[0].createdAt);
+      const endsAt: string | null = sub ? toDayStr(sub.endsAt) : null;
+      // F2 — status is the LEDGER-derived payment standing
+      // (paid/owed/grace/suspended), not the subscription row's status:
+      // the live tab showed «مدفوع» from the row status while the ledger
+      // said nothing was paid. The raw subscription status stays visible
+      // as subscriptionStatus. A vendor with no subscription owes nothing
+      // (standing 'paid') but pattern 'none' says he never subscribed.
+      let status: 'paid' | 'owed' | 'grace' | 'suspended';
+      if (v.status === 'suspended' || sub?.status === 'suspended') status = 'suspended';
+      else if (sub?.status === 'grace') status = 'grace';
+      else if (owedMonths > 0) status = 'owed';
+      else if (amountMonthly != null && !paidMonths.includes(curMonth)) status = 'owed';
+      else status = 'paid';
       const row = {
         vendorId: v.id, businessName: v.nameAr, categoryId: v.categoryId, categoryName: catName,
+        // Contract aliases: `category` (= category name) and `amount`
+        // (= the approved monthly amount) are the field names the
+        // subscribers tab reads; amountMonthly/categoryName stay for
+        // backwards compatibility.
+        category: catName, amount: amountMonthly,
         ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
         vendorStatus: v.status,
         subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
-        amountMonthly, status: sub?.status ?? null,
-        startsAt: sub?.startsAt ?? null, endsAt: sub?.endsAt ?? null,
+        amountMonthly, status, subscriptionStatus: sub?.status ?? null,
+        startsAt, endsAt,
         lastPaidAt: subPayments.length ? subPayments[subPayments.length - 1].paidAt : null,
         lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
         pattern, patternLabel, paidMonths,
@@ -450,6 +537,8 @@ export class PeopleService {
         totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
         owedMonths, owedAmount: owedMonths * (amountMonthly ?? 0),
         paymentsInRange: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
+        // Contract alias: `payments` = the in-range subscription payments.
+        payments: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
         commissionInRange: rangeComm.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt })),
       };
       if (q) {
@@ -460,7 +549,7 @@ export class PeopleService {
     }
     const totals = {
       count: rows.length,
-      totalMonthly: rows.filter((r) => r.amountMonthly && (r.status === 'active' || r.status === 'grace'))
+      totalMonthly: rows.filter((r) => r.amountMonthly && (r.subscriptionStatus === 'active' || r.subscriptionStatus === 'grace'))
         .reduce((a, r) => a + Number(r.amountMonthly), 0),
       totalPaidInRange: rows.reduce((a, r) => a + r.totalPaidInRange, 0),
       totalCommissionInRange: rows.reduce((a, r) => a + r.totalCommissionInRange, 0),
@@ -487,11 +576,29 @@ export class PeopleService {
       .andWhere('s.status IN (:...st)', { st: ['active', 'grace'] })
       .orderBy('s.endsAt', 'ASC').getMany();
   }
+  /** Create (or re-point) a vendor's subscription. F2 — ONE current
+   *  subscription row per vendor: if the vendor already has one, its
+   *  plan is updated IN PLACE instead of inserting a second row.
+   *  Creating a fresh row on every terms change was the disagreement
+   *  engine behind the live «350 مدفوع vs 500 لم يدفع بعد»: two rows
+   *  with two plan prices, and every view picked "latest by createdAt"
+   *  — a tie away from picking a different row. startsAt (the FIRST
+   *  subscription date) is preserved on the existing row. */
   async createSubscription(vendorId: string, planId: string) {
     const plan = await this.plans.findOne({ where: { id: planId } });
     if (!plan) throw new NotFoundException('Plan not found');
+    const existing = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
     const now = new Date();
     const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
+    if (existing) {
+      existing.planId = planId;
+      existing.status = 'active';
+      existing.graceUntil = null;
+      if (existing.endsAt < now.toISOString().slice(0, 10)) {
+        existing.endsAt = ends.toISOString().slice(0, 10);
+      }
+      return this.subs.save(existing);
+    }
     return this.subs.save(this.subs.create({
       vendorId, planId,
       startsAt: now.toISOString().slice(0, 10),
@@ -585,7 +692,9 @@ export class PeopleService {
       if (s.endsAt < today) {
         const now = new Date();
         const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
-        s.startsAt = today;
+        // F2 — startsAt is the FIRST subscription date and is NEVER
+        // moved by a reactivation (the old code set startsAt = today
+        // here, erasing the vendor's real start date).
         s.endsAt = ends.toISOString().slice(0, 10);
       }
       await this.subs.save(s);
@@ -632,8 +741,26 @@ export class PeopleService {
   }
 
   // ---- notifications ----
-  listNotifications(userId: string) {
-    return this.notifications.find({ where: { userId }, order: { createdAt: 'DESC' }, take: 50 });
+  /** F3 — the bell is scoped to the EFFECTIVE identity, server-side:
+   *  the caller only ever sees notifications addressed to his own user
+   *  id. An impersonated employee session (POST /auth/impersonate)
+   *  carries the EMPLOYEE's own token, so the owner's notifications are
+   *  unreachable from it — the old failure was the owner token being
+   *  reused client-side for the "act as employee" view, which returned
+   *  all 13 owner notifications. Action metadata (data.actionKind —
+   *  the approve/reject actions) is present ONLY when the effective
+   *  identity is the owner: a vendor's own approval notification and
+   *  any employee's notifications carry no actions, even if an old
+   *  stored row still has an actionKind in its data. */
+  async listNotifications(user: AuthedUser) {
+    const rows = await this.notifications.find({ where: { userId: user.id }, order: { createdAt: 'DESC' }, take: 50 });
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    const isOwner = dbUser?.role === 'admin';
+    if (isOwner) return rows;
+    return rows.map((n) => {
+      const { actionKind: _ak, actions: _ac, ...rest } = (n.data ?? {}) as Record<string, unknown>;
+      return { ...n, data: rest };
+    });
   }
   async unreadCount(userId: string) {
     return { unread: await this.notifications.count({ where: { userId, isRead: false } }) };
@@ -687,6 +814,13 @@ export class CouriersController {
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
   @Patch(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.setCourierStatus(id, 'rejected', u.id);
+  }
+  /** F16 — owner sets/changes the courier's company (affiliation).
+   *  Body: { company?: string | null } — empty/null clears it (freelance). */
+  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CourierUpdateDto) {
+    return this.svc.updateCourier(id, u, dto);
   }
   /** Owner-only hard delete: the courier record is removed and his past
    *  deliveries lose the courier link (history kept). The user account stays. */
@@ -756,7 +890,7 @@ export class SubscriptionsController {
 @RequirePermissions('notifications.view')
 export class NotificationsController {
   constructor(private svc: PeopleService) {}
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listNotifications(u.id); }
+  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listNotifications(u); }
   @Get('unread-count') unread(@CurrentUser() u: AuthedUser) { return this.svc.unreadCount(u.id); }
   @Post(':id/read') read(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.markRead(u.id, id);

@@ -310,9 +310,34 @@ export class OpsService {
   }
   async listTickets(user: AuthedUser) {
     if (await this.hasPerm(user, 'tickets.manage')) {
-      return this.tickets.find({ order: { createdAt: 'DESC' } });
+      return this.enrichTickets(await this.tickets.find({ order: { createdAt: 'DESC' } }));
     }
-    return this.tickets.find({ where: { createdById: user.id }, order: { createdAt: 'DESC' } });
+    return this.enrichTickets(await this.tickets.find({ where: { createdById: user.id }, order: { createdAt: 'DESC' } }));
+  }
+  /** F12 — ticket list/detail carry the REAL sender name (from the
+   *  user account, never a generic «مستخدم») and the booking CODE
+   *  (BK-..., never a UUID), alongside the ids. Bulk-loaded so the
+   *  list does not N+1 per ticket. */
+  private async enrichTickets(list: SupportTicket[]) {
+    const senderIds = [...new Set(list.map((t) => t.createdById))];
+    const bookingIds = [...new Set(list.map((t) => t.bookingId).filter((x): x is string => !!x))];
+    const orderIds = [...new Set(list.map((t) => t.orderId).filter((x): x is string => !!x))];
+    const senders = senderIds.length
+      ? await this.users.find({ where: senderIds.map((id) => ({ id })) }) : [];
+    const bookings = bookingIds.length
+      ? await this.bookings.find({ where: bookingIds.map((id) => ({ id })) }) : [];
+    const orders = orderIds.length
+      ? await this.orders.find({ where: orderIds.map((id) => ({ id })) }) : [];
+    const sById = new Map(senders.map((u) => [u.id, u]));
+    const bById = new Map(bookings.map((b) => [b.id, b]));
+    const oById = new Map(orders.map((o) => [o.id, o]));
+    return list.map((t) => ({
+      ...t,
+      senderName: sById.get(t.createdById)?.fullName ?? null,
+      senderEmail: sById.get(t.createdById)?.email ?? null,
+      bookingCode: t.bookingId ? (bById.get(t.bookingId)?.bookingNumber ?? null) : null,
+      orderNumber: t.orderId ? (oById.get(t.orderId)?.orderNumber ?? null) : null,
+    }));
   }
   private async ticketOr404(id: string) {
     const t = await this.tickets.findOne({ where: { id } });
@@ -329,7 +354,8 @@ export class OpsService {
     }
     const replies = await this.replies.find({ where: { ticketId: id }, order: { createdAt: 'ASC' } });
     const visible = staff ? replies : replies.filter((r) => r.visibleToCustomer);
-    return { ...t, replies: visible };
+    const [enriched] = await this.enrichTickets([t]);
+    return { ...enriched, replies: visible };
   }
   async listInternalNotes(id: string, user: AuthedUser) {
     const t = await this.ticketOr404(id);
@@ -630,7 +656,8 @@ export class OpsService {
         status === 'approved'
           ? `إعلان «${a.titleAr}» أصبح ظاهرًا الآن`
           : `إعلان «${a.titleAr}» — ${note ?? 'راجعه المالك'}`,
-        { adId: id, actionKind: 'ad_review' });
+        // F3 — the vendor's own notification carries NO action metadata.
+        { adId: id });
     }
     return a;
   }

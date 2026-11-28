@@ -15,7 +15,7 @@
 // - No admin review for paid product orders: a paid order goes straight
 //   to the vendor and into the courier pool.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Param, Body, Query,
+  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe,
 } from '@nestjs/common';
@@ -87,6 +87,11 @@ export class CreateResourceDto {
   @IsString() type!: string; // field | table | doctor | hall | lesson
   @IsString() nameAr!: string;
   @IsNumber() pricePerUnit!: number;
+  /** Alias for pricePerUnit (the daytime rate) — the booking UI sends
+   *  `dayPricePerUnit` (the name the availability endpoint returns), so
+   *  the write path accepts it too. ONE price source: pricePerUnit IS the
+   *  day rate; there is no second day-price column anywhere. */
+  @IsOptional() @IsNumber() dayPricePerUnit?: number;
   @IsOptional() @IsNumber() nightPricePerUnit?: number;
   @IsOptional() @IsNumber() nightFromHour?: number;
   @IsOptional() @IsNumber() depositAmount?: number;
@@ -116,6 +121,15 @@ export class CommerceService {
     // Single availability truth lives in PeopleService (D5).
     private people: PeopleService,
   ) {}
+
+  /** Owner-only hard delete (fix round 3, 2026-11-28, F6): the owner can
+   *  delete ANYTHING, even a confirmed order. The DB role is checked
+   *  here (not just the JWT claim, which can be stale) so no custom role
+   *  that somehow holds the permission can delete. */
+  private async assertOwner(user: AuthedUser) {
+    const u = await this.users.findOne({ where: { id: user.id } });
+    if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+  }
 
   /** Attach order/vendor/courier display fields to a delivery — the pool,
    *  vendor and courier screens need the order number, vendor name and
@@ -384,6 +398,45 @@ export class CommerceService {
     return o;
   }
 
+  /** Owner hard-delete of an order (fix round 3, 2026-11-28, F6 — the
+   *  owner can delete ANYTHING, even a confirmed purchase). One
+   *  transaction: order items + status history + delivery task +
+   *  payment-confirmation records go with it; reserved stock is
+   *  returned; a courier on the delivery is freed if idle. Audit-log
+   *  entries are NEVER deleted (they are the owner's permanent record).
+   *  Notifications are left alone (historical inbox). */
+  async deleteOrder(orderId: string, user: AuthedUser) {
+    await this.assertOwner(user);
+    const o = await this.orders.findOne({ where: { id: orderId }, relations: { items: true } });
+    if (!o) throw new NotFoundException('Order not found');
+    const orderNumber = o.orderNumber;
+    const vendorId = o.vendorId;
+    let courierId: string | null = null;
+    await this.ds.transaction(async (tx) => {
+      const items = await tx.find(OrderItem, { where: { orderId } });
+      for (const it of items) {
+        const p = await tx.findOne(Product, { where: { id: it.productId } });
+        if (p) { p.stock += it.quantity; await tx.save(p); }
+      }
+      const d = await tx.findOne(Delivery, { where: { orderId } });
+      courierId = d?.courierId ?? null;
+      await tx.delete(OrderItem, { orderId });
+      await tx.delete(OrderStatusHistory, { orderId });
+      await tx.delete(Delivery, { orderId });
+      await tx.delete(PaymentConfirmation, { orderId });
+      await tx.delete(Order, { id: orderId });
+    });
+    // After commit (the delivery row is gone): free the courier if idle.
+    // Must run outside the transaction — inside it the delivery row is
+    // still visible to the non-transactional repository.
+    if (courierId) await this.freeCourierIfIdle(courierId);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'order.deleted', resourceType: 'order',
+      resourceId: orderId, details: { orderNumber, vendorId },
+    }));
+    return { deleted: true, orderId, orderNumber };
+  }
+
   /** Refund a paid order (admin only, `refunds.execute`).
    *  A refund is NEVER recorded before it is executed: this endpoint is the
    *  execution record itself (direct-payment refunds are manual transfers
@@ -444,23 +497,39 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
-    return this.resources.save(this.resources.create({ ...dto, vendorId }));
+    const { dayPricePerUnit, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number };
+    // dayPricePerUnit is an alias for pricePerUnit (the day rate) — the
+    // resource stores ONE day price, never two.
+    const pricePerUnit = dayPricePerUnit ?? dto.pricePerUnit;
+    return this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId }));
   }
   /** Owner (or the vendor himself) updates a resource — price, day/night
    *  rates, hours, active flag. This is how a wrong live price (e.g. the
    *  field's 200 vs the 150 daytime product) is corrected without a
    *  re-seed: the resource price is the single source of truth for the
    *  booking charge. */
-  async updateResource(id: string, user: AuthedUser, dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null }) {
+  async updateResource(id: string, user: AuthedUser, dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null }) {
     const r = await this.resources.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Resource not found');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) throw new ForbiddenException('Not your resource');
     if (dto.pricePerUnit !== undefined && dto.pricePerUnit < 0) throw new BadRequestException('Price must be >= 0');
+    if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null && dto.dayPricePerUnit < 0) {
+      throw new BadRequestException('Day price must be >= 0');
+    }
     if (dto.nightPricePerUnit !== undefined && dto.nightPricePerUnit !== null && dto.nightPricePerUnit < 0) {
       throw new BadRequestException('Night price must be >= 0');
     }
-    Object.assign(r, dto);
+    // F1 root cause (live, 2026-11-28): the price-edit UI sends
+    // `dayPricePerUnit` (the name the availability endpoint returns), but
+    // this endpoint only persisted `pricePerUnit` — so a day price saved
+    // as 150 never landed and the resource kept charging its old flat
+    // 200. dayPricePerUnit is now accepted as an alias for pricePerUnit.
+    const { dayPricePerUnit, ...rest } = dto;
+    if (dayPricePerUnit !== undefined && dayPricePerUnit !== null) {
+      (rest as Partial<CreateResourceDto>).pricePerUnit = dayPricePerUnit;
+    }
+    Object.assign(r, rest);
     return this.resources.save(r);
   }
   listResources(vendorId?: string, type?: string) {
@@ -481,6 +550,15 @@ export class CommerceService {
     const booked = await this.bookings.find({
       where: { resourceId, date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
     });
+    // F1 — ONE price source: every price below comes from the resource's
+    // pricePerUnit (day) / nightPricePerUnit (night) / nightFromHour, the
+    // same values createBooking() charges from. priceByHour spells the
+    // charge out for every hour so the booking widget never computes a
+    // price from a second source (e.g. a product price).
+    const priceByHour: Record<string, number> = {};
+    for (let h = 0; h < 24; h++) {
+      priceByHour[String(h).padStart(2, '0')] = this.unitPriceFor(r, `${String(h).padStart(2, '0')}:00`);
+    }
     return {
       resourceId, date, workingHours: r.workingHours ?? null,
       slotMinutes: r.workingHours?.slotMinutes ?? 60,
@@ -488,17 +566,21 @@ export class CommerceService {
       dayPricePerUnit: Number(r.pricePerUnit),
       nightPricePerUnit: r.nightPricePerUnit != null ? Number(r.nightPricePerUnit) : null,
       nightFromHour: r.nightFromHour ?? 18,
+      priceByHour,
       bookedStartTimes: booked.map((b) => b.startTime),
     };
   }
 
-  /** Price for one booking unit. Field resources have a day rate
-   *  (pricePerUnit) and an optional night rate (nightPricePerUnit from
-   *  nightFromHour, default 18:00) — the single source of truth for the
-   *  booking charge, matching the matching products' day/night prices
-   *  (field: 150 day / 200 night). Doctor/table/hall use pricePerUnit. */
+  /** Price for one booking unit. THE single source of truth for the
+   *  booking charge: the resource's day rate (pricePerUnit) and, when
+   *  set, its night rate (nightPricePerUnit from nightFromHour, default
+   *  18:00) — applied to ANY resource type that carries a night rate,
+   *  not only fields. Doctor/table/hall resources have no night rate,
+   *  so they always charge pricePerUnit. The booking endpoint ignores
+   *  any client-supplied price (CreateBookingDto has no price field;
+   *  the validation whitelist strips one if sent). */
   private unitPriceFor(r: BookableResource, startTime: string): number {
-    if (r.type === 'field' && r.nightPricePerUnit != null) {
+    if (r.nightPricePerUnit != null) {
       const hour = Number(String(startTime).split(':')[0]);
       if (hour >= (r.nightFromHour ?? 18)) return Number(r.nightPricePerUnit);
     }
@@ -629,6 +711,23 @@ export class CommerceService {
     return b;
   }
 
+  /** Owner hard-delete of a booking (fix round 3, 2026-11-28, F6). The
+   *  row is removed entirely, so its slot is free again by definition
+   *  (the availability query only counts confirmed/awaiting rows, and
+   *  the partial UNIQUE index only blocks those states). Audit-log
+   *  entries are kept. */
+  async deleteBooking(bookingId: string, user: AuthedUser) {
+    await this.assertOwner(user);
+    const b = await this.bookings.findOne({ where: { id: bookingId } });
+    if (!b) throw new NotFoundException('Booking not found');
+    await this.bookings.remove(b);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'booking.deleted', resourceType: 'booking',
+      resourceId: bookingId, details: { bookingNumber: b.bookingNumber, resourceId: b.resourceId, date: b.date, startTime: b.startTime },
+    }));
+    return { deleted: true, bookingId, bookingNumber: b.bookingNumber };
+  }
+
   // ---------------- DELIVERIES (courier pool) ----------------
   async pool(user: AuthedUser) {
     const c = await this.couriers.findOne({ where: { userId: user.id } });
@@ -662,6 +761,9 @@ export class CommerceService {
     // Availability is the EFFECTIVE value (single truth shared with the
     // owner team list — see PeopleService.effectiveAvailability), and
     // live location is included so the vendor sees the nearest courier.
+    // F17 — ordering prefers FRESH locations: a courier whose position
+    // was reported in the last 10 minutes sorts first, then couriers
+    // with any (stale) location, then couriers with no location at all.
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (!mine.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
     const all = await this.couriers.find({ where: { status: 'approved' } });
@@ -671,14 +773,30 @@ export class CommerceService {
       : [];
     const byId: Record<string, (typeof users)[number]> = {};
     users.forEach((u) => { byId[u.id] = u; });
-    return all
+    const freshCutoff = Date.now() - 10 * 60 * 1000;
+    const affiliationLabel = (c: Courier) =>
+      c.company?.trim() ? `شركة ${c.company.trim()}` : 'حر';
+    const rows = all
       .filter((c) => eff.get(c.id)?.availability === 'available')
       .map((c) => ({
         ...c,
         availability: 'available',
         hasActiveDelivery: false,
         name: byId[c.userId]?.fullName ?? '', phone: byId[c.userId]?.phone ?? null,
+        company: c.company ?? null,
+        affiliationLabel: affiliationLabel(c),
+        hasFreshLocation: !!(c.lat != null && c.lng != null && c.lastLocationAt && new Date(c.lastLocationAt).getTime() >= freshCutoff),
+        hasLocation: c.lat != null && c.lng != null,
       }));
+    rows.sort((a, b) => {
+      if (a.hasFreshLocation !== b.hasFreshLocation) return a.hasFreshLocation ? -1 : 1;
+      if (a.hasLocation !== b.hasLocation) return a.hasLocation ? -1 : 1;
+      const at = a.lastLocationAt ? new Date(a.lastLocationAt).getTime() : 0;
+      const bt = b.lastLocationAt ? new Date(b.lastLocationAt).getTime() : 0;
+      if (at !== bt) return bt - at;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+    return rows;
   }
 
   /** Vendor taps a specific courier: the task is offered to him; he accepts/rejects online. */
@@ -813,6 +931,12 @@ export class OrdersController {
   @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('status') status: string) {
     return this.svc.setOrderStatus(id, u, status);
   }
+  /** F6 — owner-only hard delete (403 for everyone else, incl. vendors
+   *  and staff). The service also checks the DB role = admin. */
+  @RequirePermissions('orders.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteOrder(id, u);
+  }
 }
 
 @Controller('resources')
@@ -834,7 +958,7 @@ export class ResourcesController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Patch(':id') update(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null }) {
+    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null }) {
     return this.svc.updateResource(id, u, dto);
   }
 }
@@ -858,6 +982,12 @@ export class BookingsController {
   @RequirePermissions('bookings.cancel')
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.cancelBooking(id, u);
+  }
+  /** F6 — owner-only hard delete (403 for everyone else). The service
+   *  also checks the DB role = admin. Deleting frees the slot. */
+  @RequirePermissions('bookings.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteBooking(id, u);
   }
 }
 

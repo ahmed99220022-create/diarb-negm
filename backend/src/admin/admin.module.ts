@@ -4,7 +4,7 @@
 // Also: users, delivery fees, app config, audit log, reports.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
-  UseGuards, NotFoundException, ValidationPipe,
+  UseGuards, NotFoundException, BadRequestException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -14,6 +14,10 @@ import {
   RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
   BookableResource, Category, Order, Employee, Vendor, Subscription,
   SubscriptionPlan, SupportTicket, AdCampaign, Courier, Department,
+  Address, OrderItem, OrderStatusHistory, Delivery, PaymentConfirmation,
+  Product, EmployeeActivity, VendorTeamMember, TicketReply,
+  TicketInternalNote, SubscriptionPayment, OtpCode, CompanyTask,
+  VendorVerification, VerificationDocument, VendorViolation, Notification,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -245,6 +249,114 @@ export class AdminService {
     return { id: u.id, phone: u.phone, status: u.status };
   }
 
+  /** Owner hard-delete of a USER account (fix round 3, 2026-11-28, F6).
+   *  Refuses 400 for the owner admin account itself and for the
+   *  currently signed-in account (the owner cannot delete himself).
+   *  Cascade (one transaction): addresses, courier record (deliveries
+   *  unlinked), employee record + activity, team memberships, the
+   *  user's own orders (items/history/delivery/payment confirmations,
+   *  stock restored) and bookings, businesses he owns (full vendor
+   *  cascade: products, resources + bookings, subscriptions + ledger
+   *  payments, ads, team, verifications), his support tickets
+   *  (replies + internal notes), his notifications, his OTP codes;
+   *  tickets/tasks assigned to him are unlinked (assignee → null), not
+   *  deleted. Audit-log entries are NEVER deleted — they are the
+   *  owner's permanent record. */
+  async deleteUser(id: string, admin: AuthedUser) {
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new BadRequestException('The owner account cannot be deleted');
+    if (u.id === admin.id) throw new BadRequestException('You cannot delete your own account');
+    const fullName = u.fullName;
+    const role = u.role;
+    const email = u.email;
+    const phone = u.phone;
+    await this.ds.transaction(async (tx) => {
+      // Own orders (same cascade as the order hard-delete).
+      const myOrders = await tx.getRepository(Order).find({ where: { userId: id } });
+      for (const o of myOrders) {
+        const items = await tx.getRepository(OrderItem).find({ where: { orderId: o.id } });
+        for (const it of items) {
+          const p = await tx.getRepository(Product).findOne({ where: { id: it.productId } });
+          if (p) { p.stock += it.quantity; await tx.getRepository(Product).save(p); }
+        }
+        await tx.getRepository(OrderItem).delete({ orderId: o.id });
+        await tx.getRepository(OrderStatusHistory).delete({ orderId: o.id });
+        await tx.getRepository(Delivery).delete({ orderId: o.id });
+        await tx.getRepository(PaymentConfirmation).delete({ orderId: o.id });
+      }
+      await tx.getRepository(Order).delete({ userId: id });
+      await tx.getRepository(Booking).delete({ userId: id });
+      // Businesses he owns — full vendor cascade (mirrors deleteVendor).
+      const myVendors = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
+      for (const v of myVendors) {
+        const resources = await tx.getRepository(BookableResource).find({ where: { vendorId: v.id } });
+        const resIds = resources.map((r) => r.id);
+        if (resIds.length) await tx.getRepository(Booking).delete({ resourceId: In(resIds) });
+        const vOrders = await tx.getRepository(Order).find({ where: { vendorId: v.id } });
+        const vOrderIds = vOrders.map((o) => o.id);
+        if (vOrderIds.length) {
+          await tx.getRepository(OrderItem).delete({ orderId: In(vOrderIds) });
+          await tx.getRepository(OrderStatusHistory).delete({ orderId: In(vOrderIds) });
+          await tx.getRepository(Delivery).delete({ orderId: In(vOrderIds) });
+          await tx.getRepository(PaymentConfirmation).delete({ orderId: In(vOrderIds) });
+          await tx.getRepository(Order).delete({ vendorId: v.id });
+        }
+        await tx.getRepository(Product).delete({ vendorId: v.id });
+        await tx.getRepository(BookableResource).delete({ vendorId: v.id });
+        await tx.getRepository(SubscriptionPayment).delete({ vendorId: v.id });
+        await tx.getRepository(Subscription).delete({ vendorId: v.id });
+        await tx.getRepository(AdCampaign).delete({ vendorId: v.id });
+        await tx.getRepository(VendorTeamMember).delete({ vendorId: v.id });
+        await tx.getRepository(VendorVerification).delete({ vendorId: v.id });
+        await tx.getRepository(VerificationDocument).delete({ vendorId: v.id });
+        await tx.getRepository(VendorViolation).delete({ vendorId: v.id });
+        await tx.getRepository(Vendor).delete({ id: v.id });
+      }
+      // Courier record (his deliveries lose the link, history kept).
+      const courier = await tx.getRepository(Courier).findOne({ where: { userId: id } });
+      if (courier) {
+        await tx.getRepository(Delivery).update({ courierId: courier.id }, { courierId: null });
+        await tx.getRepository(Courier).delete({ id: courier.id });
+      }
+      // Employee record + activity.
+      const emp = await tx.getRepository(Employee).findOne({ where: { userId: id } });
+      if (emp) {
+        await tx.getRepository(EmployeeActivity).delete({ employeeId: emp.id });
+        await tx.getRepository(Employee).delete({ id: emp.id });
+      }
+      await tx.getRepository(VendorTeamMember).delete({ userId: id });
+      // His support tickets (replies + internal notes go with them).
+      const myTickets = await tx.getRepository(SupportTicket).find({ where: { createdById: id } });
+      for (const t of myTickets) {
+        await tx.getRepository(TicketReply).delete({ ticketId: t.id });
+        await tx.getRepository(TicketInternalNote).delete({ ticketId: t.id });
+      }
+      await tx.getRepository(SupportTicket).delete({ createdById: id });
+      // Unlink (do not delete) tickets/tasks assigned to him.
+      // (QueryBuilder: a plain .update() set of { assigneeId: null }
+      // is not assignable to the entity's string type.)
+      await tx.getRepository(SupportTicket).createQueryBuilder()
+        .update().set({ assigneeId: () => 'NULL' })
+        .where('assigneeId = :id', { id }).execute();
+      await tx.getRepository(CompanyTask).createQueryBuilder()
+        .update().set({ assigneeId: () => 'NULL' })
+        .where('assigneeId = :id', { id }).execute();
+      await tx.getRepository(Address).delete({ userId: id });
+      await tx.getRepository(Notification).delete({ userId: id });
+      if (email) await tx.getRepository(OtpCode).delete({ email });
+      if (phone) await tx.getRepository(OtpCode).delete({ phone });
+      await tx.getRepository(User).delete({ id });
+    });
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'user.deleted', resourceType: 'user', resourceId: id,
+      details: { fullName, role },
+    }));
+    return { deleted: true, userId: id, fullName };
+  }
+
   // ---- delivery fees (fixed per place) ----
   listFees() { return this.fees.find({ order: { placeName: 'ASC' } }); }
   async createFee(dto: DeliveryFeeDto) { return this.fees.save(this.fees.create(dto)); }
@@ -375,6 +487,12 @@ export class AdminController {
   @RequirePermissions('admin.users') @Post('users/:id/reset-password')
   resetUserPassword(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.resetUserPassword(id, u);
+  }
+  /** F6 — owner-only hard delete of a user account (403 for non-owners;
+   *  400 for the owner account itself or the signed-in account). */
+  @RequirePermissions('admin.users') @Delete('users/:id')
+  deleteUser(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteUser(id, u);
   }
 
   // delivery fees

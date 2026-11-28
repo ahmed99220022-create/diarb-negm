@@ -5,7 +5,8 @@
 // by SMS only and the code must never be returned.
 import {
   Module, Injectable, Controller, Post, Get, Body, BadRequestException,
-  UnauthorizedException, UseGuards, ValidationPipe,
+  UnauthorizedException, ForbiddenException, NotFoundException,
+  UseGuards, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -81,6 +82,10 @@ export class ChangePasswordDto {
 export class EmployeeLoginDto {
   @IsString() employeeId!: string;
   @IsString() password!: string;
+}
+/** Owner impersonates an employee (fix round 3, F3 — «تصرّف كموظف»). */
+export class ImpersonateDto {
+  @IsString() employeeId!: string;
 }
 
 @Injectable()
@@ -277,6 +282,28 @@ export class AuthService {
     return { ...payload, employeeId: e.id, jobTitle: e.jobTitle };
   }
 
+  /** Owner impersonates an employee (fix round 3, F3 — «تصرّف كموظف»).
+   *  Returns a token for the EMPLOYEE's own user (his own user id, his
+   *  own employee record) — so GET /notifications and every other
+   *  scoped read return only that employee's data, never the owner's.
+   *  The old failure was the owner token being reused client-side for
+   *  the "act as employee" view, which returned all owner notifications
+   *  with their approve/reject actions. The frontend "stops
+   *  impersonating" by discarding this token and going back to the
+   *  owner's token. Owner-only (DB role check, not the JWT claim). */
+  async impersonateEmployee(adminId: string, employeeId: string) {
+    const admin = await this.users.findOne({ where: { id: adminId } });
+    if (!admin || admin.role !== 'admin') throw new ForbiddenException('Only the owner can impersonate');
+    const e = await this.employees.findOne({ where: { id: employeeId } });
+    if (!e) throw new NotFoundException('Employee not found');
+    if (e.accountStatus !== 'active') throw new BadRequestException('Employee account is ' + e.accountStatus);
+    const u = await this.users.findOne({ where: { id: e.userId } });
+    if (!u) throw new NotFoundException('Employee user not found');
+    if (u.status !== 'active') throw new BadRequestException('Account is ' + u.status);
+    const payload = await this.authPayload(u);
+    return { ...payload, employeeId: e.id, jobTitle: e.jobTitle, impersonated: true, impersonatedBy: admin.id };
+  }
+
   /** Public name list for the «دخول الموظف» select — names only, no
    *  credentials, phones or emails. Only active employee accounts. */
   async listPublicEmployees() {
@@ -369,6 +396,12 @@ export class AuthController {
   @Post('employee-login')
   employeeLogin(@Body(new ValidationPipe({ whitelist: true })) dto: EmployeeLoginDto) {
     return this.svc.employeeLogin(dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('impersonate')
+  impersonate(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ImpersonateDto) {
+    return this.svc.impersonateEmployee(u.id, dto.employeeId);
   }
 
   @Get('employees')

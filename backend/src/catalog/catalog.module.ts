@@ -227,7 +227,11 @@ export class CatalogService {
       status === 'approved'
         ? `تمت الموافقة على نشاط «${v.nameAr}» — حدّد المالك شروط الاشتراك والعمولة`
         : `حالة طلب انضمام نشاط «${v.nameAr}» أصبحت: ${status}`,
-      { vendorId: id, actionKind: 'vendor_approval' });
+      // F3 — a vendor's OWN approval notification carries NO action
+      // metadata (no actionKind): the approve/reject actions belong to
+      // the owner's bell only. The read path also strips them for
+      // non-owners; this keeps them out of the stored row too.
+      { vendorId: id });
     return enrichVendor(this.subs, this.plans, saved);
   }
 
@@ -263,12 +267,31 @@ export class CatalogService {
     if (plan) {
       const now = new Date();
       const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
-      sub = await this.subs.save(this.subs.create({
-        vendorId: v.id, planId: plan.id,
-        startsAt: now.toISOString().slice(0, 10),
-        endsAt: ends.toISOString().slice(0, 10),
-        status: 'active',
-      }));
+      // F2 — ONE current subscription row per vendor: if the vendor
+      // already has a subscription, its plan is updated IN PLACE instead
+      // of inserting a second row with a second plan price. Two rows
+      // (e.g. an old 350 plan + a new 500 plan) made every view pick
+      // "latest by createdAt" — and the business-management view and the
+      // subscribers view could pick different rows, hence the live
+      // «350 مدفوع vs 500 لم يدفع بعد». startsAt (first subscription
+      // date) is preserved on the existing row.
+      const existing = await this.subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      if (existing) {
+        existing.planId = plan.id;
+        existing.status = 'active';
+        existing.graceUntil = null;
+        if (existing.endsAt < now.toISOString().slice(0, 10)) {
+          existing.endsAt = ends.toISOString().slice(0, 10);
+        }
+        sub = await this.subs.save(existing);
+      } else {
+        sub = await this.subs.save(this.subs.create({
+          vendorId: v.id, planId: plan.id,
+          startsAt: now.toISOString().slice(0, 10),
+          endsAt: ends.toISOString().slice(0, 10),
+          status: 'active',
+        }));
+      }
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.terms_set', resourceType: 'vendor',
@@ -279,7 +302,8 @@ export class CatalogService {
     }));
     await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
       `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
-      { vendorId: id, actionKind: 'vendor_terms' });
+      // F3 — the vendor's own notification carries NO action metadata.
+      { vendorId: id });
     return { vendor: await enrichVendor(this.subs, this.plans, v), subscription: sub, plan };
   }
 

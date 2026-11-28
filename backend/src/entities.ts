@@ -329,6 +329,11 @@ export class Booking {
 export class Courier {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
+  /** Delivery company the courier belongs to (fix round 3, 2026-11-28,
+   *  F16 «courier affiliation»). Nullable: null/empty = freelance («حر»).
+   *  Couriers stay platform-wide (pooled jobs) — this is a visible
+   *  attribute on the courier, NOT a private company roster. */
+  @Column({ type: 'varchar', nullable: true }) company?: string | null;
   @Column({ nullable: true }) vehicleType?: string;
   @Column({ nullable: true }) licenseNo?: string;
   @Column({ type: 'jsonb', default: [] }) coverageAreas!: string[];
