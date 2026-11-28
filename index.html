@@ -1610,7 +1610,7 @@ function trackSteps(st){
   });
   return h + '</div>';
 }
-function payLabel(pay){ return pay==='demo' ? 'دفع تجريبي — محاكاة داخل النموذج فقط' : 'الدفع عند الاستلام'; }
+function payLabel(pay){ return pay==='demo' ? 'دفع — محاكاة داخل النموذج فقط' : 'الدفع عند الاستلام'; }
 function taskPill(st){
   var m = {pending:['pill-conf','بانتظار القبول'],accepted:['pill-new','مقبولة'],picked:['pill-prep','تم الاستلام'],onway:['pill-prep','في الطريق'],delivered:['pill-done','تم التسليم'],rejected:['pill-late','مرفوضة']};
   var x = m[st] || ['pill','—']; return '<span class="pill '+x[0]+'">'+x[1]+'</span>';
@@ -1665,7 +1665,7 @@ var adminTab = 'dash';
 var editingProd = null;
 var ROLES = [
   {id:'customer', label:'وضع التصفح', who:'وضع التصفح'},
-  {id:'vendor',   label:'وضع النشاط التجاري', who:'حساب نشاط تجريبي — مطعم دار الضيافة'},
+  {id:'vendor',   label:'وضع النشاط التجاري', who:'حساب نشاط — مطعم دار الضيافة'},
   {id:'courier',  label:'وضع التوصيل', who:'حساب توصيل — ' + COURIER_NAME},
   {id:'admin',    label:'وضع المالك', who:'أحمد — مالك المنصة'}
 ];
@@ -3715,7 +3715,7 @@ function vendorSub(b, sub){
        + '<div class="form-actions"><button class="btn btn-gold" disabled title="الاشتراك مدفوع حاليًا">ادفع الاشتراك (تجريبي) — غير متاح الآن لأن الاشتراك مدفوع</button></div>';
   }else{
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>عند الضغط على زر الدفع سيتم تسجيل دفعة <b>تجريبية</b> داخل هذا النموذج فقط — الدفع الحقيقي يكون مباشرة لصاحب النشاط بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</span></div>'
-       + '<div class="form-actions"><button class="btn btn-gold" onclick="vendorPay()">ادفع الاشتراك — '+egp(tier)+' (دفع تجريبي)</button></div>';
+       + '<div class="form-actions"><button class="btn btn-gold" onclick="vendorPay()">ادفع الاشتراك — '+egp(tier)+' (دفع)</button></div>';
   }
   h += '</section>';
   return h;
