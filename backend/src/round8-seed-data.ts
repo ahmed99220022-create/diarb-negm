@@ -78,8 +78,8 @@ export const DRUGS_R8: R8Product[] = [
   { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'شراب كحة للأطفال 120 مل', price: 55, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&w=200&q=60' },
   { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'أوميبرازول 20 (للحموضة)', price: 70, stock: 0, isAvailable: false, imageUrl: MED_IMG + 'photo-1585435557343-3b092031a831?auto=format&fit=crop&w=200&q=60' },
   { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'قطرة عين مرطبة 10 مل', price: 45, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1576671081837-49000212a370?auto=format&fit=crop&w=200&q=60' },
-  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'سيفالكسين 500 (بديل تجريبي)', price: 90, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584362917165-526a968579e8?auto=format&fit=crop&w=200&q=60' },
-  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'بانتوبرازول 40 (بديل تجريبي)', price: 95, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'سيفالكسين 500', price: 90, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584362917165-526a968579e8?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'بانتوبرازول 40', price: 95, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=200&q=60' },
 ];
 
 /** Shop products — NEW server data (the frontend has no product arrays for
@@ -102,11 +102,11 @@ export const SHOP_PRODUCTS_R8: R8Product[] = [
 /** VEHICLES (frontend) — vendor mapping kept as the array has it: vh4
  *  (battery) belongs to b-car2 (مركز الأمان), the rest to b-car1. */
 export const VEHICLE_PRODUCTS_R8: R8Product[] = [
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'هيونداي إلنترا 2019 (موديل تجريبي)', price: 720000, description: 'حالة ممتازة، فحص كامل متاح بالمعرض، صيانة دورية بالتوكيل. — موديل 2019 — عداد 85000 كم.', stock: 1 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'شيفروليه أوبترا 2025 (موديل تجريبي)', price: 890000, description: 'زيرو، ضمان الوكيل 3 سنوات، تقسيط عبر البنوك. — موديل 2025 — عداد 0 كم.', stock: 1 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'موتوسيكل هوندا 150 — 2022 (تجريبي)', price: 68000, description: 'استخدام شخصي خفيف، أوراق سارية. — موديل 2022 — عداد 12000 كم.', stock: 1 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'هيونداي إلنترا 2019', price: 720000, description: 'حالة ممتازة، فحص كامل متاح بالمعرض، صيانة دورية بالتوكيل. — موديل 2019 — عداد 85000 كم.', stock: 1 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'شيفروليه أوبترا 2025', price: 890000, description: 'زيرو، ضمان الوكيل 3 سنوات، تقسيط عبر البنوك. — موديل 2025 — عداد 0 كم.', stock: 1 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'موتوسيكل هوندا 150 — 2022', price: 68000, description: 'استخدام شخصي خفيف، أوراق سارية. — موديل 2022 — عداد 12000 كم.', stock: 1 },
   { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'بطارية سيارة 70 أمبير (جديدة بضمان)', price: 3200, description: 'بطارية جافة بضمان سنة مع تركيب مجاني داخل المركز. — موديل 2025.', stock: 8 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'كيا سيراتو 2016 (موديل تجريبي)', price: 560000, description: 'أوتوماتيك، رش خارجي نظافة، موتور وعفشة بحالة جيدة. — موديل 2016 — عداد 132000 كم.', stock: 1 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'كيا سيراتو 2016', price: 560000, description: 'أوتوماتيك، رش خارجي نظافة، موتور وعفشة بحالة جيدة. — موديل 2016 — عداد 132000 كم.', stock: 1 },
 ];
 
 /** MAINT_PRICES (frontend) — the 4 car-maintenance services of b-car2.
@@ -126,7 +126,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
   { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'لغة إنجليزية — أ. سارة نبيل', price: 80, description: 'تأسيس ومحادثة بأسلوب تفاعلي — الحصة 90 دقيقة. — المادة: لغة إنجليزية — المرحلة: المرحلة الإعدادية — النوع: مدرسة.', stock: 99 },
   { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'فيزياء — مجموعة الفيزياء — مركز التفوق', price: 120, description: 'مجموعة فيزياء للصف الثالث الثانوي مع اختبارات دورية. — المادة: فيزياء — المرحلة: المرحلة الثانوية — النوع: مركز دروس.', stock: 99 },
   { bizId: 'b-edu2', vendorName: 'حضانة براعم المستقبل', nameAr: 'تأسيس أطفال — حضانة براعم المستقبل — يوم تعريفي', price: 50, description: 'يوم تعريفي كامل للطفل وولي الأمر داخل الحضانة (منهج منتسوري). — المادة: تأسيس أطفال — المرحلة: رياض أطفال — النوع: حضانة.', stock: 99 },
-  { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'لغات — دورة محادثة اللغة الإنجليزية', price: 600, description: 'دورة 8 حصص محادثة للمستوى المتوسط — شهادة حضور تجريبية. — المادة: لغات — المرحلة: كبار — النوع: دورة تدريبية.', stock: 99 },
+  { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'لغات — دورة محادثة اللغة الإنجليزية', price: 600, description: 'دورة 8 حصص محادثة للمستوى المتوسط — شهادة حضور. — المادة: لغات — المرحلة: كبار — النوع: دورة تدريبية.', stock: 99 },
   { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'تدريب مهني — دورة صيانة الموبايلات (تدريب مهني)', price: 800, description: 'دورة عملية 6 حصص: فك وتركيب ولحام وتشخيص أعطال. — المادة: تدريب مهني — المرحلة: كبار — النوع: دورة تدريبية.', stock: 99 },
 ];
 
@@ -135,29 +135,29 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
  *  / plumbing / carpentry / appliance repair → b-hsv1 (أبو يوسف — كهرباء
  *  وصيانة); painting / AC / cleaning / pest control / furniture moving /
  *  gardens → b-hsv2 (شركة اللمسة للنظافة ونقل الأثاث). Description
- *  carries the service type, ETA and the frontend rating. */
+ *  carries the service type and ETA only — never an invented rating. */
 export const HOME_SERVICE_PRODUCTS_R8: R8Product[] = [
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو أحمد — سباكة وتأسيس', price: 250, description: 'خدمة منزلية — سباكة — الوصول: خلال ساعتين — التقييم: 4.8/5.', stock: 99 },
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'محمود السباك', price: 200, description: 'خدمة منزلية — سباكة — الوصول: اليوم مساءً — التقييم: 4.5/5.', stock: 99 },
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'شركة النيل لأعمال السباكة', price: 300, description: 'خدمة منزلية — سباكة — الوصول: خلال ساعة — التقييم: 4.9/5.', stock: 99 },
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو يوسف — كهرباء وصيانة', price: 220, description: 'خدمة منزلية — كهرباء — الوصول: خلال ساعة — التقييم: 4.9/5.', stock: 99 },
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'م. سامح — كهربائي معتمد', price: 180, description: 'خدمة منزلية — كهرباء — الوصول: خلال 3 ساعات — التقييم: 4.6/5.', stock: 99 },
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'ورشة الحاج رضوان للنجارة', price: 350, description: 'خدمة منزلية — نجارة — الوصول: غدًا صباحًا — التقييم: 4.7/5.', stock: 99 },
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أحمد النجار', price: 280, description: 'خدمة منزلية — نجارة — الوصول: اليوم — التقييم: 4.4/5.', stock: 99 },
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'مركز الصيانة المتحد', price: 260, description: 'خدمة منزلية — صيانة أجهزة — الوصول: زيارة اليوم — التقييم: 4.5/5.', stock: 99 },
-  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو يوسف — صيانة أجهزة', price: 230, description: 'خدمة منزلية — صيانة أجهزة — الوصول: خلال ساعتين — التقييم: 4.9/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'اللمسة الذهبية للدهانات', price: 900, description: 'خدمة منزلية — دهانات — الوصول: معاينة اليوم — التقييم: 4.6/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'خالد — نقاش', price: 750, description: 'خدمة منزلية — دهانات — الوصول: معاينة غدًا — التقييم: 4.3/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'كول إير — فك وتركيب وصيانة تكييف', price: 400, description: 'خدمة منزلية — تكييف — الوصول: خلال ساعتين — التقييم: 4.7/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'م. عمر — صيانة تكييف', price: 320, description: 'خدمة منزلية — تكييف — الوصول: اليوم مساءً — التقييم: 4.5/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'شركة اللمسة للنظافة', price: 450, description: 'خدمة منزلية — تنظيف — الوصول: غدًا صباحًا — التقييم: 4.4/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'فريق نظافة ديرب', price: 380, description: 'خدمة منزلية — تنظيف — الوصول: اليوم — التقييم: 4.2/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'بيست كنترول ديرب', price: 500, description: 'خدمة منزلية — مكافحة حشرات — الوصول: اليوم مساءً — التقييم: 4.6/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'الأمان لمكافحة الحشرات', price: 420, description: 'خدمة منزلية — مكافحة حشرات — الوصول: غدًا — التقييم: 4.4/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'النور لنقل الأثاث', price: 800, description: 'خدمة منزلية — نقل أثاث — الوصول: حسب الحجز — التقييم: 4.3/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'شركة اللمسة للنقل', price: 950, description: 'خدمة منزلية — نقل أثاث — الوصول: حسب الحجز — التقييم: 4.5/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'أبو كريم — تنسيق حدائق', price: 300, description: 'خدمة منزلية — حدائق — الوصول: غدًا — التقييم: 4.5/5.', stock: 99 },
-  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'مشتل الوادي — صيانة حدائق', price: 350, description: 'خدمة منزلية — حدائق — الوصول: اليوم — التقييم: 4.6/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو أحمد — سباكة وتأسيس', price: 250, description: 'خدمة منزلية — سباكة — الوصول: خلال ساعتين.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'محمود السباك', price: 200, description: 'خدمة منزلية — سباكة — الوصول: اليوم مساءً.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'شركة النيل لأعمال السباكة', price: 300, description: 'خدمة منزلية — سباكة — الوصول: خلال ساعة.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو يوسف — كهرباء وصيانة', price: 220, description: 'خدمة منزلية — كهرباء — الوصول: خلال ساعة.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'م. سامح — كهربائي معتمد', price: 180, description: 'خدمة منزلية — كهرباء — الوصول: خلال 3 ساعات.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'ورشة الحاج رضوان للنجارة', price: 350, description: 'خدمة منزلية — نجارة — الوصول: غدًا صباحًا.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أحمد النجار', price: 280, description: 'خدمة منزلية — نجارة — الوصول: اليوم.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'مركز الصيانة المتحد', price: 260, description: 'خدمة منزلية — صيانة أجهزة — الوصول: زيارة اليوم.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو يوسف — صيانة أجهزة', price: 230, description: 'خدمة منزلية — صيانة أجهزة — الوصول: خلال ساعتين.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'اللمسة الذهبية للدهانات', price: 900, description: 'خدمة منزلية — دهانات — الوصول: معاينة اليوم.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'خالد — نقاش', price: 750, description: 'خدمة منزلية — دهانات — الوصول: معاينة غدًا.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'كول إير — فك وتركيب وصيانة تكييف', price: 400, description: 'خدمة منزلية — تكييف — الوصول: خلال ساعتين.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'م. عمر — صيانة تكييف', price: 320, description: 'خدمة منزلية — تكييف — الوصول: اليوم مساءً.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'شركة اللمسة للنظافة', price: 450, description: 'خدمة منزلية — تنظيف — الوصول: غدًا صباحًا.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'فريق نظافة ديرب', price: 380, description: 'خدمة منزلية — تنظيف — الوصول: اليوم.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'بيست كنترول ديرب', price: 500, description: 'خدمة منزلية — مكافحة حشرات — الوصول: اليوم مساءً.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'الأمان لمكافحة الحشرات', price: 420, description: 'خدمة منزلية — مكافحة حشرات — الوصول: غدًا.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'النور لنقل الأثاث', price: 800, description: 'خدمة منزلية — نقل أثاث — الوصول: حسب الحجز.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'شركة اللمسة للنقل', price: 950, description: 'خدمة منزلية — نقل أثاث — الوصول: حسب الحجز.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'أبو كريم — تنسيق حدائق', price: 300, description: 'خدمة منزلية — حدائق — الوصول: غدًا.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'مشتل الوادي — صيانة حدائق', price: 350, description: 'خدمة منزلية — حدائق — الوصول: اليوم.', stock: 99 },
 ];
 
 /** All round-8 products in one list (8 drugs + 10 shop + 5 vehicles +

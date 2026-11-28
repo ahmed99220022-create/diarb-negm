@@ -1864,9 +1864,9 @@ check("R8 shop b-shp1 (general goods): 5 products incl. شنطة يد",
       and _has(_p_shp1, "ساعة يد كلاسيكية", 750), len(_p_shp1))
 _p_car1 = _prods(_car1); _p_car2 = _prods(_car2)
 check("R8 vehicles: Elantra 720000 + Optra 890000 + Cerato 560000 on b-car1",
-      _has(_p_car1, "هيونداي إلنترا 2019 (موديل تجريبي)", 720000)
-      and _has(_p_car1, "شيفروليه أوبترا 2025 (موديل تجريبي)", 890000)
-      and _has(_p_car1, "كيا سيراتو 2016 (موديل تجريبي)", 560000), len(_p_car1))
+      _has(_p_car1, "هيونداي إلنترا 2019", 720000)
+      and _has(_p_car1, "شيفروليه أوبترا 2025", 890000)
+      and _has(_p_car1, "كيا سيراتو 2016", 560000), len(_p_car1))
 check("R8 car maintenance + battery on b-car2 (exact frontend prices)",
       _has(_p_car2, "صيانة سيارات — ميكانيكا (كشف مبدئي)", 150)
       and _has(_p_car2, "صيانة سيارات — كهرباء سيارات (كشف مبدئي)", 120)
@@ -1888,6 +1888,28 @@ check("R8 home services: 9 on b-hsv1 (plumbing/electric/carpentry/appliances)",
 check("R8 home services: 12 on b-hsv2 (paint/AC/cleaning/pest/moving/gardens)",
       len(_p_hsv2) >= 12 and _has(_p_hsv2, "النور لنقل الأثاث", 800)
       and _has(_p_hsv2, "شركة اللمسة للنظافة", 450), len(_p_hsv2))
+
+# --- round-8b: no user-visible trial wording / invented ratings ---
+# The frontend sweep rule requires ZERO «تجريبي» in guest renders and no
+# invented «التقييم: X/5» in product descriptions. Covers the whole
+# catalog (GET /products, all rows) and every vendor (withSubs list).
+_s, _allp = call("GET", "/products")
+_sv, _allv = call("GET", "/vendors?withSubs=1")
+_badp = [p.get("nameAr") for p in (_allp if isinstance(_allp, list) else [])
+         if "تجريبي" in (p.get("nameAr") or "") or "تجريبي" in (p.get("description") or "")]
+_badr = [p.get("nameAr") for p in (_allp if isinstance(_allp, list) else [])
+         if "التقييم:" in (p.get("description") or "")]
+_badv = [v.get("nameAr") for v in (_allv if isinstance(_allv, list) else [])
+         if "تجريبي" in (v.get("nameAr") or "") or "تجريبي" in (v.get("description") or "")]
+check("R8b no trial wording in any product nameAr/description",
+      _s == 200 and isinstance(_allp, list) and len(_allp) > 0 and not _badp, _badp)
+check("R8b no invented rating in any product description",
+      _s == 200 and not _badr, _badr)
+check("R8b no trial wording in any vendor nameAr/description",
+      _sv == 200 and isinstance(_allv, list) and len(_allv) > 0 and not _badv, _badv)
+check("R8b home-service descriptions keep type + ETA, no rating",
+      any((p.get("description") or "").startswith("خدمة منزلية — حدائق — الوصول: اليوم.")
+          for p in _allp) if isinstance(_allp, list) else False, "")
 
 # --- bookings: optional productId ---
 # NOTE: the shared `customer` is promoted to vendor mid-suite (line ~475),

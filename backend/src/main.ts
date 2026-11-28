@@ -109,6 +109,20 @@ async function bootstrap() {
     console.error('[round8-catalog] heal failed:', (e as Error).message);
   }
 
+  // Round-8b trial-wording heal (2026-11-28): strip user-visible
+  // «تجريبي» wording + invented «التقييم: X/5» ratings from live
+  // product/vendor nameAr/description. Idempotent (second run changes
+  // 0); also runs first inside healRound8Catalog so the product-insert
+  // loop never duplicates a renamed row. A failure here must never
+  // fail the boot.
+  try {
+    const catalog = app.get(CatalogService);
+    const r8b = await catalog.cleanTrialWording();
+    console.log('[round8b-trial-wording]', JSON.stringify(r8b));
+  } catch (e) {
+    console.error('[round8b-trial-wording] heal failed:', (e as Error).message);
+  }
+
   // Round-8 jobs heal: seed the 4 frontend JOBS_SEED jobs when the jobs
   // table is empty. Idempotent; also runs lazily on every GET /jobs.
   try {

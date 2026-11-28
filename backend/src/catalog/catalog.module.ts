@@ -789,6 +789,63 @@ export class CatalogService {
     }));
   }
 
+  /** Round-8b trial-wording heal (2026-11-28): the round-8 ported seed
+   *  carried user-visible «تجريبي» wording and invented ratings into
+   *  live product/vendor fields. Pure text rewrite — prices, stock and
+   *  row counts are never touched, nothing is deleted. Idempotent: a
+   *  second run finds no dirty row and changes 0.
+   *  Rules (mirror the fixed sources in round8-seed-data.ts / seed.ts):
+   *  - product names: drop any parenthetical containing «تجريبي»
+   *    («(موديل تجريبي)», «(بديل تجريبي)», «(تجريبي)»);
+   *  - descriptions: strip the invented-rating segment
+   *    « — التقييم: X/5.»; «شهادة حضور تجريبية.» -> «شهادة حضور.»;
+   *    drop «نفس الموديل التجريبي — » and any parenthetical with
+   *    «تجريبي» («(موديل تجريبي للمقارنة)»);
+   *  - vendor descriptions: drop the «هذا هو النشاط التجريبي …» sentence.
+   *  A last-resort pass removes any leftover «تجريبي» token so no
+   *  user-visible field can still carry it, then tidies spacing. */
+  cleanTrialText(text: string | null | undefined): string | null | undefined {
+    if (!text) return text;
+    let t = text;
+    // Invented rating: « — التقييم: 4.6/5.» at the end of a home-service
+    // description -> keep the ETA sentence, ending with a single period.
+    t = t.replace(/ — التقييم: \d+(?:\.\d+)?\/5\./g, '.');
+    t = t.replace(/شهادة حضور تجريبية\./g, 'شهادة حضور.');
+    t = t.replace(/نفس الموديل التجريبي — /g, '');
+    t = t.replace(/هذا هو النشاط التجريبي[^.]*\./g, '');
+    // Any parenthetical carrying «تجريبي» (names + descriptions alike).
+    t = t.replace(/\s*\([^)]*تجريبي[^)]*\)/g, '');
+    // Last resort: any leftover «تجريبي»/«تجريبية» token (unknown variant).
+    t = t.replace(/\s*تجريبي[ة]?\s*/g, ' ');
+    t = t.replace(/ — التقييم:[^.]*\.?/g, '');
+    t = t.replace(/\s+([.,])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+    return t;
+  }
+
+  async cleanTrialWording() {
+    const out: Record<string, number> = {
+      productsRenamed: 0, productsRedescribed: 0,
+      vendorsRenamed: 0, vendorsRedescribed: 0,
+    };
+    for (const p of await this.products.find()) {
+      let changed = false;
+      const name = this.cleanTrialText(p.nameAr);
+      if (typeof name === 'string' && name !== p.nameAr) { p.nameAr = name; out.productsRenamed++; changed = true; }
+      const desc = this.cleanTrialText(p.description);
+      if (typeof desc === 'string' && desc !== p.description) { p.description = desc; out.productsRedescribed++; changed = true; }
+      if (changed) await this.products.save(p);
+    }
+    for (const v of await this.vendors.find()) {
+      let changed = false;
+      const name = this.cleanTrialText(v.nameAr);
+      if (typeof name === 'string' && name !== v.nameAr) { v.nameAr = name; out.vendorsRenamed++; changed = true; }
+      const desc = this.cleanTrialText(v.description);
+      if (typeof desc === 'string' && desc !== v.description) { v.description = desc; out.vendorsRedescribed++; changed = true; }
+      if (changed) await this.vendors.save(v);
+    }
+    return out;
+  }
+
   /** Fix round 8 — boot heal for the live DB (idempotent; same pattern
    *  as the round-6 orphan cleanup). The seed only runs on an empty DB,
    *  so every live-data fix below is guarded to apply ONLY when the old
@@ -804,8 +861,13 @@ export class CatalogService {
    *  Returns counts; a failure must never fail the boot (main.ts wraps
    *  the call in try/catch). */
   async healRound8Catalog() {
+    // Trial wording FIRST: the sources were fixed to clean names, so the
+    // insert loop below must see the renamed live rows (else it would
+    // insert clean duplicates alongside the dirty originals).
+    const trial = await this.cleanTrialWording();
     const out: Record<string, number> = {
       hallFixed: 0, doctorsFixed: 0, doctorVendorsFilled: 0, productsInserted: 0,
+      ...trial,
     };
     const vendors = await this.vendors.find();
     const byName = new Map(vendors.map((v) => [v.nameAr, v]));
