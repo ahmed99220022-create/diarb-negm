@@ -11,7 +11,8 @@
 //   sections: orders, bookings, products, vendors, categories, deliveries,
 //             couriers, subscriptions, addresses, notifications,
 //             admin.users, admin.reports, admin.config, admin.roles,
-//             admin.audit, admin.delivery_fees
+//             admin.audit, admin.delivery_fees,
+//             jobs, seekers (fix round 8 — jobs board)
 //   actions: view, create, update, approve, delete, manage
 // Wildcard "*" = everything (super_admin only).
 import {
@@ -41,6 +42,9 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'badges.view',
     'tickets.create', 'tickets.view',
     'ads.view', 'myorders.view',
+    // Fix round 8 — jobs board: any signed-in user may apply to a job
+    // and publish a seeker profile.
+    'jobs.apply', 'seekers.create',
   ],
   vendor: [
     'vendors.create', 'resources.create',
@@ -55,6 +59,8 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'tickets.create', 'tickets.view',
     'vendor_team.manage',
     'ads.create', 'ads.view', 'myorders.view',
+    // Fix round 8 — jobs board: a vendor posts jobs for his own business.
+    'jobs.create', 'jobs.apply', 'seekers.create',
   ],
   courier: [
     'vendors.create',
@@ -66,6 +72,8 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'badges.view',
     'tickets.create', 'tickets.view',
     'ads.view', 'myorders.view',
+    // Fix round 8 — jobs board.
+    'jobs.apply', 'seekers.create',
   ],
 };
 

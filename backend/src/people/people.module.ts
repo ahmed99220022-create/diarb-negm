@@ -1233,7 +1233,13 @@ export class PeopleService {
       resourceId: vendorId, details: { subscriptionId: s?.id ?? null, manuallySuspended: manualOff },
     }));
     // Fix round 6, I2 — the caller can tell the toggle is still off.
-    return { vendor: v, subscription: s, manuallySuspended: manualOff, vendorStillSuspended: manualOff && v.status === 'suspended' };
+    // Fix round 8 (ratings honesty) — the raw vendor row carries
+    // ratingAvg 4.x with ratingCount 0; the returned copy nulls it.
+    return {
+      vendor: { ...v, ratingAvg: v.ratingCount === 0 ? null : Number(v.ratingAvg) },
+      subscription: s, manuallySuspended: manualOff,
+      vendorStillSuspended: manualOff && v.status === 'suspended',
+    };
   }
   /** Admin extends the grace period (delays suspension). A vendor that
    *  was already suspended is re-activated by the extension — grace means

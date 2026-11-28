@@ -23,6 +23,7 @@ import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
+import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 
 export class CategoryDto {
   @IsString() nameAr!: string;
@@ -158,6 +159,11 @@ async function enrichVendor(
     : null;
   return {
     ...base,
+    // Fix round 8 (ratings honesty): the seed writes ratingAvg 4.x with
+    // ratingCount 0 — a self-contradiction (an average of no reviews).
+    // With zero reviews the average is null, never an invented 4.x.
+    // Do NOT invent review counts: ratingCount stays 0.
+    ratingAvg: v.ratingCount === 0 ? null : Number(v.ratingAvg),
     ownerName: owner?.fullName ?? null,
     active: v.status === 'approved',
     // Fix round 6, I2 — the owner's explicit toggle intent, so the
@@ -227,6 +233,7 @@ export class CatalogService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
+    @InjectRepository(BookableResource) private resources: Repository<BookableResource>,
     @InjectDataSource() private ds: DataSource,
     private people: PeopleService,
   ) {}
@@ -747,6 +754,136 @@ export class CatalogService {
       vendorId: p.vendorId, vendorName: (p as Product & { vendor: Vendor }).vendor?.nameAr,
     }));
   }
+
+  /** Fix round 8 — drug search (public). Searches the PRODUCTS of
+   *  pharmacy-category vendors by name/description (ILIKE). An empty `q`
+   *  returns pharmacy products (limit 50) — the «browse the pharmacy»
+   *  case. Each drug belongs to exactly ONE pharmacy (see
+   *  round8-seed-data.ts), so the pharmacyName honestly says who stocks
+   *  it. inStock = stock > 0 AND isAvailable (an unavailable drug is
+   *  still listed, with inStock:false — the customer can ask for an
+   *  alternative instead of seeing a silent miss). */
+  async searchDrugs(q?: string) {
+    const pharmacies = await this.vendors.find({
+      where: { categoryId: (await this.cats.findOne({ where: { slug: 'pharmacies' } }))?.id ?? '' },
+    });
+    const ids = pharmacies.map((v) => v.id);
+    if (!ids.length) return [];
+    const like = q ? `%${q}%` : null;
+    const rows = await this.products
+      .createQueryBuilder('p')
+      .where('p.vendorId IN (:...ids)', { ids })
+      .andWhere(like ? '(p.nameAr ILIKE :q OR p.description ILIKE :q)' : '1=1', like ? { q: like } : {})
+      .orderBy('p.nameAr', 'ASC')
+      .take(50)
+      .getMany();
+    const byId = new Map(pharmacies.map((v) => [v.id, v]));
+    return rows.map((p) => ({
+      id: p.id, name: p.nameAr, price: Number(p.price),
+      oldPrice: p.oldPrice != null ? Number(p.oldPrice) : null,
+      pharmacyName: byId.get(p.vendorId)?.nameAr ?? null,
+      vendorId: p.vendorId, inStock: p.stock > 0 && p.isAvailable,
+    }));
+  }
+
+  /** Fix round 8 — boot heal for the live DB (idempotent; same pattern
+   *  as the round-6 orphan cleanup). The seed only runs on an empty DB,
+   *  so every live-data fix below is guarded to apply ONLY when the old
+   *  value is still present. Nothing is ever deleted.
+   *  - hall total 3000 -> 10000 (deposit stays 3000) — only when the row
+   *    still reads pricePerUnit 3000 AND depositAmount 3000;
+   *  - doctor resources: b-doc1 fee 200 + hours 17:00–22:00, b-doc2 fee
+   *    150 + hours 09:00–23:00 (guarded by vendor nameAr);
+   *  - doctor vendors: fill missing description/phone/hours from the
+   *    BIZ_SEED values (the kids clinic vendor had none at all);
+   *  - round-8 products (drugs, shop, vehicles, maintenance, courses,
+   *    home services): insert any missing row, matched by name+vendor.
+   *  Returns counts; a failure must never fail the boot (main.ts wraps
+   *  the call in try/catch). */
+  async healRound8Catalog() {
+    const out: Record<string, number> = {
+      hallFixed: 0, doctorsFixed: 0, doctorVendorsFilled: 0, productsInserted: 0,
+    };
+    const vendors = await this.vendors.find();
+    const byName = new Map(vendors.map((v) => [v.nameAr, v]));
+
+    // Hall: deposit = total was a contradiction («يُخصم من إجمالي الحجز»
+    // cannot hold when the deposit IS the total). Total becomes 10000,
+    // deposit stays 3000 (30%).
+    const halls = await this.resources.find({ where: { type: 'hall' } });
+    for (const h of halls) {
+      if (Number(h.pricePerUnit) === 3000 && Number(h.depositAmount) === 3000) {
+        h.pricePerUnit = 10000;
+        h.depositRefundPolicy = 'عربون حجز القاعة 3000 جنيه من إجمالي 10000 جنيه — يُخصم من إجمالي الحجز؛ يُسترد كاملًا عند الإلغاء قبل 7 أيام، ويُسترد 50% عند الإلغاء قبل 3 أيام، ولا يُسترد عند الإلغاء بعد ذلك.';
+        await this.resources.save(h);
+        out.hallFixed++;
+      }
+    }
+
+    // Doctor resources (guarded by vendor name; the kids clinic resource
+    // «د. أحمد — أطفال» stays 150 / 09:00–17:00 — the E2E suite takes
+    // resources[0] by type and assumes those values).
+    const doctorFix: Record<string, { price: number; from: string; to: string }> = {
+      'عيادة د. أحمد سامي — طب الأطفال': { price: 200, from: '17:00', to: '22:00' },
+      'مركز النور الطبي': { price: 150, from: '09:00', to: '23:00' },
+    };
+    for (const [name, fix] of Object.entries(doctorFix)) {
+      const v = byName.get(name);
+      if (!v) continue;
+      const res = await this.resources.find({ where: { vendorId: v.id, type: 'doctor' } });
+      for (const r of res) {
+        const wh = r.workingHours;
+        if (Number(r.pricePerUnit) !== fix.price || wh?.from !== fix.from || wh?.to !== fix.to) {
+          r.pricePerUnit = fix.price;
+          r.workingHours = { from: fix.from, to: fix.to, slotMinutes: wh?.slotMinutes ?? 30 };
+          await this.resources.save(r);
+          out.doctorsFixed++;
+        }
+      }
+    }
+
+    // Doctor vendors: fill missing description/phone/hours (BIZ_SEED
+    // values; the kids clinic vendor was created without any of them).
+    const doctorVendorFill: Record<string, { description: string; hours: string }> = {
+      'عيادة د. أحمد — أطفال': {
+        description: 'عيادة أطفال — كشف ومتابعة للأطفال وحديثي الولادة.',
+        hours: '9 صباحًا — 5 مساءً',
+      },
+      'عيادة د. أحمد سامي — طب الأطفال': {
+        description: 'استشاري طب الأطفال وحديثي الولادة. الحجز المسبق بالتليفون.',
+        hours: '5 مساءً — 10 مساءً',
+      },
+      'مركز النور الطبي': {
+        description: 'عيادات باطنة وأسنان وجلدية ومعمل تحاليل في مكان واحد.',
+        hours: '9 صباحًا — 11 مساءً',
+      },
+    };
+    for (const [name, fill] of Object.entries(doctorVendorFill)) {
+      const v = byName.get(name);
+      if (!v) continue;
+      let changed = false;
+      if (!v.description) { v.description = fill.description; changed = true; }
+      if (!v.hours) { v.hours = fill.hours; changed = true; }
+      if (changed) { await this.vendors.save(v); out.doctorVendorsFilled++; }
+    }
+
+    // Round-8 products: insert missing ones (match by name + vendor).
+    for (const p of ALL_R8_PRODUCTS) {
+      const v = byName.get(p.vendorName);
+      if (!v) continue;
+      const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr: p.nameAr } });
+      if (existing) continue;
+      await this.products.save(this.products.create({
+        vendorId: v.id, categoryId: v.categoryId, nameAr: p.nameAr,
+        description: p.description, price: p.price,
+        oldPrice: p.oldPrice ?? null, unit: 'piece',
+        stock: p.stock ?? 0, isAvailable: p.isAvailable ?? true,
+        imageUrl: p.imageUrl,
+      }));
+      out.productsInserted++;
+    }
+    return out;
+  }
 }
 
 @Controller('categories')
@@ -843,6 +980,14 @@ export class VendorsController {
   }
 }
 
+@Controller('drugs')
+export class DrugsController {
+  constructor(private svc: CatalogService) {}
+  /** Public drug search (fix round 8): GET /drugs?q= — empty q returns
+   *  pharmacy products, limit 50. */
+  @Get() search(@Query('q') q?: string) { return this.svc.searchDrugs(q); }
+}
+
 @Controller('products')
 export class ProductsController {
   constructor(private svc: CatalogService) {}
@@ -862,9 +1007,10 @@ export class ProductsController {
 @Module({
   imports: [PeopleModule, TypeOrmModule.forFeature([
     Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
+    BookableResource,
   ])],
   providers: [CatalogService],
-  controllers: [CategoriesController, VendorsController, ProductsController],
+  controllers: [CategoriesController, VendorsController, DrugsController, ProductsController],
   exports: [CatalogService],
 })
 export class CatalogModule {}

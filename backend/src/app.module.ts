@@ -10,6 +10,7 @@ import { CommerceModule } from './commerce/commerce.module';
 import { PeopleModule } from './people/people.module';
 import { AdminModule } from './admin/admin.module';
 import { OpsModule } from './ops/ops.module';
+import { JobsModule } from './jobs/jobs.module';
 
 @Controller()
 export class HealthController {
@@ -51,7 +52,21 @@ export class HealthController {
       // heavy read, so the API keeps a larger pool (default pg max is 10:
       // parallel boot fetches queued behind one 25 s subscribers call).
       // Session pooler, one Railway instance — 20 is well within limits.
-      extra: { max: 20 },
+      // Fix round 8, D5 — the pool had NO timeouts at all: a stalled
+      // pooler connection could hold a request (and a pool slot) FOREVER
+      // — Nest has no default request timeout, so a slow/hung query
+      // surfaced as an intermittent «تعذّر الاتصال بالخادم» once enough
+      // slots were stuck. connectionTimeoutMillis fails a checkout after
+      // 5 s instead of queueing forever; statement_timeout kills any
+      // single query past 30 s (no legitimate query here runs that long
+      // after the round-6 batching); idleTimeoutMillis recycles idle
+      // connections so a dead pooler socket cannot linger.
+      extra: {
+        max: 20,
+        connectionTimeoutMillis: 5000,
+        idleTimeoutMillis: 30000,
+        statement_timeout: 30000,
+      },
       // Fix round 6 — DB_LOGGING=true logs every SQL statement (query
       // counting / slow-endpoint diagnosis). Off by default; never on live.
       logging: process.env.DB_LOGGING === 'true' ? ['query', 'error'] : false,
@@ -62,6 +77,7 @@ export class HealthController {
     PeopleModule,
     AdminModule,
     OpsModule,
+    JobsModule,
   ],
   controllers: [HealthController],
 })

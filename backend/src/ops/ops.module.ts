@@ -231,7 +231,11 @@ export class OpsService {
     const n = await this.orders.count({ where: { vendorId: v.vendorId, status: 'delivered' } });
     v.completedOrders = n;
     const vendor = await this.vendors.findOne({ where: { id: v.vendorId } });
-    if (vendor) v.avgRating = Number(vendor.ratingAvg ?? 0);
+    // Fix round 8 (ratings honesty) — a vendor with zero reviews has NO
+    // average (null), never a 4.x copied from the seed. The premium-partner
+    // check (avgRating >= 4.5) treats null as 0 via Number(null), so a
+    // review-less vendor still cannot qualify.
+    if (vendor) v.avgRating = vendor.ratingCount > 0 ? Number(vendor.ratingAvg) : null;
     // Open complaints ABOUT THIS VENDOR only (tickets linked to its orders).
     const vendorOrderIds = (await this.orders.find({ where: { vendorId: v.vendorId }, select: { id: true } })).map((o) => o.id);
     v.openComplaints = vendorOrderIds.length

@@ -256,6 +256,11 @@ export class Order {
   /** Cancellation / refund detail (unified «طلباتي وحجوزاتي» view). */
   @Column({ nullable: true }) cancelReason?: string;
   @Column({ nullable: true }) cancelledAt?: Date;
+  /** Fix round 8 (D3/N8) — when the payment was confirmed as received
+   *  (vendor confirm-payment). GET /payments/mine reads this as the
+   *  payment date; without it the date fell back to updatedAt, which
+   *  also moves on status changes. */
+  @Column({ type: 'timestamp', nullable: true }) paidAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) refundAmount?: number | null;
   @Column({ nullable: true }) refundReason?: string;
   @Column({ nullable: true }) refundedAt?: Date;
@@ -328,6 +333,10 @@ export class Booking {
   @Column() bookingNumber!: string;
   @Column() userId!: string;
   @Column() resourceId!: string;
+  /** Fix round 8 — optional product driving the price (per-service
+   *  home-services pricing): when set, the product must belong to the
+   *  resource's vendor and the booking price/deposit come from it. */
+  @Column({ type: 'varchar', nullable: true }) productId?: string | null;
   @Column({ type: 'date' }) date!: string;
   @Column() startTime!: string; // "HH:MM"
   @Column() endTime!: string;
@@ -337,6 +346,11 @@ export class Booking {
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: BookingStatus;
   @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
+  /** Fix round 8 (D3/N8) — stamped by POST /bookings/:id/mark-paid
+   *  (customer declared the transfer) and by confirm-payment (vendor
+   *  confirmed receipt). GET /payments/mine reads this as the payment
+   *  date. The method snapshot is paymentMethod (chosen at booking). */
+  @Column({ type: 'timestamp', nullable: true }) paidAt?: Date | null;
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
@@ -546,7 +560,10 @@ export class VendorVerification {
   @Column({ default: false }) documentsComplete!: boolean;
   @Column({ default: false }) phoneVerified!: boolean;
   @Column({ default: 0 }) completedOrders!: number;
-  @Column({ type: 'decimal', precision: 3, scale: 2, default: 0 }) avgRating!: number;
+  /** Fix round 8 (ratings honesty) — null when the vendor has zero
+   *  reviews (ratingCount === 0); a 4.x average with no reviews is a
+   *  self-contradiction. Mirrors the vendor ratingAvg rule. */
+  @Column({ type: 'decimal', precision: 3, scale: 2, nullable: true }) avgRating?: number | null;
   @Column({ default: 0 }) openComplaints!: number;
   @Column({ default: 0 }) violationsCount!: number;
   @Column({ nullable: true }) grantedBy?: string;
@@ -770,6 +787,66 @@ export class PaymentConfirmation {
   @CreateDateColumn() createdAt!: Date;
 }
 
+// ---------------------------------------------------------------------------
+// Jobs board (fix round 8, 2026-11-28): the frontend carried JOBS_SEED
+// locally only — jobs were never server data, so they could not be posted
+// or applied to. Jobs belong to a vendor (the employer); applications are
+// one per user per job (unique index); seeker profiles are the public
+// «باحثون عن عمل» list. No payment, no fees — posting/applying is free.
+// ---------------------------------------------------------------------------
+
+/** A job posting. salaryText is free text (e.g. '6000 جنيه') because the
+ *  frontend seed stores a plain monthly number; the API keeps the exact
+ *  string the poster wrote. `type` is free text too ('دوام كامل' etc.),
+ *  nullable — the frontend seed carries no employment type. */
+@Entity('jobs')
+@Index(['vendorId'])
+@Index(['specialization'])
+export class Job {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() title!: string;
+  @Column() companyName!: string;
+  @Column({ nullable: true }) location?: string;
+  @Column({ nullable: true }) type?: string;
+  @Column({ nullable: true }) salaryText?: string;
+  @Column({ nullable: true }) description?: string;
+  @Column({ nullable: true }) specialization?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** One application to a job. The (jobId, userId) unique index IS the
+ *  duplicate guard: a second application by the same user is a 409. */
+@Entity('job_applications')
+@Index(['jobId', 'userId'], { unique: true })
+@Index(['userId'])
+export class JobApplication {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() jobId!: string;
+  @Column() userId!: string;
+  @Column() name!: string;
+  @Column() phone!: string;
+  @Column({ nullable: true }) notes?: string;
+  @CreateDateColumn() createdAt!: Date;
+}
+
+/** A job seeker's public profile («باحثون عن عمل»). */
+@Entity('seeker_profiles')
+@Index(['specialization'])
+export class SeekerProfile {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() name!: string;
+  @Column() title!: string;
+  @Column({ nullable: true }) specialization?: string;
+  @Column({ nullable: true }) experience?: string;
+  @Column({ nullable: true }) phone?: string;
+  @Column({ nullable: true }) notes?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -779,4 +856,5 @@ export const ALL_ENTITIES = [
   SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, AdPayment,
   Department, Employee, EmployeeActivity, PaymentConfirmation,
+  Job, JobApplication, SeekerProfile,
 ];

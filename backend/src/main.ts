@@ -5,6 +5,9 @@ import { DataSource } from 'typeorm';
 import { seed, applyOwnerPassword } from './seed';
 import { PeopleService } from './people/people.module';
 import { AdminService } from './admin/admin.module';
+import { CatalogService } from './catalog/catalog.module';
+import { JobsService } from './jobs/jobs.module';
+import { LoggingExceptionFilter } from './http-exception-filter';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -12,6 +15,18 @@ async function bootstrap() {
   // In production, restrict `origin` to the app/admin domains.
   app.enableCors({ origin: true, credentials: true });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  // Fix round 8, D5 — log every 5xx with method + URL + stack (the
+  // intermittent «تعذّر الاتصال بالخادم» left no trace before this).
+  app.useGlobalFilters(new LoggingExceptionFilter());
+  // Fix round 8, D5 — an unhandled rejection used to kill the process
+  // silently (or leave a half-dead event loop); log it with its stack so
+  // Railway logs show the cause instead of a bare restart.
+  process.on('unhandledRejection', (reason) => {
+    console.error('[unhandledRejection]', reason instanceof Error ? (reason.stack ?? reason.message) : reason);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[uncaughtException]', err?.stack ?? err);
+  });
   const port = Number(process.env.PORT ?? 3000);
 
   // Demo seed on first boot (empty users table only). Disable with SEED=false.
@@ -77,6 +92,31 @@ async function bootstrap() {
     console.log('[orphan-subscriptions]', JSON.stringify(cleaned));
   } catch (e) {
     console.error('[orphan-subscriptions] heal failed:', (e as Error).message);
+  }
+
+  // Round-8 catalog heal (fix round 8, 2026-11-28): hall total 3000 ->
+  // 10000 (deposit stays 3000), doctor fees/hours, doctor-vendor
+  // description/hours fill, and the 54 ported products (drugs, shop,
+  // vehicles, maintenance, courses, home services). Idempotent and
+  // guarded (only applies when the old value is still present); also
+  // runs lazily via GET /jobs (jobs) — the product insert has no lazy
+  // path, boot is its line. A failure here must never fail the boot.
+  try {
+    const catalog = app.get(CatalogService);
+    const r8 = await catalog.healRound8Catalog();
+    console.log('[round8-catalog]', JSON.stringify(r8));
+  } catch (e) {
+    console.error('[round8-catalog] heal failed:', (e as Error).message);
+  }
+
+  // Round-8 jobs heal: seed the 4 frontend JOBS_SEED jobs when the jobs
+  // table is empty. Idempotent; also runs lazily on every GET /jobs.
+  try {
+    const jobs = app.get(JobsService);
+    const r8j = await jobs.healJobsSeed();
+    console.log('[round8-jobs]', JSON.stringify(r8j));
+  } catch (e) {
+    console.error('[round8-jobs] heal failed:', (e as Error).message);
   }
 
   await app.listen(port);

@@ -88,6 +88,10 @@ export class CreateBookingDto {
   @IsString() startTime!: string; // HH:MM
   @IsOptional() @IsInt() @Min(1) hoursCount?: number;
   @IsString() paymentMethod!: PaymentMethod;
+  /** Fix round 8 — optional product driving the price (per-service
+   *  home-services pricing): must belong to the resource's vendor; when
+   *  present, price/deposit come from the product, not the resource. */
+  @IsOptional() @IsString() productId?: string;
 }
 export class CreateResourceDto {
   @IsString() categoryId!: string;
@@ -306,6 +310,8 @@ export class CommerceService {
       throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
     }
     o.status = 'confirmed'; o.paymentStatus = 'paid';
+    // Fix round 8 (D3/N8) — stamp the payment date for /payments/mine.
+    if (!o.paidAt) o.paidAt = new Date();
     await this.orders.save(o);
     if (idempotencyKey) {
       try {
@@ -540,7 +546,14 @@ export class CommerceService {
     return this.resources.save(r);
   }
   listResources(vendorId?: string, type?: string) {
-    return this.resources.find({ where: { ...(vendorId ? { vendorId } : {}), ...(type ? { type } : {}) } });
+    // Fix round 8 — deterministic order (createdAt ASC): the E2E suite
+    // takes resources[0] by type and the doctor[0] MUST be the kids
+    // clinic (150 / 09:00–17:00, created first). Without an order the
+    // DB may return any doctor resource first.
+    return this.resources.find({
+      where: { ...(vendorId ? { vendorId } : {}), ...(type ? { type } : {}) },
+      order: { createdAt: 'ASC' },
+    });
   }
   async getResource(id: string) {
     const r = await this.resources.findOne({ where: { id } });
@@ -619,7 +632,7 @@ export class CommerceService {
    *  `b.slotMinutes || b.durationMinutes`, got 0/undefined there, and
    *  its end-time arithmetic produced NaN. Verified by E2E on create,
    *  GET /bookings/:id and GET /bookings. */
-  private presentBooking(b: Booking, r?: BookableResource | null) {
+  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null) {
     const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
     const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
     // Fix round 6, I3 — HEAL: rows written before endTime was always
@@ -635,6 +648,8 @@ export class CommerceService {
       slotMinutes,
       startHour: hourNum(b.startTime),
       endHour: hourNum(endTime),
+      // Fix round 8 — the driving product, when one was chosen.
+      productName: product?.nameAr ?? null,
     };
   }
   private async presentBookings(list: Booking[]) {
@@ -642,7 +657,20 @@ export class CommerceService {
     const ids = [...new Set(list.map((b) => b.resourceId))];
     const res = await this.resources.find({ where: ids.map((id) => ({ id })) });
     const byId = new Map(res.map((r) => [r.id, r]));
-    return list.map((b) => this.presentBooking(b, byId.get(b.resourceId) ?? null));
+    const pids = [...new Set(list.map((b) => b.productId).filter((x): x is string => !!x))];
+    const prods = pids.length ? await this.products.find({ where: pids.map((id) => ({ id })) }) : [];
+    const byPid = new Map(prods.map((p) => [p.id, p]));
+    return list.map((b) => this.presentBooking(b, byId.get(b.resourceId) ?? null, b.productId ? byPid.get(b.productId) ?? null : null));
+  }
+  /** Single-booking presenter (fix round 8): the list path batch-loads
+   *  products, but the single reads (get / mark-paid / confirm / cancel)
+   *  called presentBooking(b, r) with no product — so a booking created
+   *  WITH a productId read back productName: null. Every single read
+   *  goes through here. */
+  private async presentBookingLoaded(b: Booking) {
+    const r = await this.resources.findOne({ where: { id: b.resourceId } });
+    const product = b.productId ? await this.products.findOne({ where: { id: b.productId } }) : null;
+    return this.presentBooking(b, r, product ?? null);
   }
 
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
@@ -657,6 +685,19 @@ export class CommerceService {
     const detail = paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
     if (!detail) throw new BadRequestException('Vendor does not offer this payment method');
 
+    // Fix round 8 — optional productId: the product must belong to the
+    // resource's vendor, and when present the price comes from it (the
+    // per-service price for home services, the field-hour product for
+    // fields). Table bookings keep their deposit rule (the total IS the
+    // deposit) even with a product attached.
+    let product: Product | null = null;
+    if (dto.productId) {
+      product = await this.products.findOne({ where: { id: dto.productId } });
+      if (!product || product.vendorId !== r.vendorId) {
+        throw new BadRequestException('Product not found for this vendor');
+      }
+    }
+
     const hours = dto.hoursCount ?? 1;
     const slotMins = r.workingHours?.slotMinutes ?? 60;
     const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
@@ -666,7 +707,7 @@ export class CommerceService {
         throw new BadRequestException(`Outside working hours ${r.workingHours.from}–${r.workingHours.to}`);
       }
     }
-    const unitPrice = this.unitPriceFor(r, dto.startTime);
+    const unitPrice = product ? Number(product.price) : this.unitPriceFor(r, dto.startTime);
     const totalPrice = r.type === 'table'
       ? Number(r.depositAmount)
       : unitPrice * (r.type === 'doctor' ? 1 : hours);
@@ -683,6 +724,7 @@ export class CommerceService {
         const b = tx.create(Booking, {
           bookingNumber: orderNumber('BK'),
           userId: user.id, resourceId: r.id,
+          productId: product?.id ?? null,
           date: dto.date, startTime: dto.startTime, endTime,
           hoursCount: hours, totalPrice,
           depositPaid: r.type === 'table' ? Number(r.depositAmount) : 0,
@@ -698,7 +740,7 @@ export class CommerceService {
       // slotMinutes; field/table = hours*60) so the label and the record
       // can never disagree silently. H7: the create response carries
       // the same enriched end-time fields as every read.
-      return { ...this.presentBooking(created, r), unitPrice };
+      return { ...this.presentBooking(created, r, product), unitPrice };
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('This time slot is already booked (DB constraint)');
@@ -722,6 +764,56 @@ export class CommerceService {
     return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } }));
   }
 
+  /** Fix round 8 (D3/N8) — the customer's «مدفوعاتي» tab reads THIS.
+   *  Payment operations derived from the customer's own PAID bookings
+   *  (amount, method, vendor, date, booking code) + PAID orders. A
+   *  booking counts once its paymentStatus is 'paid' (customer declared
+   *  the transfer via mark-paid, or the vendor confirmed receipt); the
+   *  date is paidAt (stamped by those endpoints), falling back to
+   *  updatedAt for rows paid before round 8 added the column. An order
+   *  counts once its paymentStatus is 'paid' (vendor confirm-payment).
+   *  Refunded rows are excluded (paymentStatus 'refunded'). Sorted
+   *  newest first. */
+  async listMyPayments(user: AuthedUser) {
+    const [bookings, orders] = await Promise.all([
+      this.bookings.find({ where: { userId: user.id, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
+      this.orders.find({ where: { userId: user.id, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
+    ]);
+    const resources = bookings.length
+      ? await this.resources.find({ where: [...new Set(bookings.map((b) => b.resourceId))].map((id) => ({ id })) })
+      : [];
+    const resById = new Map(resources.map((r) => [r.id, r]));
+    const vIds = [...new Set([...orders.map((o) => o.vendorId), ...resources.map((r) => r.vendorId)])];
+    const vendorRows = vIds.length ? await this.vendors.find({ where: vIds.map((id) => ({ id })) }) : [];
+    const vById = new Map(vendorRows.map((v) => [v.id, v]));
+    const rows: Record<string, unknown>[] = [];
+    for (const b of bookings) {
+      const r = resById.get(b.resourceId);
+      const v = r ? vById.get(r.vendorId) : undefined;
+      rows.push({
+        kind: 'booking', id: b.id, code: b.bookingNumber,
+        title: r?.nameAr ?? 'حجز',
+        amount: Number(b.totalPrice), method: b.paymentMethod,
+        vendorId: r?.vendorId ?? null, vendorName: v?.nameAr ?? null,
+        date: (b.paidAt ?? b.updatedAt)?.toISOString?.() ?? b.updatedAt,
+        paidAt: b.paidAt ?? null,
+      });
+    }
+    for (const o of orders) {
+      const v = vById.get(o.vendorId);
+      rows.push({
+        kind: 'order', id: o.id, code: o.orderNumber,
+        title: `طلب ${o.orderNumber}`,
+        amount: Number(o.total), method: o.paymentMethod,
+        vendorId: o.vendorId, vendorName: v?.nameAr ?? null,
+        date: (o.paidAt ?? o.updatedAt)?.toISOString?.() ?? o.updatedAt,
+        paidAt: o.paidAt ?? null,
+      });
+    }
+    rows.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    return rows;
+  }
+
   /** Single booking read — same scoping as listBookings, plus employees
    *  on duty (JWT carries employeeId) may open ANY booking read-only,
    *  mirroring getOrder (fix round 2, 2026-11-28: the ops center's
@@ -730,15 +822,15 @@ export class CommerceService {
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Booking not found');
     const r = await this.resources.findOne({ where: { id: b.resourceId } });
-    if (user.role === 'admin' || user.employeeId) return this.presentBooking(b, r);
+    if (user.role === 'admin' || user.employeeId) return this.presentBookingLoaded(b);
     if (user.role === 'vendor') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
-      if (res.some((x) => x.id === b.resourceId)) return this.presentBooking(b, r);
+      if (res.some((x) => x.id === b.resourceId)) return this.presentBookingLoaded(b);
       throw new ForbiddenException('Not your booking');
     }
     if (b.userId !== user.id) throw new ForbiddenException('Not your booking');
-    return this.presentBooking(b, r);
+    return this.presentBookingLoaded(b);
   }
 
   /** Fix round 7, N8 — the CUSTOMER declares the direct transfer is
@@ -768,12 +860,17 @@ export class CommerceService {
       throw new ForbiddenException('Only the booking owner can mark it paid');
     }
     const r = await this.getResource(b.resourceId);
-    if (b.paymentStatus === 'paid') return this.presentBooking(b, r);
+    if (b.paymentStatus === 'paid') return this.presentBookingLoaded(b);
     if (b.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
     if (b.status !== 'awaiting_payment_confirmation') {
       throw new BadRequestException(`Booking is ${b.status}`);
     }
     b.paymentStatus = 'paid';
+    // Fix round 8 (D3/N8) — stamp WHEN the customer declared the transfer
+    // and keep the method snapshot (paymentMethod, chosen at booking):
+    // GET /payments/mine reads paidAt as the payment date. The audit row
+    // already recorded the amount + method; the row now does too.
+    b.paidAt = new Date();
     await this.bookings.save(b);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.payment_marked_paid', resourceType: 'booking',
@@ -785,7 +882,7 @@ export class CommerceService {
         `أكّد العميل تحويل ${Number(b.totalPrice)} جنيه لحجز ${b.bookingNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
         { bookingId: b.id });
     }
-    return this.presentBooking(b, r);
+    return this.presentBookingLoaded(b);
   }
 
   async confirmBookingPayment(bookingId: string, user: AuthedUser) {
@@ -800,6 +897,9 @@ export class CommerceService {
       throw new BadRequestException(`Booking is ${b.status}`);
     }
     b.status = 'confirmed'; b.paymentStatus = 'paid';
+    // Fix round 8 (D3/N8) — a vendor-confirmed receipt is also a payment
+    // date (a booking confirmed before any mark-paid still needs one).
+    if (!b.paidAt) b.paidAt = new Date();
     await this.bookings.save(b);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.payment_confirmed', resourceType: 'booking',
@@ -809,7 +909,7 @@ export class CommerceService {
     // Fix round 6, I3 — the confirm response used to return the RAW row
     // (no endTime enrichment: no durationMinutes/slotMinutes/endHour),
     // while create/list/single all return the enriched shape.
-    return this.presentBooking(b, r);
+    return this.presentBookingLoaded(b);
   }
 
   async cancelBooking(bookingId: string, user: AuthedUser) {
@@ -822,7 +922,7 @@ export class CommerceService {
     if (b.status === 'cancelled') throw new BadRequestException('Booking already cancelled');
     b.status = 'cancelled';
     await this.bookings.save(b);
-    return this.presentBooking(b, r);
+    return this.presentBookingLoaded(b);
   }
 
   /** Owner hard-delete of a booking (fix round 3, 2026-11-28, F6). The
@@ -1118,6 +1218,18 @@ export class BookingsController {
   }
 }
 
+@Controller('payments')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class PaymentsController {
+  constructor(private svc: CommerceService) {}
+  /** Fix round 8 (D3/N8) — the customer's «مدفوعاتي»: his paid bookings
+   *  + paid orders (amount, method, vendor, date, code). Guarded by
+   *  `bookings.view` — every customer who can book holds it; the service
+   *  scopes strictly to the caller's own userId. */
+  @RequirePermissions('bookings.view')
+  @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyPayments(u); }
+}
+
 @Controller('deliveries')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class DeliveriesController {
@@ -1157,7 +1269,7 @@ export class DeliveriesController {
     PaymentConfirmation, AuditLog, User,
   ])],
   providers: [CommerceService],
-  controllers: [PublicFeesController, OrdersController, ResourcesController, BookingsController, DeliveriesController],
+  controllers: [PublicFeesController, OrdersController, ResourcesController, BookingsController, PaymentsController, DeliveriesController],
   exports: [CommerceService],
 })
 export class CommerceModule {}

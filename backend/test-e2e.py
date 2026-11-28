@@ -4,7 +4,7 @@ Covers: auth, order flow with direct payment (method-only detail),
 vendor payment confirmation, courier pool accept->deliver, booking
 conflict (409), Fawry-not-active (400), and RBAC 403 denials per role.
 Prints PASS/FAIL per check; exit code 0 only if all pass."""
-import json, sys, urllib.request, urllib.error, datetime, random, time, os
+import json, sys, urllib.request, urllib.error, urllib.parse, datetime, random, time, os
 # Idempotency (2026-11-27, W4): this suite must be re-runnable against the same DB.
 # Booking dates are computed per run (fixed dates collided with the prior run's
 # bookings -> 409); per-run email/phone keep register/with-user unique.
@@ -20,6 +20,9 @@ BASE = "http://localhost:3000"
 results = []
 
 def call(method, path, token=None, body=None):
+    # Round 8: Arabic query values (e.g. ?specialization=محاسبة) must be
+    # percent-encoded — urllib sends the raw path as ASCII otherwise.
+    path = urllib.parse.quote(path, safe="/:?&=%")
     req = urllib.request.Request(BASE + path, method=method)
     req.add_header("Content-Type", "application/json")
     if token:
@@ -1737,6 +1740,223 @@ for _tid in (_tk1.get("id"), _tk6.get("id")):
 for _uid in (_r6_uid, _r6tk_uid, _r7_uid, _r7c_uid):
     s, _b = call("DELETE", f"/admin/users/{_uid}", admin)
     check("R6 fixture users cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# --- ROUND 8: jobs board, drugs search, ratings honesty, hall deposit,
+# --- doctor fees/hours, ported products, bookings productId, mark-paid +
+# --- /payments/mine, D5 regressions ---
+_R8D1 = (datetime.date.today() + datetime.timedelta(days=_OFF + 10)).isoformat()
+_R8D2 = (datetime.date.today() + datetime.timedelta(days=_OFF + 11)).isoformat()
+s, _vl8 = call("GET", "/vendors")
+_v8 = lambda frag: next((v for v in _vl8 if frag in v["nameAr"]), None)
+_shp2 = _v8("العطور الملكية"); _shp1 = _v8("مول ديرب")
+_car1 = _v8("معرض النور"); _car2 = _v8("مركز الأمان")
+_edu1 = _v8("مركز التفوق"); _edu2 = _v8("براعم المستقبل")
+_hsv1 = _v8("أبو يوسف"); _hsv2 = _v8("اللمسة للنظافة")
+_doc1v = _v8("د. أحمد سامي"); _doc2v = _v8("مركز النور الطبي"); _clinicv = _v8("د. أحمد — أطفال")
+_fieldv = _v8("ملعب النجوم")
+
+# --- jobs board ---
+s, _jobs = call("GET", "/jobs")
+_seed_titles = {"محاسب مالي", "شيف مشويات", "مسؤول توصيل مبيعات مواد غذائية", "مدرس لغة إنجليزية"}
+check("R8 jobs: the 4 seeded jobs are listed (public, no token)",
+      s == 200 and _seed_titles <= {j.get("title") for j in _jobs}
+      and all(sum(1 for j in _jobs if j.get("title") == t) == 1 for t in _seed_titles),
+      f"count={len(_jobs)}" if s == 200 else _jobs)
+_job1 = next((j for j in _jobs if j.get("title") == "محاسب مالي"), None)
+check("R8 job1 shape: company/salary/spec from JOBS_SEED",
+      _job1 and _job1.get("companyName") == "شركة النخبة للتوظيف"
+      and _job1.get("salaryText") == "6000 جنيه" and _job1.get("specialization") == "محاسبة"
+      and _job1.get("location") == "ديرب نجم", _job1)
+s, _jobs_f = call("GET", "/jobs?specialization=محاسبة")
+check("R8 jobs filter by specialization", s == 200 and len(_jobs_f) == 1 and _jobs_f[0].get("title") == "محاسب مالي", _jobs_f)
+s, _jobs_q = call("GET", "/jobs?q=شيف")
+check("R8 jobs free-text search", s == 200 and any(j.get("title") == "شيف مشويات" for j in _jobs_q), _jobs_q)
+_r8_job_title = f"فني صيانة تجريبي {_OFF}-{int(time.time())}"
+s, _job_new = call("POST", "/jobs", vendor, {"vendorId": rest["id"], "title": _r8_job_title,
+    "location": "ديرب نجم", "salaryText": "4500 جنيه", "specialization": "صيانة", "description": "وظيفة تجريبية للجولة 8."})
+check("R8 vendor posts a job (company defaults to vendor name)",
+      s in (200, 201) and _job_new.get("companyName") == rest["nameAr"] and _job_new.get("title") == _r8_job_title, _job_new)
+s, _b = call("POST", "/jobs", customer, {"vendorId": rest["id"], "title": "وظيفة ممنوعة", "specialization": "x"})
+check("R8 customer cannot post a job (403)", s == 403, f"got {s}")
+s, _app = call("POST", f"/jobs/{_job_new['id']}/apply", customer, {"name": "متقدم تجريبي", "phone": "01000000003", "notes": "خبرة سنة."})
+check("R8 apply to a job -> 201", s in (200, 201) and _app.get("jobTitle") == _r8_job_title, _app)
+s, _b = call("POST", f"/jobs/{_job_new['id']}/apply", customer, {"name": "متقدم تجريبي", "phone": "01000000003"})
+check("R8 duplicate application -> 409", s == 409, _b)
+s, _mine = call("GET", "/jobs/applications/mine", customer)
+check("R8 my applications lists the application",
+      s == 200 and any(a.get("jobId") == _job_new["id"] for a in _mine), _mine)
+s, _b = call("POST", "/jobs/00000000-0000-0000-0000-000000000000/apply", customer, {"name": "x", "phone": "01000000003"})
+check("R8 apply to missing job -> 404", s == 404, f"got {s}")
+_r8_seeker = f"باحث تجريبي {_OFF}-{int(time.time())}"
+s, _sk = call("POST", "/jobs/seekers", customer, {"name": _r8_seeker, "title": "محاسب", "specialization": "محاسبة", "experience": "سنتان"})
+check("R8 seeker profile created", s in (200, 201) and _sk.get("name") == _r8_seeker, _sk)
+s, _sks = call("GET", "/jobs/seekers")
+check("R8 seekers list is public and contains the profile",
+      s == 200 and any(x.get("name") == _r8_seeker for x in _sks), len(_sks) if s == 200 else _sks)
+s, _sks_f = call("GET", "/jobs/seekers?specialization=محاسبة")
+check("R8 seekers filter by specialization", s == 200 and any(x.get("name") == _r8_seeker for x in _sks_f), _sks_f)
+
+# --- drugs search ---
+s, _dr = call("GET", "/drugs?q=باراسيتامول")
+check("R8 drugs search finds paracetamol at صيدلية الشفاء, in stock, 35",
+      s == 200 and len(_dr) == 1 and _dr[0].get("pharmacyName") == "صيدلية الشفاء"
+      and float(_dr[0].get("price")) == 35 and _dr[0].get("inStock") is True, _dr)
+s, _dr = call("GET", "/drugs?q=أموكسيسيلين")
+check("R8 unavailable drug still listed with inStock false",
+      s == 200 and len(_dr) == 1 and _dr[0].get("inStock") is False, _dr)
+s, _dr = call("GET", "/drugs")
+check("R8 drugs with empty q returns pharmacy products (>=8, all with a pharmacy)",
+      s == 200 and len(_dr) >= 8 and all(d.get("pharmacyName") for d in _dr), len(_dr) if s == 200 else _dr)
+s, _dr = call("GET", "/drugs?q=فيتامين")
+check("R8 drugs search across both pharmacies",
+      s == 200 and {"صيدلية الشفاء", "صيدلية الحياة"} <= {d.get("pharmacyName") for d in _dr}, _dr)
+
+# --- ratings honesty ---
+check("R8 vendor list: ratingAvg is null for every zero-review vendor",
+      isinstance(_vl8, list) and len(_vl8) > 0
+      and all(v.get("ratingAvg") is None for v in _vl8 if v.get("ratingCount") == 0)
+      and all(v.get("ratingCount") == 0 for v in _vl8), len(_vl8) if isinstance(_vl8, list) else _vl8)
+s, _rv = call("GET", f"/vendors/{rest['id']}")
+check("R8 single vendor: ratingAvg null with ratingCount 0",
+      s == 200 and _rv.get("ratingAvg") is None and _rv.get("ratingCount") == 0, _rv)
+s, _badge8 = call("GET", f"/badges/vendors/{rest['id']}", admin)
+check("R8 ops verification avgRating is null with zero reviews",
+      s == 200 and _badge8.get("verification", {}).get("avgRating") is None, _badge8.get("verification"))
+
+# --- events hall deposit vs total ---
+s, _halls = call("GET", "/resources?type=hall")
+_hall = _halls[0] if s == 200 and _halls else {}
+check("R8 hall total is 10000 with deposit 3000 (30%), policy states the total",
+      s == 200 and float(_hall.get("pricePerUnit")) == 10000 and float(_hall.get("depositAmount")) == 3000
+      and "10000" in (_hall.get("depositRefundPolicy") or ""), _hall)
+
+# --- doctors data ---
+def _res_for(vendor_id, rtype="doctor"):
+    s2, rows = call("GET", f"/resources?vendorId={vendor_id}&type={rtype}")
+    return rows[0] if s2 == 200 and rows else {}
+_d1 = _res_for(_doc1v["id"]); _d2 = _res_for(_doc2v["id"]); _dc = _res_for(_clinicv["id"])
+check("R8 doctor b-doc1: fee 200, hours 17:00-22:00",
+      float(_d1.get("pricePerUnit")) == 200 and (_d1.get("workingHours") or {}).get("from") == "17:00"
+      and (_d1.get("workingHours") or {}).get("to") == "22:00", _d1)
+check("R8 doctor b-doc2: fee 150, hours 09:00-23:00",
+      float(_d2.get("pricePerUnit")) == 150 and (_d2.get("workingHours") or {}).get("from") == "09:00"
+      and (_d2.get("workingHours") or {}).get("to") == "23:00", _d2)
+check("R8 kids clinic resource UNCHANGED: fee 150, hours 09:00-17:00",
+      float(_dc.get("pricePerUnit")) == 150 and (_dc.get("workingHours") or {}).get("from") == "09:00"
+      and (_dc.get("workingHours") or {}).get("to") == "17:00", _dc)
+check("R8 doctor vendors carry description + hours (clinic filled)",
+      _doc1v.get("description") and _doc1v.get("hours") == "5 مساءً — 10 مساءً"
+      and _doc2v.get("hours") == "9 صباحًا — 11 مساءً"
+      and _clinicv.get("description") and _clinicv.get("hours"), _clinicv)
+
+# --- ported products (shop / vehicles / courses / services) ---
+def _prods(vendor):
+    s2, rows = call("GET", f"/vendors/{vendor['id']}/products")
+    return rows if s2 == 200 else []
+def _has(rows, name, price=None):
+    return any(p.get("nameAr") == name and (price is None or float(p.get("price")) == price) for p in rows)
+_p_shp2 = _prods(_shp2); _p_shp1 = _prods(_shp1)
+check("R8 shop b-shp2 (perfumes): 5 products incl. عود ملكي",
+      len(_p_shp2) >= 5 and _has(_p_shp2, "عود ملكي شرقي (30 مل)", 450)
+      and _has(_p_shp2, "مسك الطهارة (12 مل)", 120), len(_p_shp2))
+check("R8 shop b-shp1 (general goods): 5 products incl. شنطة يد",
+      len(_p_shp1) >= 5 and _has(_p_shp1, "شنطة يد جلد طبيعي", 480)
+      and _has(_p_shp1, "ساعة يد كلاسيكية", 750), len(_p_shp1))
+_p_car1 = _prods(_car1); _p_car2 = _prods(_car2)
+check("R8 vehicles: Elantra 720000 + Optra 890000 + Cerato 560000 on b-car1",
+      _has(_p_car1, "هيونداي إلنترا 2019 (موديل تجريبي)", 720000)
+      and _has(_p_car1, "شيفروليه أوبترا 2025 (موديل تجريبي)", 890000)
+      and _has(_p_car1, "كيا سيراتو 2016 (موديل تجريبي)", 560000), len(_p_car1))
+check("R8 car maintenance + battery on b-car2 (exact frontend prices)",
+      _has(_p_car2, "صيانة سيارات — ميكانيكا (كشف مبدئي)", 150)
+      and _has(_p_car2, "صيانة سيارات — كهرباء سيارات (كشف مبدئي)", 120)
+      and _has(_p_car2, "صيانة سيارات — غسيل وتلميع", 80)
+      and _has(_p_car2, "صيانة سيارات — إطارات وبطاريات", 100)
+      and _has(_p_car2, "بطارية سيارة 70 أمبير (جديدة بضمان)", 3200), len(_p_car2))
+_p_edu1 = _prods(_edu1); _p_edu2 = _prods(_edu2)
+check("R8 courses on b-edu1 (subject + teacher, exact prices)",
+      _has(_p_edu1, "رياضيات — أ. محمد الشريف", 100)
+      and _has(_p_edu1, "لغة إنجليزية — أ. سارة نبيل", 80)
+      and _has(_p_edu1, "فيزياء — مجموعة الفيزياء — مركز التفوق", 120)
+      and _has(_p_edu1, "تدريب مهني — دورة صيانة الموبايلات (تدريب مهني)", 800), len(_p_edu1))
+check("R8 nursery course on b-edu2 (frontend biz kept)",
+      _has(_p_edu2, "تأسيس أطفال — حضانة براعم المستقبل — يوم تعريفي", 50), len(_p_edu2))
+_p_hsv1 = _prods(_hsv1); _p_hsv2 = _prods(_hsv2)
+check("R8 home services: 9 on b-hsv1 (plumbing/electric/carpentry/appliances)",
+      len(_p_hsv1) >= 9 and _has(_p_hsv1, "محمود السباك", 200)
+      and _has(_p_hsv1, "م. سامح — كهربائي معتمد", 180), len(_p_hsv1))
+check("R8 home services: 12 on b-hsv2 (paint/AC/cleaning/pest/moving/gardens)",
+      len(_p_hsv2) >= 12 and _has(_p_hsv2, "النور لنقل الأثاث", 800)
+      and _has(_p_hsv2, "شركة اللمسة للنظافة", 450), len(_p_hsv2))
+
+# --- bookings: optional productId ---
+# NOTE: the shared `customer` is promoted to vendor mid-suite (line ~475),
+# and a vendor-role caller cannot single-read another vendor's booking —
+# so the productId booking + read use a FRESH per-run customer (same
+# register-email pattern as the promotion probe), keeping this check
+# re-runnable against a dirty DB.
+R8_MAIL = f"r8book{int(time.time())}@example.com"
+s, _r8reg = call("POST", "/auth/register-email", body={"fullName": "عميل الجولة 8", "email": R8_MAIL, "password": "secret123"})
+assert s in (200, 201) and _r8reg.get("code"), f"R8 register -> {s} {_r8reg}"
+s, _r8ver = call("POST", "/auth/verify-email", body={"email": R8_MAIL, "code": _r8reg["code"]})
+assert s in (200, 201) and _r8ver.get("token"), f"R8 verify -> {s} {_r8ver}"
+r8_token = _r8ver["token"]
+_field_prod = next((p for p in _prods(_fieldv) if p.get("nameAr") == "حجز ملعب خماسي — ساعة"), None)
+s, _bk8 = call("POST", "/bookings", r8_token, {
+    "resourceId": field_res["id"], "date": _R8D1, "startTime": "20:00",
+    "hoursCount": 2, "paymentMethod": "vodafone_cash", "productId": _field_prod["id"],
+})
+check("R8 booking with productId: price comes from the product (150x2=300, not night 400)",
+      s in (200, 201) and float(_bk8.get("totalPrice")) == 300
+      and _bk8.get("productId") == _field_prod["id"]
+      and _bk8.get("productName") == "حجز ملعب خماسي — ساعة", _bk8)
+s, _b = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _R8D1, "startTime": "21:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash", "productId": p1["id"],
+})
+check("R8 booking with another vendor's product -> 400", s == 400, _b)
+s, _bk8g = call("GET", f"/bookings/{_bk8['id']}", r8_token)
+check("R8 booking read carries productId + productName",
+      s == 200 and _bk8g.get("productId") == _field_prod["id"]
+      and _bk8g.get("productName") == "حجز ملعب خماسي — ساعة", _bk8g)
+
+# --- mark-paid + /payments/mine (D3/N8) ---
+s, _bk8p = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _R8D2, "startTime": "19:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+assert s in (200, 201), f"R8 payment booking -> {s} {_bk8p}"
+s, _mp8 = call("POST", f"/bookings/{_bk8p['id']}/mark-paid", customer)
+check("R8 mark-paid stamps paidAt + method snapshot",
+      s in (200, 201) and _mp8.get("paymentStatus") == "paid" and _mp8.get("paidAt")
+      and _mp8.get("paymentMethod") == "vodafone_cash", _mp8)
+s, _pay8 = call("GET", "/payments/mine", customer)
+check("R8 /payments/mine shows the paid booking operation",
+      s == 200 and any(p.get("kind") == "booking" and p.get("code") == _bk8p.get("bookingNumber")
+                      and float(p.get("amount")) == 200 and p.get("method") == "vodafone_cash"
+                      and p.get("date") for p in _pay8), _pay8)
+check("R8 /payments/mine also shows the earlier paid order",
+      s == 200 and any(p.get("kind") == "order" and p.get("code") == order.get("orderNumber")
+                      and float(p.get("amount")) == 255 for p in _pay8), _pay8)
+s, _pay8v = call("GET", "/payments/mine", vendor)
+check("R8 /payments/mine is scoped to the caller (vendor has no paid rows here)",
+      s == 200 and isinstance(_pay8v, list) and all(p.get("code") != _bk8p.get("bookingNumber") for p in _pay8v), _pay8v)
+
+# --- D5 regressions: error shape + burst reads ---
+s, _nf = call("GET", "/vendors/00000000-0000-0000-0000-000000000000")
+check("D5 unknown vendor still 404 with a JSON body", s == 404 and "statusCode" in _nf, _nf)
+_burst_ok = True
+for _i in range(10):
+    _s, _b = call("GET", "/vendors")
+    if _s != 200:
+        _burst_ok = False
+        break
+check("D5 burst of 10 vendor-list reads all return 200 (pool does not stall)", _burst_ok, "")
+
+# --- ROUND 8 cleanup (test fixtures only; seeded demo data untouched) ---
+for _bid in (_bk8.get("id"), _bk8p.get("id")):
+    s, _b = call("DELETE", f"/bookings/{_bid}", admin)
+    check("R8 fixture bookings cleaned up", s in (200, 404), _b)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

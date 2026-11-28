@@ -1,0 +1,172 @@
+// Round-8 seed data (2026-11-28) — ported from the frontend's local arrays
+// (JOBS_SEED, MEDS, VEHICLES, TEACHERS, MAINT_PRICES, SVC_PROVIDERS in
+// frontend/index.html) into REAL server rows. ONE source of truth: seed.ts
+// (fresh DB) and the round-8 boot heal in CatalogService/JobsService (live
+// DB) both read these lists, so a fresh deploy and the live DB converge to
+// the same catalog. Prices are copied EXACTLY from the frontend arrays.
+// `bizId` is the frontend business id (resolved via vendorByBiz in seed);
+// `vendorName` is the same business's nameAr (the heal's lookup key on the
+// live DB, where ids are UUIDs, not biz ids). Never edit a price here
+// without the frontend array changing too.
+
+export interface R8Product {
+  bizId: string;
+  vendorName: string;
+  nameAr: string;
+  price: number;
+  oldPrice?: number | null;
+  description?: string;
+  stock?: number;
+  isAvailable?: boolean;
+  imageUrl?: string;
+}
+
+export interface R8Job {
+  bizId: string;
+  vendorName: string;
+  title: string;
+  companyName: string;
+  location: string;
+  salaryText: string;
+  description: string;
+  specialization: string;
+}
+
+/** JOBS_SEED (frontend) — vendor mapping kept EXACTLY as the frontend
+ *  array has it (job2 belongs to مطعم دار الضيافة b-food1, job4 to مركز
+ *  التفوق b-edu1); the employer name is the companyName in every case. */
+export const JOBS_R8: R8Job[] = [
+  {
+    bizId: 'b-job1', vendorName: 'شركة النخبة للتوظيف',
+    title: 'محاسب مالي', companyName: 'شركة النخبة للتوظيف',
+    location: 'ديرب نجم', salaryText: '6000 جنيه',
+    description: 'محاسب خبرة سنتين على الأقل، إجادة الإكسل والبرامج المحاسبية، العمل من مقر الشركة بديرب نجم.',
+    specialization: 'محاسبة',
+  },
+  {
+    bizId: 'b-food1', vendorName: 'مطعم دار الضيافة',
+    title: 'شيف مشويات', companyName: 'مطعم دار الضيافة',
+    location: 'وسط البلد', salaryText: '7000 جنيه',
+    description: 'شيف مشويات خبرة 3 سنوات، العمل بنظام الورديات، وجبات مجانية وتأمين.',
+    specialization: 'مطاعم وضيافة',
+  },
+  {
+    bizId: 'b-job2', vendorName: 'بوابة وظائف ديرب',
+    title: 'مسؤول توصيل مبيعات مواد غذائية', companyName: 'بوابة وظائف ديرب',
+    location: 'الزقازيق وديرب نجم', salaryText: '5500 جنيه',
+    description: 'مسؤول توصيل مبيعات لتوزيع المواد الغذائية، راتب + عمولة، يشترط رخصة قيادة.',
+    specialization: 'مبيعات',
+  },
+  {
+    bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي',
+    title: 'مدرس لغة إنجليزية', companyName: 'مركز التفوق التعليمي',
+    location: 'ديرب نجم', salaryText: '5000 جنيه',
+    description: 'مدرس لغة إنجليزية للمرحلتين الإعدادية والثانوية، خبرة لا تقل عن سنتين.',
+    specialization: 'تعليم',
+  },
+];
+
+/** MEDS (frontend) — each drug assigned to exactly ONE pharmacy (its `biz`
+ *  in the frontend array) so /drugs honestly shows which pharmacy stocks
+ *  it. Unavailable drugs (avail:false) are seeded with stock 0 +
+ *  isAvailable false — the search still lists them with inStock:false. */
+const MED_IMG = 'https://images.unsplash.com/';
+export const DRUGS_R8: R8Product[] = [
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'باراسيتامول 500 (24 قرص)', price: 35, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1550572017-edd951b55104?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'أموكسيسيلين 500 (مضاد حيوي — لا يُصرف إلا بروشتة)', price: 85, description: 'مضاد حيوي — لا يُصرف إلا بروشتة.', stock: 0, isAvailable: false, imageUrl: MED_IMG + 'photo-1587854692152-cbe660dbde88?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'فيتامين د 1000 وحدة (30 كبسولة)', price: 120, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1607619056574-7b8d3ee536b2?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'شراب كحة للأطفال 120 مل', price: 55, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'أوميبرازول 20 (للحموضة)', price: 70, stock: 0, isAvailable: false, imageUrl: MED_IMG + 'photo-1585435557343-3b092031a831?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'قطرة عين مرطبة 10 مل', price: 45, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1576671081837-49000212a370?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'سيفالكسين 500 (بديل تجريبي)', price: 90, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584362917165-526a968579e8?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'بانتوبرازول 40 (بديل تجريبي)', price: 95, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=200&q=60' },
+];
+
+/** Shop products — NEW server data (the frontend has no product arrays for
+ *  the two shop vendors; both had ZERO products). Chosen 2026-11-28:
+ *  b-shp2 (العطور الملكية): perfumes — عود / مسك / عطر فرنسي; b-shp1
+ *  (مول ديرب التجاري): general goods / gifts. */
+export const SHOP_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عود ملكي شرقي (30 مل)', price: 450, description: 'عود شرقي فاخر — تركيبة ثابتة تدوم طوال اليوم.', stock: 10 },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك أبيض نقي', price: 180, description: 'مسك أبيض أصلي للجسم والملابس.', stock: 15 },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر فرنسي «ليالي باريس» (100 مل)', price: 650, oldPrice: 750, description: 'عطر فرنسي زهري — زجاجة 100 مل.', stock: 8 },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر عود وعنبر (50 مل)', price: 520, description: 'مزيج العود والعنبر الشرقي — زجاجة 50 مل.', stock: 8 },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك الطهارة (12 مل)', price: 120, description: 'مسك الطهارة الأصلي — زجاجة 12 مل.', stock: 20 },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'طقم هدايا (عطر + شمعة)', price: 350, description: 'طقم هدايا جاهز للتغليف — عطر صغير وشمعة معطرة.', stock: 12 },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'شنطة يد جلد طبيعي', price: 480, description: 'شنطة يد جلد طبيعي — تصميم عملي بألوان متعددة.', stock: 6 },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'ساعة يد كلاسيكية', price: 750, oldPrice: 900, description: 'ساعة يد كلاسيكية — مقاومة للماء وضمان سنة.', stock: 5 },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'لعبة أطفال تعليمية', price: 220, description: 'لعبة تعليمية تنمّي مهارات الأطفال من سن 3 سنوات.', stock: 18 },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'طقم أكواب زجاج (6 قطع)', price: 160, description: 'طقم أكواب زجاجية أنيقة للضيافة اليومية.', stock: 14 },
+];
+
+/** VEHICLES (frontend) — vendor mapping kept as the array has it: vh4
+ *  (battery) belongs to b-car2 (مركز الأمان), the rest to b-car1. */
+export const VEHICLE_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'هيونداي إلنترا 2019 (موديل تجريبي)', price: 720000, description: 'حالة ممتازة، فحص كامل متاح بالمعرض، صيانة دورية بالتوكيل. — موديل 2019 — عداد 85000 كم.', stock: 1 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'شيفروليه أوبترا 2025 (موديل تجريبي)', price: 890000, description: 'زيرو، ضمان الوكيل 3 سنوات، تقسيط عبر البنوك. — موديل 2025 — عداد 0 كم.', stock: 1 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'موتوسيكل هوندا 150 — 2022 (تجريبي)', price: 68000, description: 'استخدام شخصي خفيف، أوراق سارية. — موديل 2022 — عداد 12000 كم.', stock: 1 },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'بطارية سيارة 70 أمبير (جديدة بضمان)', price: 3200, description: 'بطارية جافة بضمان سنة مع تركيب مجاني داخل المركز. — موديل 2025.', stock: 8 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'كيا سيراتو 2016 (موديل تجريبي)', price: 560000, description: 'أوتوماتيك، رش خارجي نظافة، موتور وعفشة بحالة جيدة. — موديل 2016 — عداد 132000 كم.', stock: 1 },
+];
+
+/** MAINT_PRICES (frontend) — the 4 car-maintenance services of b-car2.
+ *  Name carries the service; the price IS the frontend's «كشف مبدئي». */
+export const MAINT_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — ميكانيكا (كشف مبدئي)', price: 150, description: 'خدمة ميكانيكا في مركز الأمان — كشف مبدئي 150 جنيه.', stock: 99 },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — كهرباء سيارات (كشف مبدئي)', price: 120, description: 'خدمة كهرباء سيارات في مركز الأمان — كشف مبدئي 120 جنيه.', stock: 99 },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — غسيل وتلميع', price: 80, description: 'غسيل وتلميع سيارات في مركز الأمان.', stock: 99 },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — إطارات وبطاريات', price: 100, description: 'خدمة إطارات وبطاريات في مركز الأمان.', stock: 99 },
+];
+
+/** TEACHERS (frontend) — courses as products. Name = subject + teacher;
+ *  description carries teacher / subject / stage / kind + the original
+ *  desc. tc4 belongs to b-edu2 (حضانة براعم المستقبل) as the array says. */
+export const COURSE_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'رياضيات — أ. محمد الشريف', price: 100, description: 'مدرس رياضيات بخبرة 15 سنة — الحصة ساعتان بمجموعات صغيرة. — المادة: رياضيات — المرحلة: المرحلة الثانوية — النوع: مدرس.', stock: 99 },
+  { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'لغة إنجليزية — أ. سارة نبيل', price: 80, description: 'تأسيس ومحادثة بأسلوب تفاعلي — الحصة 90 دقيقة. — المادة: لغة إنجليزية — المرحلة: المرحلة الإعدادية — النوع: مدرسة.', stock: 99 },
+  { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'فيزياء — مجموعة الفيزياء — مركز التفوق', price: 120, description: 'مجموعة فيزياء للصف الثالث الثانوي مع اختبارات دورية. — المادة: فيزياء — المرحلة: المرحلة الثانوية — النوع: مركز دروس.', stock: 99 },
+  { bizId: 'b-edu2', vendorName: 'حضانة براعم المستقبل', nameAr: 'تأسيس أطفال — حضانة براعم المستقبل — يوم تعريفي', price: 50, description: 'يوم تعريفي كامل للطفل وولي الأمر داخل الحضانة (منهج منتسوري). — المادة: تأسيس أطفال — المرحلة: رياض أطفال — النوع: حضانة.', stock: 99 },
+  { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'لغات — دورة محادثة اللغة الإنجليزية', price: 600, description: 'دورة 8 حصص محادثة للمستوى المتوسط — شهادة حضور تجريبية. — المادة: لغات — المرحلة: كبار — النوع: دورة تدريبية.', stock: 99 },
+  { bizId: 'b-edu1', vendorName: 'مركز التفوق التعليمي', nameAr: 'تدريب مهني — دورة صيانة الموبايلات (تدريب مهني)', price: 800, description: 'دورة عملية 6 حصص: فك وتركيب ولحام وتشخيص أعطال. — المادة: تدريب مهني — المرحلة: كبار — النوع: دورة تدريبية.', stock: 99 },
+];
+
+/** SVC_PROVIDERS (frontend) — the 21 home-service providers as products.
+ *  Split by service type between the two home-service vendors: electrical
+ *  / plumbing / carpentry / appliance repair → b-hsv1 (أبو يوسف — كهرباء
+ *  وصيانة); painting / AC / cleaning / pest control / furniture moving /
+ *  gardens → b-hsv2 (شركة اللمسة للنظافة ونقل الأثاث). Description
+ *  carries the service type, ETA and the frontend rating. */
+export const HOME_SERVICE_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو أحمد — سباكة وتأسيس', price: 250, description: 'خدمة منزلية — سباكة — الوصول: خلال ساعتين — التقييم: 4.8/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'محمود السباك', price: 200, description: 'خدمة منزلية — سباكة — الوصول: اليوم مساءً — التقييم: 4.5/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'شركة النيل لأعمال السباكة', price: 300, description: 'خدمة منزلية — سباكة — الوصول: خلال ساعة — التقييم: 4.9/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو يوسف — كهرباء وصيانة', price: 220, description: 'خدمة منزلية — كهرباء — الوصول: خلال ساعة — التقييم: 4.9/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'م. سامح — كهربائي معتمد', price: 180, description: 'خدمة منزلية — كهرباء — الوصول: خلال 3 ساعات — التقييم: 4.6/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'ورشة الحاج رضوان للنجارة', price: 350, description: 'خدمة منزلية — نجارة — الوصول: غدًا صباحًا — التقييم: 4.7/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أحمد النجار', price: 280, description: 'خدمة منزلية — نجارة — الوصول: اليوم — التقييم: 4.4/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'مركز الصيانة المتحد', price: 260, description: 'خدمة منزلية — صيانة أجهزة — الوصول: زيارة اليوم — التقييم: 4.5/5.', stock: 99 },
+  { bizId: 'b-hsv1', vendorName: 'أبو يوسف — كهرباء وصيانة', nameAr: 'أبو يوسف — صيانة أجهزة', price: 230, description: 'خدمة منزلية — صيانة أجهزة — الوصول: خلال ساعتين — التقييم: 4.9/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'اللمسة الذهبية للدهانات', price: 900, description: 'خدمة منزلية — دهانات — الوصول: معاينة اليوم — التقييم: 4.6/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'خالد — نقاش', price: 750, description: 'خدمة منزلية — دهانات — الوصول: معاينة غدًا — التقييم: 4.3/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'كول إير — فك وتركيب وصيانة تكييف', price: 400, description: 'خدمة منزلية — تكييف — الوصول: خلال ساعتين — التقييم: 4.7/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'م. عمر — صيانة تكييف', price: 320, description: 'خدمة منزلية — تكييف — الوصول: اليوم مساءً — التقييم: 4.5/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'شركة اللمسة للنظافة', price: 450, description: 'خدمة منزلية — تنظيف — الوصول: غدًا صباحًا — التقييم: 4.4/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'فريق نظافة ديرب', price: 380, description: 'خدمة منزلية — تنظيف — الوصول: اليوم — التقييم: 4.2/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'بيست كنترول ديرب', price: 500, description: 'خدمة منزلية — مكافحة حشرات — الوصول: اليوم مساءً — التقييم: 4.6/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'الأمان لمكافحة الحشرات', price: 420, description: 'خدمة منزلية — مكافحة حشرات — الوصول: غدًا — التقييم: 4.4/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'النور لنقل الأثاث', price: 800, description: 'خدمة منزلية — نقل أثاث — الوصول: حسب الحجز — التقييم: 4.3/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'شركة اللمسة للنقل', price: 950, description: 'خدمة منزلية — نقل أثاث — الوصول: حسب الحجز — التقييم: 4.5/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'أبو كريم — تنسيق حدائق', price: 300, description: 'خدمة منزلية — حدائق — الوصول: غدًا — التقييم: 4.5/5.', stock: 99 },
+  { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'مشتل الوادي — صيانة حدائق', price: 350, description: 'خدمة منزلية — حدائق — الوصول: اليوم — التقييم: 4.6/5.', stock: 99 },
+];
+
+/** All round-8 products in one list (8 drugs + 10 shop + 5 vehicles +
+ *  4 maintenance + 6 courses + 21 home services = 54). */
+export const ALL_R8_PRODUCTS: R8Product[] = [
+  ...DRUGS_R8,
+  ...SHOP_PRODUCTS_R8,
+  ...VEHICLE_PRODUCTS_R8,
+  ...MAINT_PRODUCTS_R8,
+  ...COURSE_PRODUCTS_R8,
+  ...HOME_SERVICE_PRODUCTS_R8,
+];

@@ -15,9 +15,10 @@ import { DataSource } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import {
   User, Category, Vendor, Product, BookableResource, Courier,
-  SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, ALL_ENTITIES,
+  SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, Job, ALL_ENTITIES,
 } from './entities';
 import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
+import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
 
 export const CATEGORIES_18: [string, string, string][] = [
   ['sports', 'الملاعب والرياضة', 'Sports & Fields'],
@@ -183,6 +184,11 @@ export async function seed(ds: DataSource) {
   const clinic = await vendors.save(vendors.create({
     ownerId: doctorOwner.id, nameAr: 'عيادة د. أحمد — أطفال', categoryId: catBySlug.get('doctors')!.id,
     city: 'ديرب نجم', area: 'حي السلام', status: 'approved',
+    // Fix round 8 — the clinic vendor had no description/hours at all
+    // (the audit fills them from here); hours match its resource
+    // (09:00–17:00). No phone on record — left unset, never invented.
+    description: 'عيادة أطفال — كشف ومتابعة للأطفال وحديثي الولادة.',
+    hours: '9 صباحًا — 5 مساءً',
     paymentDetails: { wallets: { orange: '01223456789' }, instapay: 'dr-ahmed@instapay' },
   }));
   const field = await vendors.save(vendors.create({
@@ -305,23 +311,60 @@ export async function seed(ds: DataSource) {
       workingHours: { from: '10:00', to: '23:00', slotMinutes: 60 },
     }));
   }
-  for (const bizId of ['b-doc1', 'b-doc2']) {
+  // Fix round 8 — doctor fees/hours from the vendors' own stated hours:
+  // b-doc1 (عيادة د. أحمد سامي) fee 200 + 17:00–22:00 (vendor hours
+  // '5 مساءً — 10 مساءً'); b-doc2 (مركز النور الطبي) fee 150 +
+  // 09:00–23:00 (vendor hours '9 صباحًا — 11 مساءً'). The kids clinic
+  // resource above stays 150 / 09:00–17:00 AND is created FIRST, so the
+  // E2E suite's resources[0]-by-type lookup keeps assuming those values.
+  const DOCTOR_FIX: [string, number, string, string][] = [
+    ['b-doc1', 200, '17:00', '22:00'],
+    ['b-doc2', 150, '09:00', '23:00'],
+  ];
+  for (const [bizId, fee, from, to] of DOCTOR_FIX) {
     const v = vendorByBiz.get(bizId)!;
     await resources.save(resources.create({
       vendorId: v.id, categoryId: v.categoryId, type: 'doctor',
-      nameAr: v.nameAr, pricePerUnit: 150,
-      workingHours: { from: '09:00', to: '17:00', slotMinutes: 30 },
+      nameAr: v.nameAr, pricePerUnit: fee,
+      workingHours: { from, to, slotMinutes: 30 },
     }));
   }
-  // Events hall: the occasion books as ONE unit at the 3000 EGP deposit.
+  // Events hall: fix round 8 — the total is 10000, the deposit stays
+  // 3000 (30%). The old seed set pricePerUnit=3000 AND depositAmount=
+  // 3000, i.e. deposit = total, contradicting «يُخصم من إجمالي الحجز».
   const hallVendor = vendorByBiz.get('b-evt1')!;
   await resources.save(resources.create({
     vendorId: hallVendor.id, categoryId: hallVendor.categoryId, type: 'hall',
-    nameAr: 'قاعة ليالينا للأفراح', pricePerUnit: 3000,
+    nameAr: 'قاعة ليالينا للأفراح', pricePerUnit: 10000,
     depositAmount: 3000,
-    depositRefundPolicy: 'عربون حجز القاعة 3000 جنيه — يُخصم من إجمالي الحجز',
+    depositRefundPolicy: 'عربون حجز القاعة 3000 جنيه من إجمالي 10000 جنيه — يُخصم من إجمالي الحجز؛ يُسترد كاملًا عند الإلغاء قبل 7 أيام، ويُسترد 50% عند الإلغاء قبل 3 أيام، ولا يُسترد عند الإلغاء بعد ذلك.',
     workingHours: { from: '08:00', to: '23:00', slotMinutes: 60 },
   }));
+
+  // Round-8 products (frontend arrays ported to real products — drugs,
+  // shop goods, vehicles, car maintenance, courses, home services).
+  // The field-hour products p17/p18 above already cover the field vendor.
+  for (const p of ALL_R8_PRODUCTS) {
+    const v = vendorByBiz.get(p.bizId)!;
+    await products.save(products.create({
+      vendorId: v.id, categoryId: v.categoryId, nameAr: p.nameAr,
+      description: p.description, price: p.price,
+      oldPrice: p.oldPrice ?? null, unit: 'piece',
+      stock: p.stock ?? 0, isAvailable: p.isAvailable ?? true,
+      imageUrl: p.imageUrl,
+    }));
+  }
+
+  // Round-8 jobs (frontend JOBS_SEED as real rows).
+  const jobs = ds.getRepository(Job);
+  for (const j of JOBS_R8) {
+    const v = vendorByBiz.get(j.bizId)!;
+    await jobs.save(jobs.create({
+      vendorId: v.id, title: j.title, companyName: j.companyName,
+      location: j.location, salaryText: j.salaryText,
+      description: j.description, specialization: j.specialization,
+    }));
+  }
 
   // Courier (approved + available)
   const couriers = ds.getRepository(Courier);
