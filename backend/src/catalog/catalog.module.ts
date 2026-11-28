@@ -660,6 +660,9 @@ export class CatalogService {
       const resources = await tx.find(BookableResource, { where: { vendorId: id } });
       const resIds = resources.map((r) => r.id);
       if (resIds.length) await tx.delete(Booking, { resourceId: In(resIds) });
+      // Fix round 8 — service bookings have no resource: delete them by
+      // the booking's own vendorId, or they would orphan on vendor delete.
+      await tx.delete(Booking, { vendorId: id });
       const orders = await tx.find(Order, { where: { vendorId: id } });
       const orderIds = orders.map((o) => o.id);
       if (orderIds.length) {

@@ -1942,6 +1942,71 @@ s, _pay8v = call("GET", "/payments/mine", vendor)
 check("R8 /payments/mine is scoped to the caller (vendor has no paid rows here)",
       s == 200 and isinstance(_pay8v, list) and all(p.get("code") != _bk8p.get("bookingNumber") for p in _pay8v), _pay8v)
 
+# --- R8 service bookings: POST /bookings/service (priced product, no resource) ---
+_R8D3 = (datetime.date.today() + datetime.timedelta(days=_OFF + 12)).isoformat()
+_svc_prod = next((p for p in _prods(_hsv1) if p.get("nameAr") == "محمود السباك"), None)
+s, _svc1 = call("POST", "/bookings/service", r8_token, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash", "notes": "تسريب في الحمام.",
+})
+check("R8 service booking created from product (200, morning 09:00-10:00, prepaid awaiting)",
+      s in (200, 201) and float(_svc1.get("totalPrice")) == 200
+      and _svc1.get("startTime") == "09:00" and _svc1.get("endTime") == "10:00"
+      and _svc1.get("status") == "awaiting_payment_confirmation"
+      and _svc1.get("paymentStatus") == "awaiting_payment_confirmation"
+      and _svc1.get("productName") == "محمود السباك"
+      and _svc1.get("vendorName") == "أبو يوسف — كهرباء وصيانة"
+      and _svc1.get("resourceId") is None and _svc1.get("vendorId") == _hsv1["id"], _svc1)
+s, _b = call("POST", "/bookings/service", r8_token, {
+    "vendorId": _hsv1["id"], "date": _R8D3, "timeSlot": "morning", "paymentMethod": "vodafone_cash",
+})
+check("R8 service booking without productId -> 400", s == 400, _b)
+s, _b = call("POST", "/bookings/service", r8_token, {
+    "vendorId": _hsv1["id"], "productId": p1["id"], "date": _R8D3, "timeSlot": "morning", "paymentMethod": "vodafone_cash",
+})
+check("R8 service booking with another vendor's product -> 400", s == 400, _b)
+s, _b = call("POST", "/bookings/service", r8_token, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3, "timeSlot": "midnight", "paymentMethod": "vodafone_cash",
+})
+check("R8 service booking with bad timeSlot -> 400", s == 400, _b)
+s, _b = call("POST", "/bookings/service", r8_token, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3, "timeSlot": "morning", "paymentMethod": "cash_on_delivery",
+})
+check("R8 service booking COD rejected (prepaid only)", s == 400, _b)
+s, _b = call("POST", "/bookings/service", r8_token, {
+    "vendorId": "00000000-0000-0000-0000-000000000000", "productId": _svc_prod["id"], "date": _R8D3, "timeSlot": "morning", "paymentMethod": "vodafone_cash",
+})
+check("R8 service booking with missing vendor -> 404", s == 404, _b)
+s, _svc2 = call("POST", "/bookings/service", r8_token, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+})
+check("R8 service booking with HH:MM timeSlot (16:30-17:30)",
+      s in (200, 201) and _svc2.get("startTime") == "16:30" and _svc2.get("endTime") == "17:30", _svc2)
+s, _smp = call("POST", f"/bookings/{_svc1['id']}/mark-paid", r8_token)
+check("R8 service booking mark-paid -> paid + paidAt",
+      s in (200, 201) and _smp.get("paymentStatus") == "paid" and _smp.get("paidAt")
+      and _smp.get("productName") == "محمود السباك", _smp)
+s, _scf = call("POST", f"/bookings/{_svc1['id']}/confirm-payment", admin)
+check("R8 service booking vendor confirm (admin) -> confirmed + paid",
+      s in (200, 201) and _scf.get("status") == "confirmed" and _scf.get("paymentStatus") == "paid", _scf)
+s, _sbk = call("GET", "/bookings", r8_token)
+check("R8 service booking visible in the customer's حجوزاتي (GET /bookings)",
+      s == 200 and any(b.get("id") == _svc1["id"] for b in _sbk), len(_sbk) if s == 200 else _sbk)
+hsv_owner = login("01000000011", "vendor123")
+s, _sbkv = call("GET", "/bookings", hsv_owner)
+check("R8 service booking visible in the vendor's bookings list (vendorId path)",
+      s == 200 and any(b.get("id") == _svc1["id"] for b in _sbkv), len(_sbkv) if s == 200 else _sbkv)
+s, _smo = call("GET", "/my-orders", r8_token)
+_smorow = next((b for b in _smo if b.get("id") == _svc1["id"]), None) if s == 200 else None
+check("R8 service booking in /my-orders with vendor name + resourceType service",
+      s == 200 and _smorow and _smorow.get("vendorName") == "أبو يوسف — كهرباء وصيانة"
+      and _smorow.get("resourceType") == "service" and _smorow.get("productName") == "محمود السباك", _smorow)
+s, _spay = call("GET", "/payments/mine", r8_token)
+check("R8 service booking in /payments/mine after mark-paid (200, vodafone_cash)",
+      s == 200 and any(p.get("kind") == "booking" and p.get("code") == _svc1.get("bookingNumber")
+                      and float(p.get("amount")) == 200 for p in _spay), _spay)
+
 # --- D5 regressions: error shape + burst reads ---
 s, _nf = call("GET", "/vendors/00000000-0000-0000-0000-000000000000")
 check("D5 unknown vendor still 404 with a JSON body", s == 404 and "statusCode" in _nf, _nf)
@@ -1954,7 +2019,7 @@ for _i in range(10):
 check("D5 burst of 10 vendor-list reads all return 200 (pool does not stall)", _burst_ok, "")
 
 # --- ROUND 8 cleanup (test fixtures only; seeded demo data untouched) ---
-for _bid in (_bk8.get("id"), _bk8p.get("id")):
+for _bid in (_bk8.get("id"), _bk8p.get("id"), _svc1.get("id"), _svc2.get("id")):
     s, _b = call("DELETE", f"/bookings/{_bid}", admin)
     check("R8 fixture bookings cleaned up", s in (200, 404), _b)
 

@@ -93,6 +93,26 @@ export class CreateBookingDto {
    *  present, price/deposit come from the product, not the resource. */
   @IsOptional() @IsString() productId?: string;
 }
+/** Fix round 8 (service bookings) — a priced service booked directly
+ *  from a vendor's service product (home services, courses, car
+ *  maintenance, events services): no bookable resource exists for these
+ *  in the frontend's local arrays, and createSvcBooking was local-only.
+ *  productId is REQUIRED here (the price comes from the product — a
+ *  service booking without a priced service is meaningless); timeSlot is
+ *  a day-part label or an HH:MM time. */
+export class CreateServiceBookingDto {
+  @IsString() vendorId!: string;
+  @IsString() productId!: string;
+  @IsString() date!: string; // YYYY-MM-DD
+  @IsString() timeSlot!: string; // morning | afternoon | evening | HH:MM
+  @IsString() paymentMethod!: PaymentMethod;
+  @IsOptional() @IsString() notes?: string;
+}
+/** Day-part labels for service bookings (the frontend's createSvcBooking
+ *  offers morning/afternoon/evening slots). HH:MM passes through. */
+export const SERVICE_TIME_SLOTS: Record<string, string> = {
+  morning: '09:00', afternoon: '15:00', evening: '19:00',
+};
 export class CreateResourceDto {
   @IsString() categoryId!: string;
   @IsString() type!: string; // field | table | doctor | hall | lesson
@@ -654,13 +674,15 @@ export class CommerceService {
   }
   private async presentBookings(list: Booking[]) {
     if (!list.length) return [];
-    const ids = [...new Set(list.map((b) => b.resourceId))];
-    const res = await this.resources.find({ where: ids.map((id) => ({ id })) });
+    // Fix round 8 — service bookings have resourceId NULL; filter them
+    // out of the resource batch (a {id: null} lookup is meaningless).
+    const ids = [...new Set(list.map((b) => b.resourceId).filter((x): x is string => !!x))];
+    const res = ids.length ? await this.resources.find({ where: ids.map((id) => ({ id })) }) : [];
     const byId = new Map(res.map((r) => [r.id, r]));
     const pids = [...new Set(list.map((b) => b.productId).filter((x): x is string => !!x))];
     const prods = pids.length ? await this.products.find({ where: pids.map((id) => ({ id })) }) : [];
     const byPid = new Map(prods.map((p) => [p.id, p]));
-    return list.map((b) => this.presentBooking(b, byId.get(b.resourceId) ?? null, b.productId ? byPid.get(b.productId) ?? null : null));
+    return list.map((b) => this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null));
   }
   /** Single-booking presenter (fix round 8): the list path batch-loads
    *  products, but the single reads (get / mark-paid / confirm / cancel)
@@ -668,7 +690,7 @@ export class CommerceService {
    *  WITH a productId read back productName: null. Every single read
    *  goes through here. */
   private async presentBookingLoaded(b: Booking) {
-    const r = await this.resources.findOne({ where: { id: b.resourceId } });
+    const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const product = b.productId ? await this.products.findOne({ where: { id: b.productId } }) : null;
     return this.presentBooking(b, r, product ?? null);
   }
@@ -749,16 +771,83 @@ export class CommerceService {
     }
   }
 
+  /** Fix round 8 (service bookings) — POST /bookings/service. A priced
+   *  service booked directly from a vendor's service product: the
+   *  frontend's createSvcBooking was LOCAL-ONLY (no server endpoint at
+   *  all — confirms went through a ticket to the vendor as a stopgap).
+   *  This is a REAL Booking row (resourceId NULL, vendorId + productId
+   *  set), so the existing prepaid flow applies unchanged: paymentStatus
+   *  starts 'awaiting_payment_confirmation', the customer declares the
+   *  transfer via POST /bookings/:id/mark-paid, the vendor confirms
+   *  receipt via POST /bookings/:id/confirm-payment — and the row is
+   *  visible in the customer's GET /bookings, the vendor's GET /bookings
+   *  (vendorId path), GET /my-orders and GET /payments/mine. One hour
+   *  per service (startTime + 60 min); no slot-conflict check — a
+   *  service vendor takes several jobs a day and the product, not a
+   *  room, is the scarce item. The studio meeting-appointment stays a
+   *  ticket (no priced endpoint); the hall already has its priced
+   *  resource. */
+  async createServiceBooking(user: AuthedUser, dto: CreateServiceBookingDto) {
+    const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (!dto.productId) throw new BadRequestException('productId is required for a service booking');
+    const product = await this.products.findOne({ where: { id: dto.productId } });
+    if (!product || product.vendorId !== vendor.id) {
+      throw new BadRequestException('Product not found for this vendor');
+    }
+    assertSupportedMethod(dto.paymentMethod);
+    if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
+      throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
+      throw new BadRequestException('date is required as YYYY-MM-DD');
+    }
+    const startTime = SERVICE_TIME_SLOTS[dto.timeSlot]
+      ?? (/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.timeSlot) ? dto.timeSlot : null);
+    if (!startTime) {
+      throw new BadRequestException('timeSlot must be morning, afternoon, evening or HH:MM');
+    }
+    const detail = paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
+    if (!detail) throw new BadRequestException('Vendor does not offer this payment method');
+    const endTime = addMinutes(startTime, 60);
+    const created = await this.bookings.save(this.bookings.create({
+      bookingNumber: orderNumber('BK'),
+      userId: user.id, resourceId: null, vendorId: vendor.id,
+      productId: product.id, date: dto.date, startTime, endTime,
+      hoursCount: 1, totalPrice: Number(product.price), depositPaid: 0,
+      status: 'awaiting_payment_confirmation',
+      paymentMethod: dto.paymentMethod,
+      paymentStatus: 'awaiting_payment_confirmation',
+      vendorPaymentDetail: detail,
+      notes: dto.notes,
+    }));
+    return {
+      ...this.presentBooking(created, null, product),
+      unitPrice: Number(product.price),
+      vendorName: vendor.nameAr,
+      timeSlot: dto.timeSlot,
+    };
+  }
+
   async listBookings(user: AuthedUser) {
     if (user.role === 'admin') {
       return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
     }
     if (user.role === 'vendor') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
-      const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
+      const vIds = mine.map((v) => v.id);
+      const res = await this.resources.find({ where: vIds.map((id) => ({ vendorId: id })) });
       const ids = res.map((r) => r.id);
-      return ids.length
-        ? this.presentBookings(await this.bookings.find({ where: ids.map((id) => ({ resourceId: id })), order: { createdAt: 'DESC' } }))
+      // Fix round 8 — service bookings have no resource: the vendor sees
+      // them through the booking's vendorId (his own businesses), not
+      // through a resource id.
+      const where: Record<string, unknown>[] = [
+        ...ids.map((id) => ({ resourceId: id })),
+        ...vIds.map((id) => ({ vendorId: id })),
+      ];
+      return where.length
+        ? this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }))
         : [];
     }
     return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } }));
@@ -779,22 +868,35 @@ export class CommerceService {
       this.bookings.find({ where: { userId: user.id, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
       this.orders.find({ where: { userId: user.id, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
     ]);
-    const resources = bookings.length
-      ? await this.resources.find({ where: [...new Set(bookings.map((b) => b.resourceId))].map((id) => ({ id })) })
+    // Fix round 8 — service bookings have resourceId NULL: filter them
+    // out of the resource batch and resolve their vendor/title from the
+    // booking's own vendorId / product instead.
+    const resIds = [...new Set(bookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+    const resources = resIds.length
+      ? await this.resources.find({ where: resIds.map((id) => ({ id })) })
       : [];
     const resById = new Map(resources.map((r) => [r.id, r]));
-    const vIds = [...new Set([...orders.map((o) => o.vendorId), ...resources.map((r) => r.vendorId)])];
+    const pIds = [...new Set(bookings.map((b) => b.productId).filter((x): x is string => !!x))];
+    const prodRows = pIds.length ? await this.products.find({ where: pIds.map((id) => ({ id })) }) : [];
+    const prodById = new Map(prodRows.map((p) => [p.id, p]));
+    const vIds = [...new Set([
+      ...orders.map((o) => o.vendorId),
+      ...resources.map((r) => r.vendorId),
+      ...bookings.map((b) => b.vendorId).filter((x): x is string => !!x),
+    ])];
     const vendorRows = vIds.length ? await this.vendors.find({ where: vIds.map((id) => ({ id })) }) : [];
     const vById = new Map(vendorRows.map((v) => [v.id, v]));
     const rows: Record<string, unknown>[] = [];
     for (const b of bookings) {
-      const r = resById.get(b.resourceId);
-      const v = r ? vById.get(r.vendorId) : undefined;
+      const r = b.resourceId ? resById.get(b.resourceId) : undefined;
+      const p = b.productId ? prodById.get(b.productId) : undefined;
+      const vId = b.vendorId ?? r?.vendorId ?? null;
+      const v = vId ? vById.get(vId) : undefined;
       rows.push({
         kind: 'booking', id: b.id, code: b.bookingNumber,
-        title: r?.nameAr ?? 'حجز',
+        title: r?.nameAr ?? p?.nameAr ?? 'حجز',
         amount: Number(b.totalPrice), method: b.paymentMethod,
-        vendorId: r?.vendorId ?? null, vendorName: v?.nameAr ?? null,
+        vendorId: vId, vendorName: v?.nameAr ?? null,
         date: (b.paidAt ?? b.updatedAt)?.toISOString?.() ?? b.updatedAt,
         paidAt: b.paidAt ?? null,
       });
@@ -821,16 +923,29 @@ export class CommerceService {
   async getBooking(id: string, user: AuthedUser) {
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Booking not found');
-    const r = await this.resources.findOne({ where: { id: b.resourceId } });
     if (user.role === 'admin' || user.employeeId) return this.presentBookingLoaded(b);
     if (user.role === 'vendor') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
-      if (res.some((x) => x.id === b.resourceId)) return this.presentBookingLoaded(b);
+      // Fix round 8 — a service booking has no resource: the vendor owns
+      // it through the booking's vendorId.
+      if (res.some((x) => x.id === b.resourceId) || mine.some((v) => v.id === b.vendorId)) {
+        return this.presentBookingLoaded(b);
+      }
       throw new ForbiddenException('Not your booking');
     }
     if (b.userId !== user.id) throw new ForbiddenException('Not your booking');
     return this.presentBookingLoaded(b);
+  }
+
+  /** Fix round 8 (service bookings) — the booked vendor of ANY booking:
+   *  the row's vendorId when set (service bookings), else the resource's
+   *  vendor (resource bookings). Null when neither resolves. */
+  private async vendorIdForBooking(b: Booking): Promise<string | null> {
+    if (b.vendorId) return b.vendorId;
+    if (!b.resourceId) return null;
+    const r = await this.resources.findOne({ where: { id: b.resourceId } });
+    return r?.vendorId ?? null;
   }
 
   /** Fix round 7, N8 — the CUSTOMER declares the direct transfer is
@@ -859,7 +974,7 @@ export class CommerceService {
     if (b.userId !== user.id && user.role !== 'admin') {
       throw new ForbiddenException('Only the booking owner can mark it paid');
     }
-    const r = await this.getResource(b.resourceId);
+    const vendorId = await this.vendorIdForBooking(b);
     if (b.paymentStatus === 'paid') return this.presentBookingLoaded(b);
     if (b.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
     if (b.status !== 'awaiting_payment_confirmation') {
@@ -876,7 +991,7 @@ export class CommerceService {
       actorId: user.id, action: 'booking.payment_marked_paid', resourceType: 'booking',
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice), paymentMethod: b.paymentMethod },
     }));
-    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (v) {
       await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
         `أكّد العميل تحويل ${Number(b.totalPrice)} جنيه لحجز ${b.bookingNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
@@ -888,8 +1003,8 @@ export class CommerceService {
   async confirmBookingPayment(bookingId: string, user: AuthedUser) {
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
-    const r = await this.getResource(b.resourceId);
-    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    const vendorId = await this.vendorIdForBooking(b);
+    const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
@@ -915,8 +1030,8 @@ export class CommerceService {
   async cancelBooking(bookingId: string, user: AuthedUser) {
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
-    const r = await this.getResource(b.resourceId);
-    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    const vendorId = await this.vendorIdForBooking(b);
+    const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const allowed = user.role === 'admin' || user.id === b.userId || (v && v.ownerId === user.id);
     if (!allowed) throw new ForbiddenException('Cannot cancel this booking');
     if (b.status === 'cancelled') throw new BadRequestException('Booking already cancelled');
@@ -1188,6 +1303,13 @@ export class BookingsController {
   @RequirePermissions('bookings.create')
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateBookingDto) {
     return this.svc.createBooking(u, dto);
+  }
+  /** Fix round 8 — service booking (priced product, no resource):
+   *  POST /bookings/service {vendorId, productId, date, timeSlot, paymentMethod, notes?}.
+   *  A real Booking row, so mark-paid / confirm-payment / lists apply unchanged. */
+  @RequirePermissions('bookings.create')
+  @Post('service') createService(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateServiceBookingDto) {
+    return this.svc.createServiceBooking(u, dto);
   }
   @RequirePermissions('bookings.view')
   @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listBookings(u); }

@@ -252,7 +252,8 @@ export class AdminService {
     });
     const recentBookings: Array<Record<string, unknown>> = [];
     for (const b of recentBookingsRaw) {
-      const r = await this.resources.findOne({ where: { id: b.resourceId } });
+      // Fix round 8 — service bookings have resourceId NULL.
+      const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
       // Fix round 6, I3 — the directory's recent bookings carried no
       // end time at all (and no duration): same healed endTime +
       // durationMinutes/slotMinutes as every other booking read.
@@ -517,7 +518,8 @@ export class AdminService {
     for (const b of all) {
       if (b.status === 'cancelled') continue;
       total += 1;
-      const r = resById.get(b.resourceId);
+      // Fix round 8 — service bookings have resourceId NULL (no resource).
+      const r = b.resourceId ? resById.get(b.resourceId) : undefined;
       const section = r ? (catName.get(r.categoryId) ?? r.categoryId) : 'unknown';
       bySection[section] = (bySection[section] ?? 0) + 1;
       if (r) byType[r.type] = (byType[r.type] ?? 0) + 1;

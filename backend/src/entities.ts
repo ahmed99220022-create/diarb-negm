@@ -332,7 +332,20 @@ export class Booking {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() bookingNumber!: string;
   @Column() userId!: string;
-  @Column() resourceId!: string;
+  /** Fix round 8 (service bookings) — NULL for service bookings (a
+   *  priced product booked directly from a vendor, with no bookable
+   *  resource: home services, courses, car maintenance). The partial
+   *  UNIQUE index on (resourceId, date, startTime) treats NULLs as
+   *  distinct, so service bookings never false-conflict with each
+   *  other. Every read path must tolerate a null resourceId. */
+  @Column({ type: 'varchar', nullable: true }) resourceId?: string | null;
+  /** Fix round 8 (service bookings) — the booked vendor, set directly
+   *  on service bookings (and derivable from the resource otherwise).
+   *  The vendor's bookings list and the owner hard-delete use it, so a
+   *  service booking is visible to its vendor without a resource. */
+  @Column({ type: 'varchar', nullable: true }) vendorId?: string | null;
+  /** Customer note (service bookings: address / problem description). */
+  @Column({ nullable: true }) notes?: string;
   /** Fix round 8 — optional product driving the price (per-service
    *  home-services pricing): when set, the product must belong to the
    *  resource's vendor and the booking price/deposit come from it. */

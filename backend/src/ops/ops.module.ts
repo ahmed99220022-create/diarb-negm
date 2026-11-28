@@ -20,7 +20,7 @@ import {
   Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
-  EmployeeActivity, Subscription, Notification, AdPayment,
+  EmployeeActivity, Subscription, Notification, AdPayment, Product,
 } from '../entities';
 import type { BadgeStatus, TicketStatus, TicketPriority } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -191,6 +191,7 @@ export class OpsService {
     @InjectRepository(EmployeeActivity) private empActivity: Repository<EmployeeActivity>,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Product) private products: Repository<Product>,
     @InjectDataSource() private ds: DataSource,
   ) {}
 
@@ -399,8 +400,11 @@ export class OpsService {
       if (!b) throw new NotFoundException('Booking not found');
       let mine = b.userId === user.id || user.role === 'admin';
       if (!mine) {
-        const r = await this.resources.findOne({ where: { id: b.resourceId } });
-        mine = !!r && (await this.ownsVendor(user.id, r.vendorId));
+        // Fix round 8 — service bookings have no resource; the vendor is
+        // on the booking row itself.
+        const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+        mine = !!r && (await this.ownsVendor(user.id, r.vendorId))
+          || (!!b.vendorId && (await this.ownsVendor(user.id, b.vendorId)));
       }
       if (!mine) throw new ForbiddenException('Not your booking');
     }
@@ -678,7 +682,7 @@ export class OpsService {
     // presentBooking: startTime + duration), so the ops-center list never
     // renders «—».
     const staleRes = staleBookings.length
-      ? await this.resources.find({ where: [...new Set(staleBookings.map((b) => b.resourceId))].map((id) => ({ id })) })
+      ? await this.resources.find({ where: [...new Set(staleBookings.map((b) => b.resourceId).filter((x): x is string => !!x))].map((id) => ({ id })) })
       : [];
     const staleResById = new Map(staleRes.map((r) => [r.id, r]));
     return {
@@ -689,7 +693,7 @@ export class OpsService {
       bookingsNeedingIntervention: {
         count: staleBookings.length,
         bookings: staleBookings.map((b) => {
-          const r = staleResById.get(b.resourceId);
+          const r = b.resourceId ? staleResById.get(b.resourceId) : undefined;
           const dur = r?.type === 'doctor' ? (r?.workingHours?.slotMinutes ?? 30) : (b.hoursCount || 1) * 60;
           return { id: b.id, bookingNumber: b.bookingNumber, date: b.date, startTime: b.startTime, endTime: b.endTime || (b.startTime ? addMinutes(b.startTime, dur) : null), createdAt: b.createdAt };
         }),
@@ -898,9 +902,20 @@ export class OpsService {
     const orders = await this.orders.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
     const bookings = await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
     const vendorNames = new Map<string, string>();
-    const resources = bookings.length ? await this.resources.find({ where: bookings.map((b) => ({ id: b.resourceId })) }) : [];
+    // Fix round 8 — service bookings have resourceId NULL: filter them
+    // out of the resource batch and resolve vendor/title from the
+    // booking's own vendorId / product instead.
+    const resIds = [...new Set(bookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+    const resources = resIds.length ? await this.resources.find({ where: resIds.map((id) => ({ id })) }) : [];
     const resVendorIds = [...new Set(resources.map((r) => r.vendorId))];
-    const allVendorIds = [...new Set([...orders.map((o) => o.vendorId), ...resVendorIds])];
+    const pIds = [...new Set(bookings.map((b) => b.productId).filter((x): x is string => !!x))];
+    const prodRows = pIds.length ? await this.products.find({ where: pIds.map((id) => ({ id })) }) : [];
+    const prodById = new Map(prodRows.map((p) => [p.id, p]));
+    const allVendorIds = [...new Set([
+      ...orders.map((o) => o.vendorId),
+      ...resVendorIds,
+      ...bookings.map((b) => b.vendorId).filter((x): x is string => !!x),
+    ])];
     if (allVendorIds.length) {
       const vs = await this.vendors.find({ where: allVendorIds.map((id) => ({ id })) });
       vs.forEach((v) => vendorNames.set(v.id, v.nameAr));
@@ -921,7 +936,9 @@ export class OpsService {
       });
     }
     for (const b of bookings) {
-      const r = resById.get(b.resourceId);
+      const r = b.resourceId ? resById.get(b.resourceId) : undefined;
+      const p = b.productId ? prodById.get(b.productId) : undefined;
+      const vendorId = b.vendorId ?? r?.vendorId ?? null;
       // Fix round 6, I3 — same end-time fields as GET /bookings
       // (durationMinutes/slotMinutes/startHour/endHour + healed endTime),
       // so the unified list never renders «—»/NaN for a booking whose
@@ -931,8 +948,10 @@ export class OpsService {
       const endTime = b.endTime || (b.startTime ? addMinutes(b.startTime, durationMinutes) : null);
       items.push({
         kind: 'booking', id: b.id, number: b.bookingNumber, status: b.status,
-        vendorId: r?.vendorId ?? null, vendorName: r ? (vendorNames.get(r.vendorId) ?? null) : null,
-        resourceName: r?.nameAr ?? null, resourceType: r?.type ?? null,
+        vendorId, vendorName: vendorId ? (vendorNames.get(vendorId) ?? null) : null,
+        resourceName: r?.nameAr ?? p?.nameAr ?? null,
+        resourceType: r?.type ?? (b.vendorId ? 'service' : null),
+        productId: b.productId ?? null, productName: p?.nameAr ?? null,
         amount: Number(b.totalPrice), deliveryFee: 0,
         paymentMethod: b.paymentMethod, paymentStatus: b.paymentStatus,
         date: b.date, startTime: b.startTime, endTime,
@@ -1349,7 +1368,7 @@ export class OpsAdminController {
     Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
     VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
-    EmployeeActivity, Subscription, Notification, AdPayment,
+    EmployeeActivity, Subscription, Notification, AdPayment, Product,
   ])],
   providers: [OpsService],
   controllers: [
