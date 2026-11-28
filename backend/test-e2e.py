@@ -90,12 +90,17 @@ check("order shows ONLY vodafone detail", detail.get("value") == "01001234567" a
 check("order total = 2x120 + fee 15 (city rate)", float(order.get("total")) == 255, order.get("total"))
 oid = order["id"]
 
-# --- Fawry / card NOT active ---
+# --- unsupported payment methods (no gateway, no other method) ---
 s, b = call("POST", "/orders", customer, {
     "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
     "paymentMethod": "fawry",
 })
-check("fawry order rejected 400 GATEWAY_NOT_ACTIVE", s == 400 and "PAYMENT_GATEWAY_NOT_ACTIVE" in json.dumps(b), b)
+check("fawry order rejected 400 UNSUPPORTED_PAYMENT_METHOD", s == 400 and "UNSUPPORTED_PAYMENT_METHOD" in json.dumps(b), b)
+s, b = call("POST", "/orders", customer, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+    "paymentMethod": "visa",
+})
+check("visa order rejected 400 UNSUPPORTED_PAYMENT_METHOD", s == 400 and "UNSUPPORTED_PAYMENT_METHOD" in json.dumps(b), b)
 
 # --- vendor confirms receipt -> confirmed + delivery task in pool ---
 s, b = call("POST", f"/orders/{oid}/confirm-payment", vendor)
@@ -516,6 +521,159 @@ s, elog2 = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "pa
 check("employee logs in with new password, flag cleared", s in (200, 201) and elog2.get("token") and elog2.get("mustChangePassword") is False, elog2)
 s, b = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": temp2})
 check("old temp password rejected after change", s == 401, b)
+
+# ===== FIX BATCH 2026-11-28 (D2 / D3 / D-ADS / D-ADDR / D-AVAIL / D1 / D-GPS + minors) =====
+# D2 — session binds employee / vendor / courier records
+s, me_emp = call("GET", "/auth/me", elog2["token"])
+check("D2 employee login session carries employee record", s == 200 and (me_emp.get("employee") or {}).get("id") == emp2_id and (me_emp.get("employee") or {}).get("jobTitle") == "كاشير", me_emp.get("employee"))
+s, p_emp = call("GET", "/auth/permissions", elog2["token"])
+check("D2 employee permissions carry employee binding", s == 200 and (p_emp.get("employee") or {}).get("id") == emp2_id, p_emp.get("employee"))
+s, me_v = call("GET", "/auth/me", customer)
+check("D2 merchant session carries vendorId (own business only)", s == 200 and me_v.get("vendorId") in (me_v.get("vendorIds") or []) and jv_id in (me_v.get("vendorIds") or []), (me_v.get("vendorId"), me_v.get("vendorIds")))
+s, me_c = call("GET", "/auth/me", courier)
+check("D2 courier session carries courier status", s == 200 and (me_c.get("courier") or {}).get("status") == "approved", me_c.get("courier"))
+
+# D1 — approved subscription amount is the single source of truth
+s, vj = call("GET", f"/vendors/{jv_id}")
+check("D1 vendor object carries approved subscriptionAmount 500 (not category default)", s == 200 and float(vj.get("subscriptionAmount")) == 500 and float(vj.get("commissionPercent")) == 10, (vj.get("subscriptionAmount"), vj.get("commissionPercent")))
+s, vs = call("GET", f"/subscriptions/vendor/{jv_id}", admin)
+check("D1 vendor subscription carries amountMonthly 500", s == 200 and float(vs.get("amountMonthly")) == 500, vs)
+
+# D-ADDR — saved addresses persist server-side (GET after the run's earlier POST)
+s, addrs = call("GET", "/addresses", customer)
+check("D-ADDR saved address persists across reads", s == 200 and any(a["id"] == addr["id"] and a.get("isDefault") is True for a in addrs), f"count={len(addrs)}")
+s, a2 = call("POST", "/addresses", customer, {"label": "العمل", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع آخر 5", "phone": "01000000003"})
+check("D-ADDR second address created", s in (200, 201) and a2.get("label") == "العمل", a2)
+s, b = call("DELETE", f"/addresses/{a2['id']}", customer)
+check("D-ADDR address delete works", s == 200 and b.get("deleted") is True, b)
+
+# D-ADS — approved FREE ad is visible publicly (no dates, and with dates)
+s, free_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مجاني — اختبار", "price": 0})
+check("D-ADS free ad created pending (price 0, no payment)", s in (200, 201) and free_ad.get("status") == "pending", free_ad)
+free_id = free_ad["id"]
+s, b = call("POST", f"/ads/{free_id}/review", admin, {"status": "approved"})
+check("D-ADS owner approves free ad", s in (200, 201) and b.get("status") == "approved", b)
+s, active = call("GET", "/ads/active")
+check("D-ADS approved FREE ad served publicly", s == 200 and any(a["id"] == free_id and a.get("isFree") is True for a in active), f"active={len(active)}")
+import datetime as _dt
+_today = _dt.date.today().isoformat()
+_next = (_dt.date.today() + _dt.timedelta(days=7)).isoformat()
+s, dated_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مجاني بتواريخ — اختبار", "price": 0, "startsAt": _today, "endsAt": _next})
+check("D-ADS dated free ad created", s in (200, 201) and dated_ad.get("status") == "pending", dated_ad)
+s, b = call("POST", f"/ads/{dated_ad['id']}/review", admin, {"status": "approved"})
+check("D-ADS dated free ad approved", s in (200, 201) and b.get("status") == "approved", b)
+s, active = call("GET", "/ads/active")
+check("D-ADS approved dated free ad served (date-window safe)", s == 200 and any(a["id"] == dated_ad["id"] for a in active), f"active={len(active)}")
+
+# D8d — booking duration + field day/night price
+s, dav = call("GET", f"/resources/{doc_res['id']}/availability?date={DOC_DATE}")
+check("D8d doctor availability exposes slotMinutes 30", s == 200 and dav.get("slotMinutes") == 30, dav.get("slotMinutes"))
+check("D8d doctor booking records 30 min (10:00-10:30)", dbk.get("durationMinutes") == 30 and dbk.get("endTime") == "10:30", (dbk.get("durationMinutes"), dbk.get("endTime")))
+s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE}")
+check("D8d field availability exposes day/night prices", s == 200 and float(fav.get("dayPricePerUnit")) == 150 and float(fav.get("nightPricePerUnit")) == 200 and fav.get("nightFromHour") == 18, fav)
+s, day_bk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "15:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("D8d daytime field booking charges day price 150 (not 200)", s in (200, 201) and float(day_bk.get("totalPrice")) == 150 and day_bk.get("durationMinutes") == 60, day_bk)
+
+# D8a — audit entries carry the actor's name
+s, audit2 = call("GET", "/admin/audit-log", admin)
+named = [a for a in audit2 if a.get("actorId") == admin_id and a.get("actorName")]
+check("D8a audit entries include actorName", s == 200 and len(named) >= 1, f"named={len(named)} total={len(audit2)}")
+
+# D8b — owner resets ANY user's password (mail user: fresh every run, safe)
+s, mail_me = call("GET", "/auth/me", mail_token)
+mail_uid = mail_me["id"]
+s, rp = call("POST", f"/admin/users/{mail_uid}/reset-password", admin)
+check("D8b owner resets a customer's password, temp returned once", s in (200, 201) and (rp.get("tempPassword") or "").startswith("Diarb-Temp-"), rp)
+s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": rp["tempPassword"]})
+check("D8b temp password logs the user in", s in (200, 201) and b.get("token") and b.get("mustChangePassword") is True, f"got {s}")
+expect403("D8b customer cannot reset another user's password", "POST", f"/admin/users/{mail_uid}/reset-password", customer)
+
+# D8c — cash in both directions
+# (cash order needs a product on the test vendor — create one first)
+s, jvp = call("POST", f"/vendors/{jv_id}/products", customer, {"nameAr": "منتج نقدي", "categoryId": cats[1]["id"], "price": 60, "stock": 10})
+check("D8c test product on vendor", s in (200, 201) and jvp.get("id"), jvp)
+s, cash_order = call("POST", "/orders", customer, {
+    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+    "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
+})
+check("D8c customer->merchant cash order created (COD)", s in (200, 201) and cash_order.get("paymentStatus") == "pending_cod", cash_order.get("paymentStatus"))
+s, b = call("PATCH", f"/orders/{cash_order['id']}/status", customer, {"status": "confirmed"})
+check("D8c vendor confirms cash order -> delivery task created", s == 200 and b.get("status") == "confirmed", b.get("status"))
+s, comm = call("POST", f"/subscriptions/vendor/{jv_id}/commission-cash-paid", admin, {"amount": 50, "method": "cash"})
+check("D8c merchant->owner commission cash recorded", s in (200, 201) and float(comm.get("amount")) == 50 and comm.get("method") == "cash", comm)
+
+# D3 — suspend is fully reversible for ordering (test vendor jv)
+s, b = call("POST", f"/subscriptions/vendor/{jv_id}/suspend", admin)
+check("D3 owner suspends vendor", s in (200, 201) and b.get("status") == "suspended", b.get("status"))
+s, blocked = call("POST", "/orders", customer, {
+    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+    "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
+})
+check("D3 ordering blocked while suspended", s == 400, blocked)
+s, vs2 = call("GET", f"/subscriptions/vendor/{jv_id}", admin)
+s, b = call("POST", f"/subscriptions/{vs2['id']}/mark-cash-paid", admin)
+check("D3 mark-cash-paid on suspended subscription", s in (200, 201) and b.get("status") == "active", b.get("status"))
+s, ok_order = call("POST", "/orders", customer, {
+    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+    "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
+})
+check("D3 ordering works again after cash-paid (vendor re-activated)", s in (200, 201) and ok_order.get("status") == "new", ok_order.get("status"))
+s, b = call("POST", f"/subscriptions/vendor/{jv_id}/suspend", admin)
+check("D3 suspend again for reactivate-path check", s in (200, 201) and b.get("status") == "suspended", b.get("status"))
+s, b = call("POST", f"/subscriptions/vendor/{jv_id}/reactivate", admin)
+check("D3 reactivate endpoint clears suspension", s in (200, 201) and b.get("vendor", {}).get("status") == "approved", b)
+s, ok2 = call("POST", "/orders", customer, {
+    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+    "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
+})
+check("D3 ordering works again after reactivate", s in (200, 201), ok2.get("status"))
+
+# D-GPS — courier live location
+s, loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+check("D-GPS courier posts live location", s in (200, 201) and float(loc.get("lat")) == 30.7515 and loc.get("lastLocationAt"), loc)
+s, free = call("GET", "/deliveries/available-couriers", vendor)
+check("D-GPS available-couriers list carries lat/lng", s == 200 and any(float(c.get("lat") or 0) == 30.7515 for c in free), f"free={len(free)}")
+s, b = call("POST", "/couriers/me/location", courier, {"lat": 100, "lng": 31.4})
+check("D-GPS invalid latitude rejected", s == 400, b)
+
+# D-AVAIL — one availability truth across lists + order-path completion
+s, team = call("GET", "/couriers", admin)
+seed_courier = next((c for c in team if c.get("status") == "approved"), None)
+check("D-AVAIL team list shows courier available after deliveries", s == 200 and seed_courier is not None and seed_courier.get("availability") == "available", (seed_courier or {}).get("availability"))
+s, free = call("GET", "/deliveries/available-couriers", vendor)
+check("D-AVAIL vendor free-courier list includes the same courier", s == 200 and any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
+# order-path completion: vendor marks the order delivered -> courier freed
+s, o6 = call("POST", "/orders", customer, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+    "addressId": addr["id"], "deliveryType": "delivery",
+    "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+})
+assert s in (200, 201), f"o6 -> {s} {o6}"
+s, b = call("POST", f"/orders/{o6['id']}/confirm-payment", vendor)
+assert s in (200, 201), f"confirm o6 -> {s} {b}"
+s, pool = call("GET", "/deliveries/pool", courier)
+d6 = next(d for d in pool if d["orderId"] == o6["id"])
+s, b = call("POST", f"/deliveries/{d6['id']}/accept", courier)
+assert s in (200, 201), f"accept d6 -> {s} {b}"
+s, free = call("GET", "/deliveries/available-couriers", vendor)
+check("D-AVAIL courier busy (not in free list) while on a delivery", s == 200 and not any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
+s, b = call("PATCH", f"/orders/{o6['id']}/status", vendor, {"status": "delivered"})
+check("D-AVAIL vendor marks order delivered", s == 200 and b.get("status") == "delivered", b.get("status"))
+s, free = call("GET", "/deliveries/available-couriers", vendor)
+check("D-AVAIL courier free again after order-path completion", s == 200 and any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
+s, team = call("GET", "/couriers", admin)
+seed_courier2 = next((c for c in team if c.get("id") == (seed_courier or {}).get("id")), None)
+check("D-AVAIL team list agrees courier is available", s == 200 and (seed_courier2 or {}).get("availability") == "available", (seed_courier2 or {}).get("availability"))
+# manual off-duty is respected, not healed
+s, b = call("PATCH", "/couriers/me/availability", courier, {"availability": "busy"})
+check("D-AVAIL courier toggles himself busy (off duty)", s == 200 and b.get("availability") == "busy", b.get("availability"))
+s, free = call("GET", "/deliveries/available-couriers", vendor)
+check("D-AVAIL manual busy stays out of free list", s == 200 and not any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
+s, b = call("PATCH", "/couriers/me/availability", courier, {"availability": "available"})
+check("D-AVAIL courier toggles back available", s == 200 and b.get("availability") == "available", b.get("availability"))
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

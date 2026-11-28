@@ -277,7 +277,8 @@ export async function seed(ds: DataSource) {
   const resources = ds.getRepository(BookableResource);
   await resources.save(resources.create({
     vendorId: field.id, categoryId: field.categoryId, type: 'field',
-    nameAr: 'ملعب النجوم الخماسي', pricePerUnit: 200,
+    nameAr: 'ملعب النجوم الخماسي', pricePerUnit: 150,
+    nightPricePerUnit: 200, nightFromHour: 18,
     workingHours: { from: '08:00', to: '23:00', slotMinutes: 60 },
   }));
   await resources.save(resources.create({
@@ -350,7 +351,7 @@ export async function seed(ds: DataSource) {
   const cfg = ds.getRepository(AppConfig);
   await cfg.save(cfg.create({ key: 'default_delivery_fee', value: { fee: 15 }, description: 'Default delivery fee when place has no fixed fee (city rate)' }));
   await cfg.save(cfg.create({ key: 'table_deposit', value: { amount: 50 }, description: 'Default restaurant table deposit (EGP)' }));
-  await cfg.save(cfg.create({ key: 'fawry', value: { active: false, note: 'Fawry merchant account not activated yet — see README' }, description: 'Fawry integration status' }));
+  await cfg.save(cfg.create({ key: 'payment_methods', value: { methods: ['cash', 'wallet', 'instapay', 'bank_transfer'], note: 'The four real payment methods, both directions (customer->merchant and merchant->owner): cash, wallet, InstaPay, bank account. No gateway, no other method.' }, description: 'Payment methods (owner setting)' }));
   // Points & rewards (Ahmed 2026-11-25 20:16): HIDDEN entirely — no loyalty
   // endpoints exist in this API at all. Owner-only flag; Ahmed can later
   // choose whom to show it to and what rewards exist.

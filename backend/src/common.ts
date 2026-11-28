@@ -14,7 +14,13 @@ import type { Role } from './entities';
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
 
-export interface JwtPayload { sub: string; phone: string | null; role: Role }
+export interface JwtPayload {
+  sub: string; phone: string | null; role: Role;
+  /** Session binding claims (D2, 2026-11-28) — the employee record and the
+   *  primary owned vendor, so a token issued at login already carries
+   *  them; /auth/me re-resolves them live from the DB (source of truth). */
+  employeeId?: string | null; vendorId?: string | null;
+}
 export interface AuthedUser extends JwtPayload { id: string }
 
 export const CurrentUser = createParamDecorator(

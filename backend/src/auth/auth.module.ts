@@ -14,13 +14,30 @@ import { JwtModule, JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { IsString, IsOptional, IsIn, MinLength, IsEmail, IsBoolean } from 'class-validator';
-import { User, OtpCode, Employee } from '../entities';
+import { User, OtpCode, Employee, Vendor, Courier } from '../entities';
 import type { Role } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions } from '../rbac';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+
+/** Session binding resolved from the DB (D2 fix, 2026-11-28): a login used
+ *  to return ONLY users.role ('customer' for every employee, vendor and
+ *  courier), so the frontend could never tell an employee from a plain
+ *  customer and showed every owner tab to staff. The session now joins
+ *  the linked records — employee, owned vendor(s), courier — so the
+ *  frontend can hide every owner-only tab/section from employees and
+ *  scope merchants to their own business. */
+export interface SessionBinding {
+  employee: {
+    id: string; jobTitle: string; departmentId: string | null;
+    accountStatus: string; hireDate: string | null;
+  } | null;
+  vendorId: string | null;
+  vendorIds: string[];
+  courier: { id: string; status: string; availability: string } | null;
+}
 
 export class RegisterDto {
   @IsString() phone!: string;
@@ -72,17 +89,50 @@ export class AuthService {
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(OtpCode) private otps: Repository<OtpCode>,
     @InjectRepository(Employee) private employees: Repository<Employee>,
+    @InjectRepository(Vendor) private vendors: Repository<Vendor>,
+    @InjectRepository(Courier) private couriers: Repository<Courier>,
     private jwt: JwtService,
   ) {}
 
-  private token(u: User) {
-    return this.jwt.sign({ sub: u.id, phone: u.phone ?? null, role: u.role });
+  /** Resolve the session binding for a user: employee record, owned
+   *  vendors, courier record. A user with no linked records gets nulls
+   *  (plain customer). */
+  async sessionBinding(userId: string): Promise<SessionBinding> {
+    const [emp, mine, cour] = await Promise.all([
+      this.employees.findOne({ where: { userId } }),
+      this.vendors.find({ where: { ownerId: userId } }),
+      this.couriers.findOne({ where: { userId } }),
+    ]);
+    const approved = mine.filter((v) => v.status === 'approved');
+    const primary = approved[0] ?? mine[0] ?? null;
+    return {
+      employee: emp ? {
+        id: emp.id, jobTitle: emp.jobTitle,
+        departmentId: emp.departmentId ?? null,
+        accountStatus: emp.accountStatus, hireDate: emp.hireDate ?? null,
+      } : null,
+      vendorId: primary ? primary.id : null,
+      vendorIds: mine.map((v) => v.id),
+      courier: cour ? {
+        id: cour.id, status: cour.status, availability: cour.availability,
+      } : null,
+    };
   }
-  private authPayload(u: User) {
+
+  private async token(u: User) {
+    const b = await this.sessionBinding(u.id);
+    return this.jwt.sign({
+      sub: u.id, phone: u.phone ?? null, role: u.role,
+      employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
+    });
+  }
+  private async authPayload(u: User) {
+    const b = await this.sessionBinding(u.id);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
-      fullName: u.fullName, role: u.role, token: this.token(u),
+      fullName: u.fullName, role: u.role, token: await this.token(u),
       mustChangePassword: u.mustChangePassword ?? false,
+      ...b,
     };
   }
   private makeCode() { return String(Math.floor(100000 + Math.random() * 900000)); }
@@ -98,7 +148,7 @@ export class AuthService {
       city: dto.city,
     });
     await this.users.save(u);
-    return { id: u.id, phone: u.phone, fullName: u.fullName, role: u.role, token: this.token(u) };
+    return { id: u.id, phone: u.phone, fullName: u.fullName, role: u.role, token: await this.token(u), ...(await this.sessionBinding(u.id)) };
   }
 
   async login(dto: LoginDto) {
@@ -203,11 +253,13 @@ export class AuthService {
   async me(userId: string) {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('User not found');
+    const b = await this.sessionBinding(userId);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role, status: u.status,
       emailVerified: u.emailVerified ?? false,
       mustChangePassword: u.mustChangePassword ?? false,
+      ...b,
     };
   }
 
@@ -221,7 +273,8 @@ export class AuthService {
       throw new UnauthorizedException('Invalid employee or password');
     }
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
-    return { ...this.authPayload(u), employeeId: e.id, jobTitle: e.jobTitle };
+    const payload = await this.authPayload(u);
+    return { ...payload, employeeId: e.id, jobTitle: e.jobTitle };
   }
 
   /** Public name list for the «دخول الموظف» select — names only, no
@@ -336,13 +389,17 @@ export class AuthController {
   @Get('permissions')
   async permissions(@CurrentUser() u: AuthedUser) {
     const eff = await effectivePermissions(this.ds, u);
-    return { role: u.role, permissions: eff.permissions, scopeVendorId: eff.scopeVendorId };
+    const b = await this.svc.sessionBinding(u.id);
+    return {
+      role: u.role, permissions: eff.permissions, scopeVendorId: eff.scopeVendorId,
+      ...b,
+    };
   }
 }
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OtpCode, Employee]),
+    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier]),
     JwtModule.register({
       global: true,
       secret: process.env.JWT_SECRET ?? 'diarb-negm-dev-secret-change-me',

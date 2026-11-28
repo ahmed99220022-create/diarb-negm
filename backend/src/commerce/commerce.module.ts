@@ -3,6 +3,10 @@
 // - Direct payment: customer transfers to the VENDOR's own details; the
 //   vendor confirms receipt in his panel -> order becomes confirmed.
 //   The order response carries ONLY the chosen method's detail.
+// - Payment methods are exactly four, in BOTH directions (customer ->
+//   merchant and merchant -> Ahmed): cash, wallet (Vodafone/Etisalat/
+//   Orange Cash), InstaPay, bank account. There is NO gateway and NO
+//   other method — a paymentMethod outside this set is rejected with 400.
 // - Prepaid only: field/doctor bookings (and pharmacy orders) cannot be
 //   confirmed before payment. COD is allowed only for product orders
 //   (restaurants/shops) where it fits real local practice.
@@ -10,8 +14,6 @@
 //   UNIQUE index on bookings (see entities.ts).
 // - No admin review for paid product orders: a paid order goes straight
 //   to the vendor and into the courier pool.
-// - Fawry / Visa / Mastercard: NOT active yet (no merchant account) —
-//   creating an order with them returns 400 PAYMENT_GATEWAY_NOT_ACTIVE.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
@@ -33,11 +35,23 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { AppConfig } from '../entities';
+import { PeopleModule, PeopleService } from '../people/people.module';
 
-const GATEWAY_NOT_ACTIVE = {
-  error: 'PAYMENT_GATEWAY_NOT_ACTIVE',
-  message: 'Fawry / card payments are not activated yet (merchant account + API keys pending). Use a direct vendor method (wallet / InstaPay / bank transfer) or cash on delivery where allowed.',
+/** The four real payment methods (cash, wallet, InstaPay, bank account).
+ *  Anything else (card, gateway, or any other string) is rejected. */
+export const SUPPORTED_PAYMENT_METHODS: PaymentMethod[] = [
+  ...DIRECT_PAYMENT_METHODS, 'cash_on_delivery', 'cash_on_site',
+];
+const UNSUPPORTED_METHOD = {
+  error: 'UNSUPPORTED_PAYMENT_METHOD',
+  message: 'Payment methods are exactly: cash, wallet (Vodafone / Etisalat / Orange Cash), InstaPay, bank account. Card and gateway payments are not offered.',
 };
+
+function assertSupportedMethod(method: PaymentMethod) {
+  if (!SUPPORTED_PAYMENT_METHODS.includes(method)) {
+    throw new BadRequestException(UNSUPPORTED_METHOD);
+  }
+}
 
 function orderNumber(prefix: string) {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
@@ -73,6 +87,8 @@ export class CreateResourceDto {
   @IsString() type!: string; // field | table | doctor | hall | lesson
   @IsString() nameAr!: string;
   @IsNumber() pricePerUnit!: number;
+  @IsOptional() @IsNumber() nightPricePerUnit?: number;
+  @IsOptional() @IsNumber() nightFromHour?: number;
   @IsOptional() @IsNumber() depositAmount?: number;
   @IsOptional() @IsString() depositRefundPolicy?: string;
   @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
@@ -97,6 +113,8 @@ export class CommerceService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectDataSource() private ds: DataSource,
+    // Single availability truth lives in PeopleService (D5).
+    private people: PeopleService,
   ) {}
 
   /** Attach order/vendor/courier display fields to a delivery — the pool,
@@ -126,6 +144,29 @@ export class CommerceService {
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
   }
 
+  /** D5 — free a courier when he has no other active delivery (used by
+   *  every path that finishes a delivery: courier marks delivered, the
+   *  vendor marks the order delivered, the order is cancelled). The
+   *  stored flag used to stay 'busy' when a delivery ended through the
+   *  ORDER path, because only the courier's own status endpoint cleared
+   *  it. */
+  private async freeCourierIfIdle(courierId: string) {
+    const c = await this.couriers.findOne({ where: { id: courierId } });
+    if (!c) return;
+    const stillActive = await this.deliveries.findOne({
+      where: [
+        { courierId, status: 'accepted' },
+        { courierId, status: 'picked_up' },
+        { courierId, status: 'on_way' },
+      ],
+    });
+    if (!stillActive && c.availability !== 'available') {
+      c.availability = 'available';
+      c.availabilitySource = 'delivery';
+      await this.couriers.save(c);
+    }
+  }
+
   private async deliveryFeeFor(place?: string): Promise<number> {
     if (place) {
       const f = await this.fees.findOne({ where: { placeName: place, isActive: true } });
@@ -140,9 +181,7 @@ export class CommerceService {
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
-    if (dto.paymentMethod === 'fawry' || dto.paymentMethod === 'visa' || dto.paymentMethod === 'mastercard') {
-      throw new BadRequestException(GATEWAY_NOT_ACTIVE);
-    }
+    assertSupportedMethod(dto.paymentMethod);
     const isDirect = DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
     const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails) : null;
     if (isDirect && !detail) {
@@ -284,6 +323,19 @@ export class CommerceService {
     o.status = status as Order['status'];
     await this.orders.save(o);
     await this.orders.manager.save(OrderStatusHistory, { orderId: o.id, status, changedBy: user.id });
+    // D5: the vendor marking the order delivered also completes the
+    // delivery task and frees the courier — this path used to leave the
+    // courier 'busy' forever (only the courier's own status endpoint
+    // cleared the flag).
+    if (status === 'delivered') {
+      const d = await this.deliveries.findOne({ where: { orderId: o.id } });
+      if (d && d.status !== 'delivered' && d.status !== 'cancelled') {
+        d.status = 'delivered';
+        d.deliveredAt = new Date();
+        await this.deliveries.save(d);
+      }
+      if (d?.courierId) await this.freeCourierIfIdle(d.courierId);
+    }
     // COD orders have no payment-confirmation step, so no delivery exists
     // yet: the vendor accepting the order (confirmed/preparing) is what
     // puts it into the courier pool — exactly once, never duplicated.
@@ -311,6 +363,17 @@ export class CommerceService {
     o.cancelReason = reason ?? undefined;
     o.cancelledAt = new Date();
     await this.orders.save(o);
+    // D5: cancelling frees the courier and returns the delivery to the
+    // pool (cancelled) — a cancelled order used to leave the courier
+    // 'busy' with a dangling active delivery.
+    const d = await this.deliveries.findOne({ where: { orderId: o.id } });
+    if (d && ['pending', 'accepted', 'picked_up', 'on_way'].includes(d.status)) {
+      const courierId = d.courierId;
+      d.status = 'cancelled';
+      d.courierId = null;
+      await this.deliveries.save(d);
+      if (courierId) await this.freeCourierIfIdle(courierId);
+    }
     await this.orders.manager.save(OrderStatusHistory, {
       orderId: o.id, status: 'cancelled', changedBy: user.id, note: reason ?? 'Order cancelled',
     });
@@ -379,6 +442,23 @@ export class CommerceService {
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
     return this.resources.save(this.resources.create({ ...dto, vendorId }));
   }
+  /** Owner (or the vendor himself) updates a resource — price, day/night
+   *  rates, hours, active flag. This is how a wrong live price (e.g. the
+   *  field's 200 vs the 150 daytime product) is corrected without a
+   *  re-seed: the resource price is the single source of truth for the
+   *  booking charge. */
+  async updateResource(id: string, user: AuthedUser, dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null }) {
+    const r = await this.resources.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Resource not found');
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) throw new ForbiddenException('Not your resource');
+    if (dto.pricePerUnit !== undefined && dto.pricePerUnit < 0) throw new BadRequestException('Price must be >= 0');
+    if (dto.nightPricePerUnit !== undefined && dto.nightPricePerUnit !== null && dto.nightPricePerUnit < 0) {
+      throw new BadRequestException('Night price must be >= 0');
+    }
+    Object.assign(r, dto);
+    return this.resources.save(r);
+  }
   listResources(vendorId?: string, type?: string) {
     return this.resources.find({ where: { ...(vendorId ? { vendorId } : {}), ...(type ? { type } : {}) } });
   }
@@ -387,6 +467,11 @@ export class CommerceService {
     if (!r) throw new NotFoundException('Resource not found');
     return r;
   }
+  /** Public slot info — the slot length is the resource's canonical
+   *  slotMinutes (doctor: 30 min — a booking for a slot labelled by the
+   *  hour must still record exactly slotMinutes, and the frontend must
+   *  render slots of this length; D8d). Field day/night prices are
+   *  exposed here too so the listing and the booking charge agree. */
   async availability(resourceId: string, date: string) {
     const r = await this.getResource(resourceId);
     const booked = await this.bookings.find({
@@ -394,17 +479,32 @@ export class CommerceService {
     });
     return {
       resourceId, date, workingHours: r.workingHours ?? null,
+      slotMinutes: r.workingHours?.slotMinutes ?? 60,
       pricePerUnit: Number(r.pricePerUnit), depositAmount: Number(r.depositAmount),
+      dayPricePerUnit: Number(r.pricePerUnit),
+      nightPricePerUnit: r.nightPricePerUnit != null ? Number(r.nightPricePerUnit) : null,
+      nightFromHour: r.nightFromHour ?? 18,
       bookedStartTimes: booked.map((b) => b.startTime),
     };
+  }
+
+  /** Price for one booking unit. Field resources have a day rate
+   *  (pricePerUnit) and an optional night rate (nightPricePerUnit from
+   *  nightFromHour, default 18:00) — the single source of truth for the
+   *  booking charge, matching the matching products' day/night prices
+   *  (field: 150 day / 200 night). Doctor/table/hall use pricePerUnit. */
+  private unitPriceFor(r: BookableResource, startTime: string): number {
+    if (r.type === 'field' && r.nightPricePerUnit != null) {
+      const hour = Number(String(startTime).split(':')[0]);
+      if (hour >= (r.nightFromHour ?? 18)) return Number(r.nightPricePerUnit);
+    }
+    return Number(r.pricePerUnit);
   }
 
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
     const r = await this.getResource(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('Resource is not active');
-    if (dto.paymentMethod === 'fawry' || dto.paymentMethod === 'visa' || dto.paymentMethod === 'mastercard') {
-      throw new BadRequestException(GATEWAY_NOT_ACTIVE);
-    }
+    assertSupportedMethod(dto.paymentMethod);
     if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
       throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
     }
@@ -422,12 +522,13 @@ export class CommerceService {
         throw new BadRequestException(`Outside working hours ${r.workingHours.from}–${r.workingHours.to}`);
       }
     }
+    const unitPrice = this.unitPriceFor(r, dto.startTime);
     const totalPrice = r.type === 'table'
       ? Number(r.depositAmount)
-      : Number(r.pricePerUnit) * (r.type === 'doctor' ? 1 : hours);
+      : unitPrice * (r.type === 'doctor' ? 1 : hours);
 
     try {
-      return await this.ds.transaction(async (tx) => {
+      const created = await this.ds.transaction(async (tx) => {
         const clash = await tx.findOne(Booking, {
           where: [
             { resourceId: r.id, date: dto.date, startTime: dto.startTime, status: 'confirmed' },
@@ -449,6 +550,10 @@ export class CommerceService {
         await tx.save(b);
         return b;
       });
+      // D8d: the recorded booking states its exact duration (doctor =
+      // slotMinutes; field/table = hours*60) so the label and the record
+      // can never disagree silently.
+      return { ...created, durationMinutes: durationMins, unitPrice };
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('This time slot is already booked (DB constraint)');
@@ -532,15 +637,26 @@ export class CommerceService {
 
   async availableCouriers(user: AuthedUser) {
     // Vendor sees all FREE (available + approved) couriers to tap one.
+    // Availability is the EFFECTIVE value (single truth shared with the
+    // owner team list — see PeopleService.effectiveAvailability), and
+    // live location is included so the vendor sees the nearest courier.
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (!mine.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
-    const all = await this.couriers.find({ where: { status: 'approved', availability: 'available' } });
+    const all = await this.couriers.find({ where: { status: 'approved' } });
+    const eff = await this.people.effectiveAvailability(all);
     const users = all.length
       ? await this.users.find({ where: all.map((c) => ({ id: c.userId })) })
       : [];
     const byId: Record<string, (typeof users)[number]> = {};
     users.forEach((u) => { byId[u.id] = u; });
-    return all.map((c) => ({ ...c, name: byId[c.userId]?.fullName ?? '', phone: byId[c.userId]?.phone ?? null }));
+    return all
+      .filter((c) => eff.get(c.id)?.availability === 'available')
+      .map((c) => ({
+        ...c,
+        availability: 'available',
+        hasActiveDelivery: false,
+        name: byId[c.userId]?.fullName ?? '', phone: byId[c.userId]?.phone ?? null,
+      }));
   }
 
   /** Vendor taps a specific courier: the task is offered to him; he accepts/rejects online. */
@@ -580,6 +696,7 @@ export class CommerceService {
       if (active) throw new ConflictException('Courier already has an active delivery');
       d.courierId = c.id; d.status = 'accepted';
       c.availability = 'busy';
+      c.availabilitySource = 'delivery';
       await tx.save(d); await tx.save(c);
       return d;
     });
@@ -613,10 +730,14 @@ export class CommerceService {
     if (proofImageUrl) d.proofImageUrl = proofImageUrl;
     if (status === 'delivered') {
       d.deliveredAt = new Date();
-      c.availability = 'available';
-      await this.couriers.save(c);
+      // D5: free the courier — but only if he has no OTHER active
+      // delivery (accept() normally prevents multiples; this is the
+      // safety net). freeCourierIfIdle also heals a stale flag.
+      await this.deliveries.save(d);
+      await this.freeCourierIfIdle(c.id);
       const o = await this.orders.findOne({ where: { id: d.orderId } });
       if (o) { o.status = 'delivered'; await this.orders.save(o); }
+      return d;
     }
     await this.deliveries.save(d);
     return d;
@@ -688,6 +809,12 @@ export class ResourcesController {
     @Body(new ValidationPipe({ whitelist: true })) dto: CreateResourceDto) {
     return this.svc.createResource(vendorId, u, dto);
   }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
+  @Patch(':id') update(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null }) {
+    return this.svc.updateResource(id, u, dto);
+  }
 }
 
 @Controller('bookings')
@@ -743,7 +870,7 @@ export class DeliveriesController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PeopleModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
     PaymentConfirmation, AuditLog, User,

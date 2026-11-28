@@ -160,7 +160,14 @@ export class OpsService {
   }
 
   private async log(actorId: string, action: string, resourceType: string, resourceId: string, details: Record<string, unknown> = {}) {
-    await this.audit.save(this.audit.create({ actorId, action, resourceType, resourceId, details }));
+    // D8a: store the actor's NAME at write time so the audit list never
+    // shows a bare id (older rows are resolved by name at read time in
+    // AdminService.listAudit).
+    const actor = actorId ? await this.users.findOne({ where: { id: actorId } }) : null;
+    await this.audit.save(this.audit.create({
+      actorId, actorName: actor?.fullName ?? null,
+      action, resourceType, resourceId, details,
+    }));
   }
   private async hasPerm(user: AuthedUser, perm: string) {
     const { permissions } = await effectivePermissions(this.ds, user);
@@ -517,7 +524,14 @@ export class OpsService {
     const courierStatus = {
       total: couriers.length,
       approved: couriers.filter((c) => c.status === 'approved').length,
-      available: couriers.filter((c) => c.status === 'approved' && c.availability === 'available').length,
+      // D5: same single truth as the team list — a courier with an active
+      // delivery is busy; a delivery-driven stale 'busy' flag with no
+      // active delivery counts as available (manual off-duty never heals).
+      available: couriers.filter((c) =>
+        c.status === 'approved' && !busyCourierIds.has(c.id) &&
+        (c.availability === 'available' ||
+          (c.availability === 'busy' && c.availabilitySource !== 'manual')),
+      ).length,
       busy: couriers.filter((c) => busyCourierIds.has(c.id)).length,
       pendingApproval: couriers.filter((c) => c.status === 'pending_approval').length,
       busyCouriers: couriers.filter((c) => busyCourierIds.has(c.id)).map((c) => ({
@@ -565,16 +579,36 @@ export class OpsService {
     return ids.length ? this.ads.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'DESC' } }) : [];
   }
   /** Public active ads — always labelled sponsored by the frontend; only
-   *  approved campaigns inside their date window are served. */
+   *  approved campaigns inside their date window are served.
+   *  D-ADS (2026-11-28): owner APPROVAL is the ONLY gate — payment is
+   *  never a filter, so an approved FREE ad (price 0, no paidAmount) is
+   *  served exactly like a paid one. The date comparison is type-safe:
+   *  Postgres `date` columns can arrive as JS Date objects, and
+   *  `Date <= 'YYYY-MM-DD'` coerces to NaN (always false) — which used
+   *  to hide every approved ad that had dates set. Dates are normalised
+   *  to 'YYYY-MM-DD' strings before comparing. */
   async activeAds(sectionId?: string, zone?: string) {
     const today = new Date().toISOString().slice(0, 10);
+    const toDay = (v: unknown): string | null => {
+      if (v == null) return null;
+      if (v instanceof Date) return v.toISOString().slice(0, 10);
+      return String(v).slice(0, 10);
+    };
     const all = await this.ads.find({ where: { status: 'approved' } });
-    return all.filter((a) =>
-      (!sectionId || !a.targetSectionId || a.targetSectionId === sectionId) &&
-      (!zone || !a.targetZone || a.targetZone === zone) &&
-      (!a.startsAt || a.startsAt <= today) &&
-      (!a.endsAt || a.endsAt >= today),
-    ).map((a) => ({ ...a, sponsored: true }));
+    return all.filter((a) => {
+      const start = toDay(a.startsAt);
+      const end = toDay(a.endsAt);
+      return (
+        (!sectionId || !a.targetSectionId || a.targetSectionId === sectionId) &&
+        (!zone || !a.targetZone || a.targetZone === zone) &&
+        (!start || start <= today) &&
+        (!end || end >= today)
+      );
+    }).map((a) => ({
+      ...a,
+      sponsored: true,
+      isFree: a.paidAmount == null || Number(a.paidAmount) === 0,
+    }));
   }
   async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped', note?: string) {
     const a = await this.ads.findOne({ where: { id } });

@@ -12,8 +12,13 @@ export type UserStatus = 'active' | 'blocked' | 'suspended';
 export type PaymentMethod =
   | 'vodafone_cash' | 'etisalat_cash' | 'orange_cash'
   | 'instapay' | 'bank_transfer'
-  | 'visa' | 'mastercard' | 'fawry'
+  | 'visa' | 'mastercard'
   | 'cash_on_delivery' | 'cash_on_site';
+/** The FOUR real payment methods (Ahmed 2026-11-28, both directions):
+ *  cash, wallet (Vodafone/Etisalat/Orange Cash), InstaPay, bank account.
+ *  Customer -> merchant (to the merchant's registered details) AND
+ *  merchant -> Ahmed (subscription/commission). No other method exists:
+ *  there is no gateway — see DIRECT_PAYMENT_METHODS. */
 export type OrderStatus =
   | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
   | 'on_way' | 'delivered' | 'cancelled';
@@ -276,6 +281,14 @@ export class BookableResource {
   @Column({ type: 'varchar' }) type!: string; // field | table | doctor | hall | lesson
   @Column() nameAr!: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) pricePerUnit!: number;
+  /** Night rate for field-type resources (e.g. floodlit hours). When set,
+   *  bookings starting at/after nightFromHour are charged this instead of
+   *  pricePerUnit (the daytime rate). Single source of truth for the
+   *  booking price — it must match the matching products' day/night
+   *  prices (field: 150 day / 200 night). */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) nightPricePerUnit?: number | null;
+  /** Hour (0–23) from which the night rate applies. Default 18. */
+  @Column({ type: 'int', nullable: true }) nightFromHour?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositAmount!: number;
   @Column({ nullable: true }) depositRefundPolicy?: string;
   /** Doctor/field working hours: { from: "09:00", to: "17:00", slotMinutes: 30 } */
@@ -321,11 +334,24 @@ export class Courier {
   @Column({ type: 'jsonb', default: [] }) coverageAreas!: string[];
   @Column({ type: 'varchar', default: 'pending_approval' }) status!: CourierStatus;
   @Column({ type: 'varchar', default: 'available' }) availability!: 'available' | 'busy';
+  /** Why the flag has its current value: 'delivery' = set by accept/deliver
+   *  (delivery-driven), 'manual' = the courier toggled himself off duty.
+   *  The read-side availability check heals a 'delivery' busy flag when
+   *  no active delivery exists (stale busy after a delivery completed
+   *  through another path); a 'manual' busy flag is never healed — the
+   *  courier chose to be off duty. */
+  @Column({ type: 'varchar', nullable: true }) availabilitySource?: 'manual' | 'delivery' | null;
   /** Courier GPS acknowledgement (Ahmed 2026-11-26): the courier must keep
    *  location ON at all times so the merchant sees the nearest courier.
    *  Registration is REJECTED without it. */
   @Column({ default: false }) gpsAcknowledged!: boolean;
   @Column({ nullable: true }) gpsAckAt?: Date;
+  /** Live position (free browser geolocation API — no key, no card).
+   *  Updated by the courier himself via POST /couriers/me/location;
+   *  surfaced to vendors/owner in the available-couriers and team lists. */
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lat?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?: number | null;
+  @Column({ type: 'timestamp', nullable: true }) lastLocationAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
@@ -366,9 +392,11 @@ export class Subscription {
   @Column({ type: 'date' }) startsAt!: string;
   @Column({ type: 'date' }) endsAt!: string;
   @Column({ type: 'varchar', default: 'active' }) status!: SubscriptionStatus;
-  @Column({ nullable: true }) paymentMethod?: string; // fawry | cash | manual_transfer
+  /** How the subscription was paid: cash | wallet | instapay | bank_transfer
+   *  (the four real methods — customer->merchant and merchant->Ahmed). */
+  @Column({ nullable: true }) paymentMethod?: string;
   @Column({ nullable: true }) paidAt?: Date;
-  @Column({ type: 'date', nullable: true }) graceUntil?: string;
+  @Column({ type: 'date', nullable: true }) graceUntil?: string | null;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
 }
@@ -411,6 +439,10 @@ export class RoleEntity {
 export class AuditLog {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ nullable: true }) actorId?: string;
+  /** Actor display name, stored at write time when known (so the audit
+   *  list never shows a bare id). The GET endpoint also resolves names
+   *  for older rows that predate this column. */
+  @Column({ type: 'varchar', nullable: true }) actorName?: string | null;
   @Column() action!: string;
   @Column() resourceType!: string;
   @Column({ nullable: true }) resourceId?: string;

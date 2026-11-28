@@ -100,7 +100,7 @@
 ```
 **الرد:** الطلب + `vendorPaymentDetail: {method, label, value}` — **بيانات الطريقة المختارة فقط** (مثال: `vodafone_cash` تعيد رقم فودافون فقط، ولا تعيد رقم اتصالات ولا الحساب البنكي ولا إنستا باي). رسوم التوصيل تُحسب من جدول الرسوم الثابتة حسب `place` (أو `area` العنوان)، والافتراضي من الإعدادات `default_delivery_fee = 10`.
 **حالات الطلب:** `awaiting_payment_confirmation` → `confirmed` → `preparing` → `on_way` → `delivered` | `cancelled`. الدفع عند الاستلام: الحالة الأولى `new` و`paymentStatus: pending_cod`.
-**`fawry` / `visa` / `mastercard`:** تعيد `400 {error: "PAYMENT_GATEWAY_NOT_ACTIVE", message: "..."}` — البوابة غير مفعّلة بعد (لا حساب تاجر ولا مفاتيح). لا تدّعِ الواجهة أنها تعمل.
+**أي طريقة دفع خارج الأربع طرق الحقيقية** (نقدي، محفظة، إنستا باي، حساب بنكي — مثل البطاقات أو أي بوابة): تعيد `400 {error: "UNSUPPORTED_PAYMENT_METHOD"}` — لا توجد بوابة دفع ولا طريقة أخرى.
 
 ## 6. الموارد والحجوزات (ملعب/طاولة/طبيب/قاعة)
 
@@ -143,7 +143,7 @@
 | `GET /subscriptions/vendor/:vendorId` | `subscriptions.view` | اشتراك التاجر الحالي |
 | `POST /subscriptions/vendor/:vendorId` | `subscriptions.manage` | `{planId}` — إنشاء اشتراك شهري |
 | `GET /subscriptions/due/list` | `subscriptions.manage` | اشتراكات تنتهي خلال 7 أيام (للتذكير قبل التعطيل) |
-| `POST /subscriptions/:id/mark-cash-paid` | `subscriptions.manage` | admin يسجّل دفعًا نقديًا (البديل المؤقت حتى تفعيل Fawry) |
+| `POST /subscriptions/:id/mark-cash-paid` | `subscriptions.manage` | admin يسجّل دفعًا نقديًا (النقدي إحدى الطرق الأربع المعتمدة) |
 | `POST /subscriptions/:id/extend-grace` | `subscriptions.manage` | `{days}` — تمديد فترة السماح |
 | `POST /subscriptions/vendor/:vendorId/suspend` | `subscriptions.manage` | تعطيل مؤقت (وليس حذفًا) |
 
@@ -155,7 +155,7 @@
 | `POST /admin/users/:id/assign-role` | `admin.roles` | `{customRoleId?, scopeVendorId?}` — إسناد/إلغاء دور موظف |
 | `GET /admin/users` `PATCH /admin/users/:id/status` | `admin.users` | `{status: active\|blocked\|suspended}` |
 | `GET/POST/PATCH/DELETE /admin/delivery-fees` | `admin.delivery_fees` | رسوم ثابتة حسب المكان `{placeName, placeType: village\|hamlet\|center, fee}` |
-| `GET /admin/config` `POST /admin/config` | `admin.config` | إعدادات عامة `{key, value, description?}` — منها `default_delivery_fee` و`table_deposit` و`fawry.active=false` و`loyalty.visible=false` |
+| `GET /admin/config` `POST /admin/config` | `admin.config` | إعدادات عامة `{key, value, description?}` — منها `default_delivery_fee` و`table_deposit` و`payment_methods` و`loyalty.visible=false` |
 | `GET /admin/audit-log` | `admin.audit` | قراءة فقط (لا تعديل ولا حذف) |
 | `GET /admin/reports/bookings-counts` | `admin.reports` | `{total, bySection: {...}, byType: {...}, ordersTotal}` — **قاعدة عد واحدة**: `total` = مجموع الأقسام؛ الحجوزات الملغاة مستبعدة؛ `byType` يفصل (field/table/doctor/...) حتى تطابق بطاقة لوحة المعلومات (ملاعب+طاولات) مع إجمالي التقرير من نفس الأرقام |
 | `GET /notifications` `POST /notifications/:id/read` | `notifications.view` | إشعارات المستخدم الحالي (آخر 50) |
@@ -339,4 +339,29 @@
 - صياغة الإشعارات بلا كلمات الأدوار: «طلب انضمام مندوب جديد» → «طلب انضمام مسؤول توصيل جديد»، «التاجر أكد استلام دفعة الطلب» → «صاحب النشاط أكد استلام دفعة الطلب»؛ وأسماء الـ seed: «عميل تجريبي» → «مستخدم تجريبي»، «مندوب تجريبي» → «مسؤول توصيل تجريبي».
 - **ملاحظة (خارج نطاق المرحلة 3، لم يُغيَّر):** النمط نفسه `= undefined` + `save()` موجود مسبقًا في `src/ops/ops.module.ts` (`v.revokedAt`/`v.revokeReason`، `t.resolvedAt`/`t.closedAt`) — يتجاهل الحفظ الصامت هناك أيضًا.
 
-**مؤكد سلوكه في المرحلة 3 (بلا تغيير كود):** `POST /orders` يحسب الرسوم من `place` (مطابقة تامة لاسم المكان وإلا الافتراضي 15)، يخصم المخزون (400 عند النقص)، ويرجع `vendorPaymentDetail` للطريقة المختارة فقط؛ `confirm-payment` غير قابل للتكرار بـ `idempotencyKey` (إعادة نفس المفتاح ترجع نفس الطلب بلا توصيلة ثانية؛ نفس المفتاح لطلب آخر → 409)؛ `POST /bookings` يرفض COD/cash_on_site (400) وfawry/visa/mastercard (400 `PAYMENT_GATEWAY_NOT_ACTIVE`) وخارج ساعات العمل (400)، والحجز المزدوج → 409 (معاملة + فهرس فريد جزئي)؛ `GET /couriers/me` يرجع **200 بجسم فارغ (null)** عند غياب المندوب لا 404؛ `POST /deliveries/:id/assign` يضبط `courierId` ويبقي الحالة `pending` (عرضٌ على المندوب).
+### 13.12 حزمة إصلاحات عيوب الاختبار الحي — 2026-11-28 (D2 / D3 / D-ADS / D-ADDR / D-AVAIL / D1 / D-GPS + minors)
+طرق الدفع هي الأربع فقط في الاتجاهين (نقدي، محفظة، إنستا باي، حساب بنكي)؛ أي طريقة أخرى تعيد `400 {error: "UNSUPPORTED_PAYMENT_METHOD"}`. لا توجد بوابة دفع.
+
+**D2 — الجلسة تحمل الربط الحقيقي:** `POST /auth/login` و`POST /auth/login-email` و`POST /auth/verify-email` و`POST /auth/employee-login` و`GET /auth/me` و`GET /auth/permissions` ترجع الآن — إضافةً إلى الحقول السابقة — `employee: {id, jobTitle, departmentId, accountStatus, hireDate} | null` (سجل الموظف المرتبط بالمستخدم، إن وُجد)، و`vendorId: string | null` (النشاط المعتمَد الأول للمالك)، و`vendorIds: string[]` (كل أنشطته)، و`courier: {id, status, availability} | null`. و`GET /auth/me` يرجع أيضًا `permissions: string[]` و`scopeVendorId`. التوكن (JWT) يحمل أيضًا `employeeId` و`vendorId`. **على الواجهة:** إخفاء كل تبويبات/أقسام المالك عن أي جلسة فيها `employee != null` وليس لها صلاحيات المالك؛ وتقييد لوحة التاجر بـ `vendorId` الواحد (لا مبدّل أنشطة عابر).
+
+**D3 — إعادة التفعيل الكاملة:** `POST /subscriptions/:id/mark-cash-paid` يفعّل الآن الاشتراك **و** النشاط معًا (كان يترك `vendors.status='suspended'` فيبقى الطلب محظورًا). و`POST /subscriptions/vendor/:vendorId/reactivate` (`subscriptions.manage`) — جديد — يعيد التفعيل الكامل دفعة واحدة (نشاط + اشتراك + إلغاء السماح؛ وإن انتهت المدة يعيدها من اليوم + شهر) ويرجع `{vendor, subscription}`. و`POST /subscriptions/:id/extend-grace` يعيد تفعيل النشاط الموقوف أيضًا. و`PATCH /vendors/:id/status` إلى `approved` يصفّي تعليق الاشتراك أيضًا.
+
+**D-ADS — الإعلانات المجانية تظهر:** `GET /ads/active` (عام) يخدم أي إعلان معتمَد داخل نافذة تواريخه بغض النظر عن الدفع — الموافقة هي البوابة الوحيدة؛ أُصلحت مقارنة التواريخ لتكون آمنة النوع (أعمدة `date` قد تصل ككائنات `Date`)، وأُضيف `isFree: boolean` لكل إعلان في الرد. **تنبيه للواجهة:** مزامنة `GET /ads` (الخاصة بلوحة الإدارة/التاجر — ترجع إعلانات المتصل فقط لغير المالك) كانت **تستبدل** قائمة الإعلانات العامة (`S.adCampaigns`) فتختفي إعلانات التجار الآخرين من الرئيسية والأقسام لكل مستخدم مسجَّل — لا تستبدل القائمة العامة بنتيجة `GET /ads`؛ ادمجها أو احتفظ بقائمتين منفصلتين.
+
+**D-ADDR — العناوين محفوظة على الخادم:** `GET /addresses` و`POST /addresses` و`PATCH /addresses/:id` و`DELETE /addresses/:id` موجودة وتعمل (كل عنوان: `label` — البيت/العمل — + `isDefault` + `city`/`area`/`street`/`building`/`floor`/`apartment`/`phone`). **السبب الحي:** الواجهة كانت تنشئ العنوان على الخادم عند الدفع فقط ولا **تقرأ** `GET /addresses` أبدًا عند تسجيل الدخول — فتختفي العناوين بعد الخروج/الدخول. **على الواجهة:** اجلب `GET /addresses` بعد كل تسجيل دخول واعرضها في «عناويني» وفي الدفع؛ لا تعتمد على النسخة المحلية وحدها.
+
+**D-AVAIL — حالة توفر واحدة:** التوفر الفعلي = لا توصيلة نشطة (`accepted`/`picked_up`/`on_way`) **و** العلم المخزَّن `available`. `GET /couriers` (قائمة الفريق) و`GET /deliveries/available-couriers` يرجعان الآن `availability` الفعالة + `hasActiveDelivery: boolean` (ويُشفى العلم القديم تلقائيًا — إلا إن كان إيقافًا يدويًا من المندوب نفسه). وكل مسار يُنهي توصيلة يحرّر المندوب: `PATCH /deliveries/:id/status` → `delivered`، و`PATCH /orders/:id/status` → `delivered`، و`POST /orders/:id/cancel` (يلغي التوصيلة أيضًا). التبديل اليدوي `PATCH /couriers/me/availability` يبقى محترمًا (لا يُشفى).
+
+**D1 — مبلغ الاشتراك المعتمَد:** كل كائن تاجر يرجعه الـ API (`GET /vendors`, `GET /vendors/:id`, `POST /vendors`, `PATCH /vendors/:id/status`, `PATCH /vendors/:id/terms`, `PATCH /vendors/:id/payment-details`) يحمل الآن `subscriptionAmount: number | null` (سعر خطة أحدث اشتراك — المبلغ الذي اعتمده المالك، مثل 500 — أو `null` بلا اشتراك) + `commissionPercent` + `subscriptionStatus` + `subscriptionEndsAt` + `subscriptionPlanName`. و`GET /subscriptions/vendor/:vendorId` يرجع الاشتراك + `amountMonthly` + `planName`. **على الواجهة:** لا تستخدم قيم `tier` المكتوبة محليًا لكل قسم (مثل 350) كمبلغ اشتراك — اقرأ `subscriptionAmount` من كائن التاجر.
+
+**D-GPS — موقع المندوب الحي:** `POST /couriers/me/location` (جديد، JWT المندوب نفسه) — الجسم `{lat: number (-90..90), lng: number (-180..180)}` — يرجع سجل المندوب مع `lat`/`lng`/`lastLocationAt`. و`GET /couriers` و`GET /deliveries/available-couriers` و`GET /couriers/me` ترجع `lat`/`lng`/`lastLocationAt` لكل مندوب. المصدر: geolocation API في المتصفح (مجاني، بلا مفتاح ولا بطاقة).
+
+**Minors (خادم):**
+- التدقيق: `GET /admin/audit-log` يرجع كل إدخال مع `actorName` (مخزَّن عند الكتابة، ويُحلّ عند القراءة للصفوف القديمة).
+- إعادة تعيين كلمة مرور أي مستخدم: `POST /admin/users/:id/reset-password` (جديد، `admin.users`) — يرجع `{userId, fullName, tempPassword, mustChangePassword: true}` مرة واحدة؛ المستخدم يغيّرها عند الدخول التالي.
+- النقد في الاتجاهين: طلبات العملاء تقبل `cash_on_delivery` / `cash_on_site` (التاجر يؤكد بالحالة)؛ و`POST /subscriptions/vendor/:vendorId/commission-cash-paid` (جديد، `subscriptions.manage`) — الجسم `{amount, method?}` (`cash` افتراضيًا؛ أو `wallet`/`instapay`/`bank_transfer`) — يسجّل دفعة عمولة من التاجر للمالك ويرجع `{vendorId, amount, method, paidAt, commissionPercent}`.
+- مدة الحجز: `POST /bookings` يرجع الآن `durationMinutes` + `unitPrice` مع الحجز؛ و`GET /resources/:id/availability` يرجع `slotMinutes` (الطبيب: 30) + `dayPricePerUnit` + `nightPricePerUnit` + `nightFromHour` — **على الواجهة:** ارسم خانات بطول `slotMinutes` لا بطول الساعة (خانة «2–3 م» كانت تسمية ساعة بينما الحجز 30 دقيقة).
+- سعر الملعب: المورد له الآن سعر نهاري `pricePerUnit` وسعر ليلي `nightPricePerUnit` من `nightFromHour` (افتراضي 18) — الـ seed: 150 نهارًا / 200 ليلًا (مطابق للمنتجين). و`PATCH /resources/:id` (جديد، `resources.create`) يحدّث السعر/الساعات/التفعيل — لتصحيح سعر حي بلا إعادة seed.
+- **خارج نطاق الخادم (للواجهة):** D4 (مبدّل الأنشطة العابر — الخادم يرفض 403 أي كتابة في نشاط لا يملكه المتصل)، وD-SCOPE (نطاق «طلبك الجاري»/الإشعارات للمستخدم الحالي)، وD-TOTAL (عدم مضاعفة رسوم التوصيل في العرض).
+
+**مؤكد سلوكه في المرحلة 3 (بلا تغيير كود):** `POST /orders` يحسب الرسوم من `place` (مطابقة تامة لاسم المكان وإلا الافتراضي 15)، يخصم المخزون (400 عند النقص)، ويرجع `vendorPaymentDetail` للطريقة المختارة فقط؛ `confirm-payment` غير قابل للتكرار بـ `idempotencyKey` (إعادة نفس المفتاح ترجع نفس الطلب بلا توصيلة ثانية؛ نفس المفتاح لطلب آخر → 409)؛ `POST /bookings` يرفض COD/cash_on_site (400) وأي طريقة دفع خارج الأربع طرق (400 `UNSUPPORTED_PAYMENT_METHOD`) وخارج ساعات العمل (400)، والحجز المزدوج → 409 (معاملة + فهرس فريد جزئي)؛ `GET /couriers/me` يرجع **200 بجسم فارغ (null)** عند غياب المندوب لا 404؛ `POST /deliveries/:id/assign` يضبط `courierId` ويبقي الحالة `pending` (عرضٌ على المندوب).

@@ -70,6 +70,34 @@ function publicVendor(v: Vendor) {
   return { ...rest, paymentMethods: availablePaymentMethods(v.paymentDetails) };
 }
 
+/** D1 — the vendor object carries the APPROVED subscription amount as the
+ *  single source of truth: subscriptionAmount = the latest subscription's
+ *  plan priceMonthly (what the owner approved, e.g. 500 EGP/mo), plus
+ *  commissionPercent (already on the row). No endpoint returns a category
+ *  default (e.g. 350) as the vendor's subscription — a vendor with no
+ *  subscription yet reports subscriptionAmount: null. */
+async function enrichVendor(
+  subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>,
+  v: Vendor, keepPaymentDetails = false,
+) {
+  const base = keepPaymentDetails ? { ...v } : publicVendor(v);
+  const sub = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+  const plan = sub ? await plans.findOne({ where: { id: sub.planId } }) : null;
+  return {
+    ...base,
+    commissionPercent: Number(v.commissionPercent),
+    subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
+    subscriptionStatus: sub?.status ?? null,
+    subscriptionEndsAt: sub?.endsAt ?? null,
+    subscriptionPlanName: plan?.nameAr ?? null,
+  };
+}
+async function enrichVendors(
+  subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>, list: Vendor[],
+) {
+  return Promise.all(list.map((v) => enrichVendor(subs, plans, v)));
+}
+
 @Injectable()
 export class CatalogService {
   constructor(
@@ -114,7 +142,7 @@ export class CatalogService {
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
     await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد: ${saved.nameAr}`, { vendorId: saved.id, actionKind: 'vendor_approval' });
-    return publicVendor(saved);
+    return enrichVendor(this.subs, this.plans, saved);
   }
   async listVendors(categoryId?: string, status?: string, ownerId?: string) {
     const list = await this.vendors.find({
@@ -125,14 +153,16 @@ export class CatalogService {
       },
       order: { createdAt: 'DESC' },
     });
-    return list.map(publicVendor);
+    return enrichVendors(this.subs, this.plans, list);
   }
   async getVendor(id: string, requester?: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Owner + admin see full payment details; everyone else sees method names only.
-    if (requester && (requester.id === v.ownerId || requester.role === 'admin')) return v;
-    return publicVendor(v);
+    if (requester && (requester.id === v.ownerId || requester.role === 'admin')) {
+      return enrichVendor(this.subs, this.plans, v, true);
+    }
+    return enrichVendor(this.subs, this.plans, v);
   }
   /** Raw vendor row (with paymentDetails) for internal use — the
    *  payment-methods endpoint must read the real details: getVendor()
@@ -149,13 +179,25 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
     v.paymentDetails = dto.paymentDetails;
-    return publicVendor(await this.vendors.save(v));
+    return enrichVendor(this.subs, this.plans, await this.vendors.save(v));
   }
   async setVendorStatus(id: string, status: Vendor['status'], adminId?: string) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     v.status = status;
     const saved = await this.vendors.save(v);
+    // D3: re-approving a suspended vendor also clears the subscription
+    // suspension — the store must not stay ordering-blocked through a
+    // stale subscription flag (the dedicated endpoint is
+    // POST /subscriptions/vendor/:id/reactivate).
+    if (status === 'approved') {
+      const sub = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'DESC' } });
+      if (sub && ['suspended', 'past_due', 'grace'].includes(sub.status)) {
+        sub.status = 'active';
+        sub.graceUntil = null;
+        await this.subs.save(sub);
+      }
+    }
     // Approval promotes the owner from customer to vendor (so he gains
     // products.create/update/delete + vendors.update_own for HIS business
     // only — the service still checks ownerId on every write). Never
@@ -182,7 +224,7 @@ export class CatalogService {
         ? `تمت الموافقة على نشاط «${v.nameAr}» — حدّد المالك شروط الاشتراك والعمولة`
         : `حالة طلب انضمام نشاط «${v.nameAr}» أصبحت: ${status}`,
       { vendorId: id, actionKind: 'vendor_approval' });
-    return publicVendor(saved);
+    return enrichVendor(this.subs, this.plans, saved);
   }
 
   /** Owner sets subscription + commission for a vendor (step 2 of approval).
@@ -234,7 +276,7 @@ export class CatalogService {
     await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
       `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
       { vendorId: id, actionKind: 'vendor_terms' });
-    return { vendor: publicVendor(v), subscription: sub, plan };
+    return { vendor: await enrichVendor(this.subs, this.plans, v), subscription: sub, plan };
   }
 
   // products

@@ -268,8 +268,46 @@ export class AdminService {
   }
 
   // ---- audit log (read-only, never editable) ----
-  listAudit() {
-    return this.audit.find({ order: { createdAt: 'DESC' }, take: 200 });
+  /** D8a: every entry carries the actor's NAME (stored at write time when
+   *  known; resolved here for older rows that predate the column). */
+  async listAudit() {
+    const rows = await this.audit.find({ order: { createdAt: 'DESC' }, take: 200 });
+    const missing = rows.filter((r) => !r.actorName && r.actorId);
+    if (missing.length) {
+      const users = await this.users.find({
+        where: missing.map((r) => ({ id: r.actorId! })),
+      });
+      const byId = new Map(users.map((u) => [u.id, u.fullName]));
+      return rows.map((r) => ({
+        ...r,
+        actorName: r.actorName ?? (r.actorId ? (byId.get(r.actorId) ?? null) : null),
+      }));
+    }
+    return rows;
+  }
+
+  /** D8b — owner resets ANY user's password (vendor, customer, courier,
+   *  employee — not only employees). A temporary password is generated
+   *  and returned ONCE; the user must change it on next login. Owner-only.
+   *  The temp password value is never written to the audit log. */
+  private makeTempPassword() {
+    return `Diarb-Temp-${String(Math.floor(1000 + Math.random() * 9000))}`;
+  }
+  async resetUserPassword(id: string, admin: AuthedUser) {
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    const tempPassword = this.makeTempPassword();
+    const bcrypt = await import('bcrypt');
+    u.passwordHash = await bcrypt.hash(tempPassword, 10);
+    u.mustChangePassword = true;
+    await this.users.save(u);
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'user.password_reset', resourceType: 'user', resourceId: id,
+      details: { targetRole: u.role },
+    }));
+    return { userId: u.id, fullName: u.fullName, tempPassword, mustChangePassword: true };
   }
 
   // ---- reports: bookings counters per section + total ----
@@ -333,6 +371,10 @@ export class AdminController {
   @RequirePermissions('admin.users') @Patch('users/:id/status')
   setUserStatus(@Param('id') id: string, @Body('status') status: User['status'], @CurrentUser() u: AuthedUser) {
     return this.svc.setUserStatus(id, status, u);
+  }
+  @RequirePermissions('admin.users') @Post('users/:id/reset-password')
+  resetUserPassword(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.resetUserPassword(id, u);
   }
 
   // delivery fees
