@@ -57,14 +57,14 @@ export async function seed(ds: DataSource) {
   const admin = await mkUser('01000000000', process.env.OWNER_PASSWORD || 'admin123', 'أحمد — مالك المنصة', 'admin', 'ahmed99220022@gmail.com');
   const vendorOwner = await mkUser('01000000001', 'vendor123', 'صاحب مطعم الشيف', 'vendor');
   const staffUser = await mkUser('01000000002', 'staff123', 'موظف استقبال المطعم', 'vendor');
-  const customer = await mkUser('01000000003', 'cust123', 'مستخدم تجريبي', 'customer');
-  const courierUser = await mkUser('01000000004', 'cour123', 'مسؤول توصيل تجريبي', 'courier');
+  const customer = await mkUser('01000000003', 'cust123', 'مستخدم', 'customer');
+  const courierUser = await mkUser('01000000004', 'cour123', 'مسؤول توصيل', 'courier');
   const doctorOwner = await mkUser('01000000005', 'vendor123', 'د. أحمد — عيادة', 'vendor');
   const fieldOwner = await mkUser('01000000006', 'vendor123', 'صاحب ملعب النجوم', 'vendor');
   // Extra demo owners for the catalog businesses below.
-  const owner2 = await mkUser('01000000010', 'vendor123', 'صاحب نشاط تجريبي 2', 'vendor');
-  const owner3 = await mkUser('01000000011', 'vendor123', 'صاحب نشاط تجريبي 3', 'vendor');
-  const owner4 = await mkUser('01000000012', 'vendor123', 'صاحب نشاط تجريبي 4', 'vendor');
+  const owner2 = await mkUser('01000000010', 'vendor123', 'صاحب نشاط 2', 'vendor');
+  const owner3 = await mkUser('01000000011', 'vendor123', 'صاحب نشاط 3', 'vendor');
+  const owner4 = await mkUser('01000000012', 'vendor123', 'صاحب نشاط 4', 'vendor');
 
   // Roles table (single source of truth). Base roles mirror BASE_ROLE_PERMISSIONS;
   // staff role is LIMITED: view orders only — no payment confirmation, no revenue.

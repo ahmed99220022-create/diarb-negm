@@ -1911,6 +1911,21 @@ check("R8b home-service descriptions keep type + ETA, no rating",
       any((p.get("description") or "").startswith("خدمة منزلية — حدائق — الوصول: اليوم.")
           for p in _allp) if isinstance(_allp, list) else False, "")
 
+# --- round-8c: no «تجريبي» in any user display name ---
+# The 5 seed users carried «تجريبي» in fullName («مستخدم تجريبي»,
+# «مسؤول توصيل تجريبي», «صاحب نشاط تجريبي 2/3/4») and those names render
+# in the owner panel (directory, delete dialogs). GET /admin/users exposes
+# every fullName; the vendors list exposes the 3 vendor owners' names.
+_su, _allu = call("GET", "/admin/users", admin)
+_badu = [u.get("fullName") for u in (_allu if isinstance(_allu, list) else [])
+         if "تجريبي" in (u.get("fullName") or "")]
+_badvn = [v.get("ownerName") for v in (_allv if isinstance(_allv, list) else [])
+          if "تجريبي" in (v.get("ownerName") or "")]
+check("R8c no trial wording in any user fullName",
+      _su == 200 and isinstance(_allu, list) and len(_allu) > 0 and not _badu, _badu)
+check("R8c no trial wording in any vendor ownerName",
+      _sv == 200 and not _badvn, _badvn)
+
 # --- bookings: optional productId ---
 # NOTE: the shared `customer` is promoted to vendor mid-suite (line ~475),
 # and a vendor-role caller cannot single-read another vendor's booking —

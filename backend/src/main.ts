@@ -94,6 +94,20 @@ async function bootstrap() {
     console.error('[orphan-subscriptions] heal failed:', (e as Error).message);
   }
 
+  // Round-8c user-names heal (2026-11-28): strip «تجريبي» from seed
+  // user display names («مستخدم تجريبي», «مسؤول توصيل تجريبي»,
+  // «صاحب نشاط تجريبي 2/3/4») — they render in the owner panel
+  // (directory, delete dialogs). Idempotent (second run changes 0);
+  // also runs lazily on every subscribers/dues read. A failure here
+  // must never fail the boot.
+  try {
+    const people = app.get(PeopleService);
+    const r8c = await people.cleanTrialUserNames();
+    console.log('[round8c-user-names]', JSON.stringify(r8c));
+  } catch (e) {
+    console.error('[round8c-user-names] heal failed:', (e as Error).message);
+  }
+
   // Round-8 catalog heal (fix round 8, 2026-11-28): hall total 3000 ->
   // 10000 (deposit stays 3000), doctor fees/hours, doctor-vendor
   // description/hours fill, and the 54 ported products (drugs, shop,

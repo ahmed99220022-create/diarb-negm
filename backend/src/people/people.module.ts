@@ -512,6 +512,36 @@ export class PeopleService {
    *  now cascades to both tables, so no new orphans can be created.
    *  Runs at boot (main.ts) and lazily on every subscribers/dues read —
    *  three indexed DELETEs, no-op when there is nothing to clean. */
+  /** Round-8c user-names heal (2026-11-28): the seed gave 5 demo user
+   *  accounts display names containing «تجريبي» («مستخدم تجريبي»,
+   *  «مسؤول توصيل تجريبي», «صاحب نشاط تجريبي 2/3/4») and those names
+   *  render in the owner panel (directory, delete dialogs). Pure text
+   *  rewrite of user fullName only — passwords, roles, emails, phones
+   *  and row counts are never touched, nothing is deleted. Idempotent:
+   *  only rows matching LIKE '%تجريبي%' are rewritten (a second run
+   *  changes 0). The mapping mirrors the fixed seed: the « تجريبي»
+   *  token is dropped, so «صاحب نشاط تجريبي 2» -> «صاحب نشاط 2»
+   *  («صاحب نشاط» itself is an established UI label, not a role word).
+   *  A name that would become empty keeps its old value. Runs at boot
+   *  (main.ts) and lazily on every subscribers/dues read, next to the
+   *  orphan-subscription heal. */
+  async cleanTrialUserNames() {
+    const dirty = await this.users
+      .createQueryBuilder('u')
+      .where('u."fullName" LIKE :like', { like: '%تجريبي%' })
+      .getMany();
+    let renamed = 0;
+    for (const u of dirty) {
+      const cleaned = u.fullName.replace(/ ?تجريبي[ة]?/g, '').replace(/\s{2,}/g, ' ').trim();
+      if (cleaned && cleaned !== u.fullName) {
+        u.fullName = cleaned;
+        await this.users.save(u);
+        renamed++;
+      }
+    }
+    return { usersRenamed: renamed };
+  }
+
   async cleanupOrphanSubscriptions() {
     const subRes: any = await this.subs.query(
       `DELETE FROM subscriptions WHERE "vendorId" NOT IN (SELECT id::text FROM vendors)`,
@@ -918,6 +948,9 @@ export class PeopleService {
     // Fix round 6, I1(c) — lazy orphan heal (boot runs it too): a
     // subscription row whose vendor is gone must never inflate this tab.
     await this.cleanupOrphanSubscriptions();
+    // Round 8c — lazy user-names heal (boot runs it too): owner names
+    // render in this tab, so no «تجريبي» may survive in a fullName.
+    await this.cleanTrialUserNames();
     const from = opts.from && !isNaN(Date.parse(opts.from)) ? new Date(opts.from + 'T00:00:00.000Z') : null;
     const to = opts.to && !isNaN(Date.parse(opts.to)) ? new Date(opts.to + 'T23:59:59.999Z') : null;
     const q = (opts.q || '').trim().toLowerCase();
