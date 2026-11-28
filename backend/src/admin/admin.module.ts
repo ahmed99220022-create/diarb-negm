@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In } from 'typeorm';
+import { Repository, DataSource, In, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsObject } from 'class-validator';
 import {
   RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
@@ -62,7 +62,48 @@ export class AdminService {
   ) {}
 
   // ---- roles (single source of truth for permissions) ----
-  listRoles() { return this.roles.find({ order: { createdAt: 'ASC' } }); }
+  /** The canonical «موظف استقبال» (vendor receptionist) permission
+   *  set — 7 read-only permissions, no payment confirmation, no
+   *  revenue. Single constant so the seed, the boot heal and the
+   *  tests can never drift apart. */
+  static readonly VENDOR_RECEPTIONIST_PERMISSIONS = [
+    'orders.view', 'bookings.view', 'products.view', 'vendors.view',
+    'categories.view', 'notifications.view', 'deliveries.view',
+  ];
+  /** Fix round 5 — the `vendor_receptionist` role was added to the
+   *  seed AFTER the live DB was first seeded, and the seed never
+   *  re-runs on a non-empty DB, so the live roles table has no such
+   *  row: the roles table cannot render its card from server data
+   *  and the employee-assign combobox falls back to a fabricated
+   *  0-permission entry. This heal creates the row — ONLY when no
+   *  row with that name exists. An existing row (possibly edited by
+   *  the owner) is never touched. Runs at boot and lazily on every
+   *  roles read, like the subscriptions heal. */
+  async ensureVendorReceptionistRole() {
+    const existing = await this.roles.findOne({ where: { name: 'vendor_receptionist' } });
+    if (existing) return { ensured: false, roleId: existing.id };
+    try {
+      const created = await this.roles.save(this.roles.create({
+        name: 'vendor_receptionist',
+        permissions: [...AdminService.VENDOR_RECEPTIONIST_PERMISSIONS],
+        description: 'موظف استقبال: رؤية الطلبات والحجوزات فقط — بلا تأكيد دفع وبلا إيرادات',
+      }));
+      return { ensured: true, roleId: created.id };
+    } catch (e) {
+      // Race: two concurrent heals both passed the findOne — the
+      // unique index on roles.name rejects the second insert. The
+      // row exists now either way; return it instead of failing.
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        const raced = await this.roles.findOne({ where: { name: 'vendor_receptionist' } });
+        return { ensured: false, roleId: raced?.id ?? null };
+      }
+      throw e;
+    }
+  }
+  async listRoles() {
+    await this.ensureVendorReceptionistRole();
+    return this.roles.find({ order: { createdAt: 'ASC' } });
+  }
   async createRole(dto: RoleDto) {
     return this.roles.save(this.roles.create(dto));
   }
@@ -532,5 +573,6 @@ export class AdminController {
   ])],
   providers: [AdminService],
   controllers: [AdminController],
+  exports: [AdminService],
 })
 export class AdminModule {}

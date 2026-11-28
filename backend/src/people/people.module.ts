@@ -849,6 +849,13 @@ export class PeopleService {
       totalPaidLifetime: rows.reduce((a, r) => a + Number(r.totalPaidLifetime), 0),
       totalPaidThisMonth,
       subscriptionRevenueThisMonth: totalPaidThisMonth,
+      // Fix round 5 — `totalPaidInPeriod`: the dashboard revenue card's
+      // one source for "actually paid this month". Trivial from the
+      // ledger (it IS totalPaidThisMonth): the "period" of this
+      // endpoint is the current calendar month — the endpoint takes no
+      // from/to range. Same value under the name the frontend reads,
+      // so the card never has to fall back to subscribers totals.
+      totalPaidInPeriod: totalPaidThisMonth,
       count: rows.length,
       allSettled: overdue.length === 0,
     };

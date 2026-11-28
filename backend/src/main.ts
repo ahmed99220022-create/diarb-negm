@@ -4,6 +4,7 @@ import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { seed, applyOwnerPassword } from './seed';
 import { PeopleService } from './people/people.module';
+import { AdminService } from './admin/admin.module';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -49,6 +50,19 @@ async function bootstrap() {
     console.log('[subscriptions]', JSON.stringify({ ...terms, ...backfill }));
   } catch (e) {
     console.error('[subscriptions] heal failed:', (e as Error).message);
+  }
+
+  // Roles heal (fix round 5): the `vendor_receptionist` role was added
+  // to the seed after the live DB was first seeded, and the seed never
+  // re-runs on a non-empty DB — so the live roles table has no such
+  // row. The heal creates it (only when missing); it also runs lazily
+  // on every GET /admin/roles. A failure here must never fail the boot.
+  try {
+    const admin = app.get(AdminService);
+    const r = await admin.ensureVendorReceptionistRole();
+    console.log('[roles]', JSON.stringify(r));
+  } catch (e) {
+    console.error('[roles] heal failed:', (e as Error).message);
   }
 
   await app.listen(port);

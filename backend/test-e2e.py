@@ -1322,6 +1322,8 @@ check("H1 dues.totalOwed == subscribers totals.totalOwed (one function)",
 check("H1 dues.totalPaidThisMonth == ledger sum over subscribers (real money, not amounts)",
       s == 200 and abs(float(_dues.get("totalPaidThisMonth") or 0) - float((_subs.get("totals") or {}).get("totalPaidThisMonth") or 0)) < 0.01
       and float(_dues.get("subscriptionRevenueThisMonth") or 0) == float(_dues.get("totalPaidThisMonth") or 0), _dues)
+check("H1 dues.totalPaidInPeriod == totalPaidThisMonth (dashboard revenue card's one source)",
+      s == 200 and float(_dues.get("totalPaidInPeriod") or 0) == float(_dues.get("totalPaidThisMonth") or 0), _dues)
 check("H1 no subscriber with standing none/owed is ever reported as paid",
       s == 200 and all(not (r.get("status") in ("none", "owed") and r.get("subscriptionStatus") == "paid") for r in (_subs.get("subscribers") or []))
       and all(not (r.get("status") == "paid" and float(r.get("totalPaidLifetime") or 0) == 0 and float(r.get("amountMonthly") or 0) > 0) for r in (_subs.get("subscribers") or [])),
@@ -1331,6 +1333,26 @@ check("H1 vendor objects agree with subscribers (standing, startsAt, owed, lifet
       s == 200 and all(v.get("subscriptionStatus") == v.get("subscriptionStanding") for v in _vl if v.get("subscriptionStanding") is not None)
       and any(v.get("id") == _h6_vid and v.get("subscriptionStanding") == "owed" and float(v.get("subscriptionOwedAmount") or 0) == 500 and v.get("subscriptionStartsAt") for v in _vl),
       len(_vl))
+
+# --- ROLES TABLE: vendor_receptionist exists with its 7 permissions ---
+_R5_ROLE_PERMS = ['orders.view', 'bookings.view', 'products.view', 'vendors.view', 'categories.view', 'notifications.view', 'deliveries.view']
+s, _roles = call("GET", "/admin/roles", admin)
+_r5_rec = next((r for r in _roles if r.get("name") == "vendor_receptionist"), None) if s == 200 else None
+check("ROLES vendor_receptionist row exists with exactly the 7 read-only permissions",
+      s == 200 and _r5_rec and sorted(_r5_rec.get("permissions") or []) == sorted(_R5_ROLE_PERMS), _r5_rec)
+# Heal path (the live DB missed the seed — it ran before this role existed):
+# delete the row -> the next roles read recreates it with the same 7 permissions.
+psql("DELETE FROM roles WHERE name='vendor_receptionist';")
+s, _roles2 = call("GET", "/admin/roles", admin)
+_r5_rec2 = next((r for r in _roles2 if r.get("name") == "vendor_receptionist"), None) if s == 200 else None
+check("ROLES heal: deleting the row is repaired on the next read (same 7 permissions)",
+      s == 200 and _r5_rec2 and sorted(_r5_rec2.get("permissions") or []) == sorted(_R5_ROLE_PERMS), _r5_rec2)
+# The healed row has a NEW id — re-point any user whose customRoleId
+# referenced the deleted row (the seed staff user), so later runs keep working.
+if _r5_rec and _r5_rec2 and _r5_rec.get("id") != _r5_rec2.get("id"):
+    psql(f"UPDATE users SET \"customRoleId\"='{_r5_rec2['id']}' WHERE \"customRoleId\"='{_r5_rec['id']}';")
+    check("ROLES healed role id re-pointed for users holding the old id",
+          psql(f"SELECT COUNT(*) FROM users WHERE \"customRoleId\"='{_r5_rec['id']}'").strip() == "0")
 
 # --- H9: assign an EXISTING user as employee ---
 _h9_tok, _h9_uid, _h9_mail = _mk_email_user("h9emp", "موظف اختبار H9")
