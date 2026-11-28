@@ -677,6 +677,25 @@ export class OpsService {
     await this.log(user.id, 'ad.deleted', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
     return { deleted: true, adId: id };
   }
+  /** Owner hard-delete of a support ticket (fix round 4, G2 — contract
+   *  pin: DELETE /tickets/:id, owner-only, same pattern as
+   *  DELETE /orders/:id and DELETE /bookings/:id). Deletes the ticket
+   *  row plus its replies and internal notes; writes one audit entry
+   *  (`ticket.deleted`); the audit log itself is NEVER deleted. The
+   *  DB role is checked here (not just the JWT claim) so no custom
+   *  role that somehow holds the permission can delete. */
+  async deleteTicket(id: string, user: AuthedUser) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    const t = await this.tickets.findOne({ where: { id } });
+    if (!t) throw new NotFoundException('Ticket not found');
+    const ticketNumber = t.ticketNumber;
+    await this.replies.delete({ ticketId: id });
+    await this.notes.delete({ ticketId: id });
+    await this.tickets.remove(t);
+    await this.log(user.id, 'ticket.deleted', 'support_ticket', id, { ticketNumber });
+    return { deleted: true, ticketId: id, ticketNumber };
+  }
   async bumpAd(id: string, field: 'impressions' | 'clicks') {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
@@ -684,15 +703,31 @@ export class OpsService {
     await this.ads.save(a);
     return { id: a.id, [field]: a[field] };
   }
+  /** Ads revenue (fix round 4, G10): revenue is the REAL money PAID,
+   *  not the package list price. The old code summed `price` for
+   *  approved ads — a paid campaign whose price was 0 (or whose
+   *  package price changed after creation) showed 0 revenue while the
+   *  owner had actually received the payment. `revenueAds` now sums
+   *  `paidAmount ?? price` over campaigns that went live (approved +
+   *  stopped — a stopped campaign's money was still received);
+   *  pending/rejected campaigns contribute 0 to revenueAds but their
+   *  received money is visible in `revenuePending` /
+   *  `revenuePaidTotal` (all paidAmount, any status). */
   async adReport() {
     const all = await this.ads.find();
+    const paid = (a: AdCampaign) =>
+      a.paidAmount != null ? Number(a.paidAmount) : Number(a.price);
+    const live = all.filter((a) => a.status === 'approved' || a.status === 'stopped');
     return {
       total: all.length,
       approved: all.filter((a) => a.status === 'approved').length,
       pending: all.filter((a) => a.status === 'pending').length,
       totalImpressions: all.reduce((s, a) => s + a.impressions, 0),
       totalClicks: all.reduce((s, a) => s + a.clicks, 0),
-      revenueAds: all.filter((a) => a.status === 'approved').reduce((s, a) => s + Number(a.price), 0),
+      revenueAds: live.reduce((s, a) => s + paid(a), 0),
+      revenuePaidTotal: all.reduce((s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0), 0),
+      revenuePending: all.filter((a) => a.status === 'pending').reduce((s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0), 0),
+      paidCampaigns: all.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
     };
   }
 
@@ -773,6 +808,12 @@ export class OpsService {
   async createEmployee(user: AuthedUser, dto: EmployeeDto) {
     const u = await this.users.findOne({ where: { id: dto.userId } });
     if (!u) throw new NotFoundException('User not found');
+    // Fix round 4, G2: one employee record per user, enforced here —
+    // the entity carries no DB unique index on userId, so a second
+    // create used to slip through and leave an orphan behind on
+    // user-delete (which removed only the first row found).
+    const dup = await this.employees.findOne({ where: { userId: dto.userId } });
+    if (dup) throw new ConflictException('User already has an employee record');
     if (dto.departmentId) {
       const d = await this.departments.findOne({ where: { id: dto.departmentId } });
       if (!d) throw new NotFoundException('Department not found');
@@ -972,6 +1013,15 @@ export class TicketsController {
   @RequirePermissions('tickets.view')
   @Post(':id/reopen') reopen(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.reopenTicket(id, u);
+  }
+  /** G2 — owner-only hard delete of a support ticket (contract pin:
+   *  DELETE /tickets/:id -> {deleted: true, ticketId, ticketNumber}).
+   *  Same pattern as DELETE /orders/:id and DELETE /bookings/:id:
+   *  permission guard + DB role check in the service, audit-logged,
+   *  audit log never deleted. */
+  @RequirePermissions('tickets.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteTicket(id, u);
   }
 }
 

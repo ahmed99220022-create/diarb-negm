@@ -960,11 +960,11 @@ check("F12 ticket list row also carries senderName + bookingCode", s == 200 and 
 
 # F16 — courier affiliation: company field + derived label
 s, aff = call("POST", "/couriers/register", mail_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "company": "شركة النور للتوصيل", "gpsAcknowledged": True})
-check("F16 courier registers with a company", s in (200, 201) and aff.get("company") == "شركة النور للتوصيل" and aff.get("affiliationLabel") == "شركة شركة النور للتوصيل", aff)
+check("F16 courier registers with a company", s in (200, 201) and aff.get("company") == "شركة النور للتوصيل" and aff.get("affiliationLabel") == "شركة النور للتوصيل", aff)
 aff_id = aff["id"]
 expect403("F16 customer cannot set a courier company", "PATCH", f"/couriers/{aff_id}", mail_token, {"company": "شركة أخرى"})
 s, b = call("PATCH", f"/couriers/{aff_id}", admin, {"company": "شركة الأمل"})
-check("F16 owner changes the courier company", s == 200 and b.get("company") == "شركة الأمل" and b.get("affiliationLabel") == "شركة شركة الأمل", b)
+check("F16 owner changes the courier company", s == 200 and b.get("company") == "شركة الأمل" and b.get("affiliationLabel") == "شركة الأمل", b)
 s, b = call("PATCH", f"/couriers/{aff_id}", admin, {"company": ""})
 check("F16 clearing the company makes the courier freelance", s == 200 and b.get("company") is None and b.get("affiliationLabel") == "حر", b)
 s, b = call("DELETE", f"/couriers/{aff_id}", admin)
@@ -990,6 +990,255 @@ check("F17 available-couriers puts the fresh-location courier first", s == 200 a
 check("F17 available-couriers rows carry company + affiliationLabel", s == 200 and all("affiliationLabel" in c and "company" in c for c in free), free[:1])
 s, b = call("DELETE", f"/couriers/{aff2['id']}", admin)
 check("F17 ordering-test courier cleaned up", s == 200 and b.get("deleted") is True, b)
+
+# ================= FIX ROUND 4 (G1/G7/G2/G10/F17) =================
+import subprocess
+def psql(q):
+    env = {"PGPASSWORD": "diarbnegm_dev", "PATH": "/usr/bin:/bin:/usr/local/bin"}
+    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", "diarbnegm",
+                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
+    return r.stdout.strip()
+
+_G4_TODAY = datetime.date.today()
+_G4_CUR = _G4_TODAY.replace(day=1)
+def _g4_prev(d):
+    return (d.replace(day=1) - datetime.timedelta(days=1)).replace(day=1)
+_G4_M1 = _g4_prev(_G4_CUR)   # first of last month
+_G4_M2 = _g4_prev(_G4_M1)
+_G4_M3 = _g4_prev(_G4_M2)    # first of 3 months ago
+_REST_CAT = next(c for c in cats if c["slug"] == "restaurants")
+_SPORT_CAT = next(c for c in cats if c["slug"] == "sports")
+
+def _g4_mk_vendor(name, cat_id, amount):
+    s, v = call("POST", "/vendors", admin, {"nameAr": name, "categoryId": cat_id, "city": "ديرب نجم", "area": "وسط البلد"})
+    assert s in (200, 201), f"vendor {name} -> {s} {v}"
+    vid = v["id"]
+    s, b = call("PATCH", f"/vendors/{vid}/status", admin, {"status": "approved"})
+    assert s == 200, b
+    s, terms = call("PATCH", f"/vendors/{vid}/terms", admin, {"commissionPercent": 10, "amountMonthly": amount})
+    assert s in (200, 201), terms
+    return vid, terms["subscription"]["id"]
+
+# --- G1: seeded-style rows (vendors WITH subscriptions, NO ledger rows) ---
+s, _subs0 = call("GET", "/subscriptions/admin/subscribers", admin)
+_g4_vid_a, _g4_sub_a = _g4_mk_vendor("نشاط G1 متوقف — اختبار", _REST_CAT["id"], 600)
+psql(f"UPDATE subscriptions SET \"startsAt\"='{_G4_M3.isoformat()}', \"paidAt\"='{_G4_M3.isoformat()} 10:00:00' WHERE id='{_g4_sub_a}';")
+_g4_vid_b, _g4_sub_b = _g4_mk_vendor("نشاط G1 متقطع — اختبار", _REST_CAT["id"], 400)
+psql(f"UPDATE subscriptions SET \"startsAt\"='{_G4_M3.isoformat()}' WHERE id='{_g4_sub_b}';")
+for _d in (_G4_M3.isoformat(), _G4_CUR.isoformat()):
+    psql(f"INSERT INTO audit_log (\"actorId\", action, \"resourceType\", \"resourceId\", details, \"createdAt\") "
+         f"VALUES (NULL, 'subscription.cash_paid', 'subscription', '{_g4_sub_b}', "
+         f"'{{\"vendorId\": \"{_g4_vid_b}\"}}', '{_d} 10:00:00');")
+_g4_vid_c, _g4_sub_c = _g4_mk_vendor("نشاط G1 مستمر — اختبار", _REST_CAT["id"], 350)
+s, _mcp = call("POST", f"/subscriptions/{_g4_sub_c}/mark-cash-paid", admin)
+check("G1 continuous vendor marked cash-paid", s in (200, 201), _mcp)
+_g4_vid_d, _g4_sub_d = _g4_mk_vendor("نشاط G1 لم يدفع — اختبار", _REST_CAT["id"], 500)
+psql(f"UPDATE subscriptions SET \"startsAt\"='{_G4_M1.isoformat()}' WHERE id='{_g4_sub_d}';")
+# Approval alone materialises tier terms (sports tier 600) — no terms call.
+s, _v_e = call("POST", "/vendors", admin, {"nameAr": "نشاط G1 اعتماد فقط — اختبار", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+assert s in (200, 201), _v_e
+_g4_vid_e = _v_e["id"]
+s, _b = call("PATCH", f"/vendors/{_g4_vid_e}/status", admin, {"status": "approved"})
+check("G1 approval-only vendor approved", s == 200, _b)
+
+s, _subs1 = call("GET", "/subscriptions/admin/subscribers", admin)
+def _g4_row(vid):
+    rows = ( _subs1.get("subscribers") or []) if s == 200 else []
+    return next((x for x in rows if x["vendorId"] == vid), None)
+_ra, _rb, _rc, _rd, _re = _g4_row(_g4_vid_a), _g4_row(_g4_vid_b), _g4_row(_g4_vid_c), _g4_row(_g4_vid_d), _g4_row(_g4_vid_e)
+check("G1 stopped: startsAt 3mo ago, lifetime 600, pattern stopped, owed 3x600",
+      _ra and _ra["startsAt"] == _G4_M3.isoformat() and abs(_ra["totalPaidLifetime"] - 600) < 0.01
+      and _ra["pattern"] == "stopped" and _ra["owedMonths"] == 3 and abs(_ra["owedAmount"] - 1800) < 0.01
+      and _ra["status"] == "owed" and float(_ra["amount"]) == 600, _ra)
+check("G1 intermittent: gap month, lifetime 800, pattern intermittent, owed 2x400",
+      _rb and _rb["startsAt"] == _G4_M3.isoformat() and abs(_rb["totalPaidLifetime"] - 800) < 0.01
+      and _rb["pattern"] == "intermittent" and _rb["paidMonths"] == [_G4_M3.isoformat()[:7], _G4_CUR.isoformat()[:7]]
+      and _rb["owedMonths"] == 2 and abs(_rb["owedAmount"] - 800) < 0.01, _rb)
+check("G1 continuous: this month paid, lifetime 350, owed 0, status paid",
+      _rc and abs(_rc["totalPaidLifetime"] - 350) < 0.01 and _rc["pattern"] == "continuous"
+      and _rc["owedMonths"] == 0 and _rc["status"] == "paid" and float(_rc["amount"]) == 350, _rc)
+check("G1 none: no payments, pattern none, owed 2x500",
+      _rd and _rd["startsAt"] == _G4_M1.isoformat() and abs(_rd["totalPaidLifetime"]) < 0.01
+      and _rd["pattern"] == "none" and _rd["owedMonths"] == 2 and abs(_rd["owedAmount"] - 1000) < 0.01
+      and _rd["status"] == "owed", _rd)
+check("G1 approval-only vendor got tier terms (sports 600) with real startsAt",
+      _re and float(_re["amount"]) == 600 and _re["startsAt"] is not None and _re["status"] == "owed", _re)
+# Backfill idempotency: a second read must not duplicate history.
+s, _subs2 = call("GET", "/subscriptions/admin/subscribers", admin)
+_ra2 = next((x for x in (_subs2.get("subscribers") or []) if x["vendorId"] == _g4_vid_a), None) if s == 200 else None
+check("G1 backfill is idempotent (second read, lifetime still 600)",
+      _ra2 and abs(_ra2["totalPaidLifetime"] - 600) < 0.01, _ra2)
+# ONE truth: dues alert totals == subscribers totals; vendor + join-requests agree.
+s, _dues = call("GET", "/subscriptions/admin/dues", admin)
+check("G1 dues alert: totalOwed covers the fixtures (>=4200) and is not 'all settled'",
+      s == 200 and float(_dues.get("totalOwed", 0)) >= 4200 and _dues.get("allSettled") is False
+      and _dues.get("overdueCount", 0) >= 4
+      and any(o.get("vendorId") == _g4_vid_a and abs(o.get("owedAmount", 0) - 1800) < 0.01 for o in _dues.get("overdue", [])), _dues)
+check("G1 dues totalOwed == subscribers totals.totalOwed (one function)",
+      s == 200 and abs(float(_dues.get("totalOwed", 0)) - float((_subs2.get("totals") or {}).get("totalOwed", -1))) < 0.01,
+      (_dues.get("totalOwed"), (_subs2.get("totals") or {}).get("totalOwed")))
+s, _vj_a = call("GET", f"/vendors/{_g4_vid_a}")
+check("G1 vendor object agrees (600, standing owed, startsAt 3mo ago)",
+      s == 200 and float(_vj_a.get("subscriptionAmount")) == 600 and _vj_a.get("subscriptionStanding") == "owed"
+      and _vj_a.get("subscriptionStartsAt") == _G4_M3.isoformat(), _vj_a)
+s, _vs_a = call("GET", f"/subscriptions/vendor/{_g4_vid_a}", admin)
+check("G1 single-vendor subscription view agrees (600, owed, stopped)",
+      s == 200 and float(_vs_a.get("amountMonthly")) == 600 and _vs_a.get("standing") == "owed"
+      and _vs_a.get("startsAt") == _G4_M3.isoformat() and _vs_a.get("pattern") == "stopped", _vs_a)
+s, _jr_all = call("GET", "/join-requests", admin)
+_jr_a = next((r for r in (_jr_all.get("requests") or []) if r.get("id") == _g4_vid_a), None) if s == 200 else None
+check("G1 join-requests list shows the same subscription amount (600)",
+      s == 200 and _jr_a is not None and float(_jr_a.get("subscriptionAmount")) == 600, _jr_a)
+expect403("G1 plain customer cannot read dues", "GET", "/subscriptions/admin/dues", mail_token)
+expect403("G1 plain customer cannot list join-requests", "GET", "/join-requests", mail_token)
+
+# --- G7: courier join request reaches the owner, approval, task accept ---
+_G7_MAIL = f"g7courier{int(time.time())}@example.com"
+s, _greg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار G7", "email": _G7_MAIL, "password": "secret123"})
+check("G7 courier user registered", s in (200, 201) and _greg.get("code"), _greg)
+s, _gver = call("POST", "/auth/verify-email", body={"email": _G7_MAIL, "code": _greg["code"]})
+_g7_token = _gver.get("token")
+s, _jr = call("POST", "/couriers/join-request", _g7_token, {"detail": "معايا موتوسيكل — G7", "gpsAcknowledged": True})
+check("G7 join-request creates a pending courier (minimal payload, note kept)",
+      s in (200, 201) and _jr.get("status") == "pending_approval" and _jr.get("note") == "معايا موتوسيكل — G7", _jr)
+_g7_cid = _jr["id"]
+s, _jr_bad = call("POST", "/couriers/join-request", _g7_token, {"gpsAcknowledged": False})
+check("G7 join-request without GPS ack rejected", s == 400, _jr_bad)
+s, _jreq = call("GET", "/join-requests", admin)
+_g7_entry = next((r for r in (_jreq.get("requests") or []) if r.get("id") == _g7_cid), None) if s == 200 else None
+check("G7 owner join-requests list contains the courier request",
+      s == 200 and _g7_entry is not None and _g7_entry.get("kind") == "courier" and _g7_entry.get("status") == "pending_approval", _g7_entry)
+s, _pend = call("GET", "/couriers?status=pending_approval", admin)
+check("G7 owner courier list (?status=pending_approval) contains the request",
+      s == 200 and any(c["id"] == _g7_cid for c in _pend), _pend)
+s, _allc = call("GET", "/couriers", admin)
+check("G7 owner courier list (unfiltered) contains the request",
+      s == 200 and any(c["id"] == _g7_cid for c in _allc), _allc)
+s, _b = call("PATCH", f"/couriers/{_g7_cid}/approve", admin)
+check("G7 owner approves the courier", s == 200 and _b.get("status") == "approved", _b)
+s, _me_c = call("GET", "/couriers/me", _g7_token)
+check("G7 courier sees himself approved", s == 200 and _me_c.get("status") == "approved", _me_c)
+s, _g7_order = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "addressId": addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+check("G7 order created for courier accept flow", s in (200, 201) and _g7_order.get("id"), _g7_order)
+s, _b = call("POST", f"/orders/{_g7_order['id']}/confirm-payment", vendor)
+check("G7 vendor confirms the order", s in (200, 201) and _b.get("status") == "confirmed", _b)
+s, _gpool = call("GET", "/deliveries/pool", _g7_token)
+_g7_task = next((d for d in _gpool if d["orderId"] == _g7_order["id"]), None) if s == 200 else None
+check("G7 approved courier sees the task in the pool", s == 200 and _g7_task is not None, _gpool)
+s, _b = call("POST", f"/deliveries/{_g7_task['id']}/accept", _g7_token)
+check("G7 courier accepts the task", s in (200, 201) and _b.get("status") == "accepted", _b)
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_g7_task['id']}/status", _g7_token, {"status": _st})
+check("G7 courier delivers the task", s == 200 and _b.get("status") == "delivered", _b)
+# Rejected couriers can register again; a pending duplicate still 400s.
+_G7B_MAIL = f"g7courierb{int(time.time())}@example.com"
+s, _greg2 = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار G7ب", "email": _G7B_MAIL, "password": "secret123"})
+s, _gver2 = call("POST", "/auth/verify-email", body={"email": _G7B_MAIL, "code": _greg2["code"]})
+_g7b_token = _gver2.get("token")
+s, _rj = call("POST", "/couriers/register", _g7b_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("G7 second courier registers", s in (200, 201) and _rj.get("status") == "pending_approval", _rj)
+s, _b = call("PATCH", f"/couriers/{_rj['id']}/reject", admin)
+check("G7 owner rejects the second courier", s == 200 and _b.get("status") == "rejected", _b)
+s, _rj2 = call("POST", "/couriers/register", _g7b_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("G7 rejected courier can register again (re-opened, not 400)",
+      s in (200, 201) and _rj2.get("status") == "pending_approval" and _rj2.get("id") == _rj["id"], _rj2)
+s, _dup = call("POST", "/couriers/register", _g7b_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("G7 duplicate pending registration still rejected", s == 400, _dup)
+s, _b = call("DELETE", f"/couriers/{_rj['id']}", admin)
+check("G7 rejected-then-reopened courier cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# --- G2: DELETE /tickets/:id (contract pin) + user-delete employee cascade ---
+s, _tk = call("POST", "/tickets", customer, {"type": "other", "subject": "تذكرة اختبار G2 — حذف"})
+check("G2 scratch ticket created", s in (200, 201) and _tk.get("id"), _tk)
+s, _rep = call("POST", f"/tickets/{_tk['id']}/replies", customer, {"body": "رد اختبار"})
+check("G2 reply added to scratch ticket", s in (200, 201) and _rep.get("id"), _rep)
+s, _note = call("POST", f"/tickets/{_tk['id']}/internal-notes", admin, {"body": "ملاحظة داخلية اختبار"})
+check("G2 internal note added to scratch ticket", s in (200, 201) and _note.get("id"), _note)
+expect403("G2 customer cannot delete a ticket", "DELETE", f"/tickets/{_tk['id']}", customer)
+s, _b = call("DELETE", f"/tickets/{_tk['id']}", admin)
+check("G2 owner hard-deletes the ticket (contract shape)",
+      s == 200 and _b.get("deleted") is True and _b.get("ticketId") == _tk["id"] and _b.get("ticketNumber") == _tk.get("ticketNumber"), _b)
+s, _b = call("GET", f"/tickets/{_tk['id']}", admin)
+check("G2 deleted ticket is gone", s == 404, _b)
+s, _b = call("DELETE", f"/tickets/{_tk['id']}", admin)
+check("G2 deleting a missing ticket is 404", s == 404, _b)
+s, _audit = call("GET", "/admin/audit-log", admin)
+check("G2 audit log keeps the ticket.deleted entry (audit never deleted)",
+      s == 200 and any(a.get("action") == "ticket.deleted" for a in _audit), _audit[:1])
+# Employee cascade: one record per user enforced + delete removes ALL rows.
+_G2_PHONE = "0100000" + str(random.randint(1000, 9999))
+s, _emp = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار G2", "phone": _G2_PHONE, "jobTitle": "كاشير"})
+check("G2 test employee created with user", s in (200, 201) and _emp.get("employee", {}).get("id"), _emp)
+_g2_emp_id = _emp["employee"]["id"]
+_g2_user_id = _emp["employee"]["userId"]
+s, _dup_e = call("POST", "/admin/employees", admin, {"userId": _g2_user_id, "jobTitle": "كاشير ثانٍ"})
+check("G2 second employee record for the same user is 409", s == 409, _dup_e)
+# The employees table has a UNIQUE index on userId (entities.ts) — a second row
+# for the same user is impossible at the DB level (23505), so no duplicate can
+# be planted. What the re-check actually found was orphaned rows after some
+# account deletes (the old findOne path). Verify the bulk cascade instead:
+# delete the user and confirm the employee row AND its activity rows are gone.
+psql(f"INSERT INTO employee_activity (\"id\", \"employeeId\", \"action\", \"details\", \"createdAt\") "
+     f"VALUES (gen_random_uuid(), '{_g2_emp_id}', 'shift.start', '{{}}', NOW());")
+check("G2 employee activity row exists before the delete",
+      psql(f"SELECT COUNT(*) FROM employee_activity WHERE \"employeeId\"='{_g2_emp_id}'").strip() == "2")
+s, _b = call("DELETE", f"/admin/users/{_g2_user_id}", admin)
+check("G2 owner deletes the employee's user account", s == 200 and _b.get("deleted") is True, _b)
+s, _emps = call("GET", "/admin/employees", admin)
+check("G2 no employee record survives the user delete",
+      s == 200 and not any(e.get("userId") == _g2_user_id for e in _emps), _emps)
+check("G2 employee + activity rows are gone from the DB (no orphan)",
+      psql(f"SELECT COUNT(*) FROM employees WHERE \"userId\"='{_g2_user_id}'").strip() == "0"
+      and psql(f"SELECT COUNT(*) FROM employee_activity WHERE \"employeeId\"='{_g2_emp_id}'").strip() == "0")
+s, _b = call("GET", f"/admin/employees/{_g2_emp_id}", admin)
+check("G2 deleted employee record is gone", s == 404, _b)
+
+# --- G10: ads revenue sums real PAID amounts ---
+s, _rep0 = call("GET", "/ads/report", admin)
+_r0, _rp0 = float((_rep0 or {}).get("revenueAds", 0)), float((_rep0 or {}).get("revenuePaidTotal", 0))
+s, _ad1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 مدفوع", "price": 150, "paidAmount": 150})
+check("G10 paid ad created (150)", s in (200, 201) and _ad1.get("id"), _ad1)
+s, _b = call("POST", f"/ads/{_ad1['id']}/review", admin, {"status": "approved"})
+check("G10 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
+s, _rep1 = call("GET", "/ads/report", admin)
+check("G10 revenueAds counts the approved paid campaign (+150)",
+      s == 200 and abs(float(_rep1.get("revenueAds", 0)) - _r0 - 150) < 0.01, (_rep1.get("revenueAds"), _r0))
+s, _ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 سعر صفر", "price": 0, "paidAmount": 200})
+s, _b = call("POST", f"/ads/{_ad2['id']}/review", admin, {"status": "approved"})
+s, _rep2 = call("GET", "/ads/report", admin)
+check("G10 revenueAds uses paidAmount, not price (+200 on a price-0 ad)",
+      s == 200 and abs(float(_rep2.get("revenueAds", 0)) - _r0 - 350) < 0.01, (_rep2.get("revenueAds"), _r0))
+s, _ad3 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 قيد المراجعة", "price": 300, "paidAmount": 300})
+s, _rep3 = call("GET", "/ads/report", admin)
+check("G10 pending paid ad adds to revenuePaidTotal but NOT to revenueAds",
+      s == 200 and abs(float(_rep3.get("revenuePaidTotal", 0)) - _rp0 - 650) < 0.01
+      and abs(float(_rep3.get("revenueAds", 0)) - _r0 - 350) < 0.01, (_rep3.get("revenueAds"), _rep3.get("revenuePaidTotal")))
+for _ad in (_ad1, _ad2, _ad3):
+    s, _b = call("DELETE", f"/ads/{_ad['id']}", admin)
+check("G10 test ads cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# --- F17 (re-verify): stale location sorts AFTER a fresh location ---
+s, _loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+check("F17 seed courier posts a fresh location", s in (200, 201) and _loc.get("lastLocationAt"), _loc)
+psql(f"UPDATE couriers SET lat=30.7500, lng=31.4500, \"lastLocationAt\"=NOW() - interval '11 minutes' WHERE id='{_g7_cid}';")
+s, _me_cour = call("GET", "/auth/me", courier)
+_seed_uid = _me_cour.get("id") if s == 200 else None
+s, _free = call("GET", "/deliveries/available-couriers", vendor)
+_si = next((i for i, c in enumerate(_free) if c.get("userId") == _seed_uid), None) if s == 200 else None
+_gi = next((i for i, c in enumerate(_free) if c["id"] == _g7_cid), None) if s == 200 else None
+check("F17 stale-location courier sorts after the fresh-location courier",
+      s == 200 and _si is not None and _gi is not None and _si < _gi
+      and _free[_si].get("hasFreshLocation") is True and _free[_gi].get("hasFreshLocation") is False
+      and _free[_gi].get("hasLocation") is True, [(c.get("name"), c.get("hasFreshLocation")) for c in _free[:4]])
+s, _b = call("DELETE", f"/couriers/{_g7_cid}", admin)
+check("G7 accept-flow courier cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# --- G1 cleanup: fixture vendors (cascade removes their subs + ledger rows) ---
+for _vid in (_g4_vid_a, _g4_vid_b, _g4_vid_c, _g4_vid_d, _g4_vid_e):
+    s, _b = call("DELETE", f"/vendors/{_vid}", admin)
+check("G1 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

@@ -334,6 +334,11 @@ export class Courier {
    *  Couriers stay platform-wide (pooled jobs) — this is a visible
    *  attribute on the courier, NOT a private company roster. */
   @Column({ type: 'varchar', nullable: true }) company?: string | null;
+  /** Free-text note the courier wrote with his join request (fix round 4,
+   *  G7: the join page's «عايز توصّل طلبات؟» form has only an optional
+   *  detail field — the note is kept so the owner sees it with the
+   *  request). Nullable; null when registered via the full setup form. */
+  @Column({ type: 'varchar', nullable: true }) note?: string | null;
   @Column({ nullable: true }) vehicleType?: string;
   @Column({ nullable: true }) licenseNo?: string;
   @Column({ type: 'jsonb', default: [] }) coverageAreas!: string[];

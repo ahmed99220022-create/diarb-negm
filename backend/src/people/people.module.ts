@@ -12,7 +12,7 @@ import { Repository } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max } from 'class-validator';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
-  Notification, Vendor,
+  Notification, Vendor, Category,
   AuditLog, User, Delivery,
 } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
@@ -41,6 +41,20 @@ export class CourierRegisterDto {
   /** Mandatory (Ahmed 2026-11-26): the courier must keep location ON at
    *  all times so the merchant sees the nearest courier. Registration is
    *  rejected when this is missing or false. */
+  @IsBoolean() gpsAcknowledged!: boolean;
+}
+export class CourierJoinRequestDto {
+  /** Minimal join-request payload from the «عايز توصّل طلبات؟» form (fix
+   *  round 4, G7): the form has no vehicle/coverage fields — only an
+   *  optional detail note. All fields optional except the GPS ack. */
+  @IsOptional() @IsString() vehicleType?: string;
+  @IsOptional() @IsString() licenseNo?: string;
+  @IsOptional() @IsArray() coverageAreas?: string[];
+  @IsOptional() @IsString() company?: string;
+  @IsOptional() @IsString() detail?: string;
+  /** Mandatory (Ahmed 2026-11-26): the courier must keep location ON at
+   *  all times. The join form shows the GPS warning; the request is
+   *  rejected without the acknowledgement — same rule as register. */
   @IsBoolean() gpsAcknowledged!: boolean;
 }
 export class CourierUpdateDto {
@@ -140,12 +154,22 @@ export class PeopleService {
   }
 
   // ---- couriers ----
+  /** Strip a leading «شركة» from a company name before labelling (fix
+   *  round 4: typing a name that already starts with «شركة» used to
+   *  render «شركة شركة …»). The STORED value is untouched — only the
+   *  derived label normalises. */
+  private companyLabelName(company: string | null | undefined): string | null {
+    const c = company?.trim() ? company.trim() : null;
+    if (!c) return null;
+    return c.replace(/^شركة\s+/, '').trim() || null;
+  }
   /** F16 — one view shape for every courier response: the stored
    *  `company` (null = freelance) plus the derived `affiliationLabel`
    *  («شركة X» or «حر»). */
   private courierView(c: Courier) {
     const company = c.company?.trim() ? c.company.trim() : null;
-    return { ...c, company, affiliationLabel: company ? `شركة ${company}` : 'حر' };
+    const labelName = this.companyLabelName(company);
+    return { ...c, company, affiliationLabel: labelName ? `شركة ${labelName}` : 'حر' };
   }
   /** Owner-only guard (F6/F16): the DB role must be admin — a JWT claim
    *  alone is not trusted, and no custom role may hold these powers. */
@@ -153,18 +177,39 @@ export class PeopleService {
     const u = await this.users.findOne({ where: { id: user.id } });
     if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
   }
-  async registerCourier(userId: string, dto: CourierRegisterDto) {
-    if (!dto.gpsAcknowledged) {
-      throw new BadRequestException('GPS acknowledgement is required — the courier must keep location ON at all times');
-    }
+  /** Shared create/re-open for a courier join request (fix round 4, G7).
+   *  A REJECTED courier may register again — the old row is re-opened as
+   *  `pending_approval` with the new details instead of a 400 (the old
+   *  code rejected every re-registration, so a refused courier could
+   *  never come back). A pending/approved/suspended row still 400s. */
+  private async upsertCourierRequest(userId: string, dto: {
+    vehicleType?: string; licenseNo?: string; coverageAreas?: string[];
+    company?: string; note?: string | null;
+  }) {
     const existing = await this.couriers.findOne({ where: { userId } });
-    if (existing) throw new BadRequestException('Courier profile already exists');
-    const saved = await this.couriers.save(this.couriers.create({
-      userId, vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
-      coverageAreas: dto.coverageAreas ?? [], status: 'pending_approval',
-      company: dto.company?.trim() ? dto.company.trim() : null,
-      gpsAcknowledged: true, gpsAckAt: new Date(),
-    }));
+    if (existing && existing.status !== 'rejected') {
+      throw new BadRequestException('Courier profile already exists');
+    }
+    const company = dto.company?.trim() ? dto.company.trim() : null;
+    let saved: Courier;
+    if (existing) {
+      existing.vehicleType = dto.vehicleType ?? existing.vehicleType;
+      existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
+      existing.coverageAreas = dto.coverageAreas ?? existing.coverageAreas;
+      existing.company = company;
+      existing.note = dto.note ?? existing.note ?? null;
+      existing.status = 'pending_approval';
+      existing.gpsAcknowledged = true;
+      existing.gpsAckAt = new Date();
+      saved = await this.couriers.save(existing);
+    } else {
+      saved = await this.couriers.save(this.couriers.create({
+        userId, vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
+        coverageAreas: dto.coverageAreas ?? [], status: 'pending_approval',
+        company, note: dto.note ?? null,
+        gpsAcknowledged: true, gpsAckAt: new Date(),
+      }));
+    }
     // Owner must act: a courier request lands in his bell with an action.
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
     for (const a of admins) {
@@ -175,6 +220,29 @@ export class PeopleService {
       }));
     }
     return this.courierView(saved);
+  }
+  async registerCourier(userId: string, dto: CourierRegisterDto) {
+    if (!dto.gpsAcknowledged) {
+      throw new BadRequestException('GPS acknowledgement is required — the courier must keep location ON at all times');
+    }
+    return this.upsertCourierRequest(userId, dto);
+  }
+  /** G7 — the join page's «عايز توصّل طلبات؟» form posts HERE (the old
+   *  form was local-only: it wrote to localStorage and the owner never
+   *  saw it — the courier request never reached the delivery section or
+   *  the join-requests list). Same server record as a full registration
+   *  (`pending_approval` + owner bell notification), so it appears in
+   *  GET /couriers, GET /join-requests and the owner's delivery section,
+   *  and the owner approves it with PATCH /couriers/:id/approve. */
+  async joinRequestCourier(userId: string, dto: CourierJoinRequestDto) {
+    if (!dto.gpsAcknowledged) {
+      throw new BadRequestException('GPS acknowledgement is required — the courier must keep location ON at all times');
+    }
+    return this.upsertCourierRequest(userId, {
+      vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
+      coverageAreas: dto.coverageAreas, company: dto.company,
+      note: dto.detail?.trim() ? dto.detail.trim() : null,
+    });
   }
   /** Owner sets/changes a courier's company (F16, PATCH /couriers/:id).
    *  Empty/null clears it → freelance («حر»). Owner-only (DB role check). */
@@ -300,6 +368,92 @@ export class PeopleService {
   }
 
   // ---- subscriptions ----
+  /** Category default monthly subscription (fix round 4, G1 — ONE truth).
+   *  The SAME schedule the app's frontend has always used as the category
+   *  default (CATS_SEED `tier`): sports 600, restaurants 500, doctors
+   *  400, mobiles/pharmacy 350, fashion/grocery/edu/transport/shops 300,
+   *  estate 450, cars 400, jobs 200, home-services 250, events 500,
+   *  classifieds 100, government/news 0 (informational sections — no
+   *  subscription). This is ONLY the default used to materialise terms
+   *  for an approved vendor that has none; owner-set terms (PATCH
+   *  /vendors/:id/terms) always win and are never overwritten. */
+  static readonly CATEGORY_TIERS: Record<string, number> = {
+    sports: 600, restaurants: 500, fashion: 300, mobiles: 350, doctors: 400,
+    pharmacies: 350, supermarkets: 300, 'real-estate': 450, cars: 400,
+    jobs: 200, education: 300, 'home-services': 250, events: 500,
+    transport: 300, shops: 300, government: 0, classifieds: 100, news: 0,
+  };
+  /** The plan row for a category tier: the plan whose features.category
+   *  is the category slug AND whose priceMonthly is the tier amount.
+   *  (The seed's old plans — e.g. «باقة مطعم» 300 — carry the same
+   *  category with a DIFFERENT price and must NOT be reused: matching
+   *  on category alone would attach the wrong amount.) Created on
+   *  demand when missing. */
+  private async tierPlanFor(slug: string, tier: number): Promise<SubscriptionPlan> {
+    const plans = await this.plans.find();
+    const hit = plans.find((p) => {
+      const f: any = (p.features ?? {}) as any;
+      return f?.category === slug && Number(p.priceMonthly) === tier;
+    });
+    if (hit) return hit;
+    const cat = await this.vendors.manager.getRepository(Category).findOne({ where: { slug } }).catch(() => null);
+    const nameAr = cat ? `باقة ${cat.nameAr}` : `باقة ${slug}`;
+    return this.plans.save(this.plans.create({
+      nameAr, priceMonthly: tier, features: { category: slug, defaultTier: true },
+    }));
+  }
+  /** Materialise subscription TERMS for one approved vendor that has no
+   *  subscription row (fix round 4, G1). Root cause of the live F2
+   *  failure: the seed approves 41 demo vendors but never creates a
+   *  subscription for any of them, so the subscribers endpoint had
+   *  nothing to derive from (startsAt «—», monthly 0) while the
+   *  frontend's local tier data said «مدفوع 600/400/350/500». The row
+   *  is created from the category tier, with startsAt = the vendor's
+   *  real creation date (the first subscription date) and the period
+   *  rolled forward by whole months until it ends in the future.
+   *  NO payment is invented here — the ledger only ever holds real
+   *  payments (audit lines, paidAt rows, live marks); a vendor with
+   *  terms but no payments shows pattern «لم يدفع بعد» and standing
+   *  «owed» until the owner marks a payment. Idempotent: vendors that
+   *  already have a subscription row, tier-0 categories, and
+   *  non-approved vendors are skipped. */
+  async ensureTermsForVendor(vendorId: string) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v || v.status !== 'approved') return { created: false, reason: 'not approved' };
+    const existing = await this.subs.findOne({ where: { vendorId } });
+    if (existing) return { created: false, reason: 'has subscription' };
+    const cat = v.categoryId
+      ? await this.vendors.manager.getRepository(Category).findOne({ where: { id: v.categoryId } }).catch(() => null)
+      : null;
+    const slug = (cat as any)?.slug as string | undefined;
+    const tier = slug ? (PeopleService.CATEGORY_TIERS[slug] ?? 0) : 0;
+    if (!tier || tier <= 0) return { created: false, reason: 'tier 0 (no subscription)' };
+    const plan = await this.tierPlanFor(slug!, tier);
+    const start = new Date(v.createdAt);
+    const startsAt = start.toISOString().slice(0, 10);
+    const ends = new Date(start); ends.setMonth(ends.getMonth() + 1);
+    const today = new Date();
+    let guard = 0;
+    while (ends < today && guard++ < 120) ends.setMonth(ends.getMonth() + 1);
+    await this.subs.save(this.subs.create({
+      vendorId, planId: plan.id,
+      startsAt, endsAt: ends.toISOString().slice(0, 10),
+      status: 'active',
+    }));
+    return { created: true, vendorId, planId: plan.id, amountMonthly: tier, startsAt };
+  }
+  /** Ensure terms for EVERY approved vendor missing them (boot + lazy).
+   *  Safe to run repeatedly — only vendors without a subscription row
+   *  are touched, and only at their category tier. */
+  async ensureSubscriptionTerms() {
+    const vendors = await this.vendors.find({ where: { status: 'approved' } });
+    let created = 0;
+    for (const v of vendors) {
+      const r = await this.ensureTermsForVendor(v.id);
+      if ((r as any).created) created++;
+    }
+    return { checked: vendors.length, created };
+  }
   listPlans() { return this.plans.find({ where: { isActive: true } }); }
   createPlan(dto: PlanDto) { return this.plans.save(this.plans.create(dto)); }
 
@@ -313,6 +467,36 @@ export class PeopleService {
       ...s,
       amountMonthly: plan ? Number(plan.priceMonthly) : null,
       planName: plan?.nameAr ?? null,
+    };
+  }
+  /** Single-vendor subscription view (fix round 4, G1): the raw
+   *  subscription row PLUS the ledger-derived fields from
+   *  subscriptionSummary — the same function the subscribers list,
+   *  the dues alert and the join requests read. (Kept separate from
+   *  vendorSubscription because the summary itself reads the raw row;
+   *  merging them would recurse.) */
+  async vendorSubscriptionView(vendorId: string) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const raw = await this.vendorSubscription(vendorId);
+    if (!raw) {
+      return {
+        vendorId, subscription: null, amountMonthly: null, planName: null,
+        standing: 'none', subscriptionStatus: null, startsAt: null, endsAt: null,
+        pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
+        totalPaidLifetime: 0, totalCommissionLifetime: 0,
+        owedMonths: 0, owedAmount: 0, lastPaidAt: null, lastPaymentMethod: null,
+      };
+    }
+    const s = await this.subscriptionSummary(v, null, null);
+    return {
+      ...raw,
+      standing: s.status, subscriptionStatus: raw.status,
+      startsAt: s.startsAt, endsAt: s.endsAt,
+      pattern: s.pattern, patternLabel: s.patternLabel, paidMonths: s.paidMonths,
+      totalPaidLifetime: s.totalPaidLifetime, totalCommissionLifetime: s.totalCommissionLifetime,
+      owedMonths: s.owedMonths, owedAmount: s.owedAmount,
+      lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
     };
   }
   // ---- R18 «المشتركين» — subscription / commission payment ledger ----
@@ -350,10 +534,18 @@ export class PeopleService {
    *  'commission.cash_paid' (amount + method are in the audit details);
    *  (2) subscription rows whose paidAt is set (covers seed rows that
    *  never wrote an audit line). Deduped per vendor + kind + calendar
-   *  day, and guarded by «any backfill row exists» so it runs once. */
+   *  day against ALL existing rows (live + backfill), so re-running is
+   *  safe and only genuinely new history is inserted.
+   *  Fix round 4, G1: the old «any backfill row exists → skip forever»
+   *  guard is REMOVED — it fired after the first call backfilled
+   *  unrelated vendors and then never ran again, so subscription rows
+   *  created later (and the live seeded rows) were never backfilled.
+   *  The backfill now runs at server boot AND lazily on every
+   *  subscribers-endpoint call. It NEVER invents a payment: a vendor
+   *  whose subscription has no audit line and no paidAt gets no ledger
+   *  row (his terms come from ensureSubscriptionTerms; his standing is
+   *  «owed» until the owner marks a payment). */
   async backfillSubscriptionPayments() {
-    const already = await this.payments.count({ where: { source: 'backfill' } });
-    if (already > 0) return { backfilled: 0, skipped: true };
     const seen = new Set<string>();
     const key = (vendorId: string, kind: string, d: Date) =>
       vendorId + '|' + kind + '|' + d.toISOString().slice(0, 10);
@@ -430,117 +622,142 @@ export class PeopleService {
    *    subscription payments whose paidAt falls in [from, to] (all time
    *    when the range is omitted); totalPaidLifetime ignores the range.
    *  - q matches business name, owner name/email, or category name. */
+  /** ONE subscription truth (fix round 4, G1): the per-vendor
+   *  subscription summary — identity, current amount (the approved
+   *  monthly amount from the subscription row's plan), ledger-derived
+   *  standing, pattern, lifetime totals, owed months/amount. EVERY
+   *  surface reads this one function: the subscribers list
+   *  (listSubscribers), the dashboard dues alert (duesSummary), the
+   *  single-vendor view (vendorSubscription), the unified join
+   *  requests (listJoinRequests) and the vendor objects (via
+   *  subscriptionSummariesFor). No other code computes subscription
+   *  amounts or standings — a category default is never returned as
+   *  an amount; a vendor with no subscription row has amount null
+   *  and standing 'none'. */
+  async subscriptionSummary(v: Vendor, from: Date | null, to: Date | null) {
+    const now = new Date();
+    const curMonth = this.monthOf(now);
+
+    const owner = await this.users.findOne({ where: { id: v.ownerId } });
+    const cat = v.categoryId
+      ? await this.vendors.manager.getRepository('Category' as any).findOne({ where: { id: v.categoryId } }).catch(() => null)
+      : null;
+    const catName = (cat as any)?.nameAr ?? (cat as any)?.name ?? null;
+    const subs = await this.subs.find({ where: { vendorId: v.id }, order: { createdAt: 'ASC' } });
+    const latest = subs.length ? subs[subs.length - 1] : null;
+    const sub = latest ? await this.vendorSubscription(v.id) : null;
+    const amountMonthly = sub ? Number(sub.amountMonthly ?? 0) : null;
+    const allPayments = await this.payments.find({ where: { vendorId: v.id }, order: { paidAt: 'ASC' } });
+    const subPayments = allPayments.filter((p) => p.kind === 'subscription');
+    const commPayments = allPayments.filter((p) => p.kind === 'commission');
+    const paidMonths = [...new Set(subPayments.map((p) => this.monthOf(new Date(p.paidAt))))].sort();
+    // First month of the obligation: earliest subscription start (or first payment month).
+    let firstMonth: string | null = null;
+    if (subs.length && subs[0].startsAt) {
+      const s0: any = subs[0].startsAt;
+      firstMonth = (s0 instanceof Date ? s0.toISOString() : String(s0)).slice(0, 7);
+    }
+    if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth)) firstMonth = paidMonths[0];
+    // Months in [firstMonth .. current] with no subscription payment.
+    let owedMonths = 0;
+    if (firstMonth) {
+      let [y, m] = firstMonth.split('-').map(Number);
+      const [cy, cm] = curMonth.split('-').map(Number);
+      while (y < cy || (y === cy && m <= cm)) {
+        const mm = y + '-' + String(m).padStart(2, '0');
+        if (!paidMonths.includes(mm)) owedMonths++;
+        m++; if (m > 12) { m = 1; y++; }
+      }
+    }
+    let pattern: 'continuous' | 'stopped' | 'intermittent' | 'none';
+    let patternLabel: string;
+    if (!paidMonths.length) { pattern = 'none'; patternLabel = 'لم يدفع أي اشتراك بعد'; }
+    else if (paidMonths[paidMonths.length - 1] === curMonth && owedMonths === 0) { pattern = 'continuous'; patternLabel = 'مستمر'; }
+    else if (owedMonths > 0 && paidMonths[paidMonths.length - 1] !== curMonth && this.monthsHaveGap(paidMonths)) { pattern = 'intermittent'; patternLabel = 'متقطع — شهر وشهر'; }
+    else if (paidMonths[paidMonths.length - 1] !== curMonth) { pattern = 'stopped'; patternLabel = 'اشترك ثم توقف'; }
+    else { pattern = 'intermittent'; patternLabel = 'متقطع — شهر وشهر'; }
+    const inRange = (p: SubscriptionPayment) => {
+      const t = new Date(p.paidAt).getTime();
+      if (from && t < from.getTime()) return false;
+      if (to && t > to.getTime()) return false;
+      return true;
+    };
+    const rangeSub = subPayments.filter(inRange);
+    const rangeComm = commPayments.filter(inRange);
+    const totalPaidLifetime = subPayments.reduce((a, p) => a + Number(p.amount), 0);
+    const totalCommissionLifetime = commPayments.reduce((a, p) => a + Number(p.amount), 0);
+    // F2 — startsAt is the FIRST subscription date, never null when a
+    // subscription exists: the earliest subscription row's startsAt
+    // (terms changes and reactivations must NOT move it — see
+    // setVendorTerms/createSubscription/reactivateVendor below). Legacy
+    // fallbacks: earliest payment date, then earliest row's createdAt.
+    // Previously startsAt came from the LATEST subscription row, and
+    // reactivateVendor reset it to "today" whenever a period ended —
+    // so the live tab showed «—»/a fresh date instead of the real start.
+    const toDayStr = (d: unknown): string | null => {
+      if (d == null) return null;
+      if (d instanceof Date) return d.toISOString().slice(0, 10);
+      return String(d).slice(0, 10);
+    };
+    let startsAt: string | null = subs.length ? toDayStr(subs[0].startsAt) : null;
+    if (!startsAt && subPayments.length) startsAt = toDayStr(subPayments[0].paidAt);
+    if (!startsAt && subs.length) startsAt = toDayStr(subs[0].createdAt);
+    const endsAt: string | null = sub ? toDayStr(sub.endsAt) : null;
+    // F2 — status is the LEDGER-derived payment standing
+    // (paid/owed/grace/suspended/none), not the subscription row's status:
+    // the live tab showed «مدفوع» from the row status while the ledger
+    // said nothing was paid. The raw subscription status stays visible
+    // as subscriptionStatus. Fix round 4, G1: a vendor with NO
+    // subscription row is 'none' («لا يوجد اشتراك») — NEVER 'paid':
+    // the old 'paid' here is what made one card say «الحالة: مدفوع»
+    // while its pattern badge said «لم يدفع بعد».
+    let status: 'paid' | 'owed' | 'grace' | 'suspended' | 'none';
+    if (v.status === 'suspended' || sub?.status === 'suspended') status = 'suspended';
+    else if (!sub) status = 'none';
+    else if (sub?.status === 'grace') status = 'grace';
+    else if (owedMonths > 0) status = 'owed';
+    else if (amountMonthly != null && !paidMonths.includes(curMonth)) status = 'owed';
+    else status = 'paid';
+    const row = {
+      vendorId: v.id, businessName: v.nameAr, categoryId: v.categoryId, categoryName: catName,
+      // Contract aliases: `category` (= category name) and `amount`
+      // (= the approved monthly amount) are the field names the
+      // subscribers tab reads; amountMonthly/categoryName stay for
+      // backwards compatibility.
+      category: catName, amount: amountMonthly,
+      ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
+      vendorStatus: v.status,
+      subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
+      amountMonthly, status, subscriptionStatus: sub?.status ?? null,
+      startsAt, endsAt,
+      lastPaidAt: subPayments.length ? subPayments[subPayments.length - 1].paidAt : null,
+      lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
+      pattern, patternLabel, paidMonths,
+      totalPaidLifetime, totalCommissionLifetime,
+      totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
+      totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
+      owedMonths, owedAmount: owedMonths * (amountMonthly ?? 0),
+      paymentsInRange: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
+      // Contract alias: `payments` = the in-range subscription payments.
+      payments: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
+      commissionInRange: rangeComm.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt })),
+    };
+    return row;
+  }
   async listSubscribers(opts: { from?: string; to?: string; q?: string }) {
+    // G1 — heal before reading: materialise missing tier terms, then
+    // rebuild any pre-ledger history (both idempotent). The rows below
+    // come from subscriptionSummary — the same function every other
+    // surface reads.
+    await this.ensureSubscriptionTerms();
     await this.backfillSubscriptionPayments();
     const from = opts.from && !isNaN(Date.parse(opts.from)) ? new Date(opts.from + 'T00:00:00.000Z') : null;
     const to = opts.to && !isNaN(Date.parse(opts.to)) ? new Date(opts.to + 'T23:59:59.999Z') : null;
     const q = (opts.q || '').trim().toLowerCase();
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
-    const now = new Date();
-    const curMonth = this.monthOf(now);
     const rows: any[] = [];
     for (const v of vendors) {
-      const owner = await this.users.findOne({ where: { id: v.ownerId } });
-      const cat = v.categoryId
-        ? await this.vendors.manager.getRepository('Category' as any).findOne({ where: { id: v.categoryId } }).catch(() => null)
-        : null;
-      const catName = (cat as any)?.nameAr ?? (cat as any)?.name ?? null;
-      const subs = await this.subs.find({ where: { vendorId: v.id }, order: { createdAt: 'ASC' } });
-      const latest = subs.length ? subs[subs.length - 1] : null;
-      const sub = latest ? await this.vendorSubscription(v.id) : null;
-      const amountMonthly = sub ? Number(sub.amountMonthly ?? 0) : null;
-      const allPayments = await this.payments.find({ where: { vendorId: v.id }, order: { paidAt: 'ASC' } });
-      const subPayments = allPayments.filter((p) => p.kind === 'subscription');
-      const commPayments = allPayments.filter((p) => p.kind === 'commission');
-      const paidMonths = [...new Set(subPayments.map((p) => this.monthOf(new Date(p.paidAt))))].sort();
-      // First month of the obligation: earliest subscription start (or first payment month).
-      let firstMonth: string | null = null;
-      if (subs.length && subs[0].startsAt) {
-        const s0: any = subs[0].startsAt;
-        firstMonth = (s0 instanceof Date ? s0.toISOString() : String(s0)).slice(0, 7);
-      }
-      if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth)) firstMonth = paidMonths[0];
-      // Months in [firstMonth .. current] with no subscription payment.
-      let owedMonths = 0;
-      if (firstMonth) {
-        let [y, m] = firstMonth.split('-').map(Number);
-        const [cy, cm] = curMonth.split('-').map(Number);
-        while (y < cy || (y === cy && m <= cm)) {
-          const mm = y + '-' + String(m).padStart(2, '0');
-          if (!paidMonths.includes(mm)) owedMonths++;
-          m++; if (m > 12) { m = 1; y++; }
-        }
-      }
-      let pattern: 'continuous' | 'stopped' | 'intermittent' | 'none';
-      let patternLabel: string;
-      if (!paidMonths.length) { pattern = 'none'; patternLabel = 'لم يدفع أي اشتراك بعد'; }
-      else if (paidMonths[paidMonths.length - 1] === curMonth && owedMonths === 0) { pattern = 'continuous'; patternLabel = 'مستمر'; }
-      else if (owedMonths > 0 && paidMonths[paidMonths.length - 1] !== curMonth && this.monthsHaveGap(paidMonths)) { pattern = 'intermittent'; patternLabel = 'متقطع — شهر وشهر'; }
-      else if (paidMonths[paidMonths.length - 1] !== curMonth) { pattern = 'stopped'; patternLabel = 'اشترك ثم توقف'; }
-      else { pattern = 'intermittent'; patternLabel = 'متقطع — شهر وشهر'; }
-      const inRange = (p: SubscriptionPayment) => {
-        const t = new Date(p.paidAt).getTime();
-        if (from && t < from.getTime()) return false;
-        if (to && t > to.getTime()) return false;
-        return true;
-      };
-      const rangeSub = subPayments.filter(inRange);
-      const rangeComm = commPayments.filter(inRange);
-      const totalPaidLifetime = subPayments.reduce((a, p) => a + Number(p.amount), 0);
-      const totalCommissionLifetime = commPayments.reduce((a, p) => a + Number(p.amount), 0);
-      // F2 — startsAt is the FIRST subscription date, never null when a
-      // subscription exists: the earliest subscription row's startsAt
-      // (terms changes and reactivations must NOT move it — see
-      // setVendorTerms/createSubscription/reactivateVendor below). Legacy
-      // fallbacks: earliest payment date, then earliest row's createdAt.
-      // Previously startsAt came from the LATEST subscription row, and
-      // reactivateVendor reset it to "today" whenever a period ended —
-      // so the live tab showed «—»/a fresh date instead of the real start.
-      const toDayStr = (d: unknown): string | null => {
-        if (d == null) return null;
-        if (d instanceof Date) return d.toISOString().slice(0, 10);
-        return String(d).slice(0, 10);
-      };
-      let startsAt: string | null = subs.length ? toDayStr(subs[0].startsAt) : null;
-      if (!startsAt && subPayments.length) startsAt = toDayStr(subPayments[0].paidAt);
-      if (!startsAt && subs.length) startsAt = toDayStr(subs[0].createdAt);
-      const endsAt: string | null = sub ? toDayStr(sub.endsAt) : null;
-      // F2 — status is the LEDGER-derived payment standing
-      // (paid/owed/grace/suspended), not the subscription row's status:
-      // the live tab showed «مدفوع» from the row status while the ledger
-      // said nothing was paid. The raw subscription status stays visible
-      // as subscriptionStatus. A vendor with no subscription owes nothing
-      // (standing 'paid') but pattern 'none' says he never subscribed.
-      let status: 'paid' | 'owed' | 'grace' | 'suspended';
-      if (v.status === 'suspended' || sub?.status === 'suspended') status = 'suspended';
-      else if (sub?.status === 'grace') status = 'grace';
-      else if (owedMonths > 0) status = 'owed';
-      else if (amountMonthly != null && !paidMonths.includes(curMonth)) status = 'owed';
-      else status = 'paid';
-      const row = {
-        vendorId: v.id, businessName: v.nameAr, categoryId: v.categoryId, categoryName: catName,
-        // Contract aliases: `category` (= category name) and `amount`
-        // (= the approved monthly amount) are the field names the
-        // subscribers tab reads; amountMonthly/categoryName stay for
-        // backwards compatibility.
-        category: catName, amount: amountMonthly,
-        ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
-        vendorStatus: v.status,
-        subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
-        amountMonthly, status, subscriptionStatus: sub?.status ?? null,
-        startsAt, endsAt,
-        lastPaidAt: subPayments.length ? subPayments[subPayments.length - 1].paidAt : null,
-        lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
-        pattern, patternLabel, paidMonths,
-        totalPaidLifetime, totalCommissionLifetime,
-        totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
-        totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
-        owedMonths, owedAmount: owedMonths * (amountMonthly ?? 0),
-        paymentsInRange: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
-        // Contract alias: `payments` = the in-range subscription payments.
-        payments: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
-        commissionInRange: rangeComm.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt })),
-      };
+      const row = await this.subscriptionSummary(v, from, to);
       if (q) {
         const hay = [row.businessName, row.ownerName, row.ownerEmail, row.categoryName].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(q)) continue;
@@ -557,6 +774,111 @@ export class PeopleService {
       totalOwed: rows.reduce((a, r) => a + r.owedAmount, 0),
     };
     return { subscribers: rows, totals, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
+  }
+  /** Dashboard dues alert (fix round 4, G1/F10): the SAME summary
+   *  rows as listSubscribers, aggregated. totalOwed is the sum of
+   *  owedAmount over all vendors; overdue lists every vendor with
+   *  owedAmount > 0 (or suspended with debt). allSettled is true only
+   *  when nobody owes anything AND nobody is without terms — the old
+   *  alert flipped to «جميع أصحاب الأنشطة مسددون» while subscribers
+   *  still showed unpaid, because it read a different source (local
+   *  tier data / a totals field that ignored term-less vendors). */
+  async duesSummary() {
+    await this.ensureSubscriptionTerms();
+    await this.backfillSubscriptionPayments();
+    const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
+    const rows: any[] = [];
+    for (const v of vendors) rows.push(await this.subscriptionSummary(v, null, null));
+    const now = new Date();
+    const curMonth = this.monthOf(now);
+    const thisMonthPaid = rows.reduce((a, r) => a + (r.paidMonths?.includes(curMonth) ? Number(r.amountMonthly ?? 0) : 0), 0);
+    const overdue = rows
+      .filter((r) => Number(r.owedAmount) > 0 || r.status === 'suspended')
+      .map((r) => ({
+        vendorId: r.vendorId, businessName: r.businessName, ownerName: r.ownerName,
+        amount: r.amountMonthly, status: r.status, pattern: r.pattern,
+        owedMonths: r.owedMonths, owedAmount: r.owedAmount,
+        totalPaidLifetime: r.totalPaidLifetime, startsAt: r.startsAt,
+      }));
+    return {
+      totalOwed: rows.reduce((a, r) => a + Number(r.owedAmount), 0),
+      overdueCount: overdue.length,
+      overdue,
+      noSubscriptionCount: rows.filter((r) => r.status === 'none').length,
+      totalMonthly: rows.filter((r) => r.amountMonthly && (r.subscriptionStatus === 'active' || r.subscriptionStatus === 'grace'))
+        .reduce((a, r) => a + Number(r.amountMonthly), 0),
+      totalPaidLifetime: rows.reduce((a, r) => a + Number(r.totalPaidLifetime), 0),
+      totalPaidThisMonth: thisMonthPaid,
+      count: rows.length,
+      allSettled: overdue.length === 0,
+    };
+  }
+  /** Batched summaries for vendor objects (business management):
+   *  vendorId -> the same ledger-derived fields listSubscribers
+   *  returns. The catalog module attaches these to GET /vendors rows
+   *  so business management agrees with the subscribers tab. */
+  async subscriptionSummariesFor(vendorIds: string[]) {
+    const out: Record<string, any> = {};
+    if (!vendorIds.length) return out;
+    const vendors = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    for (const v of vendors) out[v.id] = await this.subscriptionSummary(v, null, null);
+    return out;
+  }
+  /** Unified join requests (fix round 4, G7): vendor requests AND
+   *  courier requests in ONE owner list. The old owner join-requests
+   *  tab was built only from GET /vendors (sell requests) — a courier
+   *  «deliver» request never appeared in it, and the local-only join
+   *  form never created a server record at all. Vendor rows carry the
+   *  subscription amount from subscriptionSummary (the ONE truth —
+   *  null while terms are not set yet, i.e. before approval); courier
+   *  rows carry company/affiliation/gpsAck/note. Ordered newest first. */
+  async listJoinRequests() {
+    await this.ensureSubscriptionTerms();
+    const vendors = await this.vendors.find({ order: { createdAt: 'DESC' } });
+    const couriers = await this.couriers.find({ order: { createdAt: 'DESC' } });
+    const summaries = await this.subscriptionSummariesFor(vendors.map((v) => v.id));
+    const users = await this.users.find();
+    const byId = new Map(users.map((u) => [u.id, u]));
+    const out: any[] = [];
+    for (const v of vendors) {
+      const s = summaries[v.id];
+      const owner = byId.get(v.ownerId);
+      out.push({
+        kind: 'vendor', id: v.id, refId: v.id,
+        name: v.nameAr, businessName: v.nameAr, ownerName: owner?.fullName ?? null,
+        phone: v.phone ?? owner?.phone ?? null, email: owner?.email ?? null,
+        categoryId: v.categoryId, categoryName: s?.categoryName ?? null,
+        detail: v.description ?? null,
+        status: v.status,
+        subscriptionAmount: s?.amountMonthly ?? null,
+        subscriptionStanding: s?.status ?? null,
+        commissionPercent: Number(v.commissionPercent),
+        createdAt: v.createdAt,
+      });
+    }
+    for (const c of couriers) {
+      const u = byId.get(c.userId);
+      const labelName = this.companyLabelName(c.company);
+      out.push({
+        kind: 'courier', id: c.id, refId: c.id,
+        name: u?.fullName ?? '', ownerName: u?.fullName ?? null,
+        phone: u?.phone ?? null, email: u?.email ?? null,
+        detail: c.note ?? null,
+        status: c.status,
+        vehicleType: c.vehicleType ?? null,
+        coverageAreas: c.coverageAreas ?? [],
+        company: c.company ?? null,
+        affiliationLabel: labelName ? `شركة ${labelName}` : 'حر',
+        gpsAcknowledged: !!c.gpsAcknowledged,
+        createdAt: c.createdAt,
+      });
+    }
+    out.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return {
+      requests: out,
+      pendingVendorCount: out.filter((r) => r.kind === 'vendor' && r.status === 'pending').length,
+      pendingCourierCount: out.filter((r) => r.kind === 'courier' && r.status === 'pending_approval').length,
+    };
   }
   /** True when the paid months contain a gap in the middle (a missed
    *  month followed later by another paid month). */
@@ -796,6 +1118,14 @@ export class CouriersController {
   @Post('register') register(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CourierRegisterDto) {
     return this.svc.registerCourier(u.id, dto);
   }
+  /** G7 — the join page's courier form posts here (the old form was
+   *  local-only and never reached the owner). Minimal payload; creates
+   *  the same pending_approval record + owner notification as a full
+   *  registration, so the request appears in GET /couriers and
+   *  GET /join-requests and can be approved from the delivery section. */
+  @Post('join-request') joinRequest(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CourierJoinRequestDto) {
+    return this.svc.joinRequestCourier(u.id, dto);
+  }
   @Get('me') me(@CurrentUser() u: AuthedUser) { return this.svc.myCourier(u.id); }
   @Patch('me/availability') availability(@CurrentUser() u: AuthedUser, @Body('availability') a: 'available' | 'busy') {
     return this.svc.setAvailability(u.id, a);
@@ -806,7 +1136,7 @@ export class CouriersController {
     return this.svc.updateLocation(u.id, dto.lat, dto.lng);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
-  @Get() list() { return this.svc.listCouriersEnriched(); }
+  @Get() list(@Query('status') status?: string) { return this.svc.listCouriersEnriched(status); }
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
   @Patch(':id/approve') approve(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.setCourierStatus(id, 'approved', u.id);
@@ -841,7 +1171,7 @@ export class SubscriptionsController {
   }
   @RequirePermissions('subscriptions.view')
   @Get('vendor/:vendorId') vendorSub(@Param('vendorId') id: string) {
-    return this.svc.vendorSubscription(id);
+    return this.svc.vendorSubscriptionView(id);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post('vendor/:vendorId') createSub(@Param('vendorId') id: string, @Body('planId') planId: string) {
@@ -856,6 +1186,11 @@ export class SubscriptionsController {
   @Get('admin/subscribers') subscribers(
     @Query('from') from?: string, @Query('to') to?: string, @Query('q') q?: string,
   ) { return this.svc.listSubscribers({ from, to, q }); }
+  /** G1/F10 — dashboard dues alert: the SAME summary rows as the
+   *  subscribers list, aggregated (totalOwed, overdue list,
+   *  allSettled). The frontend alert must read this, not local data. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('admin/dues') dues() { return this.svc.duesSummary(); }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post(':id/mark-cash-paid') cashPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.markCashPaid(id, u);
@@ -885,6 +1220,16 @@ export class SubscriptionsController {
   }
 }
 
+/** G7 — unified join requests (vendors + couriers, one owner list).
+ *  Owner-only: vendors.approve is an admin-only permission. */
+@Controller('join-requests')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequirePermissions('vendors.approve')
+export class JoinRequestsController {
+  constructor(private svc: PeopleService) {}
+  @Get() list() { return this.svc.listJoinRequests(); }
+}
+
 @Controller('notifications')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @RequirePermissions('notifications.view')
@@ -900,11 +1245,11 @@ export class NotificationsController {
 @Module({
   imports: [TypeOrmModule.forFeature([
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
-    Notification, Vendor, AuditLog, User,
+    Notification, Vendor, AuditLog, User, Category,
     Delivery,
   ])],
   providers: [PeopleService],
-  controllers: [AddressesController, CouriersController, SubscriptionsController, NotificationsController],
+  controllers: [AddressesController, CouriersController, SubscriptionsController, JoinRequestsController, NotificationsController],
   exports: [PeopleService],
 })
 export class PeopleModule {}

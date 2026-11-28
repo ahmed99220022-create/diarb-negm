@@ -3,6 +3,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { seed, applyOwnerPassword } from './seed';
+import { PeopleService } from './people/people.module';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -32,6 +33,22 @@ async function bootstrap() {
     if (r.applied) console.log('[owner-password] applied to owner account');
   } catch (e) {
     console.error('[owner-password] failed:', (e as Error).message);
+  }
+
+  // Subscription truth heal (fix round 4, G1): materialise missing
+  // category-tier terms for approved vendors that have none (the seed
+  // never created subscription rows, so the live subscribers tab had
+  // nothing to derive from), then rebuild any pre-ledger payment
+  // history. Both are idempotent and also run lazily on every
+  // subscribers/dues read — boot is the first line, not the only one.
+  // A failure here must never fail the boot.
+  try {
+    const people = app.get(PeopleService);
+    const terms = await people.ensureSubscriptionTerms();
+    const backfill = await people.backfillSubscriptionPayments();
+    console.log('[subscriptions]', JSON.stringify({ ...terms, ...backfill }));
+  } catch (e) {
+    console.error('[subscriptions] heal failed:', (e as Error).message);
   }
 
   await app.listen(port);

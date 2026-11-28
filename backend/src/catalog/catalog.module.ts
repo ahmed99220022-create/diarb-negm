@@ -22,6 +22,7 @@ import type { PaymentDetails } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PeopleModule, PeopleService } from '../people/people.module';
 
 export class CategoryDto {
   @IsString() nameAr!: string;
@@ -82,6 +83,11 @@ function publicVendor(v: Vendor) {
 async function enrichVendor(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>,
   v: Vendor, keepPaymentDetails = false,
+  /** Ledger-derived summary from PeopleService.subscriptionSummary (the
+   *  ONE truth — attached on owner/single reads so business management
+   *  agrees with the subscribers tab; the public list stays light
+   *  unless ?withSubs=1 is passed). */
+  summary?: any,
 ) {
   const base = keepPaymentDetails ? { ...v } : publicVendor(v);
   const sub = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
@@ -93,12 +99,22 @@ async function enrichVendor(
     subscriptionStatus: sub?.status ?? null,
     subscriptionEndsAt: sub?.endsAt ?? null,
     subscriptionPlanName: plan?.nameAr ?? null,
+    // G1 — ledger-derived standing etc. (only when a summary was loaded).
+    ...(summary ? {
+      subscriptionStanding: summary.status ?? null,
+      subscriptionStartsAt: summary.startsAt ?? null,
+      subscriptionPattern: summary.pattern ?? null,
+      subscriptionTotalPaid: summary.totalPaidLifetime ?? 0,
+      subscriptionOwedMonths: summary.owedMonths ?? 0,
+      subscriptionOwedAmount: summary.owedAmount ?? 0,
+    } : {}),
   };
 }
 async function enrichVendors(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>, list: Vendor[],
+  summaries?: Record<string, any>,
 ) {
-  return Promise.all(list.map((v) => enrichVendor(subs, plans, v)));
+  return Promise.all(list.map((v) => enrichVendor(subs, plans, v, false, summaries?.[v.id])));
 }
 
 @Injectable()
@@ -113,7 +129,19 @@ export class CatalogService {
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
     @InjectDataSource() private ds: DataSource,
+    private people: PeopleService,
   ) {}
+
+  /** Ledger-derived summaries for vendor objects (fix round 4, G1):
+   *  loaded only when the caller asked for them (owner panel / single
+   *  vendor) — the public list stays light. */
+  private async summariesFor(ids: string[], withSubs: boolean) {
+    if (!withSubs || !ids.length) return undefined;
+    return this.people.subscriptionSummariesFor(ids);
+  }
+  private async summaryFor(id: string) {
+    return (await this.people.subscriptionSummariesFor([id]))[id];
+  }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
@@ -146,9 +174,9 @@ export class CatalogService {
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
     await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد: ${saved.nameAr}`, { vendorId: saved.id, actionKind: 'vendor_approval' });
-    return enrichVendor(this.subs, this.plans, saved);
+    return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(saved.id));
   }
-  async listVendors(categoryId?: string, status?: string, ownerId?: string) {
+  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false) {
     const list = await this.vendors.find({
       where: {
         ...(categoryId ? { categoryId } : {}),
@@ -157,16 +185,16 @@ export class CatalogService {
       },
       order: { createdAt: 'DESC' },
     });
-    return enrichVendors(this.subs, this.plans, list);
+    return enrichVendors(this.subs, this.plans, list, await this.summariesFor(list.map((v) => v.id), withSubs));
   }
   async getVendor(id: string, requester?: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Owner + admin see full payment details; everyone else sees method names only.
     if (requester && (requester.id === v.ownerId || requester.role === 'admin')) {
-      return enrichVendor(this.subs, this.plans, v, true);
+      return enrichVendor(this.subs, this.plans, v, true, await this.summaryFor(v.id));
     }
-    return enrichVendor(this.subs, this.plans, v);
+    return enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(v.id));
   }
   /** Raw vendor row (with paymentDetails) for internal use — the
    *  payment-methods endpoint must read the real details: getVendor()
@@ -183,7 +211,7 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
     v.paymentDetails = dto.paymentDetails;
-    return enrichVendor(this.subs, this.plans, await this.vendors.save(v));
+    return enrichVendor(this.subs, this.plans, await this.vendors.save(v), false, await this.summaryFor(vendorId));
   }
   async setVendorStatus(id: string, status: Vendor['status'], adminId?: string) {
     const v = await this.vendors.findOne({ where: { id } });
@@ -201,6 +229,12 @@ export class CatalogService {
         sub.graceUntil = null;
         await this.subs.save(sub);
       }
+      // G1 — an approved vendor without ANY subscription terms gets his
+      // category-tier terms now (startsAt = vendor creation date), so
+      // the join-requests list and business management never show a
+      // 0/null amount for an approved business. Owner-set terms
+      // (setVendorTerms, step 2) update this row in place afterwards.
+      await this.people.ensureTermsForVendor(id);
     }
     // Approval promotes the owner from customer to vendor (so he gains
     // products.create/update/delete + vendors.update_own for HIS business
@@ -232,7 +266,7 @@ export class CatalogService {
       // the owner's bell only. The read path also strips them for
       // non-owners; this keeps them out of the stored row too.
       { vendorId: id });
-    return enrichVendor(this.subs, this.plans, saved);
+    return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(id));
   }
 
   /** Owner sets subscription + commission for a vendor (step 2 of approval).
@@ -304,7 +338,7 @@ export class CatalogService {
       `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
       // F3 — the vendor's own notification carries NO action metadata.
       { vendorId: id });
-    return { vendor: await enrichVendor(this.subs, this.plans, v), subscription: sub, plan };
+    return { vendor: await enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(id)), subscription: sub, plan };
   }
 
   /** Owner hard-delete of a business (Ahmed 2026-11-28: the owner can
@@ -438,8 +472,8 @@ export class VendorsController {
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: VendorDto) {
     return this.svc.createVendor(u.id, dto);
   }
-  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string) {
-    return this.svc.listVendors(categoryId, status, ownerId);
+  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string) {
+    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true');
   }
   @UseGuards(OptionalJwtGuard)
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
@@ -505,7 +539,7 @@ export class ProductsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PeopleModule, TypeOrmModule.forFeature([
     Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
   ])],
   providers: [CatalogService],

@@ -314,16 +314,23 @@ export class AdminService {
         await tx.getRepository(Vendor).delete({ id: v.id });
       }
       // Courier record (his deliveries lose the link, history kept).
-      const courier = await tx.getRepository(Courier).findOne({ where: { userId: id } });
-      if (courier) {
+      // Fix round 4, G2: delete ALL courier rows for this user, not
+      // just the first one found — the old findOne left orphans when
+      // a user somehow held more than one courier record.
+      const couriers = await tx.getRepository(Courier).find({ where: { userId: id } });
+      for (const courier of couriers) {
         await tx.getRepository(Delivery).update({ courierId: courier.id }, { courierId: null });
-        await tx.getRepository(Courier).delete({ id: courier.id });
       }
+      if (couriers.length) await tx.getRepository(Courier).delete({ userId: id });
       // Employee record + activity.
-      const emp = await tx.getRepository(Employee).findOne({ where: { userId: id } });
-      if (emp) {
-        await tx.getRepository(EmployeeActivity).delete({ employeeId: emp.id });
-        await tx.getRepository(Employee).delete({ id: emp.id });
+      // Fix round 4, G2: delete ALL employee rows for this user (the
+      // old code used findOne + deleted one row, so a second employee
+      // record for the same user survived as an orphan) and ALL of
+      // their activity rows.
+      const emps = await tx.getRepository(Employee).find({ where: { userId: id } });
+      if (emps.length) {
+        await tx.getRepository(EmployeeActivity).delete({ employeeId: In(emps.map((e) => e.id)) });
+        await tx.getRepository(Employee).delete({ userId: id });
       }
       await tx.getRepository(VendorTeamMember).delete({ userId: id });
       // His support tickets (replies + internal notes go with them).

@@ -774,8 +774,12 @@ export class CommerceService {
     const byId: Record<string, (typeof users)[number]> = {};
     users.forEach((u) => { byId[u.id] = u; });
     const freshCutoff = Date.now() - 10 * 60 * 1000;
-    const affiliationLabel = (c: Courier) =>
-      c.company?.trim() ? `شركة ${c.company.trim()}` : 'حر';
+    // Fix round 4: strip a leading «شركة» before labelling (a name
+    // typed as «شركة X» used to render «شركة شركة X»).
+    const affiliationLabel = (c: Courier) => {
+      const name = c.company?.trim().replace(/^شركة\s+/, '').trim();
+      return name ? `شركة ${name}` : 'حر';
+    };
     const rows = all
       .filter((c) => eff.get(c.id)?.availability === 'available')
       .map((c) => ({
