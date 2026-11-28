@@ -73,6 +73,17 @@ export class PlanDto {
   @IsOptional() features?: Record<string, unknown>;
 }
 
+/** Fix round 6, I8 — preloaded inputs for buildSubscriptionSummary:
+ *  one bulk query per table for a whole vendor list, instead of ~5
+ *  queries per vendor. */
+export type SubscriptionContext = {
+  owners: Map<string, User>;
+  catNames: Map<string, string | null>;
+  subsByVendor: Map<string, Subscription[]>;
+  plansById: Map<string, SubscriptionPlan>;
+  paymentsByVendor: Map<string, SubscriptionPayment[]>;
+};
+
 @Injectable()
 export class PeopleService {
   constructor(
@@ -389,8 +400,10 @@ export class PeopleService {
    *  category with a DIFFERENT price and must NOT be reused: matching
    *  on category alone would attach the wrong amount.) Created on
    *  demand when missing. */
-  private async tierPlanFor(slug: string, tier: number): Promise<SubscriptionPlan> {
-    const plans = await this.plans.find();
+  private async tierPlanFor(slug: string, tier: number, preloaded?: SubscriptionPlan[]): Promise<SubscriptionPlan> {
+    // Fix round 6, I8 — the batch caller passes the plans table ONCE;
+    // the single-vendor path still loads it (one small query).
+    const plans = preloaded ?? await this.plans.find();
     const hit = plans.find((p) => {
       const f: any = (p.features ?? {}) as any;
       return f?.category === slug && Number(p.priceMonthly) === tier;
@@ -398,9 +411,12 @@ export class PeopleService {
     if (hit) return hit;
     const cat = await this.vendors.manager.getRepository(Category).findOne({ where: { slug } }).catch(() => null);
     const nameAr = cat ? `باقة ${cat.nameAr}` : `باقة ${slug}`;
-    return this.plans.save(this.plans.create({
+    const created = await this.plans.save(this.plans.create({
       nameAr, priceMonthly: tier, features: { category: slug, defaultTier: true },
     }));
+    // The batch reuses this list for the next vendor — keep it current.
+    if (preloaded) preloaded.push(created);
+    return created;
   }
   /** Materialise subscription TERMS for one approved vendor that has no
    *  subscription row (fix round 4, G1). Root cause of the live F2
@@ -444,15 +460,76 @@ export class PeopleService {
   }
   /** Ensure terms for EVERY approved vendor missing them (boot + lazy).
    *  Safe to run repeatedly — only vendors without a subscription row
-   *  are touched, and only at their category tier. */
+   *  are touched, and only at their category tier.
+   *  Fix round 6, I8 — BATCHED: the old version called
+   *  ensureTermsForVendor per vendor, and that did a full plans-table
+   *  scan + a category read + a subscription read per vendor (~4N
+   *  queries on every subscribers/dues read). Now: 4 queries total
+   *  (vendors, existing subs, categories, plans) + one insert per
+   *  vendor that actually needs terms. */
   async ensureSubscriptionTerms() {
     const vendors = await this.vendors.find({ where: { status: 'approved' } });
+    if (!vendors.length) return { checked: 0, created: 0 };
+    const ids = vendors.map((v) => v.id);
+    const existing = await this.subs.find({ where: ids.map((id) => ({ vendorId: id })) });
+    const hasSub = new Set(existing.map((s) => s.vendorId));
+    const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
+    const cats = catIds.length
+      ? await this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
+      : [];
+    const catById = new Map<string, any>(cats.map((c: any) => [c.id, c]));
+    const plans = await this.plans.find();
+    const today = new Date();
     let created = 0;
     for (const v of vendors) {
-      const r = await this.ensureTermsForVendor(v.id);
-      if ((r as any).created) created++;
+      if (hasSub.has(v.id)) continue;
+      const slug = (catById.get(v.categoryId) as any)?.slug as string | undefined;
+      const tier = slug ? (PeopleService.CATEGORY_TIERS[slug] ?? 0) : 0;
+      if (!tier || tier <= 0) continue;
+      const plan = await this.tierPlanFor(slug!, tier, plans);
+      const start = new Date(v.createdAt);
+      const startsAt = start.toISOString().slice(0, 10);
+      const ends = new Date(start); ends.setMonth(ends.getMonth() + 1);
+      let guard = 0;
+      while (ends < today && guard++ < 120) ends.setMonth(ends.getMonth() + 1);
+      await this.subs.save(this.subs.create({
+        vendorId: v.id, planId: plan.id,
+        startsAt, endsAt: ends.toISOString().slice(0, 10),
+        status: 'active',
+      }));
+      created++;
     }
     return { checked: vendors.length, created };
+  }
+  /** Fix round 6, I1(c) — BOOT HEAL for orphan subscription data.
+   *  Deletes, idempotently: (1) subscription rows whose vendorId has no
+   *  matching vendor, (2) ledger payment rows whose vendorId has no
+   *  matching vendor, (3) ledger rows pointing at a subscription that no
+   *  longer exists (commission rows carry subscriptionId NULL by design
+   *  and are never touched). The live orphan left by the round-5 test
+   *  business («مطعم اختبار ر5»: vendor deleted, subscription row
+   *  survived) is removed by this heal on deploy; vendor deletion itself
+   *  now cascades to both tables, so no new orphans can be created.
+   *  Runs at boot (main.ts) and lazily on every subscribers/dues read —
+   *  three indexed DELETEs, no-op when there is nothing to clean. */
+  async cleanupOrphanSubscriptions() {
+    const subRes: any = await this.subs.query(
+      `DELETE FROM subscriptions WHERE "vendorId" NOT IN (SELECT id::text FROM vendors)`,
+    );
+    const payVendorRes: any = await this.payments.query(
+      `DELETE FROM subscription_payments WHERE "vendorId" NOT IN (SELECT id::text FROM vendors)`,
+    );
+    const paySubRes: any = await this.payments.query(
+      `DELETE FROM subscription_payments WHERE "subscriptionId" IS NOT NULL AND "subscriptionId" NOT IN (SELECT id::text FROM subscriptions)`,
+    );
+    const out = {
+      deletedSubscriptions: Number(subRes?.[1] ?? 0),
+      deletedPayments: Number(payVendorRes?.[1] ?? 0) + Number(paySubRes?.[1] ?? 0),
+    };
+    if (out.deletedSubscriptions || out.deletedPayments) {
+      console.log('[orphan-subscriptions]', JSON.stringify(out));
+    }
+    return out;
   }
   listPlans() { return this.plans.find({ where: { isActive: true } }); }
   createPlan(dto: PlanDto) { return this.plans.save(this.plans.create(dto)); }
@@ -567,6 +644,15 @@ export class PeopleService {
       where: { action: 'commission.cash_paid' },
       order: { createdAt: 'ASC' },
     });
+    // Fix round 6, I8 — the per-entry lookups below used to hit the DB
+    // twice per audit line (subscription row + its plan). Preload both
+    // tables once; the audit history is small and the maps are exact.
+    const allSubs = await this.subs.find({ order: { createdAt: 'ASC' } });
+    const subById = new Map(allSubs.map((s) => [s.id, s]));
+    const latestSubByVendor = new Map<string, Subscription>();
+    for (const s of allSubs) latestSubByVendor.set(s.vendorId, s);
+    const allPlans = await this.plans.find();
+    const planById = new Map(allPlans.map((p) => [p.id, p]));
     for (const e of [...entries, ...commEntries]) {
       const det: any = (e.details ?? {}) as any;
       const vendorId = String(det.vendorId ?? e.resourceId ?? '');
@@ -587,14 +673,15 @@ export class PeopleService {
         // business-management view, which shows the same plan price.
         // Fallback to the current plan only when that row is gone.
         const rowId = String(e.resourceId ?? '');
-        const rowSub = rowId ? await this.subs.findOne({ where: { id: rowId } }) : null;
+        const rowSub = rowId ? (subById.get(rowId) ?? null) : null;
         if (rowSub) {
           subscriptionId = rowSub.id;
-          const rowPlan = await this.plans.findOne({ where: { id: rowSub.planId } });
+          const rowPlan = planById.get(rowSub.planId);
           amount = Number(rowPlan?.priceMonthly ?? 0);
         } else {
-          const sub = await this.vendorSubscription(vendorId);
-          amount = Number(sub?.amountMonthly ?? 0); subscriptionId = sub?.id ?? null;
+          const sub = latestSubByVendor.get(vendorId);
+          amount = Number(sub ? (planById.get(sub.planId)?.priceMonthly ?? 0) : 0);
+          subscriptionId = sub?.id ?? null;
         }
       }
       if (!amount || amount <= 0) continue;
@@ -606,7 +693,7 @@ export class PeopleService {
     for (const s of paidSubs) {
       const paidAt = new Date(s.paidAt!);
       if (seen.has(key(s.vendorId, 'subscription', paidAt))) continue;
-      const plan = await this.plans.findOne({ where: { id: s.planId } });
+      const plan = planById.get(s.planId);
       const amount = Number(plan?.priceMonthly ?? 0);
       if (!amount || amount <= 0) continue;
       await this.recordPayment({ vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription', amount, method: s.paymentMethod ?? 'cash', paidAt, source: 'backfill' });
@@ -642,20 +729,69 @@ export class PeopleService {
    *  amounts or standings — a category default is never returned as
    *  an amount; a vendor with no subscription row has amount null
    *  and standing 'none'. */
+  /** Fix round 6, I8 — ONE batched load for many vendors (was 5 queries
+   *  PER vendor: owner, category, subscriptions, latest plan, payments).
+   *  `subscriptionSummary` (single) and `subscriptionSummariesBatch`
+   *  (lists) share `buildSubscriptionSummary` — the computation below
+   *  is unchanged, only its inputs are preloaded. */
   async subscriptionSummary(v: Vendor, from: Date | null, to: Date | null) {
+    const ctx = await this.loadSubscriptionContext([v]);
+    return this.buildSubscriptionSummary(v, ctx, from, to);
+  }
+  async subscriptionSummariesBatch(vendors: Vendor[], from: Date | null, to: Date | null) {
+    const ctx = await this.loadSubscriptionContext(vendors);
+    return vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to));
+  }
+  private async loadSubscriptionContext(vendors: Vendor[]): Promise<SubscriptionContext> {
+    const owners = new Map<string, User>();
+    const catNames = new Map<string, string | null>();
+    const subsByVendor = new Map<string, Subscription[]>();
+    const plansById = new Map<string, SubscriptionPlan>();
+    const paymentsByVendor = new Map<string, SubscriptionPayment[]>();
+    if (!vendors.length) return { owners, catNames, subsByVendor, plansById, paymentsByVendor };
+    const vendorIds = [...new Set(vendors.map((v) => v.id))];
+    const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
+    const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
+    const [users, cats, subs, plans, payments] = await Promise.all([
+      ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
+      catIds.length
+        ? this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
+        : Promise.resolve([] as Category[]),
+      this.subs.find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
+      this.plans.find(),
+      this.payments.find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { paidAt: 'ASC' } }),
+    ]);
+    users.forEach((u) => owners.set(u.id, u));
+    (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
+    plans.forEach((p) => plansById.set(p.id, p));
+    for (const s of subs) {
+      const arr = subsByVendor.get(s.vendorId) ?? [];
+      arr.push(s); subsByVendor.set(s.vendorId, arr);
+    }
+    for (const p of payments) {
+      const arr = paymentsByVendor.get(p.vendorId) ?? [];
+      arr.push(p); paymentsByVendor.set(p.vendorId, arr);
+    }
+    return { owners, catNames, subsByVendor, plansById, paymentsByVendor };
+  }
+  /** Pure per-vendor computation — the SAME math every surface reads
+   *  (subscribers list, dues alert, single-vendor view, join requests,
+   *  vendor objects). Inputs come from loadSubscriptionContext; this
+   *  function itself issues NO queries. */
+  private buildSubscriptionSummary(v: Vendor, ctx: SubscriptionContext, from: Date | null, to: Date | null) {
     const now = new Date();
     const curMonth = this.monthOf(now);
 
-    const owner = await this.users.findOne({ where: { id: v.ownerId } });
-    const cat = v.categoryId
-      ? await this.vendors.manager.getRepository('Category' as any).findOne({ where: { id: v.categoryId } }).catch(() => null)
-      : null;
-    const catName = (cat as any)?.nameAr ?? (cat as any)?.name ?? null;
-    const subs = await this.subs.find({ where: { vendorId: v.id }, order: { createdAt: 'ASC' } });
+    const owner = ctx.owners.get(v.ownerId) ?? null;
+    const catName = ctx.catNames.get(v.categoryId) ?? null;
+    const subs = ctx.subsByVendor.get(v.id) ?? [];
     const latest = subs.length ? subs[subs.length - 1] : null;
-    const sub = latest ? await this.vendorSubscription(v.id) : null;
+    const latestPlan = latest ? ctx.plansById.get(latest.planId) : null;
+    const sub = latest
+      ? { ...latest, amountMonthly: latestPlan ? Number(latestPlan.priceMonthly) : null, planName: latestPlan?.nameAr ?? null }
+      : null;
     const amountMonthly = sub ? Number(sub.amountMonthly ?? 0) : null;
-    const allPayments = await this.payments.find({ where: { vendorId: v.id }, order: { paidAt: 'ASC' } });
+    const allPayments = ctx.paymentsByVendor.get(v.id) ?? [];
     const subPayments = allPayments.filter((p) => p.kind === 'subscription');
     const commPayments = allPayments.filter((p) => p.kind === 'commission');
     const paidMonths = [...new Set(subPayments.map((p) => this.monthOf(new Date(p.paidAt))))].sort();
@@ -779,13 +915,18 @@ export class PeopleService {
     // surface reads.
     await this.ensureSubscriptionTerms();
     await this.backfillSubscriptionPayments();
+    // Fix round 6, I1(c) — lazy orphan heal (boot runs it too): a
+    // subscription row whose vendor is gone must never inflate this tab.
+    await this.cleanupOrphanSubscriptions();
     const from = opts.from && !isNaN(Date.parse(opts.from)) ? new Date(opts.from + 'T00:00:00.000Z') : null;
     const to = opts.to && !isNaN(Date.parse(opts.to)) ? new Date(opts.to + 'T23:59:59.999Z') : null;
     const q = (opts.q || '').trim().toLowerCase();
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
+    // Fix round 6, I8 — ONE batched summary load for the whole list
+    // (was one subscriptionSummary call = ~5 queries PER vendor).
+    const allRows = await this.subscriptionSummariesBatch(vendors, from, to);
     const rows: any[] = [];
-    for (const v of vendors) {
-      const row = await this.subscriptionSummary(v, from, to);
+    for (const row of allRows) {
       if (q) {
         const hay = [row.businessName, row.ownerName, row.ownerEmail, row.categoryName].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(q)) continue;
@@ -819,9 +960,11 @@ export class PeopleService {
   async duesSummary() {
     await this.ensureSubscriptionTerms();
     await this.backfillSubscriptionPayments();
+    // Fix round 6, I1(c) — lazy orphan heal (boot runs it too).
+    await this.cleanupOrphanSubscriptions();
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
-    const rows: any[] = [];
-    for (const v of vendors) rows.push(await this.subscriptionSummary(v, null, null));
+    // Fix round 6, I8 — batched (was ~5 queries per vendor).
+    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
     // Fix round 5, H1 — totalPaidThisMonth is the LEDGER sum of
     // subscription payments actually received this month (per-row
     // paidThisMonth), NOT the old estimate (amountMonthly for every
@@ -868,7 +1011,10 @@ export class PeopleService {
     const out: Record<string, any> = {};
     if (!vendorIds.length) return out;
     const vendors = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
-    for (const v of vendors) out[v.id] = await this.subscriptionSummary(v, null, null);
+    // Fix round 6, I8 — batched (was one subscriptionSummary call =
+    // ~5 queries PER vendor in the list).
+    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
+    vendors.forEach((v, i) => { out[v.id] = rows[i]; });
     return out;
   }
   /** Unified join requests (fix round 4, G7): vendor requests AND
@@ -1002,8 +1148,12 @@ export class PeopleService {
     });
     // Clear the vendor-side suspension too — ordering is gated on
     // vendors.status, so leaving it 'suspended' kept the store blocked.
+    // Fix round 6, I2 — EXCEPT when the owner switched the business off
+    // himself (manuallySuspended): a payment records the money, but it
+    // must NOT flip the activation toggle back on. The owner turns it
+    // back on with PATCH /vendors/:id/active {active:true}.
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
-    if (v && v.status === 'suspended') {
+    if (v && v.status === 'suspended' && !v.manuallySuspended) {
       v.status = 'approved';
       await this.vendors.save(v);
     }
@@ -1053,7 +1203,11 @@ export class PeopleService {
   async reactivateVendor(vendorId: string, admin: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    if (v.status === 'suspended') {
+    // Fix round 6, I2 — a business the owner switched OFF with the
+    // activation toggle stays off: reactivation clears the payment
+    // blocks, but only the toggle (or an approval) turns it back on.
+    const manualOff = v.manuallySuspended === true;
+    if (v.status === 'suspended' && !manualOff) {
       v.status = 'approved';
       await this.vendors.save(v);
     }
@@ -1076,9 +1230,10 @@ export class PeopleService {
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.reactivated', resourceType: 'vendor',
-      resourceId: vendorId, details: { subscriptionId: s?.id ?? null },
+      resourceId: vendorId, details: { subscriptionId: s?.id ?? null, manuallySuspended: manualOff },
     }));
-    return { vendor: v, subscription: s };
+    // Fix round 6, I2 — the caller can tell the toggle is still off.
+    return { vendor: v, subscription: s, manuallySuspended: manualOff, vendorStillSuspended: manualOff && v.status === 'suspended' };
   }
   /** Admin extends the grace period (delays suspension). A vendor that
    *  was already suspended is re-activated by the extension — grace means
@@ -1092,7 +1247,10 @@ export class PeopleService {
     s.status = 'grace';
     await this.subs.save(s);
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
-    if (v && v.status === 'suspended') {
+    // Fix round 6, I2 — a grace extension records more time to pay; it
+    // must NOT flip an owner toggle-off back on (same rule as
+    // markCashPaid/reactivateVendor).
+    if (v && v.status === 'suspended' && !v.manuallySuspended) {
       v.status = 'approved';
       await this.vendors.save(v);
     }
@@ -1102,11 +1260,14 @@ export class PeopleService {
     }));
     return s;
   }
-  /** Admin suspends a vendor for non-payment (temporary, not delete). */
+  /** Admin suspends a vendor for non-payment (temporary, not delete).
+   *  Fix round 6, I2 — this is a PAYMENT suspension, not an owner
+   *  toggle-off: manuallySuspended is cleared so a later payment
+   *  (mark-cash-paid / grace / reactivate) can bring the store back. */
   async suspendVendor(vendorId: string, admin: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    v.status = 'suspended'; await this.vendors.save(v);
+    v.status = 'suspended'; v.manuallySuspended = false; await this.vendors.save(v);
     const s = await this.vendorSubscription(vendorId);
     if (s) { s.status = 'suspended'; await this.subs.save(s); }
     await this.audit.save(this.audit.create({

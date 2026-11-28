@@ -145,6 +145,8 @@ export class Category {
 }
 
 @Entity('vendors')
+@Index(['ownerId'])
+@Index(['categoryId'])
 export class Vendor {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => User, (u) => u.vendors) @JoinColumn({ name: 'ownerId' }) owner!: User;
@@ -163,6 +165,15 @@ export class Vendor {
    *  ad views / contact taps. Stored separately from paymentDetails. */
   @Column({ type: 'varchar', nullable: true }) phone?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: VendorStatus;
+  /** Fix round 6, I2 — the owner's explicit activation intent. True only
+   *  when the owner switched this business OFF with the activation
+   *  toggle (PATCH /vendors/:id/active {active:false}) or the status
+   *  endpoint. Payment-driven reactivation (mark-cash-paid, grace
+   *  extension, reactivate) must NOT clear an owner toggle-off: it
+   *  records the money but leaves the vendor suspended until the owner
+   *  toggles it back on. A real approval (status 'approved') clears it.
+   *  Added by synchronize (default false for all pre-existing rows). */
+  @Column({ default: false }) manuallySuspended!: boolean;
   /** Owner-set commission % on online-buy sections (Ahmed 2026-11-26:
    *  fixed at 10%, adjustable any time, owner-only). 0 = no commission. */
   @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
@@ -182,6 +193,7 @@ export class Vendor {
 }
 
 @Entity('products')
+@Index(['vendorId'])
 export class Product {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => Vendor, (v) => v.products) @JoinColumn({ name: 'vendorId' }) vendor!: Vendor;
@@ -201,6 +213,7 @@ export class Product {
 }
 
 @Entity('addresses')
+@Index(['userId'])
 export class Address {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => User, (u) => u.addresses) @JoinColumn({ name: 'userId' }) user!: User;
@@ -221,6 +234,8 @@ export class Address {
 
 @Entity('orders')
 @Index(['orderNumber'], { unique: true })
+@Index(['vendorId'])
+@Index(['userId'])
 export class Order {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() orderNumber!: string;
@@ -274,6 +289,7 @@ export class OrderStatusHistory {
 }
 
 @Entity('bookable_resources')
+@Index(['vendorId'])
 export class BookableResource {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -306,6 +322,7 @@ export class BookableResource {
   unique: true,
   where: `"status" IN ('confirmed','awaiting_payment_confirmation')`,
 })
+@Index(['userId'])
 export class Booking {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() bookingNumber!: string;
@@ -326,6 +343,7 @@ export class Booking {
 }
 
 @Entity('couriers')
+@Index(['userId'])
 export class Courier {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -369,6 +387,7 @@ export class Courier {
 
 @Entity('deliveries')
 @Index(['orderId'], { unique: true })
+@Index(['courierId'])
 export class Delivery {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() orderId!: string;
@@ -395,6 +414,7 @@ export class SubscriptionPlan {
 }
 
 @Entity('subscriptions')
+@Index(['vendorId'])
 export class Subscription {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -423,6 +443,9 @@ export class Subscription {
  *  the audit log + subscription rows (source='backfill', amount = the
  *  plan price at the time — never invented). */
 @Entity('subscription_payments')
+@Index(['vendorId'])
+@Index(['subscriptionId'])
+@Index(['paidAt'])
 export class SubscriptionPayment {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -454,6 +477,7 @@ export class DeliveryFee {
 }
 
 @Entity('notifications')
+@Index(['userId'])
 export class Notification {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -476,6 +500,7 @@ export class RoleEntity {
 }
 
 @Entity('audit_log')
+@Index(['action'])
 export class AuditLog {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ nullable: true }) actorId?: string;
@@ -563,6 +588,7 @@ export class VendorViolation {
  *  table (TicketInternalNote) and are never returned to customers. */
 @Entity('support_tickets')
 @Index(['ticketNumber'], { unique: true })
+@Index(['createdById'])
 export class SupportTicket {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() ticketNumber!: string;
@@ -583,6 +609,7 @@ export class SupportTicket {
 }
 
 @Entity('ticket_replies')
+@Index(['ticketId'])
 export class TicketReply {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() ticketId!: string;
@@ -595,6 +622,7 @@ export class TicketReply {
 /** Internal staff notes — invisible to customers by construction (separate
  *  table, separate endpoint, never joined into the customer ticket view). */
 @Entity('ticket_internal_notes')
+@Index(['ticketId'])
 export class TicketInternalNote {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() ticketId!: string;
@@ -607,6 +635,7 @@ export class TicketInternalNote {
  *  OWN account linked to the vendor — passwords are never shared. */
 @Entity('vendor_team_members')
 @Index(['vendorId', 'userId'], { unique: true })
+@Index(['userId'])
 export class VendorTeamMember {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -640,6 +669,7 @@ export class CompanyTask {
 /** Ad / sponsorship campaign (friend prompt §14). Revenue is tracked
  *  separately from subscriptions; commissions stay disabled. */
 @Entity('ad_campaigns')
+@Index(['vendorId'])
 export class AdCampaign {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -695,6 +725,7 @@ export class Employee {
 }
 
 @Entity('employee_activity')
+@Index(['employeeId'])
 export class EmployeeActivity {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() employeeId!: string;

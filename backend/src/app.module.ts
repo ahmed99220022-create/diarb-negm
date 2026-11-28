@@ -47,7 +47,14 @@ export class HealthController {
           }),
       entities: ALL_ENTITIES,
       synchronize: process.env.DB_SYNCHRONIZE !== 'false', // dev only; production: migrations
-      logging: false,
+      // Fix round 6, I8 — the Supabase pooler round-trip dominates every
+      // heavy read, so the API keeps a larger pool (default pg max is 10:
+      // parallel boot fetches queued behind one 25 s subscribers call).
+      // Session pooler, one Railway instance — 20 is well within limits.
+      extra: { max: 20 },
+      // Fix round 6 — DB_LOGGING=true logs every SQL statement (query
+      // counting / slow-endpoint diagnosis). Off by default; never on live.
+      logging: process.env.DB_LOGGING === 'true' ? ['query', 'error'] : false,
     }),
     AuthModule,
     CatalogModule,

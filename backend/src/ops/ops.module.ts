@@ -30,6 +30,29 @@ import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../r
 function ref(prefix: string) {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 }
+/** Fix round 6, I4 — ticket type synonyms the Help Center forms send. */
+const TICKET_TYPE_ALIASES: Record<string, SupportTicket['type']> = {
+  order_issue: 'order_issue', order: 'order_issue',
+  booking_issue: 'booking_issue', booking: 'booking_issue',
+  payment: 'payment', delivery: 'delivery', account: 'account',
+  other: 'other', general: 'other', support: 'other', technical: 'other',
+  complaint: 'other', suggestion: 'other', inquiry: 'other',
+};
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Fix round 6, I3 — same end-time math as CommerceService
+ *  (presentBooking): duration + healed endTime for the unified
+ *  «طلباتي وحجوزاتي» items, so no view renders «—»/NaN. */
+function addMinutes(t: string, mins: number) {
+  const [h, m] = t.split(':').map(Number);
+  const d = new Date(2000, 0, 1, h, m + mins);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+function hourNum(t: string | null | undefined): number | null {
+  if (!t) return null;
+  const [h, m] = String(t).split(':').map(Number);
+  if (Number.isNaN(h)) return null;
+  return h + (Number.isNaN(m) ? 0 : m) / 60;
+}
 
 // ---------------- DTOs ----------------
 export class CreateDocDto {
@@ -49,11 +72,22 @@ export class ViolationDto {
   @IsOptional() @IsString() ticketId?: string;
 }
 export class CreateTicketDto {
-  @IsString() @IsIn(['order_issue', 'booking_issue', 'payment', 'delivery', 'account', 'other']) type!: string;
+  /** Fix round 6, I4 — the Help Center form sends aliases the old DTO
+   *  rejected: `title` for subject, `message`/`details` for
+   *  description, type synonyms ('general', 'technical', 'complaint',
+   *  'suggestion', 'inquiry'), and booking/order CODES (BK-... /
+   *  ORD-...) the user typed in. All are accepted and normalised in
+   *  createTicket; `type` defaults to 'other' when omitted. */
+  @IsOptional() @IsString() type?: string;
   @IsOptional() @IsString() orderId?: string;
+  @IsOptional() @IsString() orderNumber?: string;
   @IsOptional() @IsString() bookingId?: string;
-  @IsString() subject!: string;
+  @IsOptional() @IsString() bookingCode?: string;
+  @IsOptional() @IsString() subject?: string;
+  @IsOptional() @IsString() title?: string;
   @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() message?: string;
+  @IsOptional() @IsString() details?: string;
   @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
 }
 export class TicketReplyDto {
@@ -296,24 +330,82 @@ export class OpsService {
   }
 
   // ---------------- SUPPORT TICKETS (§17) ----------------
-  async createTicket(user: AuthedUser, dto: CreateTicketDto) {
-    if (dto.orderId) {
-      const o = await this.orders.findOne({ where: { id: dto.orderId } });
-      if (!o) throw new NotFoundException('Order not found');
-      if (o.userId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your order');
+  /** Resolve an order reference: a UUID id, or an order NUMBER
+   *  (ORD-...). Anything else is a clear 400 — a BK- code or a random
+   *  string used to reach Postgres as a uuid parameter and blow up with
+   *  a 500 (the live "submits and nothing happens"). */
+  private async resolveOrderRef(ref: string): Promise<string> {
+    const v = ref.trim();
+    if (UUID_RE.test(v)) return v;
+    if (/^ORD-/i.test(v)) {
+      const o = await this.orders.findOne({ where: { orderNumber: v } });
+      if (!o) throw new NotFoundException(`Order ${v} not found — check the order number`);
+      return o.id;
     }
-    if (dto.bookingId) {
-      const b = await this.bookings.findOne({ where: { id: dto.bookingId } });
+    throw new BadRequestException('orderId must be an order id (UUID) or an order number (ORD-...)');
+  }
+  private async resolveBookingRef(ref: string): Promise<string> {
+    const v = ref.trim();
+    if (UUID_RE.test(v)) return v;
+    if (/^BK-/i.test(v)) {
+      const b = await this.bookings.findOne({ where: { bookingNumber: v } });
+      if (!b) throw new NotFoundException(`Booking ${v} not found — check the booking number`);
+      return b.id;
+    }
+    throw new BadRequestException('bookingId must be a booking id (UUID) or a booking number (BK-...)');
+  }
+  private async ownsVendor(userId: string, vendorId: string): Promise<boolean> {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    return !!v && v.ownerId === userId;
+  }
+  async createTicket(user: AuthedUser, dto: CreateTicketDto) {
+    // Fix round 6, I4 — normalise everything the Help Center forms
+    // actually send (see CreateTicketDto): type synonyms, title/message
+    // aliases, BK-/ORD- codes. The old endpoint 400'd on synonyms and
+    // 500'd on a BK- code passed as bookingId — the vendor submitted,
+    // nothing was created, and no usable error surfaced. Every bad
+    // reference here is a clear 4xx. Sender identity is always the JWT
+    // (createdById = user.id) — never a body field.
+    const type = TICKET_TYPE_ALIASES[String(dto.type ?? '').trim().toLowerCase() || 'other'];
+    if (!type) {
+      throw new BadRequestException(
+        'type must be one of: order_issue, booking_issue, payment, delivery, account, other (aliases: order, booking, general, technical, complaint, suggestion, inquiry)',
+      );
+    }
+    const subject = (dto.subject ?? dto.title ?? '').trim();
+    if (!subject) throw new BadRequestException('subject is required (send subject or title)');
+    const description = dto.description ?? dto.message ?? dto.details ?? undefined;
+    let orderId: string | undefined;
+    let bookingId: string | undefined;
+    if (dto.orderId || dto.orderNumber) orderId = await this.resolveOrderRef(String(dto.orderId ?? dto.orderNumber));
+    if (dto.bookingId || dto.bookingCode) bookingId = await this.resolveBookingRef(String(dto.bookingId ?? dto.bookingCode));
+    if (orderId) {
+      const o = await this.orders.findOne({ where: { id: orderId } });
+      if (!o) throw new NotFoundException('Order not found');
+      // Fix round 6, I4 — a VENDOR may open a ticket about an order at
+      // HIS business (the old check only allowed the customer who placed
+      // it, so a vendor ticket about a customer's order 403'd silently).
+      if (o.userId !== user.id && user.role !== 'admin' && !(await this.ownsVendor(user.id, o.vendorId))) {
+        throw new ForbiddenException('Not your order');
+      }
+    }
+    if (bookingId) {
+      const b = await this.bookings.findOne({ where: { id: bookingId } });
       if (!b) throw new NotFoundException('Booking not found');
-      if (b.userId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your booking');
+      let mine = b.userId === user.id || user.role === 'admin';
+      if (!mine) {
+        const r = await this.resources.findOne({ where: { id: b.resourceId } });
+        mine = !!r && (await this.ownsVendor(user.id, r.vendorId));
+      }
+      if (!mine) throw new ForbiddenException('Not your booking');
     }
     const t = await this.tickets.save(this.tickets.create({
-      ticketNumber: ref('TK'), createdById: user.id, type: dto.type as SupportTicket['type'],
-      orderId: dto.orderId, bookingId: dto.bookingId, subject: dto.subject,
-      description: dto.description, priority: dto.priority ?? 'medium', status: 'new',
+      ticketNumber: ref('TK'), createdById: user.id, type,
+      orderId, bookingId, subject,
+      description, priority: dto.priority ?? 'medium', status: 'new',
     }));
     // Owner must act: a new ticket lands in his bell with an action.
-    await this.notifyAdmins('ticket', 'تذكرة دعم جديدة', `تذكرة جديدة: «${dto.subject}» — راجعها ورد عليها`, { ticketId: t.id, actionKind: 'ticket_review' });
+    await this.notifyAdmins('ticket', 'تذكرة دعم جديدة', `تذكرة جديدة: «${subject}» — راجعها ورد عليها`, { ticketId: t.id, actionKind: 'ticket_review' });
     return t;
   }
   async listTickets(user: AuthedUser) {
@@ -577,6 +669,13 @@ export class OpsService {
     const staleBookings = (await this.bookings.find({
       where: { status: 'awaiting_payment_confirmation' }, order: { createdAt: 'ASC' },
     })).filter((b) => new Date(b.createdAt) < dayAgo);
+    // Fix round 6, I3 — heal a blank stored endTime here too (same rule as
+    // presentBooking: startTime + duration), so the ops-center list never
+    // renders «—».
+    const staleRes = staleBookings.length
+      ? await this.resources.find({ where: [...new Set(staleBookings.map((b) => b.resourceId))].map((id) => ({ id })) })
+      : [];
+    const staleResById = new Map(staleRes.map((r) => [r.id, r]));
     return {
       generatedAt: new Date().toISOString(),
       lateOrders: { count: late.length, orders: late.map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, createdAt: o.createdAt })) },
@@ -584,7 +683,11 @@ export class OpsService {
       courierStatus,
       bookingsNeedingIntervention: {
         count: staleBookings.length,
-        bookings: staleBookings.map((b) => ({ id: b.id, bookingNumber: b.bookingNumber, date: b.date, startTime: b.startTime, createdAt: b.createdAt })),
+        bookings: staleBookings.map((b) => {
+          const r = staleResById.get(b.resourceId);
+          const dur = r?.type === 'doctor' ? (r?.workingHours?.slotMinutes ?? 30) : (b.hoursCount || 1) * 60;
+          return { id: b.id, bookingNumber: b.bookingNumber, date: b.date, startTime: b.startTime, endTime: b.endTime || (b.startTime ? addMinutes(b.startTime, dur) : null), createdAt: b.createdAt };
+        }),
       },
     };
   }
@@ -768,13 +871,22 @@ export class OpsService {
     }
     for (const b of bookings) {
       const r = resById.get(b.resourceId);
+      // Fix round 6, I3 — same end-time fields as GET /bookings
+      // (durationMinutes/slotMinutes/startHour/endHour + healed endTime),
+      // so the unified list never renders «—»/NaN for a booking whose
+      // stored endTime is null.
+      const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
+      const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
+      const endTime = b.endTime || (b.startTime ? addMinutes(b.startTime, durationMinutes) : null);
       items.push({
         kind: 'booking', id: b.id, number: b.bookingNumber, status: b.status,
         vendorId: r?.vendorId ?? null, vendorName: r ? (vendorNames.get(r.vendorId) ?? null) : null,
         resourceName: r?.nameAr ?? null, resourceType: r?.type ?? null,
         amount: Number(b.totalPrice), deliveryFee: 0,
         paymentMethod: b.paymentMethod, paymentStatus: b.paymentStatus,
-        date: b.date, startTime: b.startTime, endTime: b.endTime,
+        date: b.date, startTime: b.startTime, endTime,
+        durationMinutes, slotMinutes,
+        startHour: hourNum(b.startTime), endHour: hourNum(endTime),
         createdAt: b.createdAt,
         timeline: [
           { status: 'awaiting_payment_confirmation', at: b.createdAt, note: 'Booking created' },

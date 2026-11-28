@@ -1427,6 +1427,186 @@ check("H7 fixture bookings cleaned up", s == 200 and _b.get("deleted") is True, 
 s, _b = call("DELETE", f"/couriers/{_h5_cid}", admin)
 check("G7/F17 fixture courier cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
+# ================= FIX ROUND 6 (I1/I2/I3/I4/I8) =================
+# --- I1(a): owner creates a business FOR a merchant — approved, real terms, never fake paid ---
+_r6_tok, _r6_uid, _r6_mail = _mk_email_user("r6owner", "صاحب نشاط اختبار R6")
+s, _r6v = call("POST", "/vendors/owner", admin, {"nameAr": "مطعم اختبار ر6 — إضافة المالك", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "ownerId": _r6_uid, "amountMonthly": 500, "commissionPercent": 10})
+check("I1(a) owner-create: approved + active + owned by the merchant + terms 500/10% + standing owed (never paid)",
+      s in (200, 201) and _r6v.get("status") == "approved" and _r6v.get("active") is True
+      and _r6v.get("ownerId") == _r6_uid and float(_r6v.get("subscriptionAmount") or 0) == 500
+      and _r6v.get("subscriptionStanding") == "owed", _r6v)
+_r6_vid = _r6v["id"]
+s, _r6me = call("GET", "/auth/me", _r6_tok)
+check("I1(a) owner-created merchant promoted to vendor",
+      s == 200 and _r6me.get("role") == "vendor" and _r6me.get("vendorId") == _r6_vid, _r6me)
+s, _r6vsub = call("GET", f"/subscriptions/vendor/{_r6_vid}", admin)
+check("I1(a) owner-created vendor has a REAL subscription row (standing owed, lifetime paid 0)",
+      s == 200 and _r6vsub.get("id") is not None and _r6vsub.get("standing") == "owed"
+      and float(_r6vsub.get("amountMonthly") or 0) == 500 and float(_r6vsub.get("totalPaidLifetime") or 0) == 0, _r6vsub)
+s, _b = call("POST", "/vendors/owner", admin, {"nameAr": "x", "categoryId": _REST_CAT["id"], "ownerId": "00000000-0000-0000-0000-000000000000"})
+check("I1(a) owner-create with unknown ownerId is 404", s == 404, _b)
+s, _b = call("POST", "/vendors/owner", _r6_tok, {"nameAr": "x", "categoryId": _REST_CAT["id"], "ownerId": _r6_uid})
+check("I1(a) owner-create by a non-owner is 403", s == 403, _b)
+s, _r6v2 = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار ر6 — إضافة المالك", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r6_uid})
+check("I1(a) owner-create without terms materialises the category tier (sports 600, standing owed)",
+      s in (200, 201) and float(_r6v2.get("subscriptionAmount") or 0) == 600 and _r6v2.get("subscriptionStanding") == "owed", _r6v2)
+_r6_vid2 = _r6v2["id"]
+
+# --- I1(b/c): vendor delete cascades subscriptions AND ledger payments; orphan heal removes leftovers ---
+s, _subs_before = call("GET", "/subscriptions/admin/subscribers", admin)
+_cnt_before = (_subs_before.get("totals") or {}).get("count")
+s, _r6row = call("GET", f"/subscriptions/vendor/{_r6_vid}", admin)
+_r6_sid = _r6row.get("id")
+s, _mcp = call("POST", f"/subscriptions/{_r6_sid}/mark-cash-paid", admin)
+check("I1(b) fixture subscription marked cash-paid (a ledger row now exists)", s in (200, 201), _mcp)
+s, _b = call("DELETE", f"/vendors/{_r6_vid}", admin)
+check("I1(b) vendor deleted", s == 200 and _b.get("deleted") is True, _b)
+check("I1(b) no subscription rows survive the vendor delete",
+      psql(f"SELECT COUNT(*) FROM subscriptions WHERE \"vendorId\"='{_r6_vid}'").strip() == "0")
+check("I1(b) no ledger payment rows survive the vendor delete",
+      psql(f"SELECT COUNT(*) FROM subscription_payments WHERE \"vendorId\"='{_r6_vid}'").strip() == "0")
+s, _subs_after = call("GET", "/subscriptions/admin/subscribers", admin)
+check("I1(b) subscribers count drops by exactly 1 after the vendor delete",
+      s == 200 and (_subs_after.get("totals") or {}).get("count") == _cnt_before - 1,
+      (_cnt_before, (_subs_after.get("totals") or {}).get("count")))
+# Orphan heal: plant orphan rows directly, then a subscribers read (lazy heal) must remove them.
+_ORPHAN_VID = "11111111-1111-1111-1111-111111111111"
+psql(f"INSERT INTO subscriptions (id, \"vendorId\", \"planId\", \"startsAt\", \"endsAt\", status) SELECT '00000000-0000-0000-0000-000000000001'::uuid, '{_ORPHAN_VID}', id, CURRENT_DATE, CURRENT_DATE + 30, 'active' FROM subscription_plans LIMIT 1;")
+psql(f"INSERT INTO subscription_payments (id, \"vendorId\", kind, amount, \"paidAt\") VALUES ('00000000-0000-0000-0000-000000000002'::uuid, '{_ORPHAN_VID}', 'subscription', 500, NOW());")
+check("I1(c) orphan subscription + payment rows planted (vendor does not exist)",
+      psql(f"SELECT COUNT(*) FROM subscriptions WHERE \"vendorId\"='{_ORPHAN_VID}'").strip() == "1"
+      and psql(f"SELECT COUNT(*) FROM subscription_payments WHERE \"vendorId\"='{_ORPHAN_VID}'").strip() == "1")
+s, _subs_h = call("GET", "/subscriptions/admin/subscribers", admin)
+check("I1(c) orphan heal: a subscribers read removes the orphan subscription + payment rows",
+      s == 200 and psql(f"SELECT COUNT(*) FROM subscriptions WHERE \"vendorId\"='{_ORPHAN_VID}'").strip() == "0"
+      and psql(f"SELECT COUNT(*) FROM subscription_payments WHERE \"vendorId\"='{_ORPHAN_VID}'").strip() == "0")
+
+# --- I2: activation toggle is durable — payment flows must not flip it back ---
+s, _off = call("PATCH", f"/vendors/{_r6_vid2}/active", admin, {"active": False})
+check("I2 toggle OFF persists (suspended, active false, manuallySuspended true)",
+      s == 200 and _off.get("status") == "suspended" and _off.get("active") is False and _off.get("manuallySuspended") is True, _off)
+s, _r6row2 = call("GET", f"/subscriptions/vendor/{_r6_vid2}", admin)
+_r6_sid2 = _r6row2.get("id")
+s, _mcp2 = call("POST", f"/subscriptions/{_r6_sid2}/mark-cash-paid", admin)
+check("I2 mark-cash-paid on a toggled-off vendor records the payment", s in (200, 201), _mcp2)
+s, _gv = call("GET", f"/vendors/{_r6_vid2}", admin)
+check("I2 toggle stays OFF after mark-cash-paid (money recorded, vendor still suspended)",
+      s == 200 and _gv.get("status") == "suspended" and _gv.get("active") is False and _gv.get("manuallySuspended") is True, _gv)
+s, _gr = call("POST", f"/subscriptions/{_r6_sid2}/extend-grace", admin, {"days": 7})
+check("I2 grace extension on a toggled-off vendor succeeds", s in (200, 201), _gr)
+s, _gv = call("GET", f"/vendors/{_r6_vid2}", admin)
+check("I2 toggle stays OFF after grace extension",
+      s == 200 and _gv.get("status") == "suspended" and _gv.get("active") is False, _gv)
+s, _re = call("POST", f"/subscriptions/vendor/{_r6_vid2}/reactivate", admin)
+check("I2 reactivate on a toggled-off vendor does NOT turn it back on (flags it)",
+      s in (200, 201) and _re.get("manuallySuspended") is True and _re.get("vendorStillSuspended") is True, _re)
+s, _gv = call("GET", f"/vendors/{_r6_vid2}", admin)
+check("I2 toggle stays OFF after reactivate",
+      s == 200 and _gv.get("status") == "suspended" and _gv.get("active") is False, _gv)
+s, _on = call("PATCH", f"/vendors/{_r6_vid2}/active", admin, {"active": True})
+check("I2 toggle ON persists (approved, active true, flag cleared)",
+      s == 200 and _on.get("status") == "approved" and _on.get("active") is True and _on.get("manuallySuspended") is False, _on)
+s, _gv = call("GET", f"/vendors/{_r6_vid2}", admin)
+check("I2 fresh read still shows the toggle ON",
+      s == 200 and _gv.get("active") is True and _gv.get("status") == "approved", _gv)
+# A payment suspension (NOT a toggle-off) IS still cleared by payment — the D3 rule survives.
+s, _sp = call("POST", f"/subscriptions/vendor/{_r6_vid2}/suspend", admin)
+check("I2 admin suspend (payment suspension) sets suspended",
+      s in (200, 201) and _sp.get("status") == "suspended", _sp)
+s, _mcp3 = call("POST", f"/subscriptions/{_r6_sid2}/mark-cash-paid", admin)
+check("I2 payment suspension IS cleared by mark-cash-paid", s in (200, 201), _mcp3)
+s, _gv = call("GET", f"/vendors/{_r6_vid2}", admin)
+check("I2 vendor is approved again after the payment suspension is paid",
+      s == 200 and _gv.get("status") == "approved" and _gv.get("active") is True, _gv)
+
+# --- I3: booking end time heals a blank stored endTime; availability validates date; confirm enriches ---
+s, _bk6 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "18:00", "hoursCount": 2, "paymentMethod": "vodafone_cash"})
+check("I3 field booking created 18:00 for 2h",
+      s in (200, 201) and _bk6.get("endTime") == "20:00" and _bk6.get("durationMinutes") == 120, _bk6)
+_bk6_id = _bk6["id"]
+psql(f"UPDATE bookings SET \"endTime\"='' WHERE id='{_bk6_id}';")
+s, _bl = call("GET", "/bookings", customer)
+_brow = next((b for b in _bl if b.get("id") == _bk6_id), None)
+check("I3 list heals a blank stored endTime (18:00 + 2h = 20:00, duration 120)",
+      s == 200 and _brow and _brow.get("endTime") == "20:00" and _brow.get("durationMinutes") == 120 and _brow.get("endHour") == 20, _brow)
+s, _bg = call("GET", f"/bookings/{_bk6_id}", customer)
+check("I3 single read heals a blank stored endTime",
+      s == 200 and _bg.get("endTime") == "20:00" and _bg.get("durationMinutes") == 120, _bg)
+s, _mo = call("GET", "/my-orders", customer)
+_mrow = next((b for b in _mo if b.get("id") == _bk6_id), None)
+check("I3 my-orders heals a blank stored endTime",
+      s == 200 and _mrow and _mrow.get("endTime") == "20:00" and _mrow.get("durationMinutes") == 120, _mrow)
+s, _cf = call("POST", f"/bookings/{_bk6_id}/confirm-payment", admin)
+check("I3 confirm-payment response carries the enriched end-time fields",
+      s in (200, 201) and _cf.get("endTime") == "20:00" and _cf.get("durationMinutes") == 120 and _cf.get("endHour") == 20, _cf)
+s, _av = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE}")
+check("I3 availability returns day 150 / night 200 + hasNightRate true",
+      s == 200 and float(_av.get("dayPricePerUnit") or 0) == 150 and float(_av.get("nightPricePerUnit") or 0) == 200 and _av.get("hasNightRate") is True, _av)
+s, _b = call("GET", f"/resources/{field_res['id']}/availability")
+check("I3 availability without date is a clear 400", s == 400 and "date" in str(_b.get("message", "")).lower(), _b)
+s, _b = call("GET", f"/resources/{field_res['id']}/availability?date=not-a-date")
+check("I3 availability with a malformed date is a clear 400", s == 400, _b)
+s, _avd = call("GET", f"/resources/{doc_res['id']}/availability?date={DOC_DATE}")
+check("I3 doctor availability: no night rate configured (hasNightRate false, day price present)",
+      s == 200 and _avd.get("hasNightRate") is False and float(_avd.get("dayPricePerUnit") or 0) == 150, _avd)
+
+# --- I4: vendor ticket creation — aliases, codes, vendor-owner references; never a 500 ---
+_r6tk_tok, _r6tk_uid, _ = _mk_email_user("r6vendortk", "صاحب نشاط اختبار R6 تذاكر")
+s, _r6tv = call("POST", "/vendors", _r6tk_tok, {"nameAr": "نشاط اختبار R6 — تذاكر", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345671"})
+_r6t_vid = _r6tv["id"]
+s, _ap = call("POST", f"/vendors/{_r6t_vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+assert s in (200, 201), _ap
+s, _tk1 = call("POST", "/tickets", _r6tk_tok, {"type": "general", "title": "استفسار من التاجر", "message": "تفاصيل الاستفسار"})
+check("I4 vendor ticket with type=general + title/message aliases -> 201",
+      s in (200, 201) and _tk1.get("status") == "new" and _tk1.get("type") == "other" and _tk1.get("subject") == "استفسار من التاجر" and _tk1.get("ticketNumber", "").startswith("TK-"), _tk1)
+s, _tk2 = call("POST", "/tickets", _r6tk_tok, {"type": "bogus_type", "subject": "x", "description": "x"})
+check("I4 unknown ticket type is a clear 400 (not a 500)",
+      s == 400 and "type must be" in str(_tk2.get("message", "")), _tk2)
+s, _tk3 = call("POST", "/tickets", _r6tk_tok, {"type": "other", "subject": "تذكرة برقم حجز وهمي", "description": "x", "bookingId": "BK-XXXX"})
+check("I4 BK- code as bookingId is a clear 404 (not a 500)",
+      s == 404 and "BK-XXXX" in str(_tk3.get("message", "")), _tk3)
+s, _tk4 = call("POST", "/tickets", _r6tk_tok, {"type": "other", "subject": "تذكرة بمعرف حجز غير صالح", "description": "x", "bookingId": "not-a-uuid"})
+check("I4 non-UUID bookingId is a clear 400 (not a 500)", s == 400, _tk4)
+s, _tk5 = call("POST", "/tickets", _r6tk_tok, {"type": "other", "description": "بلا موضوع"})
+check("I4 ticket without subject/title is a clear 400",
+      s == 400 and "subject" in str(_tk5.get("message", "")).lower(), _tk5)
+field_owner = login("01000000006", "vendor123")
+s, _tk6 = call("POST", "/tickets", field_owner, {"type": "booking_issue", "subject": "حجز في ملعبي فيه مشكلة", "description": "تفاصيل", "bookingCode": _bk6.get("bookingNumber")})
+check("I4 field owner opens a ticket about a booking at HIS field by BK- code -> 201",
+      s in (200, 201) and _tk6.get("bookingId") == _bk6_id, _tk6)
+s, _tl = call("GET", "/tickets", admin)
+check("I4 vendor ticket appears in the owner ticket list",
+      s == 200 and any(t.get("id") == _tk1.get("id") for t in _tl), len(_tl) if isinstance(_tl, list) else _tl)
+
+# --- I8: heavy reads stay fast (batched — the live 20-50 s was ~400 queries per call) ---
+for _p in ["/vendors?withSubs=1", "/subscriptions/admin/subscribers", "/subscriptions/admin/dues", "/join-requests"]:
+    _t0 = time.time()
+    _s, _b = call("GET", _p, admin)
+    _dt = time.time() - _t0
+    check(f"I8 {_p} answers in under 5s (batched)",
+          _s == 200 and _dt < 5.0, f"{_dt:.2f}s")
+s, _subs = call("GET", "/subscriptions/admin/subscribers", admin)
+_row = next((r for r in (_subs.get("subscribers") or []) if r.get("vendorId") == _r6_vid2), None)
+s, _single = call("GET", f"/subscriptions/vendor/{_r6_vid2}", admin)
+check("I8 batched subscribers row agrees with the single-vendor view (owed/standing/lifetime)",
+      _row and _single and float(_row.get("owedAmount") or 0) == float(_single.get("owedAmount") or 0)
+      and _row.get("status") == _single.get("standing")
+      and float(_row.get("totalPaidLifetime") or 0) == float(_single.get("totalPaidLifetime") or 0), (_row, _single))
+
+# --- ROUND 6 cleanup (test fixtures only; seeded demo data untouched) ---
+for _vid in (_r6_vid2, _r6t_vid):
+    s, _b = call("DELETE", f"/vendors/{_vid}", admin)
+    check("R6 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
+for _bid in (_bk6_id,):
+    s, _b = call("DELETE", f"/bookings/{_bid}", admin)
+    check("R6 fixture bookings cleaned up", s in (200, 404), _b)
+for _tid in (_tk1.get("id"), _tk6.get("id")):
+    s, _b = call("DELETE", f"/tickets/{_tid}", admin)
+    check("R6 fixture tickets cleaned up", s in (200, 404), _b)
+for _uid in (_r6_uid, _r6tk_uid):
+    s, _b = call("DELETE", f"/admin/users/{_uid}", admin)
+    check("R6 fixture users cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

@@ -236,10 +236,22 @@ export class AdminService {
     const recentBookings: Array<Record<string, unknown>> = [];
     for (const b of recentBookingsRaw) {
       const r = await this.resources.findOne({ where: { id: b.resourceId } });
+      // Fix round 6, I3 — the directory's recent bookings carried no
+      // end time at all (and no duration): same healed endTime +
+      // durationMinutes/slotMinutes as every other booking read.
+      const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
+      const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
+      let endTime: string | null = b.endTime ?? null;
+      if (!endTime && b.startTime) {
+        const [h, m] = b.startTime.split(':').map(Number);
+        const d = new Date(2000, 0, 1, h, m + durationMinutes);
+        endTime = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      }
       recentBookings.push({
         id: b.id, bookingNumber: b.bookingNumber, resourceId: b.resourceId,
         resourceName: r?.nameAr ?? null, resourceType: r?.type ?? null,
-        date: b.date, startTime: b.startTime, totalPrice: Number(b.totalPrice),
+        date: b.date, startTime: b.startTime, endTime, durationMinutes, slotMinutes,
+        totalPrice: Number(b.totalPrice),
         status: b.status, paymentStatus: b.paymentStatus, createdAt: b.createdAt,
       });
     }

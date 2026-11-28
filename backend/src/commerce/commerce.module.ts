@@ -553,6 +553,13 @@ export class CommerceService {
    *  render slots of this length; D8d). Field day/night prices are
    *  exposed here too so the listing and the booking charge agree. */
   async availability(resourceId: string, date: string) {
+    // Fix round 6, I3 — a missing/malformed date used to query with
+    // `date: undefined` (TypeORM drops it, so the booked list silently
+    // covered ALL dates) instead of failing. The widget always sends a
+    // date; a bad one is a 400 with a clear message, never a wrong list.
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
+      throw new BadRequestException('date query is required as YYYY-MM-DD');
+    }
     const r = await this.getResource(resourceId);
     const booked = await this.bookings.find({
       where: { resourceId, date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
@@ -573,6 +580,11 @@ export class CommerceService {
       dayPricePerUnit: Number(r.pricePerUnit),
       nightPricePerUnit: r.nightPricePerUnit != null ? Number(r.nightPricePerUnit) : null,
       nightFromHour: r.nightFromHour ?? 18,
+      // Fix round 6, I3 — tells the widget whether a night rate is
+      // CONFIGURED at all: null nightPricePerUnit means "no night rate",
+      // not "prices failed to load" (doctor/table resources have none
+      // by design; the widget must not block a day booking on it).
+      hasNightRate: r.nightPricePerUnit != null,
       priceByHour,
       bookedStartTimes: booked.map((b) => b.startTime),
     };
@@ -610,12 +622,19 @@ export class CommerceService {
   private presentBooking(b: Booking, r?: BookableResource | null) {
     const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
     const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
+    // Fix round 6, I3 — HEAL: rows written before endTime was always
+    // computed (or written by any path that skipped it) carry a null or
+    // blank endTime, and the list rendered «—». Derive it from startTime +
+    // duration whenever the stored value is missing — never a different
+    // duration. endHour follows the healed value.
+    const endTime = b.endTime || (b.startTime ? addMinutes(b.startTime, durationMinutes) : null);
     return {
       ...b,
+      endTime,
       durationMinutes,
       slotMinutes,
       startHour: hourNum(b.startTime),
-      endHour: hourNum(b.endTime),
+      endHour: hourNum(endTime),
     };
   }
   private async presentBookings(list: Booking[]) {
@@ -740,7 +759,10 @@ export class CommerceService {
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice) },
     }));
     await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${b.bookingNumber}`, { bookingId: b.id });
-    return b;
+    // Fix round 6, I3 — the confirm response used to return the RAW row
+    // (no endTime enrichment: no durationMinutes/slotMinutes/endHour),
+    // while create/list/single all return the enriched shape.
+    return this.presentBooking(b, r);
   }
 
   async cancelBooking(bookingId: string, user: AuthedUser) {

@@ -13,7 +13,7 @@ import { Repository, DataSource, In } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, Matches } from 'class-validator';
 import {
   Category, Vendor, Product, User, Notification, AuditLog,
-  Subscription, SubscriptionPlan, availablePaymentMethods,
+  Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
   BookableResource, AdCampaign, VendorTeamMember, Order, OrderItem,
   OrderStatusHistory, Booking, Delivery, VendorVerification,
   VerificationDocument, VendorViolation, PaymentConfirmation,
@@ -44,6 +44,17 @@ export class VendorDto {
   @IsOptional() @IsNumber() lat?: number;
   @IsOptional() @IsNumber() lng?: number;
   @IsOptional() @IsObject() paymentDetails?: PaymentDetails;
+}
+/** Fix round 6, I1(a) — owner-created business (POST /vendors/owner).
+ *  Same business fields as a join request, PLUS the owner the business
+ *  belongs to (required: the owner creates it FOR a merchant) and
+ *  optional owner-set terms. The owner IS the approver, so the business
+ *  is created approved with REAL subscription terms — never a local
+ *  «مدفوع» with no server row. */
+export class OwnerVendorDto extends VendorDto {
+  @IsString() ownerId!: string;
+  @IsOptional() @IsNumber() amountMonthly?: number;
+  @IsOptional() @IsNumber() commissionPercent?: number;
 }
 /** Owner-only terms for a vendor (step 2 of the join approval):
  *  commission % on online-buy sections + the monthly subscription.
@@ -123,15 +134,29 @@ async function enrichVendor(
    *  unless ?withSubs=1 is passed). */
   summary?: any,
   users?: Repository<User>,
+  /** Fix round 6, I8 — preloaded row/plan/owner for list enrichment
+   *  (enrichVendors loads all three once for the whole list instead of
+   *  3 queries per vendor). Single reads omit it and load as before. */
+  preload?: { sub?: Subscription | null; plan?: SubscriptionPlan | null; owner?: User | null },
 ) {
   const base = keepPaymentDetails ? { ...v } : publicVendor(v);
-  const sub = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
-  const plan = sub ? await plans.findOne({ where: { id: sub.planId } }) : null;
-  const owner = users ? await users.findOne({ where: { id: v.ownerId } }) : null;
+  const sub = preload?.sub !== undefined
+    ? preload.sub
+    : await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+  const plan = sub
+    ? (preload?.plan !== undefined ? preload.plan : await plans.findOne({ where: { id: sub.planId } }))
+    : null;
+  const owner = users
+    ? (preload?.owner !== undefined ? preload.owner : await users.findOne({ where: { id: v.ownerId } }))
+    : null;
   return {
     ...base,
     ownerName: owner?.fullName ?? null,
     active: v.status === 'approved',
+    // Fix round 6, I2 — the owner's explicit toggle intent, so the
+    // panel can show WHY a business is off (owner-switched-off vs
+    // suspended for non-payment).
+    manuallySuspended: (v as Vendor).manuallySuspended ?? false,
     commissionPercent: Number(v.commissionPercent),
     subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
     subscriptionStatus: summary ? (summary.status ?? null) : (sub?.status ?? null),
@@ -154,7 +179,29 @@ async function enrichVendors(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>, list: Vendor[],
   summaries?: Record<string, any>, users?: Repository<User>,
 ) {
-  return Promise.all(list.map((v) => enrichVendor(subs, plans, v, false, summaries?.[v.id], users)));
+  if (!list.length) return [];
+  // Fix round 6, I8 — bulk-load the three per-vendor lookups ONCE for
+  // the whole list (was 3 queries per vendor: subscription, plan,
+  // owner). The ledger summaries arrive preloaded via `summaries`.
+  const ids = list.map((v) => v.id);
+  const allSubs = await subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } });
+  const latestByVendor = new Map<string, Subscription>();
+  for (const s of allSubs) latestByVendor.set(s.vendorId, s);
+  const planIds = [...new Set(allSubs.map((s) => s.planId))];
+  const allPlans = planIds.length ? await plans.find({ where: planIds.map((id) => ({ id })) }) : [];
+  const planById = new Map<string, SubscriptionPlan>(allPlans.map((p) => [p.id, p]));
+  const ownerIds = [...new Set(list.map((v) => v.ownerId))];
+  const allUsers = users && ownerIds.length
+    ? await users.find({ where: ownerIds.map((id) => ({ id })) })
+    : [];
+  const userById = new Map<string, User>(allUsers.map((u) => [u.id, u]));
+  return Promise.all(list.map((v) => {
+    const sub = latestByVendor.get(v.id) ?? null;
+    return enrichVendor(subs, plans, v, false, summaries?.[v.id], users, {
+      sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
+      owner: userById.get(v.ownerId) ?? null,
+    });
+  }));
 }
 
 @Injectable()
@@ -215,6 +262,46 @@ export class CatalogService {
     // Owner must act: a join request lands in his bell with an action.
     await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد: ${saved.nameAr}`, { vendorId: saved.id, actionKind: 'vendor_approval' });
     return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(saved.id), this.users);
+  }
+  /** Fix round 6, I1(a) — OWNER creates a business FOR a merchant
+   *  (the «إضافة نشاط» flow in the owner panel). The old flow had no
+   *  server endpoint for this: the panel created the business locally
+   *  (or via POST /vendors as the admin himself, which makes a PENDING
+   *  row owned by the admin with NO subscription terms) and rendered a
+   *  fake «مدفوع» from local tier data. This endpoint creates the
+   *  business APPROVED, owned by the given user, with REAL terms
+   *  (category tier, or the owner-set amount when passed) — and the
+   *  returned vendor carries the ledger-derived standing (a fresh
+   *  business with no payments reads «owed»/«لا يوجد اشتراك», never
+   *  «مدفوع»). 404 when the owner user or the category does not exist;
+   *  403 for anyone but the owner (DB role check, not just the JWT). */
+  async createVendorByOwner(admin: AuthedUser, dto: OwnerVendorDto) {
+    const dbAdmin = await this.users.findOne({ where: { id: admin.id } });
+    if (!dbAdmin || dbAdmin.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    const owner = await this.users.findOne({ where: { id: dto.ownerId } });
+    if (!owner) throw new NotFoundException('Owner user not found');
+    const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
+    if (!cat) throw new NotFoundException('Category not found');
+    const { ownerId: _oid, amountMonthly, commissionPercent, ...business } = dto as OwnerVendorDto & { ownerId: string };
+    const saved = await this.vendors.save(this.vendors.create({
+      ...business, ownerId: dto.ownerId, status: 'approved' as Vendor['status'],
+      paymentDetails: dto.paymentDetails ?? {},
+    }));
+    if (owner.role === 'customer' && !owner.customRoleId) {
+      owner.role = 'vendor';
+      await this.users.save(owner);
+    }
+    if (amountMonthly !== undefined || commissionPercent !== undefined) {
+      await this.setVendorTerms(saved.id, { amountMonthly, commissionPercent }, admin);
+    } else {
+      await this.people.ensureTermsForVendor(saved.id);
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'vendor.owner_created', resourceType: 'vendor',
+      resourceId: saved.id, details: { nameAr: saved.nameAr, ownerId: dto.ownerId, amountMonthly: amountMonthly ?? null },
+    }));
+    const fresh = (await this.vendors.findOne({ where: { id: saved.id } }))!;
+    return enrichVendor(this.subs, this.plans, fresh, false, await this.summaryFor(saved.id), this.users);
   }
   async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false) {
     const list = await this.vendors.find({
@@ -287,6 +374,11 @@ export class CatalogService {
       // ownerId on this vendor, or it would count this row itself).
       (v as Vendor & { __prevOwnerId?: string }).__prevOwnerId = previousOwnerId;
     }
+    // Fix round 6, I2 — the toggle intent lives on the row: an explicit
+    // owner suspension (toggle OFF, or the status endpoint) marks it, so
+    // payment-driven reactivation (mark-cash-paid / grace / reactivate)
+    // can no longer flip the toggle back on. Any approval clears it.
+    v.manuallySuspended = status === 'suspended';
     v.status = status;
     const saved = await this.vendors.save(v);
     if ((v as Vendor & { __prevOwnerId?: string }).__prevOwnerId) {
@@ -531,6 +623,13 @@ export class CatalogService {
       }
       await tx.delete(Product, { vendorId: id });
       await tx.delete(BookableResource, { vendorId: id });
+      // Fix round 6, I1(b) — the ledger rows go with the business too:
+      // the old cascade deleted Subscription rows but left
+      // SubscriptionPayment rows behind (verified locally: deleting a
+      // vendor after a cash-paid mark left 1 orphan payment row, and 5
+      // accumulated across E2E fixture deletions). DELETE
+      // /admin/users/:id already deleted both; now both paths agree.
+      await tx.delete(SubscriptionPayment, { vendorId: id });
       await tx.delete(Subscription, { vendorId: id });
       await tx.delete(AdCampaign, { vendorId: id });
       await tx.delete(VendorTeamMember, { vendorId: id });
@@ -631,6 +730,14 @@ export class VendorsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.create')
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: VendorDto) {
     return this.svc.createVendor(u.id, dto);
+  }
+  /** Fix round 6, I1(a) — owner creates a business FOR a merchant
+   *  (approved, real terms, ledger-derived standing — never fake paid).
+   *  Body: VendorDto fields + ownerId (required) + optional
+   *  amountMonthly / commissionPercent. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.manage')
+  @Post('owner') createByOwner(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: OwnerVendorDto) {
+    return this.svc.createVendorByOwner(u, dto);
   }
   @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string) {
     return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true');

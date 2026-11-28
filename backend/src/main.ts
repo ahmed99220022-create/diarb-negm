@@ -65,6 +65,20 @@ async function bootstrap() {
     console.error('[roles] heal failed:', (e as Error).message);
   }
 
+  // Orphan subscription heal (fix round 6, I1(c)): subscription rows and
+  // ledger payment rows whose vendor is gone — the round-5 test business
+  // («مطعم اختبار ر5») left an orphan subscription behind, and vendor
+  // deletes before this round never cascaded ledger payments at all.
+  // Idempotent; also runs lazily on every subscribers/dues read.
+  // A failure here must never fail the boot.
+  try {
+    const people = app.get(PeopleService);
+    const cleaned = await people.cleanupOrphanSubscriptions();
+    console.log('[orphan-subscriptions]', JSON.stringify(cleaned));
+  } catch (e) {
+    console.error('[orphan-subscriptions] heal failed:', (e as Error).message);
+  }
+
   await app.listen(port);
   console.log(`Diarb Negm API listening on http://localhost:${port}`);
 }
