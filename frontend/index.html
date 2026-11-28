@@ -938,7 +938,7 @@ var S = null;
    - window.__API_BOOT = true يمنع مسارات الإقلاع القديمة (الترحيلات التجريبية
      وبذور البيانات) من العمل: الإقلاع الوحيد الآن هو bootFromApi().
    ============================================================ */
-var API_BASE = 'http://localhost:3000';
+var API_BASE = 'https://diarb-negm-production.up.railway.app';
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY) || ''; }catch(e){ return ''; } }
