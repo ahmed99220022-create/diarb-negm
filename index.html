@@ -1221,6 +1221,7 @@ function bootFromApi(){
     return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active')]);
   }).then(function(res){
     buildServerState(res[0], res[1], res[2], res[3], res[4]);
+    window.__bootDone = true;
     var restore = getToken() ? apiGet('/auth/me').then(function(me){
       applyMe(me);
       return fetchServerPerms();
@@ -1440,10 +1441,29 @@ function actAsBarHTML(){
     }
     return '<div class="notice notice-red" style="margin-bottom:14px">' + icon('users') + '<span><b>وضع «تصرّف كموظف» مفعّل الآن:</b> تتصرّف بصفة <b>' + esc(e ? e.name : '') + '</b> — الدور: <b>' + esc(empDisplayRole(e)) + '</b>. تُفرض صلاحيات هذا الدور فعليًا على كل إجراء إداري حساس (المدفوعات، الاستردادات، أصحاب الأنشطة، الأقسام، الاشتراكات، الإعلانات، المستخدمين)، وأي إجراء خارج هذه الصلاحيات يُمنع برسالة واضحة ولا يُنفَّذ.</span><span style="flex:1"></span><button class="btn btn-gold btn-sm" style="flex:none" onclick="exitActAs()">عودة لوضع المالك</button></div>';
   }
+  /* خيارات القائمة من موظفي الخادم الحقيقيين (W4.employees) مع الاسم
+     العربي للدور؛ وعند غيابهم تُستخدم مرآة الجلسة المحمّلة من الخادم
+     (S.employees عبر /auth/employees)؛ وإن خلت القائمتان فخيار واحد
+     معطّل يوضح أنه لا يوجد موظفون مسجلون بعد. */
+  var actOpts = '';
+  var srvEmps = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees : [];
+  if(srvEmps.length){
+    actOpts = srvEmps.map(function(e){
+      var rn = (typeof w4EmpRoleName === 'function') ? w4EmpRoleName(e) : '';
+      if(!rn && typeof empDisplayRole === 'function') rn = empDisplayRole(e);
+      if(rn && typeof w10RoleNameAr === 'function') rn = w10RoleNameAr(rn);
+      var nm = (typeof w4EmpNameOf === 'function') ? w4EmpNameOf(e) : (e.name || '—');
+      return '<option value="' + e.id + '">' + esc(nm) + (rn ? ' — ' + esc(rn) : '') + '</option>';
+    }).join('');
+  } else if((S.employees || []).length){
+    actOpts = S.employees.map(function(e){ return '<option value="' + e.id + '">' + esc(e.name) + ' — ' + esc(empDisplayRole(e)) + '</option>'; }).join('');
+  } else {
+    actOpts = '<option value="" disabled selected>لا يوجد موظفون مسجلون بعد على الخادم</option>';
+  }
   return '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">تصرّف كموظف — اختبار فرض الصلاحيات فعليًا <span class="demo-badge">موظفون تجريبيون</span></h3>'
-    + '<p class="small muted" style="margin:0 0 10px">اختر أحد الموظفين الأربعة المسجلين بأدوارهم، فيتحول عرض لوحة الإدارة إلى وضع الموظف: ما يملك دوره صلاحيته يعمل كالمعتاد، وما لا يملكه يُمنع برسالة «ليست لديك صلاحية…» ولا يُنفَّذ. مثالان جاهزان للتجربة: <b>سارة محمود (مدير محتوى)</b> تستطيع تعديل الأقسام واعتماد الإعلانات لكنها <b>لا تستطيع اعتماد المدفوعات</b> — و<b>خالد إبراهيم (محاسب)</b> يستطيع اعتماد المدفوعات والاستردادات لكنه لا يستطيع تعديل الأقسام.</p>'
+    + '<p class="small muted" style="margin:0 0 10px">اختر أحد الموظفين المسجلين على الخادم، فيتحول عرض لوحة الإدارة إلى وضع الموظف: ما يملك دوره صلاحيته يعمل كالمعتاد، وما لا يملكه يُمنع برسالة «ليست لديك صلاحية…» ولا يُنفَّذ.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800">الموظف <select id="actas-emp" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
-    + S.employees.map(function(e){ return '<option value="' + e.id + '">' + esc(e.name) + ' — ' + esc(empDisplayRole(e)) + '</option>'; }).join('')
+    + actOpts
     + '</select></label><button class="btn btn-green" onclick="startActAs()">تصرّف كموظف</button></div></section>';
 }
 
@@ -1463,7 +1483,8 @@ function subPill(st){
   if(st==='paid') return '<span class="pill pill-paid">مدفوع</span>';
   if(st==='late') return '<span class="pill pill-late">متأخر</span>';
   if(st==='grace') return '<span class="pill pill-grace">في فترة السماح</span>';
-  return '<span class="pill pill-susp">موقوف مؤقتًا</span>';
+  if(st==='none') return '<span class="pill pill-late">لا يوجد اشتراك</span>';
+  return '<span class="pill">—</span>';
 }
 var ORDER_LABELS = {new:'جديد', confirmed:'مؤكد', preparing:'قيد التحضير', delivered:'تم التسليم', received:'تم الاستلام', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', with_courier:'خرج للتوصيل', rejected:'مرفوض', cancelled:'ملغي'};
 function orderPill(st){
@@ -1478,6 +1499,7 @@ function orderPill(st){
 }
 /* ---- Phase 3 helpers ---- */
 function fmtHour(h){
+  if(h===undefined || h===null || h==='' || isNaN(Number(h))) return '—';
   /* خانات كسرية (مدة الخانة من الخادم قد تكون 30 دقيقة): تُعرض بالساعة والدقيقة */
   if(typeof h==='number' && h % 1 !== 0){
     var hh = Math.floor(h), mm = Math.round((h - hh) * 60);
@@ -1491,6 +1513,18 @@ function fmtHour(h){
   if(h===12) return '12 ظهرًا';
   if(h<12) return h + ' صباحًا';
   return (h-12) + ' مساءً';
+}
+function bkEndHour(x){
+  if(!x) return undefined;
+  if(x.to!==undefined && x.to!==null && x.to!=='' && !isNaN(Number(x.to))) return Number(x.to);
+  if(x.end!==undefined && x.end!==null && x.end!=='' && !isNaN(Number(x.end))) return Number(x.end);
+  var st = (x.start!==undefined && x.start!==null && x.start!=='') ? x.start : ((x.from!==undefined && x.from!==null && x.from!=='') ? x.from : x.time);
+  if(st===undefined || st===null || st==='' || isNaN(Number(st))) return undefined;
+  st = Number(st);
+  if(x.hours!==undefined && x.hours!==null && x.hours!=='' && !isNaN(Number(x.hours))) return st + Number(x.hours);
+  if(x.slotMinutes) return st + Number(x.slotMinutes)/60;
+  if(x.durationMinutes) return st + Number(x.durationMinutes)/60;
+  return st + 1;
 }
 function slotPrice(f, h){ return h >= f.nightFrom ? f.nightPrice : f.dayPrice; }
 /* كشف تعارض الحجوزات: يرجع الحجز المتداخل مع الفترة المطلوبة (إن وُجد) — الملغاة وبانتظار الدفع فقط لا تحجب الفترة؛
@@ -1528,7 +1562,7 @@ function trackSteps(st){
 function payLabel(pay){ return pay==='demo' ? 'دفع تجريبي — محاكاة داخل النموذج فقط' : 'الدفع عند الاستلام'; }
 function taskPill(st){
   var m = {pending:['pill-conf','بانتظار القبول'],accepted:['pill-new','مقبولة'],picked:['pill-prep','تم الاستلام'],onway:['pill-prep','في الطريق'],delivered:['pill-done','تم التسليم'],rejected:['pill-late','مرفوضة']};
-  var x = m[st]||m.pending; return '<span class="pill '+x[0]+'">'+x[1]+'</span>';
+  var x = m[st] || ['pill','—']; return '<span class="pill '+x[0]+'">'+x[1]+'</span>';
 }
 function toast(msg, err){
   var z = document.getElementById('toastZone');
@@ -1890,9 +1924,9 @@ function renderHome(){
   }
 
   h += (typeof adsHomeHTML==='function' ? adsHomeHTML() : '');
-  h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+enabledCats.length+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول</p></div>';
+  h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+(window.__bootDone ? enabledCats.length : '…')+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول</p></div>';
   h += (typeof favCatsHTML==='function' ? favCatsHTML() : '');
-  if(!enabledCats.length){ h += emptyState('جميع الأقسام معطّلة حاليًا من لوحة الإدارة.','عرض الأنشطة القريبة','document.querySelector(\'.biz-grid\')&&document.querySelector(\'.biz-grid\').scrollIntoView({behavior:\'smooth\'})'); }
+  if(!enabledCats.length){ h += window.__bootDone ? emptyState('جميع الأقسام معطّلة حاليًا من لوحة الإدارة.','عرض الأنشطة القريبة','document.querySelector(\'.biz-grid\')&&document.querySelector(\'.biz-grid\').scrollIntoView({behavior:\'smooth\'})') : emptyState('جارٍ تحميل الأقسام من الخادم…','عرض الأنشطة القريبة','document.querySelector(\'.biz-grid\')&&document.querySelector(\'.biz-grid\').scrollIntoView({behavior:\'smooth\'})'); }
   else{
     h += '<div class="grid cat-grid">';
     enabledCats.forEach(function(c){
@@ -2385,7 +2419,7 @@ function showBookingReceipt(bk){
     + '<div class="receipt"><h4>إيصال حجز ملعب — '+esc(bk.no)+' <span class="demo-badge">إيصال تجريبي</span></h4>'
     + '<div class="kv"><span>الملعب</span><b>'+esc(b.name)+'</b></div>'
     + '<div class="kv"><span>التاريخ</span><b>'+esc(bk.date)+'</b></div>'
-    + '<div class="kv"><span>الوقت</span><b>من '+fmtHour(bk.start)+' إلى '+fmtHour(bk.start+bk.hours)+' ('+bk.hours+' ساعة)</b></div>'
+    + '<div class="kv"><span>الوقت</span><b>من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة)</b></div>'
     + '<div class="kv"><span>المبلغ</span><b class="price">'+egp(bk.total)+'</b></div>'
     + '<div class="kv"><span>وسيلة الدفع</span><b>'+(bk.payMethod? methodLabel(bk.payMethod) : '—')+'</b></div>'
     + '<div class="kv"><span>حالة الدفع</span><b>'+(bk.paid?'مدفوع':'غير مدفوع — ادفع من «حجوزاتي»')+'</b></div>'
@@ -2580,8 +2614,8 @@ function mineHead(){
    المنزلية (S.svcRequests). كل عنصر يعرض رقمه الفريد ونوعه ومقدم الخدمة
    والتفاصيل والمبلغ ورسوم التوصيل ووسيلة الدفع والحالة ووقت الإنشاء وسجله
    الزمني الكامل، مع تفاصيل الإلغاء/الاسترداد عند وجودها. */
-var ORDER_STATUS_LABELS = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'بانتظار اختيار عرض', pending_payment:'بانتظار الدفع', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض'};
-function orderStatusLabel(st){ return ORDER_STATUS_LABELS[st] || ORDER_LABELS[st] || st; }
+var ORDER_STATUS_LABELS = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'بانتظار اختيار عرض', pending_payment:'بانتظار الدفع', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', on_way:'في الطريق', no_show:'لم يحضر', pending_cod:'دفع عند الاستلام', paid:'مدفوع', picked_up:'تم الاستلام من النشاط', accepted:'مقبولة', pending:'بانتظار القبول', approved:'معتمد', suspended:'موقوف', expired:'منتهية', stopped:'موقوف', reviewing:'قيد المراجعة', processing:'قيد المعالجة', waiting_customer:'بانتظار المستخدم', resolved:'تم الحل', closed:'مغلقة', active:'نشط', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', none:'لا يوجد اشتراك', terminated:'منتهٍ', onleave:'إجازة', doing:'قيد التنفيذ', waiting:'بانتظار', done:'مكتملة'};
+function orderStatusLabel(st){ if(!st) return '—'; return ORDER_STATUS_LABELS[st] || ORDER_LABELS[st] || '—'; }
 /* سجّل حدث تغيّر حالة في سجل العنصر — يتجاهل تكرار نفس الحالة مرتين متتاليتين. */
 function pushHistory(ent, st, note){
   if(!ent) return;
@@ -2630,7 +2664,7 @@ function mineUnifiedList(){
   }
   (S.orders||[]).forEach(function(o){ var b = bizOf(o.biz); add('order', 'طلب متجر/مطعم', o, b?b.name:'', o.items, o.total, o.fee); });
   (S.rxOrders||[]).forEach(function(r){ var b = bizOf(r.biz); add('rx', 'طلب صيدلية', r, b?b.name:'', r.label + (r.note ? ' — ' + r.note : ''), r.price, r.fee); });
-  (S.bookings||[]).forEach(function(bk){ var b = bizOf(bk.biz); add('field', 'حجز ملعب', bk, b?b.name:'', bk.date + ' — من ' + fmtHour(bk.start) + ' إلى ' + fmtHour(bk.start+bk.hours) + ' (' + bk.hours + ' ساعة)', bk.total, 0); });
+  (S.bookings||[]).forEach(function(bk){ var b = bizOf(bk.biz); add('field', 'حجز ملعب', bk, b?b.name:'', bk.date + ' — من ' + fmtHour(bk.start) + ' إلى ' + fmtHour(bkEndHour(bk)) + ' (' + bk.hours + ' ساعة)', bk.total, 0); });
   (S.tableBookings||[]).forEach(function(tb){ var b = bizOf(tb.biz); add('table', 'حجز طاولة', tb, b?b.name:'', tb.date + ' — ' + fmtHour(tb.time) + ' — ' + tb.guests + ' أشخاص', tb.deposit, 0); });
   (S.medAppts||[]).forEach(function(a){ var d = doctorOf(a.doctorId); var b = bizOf(a.biz); add('med', 'موعد طبي', a, (d?d.name:'') + (b ? ' — ' + b.name : ''), a.date + ' — من ' + fmtHour(medSlotFrom(a)) + ' إلى ' + fmtHour(medSlotTo(a)) + ' — المريض: ' + a.patient, a.fee, 0); });
   (S.svcBookings||[]).forEach(function(sv){ var b = bizOf(sv.biz); add('svc', svcTypeLabel(sv.type), sv, b?b.name:'', sv.title + ' — ' + sv.date + ' ' + fmtHour(sv.time), sv.price, 0); });
@@ -2766,7 +2800,7 @@ function renderMineOrders(){
       var b = bizOf(bk.biz);
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+esc(bk.no)+'</b> '
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع — لا يحجب الفترة</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
-        + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bk.start+bk.hours)+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
+        + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + (bk.status==='cancelled' ? '<br /><span class="small muted">الاسترداد التجريبي وفق السياسة: '+egp(bk.refund||0)+'</span>' : '')
         + payLineBooking(bk)
         + '</div>'
@@ -3196,7 +3230,7 @@ function vendorBookings(b, isField){
     list.forEach(function(bk){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(bk.no)+'</b> — '+esc(bk.customer)+' '
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (bk.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>')))+'<br />'
-        + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bk.start+bk.hours)+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
+        + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + '<br /><span class="small muted">الدفع: '+(bk.paid? 'مدفوع — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من صاحب النشاط — الفترة غير محجوبة حتى التأكيد' : (bk.status==='pending_payment' ? 'بانتظار الدفع المسبق — الفترة غير محجوبة حتى الدفع' : 'غير مدفوع بعد')))+' — أُنشئ: '+esc(bk.created)+'</span></div>'
         + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تأكيد استلام الدفع — '+egp(bk.total)+'</button><button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
@@ -3371,7 +3405,7 @@ function orderActions(o){
     else if(o.status==='received') btns = '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'preparing\')">قبول وبدء التحضير</button><button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>';
     else if(o.status==='preparing') btns = '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'with_courier\')">تسليم الطلب لمسؤول التوصيل</button>';
     else if(o.status==='with_courier') btns = '<button class="btn btn-gold btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'delivered\')">تأكيد التسليم للمستخدم</button>';
-    else btns = '<span class="pill '+(o.status==='rejected'?'pill-late':'pill-done')+'">'+(ORDER_LABELS[o.status]||o.status)+'</span>';
+    else btns = '<span class="pill '+(o.status==='rejected'?'pill-late':'pill-done')+'">'+orderStatusLabel(o.status)+'</span>';
     btns += '<label class="small muted">تغيير مباشر: <select onchange="setOrderStatus(\''+o.id+'\',this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)">'
       + ['received','preparing','with_courier','delivered','rejected'].map(function(s){ return '<option value="'+s+'"'+(o.status===s?' selected':'')+'>'+ORDER_LABELS[s]+'</option>'; }).join('')
       + '</select></label>';
@@ -3816,7 +3850,7 @@ function saveSettings(){
 function subRevenue(){
   return S.businesses.reduce(function(a,b){
     var s = S.subs[b.id];
-    return a + ((s && s.status==='paid') ? (S.tiers[b.cat]||0) : 0);
+    return a + ((s && s.serverSub && s.serverSub.status==='paid') ? (bizSubAmount(b)||0) : 0);
   },0);
 }
 function adminDash(){
@@ -3827,13 +3861,13 @@ function adminDash(){
     w4SyncUsers().then(function(){ try{ render(); }catch(e){} });
   }
   var usersCount = (typeof W4 !== 'undefined' && W4.users && Object.keys(W4.users).length) ? Object.keys(W4.users).length : S.customers.length;
-  var overdue = S.businesses.filter(function(b){ var s=S.subs[b.id]; return s && (s.status==='late'||s.status==='suspended'); }).length;
+  var overdue = (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.overdueCount !== undefined && W11.dues.overdueCount !== null) ? (Number(W11.dues.overdueCount) || 0) : '…';
   var h = '<div class="grid stat-grid">'
     + statCard('users','مستخدمون مسجلون', fmt(usersCount), 'إجمالي الحسابات المسجلة على المنصة')
     + statCard('store','أنشطة تجريبية', S.businesses.length, S.businesses.filter(function(b){return b.active;}).length + ' مفعّل حاليًا')
     + statCard('box','طلبات تجريبية', S.orders.length, 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية')
     + statCard('cap','حجوزات تجريبية', fmt(bookingSectionsTotal()), 'إجمالي الحجوزات غير الملغاة في كل الأقسام (ملاعب + طاولات + خدمات + أطباء + صيدلية) — نفس قاعدة التقارير')
-    + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','إيرادات الاشتراكات (تجريبية)', egp(subRevenue()), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر') : '')
+    + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? egp(Number(W11.dues.totalPaidInPeriod) || 0) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? egp(Number(W6.subsData.totals.totalPaidInRange) || 0) : '…'), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? egp(Number(W11.dues.totalOwed) || 0) : '…')) : '')
     + (canNow('subs','r') ? statCard('bell','اشتراكات تحتاج متابعة', overdue, 'متأخر أو موقوف مؤقتًا') : '')
     + '</div>';
   if(canNow('subs','r')){ h += '<div class="sec-head"><h2>تنبيهات الاشتراكات</h2><span class="line"></span></div>';
@@ -3909,7 +3943,7 @@ function adminMerchants(){
       + '<div class="grow"><b class="t">'+esc(b.name)+'</b> <span class="demo-badge">صاحب نشاط تجريبي</span>' + trustBadgeHTML(b.id) + '<br />'
       + '<span class="small muted">'+esc(catOf(b.cat).name)+' — '+esc(b.area)+' — '+esc(b.phone)+'</span><br />'
       + '<span class="small"><button class="btn btn-ghost btn-sm" onclick="adminTab=\'trust\';render()">إدارة التوثيق والشارات</button></span><br />'
-      + '<span class="small">الاشتراك: </span>'+subPill(s.status)+' <span class="small muted">('+egp(S.tiers[b.cat])+'/شهر)</span> '+(vendorDirectMethods(b.id).length ? '<span class="pill pill-paid">بيانات دفع: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'</span>' : '<span class="pill pill-late">بلا بيانات دفع رقمية — لا يستقبل مدفوعات مسبقة</span>')+'</div>'
+      + '<span class="small">الاشتراك: </span>'+subPill(b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : (s && s.status))+' <span class="small muted">('+bizSubAmountText(b)+'/شهر)</span> '+(vendorDirectMethods(b.id).length ? '<span class="pill pill-paid">بيانات دفع: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'</span>' : '<span class="pill pill-late">بلا بيانات دفع رقمية — لا يستقبل مدفوعات مسبقة</span>')+'</div>'
       + '<div class="row-actions"><label style="display:inline-flex;gap:8px;align-items:center;font-weight:800;font-size:.88rem"><span class="switch"><input type="checkbox" '+(b.active?'checked':'')+' onchange="toggleMerchant(\''+b.id+'\',this.checked)" /><span class="tr"></span></span>'+(b.active?'الحساب مفعّل':'الحساب معطّل')+'</label>'
       + ((S.isOwner && !actingAs && typeof w6AskDeleteVendor==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\''+b.id+'\')">حذف النشاط نهائيًا</button>' : '')
       + '</div></div>';
@@ -3945,11 +3979,47 @@ function addMerchant(ev){
 }
 function toggleMerchant(id, on){
   if(guardPerm('merchants','w','تفعيل/تعطيل أصحاب الأنشطة')){ render(); return; }
-  var b = bizOf(id); b.active = on;
-  if(!on && S.subs[id].status!=='suspended'){ /* keep sub status as-is */ }
-  addLog((on?'فعّل':'عطّل')+' المالك حساب صاحب النشاط «'+b.name+'».');
-  saveState(); render();
-  toast(on? 'تم تفعيل حساب «'+b.name+'».' : 'تم تعطيل حساب «'+b.name+'» — لن يظهر للمستخدمين ولن يستقبل طلبات.');
+  var b = bizOf(id);
+  if(!b){ toast('تعذّر العثور على هذا النشاط — حدّث الصفحة وحاول مجددًا.', true); render(); return; }
+  var applyState = function(nowActive){
+    b.active = nowActive;
+    if(b.status !== undefined && b.status !== '') b.status = nowActive ? 'approved' : 'suspended';
+    addLog((nowActive?'فعّل':'عطّل')+' المالك حساب صاحب النشاط «'+b.name+'».');
+    saveState(); render();
+    toast(nowActive? 'تم تفعيل حساب «'+b.name+'».' : 'تم تعطيل حساب «'+b.name+'» — لن يظهر للمستخدمين ولن يستقبل طلبات.');
+  };
+  /* نشاط خادم: الحالة تُحسم على الخادم بنقطة النهاية الجديدة
+     PATCH /vendors/:id/active {active} (true = approved، false = suspended)،
+     والوضع النهائي يُقرأ من الرد أو من إعادة جلب النشاط — لا من قلب علامة
+     محلية فقط، حتى يبقى المفتاح على وضعه الجديد بعد إعادة الرسم */
+  if(b.uuid){
+    apiPatch('/vendors/' + id + '/active', {active: !!on}).then(function(res){
+      var act = null;
+      if(res && typeof res.active === 'boolean') act = res.active;
+      else if(res && res.vendor && typeof res.vendor.active === 'boolean') act = res.vendor.active;
+      else if(res && res.vendor && res.vendor.status) act = (res.vendor.status === 'approved');
+      else if(res && res.status) act = (res.status === 'approved');
+      if(act === null){
+        return apiGet('/vendors/' + id).then(function(v){
+          if(v) upsertBizFromServer(v);
+          var nb = bizOf(id);
+          applyState(nb ? !!nb.active : !!on);
+        });
+      }
+      if(res && res.vendor) upsertBizFromServer(res.vendor);
+      applyState(act);
+    }).catch(function(err){
+      toast(srvErrMsg(err, 'تعذّر تغيير حالة النشاط — حاول مرة أخرى.'), true);
+      render();
+    });
+    return;
+  }
+  /* نشاط محلي تجريبي: السلوك المحلي كما هو — وقراءة حالة الاشتراك آمنة
+     حتى عند غياب سجل اشتراك لهذا النشاط */
+  b.active = on;
+  var subRec = S.subs ? S.subs[id] : null;
+  if(!on && subRec && subRec.status!=='suspended'){ /* keep sub status as-is */ }
+  applyState(on);
 }
 /* ================= نظام صاحب النشاط الموثوق — شارات التوثيق =================
    القاعدة الذهبية: لا تُمنح أي شارة مقابل دفع اشتراك أو إعلان — أبدًا.
@@ -5618,7 +5688,7 @@ function assignRole(empId){
    يُصفّى نصيًا على اسمه — الخادم الحقيقي يجب أن يسجّل employeeId. */
 function employeeById(id){ if(!id) return null; for(var i=0;i<S.employees.length;i++) if(S.employees[i].id===id) return S.employees[i]; return null; }
 function deptName(id){ if(!id) return '—'; var d = null; (S.departments||[]).forEach(function(x){ if(x.id===id) d=x; }); return d ? d.name : 'قسم محذوف'; }
-function empStatusLabel(st){ return {active:'نشط', suspended:'موقوف', onleave:'إجازة'}[st] || st; }
+function empStatusLabel(st){ return {active:'نشط', suspended:'موقوف', onleave:'إجازة', terminated:'منتهٍ'}[st] || '—'; }
 function empStatusPill(st){
   if(st==='active') return '<span class="pill pill-paid">نشط</span>';
   if(st==='onleave') return '<span class="pill pill-grace">إجازة</span>';
@@ -6341,7 +6411,7 @@ function docSlotsHTML(d){
   var h = '<div class="slot-grid">';
   d.slots.forEach(function(s){
     var from = (s.from!==undefined ? s.from : s.h);
-    var to = (s.to!==undefined ? s.to : from+1);
+    var to = (s.to!==undefined ? s.to : ((from!==undefined && from!==null && !isNaN(Number(from))) ? from+1 : undefined));
     var label = 'من '+fmtHour(from)+' إلى '+fmtHour(to);
     var booked = !!medConflict(d.id, date, from, to);
     var past = date===dateISO(0) && bookingDateTime(date, from) <= new Date();
@@ -8448,9 +8518,9 @@ function opsOpenBooking(refKind, refId){
   var who = '';
   if(refKind==='med'){ var d = doctorOf(r.doctorId); who = d ? d.name : ''; }
   else{ var b = bizOf(r.biz); who = b ? b.name : ''; }
-  var when = (r.date||'') + (r.start!==undefined ? ' — الساعة '+fmtHour(r.start)+' لمدة '+r.hours+' ساعة' : '') + (r.time!==undefined && r.from===undefined ? ' — الساعة '+fmtHour(r.time) : '') + (r.from!==undefined ? ' — من '+fmtHour(r.from)+' إلى '+fmtHour(r.to) : '');
+  var when = (r.date||'') + (r.start!==undefined ? ' — الساعة '+fmtHour(r.start)+' لمدة '+r.hours+' ساعة' : '') + (r.time!==undefined && r.from===undefined ? ' — الساعة '+fmtHour(r.time) : '') + (r.from!==undefined ? ' — من '+fmtHour(r.from)+' إلى '+fmtHour(bkEndHour(r)) : '');
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز '+(esc(r.no)||esc(r.id))+'</h3>'
-    + '<p><b>'+esc(who)+'</b> — الحالة: '+esc(r.status||'')+' — '+(r.paid ? 'مدفوع' : 'غير مدفوع')+'</p>'
+    + '<p><b>'+esc(who)+'</b> — الحالة: '+esc(orderStatusLabel(r.status))+' — '+(r.paid ? 'مدفوع' : 'غير مدفوع')+'</p>'
     + '<p class="small muted">'+esc(when)+' — المبلغ: '+egp(r.total||r.fee||r.price||0)+'</p>'
     + '<div class="form-actions">'
     + ((r.status==='pending_payment' || r.status==='awaiting_payment_confirmation') ? '<button class="btn btn-gold" onclick="closeModal();opsRemindBooking(\''+refKind+'\',\''+refId+'\')">تذكير المستخدم بالدفع</button>' : '')
@@ -10904,7 +10974,7 @@ function renderRoleBar(){
 function subRevenue(){
   return S.businesses.reduce(function(a,b){
     var s = S.subs[b.id];
-    return a + ((s && s.status==='paid') ? bizSubAmount(b) : 0);
+    return a + ((s && s.serverSub && s.serverSub.status==='paid') ? (bizSubAmount(b)||0) : 0);
   },0);
 }
 
@@ -11026,11 +11096,24 @@ function renderHome(){
         + ((cuHome && (cuHome.courierGrant || cuHome.courierId)) ? '<button class="btn btn-gold" onclick="setRole(\'courier\')">مهام التوصيل</button>' : '')
         + ((cuHome && cuHome.isOwner) ? '<button class="btn btn-gold" onclick="setRole(\'admin\')">لوحة تحكم المنصة</button>' : '')
         + '</div></section>';
+      /* حالة التاجر تُشتق من جديد من صف نشاطه على الخادم قبل فروع الحالة:
+         syncMyVendorState يعيد حساب onboardedBiz من أنشطة الخادم المملوكة
+         للمستخدم (وGET /auth/me تحمل vendorId والدور، وصف النشاط يحمل
+         status/active) — لا من مرآة طلبات الانضمام المحلية */
+      try{ if(typeof syncMyVendorState === 'function') syncMyVendorState(); }catch(e){}
+      var myPendingBiz = false;
+      try{
+        var myUid = (S.account && S.account.customerId) || '';
+        (S.businesses || []).forEach(function(b){
+          if(!b) return;
+          if(b.status === 'pending' && ((myUid && b.ownerId === myUid) || (S.meVendorId && b.id === S.meVendorId))) myPendingBiz = true;
+        });
+      }catch(e){}
       if(cuHome && cuHome.onboardedBiz && bizOf(cuHome.onboardedBiz)){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">نشاطك التجاري يعمل على المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">«'+esc(bizOf(cuHome.onboardedBiz).name)+'» — اشتراكك المعتمد من مالك المنصة: '+bizSubAmountText(bizOf(cuHome.onboardedBiz))+'/شهر، وعمولة الشراء الأونلاين: '+bizCommRate(bizOf(cuHome.onboardedBiz))+'%.</p><button class="btn btn-green" onclick="setRole(\'vendor\')">فتح إدارة نشاطي</button></section>';
       } else if(cuHome && cuHome.sellerGrant){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+egp((cuHome.subAmount!==undefined && cuHome.subAmount!==null) ? cuHome.subAmount : (S.tiers[cuHome.sellerCat]||0))+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
-      } else if(cuHome && myJoinRequests().filter(function(r){return r.type==='sell' && r.status==='pending';}).length){
+      } else if(cuHome && myPendingBiz){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">طلب الإعلان عن نشاطك قيد مراجعة مالك المنصة</b><p style="margin:6px 0 0;color:var(--ink-2)">المالك وصلته رسالتك — هو وحده من يعتمد الطلب ويحدد قيمة اشتراكك ونسبة عمولتك، وستظهر النتيجة في «حسابي — الانضمام للمنصة».</p></section>';
       } else {
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">عندك نشاط تجاري في '+esc(cityName())+'؟</b>'
@@ -11053,9 +11136,9 @@ function renderHome(){
     h += '</div>';
   }
   h += (typeof adsHomeHTML==='function' ? adsHomeHTML() : '');
-  h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+enabledCats.length+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول</p></div>';
+  h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+(window.__bootDone ? enabledCats.length : '…')+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول</p></div>';
   h += (typeof favCatsHTML==='function' ? favCatsHTML() : '');
-  if(!enabledCats.length){ h += '<div class="empty">جميع الأقسام معطّلة حاليًا من لوحة الإدارة.</div>'; }
+  if(!enabledCats.length){ h += window.__bootDone ? '<div class="empty">جميع الأقسام معطّلة حاليًا من لوحة الإدارة.</div>' : '<div class="empty">جارٍ تحميل الأقسام من الخادم…</div>'; }
   else{
     h += '<div class="grid cat-grid">';
     enabledCats.forEach(function(c){
@@ -12394,9 +12477,10 @@ try{ render(); }catch(e){}
    أي شيء في الواجهة أو السلوك أو النصوص العربية:
    ١) طلب الانضمام (بيع) = POST /vendors — يظهر بعدها في «طلباتي» بحالته من الخادم.
    ٢) «طلباتي» وطلبات المالك تُقرأ من GET /vendors (ownerId / status).
-   ٣) موافقة المالك خطوتان على الخادم: PATCH /vendors/:id/status ثم
-      PATCH /vendors/:id/terms (العمولة والاشتراك للمالك فقط ولو صفرًا)، وبعدها
-      تُحدَّث جلسة الخادم من GET /auth/me وGET /auth/permissions.
+   ٣) موافقة المالك استدعاء واحد ذرّي على الخادم: POST /vendors/:id/approve
+      بجسم {ownerId, amountMonthly, commissionPercent, planId} — يربط النشاط
+      بصاحبه ويفعّله ويطبّق الشروط (العمولة والاشتراك للمالك فقط ولو صفرًا)،
+      وبعدها تُحدَّث جلسة الخادم من GET /auth/me وGET /auth/permissions.
    ٤) المنتجات: POST /vendors/:id/products — PATCH /products/:id — DELETE /products/:id
       — والتفعيل/الإيقاف PATCH /products/:id {isAvailable}، وبعد كل عملية تُحدَّث
       القائمة من الخادم. خطأ 403 من الخادم يظهر برسالة عربية واضحة.
@@ -12452,13 +12536,20 @@ function upsertBizFromServer(v){
   else S.businesses.unshift(nb);
   var b = bizOf(nb.id);
   if(b && b.status === 'approved'){
-    if(!S.subs[b.id]) S.subs[b.id] = {status:'paid', amount: (b.subscriptionAmount === null || b.subscriptionAmount === undefined ? null : b.subscriptionAmount), fromServer: b.subscriptionAmount !== null && b.subscriptionAmount !== undefined, comm: b.commissionPercent || 0, graceExtra:0, reminders:0, lastReminder:''};
+    if(!S.subs[b.id]) S.subs[b.id] = {status: (b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'none'), amount: (b.subscriptionAmount === null || b.subscriptionAmount === undefined ? null : b.subscriptionAmount), fromServer: b.subscriptionAmount !== null && b.subscriptionAmount !== undefined, comm: b.commissionPercent || 0, graceExtra:0, reminders:0, lastReminder:''};
     else S.subs[b.id].comm = b.commissionPercent || 0;
   }
   return b;
 }
 function refreshServerVendors(){
   return apiGet('/vendors').then(function(list){
+    /* تقليم المرآة: احذف من S.businesses كل نشاط ليس في القائمة المُعادة من الخادم،
+       ثم أضف/حدّث الباقي — حتى لا يعود صف محذوف من تحديث لاحق */
+    if(Array.isArray(list)){
+      var keep = {};
+      list.forEach(function(v){ if(v && v.id) keep[v.id] = 1; });
+      S.businesses = (S.businesses || []).filter(function(b){ return keep[b.id]; });
+    }
     (list || []).forEach(upsertBizFromServer);
     return list;
   });
@@ -12664,10 +12755,16 @@ approveJoinRequest = function(id){
   if(isNaN(subAmt) || subAmt < 0){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
   if(isNaN(commRate) || commRate < 0 || commRate > 100){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
   var grantCatName = (r.cat && catOf(r.cat)) ? catOf(r.cat).name : (r.cat || '');
-  /* الخطوة (أ): اعتماد الحالة على الخادم — ثم الخطوة (ب): اعتماد الاشتراك والعمولة */
-  apiPatch('/vendors/' + id + '/status', {status: 'approved'}).then(function(){
-    return apiPatch('/vendors/' + id + '/terms', {commissionPercent: commRate, amountMonthly: subAmt});
-  }).then(function(res){
+  /* اعتماد ذرّي واحد على الخادم: POST /vendors/:id/approve يربط النشاط
+     بصاحبه (ownerId من صف طلب الانضمام نفسه) ويفعّله ويطبّق الشروط —
+     لا استدعاءان منفصلان للحالة والشروط بعد الآن */
+  var ownerId = r.ownerId || r.userId || '';
+  var plan = null;
+  try{ if(typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(r.cat); }catch(e){}
+  var approveBody = {ownerId: ownerId, amountMonthly: subAmt, commissionPercent: commRate};
+  if(r.planId) approveBody.planId = r.planId;
+  else if(plan && plan.id) approveBody.planId = plan.id;
+  apiPost('/vendors/' + id + '/approve', approveBody).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
     var b = bizOf(id);
     if(b){ b.active = true; b.status = 'approved'; }
@@ -12684,7 +12781,11 @@ approveJoinRequest = function(id){
       if(me && S.account && me.id === S.account.customerId) applyMe(me);
     }).catch(function(){});
   }).then(function(){
-    refreshServerJoinRequests(false);
+    /* لا رسم قبل اكتمال تحديث القائمتين من الخادم — الانتظار ثم الرسم */
+    return refreshServerJoinRequests(true);
+  }).then(function(){
+    /* حالة التاجر تُشتق من جديد من صف نشاطه على الخادم بعد الربط */
+    try{ syncMyVendorState(); }catch(e){}
     render();
     toast('تم الاعتماد: اشتراك ' + egp(subAmt) + '/شهر وعمولة ' + commRate + '% وقسم نشر «' + grantCatName + '» — النشاط ظاهر في قسمه من دلوقتي، وصاحبه يدير منتجاته من لوحته.');
   }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد الطلب — حاول مرة أخرى.'), true); });
@@ -12699,8 +12800,7 @@ rejectJoinRequest = function(id){
     r.status = 'rejected';
     var b = bizOf(id); if(b){ b.status = 'rejected'; b.active = false; }
     addLog('رفض المالك طلب انضمام «' + r.bizName + '» (بيع على المنصة).');
-    refreshServerJoinRequests(false);
-    render();
+    refreshServerJoinRequests(true).then(function(){ render(); });
     toast('تم رفض الطلب وسُجّل القرار.');
   }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر رفض الطلب — حاول مرة أخرى.'), true); });
 };
@@ -13043,7 +13143,7 @@ function w3MirrorBooking(b){
   if(r.type==='field'){
     var bk = {id:'srvb-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId,
       customer:mine?((S.account&&S.account.name)||'أنت'):'صاحب الحجز',
-      date:b.date, start:startMin/60, hours:b.hoursCount||1, slotMinutes:(slotMins || (b.hoursCount||1)*60), total:Number(b.totalPrice),
+      date:b.date, start:startMin/60, to:(startMin/60)+(b.hoursCount||1), hours:b.hoursCount||1, slotMinutes:(slotMins || (b.hoursCount||1)*60), total:Number(b.totalPrice),
       status:st, paid:paid, payMethod:pm, mine:mine,
       time:(b.createdAt||'').slice(0,16).replace('T',' '), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status};
@@ -13054,7 +13154,7 @@ function w3MirrorBooking(b){
   if(r.type==='table'){
     var tb = {id:'srvt-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId,
       customer:mine?((S.account&&S.account.name)||'أنت'):'صاحب الحجز',
-      date:b.date, time:startMin/60, slotMinutes:(slotMins || 60), guests:'—', deposit:Number(b.totalPrice),
+      date:b.date, time:startMin/60, to:(startMin + (slotMins || 60))/60, slotMinutes:(slotMins || 60), guests:'—', deposit:Number(b.totalPrice),
       status:st, paid:paid, payMethod:pm, mine:mine,
       time:(b.createdAt||'').slice(0,16).replace('T',' '), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status};
@@ -14260,10 +14360,11 @@ function w4SubStatusAr(st){
   return st || '—';
 }
 function w4LocalSubStatus(st){
-  if(st === 'active' || st === 'grace') return 'paid';
-  if(st === 'past_due') return 'late';
+  if(st === 'paid' || st === 'active' || st === 'grace') return 'paid';
+  if(st === 'past_due' || st === 'owed') return 'late';
   if(st === 'suspended') return 'suspended';
-  return 'paid';
+  if(st === 'none') return 'none';
+  return 'none';
 }
 
 /* ---------- مزامنة الإعدادات (المدينة + رسوم التوصيل الافتراضية + النقاط) ---------- */
@@ -14486,8 +14587,12 @@ function w4MapTicket(t){
 }
 function w4SyncTickets(){
   if(!w4IsAuthed()) return Promise.resolve();
+  /* عدّادات الدعم تُجلب بالتوازي مع قائمة التذاكر — لا بعد طلبات التفاصيل —
+     وعند وصولها تُحدَّث W4.ticketKpis ويُعاد الرسم */
+  var kpiJob = w4IsOwner() ? apiGet('/tickets/kpis').then(function(k){ W4.ticketKpis = k || null; try{ render(); }catch(e){} return k; }).catch(function(){ return null; }) : Promise.resolve(null);
   return apiGet('/tickets').then(function(list){
     var arr = Array.isArray(list) ? list : [];
+    W4.lastTicketSync = Date.now();
     try{ S.complaints = arr.map(function(t){ return w4MapTicket(t); }); }catch(e){}
     W4.tickets = arr;
     var jobs = arr.slice(0, 20).map(function(t){
@@ -14506,8 +14611,7 @@ function w4SyncTickets(){
     });
     return Promise.all(jobs);
   }).catch(function(e){ w4LogErr('tickets', e); return []; }).then(function(){
-    if(!w4IsOwner()) return null;
-    return apiGet('/tickets/kpis').then(function(k){ W4.ticketKpis = k || null; return k; }).catch(function(){ return null; });
+    return kpiJob;
   });
 }
 function w4LoadTicketNotes(id){
@@ -14701,8 +14805,8 @@ function w4Init(){
       var __w4orig_boot = bootFromApi;
       bootFromApi = function(){
         var p = __w4orig_boot.apply(this, arguments);
-        if(p && typeof p.then === 'function') p.then(function(){ setTimeout(function(){ w4RefreshAll().then(function(){ try{ render(); }catch(e){} }); }, 600); });
-        else setTimeout(function(){ w4RefreshAll(); }, 1200);
+        if(p && typeof p.then === 'function') p.then(function(){ setTimeout(function(){ W4.lastSync = 0; W10.usersSynced = false; W11.dues = null; w4RefreshAll().then(function(){ try{ render(); }catch(e){} }); }, 600); });
+        else setTimeout(function(){ W4.lastSync = 0; W10.usersSynced = false; W11.dues = null; w4RefreshAll(); }, 1200);
         return p;
       };
     }
@@ -14721,7 +14825,7 @@ function w4Init(){
     if(typeof submitLogin === 'function' && !window.__w4submitLoginWrapped){
       window.__w4submitLoginWrapped = true;
       var __w4orig_submitLogin = submitLogin;
-      submitLogin = function(){ var r = __w4orig_submitLogin.apply(this, arguments); setTimeout(function(){ w4RefreshAll().then(function(){ try{ render(); }catch(e){} }); }, 1500); return r; };
+      submitLogin = function(){ var r = __w4orig_submitLogin.apply(this, arguments); setTimeout(function(){ W4.lastSync = 0; W10.usersSynced = false; W11.dues = null; w4RefreshAll().then(function(){ try{ render(); }catch(e){} }); }, 1500); return r; };
     }
   }catch(e){}
   setTimeout(function(){ w4RefreshAll().then(function(){ try{ render(); }catch(e){} }); }, 1200);
@@ -14839,7 +14943,7 @@ function w4BellVendorModal(vendorId, notifId){
   var subAmt = plan ? Number(plan.priceMonthly || 0) : 0;
   var comm = b ? (b.commissionPercent == null ? 10 : Number(b.commissionPercent)) : 10;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>اعتماد طلب انضمام «' + esc(name) + '»</h3>'
-    + '<p class="small muted" style="margin-top:0">الاعتماد خطوتان: قبول الطلب، ثم اعتماد الاشتراك والعمولة — القرار لك وحدك ولو صفرًا.</p>'
+    + '<p class="small muted" style="margin-top:0">الاعتماد خطوة واحدة على الخادم: تربط النشاط بصاحبه وتفعّله وتطبّق الاشتراك والعمولة — القرار لك وحدك ولو صفرًا.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="w4-bv-sub">الاشتراك الشهري المعتمد (ج.م)</label><input id="w4-bv-sub" type="number" min="0" step="10" value="' + subAmt + '" /></div>'
     + '<div class="field"><label for="w4-bv-comm">عمولة الشراء الأونلاين (%)</label><input id="w4-bv-comm" type="number" min="0" max="100" step="0.5" value="' + comm + '" /></div>'
@@ -14850,9 +14954,15 @@ function w4BellVendorApprove(vendorId, notifId){
   var cv = parseFloat((document.getElementById('w4-bv-comm') || {}).value);
   if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
   if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
-  apiPatch('/vendors/' + vendorId + '/status', {status: 'approved'}).then(function(){
-    return apiPatch('/vendors/' + vendorId + '/terms', {commissionPercent: cv, amountMonthly: sv});
-  }).then(function(){
+  /* اعتماد ذرّي واحد: POST /vendors/:id/approve يربط النشاط بصاحبه ويفعّله
+     ويطبّق الشروط — ownerId من صف النشاط نفسه على الخادم */
+  var b = null;
+  try{ b = bizOf(vendorId); }catch(e){}
+  var plan = null;
+  try{ if(b && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(b.cat); }catch(e){}
+  var approveBody = {ownerId: b ? (b.ownerId || b.userId || '') : '', amountMonthly: sv, commissionPercent: cv};
+  if(plan && plan.id) approveBody.planId = plan.id;
+  apiPost('/vendors/' + vendorId + '/approve', approveBody).then(function(){
     closeModal(); toast('تم اعتماد الطلب — الاشتراك ' + sv + ' ج.م/شهر والعمولة ' + cv + '%.');
     w4BellAfterAction(notifId);
   }).catch(function(e){ w4Err(e); });
@@ -15327,11 +15437,43 @@ function w4StaffRoles(){
   var base = {admin: 1, customer: 1, vendor: 1, courier: 1};
   return (W4.roles || []).filter(function(x){ return x && x.name && !base[x.name]; });
 }
+/* أدوار الخادم تحمل الصلاحيات كمصفوفة نصوص بصيغة «domain.action»
+   (مثل orders.view و vendors.approve و categories.manage، و«*» للكل) —
+   هذه الدالة تحوّلها إلى خريطة perms التي يتوقعها عرض مصفوفة الصلاحيات
+   في جدول الأدوار: {domain: {r:1, w:1, a:1, d:1}}. */
+function _rolePerms(r){
+  var map = {};
+  if(!r) return map;
+  if(r.perms && typeof r.perms === 'object' && !Array.isArray(r.perms)) return r.perms;
+  var domMap = {orders: 'orders', vendors: 'merchants', merchants: 'merchants', categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs', ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing'};
+  var allKeys = ['r', 'w', 'a', 'd'];
+  var grant = function(dom, keys){
+    if(!dom) return;
+    if(!map[dom]) map[dom] = {};
+    keys.forEach(function(k){ map[dom][k] = 1; });
+  };
+  var list = Array.isArray(r.permissions) ? r.permissions : [];
+  list.forEach(function(p){
+    var s = String(p == null ? '' : p).trim();
+    if(!s) return;
+    if(s === '*'){ PERM_DOMAINS.forEach(function(d){ grant(d[0], allKeys); }); return; }
+    var parts = s.split('.');
+    var dom = domMap[parts[0]] || null;
+    if(!dom) return;
+    var act = parts[1] || '';
+    if(act === '*' || act === 'manage') grant(dom, allKeys);
+    else if(act === 'view' || act === 'read') grant(dom, ['r']);
+    else if(act === 'create' || act === 'edit' || act === 'update' || act === 'write') grant(dom, ['w']);
+    else if(act === 'approve') grant(dom, ['a']);
+    else if(act === 'delete' || act === 'del') grant(dom, ['d']);
+  });
+  return map;
+}
 function w4EmpStatusPill(st){
   if(st === 'active') return '<span class="pill pill-paid">نشط</span>';
   if(st === 'suspended') return '<span class="pill pill-conf">موقوف</span>';
   if(st === 'terminated') return '<span class="pill pill-late">منتهٍ</span>';
-  return '<span class="pill">' + esc(st || '') + '</span>';
+  return '<span class="pill">' + esc(orderStatusLabel(st)) + '</span>';
 }
 adminRoles = function(){
   if(!W4.employees.length || !W4.departments.length){
@@ -15346,8 +15488,26 @@ adminRoles = function(){
   h += '<div class="notice notice-green" style="margin-bottom:14px">' + icon('check') + '<span><b>فحص حي الآن بدالة can():</b> دور «مدير المحتوى» ← اعتماد المدفوعات: <b>' + (rcC ? (can(rcC, 'payments', 'a') ? 'مسموح' : 'ممنوع') : '—') + '</b>، وتعديل الأقسام: <b>' + (rcC ? (can(rcC, 'cats', 'w') ? 'مسموح' : 'ممنوع') : '—') + '</b> — دور «المحاسب» ← اعتماد المدفوعات: <b>' + (rcA ? (can(rcA, 'payments', 'a') ? 'مسموح' : 'ممنوع') : '—') + '</b>، وتعديل الأقسام: <b>' + (rcA ? (can(rcA, 'cats', 'w') ? 'مسموح' : 'ممنوع') : '—') + '</b> — المالك: <b>مسموح دائمًا في كل شيء</b>.</span></div>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إنشاء دور جديد لموظف</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="role-name" placeholder="اسم الدور — مثال: مسؤول مخزون" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" /><button class="btn btn-green" onclick="createRole()">' + icon('plus') + ' إنشاء الدور (يبدأ بلا صلاحيات)</button></div></section>';
   h += '<div class="sec-head" style="margin-top:4px"><h2>أدوار الموظفين وصلاحياتها</h2><span class="demo-badge">أدوار تجريبية</span><span class="line"></span></div>';
-  S.roles.forEach(function(r){
-    var assigned = S.employees.filter(function(e){ return e.roleId === r.id; });
+  /* الأدوار من الخادم فقط (w4StaffRoles): لا تُعرض بطاقة دور لا يرسله
+     الخادم أبدًا — وإن أرسل دور «موظف استقبال» ظهر هنا كبطاقة بصلاحياته.
+     المعيّنون لكل دور يُعدّون من موظفي الخادم (W4.employees عبر
+     customRoleId) ومن مرآة الجلسة (S.employees عبر roleId) معًا. */
+  w4StaffRoles().forEach(function(r){
+    var rp = _rolePerms(r);
+    var assigned = [];
+    var seenA = {};
+    (W4.employees || []).forEach(function(e){
+      if(w4EmpCustomRoleId(e) === r.id){
+        var k1 = e.userId || e.id;
+        if(!seenA[k1]){ seenA[k1] = 1; assigned.push({name: w4EmpNameOf(e)}); }
+      }
+    });
+    (S.employees || []).forEach(function(e){
+      if(e.roleId === r.id){
+        var k2 = e.id;
+        if(!seenA[k2]){ seenA[k2] = 1; assigned.push({name: e.name}); }
+      }
+    });
     h += '<section class="card" style="padding:14px 16px;margin-bottom:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="font-size:1.1rem">' + esc(r.name) + '</b>'
       + '<span class="small muted">مسند إلى: ' + (assigned.length ? assigned.map(function(e){ return esc(e.name); }).join('، ') : 'لا أحد حاليًا') + '</span>'
       + '<span style="flex:1"></span>'
@@ -15356,7 +15516,7 @@ adminRoles = function(){
       + '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><thead><tr><th>المجال</th>' + PERM_KEYS.map(function(k){ return '<th>' + k[1] + '</th>'; }).join('') + '</tr></thead><tbody>'
       + PERM_DOMAINS.map(function(d){
           return '<tr><td><b>' + d[1] + '</b></td>' + PERM_KEYS.map(function(k){
-            var on = r.perms[d[0]] && r.perms[d[0]][k[0]];
+            var on = rp[d[0]] && rp[d[0]][k[0]];
             return '<td><input type="checkbox" ' + (on ? 'checked' : '') + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:19px;height:19px;accent-color:var(--green-700);min-height:0" aria-label="' + d[1] + ' — ' + k[1] + '" /></td>';
           }).join('') + '</tr>';
         }).join('')
@@ -15430,17 +15590,14 @@ adminRoles = function(){
       + '<button class="btn btn-danger btn-sm" onclick="deleteEmployee(\'' + e.id + '\')">إنهاء خدمة الموظف</button></div></div>';
   });
   h += '</div>';
-  /* قسم المستخدمين المحلي (تجريبي) — كما هو */
+  /* قسم صلاحيات المستخدمين — كل المستخدمين من دليل الخادم (W4.users) */
   h += '<div class="sec-head"><h2>صلاحيات المستخدمين وحالة الحسابات</h2><span class="demo-badge">مستخدمين تجريبيون</span><span class="line"></span></div>'
-    + '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">حساب المستخدم الحالي في النموذج</h3>'
-    + '<p class="small muted" style="margin:0 0 10px">اختر أي مستخدم ليصبح «الحساب الحالي» الذي تُنفَّذ باسمه الطلبات والحجوزات من واجهة المستخدم — مفيد لاختبار الحظر/الإيقاف بنفسك.</p>'
-    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800">المستخدم الحالي <select id="cu-pick" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
-    + S.customers.map(function(c){ return '<option value="' + c.id + '"' + (c.id === (S.currentCustomerId || (S.customers[0] && S.customers[0].id)) ? ' selected' : '') + '>' + esc(c.name) + ' — ' + esc(c.phone) + '</option>'; }).join('')
-    + '</select></label><button class="btn btn-green btn-sm" onclick="setCurrentCustomer(document.getElementById(\'cu-pick\').value)">تعيين كحساب حالي</button></div></section>'
-    + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا أو حظره مع سبب. <b>الحظر والإيقاف يسريان فورًا:</b> المستخدم المميز بشارة «الحساب الحالي» هو حسابك التجريبي الحالي — جرّب إيقافه ثم بدّل الدور إلى «مستخدم» وحاول الطلب أو الحجز لترى الرسالة بنفسك.</p><div class="grid" style="gap:10px">';
-  S.customers.forEach(function(cu, idx){
+    + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا أو حظره مع سبب. <b>الحظر والإيقاف يسريان فورًا.</b></p><div class="grid" style="gap:10px">';
+  /* كل المستخدمين من دليل الخادم (W4.users) — لا من S.customers الذي
+     يحوي المستخدم الحالي فقط في وضع الخادم */
+  Object.keys(W4.users || {}).map(function(uid){ var u = W4.users[uid] || {}; return {id: u.id || uid, name: u.fullName || '—', phone: u.phone || '', status: u.status || 'active', reason: u.reason || '', canAds: u.canAds !== false, canReview: u.canReview !== false}; }).forEach(function(cu, idx){
     var pill = cu.status === 'active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status === 'suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(cu.name) + '</b> ' + pill + (cu.id === (S.currentCustomerId || (S.customers[0] && S.customers[0].id)) ? ' <span class="demo-badge">الحساب الحالي</span>' : '') + '<br /><span class="small muted">' + esc(cu.phone) + (cu.reason ? ' — سبب الإجراء: ' + esc(cu.reason) : '') + '</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(cu.name) + '</b> ' + pill + '<br /><span class="small muted">' + esc(cu.phone) + (cu.reason ? ' — سبب الإجراء: ' + esc(cu.reason) : '') + '</span></div>'
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-' + cu.id + '" ' + (cu.canAds ? 'checked' : '') + ' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-' + cu.id + '" ' + (cu.canReview ? 'checked' : '') + ' /><span class="tr"></span></span>تقييمات</label>'
@@ -16115,7 +16272,20 @@ submitCustomerAd = function(){
   if(!title){ toast('اكتب عنوان الإعلان أولًا.', true); return; }
   var pkg = adPkgById(((document.getElementById('ca-pkg') || {}).value || ''));
   if(!pkg){ toast('اختر باقة إعلانية أولًا.', true); return; }
+  /* حسم معرّف النشاط كما في مسار الإعلان المجاني — كل المصادر بالترتيب
+     قبل أي رفض: onboardedBiz، ثم S.meVendorId من /auth/me، ثم أول نشاط
+     معتمَد مملوك للمستخدم الحالي في S.businesses، ثم إعادة الاشتقاق من
+     الخادم عبر syncMyVendorState وقراءة onboardedBiz من جديد */
   var bizId = (cu && cu.onboardedBiz) || '';
+  if(!bizId && typeof S !== 'undefined' && S.meVendorId) bizId = S.meVendorId;
+  if(!bizId && S.account && S.account.customerId){
+    var ownAppr = (S.businesses || []).filter(function(b){ return b && b.ownerId === S.account.customerId && (b.status === 'approved' || b.active); })[0];
+    if(ownAppr) bizId = ownAppr.id;
+  }
+  if(!bizId && typeof syncMyVendorState === 'function'){
+    try{ syncMyVendorState(); }catch(e){}
+    bizId = (cu && cu.onboardedBiz) || '';
+  }
   if(!bizId){ toast('الإعلان الممول مرتبط بنشاط معتمَد — انضم كصاحب نشاط أولًا من «أنا صاحب نشاط» ثم أنشئ إعلانك من لوحة نشاطك.', true); return; }
   var catLocal = ((document.getElementById('ca-cat') || {}).value || 'classified');
   var body = {
@@ -16606,6 +16776,9 @@ w4RefreshAll = function(){
   return __w4orig_refreshAll().then(function(){
     if(w4IsOwner()) return w4SyncUsers().then(function(){});
     return null;
+  }).then(function(){
+    /* اكتمل التحديث الكامل: إعادة فحص شريط «جارٍ الاتصال بالخادم…» وإخفاؤه */
+    try{ if(typeof window.w6LoadingSync === 'function') window.w6LoadingSync(); }catch(e){}
   });
 };
 </script>
@@ -16633,20 +16806,48 @@ function w4MakeEmployee(){
   if(dept) body.departmentId = dept;
   var u = W4.users ? W4.users[uid] : null;
   var uname = u ? (u.fullName || '') : '';
-  var afterRole = function(msg){
-    toast(msg);
-    w4SyncEmployees().then(function(){ w4SyncUsers(); render(); });
+  /* حالة انشغال للزر أثناء الطلب حتى لا يُضغط مرتين */
+  var btn = null;
+  try{ btn = document.querySelector('button[onclick="w4MakeEmployee()"]'); }catch(e){}
+  var setBusy = function(busy){
+    if(!btn) return;
+    btn.disabled = busy;
+    if(busy){ btn.setAttribute('data-w4mk-label', btn.innerHTML); btn.innerHTML = 'جارٍ التعيين…'; }
+    else { var l = btn.getAttribute('data-w4mk-label'); if(l) btn.innerHTML = l; }
+  };
+  setBusy(true);
+  /* رسالة النجاح لا تُعرض إلا بعد التحقق الفعلي من ظهور سجل الموظف في
+     W4.employees بعد إعادة المزامنة (مطابقة userId) */
+  var verifyAndToast = function(msg){
+    w4SyncEmployees().then(function(){
+      setBusy(false);
+      var found = false;
+      (W4.employees || []).forEach(function(x){ if(x.userId === uid) found = true; });
+      if(found){
+        toast(msg);
+        w4SyncUsers(); render();
+      } else {
+        toast('تعذّر التحقق من إنشاء سجل الموظف — أعد تحميل الصفحة وتأكد من القائمة.', true);
+        render();
+      }
+    }).catch(function(){
+      setBusy(false);
+      toast('تعذّر التحقق من إنشاء سجل الموظف — أعد تحميل الصفحة وتأكد من القائمة.', true);
+    });
   };
   var grantRole = function(msg){
     apiPost('/admin/users/' + uid + '/assign-role', {customRoleId: roleId}).then(function(){
-      afterRole(msg + ' وأُسند إليه الدور.');
-    }).catch(function(e){ w4Err(e); afterRole(msg + ' — لكن إسناد الدور فشل.'); });
+      verifyAndToast(msg + ' وأُسند إليه الدور.');
+    }).catch(function(e){ w4Err(e); verifyAndToast(msg + ' — لكن إسناد الدور فشل.'); });
   };
   apiPost('/admin/employees', body).then(function(){
     grantRole('أُضيف «' + uname + '» كموظف');
   }).catch(function(e){
     if(e && e.status === 409) grantRole('«' + uname + '» موظف بالفعل — تم تحديث دوره');
-    else w4Err(e);
+    else {
+      setBusy(false);
+      toast('تعذّر تعيين «' + uname + '» كموظف: ' + ((e && e.message) ? e.message : 'خطأ غير معروف من الخادم'), true);
+    }
   });
 }
 function w4RevokeRole(userId){
@@ -16764,7 +16965,7 @@ function w4DirDetails(userId){
     var a = d.activity || {};
     h += '<h4 style="margin:14px 0 6px">النشاط</h4>'
       + '<div class="kv"><span>الطلبات</span><b>' + ((a.orders && a.orders.count) || 0) + '</b></div>'
-      + ((a.orders && a.orders.recent || []).map(function(o){ return '<div class="small" style="padding:2px 0">طلب <b dir="ltr">' + esc(o.orderNumber || '') + '</b> — ' + esc(o.status || '') + ' — ' + esc(String(o.total)) + ' جنيه</div>'; }).join(''))
+      + ((a.orders && a.orders.recent || []).map(function(o){ return '<div class="small" style="padding:2px 0">طلب <b dir="ltr">' + esc(o.orderNumber || '') + '</b> — ' + esc(orderStatusLabel(o.status)) + ' — ' + esc(String(o.total)) + ' جنيه</div>'; }).join(''))
       + '<div class="kv"><span>الحجوزات</span><b>' + ((a.bookings && a.bookings.count) || 0) + '</b></div>'
       + ((a.bookings && a.bookings.recent || []).map(function(b){ return '<div class="small" style="padding:2px 0">حجز <b dir="ltr">' + esc(b.bookingNumber || '') + '</b> — ' + esc(b.resourceName || '') + ' — ' + esc(b.date || '') + ' ' + esc(b.startTime || '') + '</div>'; }).join(''))
       + '<div class="kv"><span>التذاكر</span><b>' + ((a.tickets && a.tickets.count) || 0) + '</b></div>'
@@ -17531,10 +17732,12 @@ function mineUnifiedHTML(){
 
   /* ---------- مؤشر التحميل العام على طلبات الخادم ---------- */
   var __w6pending = 0;
+  var __w6pendingSince = 0;
   function w6LoadingSync(){
     try{
       var bar = document.getElementById('w6LoadingBar');
-      if(__w6pending > 0){
+      var stuck = __w6pendingSince && (Date.now() - __w6pendingSince > 45000);
+      if(__w6pending > 0 && !stuck){
         if(!bar){
           bar = document.createElement('div');
           bar.id = 'w6LoadingBar';
@@ -17548,11 +17751,13 @@ function mineUnifiedHTML(){
       }
     }catch(e){}
   }
+  try{ window.w6LoadingSync = w6LoadingSync; }catch(e){}
   try{
     if(typeof api === 'function' && !window.__w6apiWrapped){
       window.__w6apiWrapped = true;
       var __w6origApi = api;
       api = function(){
+        if(__w6pending === 0) __w6pendingSince = Date.now();
         __w6pending++; w6LoadingSync();
         var p;
         try{ p = __w6origApi.apply(this, arguments); }
@@ -18179,6 +18384,13 @@ if(__w6orig_adminAdsReview){
 
 /* ---------- R14: تبويب «الدعم» — تذاكر الدعم من الخادم بنفس واجهة الشكاوى ---------- */
 function adminSupport(){
+  /* دخول تبويب الدعم: فعّل مزامنة التذاكر إن مرّ أكثر من 10 ثوانٍ على آخر مزامنة، ثم اعرض render() بعدها */
+  try{
+    if(typeof w4SyncTickets === 'function' && typeof w4IsAuthed === 'function' && w4IsAuthed()
+      && Date.now() - ((typeof W4 !== 'undefined' && W4 && W4.lastTicketSync) || 0) > 10000){
+      w4SyncTickets().then(function(){ try{ render(); }catch(e){} });
+    }
+  }catch(e){}
   return adminComplaints();
 }
 
@@ -18706,6 +18918,16 @@ adminSubscribers = function(){
     return h + '<div class="empty">جارٍ تحميل المشتركين من الخادم…</div>';
   }
   var items = w6SubsItems();
+  if(W6.subsQ){
+    /* فلترة محلية فورية بنص البحث: اسم المشترك أو اسم النشاط أو اسم صاحبه أو فئته (غير حساسة لحالة الأحرف) —
+       إجماليات التذييل تبقى من بيانات الخادم كما هي دون تغيير */
+    var subsQlc = String(W6.subsQ).toLowerCase();
+    items = items.filter(function(it){
+      var hay = '';
+      try{ hay = [w6SubName(it), w7SubBizName(it), w7SubOwnerName(it), w6SubCat(it)].join(' '); }catch(e){}
+      return hay.toLowerCase().indexOf(subsQlc) > -1;
+    });
+  }
   var totals = (W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals) ? W6.subsData.totals : null;
   var sumMonthly = 0, sumPaidPeriod = 0, sumLifetime = 0, sumArrears = 0;
   items.forEach(function(it){
@@ -18783,7 +19005,7 @@ w6SearchGo = function(tab, hl){
     W6.subsQ = hl || '';
     W6.subsLoaded = false;
     W6.subsData = null;
-    W6.hlText = '';
+    W6.hlText = hl || '';
     if(typeof w6LoadSubscribers === 'function') w6LoadSubscribers();
   }
   render();
@@ -19178,7 +19400,15 @@ if(__w8orig_adminDash){
       }
     }catch(e){}
     var owed = w8TotalOwed();
-    if(owed !== null && owed > 0){
+    var subsReady = false;
+    try{ subsReady = !!(typeof W6 !== 'undefined' && W6 && W6.subsLoaded); }catch(e){}
+    if(!subsReady){
+      /* بيانات المشتركين لم تصل بعد: لا يظهر الأخضر «مسددون» ولا الأحمر — تنبيه تحميل ذهبي بدلًا منهما */
+      var duesLoadAlert8 = '<div class="notice notice-gold">' + icon('info') + '<span><b>المستحقات:</b> جارٍ تحميل مستحقات الاشتراكات من الخادم…</span></div>';
+      var repLoad = h.replace(/<div class="notice notice-green">[\s\S]*?جميع أصحاب الأنشطة مسددون[\s\S]*?<\/div>/, duesLoadAlert8);
+      h = (repLoad !== h) ? repLoad : h;
+    }
+    else if(owed !== null && owed > 0){
       var alert = '<div class="notice notice-red" style="margin-bottom:12px">' + icon('bell') + '<span><b>تنبيه مستحقات:</b> يوجد مبلغ مستحق غير مسدد على أصحاب الأنشطة بقيمة <b>' + egp(owed) + '</b> حسب إجماليات المشتركين القادمة من الخادم — راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.</span></div>';
       var replaced = h.replace(/<div class="notice notice-green">[\s\S]*?جميع أصحاب الأنشطة مسددون[\s\S]*?<\/div>/, alert);
       h = (replaced !== h) ? replaced : (alert + h);
@@ -19249,7 +19479,9 @@ function w8LoadActAsEmployees(){
   W8.empsLoading = true;
   apiGet('/auth/employees').then(function(list){
     W8.empsLoading = false; W8.empsLoaded = true;
-    if(Array.isArray(list) && list.length){
+    /* مرآة الخادم حرفيًا: قائمة فارغة من الخادم تُفرّغ S.employees —
+       لا تبقى أسماء تجريبية قديمة أبدًا بعد تحميل قائمة فارغة */
+    if(Array.isArray(list)){
       S.employees = list.map(function(e){ return {id: e.id, name: e.fullName, roleId: null, title: (e.jobTitle || (e.employee && e.employee.jobTitle) || ''), deptId: (e.departmentId || null), managerId: null, hireDate: (e.hireDate || ''), status: 'active', tempPassword: null, mustChangePassword: false}; });
     }
     try{ render(); }catch(e){}
@@ -19269,7 +19501,7 @@ if(__w8orig_actAsBarHTML){
         return h;
       }
       if(!actingAs && typeof S !== 'undefined' && S && S.isOwner){
-        var hasEmps = (S.employees || []).length > 0;
+        var hasEmps = (S.employees || []).length > 0 || (typeof W4 !== 'undefined' && W4 && (W4.employees || []).length > 0);
         if(!hasEmps){
           if(!W8.empsLoaded) w8LoadActAsEmployees();
           var note = W8.empsLoaded ? 'لا يوجد موظفون مسجلون بعد على الخادم' : 'جارٍ تحميل الموظفين من الخادم…';
@@ -19650,7 +19882,7 @@ updateBell = function(){
   btn.style.display = '';
   /* قبل اكتمال أول مزامنة: لا رقم إطلاقًا — لا من مرآة محلية قديمة ولا من
      عدد محلي. بعدها: W4.unreadCount القادم من الخادم وحده. */
-  var synced = (typeof W4 !== 'undefined' && W4 && W4._notifsSynced === true && Array.isArray(W4.notifs));
+  var synced = (typeof W4 !== 'undefined' && W4 && W4._notifsSynced === true && Array.isArray(W4.notifs) && !!W4.lastSync);
   var un = synced ? (Number(W4.unreadCount) || 0) : 0;
   try{ btn.innerHTML = icon('bell') + ' الإشعارات' + ((synced && un > 0) ? ' <span class="cart-count">' + un + '</span>' : ''); }catch(e){}
   var svg = btn.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px';
@@ -19693,15 +19925,20 @@ if(__w10orig_adminDash){
   };
 }
 
-/* ---------- G3: كتم Toast «User not found» بعد حذف حساب ناجح ----------
+/* ---------- G3: كتم Toast «User not found» أثناء حذف الحساب فقط ----------
    المصدر: جلب ملف مستخدم (GET /admin/users/:id/details) كان قيد التنفيذ
    لحظة حذف الحساب نفسه، فيصل رده 404 بعد نجاح الحذف ويمر عبر w4Err
-   كرسالة خطأ إنجليزية خام. الرسالة لا تظهر للمستخدم أبدًا بعد الآن. */
+   كرسالة خطأ إنجليزية خام. الكتم مقيّد بتدفق الحذف وحده عبر علم
+   window.__w10suppressUserNotFound الذي يُضبط حول استدعاء الحذف فقط —
+   خارج هذا التدفق يظهر الخطأ ولا يُبتلع أبدًا. */
 var __w10orig_w4Err = (typeof w4Err === 'function') ? w4Err : null;
 if(__w10orig_w4Err){
   w4Err = function(e){
     var msg = (e && e.message) ? String(e.message) : '';
-    if(/user not found/i.test(msg)) return;
+    /* الكتم مقيّد بتدفق حذف الحساب فقط: لا يُتجاهل الخطأ إلا أثناء
+       استدعاء حذف المستخدم نفسه (العلم مضبوط حوله حصرًا) — في أي سياق
+       آخر يظهر خطأ «User not found» كأي خطأ عادي */
+    if(/user not found/i.test(msg) && window.__w10suppressUserNotFound) return;
     return __w10orig_w4Err(e);
   };
 }
@@ -19718,6 +19955,7 @@ w6AskDeleteVendor = function(id){
       try{ if(S.subs) delete S.subs[id]; }catch(e){}
       try{ saveState(); }catch(e){}
       toast('تم حذف النشاط نهائيًا.');
+      try{ render(); }catch(e){}
       var jobs = [];
       try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
       try{ if(typeof w4RefreshAll === 'function') jobs.push(w4RefreshAll()); }catch(e){}
@@ -19766,14 +20004,18 @@ w7AskDeleteUser = function(userId){
   var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : null;
   if(u && u.role === 'admin'){ toast('لا يمكن حذف حساب مالك المنصة.', true); return; }
   w6ConfirmDo('حذف الحساب نهائيًا', 'سيُحذف حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>» نهائيًا من المنصة بكل بياناته. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
+    /* علم كتم «User not found» يُضبط حول استدعاء الحذف هذا فقط ويُمسح
+       عند انتهائه نجاحًا أو فشلًا — لا يكتم الخطأ في أي سياق آخر */
+    window.__w10suppressUserNotFound = true;
     apiDelete('/admin/users/' + userId).then(function(){
+      window.__w10suppressUserNotFound = false;
       if(typeof W4 !== 'undefined' && W4){
         if(W4.users) delete W4.users[userId];
         if(Array.isArray(W4.employees)) W4.employees = W4.employees.filter(function(e){ return e.userId !== userId && e.id !== userId; });
       }
       toast('تم حذف الحساب نهائيًا.');
       w7AfterDeleteRefresh().then(function(){ render(); });
-    }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+    }).catch(function(e){ window.__w10suppressUserNotFound = false; if(typeof w4Err === 'function') w4Err(e); });
   });
 };
 try{ window.w7AskDeleteUser = w7AskDeleteUser; }catch(e){}
@@ -19993,22 +20235,10 @@ if(__w10orig_w4StaffRoles){
     });
   };
 }
-/* دور «موظف استقبال» موجود في جدول أدوار اللوحة حتى لو لم يرسله الخادم */
-var __w10orig_w4SyncRoles = (typeof w4SyncRoles === 'function') ? w4SyncRoles : null;
-if(__w10orig_w4SyncRoles){
-  w4SyncRoles = function(){
-    var p = __w10orig_w4SyncRoles.apply(this, arguments);
-    return Promise.resolve(p).then(function(r){
-      try{
-        if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.roles)){
-          var has = W4.roles.some(function(x){ return x && (x.name === 'vendor_receptionist' || x.name === 'موظف استقبال'); });
-          if(!has) W4.roles.push({id: 'vendor_receptionist', name: 'vendor_receptionist', permissions: []});
-        }
-      }catch(e){}
-      return r;
-    });
-  };
-}
+/* أدوار الموظفين من الخادم فقط: لا يُدفع أي دور اصطناعي إلى W4.roles —
+   قوائم الأدوار (جدول الأدوار ونماذج التعيين) تعرض ما يرسله الخادم حصرًا
+   عبر w4StaffRoles()، فلا يظهر دور وهمي في أي قائمة ولا يفشل تعيين
+   موظف بخطأ «Role not found» بسبب دور غير موجود على الخادم أصلًا. */
 
 /* ---------- G8: انتماء مسؤول التوصيل بلا بادئة مكررة ---------- */
 function w10StripCompanyPrefix(v){
@@ -20293,10 +20523,17 @@ if(__w11orig_adminDash){
       if(typeof w4IsOwner === 'function' && w4IsOwner()){
         if(!W11.dues && !W11.duesLoading) w11LoadDues();
         var d = W11.dues;
+        var redRe = /<div class="notice notice-red"[^>]*>[\s\S]*?تنبيه مستحقات[\s\S]*?<\/div>/;
+        var greenRe = /<div class="notice notice-green">[\s\S]*?مسددون[\s\S]*?<\/div>/;
+        if(!d){
+          /* بيانات المستحقات لم تصل بعد: لا «مسددون» خضراء قبل وصول البيانات — تنبيه تحميل ذهبي بدلًا منها،
+             ولا يظهر «الجميع مسددون» إلا بعد وصول البيانات وتأكيد أن المستحق صفر فعلًا */
+          var duesLoadAlert = '<div class="notice notice-gold">' + icon('info') + '<span><b>المستحقات:</b> جارٍ تحميل مستحقات الاشتراكات من الخادم…</span></div>';
+          if(greenRe.test(h)) h = h.replace(greenRe, duesLoadAlert);
+          else if(!redRe.test(h) && h.indexOf('جارٍ تحميل مستحقات الاشتراكات') === -1) h = duesLoadAlert + h;
+        }
         if(d){
           var owed = Number(d.totalOwed || 0);
-          var redRe = /<div class="notice notice-red"[^>]*>[\s\S]*?تنبيه مستحقات[\s\S]*?<\/div>/;
-          var greenRe = /<div class="notice notice-green">[\s\S]*?مسددون[\s\S]*?<\/div>/;
           if(d.allSettled){
             var green = '<div class="notice notice-green">' + icon('check') + '<span><b>المستحقات:</b> الجميع مسددون — لا توجد مبالغ اشتراك مستحقة غير مسددة حسب الخادم' + (d.totalPaidLifetime != null ? ' (إجمالي المدفوع طوال الاشتراك: <b>' + egp(Number(d.totalPaidLifetime) || 0) + '</b>)' : '') + '.</span></div>';
             if(redRe.test(h)) h = h.replace(redRe, green);
@@ -20344,6 +20581,10 @@ if(__w11orig_refreshJR){
                 joinStore().forEach(function(j){
                   if(j.id === vid){
                     if(r.subscriptionAmount !== undefined && r.subscriptionAmount !== null) j.subAmount = parseFloat(r.subscriptionAmount) || 0;
+                    /* صاحب الطلب وخطته من صف /join-requests نفسه — يُستخدمان
+                       في جسم POST /vendors/:id/approve عند الاعتماد */
+                    if(r.ownerId || r.userId) j.ownerId = r.ownerId || r.userId;
+                    if(r.planId) j.planId = r.planId;
                     W11_SUB_FIELDS.forEach(function(k){ if(r[k] !== undefined) j[k] = r[k]; });
                   }
                 });
@@ -20426,7 +20667,7 @@ if(__w11orig_approveJoin){
       if(target && typeof w3ApproveCourier === 'function'){
         r.status = 'approved';
         w3ApproveCourier(target);
-        setTimeout(function(){ try{ refreshServerJoinRequests(false); }catch(e){} }, 900);
+        setTimeout(function(){ try{ refreshServerJoinRequests(true); }catch(e){} }, 900);
         return;
       }
       toast('طلب التوصيل هذا يُعتمد من قسم «التوصيل» بعد اكتمال تسجيله.', true);
@@ -20446,7 +20687,7 @@ if(__w11orig_rejectJoin){
       if(target && typeof w3RejectCourier === 'function'){
         r.status = 'rejected';
         w3RejectCourier(target);
-        setTimeout(function(){ try{ refreshServerJoinRequests(false); }catch(e){} }, 900);
+        setTimeout(function(){ try{ refreshServerJoinRequests(true); }catch(e){} }, 900);
         return;
       }
       toast('طلب التوصيل هذا يُرفض من قسم «التوصيل».', true);
