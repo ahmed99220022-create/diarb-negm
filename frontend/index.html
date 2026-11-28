@@ -19607,6 +19607,1019 @@ if(__w9orig_renderBizPage){
   };
 }
 </script>
+<script>
+/* ============================================================
+   الجولة الرابعة — الدفعة الأولى (طبقة W10 فوق كل الطبقات):
+   G2 تبويب مالك جديد «الطلبات والحجوزات» في مجموعة «الطلبات والدعم»
+      بالقائمة المنسدلة الواحدة + حقن زر الحذف في تفاصيل مركز العمليات
+      فور رسم التفاصيل (بلا مؤقت متكرر) —
+   G3 الصف المحذوف يختفي من القائمة الظاهرة فورًا (حذف من المرآة
+      المحلية أولًا، ثم إعادة جلب، ثم رسم بعد اكتمال الجلب) + كتم
+      Toast الخطأ «User not found» بعد حذف حساب ناجح —
+   G4 لا رقم على الجرس قبل اكتمال أول مزامنة إشعارات من الخادم
+      (W4._notifsSynced + W4.unreadCount من الخادم)، وعدّادات لوحة
+      المعلومات «…» حتى اكتمال أول مزامنة فعلية —
+   G5 قفزة البحث إلى «ops» تفتح تفاصيل الطلب/الحجز نفسه —
+   G6 ترجمة عربية لكل أكواد الأدوار في كل الأسطح —
+   G8 تجريد بادئة «شركة» المكررة من انتماء مسؤول التوصيل —
+   G9 لا مبلغ في شبكات الحجز قبل وصول رد التوافر —
+   F17 تم التحقق: مسار الموقع الحي سليم كما هو (w3GeoWatchStart ←
+      navigator.geolocation.watchPosition ← w3GeoSend ←
+      POST /couriers/me/location بخنق 20 ثانية) — لم يُغيَّر.
+   ============================================================ */
+var W10 = { usersSynced: false, availKick: {} };
+window.W10 = W10;
+
+/* ---------- G4: الجرس — لا عدّاد قبل أول مزامنة إشعارات من الخادم ---------- */
+var __w10orig_w4SyncNotifs = (typeof w4SyncNotifs === 'function') ? w4SyncNotifs : null;
+if(__w10orig_w4SyncNotifs){
+  w4SyncNotifs = function(){
+    var p = __w10orig_w4SyncNotifs.apply(this, arguments);
+    return Promise.resolve(p).then(function(r){
+      /* نهاية أول مزامنة فعلية: من هنا فقط يُعرض عدّاد الخادم */
+      try{ if(typeof W4 !== 'undefined' && W4) W4._notifsSynced = true; }catch(e){}
+      try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
+      return r;
+    });
+  };
+}
+updateBell = function(){
+  var btn = document.getElementById('bellBtn');
+  if(!btn) return;
+  if(typeof w7IsGuest === 'function' && w7IsGuest()){ btn.style.display = 'none'; btn.innerHTML = ''; return; }
+  btn.style.display = '';
+  /* قبل اكتمال أول مزامنة: لا رقم إطلاقًا — لا من مرآة محلية قديمة ولا من
+     عدد محلي. بعدها: W4.unreadCount القادم من الخادم وحده. */
+  var synced = (typeof W4 !== 'undefined' && W4 && W4._notifsSynced === true && Array.isArray(W4.notifs));
+  var un = synced ? (Number(W4.unreadCount) || 0) : 0;
+  try{ btn.innerHTML = icon('bell') + ' الإشعارات' + ((synced && un > 0) ? ' <span class="cart-count">' + un + '</span>' : ''); }catch(e){}
+  var svg = btn.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px';
+};
+/* تسجيل الخروج يصفّر علَم المزامنة — الجلسة التالية تبدأ بلا أي رقم */
+['doLogout', 'empLogout'].forEach(function(fn){
+  if(typeof window[fn] === 'function' && !window['__w10logout_' + fn]){
+    window['__w10logout_' + fn] = true;
+    var orig = window[fn];
+    window[fn] = function(){
+      try{ if(typeof W4 !== 'undefined' && W4) W4._notifsSynced = false; }catch(e){}
+      W10.usersSynced = false;
+      return orig.apply(this, arguments);
+    };
+  }
+});
+
+/* ---------- G4: لوحة المعلومات — «…» حتى اكتمال أول مزامنة فعلية ---------- */
+var __w10orig_w4SyncUsers = (typeof w4SyncUsers === 'function') ? w4SyncUsers : null;
+if(__w10orig_w4SyncUsers){
+  w4SyncUsers = function(){
+    var p = __w10orig_w4SyncUsers.apply(this, arguments);
+    return Promise.resolve(p).then(function(r){ W10.usersSynced = true; return r; });
+  };
+}
+var __w10orig_adminDash = (typeof adminDash === 'function') ? adminDash : null;
+if(__w10orig_adminDash){
+  adminDash = function(){
+    var h = __w10orig_adminDash.apply(this, arguments);
+    try{
+      var owner = (typeof w4IsOwner === 'function') ? w4IsOwner() : false;
+      var ready = (!owner || W10.usersSynced) && (typeof W4 !== 'undefined' && W4 && !!W4.lastSync);
+      if(!ready && typeof h === 'string'){
+        /* كل عدّاد لوحة «…» بدل أي رقم عابر من مرآة محلية لم تُزامَن بعد */
+        h = h.replace(/(<div class="card stat-card"><span class="ic">[\s\S]*?<\/span>)<b>[\s\S]*?<\/b>(<span>[\s\S]*?<\/span><br \/><span class="small">)[\s\S]*?(<\/span><\/div>)/g,
+          '$1<b>…</b>$2جارٍ التحميل من الخادم…$3');
+      }
+    }catch(e){}
+    return h;
+  };
+}
+
+/* ---------- G3: كتم Toast «User not found» بعد حذف حساب ناجح ----------
+   المصدر: جلب ملف مستخدم (GET /admin/users/:id/details) كان قيد التنفيذ
+   لحظة حذف الحساب نفسه، فيصل رده 404 بعد نجاح الحذف ويمر عبر w4Err
+   كرسالة خطأ إنجليزية خام. الرسالة لا تظهر للمستخدم أبدًا بعد الآن. */
+var __w10orig_w4Err = (typeof w4Err === 'function') ? w4Err : null;
+if(__w10orig_w4Err){
+  w4Err = function(e){
+    var msg = (e && e.message) ? String(e.message) : '';
+    if(/user not found/i.test(msg)) return;
+    return __w10orig_w4Err(e);
+  };
+}
+
+/* ---------- G3: حذف النشاط — إزالة فورية من المرآة ثم جلب ثم رسم ---------- */
+w6AskDeleteVendor = function(id){
+  if(typeof w4IsOwner === 'function' && !w4IsOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var b = null;
+  try{ b = bizOf(id); }catch(e){}
+  w6ConfirmDo('حذف النشاط نهائيًا', 'سيُحذف النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
+    apiDelete('/vendors/' + id).then(function(){
+      /* إزالة فورية من المرآة المحلية: الصف يختفي من القائمة الظاهرة الآن */
+      S.businesses = (S.businesses || []).filter(function(x){ return x.id !== id; });
+      try{ if(S.subs) delete S.subs[id]; }catch(e){}
+      try{ saveState(); }catch(e){}
+      toast('تم حذف النشاط نهائيًا.');
+      var jobs = [];
+      try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
+      try{ if(typeof w4RefreshAll === 'function') jobs.push(w4RefreshAll()); }catch(e){}
+      /* الرسم بعد اكتمال الجلب فعلًا لا قبله */
+      Promise.all(jobs.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){ render(); });
+    }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+  });
+};
+/* ---------- G3: حذف مسؤول التوصيل — إزالة فورية من المرآة ثم جلب ثم رسم ---------- */
+w6AskDeleteCourier = function(id){
+  if(typeof w4IsOwner === 'function' && !w4IsOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var c = null;
+  try{ (W3.srvCouriers || []).forEach(function(x){ if(x.id === id) c = x; }); }catch(e){}
+  w6ConfirmDo('حذف مسؤول التوصيل نهائيًا', 'سيُحذف «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائيًا من فريق التوصيل. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
+    apiDelete('/couriers/' + id).then(function(){
+      try{ if(typeof W3 !== 'undefined' && W3 && Array.isArray(W3.srvCouriers)) W3.srvCouriers = W3.srvCouriers.filter(function(x){ return x.id !== id; }); }catch(e){}
+      if(Array.isArray(S.couriers)) S.couriers = S.couriers.filter(function(x){ return x.id !== id; });
+      try{ saveState(); }catch(e){}
+      toast('تم حذف مسؤول التوصيل نهائيًا.');
+      var done = (typeof w3RefreshCouriers === 'function') ? w3RefreshCouriers() : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ render(); });
+    }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+  });
+};
+/* ---------- G3: حذف الإعلان — إزالة فورية من كل المرايا ثم جلب ثم رسم ---------- */
+w6AskDeleteAd = function(id){
+  if(typeof w4IsOwner === 'function' && !w4IsOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  w6ConfirmDo('حذف الإعلان نهائيًا', 'سيُحذف هذا الإعلان نهائيًا من المنصة ولن يظهر لأي زائر بعدها. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
+    apiDelete('/ads/' + id).then(function(){
+      S.listings = (S.listings || []).filter(function(l){ return l.serverAdId !== id && l.id !== id; });
+      try{ if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.ads)) W4.ads = W4.ads.filter(function(a){ return a.id !== id; }); }catch(e){}
+      if(Array.isArray(S.adCampaignsAdmin)) S.adCampaignsAdmin = S.adCampaignsAdmin.filter(function(a){ return a.id !== id; });
+      try{ saveState(); }catch(e){}
+      toast('تم حذف الإعلان نهائيًا.');
+      var done = (typeof w4SyncAds === 'function') ? w4SyncAds() : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ render(); });
+    }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+  });
+};
+/* ---------- G3: حذف الحساب — إزالة فورية من الدليل وسجل الموظفين معًا ---------- */
+w7AskDeleteUser = function(userId){
+  if(!w7EffectiveOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var meId = '';
+  try{ meId = (S.account && S.account.customerId) || S.currentCustomerId || ''; }catch(e){}
+  if(meId && String(meId) === String(userId)){ toast('لا يمكنك حذف الحساب المسجّل دخوله حاليًا.', true); return; }
+  var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : null;
+  if(u && u.role === 'admin'){ toast('لا يمكن حذف حساب مالك المنصة.', true); return; }
+  w6ConfirmDo('حذف الحساب نهائيًا', 'سيُحذف حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>» نهائيًا من المنصة بكل بياناته. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
+    apiDelete('/admin/users/' + userId).then(function(){
+      if(typeof W4 !== 'undefined' && W4){
+        if(W4.users) delete W4.users[userId];
+        if(Array.isArray(W4.employees)) W4.employees = W4.employees.filter(function(e){ return e.userId !== userId && e.id !== userId; });
+      }
+      toast('تم حذف الحساب نهائيًا.');
+      w7AfterDeleteRefresh().then(function(){ render(); });
+    }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+  });
+};
+try{ window.w7AskDeleteUser = w7AskDeleteUser; }catch(e){}
+
+/* ---------- G2: تبويب المالك «الطلبات والحجوزات» ---------- */
+try{ if(typeof ADMIN_TAB_DOMAINS !== 'undefined' && ADMIN_TAB_DOMAINS) ADMIN_TAB_DOMAINS['ordersbookings'] = '__owner__'; }catch(e){}
+function w10OrdersBookingsCount(){
+  var n = 0;
+  try{ n = (S.orders || []).length + (S.bookings || []).length + (S.tableBookings || []).length + (S.medAppts || []).length; }catch(e){}
+  return n;
+}
+function adminOrdersBookings(){
+  var h = '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والخادم. الحذف هنا نهائي ولا يمكن التراجع عنه، وهو لمالك المنصة فقط.</p>';
+  var orders = (typeof S !== 'undefined' && S && S.orders) || [];
+  h += '<div class="sec-head"><h2>الطلبات</h2><span class="line"></span><p>' + orders.length + '</p></div>';
+  if(!orders.length) h += '<div class="empty">لا توجد طلبات مسجلة.</div>';
+  else{
+    h += '<div class="grid" style="gap:10px">';
+    orders.forEach(function(o){
+      var b = null; try{ b = bizOf(o.biz); }catch(e){}
+      var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('order', o.id) : (o.serverId || o.id);
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(o.no || o.id) + '</b> ' + orderPill(o.status) + '<br />'
+        + '<span class="small muted">' + esc(o.customer || '—') + (b ? ' — ' + esc(b.name) : '') + (o.items ? ' — ' + esc(o.items) : '') + (o.time ? ' — ' + esc(o.time) : '') + '</span><br />'
+        + '<span class="small">القيمة: </span><b class="price">' + egp(o.total || 0) + '</b>' + (o.fee ? ' <span class="small muted">+ رسوم توصيل ' + egp(o.fee) + '</span>' : '')
+        + '</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
+    });
+    h += '</div>';
+  }
+  var groups = [
+    {key: 'bookings', label: 'حجوزات الملاعب', kind: 'field'},
+    {key: 'tableBookings', label: 'حجوزات الطاولات', kind: 'table'},
+    {key: 'medAppts', label: 'مواعيد الأطباء', kind: 'med'}
+  ];
+  groups.forEach(function(g){
+    var list = (typeof S !== 'undefined' && S && S[g.key]) || [];
+    h += '<div class="sec-head"><h2>' + g.label + '</h2><span class="line"></span><p>' + list.length + '</p></div>';
+    if(!list.length){ h += '<div class="empty">لا توجد سجلات.</div>'; return; }
+    h += '<div class="grid" style="gap:10px">';
+    list.forEach(function(x){
+      var who = '';
+      try{
+        if(g.kind === 'med'){ var d = doctorOf(x.doctorId); who = d ? d.name : ''; }
+        else{ var bb = bizOf(x.biz); who = bb ? bb.name : ''; }
+      }catch(e){}
+      var val = (x.total != null ? x.total : (x.deposit != null ? x.deposit : (x.fee != null ? x.fee : (x.price || 0))));
+      var when = (x.date || '') + (x.start !== undefined ? ' — ' + fmtHour(x.start) : '') + (x.time !== undefined ? ' — ' + fmtHour(x.time) : '') + (x.from !== undefined ? ' — من ' + fmtHour(x.from) : '');
+      var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('booking', x.id) : (x.serverId || x.id);
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(x.no || x.id) + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span><br />'
+        + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
+        + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b>'
+        + '</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w7AskDeleteBooking(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
+    });
+    h += '</div>';
+  });
+  return h;
+}
+try{ window.adminOrdersBookings = adminOrdersBookings; }catch(e){}
+var __w10orig_renderAdmin = (typeof renderAdmin === 'function') ? renderAdmin : null;
+if(__w10orig_renderAdmin){
+  renderAdmin = function(){
+    var wantOB = false;
+    try{ wantOB = (typeof adminTab !== 'undefined' && adminTab === 'ordersbookings'); }catch(e){}
+    var h = __w10orig_renderAdmin.apply(this, arguments);
+    try{
+      var owner = (typeof w7EffectiveOwner === 'function') ? w7EffectiveOwner() : false;
+      if(!owner || typeof h !== 'string') return h;
+      /* الخيار الجديد داخل مجموعة «الطلبات والدعم» في نفس القائمة المنسدلة الواحدة */
+      var grpTag = '<optgroup label="الطلبات والدعم">';
+      var gi = h.indexOf(grpTag);
+      if(gi > -1){
+        var opt = '<option value="ordersbookings"' + (wantOB ? ' selected' : '') + '>الطلبات والحجوزات (' + w10OrdersBookingsCount() + ')</option>';
+        h = h.slice(0, gi + grpTag.length) + opt + h.slice(gi + grpTag.length);
+      }
+      if(wantOB){
+        /* محتوى التبويب يحل محل محتوى الاحتياط الافتراضي بعد القائمة مباشرة */
+        var selIdx = h.indexOf('id="admin-tab-select"');
+        var endSel = selIdx > -1 ? h.indexOf('</select>', selIdx) : -1;
+        var endPick = endSel > -1 ? h.indexOf('</div></div>', endSel) : -1;
+        if(endPick > -1) h = h.slice(0, endPick + '</div></div>'.length) + adminOrdersBookings();
+      }
+    }catch(e){}
+    return h;
+  };
+}
+/* ---------- G2: حقن زر الحذف في تفاصيل مركز العمليات فور رسمها ----------
+   بلا مؤقت متكرر: محاولة فورية (التفاصيل تُرسم تزامنيًا من المرآة)،
+   وعند غيابها (جلب من الخادم) مراقب DOM يُرفق الزر لحظة ظهور النافذة. */
+w7InjectOpsDelete = function(kind, id){
+  if(!w7EffectiveOwner()) return;
+  var finished = false;
+  function attach(){
+    if(finished) return true;
+    var mz = document.getElementById('modalZone');
+    var acts = mz ? mz.querySelector('.overlay .form-actions') : null;
+    if(!acts) return false;
+    if(acts.querySelector('[data-w7del]')){ finished = true; return true; }
+    var sid = w7ServerIdFor(kind, id);
+    if(!sid){ finished = true; return true; }
+    var btn = document.createElement('button');
+    btn.className = 'btn btn-danger';
+    btn.setAttribute('data-w7del', '1');
+    btn.textContent = (kind === 'order') ? 'حذف الطلب' : 'حذف الحجز';
+    btn.onclick = function(){ if(kind === 'order') w7AskDeleteOrder(sid); else w7AskDeleteBooking(sid); };
+    acts.appendChild(btn);
+    finished = true;
+    return true;
+  }
+  if(attach()) return;
+  var mz2 = document.getElementById('modalZone');
+  if(mz2 && typeof MutationObserver !== 'undefined'){
+    var obs = new MutationObserver(function(){ if(attach()){ try{ obs.disconnect(); }catch(e){} } });
+    try{ obs.observe(mz2, {childList: true, subtree: true}); }catch(e){}
+    setTimeout(function(){ try{ obs.disconnect(); }catch(e){} }, 5000);
+  }
+};
+
+/* ---------- G5: قفزة البحث تفتح سجل الطلب/الحجز نفسه ---------- */
+function w10OpsFilterFallback(needle){
+  try{
+    var cards = document.querySelectorAll('#app .row-card');
+    var match = null;
+    for(var i = 0; i < cards.length; i++){
+      if(cards[i].textContent && cards[i].textContent.indexOf(needle) > -1){ match = cards[i]; break; }
+    }
+    if(!match) return;
+    for(var j = 0; j < cards.length; j++){ if(cards[j] !== match) cards[j].style.display = 'none'; }
+    match.classList.add('w6-hl');
+    try{ match.scrollIntoView({block: 'center', behavior: 'smooth'}); }catch(e){}
+  }catch(e){}
+}
+var __w10orig_w6SearchGo = (typeof w6SearchGo === 'function') ? w6SearchGo : null;
+if(__w10orig_w6SearchGo){
+  w6SearchGo = function(tab, hl){
+    __w10orig_w6SearchGo(tab, hl);
+    if(tab !== 'ops' || !hl) return;
+    var needle = String(hl).trim();
+    if(!needle) return;
+    /* رقم طلب (DN-...): افتح تفاصيل الطلب نفسه */
+    var o = null;
+    (S.orders || []).forEach(function(x){ if(x.no === needle || x.id === needle) o = x; });
+    if(o && typeof opsOpenOrder === 'function'){ try{ opsOpenOrder(o.id); }catch(e){} return; }
+    /* رقم حجز (BK-...): افتحه بالنوع الصحيح حسب القائمة التي فيها الرقم */
+    var kinds = [['bookings', 'booking'], ['tableBookings', 'table'], ['medAppts', 'med'], ['svcBookings', 'svc']];
+    for(var i = 0; i < kinds.length; i++){
+      var bk = null;
+      (S[kinds[i][0]] || []).forEach(function(x){ if(x.no === needle || x.id === needle) bk = x; });
+      if(bk && typeof opsOpenBooking === 'function'){ try{ opsOpenBooking(kinds[i][1], bk.id); }catch(e){} return; }
+    }
+    /* لم يُفتح التفاصيل: فلترة قائمة مركز العمليات على الرقم وإبرازه */
+    w10OpsFilterFallback(needle);
+  };
+}
+
+/* ---------- G6: لا كود دور خام — ترجمة عربية لأكواد الأدوار ---------- */
+var W10_ROLE_AR = {
+  vendor_receptionist: 'موظف استقبال', receptionist: 'موظف استقبال',
+  staff: 'موظف', employee: 'موظف',
+  admin: 'مالك المنصة', vendor: 'صاحب نشاط',
+  courier: 'فريق التوصيل', customer: 'حساب مسجل',
+  manager: 'مدير نشاط', cashier: 'كاشير'
+};
+function w10RoleNameAr(v){
+  if(v == null) return '';
+  var s = String(v).trim();
+  if(!s) return '';
+  if(W10_ROLE_AR[s]) return W10_ROLE_AR[s];
+  /* اسم حقيقي (عربي أو من إنشاء المالك) يبقى كما هو — أما أي كود إنجليزي
+     غير معروف فلا يُعرض خامًا أبدًا */
+  if(/^[a-z0-9_]+$/.test(s)) return 'موظف';
+  return s;
+}
+try{ window.w10RoleNameAr = w10RoleNameAr; }catch(e){}
+/* قائمة فريق صاحب النشاط: «— الدور: <كود>» تُترجم في موضعها */
+var __w10orig_vendorTeamTab = (typeof vendorTeamTab === 'function') ? vendorTeamTab : null;
+if(__w10orig_vendorTeamTab){
+  vendorTeamTab = function(b){
+    var h = __w10orig_vendorTeamTab.apply(this, arguments);
+    try{ if(typeof h === 'string') h = h.replace(/— الدور: ([^<]+)</g, function(m, g1){ return '— الدور: ' + w10RoleNameAr(g1); }); }catch(e){}
+    return h;
+  };
+}
+/* شارة الدور في دليل الأعضاء */
+var __w10orig_w4DirRolePill = (typeof w4DirRolePill === 'function') ? w4DirRolePill : null;
+if(__w10orig_w4DirRolePill){
+  w4DirRolePill = function(u){
+    var h = __w10orig_w4DirRolePill.apply(this, arguments);
+    try{ if(typeof h === 'string') h = h.replace(/(<span class="pill pill-new">)([^<]*)(<\/span>)/g, function(m, a, t, c){ return a + w10RoleNameAr(t) + c; }); }catch(e){}
+    return h;
+  };
+}
+/* اسم دور الموظف (بطاقة الموظف + ملفه الكامل + التفاصيل) */
+var __w10orig_w4EmpRoleName = (typeof w4EmpRoleName === 'function') ? w4EmpRoleName : null;
+if(__w10orig_w4EmpRoleName){
+  w4EmpRoleName = function(e){ return w10RoleNameAr(__w10orig_w4EmpRoleName(e)); };
+}
+/* نوع الحساب في الملف الكامل للمستخدم */
+var __w10orig_w4DirBaseRoleAr = (typeof w4DirBaseRoleAr === 'function') ? w4DirBaseRoleAr : null;
+if(__w10orig_w4DirBaseRoleAr){
+  w4DirBaseRoleAr = function(role){
+    if(role && W10_ROLE_AR[role]) return W10_ROLE_AR[role];
+    return __w10orig_w4DirBaseRoleAr(role);
+  };
+}
+/* المسمى المعروض للموظف أينما ظهر */
+var __w10orig_empDisplayRole = (typeof empDisplayRole === 'function') ? empDisplayRole : null;
+if(__w10orig_empDisplayRole){
+  empDisplayRole = function(e){ return w10RoleNameAr(__w10orig_empDisplayRole(e)); };
+}
+/* أسماء الأدوار القادمة من الخادم في قوائم اللوحة تُعرض مترجمة */
+var __w10orig_w4StaffRoles = (typeof w4StaffRoles === 'function') ? w4StaffRoles : null;
+if(__w10orig_w4StaffRoles){
+  w4StaffRoles = function(){
+    return __w10orig_w4StaffRoles().map(function(x){
+      var c = {}; for(var k in x) c[k] = x[k];
+      c.name = w10RoleNameAr(x.name);
+      return c;
+    });
+  };
+}
+/* دور «موظف استقبال» موجود في جدول أدوار اللوحة حتى لو لم يرسله الخادم */
+var __w10orig_w4SyncRoles = (typeof w4SyncRoles === 'function') ? w4SyncRoles : null;
+if(__w10orig_w4SyncRoles){
+  w4SyncRoles = function(){
+    var p = __w10orig_w4SyncRoles.apply(this, arguments);
+    return Promise.resolve(p).then(function(r){
+      try{
+        if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.roles)){
+          var has = W4.roles.some(function(x){ return x && (x.name === 'vendor_receptionist' || x.name === 'موظف استقبال'); });
+          if(!has) W4.roles.push({id: 'vendor_receptionist', name: 'vendor_receptionist', permissions: []});
+        }
+      }catch(e){}
+      return r;
+    });
+  };
+}
+
+/* ---------- G8: انتماء مسؤول التوصيل بلا بادئة مكررة ---------- */
+function w10StripCompanyPrefix(v){
+  var s = String(v == null ? '' : v).trim();
+  while(/^شركة(\s+|$)/.test(s)){
+    s = s.replace(/^شركة\s*/, '').trim();
+    if(!s) break;
+  }
+  return s;
+}
+try{ window.w10StripCompanyPrefix = w10StripCompanyPrefix; }catch(e){}
+var __w10orig_w8CourierCompany = (typeof w8CourierCompany === 'function') ? w8CourierCompany : null;
+if(__w10orig_w8CourierCompany){
+  w8CourierCompany = function(c){
+    var v = __w10orig_w8CourierCompany(c);
+    if(v === 'حر') return 'حر';
+    var s = w10StripCompanyPrefix(v);
+    return s ? s : 'حر';
+  };
+}
+var __w10orig_w8SaveCourierCompany = (typeof w8SaveCourierCompany === 'function') ? w8SaveCourierCompany : null;
+if(__w10orig_w8SaveCourierCompany){
+  w8SaveCourierCompany = function(id){
+    /* تجريد البادئة من الحقل نفسه قبل الإرسال: لا تُحفظ «شركة» مكررة أبدًا */
+    try{
+      var el = document.getElementById('w8-cc-name');
+      if(el) el.value = w10StripCompanyPrefix(el.value);
+    }catch(e){}
+    return __w10orig_w8SaveCourierCompany.apply(this, arguments);
+  };
+}
+
+/* ---------- G9: لا مبلغ قبل وصول رد التوافر ---------- */
+function w10AvailEntry(resId, date){
+  try{
+    if(typeof W3 === 'undefined' || !W3 || !W3.availCache || typeof w6AvailKey !== 'function') return null;
+    return W3.availCache[w6AvailKey(resId, date)] || null;
+  }catch(e){ return null; }
+}
+function w10KickAvail(kind, resId, date, onLand){
+  var key = kind + '|' + resId + '|' + date;
+  if(W10.availKick[key]) return;
+  if(typeof w6FetchAvail !== 'function') return;
+  W10.availKick[key] = true;
+  w6FetchAvail(resId, date, function(entry){
+    delete W10.availKick[key];
+    if(entry && onLand) onLand();
+  });
+}
+/* شبكة الملعب: قبل وصول رد التوافر لا يظهر أي مبلغ — «جارٍ تحميل السعر…»
+   وزر التأكيد معطّل؛ وفور وصول الرد تُعاد الشبكة بالأسعار القادمة منه */
+var __w10orig_bookingHTML = (typeof bookingHTML === 'function') ? bookingHTML : null;
+if(__w10orig_bookingHTML){
+  bookingHTML = function(b){
+    var out = __w10orig_bookingHTML.apply(this, arguments);
+    try{
+      if(!b || typeof out !== 'string') return out;
+      var res = null;
+      if(typeof W3 !== 'undefined' && W3) (W3.resources || []).forEach(function(r){ if(r.vendorId === b.id && r.type === 'field') res = r; });
+      if(!res) return out;
+      var date = (typeof BK !== 'undefined' && BK && BK.date) ? BK.date : dateISO(0);
+      if(w10AvailEntry(res.id, date)) return out;
+      out = out.replace(/<b class="price">[^<]*<\/b> \/ ساعة/g, '<b class="price">جارٍ تحميل السعر…</b>');
+      out = out.replace(/<small>[^<]*\/ ساعة<\/small>/g, '<small>جارٍ تحميل السعر…</small>');
+      out = out.replace(/<b class="price" style="font-size:1\.15rem">[^<]*<\/b>/, '<b class="price" style="font-size:1.15rem">جارٍ تحميل السعر…</b>');
+      out = out.replace(/<button class="btn btn-green" onclick="confirmBooking\(\)">[\s\S]*?<\/button>/, '<button class="btn btn-green" disabled>جارٍ تحميل السعر…</button>');
+      w10KickAvail('field', res.id, date, function(){
+        if(document.getElementById('bkZone') && !(typeof userIsInteracting === 'function' && userIsInteracting()) && typeof refreshBkZone === 'function') refreshBkZone();
+      });
+    }catch(e){}
+    return out;
+  };
+}
+/* شبكة الطبيب: نفس القاعدة — لا سعر كشف قبل وصول رد التوافر، وإعادة رسم
+   فور وصوله (الرسوم تُطبَّق من الرد نفسه) */
+var __w10orig_docSlotsHTMLFor = (typeof docSlotsHTMLFor === 'function') ? docSlotsHTMLFor : null;
+if(__w10orig_docSlotsHTMLFor){
+  docSlotsHTMLFor = function(d){
+    var out = __w10orig_docSlotsHTMLFor.apply(this, arguments);
+    try{
+      if(!d || typeof out !== 'string') return out;
+      var date = (typeof DOC !== 'undefined' && DOC && DOC.id === d.id && DOC.date) ? DOC.date : dateISO(0);
+      if(w10AvailEntry(d.id, date)) return out;
+      out = out.replace(/<small>متاحة — [^<]*<\/small>/g, '<small>جارٍ تحميل السعر…</small>');
+      w10KickAvail('doc', d.id, date, function(){
+        if(document.getElementById('doc-slots-' + d.id) && !(typeof userIsInteracting === 'function' && userIsInteracting())){ try{ render(); }catch(e){} }
+      });
+    }catch(e){}
+    return out;
+  };
+}
+/* صفحة الأطباء: سطر «سعر الكشف» والفترة المختارة بلا مبلغ قبل الرد أيضًا */
+var __w10orig_doctorsExtraHTML = (typeof doctorsExtraHTML === 'function') ? doctorsExtraHTML : null;
+if(__w10orig_doctorsExtraHTML){
+  doctorsExtraHTML = function(){
+    var out = __w10orig_doctorsExtraHTML.apply(this, arguments);
+    try{
+      if(typeof out !== 'string') return out;
+      (S.doctors || []).forEach(function(d){
+        var date = (typeof DOC !== 'undefined' && DOC && DOC.id === d.id && DOC.date) ? DOC.date : dateISO(0);
+        if(w10AvailEntry(d.id, date)) return;
+        var feeStr = egp(d.fee);
+        if(feeStr) out = out.split(feeStr).join('جارٍ تحميل السعر…');
+      });
+    }catch(e){}
+    return out;
+  };
+}
+</script>
+<script>
+/* ============================================================
+   طبقة W11 — إصلاحات الجولة الرابعة (الدفعة الثانية والأخيرة):
+   G7) طلب انضمام التوصيل يصل الخادم فعلًا: POST /couriers/join-request
+       مع إقرار موقع (GPS) إلزامي — إن رُفض الإذن لا يُرسَل الطلب.
+       وقائمة طلبات انضمام المالك من النقطة الموحّدة GET /join-requests
+       (بيع مع subscriptionAmount + توصيل مع الانتماء وإقرار الموقع،
+       وعدّادا المعلّقين)، وقسم التوصيل يعرض المعلّقين من
+       GET /couriers?status=pending_approval مع الاعتماد الموجود.
+   G1) حقيقة اشتراك واحدة: تسمية الحالة none = «لا يوجد اشتراك»،
+       وتنبيه المستحقات من GET /subscriptions/admin/dues فقط، وحقول
+       اشتراك النشاط الجديدة من GET /vendors?withSubs=1 معروضة في
+       إدارة الأنشطة وطلبات الانضمام وإدارة الاشتراكات.
+   G2) حذف التذاكر نهائيًا للمالك فقط: DELETE /tickets/:id بتأكيد
+       w6ConfirmDo وتحديث فوري في المكان.
+   G10) إيراد الإعلانات: الاحتياطي المحلي يجمع حالات الخادم
+       (approved + stopped)، وعرض revenuePaidTotal وpaidCampaigns.
+   ============================================================ */
+var W11 = {dues: null, duesLoading: false, joinCounts: null, lastJoinFetch: 0, lastSubSync: 0, deliverDetail: ''};
+
+/* ---------- G1: تسمية حالة الاشتراك الجديدة none ---------- */
+var __w11orig_subStatusAr = (typeof w4SubStatusAr === 'function') ? w4SubStatusAr : null;
+if(__w11orig_subStatusAr){
+  w4SubStatusAr = function(st){
+    if(st === 'none') return 'لا يوجد اشتراك';
+    return __w11orig_subStatusAr(st);
+  };
+}
+function w11PatternLabel(p){
+  if(!p) return '';
+  var map = {continuous: 'مستمر', active: 'مستمر', monthly: 'مستمر', stopped: 'اشترك ثم توقف', churned: 'اشترك ثم توقف', cancelled: 'اشترك ثم توقف', month_then_stop: 'اشترك شهرًا ثم توقف', one_month_stop: 'اشترك شهرًا ثم توقف', intermittent: 'متقطع', on_off: 'متقطع', month_on_off: 'متقطع', never_paid: 'لم يدفع بعد', never: 'لم يدفع بعد', none: 'لا يوجد اشتراك'};
+  if(map[p]) return map[p];
+  if(/[؀-ۿ]/.test(p)) return p;
+  return '';
+}
+var __w11orig_subPattern = (typeof w6SubPattern === 'function') ? w6SubPattern : null;
+if(__w11orig_subPattern){
+  w6SubPattern = function(it){
+    try{
+      var p = it && (it.pattern || it.subscriptionPattern);
+      var lbl = w11PatternLabel(p);
+      if(lbl) return lbl;
+    }catch(e){}
+    return __w11orig_subPattern(it);
+  };
+}
+
+/* ---------- G1: حقول اشتراك النشاط الجديدة من الخادم ---------- */
+var W11_SUB_FIELDS = ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount'];
+var __w11orig_srvVendorToBiz = (typeof srvVendorToBiz === 'function') ? srvVendorToBiz : null;
+if(__w11orig_srvVendorToBiz){
+  srvVendorToBiz = function(v){
+    var b = __w11orig_srvVendorToBiz(v);
+    try{ if(b && v) W11_SUB_FIELDS.forEach(function(k){ if(v[k] !== undefined) b[k] = v[k]; }); }catch(e){}
+    return b;
+  };
+}
+var __w11orig_srvVendorToJoinReq = (typeof srvVendorToJoinReq === 'function') ? srvVendorToJoinReq : null;
+if(__w11orig_srvVendorToJoinReq){
+  srvVendorToJoinReq = function(v){
+    var r = __w11orig_srvVendorToJoinReq(v);
+    try{
+      if(r && v){
+        W11_SUB_FIELDS.forEach(function(k){ if(v[k] !== undefined) r[k] = v[k]; });
+        if(v.subscriptionAmount !== undefined && v.subscriptionAmount !== null) r.subAmount = parseFloat(v.subscriptionAmount) || 0;
+      }
+    }catch(e){}
+    return r;
+  };
+}
+function w11StandingLine(o){
+  if(!o) return '';
+  var has = false;
+  W11_SUB_FIELDS.forEach(function(k){ if(o[k] !== undefined && o[k] !== null && o[k] !== '') has = true; });
+  if(!has) return '';
+  var parts = [];
+  if(o.subscriptionStanding) parts.push('حالة الاشتراك: ' + w4SubStatusAr(o.subscriptionStanding));
+  if(o.subscriptionStartsAt) parts.push('بداية الاشتراك: ' + w4ShortDate(o.subscriptionStartsAt));
+  var pl = w11PatternLabel(o.subscriptionPattern);
+  if(pl) parts.push('النمط: ' + pl);
+  if(o.subscriptionTotalPaid !== undefined && o.subscriptionTotalPaid !== null && o.subscriptionTotalPaid !== '') parts.push('المدفوع طوال الاشتراك: ' + egp(Number(o.subscriptionTotalPaid) || 0));
+  var om = Number(o.subscriptionOwedMonths || 0), oa = Number(o.subscriptionOwedAmount || 0);
+  if(om > 0 || oa > 0) parts.push('مستحق: ' + (om > 0 ? om + ' شهر' : '') + (oa > 0 ? (om > 0 ? ' — ' : '') + egp(oa) : ''));
+  if(!parts.length) return '';
+  return '<br /><span class="small muted">اشتراك الخادم — ' + parts.join(' — ') + '</span>';
+}
+function w11SyncVendorSubs(){
+  try{
+    if(!(typeof w4IsOwner === 'function' && w4IsOwner())) return Promise.resolve();
+    if(Date.now() - W11.lastSubSync < 15000) return Promise.resolve();
+    W11.lastSubSync = Date.now();
+    return apiGet('/vendors?withSubs=1').then(function(list){
+      var changed = false;
+      (Array.isArray(list) ? list : []).forEach(function(v){
+        try{
+          var before = bizOf(v.id);
+          var had = before && W11_SUB_FIELDS.some(function(k){ return before[k] !== undefined; });
+          upsertBizFromServer(v);
+          var after = bizOf(v.id);
+          var hasNow = after && W11_SUB_FIELDS.some(function(k){ return after[k] !== undefined; });
+          if(hasNow && !had) changed = true;
+        }catch(e){}
+      });
+      try{
+        if(changed && ['merchants', 'subs', 'joinreq'].indexOf(adminTab) > -1 && !(typeof userIsInteracting === 'function' && userIsInteracting())) render();
+      }catch(e){}
+    }).catch(function(){});
+  }catch(e){ return Promise.resolve(); }
+}
+/* سطر الاشتراك الخادمي داخل صفوف إدارة الاشتراكات */
+var __w11orig_w4SubRow = (typeof w4SubRow === 'function') ? w4SubRow : null;
+if(__w11orig_w4SubRow){
+  w4SubRow = function(b){
+    var h = __w11orig_w4SubRow(b);
+    try{
+      var line = w11StandingLine(b);
+      if(line){
+        var idx = h.indexOf('<div class="row-actions">');
+        if(idx > -1){
+          var close = h.lastIndexOf('</div>', idx);
+          if(close > -1) h = h.slice(0, close) + line + h.slice(close);
+        }
+      }
+    }catch(e){}
+    return h;
+  };
+}
+var __w11orig_adminSubs = (typeof adminSubs === 'function') ? adminSubs : null;
+if(__w11orig_adminSubs){
+  adminSubs = function(){
+    w11SyncVendorSubs();
+    return __w11orig_adminSubs();
+  };
+}
+/* إدارة الأنشطة: سطر الاشتراك من حقول الخادم بدل قيمة شريحة الفئة المحلية */
+var __w11orig_adminMerchants = (typeof adminMerchants === 'function') ? adminMerchants : null;
+if(__w11orig_adminMerchants){
+  adminMerchants = function(){
+    w11SyncVendorSubs();
+    var h = __w11orig_adminMerchants();
+    try{
+      (S.businesses || []).forEach(function(b){
+        var line = w11StandingLine(b);
+        if(!line) return;
+        var idx = h.indexOf("toggleMerchant('" + b.id + "'");
+        if(idx < 0) return;
+        var close = h.lastIndexOf('</div>', idx);
+        if(close < 0) return;
+        h = h.slice(0, close) + line + h.slice(close);
+      });
+    }catch(e){}
+    return h;
+  };
+}
+
+/* ---------- G1: تنبيه المستحقات من نقطة الخادم الجديدة ---------- */
+function w11LoadDues(){
+  if(W11.duesLoading) return;
+  W11.duesLoading = true;
+  apiGet('/subscriptions/admin/dues').then(function(d){
+    W11.duesLoading = false;
+    W11.dues = d || null;
+    try{
+      if(typeof adminTab !== 'undefined' && adminTab === 'dash' && !(typeof userIsInteracting === 'function' && userIsInteracting())) render();
+    }catch(e){}
+  }).catch(function(){ W11.duesLoading = false; });
+}
+var __w11orig_adminDash = (typeof adminDash === 'function') ? adminDash : null;
+if(__w11orig_adminDash){
+  adminDash = function(){
+    var h = __w11orig_adminDash();
+    try{
+      if(typeof w4IsOwner === 'function' && w4IsOwner()){
+        if(!W11.dues && !W11.duesLoading) w11LoadDues();
+        var d = W11.dues;
+        if(d){
+          var owed = Number(d.totalOwed || 0);
+          var redRe = /<div class="notice notice-red"[^>]*>[\s\S]*?تنبيه مستحقات[\s\S]*?<\/div>/;
+          var greenRe = /<div class="notice notice-green">[\s\S]*?مسددون[\s\S]*?<\/div>/;
+          if(d.allSettled){
+            var green = '<div class="notice notice-green">' + icon('check') + '<span><b>المستحقات:</b> الجميع مسددون — لا توجد مبالغ اشتراك مستحقة غير مسددة حسب الخادم' + (d.totalPaidLifetime != null ? ' (إجمالي المدفوع طوال الاشتراك: <b>' + egp(Number(d.totalPaidLifetime) || 0) + '</b>)' : '') + '.</span></div>';
+            if(redRe.test(h)) h = h.replace(redRe, green);
+            else if(!greenRe.test(h)) h = green + h;
+          } else if(owed > 0){
+            var alert = '<div class="notice notice-red" style="margin-bottom:12px">' + icon('bell') + '<span><b>تنبيه مستحقات:</b> يوجد مبلغ مستحق غير مسدد على أصحاب الأنشطة بقيمة <b>' + egp(owed) + '</b>' + (d.overdueCount ? ' — عدد الأنشطة المتأخرة: <b>' + fmt(Number(d.overdueCount) || 0) + '</b>' : '') + ' حسب الخادم — راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.</span></div>';
+            if(greenRe.test(h)) h = h.replace(greenRe, alert);
+            else if(redRe.test(h)) h = h.replace(redRe, alert);
+            else h = alert + h;
+          }
+        }
+      }
+    }catch(e){}
+    return h;
+  };
+}
+
+/* ---------- G7: قائمة الانضمام الموحّدة من GET /join-requests ---------- */
+var __w11orig_refreshJR = (typeof refreshServerJoinRequests === 'function') ? refreshServerJoinRequests : null;
+if(__w11orig_refreshJR){
+  refreshServerJoinRequests = function(rerender){
+    var base = __w11orig_refreshJR(false);
+    return Promise.resolve(base).then(function(){
+      if(!((typeof w4IsOwner === 'function' && w4IsOwner()) && S.account && S.account.customerId)){
+        if(rerender) render();
+        return;
+      }
+      return apiGet('/join-requests').then(function(res){
+        try{
+          if(res){
+            if(res.pendingVendorCount != null || res.pendingCourierCount != null){
+              W11.joinCounts = {
+                vendor: (res.pendingVendorCount != null ? Number(res.pendingVendorCount) : null),
+                courier: (res.pendingCourierCount != null ? Number(res.pendingCourierCount) : null)
+              };
+            }
+            var reqs = Array.isArray(res.requests) ? res.requests : [];
+            var deliver = [];
+            reqs.forEach(function(r){
+              var t = String(r.type || r.kind || '').toLowerCase();
+              var isDeliver = t.indexOf('deliver') > -1 || t.indexOf('courier') > -1 || t === 'delivery';
+              var isSell = t.indexOf('sell') > -1 || t.indexOf('vendor') > -1;
+              if(isSell || (!isDeliver && (r.vendorId || r.subscriptionAmount !== undefined))){
+                var vid = r.vendorId || r.id;
+                joinStore().forEach(function(j){
+                  if(j.id === vid){
+                    if(r.subscriptionAmount !== undefined && r.subscriptionAmount !== null) j.subAmount = parseFloat(r.subscriptionAmount) || 0;
+                    W11_SUB_FIELDS.forEach(function(k){ if(r[k] !== undefined) j[k] = r[k]; });
+                  }
+                });
+              } else if(isDeliver){
+                deliver.push({
+                  id: 'cjr-' + (r.id || r.courierId || ''), serverJoinReq: true, joinReqId: r.id || '', courierId: r.courierId || '',
+                  userId: r.userId || r.customerId || '', name: r.name || r.userName || r.fullName || '', phone: r.phone || '',
+                  type: 'deliver', detail: r.note || r.detail || '', company: r.company || '', affiliationLabel: r.affiliationLabel || '',
+                  gpsAcknowledged: !!r.gpsAcknowledged, status: r.status || 'pending',
+                  time: r.createdAt ? String(r.createdAt).slice(0, 10) : ''
+                });
+              }
+            });
+            S.joinRequests = joinStore().filter(function(x){ return !x.serverJoinReq; }).concat(deliver);
+          }
+        }catch(e){}
+        if(rerender) render();
+      }).catch(function(){ if(rerender) render(); });
+    });
+  };
+}
+var __w11orig_adminJoinRequests = (typeof adminJoinRequests === 'function') ? adminJoinRequests : null;
+if(__w11orig_adminJoinRequests){
+  adminJoinRequests = function(){
+    if(typeof w4IsOwner === 'function' && w4IsOwner() && Date.now() - W11.lastJoinFetch > 12000){
+      W11.lastJoinFetch = Date.now();
+      try{ refreshServerJoinRequests(false); }catch(e){}
+    }
+    w11SyncVendorSubs();
+    var h = __w11orig_adminJoinRequests();
+    try{
+      if(W11.joinCounts && (W11.joinCounts.vendor != null || W11.joinCounts.courier != null)){
+        var parts = [];
+        if(W11.joinCounts.vendor != null) parts.push('<b>' + fmt(W11.joinCounts.vendor) + '</b> طلب بيع معلّق');
+        if(W11.joinCounts.courier != null) parts.push('<b>' + fmt(W11.joinCounts.courier) + '</b> طلب توصيل معلّق');
+        var note = '<div class="notice notice-gold" style="margin-bottom:12px">' + icon('info') + '<span>الأعداد المعلّقة من الخادم الآن: ' + parts.join(' — ') + '.</span></div>';
+        var pEnd = h.indexOf('</p>');
+        if(pEnd > -1) h = h.slice(0, pEnd + 4) + note + h.slice(pEnd + 4);
+      }
+      /* طلبات التوصيل الخادمية: سطر الانتماء وإقرار الموقع داخل بطاقتها */
+      joinStore().forEach(function(r){
+        var idx = -1;
+        if(r.type === 'sell'){
+          var src = r;
+          if(!r.subscriptionStanding){ var b = null; try{ b = bizOf(r.id); }catch(e){} if(b) src = b; }
+          var line = w11StandingLine(src);
+          if(!line) return;
+          idx = h.indexOf("approveJoinRequest('" + r.id + "')");
+          if(idx < 0) idx = h.indexOf('jr-sub-' + r.id);
+          if(idx < 0) return;
+          var ra = h.lastIndexOf('<div class="row-actions">', idx);
+          if(ra < 0) return;
+          var closeS = h.lastIndexOf('</div>', ra);
+          if(closeS < 0) return;
+          h = h.slice(0, closeS) + line + h.slice(closeS);
+        } else if(r.serverJoinReq){
+          var dline = '<br /><span class="small muted">الانتماء: ' + esc(r.affiliationLabel || (r.company ? ('شركة ' + r.company) : 'حر')) + ' — إقرار الموقع (GPS): ' + (r.gpsAcknowledged ? 'مؤكَّد' : 'غير مؤكَّد') + '</span>';
+          idx = h.indexOf("approveJoinRequest('" + r.id + "')");
+          if(idx < 0) return;
+          var ra2 = h.lastIndexOf('<div class="row-actions">', idx);
+          if(ra2 < 0) return;
+          var closeD = h.lastIndexOf('</div>', ra2);
+          if(closeD < 0) return;
+          h = h.slice(0, closeD) + dline + h.slice(closeD);
+        }
+      });
+    }catch(e){}
+    return h;
+  };
+}
+/* اعتماد/رفض طلب توصيل خادمي من قائمة الانضمام = اعتماد التسجيل نفسه */
+var __w11orig_approveJoin = (typeof approveJoinRequest === 'function') ? approveJoinRequest : null;
+if(__w11orig_approveJoin){
+  approveJoinRequest = function(id){
+    var r = null;
+    joinStore().forEach(function(x){ if(x.id === id) r = x; });
+    if(r && r.serverJoinReq && r.type === 'deliver'){
+      if(guardOwnerOnly('اعتماد طلبات الانضمام')) return;
+      var target = r.courierId || r.joinReqId;
+      if(target && typeof w3ApproveCourier === 'function'){
+        r.status = 'approved';
+        w3ApproveCourier(target);
+        setTimeout(function(){ try{ refreshServerJoinRequests(false); }catch(e){} }, 900);
+        return;
+      }
+      toast('طلب التوصيل هذا يُعتمد من قسم «التوصيل» بعد اكتمال تسجيله.', true);
+      return;
+    }
+    return __w11orig_approveJoin(id);
+  };
+}
+var __w11orig_rejectJoin = (typeof rejectJoinRequest === 'function') ? rejectJoinRequest : null;
+if(__w11orig_rejectJoin){
+  rejectJoinRequest = function(id){
+    var r = null;
+    joinStore().forEach(function(x){ if(x.id === id) r = x; });
+    if(r && r.serverJoinReq && r.type === 'deliver'){
+      if(guardOwnerOnly('اعتماد طلبات الانضمام')) return;
+      var target = r.courierId || r.joinReqId;
+      if(target && typeof w3RejectCourier === 'function'){
+        r.status = 'rejected';
+        w3RejectCourier(target);
+        setTimeout(function(){ try{ refreshServerJoinRequests(false); }catch(e){} }, 900);
+        return;
+      }
+      toast('طلب التوصيل هذا يُرفض من قسم «التوصيل».', true);
+      return;
+    }
+    return __w11orig_rejectJoin(id);
+  };
+}
+
+/* ---------- G7: إرسال طلب التوصيل إلى الخادم مع إقرار الموقع ---------- */
+var __w11orig_submitJoin = (typeof submitJoinRequest === 'function') ? submitJoinRequest : null;
+if(__w11orig_submitJoin){
+  submitJoinRequest = function(type){
+    if(type !== 'deliver') return __w11orig_submitJoin(type);
+    var cu = (typeof currentCustomer === 'function') ? currentCustomer() : null;
+    if(!cu){ toast('تعذّر العثور على حسابك.', true); return; }
+    if(!(S.account && S.account.customerId)){ toast('سجّل الدخول أولًا لإرسال طلب الانضمام.', true); return; }
+    var dup = myJoinRequests().filter(function(r){ return r.type === 'deliver' && r.status === 'pending'; })[0];
+    if(dup){ toast('لديك طلب توصيل قيد مراجعة مالك المنصة بالفعل.', true); return; }
+    var ta = document.getElementById('jrd-detail');
+    W11.deliverDetail = ta ? ta.value.trim() : '';
+    var zones = (S.zones || []).map(function(z){ return '<option value="' + esc(z.id) + '">' + esc(z.name) + '</option>'; }).join('');
+    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب الانضمام لتوصيل الطلبات</h3>'
+      + '<div class="notice notice-red">' + icon('pin') + '<span><b>لازم الموقع (GPS) يفضل شغّال معاك طول الوقت وانت شغّال توصيل</b> — عشان لما حد يطلب أونلاين، صاحب النشاط يقدر يشوف مين أقرب واحد ليه ويبعت له الطلب. لو الموقع مقفول مش هتظهر في قائمة الأقرب ومش هتوصلك طلبات. إرسال هذا الطلب يتطلب تفعيل إذن الموقع من المتصفح — إن رفضت الإذن لن يُرسَل الطلب.</span></div>'
+      + '<div class="form-grid" style="margin-top:12px">'
+      + '<div class="field"><label for="w11-jr-vehicle">وسيلة التوصيل</label><select id="w11-jr-vehicle"><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>سيرًا على الأقدام</option></select></div>'
+      + '<div class="field"><label for="w11-jr-zone">منطقة التغطية</label><select id="w11-jr-zone">' + zones + '</select></div>'
+      + '<div class="field"><label for="w11-jr-license">رقم الرخصة / البطاقة (اختياري)</label><input id="w11-jr-license" dir="ltr" /></div>'
+      + '<div class="field"><label for="w11-jr-company">شركة التوصيل التابع لها (اختياري — اتركه فارغًا إن كنت تعمل حرًا)</label><input id="w11-jr-company" /></div>'
+      + '</div>'
+      + '<div id="w11-jr-err"></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w11SubmitDeliverJoin()">أوافق — الموقع يفضل شغّال معايا، أرسل الطلب لمالك المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  };
+}
+function w11SubmitDeliverJoin(){
+  var v = function(id){ var elx = document.getElementById(id); return elx ? elx.value.trim() : ''; };
+  var vehicleEl = document.getElementById('w11-jr-vehicle');
+  var zoneEl = document.getElementById('w11-jr-zone');
+  var vehicle = vehicleEl ? vehicleEl.value : '';
+  var zoneId = zoneEl ? zoneEl.value : '';
+  var license = v('w11-jr-license'), company = v('w11-jr-company');
+  var errBox = document.getElementById('w11-jr-err');
+  if(typeof w3GeoRequest !== 'function'){
+    if(errBox) errBox.innerHTML = '<div class="notice notice-red" style="margin-top:10px">' + icon('pin') + '<span>تعذّر التحقق من إذن الموقع في هذا المتصفح — جرّب من متصفح يدعم تحديد الموقع.</span></div>';
+    return;
+  }
+  w3GeoRequest().then(function(ok){
+    if(!ok){
+      var msg = 'لم يُرسَل الطلب: إذن الموقع (GPS) مرفوض أو غير مفعّل. فعّل إذن الموقع من إعدادات المتصفح ثم أعد المحاولة — بدون الموقع لا يمكن إرسال طلب التوصيل، لأن صاحب النشاط يحتاج أن يرى مكانك ليبعت لك أقرب الطلبات.';
+      if(errBox) errBox.innerHTML = '<div class="notice notice-red" style="margin-top:10px">' + icon('pin') + '<span>' + msg + '</span></div>';
+      toast(msg, true);
+      return;
+    }
+    var body = {gpsAcknowledged: true};
+    if(vehicle) body.vehicleType = (typeof W3_VEHICLE !== 'undefined' && W3_VEHICLE[vehicle]) || vehicle;
+    if(zoneId) body.coverageAreas = [zoneName(zoneId)];
+    if(license) body.licenseNo = license;
+    if(company) body.company = company;
+    if(W11.deliverDetail) body.detail = W11.deliverDetail;
+    apiPost('/couriers/join-request', body).then(function(){
+      var cu = currentCustomer();
+      closeModal();
+      if(cu){
+        joinStore().unshift({id: 'jr' + Date.now(), userId: cu.id, name: cu.name, phone: cu.phone || '', type: 'deliver', detail: W11.deliverDetail, status: 'pending', time: nowStr(), serverJoinSent: true});
+        addLog('أرسل «' + cu.name + '» طلب انضمام (توصيل طلبات) إلى الخادم — بانتظار قرار مالك المنصة اليدوي.');
+        ownerInbox('«' + cu.name + '» بعت لك طلب توصيل طلبات — محتاج قرارك: الاعتماد من قسم «التوصيل» أو من «طلبات الانضمام».', 'joinreq', 'مراجعة طلب التوصيل واعتماده');
+      }
+      try{ saveState(); }catch(e){}
+      render();
+      toast('تم إرسال طلبك إلى مالك المنصة — المراجعة والقرار يدويًا، وستظهر لك مهام التوصيل بعد الاعتماد. وخليك فاكر: الموقع شغّال على طول.');
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال الطلب — حاول مرة أخرى.'), true); });
+  });
+}
+try{ window.w11SubmitDeliverJoin = w11SubmitDeliverJoin; }catch(e){}
+
+/* ---------- G7: قسم التوصيل يعرض المعلّقين من نقطة الحالة ---------- */
+var __w11orig_refreshCouriers = (typeof w3RefreshCouriers === 'function') ? w3RefreshCouriers : null;
+if(__w11orig_refreshCouriers){
+  w3RefreshCouriers = function(){
+    var p = __w11orig_refreshCouriers();
+    return Promise.resolve(p).then(function(){
+      return apiGet('/couriers?status=pending_approval').then(function(l){
+        var arr = Array.isArray(l) ? l : ((l && (l.couriers || l.items || l.data)) || []);
+        var byId = {};
+        (W3.srvCouriers || []).forEach(function(c){ if(c && c.id) byId[c.id] = c; });
+        arr.forEach(function(c){ if(c && c.id) byId[c.id] = c; });
+        W3.srvCouriers = Object.keys(byId).map(function(k){ return byId[k]; });
+        W3.lastCourierSync = Date.now();
+      }).catch(function(){});
+    });
+  };
+}
+
+/* ---------- G2: حذف التذاكر نهائيًا (للمالك فقط) ---------- */
+var __w11orig_adminComplaints = (typeof adminComplaints === 'function') ? adminComplaints : null;
+if(__w11orig_adminComplaints){
+  adminComplaints = function(){
+    var h = __w11orig_adminComplaints();
+    try{
+      if(typeof w4IsOwner === 'function' && w4IsOwner() && typeof S !== 'undefined' && Array.isArray(S.complaints)){
+        S.complaints.forEach(function(c){
+          var marker = 'data-w4-ticket="' + c.id + '"';
+          var i = h.indexOf(marker);
+          if(i < 0) return;
+          var end = h.indexOf('</section>', i);
+          if(end < 0) return;
+          var close = h.lastIndexOf('</div>', end);
+          if(close < 0) return;
+          var btn = '<button class="btn btn-danger btn-sm" onclick="w11AskDeleteTicket(\'' + c.id + '\')">حذف نهائيًا</button>';
+          h = h.slice(0, close) + btn + h.slice(close);
+        });
+      }
+    }catch(e){}
+    return h;
+  };
+}
+function w11AskDeleteTicket(id){
+  if(!(typeof w4IsOwner === 'function' && w4IsOwner())){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var c = null;
+  (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  w6ConfirmDo('حذف التذكرة نهائيًا', 'سيُحذف تذكرة الدعم' + (c ? ' «<b>' + esc(c.subject || '') + '</b>» (' + esc(c.no || '') + ')' : '') + ' نهائيًا من المنصة بكل ردودها وملاحظاتها. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
+    apiDelete('/tickets/' + id).then(function(){
+      S.complaints = (S.complaints || []).filter(function(x){ return x.id !== id; });
+      try{ if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.tickets)) W4.tickets = W4.tickets.filter(function(t){ return t.id !== id; }); }catch(e){}
+      try{ saveState(); }catch(e){}
+      try{
+        var node = document.querySelector('[data-w4-ticket="' + id + '"]');
+        if(node && node.parentNode) node.parentNode.removeChild(node);
+      }catch(e){}
+      toast('تم حذف التذكرة نهائيًا.');
+      render();
+    }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); else toast('تعذّر حذف التذكرة — حاول مرة أخرى.', true); });
+  });
+}
+try{ window.w11AskDeleteTicket = w11AskDeleteTicket; }catch(e){}
+
+/* ---------- G10: إيراد الإعلانات — احتياطي بحالات الخادم ---------- */
+var __w11orig_adRevenue = (typeof adRevenue === 'function') ? adRevenue : null;
+if(__w11orig_adRevenue){
+  adRevenue = function(){
+    try{
+      var list = (typeof S !== 'undefined' && Array.isArray(S.adCampaignsAdmin) && S.adCampaignsAdmin.length) ? S.adCampaignsAdmin : ((typeof S !== 'undefined' && S.adCampaigns) || []);
+      var sum = 0;
+      list.forEach(function(a){
+        /* حالات الخادم: approved (وتُقابل active محليًا) أو stopped — قيد المراجعة والمرفوضة = صفر */
+        if(a && (a.status === 'approved' || a.status === 'active' || a.status === 'stopped')) sum += Number(a.price || a.paidAmount || 0) || 0;
+      });
+      return sum;
+    }catch(e){}
+    return __w11orig_adRevenue();
+  };
+}
+var __w11orig_adminAds = (typeof adminAds === 'function') ? adminAds : null;
+if(__w11orig_adminAds){
+  adminAds = function(){
+    var h = __w11orig_adminAds();
+    try{
+      var rep = (typeof W4 !== 'undefined' && W4) ? W4.adReport : null;
+      if(rep && (rep.revenuePaidTotal != null || rep.paidCampaigns != null)){
+        var extra = '<div class="grid stat-grid" style="margin-bottom:14px">'
+          + (rep.revenuePaidTotal != null ? statCard('wallet', 'إجمالي إيراد الإعلانات المدفوع', egp(Number(rep.revenuePaidTotal) || 0), 'مجموع المدفوع فعليًا عن الحملات — من تقرير الخادم') : '')
+          + (rep.paidCampaigns != null ? statCard('tag', 'الحملات المدفوعة', fmt(Number(rep.paidCampaigns) || 0), 'عدد الحملات المدفوعة — من تقرير الخادم') : '')
+          + '</div>';
+        var marker = '<section class="card form-card" style="max-width:760px">';
+        if(h.indexOf(marker) > -1) h = h.replace(marker, extra + marker);
+        else h = extra + h;
+      }
+    }catch(e){}
+    return h;
+  };
+}
+
+</script>
 </body>
 </html>
 </body>
