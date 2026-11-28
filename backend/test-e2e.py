@@ -469,7 +469,23 @@ check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") 
 # Phase 2 backend: approval promotes owner customer -> vendor; phone; ownerId filter; product delete
 s, me2 = call("GET", "/auth/me", customer)
 check("approval promotes join owner to vendor role", s == 200 and me2.get("role") == "vendor", me2)
-check("audit has user promotion row", s == 200 and any(a.get("action") == "user.promoted_to_vendor" for a in audit), len(audit))
+# NOTE (2026-11-28): the reused `customer` was promoted to vendor in an
+# earlier run, so his 'user.promoted_to_vendor' row has slid out of the
+# 200-row audit window (the endpoint returns only the latest 200) — the
+# promotion itself is proven by the role check above. Probe the promotion
+# audit with a fresh user created in this run instead.
+PROMO_MAIL = f"promo{int(time.time())}@example.com"
+s, preg = call("POST", "/auth/register-email", body={"fullName": "مستخدم ترقية", "email": PROMO_MAIL, "password": "secret123"})
+check("promotion probe: fresh user registered", s in (200, 201) and preg.get("code"), preg)
+s, pver = call("POST", "/auth/verify-email", body={"email": PROMO_MAIL, "code": preg["code"]})
+check("promotion probe: fresh user verified", s in (200, 201) and pver.get("token"), pver)
+promo_token = pver["token"]
+s, pv = call("POST", "/vendors", promo_token, {"nameAr": "نشاط ترقية — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("promotion probe: vendor request created", s in (200, 201) and pv.get("id"), pv)
+s, b = call("PATCH", f"/vendors/{pv['id']}/status", admin, {"status": "approved"})
+check("promotion probe: vendor approved", s == 200 and b.get("status") == "approved", b)
+s, audit2 = call("GET", "/admin/audit-log", admin)
+check("audit has user promotion row", s == 200 and any(a.get("action") == "user.promoted_to_vendor" and (a.get("details") or {}).get("vendorId") == pv["id"] for a in audit2), len(audit2))
 s, b = call("POST", "/vendors", customer, {"nameAr": "نشاط برقم خاطئ", "categoryId": cats[1]["id"], "phone": "12345"})
 check("vendor join with bad phone rejected", s == 400, b)
 s, jv2 = call("POST", "/vendors", customer, {"nameAr": "مخبز اختبار الهاتف", "categoryId": cats[1]["id"], "city": "ديرب نجم", "phone": "01012345678"})
@@ -732,6 +748,44 @@ s, b = call("DELETE", f"/couriers/{sc_id}", admin)
 check("R11 owner hard-deletes courier", s == 200 and b.get("deleted") is True, b)
 s, team = call("GET", "/couriers", admin)
 check("R11 deleted courier is gone from team list", s == 200 and not any(c["id"] == sc_id for c in team), f"count={len(team)}")
+
+# R18 — subscribers ledger + endpoint (precise assertions use a FRESH
+# scratch vendor: the reused `rest` vendor carries ledger/backfill
+# payments from earlier runs, so only >= holds for it)
+s, sv = call("POST", "/vendors", admin, {"nameAr": "نشاط مشتركين — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("R18 scratch vendor created", s in (200, 201) and sv.get("id"), sv)
+sv_id = sv["id"]
+s, b = call("PATCH", f"/vendors/{sv_id}/status", admin, {"status": "approved"})
+check("R18 scratch vendor approved", s == 200 and b.get("status") == "approved", b.get("status"))
+s, terms = call("PATCH", f"/vendors/{sv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
+check("R18 scratch vendor terms set", s == 200 and terms.get("subscription", {}).get("status") == "active", terms)
+s, vsub = call("GET", f"/subscriptions/vendor/{sv_id}", admin)
+sub_id = vsub.get("id") if s == 200 else None
+amt = float(vsub.get("amountMonthly") or 0) if s == 200 else 0
+check("R18 scratch subscription amount is 500", s == 200 and abs(amt - 500) < 0.01, vsub)
+s, b = call("POST", f"/subscriptions/{sub_id}/mark-cash-paid", admin, {})
+check("R18 mark-cash-paid records a ledger payment", s in (200, 201), b)
+s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
+mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
+check("R18 subscribers endpoint lists the vendor", s == 200 and len(mine) == 1, f"status={s} count={len(mine)}")
+if mine:
+    m = mine[0]
+    check("R18 lifetime total paid == plan amount", abs(m["totalPaidLifetime"] - amt) < 0.01, m)
+    check("R18 pattern is continuous after this month's payment", m["pattern"] == "continuous", m["pattern"])
+    check("R18 nothing owed after payment", m["owedMonths"] == 0 and m["owedAmount"] == 0, m)
+    check("R18 subscriber row carries identity + amounts", all(k in m for k in ("businessName", "ownerName", "amountMonthly", "status", "startsAt", "paidMonths", "paymentsInRange")), list(m.keys()))
+s, b = call("POST", f"/subscriptions/vendor/{sv_id}/commission-cash-paid", admin, {"amount": 100, "method": "cash"})
+check("R18 commission payment recorded", s in (200, 201), b)
+s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
+mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
+check("R18 lifetime commission total == 100", mine and abs(mine[0]["totalCommissionLifetime"] - 100) < 0.01, mine[0] if mine else subs)
+check("R18 totals row is consistent", s == 200 and subs["totals"]["count"] == len(subs["subscribers"]) and subs["totals"]["totalPaidLifetime"] >= amt, subs.get("totals"))
+today = datetime.date.today().isoformat()
+s, subs = call("GET", f"/subscriptions/admin/subscribers?from={today}&to={today}", admin)
+check("R18 date-range totals include today's payment", s == 200 and subs["totals"]["totalPaidInRange"] >= amt, subs.get("totals"))
+s, subs = call("GET", "/subscriptions/admin/subscribers?q=zzz-no-such-name", admin)
+check("R18 search with no match returns empty", s == 200 and subs["totals"]["count"] == 0, subs.get("totals"))
+expect403("R18 plain customer cannot list subscribers", "GET", "/subscriptions/admin/subscribers", mail_token)
 
 # R11 — owner hard-deletes an ad
 s, dad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان حذف — اختبار", "price": 0})

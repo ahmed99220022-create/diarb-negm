@@ -401,6 +401,36 @@ export class Subscription {
   @UpdateDateColumn() updatedAt!: Date;
 }
 
+/** One recorded payment from a vendor to the owner — the subscription /
+ *  commission ledger (fix round 2, 2026-11-28, R18 «المشتركين»).
+ *  Before this table existed, payments were only an audit-log line
+ *  (subscription.cash_paid carried NO amount; commission.cash_paid did)
+ *  and a subscription row kept only its LAST paidAt — so «total paid
+ *  over the lifetime» and «which months were paid» could not be answered
+ *  from the database at all. Every payment is now written here at the
+ *  moment it is recorded (markCashPaid, markCommissionCashPaid), and the
+ *  first read of the subscribers endpoint backfills older payments from
+ *  the audit log + subscription rows (source='backfill', amount = the
+ *  plan price at the time — never invented). */
+@Entity('subscription_payments')
+export class SubscriptionPayment {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar', nullable: true }) subscriptionId?: string | null;
+  /** 'subscription' = monthly subscription fee; 'commission' = commission paid to the owner. */
+  @Column({ type: 'varchar' }) kind!: 'subscription' | 'commission';
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** cash | wallet | instapay | bank_transfer — the four real methods. */
+  @Column({ type: 'varchar', nullable: true }) method?: string | null;
+  @Column({ type: 'timestamp' }) paidAt!: Date;
+  /** Calendar month the subscription payment covers (first/last day). Null for commission. */
+  @Column({ type: 'date', nullable: true }) periodStart?: string | null;
+  @Column({ type: 'date', nullable: true }) periodEnd?: string | null;
+  /** 'live' = recorded at payment time; 'backfill' = reconstructed from audit log / subscription rows. */
+  @Column({ type: 'varchar', default: 'live' }) source!: 'live' | 'backfill';
+  @CreateDateColumn() createdAt!: Date;
+}
+
 @Entity('delivery_fees')
 @Index(['placeName'], { unique: true })
 export class DeliveryFee {
@@ -681,7 +711,7 @@ export class PaymentConfirmation {
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
-  SubscriptionPlan, Subscription, DeliveryFee, Notification, RoleEntity,
+  SubscriptionPlan, Subscription, SubscriptionPayment, DeliveryFee, Notification, RoleEntity,
   AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,

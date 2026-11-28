@@ -2,7 +2,7 @@
 // approval, vendor subscriptions (plans, cash-paid marking, grace extension,
 // suspension), notifications.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body,
+  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
@@ -11,7 +11,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max } from 'class-validator';
 import {
-  Address, Courier, Subscription, SubscriptionPlan, Notification, Vendor,
+  Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
+  Notification, Vendor,
   AuditLog, User, Delivery,
 } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
@@ -57,6 +58,7 @@ export class PeopleService {
     @InjectRepository(Courier) private couriers: Repository<Courier>,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
+    @InjectRepository(SubscriptionPayment) private payments: Repository<SubscriptionPayment>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
@@ -276,6 +278,208 @@ export class PeopleService {
       planName: plan?.nameAr ?? null,
     };
   }
+  // ---- R18 «المشتركين» — subscription / commission payment ledger ----
+  /** Calendar month of a date as 'YYYY-MM'; period bounds of that month. */
+  private monthOf(d: Date) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  }
+  private monthBounds(d: Date) {
+    const y = d.getFullYear(), m = d.getMonth();
+    const first = new Date(y, m, 1).toISOString().slice(0, 10);
+    const last = new Date(y, m + 1, 0).toISOString().slice(0, 10);
+    return { first, last };
+  }
+  /** Write one ledger row. Amounts are never invented: callers pass the
+   *  real amount (plan price for a subscription month, the recorded
+   *  amount for a commission). Rows with amount <= 0 are skipped. */
+  private async recordPayment(p: {
+    vendorId: string; subscriptionId?: string | null; kind: 'subscription' | 'commission';
+    amount: number; method?: string | null; paidAt: Date; source?: 'live' | 'backfill';
+  }) {
+    if (!p.amount || Number(p.amount) <= 0) return null;
+    const b = p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null;
+    return this.payments.save(this.payments.create({
+      vendorId: p.vendorId, subscriptionId: p.subscriptionId ?? null,
+      kind: p.kind, amount: Number(p.amount), method: p.method ?? null,
+      paidAt: p.paidAt,
+      periodStart: b ? b.first : null, periodEnd: b ? b.last : null,
+      source: p.source ?? 'live',
+    }));
+  }
+  /** One-time reconstruction of payments made BEFORE the ledger table
+   *  existed (fix round 2, 2026-11-28). Sources, in order:
+   *  (1) audit-log lines 'subscription.cash_paid' (date + vendor; amount
+   *  = the vendor's plan price — the audit line carried no amount) and
+   *  'commission.cash_paid' (amount + method are in the audit details);
+   *  (2) subscription rows whose paidAt is set (covers seed rows that
+   *  never wrote an audit line). Deduped per vendor + kind + calendar
+   *  day, and guarded by «any backfill row exists» so it runs once. */
+  async backfillSubscriptionPayments() {
+    const already = await this.payments.count({ where: { source: 'backfill' } });
+    if (already > 0) return { backfilled: 0, skipped: true };
+    const seen = new Set<string>();
+    const key = (vendorId: string, kind: string, d: Date) =>
+      vendorId + '|' + kind + '|' + d.toISOString().slice(0, 10);
+    for (const p of await this.payments.find()) seen.add(key(p.vendorId, p.kind, new Date(p.paidAt)));
+    let inserted = 0;
+    const entries = await this.audit.find({
+      where: { action: 'subscription.cash_paid' },
+      order: { createdAt: 'ASC' },
+    });
+    const commEntries = await this.audit.find({
+      where: { action: 'commission.cash_paid' },
+      order: { createdAt: 'ASC' },
+    });
+    for (const e of [...entries, ...commEntries]) {
+      const det: any = (e.details ?? {}) as any;
+      const vendorId = String(det.vendorId ?? e.resourceId ?? '');
+      if (!vendorId) continue;
+      const kind = e.action === 'commission.cash_paid' ? 'commission' : 'subscription';
+      const paidAt = new Date(e.createdAt);
+      if (seen.has(key(vendorId, kind, paidAt))) continue;
+      let amount = 0; let method = 'cash'; let subscriptionId: string | null = null;
+      if (kind === 'commission') {
+        amount = Number(det.amount ?? 0); method = String(det.method ?? 'cash');
+      } else {
+        const sub = await this.vendorSubscription(vendorId);
+        amount = Number(sub?.amountMonthly ?? 0); subscriptionId = sub?.id ?? null;
+      }
+      if (!amount || amount <= 0) continue;
+      await this.recordPayment({ vendorId, subscriptionId, kind: kind as any, amount, method, paidAt, source: 'backfill' });
+      seen.add(key(vendorId, kind, paidAt)); inserted++;
+    }
+    const paidSubs = await this.subs.createQueryBuilder('s')
+      .where('s."paidAt" IS NOT NULL').getMany();
+    for (const s of paidSubs) {
+      const paidAt = new Date(s.paidAt!);
+      if (seen.has(key(s.vendorId, 'subscription', paidAt))) continue;
+      const plan = await this.plans.findOne({ where: { id: s.planId } });
+      const amount = Number(plan?.priceMonthly ?? 0);
+      if (!amount || amount <= 0) continue;
+      await this.recordPayment({ vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription', amount, method: s.paymentMethod ?? 'cash', paidAt, source: 'backfill' });
+      seen.add(key(s.vendorId, 'subscription', paidAt)); inserted++;
+    }
+    return { backfilled: inserted, skipped: false };
+  }
+  /** «المشتركين» (R18): one row per vendor with everything the owner
+   *  needs — identity, current subscription, payment pattern, lifetime
+   *  totals, and what he owes. RULES (documented, no hidden math):
+   *  - pattern is computed from the MONTHS with a subscription payment,
+   *    from the earliest subscription start month through the current
+   *    month: every month paid = «مستمر»; paid months with no gaps but
+   *    the last paid month before the current one = «اشترك ثم توقف»;
+   *    gaps in the middle = «متقطع»; no payment at all = «لم يدفع بعد».
+   *  - owed = unpaid months in that same range × the CURRENT monthly
+   *    amount. Suspension does not cancel the debt (it is the consequence
+   *    of non-payment); only deletion ends it.
+   *  - totalMonthly sums the current amount of subscribers whose
+   *    subscription is active or in grace. totalPaidInRange sums
+   *    subscription payments whose paidAt falls in [from, to] (all time
+   *    when the range is omitted); totalPaidLifetime ignores the range.
+   *  - q matches business name, owner name/email, or category name. */
+  async listSubscribers(opts: { from?: string; to?: string; q?: string }) {
+    await this.backfillSubscriptionPayments();
+    const from = opts.from && !isNaN(Date.parse(opts.from)) ? new Date(opts.from + 'T00:00:00.000Z') : null;
+    const to = opts.to && !isNaN(Date.parse(opts.to)) ? new Date(opts.to + 'T23:59:59.999Z') : null;
+    const q = (opts.q || '').trim().toLowerCase();
+    const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
+    const now = new Date();
+    const curMonth = this.monthOf(now);
+    const rows: any[] = [];
+    for (const v of vendors) {
+      const owner = await this.users.findOne({ where: { id: v.ownerId } });
+      const cat = v.categoryId
+        ? await this.vendors.manager.getRepository('Category' as any).findOne({ where: { id: v.categoryId } }).catch(() => null)
+        : null;
+      const catName = (cat as any)?.nameAr ?? (cat as any)?.name ?? null;
+      const subs = await this.subs.find({ where: { vendorId: v.id }, order: { createdAt: 'ASC' } });
+      const latest = subs.length ? subs[subs.length - 1] : null;
+      const sub = latest ? await this.vendorSubscription(v.id) : null;
+      const amountMonthly = sub ? Number(sub.amountMonthly ?? 0) : null;
+      const allPayments = await this.payments.find({ where: { vendorId: v.id }, order: { paidAt: 'ASC' } });
+      const subPayments = allPayments.filter((p) => p.kind === 'subscription');
+      const commPayments = allPayments.filter((p) => p.kind === 'commission');
+      const paidMonths = [...new Set(subPayments.map((p) => this.monthOf(new Date(p.paidAt))))].sort();
+      // First month of the obligation: earliest subscription start (or first payment month).
+      let firstMonth: string | null = null;
+      if (subs.length && subs[0].startsAt) {
+        const s0: any = subs[0].startsAt;
+        firstMonth = (s0 instanceof Date ? s0.toISOString() : String(s0)).slice(0, 7);
+      }
+      if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth)) firstMonth = paidMonths[0];
+      // Months in [firstMonth .. current] with no subscription payment.
+      let owedMonths = 0;
+      if (firstMonth) {
+        let [y, m] = firstMonth.split('-').map(Number);
+        const [cy, cm] = curMonth.split('-').map(Number);
+        while (y < cy || (y === cy && m <= cm)) {
+          const mm = y + '-' + String(m).padStart(2, '0');
+          if (!paidMonths.includes(mm)) owedMonths++;
+          m++; if (m > 12) { m = 1; y++; }
+        }
+      }
+      let pattern: 'continuous' | 'stopped' | 'intermittent' | 'none';
+      let patternLabel: string;
+      if (!paidMonths.length) { pattern = 'none'; patternLabel = 'لم يدفع أي اشتراك بعد'; }
+      else if (paidMonths[paidMonths.length - 1] === curMonth && owedMonths === 0) { pattern = 'continuous'; patternLabel = 'مستمر'; }
+      else if (owedMonths > 0 && paidMonths[paidMonths.length - 1] !== curMonth && this.monthsHaveGap(paidMonths)) { pattern = 'intermittent'; patternLabel = 'متقطع — شهر وشهر'; }
+      else if (paidMonths[paidMonths.length - 1] !== curMonth) { pattern = 'stopped'; patternLabel = 'اشترك ثم توقف'; }
+      else { pattern = 'intermittent'; patternLabel = 'متقطع — شهر وشهر'; }
+      const inRange = (p: SubscriptionPayment) => {
+        const t = new Date(p.paidAt).getTime();
+        if (from && t < from.getTime()) return false;
+        if (to && t > to.getTime()) return false;
+        return true;
+      };
+      const rangeSub = subPayments.filter(inRange);
+      const rangeComm = commPayments.filter(inRange);
+      const totalPaidLifetime = subPayments.reduce((a, p) => a + Number(p.amount), 0);
+      const totalCommissionLifetime = commPayments.reduce((a, p) => a + Number(p.amount), 0);
+      const row = {
+        vendorId: v.id, businessName: v.nameAr, categoryId: v.categoryId, categoryName: catName,
+        ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
+        vendorStatus: v.status,
+        subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
+        amountMonthly, status: sub?.status ?? null,
+        startsAt: sub?.startsAt ?? null, endsAt: sub?.endsAt ?? null,
+        lastPaidAt: subPayments.length ? subPayments[subPayments.length - 1].paidAt : null,
+        lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
+        pattern, patternLabel, paidMonths,
+        totalPaidLifetime, totalCommissionLifetime,
+        totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
+        totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
+        owedMonths, owedAmount: owedMonths * (amountMonthly ?? 0),
+        paymentsInRange: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
+        commissionInRange: rangeComm.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt })),
+      };
+      if (q) {
+        const hay = [row.businessName, row.ownerName, row.ownerEmail, row.categoryName].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      rows.push(row);
+    }
+    const totals = {
+      count: rows.length,
+      totalMonthly: rows.filter((r) => r.amountMonthly && (r.status === 'active' || r.status === 'grace'))
+        .reduce((a, r) => a + Number(r.amountMonthly), 0),
+      totalPaidInRange: rows.reduce((a, r) => a + r.totalPaidInRange, 0),
+      totalCommissionInRange: rows.reduce((a, r) => a + r.totalCommissionInRange, 0),
+      totalPaidLifetime: rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
+      totalOwed: rows.reduce((a, r) => a + r.owedAmount, 0),
+    };
+    return { subscribers: rows, totals, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
+  }
+  /** True when the paid months contain a gap in the middle (a missed
+   *  month followed later by another paid month). */
+  private monthsHaveGap(paidMonths: string[]) {
+    if (paidMonths.length < 2) return false;
+    const idx = (mm: string) => { const [y, m] = mm.split('-').map(Number); return y * 12 + m; };
+    for (let i = 1; i < paidMonths.length; i++) {
+      if (idx(paidMonths[i]) - idx(paidMonths[i - 1]) > 1) return true;
+    }
+    return false;
+  }
+
   async listDue(days = 7) {
     const until = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
     return this.subs.createQueryBuilder('s')
@@ -308,6 +512,12 @@ export class PeopleService {
     s.status = 'active'; s.paymentMethod = 'cash'; s.paidAt = new Date();
     s.graceUntil = null;
     await this.subs.save(s);
+    // R18: write the payment to the ledger (amount = the plan price).
+    const plan = await this.plans.findOne({ where: { id: s.planId } });
+    await this.recordPayment({
+      vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
+      amount: Number(plan?.priceMonthly ?? 0), method: 'cash', paidAt: new Date(s.paidAt),
+    });
     // Clear the vendor-side suspension too — ordering is gated on
     // vendors.status, so leaving it 'suspended' kept the store blocked.
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
@@ -334,6 +544,11 @@ export class PeopleService {
     const allowed = ['cash', 'wallet', 'instapay', 'bank_transfer'];
     if (!allowed.includes(method)) throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
     const paidAt = new Date();
+    // R18: the commission payment ALSO goes to the ledger (it used to
+    // exist only as an audit line).
+    await this.recordPayment({
+      vendorId, kind: 'commission', amount, method, paidAt,
+    });
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'commission.cash_paid', resourceType: 'vendor',
       resourceId: vendorId, details: {
@@ -500,6 +715,13 @@ export class SubscriptionsController {
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('due/list') due() { return this.svc.listDue(7); }
+  /** R18 «المشتركين»: per-subscriber subscription view + totals.
+   *  Query: ?from=YYYY-MM-DD&to=YYYY-MM-DD&q=text. Owner-only in
+   *  practice (subscriptions.manage); the frontend tab is owner-only. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('admin/subscribers') subscribers(
+    @Query('from') from?: string, @Query('to') to?: string, @Query('q') q?: string,
+  ) { return this.svc.listSubscribers({ from, to, q }); }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post(':id/mark-cash-paid') cashPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.markCashPaid(id, u);
@@ -543,7 +765,8 @@ export class NotificationsController {
 
 @Module({
   imports: [TypeOrmModule.forFeature([
-    Address, Courier, Subscription, SubscriptionPlan, Notification, Vendor, AuditLog, User,
+    Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
+    Notification, Vendor, AuditLog, User,
     Delivery,
   ])],
   providers: [PeopleService],
