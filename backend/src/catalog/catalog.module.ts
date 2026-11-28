@@ -5,7 +5,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ValidationPipe,
+  ConflictException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -54,6 +54,26 @@ export class VendorTermsDto {
   @IsOptional() @IsString() planId?: string;
   @IsOptional() @IsNumber() amountMonthly?: number;
 }
+/** Fix round 5, H6 — one-call join approval (atomic): approve the
+ *  pending vendor AND set its terms in a single owner call, optionally
+ *  re-pointing the business to its true requester (ownerId). The old
+ *  two-step flow (PATCH status, then PATCH terms) let the frontend
+ *  approve the wrong row — or a row whose ownerId was never the
+ *  requester — and left the vendor's home stuck on «قيد مراجعة» with
+ *  the business owned by someone else. */
+export class VendorApproveDto {
+  @IsOptional() @IsString() ownerId?: string;
+  @IsOptional() @IsNumber() amountMonthly?: number;
+  @IsOptional() @IsNumber() commissionPercent?: number;
+  @IsOptional() @IsString() planId?: string;
+}
+/** Fix round 5, H6 — the business activation toggle, persisted.
+ *  The frontend toggle used to flip a LOCAL `active` flag only, so a
+ *  fresh render re-derived it from the server status and the toggle
+ *  "flipped back". There was no server endpoint for it at all. */
+export class VendorActiveDto {
+  @IsBoolean() active!: boolean;
+}
 export class PaymentDetailsDto {
   @IsObject() paymentDetails!: PaymentDetails;
 }
@@ -79,7 +99,21 @@ function publicVendor(v: Vendor) {
  *  plan priceMonthly (what the owner approved, e.g. 500 EGP/mo), plus
  *  commissionPercent (already on the row). No endpoint returns a category
  *  default (e.g. 350) as the vendor's subscription — a vendor with no
- *  subscription yet reports subscriptionAmount: null. */
+ *  subscription yet reports subscriptionAmount: null.
+ *  Fix round 5, H1/H6 — the vendor object is now the ONE truth the
+ *  business-management cards and the vendor's own home can read:
+ *  `active` (true exactly when status === 'approved' — the activation
+ *  toggle reads and persists this, it is not a local flag), `ownerId`
+ *  + `ownerName` (the true owner, from the users table — never a
+ *  locally resolved demo name), and the subscription fields from the
+ *  ledger-derived summary when one was loaded. `subscriptionStatus`
+ *  is the LEDGER-derived standing (paid/owed/grace/suspended/none) —
+ *  it used to be the raw subscription-row status ('active'), which
+ *  the frontend read as «مدفوع» for vendors that never paid a pound;
+ *  the raw row status now lives only in `subscriptionRowStatus`. On
+ *  the light public list (no summary loaded) `subscriptionStatus`
+ *  falls back to the raw row status and MUST NOT be read as "paid" —
+ *  money surfaces must use ?withSubs=1 or the single read. */
 async function enrichVendor(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>,
   v: Vendor, keepPaymentDetails = false,
@@ -88,15 +122,20 @@ async function enrichVendor(
    *  agrees with the subscribers tab; the public list stays light
    *  unless ?withSubs=1 is passed). */
   summary?: any,
+  users?: Repository<User>,
 ) {
   const base = keepPaymentDetails ? { ...v } : publicVendor(v);
   const sub = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
   const plan = sub ? await plans.findOne({ where: { id: sub.planId } }) : null;
+  const owner = users ? await users.findOne({ where: { id: v.ownerId } }) : null;
   return {
     ...base,
+    ownerName: owner?.fullName ?? null,
+    active: v.status === 'approved',
     commissionPercent: Number(v.commissionPercent),
     subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
-    subscriptionStatus: sub?.status ?? null,
+    subscriptionStatus: summary ? (summary.status ?? null) : (sub?.status ?? null),
+    subscriptionRowStatus: sub?.status ?? null,
     subscriptionEndsAt: sub?.endsAt ?? null,
     subscriptionPlanName: plan?.nameAr ?? null,
     // G1 — ledger-derived standing etc. (only when a summary was loaded).
@@ -105,6 +144,7 @@ async function enrichVendor(
       subscriptionStartsAt: summary.startsAt ?? null,
       subscriptionPattern: summary.pattern ?? null,
       subscriptionTotalPaid: summary.totalPaidLifetime ?? 0,
+      subscriptionPaidThisMonth: summary.paidThisMonth ?? 0,
       subscriptionOwedMonths: summary.owedMonths ?? 0,
       subscriptionOwedAmount: summary.owedAmount ?? 0,
     } : {}),
@@ -112,9 +152,9 @@ async function enrichVendor(
 }
 async function enrichVendors(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>, list: Vendor[],
-  summaries?: Record<string, any>,
+  summaries?: Record<string, any>, users?: Repository<User>,
 ) {
-  return Promise.all(list.map((v) => enrichVendor(subs, plans, v, false, summaries?.[v.id])));
+  return Promise.all(list.map((v) => enrichVendor(subs, plans, v, false, summaries?.[v.id], users)));
 }
 
 @Injectable()
@@ -174,7 +214,7 @@ export class CatalogService {
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
     await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد: ${saved.nameAr}`, { vendorId: saved.id, actionKind: 'vendor_approval' });
-    return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(saved.id));
+    return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(saved.id), this.users);
   }
   async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false) {
     const list = await this.vendors.find({
@@ -185,16 +225,16 @@ export class CatalogService {
       },
       order: { createdAt: 'DESC' },
     });
-    return enrichVendors(this.subs, this.plans, list, await this.summariesFor(list.map((v) => v.id), withSubs));
+    return enrichVendors(this.subs, this.plans, list, await this.summariesFor(list.map((v) => v.id), withSubs), this.users);
   }
   async getVendor(id: string, requester?: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Owner + admin see full payment details; everyone else sees method names only.
     if (requester && (requester.id === v.ownerId || requester.role === 'admin')) {
-      return enrichVendor(this.subs, this.plans, v, true, await this.summaryFor(v.id));
+      return enrichVendor(this.subs, this.plans, v, true, await this.summaryFor(v.id), this.users);
     }
-    return enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(v.id));
+    return enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(v.id), this.users);
   }
   /** Raw vendor row (with paymentDetails) for internal use — the
    *  payment-methods endpoint must read the real details: getVendor()
@@ -211,13 +251,55 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
     v.paymentDetails = dto.paymentDetails;
-    return enrichVendor(this.subs, this.plans, await this.vendors.save(v), false, await this.summaryFor(vendorId));
+    return enrichVendor(this.subs, this.plans, await this.vendors.save(v), false, await this.summaryFor(vendorId), this.users);
   }
-  async setVendorStatus(id: string, status: Vendor['status'], adminId?: string) {
+  /** Approve / reject / suspend a vendor (owner-only).
+   *  Fix round 5, H6 — the approval path is where the requester link
+   *  is made or repaired: `ownerId` (optional, only honoured on
+   *  approval) re-points the business to its TRUE requester. The old
+   *  flow trusted the vendor row as-is, so a row created under any
+   *  other account (stale session, demo account, a wrong row approved
+   *  from the list) stayed owned by that account after approval: the
+   *  real requester's home kept showing «قيد مراجعة مالك المنصة»,
+   *  the business card named the wrong owner, and the sponsored-ad
+   *  form refused him («انضم كصاحب نشاط أولًا») because his account
+   *  owned no approved business. Re-pointing also repairs the roles:
+   *  the previous owner is demoted back to customer when this was his
+   *  only business, and the new owner is promoted to vendor.
+   *  Approval always leaves the business ACTIVE (status 'approved'
+   *  ⇔ active: true on every vendor object); the activation toggle
+   *  persists through PATCH /vendors/:id/active (see setVendorActive).
+   *  Returns the enriched vendor (ownerId + ownerName + active). */
+  async setVendorStatus(id: string, status: Vendor['status'], adminId?: string, ownerId?: string) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
+    if (status === 'approved' && ownerId && ownerId !== v.ownerId) {
+      const requester = await this.users.findOne({ where: { id: ownerId } });
+      if (!requester) throw new NotFoundException('Owner user not found');
+      const previousOwnerId = v.ownerId;
+      v.ownerId = ownerId;
+      await this.audit.save(this.audit.create({
+        actorId: adminId ?? undefined, action: 'vendor.owner_repointed', resourceType: 'vendor',
+        resourceId: id, details: { nameAr: v.nameAr, fromOwnerId: previousOwnerId, toOwnerId: ownerId },
+      }));
+      // The previous owner was promoted by this business alone — undo
+      // it once the row is saved (the count below must see the new
+      // ownerId on this vendor, or it would count this row itself).
+      (v as Vendor & { __prevOwnerId?: string }).__prevOwnerId = previousOwnerId;
+    }
     v.status = status;
     const saved = await this.vendors.save(v);
+    if ((v as Vendor & { __prevOwnerId?: string }).__prevOwnerId) {
+      const previousOwnerId = (v as Vendor & { __prevOwnerId?: string }).__prevOwnerId!;
+      const prev = await this.users.findOne({ where: { id: previousOwnerId } });
+      if (prev && prev.role === 'vendor' && !prev.customRoleId) {
+        const remaining = await this.vendors.count({ where: { ownerId: previousOwnerId } });
+        if (remaining === 0) {
+          prev.role = 'customer';
+          await this.users.save(prev);
+        }
+      }
+    }
     // D3: re-approving a suspended vendor also clears the subscription
     // suspension — the store must not stay ordering-blocked through a
     // stale subscription flag (the dedicated endpoint is
@@ -266,7 +348,85 @@ export class CatalogService {
       // the owner's bell only. The read path also strips them for
       // non-owners; this keeps them out of the stored row too.
       { vendorId: id });
-    return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(id));
+    return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(id), this.users);
+  }
+
+  /** H6 — ONE-CALL join approval (owner-only). Approves the pending
+   *  vendor, optionally re-points it to its true requester, and sets
+   *  the subscription + commission terms in the same call — so the
+   *  frontend never has to run the old two-step flow (PATCH status,
+   *  then PATCH terms) and cannot approve a row while losing the
+   *  requester link. After this call, and only after it:
+   *  - vendor.ownerId === the requester's user id (or the ownerId
+   *    passed in, when the row was created under another account),
+   *  - vendor.status === 'approved' and vendor.active === true,
+   *  - the requester's role is 'vendor' (see GET /auth/me — the
+   *    vendor home must read vendorId + role from there, NOT from
+   *    the local join-request mirror, which is what kept showing
+   *    «قيد مراجعة مالك المنصة» after approval),
+   *  - the vendor can create a paid ad (POST /ads with paidAmount)
+   *    because vendorOrAdmin matches on ownerId.
+   *  Response: { vendor (enriched: ownerId, ownerName, active,
+   *  subscriptionAmount, subscriptionStanding, ...), owner: {id,
+   *  fullName, email, phone, role}, subscription, plan, approved: true }.
+   *  404 when the vendor (or a passed ownerId) does not exist; 409
+   *  when the vendor is not pending (already decided). */
+  async approveVendorJoin(id: string, dto: VendorApproveDto, admin: AuthedUser) {
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.status !== 'pending') {
+      throw new ConflictException(`Vendor join request is already ${v.status}`);
+    }
+    const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId);
+    let terms: { subscription: Subscription | null; plan: SubscriptionPlan | null } = { subscription: null, plan: null };
+    if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.planId) {
+      const t = await this.setVendorTerms(id, {
+        commissionPercent: dto.commissionPercent,
+        amountMonthly: dto.amountMonthly,
+        planId: dto.planId,
+      }, admin);
+      terms = { subscription: t.subscription, plan: t.plan };
+    } else {
+      await this.people.ensureTermsForVendor(id);
+      const sub = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'DESC' } });
+      terms = {
+        subscription: sub ?? null,
+        plan: sub ? await this.plans.findOne({ where: { id: sub.planId } }) : null,
+      };
+    }
+    const owner = await this.users.findOne({ where: { id: vendor.ownerId } });
+    return {
+      vendor,
+      owner: owner ? { id: owner.id, fullName: owner.fullName, email: owner.email, phone: owner.phone, role: owner.role } : null,
+      subscription: terms.subscription,
+      plan: terms.plan,
+      approved: true,
+    };
+  }
+
+  /** H6 — the business activation toggle, persisted (owner-only).
+   *  active=true → status 'approved' (and any subscription suspension
+   *  is cleared, so ordering works — the D3 rule); active=false →
+   *  status 'suspended' AND the current subscription row is suspended
+   *  too, so the store stops taking orders consistently. The toggle
+   *  the owner sees in business management must call this endpoint
+   *  and read `active` back from the response (or from a fresh
+   *  GET /vendors/:id) — flipping a local flag is what made it
+   *  "flip back to موقوف" on every fresh render. Returns the enriched
+   *  vendor (active + status + ownerName). */
+  async setVendorActive(id: string, active: boolean, admin: AuthedUser) {
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (active) {
+      return this.setVendorStatus(id, 'approved', admin.id);
+    }
+    await this.setVendorStatus(id, 'suspended', admin.id);
+    const sub = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'DESC' } });
+    if (sub && ['active', 'grace'].includes(sub.status)) {
+      sub.status = 'suspended';
+      await this.subs.save(sub);
+    }
+    return enrichVendor(this.subs, this.plans, (await this.vendors.findOne({ where: { id } }))!, false, await this.summaryFor(id), this.users);
   }
 
   /** Owner sets subscription + commission for a vendor (step 2 of approval).
@@ -338,7 +498,7 @@ export class CatalogService {
       `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
       // F3 — the vendor's own notification carries NO action metadata.
       { vendorId: id });
-    return { vendor: await enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(id)), subscription: sub, plan };
+    return { vendor: await enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(id), this.users), subscription: sub, plan };
   }
 
   /** Owner hard-delete of a business (Ahmed 2026-11-28: the owner can
@@ -495,8 +655,21 @@ export class VendorsController {
     return this.svc.updatePaymentDetails(id, u.id, dto);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
-  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('status') status: Vendor['status']) {
-    return this.svc.setVendorStatus(id, status, u.id);
+  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: { status: Vendor['status']; ownerId?: string }) {
+    return this.svc.setVendorStatus(id, b?.status, u.id, b?.ownerId);
+  }
+  /** H6 — one-call join approval (approve + terms + owner repair). */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
+  @Post(':id/approve') approve(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: VendorApproveDto) {
+    return this.svc.approveVendorJoin(id, dto, u);
+  }
+  /** H6 — persisted activation toggle (active=true → approved). */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
+  @Patch(':id/active') setActive(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: VendorActiveDto) {
+    return this.svc.setVendorActive(id, dto.active, u);
   }
   /** Owner-only: subscription + commission terms (step 2 of join approval). */
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('subscriptions.manage')

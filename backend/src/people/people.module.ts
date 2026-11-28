@@ -482,19 +482,27 @@ export class PeopleService {
     if (!raw) {
       return {
         vendorId, subscription: null, amountMonthly: null, planName: null,
-        standing: 'none', subscriptionStatus: null, startsAt: null, endsAt: null,
+        standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null,
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
-        totalPaidLifetime: 0, totalCommissionLifetime: 0,
+        totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
         owedMonths: 0, owedAmount: 0, lastPaidAt: null, lastPaymentMethod: null,
       };
     }
     const s = await this.subscriptionSummary(v, null, null);
     return {
       ...raw,
-      standing: s.status, subscriptionStatus: raw.status,
+      // Fix round 5, H1 — `status` here is the LEDGER-derived standing
+      // (paid/owed/grace/suspended/none), NOT the raw subscription-row
+      // status: the spread above carries the row's `status: 'active'`
+      // ("terms are active"), and the frontend mapped 'active' → 'paid'
+      // for vendors that never paid. The raw row status survives only
+      // as `subscriptionRowStatus`; `subscriptionStatus` is the standing.
+      status: s.status, standing: s.status, subscriptionStatus: s.status,
+      subscriptionRowStatus: raw.status,
       startsAt: s.startsAt, endsAt: s.endsAt,
       pattern: s.pattern, patternLabel: s.patternLabel, paidMonths: s.paidMonths,
       totalPaidLifetime: s.totalPaidLifetime, totalCommissionLifetime: s.totalCommissionLifetime,
+      paidThisMonth: s.paidThisMonth ?? 0,
       owedMonths: s.owedMonths, owedAmount: s.owedAmount,
       lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
     };
@@ -686,6 +694,13 @@ export class PeopleService {
     const rangeComm = commPayments.filter(inRange);
     const totalPaidLifetime = subPayments.reduce((a, p) => a + Number(p.amount), 0);
     const totalCommissionLifetime = commPayments.reduce((a, p) => a + Number(p.amount), 0);
+    // Fix round 5, H1 — real money received THIS month (ledger rows
+    // whose paidAt falls in the current calendar month). The dashboard
+    // revenue card must read this, not a sum of monthly amounts for
+    // vendors "in paid standing": the old dues figure added the full
+    // amountMonthly for every vendor with a payment this month, which
+    // is the same number only when every payment equals the plan
+    // price — the ledger sum is the truth either way.
     // F2 — startsAt is the FIRST subscription date, never null when a
     // subscription exists: the earliest subscription row's startsAt
     // (terms changes and reactivations must NOT move it — see
@@ -728,12 +743,25 @@ export class PeopleService {
       ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
       vendorStatus: v.status,
       subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
-      amountMonthly, status, subscriptionStatus: sub?.status ?? null,
+      amountMonthly, status,
+      // Fix round 5, H1 — `subscriptionStatus` is the LEDGER-derived
+      // standing, exactly like `status` (they are the same value on
+      // purpose: two names for the one truth, because different
+      // frontend surfaces read different names). It used to be the raw
+      // subscription-row status ('active'), which every surface read
+      // as «paid». The raw row status now lives ONLY in
+      // `subscriptionRowStatus` — it means "terms are active", never
+      // "this vendor paid". A vendor with standing 'none'/'owed' is
+      // therefore never reported as paid by any endpoint.
+      subscriptionStatus: status, subscriptionRowStatus: sub?.status ?? null,
       startsAt, endsAt,
       lastPaidAt: subPayments.length ? subPayments[subPayments.length - 1].paidAt : null,
       lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
       pattern, patternLabel, paidMonths,
       totalPaidLifetime, totalCommissionLifetime,
+      paidThisMonth: subPayments
+        .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
+        .reduce((a, p) => a + Number(p.amount), 0),
       totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
       totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
       owedMonths, owedAmount: owedMonths * (amountMonthly ?? 0),
@@ -766,11 +794,16 @@ export class PeopleService {
     }
     const totals = {
       count: rows.length,
-      totalMonthly: rows.filter((r) => r.amountMonthly && (r.subscriptionStatus === 'active' || r.subscriptionStatus === 'grace'))
+      // Fix round 5, H1 — totalMonthly counts vendors whose TERMS are
+      // live (raw row status active/grace), not vendors in 'paid'
+      // standing: `subscriptionStatus` is now the ledger standing, so
+      // the terms filter must read `subscriptionRowStatus`.
+      totalMonthly: rows.filter((r) => r.amountMonthly && (r.subscriptionRowStatus === 'active' || r.subscriptionRowStatus === 'grace'))
         .reduce((a, r) => a + Number(r.amountMonthly), 0),
       totalPaidInRange: rows.reduce((a, r) => a + r.totalPaidInRange, 0),
       totalCommissionInRange: rows.reduce((a, r) => a + r.totalCommissionInRange, 0),
       totalPaidLifetime: rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
+      totalPaidThisMonth: rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
       totalOwed: rows.reduce((a, r) => a + r.owedAmount, 0),
     };
     return { subscribers: rows, totals, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
@@ -789,9 +822,15 @@ export class PeopleService {
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     const rows: any[] = [];
     for (const v of vendors) rows.push(await this.subscriptionSummary(v, null, null));
-    const now = new Date();
-    const curMonth = this.monthOf(now);
-    const thisMonthPaid = rows.reduce((a, r) => a + (r.paidMonths?.includes(curMonth) ? Number(r.amountMonthly ?? 0) : 0), 0);
+    // Fix round 5, H1 — totalPaidThisMonth is the LEDGER sum of
+    // subscription payments actually received this month (per-row
+    // paidThisMonth), NOT the old estimate (amountMonthly for every
+    // vendor with a payment this month). On live data right now that
+    // is 0: the 13,250 is OWED, not revenue, and the dashboard
+    // revenue card must render `subscriptionRevenueThisMonth` (0)
+    // with the label "paid this month" — it must never render the
+    // owed total as revenue "from vendors in paid standing".
+    const totalPaidThisMonth = rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0);
     const overdue = rows
       .filter((r) => Number(r.owedAmount) > 0 || r.status === 'suspended')
       .map((r) => ({
@@ -805,10 +844,11 @@ export class PeopleService {
       overdueCount: overdue.length,
       overdue,
       noSubscriptionCount: rows.filter((r) => r.status === 'none').length,
-      totalMonthly: rows.filter((r) => r.amountMonthly && (r.subscriptionStatus === 'active' || r.subscriptionStatus === 'grace'))
+      totalMonthly: rows.filter((r) => r.amountMonthly && (r.subscriptionRowStatus === 'active' || r.subscriptionRowStatus === 'grace'))
         .reduce((a, r) => a + Number(r.amountMonthly), 0),
       totalPaidLifetime: rows.reduce((a, r) => a + Number(r.totalPaidLifetime), 0),
-      totalPaidThisMonth: thisMonthPaid,
+      totalPaidThisMonth,
+      subscriptionRevenueThisMonth: totalPaidThisMonth,
       count: rows.length,
       allSettled: overdue.length === 0,
     };
@@ -845,6 +885,12 @@ export class PeopleService {
       const owner = byId.get(v.ownerId);
       out.push({
         kind: 'vendor', id: v.id, refId: v.id,
+        // Fix round 5, H6 — the requester's user id, so the owner
+        // approves with the TRUE owner (POST /vendors/:id/approve
+        // {ownerId}) and the frontend never has to guess it from a
+        // locally resolved name. The missing ownerId here is what let
+        // the approval land on a row whose owner was someone else.
+        ownerId: v.ownerId, userId: v.ownerId,
         name: v.nameAr, businessName: v.nameAr, ownerName: owner?.fullName ?? null,
         phone: v.phone ?? owner?.phone ?? null, email: owner?.email ?? null,
         categoryId: v.categoryId, categoryName: s?.categoryName ?? null,

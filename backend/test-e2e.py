@@ -1240,6 +1240,171 @@ for _vid in (_g4_vid_a, _g4_vid_b, _g4_vid_c, _g4_vid_d, _g4_vid_e):
     s, _b = call("DELETE", f"/vendors/{_vid}", admin)
 check("G1 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
+# ================= FIX ROUND 5 (H6/H1/H9/H7 + G7/F17 re-verify) =================
+def _mk_email_user(prefix, full_name):
+    em = f"{prefix}{int(time.time())}{random.randint(100, 999)}@example.com"
+    s, reg = call("POST", "/auth/register-email", body={"fullName": full_name, "email": em, "password": "secret123"})
+    assert s in (200, 201) and reg.get("code"), f"register {em} -> {s} {reg}"
+    s, ver = call("POST", "/auth/verify-email", body={"email": em, "code": reg["code"]})
+    assert s in (200, 201) and ver.get("token"), f"verify {em} -> {s} {ver}"
+    tok = ver["token"]
+    s, me = call("GET", "/auth/me", tok)
+    assert s == 200 and me.get("id"), me
+    return tok, me["id"], em
+
+# --- H6 (BLOCKING): join approval links the business to the REQUESTER ---
+_h6_tok, _h6_uid, _h6_mail = _mk_email_user("h6vendor", "صاحب نشاط اختبار H6")
+s, _h6v = call("POST", "/vendors", _h6_tok, {"nameAr": "نشاط اختبار H6 — انضمام", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+check("H6 join request created pending, owned by the requester",
+      s in (200, 201) and _h6v.get("status") == "pending" and _h6v.get("ownerId") == _h6_uid, _h6v)
+_h6_vid = _h6v["id"]
+s, _jr = call("GET", "/join-requests", admin)
+_h6jr = next((r for r in (_jr.get("requests") or []) if r.get("id") == _h6_vid), None)
+check("H6 unified join-requests carries the requester's ownerId",
+      s == 200 and _h6jr and _h6jr.get("ownerId") == _h6_uid and _h6jr.get("kind") == "vendor", _h6jr)
+s, _appr = call("POST", f"/vendors/{_h6_vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+check("H6 one-call approval: ownerId==requester, approved, active, terms 500/10%",
+      s in (200, 201) and _appr.get("approved") is True
+      and (_appr.get("vendor") or {}).get("ownerId") == _h6_uid
+      and (_appr.get("vendor") or {}).get("status") == "approved"
+      and (_appr.get("vendor") or {}).get("active") is True
+      and (_appr.get("owner") or {}).get("id") == _h6_uid
+      and float((_appr.get("vendor") or {}).get("subscriptionAmount") or 0) == 500, _appr)
+s, _me6 = call("GET", "/auth/me", _h6_tok)
+check("H6 requester promoted to vendor; /auth/me carries vendorId",
+      s == 200 and _me6.get("role") == "vendor" and _me6.get("vendorId") == _h6_vid, _me6)
+s, _gv = call("GET", f"/vendors/{_h6_vid}", _h6_tok)
+check("H6 vendor read: ownerId + ownerName + active true",
+      s == 200 and _gv.get("ownerId") == _h6_uid and _gv.get("ownerName") == "صاحب نشاط اختبار H6" and _gv.get("active") is True, _gv)
+s, _ad6 = call("POST", "/ads", _h6_tok, {"vendorId": _h6_vid, "package": "monthly", "titleAr": "إعلان اختبار H6 مدفوع", "price": 500, "paidAmount": 500})
+check("H6 approved vendor creates a paid ad with his pre-promotion token (paidAmount 500)",
+      s in (200, 201) and _ad6.get("status") == "pending" and float(_ad6.get("paidAmount") or 0) == 500, _ad6)
+s, _off = call("PATCH", f"/vendors/{_h6_vid}/active", admin, {"active": False})
+check("H6 activation toggle OFF persists (suspended, active false)",
+      s == 200 and _off.get("status") == "suspended" and _off.get("active") is False, _off)
+s, _gv2 = call("GET", f"/vendors/{_h6_vid}")
+check("H6 fresh read still shows the toggle OFF (not flipped back)",
+      s == 200 and _gv2.get("active") is False and _gv2.get("status") == "suspended", _gv2)
+s, _on = call("PATCH", f"/vendors/{_h6_vid}/active", admin, {"active": True})
+check("H6 activation toggle ON persists (approved, active true)",
+      s == 200 and _on.get("status") == "approved" and _on.get("active") is True, _on)
+s, _b = call("POST", f"/vendors/{_h6_vid}/approve", admin, {"amountMonthly": 500})
+check("H6 approving an already-approved vendor is 409", s == 409, _b)
+# Ownership repair: row created under user A, approved onto the true requester B.
+_h6a_tok, _h6a_uid, _ = _mk_email_user("h6owna", "طالب انضمام H6أ")
+_h6b_tok, _h6b_uid, _ = _mk_email_user("h6ownb", "صاحب النشاط الحقيقي H6ب")
+s, _h6rv = call("POST", "/vendors", _h6a_tok, {"nameAr": "نشاط اختبار H6 — إصلاح الملكية", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+_h6r_vid = _h6rv["id"]
+s, _rb = call("PATCH", f"/vendors/{_h6r_vid}/status", admin, {"status": "approved", "ownerId": _h6b_uid})
+check("H6 legacy approve re-points the business to the true requester",
+      s == 200 and _rb.get("ownerId") == _h6b_uid and _rb.get("status") == "approved" and _rb.get("active") is True, _rb)
+s, _me6b = call("GET", "/auth/me", _h6b_tok)
+check("H6 repaired owner is promoted to vendor",
+      s == 200 and _me6b.get("role") == "vendor" and _me6b.get("vendorId") == _h6r_vid, _me6b)
+s, _me6a = call("GET", "/auth/me", _h6a_tok)
+check("H6 previous (wrong) owner stays a plain customer",
+      s == 200 and _me6a.get("role") == "customer", _me6a)
+s, _h6x = call("POST", "/vendors", _h6a_tok, {"nameAr": "نشاط اختبار H6 — مالك مجهول", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _b = call("PATCH", f"/vendors/{_h6x['id']}/status", admin, {"status": "approved", "ownerId": "00000000-0000-0000-0000-000000000000"})
+check("H6 approve with an unknown ownerId is 404 (no silent re-point)", s == 404, _b)
+
+# --- H1: one subscription truth on every surface; owed is not revenue ---
+s, _vsub = call("GET", f"/subscriptions/vendor/{_h6_vid}", admin)
+check("H1 single-vendor view: status is the ledger standing 'owed', not raw 'active'; lifetime paid 0",
+      s == 200 and _vsub.get("status") == "owed" and _vsub.get("standing") == "owed"
+      and _vsub.get("subscriptionStatus") == "owed" and _vsub.get("subscriptionRowStatus") == "active"
+      and float(_vsub.get("amountMonthly") or 0) == 500 and float(_vsub.get("totalPaidLifetime") or 0) == 0, _vsub)
+s, _subs = call("GET", "/subscriptions/admin/subscribers", admin)
+s, _dues = call("GET", "/subscriptions/admin/dues", admin)
+check("H1 dues.totalOwed == subscribers totals.totalOwed (one function)",
+      s == 200 and abs(float(_dues.get("totalOwed") or 0) - float((_subs.get("totals") or {}).get("totalOwed") or 0)) < 0.01,
+      (_dues.get("totalOwed"), (_subs.get("totals") or {}).get("totalOwed")))
+check("H1 dues.totalPaidThisMonth == ledger sum over subscribers (real money, not amounts)",
+      s == 200 and abs(float(_dues.get("totalPaidThisMonth") or 0) - float((_subs.get("totals") or {}).get("totalPaidThisMonth") or 0)) < 0.01
+      and float(_dues.get("subscriptionRevenueThisMonth") or 0) == float(_dues.get("totalPaidThisMonth") or 0), _dues)
+check("H1 no subscriber with standing none/owed is ever reported as paid",
+      s == 200 and all(not (r.get("status") in ("none", "owed") and r.get("subscriptionStatus") == "paid") for r in (_subs.get("subscribers") or []))
+      and all(not (r.get("status") == "paid" and float(r.get("totalPaidLifetime") or 0) == 0 and float(r.get("amountMonthly") or 0) > 0) for r in (_subs.get("subscribers") or [])),
+      len(_subs.get("subscribers") or []))
+s, _vl = call("GET", "/vendors?withSubs=1", admin)
+check("H1 vendor objects agree with subscribers (standing, startsAt, owed, lifetime)",
+      s == 200 and all(v.get("subscriptionStatus") == v.get("subscriptionStanding") for v in _vl if v.get("subscriptionStanding") is not None)
+      and any(v.get("id") == _h6_vid and v.get("subscriptionStanding") == "owed" and float(v.get("subscriptionOwedAmount") or 0) == 500 and v.get("subscriptionStartsAt") for v in _vl),
+      len(_vl))
+
+# --- H9: assign an EXISTING user as employee ---
+_h9_tok, _h9_uid, _h9_mail = _mk_email_user("h9emp", "موظف اختبار H9")
+s, _h9e = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": "01099999999", "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
+check("H9 assign EXISTING user as employee by userId -> row exists, no temp password",
+      s in (200, 201) and (_h9e.get("employee") or {}).get("userId") == _h9_uid and _h9e.get("tempPassword") is None and _h9e.get("existingUser") is True, _h9e)
+s, _b = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": "01099999999", "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
+check("H9 second assign of the same user is 409 with a clear message",
+      s == 409 and "already" in str(_b.get("message", "")).lower(), _b)
+_h9_phone = "0107777" + str(random.randint(1000, 9999))
+s, _h9preg = call("POST", "/auth/register", body={"fullName": "موظف اختبار H9ب", "phone": _h9_phone, "password": "secret123"})
+check("H9 phone-path user registered", s in (200, 201), _h9preg)
+s, _h9plog = call("POST", "/auth/login", body={"phone": _h9_phone, "password": "secret123"})
+_h9p_tok = _h9plog.get("token")
+s, _h9pme = call("GET", "/auth/me", _h9p_tok)
+_h9p_uid = _h9pme.get("id")
+s, _h9e2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9ب", "phone": _h9_phone, "jobTitle": "كاشير"})
+check("H9 assign EXISTING user as employee by phone -> links his account, no new user, no temp password",
+      s in (200, 201) and (_h9e2.get("employee") or {}).get("userId") == _h9p_uid and _h9e2.get("tempPassword") is None and _h9e2.get("existingUser") is True, _h9e2)
+
+# --- H7: booking end time is carried on every read ---
+s, _h7bk = call("POST", "/bookings", mail_token, {"resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "22:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+check("H7 field booking create carries endTime + durationMinutes + slotMinutes + start/endHour",
+      s in (200, 201) and _h7bk.get("endTime") == "23:00" and _h7bk.get("durationMinutes") == 60 and _h7bk.get("slotMinutes") == 60
+      and _h7bk.get("startHour") == 22 and _h7bk.get("endHour") == 23, _h7bk)
+s, _h7g = call("GET", f"/bookings/{_h7bk['id']}", mail_token)
+check("H7 GET /bookings/:id carries the same end-time fields",
+      s == 200 and _h7g.get("endTime") == "23:00" and _h7g.get("durationMinutes") == 60 and _h7g.get("startHour") == 22 and _h7g.get("endHour") == 23, _h7g)
+s, _h7l = call("GET", "/bookings", mail_token)
+_h7row = next((b for b in _h7l if b.get("id") == _h7bk["id"]), None)
+check("H7 GET /bookings list row carries endTime + durationMinutes (no NaN source)",
+      s == 200 and _h7row and _h7row.get("endTime") == "23:00" and _h7row.get("durationMinutes") == 60 and _h7row.get("endHour") == 23, _h7row)
+s, _h7db = call("POST", "/bookings", mail_token, {"resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "11:00", "paymentMethod": "instapay"})
+check("H7 doctor booking: 30-min slot, endTime = start + 30m",
+      s in (200, 201) and _h7db.get("endTime") == "11:30" and _h7db.get("durationMinutes") == 30 and _h7db.get("slotMinutes") == 30
+      and _h7db.get("startHour") == 11 and _h7db.get("endHour") == 11.5, _h7db)
+
+# --- G7/F17 re-verify: courier join-request path + fresh-location ordering ---
+_h5c_mail = f"h5courier{int(time.time())}{random.randint(100, 999)}@example.com"
+s, _h5creg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار H5", "email": _h5c_mail, "password": "secret123"})
+s, _h5cver = call("POST", "/auth/verify-email", body={"email": _h5c_mail, "code": _h5creg["code"]})
+_h5c_tok = _h5cver["token"]
+s, _h5jr = call("POST", "/couriers/join-request", _h5c_tok, {"detail": "معايا موتوسيكل — H5", "gpsAcknowledged": True})
+check("G7/F17 join-request creates a pending courier",
+      s in (200, 201) and _h5jr.get("status") == "pending_approval" and _h5jr.get("note") == "معايا موتوسيكل — H5", _h5jr)
+_h5_cid = _h5jr["id"]
+s, _jr5 = call("GET", "/join-requests", admin)
+check("G7/F17 unified join-requests contains the courier request",
+      s == 200 and any(r.get("kind") == "courier" and r.get("id") == _h5_cid for r in (_jr5.get("requests") or [])), _jr5.get("pendingCourierCount"))
+s, _b = call("PATCH", f"/couriers/{_h5_cid}/approve", admin)
+check("G7/F17 owner approves the courier", s == 200 and _b.get("status") == "approved", _b)
+s, _loc5 = call("POST", "/couriers/me/location", _h5c_tok, {"lat": 30.7515, "lng": 31.4574})
+check("F17 approved courier posts a live location",
+      s in (200, 201) and _loc5.get("lastLocationAt"), _loc5)
+s, _free5 = call("GET", "/deliveries/available-couriers", vendor)
+_h5row = next((c for c in _free5 if c.get("id") == _h5_cid), None) if s == 200 else None
+check("F17 courier with a fresh location appears with hasFreshLocation=true",
+      s == 200 and _h5row and _h5row.get("hasFreshLocation") is True and _h5row.get("affiliationLabel") == "حر", _h5row)
+
+# --- ROUND 5 cleanup (test fixtures only; seeded demo data untouched) ---
+for _vid in (_h6_vid, _h6r_vid, _h6x["id"]):
+    s, _b = call("DELETE", f"/vendors/{_vid}", admin)
+check("H6 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _b = call("DELETE", f"/ads/{_ad6['id']}", admin)
+check("H6 fixture ad cleaned up (already gone with its vendor — 404 acceptable)", s in (200, 404), _b)
+for _uid in (_h9_uid, _h9p_uid):
+    s, _b = call("DELETE", f"/admin/users/{_uid}", admin)
+check("H9 fixture users cleaned up (employee rows cascade)", s == 200 and _b.get("deleted") is True, _b)
+for _bid in (_h7bk["id"], _h7db["id"]):
+    s, _b = call("DELETE", f"/bookings/{_bid}", admin)
+check("H7 fixture bookings cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _b = call("DELETE", f"/couriers/{_h5_cid}", admin)
+check("G7/F17 fixture courier cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

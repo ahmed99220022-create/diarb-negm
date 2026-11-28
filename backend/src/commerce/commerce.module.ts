@@ -61,6 +61,13 @@ function addMinutes(t: string, mins: number) {
   const d = new Date(2000, 0, 1, h, m + mins);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
+/** "HH:MM" -> numeric hour (16:30 -> 16.5) for renderers that add hours. */
+function hourNum(t: string | null | undefined): number | null {
+  if (!t) return null;
+  const [h, m] = String(t).split(':').map(Number);
+  if (Number.isNaN(h)) return null;
+  return h + (Number.isNaN(m) ? 0 : m) / 60;
+}
 
 export class OrderItemDto {
   @IsString() productId!: string;
@@ -587,6 +594,38 @@ export class CommerceService {
     return Number(r.pricePerUnit);
   }
 
+  /** Fix round 5, H7 — every booking object the API returns carries
+   *  its end time in EVERY form a renderer could need, so no view can
+   *  compute it from a missing field and render «NaN مساءً»:
+   *  `endTime` ("HH:MM", stored on the row — it was always there),
+   *  `durationMinutes` (doctor = slotMinutes, else hoursCount × 60),
+   *  `slotMinutes` (the resource's canonical slot length), and
+   *  `startHour`/`endHour` (numeric hours, e.g. 16 / 17 — safe to add
+   *  to). The stored data was fine (endTime is computed by addMinutes
+   *  at creation); what was missing was `durationMinutes`/`slotMinutes`
+   *  on LIST and single reads — the frontend mirror reads
+   *  `b.slotMinutes || b.durationMinutes`, got 0/undefined there, and
+   *  its end-time arithmetic produced NaN. Verified by E2E on create,
+   *  GET /bookings/:id and GET /bookings. */
+  private presentBooking(b: Booking, r?: BookableResource | null) {
+    const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
+    const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
+    return {
+      ...b,
+      durationMinutes,
+      slotMinutes,
+      startHour: hourNum(b.startTime),
+      endHour: hourNum(b.endTime),
+    };
+  }
+  private async presentBookings(list: Booking[]) {
+    if (!list.length) return [];
+    const ids = [...new Set(list.map((b) => b.resourceId))];
+    const res = await this.resources.find({ where: ids.map((id) => ({ id })) });
+    const byId = new Map(res.map((r) => [r.id, r]));
+    return list.map((b) => this.presentBooking(b, byId.get(b.resourceId) ?? null));
+  }
+
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
     const r = await this.getResource(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('Resource is not active');
@@ -638,8 +677,9 @@ export class CommerceService {
       });
       // D8d: the recorded booking states its exact duration (doctor =
       // slotMinutes; field/table = hours*60) so the label and the record
-      // can never disagree silently.
-      return { ...created, durationMinutes: durationMins, unitPrice };
+      // can never disagree silently. H7: the create response carries
+      // the same enriched end-time fields as every read.
+      return { ...this.presentBooking(created, r), unitPrice };
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('This time slot is already booked (DB constraint)');
@@ -649,14 +689,18 @@ export class CommerceService {
   }
 
   async listBookings(user: AuthedUser) {
-    if (user.role === 'admin') return this.bookings.find({ order: { createdAt: 'DESC' } });
+    if (user.role === 'admin') {
+      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
+    }
     if (user.role === 'vendor') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
       const ids = res.map((r) => r.id);
-      return ids.length ? this.bookings.find({ where: ids.map((id) => ({ resourceId: id })), order: { createdAt: 'DESC' } }) : [];
+      return ids.length
+        ? this.presentBookings(await this.bookings.find({ where: ids.map((id) => ({ resourceId: id })), order: { createdAt: 'DESC' } }))
+        : [];
     }
-    return this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } }));
   }
 
   /** Single booking read — same scoping as listBookings, plus employees
@@ -666,15 +710,16 @@ export class CommerceService {
   async getBooking(id: string, user: AuthedUser) {
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Booking not found');
-    if (user.role === 'admin' || user.employeeId) return b;
+    const r = await this.resources.findOne({ where: { id: b.resourceId } });
+    if (user.role === 'admin' || user.employeeId) return this.presentBooking(b, r);
     if (user.role === 'vendor') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
-      if (res.some((r) => r.id === b.resourceId)) return b;
+      if (res.some((x) => x.id === b.resourceId)) return this.presentBooking(b, r);
       throw new ForbiddenException('Not your booking');
     }
     if (b.userId !== user.id) throw new ForbiddenException('Not your booking');
-    return b;
+    return this.presentBooking(b, r);
   }
 
   async confirmBookingPayment(bookingId: string, user: AuthedUser) {
@@ -708,7 +753,7 @@ export class CommerceService {
     if (b.status === 'cancelled') throw new BadRequestException('Booking already cancelled');
     b.status = 'cancelled';
     await this.bookings.save(b);
-    return b;
+    return this.presentBooking(b, r);
   }
 
   /** Owner hard-delete of a booking (fix round 3, 2026-11-28, F6). The

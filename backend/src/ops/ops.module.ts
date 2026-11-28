@@ -102,7 +102,14 @@ export class EmployeeDto {
 }
 /** Owner creates an employee WITH the login account in one call (the app's
  *  employee form: name + phone + job). A temporary password is generated
- *  and returned ONCE — the employee must change it on first login. */
+ *  and returned ONCE — the employee must change it on first login.
+ *  Fix round 5, H9 — the same form is also how the owner assigns an
+ *  EXISTING user as an employee: pass `userId` (or just the phone of
+ *  an existing account) and the employee row is created for THAT user
+ *  instead of 409ing on «Phone already registered» and creating
+ *  nothing — which is exactly why «تعيين مستخدم مسجل كموظف» silently
+ *  did nothing. No temp password is issued for an existing user (he
+ *  already has credentials) and his password is never touched. */
 export class EmployeeWithUserDto {
   @IsString() fullName!: string;
   @IsString() phone!: string;
@@ -111,6 +118,7 @@ export class EmployeeWithUserDto {
   @IsOptional() @IsString() departmentId?: string;
   @IsOptional() @IsString() managerId?: string;
   @IsOptional() @IsDateString() hireDate?: string;
+  @IsOptional() @IsString() userId?: string;
 }
 
 const TICKET_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
@@ -879,9 +887,29 @@ export class OpsService {
     return `Diarb-Temp-${String(Math.floor(1000 + Math.random() * 9000))}`;
   }
   async createEmployeeWithUser(user: AuthedUser, dto: EmployeeWithUserDto) {
+    // Fix round 5, H9 — resolve the person FIRST. The old code looked
+    // the phone up and 409'd («Phone already registered») whenever the
+    // phone belonged to an existing account — so assigning an existing
+    // user as an employee could never succeed, and the frontend (which
+    // swallows the 409) showed nothing at all. Now: an explicit
+    // userId, or a phone that already belongs to an account, LINKS the
+    // employee row to that existing user (no new account, no temp
+    // password, password untouched). Only a genuinely new phone
+    // creates a new login account with a temp password.
     const phone = dto.phone.trim();
-    const existing = await this.users.findOne({ where: { phone } });
-    if (existing) throw new ConflictException('Phone already registered');
+    let target: User | null = null;
+    let existingUser = false;
+    if (dto.userId) {
+      target = await this.users.findOne({ where: { id: dto.userId } });
+      if (!target) throw new NotFoundException('User not found');
+      if (dto.phone && target.phone && phone !== target.phone) {
+        throw new BadRequestException('phone does not match the user');
+      }
+      existingUser = true;
+    } else {
+      target = await this.users.findOne({ where: { phone } });
+      if (target) existingUser = true;
+    }
     if (dto.departmentId) {
       const d = await this.departments.findOne({ where: { id: dto.departmentId } });
       if (!d) throw new NotFoundException('Department not found');
@@ -889,6 +917,28 @@ export class OpsService {
     if (dto.managerId) {
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('Manager employee record not found');
+    }
+    if (target) {
+      const dup = await this.employees.findOne({ where: { userId: target.id } });
+      if (dup) throw new ConflictException('User already has an employee record');
+    }
+    if (existingUser && target) {
+      try {
+        const e = await this.employees.save(this.employees.create({
+          userId: target.id, jobTitle: dto.jobTitle, departmentId: dto.departmentId,
+          managerId: dto.managerId, hireDate: dto.hireDate ?? null, accountStatus: 'active',
+        }));
+        await this.empActivity.save(this.empActivity.create({
+          employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle, existingUser: true },
+        }));
+        await this.log(user.id, 'employee.created', 'employee', e.id, { userId: target.id, jobTitle: dto.jobTitle, existingUser: true });
+        return { employee: e, userId: target.id, tempPassword: null, existingUser: true };
+      } catch (e) {
+        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+          throw new ConflictException('User already has an employee record');
+        }
+        throw e;
+      }
     }
     const tempPassword = this.makeTempPassword();
     const u = await this.users.save(this.users.create({
