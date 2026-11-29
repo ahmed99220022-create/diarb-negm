@@ -40,6 +40,23 @@ export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelle
 export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
 export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped';
 export type AdPackage = 'weekly' | 'monthly';
+/** Fix round 14 (B4 — notes 36 + 12): the ONE ads section (merged
+ *  «إعلانات أهالي ديرب» + «سوق أهالي ديرب») carries a «النوع» (type)
+ *  field. The list is deliberately LONG and GENERAL (~26 types) so
+ *  ANY ad can pick a suitable type title — never just 5–6. The
+ *  frontend reads it from GET /ads/types; createAd rejects a type
+ *  outside this list (400). */
+export const AD_TYPES: string[] = [
+  'بيع', 'شراء', 'إيجار', 'خدمة', 'عرض عمل', 'مطلوب موظف',
+  'مفقودات', 'موجودات', 'مناسبة', 'سيارات ومركبات', 'موبايلات',
+  'أثاث مستعمل', 'أجهزة كهربائية', 'إلكترونيات', 'ملابس',
+  'عقارات', 'أراضي', 'محلات', 'حيوانات', 'مستلزمات أطفال',
+  'أدوات منزلية', 'كتب وتعليم', 'رياضة', 'صحة', 'إعلان عام', 'أخرى',
+];
+/** Viewing-request status: pending (new) / confirmed (owner confirmed
+ *  the slot) / cancelled (customer or owner cancelled) / rejected
+ *  (owner declined). Only pending/confirmed block the slot. */
+export type ViewingStatus = 'pending' | 'confirmed' | 'cancelled' | 'rejected';
 export type EmployeeAccountStatus = 'active' | 'suspended' | 'terminated';
 
 /** Vendor direct-payment details (Ahmed 2026-11-25 20:07).
@@ -730,6 +747,16 @@ export class AdCampaign {
   @Column({ nullable: true }) imageUrl?: string;
   @Column({ nullable: true }) targetSectionId?: string;
   @Column({ nullable: true }) targetZone?: string;
+  /** Fix round 14 (B4 — note 36): the «النوع» of the ad in the ONE
+   *  merged ads section. Must be one of AD_TYPES (enforced in
+   *  createAd); null = created before the merge / no type chosen.
+   *  The type is what distinguishes a market ad (بيع/شراء/…) from a
+   *  general community ad inside the single unified list. */
+  @Column({ type: 'varchar', nullable: true }) adType?: string | null;
+  /** Fix round 14 (B4 — note 12): the ad's target area — one of the
+   *  values GET /ads/areas returns ('الكل' or a village/city name).
+   *  Null = the ad targets everywhere (same as 'الكل'). */
+  @Column({ type: 'varchar', nullable: true }) area?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
   @Column({ type: 'varchar', default: 'pending' }) status!: AdStatus;
   /** Payment recorded at creation (Ahmed 2026-11-26: the customer pays
@@ -889,6 +916,102 @@ export class SeekerProfile {
   @UpdateDateColumn() updatedAt!: Date;
 }
 
+// ---------------------------------------------------------------------------
+// Fix round 14 (B4 — Ahmed notes 22, 23, 25, 26): hall pricing matrix,
+// viewing hours, viewing requests. The activity OWNER sets his own
+// prices and viewing hours (never the admin); a viewing slot can
+// never be double-booked (DB partial unique index, same pattern as
+// the bookings guard in entities.ts); viewing requests are their own
+// kind, listed under the customer's «طلباتي» — NOT under
+// complaints/help (the support-ticket flow is untouched).
+// ---------------------------------------------------------------------------
+
+/** One hall's pricing matrix (note 22). One row per hall resource
+ *  (resourceId unique). The owner sets: a day-party price vs a night
+ *  wedding price, seasonal prices (winter ≠ summer ≠ spring ≠
+ *  autumn — a null seasonal price falls back to the base day/night
+ *  price), and a Thursday premium percent. Thursday costs MORE than
+ *  any other day, every week — the premium is applied automatically
+ *  by hallPriceFor() and must be > 0 (default 20%). Seasons
+ *  (northern hemisphere, Egypt): winter Dec–Feb, spring Mar–May,
+ *  summer Jun–Aug, autumn Sep–Nov. */
+@Entity('hall_pricing')
+@Index(['resourceId'], { unique: true })
+export class HallPricing {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() resourceId!: string;
+  /** Base prices (EGP): day party / night wedding. */
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) dayPrice!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) nightPrice!: number;
+  /** Seasonal prices (EGP, nullable = fall back to the base price). */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) winterDayPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) winterNightPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) springDayPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) springNightPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) summerDayPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) summerNightPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) autumnDayPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) autumnNightPrice?: number | null;
+  /** Thursday premium, percent over the (seasonal) price. > 0 always. */
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 20 }) thursdayPremiumPercent!: number;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** One activity's viewing/inspection hours (note 23). One row per
+ *  vendor (the activity owner sets them). `days` uses JS getUTCDay
+ *  numbers: 0 = Sunday … 6 = Saturday. A viewing request must fall
+ *  inside these hours when a row exists; with no row, any slot may
+ *  be requested (the owner has not set hours yet). */
+@Entity('viewing_hours')
+@Index(['vendorId'], { unique: true })
+export class ViewingHours {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() fromTime!: string; // "HH:MM"
+  @Column() toTime!: string; // "HH:MM"
+  @Column({ type: 'int', default: 60 }) slotMinutes!: number;
+  @Column({ type: 'jsonb', default: [0, 1, 2, 3, 4, 5, 6] }) days!: number[];
+  @Column({ nullable: true }) notes?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** A customer's viewing/inspection request (notes 25 + 26). The
+ *  customer asks to view a place (vendor, optionally one resource)
+ *  at a date + start time; a second customer CANNOT take the same
+ *  slot — the partial UNIQUE index below (pending/confirmed only)
+ *  is the server-side no-double-book guard, backed by a
+ *  check-then-insert inside a transaction (same pattern as
+ *  bookings). Cancelled/rejected rows never block. The request is
+ *  listed under the customer's «طلباتي» (GET /my-orders,
+ *  kind='viewing') and under GET /viewing-requests/mine — it is a
+ *  separate kind from support tickets and never appears there. */
+@Entity('viewing_requests')
+@Index(['requestNumber'], { unique: true })
+@Index(['vendorId', 'date', 'startTime'], {
+  unique: true,
+  where: `"status" IN ('pending','confirmed')`,
+})
+@Index(['userId'])
+@Index(['vendorId'])
+export class ViewingRequest {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() requestNumber!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  /** The place being viewed (hall/estate/… resource). Nullable: the
+   *  request may target the activity as a whole. */
+  @Column({ type: 'varchar', nullable: true }) resourceId?: string | null;
+  @Column({ type: 'date' }) date!: string;
+  @Column() startTime!: string; // "HH:MM"
+  @Column() endTime!: string; // "HH:MM" (start + slot length)
+  @Column({ type: 'varchar', default: 'pending' }) status!: ViewingStatus;
+  @Column({ nullable: true }) notes?: string;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -899,4 +1022,5 @@ export const ALL_ENTITIES = [
   VendorTeamMember, CompanyTask, AdCampaign, AdPayment,
   Department, Employee, EmployeeActivity, PaymentConfirmation,
   Job, JobApplication, SeekerProfile,
+  HallPricing, ViewingHours, ViewingRequest,
 ];

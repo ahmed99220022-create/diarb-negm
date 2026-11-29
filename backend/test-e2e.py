@@ -2312,6 +2312,177 @@ if _r10addr_id:
     s, _r10adeld = call("DELETE", f"/addresses/{_r10addr_id}", admin)
     check("R10 DELETE /addresses/:id as owner -> 200", s == 200 and _r10adeld.get("deleted") is True, _r10adeld)
 
+# ===== ROUND 14 (B4 — halls/weddings + ads merge: notes 22, 23, 25, 26, 12, 36) =====
+# Hall owner is hsv_owner (01000000011 owns the events businesses incl.
+# the hall «قاعة ليالينا للأفراح»); `vendor` owns the restaurant, NOT the hall.
+def _next_wd(from_date, wd):  # wd: Monday=0 .. Sunday=6
+    d = from_date
+    while d.weekday() != wd:
+        d += datetime.timedelta(days=1)
+    return d
+_R14_BASE = datetime.date.today() + datetime.timedelta(days=30)
+_R14_THU = _next_wd(_R14_BASE, 3)   # Thursday (premium day)
+_R14_WED = _next_wd(_R14_BASE, 2)   # Wednesday (plain day)
+_R14_FRI = _next_wd(_R14_BASE, 4)   # Friday (viewing day)
+_dec1 = datetime.date(datetime.date.today().year, 12, 1) if datetime.date.today().month < 12 else datetime.date(datetime.date.today().year + 1, 12, 1)
+_R14_WINTER_THU = _next_wd(_dec1, 3)   # winter Thursday
+_R14_WINTER_WED = _next_wd(_dec1, 2)   # winter Wednesday
+_R14_SUMMER_WED = _next_wd(datetime.date(datetime.date.today().year + 1, 6, 1), 2)  # summer Wednesday
+# Genuine autumn Wednesday: first Wednesday on/after Sep 1 next year
+# (today+30d lands in December = winter, NOT autumn).
+_R14_AUTUMN_WED = _next_wd(datetime.date(datetime.date.today().year + 1, 9, 1), 2)
+_hall_vendor = next((v for v in vendors if "ليالينا" in v["nameAr"]), None)
+s, _hall_res = call("GET", "/resources?type=hall")
+_hall = _hall_res[0] if s == 200 and _hall_res else None
+check("R14 hall resource exists (قاعة ليالينا للأفراح)", _hall is not None and _hall_vendor is not None, _hall)
+if _hall and _hall_vendor:
+    _hid = _hall["id"]
+    # --- hall pricing: readable before the owner sets a matrix ---
+    # (State-independent: on a fresh DB the matrix is unset and the
+    # quote falls back to the resource's own prices; on a re-run the
+    # matrix from the previous run is already there. Both states must
+    # yield a quotable day price and a positive Thursday premium.)
+    s, _hp0 = call("GET", f"/resources/{_hid}/hall-pricing")
+    check("R14 hall-pricing readable: day price > 0, Thursday premium > 0",
+          s == 200 and float(_hp0.get("dayPrice")) > 0 and float(_hp0.get("thursdayPremiumPercent")) > 0, _hp0)
+    s, _hp403 = call("PATCH", f"/resources/{_hid}/hall-pricing", customer, {"dayPrice": 1, "nightPrice": 2})
+    check("R14 customer cannot set hall prices -> 403", s == 403, _hp403)
+    s, _hp403b = call("PATCH", f"/resources/{_hid}/hall-pricing", vendor, {"dayPrice": 1, "nightPrice": 2})
+    check("R14 another vendor (not the hall owner) cannot set hall prices -> 403", s == 403, _hp403b)
+    s, _hp = call("PATCH", f"/resources/{_hid}/hall-pricing", hsv_owner,
+                  {"dayPrice": 8000, "nightPrice": 12000, "winterDayPrice": 7000, "winterNightPrice": 10000,
+                   "summerDayPrice": 9000, "summerNightPrice": 15000, "thursdayPremiumPercent": 25})
+    check("R14 hall OWNER sets his pricing matrix -> 200 customized",
+          s in (200, 201) and _hp.get("customized") is True and float(_hp.get("dayPrice")) == 8000 and float(_hp.get("thursdayPremiumPercent")) == 25, _hp)
+    s, _hp400 = call("PATCH", f"/resources/{_hid}/hall-pricing", hsv_owner,
+                     {"dayPrice": 8000, "nightPrice": 12000, "thursdayPremiumPercent": 0})
+    check("R14 Thursday premium 0 rejected (Thursday costs MORE) -> 400", s == 400, _hp400)
+    # --- price quotes: season + day/night + Thursday premium ---
+    s, _q = call("GET", f"/resources/{_hid}/hall-price?date={_R14_WINTER_THU.isoformat()}&timeOfDay=night")
+    check("R14 winter Thursday NIGHT quote = 10000 + 25% = 12500",
+          s == 200 and _q.get("season") == "winter" and _q.get("isThursday") is True and float(_q.get("basePrice")) == 10000 and float(_q.get("price")) == 12500, _q)
+    s, _q2 = call("GET", f"/resources/{_hid}/hall-price?date={_R14_WINTER_WED.isoformat()}&timeOfDay=night")
+    check("R14 winter Wednesday NIGHT quote = 10000 (no Thursday premium)",
+          s == 200 and _q2.get("isThursday") is False and float(_q2.get("price")) == 10000, _q2)
+    s, _q3 = call("GET", f"/resources/{_hid}/hall-price?date={_R14_SUMMER_WED.isoformat()}&timeOfDay=day")
+    check("R14 summer Wednesday DAY quote = 9000 (seasonal price)",
+          s == 200 and _q3.get("season") == "summer" and float(_q3.get("price")) == 9000, _q3)
+    s, _q4 = call("GET", f"/resources/{_hid}/hall-price?date={_R14_AUTUMN_WED.isoformat()}&timeOfDay=day")
+    check("R14 autumn Wednesday DAY quote = 8000 (season unset -> base price)",
+          s == 200 and _q4.get("season") == "autumn" and float(_q4.get("price")) == 8000, _q4)
+    s, _q5 = call("GET", f"/resources/{_hid}/hall-price?date={_R14_WINTER_WED.isoformat()}&startTime=20:00")
+    check("R14 quote by startTime 20:00 = night price 10000",
+          s == 200 and _q5.get("timeOfDay") == "night" and float(_q5.get("price")) == 10000, _q5)
+    s, _q6 = call("GET", f"/resources/{_hid}/hall-price?date={_R14_WINTER_WED.isoformat()}&startTime=12:00")
+    check("R14 quote by startTime 12:00 = day price 7000",
+          s == 200 and _q6.get("timeOfDay") == "day" and float(_q6.get("price")) == 7000, _q6)
+    s, _q400 = call("GET", f"/resources/{_hid}/hall-price?timeOfDay=night")
+    check("R14 hall-price without date -> 400", s == 400, _q400)
+    s, _q400b = call("GET", f"/resources/{_hid}/hall-price?date={_R14_WED.isoformat()}")
+    check("R14 hall-price without timeOfDay/startTime -> 400", s == 400, _q400b)
+    # --- availability + booking charge the matrix price too ---
+    s, _av = call("GET", f"/resources/{_hid}/availability?date={_R14_WINTER_THU.isoformat()}")
+    check("R14 availability priceByHour Thursday: 19h=12500 night, 12h=8750 day (7000+25%)",
+          s == 200 and float(_av.get("priceByHour", {}).get("19")) == 12500 and float(_av.get("priceByHour", {}).get("12")) == 8750, _av.get("priceByHour"))
+    s, _hbk = call("POST", "/bookings", customer,
+                   {"resourceId": _hid, "date": _R14_WINTER_THU.isoformat(), "startTime": "19:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R14 hall booking on winter Thursday night charges the matrix price 12500",
+          s in (200, 201) and float(_hbk.get("totalPrice")) == 12500, _hbk)
+    if s in (200, 201) and _hbk.get("id"):
+        s, _hbdel = call("DELETE", f"/bookings/{_hbk['id']}", admin)
+        check("R14 hall test booking cleaned up", s in (200, 404), _hbdel)
+    # --- viewing hours (note 23): owner sets, others cannot ---
+    _hv = _hall_vendor["id"]
+    s, _vh0 = call("GET", f"/vendors/{_hv}/viewing-hours")
+    check("R14 viewing hours readable (unset defaults, or Fri+Sat 10:00-18:00 from a previous run)",
+          s == 200 and (_vh0.get("set") is False or _vh0.get("fromTime") == "10:00"), _vh0)
+    s, _vh403 = call("PATCH", f"/vendors/{_hv}/viewing-hours", customer, {"fromTime": "10:00", "toTime": "18:00"})
+    check("R14 customer cannot set viewing hours -> 403", s == 403, _vh403)
+    s, _vh = call("PATCH", f"/vendors/{_hv}/viewing-hours", hsv_owner,
+                  {"fromTime": "10:00", "toTime": "18:00", "slotMinutes": 60, "days": [5, 6]})
+    check("R14 hall owner sets viewing hours Fri+Sat 10:00-18:00",
+          s in (200, 201) and _vh.get("fromTime") == "10:00" and _vh.get("toTime") == "18:00" and _vh.get("days") == [5, 6], _vh)
+    # --- viewing requests (notes 25 + 26): no double-book, listed under «طلباتي» ---
+    s, _vr_bad_day = call("POST", "/viewing-requests", customer,
+                          {"vendorId": _hv, "date": _R14_WED.isoformat(), "startTime": "12:00"})
+    check("R14 viewing request outside viewing days (Wednesday) -> 400", s == 400, _vr_bad_day)
+    s, _vr_bad_hr = call("POST", "/viewing-requests", customer,
+                         {"vendorId": _hv, "date": _R14_FRI.isoformat(), "startTime": "09:00"})
+    check("R14 viewing request before viewing hours (09:00) -> 400", s == 400, _vr_bad_hr)
+    s, _vr = call("POST", "/viewing-requests", customer,
+                  {"vendorId": _hv, "resourceId": _hid, "date": _R14_FRI.isoformat(), "startTime": "17:00"})
+    check("R14 viewing request Fri 17:00 -> 201 pending, VW- number, ends 18:00",
+          s in (200, 201) and str(_vr.get("requestNumber", "")).startswith("VW-") and _vr.get("status") == "pending" and _vr.get("endTime") == "18:00", _vr)
+    _vr_id = _vr.get("id") if s in (200, 201) else None
+    if _vr_id:
+        s, _vr2 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _hv, "date": _R14_FRI.isoformat(), "startTime": "17:00"})
+        check("R14 second customer, same viewing slot -> 409 (no double-book)", s == 409, _vr2)
+        s, _mine = call("GET", "/viewing-requests/mine", customer)
+        check("R14 GET /viewing-requests/mine lists my request",
+              s == 200 and any(x.get("id") == _vr_id for x in _mine), f"n={len(_mine) if isinstance(_mine, list) else _mine}")
+        s, _mo = call("GET", "/my-orders", customer)
+        check("R14 viewing request appears in «طلباتي» (kind=viewing, VW- number)",
+              s == 200 and any(x.get("kind") == "viewing" and x.get("number") == _vr.get("requestNumber") for x in _mo), f"n={len(_mo) if isinstance(_mo, list) else _mo}")
+        s, _tk = call("GET", "/tickets", customer)
+        check("R14 viewing request is NOT a support ticket (not under complaints/help)",
+              s == 200 and not any(t.get("id") == _vr_id for t in _tk), f"tickets={len(_tk) if isinstance(_tk, list) else _tk}")
+        s, _conf = call("PATCH", f"/viewing-requests/{_vr_id}/status", hsv_owner, {"status": "confirmed"})
+        check("R14 owner confirms the viewing request", s in (200, 201) and _conf.get("status") == "confirmed", _conf)
+        s, _vr3 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _hv, "date": _R14_FRI.isoformat(), "startTime": "17:00"})
+        check("R14 confirmed slot still blocks a second request -> 409", s == 409, _vr3)
+        s, _cxl = call("PATCH", f"/viewing-requests/{_vr_id}/status", customer, {"status": "cancelled"})
+        check("R14 customer cancels his own viewing request", s in (200, 201) and _cxl.get("status") == "cancelled", _cxl)
+        s, _vr4 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _hv, "date": _R14_FRI.isoformat(), "startTime": "17:00"})
+        check("R14 cancelled slot is free again -> 201",
+              s in (200, 201) and str(_vr4.get("requestNumber", "")).startswith("VW-"), _vr4)
+        if s in (200, 201) and _vr4.get("id"):
+            s, _cxl2 = call("PATCH", f"/viewing-requests/{_vr4['id']}/status", vendor, {"status": "cancelled"})
+            check("R14 second viewing request cancelled (fixture tidy)", s in (200, 201) and _cxl2.get("status") == "cancelled", _cxl2)
+    # --- ads: types (note 36), areas (note 12), unified section (note 36) ---
+    s, _types = call("GET", "/ads/types")
+    check("R14 GET /ads/types: 20+ general types, incl. بيع / حيوانات / مفقودات",
+          s == 200 and len(_types.get("types", [])) >= 20 and "بيع" in _types.get("types", []) and "حيوانات" in _types.get("types", []) and "مفقودات" in _types.get("types", []), _types)
+    s, _areas = call("GET", "/ads/areas")
+    _al = _areas.get("areas", []) if s == 200 else []
+    check("R14 GET /ads/areas: «الكل» FIRST, then city + every village",
+          s == 200 and _al and _al[0] == "الكل" and "ديرب نجم" in _al and all(v in _al for v in ["بهنيا", "المناحريت", "طحا المرج", "العصايد", "صفط زريق", "كفر الجنيدي"]), _al)
+    s, _uni0 = call("GET", "/ads/unified")
+    check("R14 GET /ads/unified: one merged section (إعلانات أهالي ديرب)",
+          s == 200 and _uni0.get("section") == "unified" and _uni0.get("sectionNameAr") == "إعلانات أهالي ديرب" and isinstance(_uni0.get("ads"), list), _uni0)
+    s, _ad14 = call("POST", "/ads", vendor,
+                    {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R14 — بيع", "price": 500,
+                     "adType": "بيع", "area": "بهنيا"})
+    check("R14 ad created with النوع=بيع + area=بهنيا",
+          s in (200, 201) and _ad14.get("adType") == "بيع" and _ad14.get("area") == "بهنيا", _ad14)
+    s, _adbad = call("POST", "/ads", vendor,
+                     {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 1, "adType": "نوع غير موجود"})
+    check("R14 ad with an unknown type -> 400", s == 400, _adbad)
+    s, _adbad2 = call("POST", "/ads", vendor,
+                      {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 1, "area": "قرية غير موجودة"})
+    check("R14 ad with an unknown area -> 400", s == 400, _adbad2)
+    _ad14_id = _ad14.get("id")
+    if _ad14_id:
+        s, b = call("POST", f"/ads/{_ad14_id}/review", admin, {"status": "approved"})
+        check("R14 owner approves the typed ad", s in (200, 201) and b.get("status") == "approved", b)
+        s, _uni = call("GET", "/ads/unified")
+        check("R14 approved typed ad is in the unified list",
+              s == 200 and any(a.get("id") == _ad14_id for a in _uni.get("ads", [])), f"n={_uni.get('count')}")
+        s, _act = call("GET", "/ads/active?type=بيع")
+        check("R14 /ads/active?type=بيع contains the ad",
+              s == 200 and any(a.get("id") == _ad14_id for a in _act), f"n={len(_act)}")
+        s, _act2 = call("GET", "/ads/active?type=شراء")
+        check("R14 /ads/active?type=شراء does NOT contain the بيع ad",
+              s == 200 and not any(a.get("id") == _ad14_id for a in _act2), f"n={len(_act2)}")
+        s, _act3 = call("GET", "/ads/active?area=بهنيا")
+        check("R14 /ads/active?area=بهنيا contains the ad",
+              s == 200 and any(a.get("id") == _ad14_id for a in _act3), f"n={len(_act3)}")
+        s, _old = call("GET", f"/ads/{ad_id}", admin)
+        check("R14 pre-merge ad record still reachable (no data loss)",
+              s == 200 and _old.get("id") == ad_id, _old)
+
 # --- ROUND 8 cleanup (test fixtures only; seeded demo data untouched) ---
 for _bid in (_bk8.get("id"), _bk8p.get("id"), _svc1.get("id"), _svc2.get("id")):
     s, _b = call("DELETE", f"/bookings/{_bid}", admin)

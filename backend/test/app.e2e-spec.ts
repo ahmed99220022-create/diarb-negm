@@ -243,3 +243,88 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
     expect(maint.length).toBe(4);
   });
 });
+
+// Fix round 14 (B4 — notes 22, 23, 25, 26, 12, 36): hall pricing
+// matrix, viewing hours/requests, and the ONE merged ads section.
+// These tests are deliberately order-independent: they pass whether
+// test-e2e.py ran first on the same DB (matrix + viewing hours set)
+// or not (defaults) — they assert the shape and the rules (Thursday
+// premium applied, «الكل» first, 20+ types), never a value only one
+// order produces.
+describe('Round 14 — halls/ads (B4)', () => {
+  function nextWeekday(from: Date, wd: number): Date {
+    const d = new Date(from);
+    while (d.getUTCDay() !== wd) d.setUTCDate(d.getUTCDate() + 1);
+    return d;
+  }
+  async function hallResource() {
+    const { status, body } = await get('/resources?type=hall');
+    expect(status).toBe(200);
+    const hall = (body as any[])[0];
+    expect(hall).toBeTruthy();
+    return hall;
+  }
+
+  it('(a) GET /ads/types is public: 20+ general types', async () => {
+    const { status, body } = await get('/ads/types');
+    expect(status).toBe(200);
+    expect((body as any).count).toBeGreaterThanOrEqual(20);
+    for (const t of ['بيع', 'شراء', 'إيجار', 'حيوانات', 'مفقودات', 'عقارات']) {
+      expect((body as any).types).toContain(t);
+    }
+  });
+
+  it('(b) GET /ads/areas is public: «الكل» first, then city + villages', async () => {
+    const { status, body } = await get('/ads/areas');
+    expect(status).toBe(200);
+    const areas = (body as any).areas as string[];
+    expect(areas[0]).toBe('الكل');
+    for (const a of ['ديرب نجم', 'بهنيا', 'المناحريت', 'طحا المرج', 'العصايد', 'صفط زريق', 'كفر الجنيدي']) {
+      expect(areas).toContain(a);
+    }
+  });
+
+  it('(c) GET /ads/unified is public: one merged section', async () => {
+    const { status, body } = await get('/ads/unified');
+    expect(status).toBe(200);
+    expect((body as any).section).toBe('unified');
+    expect((body as any).sectionNameAr).toBe('إعلانات أهالي ديرب');
+    expect(Array.isArray((body as any).ads)).toBe(true);
+  });
+
+  it('(d) hall price quote: Thursday costs more (premium applied)', async () => {
+    const hall = await hallResource();
+    const dec1 = new Date();
+    dec1.setUTCFullYear(dec1.getUTCMonth() < 11 ? dec1.getUTCFullYear() : dec1.getUTCFullYear() + 1, 11, 1);
+    const thu = nextWeekday(dec1, 4); // Thursday (JS: 4)
+    const date = thu.toISOString().slice(0, 10);
+    const { status, body } = await get(`/resources/${hall.id}/hall-price?date=${date}&timeOfDay=night`);
+    expect(status).toBe(200);
+    expect((body as any).season).toBe('winter');
+    expect((body as any).isThursday).toBe(true);
+    expect(Number((body as any).thursdayPremiumPercent)).toBeGreaterThan(0);
+    expect(Number((body as any).price)).toBe(
+      Math.round(Number((body as any).basePrice) * (1 + Number((body as any).thursdayPremiumPercent) / 100)),
+    );
+    expect(Number((body as any).price)).toBeGreaterThan(Number((body as any).basePrice));
+    const noDate = await get(`/resources/${hall.id}/hall-price?timeOfDay=night`);
+    expect(noDate.status).toBe(400);
+  });
+
+  it('(e) viewing hours read is public and shaped', async () => {
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    const hallVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('ليالينا'));
+    expect(hallVendor).toBeTruthy();
+    const { status, body } = await get(`/vendors/${hallVendor.id}/viewing-hours`);
+    expect(status).toBe(200);
+    expect((body as any).vendorId).toBe(hallVendor.id);
+    // Unset (defaults) or set by the E2E run (Fri+Sat 10:00-18:00) — both are valid states.
+    if ((body as any).set === false) {
+      expect((body as any).fromTime).toBeNull();
+    } else {
+      expect((body as any).fromTime).toBe('10:00');
+      expect((body as any).days).toEqual(expect.arrayContaining([5, 6]));
+    }
+  });
+});
