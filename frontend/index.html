@@ -831,7 +831,7 @@ function defaultState(){
     /* ---- Phase 3 ---- */
     settings: { tableDeposit: 50, deliveryCity: CITY_CONFIG.zones[0].fee, deliveryVillage: CITY_CONFIG.zones[1].fee, city: null, sounds: true, newsVisible: false, vendorVisibility: {products:true, orders:true, bookings:true, payments:true, field:true, doctor:true, rx:true, jobs:true, svc:true, sub:true, paydetails:true, team:true, ads:true}, loyalty: {visible:false, audience:'none', audienceIds:[], earnPer100:10, redeemRate:5, redeemMin:100}, adPackages: [{id:'wk', name:'أسبوعي', days:7, price:150}, {id:'mo', name:'شهري', days:30, price:500}] },
     fields: { 'b-sports1': { dayPrice:150, nightPrice:200, nightFrom:18, openHour:8, closeHour:24, disabledSlots: [] } },
-    bookings: [], tableBookings: [], seq: { bk:1001, tb:501, ord:900, txn:7004, rf:301, stl:101 },
+    bookings: [], tableBookings: [], seq: { bk:1001, tb:501, ord:900, txn:7004, rf:301, stl:101, svr:100 },
     vendorBiz: 'b-food1',
     /* ---- Phase 4: payments / finance / delivery / wallet ---- */
     payments: [], refunds: [], settlements: [], notifications: [],
@@ -1257,9 +1257,10 @@ function bootFromApi(){
   splashBootUI('loading');
   __bootAttempts++;
   return apiGet('/health').then(function(){
-    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active')]);
+    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; })]);
   }).then(function(res){
     buildServerState(res[0], res[1], res[2], res[3], res[4]);
+    try{ var __ps = res[5]; if(__ps && typeof __ps.newsVisible === 'boolean'){ if(!S.settings) S.settings = {}; S.settings.newsVisible = !!__ps.newsVisible; } }catch(e){}
     window.__bootDone = true;
     var restore = getToken() ? apiGet('/auth/me').then(function(me){
       applyMe(me);
@@ -1329,6 +1330,7 @@ function migratePhase4(){
   if(S.seq.txn===undefined) S.seq.txn = 7004;
   if(S.seq.rf===undefined) S.seq.rf = 301;
   if(S.seq.stl===undefined) S.seq.stl = 101;
+  if(S.seq.svr===undefined) S.seq.svr = 100;
   S.tasks.forEach(function(t){
     if(t.courier===undefined) t.courier = (t.status==='pending' ? null : 'c1');
     if(t.orderId===undefined) t.orderId = null;
@@ -2038,7 +2040,7 @@ function renderHome(){
   }
 
   h += (typeof adsHomeHTML==='function' ? adsHomeHTML() : '');
-  h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+(window.__bootDone ? enabledCats.length : '…')+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول — وقسم الأخبار والفعاليات مخفي حاليًا بقرار من مالك المنصة</p></div>';
+  h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+(window.__bootDone ? enabledCats.length : '…')+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول — وقسم الأخبار والفعاليات '+((S.settings && S.settings.newsVisible) ? 'ظاهر الآن' : 'مخفي حاليًا')+' بقرار من مالك المنصة</p></div>';
   h += (typeof favCatsHTML==='function' ? favCatsHTML() : '');
   if(!enabledCats.length){ h += window.__bootDone ? emptyState('جميع الأقسام معطّلة حاليًا من لوحة الإدارة.','عرض الأنشطة القريبة','document.querySelector(\'.biz-grid\')&&document.querySelector(\'.biz-grid\').scrollIntoView({behavior:\'smooth\'})') : emptyState('جارٍ تحميل الأقسام من الخادم…','عرض الأنشطة القريبة','document.querySelector(\'.biz-grid\')&&document.querySelector(\'.biz-grid\').scrollIntoView({behavior:\'smooth\'})'); }
   else{
@@ -4107,7 +4109,7 @@ function adminDash(){
     + statCard('users','مستخدمون مسجلون', fmt(usersCount), 'إجمالي الحسابات المسجلة على المنصة')
     + statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' مفعّل حاليًا' : 'جارٍ تحميل الأنشطة من الخادم…'))
     + statCard('box','الطلبات', w3Synced ? S.orders.length : '…', w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من الخادم…')
-    + statCard('cap','الحجوزات', w3Synced ? fmt(bookingSectionsTotal()) : '…', 'إجمالي الحجوزات غير الملغاة في كل الأقسام (ملاعب + طاولات + خدمات + أطباء + صيدلية) — نفس قاعدة التقارير')
+    + statCard('cap','الحجوزات', w3Synced ? fmt(bookingSectionsTotal()) : '…', 'إجمالي الحجوزات غير الملغاة (ملاعب + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من الخادم؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
     + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? egp(Number(W11.dues.totalPaidInPeriod) || 0) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? egp(Number(W6.subsData.totals.totalPaidInRange) || 0) : '…'), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? egp(Number(W11.dues.totalOwed) || 0) : '…')) : '')
     + (canNow('subs','r') ? statCard('bell','اشتراكات تحتاج متابعة', overdue, 'متأخر أو موقوف مؤقتًا') : '')
     + '</div>';
@@ -9222,7 +9224,7 @@ function awaitingPaymentFor(refId){
   return p;
 }
 /* ---- Per-section booking counters (Work 2) ---- */
-/* عدّادات الحجوزات لكل قسم: ملاعب، طاولات، خدمات، أطباء، صيدلية — كل قسم يُعدّ وحده باستبعاد الملغاة؛ والإجمالي مجموع الأقسام. */
+/* عدّادات الحجوزات لكل قسم: ملاعب، طاولات، خدمات، أطباء، صيدلية — كل قسم يُعدّ وحده باستبعاد الملغاة؛ لكن إجمالي الحجوزات يشمل الحجوزات فقط (ملاعب + طاولات + خدمات + أطباء) دون طلبات الصيدلية (rx)، فطلبات الصيدلية تُعدّ ضمن «الطلبات» لا ضمن الحجوزات — مطابقةً لتقرير الحجوزات من الخادم. */
 function bookingSections(){
   function live(list){ return (list || []).filter(function(x){ return x.status !== 'cancelled' && x.status !== 'ملغاة'; }); }
   return {
@@ -9237,7 +9239,7 @@ function bookingSections(){
 }
 function bookingSectionsTotal(){
   var s = bookingSections();
-  return s.fields + s.tables + s.svc + s.med + s.rx;
+  return s.fields + s.tables + s.svc + s.med;
 }
 /* ---- Loyalty visibility (hidden by default; owner-only control) ---- */
 /* إعدادات النقاط والمكافآت: هل البرنامج ظاهر؟ ولمن؟ وكم نقطة عن كل 100 ج.م؟ وقيمة الاستبدال والحد الأدنى — يتحكم فيها المالك فقط. */
@@ -9953,7 +9955,7 @@ function statsAgg(){
      rule everywhere; the total is the SUM of the sections. */
   function secCount(list, pred){ return list.filter(function(x){ return x.status!=='cancelled' && x.status!=='ملغاة' && x.status!=='rejected' && pred(x); }).length; }
   function secsFor(pred){ return {fields: secCount(S.bookings, pred), tables: secCount(S.tableBookings, pred), svc: secCount(S.svcBookings, pred), med: secCount(S.medAppts, pred), rx: secCount(S.rxOrders, pred)}; }
-  function secsTotal(s){ return s.fields+s.tables+s.svc+s.med+s.rx; }
+  function secsTotal(s){ return s.fields+s.tables+s.svc+s.med; }
   var secsToday = secsFor(isToday), secsWeek = secsFor(isWeek), secsMonth = bookingSections();
   return {
     today: { revenue: sumAmt(paidOk, isToday), orders: count(S.orders, isToday), bookings: secsTotal(secsToday), sections: secsToday, refunds: sumAmt(apprRefunds, isToday) },
@@ -9973,8 +9975,8 @@ function adminStats(){
     + '<div class="sec-head"><h2>الطلبات والحجوزات</h2><span class="line"></span></div><div class="grid stat-grid">'
     + statCard('box','طلبات اليوم', fmt(a.today.orders), 'طلبات أُنشئت اليوم')
     + statCard('box','طلبات آخر 7 أيام', fmt(a.week.orders), 'كل طلبات النموذج الحديثة')
-    + statCard('cap','حجوزات اليوم', fmt(a.today.bookings), 'ملاعب + طاولات + خدمات + أطباء + صيدلية — مجموع الأقسام')
-    + statCard('cap','حجوزات آخر 7 أيام', fmt(a.week.bookings), 'ملاعب + طاولات + خدمات + أطباء + صيدلية — مجموع الأقسام')
+    + statCard('cap','حجوزات اليوم', fmt(a.today.bookings), 'ملاعب + طاولات + خدمات + أطباء — مجموع أقسام الحجوزات')
+    + statCard('cap','حجوزات آخر 7 أيام', fmt(a.week.bookings), 'ملاعب + طاولات + خدمات + أطباء — مجموع أقسام الحجوزات')
     + statCard('wallet','استردادات معتمدة اليوم', egp(a.today.refunds), 'مبالغ أُعيدت للمستخدمين')
     + statCard('wallet','استردادات معتمدة (كل الفترة)', egp(a.month.refunds), 'كل الاستردادات المعتمدة')
     + '</div>'
@@ -9991,7 +9993,7 @@ function adminStats(){
         return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
       }).join('')
     + '</tbody></table></div>'
-    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات اليوم الحالي، وأعمدة «آخر 7 أيام» من نافذة زمنية حقيقية (من الآن ناقص 7 أيام حتى الآن)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الحجوزات الملغاة من عدّادات الحجوزات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع الأقسام الخمسة</b> (ملاعب + طاولات + خدمات + أطباء + صيدلية)؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
+    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات اليوم الحالي، وأعمدة «آخر 7 أيام» من نافذة زمنية حقيقية (من الآن ناقص 7 أيام حتى الآن)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الحجوزات الملغاة من عدّادات الحجوزات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الأربعة</b> (ملاعب + طاولات + خدمات + أطباء)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من الخادم؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
   return h;
 }
 function exportStatsCSV(){
@@ -11551,7 +11553,7 @@ function renderHome(){
     h += '</div>';
   }
   h += (typeof adsHomeHTML==='function' ? adsHomeHTML() : '');
-  h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+(window.__bootDone ? enabledCats.length : '…')+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول — وقسم الأخبار والفعاليات مخفي حاليًا بقرار من مالك المنصة</p></div>';
+  h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+(window.__bootDone ? enabledCats.length : '…')+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول — وقسم الأخبار والفعاليات '+((S.settings && S.settings.newsVisible) ? 'ظاهر الآن' : 'مخفي حاليًا')+' بقرار من مالك المنصة</p></div>';
   h += (typeof favCatsHTML==='function' ? favCatsHTML() : '');
   if(!enabledCats.length){ h += window.__bootDone ? '<div class="empty">جميع الأقسام معطّلة حاليًا من لوحة الإدارة.</div>' : '<div class="empty">جارٍ تحميل الأقسام من الخادم…</div>'; }
   else{
@@ -13933,7 +13935,7 @@ function w3MirrorServiceBooking(b){
   var sv = {id:'srvs-'+b.id, serverId:b.id, no:b.bookingNumber, type:type, biz:b.vendorId,
     title:(b.productName||b.resourceName||'حجز خدمة'),
     date:b.date, time:parseHHMM(b.startTime), startTime:(b.startTime||null), endTime:(b.endTime||null),
-    slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice),
+    slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), fee:0,
     status:st, paid:(b.paymentStatus==='paid'), paymentStatus:b.paymentStatus||null,
     payMethod:(W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod), mine:mine,
     time:(b.createdAt||'').slice(0,16).replace('T',' '), ts:b.createdAt||new Date().toISOString(),
@@ -15272,6 +15274,13 @@ function w4SyncConfig(){
         S.settings.loyalty = {visible:false, audience:'none', audienceIds:[], earnPer100:0, redeemRate:0, redeemMin:0};
       }
     }catch(e){}
+    try{
+      var nv = W4.config.news_visible;
+      if(nv && typeof nv.visible === 'boolean'){
+        if(!S.settings) S.settings = {};
+        S.settings.newsVisible = !!nv.visible;
+      }
+    }catch(e){}
     return W4.config;
   }).catch(function(e){ w4LogErr('config', e); return {}; });
 }
@@ -16330,6 +16339,10 @@ saveSettings = function(){
   apiPost('/admin/config', {key: 'table_deposit', value: {amount: dep}}).then(function(){
     w4SyncConfig();
   }).catch(function(e){ w4LogErr('table_deposit', e); });
+  var __nw = document.getElementById('set-news');
+  apiPost('/admin/config', {key: 'news_visible', value: {visible: !!(__nw && __nw.checked)}}).then(function(){
+    w4SyncConfig();
+  }).catch(function(e){ w4LogErr('news_visible', e); });
 };
 saveCitySettings = function(){
   if(guardOwnerOnly('تعديل إعدادات المدينة')) return;
@@ -17213,7 +17226,7 @@ function w4OpsShowOrder(orderId){
 }
 function w4OpsShowBooking(bookingId){
   var bk = null;
-  var lists = [S.bookings, S.tableBookings, S.medAppts];
+  var lists = [S.bookings, S.tableBookings, S.medAppts, S.svcBookings];
   lists.forEach(function(l){ (l || []).forEach(function(x){ if(x.id === bookingId || x.serverId === bookingId) bk = x; }); });
   if(!bk){ toast('تعذّر العثور على هذا الحجز في المرايا المحلية.', true); return; }
   var bkFromH = parseHHMM(bk.start !== undefined && bk.start !== null && bk.start !== '' ? bk.start : (bk.from !== undefined && bk.from !== null && bk.from !== '' ? bk.from : (typeof bk.time === 'number' ? bk.time : undefined)));
@@ -20257,6 +20270,7 @@ w6SearchGo = function(tab, hl){
 function w7AfterDeleteRefresh(){
   var jobs = [];
   try{ if(typeof w4RefreshAll === 'function') jobs.push(w4RefreshAll()); }catch(e){}
+  try{ if(typeof w3RefreshAll === 'function') jobs.push(w3RefreshAll()); }catch(e){}
   try{ if(typeof w4SyncUsers === 'function') jobs.push(w4SyncUsers()); }catch(e){}
   try{ if(typeof w4SyncOps === 'function') jobs.push(w4SyncOps()); }catch(e){}
   var p = Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){}); }));
@@ -20295,15 +20309,15 @@ function w7AskDeleteOrder(serverId){
 function w7AskDeleteBooking(serverId){
   if(!w7EffectiveOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
   var bk = null;
-  [S.bookings, S.tableBookings, S.medAppts].forEach(function(lst){ (lst || []).forEach(function(x){ if(x.serverId === serverId || x.id === serverId) bk = x; }); });
+  [S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(lst){ (lst || []).forEach(function(x){ if(x.serverId === serverId || x.id === serverId) bk = x; }); });
   if(!bk){ toast('لم يعد هذا الحجز موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   var bkName = bk ? String(bk.no || bk.id || '') : String(serverId);
   var bkWho = bk ? (bk.customer || bk.patient || '') : '';
   var bkText = 'سيُحذف الحجز رقم «<b>' + esc(bkName) + '</b>' + (bkWho ? ' — باسم: <b>' + esc(bkWho) + '</b>' : '') + (bk && bk.date ? ' — التاريخ: <b>' + esc(bk.date) + '</b>' : '') + ' نهائيًا من المنصة وستتحرر فترته. هذا الإجراء لا يمكن التراجع عنه.';
   w6ConfirmDo('حذف الحجز نهائيًا', bkText, 'حذف نهائيًا', {kind: 'booking', id: serverId, name: bkName, run: function(){
     var snapshots = {};
-    ['bookings', 'tableBookings', 'medAppts'].forEach(function(k){ if(Array.isArray(S[k])) snapshots[k] = S[k].slice(); });
-    ['bookings', 'tableBookings', 'medAppts'].forEach(function(k){
+    ['bookings', 'tableBookings', 'medAppts', 'svcBookings'].forEach(function(k){ if(Array.isArray(S[k])) snapshots[k] = S[k].slice(); });
+    ['bookings', 'tableBookings', 'medAppts', 'svcBookings'].forEach(function(k){
       if(Array.isArray(S[k])) S[k] = S[k].filter(function(x){ return x.serverId !== serverId && x.id !== serverId; });
     });
     w9Tombstone('booking', serverId);
@@ -20316,7 +20330,7 @@ function w7AskDeleteBooking(serverId){
       toast('تم حذف الحجز نهائيًا.');
       w7AfterDeleteRefresh();
     }).catch(function(e){
-      ['bookings', 'tableBookings', 'medAppts'].forEach(function(k){ if(snapshots[k]) S[k] = snapshots[k]; });
+      ['bookings', 'tableBookings', 'medAppts', 'svcBookings'].forEach(function(k){ if(snapshots[k]) S[k] = snapshots[k]; });
       try{ saveState(); }catch(e){}
       render();
       toast('تعذّر حذف الحجز على الخادم — أُعيد إلى القائمة كما كان.', true);
@@ -20346,7 +20360,7 @@ function w7ServerIdFor(kind, id){
     return o ? (o.serverId || o.id) : id;
   }
   var bk = null;
-  [S.bookings, S.tableBookings, S.medAppts].forEach(function(l){ (l || []).forEach(function(x){ if(x.id === id || x.serverId === id) bk = x; }); });
+  [S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(l){ (l || []).forEach(function(x){ if(x.id === id || x.serverId === id) bk = x; }); });
   return bk ? (bk.serverId || bk.id) : id;
 }
 function w7InjectOpsDelete(kind, id){
@@ -21417,7 +21431,8 @@ function adminOrdersBookings(){
   var groups = [
     {key: 'bookings', label: 'حجوزات الملاعب', kind: 'field'},
     {key: 'tableBookings', label: 'حجوزات الطاولات', kind: 'table'},
-    {key: 'medAppts', label: 'مواعيد الأطباء', kind: 'med'}
+    {key: 'medAppts', label: 'مواعيد الأطباء', kind: 'med'},
+    {key: 'svcBookings', label: 'حجوزات الخدمات', kind: 'svc'}
   ];
   groups.forEach(function(g){
     var list = (typeof S !== 'undefined' && S && S[g.key]) || [];
