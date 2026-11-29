@@ -91,6 +91,13 @@ check("order created awaiting_payment_confirmation", s in (200, 201) and order.g
 detail = order.get("vendorPaymentDetail") or {}
 check("order shows ONLY vodafone detail", detail.get("value") == "01001234567" and "etisalat" not in json.dumps(order) and "EG00" not in json.dumps(order) and "instapay" not in json.dumps(order).lower().replace("vodafone_cash", ""), detail)
 check("order total = 2x120 online + fee 15 cash on delivery (R14 note 31)", float(order.get("total")) == 240 and float(order.get("cashOnDeliveryFee")) == 15 and float(order.get("onlinePayableTotal")) == 240, order)
+# R14 (note 31): the delivery fee is CASH on delivery — `total` is merchant
+# money ONLY (2x120 = 240); the 15 EGP city fee rides as cashOnDeliveryFee.
+check("R14 order total = 2x120 merchant money only (fee excluded)", float(order.get("total")) == 240, order.get("total"))
+check("R14 order carries cashOnDeliveryFee 15 + pay-the-courier message",
+      float(order.get("cashOnDeliveryFee") or 0) == 15
+      and float(order.get("deliveryFee") or 0) == 15
+      and order.get("cashOnDeliveryMessageAr") == "ادفع للمندوب 15 جنيه عند الاستلام", order)
 oid = order["id"]
 
 # --- unsupported payment methods (no gateway, no other method) ---
@@ -1976,7 +1983,8 @@ check("R8 /payments/mine shows the paid booking operation",
                       and p.get("date") for p in _pay8), _pay8)
 check("R8 /payments/mine also shows the earlier paid order",
       s == 200 and any(p.get("kind") == "order" and p.get("code") == order.get("orderNumber")
-                      and float(p.get("amount")) == 240 for p in _pay8), _pay8)  # R14 note 31: total is online payable only (240); the 15 fee is cash on delivery
+                      and float(p.get("amount")) == 240 and float(p.get("cashOnDeliveryFee")) == 15
+                      for p in _pay8), _pay8)
 s, _pay8v = call("GET", "/payments/mine", vendor)
 check("R8 /payments/mine is scoped to the caller (vendor has no paid rows here)",
       s == 200 and isinstance(_pay8v, list) and all(p.get("code") != _bk8p.get("bookingNumber") for p in _pay8v), _pay8v)
@@ -2988,6 +2996,180 @@ check("R14 single allowed follow-up charges 25 (ordinal 1)",
 s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW2_S, "startTime": "12:00", "paymentMethod": "instapay", "patientName": _R14_PAT3, "visitReason": "followup"})
 check("R14 2nd follow-up under count 1 rejected 409 followups_exhausted",
       s == 409 and _b.get("reason") == "followups_exhausted", _b)
+
+# ================= FIX ROUND 14 — DELIVERY + MULTI-MERCHANT (notes 10/27/31) =================
+# (1) tuk-tuk vehicle + coverage areas on the courier profile
+# (2) per-village delivery-fee table (admin upsert by place name)
+# (3) multi-merchant fee quote BEFORE paying (one trip vs separate legs)
+# (4) ONE courier for a NEAR multi-merchant order (one shared job)
+# (5) delivery fee is CASH on delivery — never inside the online total
+def _r14_mk_vendor(name, lat, lng, area):
+    tok, uid, mail = _mk_email_user("r14v", "صاحب نشاط اختبار R14")
+    s, v = call("POST", "/vendors/owner", admin, {"nameAr": name, "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": area, "phone": "01012345678", "ownerId": uid, "lat": lat, "lng": lng})
+    assert s in (200, 201), f"r14 vendor {name} -> {s} {v}"
+    vid = v["id"]
+    s, pd = call("PATCH", f"/vendors/{vid}/payment-details", tok, {"paymentDetails": {"wallets": {"vodafone": "01012345678"}}})
+    assert s in (200, 201), f"r14 payment-details {name} -> {s} {pd}"
+    s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج {name}", "categoryId": _REST_CAT["id"], "price": 100, "stock": 50})
+    assert s in (200, 201), f"r14 product {name} -> {s} {p}"
+    return tok, uid, vid, p["id"]
+
+_r14_nearA_tok, _r14_nearA_uid, _r14_nearA_vid, _r14_nearA_pid = _r14_mk_vendor("مطعم اختبار R14 — قريب أ", 30.751545, 31.457491, "ديرب نجم")
+_r14_nearB_tok, _r14_nearB_uid, _r14_nearB_vid, _r14_nearB_pid = _r14_mk_vendor("مطعم اختبار R14 — قريب ب", 30.7518, 31.4578, "وسط البلد")
+_r14_farC_tok, _r14_farC_uid, _r14_farC_vid, _r14_farC_pid = _r14_mk_vendor("مطعم اختبار R14 — بعيد ج", 30.85, 31.55, "بهنيا")
+
+# --- (1) tuk-tuk + coverage areas ---
+s, _r14_vt = call("GET", "/couriers/vehicle-types", customer)
+check("R14 GET /couriers/vehicle-types lists tuk-tuk (توكتوك)",
+      s == 200 and any(x.get("value") == "tuk_tuk" and x.get("labelAr") == "توكتوك" for x in _r14_vt), _r14_vt)
+_r14_c_tok, _r14_c_uid, _r14_c_mail = _mk_email_user("r14c", "مسؤول توصيل اختبار R14")
+s, _r14_c = call("POST", "/couriers/register", _r14_c_tok, {"vehicleType": "tuk_tuk", "gpsAcknowledged": True, "coverageAreas": ["ديرب نجم", "بهنيا", "صفط زريق"]})
+check("R14 tuk-tuk courier registers (vehicle tuk_tuk + coverage areas)",
+      s in (200, 201) and _r14_c.get("vehicleType") == "tuk_tuk" and _r14_c.get("vehicleTypeLabelAr") == "توكتوك"
+      and _r14_c.get("coverageAreas") == ["ديرب نجم", "بهنيا", "صفط زريق"], _r14_c)
+_r14_cid = _r14_c.get("id")
+s, _r14_bad = call("POST", "/couriers/register", _mk_email_user("r14c2", "مسؤول توصيل اختبار R14 ب")[0], {"vehicleType": "spaceship", "gpsAcknowledged": True})
+check("R14 unknown vehicleType rejected 400", s == 400, _r14_bad)
+s, _r14_cupd = call("PATCH", "/couriers/me", _r14_c_tok, {"coverageAreas": ["ديرب نجم", "بهنيا", "صفط زريق", "بهنيا", "  "]})
+check("R14 PATCH /couriers/me sets coverage areas (deduped, trimmed)",
+      s == 200 and _r14_cupd.get("coverageAreas") == ["ديرب نجم", "بهنيا", "صفط زريق"], _r14_cupd)
+s, _r14_cme = call("GET", "/couriers/me", _r14_c_tok)
+check("R14 GET /couriers/me reads coverage areas + tuk-tuk label",
+      s == 200 and _r14_cme.get("coverageAreas") == ["ديرب نجم", "بهنيا", "صفط زريق"]
+      and _r14_cme.get("vehicleType") == "tuk_tuk" and _r14_cme.get("vehicleTypeLabelAr") == "توكتوك", _r14_cme)
+s, _r14_cappr = call("PATCH", f"/couriers/{_r14_cid}/approve", admin)
+check("R14 tuk-tuk courier approved", s == 200 and _r14_cappr.get("status") == "approved", _r14_cappr)
+
+# --- (2) per-village fee table ---
+s, _r14_fee = call("POST", "/admin/delivery-fees", admin, {"placeName": "قرية الاختبار ر14", "placeType": "village", "fee": 27})
+check("R14 admin creates a per-village fee row", s in (200, 201) and float(_r14_fee.get("fee")) == 27, _r14_fee)
+s, _r14_fees = call("GET", "/delivery-fees")
+check("R14 GET /delivery-fees lists the per-village row",
+      s == 200 and any(f.get("placeName") == "قرية الاختبار ر14" and float(f.get("fee")) == 27 for f in _r14_fees), _r14_fees)
+s, _r14_fee2 = call("POST", "/admin/delivery-fees", admin, {"placeName": "قرية الاختبار ر14", "placeType": "village", "fee": 28})
+s, _r14_fees2 = call("GET", "/delivery-fees")
+check("R14 re-posting the same village UPDATES its fee (upsert, no 500)",
+      s in (200, 201) and any(f.get("placeName") == "قرية الاختبار ر14" and float(f.get("fee")) == 28 for f in _r14_fees2), _r14_fees2)
+# The seed plants these rows on a fresh DB; upsert them here too so the
+# check holds on an already-seeded DB as well (upsert = idempotent).
+call("POST", "/admin/delivery-fees", admin, {"placeName": "بهنيا", "placeType": "village", "fee": 35})
+call("POST", "/admin/delivery-fees", admin, {"placeName": "صفط زريق", "placeType": "village", "fee": 25})
+s, _r14_fees3 = call("GET", "/delivery-fees")
+check("R14 per-village rows exist (بهنيا 35 / صفط زريق 25)",
+      any(f.get("placeName") == "بهنيا" and float(f.get("fee")) == 35 for f in _r14_fees3)
+      and any(f.get("placeName") == "صفط زريق" and float(f.get("fee")) == 25 for f in _r14_fees3), _r14_fees3)
+
+# --- (5) fee is cash on delivery: per-village order + tier fallback + default ---
+s, _r14_o_v = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "قرية الاختبار ر14"})
+check("R14 order in a per-village place charges that village's fee (28) as cash, total is merchant money only",
+      s in (200, 201) and float(_r14_o_v.get("deliveryFee")) == 28 and float(_r14_o_v.get("cashOnDeliveryFee")) == 28
+      and float(_r14_o_v.get("total")) == 100
+      and _r14_o_v.get("cashOnDeliveryMessageAr") == "ادفع للمندوب 28 جنيه عند الاستلام", _r14_o_v)
+s, _r14_o_b = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "بهنيا"})
+check("R14 order in بهنيا charges its per-village row (35) as cash",
+      s in (200, 201) and float(_r14_o_b.get("cashOnDeliveryFee")) == 35 and float(_r14_o_b.get("total")) == 100, _r14_o_b)
+s, _r14_o_t = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "القرى البعيدة"})
+check("R14 tier fallback: a place inside a grouped tier row charges the tier (35)",
+      s in (200, 201) and float(_r14_o_t.get("cashOnDeliveryFee")) == 35, _r14_o_t)
+s, _r14_o_d = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "عزبة النور"})
+check("R14 default fallback: an unknown place charges the city default (15)",
+      s in (200, 201) and float(_r14_o_d.get("cashOnDeliveryFee")) == 15, _r14_o_d)
+
+# --- (3) fee quote before paying ---
+s, _r14_q_near = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_nearA_vid, _r14_nearB_vid], "place": "ديرب نجم"})
+check("R14 quote NEAR merchants: one trip, one courier, one customer fee (15)",
+      s in (200, 201) and _r14_q_near.get("singleTrip") is True and _r14_q_near.get("courierCount") == 1
+      and float(_r14_q_near.get("totalFee")) == 15 and len(_r14_q_near.get("legs") or []) == 2
+      and _r14_q_near.get("cashOnDelivery") is True, _r14_q_near)
+s, _r14_q_far = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_nearA_vid, _r14_farC_vid], "place": "ديرب نجم"})
+check("R14 quote FAR merchants: separate legs 15 + 35 = 50, courierCount 2",
+      s in (200, 201) and _r14_q_far.get("singleTrip") is False and _r14_q_far.get("courierCount") == 2
+      and float(_r14_q_far.get("totalFee")) == 50
+      and [float(l.get("fee")) for l in _r14_q_far.get("legs")] == [15.0, 35.0], _r14_q_far)
+s, _r14_q404 = call("POST", "/delivery-fees/quote", customer, {"vendorIds": ["00000000-0000-0000-0000-000000000000"], "place": "ديرب نجم"})
+check("R14 quote with unknown vendor is 404", s == 404, _r14_q404)
+s, _r14_q400 = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [], "place": "ديرب نجم"})
+check("R14 quote with no vendors is 400", s == 400, _r14_q400)
+
+# --- (4) NEAR group = ONE shared job, ONE courier ---
+_r14_g1 = f"r14-near-{int(time.time())}"
+s, _r14_n1 = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14_g1})
+s, _r14_n2 = call("POST", "/orders", customer, {"vendorId": _r14_nearB_vid, "items": [{"productId": _r14_nearB_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14_g1})
+check("R14 near-group orders at creation: total 100 merchant money, cash fee 15 each",
+      s in (200, 201) and float(_r14_n1.get("total")) == 100 and float(_r14_n1.get("cashOnDeliveryFee")) == 15
+      and float(_r14_n2.get("total")) == 100 and float(_r14_n2.get("cashOnDeliveryFee")) == 15, (_r14_n1, _r14_n2))
+s, _r14_n1c = call("POST", f"/orders/{_r14_n1['id']}/confirm-payment", admin)
+s, _r14_n2c = call("POST", f"/orders/{_r14_n2['id']}/confirm-payment", admin)
+check("R14 near-group orders confirmed", s in (200, 201) and _r14_n1c.get("status") == "confirmed" and _r14_n2c.get("status") == "confirmed", (_r14_n1c, _r14_n2c))
+s, _r14_pool = call("GET", "/deliveries/pool", admin)
+_r14_gjobs = [d for d in _r14_pool if set((_r14_n1["id"], _r14_n2["id"])) <= set(d.get("groupOrderIds") or [])]
+check("R14 NEAR group = ONE delivery job for both orders (one courier)",
+      len(_r14_gjobs) == 1 and _r14_gjobs[0].get("isMultiMerchant") is True and float(_r14_gjobs[0].get("fee")) == 15, _r14_gjobs)
+s, _r14_n2r = call("GET", f"/orders/{_r14_n2['id']}", customer)
+check("R14 second near-group order carries cash fee 0 (one trip = one fee)",
+      s == 200 and float(_r14_n2r.get("cashOnDeliveryFee")) == 0, _r14_n2r)
+_r14_gjob = _r14_gjobs[0] if _r14_gjobs else {}
+if _r14_gjob:
+    s, _r14_acc = call("POST", f"/deliveries/{_r14_gjob['id']}/accept", _r14_c_tok)
+    check("R14 tuk-tuk courier accepts the shared group job", s in (200, 201) and _r14_acc.get("status") == "accepted", _r14_acc)
+    s, _r14_del = call("PATCH", f"/deliveries/{_r14_gjob['id']}/status", _r14_c_tok, {"status": "delivered"})
+    check("R14 group job delivered", s == 200 and _r14_del.get("status") == "delivered", _r14_del)
+    s, _r14_n1d = call("GET", f"/orders/{_r14_n1['id']}", customer)
+    s, _r14_n2d = call("GET", f"/orders/{_r14_n2['id']}", customer)
+    check("R14 delivering the group job delivers BOTH orders",
+          _r14_n1d.get("status") == "delivered" and _r14_n2d.get("status") == "delivered",
+          (_r14_n1d.get("status"), _r14_n2d.get("status")))
+
+# --- FAR group = one job (leg) per merchant ---
+_r14_g2 = f"r14-far-{int(time.time())}"
+s, _r14_f1 = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14_g2})
+s, _r14_f2 = call("POST", "/orders", customer, {"vendorId": _r14_farC_vid, "items": [{"productId": _r14_farC_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14_g2})
+check("R14 far-group orders at creation: near merchant 15, far merchant leg 35 (merchant-area fee)",
+      s in (200, 201) and float(_r14_f1.get("cashOnDeliveryFee")) == 15 and float(_r14_f2.get("cashOnDeliveryFee")) == 35, (_r14_f1, _r14_f2))
+s, _b = call("POST", f"/orders/{_r14_f1['id']}/confirm-payment", admin)
+s, _b = call("POST", f"/orders/{_r14_f2['id']}/confirm-payment", admin)
+s, _r14_pool2 = call("GET", "/deliveries/pool", admin)
+_r14_fjobs = [d for d in _r14_pool2 if _r14_f1["id"] in (d.get("groupOrderIds") or []) or _r14_f2["id"] in (d.get("groupOrderIds") or [])]
+check("R14 FAR group = TWO separate delivery jobs (one leg each, fees 15 + 35)",
+      len(_r14_fjobs) == 2 and all(len(d.get("groupOrderIds") or []) == 1 for d in _r14_fjobs)
+      and sorted(float(d.get("fee")) for d in _r14_fjobs) == [15.0, 35.0], _r14_fjobs)
+
+# --- cancelling the anchor moves the single cash fee to the next member ---
+_r14_g3 = f"r14-cancel-{int(time.time())}"
+s, _r14_c1 = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14_g3})
+s, _r14_c2 = call("POST", "/orders", customer, {"vendorId": _r14_nearB_vid, "items": [{"productId": _r14_nearB_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14_g3})
+s, _b = call("POST", f"/orders/{_r14_c1['id']}/confirm-payment", admin)
+s, _b = call("POST", f"/orders/{_r14_c2['id']}/confirm-payment", admin)
+s, _r14_cx = call("POST", f"/orders/{_r14_c1['id']}/cancel", customer, {"reason": "R14 test cancel"})
+check("R14 cancelling the anchor order keeps the shared job alive",
+      s in (200, 201) and _r14_cx.get("status") == "cancelled", _r14_cx)
+s, _r14_c2r = call("GET", f"/orders/{_r14_c2['id']}", customer)
+check("R14 the single cash fee moves to the remaining order (15)",
+      s == 200 and float(_r14_c2r.get("cashOnDeliveryFee")) == 15, _r14_c2r)
+s, _r14_pool3 = call("GET", "/deliveries/pool", admin)
+_r14_cjobs = [d for d in _r14_pool3 if _r14_c2["id"] in (d.get("groupOrderIds") or [])]
+check("R14 shared job survives with the remaining order only",
+      len(_r14_cjobs) == 1 and _r14_cjobs[0].get("groupOrderIds") == [_r14_c2["id"]], _r14_cjobs)
+s, _b = call("POST", f"/orders/{_r14_c2['id']}/cancel", customer, {"reason": "R14 cleanup"})
+s, _r14_pool4 = call("GET", "/deliveries/pool", admin)
+check("R14 cancelling the last group member cancels the shared job",
+      not any(_r14_c2["id"] in (d.get("groupOrderIds") or []) for d in _r14_pool4), "")
+
+# --- (5) COD + pickup + my-orders row ---
+s, _r14_cod = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+check("R14 COD order: total is merchant money only, fee is cash on delivery",
+      s in (200, 201) and _r14_cod.get("status") == "new" and _r14_cod.get("paymentStatus") == "pending_cod"
+      and float(_r14_cod.get("total")) == 100 and float(_r14_cod.get("cashOnDeliveryFee")) == 15, _r14_cod)
+s, _r14_pick = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+check("R14 pickup order: no delivery fee at all (cash fee 0, no message)",
+      s in (200, 201) and float(_r14_pick.get("deliveryFee")) == 0 and float(_r14_pick.get("cashOnDeliveryFee")) == 0
+      and _r14_pick.get("cashOnDeliveryMessageAr") is None, _r14_pick)
+s, _r14_mine = call("GET", "/my-orders", customer)
+_r14_mrow = next((o for o in _r14_mine if o.get("id") == _r14_n1["id"]), None)
+check("R14 my-orders row carries the cash fee + message (merchant amount excludes it)",
+      _r14_mrow is not None and float(_r14_mrow.get("amount")) == 100
+      and float(_r14_mrow.get("cashOnDeliveryFee")) == 15
+      and _r14_mrow.get("cashOnDeliveryMessageAr") == "ادفع للمندوب 15 جنيه عند الاستلام", _r14_mrow)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

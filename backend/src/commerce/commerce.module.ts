@@ -569,12 +569,48 @@ export class CommerceService {
     const ds = await this.deliveries.find({ where: sibIds.map((id) => ({ orderId: id })) });
     return ds.find((d) => (d.groupOrderIds ?? []).includes(o.id)) ?? null;
   }
+  /** Fix round 14 (note 27) — FAR-group leg repricing. When a second
+   *  merchant confirms into a group that turns out FAR, every member
+   *  order's cash fee becomes its own merchant-area leg fee (per-village
+   *  table / fixed tiers) — including members confirmed earlier, whose
+   *  fee was only the customer-area fee at creation. The job fee follows
+   *  the order fee. NEAR groups return early: one trip = one fee, and
+   *  the attach logic below owns it. */
+  private async repriceGroupLegs(o: Order): Promise<void> {
+    if (!o.deliveryGroupId) return;
+    const siblings = await this.orders.find({
+      where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
+    });
+    const active = siblings.filter((s) => s.status !== 'cancelled');
+    if (active.length < 2) return;
+    const vendors = await this.vendors.find({
+      where: [...new Set(active.map((s) => s.vendorId))].map((id) => ({ id })),
+    });
+    const vById = new Map(vendors.map((v) => [v.id, v]));
+    const points = active.map((s) => this.vendorPoint(vById.get(s.vendorId)!));
+    if (allMerchantsNear(points)) return;
+    for (const s of active) {
+      const v = vById.get(s.vendorId)!;
+      const leg = await this.deliveryFeeForPlace(v.area ?? v.city ?? s.place ?? o.place);
+      if (Number(s.cashOnDeliveryFee ?? 0) !== leg.fee || Number(s.deliveryFee ?? 0) !== leg.fee) {
+        s.cashOnDeliveryFee = leg.fee;
+        s.deliveryFee = leg.fee;
+        await this.orders.save(s);
+      }
+      const d = await this.deliveries.findOne({ where: { orderId: s.id } });
+      if (d && Number(d.fee) !== leg.fee) {
+        d.fee = leg.fee;
+        await this.deliveries.save(d);
+      }
+    }
+  }
   /** Create the delivery job for a confirmed/accepted order. A NEAR
    *  multi-merchant group joins the job that already exists for the
    *  group (ONE courier, ONE trip, ONE cash fee — the anchor order
    *  already carries it, so this order's cash fee drops to 0); a FAR
    *  merchant, or a first order, gets its own job with its own leg fee. */
   private async createDeliveryForOrder(o: Order, vendor: Vendor): Promise<Delivery> {
+    await this.repriceGroupLegs(o);
     const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
     const deliveryAddress = addr ? `${addr.street}, ${addr.area ?? ''}` : undefined;
     if (o.deliveryGroupId) {
@@ -817,6 +853,29 @@ export class CommerceService {
     }
     const deliveryFee = dto.deliveryType === 'pickup' ? 0
       : await this.deliveryFeeFor(dto.place ?? address?.area);
+    // Fix round 14 (note 27): a LATER order joining a group that is
+    // already FAR pays its own merchant-area leg fee from creation (the
+    // quote the customer saw). A NEAR group keeps the customer-area fee
+    // (it drops to 0 at confirm when it joins the one shared job).
+    let groupLegFee: number | null = null;
+    if (dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup') {
+      const sibs = await this.orders.find({
+        where: { deliveryGroupId: dto.deliveryGroupId.trim(), userId: user.id },
+      });
+      const activeSibs = sibs.filter((s) => s.status !== 'cancelled');
+      if (activeSibs.length) {
+        const sibVendors = await this.vendors.find({
+          where: [...new Set(activeSibs.map((s) => s.vendorId))].map((id) => ({ id })),
+        });
+        const points = [...sibVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
+        if (!allMerchantsNear(points)) {
+          groupLegFee = (await this.deliveryFeeForPlace(
+            vendor.area ?? vendor.city ?? dto.place ?? address?.area,
+          )).fee;
+        }
+      }
+    }
+    const finalDeliveryFee = groupLegFee ?? deliveryFee;
 
     const order = await this.ds.transaction(async (tx) => {
       let subtotal = 0;
@@ -847,12 +906,12 @@ export class CommerceService {
         status: isDirect || isRx ? 'awaiting_payment_confirmation' : 'new',
         paymentStatus: isDirect || isRx ? 'awaiting_payment_confirmation' : 'pending_cod',
         vendorPaymentDetail: detail,
-        subtotal, deliveryFee,
+        subtotal, deliveryFee: finalDeliveryFee,
         // Fix round 14 (note 31): the delivery fee is CASH on delivery
         // — it is NEVER inside `total`. `total` is merchant money ONLY
         // (what the customer transfers online); `cashOnDeliveryFee` is
         // the cash handed to the courier on delivery (0 for pickup).
-        cashOnDeliveryFee: deliveryFee,
+        cashOnDeliveryFee: finalDeliveryFee,
         total: subtotal,
         deliveryGroupId: dto.deliveryGroupId?.trim() ? dto.deliveryGroupId.trim() : null,
         notes: dto.notes, place: dto.place ?? address?.area,
@@ -1188,6 +1247,7 @@ export class CommerceService {
         }
       }
       await tx.delete(OrderItem, { orderId });
+      await tx.delete(OrderStatusHistory, { orderId });
       await tx.delete(PaymentConfirmation, { orderId });
       await tx.delete(PaymentReceipt, { orderId });
       // Fix round 14 (B1 cross-worker restore): OrderStatusHistory rows
