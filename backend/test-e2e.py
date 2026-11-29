@@ -2670,7 +2670,7 @@ _r14b_freq2 = _r14b_ff2.get("refundRequestId")
 check("R14-B2 field cancel 24-48h -> 50% refund",
       s in (200, 201) and float(_r14b_ff2.get("amount") or 0) == _r14b_fbt2 / 2 and _r14b_ff2.get("rule") == "field_half_48_24h"
       and _r14b_freq2 is not None, _r14b_fcx2)
-s, _r14b_w36 = _r14b_wallet()
+_r14b_w36 = _r14b_wallet()
 check("R14-B2 wallet shows the pending 50% request before approval",
       any(r.get("id") == _r14b_freq2 for r in _r14b_w36.get("pendingRequests", [])), _r14b_w36)
 s, _r14b_fap2 = call("POST", f"/refunds/{_r14b_freq2}/approve", admin)
