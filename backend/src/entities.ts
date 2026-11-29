@@ -315,6 +315,31 @@ export class OrderStatusHistory {
   @CreateDateColumn() createdAt!: Date;
 }
 
+/** Doctor follow-up settings (fix round 14, 2026-11-29 — Ahmed notes
+ *  19/20/37): every doctor sets his own consultation price (the
+ *  resource's pricePerUnit), working days + hours, days off, how many
+ *  follow-ups («إعادات») each patient gets, and the price of EACH
+ *  follow-up separately (index 0 = 1st follow-up, 1 = 2nd, ...). The
+ *  1st follow-up may be FREE (0); the 2nd free or paid — per doctor.
+ *  Stored on the doctor's bookable resource (the doctor profile), not
+ *  on the vendor: a vendor may own several clinics/resources. */
+export interface DoctorSettings {
+  /** Weekday numbers the doctor works: 0 = Sunday … 6 = Saturday
+   *  (JS getUTCDay). null/undefined = every day (no restriction). */
+  workingDays?: number[] | null;
+  /** Days off as YYYY-MM-DD — booking on one is rejected server-side. */
+  daysOff?: string[] | null;
+  /** Follow-ups allowed per patient per consultation. null = default. */
+  followUpCount?: number | null;
+  /** EGP price per follow-up ordinal: [1st, 2nd, ...]. null = default. */
+  followUpPrices?: number[] | null;
+}
+/** Defaults for doctors that predate round 14 (seed + boot heal):
+ *  2 follow-ups per consultation; 1st free, 2nd 50 EGP. */
+export const DOCTOR_FOLLOW_UP_DEFAULT_COUNT = 2;
+export const DOCTOR_FOLLOW_UP_DEFAULT_PRICES: number[] = [0, 50];
+export type VisitReason = 'new' | 'followup';
+
 @Entity('bookable_resources')
 @Index(['vendorId'])
 export class BookableResource {
@@ -336,6 +361,16 @@ export class BookableResource {
   @Column({ nullable: true }) depositRefundPolicy?: string;
   /** Doctor/field working hours: { from: "09:00", to: "17:00", slotMinutes: 30 } */
   @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string; slotMinutes: number } | null;
+  /** Fix round 14 — doctor profile settings (Ahmed notes 19/37).
+   *  Only meaningful on type='doctor' rows; null = unrestricted /
+   *  defaults (see DoctorSettings + healDoctorFollowUpDefaults). */
+  @Column({ type: 'jsonb', nullable: true }) workingDays?: number[] | null;
+  /** Days off (YYYY-MM-DD) — booking on one is rejected server-side. */
+  @Column({ type: 'jsonb', nullable: true }) daysOff?: string[] | null;
+  /** Follow-ups allowed per patient per consultation (null = default 2). */
+  @Column({ type: 'int', nullable: true }) followUpCount?: number | null;
+  /** EGP price per follow-up ordinal: [1st, 2nd, ...] (null = default [0, 50]). */
+  @Column({ type: 'jsonb', nullable: true }) followUpPrices?: number[] | null;
   @Column({ default: true }) isActive!: boolean;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
@@ -381,6 +416,23 @@ export class Booking {
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: BookingStatus;
   @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
+  /** Fix round 14 — doctor visit (Ahmed notes 19/20/37). The PATIENT
+   *  chooses «كشف جديد» ('new') or «إعادة» ('followup') at booking;
+   *  the price follows the choice (consultation price vs the
+   *  per-follow-up price for that ordinal — 0 when that follow-up is
+   *  free). Null on non-doctor bookings (the field is meaningless
+   *  there); null on pre-round-14 doctor rows (treated as 'new'). */
+  @Column({ type: 'varchar', nullable: true }) visitReason?: VisitReason | null;
+  /** Fix round 14 — the patient's FOUR-PART name (الاسم الرباعي) as
+   *  given at booking. Follow-ups are counted BY THIS NAME per doctor
+   *  (note 19, corrected 20:51 — four-part, not three-part): the
+   *  account's fullName is used when the caller sends none, but it
+   *  must itself be four-part for a doctor booking. Normalized
+   *  (trimmed, single spaces) at write time. */
+  @Column({ type: 'varchar', nullable: true }) patientName?: string | null;
+  /** Fix round 14 — 1-based ordinal of this follow-up (1 = first
+   *  إعادة after the consultation). Null for «كشف جديد» bookings. */
+  @Column({ type: 'int', nullable: true }) followUpOrdinal?: number | null;
   /** Fix round 8 (D3/N8) — stamped by POST /bookings/:id/mark-paid
    *  (customer declared the transfer) and by confirm-payment (vendor
    *  confirmed receipt). GET /payments/mine reads this as the payment

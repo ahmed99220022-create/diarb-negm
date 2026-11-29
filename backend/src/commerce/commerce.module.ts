@@ -28,9 +28,9 @@ import {
   Order, OrderItem, OrderStatusHistory, BookableResource, Booking,
   Delivery, Courier, Vendor, Product, Address, DeliveryFee, Notification,
   DIRECT_PAYMENT_METHODS, paymentDetailForMethod, PaymentConfirmation, AuditLog,
-  User,
+  User, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
-import type { PaymentMethod } from '../entities';
+import type { PaymentMethod, VisitReason } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -73,9 +73,127 @@ function hourNum(t: string | null | undefined): number | null {
   return h + (Number.isNaN(m) ? 0 : m) / 60;
 }
 
+// ---------------------------------------------------------------------------
+// Fix round 14 — doctors (Ahmed notes 19/20/37): consultation price,
+// working days + hours, days off, per-follow-up prices, four-part
+// patient name, «كشف جديد» vs «إعادة» with server-side follow-up
+// counting. Helpers shared by the resource endpoints and createBooking.
+// ---------------------------------------------------------------------------
+/** Collapse whitespace; the stored patient name is always normalized,
+ *  so follow-up counting by name compares like with like. */
+export function normalizePatientName(name: string): string {
+  return String(name ?? '').trim().replace(/\s+/g, ' ');
+}
+/** The four-part name (الاسم الرباعي): at least 4 space-separated
+ *  parts. Ahmed's correction (note 19, 20:51) — four parts, not three. */
+export function isFourPartName(name: string): boolean {
+  return normalizePatientName(name).split(' ').filter(Boolean).length >= 4;
+}
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Weekday of a YYYY-MM-DD date as JS getUTCDay: 0 = Sunday … 6 =
+ *  Saturday. Noon UTC avoids any timezone shifting the day. */
+export function weekdayOf(date: string): number {
+  return new Date(`${date}T12:00:00Z`).getUTCDay();
+}
+/** Doctor settings with the round-14 defaults applied — no nulls
+ *  except workingDays (null = every day). The stored row may predate
+ *  round 14 and carry nulls; doctorSettingsOf() resolves them. */
+export interface DoctorSettingsResolved {
+  consultationPrice: number;
+  workingDays: number[] | null;
+  daysOff: string[];
+  followUpCount: number;
+  followUpPrices: number[];
+}
+/** Doctor settings with the round-14 defaults applied (used by the
+ *  availability endpoint and by pricing — the stored row may predate
+ *  round 14 and carry nulls). */
+export function doctorSettingsOf(r: BookableResource): DoctorSettingsResolved {
+  return {
+    consultationPrice: Number(r.pricePerUnit),
+    workingDays: r.workingDays ?? null,
+    daysOff: r.daysOff ?? [],
+    followUpCount: r.followUpCount ?? DOCTOR_FOLLOW_UP_DEFAULT_COUNT,
+    followUpPrices: r.followUpPrices ?? [...DOCTOR_FOLLOW_UP_DEFAULT_PRICES],
+  };
+}
+/** Validate + normalize doctor-profile fields from a resource
+ *  create/update body. `isDoctor` is the resource type (the stored
+ *  type on update, the dto type on create). Doctor fields on a
+ *  non-doctor resource are rejected — they would be dead data. A
+ *  followUpPrices array is padded with 0 / truncated to followUpCount
+ *  so every allowed ordinal has exactly one price. */
+function validateDoctorSettings(
+  input: Partial<DoctorSettings>,
+  isDoctor: boolean,
+  /** The resource's stored followUpCount (update path) — a
+   *  prices-only PATCH must not silently shrink it. */
+  currentCount?: number | null,
+): Partial<DoctorSettings> {
+  const hasAny = input.workingDays !== undefined || input.daysOff !== undefined
+    || input.followUpCount !== undefined || input.followUpPrices !== undefined;
+  if (!isDoctor && hasAny) {
+    throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices) apply only to doctor resources');
+  }
+  const out: Partial<DoctorSettings> = {};
+  if (input.workingDays !== undefined) {
+    if (input.workingDays !== null) {
+      if (!Array.isArray(input.workingDays) || input.workingDays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
+        throw new BadRequestException('workingDays must be weekday numbers 0 (Sunday) to 6 (Saturday)');
+      }
+      out.workingDays = [...new Set(input.workingDays)];
+    } else out.workingDays = null;
+  }
+  if (input.daysOff !== undefined) {
+    if (input.daysOff !== null) {
+      if (!Array.isArray(input.daysOff) || input.daysOff.some((d) => typeof d !== 'string' || !DATE_RE.test(d) || Number.isNaN(Date.parse(d)))) {
+        throw new BadRequestException('daysOff must be dates as YYYY-MM-DD');
+      }
+      out.daysOff = [...new Set(input.daysOff)].sort();
+    } else out.daysOff = null;
+  }
+  if (input.followUpCount !== undefined) {
+    if (input.followUpCount !== null) {
+      if (!Number.isInteger(input.followUpCount) || input.followUpCount < 0 || input.followUpCount > 10) {
+        throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+      }
+      out.followUpCount = input.followUpCount;
+    } else out.followUpCount = null;
+  }
+  if (input.followUpPrices !== undefined) {
+    if (input.followUpPrices !== null) {
+      if (!Array.isArray(input.followUpPrices) || input.followUpPrices.some((p) => typeof p !== 'number' || !Number.isFinite(p) || p < 0)) {
+        throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+      }
+      out.followUpPrices = [...input.followUpPrices];
+    } else out.followUpPrices = null;
+  }
+  // Every allowed ordinal needs exactly one price: pad missing ordinals
+  // with 0 (free) and drop prices past the allowed count. The count is
+  // the one sent in this request, else the stored count, else the
+  // prices' own length — and the count is only WRITTEN when the caller
+  // sent it (a prices-only PATCH never shrinks the stored count).
+  if (out.followUpPrices !== null && out.followUpPrices !== undefined) {
+    const count = out.followUpCount ?? currentCount ?? out.followUpPrices.length;
+    if (typeof count === 'number') {
+      while (out.followUpPrices.length < count) out.followUpPrices.push(0);
+      out.followUpPrices = out.followUpPrices.slice(0, count);
+    }
+  }
+  return out;
+}
+
 export class OrderItemDto {
   @IsString() productId!: string;
   @IsInt() @Min(1) quantity!: number;
+}
+/** Fix round 14 (note 27) — multi-merchant delivery-fee quote, called by
+ *  the checkout BEFORE the customer pays: the customer sees the fee per
+ *  merchant + the total, and whether it is one trip or separate legs. */
+export class DeliveryFeeQuoteDto {
+  @IsArray() @IsString({ each: true }) vendorIds!: string[];
+  @IsOptional() @IsString() place?: string;
+  @IsOptional() @IsString() addressId?: string;
 }
 export class CreateOrderDto {
   @IsString() vendorId!: string;
@@ -96,6 +214,15 @@ export class CreateBookingDto {
   @IsString() startTime!: string; // HH:MM
   @IsOptional() @IsInt() @Min(1) hoursCount?: number;
   @IsString() paymentMethod!: PaymentMethod;
+  /** Fix round 14 — doctor visit reason (Ahmed note 20): the PATIENT
+   *  chooses «كشف جديد» ('new') or «إعادة» ('followup') at booking.
+   *  Defaults to 'new' for doctor bookings; ignored on non-doctor
+   *  resources. An invalid value is a 400 from the validation pipe. */
+  @IsOptional() @IsIn(['new', 'followup']) visitReason?: VisitReason;
+  /** Fix round 14 — the patient's FOUR-PART name (الاسم الرباعي).
+   *  Required for doctor bookings: when omitted, the account's
+   *  fullName is used — and it must itself be four-part. */
+  @IsOptional() @IsString() patientName?: string;
   /** Fix round 8 — optional product driving the price (per-service
    *  home-services pricing): must belong to the resource's vendor; when
    *  present, price/deposit come from the product, not the resource. */
@@ -136,6 +263,16 @@ export class CreateResourceDto {
   @IsOptional() @IsNumber() depositAmount?: number;
   @IsOptional() @IsString() depositRefundPolicy?: string;
   @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
+  /** Fix round 14 — doctor profile fields (Ahmed notes 19/37): only
+   *  valid on type='doctor' resources (rejected otherwise). workingDays
+   *  = weekday numbers 0 (Sunday)–6 (Saturday); daysOff = YYYY-MM-DD
+   *  dates; followUpCount = follow-ups allowed per patient per
+   *  consultation (0–10); followUpPrices = EGP per follow-up ordinal
+   *  ([1st, 2nd, ...], 0 = free). */
+  @IsOptional() @IsArray() workingDays?: number[] | null;
+  @IsOptional() @IsArray() daysOff?: string[] | null;
+  @IsOptional() @IsInt() @Min(0) followUpCount?: number | null;
+  @IsOptional() @IsArray() followUpPrices?: number[] | null;
 }
 
 @Injectable()
@@ -580,7 +717,11 @@ export class CommerceService {
     // dayPricePerUnit is an alias for pricePerUnit (the day rate) — the
     // resource stores ONE day price, never two.
     const pricePerUnit = dayPricePerUnit ?? dto.pricePerUnit;
-    return this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId }));
+    // Fix round 14 — doctor profile fields (working days/days off/
+    // follow-up count + per-follow-up prices); rejected on non-doctor
+    // resources, normalized (prices padded/truncated to the count).
+    const doctor = validateDoctorSettings(dto, dto.type === 'doctor');
+    return this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, ...doctor }));
   }
   /** Owner (or the vendor himself) updates a resource — price, day/night
    *  rates, hours, active flag. This is how a wrong live price (e.g. the
@@ -608,7 +749,11 @@ export class CommerceService {
     if (dayPricePerUnit !== undefined && dayPricePerUnit !== null) {
       (rest as Partial<CreateResourceDto>).pricePerUnit = dayPricePerUnit;
     }
-    Object.assign(r, rest);
+    // Fix round 14 — doctor profile fields on the doctor's own resource
+    // (or the owner's): validated + normalized against the STORED
+    // follow-up count, so a prices-only PATCH cannot shrink the count.
+    const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount);
+    Object.assign(r, rest, doctor);
     return this.resources.save(r);
   }
   listResources(vendorId?: string, type?: string) {
@@ -653,6 +798,12 @@ export class CommerceService {
     for (let h = 0; h < 24; h++) {
       priceByHour[String(h).padStart(2, '0')] = this.unitPriceFor(r, `${String(h).padStart(2, '0')}:00`);
     }
+    // Fix round 14 — doctor profile on the availability read, so the
+    // booking widget can show consultation + per-follow-up prices,
+    // working days and days off without a second call — and whether
+    // THIS date is bookable at all (a day off / non-working weekday
+    // is rejected by POST /bookings too; this is only the display).
+    const doctorSettings = r.type === 'doctor' ? doctorSettingsOf(r) : null;
     return {
       resourceId, date, workingHours: r.workingHours ?? null,
       slotMinutes: r.workingHours?.slotMinutes ?? 60,
@@ -667,6 +818,11 @@ export class CommerceService {
       hasNightRate: r.nightPricePerUnit != null,
       priceByHour,
       bookedStartTimes: booked.map((b) => b.startTime),
+      doctorSettings,
+      dayOff: doctorSettings ? doctorSettings.daysOff.includes(date) : false,
+      workingDay: doctorSettings
+        ? (doctorSettings.workingDays === null || doctorSettings.workingDays.includes(weekdayOf(date)))
+        : true,
     };
   }
 
@@ -752,6 +908,36 @@ export class CommerceService {
     return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null);
   }
 
+  /** Fix round 14 — follow-up state for one patient at one doctor.
+   *  Follow-ups are counted BY THE FOUR-PART NAME (note 19) since the
+   *  patient's most recent «كشف جديد» at this doctor — a new
+   *  consultation resets the allowance; with no prior consultation
+   *  all of the patient's follow-ups at this doctor count. Cancelled
+   *  bookings never count (a cancelled follow-up is not a used one).
+   *  Pre-round-14 doctor rows carry visitReason NULL and were all
+   *  consultations (the only kind that existed) — they reset the
+   *  count too. `repo` is the transaction's repository when called
+   *  in-transaction, so two concurrent «إعادة» bookings cannot both
+   *  slip under the limit. */
+  private async followUpState(
+    repo: Repository<Booking>,
+    resourceId: string,
+    patientName: string,
+    settings: DoctorSettingsResolved,
+  ) {
+    const rows = await repo.find({ where: { resourceId, patientName }, order: { createdAt: 'DESC' } });
+    const live = rows.filter((b) => b.status !== 'cancelled');
+    // Latest consultation = first 'new'/NULL row in DESC order; only
+    // follow-ups more recent than it (earlier in this list) count.
+    const lastNewIdx = live.findIndex((b) => b.visitReason === 'new' || b.visitReason === null);
+    const recent = lastNewIdx === -1 ? live : live.slice(0, lastNewIdx);
+    const used = recent.filter((b) => b.visitReason === 'followup').length;
+    const allowed = settings.followUpCount;
+    const ordinal = used + 1;
+    const price = settings.followUpPrices[ordinal - 1] ?? 0;
+    return { used, allowed, ordinal, price, exhausted: used >= allowed };
+  }
+
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
     const r = await this.getResource(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('Resource is not active');
@@ -786,8 +972,46 @@ export class CommerceService {
         throw new BadRequestException(`Outside working hours ${r.workingHours.from}–${r.workingHours.to}`);
       }
     }
-    const unitPrice = product ? Number(product.price) : this.unitPriceFor(r, dto.startTime);
-    const totalPrice = r.type === 'table'
+    // Fix round 14 — doctor bookings (Ahmed notes 19/20/37): days off
+    // and non-working weekdays are rejected server-side; the patient's
+    // FOUR-PART name is captured (from the booking, or the account's
+    // fullName when it is itself four-part) and the visit reason
+    // («كشف جديد» / «إعادة») defaults to 'new'. The reason + name
+    // travel on the stored row; the follow-up limit + price are
+    // enforced inside the transaction below.
+    let visitReason: VisitReason | null = null;
+    let patientName: string | null = null;
+    let followUpOrdinal: number | null = null;
+    let doctorSettings: DoctorSettingsResolved | null = null;
+    if (r.type === 'doctor') {
+      if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
+        throw new BadRequestException('date is required as YYYY-MM-DD');
+      }
+      doctorSettings = doctorSettingsOf(r);
+      if (doctorSettings.daysOff.includes(dto.date)) {
+        throw new BadRequestException({
+          statusCode: 400, message: 'هذا اليوم إجازة للطبيب — لا يمكن الحجز فيه',
+          error: 'Bad Request', reason: 'doctor_day_off', date: dto.date,
+        });
+      }
+      if (doctorSettings.workingDays !== null && !doctorSettings.workingDays.includes(weekdayOf(dto.date))) {
+        throw new BadRequestException({
+          statusCode: 400, message: 'الطبيب لا يعمل في هذا اليوم من الأسبوع',
+          error: 'Bad Request', reason: 'doctor_not_working_day', date: dto.date,
+        });
+      }
+      visitReason = dto.visitReason ?? 'new';
+      const account = await this.users.findOne({ where: { id: user.id } });
+      patientName = normalizePatientName(dto.patientName ?? account?.fullName ?? '');
+      if (!isFourPartName(patientName)) {
+        throw new BadRequestException({
+          statusCode: 400, message: 'حجز الطبيب يتطلب الاسم الرباعي للمريض (أربعة أجزاء على الأقل)',
+          error: 'Bad Request', reason: 'patient_name_four_parts_required',
+        });
+      }
+    }
+    let unitPrice = product ? Number(product.price) : this.unitPriceFor(r, dto.startTime);
+    let totalPrice = r.type === 'table'
       ? Number(r.depositAmount)
       : unitPrice * (r.type === 'doctor' ? 1 : hours);
 
@@ -800,6 +1024,26 @@ export class CommerceService {
           ],
         });
         if (clash) throw new ConflictException('This time slot is already booked');
+        // Fix round 14 — a follow-up booking is priced at THIS
+        // ordinal's per-follow-up price (0 when that follow-up is
+        // free) and is rejected once the patient used all follow-ups
+        // since his last consultation — with the machine-readable
+        // reason the frontend shows («الإعادات خلصت ولازم كشف جديد»).
+        // Checked here, in-transaction, so the count cannot race.
+        // A follow-up is prepaid online exactly like a consultation.
+        if (r.type === 'doctor' && visitReason === 'followup' && doctorSettings && patientName) {
+          const st = await this.followUpState(tx.getRepository(Booking), r.id, patientName, doctorSettings);
+          if (st.exhausted) {
+            throw new ConflictException({
+              statusCode: 409, message: 'الإعادات خلصت ولازم كشف جديد',
+              error: 'Conflict', reason: 'followups_exhausted',
+              followUpsUsed: st.used, followUpsAllowed: st.allowed,
+            });
+          }
+          followUpOrdinal = st.ordinal;
+          unitPrice = st.price;
+          totalPrice = st.price;
+        }
         const b = tx.create(Booking, {
           bookingNumber: orderNumber('BK'),
           userId: user.id, resourceId: r.id,
@@ -811,6 +1055,7 @@ export class CommerceService {
           paymentMethod: dto.paymentMethod,
           paymentStatus: 'awaiting_payment_confirmation',
           vendorPaymentDetail: detail,
+          visitReason, patientName, followUpOrdinal,
         });
         await tx.save(b);
         return b;

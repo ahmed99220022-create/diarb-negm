@@ -19,6 +19,7 @@ import {
   BookableResource, AdCampaign, VendorTeamMember, Order, OrderItem,
   OrderStatusHistory, Booking, Delivery, VendorVerification,
   VerificationDocument, VendorViolation, PaymentConfirmation,
+  DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import type { PaymentDetails } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '../common';
@@ -1023,6 +1024,36 @@ export class CatalogService {
       }
     }
     return { doctorSlotsFixed: fixed, checked: res.length };
+  }
+
+  /** Fix round 14 (Ahmed notes 19/37) — doctor follow-up defaults
+   *  (round-10/12 heal pattern): rows that predate round 14 carry
+   *  followUpCount/followUpPrices NULL. The read + pricing paths
+   *  already default them in memory, but the stored row should say
+   *  it too (GET /resources shows the real settings, and a PATCH
+   *  that changes only the count must not read a null array). Only
+   *  NULLs are filled — a doctor who deliberately set 0 follow-ups
+   *  or his own prices is never overwritten. Idempotent; also runs
+   *  on boot via main.ts. Defaults: 2 follow-ups; 1st free, 2nd 50. */
+  async healDoctorFollowUpDefaults() {
+    const res = await this.resources.find({ where: { type: 'doctor' } });
+    let fixed = 0;
+    for (const r of res) {
+      let changed = false;
+      if (r.followUpCount === null || r.followUpCount === undefined) {
+        r.followUpCount = DOCTOR_FOLLOW_UP_DEFAULT_COUNT;
+        changed = true;
+      }
+      if (r.followUpPrices === null || r.followUpPrices === undefined) {
+        r.followUpPrices = [...DOCTOR_FOLLOW_UP_DEFAULT_PRICES];
+        changed = true;
+      }
+      if (changed) {
+        await this.resources.save(r);
+        fixed++;
+      }
+    }
+    return { doctorFollowUpsFixed: fixed, checked: res.length };
   }
 
   /** Fix round 10 (W20-B3) — a vendor's Vodafone Cash IS his business
