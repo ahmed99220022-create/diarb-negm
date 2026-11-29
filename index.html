@@ -11591,6 +11591,23 @@ function w8ProdSize(pid){
   var sel = document.getElementById('size-'+pid);
   return sel ? sel.value : '';
 }
+/* R13/FLAG 8: بطاقة الخدمة تفتح نموذج طلب الخدمة موجّهًا إلى مقدّمها — لا «أضف للسلة» ولا مخزون للخدمات. */
+function w8RequestService(pid){
+  var p = (typeof prodOf === 'function') ? prodOf(pid) : null; if(!p) return;
+  var b = (typeof bizOf === 'function') ? bizOf(p.biz) : null; if(!b) return;
+  if(b.cat === 'homesvc'){
+    W8_HS_VENDOR = b.id;
+    var t = null;
+    (SVC_TYPES || []).forEach(function(x){ if(!t && (matchAr(p.name, x) || matchAr(p.desc || '', x) || matchAr(b.name, x))) t = x; });
+    goCat('homesvc');
+    if(t){ var s = document.getElementById('hs-type'); if(s) s.value = t; }
+  } else if(b.cat === 'cars'){
+    goCat('cars');
+    var m = document.getElementById('mnt-type'); if(m) m.value = pid;
+  } else {
+    goBiz(b.id);
+  }
+}
 function prodCard(p, showBiz){
   var b = bizOf(p.biz);
   var sizeOpts = (b && b.cat==='fashion') ? w8SizeOptions(p) : null;
@@ -11598,7 +11615,8 @@ function prodCard(p, showBiz){
   if(p.img){ imgHtml = '<img src="'+esc(p.img)+'" alt="'+esc(p.name)+'" onerror="this.parentNode.innerHTML=window.__prodFallback(\''+p.id+'\')" />'; }
   else { imgHtml = icon(p.icon||'box'); }
   var off = (p.oldPrice && p.oldPrice>p.price) ? '<span class="off">خصم '+Math.round((1-p.price/p.oldPrice)*100)+'%</span>' : '';
-  var stockHtml = p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\')">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>';
+  var isSvc = (typeof w8IsServiceProduct === 'function') ? w8IsServiceProduct(p) : false;
+  var stockHtml = isSvc ? '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>' : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\')">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>');
   var extraBtns = '';
   if(b && b.cat==='food' && p.stock>0) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
   if(p.cmp){
@@ -11615,7 +11633,7 @@ function prodCard(p, showBiz){
     + (p.oldPrice? '<span class="old-price">'+egp(p.oldPrice)+'</span>':'')
     + '<span style="flex:1"></span>'+stockHtml+'</div>'
     + (extraBtns ? '<div style="display:flex;gap:7px;flex-wrap:wrap">'+extraBtns+'</div>' : '')
-    + '<span class="small muted">المخزون المتاح: '+p.stock+'</span>'
+    + (isSvc ? '' : '<span class="small muted">المخزون المتاح: '+p.stock+'</span>')
     + '</div></article>';
 }
 
@@ -13938,6 +13956,7 @@ function w3MirrorServiceBooking(b){
     slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), fee:0,
     status:st, paid:(b.paymentStatus==='paid'), paymentStatus:b.paymentStatus||null,
     payMethod:(W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod), mine:mine,
+    customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز '+(b.bookingNumber||b.id||''))),
     time:(b.createdAt||'').slice(0,16).replace('T',' '), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
