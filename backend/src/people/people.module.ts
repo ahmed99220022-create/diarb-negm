@@ -8,12 +8,12 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, In } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max } from 'class-validator';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
   Notification, Vendor, Category,
-  AuditLog, User, Delivery,
+  AuditLog, User, Delivery, SupportTicket,
 } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -97,6 +97,7 @@ export class PeopleService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Delivery) private deliveries: Repository<Delivery>,
+    @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
   ) {}
 
   /** D5 — ONE server-side availability truth. A courier is effectively
@@ -572,6 +573,35 @@ export class PeopleService {
   }
   listPlans() { return this.plans.find({ where: { isActive: true } }); }
   createPlan(dto: PlanDto) { return this.plans.save(this.plans.create(dto)); }
+
+  /** Fix round 14, B6 (note 40) — the owner edits a subscription package's
+   *  value (price and/or name) after it was created; the change is
+   *  audit-logged. The price is re-read live from the plan everywhere
+   *  (subscription summaries derive amountMonthly from priceMonthly),
+   *  so editing a plan re-prices every existing subscription on it
+   *  immediately — the owner sees the new amount in the subscribers
+   *  list without touching each vendor. */
+  async updatePlan(id: string, dto: Partial<PlanDto>, admin: AuthedUser) {
+    const plan = await this.plans.findOne({ where: { id } });
+    if (!plan) throw new NotFoundException('Plan not found');
+    if (dto.priceMonthly !== undefined && (typeof dto.priceMonthly !== 'number' || !Number.isFinite(dto.priceMonthly) || dto.priceMonthly < 0)) {
+      throw new BadRequestException('priceMonthly must be a non-negative number');
+    }
+    const before = Number(plan.priceMonthly);
+    if (dto.nameAr !== undefined) plan.nameAr = dto.nameAr;
+    if (dto.categoryId !== undefined) plan.categoryId = dto.categoryId;
+    if (dto.priceMonthly !== undefined) plan.priceMonthly = dto.priceMonthly;
+    if (dto.features !== undefined) plan.features = dto.features;
+    const saved = await this.plans.save(plan);
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'plan.price_updated', resourceType: 'subscription_plan', resourceId: plan.id,
+      resourceName: plan.nameAr,
+      details: { nameAr: plan.nameAr, priceMonthlyBefore: before, priceMonthlyAfter: Number(plan.priceMonthly) },
+    }));
+    return saved;
+  }
 
   async vendorSubscription(vendorId: string) {
     const s = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
@@ -1135,6 +1165,12 @@ export class PeopleService {
       const owner = byId.get(v.ownerId);
       out.push({
         kind: 'vendor', id: v.id, refId: v.id,
+        // Fix round 14, B6 (note 39) — the explicit vendor id the
+        // approval endpoint takes (POST /vendors/:id/approve). The old
+        // shape carried only `id`/`refId`, so a frontend that resolved
+        // the vendor from a stale local copy could approve a row the
+        // server no longer knew («الفيندور غير موجود»).
+        vendorId: v.id,
         // Fix round 5, H6 — the requester's user id, so the owner
         // approves with the TRUE owner (POST /vendors/:id/approve
         // {ownerId}) and the frontend never has to guess it from a
@@ -1157,6 +1193,9 @@ export class PeopleService {
       const labelName = this.companyLabelName(c.company);
       out.push({
         kind: 'courier', id: c.id, refId: c.id,
+        // Fix round 14, B6 (note 39) — same explicit id as the vendor
+        // rows above, for the courier-approval path.
+        courierId: c.id,
         name: u?.fullName ?? '', ownerName: u?.fullName ?? null,
         phone: u?.phone ?? null, email: u?.email ?? null,
         detail: c.note ?? null,
@@ -1391,10 +1430,41 @@ export class PeopleService {
    *  identity is the owner: a vendor's own approval notification and
    *  any employee's notifications carry no actions, even if an old
    *  stored row still has an actionKind in its data. */
+  /** Fix round 14, B6 (note 39) — delete every notification whose target
+   *  no longer exists (vendor approval for a deleted vendor, ticket for a
+   *  deleted ticket). A notification that opens an empty page is worse
+   *  than no notification: it reads as a broken approval. Returns the
+   *  counts so the owner panel can show what was cleaned. Only the
+   *  owner runs this (the bell's lazy sweep below calls the same code
+   *  for the owner's own list). */
+  async cleanupOrphanNotifications(admin: AuthedUser) {
+    const dbUser = await this.users.findOne({ where: { id: admin.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can clean notifications');
+    const all = await this.notifications.find();
+    const vendorRefs = [...new Set(all.map((n) => (n.data as any)?.vendorId).filter((x): x is string => !!x))];
+    const ticketRefs = [...new Set(all.map((n) => (n.data as any)?.ticketId).filter((x): x is string => !!x))];
+    const liveVendors = vendorRefs.length ? await this.vendors.findBy({ id: In(vendorRefs) }) : [];
+    const liveTickets = ticketRefs.length ? await this.tickets.findBy({ id: In(ticketRefs) }) : [];
+    const liveV = new Set(liveVendors.map((v) => v.id));
+    const liveT = new Set(liveTickets.map((t) => t.id));
+    const orphanV = all.filter((n) => (n.data as any)?.vendorId && !liveV.has((n.data as any).vendorId));
+    const orphanT = all.filter((n) => (n.data as any)?.ticketId && !liveT.has((n.data as any).ticketId));
+    const ids = [...new Set([...orphanV, ...orphanT].map((n) => n.id))];
+    if (ids.length) await this.notifications.delete({ id: In(ids) });
+    return { deleted: ids.length, deletedVendors: orphanV.length, deletedTickets: orphanT.length };
+  }
+
   async listNotifications(user: AuthedUser) {
-    const rows = await this.notifications.find({ where: { userId: user.id }, order: { createdAt: 'DESC' }, take: 50 });
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     const isOwner = dbUser?.role === 'admin';
+    // Fix round 14, B6 (note 39) — the owner's bell never self-cleaned:
+    // stale join-approval notifications for deleted vendors stayed
+    // listed and opened empty pages. Sweep orphans before returning the
+    // list so the bell only ever shows resolvable notifications.
+    if (isOwner) {
+      try { await this.cleanupOrphanNotifications(user); } catch { /* best effort — never block the bell */ }
+    }
+    const rows = await this.notifications.find({ where: { userId: user.id }, order: { createdAt: 'DESC' }, take: 50 });
     if (isOwner) return rows;
     return rows.map((n) => {
       const { actionKind: _ak, actions: _ac, ...rest } = (n.data ?? {}) as Record<string, unknown>;
@@ -1486,6 +1556,11 @@ export class SubscriptionsController {
   @Post('plans') createPlan(@Body(new ValidationPipe({ whitelist: true })) dto: PlanDto) {
     return this.svc.createPlan(dto);
   }
+  /** Fix round 14, B6 (note 40) — edit a subscription package's values. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Patch('plans/:id') updatePlan(@Param('id') id: string, @Body() dto: Partial<PlanDto>, @CurrentUser() u: AuthedUser) {
+    return this.svc.updatePlan(id, dto, u);
+  }
   /** Fix round 10 (board D-01) — ONE call for the whole owner panel
    *  instead of 42 parallel per-vendor calls (see
    *  vendorSubscriptionViews): GET /subscriptions/batch?vendorIds=id1,id2,...
@@ -1567,6 +1642,10 @@ export class NotificationsController {
   constructor(private svc: PeopleService) {}
   @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listNotifications(u); }
   @Get('unread-count') unread(@CurrentUser() u: AuthedUser) { return this.svc.unreadCount(u.id); }
+  /** Fix round 14, B6 (note 39) — manual trigger for the orphan sweep
+   *  (the owner's bell also sweeps lazily on every list). Owner-only
+   *  inside the service; the controller guard is notifications.view. */
+  @Post('cleanup-orphans') cleanup(@CurrentUser() u: AuthedUser) { return this.svc.cleanupOrphanNotifications(u); }
   @Post(':id/read') read(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.markRead(u.id, id);
   }
@@ -1576,7 +1655,7 @@ export class NotificationsController {
   imports: [TypeOrmModule.forFeature([
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
     Notification, Vendor, AuditLog, User, Category,
-    Delivery,
+    Delivery, SupportTicket,
   ])],
   providers: [PeopleService],
   controllers: [AddressesController, CouriersController, SubscriptionsController, JoinRequestsController, NotificationsController],

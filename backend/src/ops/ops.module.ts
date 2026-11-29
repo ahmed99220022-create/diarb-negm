@@ -212,6 +212,10 @@ export class OpsService {
     await this.audit.save(this.audit.create({
       actorId, actorName: actor?.fullName ?? null,
       action, resourceType, resourceId, details,
+      // Fix round 14, B6 (note 49) — same rule for the resource's name:
+      // store it when the details carry it (vendor/plan/ad name), so the
+      // audit list shows «name + title» instead of a bare code.
+      resourceName: (details.nameAr as string) ?? (details.titleAr as string) ?? (details.name as string) ?? null,
     }));
   }
   private async hasPerm(user: AuthedUser, perm: string) {
@@ -415,7 +419,11 @@ export class OpsService {
       description, priority: dto.priority ?? 'medium', status: 'new',
     }));
     // Owner must act: a new ticket lands in his bell with an action.
-    await this.notifyAdmins('ticket', 'تذكرة دعم جديدة', `تذكرة جديدة: «${subject}» — راجعها ورد عليها`, { ticketId: t.id, actionKind: 'ticket_review' });
+    // Fix round 14, B6 (note 39) — the notification carries the SENDER's
+    // name + the subject (in the body AND in data), so the owner sees
+    // who wrote it and what it is about without opening an empty page.
+    const sender = await this.users.findOne({ where: { id: user.id } });
+    await this.notifyAdmins('ticket', 'تذكرة دعم جديدة', `تذكرة جديدة من «${sender?.fullName ?? 'مستخدم'}»: «${subject}» — راجعها ورد عليها`, { ticketId: t.id, actionKind: 'ticket_review', senderName: sender?.fullName ?? null, subject });
     return t;
   }
   async listTickets(user: AuthedUser) {
@@ -839,6 +847,9 @@ export class OpsService {
     await this.replies.delete({ ticketId: id });
     await this.notes.delete({ ticketId: id });
     await this.tickets.remove(t);
+    // Fix round 14, B6 (note 39) — the ticket's bell notifications must
+    // not survive it: they would open an empty page.
+    await this.notifications.createQueryBuilder().delete().where("data ->> 'ticketId' = :id", { id }).execute();
     await this.log(user.id, 'ticket.deleted', 'support_ticket', id, { ticketNumber });
     return { deleted: true, ticketId: id, ticketNumber };
   }
@@ -1095,13 +1106,33 @@ export class OpsService {
       throw e;
     }
   }
-  async listEmployees() {
+  /** Fix round 14, B6 (note 47) — employee search: `q` matches the
+   *  employee's name, phone, or job title; `from`/`to` (YYYY-MM-DD,
+   *  inclusive) filter by hire date. */
+  async listEmployees(opts: { q?: string; from?: string; to?: string } = {}) {
     const list = await this.employees.find({ order: { createdAt: 'DESC' } });
     const users = await this.users.find();
     const uById = new Map(users.map((u) => [u.id, { phone: u.phone, fullName: u.fullName, role: u.role, status: u.status }]));
     const deps = await this.departments.find();
     const dById = new Map(deps.map((d) => [d.id, d.nameAr]));
-    return list.map((e) => ({ ...e, user: uById.get(e.userId) ?? null, departmentName: e.departmentId ? (dById.get(e.departmentId) ?? null) : null }));
+    let out = list.map((e) => ({ ...e, user: uById.get(e.userId) ?? null, departmentName: e.departmentId ? (dById.get(e.departmentId) ?? null) : null }));
+    if (opts.q?.trim()) {
+      const needle = opts.q.trim().toLowerCase();
+      out = out.filter((e) =>
+        (e.user?.fullName ?? '').toLowerCase().includes(needle)
+        || (e.user?.phone ?? '').includes(needle)
+        || e.jobTitle.toLowerCase().includes(needle));
+    }
+    if (opts.from || opts.to) {
+      out = out.filter((e) => {
+        const day = e.hireDate ?? null;
+        if (!day) return false;
+        if (opts.from && day < opts.from) return false;
+        if (opts.to && day > opts.to) return false;
+        return true;
+      });
+    }
+    return out;
   }
   async getEmployee(id: string) {
     const e = await this.employees.findOne({ where: { id } });
@@ -1111,6 +1142,13 @@ export class OpsService {
   async updateEmployee(id: string, user: AuthedUser, dto: Partial<EmployeeDto> & { accountStatus?: Employee['accountStatus'] }) {
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
+    // Fix round 14, B6 (note 45) — the platform owner can never be
+    // terminated through the employee panel, even if an employee row
+    // was linked to his account.
+    if (dto.accountStatus === 'terminated') {
+      const linked = await this.users.findOne({ where: { id: e.userId } });
+      if (linked?.role === 'admin') throw new ForbiddenException('The platform owner cannot be terminated');
+    }
     if (dto.departmentId) {
       const d = await this.departments.findOne({ where: { id: dto.departmentId } });
       if (!d) throw new NotFoundException('Department not found');
@@ -1432,7 +1470,8 @@ export class OpsAdminController {
   @RequirePermissions('departments.manage') @Delete('departments/:id')
   deleteDep(@Param('id') id: string) { return this.svc.deleteDepartment(id); }
 
-  @RequirePermissions('employees.manage') @Get('employees') emps() { return this.svc.listEmployees(); }
+  @RequirePermissions('employees.manage') @Get('employees')
+  emps(@Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string) { return this.svc.listEmployees({ q, from, to }); }
   @RequirePermissions('employees.manage') @Post('employees')
   createEmp(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeDto) { return this.svc.createEmployee(u, dto); }
   @RequirePermissions('employees.manage') @Post('employees/with-user')
