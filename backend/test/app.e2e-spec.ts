@@ -60,10 +60,9 @@ async function freshCustomer() {
 
 async function seededServiceProduct() {
   // Mirror test-e2e.py R8: vendor «أبو يوسف — كهرباء وصيانة» + its
-  // product «محمود السباك». (Note: that product's kind is 'product'
-  // in the seed — POST /bookings/service does not require kind =
-  // 'service', only that the product belongs to the vendor — so match
-  // by vendor + name, not by kind.)
+  // product «محمود السباك». Fix round 12: that product's kind is
+  // 'service' in the seed (and healed on the live DB by the boot
+  // backfill) — match by vendor + name, not by kind.
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
   const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('أبو يوسف'));
@@ -191,5 +190,56 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
     // Tidy up the probe account (the booking is already gone).
     const delUser = await req('DELETE', `/admin/users/${user.id}`, admin);
     expect(delUser.status).toBe(200);
+  });
+});
+
+// Fix round 12 — FLAG 8: the seeded plumber «محمود السباك» was
+// stored with kind 'product', so the frontend's kind-only service
+// filter hid him from the home-services section. The seed now marks
+// all 21 home-service providers kind 'service' (same as the 4 car-
+// maintenance services since round 10), and the boot heal in
+// healRound8Catalog backfills the live rows from the seed list.
+// These tests assert the seeded catalog as the frontend sees it:
+// every product of both home-service vendors is a service, the
+// plumber specifically, and the total service count (21 home +
+// 4 car-maintenance = 25) — so a future seed row that forgets kind
+// fails here instead of silently vanishing from the section.
+describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
+  async function homeServiceVendorProducts(vendorNamePart: string) {
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    const vendor = (vendors.body as any[]).find((v) =>
+      (v.nameAr as string).includes(vendorNamePart),
+    );
+    expect(vendor).toBeTruthy();
+    const prods = await get(`/vendors/${vendor.id}/products`);
+    expect(prods.status).toBe(200);
+    return prods.body as any[];
+  }
+
+  it('(a) «محمود السباك» has kind service', async () => {
+    const prods = await homeServiceVendorProducts('أبو يوسف');
+    const plumber = prods.find((p) => p.nameAr === 'محمود السباك');
+    expect(plumber).toBeTruthy();
+    expect(plumber.kind).toBe('service');
+    expect(Number(plumber.price)).toBe(200);
+  });
+
+  it('(b) all 21 home-service providers are kind service (9 + 12)', async () => {
+    const hsv1 = await homeServiceVendorProducts('أبو يوسف');
+    expect(hsv1.length).toBe(9);
+    for (const p of hsv1) expect(p.kind).toBe('service');
+    const hsv2 = await homeServiceVendorProducts('اللمسة للنظافة');
+    expect(hsv2.length).toBe(12);
+    for (const p of hsv2) expect(p.kind).toBe('service');
+  });
+
+  it('(c) total service-kind products is 25 (21 home + 4 car maintenance)', async () => {
+    const { status, body } = await get('/products');
+    expect(status).toBe(200);
+    const services = (body as any[]).filter((p) => p.kind === 'service');
+    expect(services.length).toBe(25);
+    const maint = services.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
+    expect(maint.length).toBe(4);
   });
 });

@@ -2283,6 +2283,28 @@ if s == 200 and isinstance(_allprods, list) and _car:
 else:
     check("R10f GET /products carries kind on every product", False, f"status={s} car={bool(_car)}")
 
+# R12 (FLAG 8): the 21 seeded home-service providers are kind='service'
+# — the plumber «محمود السباك» was 'product', so the frontend's
+# kind-only service filter hid him from the home-services section.
+# The seed now marks all 21 'service' and the boot heal backfills the
+# live rows; the 6 course products deliberately stay 'product'.
+if s == 200 and isinstance(_allprods, list):
+    _hsv = next((v for v in vendors if "أبو يوسف" in v["nameAr"]), None)
+    _hsv2 = next((v for v in vendors if "اللمسة للنظافة" in v["nameAr"]), None)
+    _hsvprods = [p for p in _allprods if _hsv and p.get("vendorId") == _hsv["id"]]
+    _hsv2prods = [p for p in _allprods if _hsv2 and p.get("vendorId") == _hsv2["id"]]
+    _plumber = next((p for p in _hsvprods if p.get("nameAr") == "محمود السباك"), None)
+    _svc_total = [p for p in _allprods if p.get("kind") == "service"]
+    check("R12 محمود السباك is kind='service'", _plumber is not None and _plumber.get("kind") == "service", _plumber)
+    check("R12 all 21 home-service providers are kind='service' (9+12)",
+          len(_hsvprods) == 9 and len(_hsv2prods) == 12
+          and all(p.get("kind") == "service" for p in _hsvprods + _hsv2prods),
+          f"hsv1={len(_hsvprods)} hsv2={len(_hsv2prods)}")
+    check("R12 total service-kind products is 25 (21 home + 4 car maintenance)",
+          len(_svc_total) == 25, len(_svc_total))
+else:
+    check("R12 محمود السباك is kind='service'", False, f"status={s}")
+
 # addresses DELETE as owner (shops dead button)
 s, _r10addr = call("POST", "/addresses", customer, {"label": "بيت R10", "street": "شارع اختبار 1", "area": "وسط البلد", "city": "ديرب نجم"})
 _r10addr_id = _r10addr.get("id") if s in (200, 201) else None

@@ -975,10 +975,15 @@ export class CatalogService {
         // live rows the seed already created: the 4 seeded car-
         // maintenance services of مركز الأمان (kind: 'service' in
         // round8-seed-data.ts) were inserted before the kind column
-        // existed, so they sit at the 'product' default. Targeted
-        // data fix keyed on the seed list only — nothing is guessed
-        // from names at runtime, and a row already flagged is
-        // untouched. Idempotent; also runs on boot via main.ts.
+        // existed, so they sit at the 'product' default. Fix round 12
+        // (2026-11-29) extends the same backfill to the 21 seeded
+        // home-service providers (b-hsv1/b-hsv2, incl. «محمود
+        // السباك») — same defect, same rows: they were seeded without
+        // kind, so the frontend's kind-only service filter hid them
+        // from the home-services section. Targeted data fix keyed on
+        // the seed list only — nothing is guessed from names at
+        // runtime, and a row already flagged is untouched.
+        // Idempotent; also runs on boot via main.ts.
         if (p.kind === 'service' && (existing as Product).kind !== 'service') {
           (existing as Product).kind = 'service';
           await this.products.save(existing);
