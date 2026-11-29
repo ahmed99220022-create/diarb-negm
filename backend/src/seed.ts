@@ -394,6 +394,16 @@ export async function seed(ds: DataSource) {
   await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'village', fee: 25 }));
   await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'village', fee: 35 }));
   await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', fee: 45 }));
+  // Fix round 14 (note 10) — the per-village table: one row per village
+  // named in the tier groups above, so an order for exactly that village
+  // hits its own row (exact match beats the grouped tier row). The owner
+  // changes any village's price with POST /admin/delivery-fees (upsert
+  // by place name); the tiers stay the fallback for villages with no row.
+  await fees.save(fees.create({ placeName: 'صفط زريق', placeType: 'village', fee: 25 }));
+  await fees.save(fees.create({ placeName: 'بهنيا', placeType: 'village', fee: 35 }));
+  await fees.save(fees.create({ placeName: 'المناحريت', placeType: 'village', fee: 35 }));
+  await fees.save(fees.create({ placeName: 'طحا المرج', placeType: 'village', fee: 35 }));
+  await fees.save(fees.create({ placeName: 'العصايد', placeType: 'village', fee: 35 }));
 
   // App config
   const cfg = ds.getRepository(AppConfig);

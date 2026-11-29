@@ -36,6 +36,10 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
+import {
+  NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
+} from '../delivery-math';
+import type { MerchantPoint } from '../delivery-math';
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -77,6 +81,14 @@ export class OrderItemDto {
   @IsString() productId!: string;
   @IsInt() @Min(1) quantity!: number;
 }
+/** Fix round 14 (note 27) — multi-merchant delivery-fee quote, called by
+ *  the checkout BEFORE the customer pays: the customer sees the fee per
+ *  merchant + the total, and whether it is one trip or separate legs. */
+export class DeliveryFeeQuoteDto {
+  @IsArray() @IsString({ each: true }) vendorIds!: string[];
+  @IsOptional() @IsString() place?: string;
+  @IsOptional() @IsString() addressId?: string;
+}
 export class CreateOrderDto {
   @IsString() vendorId!: string;
   @IsArray() @ValidateNested({ each: true }) @Type(() => OrderItemDto) items!: OrderItemDto[];
@@ -89,6 +101,10 @@ export class CreateOrderDto {
   @IsOptional() @IsString() paymentMethod?: PaymentMethod;
   @IsOptional() @IsString() place?: string;
   @IsOptional() @IsString() notes?: string;
+  /** Fix round 14 (notes 27 + 31): client-generated checkout-group id
+   *  (one UUID per multi-merchant checkout). Orders sharing it are one
+   *  checkout; near merchants share ONE delivery job and ONE courier. */
+  @IsOptional() @IsString() deliveryGroupId?: string;
 }
 export class CreateBookingDto {
   @IsString() resourceId!: string;
@@ -173,10 +189,21 @@ export class CommerceService {
   /** Attach order/vendor/courier display fields to a delivery — the pool,
    *  vendor and courier screens need the order number, vendor name and
    *  total without a second round-trip (and the courier may NOT read the
-   *  order itself: GET /orders/:id is scoped to customer/vendor/admin). */
+   *  order itself: GET /orders/:id is scoped to customer/vendor/admin).
+   *  Fix round 14: a NEAR group job also carries every member order
+   *  (groupOrderIds / groupOrderNumbers / groupVendorNames) and
+   *  isMultiMerchant, so the pool shows ONE job for the whole checkout. */
   private async enrichDelivery(d: Delivery) {
+    const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
     const o = d.orderId ? await this.orders.findOne({ where: { id: d.orderId } }) : null;
-    const v = o ? await this.vendors.findOne({ where: { id: o.vendorId } }) : null;
+    const groupOrders = groupIds.length > 1
+      ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
+      : (o ? [o] : []);
+    const groupVendors = groupOrders.length
+      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+      : [];
+    const vById = new Map(groupVendors.map((v) => [v.id, v]));
+    const v = o ? vById.get(o.vendorId) ?? await this.vendors.findOne({ where: { id: o.vendorId } }) : null;
     const c = d.courierId ? await this.couriers.findOne({ where: { id: d.courierId } }) : null;
     const cu = c ? await this.users.findOne({ where: { id: c.userId } }) : null;
     return {
@@ -187,6 +214,10 @@ export class CommerceService {
       total: o ? Number(o.total) : null,
       paymentMethod: o?.paymentMethod ?? null,
       courierName: cu?.fullName ?? null,
+      groupOrderIds: groupIds,
+      groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
+      groupVendorNames: [...new Set(groupOrders.map((g) => vById.get(g.vendorId)?.nameAr).filter(Boolean))],
+      isMultiMerchant: groupOrders.length > 1,
     };
   }
   private async enrichDeliveries(list: Delivery[]) {
@@ -220,13 +251,256 @@ export class CommerceService {
     }
   }
 
-  private async deliveryFeeFor(place?: string): Promise<number> {
-    if (place) {
-      const f = await this.fees.findOne({ where: { placeName: place, isActive: true } });
-      if (f) return Number(f.fee);
+  // ---- Fix round 14 (notes 27 + 31): ONE courier for a NEAR group ----
+  private vendorPoint(v: Vendor): MerchantPoint {
+    return {
+      lat: v.lat != null ? Number(v.lat) : null,
+      lng: v.lng != null ? Number(v.lng) : null,
+      area: v.area ?? v.city ?? null,
+    };
+  }
+  /** The delivery job an order rides on: its own row (orderId = itself)
+   *  or, for a non-anchor member of a NEAR group, the group job anchored
+   *  at a sibling order. Null when no job exists yet. */
+  private async findDeliveryForOrder(o: Order): Promise<Delivery | null> {
+    const direct = await this.deliveries.findOne({ where: { orderId: o.id } });
+    if (direct) return direct;
+    if (!o.deliveryGroupId) return null;
+    const siblings = await this.orders.find({
+      where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
+    });
+    const sibIds = siblings.filter((s) => s.id !== o.id).map((s) => s.id);
+    if (!sibIds.length) return null;
+    const ds = await this.deliveries.find({ where: sibIds.map((id) => ({ orderId: id })) });
+    return ds.find((d) => (d.groupOrderIds ?? []).includes(o.id)) ?? null;
+  }
+  /** Fix round 14 (note 27) — FAR-group leg repricing. When a second
+   *  merchant confirms into a group that turns out FAR, every member
+   *  order's cash fee becomes its own merchant-area leg fee (per-village
+   *  table / fixed tiers) — including members confirmed earlier, whose
+   *  fee was only the customer-area fee at creation. The job fee follows
+   *  the order fee. NEAR groups return early: one trip = one fee, and
+   *  the attach logic below owns it. */
+  private async repriceGroupLegs(o: Order): Promise<void> {
+    if (!o.deliveryGroupId) return;
+    const siblings = await this.orders.find({
+      where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
+    });
+    const active = siblings.filter((s) => s.status !== 'cancelled');
+    if (active.length < 2) return;
+    const vendors = await this.vendors.find({
+      where: [...new Set(active.map((s) => s.vendorId))].map((id) => ({ id })),
+    });
+    const vById = new Map(vendors.map((v) => [v.id, v]));
+    const points = active.map((s) => this.vendorPoint(vById.get(s.vendorId)!));
+    if (allMerchantsNear(points)) return;
+    for (const s of active) {
+      const v = vById.get(s.vendorId)!;
+      const leg = await this.deliveryFeeForPlace(v.area ?? v.city ?? s.place ?? o.place);
+      if (Number(s.cashOnDeliveryFee ?? 0) !== leg.fee || Number(s.deliveryFee ?? 0) !== leg.fee) {
+        s.cashOnDeliveryFee = leg.fee;
+        s.deliveryFee = leg.fee;
+        await this.orders.save(s);
+      }
+      const d = await this.deliveries.findOne({ where: { orderId: s.id } });
+      if (d && Number(d.fee) !== leg.fee) {
+        d.fee = leg.fee;
+        await this.deliveries.save(d);
+      }
     }
-    const cfg = await this.config.findOne({ where: { key: 'default_delivery_fee' } });
-    return Number((cfg?.value as { fee?: number })?.fee ?? 10);
+  }
+  /** Create the delivery job for a confirmed/accepted order. A NEAR
+   *  multi-merchant group joins the job that already exists for the
+   *  group (ONE courier, ONE trip, ONE cash fee — the anchor order
+   *  already carries it, so this order's cash fee drops to 0); a FAR
+   *  merchant, or a first order, gets its own job with its own leg fee. */
+  private async createDeliveryForOrder(o: Order, vendor: Vendor): Promise<Delivery> {
+    await this.repriceGroupLegs(o);
+    const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
+    const deliveryAddress = addr ? `${addr.street}, ${addr.area ?? ''}` : undefined;
+    if (o.deliveryGroupId) {
+      const siblings = await this.orders.find({
+        where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
+      });
+      const sibIds = siblings.filter((s) => s.id !== o.id).map((s) => s.id);
+      if (sibIds.length) {
+        const candidates = await this.deliveries.find({ where: sibIds.map((id) => ({ orderId: id })) });
+        for (const d of candidates) {
+          if (!['pending', 'accepted', 'picked_up', 'on_way'].includes(d.status)) continue;
+          const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+          if (groupIds.includes(o.id)) return d; // already riding this job
+          const groupOrders = await this.orders.find({ where: groupIds.map((id) => ({ id })) });
+          const groupVendors = await this.vendors.find({ where: groupOrders.map((g) => ({ id: g.vendorId })) });
+          const points = [...groupVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
+          if (allMerchantsNear(points)) {
+            d.groupOrderIds = [...new Set([...groupIds, o.id])];
+            await this.deliveries.save(d);
+            o.cashOnDeliveryFee = 0;
+            await this.orders.save(o);
+            return d;
+          }
+        }
+      }
+    }
+    return this.deliveries.save(this.deliveries.create({
+      orderId: o.id, status: 'pending',
+      fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+      groupOrderIds: [o.id],
+      pickupAddress: vendor.nameAr, deliveryAddress,
+    }));
+  }
+  /** Detach one order from its group job (cancel/delete). The job itself
+   *  survives while any member order still rides it (re-anchored when the
+   *  anchor leaves); it is cancelled only when the last member leaves.
+   *  When the leaving order carried the group's single cash fee, the fee
+   *  moves to the next remaining order so the courier is still paid once. */
+  private async detachFromGroupDelivery(d: Delivery, orderId: string): Promise<void> {
+    const members = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
+      .filter((id) => id !== orderId);
+    if (!members.length) {
+      const courierId = d.courierId;
+      d.status = 'cancelled';
+      d.courierId = null;
+      d.groupOrderIds = [];
+      await this.deliveries.save(d);
+      if (courierId) await this.freeCourierIfIdle(courierId);
+      return;
+    }
+    const leaving = await this.orders.findOne({ where: { id: orderId } });
+    if (leaving && Number(leaving.cashOnDeliveryFee ?? 0) > 0) {
+      const next = await this.orders.findOne({ where: { id: members[0] } });
+      if (next) {
+        next.cashOnDeliveryFee = Number(d.fee);
+        await this.orders.save(next);
+      }
+    }
+    d.groupOrderIds = members;
+    if (d.orderId === orderId) d.orderId = members[0];
+    await this.deliveries.save(d);
+  }
+
+  /** Fix round 14 (note 10) — per-village delivery fees. Resolution
+   *  order for a place name:
+   *  1. `village`: an exact active row for that village (the admin-set
+   *     per-village table — `GET /delivery-fees` lists it, the owner
+   *     sets it via `POST /admin/delivery-fees`).
+   *  2. `tier`: the place name appears inside a grouped tier row
+   *     (e.g. 'بهنيا' inside 'القرى البعيدة (بهنيا — المناحريت — …)'),
+   *     i.e. one of Ahmed's fixed tiers — city 15 / near villages 25 /
+   *     far villages 35 / hamlet 45 EGP.
+   *  3. `default`: the `default_delivery_fee` config (city rate, 15).
+   *  A village with its own row always beats its tier group. */
+  private async deliveryFeeForPlace(place?: string): Promise<{
+    fee: number; source: 'village' | 'tier' | 'default'; matchedPlace: string | null;
+  }> {
+    const def = async () => {
+      const cfg = await this.config.findOne({ where: { key: 'default_delivery_fee' } });
+      return Number((cfg?.value as { fee?: number })?.fee ?? 10);
+    };
+    if (place) {
+      const exact = await this.fees.findOne({ where: { placeName: place, isActive: true } });
+      if (exact) return { fee: Number(exact.fee), source: 'village', matchedPlace: exact.placeName };
+      const rows = await this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+      const p = place.trim();
+      const tier = rows.find((r) => r.placeName.includes(p) || p.includes(r.placeName));
+      if (tier) return { fee: Number(tier.fee), source: 'tier', matchedPlace: tier.placeName };
+    }
+    return { fee: await def(), source: 'default', matchedPlace: null };
+  }
+
+  private async deliveryFeeFor(place?: string): Promise<number> {
+    return (await this.deliveryFeeForPlace(place)).fee;
+  }
+
+  /** Fix round 14 (note 27) — multi-merchant delivery-fee quote. The
+   *  frontend calls this at checkout, BEFORE the customer pays, and
+   *  shows the breakdown (fee per merchant + total). Rules:
+   *  - Merchants NEAR each other (< 1 km apart, or same registered area
+   *    when coordinates are missing) = ONE trip: one courier, ONE fee —
+   *    the customer's area fee. `courierCount: 1`.
+   *  - Merchants FAR apart = one leg per merchant: each leg's fee comes
+   *    from that merchant's own area (per-village table / fixed tiers);
+   *    the total is the sum of the legs. Any of the couriers may take
+   *    the legs (`courierCount` = number of legs).
+   *  - The fee is ALWAYS cash on delivery (note 31): it is never added
+   *    to any online total — `cashOnDelivery: true` on every quote. */
+  async quoteDeliveryFees(user: AuthedUser, dto: DeliveryFeeQuoteDto) {
+    if (!dto.vendorIds?.length) {
+      throw new BadRequestException('vendorIds must list at least one vendor');
+    }
+    if (dto.vendorIds.length > 20) {
+      throw new BadRequestException('At most 20 vendors per quote');
+    }
+    const vendors = await this.vendors.find({
+      where: dto.vendorIds.map((id) => ({ id })),
+    });
+    if (vendors.length !== new Set(dto.vendorIds).size) {
+      const found = new Set(vendors.map((v) => v.id));
+      const missing = dto.vendorIds.find((id) => !found.has(id));
+      throw new NotFoundException(`Vendor not found: ${missing}`);
+    }
+    const byId = new Map(vendors.map((v) => [v.id, v]));
+    let place = dto.place?.trim() || undefined;
+    if (dto.addressId) {
+      const address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
+      if (!address) throw new NotFoundException('Address not found');
+      place = place ?? address.area ?? address.city ?? undefined;
+    }
+    const customerFee = await this.deliveryFeeForPlace(place);
+    const legs: Array<{
+      vendorId: string; vendorName: string; area: string | null;
+      lat: number | null; lng: number | null; fee: number; feeSource: string;
+    }> = [];
+    for (const id of dto.vendorIds) {
+      const v = byId.get(id)!;
+      const legFee = await this.deliveryFeeForPlace(v.area ?? v.city ?? place);
+      legs.push({
+        vendorId: v.id, vendorName: v.nameAr,
+        area: v.area ?? v.city ?? null,
+        lat: v.lat != null ? Number(v.lat) : null,
+        lng: v.lng != null ? Number(v.lng) : null,
+        fee: legFee.fee, feeSource: legFee.source,
+      });
+    }
+    const points = vendors.map((v) => this.vendorPoint(v));
+    const singleTrip = allMerchantsNear(points);
+    const totalFee = singleTrip ? customerFee.fee : legs.reduce((s, l) => s + l.fee, 0);
+    return {
+      place: place ?? null,
+      customerFee: customerFee.fee,
+      customerFeeSource: customerFee.source,
+      legs,
+      singleTrip,
+      courierCount: singleTrip ? 1 : legs.length,
+      nearThresholdKm: NEAR_MERCHANT_KM,
+      maxDistanceKm: maxPairwiseKm(points),
+      totalFee,
+      cashOnDelivery: true,
+      messageAr: singleTrip
+        ? `مشوار واحد بمندوب واحد — رسوم التوصيل ${totalFee} جنيه تدفع كاش للمندوب عند الاستلام`
+        : `مشاوير منفصلة (${legs.length}) — رسوم التوصيل ${totalFee} جنيه تدفع كاش للمندوب عند الاستلام`,
+    };
+  }
+
+  /** Fix round 14 (note 31) — ONE order shape for every order response.
+   *  `total` is merchant money ONLY (what the customer pays ONLINE to
+   *  the merchant); the delivery fee is NEVER inside it. `cashOnDeliveryFee`
+   *  is the cash the customer hands the courier on delivery, and
+   *  `cashOnDeliveryMessageAr` says exactly that in Arabic so the
+   *  checkout can show «ادفع للمندوب كذا عند الاستلام» without guessing. */
+  private presentOrder(o: Order) {
+    const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
+    return {
+      ...o,
+      subtotal: Number(o.subtotal),
+      deliveryFee: Number(o.deliveryFee),
+      cashOnDeliveryFee: fee,
+      total: Number(o.total),
+      onlinePayableTotal: Number(o.total),
+      cashOnDeliveryMessageAr: fee > 0
+        ? `ادفع للمندوب ${fee} جنيه عند الاستلام`
+        : null,
+    };
   }
 
   // ---------------- ORDERS ----------------
@@ -256,6 +530,29 @@ export class CommerceService {
     }
     const deliveryFee = dto.deliveryType === 'pickup' ? 0
       : await this.deliveryFeeFor(dto.place ?? address?.area);
+    // Fix round 14 (note 27): a LATER order joining a group that is
+    // already FAR pays its own merchant-area leg fee from creation (the
+    // quote the customer saw). A NEAR group keeps the customer-area fee
+    // (it drops to 0 at confirm when it joins the one shared job).
+    let groupLegFee: number | null = null;
+    if (dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup') {
+      const sibs = await this.orders.find({
+        where: { deliveryGroupId: dto.deliveryGroupId.trim(), userId: user.id },
+      });
+      const activeSibs = sibs.filter((s) => s.status !== 'cancelled');
+      if (activeSibs.length) {
+        const sibVendors = await this.vendors.find({
+          where: [...new Set(activeSibs.map((s) => s.vendorId))].map((id) => ({ id })),
+        });
+        const points = [...sibVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
+        if (!allMerchantsNear(points)) {
+          groupLegFee = (await this.deliveryFeeForPlace(
+            vendor.area ?? vendor.city ?? dto.place ?? address?.area,
+          )).fee;
+        }
+      }
+    }
+    const finalDeliveryFee = groupLegFee ?? deliveryFee;
 
     const order = await this.ds.transaction(async (tx) => {
       let subtotal = 0;
@@ -286,7 +583,14 @@ export class CommerceService {
         status: isDirect || isRx ? 'awaiting_payment_confirmation' : 'new',
         paymentStatus: isDirect || isRx ? 'awaiting_payment_confirmation' : 'pending_cod',
         vendorPaymentDetail: detail,
-        subtotal, deliveryFee, total: subtotal + deliveryFee,
+        subtotal, deliveryFee: finalDeliveryFee,
+        // Fix round 14 (note 31): the delivery fee is CASH on delivery
+        // — it is NEVER inside `total`. `total` is merchant money ONLY
+        // (what the customer transfers online); `cashOnDeliveryFee` is
+        // the cash handed to the courier on delivery (0 for pickup).
+        cashOnDeliveryFee: finalDeliveryFee,
+        total: subtotal,
+        deliveryGroupId: dto.deliveryGroupId?.trim() ? dto.deliveryGroupId.trim() : null,
         notes: dto.notes, place: dto.place ?? address?.area,
         items,
       });
@@ -321,11 +625,14 @@ export class CommerceService {
       const v = await this.vendors.findOne({ where: { id: o.vendorId } });
       if (!v || v.ownerId !== user.id) throw new ForbiddenException('Not your order');
     }
-    return o;
+    return this.presentOrder(o);
   }
 
   async listOrders(user: AuthedUser) {
-    if (user.role === 'admin') return this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
+    if (user.role === 'admin') {
+      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
+      return all.map((o) => this.presentOrder(o));
+    }
     if (user.role === 'vendor') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       const ids = mine.map((v) => v.id);
@@ -340,9 +647,11 @@ export class CommerceService {
         ...ids.map((id) => ({ vendorId: id })),
         { userId: user.id },
       ];
-      return this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
+      const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
+      return rows.map((o) => this.presentOrder(o));
     }
-    return this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
+    const rows = await this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
+    return rows.map((o) => this.presentOrder(o));
   }
 
   /** Fix round 10 (W20-B2) — GET /orders/mine: the caller's OWN
@@ -350,7 +659,8 @@ export class CommerceService {
    *  orders are not "mine" — they are his businesses'; listOrders
    *  above is the business view). */
   async listMyOrders(user: AuthedUser) {
-    return this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
+    const rows = await this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
+    return rows.map((o) => this.presentOrder(o));
   }
 
   /** Vendor confirms he RECEIVED the customer's direct transfer.
@@ -401,13 +711,12 @@ export class CommerceService {
       resourceId: o.id, details: { orderNumber: o.orderNumber, amount: Number(o.total) },
     }));
     // Paid order goes straight to the vendor + courier pool — NO admin review.
-    const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
-    await this.deliveries.save(this.deliveries.create({
-      orderId: o.id, status: 'pending', fee: o.deliveryFee,
-      pickupAddress: v.nameAr, deliveryAddress: addr ? `${addr.street}, ${addr.area ?? ''}` : undefined,
-    }));
+    // Fix round 14: a NEAR multi-merchant group joins ONE job (one
+    // courier, one cash fee) instead of spawning a job per merchant.
+    await this.createDeliveryForOrder(o, v);
     await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط أكد استلام دفعة الطلب ${o.orderNumber}`, { orderId: o.id });
-    return o;
+    const fresh = await this.orders.findOne({ where: { id: o.id } });
+    return this.presentOrder(fresh ?? o);
   }
 
   async setOrderStatus(orderId: string, user: AuthedUser, status: string) {
@@ -423,30 +732,37 @@ export class CommerceService {
     // D5: the vendor marking the order delivered also completes the
     // delivery task and frees the courier — this path used to leave the
     // courier 'busy' forever (only the courier's own status endpoint
-    // cleared the flag).
+    // cleared the flag). Fix round 14: a group job delivers ALL its
+    // orders together (one courier, one trip).
     if (status === 'delivered') {
-      const d = await this.deliveries.findOne({ where: { orderId: o.id } });
+      const d = await this.findDeliveryForOrder(o);
       if (d && d.status !== 'delivered' && d.status !== 'cancelled') {
         d.status = 'delivered';
         d.deliveredAt = new Date();
         await this.deliveries.save(d);
+      }
+      if (d) {
+        const ids = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+        const groupOrders = await this.orders.find({ where: ids.map((id) => ({ id })) });
+        for (const go of groupOrders) {
+          if (go.status !== 'delivered') {
+            go.status = 'delivered';
+            await this.orders.save(go);
+          }
+        }
       }
       if (d?.courierId) await this.freeCourierIfIdle(d.courierId);
     }
     // COD orders have no payment-confirmation step, so no delivery exists
     // yet: the vendor accepting the order (confirmed/preparing) is what
     // puts it into the courier pool — exactly once, never duplicated.
+    // Fix round 14: a NEAR group joins the one shared job.
     if ((status === 'confirmed' || status === 'preparing') && o.paymentStatus === 'pending_cod') {
-      const existing = await this.deliveries.findOne({ where: { orderId: o.id } });
-      if (!existing) {
-        const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
-        await this.deliveries.save(this.deliveries.create({
-          orderId: o.id, status: 'pending', fee: o.deliveryFee,
-          pickupAddress: v.nameAr, deliveryAddress: addr ? `${addr.street}, ${addr.area ?? ''}` : undefined,
-        }));
-      }
+      const existing = await this.findDeliveryForOrder(o);
+      if (!existing) await this.createDeliveryForOrder(o, v);
     }
-    return o;
+    const fresh = await this.orders.findOne({ where: { id: o.id } });
+    return this.presentOrder(fresh ?? o);
   }
 
   async cancelOrder(orderId: string, user: AuthedUser, reason?: string) {
@@ -462,19 +778,19 @@ export class CommerceService {
     await this.orders.save(o);
     // D5: cancelling frees the courier and returns the delivery to the
     // pool (cancelled) — a cancelled order used to leave the courier
-    // 'busy' with a dangling active delivery.
-    const d = await this.deliveries.findOne({ where: { orderId: o.id } });
+    // 'busy' with a dangling active delivery. Fix round 14: a member
+    // leaving a NEAR group detaches from the shared job — the job
+    // survives for the remaining members (and the single cash fee moves
+    // to the next member when the carrier leaves).
+    const d = await this.findDeliveryForOrder(o);
     if (d && ['pending', 'accepted', 'picked_up', 'on_way'].includes(d.status)) {
-      const courierId = d.courierId;
-      d.status = 'cancelled';
-      d.courierId = null;
-      await this.deliveries.save(d);
-      if (courierId) await this.freeCourierIfIdle(courierId);
+      await this.detachFromGroupDelivery(d, o.id);
     }
     await this.orders.manager.save(OrderStatusHistory, {
       orderId: o.id, status: 'cancelled', changedBy: user.id, note: reason ?? 'Order cancelled',
     });
-    return o;
+    const fresh = await this.orders.findOne({ where: { id: o.id } });
+    return this.presentOrder(fresh ?? o);
   }
 
   /** Owner hard-delete of an order (fix round 3, 2026-11-28, F6 — the
@@ -498,10 +814,34 @@ export class CommerceService {
         if (p) { p.stock += it.quantity; await tx.save(p); }
       }
       const d = await tx.findOne(Delivery, { where: { orderId } });
-      courierId = d?.courierId ?? null;
+      if (d) {
+        // Fix round 14: a NEAR group shares ONE job — deleting one member
+        // must not delete the job the other members still ride on.
+        const members = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
+          .filter((id) => id !== orderId);
+        if (members.length) {
+          d.groupOrderIds = members;
+          d.orderId = members[0];
+          await tx.save(d);
+        } else {
+          courierId = d?.courierId ?? null;
+          await tx.delete(Delivery, { orderId });
+        }
+      } else if (o.deliveryGroupId) {
+        // Non-anchor member: the job is anchored at a sibling order.
+        const sibs = await tx.find(Order, { where: { deliveryGroupId: o.deliveryGroupId } });
+        const sibIds = sibs.map((s) => s.id).filter((id) => id !== orderId);
+        if (sibIds.length) {
+          const ds = await tx.find(Delivery, { where: sibIds.map((id) => ({ orderId: id })) });
+          const gd = ds.find((x) => (x.groupOrderIds ?? []).includes(orderId));
+          if (gd) {
+            gd.groupOrderIds = (gd.groupOrderIds ?? []).filter((id) => id !== orderId);
+            await tx.save(gd);
+          }
+        }
+      }
       await tx.delete(OrderItem, { orderId });
       await tx.delete(OrderStatusHistory, { orderId });
-      await tx.delete(Delivery, { orderId });
       await tx.delete(PaymentConfirmation, { orderId });
       await tx.delete(Order, { id: orderId });
     });
@@ -568,7 +908,7 @@ export class CommerceService {
       actorId: user.id, action: 'order.refunded', resourceType: 'order',
       resourceId: o.id, details: { amount: refundAmount, reason: reason ?? null },
     }));
-    return o;
+    return this.presentOrder(o);
   }
 
   // ---------------- RESOURCES & BOOKINGS ----------------
@@ -967,10 +1307,18 @@ export class CommerceService {
     }
     for (const o of orders) {
       const v = vById.get(o.vendorId);
+      const cashFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
       rows.push({
         kind: 'order', id: o.id, code: o.orderNumber,
         title: `طلب ${o.orderNumber}`,
+        // Fix round 14: `amount` is the merchant money paid online
+        // (total excludes the delivery fee); the fee is cash on
+        // delivery and never appears in the online amount.
         amount: Number(o.total), method: o.paymentMethod,
+        deliveryFee: Number(o.deliveryFee), cashOnDeliveryFee: cashFee,
+        cashOnDeliveryMessageAr: cashFee > 0
+          ? `ادفع للمندوب ${cashFee} جنيه عند الاستلام`
+          : null,
         vendorId: o.vendorId, vendorName: v?.nameAr ?? null,
         date: (o.paidAt ?? o.updatedAt)?.toISOString?.() ?? o.updatedAt,
         paidAt: o.paidAt ?? null,
@@ -1221,8 +1569,16 @@ export class CommerceService {
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d) throw new NotFoundException('Delivery not found');
     const o = await this.orders.findOne({ where: { id: d.orderId } });
-    const v = o ? await this.vendors.findOne({ where: { id: o.vendorId } }) : null;
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    // Fix round 14: a group job belongs to every merchant in it — any
+    // of them (or the owner) may offer it to a courier.
+    const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+    const groupOrders = groupIds.length > 1
+      ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
+      : (o ? [o] : []);
+    const groupVendors = groupOrders.length
+      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+      : [];
+    if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
       throw new ForbiddenException('Only the vendor can assign a courier');
     }
     if (d.status !== 'pending') throw new BadRequestException(`Delivery is ${d.status}`);
@@ -1292,8 +1648,15 @@ export class CommerceService {
       // safety net). freeCourierIfIdle also heals a stale flag.
       await this.deliveries.save(d);
       await this.freeCourierIfIdle(c.id);
-      const o = await this.orders.findOne({ where: { id: d.orderId } });
-      if (o) { o.status = 'delivered'; await this.orders.save(o); }
+      // Fix round 14: delivering a group job delivers ALL its orders.
+      const ids = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+      const groupOrders = await this.orders.find({ where: ids.map((id) => ({ id })) });
+      for (const o of groupOrders) {
+        if (o.status !== 'delivered') {
+          o.status = 'delivered';
+          await this.orders.save(o);
+        }
+      }
       return d;
     }
     await this.deliveries.save(d);
@@ -1313,9 +1676,25 @@ export class PublicFeesController {
   /** Public read of the fixed per-place fees (Phase 3): the checkout shows
    *  them and sends the chosen place name — the server charges the same
    *  row, so admin-set values flow through without hardcoding. No auth:
-   *  fees are public price-list data, not a secret. */
+   *  fees are public price-list data, not a secret. Fix round 14: this
+   *  list IS the per-village table — one active row per village (exact
+   *  name match wins over the grouped tier rows). */
   @Get() list() {
     return this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+  }
+}
+
+/** Fix round 14 (note 27) — the checkout calls POST /delivery-fees/quote
+ *  BEFORE the customer pays: fee per merchant + total + one-trip or
+ *  separate legs. Any authenticated customer may quote (orders.create);
+ *  the quote never charges anything — it only prices the checkout. */
+@Controller('delivery-fees')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class DeliveryFeeQuoteController {
+  constructor(private svc: CommerceService) {}
+  @RequirePermissions('orders.create')
+  @Post('quote') quote(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeQuoteDto) {
+    return this.svc.quoteDeliveryFees(u, dto);
   }
 }
 
@@ -1492,7 +1871,7 @@ export class DeliveriesController {
     PaymentConfirmation, AuditLog, User,
   ])],
   providers: [CommerceService],
-  controllers: [PublicFeesController, OrdersController, ResourcesController, BookingsController, PaymentsController, DeliveriesController],
+  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, BookingsController, PaymentsController, DeliveriesController],
   exports: [CommerceService],
 })
 export class CommerceModule {}

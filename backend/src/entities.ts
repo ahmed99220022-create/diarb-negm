@@ -272,6 +272,19 @@ export class Order {
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) deliveryFee!: number;
+  /** Fix round 14 (note 31, Ahmed 2026-11-29 21:50 — delivery fee is
+   *  CASH on delivery, all sections): the delivery fee is NEVER part of
+   *  the online payable total. `total` is merchant money ONLY (what the
+   *  customer transfers online); this field is the cash the customer
+   *  hands the courier on delivery. For a multi-merchant NEAR group it
+   *  is charged on the anchor order only — later orders in the same
+   *  group carry 0 here (one trip = one fee). 0 for pickup. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) cashOnDeliveryFee!: number;
+  /** Fix round 14 (notes 27 + 31): client-generated checkout-group id
+   *  (one UUID per multi-merchant checkout). Orders sharing it are one
+   *  checkout; when their merchants are near each other they are served
+   *  by ONE courier on ONE delivery job (see Delivery.groupOrderIds). */
+  @Column({ type: 'varchar', nullable: true }) deliveryGroupId?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
   @Column({ nullable: true }) notes?: string;
   @Column({ nullable: true }) place?: string;
@@ -440,6 +453,12 @@ export class Courier {
 export class Delivery {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() orderId!: string;
+  /** Fix round 14 (note 31 — ONE courier rule): a multi-merchant NEAR
+   *  order is ONE delivery job, not one per merchant. The anchor order
+   *  stays in `orderId` (unique); EVERY order in the job — anchor
+   *  included — is listed here. A single-merchant delivery holds
+   *  exactly [orderId]. */
+  @Column({ type: 'jsonb', default: [] }) groupOrderIds!: string[];
   @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: DeliveryStatus;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;

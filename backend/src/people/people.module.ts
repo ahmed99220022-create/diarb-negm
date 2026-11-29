@@ -31,6 +31,44 @@ export class AddressDto {
   @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
 }
+/** Fix round 14 (note 10) — delivery vehicles. Tuk-tuk joins motorcycle /
+ *  bicycle / car / on foot. Stored values are the codes; the frontend
+ *  shows the Arabic label. 'توكتوك' (and 'tuk-tuk') are accepted as
+ *  aliases of 'tuk_tuk'. Anything else is a 400 — the vehicle list is
+ *  closed, so a typo can never silently become a vehicle. */
+export const COURIER_VEHICLE_TYPES = ['motorcycle', 'bicycle', 'car', 'on_foot', 'tuk_tuk'] as const;
+export type CourierVehicleType = (typeof COURIER_VEHICLE_TYPES)[number];
+export const COURIER_VEHICLE_LABELS_AR: Record<string, string> = {
+  motorcycle: 'موتوسيكل',
+  bicycle: 'دراجة',
+  car: 'سيارة',
+  on_foot: 'على الأقدام',
+  tuk_tuk: 'توكتوك',
+};
+export function normalizeVehicleType(v?: string | null): string | undefined {
+  if (v === undefined || v === null || String(v).trim() === '') return undefined;
+  const t = String(v).trim();
+  if (t === 'توكتوك' || t === 'tuk-tuk' || t === 'tuktuk') return 'tuk_tuk';
+  if ((COURIER_VEHICLE_TYPES as readonly string[]).includes(t)) return t;
+  throw new BadRequestException(
+    `Unsupported vehicleType — allowed: ${COURIER_VEHICLE_TYPES.join(', ')} (توكتوك = tuk_tuk)`,
+  );
+}
+/** Fix round 14 (note 10) — coverage areas are a free list of place names
+ *  the courier writes himself (villages / hamlets / cities where he is
+ *  usually present). Cleaned: trimmed, empties dropped, duplicates
+ *  removed, at most 50 names. */
+export function cleanCoverageAreas(a?: string[] | null): string[] | undefined {
+  if (a === undefined || a === null) return undefined;
+  if (!Array.isArray(a)) throw new BadRequestException('coverageAreas must be an array of place names');
+  const out: string[] = [];
+  for (const x of a) {
+    const t = String(x ?? '').trim();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  if (out.length > 50) throw new BadRequestException('At most 50 coverage areas');
+  return out;
+}
 export class CourierRegisterDto {
   @IsOptional() @IsString() vehicleType?: string;
   @IsOptional() @IsString() licenseNo?: string;
@@ -60,6 +98,18 @@ export class CourierJoinRequestDto {
 export class CourierUpdateDto {
   /** Owner sets/changes the courier's company (F16). Empty string or
    *  null clears it → freelance («حر»). */
+  @IsOptional() @IsString() company?: string | null;
+  /** Fix round 14 (note 10): the owner may also correct the vehicle
+   *  (tuk-tuk included) and the coverage-area list. */
+  @IsOptional() @IsString() vehicleType?: string;
+  @IsOptional() @IsArray() coverageAreas?: string[];
+}
+/** Fix round 14 (note 10): the courier updates his OWN profile —
+ *  vehicle (tuk-tuk included), the villages/hamlets/cities he covers,
+ *  and his company affiliation. Only his own record (userId from JWT). */
+export class CourierSelfUpdateDto {
+  @IsOptional() @IsString() vehicleType?: string;
+  @IsOptional() @IsArray() coverageAreas?: string[];
   @IsOptional() @IsString() company?: string | null;
 }
 export class CourierLocationDto {
@@ -185,11 +235,21 @@ export class PeopleService {
   }
   /** F16 — one view shape for every courier response: the stored
    *  `company` (null = freelance) plus the derived `affiliationLabel`
-   *  («شركة X» or «حر»). */
+   *  («شركة X» or «حر»). Fix round 14: also the Arabic vehicle label
+   *  and a guaranteed-array coverage list (the courier writes the
+   *  villages/hamlets/cities he covers himself). */
   private courierView(c: Courier) {
     const company = c.company?.trim() ? c.company.trim() : null;
     const labelName = this.companyLabelName(company);
-    return { ...c, company, affiliationLabel: labelName ? `شركة ${labelName}` : 'حر' };
+    return {
+      ...c,
+      company,
+      affiliationLabel: labelName ? `شركة ${labelName}` : 'حر',
+      coverageAreas: c.coverageAreas ?? [],
+      vehicleTypeLabelAr: c.vehicleType
+        ? (COURIER_VEHICLE_LABELS_AR[c.vehicleType] ?? c.vehicleType)
+        : null,
+    };
   }
   /** Owner-only guard (F6/F16): the DB role must be admin — a JWT claim
    *  alone is not trusted, and no custom role may hold these powers. */
@@ -210,12 +270,16 @@ export class PeopleService {
     if (existing && existing.status !== 'rejected') {
       throw new BadRequestException('Courier profile already exists');
     }
+    // Fix round 14: tuk-tuk is a vehicle now (and 'توكتوك' is its alias);
+    // an unknown vehicle is a 400, never stored silently.
+    const vehicleType = normalizeVehicleType(dto.vehicleType) ?? dto.vehicleType;
+    const coverageAreas = cleanCoverageAreas(dto.coverageAreas) ?? dto.coverageAreas;
     const company = dto.company?.trim() ? dto.company.trim() : null;
     let saved: Courier;
     if (existing) {
-      existing.vehicleType = dto.vehicleType ?? existing.vehicleType;
+      existing.vehicleType = vehicleType ?? existing.vehicleType;
       existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
-      existing.coverageAreas = dto.coverageAreas ?? existing.coverageAreas;
+      existing.coverageAreas = coverageAreas ?? existing.coverageAreas;
       existing.company = company;
       existing.note = dto.note ?? existing.note ?? null;
       existing.status = 'pending_approval';
@@ -224,8 +288,8 @@ export class PeopleService {
       saved = await this.couriers.save(existing);
     } else {
       saved = await this.couriers.save(this.couriers.create({
-        userId, vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
-        coverageAreas: dto.coverageAreas ?? [], status: 'pending_approval',
+        userId, vehicleType, licenseNo: dto.licenseNo,
+        coverageAreas: coverageAreas ?? [], status: 'pending_approval',
         company, note: dto.note ?? null,
         gpsAcknowledged: true, gpsAckAt: new Date(),
       }));
@@ -265,16 +329,44 @@ export class PeopleService {
     });
   }
   /** Owner sets/changes a courier's company (F16, PATCH /couriers/:id).
-   *  Empty/null clears it → freelance («حر»). Owner-only (DB role check). */
+   *  Empty/null clears it → freelance («حر»). Owner-only (DB role check).
+   *  Fix round 14: the owner may also correct the vehicle (tuk-tuk
+   *  included) and the coverage-area list. */
   async updateCourier(id: string, admin: AuthedUser, dto: CourierUpdateDto) {
     await this.assertOwner(admin);
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
     c.company = dto.company?.trim() ? dto.company.trim() : null;
+    const vehicleType = normalizeVehicleType(dto.vehicleType);
+    if (vehicleType !== undefined) c.vehicleType = vehicleType;
+    const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
+    if (coverageAreas !== undefined) c.coverageAreas = coverageAreas;
     const saved = await this.couriers.save(c);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'courier.company_set', resourceType: 'courier',
       resourceId: id, details: { company: saved.company ?? null },
+    }));
+    return this.courierView(saved);
+  }
+  /** Fix round 14 (note 10): the courier updates his OWN profile —
+   *  vehicle, coverage areas (the villages/hamlets/cities he writes
+   *  himself), company. Only his own record; a stranger's record is
+   *  never touched (userId comes from the JWT, not the body). */
+  async updateMyCourier(userId: string, dto: CourierSelfUpdateDto) {
+    const c = await this.couriers.findOne({ where: { userId } });
+    if (!c) throw new NotFoundException('Courier profile not found');
+    const vehicleType = normalizeVehicleType(dto.vehicleType);
+    if (vehicleType !== undefined) c.vehicleType = vehicleType;
+    const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
+    if (coverageAreas !== undefined) c.coverageAreas = coverageAreas;
+    if (dto.company !== undefined) {
+      c.company = dto.company?.trim() ? dto.company.trim() : null;
+    }
+    const saved = await this.couriers.save(c);
+    await this.audit.save(this.audit.create({
+      actorId: userId, action: 'courier.profile_updated', resourceType: 'courier',
+      resourceId: saved.id,
+      details: { vehicleType: saved.vehicleType ?? null, coverageAreas: saved.coverageAreas ?? [] },
     }));
     return this.courierView(saved);
   }
@@ -1444,6 +1536,17 @@ export class CouriersController {
     return this.svc.joinRequestCourier(u.id, dto);
   }
   @Get('me') me(@CurrentUser() u: AuthedUser) { return this.svc.myCourier(u.id); }
+  /** Fix round 14 (note 10): the vehicle list the courier form offers —
+   *  motorcycle / bicycle / car / on foot / tuk-tuk (توكتوك). */
+  @Get('vehicle-types') vehicleTypes() {
+    return COURIER_VEHICLE_TYPES.map((value) => ({ value, labelAr: COURIER_VEHICLE_LABELS_AR[value] }));
+  }
+  /** Fix round 14 (note 10): the courier updates his OWN profile
+   *  (vehicle, coverage areas, company). Static route BEFORE ':id' so
+   *  'me' is never read as a courier id. */
+  @Patch('me') updateMe(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CourierSelfUpdateDto) {
+    return this.svc.updateMyCourier(u.id, dto);
+  }
   @Patch('me/availability') availability(@CurrentUser() u: AuthedUser, @Body('availability') a: 'available' | 'busy') {
     return this.svc.setAvailability(u.id, a);
   }
