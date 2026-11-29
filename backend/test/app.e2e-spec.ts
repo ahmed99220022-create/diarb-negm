@@ -639,3 +639,71 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect(Number(perVendor.balance)).toBe(totalPrice);
   });
 });
+
+// Fix round 14 — doctors (Ahmed notes 19/20/37): consultation price,
+// working days/hours, days off, per-follow-up prices on the doctor
+// profile; four-part patient name; «كشف جديد» vs «إعادة». These are
+// read-only + validation checks only — no booking row is created
+// (the 400s fail before the insert), so they are safe to run after
+// test-e2e.py on the same DB.
+describe('Round 14 — doctors: follow-up defaults, availability settings, booking validation', () => {
+  async function firstDoctor() {
+    const { status, body } = await get('/resources?type=doctor');
+    expect(status).toBe(200);
+    expect(Array.isArray(body)).toBe(true);
+    expect(body.length).toBeGreaterThan(0);
+    return body[0] as any;
+  }
+
+  it('(a) seeded doctor carries follow-up defaults (count 2, prices [0, 50])', async () => {
+    const doc = await firstDoctor();
+    expect(doc.followUpCount).toBe(2);
+    expect(doc.followUpPrices.map(Number)).toEqual([0, 50]);
+  });
+
+  it('(b) availability exposes doctorSettings (consultation price, dayOff/workingDay)', async () => {
+    const doc = await firstDoctor();
+    const { status, body } = await get(`/resources/${doc.id}/availability?date=${tomorrow()}`);
+    expect(status).toBe(200);
+    expect(body.doctorSettings).toBeTruthy();
+    expect(Number(body.doctorSettings.consultationPrice)).toBe(Number(doc.pricePerUnit));
+    expect(body.doctorSettings.followUpCount).toBe(2);
+    expect(body.dayOff).toBe(false);
+    expect(body.workingDay).toBe(true);
+  });
+
+  it('(c) doctor booking with a 2-part patient name -> 400 patient_name_four_parts_required', async () => {
+    const doc = await firstDoctor();
+    const user = await freshCustomer();
+    const { status, body } = await req('POST', '/bookings', user.token, {
+      resourceId: doc.id, date: tomorrow(), startTime: '10:00',
+      paymentMethod: 'instapay', patientName: 'أحمد محمد',
+    });
+    expect(status).toBe(400);
+    expect(body.reason).toBe('patient_name_four_parts_required');
+    const delUser = await req('DELETE', `/admin/users/${user.id}`, await ownerToken());
+    expect(delUser.status).toBe(200);
+  });
+
+  it('(d) doctor booking with an invalid visitReason -> 400', async () => {
+    const doc = await firstDoctor();
+    const user = await freshCustomer();
+    const { status } = await req('POST', '/bookings', user.token, {
+      resourceId: doc.id, date: tomorrow(), startTime: '10:00',
+      paymentMethod: 'instapay', patientName: 'أحمد محمد علي حسن', visitReason: 'bogus',
+    });
+    expect(status).toBe(400);
+    const delUser = await req('DELETE', `/admin/users/${user.id}`, await ownerToken());
+    expect(delUser.status).toBe(200);
+  });
+
+  it('(e) doctor settings on a non-doctor resource -> 400', async () => {
+    const admin = await ownerToken();
+    const { status, body } = await get('/resources?type=field');
+    expect(status).toBe(200);
+    const field = (body as any[])[0];
+    expect(field).toBeTruthy();
+    const patched = await req('PATCH', `/resources/${field.id}`, admin, { followUpCount: 2 });
+    expect(patched.status).toBe(400);
+  });
+});

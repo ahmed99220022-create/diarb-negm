@@ -147,12 +147,12 @@ check("availability lists booked 20:00", s == 200 and "20:00" in (avail.get("boo
 # doctor booking inside working hours (09:00-17:00, 60-min slots — R10 D-DOC-1)
 s, dbk = call("POST", "/bookings", customer, {
     "resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "10:00",
-    "paymentMethod": "instapay",
+    "paymentMethod": "instapay", "patientName": "أحمد محمد علي حسن",
 })
 check("doctor booking 10:00 within hours", s in (200, 201) and dbk.get("status") == "awaiting_payment_confirmation", dbk)
 s, b = call("POST", "/bookings", customer, {
     "resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "18:00",
-    "paymentMethod": "instapay",
+    "paymentMethod": "instapay", "patientName": "أحمد محمد علي حسن",
 })
 check("doctor booking 18:00 outside hours rejected", s == 400, b)
 
@@ -392,7 +392,7 @@ for st in ("picked_up", "on_way", "delivered"):
 # ===== DOUBLE-BOOKING: doctor slot =====
 s, b = call("POST", "/bookings", customer, {
     "resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "10:00",
-    "paymentMethod": "instapay",
+    "paymentMethod": "instapay", "patientName": "أحمد محمد علي حسن",
 })
 check("doctor slot double-booking -> 409", s == 409, b)
 
@@ -2172,7 +2172,7 @@ s, _r10bad = call("GET", "/bookings/not-a-uuid", customer)
 check("R10 GET /bookings/<non-uuid> -> 404 (not 500)", s == 404, _r10bad)
 
 # D-DOC-1: a fresh doctor booking stores 60 min (12:00-13:00 on DOC_DATE)
-s, _r10doc = call("POST", "/bookings", customer, {"resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "12:00", "paymentMethod": "instapay"})
+s, _r10doc = call("POST", "/bookings", customer, {"resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "12:00", "paymentMethod": "instapay", "patientName": "محمد أحمد علي حسن"})
 check("R10 doctor booking stores 60 min (12:00-13:00)", s in (200, 201) and _r10doc.get("durationMinutes") == 60 and _r10doc.get("endTime") == "13:00" and _r10doc.get("slotMinutes") == 60, _r10doc)
 
 # J-1/J-7: seeker create with the FRONTEND's payload (no title) -> 201, area+note round-trip
@@ -2714,6 +2714,109 @@ check("R14-B2 refund request for unknown order -> 404", s == 404, s)
 for _bid in (_bk8.get("id"), _bk8p.get("id"), _svc1.get("id"), _svc2.get("id")):
     s, _b = call("DELETE", f"/bookings/{_bid}", admin)
     check("R8 fixture bookings cleaned up", s in (200, 404), _b)
+
+# ===== ROUND 14 — DOCTORS (Ahmed notes 19/20/37) =====
+# Consultation price + working days/hours + days off + per-follow-up
+# prices on the doctor profile; four-part patient name; «كشف جديد» vs
+# «إعادة» priced per ordinal; server-side follow-up limit.
+import datetime as _dt
+def _js_weekday(d):
+    return (d.weekday() + 1) % 7  # JS getUTCDay: 0 = Sunday
+_R14_BASE = _dt.date.today() + _dt.timedelta(days=_OFF + 3)
+_R14_FRI = _R14_BASE
+while _js_weekday(_R14_FRI) != 5:  # first Friday on/after base
+    _R14_FRI += _dt.timedelta(days=1)
+_R14_OFF = _R14_FRI + _dt.timedelta(days=1)   # Saturday -> a day off
+_R14_NEW = _R14_OFF + _dt.timedelta(days=1)   # Sunday, a working day
+_R14_NEW2 = _R14_NEW + _dt.timedelta(days=1)  # Monday, a working day
+_R14_OFF_S, _R14_FRI_S = _R14_OFF.isoformat(), _R14_FRI.isoformat()
+_R14_NEW_S, _R14_NEW2_S = _R14_NEW.isoformat(), _R14_NEW2.isoformat()
+_R14_PAT = "مريض اختبار أحمد محمد"
+_R14_PAT2 = "مريضة ثانية سارة أحمد"
+_R14_PAT3 = "مريض ثالث خالد محمد"
+# seeded doctors carry the round-14 defaults (seed + boot heal)
+s, _r14docs = call("GET", "/resources?type=doctor")
+_r14seed = _r14docs[0] if _r14docs else {}
+check("R14 seeded doctor carries follow-up defaults (count 2, prices [0, 50])",
+      s == 200 and _r14seed.get("followUpCount") == 2 and [float(x) for x in (_r14seed.get("followUpPrices") or [])] == [0.0, 50.0], _r14seed)
+# a fresh doctor profile: Fri off (workingDays excludes 5), Sat a day off, 2 follow-ups [free, 60]
+s, _r14res = call("POST", f"/resources/vendor/{doc_res['vendorId']}", admin, {
+    "categoryId": doc_res["categoryId"], "type": "doctor", "nameAr": "عيادة اختبار R14",
+    "pricePerUnit": 150, "workingHours": {"from": "09:00", "to": "17:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [_R14_OFF_S],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R14 doctor profile created with working days/days off/follow-up prices",
+      s in (200, 201) and _r14res.get("followUpCount") == 2
+      and [float(x) for x in (_r14res.get("followUpPrices") or [])] == [0.0, 60.0]
+      and _r14res.get("daysOff") == [_R14_OFF_S] and 5 not in (_r14res.get("workingDays") or []), _r14res)
+_r14id = _r14res.get("id")
+s, _r14get = call("GET", f"/resources/{_r14id}")
+check("R14 GET /resources/:id round-trips the doctor settings",
+      s == 200 and _r14get.get("followUpCount") == 2 and _r14get.get("daysOff") == [_R14_OFF_S], _r14get)
+s, _r14av_off = call("GET", f"/resources/{_r14id}/availability?date={_R14_OFF_S}")
+check("R14 availability flags the day off (dayOff true) + exposes doctorSettings",
+      s == 200 and _r14av_off.get("dayOff") is True
+      and (_r14av_off.get("doctorSettings") or {}).get("followUpCount") == 2
+      and [float(x) for x in ((_r14av_off.get("doctorSettings") or {}).get("followUpPrices") or [])] == [0.0, 60.0], _r14av_off)
+s, _r14av_fri = call("GET", f"/resources/{_r14id}/availability?date={_R14_FRI_S}")
+check("R14 availability flags the non-working weekday (workingDay false)",
+      s == 200 and _r14av_fri.get("workingDay") is False, _r14av_fri)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_OFF_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R14_PAT})
+check("R14 booking on a day off rejected 400 doctor_day_off",
+      s == 400 and _b.get("reason") == "doctor_day_off", _b)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_FRI_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R14_PAT})
+check("R14 booking on a non-working weekday rejected 400 doctor_not_working_day",
+      s == 400 and _b.get("reason") == "doctor_not_working_day", _b)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": "أحمد محمد"})
+check("R14 doctor booking with a 2-part name rejected 400 (four-part name required)",
+      s == 400 and _b.get("reason") == "patient_name_four_parts_required", _b)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "bogus"})
+check("R14 invalid visitReason rejected 400", s == 400, _b)
+s, _r14new = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "new"})
+check("R14 new consultation charges the consultation price (150) + stores visitReason/patientName",
+      s in (200, 201) and float(_r14new.get("totalPrice")) == 150 and _r14new.get("visitReason") == "new"
+      and _r14new.get("patientName") == _R14_PAT and _r14new.get("followUpOrdinal") is None, _r14new)
+s, _r14fu1 = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "11:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "followup"})
+check("R14 1st follow-up is free (0) + ordinal 1",
+      s in (200, 201) and float(_r14fu1.get("totalPrice")) == 0 and _r14fu1.get("followUpOrdinal") == 1 and _r14fu1.get("visitReason") == "followup", _r14fu1)
+s, _r14fu2 = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "12:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "followup"})
+check("R14 2nd follow-up charges its own price (60) + ordinal 2",
+      s in (200, 201) and float(_r14fu2.get("totalPrice")) == 60 and _r14fu2.get("followUpOrdinal") == 2, _r14fu2)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "13:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "followup"})
+check("R14 3rd follow-up rejected 409 followups_exhausted («الإعادات خلصت ولازم كشف جديد»)",
+      s == 409 and _b.get("reason") == "followups_exhausted" and "الإعادات خلصت ولازم كشف جديد" in str(_b.get("message", "")), _b)
+s, _r14new2 = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "14:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "new"})
+check("R14 a new consultation resets the follow-up allowance (charges 150 again)",
+      s in (200, 201) and float(_r14new2.get("totalPrice")) == 150, _r14new2)
+s, _r14fu1b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "followup"})
+check("R14 follow-up after the new consultation is ordinal 1 again (free)",
+      s in (200, 201) and float(_r14fu1b.get("totalPrice")) == 0 and _r14fu1b.get("followUpOrdinal") == 1, _r14fu1b)
+s, _r14fu_other = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "followup"})
+check("R14 follow-ups are counted per patient name (another patient starts at ordinal 1)",
+      s in (200, 201) and _r14fu_other.get("followUpOrdinal") == 1 and float(_r14fu_other.get("totalPrice")) == 0, _r14fu_other)
+s, _r14fu1g = call("GET", f"/bookings/{_r14fu1['id']}", customer)
+check("R14 GET /bookings/:id carries visitReason + patientName + followUpOrdinal",
+      s == 200 and _r14fu1g.get("visitReason") == "followup" and _r14fu1g.get("patientName") == _R14_PAT and _r14fu1g.get("followUpOrdinal") == 1, _r14fu1g)
+s, _b = call("PATCH", f"/resources/{_r14id}", customer, {"followUpCount": 5})
+check("R14 customer cannot PATCH a resource (403)", s == 403, _b)
+s, _b = call("PATCH", f"/resources/{field_res['id']}", admin, {"followUpCount": 2})
+check("R14 doctor settings on a non-doctor resource rejected 400", s == 400, _b)
+for _bad, _why in (({"workingDays": [7]}, "weekday 7"), ({"daysOff": ["not-a-date"]}, "bad date"), ({"followUpPrices": [-5]}, "negative price"), ({"followUpCount": 11}, "count 11")):
+    s, _b = call("PATCH", f"/resources/{_r14id}", admin, _bad)
+    check(f"R14 invalid doctor settings rejected 400 ({_why})", s == 400, _b)
+# PATCH persistence: 1 follow-up at 25 — then the 2nd follow-up must 409
+s, _r14upd = call("PATCH", f"/resources/{_r14id}", admin, {"followUpCount": 1, "followUpPrices": [25]})
+check("R14 PATCH persists followUpCount 1 + prices [25]",
+      s == 200 and _r14upd.get("followUpCount") == 1 and [float(x) for x in (_r14upd.get("followUpPrices") or [])] == [25.0], _r14upd)
+s, _r14n3 = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW2_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R14_PAT3, "visitReason": "new"})
+check("R14 new consultation under the patched profile (150)", s in (200, 201) and float(_r14n3.get("totalPrice")) == 150, _r14n3)
+s, _r14f3 = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW2_S, "startTime": "11:00", "paymentMethod": "instapay", "patientName": _R14_PAT3, "visitReason": "followup"})
+check("R14 single allowed follow-up charges 25 (ordinal 1)",
+      s in (200, 201) and float(_r14f3.get("totalPrice")) == 25 and _r14f3.get("followUpOrdinal") == 1, _r14f3)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW2_S, "startTime": "12:00", "paymentMethod": "instapay", "patientName": _R14_PAT3, "visitReason": "followup"})
+check("R14 2nd follow-up under count 1 rejected 409 followups_exhausted",
+      s == 409 and _b.get("reason") == "followups_exhausted", _b)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
