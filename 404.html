@@ -377,7 +377,7 @@
       .star-pick button{background:none;border:0;font-size:1.5rem;line-height:1;color:var(--line);padding:2px;min-height:0}
       .star-pick button.on{color:var(--gold)}
       .asst-fab{position:fixed;bottom:18px;inset-inline-end:18px;z-index:250;background:var(--green-800);color:#fff;border:1px solid rgba(233,217,174,.5);border-radius:999px;padding:11px 16px;font-weight:800;box-shadow:var(--shadow);display:inline-flex;gap:8px;align-items:center;font-size:.95rem;max-width:calc(100vw - 36px)}
-      @media (max-width:480px){ .asst-fab{bottom:84px;inset-inline-end:12px;padding:9px 11px;font-size:.85rem} .asst-fab .asst-fab-label{display:none} body{padding-bottom:76px} #app{padding-bottom:76px} }
+      @media (max-width:480px){ .asst-fab{bottom:84px;inset-inline-end:12px;padding:9px 11px;font-size:.85rem} .asst-fab .asst-fab-label{display:none} body{padding-bottom:76px} /* R12/F6: منطقة خالية أسفل محتوى #app (الحاوية المشتركة لكل الشاشات) بارتفاع 150px — شريط الزر العائم يمتد من 84px إلى 123px من أسفل الشاشة، فتُمرَّر آخر البلاطات/البطاقات كاملة فوقه دون تغطية */ #app{padding-bottom:150px} }
       .asst-fab svg{width:19px;height:19px;color:var(--gold-soft)}
       /* زر المساعد لا يظهر أبدًا فوق شاشة الافتتاح: ما دامت ظاهرة فهو مخفي تمامًا،
          فلا يمكن فتح المساعد خلفها قبل الضغط على «ابدأ» (إصلاح 2026-11-26) */
@@ -19321,7 +19321,7 @@ var __w6orig_w4OpsShowBooking = (typeof w4OpsShowBooking === 'function') ? w4Ops
 if(__w6orig_w4OpsShowBooking){
   w4OpsShowBooking = function(bookingId){
     var bk = null;
-    [S.bookings, S.tableBookings, S.medAppts].forEach(function(l){ (l || []).forEach(function(x){ if(x.id === bookingId || x.serverId === bookingId) bk = x; }); });
+    [S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(l){ (l || []).forEach(function(x){ if(x.id === bookingId || x.serverId === bookingId) bk = x; }); });
     if(bk) return __w6orig_w4OpsShowBooking(bookingId);
     apiGet('/bookings/' + bookingId).then(function(srv){
       if(!srv){ toast('تعذّر العثور على هذا الحجز.', true); return; }
@@ -19368,7 +19368,7 @@ function w6ResolveDelRecord(kind, id){
     if(kind === 'order'){ var o = null; (S.orders || []).forEach(function(x){ if(x.serverId === id || x.id === id) o = x; }); return o ? {name: String(o.no || o.id || '')} : null; }
     if(kind === 'booking'){
       var bk = null;
-      [S.bookings, S.tableBookings, S.medAppts].forEach(function(lst){ (lst || []).forEach(function(x){ if(x.serverId === id || x.id === id) bk = x; }); });
+      [S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(lst){ (lst || []).forEach(function(x){ if(x.serverId === id || x.id === id) bk = x; }); });
       return bk ? {name: String(bk.no || bk.id || '')} : null;
     }
     if(kind === 'user'){ var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[id] : null; return u ? {name: String(u.fullName || '')} : null; }
@@ -20330,6 +20330,12 @@ function w7AskDeleteBooking(serverId){
       toast('تم حذف الحجز نهائيًا.');
       w7AfterDeleteRefresh();
     }).catch(function(e){
+      if(e && e.status === 404){
+        /* R12/F4: السجل غير موجود على الخادم أصلًا (مرآة محلية قديمة — مثلًا بعد حذف الحساب الذي أنشأه) — الحذف المحلي يبقى بلا استعادة، والمقبرة تمنع عودته عبر إعادة جلب قديمة */
+        toast('تم حذف الحجز نهائيًا.');
+        w7AfterDeleteRefresh();
+        return;
+      }
       ['bookings', 'tableBookings', 'medAppts', 'svcBookings'].forEach(function(k){ if(snapshots[k]) S[k] = snapshots[k]; });
       try{ saveState(); }catch(e){}
       render();
