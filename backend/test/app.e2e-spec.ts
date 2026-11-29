@@ -243,3 +243,399 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
     expect(maint.length).toBe(4);
   });
 });
+
+// Fix round 14 (B1 — payments + receipts, notes 1 + 21 + 31): the
+// receipt flow is the ONLY customer payment-confirmation path — the
+// customer submits {method, receiptNumber, amount} after transferring
+// to the vendor's registered details, the vendor sees customer name +
+// phone + amount + receipt number + method and confirms (or rejects)
+// receipt; the delivery fee is cash on delivery, never in the online
+// payable total. The old mark-paid path stays only as a harmless
+// legacy endpoint. These tests use the SEED logins (same as
+// test-e2e.py: vendor 01000000001 / customer 01000000003) plus fresh
+// customers for the 403 probes.
+describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
+  async function seedLogin(phone: string, password: string): Promise<string> {
+    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+    expect([200, 201]).toContain(status);
+    expect(body.token).toBeTruthy();
+    return body.token as string;
+  }
+  const vendorToken = () => seedLogin('01000000001', 'vendor123');
+  const customerToken = () => seedLogin('01000000003', 'cust123');
+  // The field vendor «ملعب النجوم الخماسي» is owned by 01000000006
+  // (seed), not by the restaurant owner — a booking receipt for the
+  // field must be confirmed with the FIELD owner's token.
+  const fieldOwnerToken = () => seedLogin('01000000006', 'vendor123');
+
+  async function seededRestaurant() {
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+    expect(vendor).toBeTruthy();
+    const prods = await get(`/vendors/${vendor.id}/products`);
+    expect(prods.status).toBe(200);
+    const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+    expect(product).toBeTruthy();
+    return { vendor, product };
+  }
+  async function seededPharmacy() {
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('النور'));
+    expect(vendor).toBeTruthy();
+    const prods = await get(`/vendors/${vendor.id}/products`);
+    expect(prods.status).toBe(200);
+    expect((prods.body as any[]).length).toBeGreaterThan(0);
+    return { vendor, product: (prods.body as any[])[0] };
+  }
+  let receiptSeq = 0;
+  const receiptNo = () => `R14-${Date.now()}-${receiptSeq++}`;
+
+  async function makeOrder(token: string, vendorId: string, productId: string, method: string, deliveryGroupId?: string) {
+    const { status, body } = await req('POST', '/orders', token, {
+      vendorId, items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+      ...(deliveryGroupId ? { deliveryGroupId } : {}),
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.id).toBeTruthy();
+    return body;
+  }
+
+  it('(a) GET /vendors/:id/payment-methods returns the FULL registered details', async () => {
+    const { vendor } = await seededRestaurant();
+    const token = await customerToken();
+    const { status, body } = await req('GET', `/vendors/${vendor.id}/payment-methods`, token);
+    expect(status).toBe(200);
+    expect(body.paymentMethods).toContain('instapay');
+    expect(body.paymentMethods).toContain('bank_transfer');
+    expect(body.paymentDetails?.wallets?.vodafone).toBe('01001234567');
+    expect(body.paymentDetails?.wallets?.etisalat).toBe('01111234567');
+    expect(body.paymentDetails?.instapay).toBe('chef@instapay');
+    expect(String(body.paymentDetails?.bankAccount ?? '')).toMatch(/^EG00/);
+    const byMethod = new Map((body.details as any[]).map((d) => [d.method, d.value]));
+    expect(byMethod.get('vodafone_cash')).toBe('01001234567');
+    expect(byMethod.get('etisalat_cash')).toBe('01111234567');
+    expect(byMethod.get('instapay')).toBe('chef@instapay');
+    expect(String(byMethod.get('bank_transfer') ?? '')).toMatch(/^EG00/);
+    const alias = await req('GET', `/vendors/${vendor.id}/payment-details`, token);
+    expect(alias.status).toBe(200);
+    expect(alias.body.paymentDetails?.wallets?.vodafone).toBe('01001234567');
+  });
+
+  it('(b) order receipt: submit -> vendor sees name+phone+amount+receipt -> confirm -> paid + delivery in pool', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await customerToken();
+    const vTok = await vendorToken();
+    const order = await makeOrder(customer, vendor.id, product.id, 'instapay');
+    expect(order.status).toBe('awaiting_payment_confirmation');
+    expect(Number(order.cashOnDeliveryFee)).toBe(15);
+    expect(Number(order.onlinePayableTotal)).toBe(Number(order.total));
+    const rn = receiptNo();
+    const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: rn, amount: Number(order.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(sub.status);
+    expect(sub.body.paymentStatus).toBe('receipt_submitted');
+    expect(sub.body.receiptStatus).toBe('pending');
+    expect(sub.body.receiptNumber).toBe(rn);
+    // Note 1, exact requirement: the merchant's order view carries the
+    // customer (name + phone), the amount and the receipt number + method.
+    const view = await req('GET', `/orders/${order.id}`, vTok);
+    expect(view.status).toBe(200);
+    expect(view.body.customerName).toBeTruthy();
+    expect(view.body.customerPhone).toBe('01000000003');
+    expect(view.body.receiptNumber).toBe(rn);
+    expect(view.body.receiptMethod).toBe('instapay');
+    expect(Number(view.body.receiptAmount)).toBe(Number(order.onlinePayableTotal));
+    const pending = await req('GET', '/payments/pending-receipts', vTok);
+    expect(pending.status).toBe(200);
+    const row = (pending.body as any[]).find((r) => r.orderId === order.id);
+    expect(row).toBeTruthy();
+    expect(row.customerName).toBeTruthy();
+    expect(row.customerPhone).toBe('01000000003');
+    expect(row.receiptNumber).toBe(rn);
+    expect(row.method).toBe('instapay');
+    expect(Number(row.amount)).toBe(Number(order.onlinePayableTotal));
+    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('confirmed');
+    expect(conf.body.paymentStatus).toBe('paid');
+    expect(conf.body.receiptStatus).toBe('confirmed');
+    const admin = await ownerToken();
+    const pool = await req('GET', '/deliveries/pool', admin);
+    expect(pool.status).toBe(200);
+    expect((pool.body as any[]).some((d) => d.orderId === order.id)).toBe(true);
+  });
+
+  it('(c) receipt guards: wrong amount 400, COD 400, second pending 409, stranger 403, customer confirm 403', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await customerToken();
+    const vTok = await vendorToken();
+    const other = await freshCustomer();
+    const order = await makeOrder(customer, vendor.id, product.id, 'instapay');
+    const wrong = await req('POST', `/orders/${order.id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal) + 10,
+    });
+    expect(wrong.status).toBe(400);
+    const stranger = await req('POST', `/orders/${order.id}/receipt`, other.token, {
+      method: 'instapay', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+    });
+    expect(stranger.status).toBe(403);
+    const ok = await req('POST', `/orders/${order.id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(ok.status);
+    const dup = await req('POST', `/orders/${order.id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+    });
+    expect(dup.status).toBe(409);
+    const custConfirm = await req('POST', `/orders/${order.id}/confirm-receipt`, customer);
+    expect(custConfirm.status).toBe(403);
+    // COD orders have no receipt: pay the courier on delivery.
+    const cod = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
+    const codReceipt = await req('POST', `/orders/${cod.id}/receipt`, customer, {
+      method: 'cash_on_delivery', receiptNumber: receiptNo(), amount: Number(cod.total),
+    });
+    expect(codReceipt.status).toBe(400);
+    // Leave the pending receipt confirmed so the fixture order ends paid.
+    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
+    expect([200, 201]).toContain(conf.status);
+  });
+
+  it('(d) vendor rejects a receipt -> order back to awaiting -> corrected resubmit -> confirm', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await customerToken();
+    const vTok = await vendorToken();
+    const order = await makeOrder(customer, vendor.id, product.id, 'vodafone_cash');
+    const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
+      method: 'vodafone_cash', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const rej = await req('POST', `/orders/${order.id}/reject-receipt`, vTok, { reason: 'رقم الإيصال غير واضح' });
+    expect([200, 201]).toContain(rej.status);
+    expect(rej.body.receiptStatus).toBe('rejected');
+    expect(rej.body.paymentStatus).toBe('awaiting_payment_confirmation');
+    const sub2 = await req('POST', `/orders/${order.id}/receipt`, customer, {
+      method: 'vodafone_cash', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(sub2.status);
+    expect(sub2.body.receiptStatus).toBe('pending');
+    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
+    expect(conf.body.paymentStatus).toBe('paid');
+  });
+
+  it('(e) booking receipt: submit -> vendor confirm -> confirmed + paid', async () => {
+    const customer = await customerToken();
+    const vTok = await fieldOwnerToken();
+    const resources = await get('/resources?type=field');
+    expect(resources.status).toBe(200);
+    const field = (resources.body as any[])[0];
+    expect(field).toBeTruthy();
+    const days = 100 + Math.floor(Math.random() * 50);
+    const date = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+    const startTime = ['10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00'][Math.floor(Math.random() * 8)];
+    const { status, body } = await req('POST', '/bookings', customer, {
+      resourceId: field.id, date, startTime, hoursCount: 1, paymentMethod: 'vodafone_cash',
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.id).toBeTruthy();
+    const rn = receiptNo();
+    const sub = await req('POST', `/bookings/${body.id}/receipt`, customer, {
+      method: 'vodafone_cash', receiptNumber: rn, amount: Number(body.totalPrice),
+    });
+    expect([200, 201]).toContain(sub.status);
+    expect(sub.body.paymentStatus).toBe('receipt_submitted');
+    expect(sub.body.receiptStatus).toBe('pending');
+    const pending = await req('GET', '/payments/pending-receipts', vTok);
+    expect(pending.status).toBe(200);
+    const row = (pending.body as any[]).find((r) => r.bookingId === body.id);
+    expect(row).toBeTruthy();
+    expect(row.customerPhone).toBe('01000000003');
+    expect(row.receiptNumber).toBe(rn);
+    const conf = await req('POST', `/bookings/${body.id}/confirm-receipt`, vTok);
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('confirmed');
+    expect(conf.body.paymentStatus).toBe('paid');
+    expect(conf.body.receiptStatus).toBe('confirmed');
+  });
+
+  it('(f) multi-merchant legs: one deliveryGroupId, each leg its own method + receipt + vendor', async () => {
+    const rest = await seededRestaurant();
+    const pharm = await seededPharmacy();
+    const customer = await customerToken();
+    const vTok = await vendorToken();
+    const groupId = `r14-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const leg1 = await makeOrder(customer, rest.vendor.id, rest.product.id, 'instapay', groupId);
+    // Attach the group id via a second leg created with the same group:
+    // createOrder accepts deliveryGroupId, so both legs share one checkout.
+    const leg2res = await req('POST', '/orders', customer, {
+      vendorId: pharm.vendor.id, items: [{ productId: pharm.product.id, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+      deliveryGroupId: groupId,
+    });
+    expect([200, 201]).toContain(leg2res.status);
+    const leg2 = leg2res.body;
+    expect(leg2.vendorId).toBe(pharm.vendor.id);
+    expect(leg2.paymentMethod).toBe('vodafone_cash');
+    expect(Number(leg2.cashOnDeliveryFee)).toBeGreaterThanOrEqual(0);
+    // Each leg pays its own merchant, with its own receipt number.
+    const rn1 = receiptNo();
+    const rn2 = receiptNo();
+    expect(rn1).not.toBe(rn2);
+    const s1 = await req('POST', `/orders/${leg1.id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: rn1, amount: Number(leg1.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(s1.status);
+    const s2 = await req('POST', `/orders/${leg2.id}/receipt`, customer, {
+      method: 'vodafone_cash', receiptNumber: rn2, amount: Number(leg2.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(s2.status);
+    const pending = await req('GET', '/payments/pending-receipts', vTok);
+    const rows = (pending.body as any[]).filter((r) => r.orderId === leg1.id || r.orderId === leg2.id);
+    expect(rows.length).toBe(2);
+    expect(new Set(rows.map((r) => r.receiptNumber)).size).toBe(2);
+    const c1 = await req('POST', `/orders/${leg1.id}/confirm-receipt`, vTok);
+    expect(c1.body.paymentStatus).toBe('paid');
+    const c2 = await req('POST', `/orders/${leg2.id}/confirm-receipt`, vTok);
+    expect(c2.body.paymentStatus).toBe('paid');
+  });
+});
+
+describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18)', () => {
+  async function seedLogin(phone: string, password: string): Promise<string> {
+    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+    expect([200, 201]).toContain(status);
+    expect(body.token).toBeTruthy();
+    return body.token as string;
+  }
+  const vendorTok = () => seedLogin('01000000001', 'vendor123');
+
+  async function seededRestaurant() {
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+    expect(vendor).toBeTruthy();
+    const prods = await get(`/vendors/${vendor.id}/products`);
+    expect(prods.status).toBe(200);
+    const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+    expect(product).toBeTruthy();
+    return { vendor, product };
+  }
+
+  async function wallet(token: string) {
+    const { status, body } = await req('GET', '/wallet/mine', token);
+    expect(status).toBe(200);
+    return body;
+  }
+
+  it('(a) GET /refunds/policy carries Ahmed’s corrected wording and noTopUp', async () => {
+    const customer = await freshCustomer();
+    const { status, body } = await req('GET', '/refunds/policy', customer.token);
+    expect(status).toBe(200);
+    expect(body.noTopUp).toBe(true);
+    const text = JSON.stringify(body);
+    expect(text).toContain('صاحب النشاط');
+    expect(text).not.toContain('يرفضه النشاط');
+  });
+
+  it('(b) no top-up endpoint exists anywhere (POST /wallet/topup -> 404)', async () => {
+    const customer = await freshCustomer();
+    const { status } = await req('POST', '/wallet/topup', customer.token, { amount: 100 });
+    expect(status).toBe(404);
+  });
+
+  it('(c) cancelling a paid order creates a full refund request; admin approval credits the wallet', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await freshCustomer();
+    const vTok = await vendorTok();
+    const owner = await ownerToken();
+    const order = await req('POST', '/orders', customer.token, {
+      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(order.status);
+    const total = Number(order.body.total);
+    expect(total).toBeGreaterThan(0);
+    const paid = await req('POST', `/orders/${order.body.id}/confirm-payment`, vTok);
+    expect(paid.body.paymentStatus).toBe('paid');
+    const cancelled = await req('POST', `/orders/${order.body.id}/cancel`, customer.token, { reason: 'غيرت رأيي' });
+    expect(cancelled.body.status).toBe('cancelled');
+    expect(Number(cancelled.body.refund.amount)).toBe(total);
+    expect(cancelled.body.refund.rule).toBe('order_preparing_full');
+    expect(cancelled.body.refund.status).toBe('pending');
+    const requestId = cancelled.body.refund.refundRequestId as string;
+    expect(requestId).toBeTruthy();
+    // No money moves before admin approval (note 18: the wallet is empty until then).
+    expect(Number((await wallet(customer.token)).totalBalance)).toBe(0);
+    const approved = await req('POST', `/refunds/${requestId}/approve`, owner);
+    expect(approved.status).toBe(201);
+    expect(approved.body.status).toBe('approved');
+    const w = await wallet(customer.token);
+    expect(Number(w.totalBalance)).toBe(total);
+    const perVendor = (w.perVendor as any[]).find((p) => p.vendorId === vendor.id);
+    expect(perVendor).toBeTruthy();
+    expect(Number(perVendor.balance)).toBe(total);
+    // Idempotent re-approval: no second credit.
+    await req('POST', `/refunds/${requestId}/approve`, owner);
+    expect(Number((await wallet(customer.token)).totalBalance)).toBe(total);
+    return { customer, vendor, product, total, requestId };
+  });
+
+  it('(d) the refund balance is auto-spent on the next order from the same business', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await freshCustomer();
+    const vTok = await vendorTok();
+    const owner = await ownerToken();
+    const order = await req('POST', '/orders', customer.token, {
+      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(order.status);
+    const total = Number(order.body.total);
+    await req('POST', `/orders/${order.body.id}/confirm-payment`, vTok);
+    const cancelled = await req('POST', `/orders/${order.body.id}/cancel`, customer.token, {});
+    const requestId = cancelled.body.refund.refundRequestId as string;
+    await req('POST', `/refunds/${requestId}/approve`, owner);
+    expect(Number((await wallet(customer.token)).totalBalance)).toBe(total);
+    const next = await req('POST', '/orders', customer.token, {
+      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(next.status);
+    expect(Number(next.body.walletCreditApplied)).toBe(total);
+    expect(Number(next.body.amountDueOnline)).toBe(0);
+    expect(Number((await wallet(customer.token)).totalBalance)).toBe(0);
+    const got = await req('GET', `/refunds/${requestId}`, customer.token);
+    expect(got.body.status).toBe('settled_wallet');
+  });
+
+  it('(e) field booking cancelled >48h out refunds 100% (note 15)', async () => {
+    const customer = await freshCustomer();
+    const owner = await ownerToken();
+    const resources = await get('/resources?type=field');
+    expect(resources.status).toBe(200);
+    const field = (resources.body as any[])[0];
+    expect(field).toBeTruthy();
+    const date = new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10);
+    const booking = await req('POST', '/bookings', customer.token, {
+      resourceId: field.id, date, startTime: '10:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
+    });
+    expect([200, 201]).toContain(booking.status);
+    const totalPrice = Number(booking.body.totalPrice);
+    expect(totalPrice).toBeGreaterThan(0);
+    const paid = await req('POST', `/bookings/${booking.body.id}/mark-paid`, customer.token);
+    expect(paid.body.paymentStatus).toBe('paid');
+    const cancelled = await req('POST', `/bookings/${booking.body.id}/cancel`, customer.token);
+    expect(cancelled.body.status).toBe('cancelled');
+    expect(Number(cancelled.body.refund.amount)).toBe(totalPrice);
+    expect(cancelled.body.refund.rule).toBe('field_full_48h');
+    const requestId = cancelled.body.refund.refundRequestId as string;
+    await req('POST', `/refunds/${requestId}/approve`, owner);
+    const w = await wallet(customer.token);
+    const perVendor = (w.perVendor as any[]).find((p) => p.vendorId === field.vendorId);
+    expect(perVendor).toBeTruthy();
+    expect(Number(perVendor.balance)).toBe(totalPrice);
+  });
+});

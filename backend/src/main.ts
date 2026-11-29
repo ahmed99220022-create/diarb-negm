@@ -222,6 +222,19 @@ async function bootstrap() {
     console.error('[round10-heals] heal failed:', (e as Error).message);
   }
 
+  // Round-14 heal (fix round 14, 2026-11-29): doctor follow-up
+  // defaults (Ahmed notes 19/37) — pre-round-14 doctor resources
+  // carry followUpCount/followUpPrices NULL; the heal fills 2 / [0, 50]
+  // and never touches a doctor-set value. Idempotent; a failure here
+  // must never fail the boot (the read/pricing paths default in memory).
+  try {
+    const catalog = app.get(CatalogService);
+    const r14 = await catalog.healDoctorFollowUpDefaults();
+    console.log('[round14-heals]', JSON.stringify(r14));
+  } catch (e) {
+    console.error('[round14-heals] heal failed:', (e as Error).message);
+  }
+
   await app.listen(port);
   console.log(`Diarb Negm API listening on http://localhost:${port}`);
 }

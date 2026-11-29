@@ -45,6 +45,10 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     // Fix round 8 — jobs board: any signed-in user may apply to a job
     // and publish a seeker profile.
     'jobs.apply', 'seekers.create',
+    // Fix round 14 — refunds-only wallet: the customer reads his
+    // wallet + refund requests and files refund requests. There is
+    // no top-up permission because no top-up exists anywhere.
+    'refunds.create', 'refunds.view', 'wallet.view',
   ],
   vendor: [
     'vendors.create', 'resources.create',
@@ -61,6 +65,9 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'ads.create', 'ads.view', 'myorders.view',
     // Fix round 8 — jobs board: a vendor posts jobs for his own business.
     'jobs.create', 'jobs.apply', 'seekers.create',
+    // Fix round 14 — refunds-only wallet: the business reads his own
+    // refund requests + settlement and submits cash-payout proof.
+    'refunds.view', 'refunds.cash_proof', 'wallet.view',
   ],
   courier: [
     'vendors.create',
@@ -74,6 +81,8 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'ads.view', 'myorders.view',
     // Fix round 8 — jobs board.
     'jobs.apply', 'seekers.create',
+    // Fix round 14 — refunds-only wallet: read-only for couriers too.
+    'wallet.view',
   ],
 };
 
@@ -88,6 +97,8 @@ export const ADMIN_PERMISSIONS = [
   'badges.manage', 'tickets.manage', 'tickets.assign',
   'tasks.manage', 'ops.view', 'ads.manage',
   'employees.manage', 'departments.manage', 'refunds.execute',
+  // Fix round 14 — refund review (approve/reject/cash) + wallet read.
+  'refunds.view', 'refunds.create',
   // Fix round 3 (F6): owner-only hard deletes — admin role only.
   'orders.delete', 'bookings.delete',
   // Fix round 4 (G2): owner-only support-ticket delete.

@@ -23,7 +23,7 @@ export type OrderStatus =
   | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
   | 'on_way' | 'delivered' | 'cancelled';
 export type PaymentStatus =
-  | 'awaiting_payment_confirmation' | 'paid' | 'pending_cod' | 'refunded';
+  | 'awaiting_payment_confirmation' | 'receipt_submitted' | 'paid' | 'pending_cod' | 'refunded';
 export type BookingStatus =
   | 'awaiting_payment_confirmation' | 'confirmed' | 'cancelled'
   | 'completed' | 'no_show';
@@ -272,12 +272,40 @@ export class Order {
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) deliveryFee!: number;
+  /** Fix round 14 (note 31, Ahmed 2026-11-29 21:50 — delivery fee is
+   *  CASH on delivery, all sections): the delivery fee is NEVER part of
+   *  the online payable total. `total` is merchant money ONLY (what the
+   *  customer transfers online); this field is the cash the customer
+   *  hands the courier on delivery. For a multi-merchant NEAR group it
+   *  is charged on the anchor order only — later orders in the same
+   *  group carry 0 here (one trip = one fee). 0 for pickup. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) cashOnDeliveryFee!: number;
+  /** Fix round 14 (notes 27 + 31): client-generated checkout-group id
+   *  (one UUID per multi-merchant checkout). Orders sharing it are one
+   *  checkout; when their merchants are near each other they are served
+   *  by ONE courier on ONE delivery job (see Delivery.groupOrderIds). */
+  @Column({ type: 'varchar', nullable: true }) deliveryGroupId?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
   @Column({ nullable: true }) notes?: string;
   @Column({ nullable: true }) place?: string;
   /** Cancellation / refund detail (unified «طلباتي وحجوزاتي» view). */
   @Column({ nullable: true }) cancelReason?: string;
   @Column({ nullable: true }) cancelledAt?: Date;
+  /** Fix round 14 (receipt flow, notes 1 + 21): the customer's payment
+   *  receipt for this order — the ONLY customer payment-confirmation
+   *  path. The customer submits {method, receiptNumber, amount} after
+   *  transferring to the vendor's details; the vendor confirms (or
+   *  rejects) it. `receiptStatus` is 'pending' while the vendor has
+   *  not acted; `paymentStatus` is 'receipt_submitted' in that window
+   *  (it becomes 'paid' only when the vendor confirms receipt).
+   *  The full receipt row lives in `payment_receipts`; these columns
+   *  are the order's snapshot so every order read carries them. */
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  @Column({ type: 'varchar', nullable: true }) receiptMethod?: PaymentMethod | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
+  @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
+  @Column({ type: 'timestamp', nullable: true }) receiptSubmittedAt?: Date | null;
+  @Column({ type: 'timestamp', nullable: true }) receiptConfirmedAt?: Date | null;
   /** Fix round 8 (D3/N8) — when the payment was confirmed as received
    *  (vendor confirm-payment). GET /payments/mine reads this as the
    *  payment date; without it the date fell back to updatedAt, which
@@ -286,6 +314,15 @@ export class Order {
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) refundAmount?: number | null;
   @Column({ nullable: true }) refundReason?: string;
   @Column({ nullable: true }) refundedAt?: Date;
+  /** Fix round 14 (refunds-only wallet, notes 4–7/15/18) — wallet credit
+   *  from an approved refund that was auto-applied to THIS order at
+   *  creation (the customer's next invoice from the same business is
+   *  reduced by his refund balance with that business — note 5's
+   *  «السيستم تلقائي يخصم المبلغ اللي من حق العميل من فاتورة التاجر
+   *  الجديدة»). 0 = no credit applied. The amount the customer still
+   *  has to transfer is total − walletCreditApplied. Never set by the
+   *  client — computed server-side from the wallet ledger. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) walletCreditApplied!: number;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
   @OneToMany(() => OrderItem, (i) => i.order, { cascade: true }) items!: OrderItem[];
@@ -315,6 +352,31 @@ export class OrderStatusHistory {
   @CreateDateColumn() createdAt!: Date;
 }
 
+/** Doctor follow-up settings (fix round 14, 2026-11-29 — Ahmed notes
+ *  19/20/37): every doctor sets his own consultation price (the
+ *  resource's pricePerUnit), working days + hours, days off, how many
+ *  follow-ups («إعادات») each patient gets, and the price of EACH
+ *  follow-up separately (index 0 = 1st follow-up, 1 = 2nd, ...). The
+ *  1st follow-up may be FREE (0); the 2nd free or paid — per doctor.
+ *  Stored on the doctor's bookable resource (the doctor profile), not
+ *  on the vendor: a vendor may own several clinics/resources. */
+export interface DoctorSettings {
+  /** Weekday numbers the doctor works: 0 = Sunday … 6 = Saturday
+   *  (JS getUTCDay). null/undefined = every day (no restriction). */
+  workingDays?: number[] | null;
+  /** Days off as YYYY-MM-DD — booking on one is rejected server-side. */
+  daysOff?: string[] | null;
+  /** Follow-ups allowed per patient per consultation. null = default. */
+  followUpCount?: number | null;
+  /** EGP price per follow-up ordinal: [1st, 2nd, ...]. null = default. */
+  followUpPrices?: number[] | null;
+}
+/** Defaults for doctors that predate round 14 (seed + boot heal):
+ *  2 follow-ups per consultation; 1st free, 2nd 50 EGP. */
+export const DOCTOR_FOLLOW_UP_DEFAULT_COUNT = 2;
+export const DOCTOR_FOLLOW_UP_DEFAULT_PRICES: number[] = [0, 50];
+export type VisitReason = 'new' | 'followup';
+
 @Entity('bookable_resources')
 @Index(['vendorId'])
 export class BookableResource {
@@ -336,6 +398,16 @@ export class BookableResource {
   @Column({ nullable: true }) depositRefundPolicy?: string;
   /** Doctor/field working hours: { from: "09:00", to: "17:00", slotMinutes: 30 } */
   @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string; slotMinutes: number } | null;
+  /** Fix round 14 — doctor profile settings (Ahmed notes 19/37).
+   *  Only meaningful on type='doctor' rows; null = unrestricted /
+   *  defaults (see DoctorSettings + healDoctorFollowUpDefaults). */
+  @Column({ type: 'jsonb', nullable: true }) workingDays?: number[] | null;
+  /** Days off (YYYY-MM-DD) — booking on one is rejected server-side. */
+  @Column({ type: 'jsonb', nullable: true }) daysOff?: string[] | null;
+  /** Follow-ups allowed per patient per consultation (null = default 2). */
+  @Column({ type: 'int', nullable: true }) followUpCount?: number | null;
+  /** EGP price per follow-up ordinal: [1st, 2nd, ...] (null = default [0, 50]). */
+  @Column({ type: 'jsonb', nullable: true }) followUpPrices?: number[] | null;
   @Column({ default: true }) isActive!: boolean;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
@@ -381,11 +453,38 @@ export class Booking {
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: BookingStatus;
   @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
+  /** Fix round 14 — doctor visit (Ahmed notes 19/20/37). The PATIENT
+   *  chooses «كشف جديد» ('new') or «إعادة» ('followup') at booking;
+   *  the price follows the choice (consultation price vs the
+   *  per-follow-up price for that ordinal — 0 when that follow-up is
+   *  free). Null on non-doctor bookings (the field is meaningless
+   *  there); null on pre-round-14 doctor rows (treated as 'new'). */
+  @Column({ type: 'varchar', nullable: true }) visitReason?: VisitReason | null;
+  /** Fix round 14 — the patient's FOUR-PART name (الاسم الرباعي) as
+   *  given at booking. Follow-ups are counted BY THIS NAME per doctor
+   *  (note 19, corrected 20:51 — four-part, not three-part): the
+   *  account's fullName is used when the caller sends none, but it
+   *  must itself be four-part for a doctor booking. Normalized
+   *  (trimmed, single spaces) at write time. */
+  @Column({ type: 'varchar', nullable: true }) patientName?: string | null;
+  /** Fix round 14 — 1-based ordinal of this follow-up (1 = first
+   *  إعادة after the consultation). Null for «كشف جديد» bookings. */
+  @Column({ type: 'int', nullable: true }) followUpOrdinal?: number | null;
   /** Fix round 8 (D3/N8) — stamped by POST /bookings/:id/mark-paid
    *  (customer declared the transfer) and by confirm-payment (vendor
    *  confirmed receipt). GET /payments/mine reads this as the payment
    *  date. The method snapshot is paymentMethod (chosen at booking). */
   @Column({ type: 'timestamp', nullable: true }) paidAt?: Date | null;
+  /** Fix round 14 (receipt flow, notes 1 + 21) — same receipt
+   *  snapshot as Order: the customer's submitted receipt for this
+   *  booking, confirmed/rejected by the vendor. Bookings are
+   *  prepaid-only, so `receiptAmount` must equal `totalPrice`. */
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  @Column({ type: 'varchar', nullable: true }) receiptMethod?: PaymentMethod | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
+  @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
+  @Column({ type: 'timestamp', nullable: true }) receiptSubmittedAt?: Date | null;
+  @Column({ type: 'timestamp', nullable: true }) receiptConfirmedAt?: Date | null;
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
@@ -440,6 +539,12 @@ export class Courier {
 export class Delivery {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() orderId!: string;
+  /** Fix round 14 (note 31 — ONE courier rule): a multi-merchant NEAR
+   *  order is ONE delivery job, not one per merchant. The anchor order
+   *  stays in `orderId` (unique); EVERY order in the job — anchor
+   *  included — is listed here. A single-merchant delivery holds
+   *  exactly [orderId]. */
+  @Column({ type: 'jsonb', default: [] }) groupOrderIds!: string[];
   @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: DeliveryStatus;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;
@@ -889,6 +994,160 @@ export class SeekerProfile {
   @UpdateDateColumn() updatedAt!: Date;
 }
 
+/** Fix round 14 (receipt flow, notes 1 + 21 + 31) — one row per
+ *  submitted payment receipt. The customer transfers the money himself
+ *  (wallet / InstaPay / bank) to the vendor's registered details and
+ *  submits {method, receiptNumber, amount} here; the vendor confirms
+ *  (money received — preparation/delivery starts) or rejects it.
+ *  One PENDING receipt per order/booking at a time (enforced in the
+ *  service); after a rejection the customer may submit a corrected
+ *  receipt, so history rows stay. `kind` + `orderId`/`bookingId` is
+ *  the leg identity: in a multi-vendor checkout each leg is its own
+ *  order with its own receipt (note 31 — payment is per merchant).
+ *  No FK constraints (same convention as the rest of this file's
+ *  loose references); owner hard-deletes remove the rows. */
+@Entity('payment_receipts')
+@Index(['vendorId'])
+@Index(['userId'])
+@Index(['status'])
+export class PaymentReceipt {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar' }) kind!: 'order' | 'booking';
+  @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar' }) method!: PaymentMethod;
+  @Column() receiptNumber!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
+  @Column({ nullable: true }) rejectReason?: string;
+  @Column({ nullable: true }) confirmedBy?: string;
+  @Column({ type: 'timestamp', nullable: true }) confirmedAt?: Date | null;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+// ---------------------------------------------------------------------------
+// Fix round 14 (2026-11-29, notes 4–7/15/18) — refunds-only wallet.
+//
+// The customer wallet holds ONLY real money owed to the customer (an
+// approved refund from a cancelled/paid order or booking). There is NO
+// top-up anywhere in this backend: no endpoint, no column and no code
+// path can increase a wallet balance except an approved refund credit.
+// The balance changes ONLY when real money moves:
+//   refund approved (+) | wallet spent on a later order from the SAME
+//   business (−) | cash payout by the business, admin-approved (−).
+// The ledger is PER BUSINESS (vendorId on every row): a refund balance
+// from business A can only be spent on a later order from A or paid out
+// by A — spending it at B would make B pay A's debt, and the platform
+// never holds customer money (direct payment), so a cross-business
+// spend is impossible by construction. Balances are always DERIVED
+// (sum of ledger rows per user+vendor); no stored balance column exists
+// to drift or be faked.
+// ---------------------------------------------------------------------------
+
+/** One refund request: customer asks, the owner approves/rejects.
+ *  Created automatically when a paid order/booking is cancelled
+ *  (cancel endpoints compute the refundable amount with the rules
+ *  engine), or by the customer via POST /refunds for an already
+ *  cancelled paid order/booking (note 18's live case: the cancelled
+ *  order DN-MX22B4JM-BM0R had NO refund anywhere — that is impossible
+ *  now: cancelling a paid order always creates one of these rows).
+ *  Status flow:
+ *    pending -> approved (credit lands in the wallet ledger) -> spent
+ *      down by later orders from the same business -> settled_wallet
+ *      (balance for this request is 0), OR
+ *    approved -> vendor pays CASH + submits photo proof
+ *      -> cash_pending_admin -> owner approves the proof
+ *      -> settled_cash (ledger debit zeroes the balance), OR
+ *    pending -> rejected (owner, with a reason; e.g. amount 0 because
+ *      the cancellation was inside the no-refund window).
+ *  A refund is deducted from the business EXACTLY ONCE: either the
+ *  customer's next invoice from that business is reduced (wallet
+ *  spend) or the business pays it in cash (cash payout). Both paths
+ *  write a ledger debit against the same credit, so a second deduction
+ *  of the same request is impossible (balance checks reject it). */
+@Entity('refund_requests')
+@Index(['userId'])
+@Index(['vendorId'])
+@Index(['status'])
+@Index(['orderId'])
+@Index(['bookingId'])
+export class RefundRequest {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Human-readable number (RF-…) shown to customer/business/owner. */
+  @Column() requestNumber!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar' }) kind!: 'order' | 'booking';
+  @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  /** Refundable amount per the rules engine (EGP, 2 decimals). 0 when
+   *  the rule gives no refund (e.g. cancelled <24h before the
+   *  appointment) — the row still exists so the outcome is VISIBLE. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) amount!: number;
+  /** True when the amount includes the delivery fee (vendor-refused
+   *  paid orders and preparing-stage orders refund the fee too). */
+  @Column({ default: false }) deliveryFeeIncluded!: boolean;
+  /** Rules-engine key (booking_full_24h, field_half_48_24h, …). */
+  @Column({ type: 'varchar' }) rule!: string;
+  @Column({ nullable: true }) ruleLabelAr?: string;
+  /** Customer's reason / defective-product note. */
+  // Fix round 14 (B1 cross-worker unblock — the app could not boot:
+  // `@Column({ nullable: true }) reason?: string | null` makes
+  // reflect-metadata report the design type as Object, and TypeORM
+  // refuses it with `DataTypeNotSupportedError: Data type "Object" in
+  // "RefundRequest.reason"`. Every `| null` column below needs its
+  // explicit type, the same as every other `| null` column in this
+  // file; the type is the only change, no behaviour changes. */
+  @Column({ type: 'varchar', nullable: true }) reason?: string | null;
+  @Column({ type: 'varchar', default: 'pending' }) status!:
+    | 'pending' | 'approved' | 'rejected'
+    | 'cash_pending_admin' | 'settled_cash' | 'settled_wallet';
+  /** Cash-payout proof (note 6): the business photographs the customer
+   *  receiving the cash, or the payment receipt. Required before the
+   *  owner can approve a cash payout. */
+  @Column({ type: 'varchar', nullable: true }) proofImageUrl?: string | null;
+  @Column({ type: 'varchar', nullable: true }) proofNote?: string | null;
+  @Column({ type: 'varchar', nullable: true }) reviewedBy?: string | null;
+  @Column({ type: 'timestamp', nullable: true }) reviewedAt?: Date | null;
+  @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;
+  @Column({ type: 'timestamp', nullable: true }) settledAt?: Date | null;
+  @CreateDateColumn() createdAt!: Date;
+  @UpdateDateColumn() updatedAt!: Date;
+}
+
+/** One wallet movement. Signed amounts; the per-business balance is
+ *  the SUM of rows for (userId, vendorId). balanceAfter is the running
+ *  per-business balance after this row (audit convenience — the sum
+ *  is the truth, this column is a snapshot). Kinds: refund_credit (+),
+ *  wallet_spend (−, credit auto-applied to a later order),
+ *  cash_payout (−, business paid cash), spend_reversal (+) — a spend
+ *  undone because the order it was applied to was cancelled BEFORE
+ *  payment (an unpaid cancelled order must not eat the customer's
+ *  refund balance). */
+@Entity('wallet_ledger')
+@Index(['userId'])
+@Index(['vendorId'])
+@Index(['refundRequestId'])
+@Index(['orderId'])
+export class WalletLedgerEntry {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar', nullable: true }) refundRequestId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
+  @Column({ type: 'varchar' }) kind!: 'refund_credit' | 'wallet_spend' | 'cash_payout' | 'spend_reversal';
+  /** Signed EGP: +credit, −spend, −payout. */
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) balanceAfter!: number;
+  // Fix round 14 (B1 cross-worker unblock — same Object-design-type
+  // boot failure as RefundRequest.reason above: explicit type).
+  @Column({ type: 'varchar', nullable: true }) note?: string | null;
+  @CreateDateColumn() createdAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -899,4 +1158,6 @@ export const ALL_ENTITIES = [
   VendorTeamMember, CompanyTask, AdCampaign, AdPayment,
   Department, Employee, EmployeeActivity, PaymentConfirmation,
   Job, JobApplication, SeekerProfile,
+  PaymentReceipt,
+  RefundRequest, WalletLedgerEntry,
 ];

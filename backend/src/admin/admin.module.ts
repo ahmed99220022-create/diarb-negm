@@ -9,7 +9,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, QueryFailedError } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsObject } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean } from 'class-validator';
 import {
   RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
   BookableResource, Category, Order, Employee, Vendor, Subscription,
@@ -38,6 +38,7 @@ export class DeliveryFeeDto {
   @IsString() placeName!: string;
   @IsString() placeType!: string;
   @IsNumber() fee!: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
 }
 export class ConfigDto {
   @IsString() key!: string;
@@ -464,7 +465,20 @@ export class AdminService {
 
   // ---- delivery fees (fixed per place) ----
   listFees() { return this.fees.find({ order: { placeName: 'ASC' } }); }
-  async createFee(dto: DeliveryFeeDto) { return this.fees.save(this.fees.create(dto)); }
+  /** Fix round 14 (note 10): the per-village table is set by PLACE NAME
+   *  — creating a row for a village that already has one UPDATES its fee
+   *  instead of exploding on the unique index (the owner edits one
+   *  village's price by posting the same name again). */
+  async createFee(dto: DeliveryFeeDto) {
+    const existing = await this.fees.findOne({ where: { placeName: dto.placeName } });
+    if (existing) {
+      existing.fee = dto.fee;
+      if (dto.placeType !== undefined) existing.placeType = dto.placeType;
+      if (dto.isActive !== undefined) existing.isActive = dto.isActive;
+      return this.fees.save(existing);
+    }
+    return this.fees.save(this.fees.create(dto));
+  }
   async updateFee(id: string, dto: Partial<DeliveryFeeDto>) {
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('Delivery fee not found');

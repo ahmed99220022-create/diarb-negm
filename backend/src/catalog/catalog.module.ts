@@ -16,9 +16,11 @@ import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, Matches } fr
 import {
   Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
+  paymentDetailForMethod,
   BookableResource, AdCampaign, VendorTeamMember, Order, OrderItem,
   OrderStatusHistory, Booking, Delivery, VendorVerification,
   VerificationDocument, VendorViolation, PaymentConfirmation,
+  DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import type { PaymentDetails } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '../common';
@@ -127,6 +129,23 @@ export class ProductDto {
 function hasPaymentDetail(d?: PaymentDetails | null): boolean {
   return !!d && (!!d.bankAccount || !!d.instapay
     || !!d.wallets?.vodafone || !!d.wallets?.etisalat || !!d.wallets?.orange);
+}
+
+/** Fix round 14 — normalize vendor payment details on write: trim
+ *  every value, drop blank strings and empty wallet entries, so a
+ *  half-filled form can never store « » as a wallet number (which
+ *  hasPaymentDetail would then count as a real method). */
+function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
+  const trim = (s?: string | null) => (typeof s === 'string' ? s.trim() : '');
+  const wallets: NonNullable<PaymentDetails['wallets']> = {};
+  if (trim(d?.wallets?.vodafone)) wallets.vodafone = trim(d?.wallets?.vodafone);
+  if (trim(d?.wallets?.etisalat)) wallets.etisalat = trim(d?.wallets?.etisalat);
+  if (trim(d?.wallets?.orange)) wallets.orange = trim(d?.wallets?.orange);
+  const out: PaymentDetails = {};
+  if (Object.keys(wallets).length) out.wallets = wallets;
+  if (trim(d?.instapay)) out.instapay = trim(d?.instapay);
+  if (trim(d?.bankAccount)) out.bankAccount = trim(d?.bankAccount);
+  return out;
 }
 
 function publicVendor(v: Vendor) {
@@ -398,8 +417,36 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
-    v.paymentDetails = dto.paymentDetails;
+    // Fix round 14 — normalize on write (trim + drop blanks), so no
+    // blank string ever counts as a registered method.
+    v.paymentDetails = sanitizePaymentDetails(dto.paymentDetails);
     return enrichVendor(this.subs, this.plans, await this.vendors.save(v), false, await this.summaryFor(vendorId), this.users);
+  }
+  /** Fix round 14 (notes 1 + 21) — the vendor's FULL payment details
+   *  for the payment-details screen: EVERY registered method with its
+   *  value (wallet number per provider, InstaPay, bank account), not
+   *  just method names and not just the phone-derived Vodafone default
+   *  (that default only fills in when the vendor registered nothing —
+   *  see createVendor). `paymentMethods` keeps the name list for
+   *  callers that only need it; `details` carries one {method, label,
+   *  value} per registered method (cash on delivery has no value and
+   *  is not listed there). Authenticated only — the values are the
+   *  vendor's published business payment details (the same object the
+   *  public vendor reads already carry since round 10). */
+  async getVendorPaymentMethods(vendorId: string) {
+    const v = await this.getVendorRaw(vendorId);
+    const d: PaymentDetails = v.paymentDetails ?? {};
+    const methods = availablePaymentMethods(d);
+    return {
+      vendorId: v.id,
+      vendorName: v.nameAr,
+      paymentMethods: methods,
+      paymentDetails: d,
+      details: methods
+        .filter((m) => m !== 'cash_on_delivery')
+        .map((m) => paymentDetailForMethod(m, d))
+        .filter((x): x is NonNullable<typeof x> => !!x),
+    };
   }
   /** Approve / reject / suspend a vendor (owner-only).
    *  Fix round 5, H6 — the approval path is where the requester link
@@ -1025,6 +1072,36 @@ export class CatalogService {
     return { doctorSlotsFixed: fixed, checked: res.length };
   }
 
+  /** Fix round 14 (Ahmed notes 19/37) — doctor follow-up defaults
+   *  (round-10/12 heal pattern): rows that predate round 14 carry
+   *  followUpCount/followUpPrices NULL. The read + pricing paths
+   *  already default them in memory, but the stored row should say
+   *  it too (GET /resources shows the real settings, and a PATCH
+   *  that changes only the count must not read a null array). Only
+   *  NULLs are filled — a doctor who deliberately set 0 follow-ups
+   *  or his own prices is never overwritten. Idempotent; also runs
+   *  on boot via main.ts. Defaults: 2 follow-ups; 1st free, 2nd 50. */
+  async healDoctorFollowUpDefaults() {
+    const res = await this.resources.find({ where: { type: 'doctor' } });
+    let fixed = 0;
+    for (const r of res) {
+      let changed = false;
+      if (r.followUpCount === null || r.followUpCount === undefined) {
+        r.followUpCount = DOCTOR_FOLLOW_UP_DEFAULT_COUNT;
+        changed = true;
+      }
+      if (r.followUpPrices === null || r.followUpPrices === undefined) {
+        r.followUpPrices = [...DOCTOR_FOLLOW_UP_DEFAULT_PRICES];
+        changed = true;
+      }
+      if (changed) {
+        await this.resources.save(r);
+        fixed++;
+      }
+    }
+    return { doctorFollowUpsFixed: fixed, checked: res.length };
+  }
+
   /** Fix round 10 (W20-B3) — a vendor's Vodafone Cash IS his business
    *  phone unless he registered something else: the seed already
    *  derives exactly this for the demo catalog (paymentDetails =
@@ -1108,10 +1185,16 @@ export class VendorsController {
   }
   @UseGuards(JwtAuthGuard)
   @Get(':id/payment-methods') methods(@Param('id') id: string) {
-    return this.svc.getVendorRaw(id).then((v) => ({
-      vendorId: id,
-      paymentMethods: availablePaymentMethods((v as Vendor).paymentDetails),
-    }));
+    // Fix round 14 — now returns the FULL registered details (values
+    // per method), not just method names: the payment-details screen
+    // reads `details` / `paymentDetails` from this one call.
+    return this.svc.getVendorPaymentMethods(id);
+  }
+  /** Fix round 14 — explicit alias for the payment-details screen:
+   *  same payload as :id/payment-methods (full details + method list). */
+  @UseGuards(JwtAuthGuard)
+  @Get(':id/payment-details') details(@Param('id') id: string) {
+    return this.svc.getVendorPaymentMethods(id);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.update_own')
   @Patch(':id/payment-details')
