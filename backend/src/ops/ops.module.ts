@@ -21,7 +21,7 @@ import {
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Product,
-  AppConfig,
+  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES,
 } from '../entities';
 import type { BadgeStatus, TicketStatus, TicketPriority } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -53,6 +53,24 @@ function hourNum(t: string | null | undefined): number | null {
   const [h, m] = String(t).split(':').map(Number);
   if (Number.isNaN(h)) return null;
   return h + (Number.isNaN(m) ? 0 : m) / 60;
+}
+/** Fix round 14 (B4 — note 12): split a delivery-fee zone label
+ *  (the CITY_CONFIG zone names) into the individual place names it
+ *  covers — e.g. 'القرى البعيدة (بهنيا — المناحريت — طحا المرج —
+ *  العصايد)' -> the four villages; 'صفط زريق والقرى القريبة' ->
+ *  'صفط زريق'; 'داخل مدينة ديرب نجم' / 'ديرب نجم' -> the city.
+ *  A generic label ('عزبة / تجمع سكني بعيد') yields no name — it is
+ *  a place TYPE, not a village name. */
+export function parseZonePlaceNames(placeName: string): string[] {
+  const name = String(placeName ?? '').trim();
+  if (!name) return [];
+  const paren = name.match(/\(([^)]+)\)/);
+  if (paren) {
+    return paren[1].split(/[—،,]/).map((s) => s.trim()).filter(Boolean);
+  }
+  if (name.startsWith('صفط زريق')) return ['صفط زريق'];
+  if (name === 'ديرب نجم' || name.startsWith('داخل مدينة ')) return ['ديرب نجم'];
+  return [];
 }
 
 // ---------------- DTOs ----------------
@@ -116,6 +134,12 @@ export class CreateAdDto {
   @IsOptional() @IsString() imageUrl?: string;
   @IsOptional() @IsString() targetSectionId?: string;
   @IsOptional() @IsString() targetZone?: string;
+  /** Fix round 14 (B4 — note 36): the ad's «النوع» in the ONE merged
+   *  ads section — must be one of AD_TYPES (GET /ads/types). */
+  @IsOptional() @IsString() adType?: string;
+  /** Fix round 14 (B4 — note 12): target area — one of GET /ads/areas
+   *  ('الكل' or a village/city name). */
+  @IsOptional() @IsString() area?: string;
   @IsNumber() price!: number;
   /** Amount the customer paid while creating the ad (the app's ad packages
    *  are 150 EGP weekly / 500 EGP monthly). Recorded with the payment time;
@@ -193,6 +217,10 @@ export class OpsService {
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(Product) private products: Repository<Product>,
+    // Fix round 14 (B4) — viewing requests under «طلباتي» + the ad
+    // target-area list (derived from the delivery-fee zones).
+    @InjectRepository(ViewingRequest) private viewingRequests: Repository<ViewingRequest>,
+    @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
     @InjectDataSource() private ds: DataSource,
   ) {}
 
@@ -705,10 +733,24 @@ export class OpsService {
   // ---------------- ADS & SPONSORSHIP (§14) ----------------
   async createAd(user: AuthedUser, dto: CreateAdDto) {
     await this.vendorOrAdmin(dto.vendorId, user);
+    // Fix round 14 (B4 — notes 36 + 12): the «النوع» must be one of
+    // AD_TYPES (GET /ads/types) and the target area one of GET
+    // /ads/areas. Both are optional (older callers send neither) but
+    // never free text outside the lists.
+    if (dto.adType != null && !AD_TYPES.includes(dto.adType)) {
+      throw new BadRequestException(`adType must be one of: ${AD_TYPES.join('، ')}`);
+    }
+    if (dto.area != null) {
+      const { areas } = await this.adAreas();
+      if (!areas.includes(dto.area)) {
+        throw new BadRequestException(`area must be one of: ${areas.join('، ')}`);
+      }
+    }
     const ad = await this.ads.save(this.ads.create({
       vendorId: dto.vendorId, package: dto.package, titleAr: dto.titleAr,
       imageUrl: dto.imageUrl, targetSectionId: dto.targetSectionId,
       targetZone: dto.targetZone, price: dto.price,
+      adType: dto.adType ?? null, area: dto.area ?? null,
       startsAt: dto.startsAt ?? null, endsAt: dto.endsAt ?? null, status: 'pending',
       // Paid at creation (the customer pays while creating the ad).
       paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,
@@ -748,7 +790,7 @@ export class OpsService {
    *  (always false) — which used to hide every approved ad that had
    *  dates set. Dates are normalised to 'YYYY-MM-DD' strings before
    *  comparing. */
-  async activeAds(sectionId?: string, zone?: string) {
+  async activeAds(sectionId?: string, zone?: string, type?: string, area?: string) {
     const today = new Date().toISOString().slice(0, 10);
     const toDay = (v: unknown): string | null => {
       if (v == null) return null;
@@ -762,6 +804,11 @@ export class OpsService {
       return (
         (!sectionId || !a.targetSectionId || a.targetSectionId === sectionId) &&
         (!zone || !a.targetZone || a.targetZone === zone) &&
+        // Fix round 14 (B4): the ONE merged section filters by type
+        // (exact «النوع») and by area (an ad with no area, or area
+        // 'الكل', targets everywhere and matches any area filter).
+        (!type || a.adType === type) &&
+        (!area || area === 'الكل' || !a.area || a.area === 'الكل' || a.area === area) &&
         (!start || start <= today) &&
         (!end || end >= today)
       );
@@ -775,6 +822,67 @@ export class OpsService {
       const isFree = Number(a.price) === 0 && (a.paidAmount == null || Number(a.paidAmount) === 0);
       return { ...a, sponsored: !isFree, isFree };
     });
+  }
+  // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
+  /** The «النوع» list for the ONE merged ads section (AD_TYPES in
+   *  entities.ts — ~26 general types, so ANY ad can pick a suitable
+   *  type title). Public: the ad form reads it before creating. */
+  adTypes() {
+    return { types: [...AD_TYPES], count: AD_TYPES.length };
+  }
+  /** The target-area list (note 12): «الكل» FIRST, then every village
+   *  name and every city name. Derived from the config ALREADY in the
+   *  system — the delivery-fee zone names (the CITY_CONFIG zones:
+   *  city / near villages / far villages) parsed into individual
+   *  names, plus the bare place names vendors registered under their
+   *  own `area` — NOT a new hardcoded list. The frontend reads this
+   *  endpoint; if the zones or vendor areas change, the list follows
+   *  without a code change. */
+  async adAreas() {
+    const fees = await this.fees.find({ where: { isActive: true }, order: { createdAt: 'ASC' } });
+    const city = 'ديرب نجم';
+    const villages: string[] = [];
+    const push = (name: string) => {
+      const n = name.trim();
+      if (n && n !== city && !villages.includes(n)) villages.push(n);
+    };
+    for (const f of fees) {
+      for (const name of parseZonePlaceNames(f.placeName)) {
+        if (name === city) continue;
+        push(name);
+      }
+    }
+    // Bare vendor area names (a vendor registers his own place): only
+    // a bare place name counts — street/mall/road/«يغطي»/neighbourhood
+    // labels are NOT village names and are skipped.
+    const vendors = await this.vendors.find({ select: { area: true } });
+    for (const v of vendors) {
+      const area = (v.area ?? '').trim();
+      if (!area) continue;
+      if (['—', '/', 'شارع', 'مول', 'طريق', 'سوق', 'برج', 'حي ', 'أونلاين', 'يغطي', 'وسط البلد', 'أطراف المدينة'].some((p) => area.includes(p))) continue;
+      if (area.length > 30) continue;
+      push(area);
+    }
+    return { areas: ['الكل', city, ...villages], city, villages };
+  }
+  /** THE single ads source (note 36): «إعلانات أهالي ديرب» +
+   *  «سوق أهالي ديرب» are ONE section server-side — one list, one
+   *  endpoint. Every approved campaign (paid/promotional AND general
+   *  community ads) comes from the single ad_campaigns table; the
+   *  «النوع» field is what distinguishes a market ad (بيع/شراء/…)
+   *  from a general ad. No ad record is lost in the merge — the
+   *  table is unchanged, only the section is unified. The frontend
+   *  renders ONE section from this endpoint (or GET /ads/active with
+   *  the same filters) instead of two. */
+  async unifiedAds(type?: string, area?: string) {
+    const ads = await this.activeAds(undefined, undefined, type, area);
+    return {
+      section: 'unified',
+      sectionNameAr: 'إعلانات أهالي ديرب',
+      mergedFrom: ['إعلانات أهالي ديرب', 'سوق أهالي ديرب'],
+      count: ads.length,
+      ads,
+    };
   }
   async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped', note?: string) {
     const a = await this.ads.findOne({ where: { id } });
@@ -961,11 +1069,22 @@ export class OpsService {
   async myOrders(user: AuthedUser) {
     const orders = await this.orders.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
     const bookings = await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    // Fix round 14 (B4 — note 26): viewing requests are the customer's
+    // OWN requests — they belong in «طلباتي» (kind='viewing'), NOT
+    // under complaints/help. Loaded here alongside orders/bookings;
+    // the support-ticket flow is untouched and separate.
+    const viewings = await this.viewingRequests.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
     const vendorNames = new Map<string, string>();
     // Fix round 8 — service bookings have resourceId NULL: filter them
     // out of the resource batch and resolve vendor/title from the
     // booking's own vendorId / product instead.
-    const resIds = [...new Set(bookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+    // Fix round 14 (B4) — viewing requests carry a resourceId too
+    // (the place being viewed); include it so their resourceName
+    // resolves in «طلباتي» instead of reading null.
+    const resIds = [...new Set([
+      ...bookings.map((b) => b.resourceId).filter((x): x is string => !!x),
+      ...viewings.map((v) => v.resourceId).filter((x): x is string => !!x),
+    ])];
     const resources = resIds.length ? await this.resources.find({ where: resIds.map((id) => ({ id })) }) : [];
     const resVendorIds = [...new Set(resources.map((r) => r.vendorId))];
     const pIds = [...new Set(bookings.map((b) => b.productId).filter((x): x is string => !!x))];
@@ -975,6 +1094,7 @@ export class OpsService {
       ...orders.map((o) => o.vendorId),
       ...resVendorIds,
       ...bookings.map((b) => b.vendorId).filter((x): x is string => !!x),
+      ...viewings.map((v) => v.vendorId),
     ])];
     if (allVendorIds.length) {
       const vs = await this.vendors.find({ where: allVendorIds.map((id) => ({ id })) });
@@ -1052,6 +1172,30 @@ export class OpsService {
           ...(b.status !== 'awaiting_payment_confirmation' ? [{ status: b.status, at: b.updatedAt, note: null }] : []),
         ],
         cancel: b.status === 'cancelled' ? { reason: null, at: b.updatedAt } : null,
+        refund: null,
+      });
+    }
+    // Fix round 14 (B4 — note 26): viewing requests in «طلباتي» —
+    // same list as orders/bookings, kind='viewing', with the place
+    // name, date and slot. No money moves on a viewing (amount 0).
+    for (const vr of viewings) {
+      const r = vr.resourceId ? resById.get(vr.resourceId) : undefined;
+      items.push({
+        kind: 'viewing', id: vr.id, number: vr.requestNumber, status: vr.status,
+        vendorId: vr.vendorId, vendorName: vendorNames.get(vr.vendorId) ?? null,
+        customerName,
+        resourceName: r?.nameAr ?? null,
+        resourceType: r?.type ?? null,
+        amount: 0, deliveryFee: 0,
+        paymentMethod: null, paymentStatus: null,
+        date: vr.date, startTime: vr.startTime, endTime: vr.endTime,
+        startHour: hourNum(vr.startTime), endHour: hourNum(vr.endTime),
+        createdAt: vr.createdAt,
+        timeline: [
+          { status: 'pending', at: vr.createdAt, note: 'Viewing requested' },
+          ...(vr.status !== 'pending' ? [{ status: vr.status, at: vr.updatedAt, note: null }] : []),
+        ],
+        cancel: vr.status === 'cancelled' ? { reason: null, at: vr.updatedAt } : null,
         refund: null,
       });
     }
@@ -1415,8 +1559,21 @@ export class AdsController {
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
   @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listAds(u); }
-  @Get('active') active(@Query('sectionId') sectionId?: string, @Query('zone') zone?: string) {
-    return this.svc.activeAds(sectionId, zone);
+  /** Fix round 14 (B4 — note 36): the «النوع» list for the ONE merged
+   *  ads section (~26 general types). Public: the ad form reads it. */
+  @Get('types') types() { return this.svc.adTypes(); }
+  /** Fix round 14 (B4 — note 12): the target-area list — «الكل»
+   *  first, then every village and city name. Public: the ad form
+   *  reads it. */
+  @Get('areas') areas() { return this.svc.adAreas(); }
+  /** Fix round 14 (B4 — note 36): THE single ads source — the two
+   *  sections merged into one. Public: the frontend renders ONE
+   *  section from here. */
+  @Get('unified') unified(@Query('type') type?: string, @Query('area') area?: string) {
+    return this.svc.unifiedAds(type, area);
+  }
+  @Get('active') active(@Query('sectionId') sectionId?: string, @Query('zone') zone?: string, @Query('type') type?: string, @Query('area') area?: string) {
+    return this.svc.activeAds(sectionId, zone, type, area);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Get('report') report() { return this.svc.adReport(); }
@@ -1479,7 +1636,7 @@ export class OpsAdminController {
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
     VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
     EmployeeActivity, Subscription, Notification, AdPayment, Product,
-    AppConfig,
+    AppConfig, ViewingRequest, DeliveryFee,
   ])],
   providers: [OpsService],
   controllers: [

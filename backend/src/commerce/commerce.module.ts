@@ -29,13 +29,13 @@ import {
   Delivery, Courier, Vendor, Product, Address, DeliveryFee, Notification,
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
-  RefundRequest, WalletLedgerEntry,
+  RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest,
 } from '../entities';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
 } from '../refund-rules';
 import type { RefundComputation, RefundRuleKey } from '../refund-rules';
-import type { PaymentMethod, VisitReason } from '../entities';
+import type { PaymentMethod, VisitReason, ViewingStatus } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -191,6 +191,81 @@ function validateDoctorSettings(
   }
   return out;
 }
+// Fix round 14 (B4 — note 22): hall pricing matrix. Seasons (northern
+// hemisphere, Egypt): winter Dec–Feb, spring Mar–May, summer Jun–Aug,
+// autumn Sep–Nov. Thursday costs MORE than any other day, every week
+// (premium applied automatically). Day/night splits on the resource's
+// nightFromHour (default 18:00) — the same hour createBooking charges
+// the night rate from. Weekdays use JS getUTCDay: 0 = Sunday … 6 =
+// Saturday; noon UTC avoids any timezone shifting the day.
+// ---------------------------------------------------------------------------
+export type Season = 'winter' | 'spring' | 'summer' | 'autumn';
+export const SEASON_AR: Record<Season, string> = {
+  winter: 'الشتاء', spring: 'الربيع', summer: 'الصيف', autumn: 'الخريف',
+};
+export const WEEKDAY_AR = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+export function seasonForDate(date: string): Season {
+  const month = Number(String(date).slice(5, 7));
+  if (month === 12 || month <= 2) return 'winter';
+  if (month <= 5) return 'spring';
+  if (month <= 8) return 'summer';
+  return 'autumn';
+}
+export function isThursday(date: string): boolean {
+  return weekdayOf(date) === 4;
+}
+/** Night when the start hour is at/after the resource's night hour. */
+export function timeOfDayFor(startTime: string, nightFromHour?: number | null): 'day' | 'night' {
+  const hour = Number(String(startTime).split(':')[0]);
+  return hour >= (nightFromHour ?? 18) ? 'night' : 'day';
+}
+/** Resolve one hall price from the owner's matrix: seasonal price when
+ *  the owner set one for this season + day/night, else the base price;
+ *  then the Thursday premium on top (rounded to whole EGP). Pure — the
+ *  pricing endpoint, availability and createBooking all read this. */
+export function hallPriceFor(
+  p: HallPricing, date: string, timeOfDay: 'day' | 'night',
+): { price: number; basePrice: number; season: Season; isThursday: boolean; thursdayPremiumPercent: number } {
+  const season = seasonForDate(date);
+  const thursday = isThursday(date);
+  const seasonal: Record<Season, { day: number | null | undefined; night: number | null | undefined }> = {
+    winter: { day: p.winterDayPrice, night: p.winterNightPrice },
+    spring: { day: p.springDayPrice, night: p.springNightPrice },
+    summer: { day: p.summerDayPrice, night: p.summerNightPrice },
+    autumn: { day: p.autumnDayPrice, night: p.autumnNightPrice },
+  };
+  const seasonalPrice = seasonal[season][timeOfDay];
+  const basePrice = seasonalPrice != null ? Number(seasonalPrice) : Number(timeOfDay === 'day' ? p.dayPrice : p.nightPrice);
+  const premium = Number(p.thursdayPremiumPercent ?? 20);
+  const price = thursday ? Math.round(basePrice * (1 + premium / 100)) : basePrice;
+  return { price, basePrice, season, isThursday: thursday, thursdayPremiumPercent: premium };
+}
+/** The merged matrix view the GET endpoint returns: stored values when
+ *  the owner set a matrix, else the resource's own prices as the base
+ *  (day = pricePerUnit, night = nightPricePerUnit) with the default
+ *  20% Thursday premium — so a hall always has a quotable price. */
+export function presentHallPricing(
+  r: BookableResource, p: HallPricing | null,
+): Record<string, unknown> {
+  const num = (v: unknown): number | null => (v == null ? null : Number(v));
+  return {
+    resourceId: r.id, resourceName: r.nameAr, vendorId: r.vendorId,
+    customized: p != null,
+    dayPrice: p ? Number(p.dayPrice) : Number(r.pricePerUnit),
+    nightPrice: p ? Number(p.nightPrice) : num(r.nightPricePerUnit),
+    winterDayPrice: p ? num(p.winterDayPrice) : null,
+    winterNightPrice: p ? num(p.winterNightPrice) : null,
+    springDayPrice: p ? num(p.springDayPrice) : null,
+    springNightPrice: p ? num(p.springNightPrice) : null,
+    summerDayPrice: p ? num(p.summerDayPrice) : null,
+    summerNightPrice: p ? num(p.summerNightPrice) : null,
+    autumnDayPrice: p ? num(p.autumnDayPrice) : null,
+    autumnNightPrice: p ? num(p.autumnNightPrice) : null,
+    thursdayPremiumPercent: p ? Number(p.thursdayPremiumPercent) : 20,
+    nightFromHour: r.nightFromHour ?? 18,
+    depositAmount: Number(r.depositAmount),
+  };
+}
 
 export class OrderItemDto {
   @IsString() productId!: string;
@@ -328,6 +403,45 @@ export class CashProofDto {
   @IsOptional() @IsString() proofNote?: string;
 }
 
+// ---------------- Fix round 14 (B4) DTOs ----------------
+/** Hall pricing matrix (note 22) — set by the HALL OWNER, never the
+ *  admin. Seasonal prices are optional (null = base price applies);
+ *  thursdayPremiumPercent defaults to 20 and must stay > 0 — Thursday
+ *  costs more than any other day, every week. */
+export class HallPricingDto {
+  @IsNumber() dayPrice!: number;
+  @IsNumber() nightPrice!: number;
+  @IsOptional() @IsNumber() winterDayPrice?: number;
+  @IsOptional() @IsNumber() winterNightPrice?: number;
+  @IsOptional() @IsNumber() springDayPrice?: number;
+  @IsOptional() @IsNumber() springNightPrice?: number;
+  @IsOptional() @IsNumber() summerDayPrice?: number;
+  @IsOptional() @IsNumber() summerNightPrice?: number;
+  @IsOptional() @IsNumber() autumnDayPrice?: number;
+  @IsOptional() @IsNumber() autumnNightPrice?: number;
+  @IsOptional() @IsNumber() thursdayPremiumPercent?: number;
+}
+/** Viewing/inspection hours (note 23) — set by the ACTIVITY OWNER.
+ *  days: JS getUTCDay numbers (0 = Sunday … 6 = Saturday). */
+export class ViewingHoursDto {
+  @IsString() fromTime!: string;
+  @IsString() toTime!: string;
+  @IsOptional() @IsInt() @Min(15) slotMinutes?: number;
+  @IsOptional() @IsArray() days?: number[];
+  @IsOptional() @IsString() notes?: string;
+}
+/** A viewing request (notes 25 + 26). */
+export class CreateViewingRequestDto {
+  @IsString() vendorId!: string;
+  @IsOptional() @IsString() resourceId?: string;
+  @IsString() date!: string; // YYYY-MM-DD
+  @IsString() startTime!: string; // "HH:MM"
+  @IsOptional() @IsString() notes?: string;
+}
+export class ViewingRequestStatusDto {
+  @IsString() @IsIn(['confirmed', 'cancelled', 'rejected']) status!: ViewingStatus;
+}
+
 @Injectable()
 export class CommerceService {
   constructor(
@@ -349,6 +463,10 @@ export class CommerceService {
     @InjectRepository(WalletLedgerEntry) private ledger: Repository<WalletLedgerEntry>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(User) private users: Repository<User>,
+    // Fix round 14 (B4) — hall pricing matrix, viewing hours, viewing requests.
+    @InjectRepository(HallPricing) private hallPricing: Repository<HallPricing>,
+    @InjectRepository(ViewingHours) private viewingHours: Repository<ViewingHours>,
+    @InjectRepository(ViewingRequest) private viewingRequests: Repository<ViewingRequest>,
     @InjectDataSource() private ds: DataSource,
     // Single availability truth lives in PeopleService (D5).
     private people: PeopleService,
@@ -2232,8 +2350,18 @@ export class CommerceService {
     // charge out for every hour so the booking widget never computes a
     // price from a second source (e.g. a product price).
     const priceByHour: Record<string, number> = {};
+    // Fix round 14 (B4) — a hall WITH an owner-set pricing matrix
+    // quotes the matrix per hour (season + day/night + Thursday
+    // premium), so the widget and the booking charge agree exactly.
+    // Halls without a matrix keep the resource day/night rates.
+    const hallMatrix = r.type === 'hall'
+      ? await this.hallPricing.findOne({ where: { resourceId: r.id } })
+      : null;
     for (let h = 0; h < 24; h++) {
-      priceByHour[String(h).padStart(2, '0')] = this.unitPriceFor(r, `${String(h).padStart(2, '0')}:00`);
+      const hh = `${String(h).padStart(2, '0')}:00`;
+      priceByHour[String(h).padStart(2, '0')] = hallMatrix
+        ? hallPriceFor(hallMatrix, date, timeOfDayFor(hh, r.nightFromHour)).price
+        : this.unitPriceFor(r, hh);
     }
     // Fix round 14 — doctor profile on the availability read, so the
     // booking widget can show consultation + per-follow-up prices,
@@ -2277,6 +2405,302 @@ export class CommerceService {
       if (hour >= (r.nightFromHour ?? 18)) return Number(r.nightPricePerUnit);
     }
     return Number(r.pricePerUnit);
+  }
+
+  // ---------------- HALL PRICING (fix round 14, B4 — note 22) ----------------
+  /** The activity OWNER sets his own prices (never the admin): the
+   *  caller must own the vendor that owns the hall resource, or be
+   *  the owner (admin). The resource must be a hall. */
+  private async assertHallOwner(user: AuthedUser, r: BookableResource) {
+    if (r.type !== 'hall') throw new BadRequestException('Hall pricing applies to hall resources only');
+    if (user.role === 'admin') return;
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || v.ownerId !== user.id) {
+      throw new ForbiddenException('Only the hall owner sets his prices');
+    }
+  }
+  /** The activity OWNER sets his viewing hours / viewing requests
+   *  (notes 23 + 25): the caller must own the vendor, or be admin. */
+  private async assertVendorOwner(user: AuthedUser, vendorId: string) {
+    if (user.role === 'admin') return;
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v || v.ownerId !== user.id) {
+      throw new ForbiddenException('Only the activity owner can do this');
+    }
+  }
+  private validateHallPricingDto(dto: HallPricingDto) {
+    const nums = [
+      dto.dayPrice, dto.nightPrice,
+      dto.winterDayPrice, dto.winterNightPrice, dto.springDayPrice, dto.springNightPrice,
+      dto.summerDayPrice, dto.summerNightPrice, dto.autumnDayPrice, dto.autumnNightPrice,
+    ];
+    for (const n of nums) {
+      if (n != null && (!Number.isFinite(n) || n < 0)) {
+        throw new BadRequestException('Hall prices must be numbers >= 0');
+      }
+    }
+    if (dto.dayPrice == null || dto.nightPrice == null) {
+      throw new BadRequestException('dayPrice and nightPrice are required');
+    }
+    // Thursday costs MORE than any other day, every week — the premium
+    // must stay positive; the default (20%) applies when unset.
+    if (dto.thursdayPremiumPercent != null &&
+      (!Number.isFinite(dto.thursdayPremiumPercent) || dto.thursdayPremiumPercent <= 0 || dto.thursdayPremiumPercent > 200)) {
+      throw new BadRequestException('thursdayPremiumPercent must be > 0 and <= 200 (Thursday costs more than any other day)');
+    }
+  }
+  async getHallPricing(resourceId: string) {
+    const r = await this.getResource(resourceId);
+    if (r.type !== 'hall') throw new BadRequestException('Hall pricing applies to hall resources only');
+    const p = await this.hallPricing.findOne({ where: { resourceId } });
+    return presentHallPricing(r, p);
+  }
+  async setHallPricing(user: AuthedUser, resourceId: string, dto: HallPricingDto) {
+    const r = await this.getResource(resourceId);
+    await this.assertHallOwner(user, r);
+    this.validateHallPricingDto(dto);
+    const existing = await this.hallPricing.findOne({ where: { resourceId } });
+    const row = existing ?? this.hallPricing.create({ resourceId });
+    row.dayPrice = dto.dayPrice;
+    row.nightPrice = dto.nightPrice;
+    row.winterDayPrice = dto.winterDayPrice ?? null;
+    row.winterNightPrice = dto.winterNightPrice ?? null;
+    row.springDayPrice = dto.springDayPrice ?? null;
+    row.springNightPrice = dto.springNightPrice ?? null;
+    row.summerDayPrice = dto.summerDayPrice ?? null;
+    row.summerNightPrice = dto.summerNightPrice ?? null;
+    row.autumnDayPrice = dto.autumnDayPrice ?? null;
+    row.autumnNightPrice = dto.autumnNightPrice ?? null;
+    row.thursdayPremiumPercent = dto.thursdayPremiumPercent ?? 20;
+    const saved = await this.hallPricing.save(row);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'hall-pricing.set', resourceType: 'hall_pricing',
+      resourceId: saved.id, details: { resourceId, vendorId: r.vendorId },
+    }));
+    return presentHallPricing(r, saved);
+  }
+  /** Price quote: given a hall + date + day/night, the correct price
+   *  (seasonal price when the owner set one, Thursday premium applied
+   *  automatically). timeOfDay may be given directly, or derived from
+   *  startTime ("HH:MM"). Without a matrix, the quote falls back to
+   *  the resource's own day/night rates with the default 20% Thursday
+   *  premium. */
+  async hallPrice(resourceId: string, date: string, timeOfDay?: string, startTime?: string) {
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
+      throw new BadRequestException('date query is required as YYYY-MM-DD');
+    }
+    const r = await this.getResource(resourceId);
+    if (r.type !== 'hall') throw new BadRequestException('Hall pricing applies to hall resources only');
+    let tod: 'day' | 'night';
+    if (timeOfDay === 'day' || timeOfDay === 'night') tod = timeOfDay;
+    else if (startTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)) tod = timeOfDayFor(startTime, r.nightFromHour);
+    else throw new BadRequestException('timeOfDay (day|night) or startTime (HH:MM) is required');
+    const p = await this.hallPricing.findOne({ where: { resourceId } });
+    const season = seasonForDate(date);
+    const thursday = isThursday(date);
+    if (!p) {
+      // No owner matrix yet: quote from the resource's own rates.
+      const basePrice = tod === 'day' ? Number(r.pricePerUnit) : (r.nightPricePerUnit != null ? Number(r.nightPricePerUnit) : Number(r.pricePerUnit));
+      const premium = 20;
+      return {
+        resourceId, resourceName: r.nameAr, vendorId: r.vendorId, date,
+        dayOfWeek: weekdayOf(date), dayNameAr: WEEKDAY_AR[weekdayOf(date)],
+        season, seasonAr: SEASON_AR[season], timeOfDay: tod, isThursday: thursday,
+        basePrice, thursdayPremiumPercent: premium,
+        price: thursday ? Math.round(basePrice * (1 + premium / 100)) : basePrice,
+        depositAmount: Number(r.depositAmount), customized: false, currency: 'EGP',
+      };
+    }
+    const q = hallPriceFor(p, date, tod);
+    return {
+      resourceId, resourceName: r.nameAr, vendorId: r.vendorId, date,
+      dayOfWeek: weekdayOf(date), dayNameAr: WEEKDAY_AR[weekdayOf(date)],
+      season: q.season, seasonAr: SEASON_AR[q.season], timeOfDay: tod, isThursday: q.isThursday,
+      basePrice: q.basePrice, thursdayPremiumPercent: q.thursdayPremiumPercent,
+      price: q.price, depositAmount: Number(r.depositAmount), customized: true, currency: 'EGP',
+    };
+  }
+
+  // ---------------- VIEWING HOURS (fix round 14, B4 — note 23) ----------------
+  async getViewingHours(vendorId: string) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const h = await this.viewingHours.findOne({ where: { vendorId } });
+    return h ?? { vendorId, vendorName: v.nameAr, fromTime: null, toTime: null, slotMinutes: 60, days: [0, 1, 2, 3, 4, 5, 6], notes: null, set: false };
+  }
+  async setViewingHours(user: AuthedUser, vendorId: string, dto: ViewingHoursDto) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    await this.assertVendorOwner(user, vendorId);
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.fromTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.toTime)) {
+      throw new BadRequestException('fromTime and toTime are required as HH:MM');
+    }
+    if (dto.fromTime >= dto.toTime) throw new BadRequestException('fromTime must be before toTime');
+    const slot = dto.slotMinutes ?? 60;
+    if (!Number.isInteger(slot) || slot < 15 || slot > 240) {
+      throw new BadRequestException('slotMinutes must be an integer between 15 and 240');
+    }
+    const days = dto.days ?? [0, 1, 2, 3, 4, 5, 6];
+    if (!Array.isArray(days) || !days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
+      throw new BadRequestException('days must be weekday numbers 0 (Sunday) to 6 (Saturday)');
+    }
+    const existing = await this.viewingHours.findOne({ where: { vendorId } });
+    const row = existing ?? this.viewingHours.create({ vendorId });
+    row.fromTime = dto.fromTime;
+    row.toTime = dto.toTime;
+    row.slotMinutes = slot;
+    row.days = [...new Set(days)].sort();
+    row.notes = dto.notes ?? undefined;
+    return this.viewingHours.save(row);
+  }
+
+  // ---------------- VIEWING REQUESTS (fix round 14, B4 — notes 25 + 26) ----------------
+  private presentViewingRequest(vr: ViewingRequest, vendorName?: string | null, resourceName?: string | null) {
+    return {
+      ...vr,
+      kind: 'viewing',
+      number: vr.requestNumber,
+      vendorName: vendorName ?? null,
+      resourceName: resourceName ?? null,
+    };
+  }
+  private async enrichViewingRequests(list: ViewingRequest[]) {
+    if (!list.length) return [];
+    const vIds = [...new Set(list.map((v) => v.vendorId))];
+    const vs = await this.vendors.find({ where: vIds.map((id) => ({ id })) });
+    const vById = new Map(vs.map((v) => [v.id, v.nameAr]));
+    const rIds = [...new Set(list.map((v) => v.resourceId).filter((x): x is string => !!x))];
+    const rs = rIds.length ? await this.resources.find({ where: rIds.map((id) => ({ id })) }) : [];
+    const rById = new Map(rs.map((r) => [r.id, r.nameAr]));
+    return list.map((vr) => this.presentViewingRequest(
+      vr, vById.get(vr.vendorId) ?? null,
+      vr.resourceId ? (rById.get(vr.resourceId) ?? null) : null,
+    ));
+  }
+  /** A viewing request at a time slot — a second customer CANNOT take
+   *  the same slot (note 25): the check runs inside a transaction and
+   *  the DB partial unique index on (vendorId, date, startTime) for
+   *  pending/confirmed rows is the backstop (23505 -> 409), the same
+   *  pattern as doctor/field double-booking. When the owner set
+   *  viewing hours, the slot must fall inside them. */
+  async createViewingRequest(user: AuthedUser, dto: CreateViewingRequestDto) {
+    const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    let resource: BookableResource | null = null;
+    if (dto.resourceId) {
+      resource = await this.resources.findOne({ where: { id: dto.resourceId } });
+      if (!resource || resource.vendorId !== v.id) {
+        throw new BadRequestException('Resource not found for this vendor');
+      }
+    }
+    if (!dto.date || !/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
+      throw new BadRequestException('date is required as YYYY-MM-DD');
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
+      throw new BadRequestException('startTime is required as HH:MM');
+    }
+    const hours = await this.viewingHours.findOne({ where: { vendorId: v.id } });
+    const slotMinutes = hours?.slotMinutes ?? 60;
+    const endTime = addMinutes(dto.startTime, slotMinutes);
+    if (hours) {
+      if (!hours.days.includes(weekdayOf(dto.date))) {
+        throw new BadRequestException(`No viewing on ${WEEKDAY_AR[weekdayOf(dto.date)]} — viewing days are ${hours.days.map((d) => WEEKDAY_AR[d]).join('، ')}`);
+      }
+      if (dto.startTime < hours.fromTime || endTime > hours.toTime) {
+        throw new BadRequestException(`Viewing hours are ${hours.fromTime}–${hours.toTime}`);
+      }
+    }
+    try {
+      const created = await this.ds.transaction(async (tx) => {
+        const clash = await tx.findOne(ViewingRequest, {
+          where: [
+            { vendorId: v.id, date: dto.date, startTime: dto.startTime, status: 'pending' },
+            { vendorId: v.id, date: dto.date, startTime: dto.startTime, status: 'confirmed' },
+          ],
+        });
+        if (clash) throw new ConflictException('This viewing slot is already booked');
+        const vr = tx.create(ViewingRequest, {
+          requestNumber: orderNumber('VW'),
+          userId: user.id, vendorId: v.id, resourceId: resource?.id ?? null,
+          date: dto.date, startTime: dto.startTime, endTime,
+          status: 'pending', notes: dto.notes ?? undefined,
+        });
+        await tx.save(vr);
+        return vr;
+      });
+      await this.notify(v.ownerId, 'viewing', 'طلب معاينة جديد',
+        `طلب معاينة جديد لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`,
+        { viewingRequestId: created.id, actionKind: 'viewing_review' });
+      return this.presentViewingRequest(created, v.nameAr, resource?.nameAr ?? null);
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        throw new ConflictException('This viewing slot is already booked (DB constraint)');
+      }
+      throw e;
+    }
+  }
+  async listMyViewingRequests(user: AuthedUser) {
+    const list = await this.viewingRequests.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    return this.enrichViewingRequests(list);
+  }
+  async listVendorViewingRequests(user: AuthedUser, vendorId: string) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    await this.assertVendorOwner(user, vendorId);
+    const list = await this.viewingRequests.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const users = list.length
+      ? await this.users.find({ where: [...new Set(list.map((x) => x.userId))].map((id) => ({ id })) })
+      : [];
+    const uById = new Map(users.map((u) => [u.id, u.fullName]));
+    const enriched = await this.enrichViewingRequests(list);
+    return enriched.map((vr) => ({ ...vr, customerName: uById.get(vr.userId) ?? null }));
+  }
+  async getViewingRequest(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    const vr = await this.viewingRequests.findOne({ where: { id } });
+    if (!vr) throw new NotFoundException('Viewing request not found');
+    const isOwner = vr.userId === user.id;
+    const isVendor = user.role === 'admin' || await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
+    if (!isOwner && !isVendor) throw new ForbiddenException('Not your viewing request');
+    const [enriched] = await this.enrichViewingRequests([vr]);
+    return enriched;
+  }
+  /** Owner/admin: pending -> confirmed/rejected/cancelled,
+   *  confirmed -> cancelled. The requesting customer may cancel his
+   *  own request (pending/confirmed -> cancelled) — nothing else.
+   *  Cancelled/rejected rows free the slot (the unique index only
+   *  covers pending/confirmed). */
+  async setViewingRequestStatus(user: AuthedUser, id: string, status: ViewingStatus) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    const vr = await this.viewingRequests.findOne({ where: { id } });
+    if (!vr) throw new NotFoundException('Viewing request not found');
+    const isVendor = user.role === 'admin' ||
+      await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
+    if (isVendor) {
+      const ok: Record<string, ViewingStatus[]> = {
+        pending: ['confirmed', 'rejected', 'cancelled'],
+        confirmed: ['cancelled'],
+        cancelled: [], rejected: [],
+      };
+      if (!ok[vr.status].includes(status)) {
+        throw new BadRequestException(`Cannot move a ${vr.status} viewing request to ${status}`);
+      }
+    } else if (vr.userId === user.id && status === 'cancelled' && (vr.status === 'pending' || vr.status === 'confirmed')) {
+      // customer cancelling his own request — allowed
+    } else {
+      throw new ForbiddenException('Only the activity owner changes a viewing request status (customers may cancel their own)');
+    }
+    vr.status = status;
+    const saved = await this.viewingRequests.save(vr);
+    if (status === 'confirmed' || status === 'rejected' || status === 'cancelled') {
+      const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
+      await this.notify(vr.userId, 'viewing',
+        status === 'confirmed' ? 'تم تأكيد طلب المعاينة' : status === 'rejected' ? 'تم الاعتذار عن طلب المعاينة' : 'تم إلغاء طلب المعاينة',
+        `طلب المعاينة لـ«${v?.nameAr ?? ''}» — ${vr.date} الساعة ${vr.startTime} — أصبح: ${status === 'confirmed' ? 'مؤكد' : status === 'rejected' ? 'مرفوض' : 'ملغى'}`,
+        { viewingRequestId: vr.id });
+    }
+    const [enriched] = await this.enrichViewingRequests([saved]);
+    return enriched;
   }
 
   /** Fix round 5, H7 — every booking object the API returns carries
@@ -2455,6 +2879,16 @@ export class CommerceService {
       }
     }
     let unitPrice = product ? Number(product.price) : this.unitPriceFor(r, dto.startTime);
+    // Fix round 14 (B4) — a hall WITH an owner-set pricing matrix is
+    // charged from the matrix (season + day/night + Thursday premium),
+    // the same price GET /resources/:id/hall-price quotes. Without a
+    // matrix, the resource day/night rates apply as before.
+    if (!product && r.type === 'hall') {
+      const matrix = await this.hallPricing.findOne({ where: { resourceId: r.id } });
+      if (matrix) {
+        unitPrice = hallPriceFor(matrix, dto.date, timeOfDayFor(dto.startTime, r.nightFromHour)).price;
+      }
+    }
     let totalPrice = r.type === 'table'
       ? Number(r.depositAmount)
       : unitPrice * (r.type === 'doctor' ? 1 : hours);
@@ -3256,6 +3690,25 @@ export class ResourcesController {
   @Get(':id/availability') availability(@Param('id') id: string, @Query('date') date: string) {
     return this.svc.availability(id, date);
   }
+  /** Fix round 14 (B4 — note 22): the hall's pricing matrix (public
+   *  read) and the owner's set endpoint (hall-pricing.manage — the
+   *  hall OWNER, never the admin, sets his prices). */
+  @Get(':id/hall-pricing') hallPricing(@Param('id') id: string) { return this.svc.getHallPricing(id); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('hall-pricing.manage')
+  @Patch(':id/hall-pricing') setHallPricing(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: HallPricingDto) {
+    return this.svc.setHallPricing(u, id, dto);
+  }
+  /** Fix round 14 (B4 — note 22): price quote — given a hall + date +
+   *  day/night (or startTime), the correct price (Thursday premium
+   *  applied automatically). Public: the customer picks the time and
+   *  the system gives the price, before any booking. */
+  @Get(':id/hall-price') hallPrice(
+    @Param('id') id: string, @Query('date') date: string,
+    @Query('timeOfDay') timeOfDay?: string, @Query('startTime') startTime?: string) {
+    return this.svc.hallPrice(id, date, timeOfDay, startTime);
+  }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Post('vendor/:vendorId') create(
     @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
@@ -3267,6 +3720,49 @@ export class ResourcesController {
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null }) {
     return this.svc.updateResource(id, u, dto);
+  }
+}
+
+/** Fix round 14 (B4 — note 23): the activity OWNER sets his
+ *  viewing/inspection hours. Read is public (the customer needs the
+ *  hours before requesting a viewing); write is the owner or admin. */
+@Controller('vendors/:vendorId/viewing-hours')
+export class ViewingHoursController {
+  constructor(private svc: CommerceService) {}
+  @Get() get(@Param('vendorId') vendorId: string) { return this.svc.getViewingHours(vendorId); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('viewing.manage')
+  @Patch() set(
+    @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ViewingHoursDto) {
+    return this.svc.setViewingHours(u, vendorId, dto);
+  }
+}
+
+/** Fix round 14 (B4 — notes 25 + 26): viewing requests. A request is
+ *  a separate kind from support tickets — it lives under the
+ *  customer's «طلباتي» (GET /my-orders, kind='viewing') and here,
+ *  never under complaints/help. */
+@Controller('viewing-requests')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class ViewingRequestsController {
+  constructor(private svc: CommerceService) {}
+  @RequirePermissions('viewing.create')
+  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateViewingRequestDto) {
+    return this.svc.createViewingRequest(u, dto);
+  }
+  @RequirePermissions('viewing.view')
+  @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyViewingRequests(u); }
+  @RequirePermissions('viewing.view')
+  @Get('vendor/:vendorId') byVendor(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.listVendorViewingRequests(u, vendorId);
+  }
+  @RequirePermissions('viewing.view')
+  @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getViewingRequest(u, id); }
+  @RequirePermissions('viewing.view')
+  @Patch(':id/status') setStatus(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ViewingRequestStatusDto) {
+    return this.svc.setViewingRequestStatus(u, id, dto.status);
   }
 }
 
@@ -3458,10 +3954,10 @@ export class WalletController {
   imports: [PeopleModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
-    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User,
+    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest,
   ])],
   providers: [CommerceService],
-  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, BookingsController, PaymentsController, DeliveriesController, RefundsController, WalletController],
+  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, WalletController],
   exports: [CommerceService],
 })
 export class CommerceModule {}

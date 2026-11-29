@@ -42,6 +42,9 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'badges.view',
     'tickets.create', 'tickets.view',
     'ads.view', 'myorders.view',
+    // Fix round 14 (B4): hall pricing quote + viewing requests —
+    // any signed-in user may ask a hall's price and request a viewing.
+    'hall-pricing.view', 'viewing.create', 'viewing.view',
     // Fix round 8 — jobs board: any signed-in user may apply to a job
     // and publish a seeker profile.
     'jobs.apply', 'seekers.create',
@@ -63,6 +66,10 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'tickets.create', 'tickets.view',
     'vendor_team.manage',
     'ads.create', 'ads.view', 'myorders.view',
+    // Fix round 14 (B4): the activity OWNER sets his own hall prices
+    // and viewing hours (never the admin) and manages viewing requests.
+    // Any signed-in user may request a viewing (like bookings.create).
+    'hall-pricing.view', 'hall-pricing.manage', 'viewing.create', 'viewing.view', 'viewing.manage',
     // Fix round 8 — jobs board: a vendor posts jobs for his own business.
     'jobs.create', 'jobs.apply', 'seekers.create',
     // Fix round 14 — refunds-only wallet: the business reads his own
@@ -79,6 +86,8 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'badges.view',
     'tickets.create', 'tickets.view',
     'ads.view', 'myorders.view',
+    // Fix round 14 (B4): any signed-in user may request a viewing.
+    'hall-pricing.view', 'viewing.create', 'viewing.view',
     // Fix round 8 — jobs board.
     'jobs.apply', 'seekers.create',
     // Fix round 14 — refunds-only wallet: read-only for couriers too.
