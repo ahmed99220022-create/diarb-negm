@@ -21,6 +21,7 @@ import {
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Product,
+  AppConfig,
 } from '../entities';
 import type { BadgeStatus, TicketStatus, TicketPriority } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -1361,6 +1362,27 @@ export class OpsCenterController {
   @Get('center') center() { return this.svc.opsCenter(); }
 }
 
+// ---------------- Public settings ----------------
+// Fix round 11 — GET /public-settings: the ONE settings read the
+// frontend needs on every boot (news section visibility), BEFORE any
+// login. Deliberately NO guards and NO token: guests must be able to
+// call it. The response is minimal by design — a single boolean read
+// from the AppConfig row `news_visible` ({visible: boolean}); absent
+// key => false. Nothing else from app_config (or anywhere else) is
+// exposed here, so no owner setting can leak through this route.
+// Writes stay owner-only: POST /admin/config (admin.config).
+@Controller('public-settings')
+export class PublicSettingsController {
+  constructor(@InjectRepository(AppConfig) private config: Repository<AppConfig>) {}
+
+  @Get()
+  async get() {
+    const row = await this.config.findOne({ where: { key: 'news_visible' } });
+    const value = row?.value as { visible?: unknown } | null | undefined;
+    return { newsVisible: value?.visible === true };
+  }
+}
+
 @Controller('ads')
 export class AdsController {
   constructor(private svc: OpsService) {}
@@ -1434,12 +1456,13 @@ export class OpsAdminController {
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
     VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
     EmployeeActivity, Subscription, Notification, AdPayment, Product,
+    AppConfig,
   ])],
   providers: [OpsService],
   controllers: [
     BadgesController, TicketsController, VendorTeamController,
     TasksController, OpsCenterController, AdsController,
-    MyOrdersController, OpsAdminController,
+    MyOrdersController, OpsAdminController, PublicSettingsController,
   ],
   exports: [OpsService],
 })

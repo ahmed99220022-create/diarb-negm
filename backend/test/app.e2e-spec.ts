@@ -19,6 +19,76 @@ async function get(path: string) {
   return { status: res.status, body };
 }
 
+async function req(method: string, path: string, token?: string, payload?: unknown) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+
+// Fix round 11 — owner login for the admin-only steps below. Local dev
+// uses the documented seed fallback when OWNER_PASSWORD is unset.
+async function ownerToken(): Promise<string> {
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000',
+    password: process.env.OWNER_PASSWORD || 'admin123',
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+
+let phoneSeq = 0;
+async function freshCustomer() {
+  // Unique 11-digit phone per run (ms clock + sequence, no collisions
+  // across re-runs on the same DB).
+  const phone = `010${String(Date.now()).slice(-8)}${phoneSeq++}`;
+  const { status, body } = await req('POST', '/auth/register', undefined, {
+    phone, password: 'TestPass2026!', fullName: 'R11 test user',
+  });
+  expect(status).toBe(201);
+  expect(body.token).toBeTruthy();
+  expect(body.id).toBeTruthy();
+  return { id: body.id as string, token: body.token as string };
+}
+
+async function seededServiceProduct() {
+  // Mirror test-e2e.py R8: vendor «أبو يوسف — كهرباء وصيانة» + its
+  // product «محمود السباك». (Note: that product's kind is 'product'
+  // in the seed — POST /bookings/service does not require kind =
+  // 'service', only that the product belongs to the vendor — so match
+  // by vendor + name, not by kind.)
+  const vendors = await get('/vendors');
+  expect(vendors.status).toBe(200);
+  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('أبو يوسف'));
+  expect(vendor).toBeTruthy();
+  const prods = await get(`/vendors/${vendor.id}/products`);
+  expect(prods.status).toBe(200);
+  const prod = (prods.body as any[]).find((p) => p.nameAr === 'محمود السباك');
+  expect(prod).toBeTruthy();
+  return { vendorId: vendor.id as string, productId: prod.id as string };
+}
+
+function tomorrow(): string {
+  return new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+}
+
+async function createServiceBooking(token: string, vendorId: string, productId: string) {
+  const { status, body } = await req('POST', '/bookings/service', token, {
+    vendorId, productId, date: tomorrow(), timeSlot: 'morning',
+    paymentMethod: 'vodafone_cash', notes: 'R11 regression probe',
+  });
+  expect(status).toBe(201);
+  expect(body.id).toBeTruthy();
+  return body.id as string;
+}
+
 describe('Diarb Negm API (e2e smoke)', () => {
   it('API is up (start it with: bash run-local-e2e.sh)', async () => {
     const { status, body } = await get('/health');
@@ -63,5 +133,63 @@ describe('Diarb Negm API (e2e smoke)', () => {
     expect(status).toBe(200);
     expect(Array.isArray(body)).toBe(true);
     expect(body.length).toBeGreaterThan(0);
+  });
+});
+
+// Fix round 11 — GET /public-settings (public by design) + the two
+// booking-delete regressions behind the round-10 re-check. Runs in
+// declaration order: (a) reads the fresh-DB default first, (b) flips
+// the key and restores false at the end so a re-run on the same DB
+// still starts from false.
+describe('Round 11 — GET /public-settings + booking delete regressions', () => {
+  it('(a) GET /public-settings with no token -> 200, {newsVisible:false} by default', async () => {
+    const { status, body } = await get('/public-settings');
+    expect(status).toBe(200);
+    expect(body).toEqual({ newsVisible: false });
+  });
+
+  it('(b) owner sets news_visible=true -> public read true; set back to false -> public read false', async () => {
+    const admin = await ownerToken();
+    const set1 = await req('POST', '/admin/config', admin, {
+      key: 'news_visible', value: { visible: true },
+    });
+    expect(set1.status).toBe(201);
+    expect((await get('/public-settings')).body).toEqual({ newsVisible: true });
+    const set2 = await req('POST', '/admin/config', admin, {
+      key: 'news_visible', value: { visible: false },
+    });
+    expect(set2.status).toBe(201);
+    expect((await get('/public-settings')).body).toEqual({ newsVisible: false });
+  });
+
+  it('(c) deleteUser cascade covers service bookings', async () => {
+    const admin = await ownerToken();
+    const { vendorId, productId } = await seededServiceProduct();
+    const user = await freshCustomer();
+    const bookingId = await createServiceBooking(user.token, vendorId, productId);
+    const del = await req('DELETE', `/admin/users/${user.id}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+    const { status, body } = await req('GET', '/bookings', admin);
+    expect(status).toBe(200);
+    expect((body as any[]).some((b) => b.id === bookingId)).toBe(false);
+  });
+
+  it('(d) owner DELETE /bookings/:id works for a service booking', async () => {
+    const admin = await ownerToken();
+    const { vendorId, productId } = await seededServiceProduct();
+    const user = await freshCustomer();
+    const bookingId = await createServiceBooking(user.token, vendorId, productId);
+    const del = await req('DELETE', `/bookings/${bookingId}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+    const list = await req('GET', '/bookings', admin);
+    expect(list.status).toBe(200);
+    expect((list.body as any[]).some((b) => b.id === bookingId)).toBe(false);
+    const gone = await req('GET', `/bookings/${bookingId}`, admin);
+    expect(gone.status).toBe(404);
+    // Tidy up the probe account (the booking is already gone).
+    const delUser = await req('DELETE', `/admin/users/${user.id}`, admin);
+    expect(delUser.status).toBe(200);
   });
 });
