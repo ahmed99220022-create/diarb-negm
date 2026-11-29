@@ -301,6 +301,10 @@ export async function seed(ds: DataSource) {
     // slotMinutes made every doctor booking store durationMinutes 30
     // and endTime start+30 for an hour-long booking.
     workingHours: { from: '09:00', to: '17:00', slotMinutes: 60 },
+    // Fix round 14 — follow-up defaults (Ahmed notes 19/37): 2
+    // follow-ups per consultation; 1st free, 2nd 50 EGP. The doctor
+    // changes them from his resource (PATCH /resources/:id).
+    followUpCount: 2, followUpPrices: [0, 50],
   }));
 
   // Extra bookable resources for the demo catalog businesses. Hours/prices
@@ -332,6 +336,8 @@ export async function seed(ds: DataSource) {
       nameAr: v.nameAr, pricePerUnit: fee,
       // Fix round 10 (D-DOC-1): 60-min doctor slots (was 30).
       workingHours: { from, to, slotMinutes: 60 },
+      // Fix round 14 — same follow-up defaults as the kids clinic.
+      followUpCount: 2, followUpPrices: [0, 50],
     }));
   }
   // Events hall: fix round 8 — the total is 10000, the deposit stays
@@ -394,6 +400,16 @@ export async function seed(ds: DataSource) {
   await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'village', fee: 25 }));
   await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'village', fee: 35 }));
   await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', fee: 45 }));
+  // Fix round 14 (note 10) — the per-village table: one row per village
+  // named in the tier groups above, so an order for exactly that village
+  // hits its own row (exact match beats the grouped tier row). The owner
+  // changes any village's price with POST /admin/delivery-fees (upsert
+  // by place name); the tiers stay the fallback for villages with no row.
+  await fees.save(fees.create({ placeName: 'صفط زريق', placeType: 'village', fee: 25 }));
+  await fees.save(fees.create({ placeName: 'بهنيا', placeType: 'village', fee: 35 }));
+  await fees.save(fees.create({ placeName: 'المناحريت', placeType: 'village', fee: 35 }));
+  await fees.save(fees.create({ placeName: 'طحا المرج', placeType: 'village', fee: 35 }));
+  await fees.save(fees.create({ placeName: 'العصايد', placeType: 'village', fee: 35 }));
 
   // App config
   const cfg = ds.getRepository(AppConfig);

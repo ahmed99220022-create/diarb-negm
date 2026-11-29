@@ -13,7 +13,7 @@ import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max } from 'cl
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
   Notification, Vendor, Category,
-  AuditLog, User, Delivery,
+  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry,
 } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -30,6 +30,44 @@ export class AddressDto {
   @IsOptional() @IsString() apartment?: string;
   @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+/** Fix round 14 (note 10) — delivery vehicles. Tuk-tuk joins motorcycle /
+ *  bicycle / car / on foot. Stored values are the codes; the frontend
+ *  shows the Arabic label. 'توكتوك' (and 'tuk-tuk') are accepted as
+ *  aliases of 'tuk_tuk'. Anything else is a 400 — the vehicle list is
+ *  closed, so a typo can never silently become a vehicle. */
+export const COURIER_VEHICLE_TYPES = ['motorcycle', 'bicycle', 'car', 'on_foot', 'tuk_tuk'] as const;
+export type CourierVehicleType = (typeof COURIER_VEHICLE_TYPES)[number];
+export const COURIER_VEHICLE_LABELS_AR: Record<string, string> = {
+  motorcycle: 'موتوسيكل',
+  bicycle: 'دراجة',
+  car: 'سيارة',
+  on_foot: 'على الأقدام',
+  tuk_tuk: 'توكتوك',
+};
+export function normalizeVehicleType(v?: string | null): string | undefined {
+  if (v === undefined || v === null || String(v).trim() === '') return undefined;
+  const t = String(v).trim();
+  if (t === 'توكتوك' || t === 'tuk-tuk' || t === 'tuktuk') return 'tuk_tuk';
+  if ((COURIER_VEHICLE_TYPES as readonly string[]).includes(t)) return t;
+  throw new BadRequestException(
+    `Unsupported vehicleType — allowed: ${COURIER_VEHICLE_TYPES.join(', ')} (توكتوك = tuk_tuk)`,
+  );
+}
+/** Fix round 14 (note 10) — coverage areas are a free list of place names
+ *  the courier writes himself (villages / hamlets / cities where he is
+ *  usually present). Cleaned: trimmed, empties dropped, duplicates
+ *  removed, at most 50 names. */
+export function cleanCoverageAreas(a?: string[] | null): string[] | undefined {
+  if (a === undefined || a === null) return undefined;
+  if (!Array.isArray(a)) throw new BadRequestException('coverageAreas must be an array of place names');
+  const out: string[] = [];
+  for (const x of a) {
+    const t = String(x ?? '').trim();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  if (out.length > 50) throw new BadRequestException('At most 50 coverage areas');
+  return out;
 }
 export class CourierRegisterDto {
   @IsOptional() @IsString() vehicleType?: string;
@@ -61,6 +99,18 @@ export class CourierUpdateDto {
   /** Owner sets/changes the courier's company (F16). Empty string or
    *  null clears it → freelance («حر»). */
   @IsOptional() @IsString() company?: string | null;
+  /** Fix round 14 (note 10): the owner may also correct the vehicle
+   *  (tuk-tuk included) and the coverage-area list. */
+  @IsOptional() @IsString() vehicleType?: string;
+  @IsOptional() @IsArray() coverageAreas?: string[];
+}
+/** Fix round 14 (note 10): the courier updates his OWN profile —
+ *  vehicle (tuk-tuk included), the villages/hamlets/cities he covers,
+ *  and his company affiliation. Only his own record (userId from JWT). */
+export class CourierSelfUpdateDto {
+  @IsOptional() @IsString() vehicleType?: string;
+  @IsOptional() @IsArray() coverageAreas?: string[];
+  @IsOptional() @IsString() company?: string | null;
 }
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
@@ -82,6 +132,12 @@ export type SubscriptionContext = {
   subsByVendor: Map<string, Subscription[]>;
   plansById: Map<string, SubscriptionPlan>;
   paymentsByVendor: Map<string, SubscriptionPayment[]>;
+  /** Fix round 14 (note 5 — auto-deduct): approved refunds still owed
+   *  by each business (count + remaining EGP). The subscription the
+   *  business owes the owner is NEVER reduced by these — they are a
+   *  separate obligation line (business → customer), shown so the
+   *  merchant settlement reflects approved refunds. */
+  pendingRefundsByVendor: Map<string, { count: number; total: number }>;
 };
 
 @Injectable()
@@ -97,6 +153,8 @@ export class PeopleService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Delivery) private deliveries: Repository<Delivery>,
+    @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
+    @InjectRepository(WalletLedgerEntry) private walletLedger: Repository<WalletLedgerEntry>,
   ) {}
 
   /** D5 — ONE server-side availability truth. A courier is effectively
@@ -185,11 +243,21 @@ export class PeopleService {
   }
   /** F16 — one view shape for every courier response: the stored
    *  `company` (null = freelance) plus the derived `affiliationLabel`
-   *  («شركة X» or «حر»). */
+   *  («شركة X» or «حر»). Fix round 14: also the Arabic vehicle label
+   *  and a guaranteed-array coverage list (the courier writes the
+   *  villages/hamlets/cities he covers himself). */
   private courierView(c: Courier) {
     const company = c.company?.trim() ? c.company.trim() : null;
     const labelName = this.companyLabelName(company);
-    return { ...c, company, affiliationLabel: labelName ? `شركة ${labelName}` : 'حر' };
+    return {
+      ...c,
+      company,
+      affiliationLabel: labelName ? `شركة ${labelName}` : 'حر',
+      coverageAreas: c.coverageAreas ?? [],
+      vehicleTypeLabelAr: c.vehicleType
+        ? (COURIER_VEHICLE_LABELS_AR[c.vehicleType] ?? c.vehicleType)
+        : null,
+    };
   }
   /** Owner-only guard (F6/F16): the DB role must be admin — a JWT claim
    *  alone is not trusted, and no custom role may hold these powers. */
@@ -210,12 +278,16 @@ export class PeopleService {
     if (existing && existing.status !== 'rejected') {
       throw new BadRequestException('Courier profile already exists');
     }
+    // Fix round 14: tuk-tuk is a vehicle now (and 'توكتوك' is its alias);
+    // an unknown vehicle is a 400, never stored silently.
+    const vehicleType = normalizeVehicleType(dto.vehicleType) ?? dto.vehicleType;
+    const coverageAreas = cleanCoverageAreas(dto.coverageAreas) ?? dto.coverageAreas;
     const company = dto.company?.trim() ? dto.company.trim() : null;
     let saved: Courier;
     if (existing) {
-      existing.vehicleType = dto.vehicleType ?? existing.vehicleType;
+      existing.vehicleType = vehicleType ?? existing.vehicleType;
       existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
-      existing.coverageAreas = dto.coverageAreas ?? existing.coverageAreas;
+      existing.coverageAreas = coverageAreas ?? existing.coverageAreas;
       existing.company = company;
       existing.note = dto.note ?? existing.note ?? null;
       existing.status = 'pending_approval';
@@ -224,8 +296,8 @@ export class PeopleService {
       saved = await this.couriers.save(existing);
     } else {
       saved = await this.couriers.save(this.couriers.create({
-        userId, vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
-        coverageAreas: dto.coverageAreas ?? [], status: 'pending_approval',
+        userId, vehicleType, licenseNo: dto.licenseNo,
+        coverageAreas: coverageAreas ?? [], status: 'pending_approval',
         company, note: dto.note ?? null,
         gpsAcknowledged: true, gpsAckAt: new Date(),
       }));
@@ -265,16 +337,44 @@ export class PeopleService {
     });
   }
   /** Owner sets/changes a courier's company (F16, PATCH /couriers/:id).
-   *  Empty/null clears it → freelance («حر»). Owner-only (DB role check). */
+   *  Empty/null clears it → freelance («حر»). Owner-only (DB role check).
+   *  Fix round 14: the owner may also correct the vehicle (tuk-tuk
+   *  included) and the coverage-area list. */
   async updateCourier(id: string, admin: AuthedUser, dto: CourierUpdateDto) {
     await this.assertOwner(admin);
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
     c.company = dto.company?.trim() ? dto.company.trim() : null;
+    const vehicleType = normalizeVehicleType(dto.vehicleType);
+    if (vehicleType !== undefined) c.vehicleType = vehicleType;
+    const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
+    if (coverageAreas !== undefined) c.coverageAreas = coverageAreas;
     const saved = await this.couriers.save(c);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'courier.company_set', resourceType: 'courier',
       resourceId: id, details: { company: saved.company ?? null },
+    }));
+    return this.courierView(saved);
+  }
+  /** Fix round 14 (note 10): the courier updates his OWN profile —
+   *  vehicle, coverage areas (the villages/hamlets/cities he writes
+   *  himself), company. Only his own record; a stranger's record is
+   *  never touched (userId comes from the JWT, not the body). */
+  async updateMyCourier(userId: string, dto: CourierSelfUpdateDto) {
+    const c = await this.couriers.findOne({ where: { userId } });
+    if (!c) throw new NotFoundException('Courier profile not found');
+    const vehicleType = normalizeVehicleType(dto.vehicleType);
+    if (vehicleType !== undefined) c.vehicleType = vehicleType;
+    const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
+    if (coverageAreas !== undefined) c.coverageAreas = coverageAreas;
+    if (dto.company !== undefined) {
+      c.company = dto.company?.trim() ? dto.company.trim() : null;
+    }
+    const saved = await this.couriers.save(c);
+    await this.audit.save(this.audit.create({
+      actorId: userId, action: 'courier.profile_updated', resourceType: 'courier',
+      resourceId: saved.id,
+      details: { vehicleType: saved.vehicleType ?? null, coverageAreas: saved.coverageAreas ?? [] },
     }));
     return this.courierView(saved);
   }
@@ -601,7 +701,7 @@ export class PeopleService {
         standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null,
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
         totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
-        owedMonths: 0, owedAmount: 0, lastPaidAt: null, lastPaymentMethod: null,
+        owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
       };
     }
     const s = await this.subscriptionSummary(v, null, null);
@@ -620,6 +720,7 @@ export class PeopleService {
       totalPaidLifetime: s.totalPaidLifetime, totalCommissionLifetime: s.totalCommissionLifetime,
       paidThisMonth: s.paidThisMonth ?? 0,
       owedMonths: s.owedMonths, owedAmount: s.owedAmount,
+      pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount,
       lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
     };
   }
@@ -658,7 +759,7 @@ export class PeopleService {
           standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null,
           pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
           totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
-          owedMonths: 0, owedAmount: 0, lastPaidAt: null, lastPaymentMethod: null,
+          owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
         };
       }
       const plan = planById.get(raw.planId);
@@ -674,6 +775,7 @@ export class PeopleService {
         totalPaidLifetime: s.totalPaidLifetime, totalCommissionLifetime: s.totalCommissionLifetime,
         paidThisMonth: s.paidThisMonth ?? 0,
         owedMonths: s.owedMonths, owedAmount: s.owedAmount,
+      pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount,
         lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
       };
     });
@@ -842,11 +944,12 @@ export class PeopleService {
     const subsByVendor = new Map<string, Subscription[]>();
     const plansById = new Map<string, SubscriptionPlan>();
     const paymentsByVendor = new Map<string, SubscriptionPayment[]>();
-    if (!vendors.length) return { owners, catNames, subsByVendor, plansById, paymentsByVendor };
+    const pendingRefundsByVendor = new Map<string, { count: number; total: number }>();
+    if (!vendors.length) return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor };
     const vendorIds = [...new Set(vendors.map((v) => v.id))];
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
-    const [users, cats, subs, plans, payments] = await Promise.all([
+    const [users, cats, subs, plans, payments, refundReqs, walletEntries] = await Promise.all([
       ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
       catIds.length
         ? this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
@@ -854,6 +957,12 @@ export class PeopleService {
       this.subs.find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
       this.plans.find(),
       this.payments.find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { paidAt: 'ASC' } }),
+      // Fix round 14 (note 5): approved refunds still owed per business
+      // (approved + cash-proof-pending). Remaining = ledger sum per
+      // request (credit minus its spend/cash debits) — a settled request
+      // contributes 0 by construction.
+      this.refunds.find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      this.walletLedger.find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
     ]);
     users.forEach((u) => owners.set(u.id, u));
     (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
@@ -866,7 +975,19 @@ export class PeopleService {
       const arr = paymentsByVendor.get(p.vendorId) ?? [];
       arr.push(p); paymentsByVendor.set(p.vendorId, arr);
     }
-    return { owners, catNames, subsByVendor, plansById, paymentsByVendor };
+    for (const r of refundReqs) {
+      if (r.status !== 'approved' && r.status !== 'cash_pending_admin') continue;
+      const remaining = Math.max(0, Math.round(
+        walletEntries.filter((e) => e.refundRequestId === r.id)
+          .reduce((s, e) => s + Number(e.amount), 0) * 100,
+      ) / 100);
+      if (remaining <= 0) continue;
+      const agg = pendingRefundsByVendor.get(r.vendorId) ?? { count: 0, total: 0 };
+      agg.count += 1;
+      agg.total = Math.round((agg.total + remaining) * 100) / 100;
+      pendingRefundsByVendor.set(r.vendorId, agg);
+    }
+    return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor };
   }
   /** Pure per-vendor computation — the SAME math every surface reads
    *  (subscribers list, dues alert, single-vendor view, join requests,
@@ -995,6 +1116,12 @@ export class PeopleService {
       totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
       totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
       owedMonths, owedAmount: owedMonths * (amountMonthly ?? 0),
+      // Fix round 14 (note 5 — auto-deduct): approved refunds this
+      // business still owes its customers (remaining EGP + count).
+      // A separate obligation line — owedAmount (subscription to the
+      // owner) is NEVER reduced by customer refunds.
+      pendingRefundDeductions: ctx.pendingRefundsByVendor.get(v.id)?.total ?? 0,
+      pendingRefundDeductionCount: ctx.pendingRefundsByVendor.get(v.id)?.count ?? 0,
       paymentsInRange: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
       // Contract alias: `payments` = the in-range subscription payments.
       payments: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
@@ -1444,6 +1571,17 @@ export class CouriersController {
     return this.svc.joinRequestCourier(u.id, dto);
   }
   @Get('me') me(@CurrentUser() u: AuthedUser) { return this.svc.myCourier(u.id); }
+  /** Fix round 14 (note 10): the vehicle list the courier form offers —
+   *  motorcycle / bicycle / car / on foot / tuk-tuk (توكتوك). */
+  @Get('vehicle-types') vehicleTypes() {
+    return COURIER_VEHICLE_TYPES.map((value) => ({ value, labelAr: COURIER_VEHICLE_LABELS_AR[value] }));
+  }
+  /** Fix round 14 (note 10): the courier updates his OWN profile
+   *  (vehicle, coverage areas, company). Static route BEFORE ':id' so
+   *  'me' is never read as a courier id. */
+  @Patch('me') updateMe(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CourierSelfUpdateDto) {
+    return this.svc.updateMyCourier(u.id, dto);
+  }
   @Patch('me/availability') availability(@CurrentUser() u: AuthedUser, @Body('availability') a: 'available' | 'busy') {
     return this.svc.setAvailability(u.id, a);
   }
@@ -1576,7 +1714,7 @@ export class NotificationsController {
   imports: [TypeOrmModule.forFeature([
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
     Notification, Vendor, AuditLog, User, Category,
-    Delivery,
+    Delivery, RefundRequest, WalletLedgerEntry,
   ])],
   providers: [PeopleService],
   controllers: [AddressesController, CouriersController, SubscriptionsController, JoinRequestsController, NotificationsController],

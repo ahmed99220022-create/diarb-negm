@@ -90,7 +90,7 @@ s, order = call("POST", "/orders", customer, {
 check("order created awaiting_payment_confirmation", s in (200, 201) and order.get("status") == "awaiting_payment_confirmation", order.get("status"))
 detail = order.get("vendorPaymentDetail") or {}
 check("order shows ONLY vodafone detail", detail.get("value") == "01001234567" and "etisalat" not in json.dumps(order) and "EG00" not in json.dumps(order) and "instapay" not in json.dumps(order).lower().replace("vodafone_cash", ""), detail)
-check("order total = 2x120 + fee 15 (city rate)", float(order.get("total")) == 255, order.get("total"))
+check("order total = 2x120 online + fee 15 cash on delivery (R14 note 31)", float(order.get("total")) == 240 and float(order.get("cashOnDeliveryFee")) == 15 and float(order.get("onlinePayableTotal")) == 240, order)
 oid = order["id"]
 
 # --- unsupported payment methods (no gateway, no other method) ---
@@ -1388,7 +1388,7 @@ s, _h7l = call("GET", "/bookings", mail_token)
 _h7row = next((b for b in _h7l if b.get("id") == _h7bk["id"]), None)
 check("H7 GET /bookings list row carries endTime + durationMinutes (no NaN source)",
       s == 200 and _h7row and _h7row.get("endTime") == "23:00" and _h7row.get("durationMinutes") == 60 and _h7row.get("endHour") == 23, _h7row)
-s, _h7db = call("POST", "/bookings", mail_token, {"resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "11:00", "paymentMethod": "instapay"})
+s, _h7db = call("POST", "/bookings", mail_token, {"resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "11:00", "paymentMethod": "instapay", "patientName": "أحمد محمد علي حسن"})
 check("H7 doctor booking: 60-min slot, endTime = start + 60m (R10 D-DOC-1)",
       s in (200, 201) and _h7db.get("endTime") == "12:00" and _h7db.get("durationMinutes") == 60 and _h7db.get("slotMinutes") == 60
       and _h7db.get("startHour") == 11 and _h7db.get("endHour") == 12, _h7db)
@@ -1976,7 +1976,7 @@ check("R8 /payments/mine shows the paid booking operation",
                       and p.get("date") for p in _pay8), _pay8)
 check("R8 /payments/mine also shows the earlier paid order",
       s == 200 and any(p.get("kind") == "order" and p.get("code") == order.get("orderNumber")
-                      and float(p.get("amount")) == 255 for p in _pay8), _pay8)
+                      and float(p.get("amount")) == 240 for p in _pay8), _pay8)  # R14 note 31: total is online payable only (240); the 15 fee is cash on delivery
 s, _pay8v = call("GET", "/payments/mine", vendor)
 check("R8 /payments/mine is scoped to the caller (vendor has no paid rows here)",
       s == 200 and isinstance(_pay8v, list) and all(p.get("code") != _bk8p.get("bookingNumber") for p in _pay8v), _pay8v)
@@ -2311,6 +2311,404 @@ _r10addr_id = _r10addr.get("id") if s in (200, 201) else None
 if _r10addr_id:
     s, _r10adeld = call("DELETE", f"/addresses/{_r10addr_id}", admin)
     check("R10 DELETE /addresses/:id as owner -> 200", s == 200 and _r10adeld.get("deleted") is True, _r10adeld)
+
+# --- R14 (B1 — payments + receipts, notes 1 + 21 + 31) ---
+# Receipt flow is the ONLY customer payment-confirmation path: the
+# customer submits {method, receiptNumber, amount} after transferring
+# to the vendor's registered details; the vendor sees customer name +
+# phone + amount + receipt number + method and confirms (or rejects)
+# it; the delivery fee is cash on delivery, never in the online
+# payable total. Uses the NEW round-14 totals: order `total` is the
+# online payable (merchant money only), `cashOnDeliveryFee` is the
+# cash handed to the courier.
+_R14 = f"R14-{int(time.time())}"
+_r14n = [0]
+def _r14no():
+    _r14n[0] += 1
+    return f"{_R14}-{_r14n[0]}"
+# The field vendor «ملعب النجوم الخماسي» is owned by 01000000006 (seed),
+# NOT by the restaurant owner 01000000001 — the booking-receipt confirm
+# below must use the field owner's token (a restaurant-owner token 403s).
+_r14_field_owner = login("01000000006", "vendor123")
+
+s, _r14pm = call("GET", f"/vendors/{rest['id']}/payment-methods", customer)
+_r14pd = _r14pm.get("paymentDetails", {}) if s == 200 else {}
+_r14det = {d.get("method"): d.get("value") for d in (_r14pm.get("details") or [])} if s == 200 else {}
+check("R14 payment-methods returns FULL details (all wallets + instapay + bank)",
+      s == 200 and _r14pd.get("wallets", {}).get("vodafone") == "01001234567"
+      and _r14pd.get("wallets", {}).get("etisalat") == "01111234567"
+      and _r14pd.get("instapay") == "chef@instapay"
+      and str(_r14pd.get("bankAccount", "")).startswith("EG00")
+      and _r14det.get("vodafone_cash") == "01001234567"
+      and _r14det.get("etisalat_cash") == "01111234567"
+      and _r14det.get("instapay") == "chef@instapay", _r14pm)
+s, _r14pd2 = call("GET", f"/vendors/{rest['id']}/payment-details", customer)
+check("R14 payment-details alias returns the same full details",
+      s == 200 and _r14pd2.get("paymentDetails", {}).get("wallets", {}).get("vodafone") == "01001234567", _r14pd2)
+
+s, _r14o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم"})
+_r14oid = _r14o.get("id") if s in (200, 201) else None
+check("R14 order: total is online payable only, fee is cash on delivery",
+      s in (200, 201) and float(_r14o.get("total")) == 120
+      and float(_r14o.get("cashOnDeliveryFee")) == 15
+      and float(_r14o.get("onlinePayableTotal")) == 120, _r14o)
+_r14rn = _r14no()
+s, _r14sub = call("POST", f"/orders/{_r14oid}/receipt", customer, {"method": "instapay", "receiptNumber": _r14rn, "amount": 120})
+check("R14 submit receipt -> receipt_submitted + pending",
+      s in (200, 201) and _r14sub.get("paymentStatus") == "receipt_submitted"
+      and _r14sub.get("receiptStatus") == "pending" and _r14sub.get("receiptNumber") == _r14rn, _r14sub)
+s, _r14view = call("GET", f"/orders/{_r14oid}", vendor)
+check("R14 merchant order view: customer name + phone + amount + receipt number + method",
+      s == 200 and _r14view.get("customerName") and _r14view.get("customerPhone") == "01000000003"
+      and _r14view.get("receiptNumber") == _r14rn and _r14view.get("receiptMethod") == "instapay"
+      and float(_r14view.get("receiptAmount")) == 120, _r14view)
+s, _r14pend = call("GET", "/payments/pending-receipts", vendor)
+_r14row = next((r for r in (_r14pend if isinstance(_r14pend, list) else []) if r.get("orderId") == _r14oid), None)
+check("R14 pending-receipts lists it with name + phone + amount + receipt + method",
+      s == 200 and _r14row is not None and _r14row.get("customerPhone") == "01000000003"
+      and _r14row.get("receiptNumber") == _r14rn and _r14row.get("method") == "instapay"
+      and float(_r14row.get("amount")) == 120, _r14row)
+s, _r14wrong = call("POST", f"/orders/{_r14oid}/receipt", customer, {"method": "instapay", "receiptNumber": _r14no(), "amount": 130})
+check("R14 wrong-amount receipt -> 400", s == 400, _r14wrong)
+s, _r14dup = call("POST", f"/orders/{_r14oid}/receipt", customer, {"method": "instapay", "receiptNumber": _r14no(), "amount": 120})
+check("R14 second receipt while one is pending -> 409", s == 409, _r14dup)
+s, _r14cc = call("POST", f"/orders/{_r14oid}/confirm-receipt", customer)
+check("R14 customer cannot confirm receipt -> 403", s == 403, _r14cc)
+s, _r14conf = call("POST", f"/orders/{_r14oid}/confirm-receipt", vendor)
+check("R14 vendor confirm-receipt -> confirmed + paid + receipt confirmed",
+      s in (200, 201) and _r14conf.get("status") == "confirmed"
+      and _r14conf.get("paymentStatus") == "paid" and _r14conf.get("receiptStatus") == "confirmed", _r14conf)
+s, _r14pool = call("GET", "/deliveries/pool", admin)
+check("R14 receipt-confirmed order is in the courier pool",
+      s == 200 and any(d.get("orderId") == _r14oid for d in _r14pool), f"pool={len(_r14pool)}")
+
+s, _r14cod = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+_r14cod_id = _r14cod.get("id") if s in (200, 201) else None
+s, _r14codr = call("POST", f"/orders/{_r14cod_id}/receipt", customer, {"method": "cash_on_delivery", "receiptNumber": _r14no(), "amount": float(_r14cod.get("total") or 0)})
+check("R14 COD order receipt -> 400 (pay the courier on delivery)", s == 400, _r14codr)
+
+s, _r14o2 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r14o2id = _r14o2.get("id") if s in (200, 201) else None
+s, _r14s2 = call("POST", f"/orders/{_r14o2id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r14no(), "amount": float(_r14o2.get("onlinePayableTotal") or 0)})
+check("R14 reject-path: receipt submitted", s in (200, 201) and _r14s2.get("receiptStatus") == "pending", _r14s2)
+s, _r14rej = call("POST", f"/orders/{_r14o2id}/reject-receipt", vendor, {"reason": "رقم الإيصال غير واضح"})
+check("R14 vendor rejects -> rejected + back to awaiting_payment_confirmation",
+      s in (200, 201) and _r14rej.get("receiptStatus") == "rejected"
+      and _r14rej.get("paymentStatus") == "awaiting_payment_confirmation", _r14rej)
+s, _r14s2b = call("POST", f"/orders/{_r14o2id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r14no(), "amount": float(_r14o2.get("onlinePayableTotal") or 0)})
+check("R14 corrected resubmit after rejection -> pending again",
+      s in (200, 201) and _r14s2b.get("receiptStatus") == "pending", _r14s2b)
+s, _r14c2 = call("POST", f"/orders/{_r14o2id}/confirm-receipt", vendor)
+check("R14 resubmitted receipt confirms -> paid",
+      s in (200, 201) and _r14c2.get("paymentStatus") == "paid", _r14c2)
+
+# Booking receipt (field, far-future date + free slot so re-runs never collide
+# — +200 days is clear of the jest R14 booking window (+100..150d) too).
+_R14_BDATE = (datetime.date.fromisoformat(FIELD_DATE) + datetime.timedelta(days=200)).isoformat()
+s, _r14bk = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _R14_BDATE, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+_r14bkid = _r14bk.get("id") if s in (200, 201) else None
+_r14brn = _r14no()
+s, _r14bsub = call("POST", f"/bookings/{_r14bkid}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r14brn, "amount": float(_r14bk.get("totalPrice") or 0)}) if _r14bkid else (0, {})
+check("R14 booking receipt submitted -> receipt_submitted + pending",
+      s in (200, 201) and _r14bsub.get("paymentStatus") == "receipt_submitted"
+      and _r14bsub.get("receiptStatus") == "pending", _r14bsub)
+s, _r14bconf = call("POST", f"/bookings/{_r14bkid}/confirm-receipt", _r14_field_owner) if _r14bkid else (0, {})
+check("R14 booking receipt confirmed -> confirmed + paid",
+      s in (200, 201) and _r14bconf.get("status") == "confirmed"
+      and _r14bconf.get("paymentStatus") == "paid", _r14bconf)
+
+# Multi-merchant legs: one deliveryGroupId, each leg its own merchant +
+# method + receipt number; payment is per merchant, never pooled.
+s, _r14phprods = call("GET", f"/vendors/{pharm['id']}/products")
+_r14php = (_r14phprods or [{}])[0]
+_r14grp = f"r14-{int(time.time())}"
+s, _r14leg1 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم", "deliveryGroupId": _r14grp})
+_r14leg1id = _r14leg1.get("id") if s in (200, 201) else None
+s, _r14leg2 = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r14php.get("id"), "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14grp})
+_r14leg2id = _r14leg2.get("id") if s in (200, 201) else None
+check("R14 multi-merchant legs share one deliveryGroupId, each its own vendor + method",
+      _r14leg1id is not None and _r14leg2id is not None
+      and _r14leg1.get("deliveryGroupId") == _r14grp and _r14leg2.get("deliveryGroupId") == _r14grp
+      and _r14leg2.get("paymentMethod") == "vodafone_cash", (_r14leg1, _r14leg2))
+_r14rn1, _r14rn2 = _r14no(), _r14no()
+s, _r14ls1 = call("POST", f"/orders/{_r14leg1id}/receipt", customer, {"method": "instapay", "receiptNumber": _r14rn1, "amount": float(_r14leg1.get("onlinePayableTotal") or 0)})
+s, _r14ls2 = call("POST", f"/orders/{_r14leg2id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r14rn2, "amount": float(_r14leg2.get("onlinePayableTotal") or 0)})
+check("R14 each leg submits its own receipt (different numbers)",
+      s in (200, 201) and _r14ls1.get("receiptStatus") == "pending"
+      and _r14ls2.get("receiptStatus") == "pending" and _r14rn1 != _r14rn2, (_r14ls1, _r14ls2))
+s, _r14lc1 = call("POST", f"/orders/{_r14leg1id}/confirm-receipt", vendor)
+s, _r14lc2 = call("POST", f"/orders/{_r14leg2id}/confirm-receipt", admin)
+check("R14 each leg confirms separately -> both paid",
+      _r14lc1.get("paymentStatus") == "paid" and _r14lc2.get("paymentStatus") == "paid", (_r14lc1, _r14lc2))
+
+# ===== FIX ROUND 14 — B2 (wallet = refunds only + refund rules, notes 4–7/15/18) =====
+# The wallet holds ONLY approved refunds (per business). There is NO
+# top-up anywhere server-side. Refund rules are server-enforced:
+# bookings >24h full / <=24h none; fields >48h 100% / 24–48h 50% /
+# <=24h 0; orders full while preparing (incl. fee when it was paid
+# online), none after dispatch except defective (replacement);
+# business-refused paid order = full incl. fee, after admin approval.
+# Wallet balances are delta-asserted against this customer's own base
+# (0 for the fresh customer below).
+# NOTE: the shared seed customer (01000000003) was promoted to VENDOR
+# mid-run (Phase-2 join approval, ~line 472), so his token no longer
+# carries customer permissions (refunds.create). This section therefore
+# uses a FRESH customer created here — balances start at 0.
+customer = _mk_email_user("r14bcust", "عميل اختبار الاسترداد")[0]
+def _r14b_wallet():
+    s, b = call("GET", "/wallet/mine", customer)
+    assert s == 200, f"wallet mine -> {s} {b}"
+    return b
+def _r14b_bal(w, vendor_id=None):
+    if vendor_id:
+        row = next((p for p in w.get("perVendor", []) if p.get("vendorId") == vendor_id), None)
+        return float(row["balance"]) if row else 0.0
+    return float(w.get("totalBalance") or 0)
+
+s, _r14b_pol = call("GET", "/refunds/policy", customer)
+check("R14-B2 refund policy uses Ahmed's wording (صاحب النشاط, not النشاط)",
+      s == 200 and "الطلب الذي يرفضه صاحب النشاط" in json.dumps(_r14b_pol, ensure_ascii=False)
+      and "يرفضه النشاط" not in json.dumps(_r14b_pol, ensure_ascii=False)
+      and _r14b_pol.get("noTopUp") is True, _r14b_pol)
+s, _r14b_nt = call("POST", "/wallet/topup", customer, {"amount": 100})
+check("R14-B2 no top-up endpoint exists (POST /wallet/topup -> 404)", s == 404, s)
+s, _r14b_nt2 = call("POST", "/wallet/spend", customer, {"amount": 100})
+check("R14-B2 no wallet-spend endpoint either (spend happens only via a later order)", s == 404, s)
+_r14b_w0 = _r14b_wallet()
+_r14b_base_total = _r14b_bal(_r14b_w0)
+_r14b_base_rest = _r14b_bal(_r14b_w0, rest["id"])
+check("R14-B2 wallet reads (total + per-business)", isinstance(_r14b_w0.get("totalBalance"), (int, float)) and isinstance(_r14b_w0.get("perVendor"), list), _r14b_w0)
+
+# --- paid order cancel -> full refund request (note 18: never silently dropped) ---
+s, _r14b_o1 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r14b_o1id = _r14b_o1.get("id") if s in (200, 201) else None
+check("R14-B2 order created (online total 120, fee cash on delivery)",
+      s in (200, 201) and float(_r14b_o1.get("total")) == 120 and float(_r14b_o1.get("cashOnDeliveryFee")) == 15, _r14b_o1)
+s, _r14b_pay = call("POST", f"/orders/{_r14b_o1id}/confirm-payment", vendor)
+check("R14-B2 vendor confirms payment -> paid", s in (200, 201) and _r14b_pay.get("paymentStatus") == "paid", _r14b_pay)
+s, _r14b_cx = call("POST", f"/orders/{_r14b_o1id}/cancel", customer, {"reason": "غيرت رأيي"})
+_r14b_rf = _r14b_cx.get("refund") or {}
+_r14b_req1 = _r14b_rf.get("refundRequestId")
+check("R14-B2 cancelling a PAID order creates a full refund request (note 18)",
+      s in (200, 201) and _r14b_cx.get("status") == "cancelled"
+      and float(_r14b_rf.get("amount") or 0) == 120 and _r14b_rf.get("rule") == "order_preparing_full"
+      and _r14b_req1 is not None and _r14b_rf.get("status") == "pending", _r14b_cx)
+check("R14-B2 wallet does NOT move before admin approval",
+      _r14b_bal(_r14b_wallet(), rest["id"]) == _r14b_base_rest, _r14b_wallet())
+s, _r14b_mine = call("GET", "/refunds/mine", customer)
+check("R14-B2 customer sees the request in /refunds/mine",
+      s == 200 and any(r.get("id") == _r14b_req1 for r in (_r14b_mine if isinstance(_r14b_mine, list) else [])), _r14b_mine)
+s, _r14b_ap = call("POST", f"/refunds/{_r14b_req1}/approve", admin)
+check("R14-B2 admin approves -> wallet credited (+120, per business)",
+      s in (200, 201) and _r14b_ap.get("status") == "approved"
+      and _r14b_bal(_r14b_wallet(), rest["id"]) == _r14b_base_rest + 120, _r14b_ap)
+s, _r14b_set = call("GET", f"/refunds/settlement/{rest['id']}", admin)
+_set_items = ((_r14b_set.get("pendingRefundDeductions") or {}).get("items") or []) if s == 200 else []
+check("R14-B2 settlement shows the approved refund as a pending deduction",
+      s == 200 and any(i.get("id") == _r14b_req1 and float(i.get("remainingBalance") or 0) == 120 for i in _set_items), _r14b_set)
+s, _r14b_subs = call("GET", "/subscriptions/admin/subscribers", admin)
+_r14b_row = next((r for r in (_r14b_subs.get("subscribers") or []) if r.get("vendorId") == rest["id"]), None) if s == 200 else None
+check("R14-B2 subscribers row carries pendingRefundDeductions for the business",
+      _r14b_row is not None and float(_r14b_row.get("pendingRefundDeductions") or 0) >= 120, _r14b_row)
+s, _r14b_dup = call("POST", "/refunds", customer, {"orderId": _r14b_o1id})
+check("R14-B2 duplicate refund request for the same order -> 409", s == 409, _r14b_dup)
+s, _r14b_reap = call("POST", f"/refunds/{_r14b_req1}/approve", admin)
+check("R14-B2 double approve is idempotent (no second credit)",
+      s in (200, 201) and _r14b_bal(_r14b_wallet(), rest["id"]) == _r14b_base_rest + 120, _r14b_reap)
+s, _r14b_vap = call("POST", f"/refunds/{_r14b_req1}/approve", vendor)
+check("R14-B2 vendor cannot approve a refund (admin only)", s == 403, s)
+
+# --- wallet auto-deduct: spend the whole balance on later orders from the same business ---
+_r14b_spend_bal = _r14b_bal(_r14b_wallet())
+_r14b_qty = int(_r14b_spend_bal // 120) + 1
+s, _r14b_o2 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": _r14b_qty}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+check("R14-B2 next order auto-applies the refund balance (note 5 auto-deduct)",
+      s in (200, 201) and float(_r14b_o2.get("walletCreditApplied") or 0) == _r14b_spend_bal
+      and float(_r14b_o2.get("amountDueOnline") or 0) == float(_r14b_o2.get("total")) - _r14b_spend_bal
+      and _r14b_bal(_r14b_wallet()) == 0, _r14b_o2)
+s, _r14b_req1g = call("GET", f"/refunds/{_r14b_req1}", customer)
+check("R14-B2 fully spent request is settled_wallet",
+      s == 200 and _r14b_req1g.get("status") == "settled_wallet", _r14b_req1g)
+s, _r14b_set2 = call("GET", f"/refunds/settlement/{rest['id']}", admin)
+check("R14-B2 settlement pending deduction is gone after the spend",
+      s == 200 and not any(i.get("id") == _r14b_req1 for i in ((_r14b_set2.get("pendingRefundDeductions") or {}).get("items") or [])), _r14b_set2)
+# --- cash payout: photo proof + admin approval zeroes the balance (note 6) ---
+s, _r14b_o3 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r14b_o3id = _r14b_o3.get("id") if s in (200, 201) else None
+call("POST", f"/orders/{_r14b_o3id}/confirm-payment", vendor)
+s, _r14b_cx3 = call("POST", f"/orders/{_r14b_o3id}/cancel", customer, {"reason": "cash test"})
+_r14b_req3 = (_r14b_cx3.get("refund") or {}).get("refundRequestId")
+s, _r14b_ap3 = call("POST", f"/refunds/{_r14b_req3}/approve", admin)
+check("R14-B2 cash-path refund approved (+120)", s in (200, 201) and _r14b_bal(_r14b_wallet(), rest["id"]) == 120, _r14b_ap3)
+s, _r14b_cp = call("POST", f"/refunds/{_r14b_req3}/cash-proof", vendor, {"proofImageUrl": "https://example.invalid/cash-proof.jpg", "proofNote": "سلّمت العميل 120 جنيه نقدًا"})
+check("R14-B2 business submits cash proof -> cash_pending_admin",
+      s in (200, 201) and _r14b_cp.get("status") == "cash_pending_admin", _r14b_cp)
+s, _r14b_ac = call("POST", f"/refunds/{_r14b_req3}/approve-cash", admin)
+check("R14-B2 admin approves cash proof -> settled_cash, balance back to zero",
+      s in (200, 201) and _r14b_ac.get("status") == "settled_cash" and _r14b_bal(_r14b_wallet(), rest["id"]) == 0, _r14b_ac)
+s, _r14b_ac2 = call("POST", f"/refunds/{_r14b_req3}/approve-cash", admin)
+check("R14-B2 second approve-cash is idempotent", s in (200, 201) and _r14b_ac2.get("status") == "settled_cash", _r14b_ac2)
+# cash proof on a merely-pending request -> 400
+s, _r14b_o4 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r14b_o4id = _r14b_o4.get("id") if s in (200, 201) else None
+call("POST", f"/orders/{_r14b_o4id}/confirm-payment", vendor)
+s, _r14b_cx4 = call("POST", f"/orders/{_r14b_o4id}/cancel", customer, {"reason": "pending cash test"})
+_r14b_req4 = (_r14b_cx4.get("refund") or {}).get("refundRequestId")
+s, _r14b_cp4 = call("POST", f"/refunds/{_r14b_req4}/cash-proof", vendor, {"proofImageUrl": "https://example.invalid/x.jpg"})
+check("R14-B2 cash proof on a pending (unapproved) request -> 400", s == 400, s)
+s, _r14b_ap4 = call("POST", f"/refunds/{_r14b_req4}/approve", admin)
+check("R14-B2 pending request approved (+120)", s in (200, 201) and _r14b_bal(_r14b_wallet(), rest["id"]) == 120, _r14b_ap4)
+s, _r14b_o5 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+check("R14-B2 approved balance spent on the next order (cleanup)",
+      s in (200, 201) and float(_r14b_o5.get("walletCreditApplied") or 0) == 120 and _r14b_bal(_r14b_wallet(), rest["id"]) == 0, _r14b_o5)
+# NOTE: the unpaid spend orders (o2/o5/o7) are deliberately LEFT
+# unpaid, not cancelled: cancelling an unpaid order reverses its
+# wallet spend (balance returns to the customer), which is tested
+# explicitly below; cancelling them here would resurrect the credit
+# and break the balance expectations that follow.
+
+# --- business-refused paid order: full refund incl. fee, after admin approval (note 8) ---
+s, _r14b_o6 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r14b_o6id = _r14b_o6.get("id") if s in (200, 201) else None
+call("POST", f"/orders/{_r14b_o6id}/confirm-payment", vendor)
+s, _r14b_rj = call("POST", f"/orders/{_r14b_o6id}/reject", vendor, {"reason": "لا يوجد مخزون"})
+_r14b_rf6 = _r14b_rj.get("refund") or {}
+_r14b_req6 = _r14b_rf6.get("refundRequestId")
+check("R14-B2 business-refused paid order -> full refund, pending admin (fee is cash on delivery, never paid online, so nothing of it to refund)",
+      s in (200, 201) and _r14b_rj.get("status") == "cancelled"
+      and float(_r14b_rf6.get("amount") or 0) == 120 and _r14b_rf6.get("rule") == "vendor_refused_full"
+      and _r14b_rf6.get("deliveryFeeIncluded") is False and _r14b_req6 is not None, _r14b_rj)
+s, _r14b_ap6 = call("POST", f"/refunds/{_r14b_req6}/approve", admin)
+check("R14-B2 refused-order refund approved (+120)", s in (200, 201) and _r14b_bal(_r14b_wallet(), rest["id"]) == 120, _r14b_ap6)
+s, _r14b_o7 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+check("R14-B2 refused-order balance spent on the next order (cleanup)",
+      s in (200, 201) and float(_r14b_o7.get("walletCreditApplied") or 0) == 120 and _r14b_bal(_r14b_wallet(), rest["id"]) == 0, _r14b_o7)
+
+# --- unpaid order cancel -> nothing refundable, no request ---
+s, _r14b_o8 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r14b_o8id = _r14b_o8.get("id") if s in (200, 201) else None
+s, _r14b_cx8 = call("POST", f"/orders/{_r14b_o8id}/cancel", customer, {"reason": "لم أدفع بعد"})
+check("R14-B2 unpaid order cancel -> amount 0, rule not_paid, no request",
+      s in (200, 201) and float((_r14b_cx8.get("refund") or {}).get("amount") or 0) == 0
+      and (_r14b_cx8.get("refund") or {}).get("rule") == "not_paid"
+      and (_r14b_cx8.get("refund") or {}).get("refundRequestId") is None, _r14b_cx8)
+
+# --- cancelling an UNPAID order reverses its wallet spend (credit returns) ---
+s, _r14b_o10 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r14b_o10id = _r14b_o10.get("id") if s in (200, 201) else None
+call("POST", f"/orders/{_r14b_o10id}/confirm-payment", vendor)
+s, _r14b_cx10 = call("POST", f"/orders/{_r14b_o10id}/cancel", customer, {"reason": "reversal source"})
+_r14b_req10 = (_r14b_cx10.get("refund") or {}).get("refundRequestId")
+s, _r14b_ap10 = call("POST", f"/refunds/{_r14b_req10}/approve", admin)
+check("R14-B2 reversal source: refund approved (+120)", s in (200, 201) and _r14b_bal(_r14b_wallet(), rest["id"]) == 120, _r14b_ap10)
+s, _r14b_o11 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+check("R14-B2 order applies the credit (balance 0, request settled_wallet)",
+      s in (200, 201) and float(_r14b_o11.get("walletCreditApplied") or 0) == 120 and _r14b_bal(_r14b_wallet(), rest["id"]) == 0, _r14b_o11)
+s, _r14b_cx11 = call("POST", f"/orders/{_r14b_o11['id']}/cancel", customer, {"reason": "غيرت رأيي قبل الدفع"})
+s, _r14b_w11 = call("GET", "/wallet/mine", customer)
+s, _r14b_req10g = call("GET", f"/refunds/{_r14b_req10}", customer)
+check("R14-B2 cancelling the unpaid order returns the credit (balance 120, request approved again)",
+      s in (200, 201) and (_r14b_cx11.get("refund") or {}).get("rule") == "not_paid"
+      and _r14b_bal(_r14b_w11, rest["id"]) == 120 and _r14b_req10g.get("status") == "approved", _r14b_cx11)
+s, _r14b_o12 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+check("R14-B2 returned credit spends again on the next order (balance back to 0)",
+      s in (200, 201) and float(_r14b_o12.get("walletCreditApplied") or 0) == 120 and _r14b_bal(_r14b_wallet(), rest["id"]) == 0, _r14b_o12)
+
+# --- delivered order: refund only for defective (replacement, no money) ---
+s, _r14b_o9 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r14b_o9id = _r14b_o9.get("id") if s in (200, 201) else None
+call("POST", f"/orders/{_r14b_o9id}/confirm-payment", vendor)
+s, _r14b_d9 = call("PATCH", f"/orders/{_r14b_o9id}/status", vendor, {"status": "delivered"})
+check("R14-B2 order delivered", s == 200 and _r14b_d9.get("status") == "delivered", _r14b_d9)
+s, _r14b_bad9 = call("POST", "/refunds", customer, {"orderId": _r14b_o9id})
+check("R14-B2 delivered order refund without defective -> 400", s == 400, s)
+s, _r14b_def9 = call("POST", "/refunds", customer, {"orderId": _r14b_o9id, "defective": True, "reason": "المنتج معيوب"})
+check("R14-B2 defective delivered product -> replacement request, amount 0, pending",
+      s in (200, 201) and float(_r14b_def9.get("amount") or 0) == 0
+      and _r14b_def9.get("rule") == "defective_replacement" and _r14b_def9.get("status") == "pending", _r14b_def9)
+s, _r14b_ap9 = call("POST", f"/refunds/{_r14b_def9['id']}/approve", admin)
+check("R14-B2 defective replacement approved, wallet unchanged (no money moves)",
+      s in (200, 201) and _r14b_ap9.get("status") == "approved" and _r14b_bal(_r14b_wallet(), rest["id"]) == 0, _r14b_ap9)
+s, _r14b_bad9b = call("POST", "/refunds", customer, {"orderId": _r14b_o9id, "defective": True})
+check("R14-B2 duplicate defective request -> 409", s == 409, s)
+
+# --- field booking >48h: full refund (note 15) ---
+s, _r14b_fr = call("GET", f"/resources/{field_res['id']}")
+_r14b_field_vendor = _r14b_fr.get("vendorId")
+_r14b_base_field = _r14b_bal(_r14b_wallet(), _r14b_field_vendor)
+s, _r14b_fb = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+_r14b_fbt = float(_r14b_fb.get("totalPrice") or 0)
+_r14b_fbid = _r14b_fb.get("id") if s in (200, 201) else None
+check("R14-B2 field booking created (>48h out)", s in (200, 201) and _r14b_fbt > 0, _r14b_fb)
+call("POST", f"/bookings/{_r14b_fbid}/mark-paid", customer)
+s, _r14b_fcx = call("POST", f"/bookings/{_r14b_fbid}/cancel", customer)
+_r14b_ff = _r14b_fcx.get("refund") or {}
+_r14b_freq = _r14b_ff.get("refundRequestId")
+check("R14-B2 field cancel >48h -> 100% refund",
+      s in (200, 201) and float(_r14b_ff.get("amount") or 0) == _r14b_fbt and _r14b_ff.get("rule") == "field_full_48h"
+      and _r14b_freq is not None, _r14b_fcx)
+s, _r14b_fap = call("POST", f"/refunds/{_r14b_freq}/approve", admin)
+check("R14-B2 field refund approved -> field business balance credited",
+      s in (200, 201) and _r14b_bal(_r14b_wallet(), _r14b_field_vendor) == _r14b_base_field + _r14b_fbt, _r14b_fap)
+
+# --- field booking 24–48h: 50% refund (note 15) ---
+_r14b_t36 = datetime.datetime.now() + datetime.timedelta(hours=36)
+_r14b_f36h = _r14b_t36.hour
+_wh36 = (field_res.get("workingHours") or {})
+if _wh36:
+    _f36 = int(str(_wh36.get("from", "00:00")).split(":")[0]); _t36 = int(str(_wh36.get("to", "23:59")).split(":")[0])
+    _r14b_f36h = max(min(_r14b_f36h, _t36 - 1), _f36)
+_r14b_f36 = f"{_r14b_f36h:02d}:00"
+s, _r14b_fb2 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _r14b_t36.date().isoformat(), "startTime": _r14b_f36, "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+_r14b_fbt2 = float(_r14b_fb2.get("totalPrice") or 0)
+_r14b_fb2id = _r14b_fb2.get("id") if s in (200, 201) else None
+check("R14-B2 field booking created (24-48h band)", s in (200, 201) and _r14b_fbt2 > 0, _r14b_fb2)
+call("POST", f"/bookings/{_r14b_fb2id}/mark-paid", customer)
+s, _r14b_fcx2 = call("POST", f"/bookings/{_r14b_fb2id}/cancel", customer)
+_r14b_ff2 = _r14b_fcx2.get("refund") or {}
+_r14b_freq2 = _r14b_ff2.get("refundRequestId")
+check("R14-B2 field cancel 24-48h -> 50% refund",
+      s in (200, 201) and float(_r14b_ff2.get("amount") or 0) == _r14b_fbt2 / 2 and _r14b_ff2.get("rule") == "field_half_48_24h"
+      and _r14b_freq2 is not None, _r14b_fcx2)
+s, _r14b_w36 = _r14b_wallet()
+check("R14-B2 wallet shows the pending 50% request before approval",
+      any(r.get("id") == _r14b_freq2 for r in _r14b_w36.get("pendingRequests", [])), _r14b_w36)
+s, _r14b_fap2 = call("POST", f"/refunds/{_r14b_freq2}/approve", admin)
+check("R14-B2 field 50% refund approved -> balance grows by half",
+      s in (200, 201) and _r14b_bal(_r14b_wallet(), _r14b_field_vendor) == _r14b_base_field + _r14b_fbt + _r14b_fbt2 / 2, _r14b_fap2)
+
+# --- general booking <24h: no refund (note 7) — service booking, no resource ---
+s, _r14b_vendors = call("GET", "/vendors")
+_r14b_hsv = next((v for v in _r14b_vendors if "أبو يوسف" in v["nameAr"]), None)
+s, _r14b_hsvp = call("GET", f"/vendors/{_r14b_hsv['id']}/products")
+_r14b_plumber = next((p for p in _r14b_hsvp if p.get("nameAr") == "محمود السباك"), None)
+_r14b_now = datetime.datetime.now()
+if _r14b_now.hour < 14:
+    _r14b_slot, _r14b_sdate = "afternoon", _r14b_now.date().isoformat()
+elif _r14b_now.hour < 18:
+    _r14b_slot, _r14b_sdate = "evening", _r14b_now.date().isoformat()
+else:
+    _r14b_slot, _r14b_sdate = "morning", (_r14b_now.date() + datetime.timedelta(days=1)).isoformat()
+s, _r14b_sb = call("POST", "/bookings/service", customer, {"vendorId": _r14b_hsv["id"], "productId": _r14b_plumber["id"], "date": _r14b_sdate, "timeSlot": _r14b_slot, "paymentMethod": "vodafone_cash"})
+_r14b_sbid = _r14b_sb.get("id") if s in (200, 201) else None
+check("R14-B2 service booking created (<24h out)", s in (200, 201) and _r14b_sbid is not None, _r14b_sb)
+call("POST", f"/bookings/{_r14b_sbid}/mark-paid", customer)
+s, _r14b_scx = call("POST", f"/bookings/{_r14b_sbid}/cancel", customer)
+_r14b_sf = _r14b_scx.get("refund") or {}
+check("R14-B2 general booking cancel <24h -> NO refund, rejected request recorded",
+      s in (200, 201) and float(_r14b_sf.get("amount") or 0) == 0 and _r14b_sf.get("rule") == "booking_none_24h"
+      and _r14b_sf.get("status") == "rejected" and _r14b_sf.get("refundRequestId") is not None, _r14b_scx)
+s, _r14b_sref = call("POST", "/refunds", customer, {"bookingId": _r14b_sbid})
+check("R14-B2 refund request on the already-cancelled booking (note 18 path) -> same 0 outcome",
+      s in (200, 201) and float(_r14b_sref.get("amount") or 0) == 0 and _r14b_sref.get("rule") == "booking_none_24h", _r14b_sref)
+
+# --- refund request validation ---
+s, _r14b_v1 = call("POST", "/refunds", customer, {})
+check("R14-B2 refund request with no target -> 400", s == 400, s)
+s, _r14b_v2 = call("POST", "/refunds", customer, {"orderId": _r14b_o1id, "bookingId": _r14b_sbid})
+check("R14-B2 refund request with both targets -> 400", s == 400, s)
+s, _r14b_v3 = call("POST", "/refunds", customer, {"orderId": "00000000-0000-0000-0000-000000000000"})
+check("R14-B2 refund request for unknown order -> 404", s == 404, s)
 
 # --- ROUND 8 cleanup (test fixtures only; seeded demo data untouched) ---
 for _bid in (_bk8.get("id"), _bk8p.get("id"), _svc1.get("id"), _svc2.get("id")):

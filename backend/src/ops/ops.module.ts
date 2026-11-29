@@ -989,10 +989,27 @@ export class OpsService {
     const items: Record<string, unknown>[] = [];
     for (const o of orders) {
       const hist = await this.history.find({ where: { orderId: o.id }, order: { createdAt: 'ASC' } });
+      const cashFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
       items.push({
         kind: 'order', id: o.id, number: o.orderNumber, status: o.status,
         vendorId: o.vendorId, vendorName: vendorNames.get(o.vendorId) ?? null,
+        // Fix round 14 (note 31): `amount` is the merchant money paid
+        // online — the delivery fee is NEVER inside it. The fee is cash
+        // on delivery (cashOnDeliveryFee + message), 0 for pickup or for
+        // a later order in a NEAR multi-merchant group (one trip = one
+        // fee, carried by the anchor order).
         amount: Number(o.total), deliveryFee: Number(o.deliveryFee),
+        cashOnDeliveryFee: cashFee,
+        onlinePayableTotal: Number(o.total),
+        cashOnDeliveryMessageAr: cashFee > 0
+          ? `ادفع للمندوب ${cashFee} جنيه عند الاستلام`
+          : null,
+        deliveryGroupId: o.deliveryGroupId ?? null,
+        // Fix round 14 — the receipt snapshot (what the customer
+        // submitted and where it stands).
+        receiptNumber: o.receiptNumber ?? null,
+        receiptMethod: o.receiptMethod ?? null,
+        receiptStatus: o.receiptStatus ?? null,
         paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus,
         createdAt: o.createdAt,
         timeline: hist.map((h) => ({ status: h.status, at: h.createdAt, note: h.note ?? null })),
@@ -1019,6 +1036,12 @@ export class OpsService {
         resourceType: r?.type ?? (b.vendorId ? 'service' : null),
         productId: b.productId ?? null, productName: p?.nameAr ?? null,
         amount: Number(b.totalPrice), deliveryFee: 0,
+        // Fix round 14 — receipt snapshot + online payable (bookings
+        // are prepaid-only, no delivery fee).
+        onlinePayableTotal: Number(b.totalPrice),
+        receiptNumber: b.receiptNumber ?? null,
+        receiptMethod: b.receiptMethod ?? null,
+        receiptStatus: b.receiptStatus ?? null,
         paymentMethod: b.paymentMethod, paymentStatus: b.paymentStatus,
         date: b.date, startTime: b.startTime, endTime,
         durationMinutes, slotMinutes,
