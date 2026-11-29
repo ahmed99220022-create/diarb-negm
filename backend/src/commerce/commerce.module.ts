@@ -82,7 +82,11 @@ export class CreateOrderDto {
   @IsArray() @ValidateNested({ each: true }) @Type(() => OrderItemDto) items!: OrderItemDto[];
   @IsOptional() @IsString() addressId?: string;
   @IsOptional() @IsIn(['delivery', 'pickup']) deliveryType?: string;
-  @IsString() paymentMethod!: PaymentMethod;
+  /** Fix round 10 follow-up (2026-11-29) — Rx prescription orders send
+   *  EMPTY items and NO paymentMethod (the pharmacist prices the
+   *  prescription later); paymentMethod is required only when items
+   *  are present (enforced in createOrder). */
+  @IsOptional() @IsString() paymentMethod?: PaymentMethod;
   @IsOptional() @IsString() place?: string;
   @IsOptional() @IsString() notes?: string;
 }
@@ -230,9 +234,18 @@ export class CommerceService {
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
-    assertSupportedMethod(dto.paymentMethod);
-    const isDirect = DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
-    const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails) : null;
+    /** Fix round 10 follow-up (2026-11-29) — Rx prescription order:
+     *  empty items + no paymentMethod yet (pharmacist prices it later).
+     *  A normal order (items present) without a paymentMethod is still
+     *  a 400 — the method is what the prepaid gate and the vendor's
+     *  payment confirmation run on. */
+    const isRx = !dto.items || dto.items.length === 0;
+    if (!isRx && !dto.paymentMethod) {
+      throw new BadRequestException('paymentMethod is required for orders with items');
+    }
+    if (dto.paymentMethod) assertSupportedMethod(dto.paymentMethod);
+    const isDirect = !!dto.paymentMethod && DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
+    const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod!, vendor.paymentDetails) : null;
     if (isDirect && !detail) {
       throw new BadRequestException('Vendor does not offer this payment method');
     }
@@ -265,9 +278,13 @@ export class CommerceService {
         userId: user.id, vendorId: vendor.id,
         addressId: address?.id,
         deliveryType: dto.deliveryType ?? 'delivery',
-        paymentMethod: dto.paymentMethod,
-        status: isDirect ? 'awaiting_payment_confirmation' : 'new',
-        paymentStatus: isDirect ? 'awaiting_payment_confirmation' : 'pending_cod',
+        paymentMethod: dto.paymentMethod ?? null,
+        // Rx orders wait on the pharmacist to price the prescription
+        // first, so they sit in awaiting_payment_confirmation like a
+        // direct-payment order — never 'new'/'pending_cod', no method
+        // was chosen yet.
+        status: isDirect || isRx ? 'awaiting_payment_confirmation' : 'new',
+        paymentStatus: isDirect || isRx ? 'awaiting_payment_confirmation' : 'pending_cod',
         vendorPaymentDetail: detail,
         subtotal, deliveryFee, total: subtotal + deliveryFee,
         notes: dto.notes, place: dto.place ?? address?.area,
@@ -276,7 +293,8 @@ export class CommerceService {
       await tx.save(o);
       await tx.save(tx.create(OrderStatusHistory, {
         orderId: o.id, status: o.status, changedBy: user.id,
-        note: isDirect ? 'Order created — awaiting vendor payment confirmation' : 'Order created (cash on delivery)',
+        note: isRx ? 'Rx order created — pharmacist prices the prescription'
+          : isDirect ? 'Order created — awaiting vendor payment confirmation' : 'Order created (cash on delivery)',
       }));
       return o;
     });

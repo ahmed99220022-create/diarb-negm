@@ -2257,6 +2257,32 @@ if _r10drug:
 else:
     check("R10 pharmacy order via POST /orders -> 201 with server number", False, "no in-stock pharmacy product")
 
+# R10 follow-up 1: Rx prescription order — empty items, NO paymentMethod
+# (pharmacist prices it later). Must 201 with a server DN- number.
+s, _rx = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة: test.pdf"})
+check("R10f Rx order (empty items, no paymentMethod) -> 201 with DN- number", s in (200, 201) and str(_rx.get("orderNumber", "")).startswith("DN-") and _rx.get("status") == "awaiting_payment_confirmation", _rx)
+if s in (200, 201) and _rx.get("id"):
+    s, _rxdel = call("DELETE", f"/orders/{_rx['id']}", admin)
+    check("R10f Rx test order deleted (baseline kept)", s == 200 and _rxdel.get("deleted") is True, _rxdel)
+# ...but a NORMAL order (items present) without paymentMethod is still a 400.
+s, _nopay = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r10drug["id"], "quantity": 1}], "deliveryType": "pickup"})
+check("R10f order with items but no paymentMethod -> 400", s == 400, _nopay)
+
+# R10 follow-up 2: product kind flag — the 4 seeded car-maintenance
+# services are kind='service', the battery from the same vendor stays 'product'.
+s, _allprods = call("GET", "/products")
+_car = next((v for v in vendors if "الأمان" in v["nameAr"]), None)
+_maint_names = {"صيانة سيارات — ميكانيكا (كشف مبدئي)", "صيانة سيارات — كهرباء سيارات (كشف مبدئي)", "صيانة سيارات — غسيل وتلميع", "صيانة سيارات — إطارات وبطاريات"}
+if s == 200 and isinstance(_allprods, list) and _car:
+    _carprods = [p for p in _allprods if p.get("vendorId") == _car["id"]]
+    _maint = [p for p in _carprods if p.get("nameAr") in _maint_names]
+    _batt = next((p for p in _carprods if "بطارية سيارة 70 أمبير" in p.get("nameAr", "")), None)
+    check("R10f GET /products carries kind on every product", all(p.get("kind") in ("service", "product") for p in _allprods), f"n={len(_allprods)}")
+    check("R10f 4 car-maintenance services are kind='service'", len(_maint) == 4 and all(p.get("kind") == "service" for p in _maint), [(p.get("nameAr"), p.get("kind")) for p in _maint])
+    check("R10f car battery stays kind='product'", _batt is not None and _batt.get("kind") == "product", _batt)
+else:
+    check("R10f GET /products carries kind on every product", False, f"status={s} car={bool(_car)}")
+
 # addresses DELETE as owner (shops dead button)
 s, _r10addr = call("POST", "/addresses", customer, {"label": "بيت R10", "street": "شارع اختبار 1", "area": "وسط البلد", "city": "ديرب نجم"})
 _r10addr_id = _r10addr.get("id") if s in (200, 201) else None

@@ -218,6 +218,13 @@ export class Product {
   @Column({ default: 'piece' }) unit!: string;
   @Column({ default: 0 }) stock!: number;
   @Column({ default: true }) isAvailable!: boolean;
+  /** Fix round 10 follow-up (2026-11-29) — product vs service flag for
+   *  the cars maintenance dropdown (and any service picker): 'service'
+   *  for a priced service (car maintenance, courses, home services),
+   *  'product' for a sellable good. Default 'product'; the value is
+   *  set ONLY by the seed / explicit product writes — never guessed
+   *  from the name at runtime. */
+  @Column({ type: 'varchar', default: 'product' }) kind!: 'service' | 'product';
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
 }
@@ -254,7 +261,12 @@ export class Order {
   @Column({ nullable: true }) addressId?: string;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: OrderStatus;
   @Column({ type: 'varchar', default: 'delivery' }) deliveryType!: string;
-  @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
+  /** Fix round 10 follow-up (2026-11-29) — Rx prescription orders have
+   *  NO payment method yet: the customer uploads the prescription with
+   *  empty items and the pharmacist prices it later, so paymentMethod
+   *  is null until a method is chosen. Normal orders (items present)
+   *  still REQUIRE a paymentMethod (enforced in createOrder). */
+  @Column({ type: 'varchar', nullable: true }) paymentMethod?: PaymentMethod | null;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
   /** Snapshot of ONLY the chosen method's vendor payment detail (audit + re-display). */
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;

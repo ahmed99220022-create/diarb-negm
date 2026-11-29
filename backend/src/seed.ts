@@ -356,7 +356,7 @@ export async function seed(ds: DataSource) {
       description: p.description, price: p.price,
       oldPrice: p.oldPrice ?? null, unit: 'piece',
       stock: p.stock ?? 0, isAvailable: p.isAvailable ?? true,
-      imageUrl: p.imageUrl,
+      imageUrl: p.imageUrl, kind: p.kind ?? 'product',
     }));
   }
 

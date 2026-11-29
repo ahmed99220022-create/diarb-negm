@@ -19,6 +19,11 @@ export interface R8Product {
   stock?: number;
   isAvailable?: boolean;
   imageUrl?: string;
+  /** Fix round 10 follow-up (2026-11-29) — 'service' for a priced
+   *  service, 'product' (default) for a sellable good. Set ONLY here
+   *  in the seed data for the seeded demo services — never guessed
+   *  from the name at runtime. */
+  kind?: 'service' | 'product';
 }
 
 export interface R8Job {
@@ -112,10 +117,10 @@ export const VEHICLE_PRODUCTS_R8: R8Product[] = [
 /** MAINT_PRICES (frontend) — the 4 car-maintenance services of b-car2.
  *  Name carries the service; the price IS the frontend's «كشف مبدئي». */
 export const MAINT_PRODUCTS_R8: R8Product[] = [
-  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — ميكانيكا (كشف مبدئي)', price: 150, description: 'خدمة ميكانيكا في مركز الأمان — كشف مبدئي 150 جنيه.', stock: 99 },
-  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — كهرباء سيارات (كشف مبدئي)', price: 120, description: 'خدمة كهرباء سيارات في مركز الأمان — كشف مبدئي 120 جنيه.', stock: 99 },
-  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — غسيل وتلميع', price: 80, description: 'غسيل وتلميع سيارات في مركز الأمان.', stock: 99 },
-  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — إطارات وبطاريات', price: 100, description: 'خدمة إطارات وبطاريات في مركز الأمان.', stock: 99 },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — ميكانيكا (كشف مبدئي)', price: 150, description: 'خدمة ميكانيكا في مركز الأمان — كشف مبدئي 150 جنيه.', stock: 99, kind: 'service' },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — كهرباء سيارات (كشف مبدئي)', price: 120, description: 'خدمة كهرباء سيارات في مركز الأمان — كشف مبدئي 120 جنيه.', stock: 99, kind: 'service' },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — غسيل وتلميع', price: 80, description: 'غسيل وتلميع سيارات في مركز الأمان.', stock: 99, kind: 'service' },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — إطارات وبطاريات', price: 100, description: 'خدمة إطارات وبطاريات في مركز الأمان.', stock: 99, kind: 'service' },
 ];
 
 /** TEACHERS (frontend) — courses as products. Name = subject + teacher;

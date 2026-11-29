@@ -47,6 +47,17 @@ describe('Diarb Negm API (e2e smoke)', () => {
     expect(Array.isArray(body)).toBe(true);
   });
 
+  it('GET /products -> every product carries kind service|product', async () => {
+    const { status, body } = await get('/products');
+    expect(status).toBe(200);
+    expect(Array.isArray(body)).toBe(true);
+    expect(body.length).toBeGreaterThan(0);
+    for (const p of body) expect(['service', 'product']).toContain(p.kind);
+    const maint = body.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
+    expect(maint.length).toBe(4);
+    for (const p of maint) expect(p.kind).toBe('service');
+  });
+
   it('GET /delivery-fees -> fixed per-place fees', async () => {
     const { status, body } = await get('/delivery-fees');
     expect(status).toBe(200);

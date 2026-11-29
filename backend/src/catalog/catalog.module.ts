@@ -12,7 +12,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, Matches } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, Matches } from 'class-validator';
 import {
   Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
@@ -104,6 +104,10 @@ export class ProductDto {
   @IsOptional() @IsNumber() stock?: number;
   @IsOptional() @IsString() imageUrl?: string;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
+  /** Fix round 10 follow-up (2026-11-29) — 'service' | 'product'
+   *  (default 'product'); settable on product create/update so a
+   *  vendor can flag a service explicitly. */
+  @IsOptional() @IsIn(['service', 'product']) kind?: 'service' | 'product';
 }
 
 /** Fix round 10 (W20-B3): the public vendor view now CARRIES the
@@ -966,13 +970,28 @@ export class CatalogService {
       const v = byName.get(p.vendorName);
       if (!v) continue;
       const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr: p.nameAr } });
-      if (existing) continue;
+      if (existing) {
+        // Fix round 10 follow-up (2026-11-29) — backfill kind on the
+        // live rows the seed already created: the 4 seeded car-
+        // maintenance services of مركز الأمان (kind: 'service' in
+        // round8-seed-data.ts) were inserted before the kind column
+        // existed, so they sit at the 'product' default. Targeted
+        // data fix keyed on the seed list only — nothing is guessed
+        // from names at runtime, and a row already flagged is
+        // untouched. Idempotent; also runs on boot via main.ts.
+        if (p.kind === 'service' && (existing as Product).kind !== 'service') {
+          (existing as Product).kind = 'service';
+          await this.products.save(existing);
+          out.productsKindFixed = (out.productsKindFixed ?? 0) + 1;
+        }
+        continue;
+      }
       await this.products.save(this.products.create({
         vendorId: v.id, categoryId: v.categoryId, nameAr: p.nameAr,
         description: p.description, price: p.price,
         oldPrice: p.oldPrice ?? null, unit: 'piece',
         stock: p.stock ?? 0, isAvailable: p.isAvailable ?? true,
-        imageUrl: p.imageUrl,
+        imageUrl: p.imageUrl, kind: p.kind ?? 'product',
       }));
       out.productsInserted++;
     }
