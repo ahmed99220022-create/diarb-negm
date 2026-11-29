@@ -541,10 +541,15 @@ export class Courier {
   @Column({ nullable: true }) gpsAckAt?: Date;
   /** Live position (free browser geolocation API — no key, no card).
    *  Updated by the courier himself via POST /couriers/me/location;
-   *  surfaced to vendors/owner in the available-couriers and team lists. */
+   *  surfaced to vendors/owner in the available-couriers and team lists.
+   *  timestamptz (NOT naive timestamp): the freshness check compares
+   *  instants, and a naive column reads back in the READER's TZ — a
+   *  value written DB-side in +03 read by a Cairo (+02) process skews
+   *  +1h and a stale location looks fresh (F17 failed on the merge
+   *  run for exactly this reason). */
   @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lat?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?: number | null;
-  @Column({ type: 'timestamp', nullable: true }) lastLocationAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) lastLocationAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
