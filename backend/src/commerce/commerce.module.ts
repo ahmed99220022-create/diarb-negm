@@ -56,6 +56,10 @@ function assertSupportedMethod(method: PaymentMethod) {
 function orderNumber(prefix: string) {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 }
+/** Fix round 10 (W20-B2): ids are uuids — a non-uuid id (e.g. the
+ *  literal 'mine' hitting a :id route) must 404, never reach Postgres
+ *  as a uuid cast and 500. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function addMinutes(t: string, mins: number) {
   const [h, m] = t.split(':').map(Number);
   const d = new Date(2000, 0, 1, h, m + mins);
@@ -284,6 +288,11 @@ export class CommerceService {
   /** Only the vendor detail for the CHOSEN method is ever exposed, and only
    *  to: the ordering customer, the vendor owner, or an admin. */
   async getOrder(id: string, user?: AuthedUser) {
+    // Fix round 10 (W20-B2): a non-UUID id used to reach Postgres as a
+    // uuid cast and explode into a 500 — GET /orders/mine was swallowed
+    // by the :id route below and 500'd for every customer. Unknown ids
+    // are a 404, never a 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id }, relations: { items: true, history: true } });
     if (!o) throw new NotFoundException('Order not found');
     // Employees on duty (JWT carries employeeId) may open ANY order
@@ -302,8 +311,27 @@ export class CommerceService {
     if (user.role === 'vendor') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       const ids = mine.map((v) => v.id);
-      return ids.length ? this.orders.find({ where: ids.map((id) => ({ vendorId: id })), relations: { items: true }, order: { createdAt: 'DESC' } }) : [];
+      // Fix round 10 — roles are NOT exclusive (see common.ts): a
+      // vendor is also a customer, so his own customer orders ride
+      // along with his businesses' orders. Without this a vendor with
+      // no (or no approved) businesses saw [] here even with his own
+      // orders in the table — and the E2E seed customer, promoted to
+      // vendor by the suite's own join test, lost his order list on
+      // every second run against the same DB.
+      const where: Record<string, unknown>[] = [
+        ...ids.map((id) => ({ vendorId: id })),
+        { userId: user.id },
+      ];
+      return this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
     }
+    return this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
+  }
+
+  /** Fix round 10 (W20-B2) — GET /orders/mine: the caller's OWN
+   *  orders as a customer, for EVERY role (a vendor's business
+   *  orders are not "mine" — they are his businesses'; listOrders
+   *  above is the business view). */
+  async listMyOrders(user: AuthedUser) {
     return this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
   }
 
@@ -581,10 +609,11 @@ export class CommerceService {
     return r;
   }
   /** Public slot info — the slot length is the resource's canonical
-   *  slotMinutes (doctor: 30 min — a booking for a slot labelled by the
-   *  hour must still record exactly slotMinutes, and the frontend must
-   *  render slots of this length; D8d). Field day/night prices are
-   *  exposed here too so the listing and the booking charge agree. */
+   *  slotMinutes (doctor: 60 min since fix round 10 — the UI books
+   *  doctor slots by the hour, e.g. 21:00–22:00, and a booking for a
+   *  slot labelled by the hour records exactly slotMinutes; D8d/D-DOC-1).
+   *  Field day/night prices are exposed here too so the listing and
+   *  the booking charge agree. */
   async availability(resourceId: string, date: string) {
     // Fix round 6, I3 — a missing/malformed date used to query with
     // `date: undefined` (TypeORM drops it, so the booked list silently
@@ -852,14 +881,21 @@ export class CommerceService {
       // Fix round 8 — service bookings have no resource: the vendor sees
       // them through the booking's vendorId (his own businesses), not
       // through a resource id.
+      // Fix round 10 — roles are NOT exclusive: the vendor's OWN
+      // customer bookings ride along too (same reason as listOrders).
       const where: Record<string, unknown>[] = [
         ...ids.map((id) => ({ resourceId: id })),
         ...vIds.map((id) => ({ vendorId: id })),
+        { userId: user.id },
       ];
-      return where.length
-        ? this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }))
-        : [];
+      return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }));
     }
+    return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } }));
+  }
+
+  /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
+   *  bookings as a customer, for EVERY role. */
+  async listMyBookings(user: AuthedUser) {
     return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } }));
   }
 
@@ -931,9 +967,18 @@ export class CommerceService {
    *  mirroring getOrder (fix round 2, 2026-11-28: the ops center's
    *  «فتح الحجز» failed on the local mirrors). */
   async getBooking(id: string, user: AuthedUser) {
+    // Fix round 10 (W20-B2): same UUID guard as getOrder — GET
+    // /bookings/mine was swallowed by the :id route and 500'd on the
+    // uuid cast for every customer.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Booking not found');
     if (user.role === 'admin' || user.employeeId) return this.presentBookingLoaded(b);
+    // Fix round 10 — roles are NOT exclusive: the booking's owner may
+    // read his own booking whatever his current role is (a customer
+    // promoted to vendor must not lose his own bookings — same as
+    // getOrder above, which already allowed the owner for every role).
+    if (b.userId === user.id) return this.presentBookingLoaded(b);
     if (user.role === 'vendor') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
@@ -1069,6 +1114,17 @@ export class CommerceService {
 
   // ---------------- DELIVERIES (courier pool) ----------------
   async pool(user: AuthedUser) {
+    // Fix round 10 (D-02): the owner used to 403 here on EVERY boot —
+    // pool() demanded an approved Courier record, which the owner
+    // never has. The owner sees the whole pending pool (same shape as
+    // a courier's pool, unfiltered); couriers keep the approved-only
+    // path below.
+    if (user.role === 'admin') {
+      return this.enrichDeliveries(await this.deliveries.find({
+        where: [{ status: 'pending' }],
+        order: { createdAt: 'ASC' },
+      }));
+    }
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c || c.status !== 'approved') throw new ForbiddenException('Courier not approved');
     // Unified pool: tasks from ALL sections, pending or offered to me.
@@ -1255,6 +1311,15 @@ export class OrdersController {
   }
   @RequirePermissions('orders.view')
   @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listOrders(u); }
+  /** Fix round 10 (W20-B2) — GET /orders/mine NEVER existed: the call
+   *  fell through to @Get(':id') with id='mine', Postgres rejected the
+   *  uuid cast, and every customer got a persistent 500. This static
+   *  route is registered BEFORE :id (same pattern as /jobs/seekers),
+   *  and returns the caller's own orders as a customer
+   *  (listMyOrders scopes by userId for EVERY role — a vendor
+   *  promoted from customer still sees his own orders here). */
+  @RequirePermissions('orders.view')
+  @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyOrders(u); }
   @RequirePermissions('orders.view')
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getOrder(id, u); }
   @RequirePermissions('orders.confirm_payment')
@@ -1323,6 +1388,14 @@ export class BookingsController {
   }
   @RequirePermissions('bookings.view')
   @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listBookings(u); }
+  /** Fix round 10 (W20-B2) — GET /bookings/mine NEVER existed: the
+   *  call fell through to @Get(':id') with id='mine' and 500'd on the
+   *  uuid cast for every customer. Static route before :id; returns
+   *  the caller's own bookings as a customer (listMyBookings scopes
+   *  by userId for EVERY role — a vendor promoted from customer
+   *  still sees his own bookings here). */
+  @RequirePermissions('bookings.view')
+  @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyBookings(u); }
   @RequirePermissions('bookings.view')
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getBooking(id, u); }
   @RequirePermissions('bookings.confirm_payment')

@@ -18,6 +18,7 @@ import {
   Product, EmployeeActivity, VendorTeamMember, TicketReply,
   TicketInternalNote, SubscriptionPayment, OtpCode, CompanyTask,
   VendorVerification, VerificationDocument, VendorViolation, Notification,
+  JobApplication, SeekerProfile,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -149,9 +150,27 @@ export class AdminService {
   }
 
   // ---- users ----
-  async listUsers() {
+  /** Fix round 10 (D-08): pending (not-yet-activated) accounts are
+   *  part of this list — the endpoint never filtered them out, but
+   *  the panel had no way to tell a pending account from an active
+   *  one or to filter for them. Every row now carries
+   *  `activationStatus`: 'pending' when the account has an email and
+   *  has NOT completed the activation-code flow, else 'active'.
+   *  Filters: ?status=active|blocked|suspended (account status),
+   *  ?pending=true|false (activation only). Default (no query): ALL
+   *  users, pending included, newest first — so the owner can always
+   *  find and delete a pending account from the panel. */
+  async listUsers(opts: { status?: string; pending?: string } = {}) {
     const list = await this.users.find({ order: { createdAt: 'DESC' } });
-    return list.map(({ passwordHash: _h, ...rest }) => rest);
+    const withStatus = list.map(({ passwordHash: _h, ...rest }) => ({
+      ...rest,
+      activationStatus: rest.email && !rest.emailVerified ? 'pending' : 'active',
+    }));
+    let out = withStatus;
+    if (opts.status) out = out.filter((u) => u.status === opts.status);
+    if (opts.pending === 'true') out = out.filter((u) => u.activationStatus === 'pending');
+    if (opts.pending === 'false') out = out.filter((u) => u.activationStatus === 'active');
+    return out;
   }
 
   /** Owner directory search (Ahmed 2026-11-27): find people by name, email
@@ -332,7 +351,8 @@ export class AdminService {
    *  (replies + internal notes), his notifications, his OTP codes;
    *  tickets/tasks assigned to him are unlinked (assignee → null), not
    *  deleted. Audit-log entries are NEVER deleted — they are the
-   *  owner's permanent record. */
+   *  owner's permanent record. Fix round 10: job applications +
+   *  seeker profiles go with the account too (they used to orphan). */
   async deleteUser(id: string, admin: AuthedUser) {
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
@@ -358,6 +378,13 @@ export class AdminService {
       }
       await tx.getRepository(Order).delete({ userId: id });
       await tx.getRepository(Booking).delete({ userId: id });
+      // Fix round 10 — jobs rows were NEVER in this cascade: deleting
+      // an account left his job applications + seeker profile orphaned
+      // (verified live 2026-11-29: seeker dce4e5e8… still listed after
+      // its owner 9520ff30… was deleted, with no delete route to
+      // remove it). Both go with the account now.
+      await tx.getRepository(JobApplication).delete({ userId: id });
+      await tx.getRepository(SeekerProfile).delete({ userId: id });
       // Businesses he owns — full vendor cascade (mirrors deleteVendor).
       const myVendors = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
       for (const v of myVendors) {
@@ -552,7 +579,9 @@ export class AdminController {
   }
 
   // users
-  @RequirePermissions('admin.users') @Get('users') users() { return this.svc.listUsers(); }
+  @RequirePermissions('admin.users') @Get('users') users(@Query('status') status?: string, @Query('pending') pending?: string) {
+    return this.svc.listUsers({ status, pending });
+  }
   @RequirePermissions('admin.users') @Get('users/search') searchUsers(@Query('q') q?: string) {
     return this.svc.searchUsers(q ?? '');
   }

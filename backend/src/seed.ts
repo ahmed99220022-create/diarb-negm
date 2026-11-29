@@ -296,7 +296,11 @@ export async function seed(ds: DataSource) {
   await resources.save(resources.create({
     vendorId: clinic.id, categoryId: clinic.categoryId, type: 'doctor',
     nameAr: 'د. أحمد — أطفال', pricePerUnit: 150,
-    workingHours: { from: '09:00', to: '17:00', slotMinutes: 30 },
+    // Fix round 10 (D-DOC-1): doctor slots are ONE HOUR (60 min) —
+    // the UI books by the hour (e.g. 21:00–22:00). The old 30-min
+    // slotMinutes made every doctor booking store durationMinutes 30
+    // and endTime start+30 for an hour-long booking.
+    workingHours: { from: '09:00', to: '17:00', slotMinutes: 60 },
   }));
 
   // Extra bookable resources for the demo catalog businesses. Hours/prices
@@ -326,7 +330,8 @@ export async function seed(ds: DataSource) {
     await resources.save(resources.create({
       vendorId: v.id, categoryId: v.categoryId, type: 'doctor',
       nameAr: v.nameAr, pricePerUnit: fee,
-      workingHours: { from, to, slotMinutes: 30 },
+      // Fix round 10 (D-DOC-1): 60-min doctor slots (was 30).
+      workingHours: { from, to, slotMinutes: 60 },
     }));
   }
   // Events hall: fix round 8 — the total is 10000, the deposit stays

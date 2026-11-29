@@ -21,7 +21,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions } from '../rbac';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, QueryFailedError } from 'typeorm';
 
 /** Session binding resolved from the DB (D2 fix, 2026-11-28): a login used
  *  to return ONLY users.role ('customer' for every employee, vendor and
@@ -152,7 +152,18 @@ export class AuthService {
       role: dto.role ?? 'customer',
       city: dto.city,
     });
-    await this.users.save(u);
+    // Fix round 10 — the pre-check above cannot stop a race: two
+    // parallel registers for one phone both pass it, and the UNIQUE
+    // index on users.phone rejects the second insert with 23505.
+    // That is a 400 'already registered', never a 500.
+    try {
+      await this.users.save(u);
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        throw new BadRequestException('Phone already registered');
+      }
+      throw e;
+    }
     return { id: u.id, phone: u.phone, fullName: u.fullName, role: u.role, token: await this.token(u), ...(await this.sessionBinding(u.id)) };
   }
 
@@ -190,7 +201,20 @@ export class AuthService {
       role: 'customer',
       emailVerified: false,
     });
-    await this.users.save(u);
+    // Fix round 10 (duplicate-email race, verified live 2026-11-29):
+    // the pre-check above is NOT enough — two parallel registers for
+    // one fresh email both pass it. The UNIQUE index on users.email
+    // (entities.ts) rejects the second insert with 23505; that maps
+    // here to 400 'Email already registered', never a 500, and no
+    // second account row is ever created.
+    try {
+      await this.users.save(u);
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        throw new BadRequestException('Email already registered');
+      }
+      throw e;
+    }
     const code = await this.issueEmailCode(email, 'activation');
     return { ...code, id: u.id, email: u.email, fullName: u.fullName };
   }

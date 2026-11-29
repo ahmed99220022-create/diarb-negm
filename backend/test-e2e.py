@@ -69,7 +69,7 @@ check("18 categories seeded", s == 200 and len(cats) == 18, f"count={len(cats)}"
 s, vendors = call("GET", "/vendors")
 rest = next(v for v in vendors if "الشيف" in v["nameAr"])
 pharm = next(v for v in vendors if "النور" in v["nameAr"])
-check("vendor public read hides paymentDetails", "paymentDetails" not in rest and "01001234567" not in json.dumps(rest) and "EG00" not in json.dumps(rest), rest.get("paymentMethods"))
+check("R10 vendor list carries paymentDetails (W20-B3)", rest.get("paymentDetails", {}).get("wallets", {}).get("vodafone") == "01001234567" and str(rest.get("paymentDetails", {}).get("bankAccount", "")).startswith("EG00"), rest.get("paymentDetails"))
 s, prods = call("GET", f"/vendors/{rest['id']}/products")
 p1 = next(p for p in prods if 'فراخ' in p['nameAr'])
 s, resources = call("GET", "/resources?type=field")
@@ -144,7 +144,7 @@ s, b = call("POST", f"/bookings/{bk['id']}/confirm-payment", vendor)
 check("vendor confirms booking payment (note: field owner is another user; vendor token is restaurant owner -> expect 403)", s == 403, b)
 s, avail = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE}")
 check("availability lists booked 20:00", s == 200 and "20:00" in (avail.get("bookedStartTimes") or []), avail.get("bookedStartTimes"))
-# doctor booking inside working hours (09:00-17:00, 30-min slots)
+# doctor booking inside working hours (09:00-17:00, 60-min slots — R10 D-DOC-1)
 s, dbk = call("POST", "/bookings", customer, {
     "resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "10:00",
     "paymentMethod": "instapay",
@@ -459,7 +459,7 @@ check("admin bell has vendor-approval notification", s == 200 and any((n.get("da
 s, uc = call("GET", "/notifications/unread-count", admin)
 check("admin unread count > 0", s == 200 and uc.get("unread", 0) > 0, uc)
 s, pub = call("GET", f"/vendors/{jv_id}")
-check("public vendor read hides paymentDetails", s == 200 and "paymentDetails" not in pub, pub.get("paymentMethods"))
+check("R10 public vendor read carries paymentDetails (W20-B3)", s == 200 and (pub.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", pub.get("paymentDetails"))
 s, own = call("GET", f"/vendors/{jv_id}", customer)
 check("owner vendor read shows payment details", s == 200 and (own.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", own)
 s, b = call("PATCH", f"/vendors/{jv_id}/status", admin, {"status": "approved"})
@@ -586,8 +586,8 @@ check("D-ADS approved dated free ad served (date-window safe)", s == 200 and any
 
 # D8d — booking duration + field day/night price
 s, dav = call("GET", f"/resources/{doc_res['id']}/availability?date={DOC_DATE}")
-check("D8d doctor availability exposes slotMinutes 30", s == 200 and dav.get("slotMinutes") == 30, dav.get("slotMinutes"))
-check("D8d doctor booking records 30 min (10:00-10:30)", dbk.get("durationMinutes") == 30 and dbk.get("endTime") == "10:30", (dbk.get("durationMinutes"), dbk.get("endTime")))
+check("D8d doctor availability exposes slotMinutes 60 (R10: hour slots)", s == 200 and dav.get("slotMinutes") == 60, dav.get("slotMinutes"))
+check("D8d doctor booking records 60 min (10:00-11:00)", dbk.get("durationMinutes") == 60 and dbk.get("endTime") == "11:00", (dbk.get("durationMinutes"), dbk.get("endTime")))
 s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE}")
 check("D8d field availability exposes day/night prices", s == 200 and float(fav.get("dayPricePerUnit")) == 150 and float(fav.get("nightPricePerUnit")) == 200 and fav.get("nightFromHour") == 18, fav)
 s, day_bk = call("POST", "/bookings", customer, {
@@ -1389,9 +1389,9 @@ _h7row = next((b for b in _h7l if b.get("id") == _h7bk["id"]), None)
 check("H7 GET /bookings list row carries endTime + durationMinutes (no NaN source)",
       s == 200 and _h7row and _h7row.get("endTime") == "23:00" and _h7row.get("durationMinutes") == 60 and _h7row.get("endHour") == 23, _h7row)
 s, _h7db = call("POST", "/bookings", mail_token, {"resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "11:00", "paymentMethod": "instapay"})
-check("H7 doctor booking: 30-min slot, endTime = start + 30m",
-      s in (200, 201) and _h7db.get("endTime") == "11:30" and _h7db.get("durationMinutes") == 30 and _h7db.get("slotMinutes") == 30
-      and _h7db.get("startHour") == 11 and _h7db.get("endHour") == 11.5, _h7db)
+check("H7 doctor booking: 60-min slot, endTime = start + 60m (R10 D-DOC-1)",
+      s in (200, 201) and _h7db.get("endTime") == "12:00" and _h7db.get("durationMinutes") == 60 and _h7db.get("slotMinutes") == 60
+      and _h7db.get("startHour") == 11 and _h7db.get("endHour") == 12, _h7db)
 
 # --- G7/F17 re-verify: courier join-request path + fresh-location ordering ---
 _h5c_mail = f"h5courier{int(time.time())}{random.randint(100, 999)}@example.com"
@@ -2160,6 +2160,109 @@ check("R9 D1 DELETE /bookings/:id is fast (<1s server-side)",
 _s, _b, _el = _timed("DELETE", f"/admin/users/{_r9_uid}", admin)
 check("R9 D1 DELETE /admin/users/:id is fast (<1s server-side)",
       _s == 200 and _b.get("deleted") is True and _el < 1.0, f"{_el*1000:.0f}ms {_b}")
+
+# --- ROUND 10 (fix round 10) ---
+# W20-B2: /bookings/mine + /orders/mine exist and return the caller's rows
+s, _r10bm = call("GET", "/bookings/mine", customer)
+check("R10 GET /bookings/mine -> 200 (was persistent 500)", s == 200 and isinstance(_r10bm, list) and any(b.get("id") == dbk.get("id") for b in _r10bm), f"status={s} count={len(_r10bm) if isinstance(_r10bm, list) else _r10bm}")
+s, _r10om = call("GET", "/orders/mine", customer)
+check("R10 GET /orders/mine -> 200 (was persistent 500)", s == 200 and isinstance(_r10om, list), f"status={s} count={len(_r10om) if isinstance(_r10om, list) else _r10om}")
+# a non-uuid id on the :id route is a 404, never a 500
+s, _r10bad = call("GET", "/bookings/not-a-uuid", customer)
+check("R10 GET /bookings/<non-uuid> -> 404 (not 500)", s == 404, _r10bad)
+
+# D-DOC-1: a fresh doctor booking stores 60 min (12:00-13:00 on DOC_DATE)
+s, _r10doc = call("POST", "/bookings", customer, {"resourceId": doc_res["id"], "date": DOC_DATE, "startTime": "12:00", "paymentMethod": "instapay"})
+check("R10 doctor booking stores 60 min (12:00-13:00)", s in (200, 201) and _r10doc.get("durationMinutes") == 60 and _r10doc.get("endTime") == "13:00" and _r10doc.get("slotMinutes") == 60, _r10doc)
+
+# J-1/J-7: seeker create with the FRONTEND's payload (no title) -> 201, area+note round-trip
+_r10seek = {"name": "باحث اختبار R10", "specialization": "محاسبة", "area": "صفط زريق", "phone": "01012345678", "note": "أبحث عن عمل محاسبة"}
+s, _r10sk = call("POST", "/jobs/seekers", customer, _r10seek)
+check("R10 seeker create with frontend payload (no title) -> 201", s in (200, 201) and _r10sk.get("title") and _r10sk.get("area") == "صفط زريق" and (_r10sk.get("note") == "أبحث عن عمل محاسبة" or _r10sk.get("notes") == "أبحث عن عمل محاسبة"), _r10sk)
+_r10sk_id = _r10sk.get("id") if s in (200, 201) else None
+if _r10sk_id:
+    s, _r10skl = call("GET", "/jobs/seekers")
+    check("R10 seeker appears in GET /jobs/seekers with area+note", s == 200 and any(x.get("id") == _r10sk_id and x.get("area") == "صفط زريق" for x in _r10skl), f"count={len(_r10skl) if isinstance(_r10skl, list) else _r10skl}")
+    s, _r10skd = call("DELETE", f"/jobs/seekers/{_r10sk_id}", admin)
+    check("R10 DELETE /jobs/seekers/:id as owner -> 200", s == 200 and _r10skd.get("deleted") is True, _r10skd)
+    s, _r10skl2 = call("GET", "/jobs/seekers")
+    check("R10 seeker gone after owner delete", s == 200 and not any(x.get("id") == _r10sk_id for x in _r10skl2), "")
+
+# duplicate-email race: two parallel registers, same fresh email -> exactly one 201 + one 400
+from concurrent.futures import ThreadPoolExecutor
+_r10race_mail = f"r10race{int(time.time())}@example.com"
+def _r10reg():
+    return call("POST", "/auth/register-email", body={"fullName": "سباق R10", "email": _r10race_mail, "password": "secret123"})
+with ThreadPoolExecutor(max_workers=2) as _ex:
+    _r10r1, _r10r2 = list(_ex.map(lambda _: _r10reg(), range(2)))
+_r10codes = sorted([_r10r1[0], _r10r2[0]])
+check("R10 duplicate-email race -> one 201 + one 400", _r10codes == [201, 400] or _r10codes == [200, 400], f"codes={_r10codes}")
+_r10race_bad = [b for s2, b in (_r10r1, _r10r2) if s2 == 400]
+check("R10 race loser says 'Email already registered'", bool(_r10race_bad) and _r10race_bad[0].get("message") == "Email already registered", _r10race_bad)
+_r10race_ok = [b for s2, b in (_r10r1, _r10r2) if s2 in (200, 201)]
+# the race winner is a pending user: visible in /admin/users, deletable by the owner
+_r10pend_id = _r10race_ok[0].get("id") if _r10race_ok else None
+if _r10pend_id:
+    s, _r10ul = call("GET", "/admin/users", admin)
+    _r10row = next((u for u in _r10ul if u.get("id") == _r10pend_id), None) if isinstance(_r10ul, list) else None
+    check("R10 /admin/users includes the pending (unverified) user", s == 200 and _r10row is not None and _r10row.get("emailVerified") is False and _r10row.get("activationStatus") == "pending", _r10row)
+    s, _r10up = call("GET", "/admin/users?pending=true", admin)
+    check("R10 /admin/users?pending=true lists the pending user", s == 200 and any(u.get("id") == _r10pend_id for u in _r10up), f"count={len(_r10up) if isinstance(_r10up, list) else _r10up}")
+    s, _r10udel = call("DELETE", f"/admin/users/{_r10pend_id}", admin)
+    check("R10 pending user deletable from /admin/users", s == 200 and _r10udel.get("deleted") is True, _r10udel)
+
+# applications DELETE: applicant withdraws, owner deletes
+s, _r10jobs = call("GET", "/jobs")
+_r10job = _r10jobs[0] if isinstance(_r10jobs, list) and _r10jobs else None
+if _r10job:
+    s, _r10app = call("POST", f"/jobs/{_r10job['id']}/apply", customer, {"name": "متقدم R10", "phone": "01012345678"})
+    if s == 409:
+        s, _r10mine = call("GET", "/jobs/applications/mine", customer)
+        _r10list = _r10mine if isinstance(_r10mine, list) else []
+        _r10app = next((a for a in _r10list if a.get("jobId") == _r10job["id"]), {})
+        s = 201 if _r10app else 409
+    _r10app_id = _r10app.get("id") if isinstance(_r10app, dict) else None
+    check("R10 job application created (or already existed)", bool(_r10app_id), _r10app)
+    if _r10app_id:
+        s, _r10adel = call("DELETE", f"/jobs/applications/{_r10app_id}", customer)
+        check("R10 DELETE /jobs/applications/:id as applicant -> 200", s == 200 and _r10adel.get("deleted") is True, _r10adel)
+        s, _r10mine2 = call("GET", "/jobs/applications/mine", customer)
+        check("R10 application gone from /jobs/applications/mine", s == 200 and not any(a.get("id") == _r10app_id for a in _r10mine2), "")
+        s, _r10app2 = call("POST", f"/jobs/{_r10job['id']}/apply", customer, {"name": "متقدم R10", "phone": "01012345678"})
+        _r10app2_id = _r10app2.get("id") if s in (200, 201) else None
+        if _r10app2_id:
+            s, _r10adel2 = call("DELETE", f"/jobs/applications/{_r10app2_id}", admin)
+            check("R10 DELETE /jobs/applications/:id as owner -> 200", s == 200 and _r10adel2.get("deleted") is True, _r10adel2)
+        s, _r10adel3 = call("DELETE", f"/jobs/applications/{_r10app_id}", admin)
+        check("R10 DELETE of an already-gone application -> 404", s == 404, _r10adel3)
+
+# D-02: owner sees the courier pool (was 403 'Courier not approved')
+s, _r10pool = call("GET", "/deliveries/pool", admin)
+check("R10 GET /deliveries/pool as owner -> 200", s == 200 and isinstance(_r10pool, list), f"status={s}")
+
+# D-01: batched subscriptions — one call for many vendors, same shape as the single view
+s, _r10bv = call("GET", f"/subscriptions/batch?vendorIds={rest['id']},{pharm['id']}", admin)
+check("R10 GET /subscriptions/batch -> 200 with both vendors", s == 200 and isinstance(_r10bv, list) and len(_r10bv) == 2 and {v.get("vendorId") for v in _r10bv} == {rest["id"], pharm["id"]}, f"status={s} n={len(_r10bv) if isinstance(_r10bv, list) else _r10bv}")
+if s == 200 and isinstance(_r10bv, list) and len(_r10bv) == 2:
+    s, _r10sv = call("GET", f"/subscriptions/vendor/{rest['id']}", admin)
+    _r10brow = next((v for v in _r10bv if v.get("vendorId") == rest["id"]), {})
+    check("R10 batch row matches the single-vendor view", _r10sv.get("status") == _r10brow.get("status") and _r10sv.get("subscriptionStatus") == _r10brow.get("subscriptionStatus") and float(_r10sv.get("owedAmount") or 0) == float(_r10brow.get("owedAmount") or 0), (_r10sv.get("status"), _r10brow.get("status")))
+
+# P17-2/P17-3: pharmacy order goes through POST /orders (server number, not RX-NaN)
+s, _r10phprods = call("GET", f"/vendors/{pharm['id']}/products")
+_r10drug = next((p for p in _r10phprods if p.get("stock", 0) > 0), None) if isinstance(_r10phprods, list) else None
+if _r10drug:
+    s, _r10ord = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r10drug["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash"})
+    check("R10 pharmacy order via POST /orders -> 201 with server number", s in (200, 201) and str(_r10ord.get("orderNumber", "")).startswith("DN-") and _r10ord.get("vendorPaymentDetail", {}).get("method") == "vodafone_cash", _r10ord)
+else:
+    check("R10 pharmacy order via POST /orders -> 201 with server number", False, "no in-stock pharmacy product")
+
+# addresses DELETE as owner (shops dead button)
+s, _r10addr = call("POST", "/addresses", customer, {"label": "بيت R10", "street": "شارع اختبار 1", "area": "وسط البلد", "city": "ديرب نجم"})
+_r10addr_id = _r10addr.get("id") if s in (200, 201) else None
+if _r10addr_id:
+    s, _r10adeld = call("DELETE", f"/addresses/{_r10addr_id}", admin)
+    check("R10 DELETE /addresses/:id as owner -> 200", s == 200 and _r10adeld.get("deleted") is True, _r10adeld)
 
 # --- ROUND 8 cleanup (test fixtures only; seeded demo data untouched) ---
 for _bid in (_bk8.get("id"), _bk8p.get("id"), _svc1.get("id"), _svc2.get("id")):

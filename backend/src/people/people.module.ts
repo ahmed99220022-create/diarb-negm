@@ -158,9 +158,18 @@ export class PeopleService {
     }
     Object.assign(a, dto); return this.addresses.save(a);
   }
-  async deleteAddress(userId: string, id: string) {
-    const a = await this.addresses.findOne({ where: { id, userId } });
+  async deleteAddress(user: AuthedUser, id: string) {
+    // Fix round 10 — the owner (platform owner, DB role admin) may
+    // delete ANY address; the address owner may delete his own. The
+    // old code only matched the caller's own id, so the owner got a
+    // 404 deleting a customer's address and the shops address-delete
+    // button was dead for him. Strangers still get a 404 (no leak).
+    const a = await this.addresses.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Address not found');
+    if (a.userId !== user.id) {
+      const dbUser = await this.users.findOne({ where: { id: user.id } });
+      if (!dbUser || dbUser.role !== 'admin') throw new NotFoundException('Address not found');
+    }
     await this.addresses.remove(a); return { deleted: true };
   }
 
@@ -613,6 +622,61 @@ export class PeopleService {
       owedMonths: s.owedMonths, owedAmount: s.owedAmount,
       lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
     };
+  }
+
+  /** Fix round 10 (board D-01 / pool exhaustion) — BATCHED
+   *  subscription views for many vendors in ONE call. The owner panel
+   *  used to fire one GET /subscriptions/vendor/:id per vendor in
+   *  parallel (42 at once): with the pg pool at 20 against the
+   *  Supabase session pooler's 15-client ceiling, the 16th+ connection
+   *  was refused and the panel got 500s (measured live 2026-11-29:
+   *  20 parallel calls -> 15x200 + 5x500). One call now serves the
+   *  whole list on ONE connection: the ledger summaries come from the
+   *  already-batched subscriptionSummariesFor, the raw rows + plans
+   *  are bulk-loaded. The returned objects are shaped EXACTLY like
+   *  vendorSubscriptionView (same fields, same 'none' shape for a
+   *  vendor with no subscription) so the panel can swap the loop for
+   *  this call with no other change. Capped at 100 ids per call. */
+  async vendorSubscriptionViews(vendorIds: string[]) {
+    const ids = [...new Set((vendorIds ?? []).map((s) => String(s).trim()).filter(Boolean))].slice(0, 100);
+    if (!ids.length) return [];
+    const [vendors, summaries] = await Promise.all([
+      this.vendors.find({ where: ids.map((id) => ({ id })) }),
+      this.subscriptionSummariesFor(ids),
+    ]);
+    const subs = await this.subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } });
+    const latestByVendor = new Map<string, Subscription>();
+    for (const s of subs) latestByVendor.set(s.vendorId, s);
+    const planIds = [...new Set(subs.map((s) => s.planId))];
+    const plans = planIds.length ? await this.plans.find({ where: planIds.map((id) => ({ id })) }) : [];
+    const planById = new Map(plans.map((p) => [p.id, p]));
+    return vendors.map((v) => {
+      const raw = latestByVendor.get(v.id);
+      if (!raw) {
+        return {
+          vendorId: v.id, subscription: null, amountMonthly: null, planName: null,
+          standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null,
+          pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
+          totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
+          owedMonths: 0, owedAmount: 0, lastPaidAt: null, lastPaymentMethod: null,
+        };
+      }
+      const plan = planById.get(raw.planId);
+      const s = summaries[v.id];
+      return {
+        ...raw,
+        amountMonthly: plan ? Number(plan.priceMonthly) : null,
+        planName: plan?.nameAr ?? null,
+        status: s.status, standing: s.status, subscriptionStatus: s.status,
+        subscriptionRowStatus: raw.status,
+        startsAt: s.startsAt, endsAt: s.endsAt,
+        pattern: s.pattern, patternLabel: s.patternLabel, paidMonths: s.paidMonths,
+        totalPaidLifetime: s.totalPaidLifetime, totalCommissionLifetime: s.totalCommissionLifetime,
+        paidThisMonth: s.paidThisMonth ?? 0,
+        owedMonths: s.owedMonths, owedAmount: s.owedAmount,
+        lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
+      };
+    });
   }
   // ---- R18 «المشتركين» — subscription / commission payment ledger ----
   /** Calendar month of a date as 'YYYY-MM'; period bounds of that month. */
@@ -1360,7 +1424,7 @@ export class AddressesController {
     return this.svc.updateAddress(u.id, id, dto);
   }
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.deleteAddress(u.id, id);
+    return this.svc.deleteAddress(u, id);
   }
 }
 
@@ -1422,7 +1486,20 @@ export class SubscriptionsController {
   @Post('plans') createPlan(@Body(new ValidationPipe({ whitelist: true })) dto: PlanDto) {
     return this.svc.createPlan(dto);
   }
-  @RequirePermissions('subscriptions.view')
+  /** Fix round 10 (board D-01) — ONE call for the whole owner panel
+   *  instead of 42 parallel per-vendor calls (see
+   *  vendorSubscriptionViews): GET /subscriptions/batch?vendorIds=id1,id2,...
+   *  Returns the same per-vendor view objects as
+   *  GET /subscriptions/vendor/:vendorId, in the order found. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
+  @Get('batch') batch(@Query('vendorIds') vendorIds?: string) {
+    const ids = (vendorIds ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    return this.svc.vendorSubscriptionViews(ids);
+  }
+  // Fix round 10 — this route used to carry NO PermissionsGuard, so
+  // ANY signed-in user could read ANY vendor's subscription standing
+  // (the @RequirePermissions metadata was inert without the guard).
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
   @Get('vendor/:vendorId') vendorSub(@Param('vendorId') id: string) {
     return this.svc.vendorSubscriptionView(id);
   }

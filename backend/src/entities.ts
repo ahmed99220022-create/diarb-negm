@@ -85,6 +85,16 @@ export function availablePaymentMethods(d: PaymentDetails | null | undefined): P
 
 @Entity('users')
 @Index(['phone'], { unique: true })
+// Fix round 10 (duplicate-email race): the email had NO unique
+// constraint, so two parallel POST /auth/register-email calls both
+// passed the check-then-insert guard and created two accounts for one
+// address (verified live 2026-11-29: two parallel registers -> two
+// 201s). The DB constraint is the backstop; registerEmail also maps
+// the 23505 violation to 400 'Email already registered'. A boot heal
+// (main.ts, dedupeDuplicateEmails) nulls pre-existing duplicates
+// BEFORE synchronize creates this index, so the deploy cannot fail
+// on a duplicate left behind by the race.
+@Index(['email'], { unique: true })
 export class User {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** Phone is the login identity for the phone path. NULL for email-only
@@ -857,6 +867,12 @@ export class SeekerProfile {
   @Column({ nullable: true }) experience?: string;
   @Column({ nullable: true }) phone?: string;
   @Column({ nullable: true }) notes?: string;
+  /** Fix round 10 (J-1/J-7): the frontend seeker form sends `area`
+   *  (default 'ديرب نجم') and `note` — the DTO used to whitelist them
+   *  away, so both were silently dropped. `area` is a real column now;
+   *  `note` is accepted as an alias of `notes` (same column) and both
+   *  names are returned by the presenter. */
+  @Column({ nullable: true }) area?: string;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
 }

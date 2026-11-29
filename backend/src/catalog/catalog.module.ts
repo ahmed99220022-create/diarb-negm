@@ -1,7 +1,9 @@
 // Catalog module: categories (18 sections), vendors (+ payment details),
-// products. Vendor payment details are NEVER returned in public reads —
-// only the list of available method names; the actual numbers are returned
-// only inside an order/booking payment context (see commerce.ts).
+// products. Fix round 10 (W20-B3): vendor payment details ARE returned
+// in vendor reads (list + single) — the frontend's prepaid gate reads
+// them off the vendor object, and the ordering customer is shown the
+// chosen method's detail again on the order/booking itself. These are
+// the vendor's own published business payment details.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
@@ -104,9 +106,27 @@ export class ProductDto {
   @IsOptional() @IsBoolean() isAvailable?: boolean;
 }
 
+/** Fix round 10 (W20-B3): the public vendor view now CARRIES the
+ *  stored paymentDetails (the same backend store the server-driven
+ *  booking/order paths read for vendorPaymentDetail). The list used to
+ *  strip them and return method NAMES only — but the frontend's
+ *  vendorDirectMethods() reads `paymentDetails` off the vendor object,
+ *  got `{}`, and the client-side prepaid gate dead-ended pharmacy +
+ *  hall for every vendor. These are the vendor's own published
+ *  business payment details (the wallet number is his business phone
+ *  in the common case); the ordering customer is shown the chosen
+ *  method's detail again on the order/booking itself. Method names
+ *  stay as `paymentMethods` for callers that only need the list. */
+/** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
+ *  detail? An empty {} (the join/owner-create default) counts as none,
+ *  so the phone-derived Vodafone Cash default applies instead. */
+function hasPaymentDetail(d?: PaymentDetails | null): boolean {
+  return !!d && (!!d.bankAccount || !!d.instapay
+    || !!d.wallets?.vodafone || !!d.wallets?.etisalat || !!d.wallets?.orange);
+}
+
 function publicVendor(v: Vendor) {
-  const { paymentDetails: _pd, ...rest } = v as Vendor & { paymentDetails: PaymentDetails };
-  return { ...rest, paymentMethods: availablePaymentMethods(v.paymentDetails) };
+  return { ...v, paymentDetails: v.paymentDetails ?? {}, paymentMethods: availablePaymentMethods(v.paymentDetails) };
 }
 
 /** D1 — the vendor object carries the APPROVED subscription amount as the
@@ -285,7 +305,13 @@ export class CatalogService {
 
   // vendors
   async createVendor(ownerId: string, dto: VendorDto) {
-    const v = this.vendors.create({ ...dto, ownerId, paymentDetails: dto.paymentDetails ?? {} });
+    // Fix round 10 (W20-B3): no details passed -> Vodafone Cash =
+    // the vendor's own business phone (same derivation the seed and
+    // the boot heal use), never an invented number.
+    const paymentDetails = hasPaymentDetail(dto.paymentDetails)
+      ? dto.paymentDetails!
+      : CatalogService.defaultPaymentDetailsFromPhone(dto.phone);
+    const v = this.vendors.create({ ...dto, ownerId, paymentDetails });
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
     await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد: ${saved.nameAr}`, { vendorId: saved.id, actionKind: 'vendor_approval' });
@@ -313,7 +339,10 @@ export class CatalogService {
     const { ownerId: _oid, amountMonthly, commissionPercent, ...business } = dto as OwnerVendorDto & { ownerId: string };
     const saved = await this.vendors.save(this.vendors.create({
       ...business, ownerId: dto.ownerId, status: 'approved' as Vendor['status'],
-      paymentDetails: dto.paymentDetails ?? {},
+      // Fix round 10 (W20-B3): same phone-derived default as createVendor.
+      paymentDetails: hasPaymentDetail(dto.paymentDetails)
+        ? dto.paymentDetails!
+        : CatalogService.defaultPaymentDetailsFromPhone(dto.phone),
     }));
     if (owner.role === 'customer' && !owner.customRoleId) {
       owner.role = 'vendor';
@@ -345,17 +374,17 @@ export class CatalogService {
   async getVendor(id: string, requester?: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
-    // Owner + admin see full payment details; everyone else sees method names only.
+    // Fix round 10 (W20-B3): paymentDetails are part of the vendor
+    // object for every reader now (see publicVendor) — the owner/admin
+    // distinction no longer strips them. keepPaymentDetails only
+    // matters for the raw-row shape (single reads keep the stored
+    // object verbatim).
     if (requester && (requester.id === v.ownerId || requester.role === 'admin')) {
       return enrichVendor(this.subs, this.plans, v, true, await this.summaryFor(v.id), this.users);
     }
     return enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(v.id), this.users);
   }
-  /** Raw vendor row (with paymentDetails) for internal use — the
-   *  payment-methods endpoint must read the real details: getVendor()
-   *  without a requester returns the PUBLIC view, whose paymentDetails
-   *  are stripped, so availablePaymentMethods() saw nothing and every
-   *  vendor looked COD-only (found by Phase 3 wiring, 2026-11-27). */
+  /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
@@ -949,6 +978,68 @@ export class CatalogService {
     }
     return out;
   }
+
+  /** Fix round 10 (D-DOC-1) — doctor slots are ONE HOUR, not 30 min:
+   *  the UI books doctor slots by the hour (e.g. 21:00–22:00), but the
+   *  seed wrote workingHours.slotMinutes = 30 for every doctor
+   *  resource, so createBooking stored durationMinutes 30 and endTime
+   *  start+30 for an hour-long booking. The seed now writes 60; this
+   *  heal fixes the live rows (guarded: only slotMinutes === 30, the
+   *  old seed value — a resource deliberately set to anything else is
+   *  untouched). Idempotent; also runs on boot via main.ts. */
+  async healDoctorSlotMinutes() {
+    const res = await this.resources.find({ where: { type: 'doctor' } });
+    let fixed = 0;
+    for (const r of res) {
+      const wh = r.workingHours;
+      if (wh && wh.slotMinutes === 30) {
+        r.workingHours = { from: wh.from, to: wh.to, slotMinutes: 60 };
+        await this.resources.save(r);
+        fixed++;
+      }
+    }
+    return { doctorSlotsFixed: fixed, checked: res.length };
+  }
+
+  /** Fix round 10 (W20-B3) — a vendor's Vodafone Cash IS his business
+   *  phone unless he registered something else: the seed already
+   *  derives exactly this for the demo catalog (paymentDetails =
+   *  {wallets:{vodafone: phone}}), but vendors created through the
+   *  join/owner-create paths got paymentDetails = {} and therefore
+   *  offered NO direct method at all — POST /orders and POST
+   *  /bookings with a wallet method 400'd ('Vendor does not offer
+   *  this payment method') and the frontend prepaid gate dead-ended.
+   *  This heal fills the default ONLY where the store has nothing at
+   *  all (no bank account, no wallet, no InstaPay) AND the vendor has
+   *  a valid Egyptian mobile on file. Nothing is invented: a vendor
+   *  with no phone keeps empty details, and a vendor with ANY stored
+   *  detail is never overwritten. Idempotent; also runs on boot. */
+  async healVendorPaymentDetails() {
+    const vendors = await this.vendors.find();
+    let filled = 0;
+    for (const v of vendors) {
+      const pd = (v.paymentDetails ?? {}) as { bankAccount?: string; wallets?: Record<string, string>; instapay?: string };
+      const hasAny = !!pd.bankAccount || !!pd.instapay
+        || !!pd.wallets?.vodafone || !!pd.wallets?.etisalat || !!pd.wallets?.orange;
+      if (hasAny) continue;
+      const digits = String(v.phone ?? '').replace(/[^0-9]/g, '');
+      if (!/^01[0-9]{9}$/.test(digits)) continue;
+      v.paymentDetails = { wallets: { vodafone: digits } };
+      await this.vendors.save(v);
+      filled++;
+    }
+    return { paymentDetailsFilled: filled, checked: vendors.length };
+  }
+
+  /** The same phone-derived default, for vendors created AFTER the
+   *  heal ran (join request / owner-create with no paymentDetails
+   *  passed): {wallets:{vodafone: phone}} when the phone is a valid
+   *  Egyptian mobile, else {} — never an invented number. */
+  static defaultPaymentDetailsFromPhone(phone?: string | null): Record<string, unknown> {
+    const digits = String(phone ?? '').replace(/[^0-9]/g, '');
+    if (!/^01[0-9]{9}$/.test(digits)) return {};
+    return { wallets: { vodafone: digits } };
+  }
 }
 
 @Controller('categories')
@@ -987,8 +1078,8 @@ export class VendorsController {
   }
   @UseGuards(OptionalJwtGuard)
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
-    // Public read: payment details hidden (method names only) — except the
-    // owner and the admin, who get the full details.
+    // Fix round 10 (W20-B3): the vendor object carries paymentDetails
+    // for every reader (see publicVendor) — the prepaid gate reads them.
     return this.svc.getVendor(id, u);
   }
   @UseGuards(JwtAuthGuard)

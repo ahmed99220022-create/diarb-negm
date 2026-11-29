@@ -4,7 +4,7 @@
 // per user per job (unique index -> 409 on duplicate); seeker profiles are
 // the public «باحثون عن عمل» list. No payment, no fees.
 import {
-  Module, Injectable, Controller, Get, Post, Param, Body, Query,
+  Module, Injectable, Controller, Get, Post, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, ConflictException,
   ValidationPipe,
 } from '@nestjs/common';
@@ -33,12 +33,22 @@ export class ApplyJobDto {
   @IsString() phone!: string;
   @IsOptional() @IsString() notes?: string;
 }
+/** Fix round 10 (J-1/J-7): the frontend seeker form sends
+ *  {name, specialization, area, phone, note} — NO `title` at all, so
+ *  the old DTO (title required, no area/note) 400'd EVERY seeker
+ *  submit, and the whitelist silently dropped area + note even when
+ *  the call got through. `title` is now optional (derived from the
+ *  specialization when missing); `area` and `note` are accepted,
+ *  stored and returned. `note` is the frontend's field name; the
+ *  column stays `notes` (both names are returned). */
 export class CreateSeekerDto {
   @IsString() name!: string;
-  @IsString() title!: string;
+  @IsOptional() @IsString() title?: string;
   @IsOptional() @IsString() specialization?: string;
   @IsOptional() @IsString() experience?: string;
   @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsString() area?: string;
+  @IsOptional() @IsString() note?: string;
   @IsOptional() @IsString() notes?: string;
 }
 
@@ -48,6 +58,21 @@ function presentJob(j: Job) {
     location: j.location ?? null, type: j.type ?? null,
     salaryText: j.salaryText ?? null, description: j.description ?? null,
     specialization: j.specialization ?? null, createdAt: j.createdAt,
+  };
+}
+
+/** Fix round 10 (J-1/J-7): seeker rows carry `area` and `note`
+ *  (the frontend's field name) as well as the stored `notes` — the
+ *  list used to return the raw row, so a stored note was only visible
+ *  as `notes` while the form sends/reads `note`. */
+function presentSeeker(s: SeekerProfile) {
+  return {
+    id: s.id, userId: s.userId, name: s.name, title: s.title,
+    specialization: s.specialization ?? null,
+    experience: s.experience ?? null, phone: s.phone ?? null,
+    area: (s as SeekerProfile).area ?? null,
+    notes: s.notes ?? null, note: s.notes ?? null,
+    createdAt: s.createdAt,
   };
 }
 
@@ -168,15 +193,86 @@ export class JobsService {
     }));
   }
 
-  listSeekers(specialization?: string) {
-    return this.seekers.find({
+  async listSeekers(specialization?: string) {
+    const list = await this.seekers.find({
       where: specialization ? { specialization } : {},
       order: { createdAt: 'DESC' },
     });
+    return list.map(presentSeeker);
   }
 
   async createSeeker(user: AuthedUser, dto: CreateSeekerDto) {
-    return this.seekers.save(this.seekers.create({ userId: user.id, ...dto }));
+    // Fix round 10 (J-1): the frontend never sends `title` — derive
+    // it from the specialization (the seeker's headline), so the
+    // submit is a 201 instead of a 400. `area` + `note` are stored
+    // (they used to be whitelisted away).
+    const title = dto.title?.trim()
+      || (dto.specialization?.trim() ? `باحث عن عمل — ${dto.specialization.trim()}` : 'باحث عن عمل');
+    const saved = await this.seekers.save(this.seekers.create({
+      userId: user.id, name: dto.name, title,
+      specialization: dto.specialization, experience: dto.experience,
+      phone: dto.phone, area: dto.area,
+      notes: dto.note ?? dto.notes ?? undefined,
+    }));
+    return presentSeeker(saved);
+  }
+
+  /** Fix round 10 — the OWNER's applications list (the cleanup
+   *  round found orphaned applications with NO way to even list
+   *  them: GET /jobs/applications/mine is per-user only). Admin sees
+   *  every application; a vendor sees applications to his own jobs
+   *  only; anyone else gets 403. Rows carry job title + company so
+   *  the owner can act without a second round-trip. */
+  async listApplications(user: AuthedUser) {
+    if (user.role === 'admin') {
+      const list = await this.apps.find({ order: { createdAt: 'DESC' } });
+      return this.presentApplications(list);
+    }
+    const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    if (!mine.length) throw new ForbiddenException('Only the owner can list all applications');
+    const jobs = await this.jobs.find({ where: mine.map((v) => ({ vendorId: v.id })) });
+    const ids = jobs.map((j) => j.id);
+    if (!ids.length) return [];
+    return this.presentApplications(await this.apps.find({
+      where: ids.map((id) => ({ jobId: id })), order: { createdAt: 'DESC' },
+    }));
+  }
+  private async presentApplications(list: JobApplication[]) {
+    if (!list.length) return [];
+    const jobs = await this.jobs.find({ where: [...new Set(list.map((a) => a.jobId))].map((id) => ({ id })) });
+    const byId = new Map(jobs.map((j) => [j.id, j]));
+    return list.map((a) => ({
+      id: a.id, jobId: a.jobId, userId: a.userId,
+      jobTitle: byId.get(a.jobId)?.title ?? null,
+      companyName: byId.get(a.jobId)?.companyName ?? null,
+      name: a.name, phone: a.phone, notes: a.notes ?? null, createdAt: a.createdAt,
+    }));
+  }
+
+  /** Fix round 10 — DELETE /jobs/applications/:id. The applicant
+   *  himself withdraws; the owner deletes any row (cleanup of test /
+   *  orphaned applications). 404 when the row is already gone. */
+  async deleteApplication(id: string, user: AuthedUser) {
+    const a = await this.apps.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('Application not found');
+    if (user.role !== 'admin' && a.userId !== user.id) {
+      throw new ForbiddenException('Only the applicant or the owner can delete this application');
+    }
+    await this.apps.remove(a);
+    return { deleted: true, applicationId: id };
+  }
+
+  /** Fix round 10 — DELETE /jobs/seekers/:id. The seeker himself or
+   *  the owner (cleanup of orphaned rows, e.g. a seeker whose account
+   *  was deleted before the deleteUser cascade covered seekers). */
+  async deleteSeeker(id: string, user: AuthedUser) {
+    const s = await this.seekers.findOne({ where: { id } });
+    if (!s) throw new NotFoundException('Seeker profile not found');
+    if (user.role !== 'admin' && s.userId !== user.id) {
+      throw new ForbiddenException('Only the seeker or the owner can delete this profile');
+    }
+    await this.seekers.remove(s);
+    return { deleted: true, seekerId: id };
   }
 }
 
@@ -198,6 +294,22 @@ export class JobsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.apply')
   @Get('applications/mine') mine(@CurrentUser() u: AuthedUser) {
     return this.svc.myApplications(u);
+  }
+  /** Fix round 10 — owner/vendor applications list. Registered BEFORE
+   *  :id so 'applications' is never read as a job id. */
+  @UseGuards(JwtAuthGuard)
+  @Get('applications') allApplications(@CurrentUser() u: AuthedUser) {
+    return this.svc.listApplications(u);
+  }
+  /** Fix round 10 — withdraw (applicant) / delete (owner). */
+  @UseGuards(JwtAuthGuard)
+  @Delete('applications/:id') deleteApplication(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteApplication(id, u);
+  }
+  /** Fix round 10 — delete a seeker profile (seeker himself / owner). */
+  @UseGuards(JwtAuthGuard)
+  @Delete('seekers/:id') deleteSeeker(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteSeeker(id, u);
   }
   @Get(':id') get(@Param('id') id: string) { return this.svc.getJob(id); }
   /** Vendor (own business) or admin posts a job. */

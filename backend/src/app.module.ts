@@ -61,8 +61,20 @@ export class HealthController {
       // single query past 30 s (no legitimate query here runs that long
       // after the round-6 batching); idleTimeoutMillis recycles idle
       // connections so a dead pooler socket cannot linger.
+      // Fix round 10 (board D-01) — the round-6 comment above was
+      // WRONG: 20 is NOT within limits. The Supabase shared pooler in
+      // SESSION mode (port 5432, the URL this app uses) caps clients
+      // at pool_size = 15 on the free tier — the 16th client connection
+      // is refused outright (FATAL EMAXCONNSESSION). Measured live
+      // 2026-11-29: 20 parallel GET /subscriptions/vendor/:id ->
+      // exactly 15x200 + 5x500. max is now 10 — safely under the 15
+      // ceiling with headroom for the pooler's own use — and the
+      // per-vendor stampede itself is fixed at the source by the new
+      // batched GET /subscriptions/batch (one call, one connection).
+      // Do NOT raise this number without raising the pooler's
+      // pool_size first (Supabase dashboard -> Database -> Pooler).
       extra: {
-        max: 20,
+        max: 10,
         connectionTimeoutMillis: 5000,
         idleTimeoutMillis: 30000,
         statement_timeout: 30000,

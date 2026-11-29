@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
+import { Client } from 'pg';
 import { seed, applyOwnerPassword } from './seed';
 import { PeopleService } from './people/people.module';
 import { AdminService } from './admin/admin.module';
@@ -10,7 +11,51 @@ import { JobsService } from './jobs/jobs.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
 
+/** Fix round 10 (duplicate-email race) — MUST run BEFORE
+ *  NestFactory.create: TypeORM synchronize creates the UNIQUE index
+ *  on users.email at DataSource init, and that creation FAILS (and
+ *  the boot with it) if a duplicate email from the pre-fix race is
+ *  still in the table. This pass nulls the email on every duplicate
+ *  row except one per address — the earliest created, preferring a
+ *  verified account — using a raw pg client, so it runs before any
+ *  ORM initialisation. Idempotent (a no-op when no duplicates
+ *  exist); a failure here (e.g. fresh DB, users table not created
+ *  yet) is logged and never fails the boot — the seed creates the
+ *  table, and there are no duplicates to dedupe on a fresh DB. */
+async function dedupeDuplicateEmails() {
+  const config = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
+    : {
+        host: process.env.DB_HOST ?? 'localhost',
+        port: Number(process.env.DB_PORT ?? 5432),
+        user: process.env.DB_USER ?? 'diarbnegm',
+        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
+        database: process.env.DB_NAME ?? 'diarbnegm',
+      };
+  const client = new Client(config);
+  try {
+    await client.connect();
+    const r = await client.query(
+      `UPDATE users SET email = NULL WHERE id IN (
+         SELECT id FROM (
+           SELECT id, ROW_NUMBER() OVER (
+             PARTITION BY email
+             ORDER BY email_verified DESC, created_at ASC, id ASC
+           ) AS rn FROM users WHERE email IS NOT NULL
+         ) ranked WHERE rn > 1
+       )`,
+    );
+    console.log('[dedupe-emails]', JSON.stringify({ nulled: r.rowCount ?? 0 }));
+  } catch (e) {
+    console.error('[dedupe-emails] skipped:', (e as Error).message);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 async function bootstrap() {
+  // Duplicate-email dedupe BEFORE the ORM boots (see above).
+  await dedupeDuplicateEmails();
   const app = await NestFactory.create(AppModule);
   // CORS open for local development (frontend team runs on other ports).
   // In production, restrict `origin` to the app/admin domains.
@@ -161,6 +206,20 @@ async function bootstrap() {
     console.log('[ad-ledger-heal]', JSON.stringify(r9));
   } catch (e) {
     console.error('[ad-ledger-heal] heal failed:', (e as Error).message);
+  }
+
+  // Round-10 heals (fix round 10, 2026-11-29): doctor slots 30 -> 60
+  // min (D-DOC-1: the UI books doctor hours, the seed wrote 30-min
+  // slots) and the phone-derived Vodafone Cash default for vendors
+  // whose paymentDetails store is empty (W20-B3). Both idempotent
+  // (later runs change 0). A failure here must never fail the boot.
+  try {
+    const catalog = app.get(CatalogService);
+    const doc = await catalog.healDoctorSlotMinutes();
+    const pd = await catalog.healVendorPaymentDetails();
+    console.log('[round10-heals]', JSON.stringify({ ...doc, ...pd }));
+  } catch (e) {
+    console.error('[round10-heals] heal failed:', (e as Error).message);
   }
 
   await app.listen(port);

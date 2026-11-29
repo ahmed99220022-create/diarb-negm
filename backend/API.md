@@ -59,8 +59,8 @@
 | `GET /categories` | عام | الأقسام الـ18 مرتبة |
 | `POST /categories` `PATCH /categories/:id` `DELETE /categories/:id` | `categories.manage` | `{nameAr, nameEn?, slug, icon?, sortOrder?}` |
 | `POST /vendors` | `vendors.create` | `{nameAr, nameEn?, categoryId, city?, area?, lat?, lng?, paymentDetails?}` — الحالة الأولى `pending`؛ `lat`/`lng` اختياريان (إحداثيات حقيقية عند التسجيل؛ بلا Google Maps إطلاقًا — انظر §11.8) |
-| `GET /vendors?categoryId=` | عام | **لا يعيد `paymentDetails` أبدًا** — يعيد `paymentMethods: [...]` (أسماء الطرق فقط) |
-| `GET /vendors/:id` | عام | المالك والـ admin فقط يريان `paymentDetails` كاملة |
+| `GET /vendors?categoryId=` | عام | **جولة 10 (W20-B3):** يعيد `paymentDetails` المخزّنة (نفس مخزن الخادم الذي تقرأ منه الطلبات/الحجوزات `vendorPaymentDetail`) + `paymentMethods: [...]` — بوابة الدفع المسبق في الواجهة تقرأ `paymentDetails` من كائن التاجر، فكان إخفاؤها يجعلها `[]` لكل تاجر. تاجر بلا أي تفاصيل مسجّلة وله هاتف مصري صحيح يحصل تلقائيًا على `{wallets:{vodafone: <هاتفه>}}` (نفس اشتقاق الـ seed؛ لا يُخترع رقم) |
+| `GET /vendors/:id` | عام | يعيد `paymentDetails` أيضًا (جولة 10 — لم يعد مقصورًا على المالك والأدمن) |
 | `GET /vendors/:id/payment-methods` | موثَّق | قائمة طرق الدفع المتاحة لذلك التاجر فقط |
 | `PATCH /vendors/:id/payment-details` | `vendors.update_own` | `{paymentDetails: {bankAccount?, wallets?: {vodafone?, etisalat?, orange?}, instapay?}}` |
 | `PATCH /vendors/:id/status` | `vendors.approve` | `{status: pending\|approved\|rejected\|suspended}` |
@@ -76,7 +76,7 @@
 |---|---|---|
 | `GET /addresses` | `addresses.manage` | مرتبة: الافتراضي أولًا |
 | `POST /addresses` | `addresses.manage` | `{label? (البيت/الشغل), governorate?, city?, area?, street, building?, floor?, apartment?, phone?, isDefault?}` — أول عنوان يصبح افتراضيًا تلقائيًا |
-| `PATCH /addresses/:id` `DELETE /addresses/:id` | `addresses.manage` | صاحب العنوان فقط |
+| `PATCH /addresses/:id` `DELETE /addresses/:id` | `addresses.manage` | صاحب العنوان **أو المالك (admin)** — جولة 10: كان الحذف لصاحب العنوان فقط فيرجع 404 للمالك |
 
 ## 5. الطلبات — الدفع المباشر للتاجر
 
@@ -86,6 +86,7 @@
 |---|---|---|
 | `POST /orders` | `orders.create` | انظر الجدول أدناه |
 | `GET /orders` | `orders.view` | العميل: طلباته / التاجر: طلبات نشاطه / admin: الكل |
+| `GET /orders/mine` | `orders.view` | **جولة 10 (W20-B2):** طلبات المتصل نفسه — نفس سبب الإصلاح أعلاه (كان 500 دائمًا) |
 | `GET /orders/:id` | `orders.view` | يعرض `vendorPaymentDetail` (طريقة واحدة فقط) لصاحب الطلب ومالك النشاط والـ admin |
 | `POST /orders/:id/confirm-payment` | `orders.confirm_payment` | **التاجر يؤكد استلام التحويل** → `confirmed` + `paid` + تُنشأ مهمة توصيل في المجمّع فورًا (بلا مراجعة إدارية). يقبل body اختياريًا `{idempotencyKey}` (انظر §11.5) |
 | `PATCH /orders/:id/status` | `orders.update_status` | `{status: preparing\|on_way\|...}` |
@@ -112,6 +113,7 @@
 | `POST /resources/vendor/:vendorId` | `resources.create` | `{categoryId, type, nameAr, pricePerUnit, depositAmount?, depositRefundPolicy?, workingHours?: {from, to, slotMinutes}}` |
 | `POST /bookings` | `bookings.create` | `{resourceId, date, startTime, hoursCount?, paymentMethod}` — **مدفوع مسبقًا فقط**: `cash_on_delivery`/`cash_on_site` مرفوضة (400)؛ الحجز المكرر لنفس المورد+التاريخ+الساعة مرفوض **409** (فحص داخل معاملة + قيد UNIQUE جزئي في قاعدة البيانات) |
 | `GET /bookings` | `bookings.view` | حسب النطاق |
+| `GET /bookings/mine` | `bookings.view` | **جولة 10 (W20-B2):** حجوزات المتصل نفسه — كانت النقطة غير موجودة أصلًا فيسقط الاستدعاء على `:id` بـ id=`mine` فينفجر تحويل uuid إلى 500 دائم. العميل: حجوزاته / التاجر: حجوزات أنشطته / admin: الكل |
 | `POST /bookings/:id/confirm-payment` | `bookings.confirm_payment` | التاجر يؤكد الاستلام → `confirmed` |
 | `POST /bookings/:id/cancel` | `bookings.cancel` | |
 
@@ -126,7 +128,7 @@
 | `PATCH /couriers/me/availability` | موثَّق | `{availability: available\|busy}` |
 | `GET /couriers` | `couriers.manage` | admin |
 | `PATCH /couriers/:id/approve` `PATCH /couriers/:id/reject` | `couriers.approve` | admin |
-| `GET /deliveries/pool` | `deliveries.view` | مهام **كل الأقسام** بحالة `pending` (الأقدم أولًا) — المندوب المعتمد فقط |
+| `GET /deliveries/pool` | `deliveries.view` | مهام **كل الأقسام** بحالة `pending` (الأقدم أولًا) — المندوب المعتمد، **والمالك (admin) يرى المجمّع كاملًا (جولة 10 D-02 — كان 403 دائمًا للمالك)** |
 | `GET /deliveries/available-couriers` | `deliveries.assign` | كل المناديب المتاحين ليختار التاجر واحدًا |
 | `POST /deliveries/:id/assign` | `deliveries.assign` | `{courierId}` — التاجر يعرض المهمة على مندوب محدد |
 | `POST /deliveries/:id/accept` | `deliveries.accept` | أول من يقبل يأخذها (قفل صف + منع مهمتين نشطتين معًا)؛ المندوب يصبح `busy` |
@@ -141,6 +143,7 @@
 | `GET /subscriptions/plans` | موثَّق | شرائح الاشتراك حسب القسم |
 | `POST /subscriptions/plans` | `subscriptions.manage` | `{nameAr, categoryId?, priceMonthly, features?}` |
 | `GET /subscriptions/vendor/:vendorId` | `subscriptions.view` | اشتراك التاجر الحالي |
+| `GET /subscriptions/batch?vendorIds=id1,id2` | `subscriptions.view` | **جولة 10 (D-01):** عرض الاشتراكات دفعة واحدة لعدة تجار (حتى 100) — نفس شكل `GET /subscriptions/vendor/:vendorId` لكل تاجر. لوحة المالك كانت تستدعي النقطة المفردة 42 مرة متوازية فتُرفض اتصالاتها (المسبح 15) وتعيد 500؛ هذه النقطة تستبدل الحلقة كلها بمكالمة واحدة |
 | `POST /subscriptions/vendor/:vendorId` | `subscriptions.manage` | `{planId}` — إنشاء اشتراك شهري |
 | `GET /subscriptions/due/list` | `subscriptions.manage` | اشتراكات تنتهي خلال 7 أيام (للتذكير قبل التعطيل) |
 | `POST /subscriptions/:id/mark-cash-paid` | `subscriptions.manage` | admin يسجّل دفعًا نقديًا (النقدي إحدى الطرق الأربع المعتمدة) |
@@ -153,7 +156,7 @@
 |---|---|---|
 | `GET /admin/roles` `POST /admin/roles` `PATCH /admin/roles/:id` `DELETE /admin/roles/:id` | `admin.roles` | `{name, permissions: [...], description?}` — **المرجع الواحد للصلاحيات** |
 | `POST /admin/users/:id/assign-role` | `admin.roles` | `{customRoleId?, scopeVendorId?}` — إسناد/إلغاء دور موظف |
-| `GET /admin/users` `PATCH /admin/users/:id/status` | `admin.users` | `{status: active\|blocked\|suspended}` |
+| `GET /admin/users` `PATCH /admin/users/:id/status` | `admin.users` | `{status: active\|blocked\|suspended}` — **جولة 10 (D-08):** `GET /admin/users` يشمل الحسابات المعلّقة (غير المفعّلة) افتراضيًا؛ كل صف يحمل `activationStatus: pending\|active` (`pending` = له إيميل ولم يكمل التفعيل)؛ والمرشحات `?status=` و`?pending=true\|false` |
 | `GET/POST/PATCH/DELETE /admin/delivery-fees` | `admin.delivery_fees` | رسوم ثابتة حسب المكان `{placeName, placeType: village\|hamlet\|center, fee}` |
 | `GET /admin/config` `POST /admin/config` | `admin.config` | إعدادات عامة `{key, value, description?}` — منها `default_delivery_fee` و`table_deposit` و`payment_methods` و`loyalty.visible=false` |
 | `GET /admin/audit-log` | `admin.audit` | قراءة فقط (لا تعديل ولا حذف) |
@@ -470,7 +473,7 @@
 
 **H7 — وقت نهاية الحجز «NaN مساءً»:**
 - **ما ثبت في الخادم:** البيانات المخزَّنة سليمة — `endTime` تُحسب بـ `addMinutes` عند الإنشاء وتُخزَّن `"HH:MM"` على الصف. **الناقص كان في العقد:** ردود `GET /bookings` و`GET /bookings/:id` كانت صفوفًا خامًا بلا `durationMinutes`/`slotMinutes` (الرد عند الإنشاء وحده يحمل `durationMinutes`)، ومرآة الواجهة تقرأ `b.slotMinutes || b.durationMinutes` فتأخذ 0/غير معرَّف في القوائم، وحساب وقت النهاية منها ينتج `NaN` الذي يصيّره `fmtHour` إلى «NaN مساءً».
-- **الحل (خادم):** كل كائن حجز يرجعه الخادم — الإنشاء و`GET /bookings` و`GET /bookings/:id` و`POST /bookings/:id/cancel` — يحمل الآن: `endTime` (`"HH:MM"`)، و`durationMinutes` (طبيب = `slotMinutes`، غيره = `hoursCount × 60`)، و`slotMinutes` (طول الخانة القانوني للمورد)، و`startHour`/`endHour` (ساعات رقمية، مثل 16 / 17 — آمنة للجمع). مثال رد فعلي (اختبار محلي): حجز ملعب `{"date": "2027-02-17", "startTime": "22:00", "endTime": "23:00", "hoursCount": 1, "durationMinutes": 60, "slotMinutes": 60, "startHour": 22, "endHour": 23}`؛ وحجز طبيب `{"startTime": "11:00", "endTime": "11:30", "durationMinutes": 30, "slotMinutes": 30, "startHour": 11, "endHour": 11.5}`. **على الواجهة:** اعرض `endTime`/`endHour` من الرد مباشرة — لا تحسب وقت النهاية من حقول قد تغيب.
+- **الحل (خادم):** كل كائن حجز يرجعه الخادم — الإنشاء و`GET /bookings` و`GET /bookings/:id` و`POST /bookings/:id/cancel` — يحمل الآن: `endTime` (`"HH:MM"`)، و`durationMinutes` (طبيب = `slotMinutes`، غيره = `hoursCount × 60`)، و`slotMinutes` (طول الخانة القانوني للمورد)، و`startHour`/`endHour` (ساعات رقمية، مثل 16 / 17 — آمنة للجمع). مثال رد فعلي (اختبار محلي): حجز ملعب `{"date": "2027-02-17", "startTime": "22:00", "endTime": "23:00", "hoursCount": 1, "durationMinutes": 60, "slotMinutes": 60, "startHour": 22, "endHour": 23}`؛ وحجز طبيب `{"startTime": "11:00", "endTime": "12:00", "durationMinutes": 60, "slotMinutes": 60, "startHour": 11, "endHour": 12}` (جولة 10 D-DOC-1: خانة الطبيب ساعة كاملة — كانت 30 دقيقة). **على الواجهة:** اعرض `endTime`/`endHour` من الرد مباشرة — لا تحسب وقت النهاية من حقول قد تغيب.
 - **اختبارات H7 (محلية):** الحقول الخمسة على الإنشاء وعلى `GET /:id` وعلى صف القائمة، للملعب (60 دقيقة) وللطبيب (30 دقيقة).
 
 **G7/F17 — إعادة تحقق (مسار المندوب سليم):** `POST /couriers/join-request` → يظهر في `GET /join-requests` الموحَّدة → اعتماد المالك → `POST /couriers/me/location` → يظهر في `GET /deliveries/available-couriers` مع `hasFreshLocation=true` و`affiliationLabel='حر'` — مثبَت محليًا من جديد. **الدبوس الحي على خريطة/جهاز حقيقي ما زال غير مثبَت** — لا يُدَّعى (يحتاج جهازًا حقيقيًا؛ متصفح السحابة يرفض تحديد الموقع مسبقًا).
@@ -571,7 +574,8 @@
 - `POST /jobs` (تصريح `jobs.create` — تاجر لنشاطه أو المالك): `{vendorId, title, companyName?, location?, type?, salaryText?, description?, specialization?}` — و`companyName` افتراضيًا اسم النشاط. 404 لنشاط غير موجود، 403 لنشاط لا يملكه التاجر.
 - `POST /jobs/:id/apply` (تصريح `jobs.apply` — أي مستخدم مسجَّل): `{name, phone, notes?}` → 201؛ وتقديم ثانٍ من نفس المستخدم → **409** (فهرس فريد `(jobId, userId)` + فحص مسبق).
 - `GET /jobs/applications/mine` (تصريح `jobs.apply`): طلباتي مع عنوان الوظيفة واسم الشركة.
-- `GET /jobs/seekers` (عام، `?specialization=` اختياري) و`POST /jobs/seekers` (تصريح `seekers.create`): `{name, title, specialization?, experience?, phone?, notes?}`.
+- `GET /jobs/applications` (موثَّق — المالك: الكل، التاجر: طلبات وظائف أنشطته فقط) و`DELETE /jobs/applications/:id` (موثَّق — المتقدم نفسه يسحب طلبه، أو المالك يحذف أي صف) و`DELETE /jobs/seekers/:id` (موثَّق — الباحث نفسه أو المالك) — **جولة 10**: لم تكن هناك نقاط حذف أصلًا (404 `Cannot DELETE`) فكانت الصفوف اليتيمة بلا إزالة؛ وحذف الحساب (`DELETE /admin/users/:id`) يحذف الآن طلبات الوظائف وملفات الباحثين مع الحساب.
+- `GET /jobs/seekers` (عام، `?specialization=` اختياري) و`POST /jobs/seekers` (تصريح `seekers.create`): `{name, title?, specialization?, experience?, phone?, area?, note?}` — **جولة 10 (J-1/J-7):** الواجهة ترسل `{name, specialization, area, phone, note}` بلا `title` إطلاقًا فكان الإنشاء 400 دائمًا؛ `title` اختياري الآن ويُشتق من التخصص (`باحث عن عمل — <التخصص>`)، و`area` + `note` تُخزَّنان وتُرجعان (الرد يحمل `note` و`notes` معًا).
 - **البذرة:** الوظائف الأربع من `JOBS_SEED` في الواجهة منقولة كما هي — بما فيها ربط التاجر كما في المصفوفة (`job2` لمطعم دار الضيافة `b-food1`، و`job4` لمركز التفوق `b-edu1`)؛ فاسم صاحب العمل (`companyName`) هو مصدر الحقيقة، والربط يتبع المصفوفة حرفيًا. الملء يضيفها فقط عندما يكون جدول `jobs` فارغًا.
 - **اختبارات (محلية):** الوظائف الأربع موجودة عامًا بلا رمز، والشكل/الشركة/الراتب/التخصص مطابقة للمصفوفة؛ والتصفية بالتخصص والبحث النصي؛ ونشر تاجر لوظيفة (الشركة افتراضيًا اسم نشاطه) و403 للعميل؛ والتقديم 201 ثم 409 مكررًا؛ و`applications/mine`؛ و404 لوظيفة غير موجودة؛ وإنشاء باحث وظهوره في القائمة العامة والتصفية.
 
@@ -658,3 +662,27 @@
 - **(ب) طلب فحص الاستوديو:** `GET /tickets` يرجع لغير الموظفين تذاكرهم هم فقط (`createdById = المستخدم`)، فالتذكرة التي ينشئها العميل تظهر له فورًا — والواجهة تعرض التذكرة المنشأة من هذا الرد. واختبار محلي: إنشاء تذكرة «طلب فحص استوديو» كعميل ثم ظهورها في `GET /tickets` الخاص به.
 
 **5 — تحقق (محلي):** `npm run build` ناجح؛ و`test-e2e.py` **591/591** على قاعدة جديدة (573 + 18 فحصًا جديدًا)؛ واختبار الدخان Jest **5/5**. وخط الأساس الحي (10 حسابات، 41 نشاطًا، 41 اشتراكًا / 13250 جنيهًا مستحقًا، ملعب النجوم 600 مستحق نشط) لم يتغير — عدا دفتر الإعلانات الذي يصحَّح إلى 150 / 1 عند أول إقلاع بعد النشر (الملء الإقلاعي؛ والتحقق الحي في إعادة الاختبار بالمتصفح السحابي، فالتحقق بـ POST حي مستحيل من هذه الآلة — وكيل الخروج يعلّق طلبات الجسم).
+
+### 13.22 حزمة إصلاحات الجولة العاشرة — 2026-11-29 (W20-B2 /mine، J-1 الباحثون، D-DOC-1 ساعة الطبيب، D-01 تجميع الاشتراكات + المسبح، D-02 مجمّع التوصيل للمالك، سباق الإيميل المكرر، D-08 المعلّقون، W20-B3 بيانات الدفع، حذف طلبات/باحثي الوظائف)
+
+**1 — W20-B2: `GET /bookings/mine` و`GET /orders/mine` كانتا 500 دائمًا:** لم تكن النقطتان موجودتين أصلًا — كان الاستدعاء يسقط على `:id` بـ id=`mine` فيرفض Postgres تحويل uuid ويرجع 500 لكل عميل. الآن نقطتان ثابتتان قبل `:id` ترجعان صفوف المتصل نفسه **كعميل** (نطاق `userId` لكل الأدوار — لا نطاق التاجر)؛ وأي id غير uuid على `:id` يرجع 404 لا 500. وتصحيح مرتبط (اكتُشف عند إعادة تشغيل الـ E2E على نفس قاعدة البيانات مرتين): الأدوار ليست حصرية — تاجر هو أيضًا عميل، لكن فرع التاجر في `GET /bookings` و`GET /orders` كان يعيد فقط صفوف أنشطته فيعيد `[]` لتاجر بلا أنشطة معتمدة حتى مع حجوزاته/طلباته الخاصة (عميل الـ seed يترقّى إلى تاجر باختبار الانضمام فتختفي قوائمه في التشغيل الثاني)؛ الآن فرع التاجر يضم حجوزات/طلبات العميل نفسه أيضًا، و`GET /bookings/:id` يسمح لصاحب الحجز بأي دور (كما كان `GET /orders/:id`).
+
+**2 — J-1/J-7: إنشاء باحث كان 400 دائمًا:** الواجهة ترسل `{name, specialization, area, phone, note}` بلا `title`، والـ DTO كان يشترط `title` ويحجب `area`/`note`. الآن `title` اختياري ويُشتق من التخصص، و`area` + `note` تُخزَّنان وتُرجعان (الرد يحمل `note` و`notes`).
+
+**3 — D-DOC-1: حجز الطبيب يسجّل 60 دقيقة:** خانة الطبيب ساعة كاملة (الواجهة تحجز 21:00–22:00) لكن الـ seed كتب `slotMinutes: 30` فكان الحجز يخزّن `durationMinutes: 30` و`endTime` = البداية + 30. الـ seed الآن 60 وملء إقلاعي يصحّح الصفوف الحية ذات 30 إلى 60. حسابات المدة نفسها لم تتغيّر (طبيب = `slotMinutes`).
+
+**4 — D-01: تجميع الاشتراكات + سقف المسبح:** لوحة المالك كانت تستدعي `GET /subscriptions/vendor/:id` مرة لكل تاجر متوازيًا (42)؛ مسبح pg كان 20 بينما سقف وضع الجلسة في Supavisor (المجاني) 15 عميلًا — فتُرفض الاتصالات 16–20 وتعيد 500 (مقاس حيًا: 20 متوازية ← 15×200 + 5×500). الإصلاحان: (أ) نقطة مجمّعة جديدة `GET /subscriptions/batch?vendorIds=id1,id2` (حتى 100) بنفس شكل العرض المفرد — تستبدل الحلقة كلها بمكالمة واحدة على اتصال واحد؛ (ب) `max` للمسبح 20 ← 10 (أقل من سقف 15 بأمان). و`GET /vendors?withSubs=1` يحمل الملخصات نفسها أصلًا. وملاحظة: `GET /subscriptions/vendor/:vendorId` كان بلا `PermissionsGuard` (أي مستخدم موثَّق يقرأ حالة أي تاجر) — أُضيف الحارس.
+
+**5 — D-02: `GET /deliveries/pool` كان 403 للمالك دائمًا:** كان يشترط سجل مندوب معتمد، والمالك ليس مندوبًا. الآن المالك يرى المجمّع المعلق كاملًا؛ مسار المندوب كما هو.
+
+**6 — سباق الإيميل المكرر:** تسجيلان متوازيان بنفس الإيميل كانا ينجحان معًا (201+201) لغياب قيد فريد على `users.email` — فحص-ثم-إدخال لا يوقف سباقًا. الآن فهرس فريد على `email` + التقاط 23505 ← 400 `Email already registered` (ونفس النمط لـ `register` بالهاتف). وملء إقلاعي (قبل تشغيل الـ ORM) يصفّر إيميلات الصفوف المكررة القديمة حتى لا يفشل إنشاء الفهرس عند النشر.
+
+**7 — D-08: الحسابات المعلّقة في `GET /admin/users`:** النقطة لم تكن تستبعدها أصلًا (مثبَت حيًا)، لكن اللوحة لم تكن تميّزها. الآن كل صف يحمل `activationStatus: pending|active` (`pending` = له إيميل ولم يكمل التفعيل)، مع مرشحي `?status=` و`?pending=true|false` — والافتراضي: الكل، المعلّقون مشمولون، فيُحذف المعلّق من اللوحة عبر `DELETE /admin/users/:id` الموجود.
+
+**8 — W20-B3: بيانات دفع التاجر في ردود `/vendors`:** القائمة كانت تجرّد `paymentDetails` فتقرأ `vendorDirectMethods()` في الواجهة `{}` وتُغلق بوابة الدفع المسبق. الآن `GET /vendors` و`GET /vendors/:id` يعيدان `paymentDetails` المخزّنة + `paymentMethods`؛ وتاجر بلا أي تفاصيل وله هاتف مصري صحيح يحصل على `{wallets:{vodafone: <هاتفه>}}` (اشتقاق الـ seed نفسه — عند الإنشاء وفي ملء إقلاعي؛ لا يُخترع رقم، وبلا هاتف تبقى التفاصيل فارغة). طلبات الصيدلية تصل أصلًا عبر `POST /orders` الموجود `{vendorId, items:[{productId, quantity}], addressId?, deliveryType?, paymentMethod, place?, notes?}` → يرجع الطلب برقم مولَّد من الخادم `DN-…` (لا `RX-NaN` — الرقم من الخادم لا من الواجهة) و`vendorPaymentDetail` لطريقة واحدة فقط. ولا مسار `GET /deliveries` إطلاقًا (404 `Cannot GET /deliveries` — على الواجهة إزالة الاستدعاء؛ البديل للمالك/التاجر `GET /deliveries/vendor`).
+
+**9 — حذف طلبات وباحثي الوظائف + سلسلة حذف الحساب:** `DELETE /jobs/applications/:id` (المتقدم يسحب / المالك يحذف) و`DELETE /jobs/seekers/:id` (الباحث / المالك) و`GET /jobs/applications` (المالك: الكل؛ التاجر: طلبات وظائف أنشطته) — لم تكن موجودة (404) فبقيت صفوف يتيمة بلا إزالة؛ و`DELETE /admin/users/:id` يحذف الآن `JobApplication` + `SeekerProfile` مع الحساب. و`DELETE /addresses/:id` يقبله الآن المالك أيضًا (كان صاحب العنوان فقط).
+
+**10 — D-06 (W20-M4) — معلَّق (لم يُنفَّذ في هذه الجولة):** إزالة كود التفعيل من رد `POST /auth/register-email` ستكسر التسجيل كاملًا — لا مزود إيميل بعد، والعرض على الشاشة هو مسار التفعيل الوحيد. يبقى `code` في الرد حتى يتوفر إرسال إيميل حقيقي (قرار لأحمد لاحقًا). الخطر المتبقي: أي شخص يسجّل أي إيميل ويفعّله دون الوصول إلى صندوقه.
+
+**11 — تحقق (محلي، قاعدة بيانات جديدة):** `npm run build` ناجح؛ و`test-e2e.py` **614/614** على قاعدة بيانات محلية جديدة (2026-11-29 — كل فحوصات الجولة العاشرة خضراء: race الإيميل 201+400، حجز الطبيب 60 دقيقة، /mine 200، الباحث 201 مع area/note، المعلّق ظاهر وقابل للحذف، حذف الطلب/الباحث للمتقدم والمالك، /deliveries/pool للمالك 200، /subscriptions/batch يطابق العرض المفرد، طلب الصيدلية `DN-…` مع `vendorPaymentDetail`، حذف العنوان للمالك)؛ واختبار الدخان Jest **5/5**. ملاحظة: تشغيل الـ E2E مرتين على نفس قاعدة البيانات كان يفشل 4 فحوصات قبل تصحيح فرع التاجر (البند 1) لأن عميل الـ seed يترقّى إلى تاجر؛ بعد التصحيح تُعاد القوائم صحيحة.
