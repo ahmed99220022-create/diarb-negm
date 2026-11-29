@@ -11,6 +11,12 @@ import { JobsService } from './jobs/jobs.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
 
+// App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
+// schedule and every «today» in the app are Cairo dates). Must run
+// before any Date is built: Node honours a runtime TZ change, and all
+// local getters (dayStr, monthOf, dayStart/dayEnd) then read Cairo.
+process.env.TZ = 'Africa/Cairo';
+
 /** Fix round 10 (duplicate-email race) — MUST run BEFORE
  *  NestFactory.create: TypeORM synchronize creates the UNIQUE index
  *  on users.email at DataSource init, and that creation FAILS (and

@@ -5,12 +5,22 @@ vendor payment confirmation, courier pool accept->deliver, booking
 conflict (409), Fawry-not-active (400), and RBAC 403 denials per role.
 Prints PASS/FAIL per check; exit code 0 only if all pass."""
 import json, sys, urllib.request, urllib.error, urllib.parse, datetime, random, time, os
+from zoneinfo import ZoneInfo as _ZoneInfo
+_CAIRO_TZ = _ZoneInfo('Africa/Cairo')
+def _cairo_today():
+    """Today in Africa/Cairo — the app's timezone (the server pins
+    TZ=Africa/Cairo in main.ts). _cairo_today() is the VM's
+    local date (+03), which differs from Cairo (+02) for one hour a
+    night and from UTC dates for three hours a night; every «today»
+    in this suite must be the Cairo date the server uses, or the
+    F2/R18/D-ADS/B6 date checks fail 00:00–03:00 local."""
+    return datetime.datetime.now(_CAIRO_TZ).date()
 # Idempotency (2026-11-27, W4): this suite must be re-runnable against the same DB.
 # Booking dates are computed per run (fixed dates collided with the prior run's
 # bookings -> 409); per-run email/phone keep register/with-user unique.
 _OFF = random.randint(30, 90)  # random per run: same-day re-runs must not collide either
-FIELD_DATE = (datetime.date.today() + datetime.timedelta(days=_OFF)).isoformat()
-DOC_DATE = (datetime.date.today() + datetime.timedelta(days=_OFF + 1)).isoformat()
+FIELD_DATE = (_cairo_today() + datetime.timedelta(days=_OFF)).isoformat()
+DOC_DATE = (_cairo_today() + datetime.timedelta(days=_OFF + 1)).isoformat()
 MAIL = f"mailtest{int(time.time())}@example.com"
 EMP_PHONE = "0100000" + str(random.randint(1000, 9999))
 IDEM = f"idem-{int(time.time())}"
@@ -582,8 +592,8 @@ check("D-ADS owner approves free ad", s in (200, 201) and b.get("status") == "ap
 s, active = call("GET", "/ads/active")
 check("D-ADS approved FREE ad served publicly", s == 200 and any(a["id"] == free_id and a.get("isFree") is True for a in active), f"active={len(active)}")
 import datetime as _dt
-_today = _dt.date.today().isoformat()
-_next = (_dt.date.today() + _dt.timedelta(days=7)).isoformat()
+_today = _cairo_today().isoformat()
+_next = (_cairo_today() + _dt.timedelta(days=7)).isoformat()
 s, dated_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مجاني بتواريخ — اختبار", "price": 0, "startsAt": _today, "endsAt": _next})
 check("D-ADS dated free ad created", s in (200, 201) and dated_ad.get("status") == "pending", dated_ad)
 s, b = call("POST", f"/ads/{dated_ad['id']}/review", admin, {"status": "approved"})
@@ -790,7 +800,7 @@ s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
 mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
 check("R18 lifetime commission total == 100", mine and abs(mine[0]["totalCommissionLifetime"] - 100) < 0.01, mine[0] if mine else subs)
 check("R18 totals row is consistent", s == 200 and subs["totals"]["count"] == len(subs["subscribers"]) and subs["totals"]["totalPaidLifetime"] >= amt, subs.get("totals"))
-today = datetime.date.today().isoformat()
+today = _cairo_today().isoformat()
 s, subs = call("GET", f"/subscriptions/admin/subscribers?from={today}&to={today}", admin)
 check("R18 date-range totals include today's payment", s == 200 and subs["totals"]["totalPaidInRange"] >= amt, subs.get("totals"))
 s, subs = call("GET", "/subscriptions/admin/subscribers?q=zzz-no-such-name", admin)
@@ -809,7 +819,7 @@ check("R11 deleted ad is gone", s == 404, b)
 # ===== FIX BATCH ROUND 3 — 2026-11-28 (F1 price source, F2 subscribers truth,
 # F3 notification scoping, F6 owner deletes, F7 cancel latency, F12 tickets,
 # F16 courier affiliation, F17 live location) =====
-FIELD_DATE2 = (datetime.date.today() + datetime.timedelta(days=_OFF + 2)).isoformat()
+FIELD_DATE2 = (_cairo_today() + datetime.timedelta(days=_OFF + 2)).isoformat()
 
 # F1 — ONE price source: the booking charge comes from the resource's
 # day/night rates by slot start hour; client-supplied prices are ignored.
@@ -1011,7 +1021,7 @@ def psql(q):
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
     return r.stdout.strip()
 
-_G4_TODAY = datetime.date.today()
+_G4_TODAY = _cairo_today()
 _G4_CUR = _G4_TODAY.replace(day=1)
 def _g4_prev(d):
     return (d.replace(day=1) - datetime.timedelta(days=1)).replace(day=1)
@@ -1604,7 +1614,7 @@ check("I8 batched subscribers row agrees with the single-vendor view (owed/stand
       and float(_row.get("totalPaidLifetime") or 0) == float(_single.get("totalPaidLifetime") or 0), (_row, _single))
 
 # ================= FIX ROUND 7 (N5/N7/N8/N2/N1) =================
-_R7_DATE = (datetime.date.today() + datetime.timedelta(days=_OFF + 7)).isoformat()
+_R7_DATE = (_cairo_today() + datetime.timedelta(days=_OFF + 7)).isoformat()
 
 # --- N5: join-approval amountMonthly WINS over the category-tier planId ---
 # The frontend approval form always sends BOTH (the typed amount + the
@@ -1753,8 +1763,8 @@ for _uid in (_r6_uid, _r6tk_uid, _r7_uid, _r7c_uid):
 # --- ROUND 8: jobs board, drugs search, ratings honesty, hall deposit,
 # --- doctor fees/hours, ported products, bookings productId, mark-paid +
 # --- /payments/mine, D5 regressions ---
-_R8D1 = (datetime.date.today() + datetime.timedelta(days=_OFF + 10)).isoformat()
-_R8D2 = (datetime.date.today() + datetime.timedelta(days=_OFF + 11)).isoformat()
+_R8D1 = (_cairo_today() + datetime.timedelta(days=_OFF + 10)).isoformat()
+_R8D2 = (_cairo_today() + datetime.timedelta(days=_OFF + 11)).isoformat()
 s, _vl8 = call("GET", "/vendors")
 _v8 = lambda frag: next((v for v in _vl8 if frag in v["nameAr"]), None)
 _shp2 = _v8("العطور الملكية"); _shp1 = _v8("مول ديرب")
@@ -1990,7 +2000,7 @@ check("R8 /payments/mine is scoped to the caller (vendor has no paid rows here)"
       s == 200 and isinstance(_pay8v, list) and all(p.get("code") != _bk8p.get("bookingNumber") for p in _pay8v), _pay8v)
 
 # --- R8 service bookings: POST /bookings/service (priced product, no resource) ---
-_R8D3 = (datetime.date.today() + datetime.timedelta(days=_OFF + 12)).isoformat()
+_R8D3 = (_cairo_today() + datetime.timedelta(days=_OFF + 12)).isoformat()
 _svc_prod = next((p for p in _prods(_hsv1) if p.get("nameAr") == "محمود السباك"), None)
 s, _svc1 = call("POST", "/bookings/service", r8_token, {
     "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
@@ -2726,17 +2736,17 @@ def _next_wd(from_date, wd):  # wd: Monday=0 .. Sunday=6
     while d.weekday() != wd:
         d += datetime.timedelta(days=1)
     return d
-_R14_BASE = datetime.date.today() + datetime.timedelta(days=30)
+_R14_BASE = _cairo_today() + datetime.timedelta(days=30)
 _R14_THU = _next_wd(_R14_BASE, 3)   # Thursday (premium day)
 _R14_WED = _next_wd(_R14_BASE, 2)   # Wednesday (plain day)
 _R14_FRI = _next_wd(_R14_BASE, 4)   # Friday (viewing day)
-_dec1 = datetime.date(datetime.date.today().year, 12, 1) if datetime.date.today().month < 12 else datetime.date(datetime.date.today().year + 1, 12, 1)
+_dec1 = datetime.date(_cairo_today().year, 12, 1) if _cairo_today().month < 12 else datetime.date(_cairo_today().year + 1, 12, 1)
 _R14_WINTER_THU = _next_wd(_dec1, 3)   # winter Thursday
 _R14_WINTER_WED = _next_wd(_dec1, 2)   # winter Wednesday
-_R14_SUMMER_WED = _next_wd(datetime.date(datetime.date.today().year + 1, 6, 1), 2)  # summer Wednesday
+_R14_SUMMER_WED = _next_wd(datetime.date(_cairo_today().year + 1, 6, 1), 2)  # summer Wednesday
 # Genuine autumn Wednesday: first Wednesday on/after Sep 1 next year
 # (today+30d lands in December = winter, NOT autumn).
-_R14_AUTUMN_WED = _next_wd(datetime.date(datetime.date.today().year + 1, 9, 1), 2)
+_R14_AUTUMN_WED = _next_wd(datetime.date(_cairo_today().year + 1, 9, 1), 2)
 _hall_vendor = next((v for v in vendors if "ليالينا" in v["nameAr"]), None)
 s, _hall_res = call("GET", "/resources?type=hall")
 _hall = _hall_res[0] if s == 200 and _hall_res else None
@@ -2889,7 +2899,7 @@ if _hall and _hall_vendor:
         check("R14 pre-merge ad record still reachable (no data loss)",
               s == 200 and _old.get("id") == ad_id, _old)
 # --- ROUND 14 B6: ADMIN BACKEND (notes 39-49) ---
-_b6_today = datetime.date.today().isoformat()
+_b6_today = _cairo_today().isoformat()
 
 # B6-1 ticket detail + notification carry the sender's name + subject
 _b6_tok, _b6_uid, _b6_mail = _mk_email_user("b6ticket", "عميل تذكرة B6")
@@ -3066,7 +3076,7 @@ for _bid in (_bk8.get("id"), _bk8p.get("id"), _svc1.get("id"), _svc2.get("id")):
 import datetime as _dt
 def _js_weekday(d):
     return (d.weekday() + 1) % 7  # JS getUTCDay: 0 = Sunday
-_R14_BASE = _dt.date.today() + _dt.timedelta(days=_OFF + 3)
+_R14_BASE = _cairo_today() + _dt.timedelta(days=_OFF + 3)
 _R14_FRI = _R14_BASE
 while _js_weekday(_R14_FRI) != 5:  # first Friday on/after base
     _R14_FRI += _dt.timedelta(days=1)

@@ -89,3 +89,33 @@ export function err(message: string, statusCode = 400) {
   e.statusCode = statusCode;
   return e;
 }
+
+/** App calendar dates — Africa/Cairo (pinned in main.ts). All «today» /
+ *  day-string derivations MUST go through dayStr() (local getters),
+ *  NEVER toISOString() (UTC): a record created at 01:30 Cairo is
+ *  22:30 UTC the day before, so UTC dates read as «yesterday» for
+ *  three hours every night and every from/to + startsAt + ad-window
+ *  check against «today» breaks. (Fix round 14 merge, 2026-11-30:
+ *  F2/R18/D-ADS/B6-vendor-search all failed 00:00–03:00 local.) */
+export function dayStr(d: Date | string | null | undefined): string | null {
+  if (d == null) return null;
+  if (typeof d === 'string') {
+    if (d.length > 10 && d.includes('T')) return dayStr(new Date(d));
+    return d.slice(0, 10);
+  }
+  if (d instanceof Date) {
+    if (isNaN(d.getTime())) return null;
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+  return String(d).slice(0, 10);
+}
+/** Start / end instants of a YYYY-MM-DD calendar day in the app TZ. */
+export function dayStart(s: string): Date {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+export function dayEnd(s: string): Date {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d, 23, 59, 59, 999);
+}

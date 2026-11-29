@@ -23,7 +23,7 @@ import {
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import type { PaymentDetails } from '../entities';
-import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -413,7 +413,7 @@ export class CatalogService {
     }
     if (from || to) {
       out = out.filter((v) => {
-        const day = new Date(v.createdAt).toISOString().slice(0, 10);
+        const day = dayStr(new Date(v.createdAt));
         if (from && day < from) return false;
         if (to && day > to) return false;
         return true;
@@ -721,15 +721,15 @@ export class CatalogService {
         existing.planId = plan.id;
         existing.status = 'active';
         existing.graceUntil = null;
-        if (existing.endsAt < now.toISOString().slice(0, 10)) {
-          existing.endsAt = ends.toISOString().slice(0, 10);
+        if (existing.endsAt < dayStr(now)!) {
+          existing.endsAt = dayStr(ends)!;
         }
         sub = await this.subs.save(existing);
       } else {
         sub = await this.subs.save(this.subs.create({
           vendorId: v.id, planId: plan.id,
-          startsAt: now.toISOString().slice(0, 10),
-          endsAt: ends.toISOString().slice(0, 10),
+          startsAt: dayStr(now),
+          endsAt: dayStr(ends),
           status: 'active',
         }));
       }

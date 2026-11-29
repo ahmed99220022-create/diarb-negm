@@ -24,7 +24,7 @@ import {
   AppConfig, ViewingRequest, DeliveryFee, AD_TYPES,
 } from '../entities';
 import type { BadgeStatus, TicketStatus, TicketPriority } from '../entities';
-import { JwtAuthGuard, CurrentUser } from '../common';
+import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 
@@ -799,12 +799,8 @@ export class OpsService {
    *  dates set. Dates are normalised to 'YYYY-MM-DD' strings before
    *  comparing. */
   async activeAds(sectionId?: string, zone?: string, type?: string, area?: string) {
-    const today = new Date().toISOString().slice(0, 10);
-    const toDay = (v: unknown): string | null => {
-      if (v == null) return null;
-      if (v instanceof Date) return v.toISOString().slice(0, 10);
-      return String(v).slice(0, 10);
-    };
+    const today = dayStr(new Date())!;
+    const toDay = (v: unknown): string | null => dayStr(v as Date | string | null);
     const all = await this.ads.find({ where: { status: 'approved' } });
     return all.filter((a) => {
       const start = toDay(a.startsAt);

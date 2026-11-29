@@ -15,7 +15,7 @@ import {
   Notification, Vendor, Category,
   AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
 } from '../entities';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
+import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
@@ -556,14 +556,14 @@ export class PeopleService {
     if (!tier || tier <= 0) return { created: false, reason: 'tier 0 (no subscription)' };
     const plan = await this.tierPlanFor(slug!, tier);
     const start = new Date(v.createdAt);
-    const startsAt = start.toISOString().slice(0, 10);
+    const startsAt = dayStr(start)!;
     const ends = new Date(start); ends.setMonth(ends.getMonth() + 1);
     const today = new Date();
     let guard = 0;
     while (ends < today && guard++ < 120) ends.setMonth(ends.getMonth() + 1);
     await this.subs.save(this.subs.create({
       vendorId, planId: plan.id,
-      startsAt, endsAt: ends.toISOString().slice(0, 10),
+      startsAt, endsAt: dayStr(ends),
       status: 'active',
     }));
     return { created: true, vendorId, planId: plan.id, amountMonthly: tier, startsAt };
@@ -598,13 +598,13 @@ export class PeopleService {
       if (!tier || tier <= 0) continue;
       const plan = await this.tierPlanFor(slug!, tier, plans);
       const start = new Date(v.createdAt);
-      const startsAt = start.toISOString().slice(0, 10);
+      const startsAt = dayStr(start)!;
       const ends = new Date(start); ends.setMonth(ends.getMonth() + 1);
       let guard = 0;
       while (ends < today && guard++ < 120) ends.setMonth(ends.getMonth() + 1);
       await this.subs.save(this.subs.create({
         vendorId: v.id, planId: plan.id,
-        startsAt, endsAt: ends.toISOString().slice(0, 10),
+        startsAt, endsAt: dayStr(ends),
         status: 'active',
       }));
       created++;
@@ -817,8 +817,8 @@ export class PeopleService {
   }
   private monthBounds(d: Date) {
     const y = d.getFullYear(), m = d.getMonth();
-    const first = new Date(y, m, 1).toISOString().slice(0, 10);
-    const last = new Date(y, m + 1, 0).toISOString().slice(0, 10);
+    const first = dayStr(new Date(y, m, 1));
+    const last = dayStr(new Date(y, m + 1, 0));
     return { first, last };
   }
   /** Write one ledger row. Amounts are never invented: callers pass the
@@ -859,7 +859,7 @@ export class PeopleService {
   async backfillSubscriptionPayments() {
     const seen = new Set<string>();
     const key = (vendorId: string, kind: string, d: Date) =>
-      vendorId + '|' + kind + '|' + d.toISOString().slice(0, 10);
+      vendorId + '|' + kind + '|' + dayStr(d);
     for (const p of await this.payments.find()) seen.add(key(p.vendorId, p.kind, new Date(p.paidAt)));
     let inserted = 0;
     const entries = await this.audit.find({
@@ -1044,7 +1044,7 @@ export class PeopleService {
     let firstMonth: string | null = null;
     if (subs.length && subs[0].startsAt) {
       const s0: any = subs[0].startsAt;
-      firstMonth = (s0 instanceof Date ? s0.toISOString() : String(s0)).slice(0, 7);
+      firstMonth = dayStr(s0)?.slice(0, 7) ?? null;
     }
     if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth)) firstMonth = paidMonths[0];
     // Months in [firstMonth .. current] with no subscription payment.
@@ -1090,11 +1090,7 @@ export class PeopleService {
     // Previously startsAt came from the LATEST subscription row, and
     // reactivateVendor reset it to "today" whenever a period ended —
     // so the live tab showed «—»/a fresh date instead of the real start.
-    const toDayStr = (d: unknown): string | null => {
-      if (d == null) return null;
-      if (d instanceof Date) return d.toISOString().slice(0, 10);
-      return String(d).slice(0, 10);
-    };
+    const toDayStr = (d: unknown): string | null => dayStr(d as Date | string | null);
     let startsAt: string | null = subs.length ? toDayStr(subs[0].startsAt) : null;
     if (!startsAt && subPayments.length) startsAt = toDayStr(subPayments[0].paidAt);
     if (!startsAt && subs.length) startsAt = toDayStr(subs[0].createdAt);
@@ -1172,8 +1168,8 @@ export class PeopleService {
     // Round 8c — lazy user-names heal (boot runs it too): owner names
     // render in this tab, so no «تجريبي» may survive in a fullName.
     await this.cleanTrialUserNames();
-    const from = opts.from && !isNaN(Date.parse(opts.from)) ? new Date(opts.from + 'T00:00:00.000Z') : null;
-    const to = opts.to && !isNaN(Date.parse(opts.to)) ? new Date(opts.to + 'T23:59:59.999Z') : null;
+    const from = opts.from && !isNaN(Date.parse(opts.from)) ? dayStart(opts.from) : null;
+    const to = opts.to && !isNaN(Date.parse(opts.to)) ? dayEnd(opts.to) : null;
     const q = (opts.q || '').trim().toLowerCase();
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     // Fix round 6, I8 — ONE batched summary load for the whole list
@@ -1354,7 +1350,7 @@ export class PeopleService {
   }
 
   async listDue(days = 7) {
-    const until = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+    const until = dayStr(new Date(Date.now() + days * 86400000));
     return this.subs.createQueryBuilder('s')
       .where('s.endsAt <= :until', { until })
       .andWhere('s.status IN (:...st)', { st: ['active', 'grace'] })
@@ -1378,15 +1374,15 @@ export class PeopleService {
       existing.planId = planId;
       existing.status = 'active';
       existing.graceUntil = null;
-      if (existing.endsAt < now.toISOString().slice(0, 10)) {
-        existing.endsAt = ends.toISOString().slice(0, 10);
+      if (existing.endsAt < dayStr(now)!) {
+        existing.endsAt = dayStr(ends)!;
       }
       return this.subs.save(existing);
     }
     return this.subs.save(this.subs.create({
       vendorId, planId,
-      startsAt: now.toISOString().slice(0, 10),
-      endsAt: ends.toISOString().slice(0, 10),
+      startsAt: dayStr(now),
+      endsAt: dayStr(ends),
       status: 'active',
     }));
   }
@@ -1476,7 +1472,7 @@ export class PeopleService {
     }
     let s = await this.vendorSubscription(vendorId);
     if (s) {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = dayStr(new Date())!;
       if (s.status === 'suspended' || s.status === 'past_due' || s.status === 'grace') {
         s.status = 'active';
       }
@@ -1487,7 +1483,7 @@ export class PeopleService {
         // F2 — startsAt is the FIRST subscription date and is NEVER
         // moved by a reactivation (the old code set startsAt = today
         // here, erasing the vendor's real start date).
-        s.endsAt = ends.toISOString().slice(0, 10);
+        s.endsAt = dayStr(ends)!;
       }
       await this.subs.save(s);
     }
@@ -1512,7 +1508,7 @@ export class PeopleService {
     if (!s) throw new NotFoundException('Subscription not found');
     const base = s.graceUntil ? new Date(s.graceUntil) : new Date(s.endsAt);
     base.setDate(base.getDate() + days);
-    s.graceUntil = base.toISOString().slice(0, 10);
+    s.graceUntil = dayStr(base);
     s.status = 'grace';
     await this.subs.save(s);
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
