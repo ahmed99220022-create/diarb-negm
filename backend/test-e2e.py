@@ -928,7 +928,7 @@ check("F6 owner hard-deletes the user", s == 200 and b.get("deleted") is True, b
 s, b = call("POST", "/auth/login-email", body={"email": DEL_MAIL, "password": "secret123"})
 check("F6 deleted user can no longer log in", s == 401, f"got {s}")
 s, b = call("DELETE", f"/admin/users/{admin_id}", admin)
-check("F6 owner account itself cannot be deleted (400)", s == 400, f"got {s}: {str(b)[:120]}")
+check("F6 owner account itself cannot be deleted (403)", s == 403, f"got {s}: {str(b)[:120]}")
 # user delete cascades to a business he owns
 DEL_MAIL2 = f"delbiz{int(time.time())}@example.com"
 s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نشاط حذف", "email": DEL_MAIL2, "password": "secret123"})
@@ -2888,6 +2888,171 @@ if _hall and _hall_vendor:
         s, _old = call("GET", f"/ads/{ad_id}", admin)
         check("R14 pre-merge ad record still reachable (no data loss)",
               s == 200 and _old.get("id") == ad_id, _old)
+# --- ROUND 14 B6: ADMIN BACKEND (notes 39-49) ---
+_b6_today = datetime.date.today().isoformat()
+
+# B6-1 ticket detail + notification carry the sender's name + subject
+_b6_tok, _b6_uid, _b6_mail = _mk_email_user("b6ticket", "عميل تذكرة B6")
+s, _b6tk = call("POST", "/tickets", _b6_tok, {"type": "other", "subject": "تذكرة اختبار B6 — استفسار"})
+check("B6 ticket created", s in (200, 201) and _b6tk.get("id"), _b6tk)
+_b6_tid = _b6tk.get("id")
+s, _b6td = call("GET", f"/tickets/{_b6_tid}", admin)
+check("B6 ticket detail opens with sender name + subject (not an empty page)",
+      s == 200 and _b6td.get("senderName") == "عميل تذكرة B6" and _b6td.get("subject") == "تذكرة اختبار B6 — استفسار" and isinstance(_b6td.get("replies"), list), _b6td)
+s, _b6notes = call("GET", "/notifications", admin)
+_b6tn = next((n for n in _b6notes if (n.get("data") or {}).get("ticketId") == _b6_tid), None) if s == 200 else None
+check("B6 ticket notification carries sender name + subject",
+      _b6tn is not None and (_b6tn.get("data") or {}).get("senderName") == "عميل تذكرة B6" and "عميل تذكرة B6" in (_b6tn.get("bodyAr") or "") and (_b6tn.get("data") or {}).get("subject") == "تذكرة اختبار B6 — استفسار", _b6tn)
+
+# B6-2 approval persistence + vendor-not-found (notes 39, 40)
+_b6_bad_uuid = "00000000-0000-0000-0000-000000000000"
+s, _b6ap = call("POST", f"/vendors/{_b6_bad_uuid}/approve", admin, {})
+check("B6 approving a non-existent vendor is 404 (not a bare error)", s == 404 and "not found" in str(_b6ap.get("message", "")).lower(), _b6ap)
+s, _b6jv = call("POST", "/vendors", _b6_tok, {"nameAr": "نشاط اختبار B6", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("B6 join-request vendor created", s in (200, 201) and _b6jv.get("id"), _b6jv)
+_b6_vid = _b6jv.get("id")
+s, _b6jr = call("GET", "/join-requests", admin)
+_b6_jr_row = next((r for r in (_b6jr.get("requests") or []) if r.get("id") == _b6_vid), None) if s == 200 else None
+check("B6 join-requests row carries explicit vendorId", _b6_jr_row is not None and _b6_jr_row.get("vendorId") == _b6_vid, _b6_jr_row)
+s, _b6ap2 = call("POST", f"/vendors/{_b6_vid}/approve", admin, {"ownerId": _b6_uid})
+check("B6 vendor approval succeeds", s in (200, 201) and (_b6ap2.get("vendor") or {}).get("status") == "approved", _b6ap2)
+s, _b6ap3 = call("GET", f"/vendors/{_b6_vid}")
+check("B6 approval PERSISTS on reload (still approved)", s == 200 and _b6ap3.get("status") == "approved", _b6ap3)
+s, _b6ap4 = call("POST", f"/vendors/{_b6_vid}/approve", admin, {"ownerId": _b6_uid})
+check("B6 approving an already-approved vendor is 409", s == 409, _b6ap4)
+# B6-8 audit log rows carry the resource name (note 49) — checked here,
+# right after the approval, because the audit list keeps only the newest 200 rows
+s, _b6audit2 = call("GET", "/admin/audit-log", admin)
+_b6_vappr = next((a for a in (_b6audit2 if isinstance(_b6audit2, list) else []) if a.get("action") == "vendor.approved" and a.get("resourceId") == _b6_vid), None)
+check("B6 vendor approval audit row carries the vendor name", _b6_vappr is not None and _b6_vappr.get("resourceName") == "نشاط اختبار B6", _b6_vappr)
+# courier join-request row carries explicit courierId
+s, _b6cj = call("POST", "/couriers/join-request", _b6_tok, {"detail": "معايا موتوسيكل — B6", "gpsAcknowledged": True})
+_b6_cid = _b6cj.get("id") if s in (200, 201) else None
+s, _b6jr2 = call("GET", "/join-requests", admin)
+_b6_cj_row = next((r for r in (_b6jr2.get("requests") or []) if r.get("id") == _b6_cid), None) if s == 200 and _b6_cid else None
+check("B6 join-requests courier row carries explicit courierId", _b6_cj_row is not None and _b6_cj_row.get("courierId") == _b6_cid, _b6_cj_row)
+
+# B6-3 subscription plan edit (note 40)
+s, _b6plans = call("GET", "/subscriptions/plans", admin)
+_b6_plan = _b6plans[0]
+_b6_orig_price = float(_b6_plan["priceMonthly"])
+_b6_new_price = _b6_orig_price + 111
+s, _b6pe = call("PATCH", f"/subscriptions/plans/{_b6_plan['id']}", admin, {"priceMonthly": _b6_new_price})
+check("B6 plan price edited", s == 200 and float(_b6pe.get("priceMonthly")) == _b6_new_price, _b6pe)
+s, _b6plans2 = call("GET", "/subscriptions/plans", admin)
+_b6_plan2 = next((p for p in _b6plans2 if p["id"] == _b6_plan["id"]), None)
+check("B6 edited plan price persists on reload", _b6_plan2 is not None and float(_b6_plan2["priceMonthly"]) == _b6_new_price, _b6_plan2)
+s, _b6subs = call("GET", "/subscriptions/admin/subscribers", admin)
+_b6_rest_row = next((x for x in (_b6subs.get("subscribers") or []) if x["vendorId"] == rest["id"]), None)
+check("B6 existing subscription re-prices from the edited plan", _b6_rest_row is not None and abs(float(_b6_rest_row.get("amountMonthly")) - _b6_new_price) < 0.01, _b6_rest_row)
+s, _b6audit = call("GET", "/admin/audit-log", admin)
+_b6_audit_row = next((a for a in (_b6audit if isinstance(_b6audit, list) else []) if a.get("action") == "plan.price_updated" and a.get("resourceId") == _b6_plan["id"]), None)
+check("B6 plan edit is audit-logged with the plan name", _b6_audit_row is not None and _b6_audit_row.get("resourceName") == _b6_plan["nameAr"], _b6_audit_row)
+expect403("B6 customer cannot edit a plan", "PATCH", f"/subscriptions/plans/{_b6_plan['id']}", customer, {"priceMonthly": 1})
+s, _b6bad = call("PATCH", f"/subscriptions/plans/{_b6_plan['id']}", admin, {"priceMonthly": -5})
+check("B6 negative plan price rejected (400)", s == 400, _b6bad)
+s, _b6nf = call("PATCH", f"/subscriptions/plans/{_b6_bad_uuid}", admin, {"priceMonthly": 5})
+check("B6 unknown plan edit is 404", s == 404, _b6nf)
+# restore the original price so later runs / live checks see the seeded value
+s, _b6restore = call("PATCH", f"/subscriptions/plans/{_b6_plan['id']}", admin, {"priceMonthly": _b6_orig_price})
+check("B6 plan price restored", s == 200 and float(_b6restore.get("priceMonthly")) == _b6_orig_price, _b6restore)
+
+# B6-4 reports filters (notes 41 + 46) + two-activity merchant
+s, _b6rep = call("GET", "/admin/reports/bookings-counts", admin)
+check("B6 reports carry filtered rows + totals", s == 200 and isinstance(_b6rep.get("rows"), list) and isinstance(_b6rep.get("totals"), dict) and _b6rep["totals"].get("bookings") == _b6rep.get("total"), _b6rep.get("totals"))
+s, _b6rep_cat = call("GET", f"/admin/reports/bookings-counts?category={cats[1]['id']}", admin)
+check("B6 reports category filter returns only that category", s == 200 and all(r["category"] == cats[1]["id"] for r in (_b6rep_cat.get("rows") or [])), _b6rep_cat.get("rows"))
+s, _b6rep_v = call("GET", f"/admin/reports/bookings-counts?vendorId={rest['id']}", admin)
+check("B6 reports vendor filter returns only that vendor", s == 200 and len(_b6rep_v.get("rows") or []) >= 1 and all(r["vendorId"] == rest["id"] for r in (_b6rep_v.get("rows") or [])), _b6rep_v.get("rows"))
+s, _b6rep_fut = call("GET", "/admin/reports/bookings-counts?from=2100-01-01&to=2100-12-31", admin)
+check("B6 reports future date range returns empty rows + zero totals", s == 200 and _b6rep_fut.get("rows") == [] and _b6rep_fut["totals"] == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0}, _b6rep_fut)
+s, _b6rep_all = call("GET", "/admin/reports/bookings-counts?from=2000-01-01&to=2100-12-31", admin)
+check("B6 reports wide date range includes everything", s == 200 and _b6rep_all["totals"].get("bookings") == _b6rep_all.get("total"), _b6rep_all.get("totals"))
+_b6_2a_tok, _b6_2a_uid, _b6_2a_mail = _mk_email_user("b6twoact", "تاجر نشاطين B6")
+s, _b6v1 = call("POST", "/vendors/owner", admin, {"nameAr": "نشاط B6 الأول", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _b6_2a_uid, "amountMonthly": 300})
+check("B6 first activity of two-activity merchant created", s in (200, 201) and _b6v1.get("id"), _b6v1)
+s, _b6v2 = call("POST", "/vendors/owner", admin, {"nameAr": "نشاط B6 الثاني", "categoryId": cats[2]["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _b6_2a_uid, "amountMonthly": 400})
+check("B6 second activity of two-activity merchant created", s in (200, 201) and _b6v2.get("id"), _b6v2)
+s, _b6rep_2a = call("GET", f"/admin/reports/bookings-counts?ownerId={_b6_2a_uid}", admin)
+_b6_rows_2a = _b6rep_2a.get("rows") or []
+check("B6 two-activity merchant appears as two rows (one per activity, same owner)",
+      s == 200 and len(_b6_rows_2a) == 2 and len({_b6r["ownerName"] for _b6r in _b6_rows_2a}) == 1 and len({_b6r["categoryName"] for _b6r in _b6_rows_2a}) == 2, _b6_rows_2a)
+s, _b6rep_2a2 = call("GET", f"/admin/reports/bookings-counts?vendorId={_b6_2a_uid}", admin)
+check("B6 vendorId filter also accepts the merchant's user id (both activities)", s == 200 and len(_b6rep_2a2.get("rows") or []) == 2, _b6rep_2a2.get("rows"))
+
+# B6-5 employee persistence + search (notes 44 + 47)
+_b6_emp_phone = "0100000" + str(random.randint(1000, 9999))
+s, _b6e = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار B6", "phone": _b6_emp_phone, "jobTitle": "كاشير B6", "hireDate": _b6_today})
+_b6_emp = (_b6e.get("employee") or {}) if s in (200, 201) else {}
+_b6_emp_id = _b6_emp.get("id")
+check("B6 employee created and persisted", s in (200, 201) and _b6_emp_id, _b6e)
+s, _b6el = call("GET", "/admin/employees", admin)
+check("B6 new employee is findable in the list right after creation", s == 200 and any(e.get("id") == _b6_emp_id for e in _b6el), len(_b6el) if isinstance(_b6el, list) else _b6el)
+s, _b6el_q = call("GET", "/admin/employees?q=موظف اختبار B6", admin)
+check("B6 employee search by name finds him", s == 200 and any(e.get("id") == _b6_emp_id for e in _b6el_q), _b6el_q)
+s, _b6el_q2 = call("GET", "/admin/employees?q=كاشير B6", admin)
+check("B6 employee search by job title finds him", s == 200 and any(e.get("id") == _b6_emp_id for e in _b6el_q2), _b6el_q2)
+s, _b6el_d = call("GET", f"/admin/employees?from={_b6_today}&to={_b6_today}", admin)
+check("B6 employee search by hire-date range finds him", s == 200 and any(e.get("id") == _b6_emp_id for e in _b6el_d), _b6el_d)
+s, _b6el_n = call("GET", "/admin/employees?q=zzz-no-such-employee", admin)
+check("B6 employee search with no match returns empty", s == 200 and _b6el_n == [], _b6el_n)
+# owner-linked employee cannot be terminated (note 45)
+s, _b6own_e = call("POST", "/admin/employees/with-user", admin, {"fullName": "مالك المنصة", "phone": "01000000000", "jobTitle": "مالك المنصة", "userId": admin_id})
+if s == 409:
+    # re-run against the same DB: the owner-linked row already exists — reuse it
+    s, _b6own_list = call("GET", "/admin/employees", admin)
+    _b6own_row = next((e for e in _b6own_list if e.get("userId") == admin_id), None) if s == 200 else None
+    _b6own_e = {"employee": _b6own_row} if _b6own_row else {}
+_b6own_emp_id = (_b6own_e.get("employee") or {}).get("id")
+check("B6 owner-linked employee row exists", _b6own_emp_id is not None, _b6own_e)
+if _b6own_emp_id:
+    s, _b6term = call("PATCH", f"/admin/employees/{_b6own_emp_id}", admin, {"accountStatus": "terminated"})
+    check("B6 terminating the owner-linked employee is 403", s == 403, _b6term)
+    s, _b6own_after = call("GET", f"/admin/employees/{_b6own_emp_id}", admin)
+    check("B6 owner-linked employee still active after the refused terminate", s == 200 and _b6own_after.get("accountStatus") == "active", _b6own_after)
+
+# B6-6 merchant search (note 47)
+s, _b6vq = call("GET", "/vendors?q=نشاط B6", admin)
+check("B6 vendor search by name finds the B6 businesses", s == 200 and len(_b6vq) >= 2 and all("نشاط B6" in v["nameAr"] for v in _b6vq), len(_b6vq) if isinstance(_b6vq, list) else _b6vq)
+s, _b6vq2 = call("GET", f"/vendors?ownerId={_b6_2a_uid}", admin)
+check("B6 vendor list by ownerId returns both activities", s == 200 and len(_b6vq2) == 2, _b6vq2)
+s, _b6vd = call("GET", f"/vendors?from={_b6_today}&to={_b6_today}", admin)
+check("B6 vendor search by creation-date range finds today's businesses", s == 200 and any(v["id"] == _b6v1["id"] for v in _b6vd), len(_b6vd) if isinstance(_b6vd, list) else _b6vd)
+s, _b6vd2 = call("GET", "/vendors?from=2100-01-01&to=2100-12-31", admin)
+check("B6 vendor search with a future date range returns empty", s == 200 and _b6vd2 == [], _b6vd2)
+s, _b6vq3 = call("GET", "/vendors?q=zzz-no-such-vendor", admin)
+check("B6 vendor search with no match returns empty", s == 200 and _b6vq3 == [], _b6vq3)
+
+# B6-7 orphan notifications (note 39): a deleted vendor's / ticket's bell
+# entries must not survive as links to nothing
+s, _b6ov = call("POST", "/vendors", _b6_tok, {"nameAr": "نشاط يتيم B6", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+_b6_ovid = _b6ov.get("id") if s in (200, 201) else None
+check("B6 orphan-test vendor created", _b6_ovid is not None, _b6ov)
+s, _b6on = call("GET", "/notifications", admin)
+check("B6 orphan-test vendor's approval notification is in the bell", s == 200 and any((n.get("data") or {}).get("vendorId") == _b6_ovid for n in _b6on), len(_b6on) if isinstance(_b6on, list) else _b6on)
+s, _b6odel = call("DELETE", f"/vendors/{_b6_ovid}", admin)
+check("B6 orphan-test vendor deleted", s == 200 and _b6odel.get("deleted") is True, _b6odel)
+s, _b6on2 = call("GET", "/notifications", admin)
+check("B6 deleted vendor's notification is gone from the bell (no orphan)", s == 200 and not any((n.get("data") or {}).get("vendorId") == _b6_ovid for n in _b6on2), len(_b6on2) if isinstance(_b6on2, list) else _b6on2)
+s, _b6tdel = call("DELETE", f"/tickets/{_b6_tid}", admin)
+check("B6 ticket deleted", s == 200 and _b6tdel.get("deleted") is True, _b6tdel)
+s, _b6on3 = call("GET", "/notifications", admin)
+check("B6 deleted ticket's notification is gone from the bell (no orphan)", s == 200 and not any((n.get("data") or {}).get("ticketId") == _b6_tid for n in _b6on3), len(_b6on3) if isinstance(_b6on3, list) else _b6on3)
+s, _b6cl = call("POST", "/notifications/cleanup-orphans", admin)
+check("B6 cleanup-orphans endpoint runs and reports counts", s in (200, 201) and set(("deleted", "deletedVendors", "deletedTickets")).issubset(set(_b6cl.keys())), _b6cl)
+expect403("B6 customer cannot run cleanup-orphans", "POST", "/notifications/cleanup-orphans", customer)
+
+# B6 cleanup (test fixtures only; the owner-linked employee row stays — no delete route exists for it)
+s, _b6cu4 = call("DELETE", f"/vendors/{_b6_vid}", admin)
+check("B6 approved test vendor deleted", s == 200 and _b6cu4.get("deleted") is True, _b6cu4)
+s, _b6cu = call("DELETE", f"/admin/users/{_b6_2a_uid}", admin)
+check("B6 two-activity merchant user deleted (cascade)", s == 200 and _b6cu.get("deleted") is True, _b6cu)
+s, _b6cu2 = call("DELETE", f"/admin/users/{_b6_uid}", admin)
+check("B6 ticket-test user deleted (cascade)", s == 200 and _b6cu2.get("deleted") is True, _b6cu2)
+_b6_emp_user = _b6_emp.get("userId")
+if _b6_emp_user:
+    s, _b6cu3 = call("DELETE", f"/admin/users/{_b6_emp_user}", admin)
+    check("B6 employee-test user deleted (cascade removes the employee row)", s == 200 and _b6cu3.get("deleted") is True, _b6cu3)
 
 # --- ROUND 8 cleanup (test fixtures only; seeded demo data untouched) ---
 for _bid in (_bk8.get("id"), _bk8p.get("id"), _svc1.get("id"), _svc2.get("id")):

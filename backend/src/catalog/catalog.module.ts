@@ -383,7 +383,13 @@ export class CatalogService {
     const fresh = (await this.vendors.findOne({ where: { id: saved.id } }))!;
     return enrichVendor(this.subs, this.plans, fresh, false, await this.summaryFor(saved.id), this.users);
   }
-  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false) {
+  /** Fix round 14, B6 (note 47) — merchant search: `q` matches the
+   *  business name, the business phone, or the owner's name/phone;
+   *  `from`/`to` (YYYY-MM-DD, inclusive) filter by the business's
+   *  creation date. A merchant holding two activities is found by
+   *  either activity's name; combine with `ownerId` to list all of one
+   *  merchant's activities. */
+  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string) {
     const list = await this.vendors.find({
       where: {
         ...(categoryId ? { categoryId } : {}),
@@ -392,7 +398,28 @@ export class CatalogService {
       },
       order: { createdAt: 'DESC' },
     });
-    return enrichVendors(this.subs, this.plans, list, await this.summariesFor(list.map((v) => v.id), withSubs), this.users);
+    let out = list;
+    if (q?.trim()) {
+      const needle = q.trim().toLowerCase();
+      const users = await this.users.find();
+      const byId = new Map(users.map((u) => [u.id, u]));
+      out = out.filter((v) => {
+        const owner = byId.get(v.ownerId);
+        return v.nameAr.toLowerCase().includes(needle)
+          || (v.phone ?? '').includes(needle)
+          || (owner?.fullName ?? '').toLowerCase().includes(needle)
+          || (owner?.phone ?? '').includes(needle);
+      });
+    }
+    if (from || to) {
+      out = out.filter((v) => {
+        const day = new Date(v.createdAt).toISOString().slice(0, 10);
+        if (from && day < from) return false;
+        if (to && day > to) return false;
+        return true;
+      });
+    }
+    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users);
   }
   async getVendor(id: string, requester?: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id } });
@@ -768,10 +795,14 @@ export class CatalogService {
       await tx.delete(VerificationDocument, { vendorId: id });
       await tx.delete(VendorViolation, { vendorId: id });
       await tx.delete(Vendor, { id });
+      // Fix round 14, B6 (note 39) — the join-approval notifications
+      // that pointed at this vendor must not survive it: the owner's
+      // bell would otherwise open an empty page («الفيندور غير موجود»).
+      await tx.query("DELETE FROM notifications WHERE data ->> 'vendorId' = $1", [id]);
     });
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.deleted', resourceType: 'vendor',
-      resourceId: id, details: { nameAr },
+      resourceId: id, resourceName: nameAr, details: { nameAr },
     }));
     const owner = await this.users.findOne({ where: { id: ownerId } });
     if (owner && owner.role === 'vendor' && !owner.customRoleId) {
@@ -781,8 +812,12 @@ export class CatalogService {
         await this.users.save(owner);
       }
     }
+    // Fix round 14, B6 (note 39) — the deletion notice to the vendor
+    // must NOT carry data.vendorId: the vendor row no longer exists,
+    // so that id would be an orphan link (the bell would open an empty
+    // page). The message text already names the business.
     await this.notify(ownerId, 'vendor', 'تم حذف نشاطك من المنصة',
-      `حذف مالك المنصة النشاط «${nameAr}» نهائيًا مع كل بياناته.`, { vendorId: id });
+      `حذف مالك المنصة النشاط «${nameAr}» نهائيًا مع كل بياناته.`, { vendorName: nameAr });
     return { deleted: true, vendorId: id, nameAr };
   }
 
@@ -1174,8 +1209,8 @@ export class VendorsController {
   @Post('owner') createByOwner(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: OwnerVendorDto) {
     return this.svc.createVendorByOwner(u, dto);
   }
-  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string) {
-    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true');
+  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to);
   }
   @UseGuards(OptionalJwtGuard)
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {

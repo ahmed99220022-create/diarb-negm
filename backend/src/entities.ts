@@ -682,6 +682,11 @@ export class AuditLog {
   @Column() action!: string;
   @Column() resourceType!: string;
   @Column({ nullable: true }) resourceId?: string;
+  /** Fix round 14, B6 (note 49) — the resource's human name, stored at
+   *  write time when the caller knows it (e.g. vendor name, plan name),
+   *  so every audit row can be shown as «name + title» instead of a bare
+   *  code. Older rows are resolved at read time in AdminService.listAudit. */
+  @Column({ type: 'varchar', nullable: true }) resourceName?: string | null;
   @Column({ type: 'jsonb', default: {} }) details!: Record<string, unknown>;
   @CreateDateColumn() createdAt!: Date;
 }

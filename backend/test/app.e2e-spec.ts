@@ -792,3 +792,57 @@ describe('Round 14 — halls/ads (B4)', () => {
     }
   });
 });
+
+describe('Round 14 B6 — admin backend (notes 39-49)', () => {
+  it('(a) owner self-delete is 403 (the owner cannot delete himself)', async () => {
+    const admin = await ownerToken();
+    const me = await req('GET', '/auth/me', admin);
+    expect(me.status).toBe(200);
+    const { status } = await req('DELETE', `/admin/users/${(me.body as any).id}`, admin);
+    expect(status).toBe(403);
+  });
+
+  it('(b) plan edit rejects a negative price (400) and an unknown plan (404)', async () => {
+    const admin = await ownerToken();
+    const plans = await req('GET', '/subscriptions/plans', admin);
+    expect(plans.status).toBe(200);
+    const planId = ((plans.body as any[])[0] as any).id as string;
+    const bad = await req('PATCH', `/subscriptions/plans/${planId}`, admin, { priceMonthly: -5 });
+    expect(bad.status).toBe(400);
+    const missing = await req('PATCH', '/subscriptions/plans/00000000-0000-0000-0000-000000000000', admin, { priceMonthly: 5 });
+    expect(missing.status).toBe(404);
+  });
+
+  it('(c) reports future date range returns empty rows + zero totals', async () => {
+    const admin = await ownerToken();
+    const { status, body } = await req('GET', '/admin/reports/bookings-counts?from=2100-01-01&to=2100-12-31', admin);
+    expect(status).toBe(200);
+    expect((body as any).rows).toEqual([]);
+    expect((body as any).totals).toEqual({ bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0 });
+  });
+
+  it('(d) merchant / employee search with no match returns empty', async () => {
+    const admin = await ownerToken();
+    const v = await req('GET', '/vendors?q=zzz-no-such-vendor', admin);
+    expect(v.status).toBe(200);
+    expect(v.body).toEqual([]);
+    const e = await req('GET', '/admin/employees?q=zzz-no-such-employee', admin);
+    expect(e.status).toBe(200);
+    expect(e.body).toEqual([]);
+  });
+
+  it('(e) cleanup-orphans runs for the owner and reports counts', async () => {
+    const admin = await ownerToken();
+    const { status, body } = await req('POST', '/notifications/cleanup-orphans', admin);
+    expect([200, 201]).toContain(status);
+    expect((body as any).deleted).toBeDefined();
+    expect((body as any).deletedVendors).toBeDefined();
+    expect((body as any).deletedTickets).toBeDefined();
+  });
+
+  it('(f) approving a non-existent vendor is 404', async () => {
+    const admin = await ownerToken();
+    const { status } = await req('POST', '/vendors/00000000-0000-0000-0000-000000000000/approve', admin, {});
+    expect(status).toBe(404);
+  });
+});

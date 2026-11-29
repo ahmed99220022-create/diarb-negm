@@ -4,7 +4,7 @@
 // Also: users, delivery fees, app config, audit log, reports.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
-  UseGuards, NotFoundException, BadRequestException, ValidationPipe,
+  UseGuards, NotFoundException, ForbiddenException, BadRequestException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -341,8 +341,10 @@ export class AdminService {
   }
 
   /** Owner hard-delete of a USER account (fix round 3, 2026-11-28, F6).
-   *  Refuses 400 for the owner admin account itself and for the
-   *  currently signed-in account (the owner cannot delete himself).
+   *  Fix round 14, B6 (note 45) — refuses 403 for the owner admin account
+   *  itself and for the currently signed-in account (the owner cannot
+   *  delete himself). (Was 400 before round 14; a forbidden action is a
+   *  403, and the frontend shows the right message for it.)
    *  Cascade (one transaction): addresses, courier record (deliveries
    *  unlinked), employee record + activity, team memberships, the
    *  user's own orders (items/history/delivery/payment confirmations,
@@ -357,8 +359,8 @@ export class AdminService {
   async deleteUser(id: string, admin: AuthedUser) {
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
-    if (u.role === 'admin') throw new BadRequestException('The owner account cannot be deleted');
-    if (u.id === admin.id) throw new BadRequestException('You cannot delete your own account');
+    if (u.role === 'admin') throw new ForbiddenException('The owner account cannot be deleted');
+    if (u.id === admin.id) throw new ForbiddenException('You cannot delete your own account');
     const fullName = u.fullName;
     const role = u.role;
     const email = u.email;
@@ -411,6 +413,10 @@ export class AdminService {
         await tx.getRepository(VerificationDocument).delete({ vendorId: v.id });
         await tx.getRepository(VendorViolation).delete({ vendorId: v.id });
         await tx.getRepository(Vendor).delete({ id: v.id });
+        // Fix round 14, B6 (note 39) — a deleted vendor's join-approval
+        // notifications must not survive as orphans: the owner's bell
+        // would otherwise open an empty page («الفيندور غير موجود»).
+        await tx.query("DELETE FROM notifications WHERE data ->> 'vendorId' = $1", [v.id]);
       }
       // Courier record (his deliveries lose the link, history kept).
       // Fix round 4, G2: delete ALL courier rows for this user, not
@@ -439,6 +445,11 @@ export class AdminService {
         await tx.getRepository(TicketInternalNote).delete({ ticketId: t.id });
       }
       await tx.getRepository(SupportTicket).delete({ createdById: id });
+      // Fix round 14, B6 (note 39) — notifications that pointed at the
+      // deleted tickets must not survive as orphans either.
+      if (myTickets.length) {
+        await tx.query("DELETE FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)]);
+      }
       // Unlink (do not delete) tickets/tasks assigned to him.
       // (QueryBuilder: a plain .update() set of { assigneeId: null }
       // is not assignable to the entity's string type.)
@@ -458,6 +469,7 @@ export class AdminService {
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: actor?.fullName ?? null,
       action: 'user.deleted', resourceType: 'user', resourceId: id,
+      resourceName: fullName,
       details: { fullName, role },
     }));
     return { deleted: true, userId: id, fullName };
@@ -500,21 +512,44 @@ export class AdminService {
 
   // ---- audit log (read-only, never editable) ----
   /** D8a: every entry carries the actor's NAME (stored at write time when
-   *  known; resolved here for older rows that predate the column). */
+   *  known; resolved here for older rows that predate the column).
+   *  Fix round 14, B6 (note 49) — the same for the RESOURCE name: every
+   *  row also carries `resourceName` (stored at write time when known;
+   *  resolved here from details, then from a vendor/user lookup) so the
+   *  audit list shows «subscriber name + title» instead of a bare code. */
   async listAudit() {
     const rows = await this.audit.find({ order: { createdAt: 'DESC' }, take: 200 });
     const missing = rows.filter((r) => !r.actorName && r.actorId);
+    const byId = new Map<string, string>();
     if (missing.length) {
       const users = await this.users.find({
         where: missing.map((r) => ({ id: r.actorId! })),
       });
-      const byId = new Map(users.map((u) => [u.id, u.fullName]));
-      return rows.map((r) => ({
-        ...r,
-        actorName: r.actorName ?? (r.actorId ? (byId.get(r.actorId) ?? null) : null),
-      }));
+      for (const u of users) byId.set(u.id, u.fullName);
     }
-    return rows;
+    // Fix round 14, B6 (note 49) — resolve resource names for rows that
+    // predate the resourceName column: details first, then a batched
+    // vendor/user lookup by resourceId.
+    const needRes = rows.filter((r) => !r.resourceName && r.resourceId && (r.resourceType === 'vendor' || r.resourceType === 'user'));
+    const resById = new Map<string, string>();
+    if (needRes.length) {
+      const vIds = [...new Set(needRes.filter((r) => r.resourceType === 'vendor').map((r) => r.resourceId!))];
+      const uIds = [...new Set(needRes.filter((r) => r.resourceType === 'user').map((r) => r.resourceId!))];
+      if (vIds.length) for (const v of await this.ds.getRepository(Vendor).findBy({ id: In(vIds) })) resById.set(v.id, v.nameAr);
+      if (uIds.length) for (const u of await this.users.findBy({ id: In(uIds) })) resById.set(u.id, u.fullName);
+    }
+    return rows.map((r) => ({
+      ...r,
+      actorName: r.actorName ?? (r.actorId ? (byId.get(r.actorId) ?? null) : null),
+      resourceName:
+        r.resourceName
+        ?? (r.details as any)?.nameAr
+        ?? (r.details as any)?.titleAr
+        ?? (r.details as any)?.vendorName
+        ?? (r.details as any)?.userName
+        ?? (r.details as any)?.name
+        ?? (r.resourceId ? (resById.get(r.resourceId) ?? null) : null),
+    }));
   }
 
   /** D8b — owner resets ANY user's password (vendor, customer, courier,
@@ -547,7 +582,7 @@ export class AdminService {
   // category; byType breaks the same total down by resource type
   // (field/table/doctor/hall/lesson) so the dashboard card (fields+tables)
   // and the report total can both be derived from the same numbers.
-  async bookingsCounts() {
+  async bookingsCounts(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
     const all = await this.bookings.find();
     const resources = await this.resources.find();
     const cats = await this.categories.find();
@@ -566,7 +601,107 @@ export class AdminService {
       if (r) byType[r.type] = (byType[r.type] ?? 0) + 1;
     }
     const ordersTotal = await this.orders.count();
-    return { total, bySection, byType, ordersTotal, note: 'total = sum of bySection; cancelled bookings excluded' };
+    // Fix round 14, B6 (notes 41 + 46) — filtered detail rows + totals.
+    // Filters are independent dimensions: a merchant holding TWO activities
+    // appears as TWO rows (same vendorName/ownerName, different
+    // categoryName), one per vendor record. `vendorId` accepts either a
+    // vendor row id or the owning user's id (both his activities then
+    // match); `ownerId` is the same filter by user id. Date range applies
+    // to the booking DATE for bookings and to createdAt for orders
+    // (YYYY-MM-DD, inclusive both ends). Cancelled bookings/orders are
+    // excluded from the filtered rows (the legacy `total`/`ordersTotal`
+    // above keep their original unfiltered meaning).
+    const inRange = (day: string | null | undefined) => {
+      if (!day) return false;
+      const d = day.slice(0, 10);
+      if (opts.from && d < opts.from) return false;
+      if (opts.to && d > opts.to) return false;
+      return true;
+    };
+    const vendors = await this.ds.getRepository(Vendor).find();
+    const users = await this.users.find();
+    const venById = new Map(vendors.map((v) => [v.id, v]));
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const allowedVendorIds = new Set<string>();
+    if (opts.vendorId) {
+      if (venById.has(opts.vendorId)) allowedVendorIds.add(opts.vendorId);
+      else for (const v of vendors) if (v.ownerId === opts.vendorId) allowedVendorIds.add(v.id);
+    }
+    if (opts.ownerId) for (const v of vendors) if (v.ownerId === opts.ownerId) allowedVendorIds.add(v.id);
+    const matchVendor = (vendorId: string | null | undefined) => {
+      if (!vendorId) return false;
+      if (allowedVendorIds.size && !allowedVendorIds.has(vendorId)) return false;
+      return true;
+    };
+    type Row = { vendorId: string; vendorName: string; ownerName: string | null; category: string; categoryName: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number };
+    const rows = new Map<string, Row>();
+    const ensure = (vendorId: string, category: string): Row => {
+      const key = `${vendorId}::${category}`;
+      let row = rows.get(key);
+      if (!row) {
+        const v = venById.get(vendorId);
+        row = {
+          vendorId, vendorName: v?.nameAr ?? '—',
+          ownerName: v ? (userById.get(v.ownerId)?.fullName ?? null) : null,
+          category, categoryName: catName.get(category) ?? category,
+          bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0,
+        };
+        rows.set(key, row);
+      }
+      return row;
+    };
+    for (const b of all) {
+      if (b.status === 'cancelled') continue;
+      if (!inRange(b.date)) continue;
+      const r = b.resourceId ? resById.get(b.resourceId) : undefined;
+      const vendorId = b.vendorId ?? r?.vendorId ?? null;
+      if (!matchVendor(vendorId)) continue;
+      const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
+      if (opts.category && category !== opts.category) continue;
+      const row = ensure(vendorId!, category);
+      row.bookings += 1;
+      row.revenue += Number(b.totalPrice ?? 0);
+    }
+    const allOrders = await this.orders.find();
+    for (const o of allOrders) {
+      if (o.status === 'cancelled') continue;
+      if (!inRange(o.createdAt ? new Date(o.createdAt).toISOString() : null)) continue;
+      if (!matchVendor(o.vendorId)) continue;
+      const v = venById.get(o.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (opts.category && category !== opts.category) continue;
+      const row = ensure(o.vendorId, category);
+      row.orders += 1;
+      row.revenue += Number(o.total ?? 0);
+      row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
+      if (o.paymentStatus === 'refunded') row.refunds += Number(o.refundAmount ?? o.total ?? 0);
+    }
+    // Fix round 14, B6 (notes 41 + 46) — with NO date filter, a merchant
+    // matching the filters appears even with zero bookings/orders (a zero
+    // row per activity), so filtering by a two-activity merchant shows
+    // his TWO activities as two rows instead of none. With a date range
+    // the rows come only from actual in-range activity (a zero row for
+    // a merchant with nothing in the period would be misleading).
+    if (!opts.from && !opts.to) {
+      const candidates = vendors.filter((v) => {
+        if (allowedVendorIds.size && !allowedVendorIds.has(v.id)) return false;
+        if (opts.category && v.categoryId !== opts.category) return false;
+        return true;
+      });
+      for (const v of candidates) ensure(v.id, v.categoryId);
+    }
+    const rowsArr = [...rows.values()].sort((a, b) => (a.vendorName + a.categoryName).localeCompare(b.vendorName + b.categoryName, 'ar'));
+    const totals = rowsArr.reduce((t, r) => ({
+      bookings: t.bookings + r.bookings, orders: t.orders + r.orders,
+      revenue: t.revenue + r.revenue, commissions: t.commissions + r.commissions,
+      refunds: t.refunds + r.refunds,
+    }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0 });
+    return {
+      total, bySection, byType, ordersTotal,
+      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts.',
+      rows: rowsArr, totals,
+      filters: { category: opts.category ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
+    };
   }
 }
 
@@ -611,7 +746,7 @@ export class AdminController {
     return this.svc.resetUserPassword(id, u);
   }
   /** F6 — owner-only hard delete of a user account (403 for non-owners;
-   *  400 for the owner account itself or the signed-in account). */
+   *  403 for the owner account itself or the signed-in account). */
   @RequirePermissions('admin.users') @Delete('users/:id')
   deleteUser(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteUser(id, u);
@@ -635,8 +770,14 @@ export class AdminController {
   @RequirePermissions('admin.audit') @Get('audit-log') audit() { return this.svc.listAudit(); }
 
   // reports
-  @RequirePermissions('admin.reports') @Get('reports/bookings-counts') counts() {
-    return this.svc.bookingsCounts();
+  @RequirePermissions('admin.reports') @Get('reports/bookings-counts') counts(
+    @Query('category') category?: string,
+    @Query('vendorId') vendorId?: string,
+    @Query('ownerId') ownerId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.svc.bookingsCounts({ category, vendorId, ownerId, from, to });
   }
 }
 
