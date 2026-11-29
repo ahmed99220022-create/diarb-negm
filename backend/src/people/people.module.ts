@@ -563,7 +563,7 @@ export class PeopleService {
     while (ends < today && guard++ < 120) ends.setMonth(ends.getMonth() + 1);
     await this.subs.save(this.subs.create({
       vendorId, planId: plan.id,
-      startsAt, endsAt: dayStr(ends),
+      startsAt, endsAt: dayStr(ends)!,
       status: 'active',
     }));
     return { created: true, vendorId, planId: plan.id, amountMonthly: tier, startsAt };
@@ -604,7 +604,7 @@ export class PeopleService {
       while (ends < today && guard++ < 120) ends.setMonth(ends.getMonth() + 1);
       await this.subs.save(this.subs.create({
         vendorId: v.id, planId: plan.id,
-        startsAt, endsAt: dayStr(ends),
+        startsAt, endsAt: dayStr(ends)!,
         status: 'active',
       }));
       created++;
@@ -1381,8 +1381,8 @@ export class PeopleService {
     }
     return this.subs.save(this.subs.create({
       vendorId, planId,
-      startsAt: dayStr(now),
-      endsAt: dayStr(ends),
+      startsAt: dayStr(now)!,
+      endsAt: dayStr(ends)!,
       status: 'active',
     }));
   }

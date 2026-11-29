@@ -413,7 +413,7 @@ export class CatalogService {
     }
     if (from || to) {
       out = out.filter((v) => {
-        const day = dayStr(new Date(v.createdAt));
+        const day = dayStr(new Date(v.createdAt)) ?? '';
         if (from && day < from) return false;
         if (to && day > to) return false;
         return true;
@@ -728,8 +728,8 @@ export class CatalogService {
       } else {
         sub = await this.subs.save(this.subs.create({
           vendorId: v.id, planId: plan.id,
-          startsAt: dayStr(now),
-          endsAt: dayStr(ends),
+          startsAt: dayStr(now)!,
+          endsAt: dayStr(ends)!,
           status: 'active',
         }));
       }
