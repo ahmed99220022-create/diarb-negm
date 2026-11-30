@@ -1647,10 +1647,10 @@ function subPill(st){
   if(st==='loading') return '<span class="pill">…</span>';
   return '<span class="pill">—</span>';
 }
-var ORDER_LABELS = {new:'جديد', confirmed:'مؤكد', preparing:'قيد التحضير', delivered:'تم التسليم', received:'تم الاستلام', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', with_courier:'خرج للتوصيل', rejected:'مرفوض', cancelled:'ملغي'};
+var ORDER_LABELS = {new:'جديد', confirmed:'مؤكد', preparing:'قيد التحضير', delivered:'تم التسليم', received:'جديد', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', with_courier:'خرج للتوصيل', rejected:'مرفوض', cancelled:'ملغي'};
 function orderPill(st){
   if(st==='new') return '<span class="pill pill-new">جديد</span>';
-  if(st==='received') return '<span class="pill pill-new">تم الاستلام</span>';
+  if(st==='received') return '<span class="pill pill-new">جديد</span>';
   if(st==='confirmed') return '<span class="pill pill-conf">مؤكد</span>';
   if(st==='awaiting_payment_confirmation') return '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>';
   if(st==='preparing') return '<span class="pill pill-prep">قيد التحضير</span>';
@@ -1790,8 +1790,8 @@ function refundFor(date, hour){
 function trackSteps(st){
   if(st==='rejected') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>رفض النشاط هذا الطلب. يمكنك الطلب من نشاط آخر.</span></div>';
   if(st==='cancelled') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>هذا الطلب ملغي — لا يوجد تتبع نشط له.</span></div>';
-  var steps = ['تم الاستلام','قيد التحضير','خرج للتوصيل','تم التسليم'];
-  var idx = {received:0, preparing:1, with_courier:2, delivered:3}[st];
+  var steps = ['جديد','قيد التحضير','خرج للتوصيل','تم التسليم'];
+  var idx = {new:0, received:0, preparing:1, with_courier:2, delivered:3}[st];
   if(idx===undefined) return '<div class="notice" style="margin-top:8px"><span>الحالة الحالية: <b>'+esc(orderStatusLabel(st))+'</b></span></div>';
   var h = '<div class="track-steps" role="img" aria-label="حالة الطلب: '+steps[idx]+'">';
   steps.forEach(function(s, i){
@@ -2499,22 +2499,20 @@ function openCart(){
          + '</span>'
          + '<span class="qty-ctl"><button class="btn btn-ghost btn-sm" onclick="cartQty('+i+',-1)">−</button><b>'+c.qty+'</b><button class="btn btn-ghost btn-sm" onclick="cartQty('+i+',1)">+</button><button class="btn btn-danger btn-sm" onclick="cartQty('+i+',0)">حذف</button></span></div>';
     });
-    h += '<div class="field" style="margin-top:14px"><label for="co-addr">عنوان التوصيل * (من دفتر عناوينك — رسوم التوصيل تُحسب تلقائيًا من منطقة العنوان المختار، وتُحسب رسوم لكل صاحب نشاط على حدة)</label><select id="co-addr" onchange="cartFeeUpdate()">'
+    h += '<div class="field" style="margin-top:14px"><label for="co-addr" id="co-addr-label">عنوان التوصيل * (من دفتر عناوينك — رسوم التوصيل تُحسب تلقائيًا من منطقة العنوان المختار، ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد بمسؤول توصيل واحد — رسوم توصيل واحدة لكل الطلب' : 'وتُحسب رسوم لكل صاحب نشاط على حدة') + ')</label><select id="co-addr" onchange="cartFeeUpdate()">'
        + addressOptionsHTML()
        + '</select></div>'
        + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-soft btn-sm" onclick="openAddressForm()">+ إضافة عنوان جديد / إدارة عناويني</button></div>'
        + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span>الخطوة التالية بعد تأكيد الطلب: <b>شاشة الدفع المباشر لصاحب النشاط</b> — تختار من الطرق المسجلة لدى كل صاحب نشاط (<span id="cart-methods-label">'+w3CartMethodsLabel()+'</span>) وتحوّل إليه مباشرة من تطبيقك، ثم يؤكد صاحب النشاط استلام الدفع؛ والدفع عند الاستلام يبقى متاحًا لطلبات المنتجات غير المسبقة.</span></div>'
-       + '<div class="field" style="margin-top:12px"><label for="co-coupon">كوبون خصم (تديره الإدارة — جرّب DIARB10)</label><div style="display:flex;gap:8px"><input id="co-coupon" placeholder="أدخل كود الكوبون" value="'+esc(S.cartCoupon||'')+'" style="flex:1;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" />'
-       + (S.cartCoupon ? '<button class="btn btn-danger btn-sm" onclick="clearCoupon()">إزالة الكوبون</button>' : '<button class="btn btn-soft btn-sm" onclick="applyCoupon()">تطبيق الكوبون</button>')
-       + '</div>'+(S.cartCoupon ? '<span class="small">الكوبون المطبق: <b>'+esc(S.cartCoupon)+'</b> — خصم <b>'+egp(couponDiscount())+'</b></span>' : '')+'</div>'
+       + ((!window.__API_BOOT) ? '<div class="field" style="margin-top:12px"><label for="co-coupon">كوبون خصم (تديره الإدارة — جرّب DIARB10)</label><div style="display:flex;gap:8px"><input id="co-coupon" placeholder="أدخل كود الكوبون" value="'+esc(S.cartCoupon||'')+'" style="flex:1;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" />' + (S.cartCoupon ? '<button class="btn btn-danger btn-sm" onclick="clearCoupon()">إزالة الكوبون</button>' : '<button class="btn btn-soft btn-sm" onclick="applyCoupon()">تطبيق الكوبون</button>') + '</div>'+(S.cartCoupon ? '<span class="small">الكوبون المطبق: <b>'+esc(S.cartCoupon)+'</b> — خصم <b>'+egp(couponDiscount())+'</b></span>' : '')+'</div>' : '')
        + '<div class="kv" style="margin-top:12px"><span>المجموع الفرعي</span><b>'+egp(cartSubtotal())+'</b></div>'
-       + '<div class="kv"><span>رسوم التوصيل — نقدًا لمسؤول التوصيل عند الاستلام (من المنصة — لكل صاحب نشاط حسب منطقة عنوانك)</span><b id="co-fee">'+((selectedCheckoutAddress() || defaultAddress()) ? (window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…') : '—')+'</b></div>'
+       + '<div class="kv"><span id="co-fee-label">رسوم التوصيل — نقدًا لمسؤول التوصيل عند الاستلام (من المنصة — لكل صاحب نشاط حسب منطقة عنوانك)</span><b id="co-fee">'+((selectedCheckoutAddress() || defaultAddress()) ? (window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…') : '—')+'</b></div>'
        + w3FeeBreakdownHTML()
        + '<p class="small muted" style="margin:4px 0 0">حاسب مسؤول التوصيل على التوصيل عند الاستلام — رسوم التوصيل لا تُدفع أونلاين ولا تدخل في الإجمالي أدناه.</p>'
        + (!((selectedCheckoutAddress() || defaultAddress())) ? '<p class="small muted" style="margin:4px 0 0">رسوم التوصيل تُحسب بعد اختيار العنوان.</p>' : '')
        + w3DeliveryFeesTableHTML()
-       + '<div class="kv"><span>خصم الكوبون</span><b id="co-discount">− '+egp(couponDiscount())+'</b></div>'
-       + '<div class="kv" style="font-size:1.08rem"><span>الإجمالي أونلاين (يُدفع الآن)</span><b class="price" id="co-total">'+egp(Math.max(0, cartSubtotal()-couponDiscount()))+'</b></div>'
+       + ((!window.__API_BOOT) ? '<div class="kv"><span>خصم الكوبون</span><b id="co-discount">− '+egp(couponDiscount())+'</b></div>' : '')
+       + '<div class="kv" style="font-size:1.08rem"><span>الإجمالي أونلاين (يُدفع الآن)</span><b class="price" id="co-total">'+egp(cartSubtotal())+'</b></div>'
        + '<div class="kv"><span>الإجمالي عند الاستلام (نقدًا لمسؤول التوصيل)</span><b class="price" id="co-cod-total">'+(window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…')+'</b></div>'
        + '<div class="form-actions"><button class="btn btn-green" onclick="placeOrder()">تأكيد الطلب والانتقال للدفع</button><button class="btn btn-ghost" onclick="closeModal()">متابعة التسوق</button></div>';
   }
@@ -2681,9 +2679,9 @@ function cartFeeUpdate(){
   var fee = window.__w3feeQuote ? window.__w3feeQuote.totalFee : (window.__w3feeFailed ? cartFeeTotal() : null);
   var disc = couponDiscount();
   var feeEl = document.getElementById('co-fee'); if(feeEl) feeEl.textContent = (fee==null ? '…' : egp(fee));
-  var dEl = document.getElementById('co-discount'); if(dEl) dEl.textContent = '− ' + egp(disc);
-  var tEl = document.getElementById('co-total'); if(tEl) tEl.textContent = egp(Math.max(0, cartSubtotal()-disc));
+  if(!window.__API_BOOT){ var dEl = document.getElementById('co-discount'); if(dEl) dEl.textContent = '− ' + egp(disc); var tEl = document.getElementById('co-total'); if(tEl) tEl.textContent = egp(Math.max(0, cartSubtotal()-disc)); }
   var cEl = document.getElementById('co-cod-total'); if(cEl) cEl.textContent = (fee==null ? '…' : egp(fee));
+  try{ var _cl = document.getElementById('co-addr-label'); if(_cl){ _cl.innerHTML = 'عنوان التوصيل * (من دفتر عناوينك — رسوم التوصيل تُحسب تلقائيًا من منطقة العنوان المختار، ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد بمسؤول توصيل واحد — رسوم توصيل واحدة لكل الطلب' : 'وتُحسب رسوم لكل صاحب نشاط على حدة') + ')'; } }catch(e){}
 }
 function cartQty(i, d){
   if(d===0){ S.cart.splice(i,1); }
@@ -3029,6 +3027,8 @@ function mineHead(){
     + '<button class="tab-btn'+(mineTab==='help'?' active':'')+'" onclick="mineTab=\'help\';render()">مركز المساعدة</button>'
     + '<button class="tab-btn'+(mineTab==='join'?' active':'')+'" onclick="mineTab=\'join\';render()">الانضمام للمنصة'+(myJoinPendingCount()?' ('+myJoinPendingCount()+' قيد المراجعة)':'')+'</button>'
     + '</div>';
+  if(typeof COURIER_AS_CUSTOMER !== 'undefined' && COURIER_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت تتصفح الآن من حساب التوصيل الخاص بك — يمكنك الطلب والحجز من أي قسم آخر بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToCourierPanel()">عودة إلى مهام التوصيل</button></span></div>'; }
+  if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت تتصفح الآن من حساب نشاطك «' + esc((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — يمكنك الطلب والحجز من أي قسم آخر بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
   /* R9/5a: حمّل عمليات الدفع من الخادم عند فتح «حسابي» حتى يتحدث عدّاد
      «مدفوعاتي» قبل دخول التبويب نفسه */
   try{ if(typeof w8LoadMyPayments==='function' && !W8_MY_PAYMENTS && !window.__w8PayLoading){ window.__w8PayLoading = true; w8LoadMyPayments().then(function(){ window.__w8PayLoading = false; try{ if(view.page==='mine') render(); }catch(e){} }); } }catch(e){}
@@ -3372,9 +3372,22 @@ function renderVendor(){
     + '<select id="vendor-switch" onchange="w15SwitchVendorBiz(this.value)">'
     + w15MyBiz.map(function(x){ var _c = catOf(x.cat); return '<option value="'+x.id+'"'+(VENDOR_BIZ===x.id?' selected':'')+'>'+esc(x.name)+' — '+esc(_c?_c.name:'')+'</option>'; }).join('')
     + '</select></div>' : '');
+  /* R18 (إصلاح 7): مدخل إعداد النشاط داخل لوحة صاحب النشاط نفسها — صاحب
+     النشاط المعتمد يهبط بعد الدخول على لوحته («إدارة نشاطي») لا على
+     الرئيسية، وبطاقة بدء الإعداد في الرئيسية داخل فرع العميل المتصفح
+     فقط فلا يصل إليها أبدًا. هنا تظهر البطاقة بنفس نصّها وزرّها ما دام
+     النشاط المعروض معتمدًا ونشطًا ولم يُكمل صاحبه ورقة الإعداد بعد
+     (نفس شرط بطاقة الرئيسية)، وتختفي فور اكتمال الإعداد. */
+  try{
+    if(b && b.active === true && b.status === 'approved' && typeof w18OnboardingDone === 'function' && !w18OnboardingDone(b)){
+      h += '<section class="card" style="margin-bottom:14px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(catOf(b.cat) ? ' «'+esc(catOf(b.cat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+bizSubAmountText(b)+'/شهر، وعمولة الشراء الأونلاين: '+bizCommRate(b)+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+    }
+  }catch(e){}
   h += '<div class="notice notice-gold">'+icon('store')+'<span><b>حسابك واحد لكل شيء:</b> من هنا تدير نشاطك، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCustomer(\'mine\')">عرض حسابي</button></span></div>';
   h += vendorTrustBoxHTML(b);
-  if(!b.active || sub.status==='suspended'){
+  /* R18 (إصلاح 6): نشاط «قيد الانتظار» (active=false) ليس موقوفًا — لا
+     اشتراك له أصلًا — فلا يظهر له تنبيه تأخر السداد؛ التنبيه للموقوف فقط. */
+  if(b.status === 'suspended' || (b.active === false && b.status !== 'pending') || sub.status === 'suspended'){
     h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>حساب نشاطك موقوف مؤقتًا</b> بسبب تأخر سداد الاشتراك. ادفع الاشتراك من تبويب «الاشتراك» لإعادة التفعيل فورًا.</span></div>';
   }
   h += '<div class="tabs">'
@@ -3383,7 +3396,7 @@ function renderVendor(){
     + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'" onclick="vendorTab=\'bookings\';render()">'+(isField?'حجوزات الملعب':'حجوزات الطاولات')+' ('+myBkCount+')</button>' : '')
     + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'" onclick="vendorTab=\'payments\';render()">مدفوعات نشاطي والتسويات</button>' : '')
     + ((isField && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'" onclick="vendorTab=\'field\';render()">أسعار ومواعيد الملعب</button>' : '')
-    + ((b.cat==='events' && vendorVis('hall')) ? '<button class="tab-btn'+(vendorTab==='hall'?' active':'')+'" onclick="vendorTab=\'hall\';render()">أسعار القاعة وساعات المعاينة</button>' : '')
+    + (((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) ? '<button class="tab-btn'+(vendorTab==='hall'?' active':'')+'" onclick="vendorTab=\'hall\';render()">'+(b.cat==='estate' ? 'ساعات المعاينة' : 'أسعار القاعة وساعات المعاينة')+'</button>' : '')
     + ((b.cat==='doctors' && vendorVis('doctor')) ? '<button class="tab-btn'+(vendorTab==='doctor'?' active':'')+'" onclick="vendorTab=\'doctor\';render()">مواعيدي وحجوزات المرضى</button>' : '')
     + ((b.cat==='pharmacy' && vendorVis('rx')) ? '<button class="tab-btn'+(vendorTab==='rx'?' active':'')+'" onclick="vendorTab=\'rx\';render()">طلبات الأدوية والروشتات ('+S.rxOrders.filter(function(x){return x.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + (((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) ? '<button class="tab-btn'+(vendorTab==='jobs'?' active':'')+'" onclick="vendorTab=\'jobs\';render()">وظائفي والتقديمات ('+S.jobsList.filter(function(j){ return j.biz===VENDOR_BIZ; }).length+')</button>' : '')
@@ -3402,7 +3415,7 @@ function renderVendor(){
   if(vendorVis('payments')) _vtAllowed.push('payments');
   if(vendorVis('sub')) _vtAllowed.push('sub');
   if(isField && vendorVis('field')) _vtAllowed.push('field');
-  if(b.cat==='events' && vendorVis('hall')) _vtAllowed.push('hall');
+  if((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) _vtAllowed.push('hall');
   if(b.cat==='doctors' && vendorVis('doctor')) _vtAllowed.push('doctor');
   if(b.cat==='pharmacy' && vendorVis('rx')) _vtAllowed.push('rx');
   if((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) _vtAllowed.push('jobs');
@@ -3422,7 +3435,7 @@ function renderVendor(){
   else if(vendorTab==='paydetails' && typeof vendorPayDetailsTab==='function') h += vendorPayDetailsTab(b);
   else if(vendorTab==='ads') h += vendorAdsTab(b);
   else if(vendorTab==='team' && typeof vendorTeamTab==='function') h += vendorTeamTab(b);
-  else if(vendorTab==='hall' && b.cat==='events') h += vendorHallSettings(b);
+  else if(vendorTab==='hall' && (b.cat==='events' || b.cat==='estate')) h += vendorHallSettings(b);
   else if(vendorTab==='field' && isField) h += vendorFieldSettings(b);
   else if(vendorTab==='sub') h += vendorSub(b, sub);
   else h += '<div class="notice notice-gold">'+icon('info')+'<span><b>لا توجد تبويبات ظاهرة في لوحتك حاليًا.</b> أخفى مالك المنصة كل تبويبات لوحة صاحب النشاط من شاشة «الأدوار والصلاحيات» — تواصل مع الإدارة لإظهار ما تحتاجه.</span></div>';
@@ -3947,6 +3960,10 @@ function vendorProducts(b){
   var prods = S.products.filter(function(p){return p.biz===VENDOR_BIZ;});
   var ep = editingProd ? prodOf(editingProd) : null;
   var h = '<div class="grid" style="grid-template-columns:1fr;gap:16px">';
+  var _suspBiz = (typeof bizOf === 'function') ? bizOf(VENDOR_BIZ) : null;
+  /* R18: الحظر للموقوف فقط — النشاط «قيد الانتظار» (active=false وحالته
+     pending) ليس موقوفًا، والخادم نفسه يقبل إنشاء منتجاته، فلا يُخفى عنه النموذج. */
+  if(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending'))){ h += '<section class="card form-card"><div class="notice notice-red">نشاطك موقوف حاليًا — إضافة المنتجات وتعديلها متوقفة حتى يعيد مالك المنصة تفعيله.</div></section>'; } else {
   h += '<section class="card form-card"><h3 style="margin:0 0 4px">'+(ep?'تعديل منتج':'إضافة منتج جديد')+'</h3>'
     + '<p class="small muted" style="margin:0 0 12px">ارفع صورة المنتج من جهازك (كاميرا أو معرض أو ملفات) وستظهر معاينتها قبل الحفظ — وإن لم ترفع صورة يظهر لون وأيقونة القسم تلقائيًا في واجهة التصفح. الصور المرفوعة تُحفظ على جهازك حاليًا.</p>'
     + '<form onsubmit="saveProduct(event)">'
@@ -3963,6 +3980,7 @@ function vendorProducts(b){
     + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج')+'</button>'
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
     + '</div></form></section>';
+  }
   h += '<section><div class="grid" style="gap:10px">';
   if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد — أضف أول منتج من النموذج بالأعلى.</div>';
   prods.forEach(function(p){
@@ -5891,6 +5909,8 @@ function w8ShowSettlementForOwner(vendorId){
 }
 /* ================= Phase 4: finance & settlements (admin) ================= */
 function payGrossBiz(biz){
+  var srv = W8_VENDOR_PAYMENTS[biz];
+  if(srv) return srv.reduce(function(a,r){ return a + Number(r.amount || 0); }, 0);
   return S.payments.filter(function(p){ return p.biz===biz && p.refType!=='sub' && (p.status==='success' || p.status==='refunded'); }).reduce(function(a,p){ return a+p.amount; },0);
 }
 /* R15: الاستردادات المعتمدة من الخادم (W4.refundsSrv للمالك / W4.vendorRefunds للنشاط)
@@ -6165,11 +6185,16 @@ function adminDelivery(){
     h += '</div>';
   }
   h += '<div class="sec-head"><h2>كل فريق التوصيل — الحالة والتغطية</h2><span class="line"></span></div><div class="grid" style="gap:10px;margin-bottom:14px">';
-  S.couriers.forEach(function(c){
+  ((typeof W3 !== 'undefined' && W3 && W3.srvCouriers && W3.srvCouriers.length) ? W3.srvCouriers : S.couriers).forEach(function(c){
     var cDone = S.tasks.filter(function(t){ return t.courier===c.id && t.status==='delivered'; }).length;
     var cActive = S.tasks.filter(function(t){ return t.courier===c.id && ['accepted','picked','onway'].indexOf(t.status)>-1; }).length;
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>')+' '+(c.available===false ? '<span class="pill pill-late">مشغول</span>' : '<span class="pill pill-new">متاح</span>')+'<br /><span class="small muted">'+esc(c.phone)+' — '+esc(c.vehicle||'—')+' — منطقة التغطية: '+esc(zoneName(c.zone))+' — '+cDone+' توصيلة مكتملة — '+cActive+' مهمة نشطة</span></div>'
-      + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+(c.available===false?'جعله متاحًا':'جعله مشغولًا')+'</button></div></div>';
+    var _veh2 = c.vehicleType ? ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : c.vehicleType) : (c.vehicle || '—');
+    var _zones2 = (c.coverageAreas && c.coverageAreas.length) ? c.coverageAreas.join('، ') : zoneName(c.zone);
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+' '+(c.available===false ? '<span class="pill pill-late">مشغول</span>' : '<span class="pill pill-new">متاح</span>')+'<br /><span class="small muted">'+esc(c.phone)+' — '+esc(_veh2)+' — منطقة التغطية: '+esc(_zones2)+' — '+cDone+' توصيلة مكتملة — '+cActive+' مهمة نشطة</span></div>'
+      + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+(c.available===false?'جعله متاحًا':'جعله مشغولًا')+'</button>'
+      + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
+      + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
+      + '</div></div>';
   });
   h += '</div>';
   h += '<div class="sec-head"><h2>مسؤولو التوصيل ومستحقاتهم</h2><span class="line"></span></div><div class="grid stat-grid">';
@@ -6204,16 +6229,15 @@ function adminDelivery(){
 function assignTask(taskId){
   if(guardPerm('orders','w','إسناد مهام التوصيل للمسؤولي توصيل')) return;
   var sel = document.getElementById('asg-'+taskId);
-  var t = null; S.tasks.forEach(function(x){ if(x.id===taskId) t=x; });
-  if(!t || !sel){ toast('تعذّر إسناد هذه المهمة — حدّث الصفحة وحاول مجددًا.', true); return; }
-  var c = courierById(sel.value);
-  if(!c || c.status!=='approved'){ toast('هذا مسؤول التوصيل غير معتمد بعد — اعتمد تسجيله أولًا.', true); return; }
-  if(c.available===false){ toast('هذا مسؤول التوصيل حالته «مشغول» الآن — اختر مسؤول توصيلًا متاحًا.', true); return; }
-  if(courierHasActiveTask(c.id)){ toast('هذا مسؤول التوصيل لديه مهمة نشطة بالفعل — اختر مسؤول توصيلًا آخر متاحًا.', true); return; }
-  t.courier = sel.value;
-  addLog('أسند المالك مهمة توصيل («'+t.from+'») إلى مسؤول التوصيل '+courierName(t.courier)+'.');
-  saveState(); render();
-  toast('أُسندت المهمة إلى '+courierName(t.courier)+' — '+(t.courier==='c1' ? 'تظهر الآن في واجهة مسؤول التوصيل لقبولها وتنفيذها.' : 'سُجّلت باسم مسؤول التوصيل في سجل المهام.'));
+  if(!sel){ toast('تعذّر إسناد هذه المهمة — حدّث الصفحة وحاول مجددًا.', true); return; }
+  var d = null; (W4.ownerDeliveries || []).forEach(function(x){ if(x.id===taskId) d=x; });
+  if(!d){ toast('تعذّر العثور على هذه المهمة — قد تكون أُسندت بالفعل.', true); return; }
+  apiPost('/deliveries/'+taskId+'/assign', {courierId: sel.value}).then(function(){
+    addLog('أسند المالك مهمة توصيل إلى مسؤول التوصيل.');
+    try{ if(typeof w4LoadOwnerDeliveries === 'function') w4LoadOwnerDeliveries(true); }catch(e){}
+    try{ render(); }catch(e){}
+    toast('أُسندت المهمة — تظهر الآن في واجهة مسؤول التوصيل لقبولها وتنفيذها.');
+  }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
 }
 function saveZoneFee(zoneId){
   if(guardPerm('orders','w','تعديل مناطق ورسوم التوصيل')) return;
@@ -6229,19 +6253,23 @@ function addZone(){
   if(guardPerm('orders','w','إضافة مناطق التغطية')) return;
   var name = document.getElementById('zone-name').value.trim();
   var fee = parseFloat(document.getElementById('zone-fee-new').value);
-  if(!name || isNaN(fee) || fee<0){ toast('أدخل اسم المنطقة ورسومًا صحيحة.', true); return; }
-  S.zones.push({id:'z'+Date.now(), name:name, fee:fee});
-  addLog('أضاف المالك منطقة تغطية جديدة: «'+name+'» برسوم '+egp(fee)+'.');
-  saveState(); render();
-  toast('أُضيفت منطقة «'+name+'» — متاحة الآن في سلة المستخدم.');
+  if(!name || isNaN(fee) || fee<0){ toast('أدخل اسم المنطقة ورسمًا صحيحًا.', true); return; }
+  apiPost('/admin/delivery-fees', {placeName: name, placeType: 'village', fee: fee}).then(function(){
+    addLog('أضاف المالك منطقة تغطية جديدة: «'+name+'» برسوم '+egp(fee)+'.');
+    w3LoadFees().then(function(){ render(); });
+    toast('أُضيفت منطقة «'+name+'» — متاحة الآن في سلة المستخدم.');
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إضافة المنطقة.', true); });
 }
 function deleteZone(zoneId){
   if(guardPerm('orders','d','حذف مناطق التغطية')) return;
   var nm = zoneName(zoneId);
-  S.zones = S.zones.filter(function(z){ return z.id!==zoneId; });
-  addLog('حذف المالك منطقة التغطية «'+nm+'».');
-  saveState(); render();
-  toast('حُذفت منطقة «'+nm+'» من مناطق التغطية.');
+  var row = (typeof w3FeeRowForPlace === 'function') ? w3FeeRowForPlace(nm) : null;
+  if(!row){ toast('تعذّر العثور على رسوم هذه المنطقة على المنصة — حدّث الصفحة وحاول مجددًا.', true); return; }
+  apiDelete('/admin/delivery-fees/' + row.id).then(function(){
+    addLog('حذف المالك منطقة التغطية «'+nm+'».');
+    w3LoadFees().then(function(){ render(); });
+    toast('حُذفت منطقة «'+nm+'» من مناطق التغطية.');
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حذف المنطقة.', true); });
 }
 
 /* ================= Phase 4: courier proof of delivery ================= */
@@ -6335,7 +6363,9 @@ function renderTrackingTab(){
 function vendorPaymentsTab(b){
   if(!teamCan('viewPayments')) return '<div class="empty">ليست لديك صلاحية عرض مدفوعات هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div>';
   var notifs = S.notifications.filter(function(n){ return n.to==='vendor' && n.biz===b.id; }).slice(0,5);
-  var pays = S.payments.filter(function(p){ return p.biz===b.id && p.refType!=='sub'; });
+  var _srvPays = W8_VENDOR_PAYMENTS[b.id] || null;
+  var pays = _srvPays ? _srvPays.map(function(r){ return w8VendorPayToLocal(r); }).filter(Boolean) : S.payments.filter(function(p){ return p.biz===b.id && p.refType!=='sub'; });
+  if(!W8_VENDOR_PAYMENTS[b.id]) w8LoadVendorPayments(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var stls = S.settlements.filter(function(s){ return s.biz===b.id; });
   var h = '';
   if(notifs.length){
@@ -6350,7 +6380,8 @@ function vendorPaymentsTab(b){
     + '<div class="kv" style="font-size:1.08rem"><span>صافي المستحق الحالي</span><b class="price">'+egp(vendorDue(b.id))+'</b></div>'
     + '<p class="small muted" style="margin:8px 0 0">أموال المستخدمين تصل إليك <b>مباشرة</b> ببيانات دفعك المسجلة — لا تمر بالمنصة ولا تحتفظ بها؛ الأرقام أعلاه محاسبية للمبيعات والمستردات فقط، وليست مبالغ محتجزة لدى المنصة. عمولة المنصة: <b>0 ج.م</b> — ستُفعَّل لاحقًا؛ نموذج الإطلاق اشتراك شهري فقط.</p></section>';
   h += '<div class="sec-head" style="margin-top:6px"><h2>مدفوعات نشاطي</h2><span class="line"></span><p>'+pays.length+' عملية</p></div>';
-  if(!pays.length) h += '<div class="empty">لا توجد عمليات دفع مرتبطة بنشاطك بعد.</div>';
+  if(!pays.length && _srvPays) h += '<div class="empty">لا توجد عمليات دفع مرتبطة بنشاطك بعد.</div>';
+  else if(!pays.length) h += '<div class="empty">جارٍ تحميل مدفوعات نشاطك من المنصة…</div>';
   else { h += '<div class="grid" style="gap:10px">'; pays.forEach(function(p){ h += receiptRow(p, false); }); h += '</div>'; }
   /* R15 (R-34): التحويلات المعلّقة من الخادم (GET /payments/pending-receipts) — لا من S.payments. */
   if(!W4.pendingReceipts) w8LoadPendingReceipts().then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
@@ -6475,6 +6506,7 @@ function findCoupon(code){
   return c;
 }
 function couponDiscount(){
+  if(typeof window !== 'undefined' && window.__API_BOOT) return 0;
   if(!S.cartCoupon) return 0;
   var c = findCoupon(S.cartCoupon);
   if(!c || !c.active) return 0;
@@ -6498,6 +6530,7 @@ function clearCoupon(){
 }
 function adminOffers(){
   var h = '<p class="muted" style="margin-top:0">تحكم المالك الكامل في العروض والأسعار دون مبرمج: أنشئ كوبونات وعدّلها وعطّلها، وعدّل سعر أي منتج أو خدمة وسعر عرضه — كل تعديل ينعكس فورًا في واجهة المستخدم والسلة.</p>';
+  if(window.__API_BOOT){ h += '<div class="notice notice-gold">الكوبونات غير مفعّلة على المنصة بعد — إنشاؤها هنا لن يظهر للمستخدمين. (تحتاج نظام كوبونات على الخادم — بانتظار قرار مالك المنصة.)</div>'; } else {
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إنشاء كوبون جديد</h3><div class="form-grid">'
     + '<div class="field"><label for="cp-code">كود الكوبون *</label><input id="cp-code" placeholder="مثال: DIARB15" dir="ltr" /></div>'
     + '<div class="field"><label for="cp-type">نوع الخصم</label><select id="cp-type"><option value="pct">نسبة مئوية %</option><option value="fixed">مبلغ ثابت (ج.م)</option></select></div>'
@@ -6514,6 +6547,7 @@ function adminOffers(){
       + '<button class="btn btn-danger btn-sm" onclick="deleteCoupon(\''+c.id+'\')">حذف</button></div></div>';
   });
   h += '</div>';
+  }
   h += '<div class="sec-head"><h2>أسعار المنتجات والخدمات وعروضها</h2><span class="demo-badge">تعديل إداري مباشر</span><span class="line"></span><p>«سعر العرض» أقل من السعر = عرض يظهر في «عروض اليوم»</p></div><div class="grid" style="gap:10px">';
   S.products.forEach(function(p){
     var b = bizOf(p.biz);
@@ -7047,6 +7081,12 @@ function render(){
     }
   }
   var _sy = (typeof window.scrollY==='number') ? window.scrollY : 0;
+  if(typeof view !== 'undefined' && view && view.page==='onboarding' && role!=='customer'){
+    try{ app.innerHTML = (typeof renderOnboarding==='function' ? renderOnboarding() : renderHome()); }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>تعذّر عرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
+    try{ window.scrollTo(0, _sy); }catch(e){}
+    if(typeof renderRegBtn==='function') renderRegBtn();
+    return;
+  }
   if(typeof view !== 'undefined' && view && view.page==='mine' && role!=='customer'){
     try{ app.innerHTML = renderCustomer(); }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>تعذّر عرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
     try{ window.scrollTo(0, _sy); }catch(e){}
@@ -8375,7 +8415,7 @@ function bizExtraHTML(b){
       + '<div class="field"><label for="evt-period-'+b.id+'">الوقت</label><select id="evt-period-'+b.id+'" onchange="hallQuote(\''+b.id+'\')"><option value="day">حفلة نهارية</option><option id="evt-period-night-'+b.id+'" value="night">فرح ليلي</option></select></div><p id="evt-night-note-'+b.id+'" class="small muted" style="margin:4px 0 0"></p></div>'
       + '<div class="form-actions"><button class="btn btn-gold" id="evt-book-'+b.id+'" '+(hasPrice?'':'disabled')+' onclick="bookEvent(\''+b.id+'\')">تأكيد الحجز والدفع المباشر لصاحب النشاط</button></div></section>';
   }
-  if(b.cat==='events' && b.active){
+  if((b.cat==='events' || b.cat==='estate') && b.active){
     h += '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 6px">طلب موعد معاينة</h3>'
       + '<p class="small muted" style="margin:0 0 10px">اطلب موعدًا لمعاينة المكان والاتفاق مع صاحب النشاط — بلا أي مبلغ. تظهر فقط الفترات التي حددها صاحب النشاط، والفترة المحجوزة تظهر بعلامة «محجوزة» ولا يمكن اختيارها.</p>'
       + '<div class="form-grid"><div class="field"><label for="evt-mdate-'+b.id+'">تاريخ المعاينة</label><input id="evt-mdate-'+b.id+'" type="date" min="'+dateISO(0)+'" max="'+dateISO(90)+'" value="'+dateISO(1)+'" onchange="w8ViewingSlots(\''+b.id+'\')" /></div></div>'
@@ -10486,6 +10526,28 @@ function vendorDirectMethods(bizId){
   if(d.instapay) out.push('instapay');
   return out;
 }
+/* R18 (إصلاح 6): اكتمال إعداد النشاط يُقاس بطريقة دفع أدخلها صاحب النشاط
+   نفسه في ورقة الإعداد — لا بمجرد وجود طريقة: الخادم ينسخ رقم موبايل
+   النشاط تلقائيًا في محفظة فودافون عند إنشاء النشاط (createVendor /
+   createVendorByOwner / healVendorPaymentDetails)، فمحفظة فودافون وحدها
+   بقيمة رقم الموبايل نفسه ليست إعدادًا مكتملًا، ولا تُخفي زر بدء الإعداد. */
+function w18OnbIsPhoneDefault(biz){
+  if(!biz || !biz.paymentDetails) return false;
+  var d = biz.paymentDetails;
+  if(d.bankAccount || d.instapay) return false;
+  if(!d.wallets || d.wallets.etisalat || d.wallets.orange) return false;
+  var phone = String(biz.phone || '').replace(/[^0-9]/g, '');
+  var vf = String(d.wallets.vodafone || '').replace(/[^0-9]/g, '');
+  return !!phone && vf !== '' && vf === phone;
+}
+function w18OnboardingDone(biz){
+  if(!biz) return false;
+  var d = biz.paymentDetails || {};
+  var w = d.wallets || {};
+  if(!d.bankAccount && !d.instapay && !w.vodafone && !w.etisalat && !w.orange) return false;
+  if(w18OnbIsPhoneDefault(biz)) return false;
+  return true;
+}
 function vendorPayDetailFor(bizId, method){
   var d = vendorPayDetails(bizId);
   if(method === 'bank') return {label:'رقم الحساب البنكي', value: d.bankAccount || ''};
@@ -10534,11 +10596,37 @@ function loyaltyVisibleForCustomer(){
 }
 /* ---- Permissions & visibility ---- */
 var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'orders', ops:'orders', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'orders', support:'orders', tasks:'orders', settings:'__owner__', comm:'__owner__', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants'};
+/* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
+   المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
+   المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
+   والإحصاءات» قراءةً فقط. تُقرأ من نفس مصدرَي can() نفسهما: قائمة
+   صلاحيات الدور الخام حين يوجد دور، وصلاحيات جلسة الخادم
+   (S.serverPerms) حين لا يوجد دور محلي (جلسة موظف دخل بنفسه) — فلا
+   تتسرب صلاحيات جلسة المالك إلى وضع «تصرّف كموظف». */
+function w18HasReportsPerm(){
+  if(!actingAs) return true;
+  var r = null;
+  try{ r = actingRole(); }catch(e){}
+  if(r){
+    if(Array.isArray(r.permissions)){
+      return r.permissions.indexOf('*') > -1 || r.permissions.indexOf('admin.*') > -1 || r.permissions.indexOf('admin.reports') > -1;
+    }
+    return false;
+  }
+  try{
+    if(typeof S !== 'undefined' && S && Array.isArray(S.serverPerms)){
+      var p = S.serverPerms;
+      return p.indexOf('*') > -1 || p.indexOf('admin.*') > -1 || p.indexOf('admin.reports') > -1;
+    }
+  }catch(e){}
+  return false;
+}
 function adminTabVisible(tab){
   var d = ADMIN_TAB_DOMAINS[tab];
   if(d === undefined) return true;
   if(d === null) return true;
   if(d === '__owner__') return actingAs === null;
+  if(tab === 'stats' && w18HasReportsPerm()) return true;
   return canNow(d, 'r');
 }
 function vendorVis(k){
@@ -10902,10 +10990,16 @@ function toggleCourierAvail(){
   toast(me.available===false ? 'أصبحت «مشغولًا» — لن تصلك مهام جديدة حتى تعود متاحًا.' : 'أصبحت «متاحًا» — ستصلك مهام المجمّع.');
 }
 function toggleCourierAvailAdmin(cid){
-  var c = courierById(cid); if(!c) return;
-  c.available = (c.available===false) ? true : false;
-  saveState(); render();
-  toast('حالة مسؤول التوصيل '+c.name+' الآن: '+(c.available===false?'مشغول':'متاح')+'.');
+  var c = null;
+  try{ (W3.srvCouriers || []).forEach(function(x){ if(x.id===cid) c = x; }); }catch(e){}
+  if(!c) c = courierById(cid);
+  if(!c) return;
+  var next = (c.available === false || c.availability === 'busy') ? 'available' : 'busy';
+  apiPatch('/couriers/' + cid + '/availability', {availability: next}).then(function(){
+    try{ if(typeof w3RefreshCouriers === 'function') w3RefreshCouriers(); }catch(e){}
+    try{ render(); }catch(e){}
+    toast('حالة مسؤول التوصيل ' + c.name + ' الآن: ' + (next === 'busy' ? 'مشغول' : 'متاح') + '.');
+  }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
 }
 function registerCourier(){
   var name = el('cr-name').value.trim();
@@ -11266,12 +11360,14 @@ function statsAgg(){
 }
 function adminStats(){
   var a = statsAgg();
+  if(!W4.reportsLoaded && !W4._reportsSyncing){ W4._reportsSyncing = true; try{ w4SyncReports().then(function(){ W4._reportsSyncing = false; try{ render(); }catch(e){} }); }catch(e){ W4._reportsSyncing = false; } }
+  var rev = (typeof W4 !== 'undefined' && W4 && W4.reportsRevenue) ? W4.reportsRevenue : null;
   var h = '<p class="muted" style="margin-top:0">إحصاءات حقيقية محسوبة من الحالة الفعلية للنموذج (مدفوعات، طلبات، حجوزات، استردادات) — بلا أرقام وهمية.</p>'
     + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="exportStatsCSV()">تصدير التقرير كملف CSV</button></div>'
     + '<div class="sec-head"><h2>الإيرادات (مدفوعات ناجحة)</h2><span class="line"></span></div><div class="grid stat-grid">'
-    + statCard('wallet','إيرادات اليوم', egp(a.today.revenue), 'مدفوعات ناجحة اليوم')
-    + statCard('wallet','إيرادات آخر 7 أيام', egp(a.week.revenue), 'حسب سجلات النموذج الحديثة')
-    + statCard('wallet','إيرادات كل الفترة', egp(a.month.revenue), 'كل المدفوعات الناجحة')
+    + statCard('wallet','إيرادات اليوم', egp(rev ? (rev.today.revenue || 0) : a.today.revenue), 'مدفوعات ناجحة اليوم')
+    + statCard('wallet','إيرادات آخر 7 أيام', egp(rev ? (rev.week.revenue || 0) : a.week.revenue), 'حسب سجلات النموذج الحديثة')
+    + statCard('wallet','إيرادات كل الفترة', egp(rev ? (rev.all.revenue || 0) : a.month.revenue), 'كل المدفوعات الناجحة')
     + '</div>'
     + '<div class="sec-head"><h2>الطلبات والحجوزات</h2><span class="line"></span></div><div class="grid stat-grid">'
     + statCard('box','طلبات اليوم', fmt(a.today.orders), 'طلبات أُنشئت اليوم')
@@ -11702,6 +11798,17 @@ function renderJoinTab(){
     h += '<p class="small" style="margin:0 0 6px">أنشطتك الحالية: ' + w15OwnBiz.map(function(b){ return '<b>' + esc(b.name) + '</b> — ' + esc(catOf(b.cat) ? catOf(b.cat).name : ''); }).join('، ') + '</p>'
       + '<div class="form-actions" style="margin-bottom:10px"><button class="btn btn-green" onclick="w15OpenPanel(\'vendor\')">فتح إدارة نشاطي</button></div>';
   }
+  /* R18: اعتماد المالك من الخادم ينشئ النشاط فورًا، فلا يختفي مدخل الإعداد
+     بوصول بياناته: ما دام الإعداد غير مكتمل (لا طريقة دفع أدخلها صاحب
+     النشاط نفسه بعد — محفظة فودافون المنسوخة تلقائيًا من رقم الموبايل لا
+     تُحتسب) يبقى زر بدء الإعداد ظاهرًا هنا حتى يُكمله صاحب النشاط. */
+  var w18OnbBiz = (cu.onboardedBiz && bizOf(cu.onboardedBiz)) || w15OwnBiz[0] || null;
+  var w18OnbDone = false;
+  try{ w18OnbDone = !!(w18OnbBiz && w18OnbBiz.status !== 'suspended' && typeof w18OnboardingDone === 'function' && w18OnboardingDone(w18OnbBiz)); }catch(e){}
+  if(cu.sellerGrant && w15OwnBiz.length && w18OnbBiz && w18OnbBiz.status !== 'suspended' && !w18OnbDone){
+    h += '<div class="notice notice-green" style="margin-bottom:10px">'+icon('check')+'<span><b>نشاطك معتمد من مالك المنصة.</b> أكمل إعداد نشاطك التجاري الآن: بيانات النشاط، منتجاتك، وطرق الدفع الخاصة بك.</span></div>'
+      + '<div class="form-actions" style="margin-bottom:10px"><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></div>';
+  }
   if(cu.sellerGrant && !w15OwnBiz.length){
     h += '<div class="notice notice-green" style="margin-bottom:10px">'+icon('check')+'<span><b>وافق مالك المنصة على طلبك.</b> أكمل إعداد نشاطك التجاري الآن: بيانات النشاط، منتجاتك، وطرق الدفع الخاصة بك.</span></div>'
       + '<div class="form-actions"><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></div>';
@@ -11900,12 +12007,16 @@ function adminGrants(){
   h += '</div>';
   /* فريق التوصيل: الاعتماد والإيقاف */
   h += '<div class="sec-head"><h2>فريق التوصيل — الاعتماد والإيقاف</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
-  (S.couriers||[]).forEach(function(c){
+  try{ if(typeof w3RefreshCouriers === 'function') w3RefreshCouriers(); }catch(e){}
+  ((typeof W3 !== 'undefined' && W3 && W3.srvCouriers && W3.srvCouriers.length) ? W3.srvCouriers : (S.couriers||[])).forEach(function(c){
     var pill = c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+pill+'<br /><span class="small muted">'+esc(c.vehicle||'')+' — '+esc(zoneName(c.zone))+' — '+esc(c.phone||'')+'</span></div>'
+    var _veh = c.vehicleType ? ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : c.vehicleType) : (c.vehicle || '');
+    var _zones = (c.coverageAreas && c.coverageAreas.length) ? c.coverageAreas.join('، ') : zoneName(c.zone);
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+pill+'<br /><span class="small muted">'+esc(_veh)+' — '+esc(_zones)+' — '+esc(c.phone||'')+'</span></div>'
       + '<div class="row-actions">'
       + (c.status!=='approved' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">اعتماد</button>' : '')
-      + (c.status!=='suspended' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
+      + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
+      + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
       + '</div></div>';
   });
   h += '</div>';
@@ -12000,13 +12111,22 @@ function ownerToggleBiz(bizId){
 }
 function ownerSetCourierStatus(cid, st){
   if(guardOwnerOnly('منح الصلاحيات وتغيير النشاط')) return;
-  var c = null; (S.couriers||[]).forEach(function(x){ if(x.id===cid) c = x; });
+  var c = null;
+  try{ (W3.srvCouriers || []).forEach(function(x){ if(x.id===cid) c = x; }); }catch(e){}
+  if(!c){ try{ (S.couriers||[]).forEach(function(x){ if(x.id===cid) c = x; }); }catch(e){} }
   if(!c) return;
-  c.status = st;
-  addLog((st==='approved' ? 'اعتمد' : 'أوقف')+' المالك حساب التوصيل «'+c.name+'».');
-  saveState(); render();
-  try{ w14AfterMutation('ops'); }catch(e){}
-  toast('تم حفظ الحالة وسُجّلت في سجل العمليات.');
+  /* R18: الحالة على الخادم — suspend للمعتمد، وunsuspend للموقوف
+     (كلاهما يُستدعى هنا بـ 'approved' من زرّي «اعتماد»/«استئناف»). */
+  var isSuspended = (c.status === 'suspended');
+  var path = (st === 'suspended') ? '/couriers/' + cid + '/suspend' : (isSuspended ? '/couriers/' + cid + '/unsuspend' : '/couriers/' + cid + '/approve');
+  var verb = (st === 'suspended') ? 'أوقف' : (isSuspended ? 'استأنف' : 'اعتمد');
+  apiPatch(path, {}).then(function(){
+    addLog(verb + ' المالك حساب التوصيل «' + c.name + '».');
+    try{ if(typeof w3RefreshCouriers === 'function') w3RefreshCouriers(); }catch(e){}
+    try{ w14AfterMutation('ops'); }catch(e){}
+    try{ render(); }catch(e){}
+    toast('تم ' + (st === 'suspended' ? 'إيقاف' : (isSuspended ? 'استئناف' : 'اعتماد')) + ' حساب التوصيل «' + c.name + '».');
+  }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
 }
 
 /* ================= إعداد النشاط التجاري (بعد منح المالك) ================= */
@@ -12953,7 +13073,14 @@ function renderHome(){
         });
       }catch(e){}
       var myBizHome = (cuHome && cuHome.onboardedBiz) ? bizOf(cuHome.onboardedBiz) : null;
-      if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved'){
+      var w18HomeOnbDone = false;
+      try{ w18HomeOnbDone = !!(myBizHome && typeof w18OnboardingDone === 'function' && w18OnboardingDone(myBizHome)); }catch(e){}
+      /* R18 (إصلاح 6): نشاط معتمد ونشط لم يُكمل صاحبه ورقة الإعداد بعد
+         يرى بطاقة الإعداد (وزر البدء) لا بطاقة «يعمل على المنصة» — محفظة
+         فودافون المنسوخة تلقائيًا من رقم الموبايل لا تعني اكتمال الإعداد. */
+      if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved' && !w18HomeOnbDone){
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+egp((cuHome.subAmount!==undefined && cuHome.subAmount!==null) ? cuHome.subAmount : (S.tiers[cuHome.sellerCat]||0))+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+      } else if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved'){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">نشاطك التجاري يعمل على المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">«'+esc(myBizHome.name)+'» — اشتراكك المعتمد من مالك المنصة: '+bizSubAmountText(myBizHome)+'/شهر، وعمولة الشراء الأونلاين: '+bizCommRate(myBizHome)+'%.</p><button class="btn btn-green" onclick="w15OpenPanel(\'vendor\')">فتح إدارة نشاطي</button></section>';
       } else if(myBizHome){
         h += '<section class="card" style="margin-top:16px;padding:18px;border:2px solid #c0392b"><b style="font-size:1.08rem">نشاطك موقوف — تواصل مع الإدارة</b><p style="margin:6px 0 0;color:var(--ink-2)">نشاطك «'+esc(myBizHome.name)+'» موقوف حاليًا ولا يظهر للعملاء ولا يستقبل طلبات. تواصل مع إدارة المنصة لمعرفة السبب وإعادة التفعيل.</p></section>';
@@ -12967,6 +13094,16 @@ function renderHome(){
           + '<button class="btn btn-gold" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button></section>';
       }
     }
+  } else if(role==='customer' && VENDOR_AS_CUSTOMER){
+    /* R18 (D-ROL-5): التاجر المتصفح يرى زر «أنا صاحب نشاط» على الرئيسية
+       أيضًا — لطلب نشاط ثانٍ عبر openAdvertise() (كما في «حسابي»). */
+    var cuVac = currentCustomer();
+    h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">عندك نشاط تجاري آخر في '+esc(cityName())+'؟</b>'
+      + '<p style="margin:6px 0 12px;color:var(--ink-2)">نشاطك الحالي يعمل على المنصة — ولو عندك نشاط ثانٍ أعلن عنه: أرسل رسالة لمالك المنصة باسم النشاط وقسمه، وهو من يعتمد طلبك ويحدد قيمة اشتراكك ونسبة عمولتك بنفسه قبل ما تنشر أي حاجة.</p>'
+      + '<button class="btn btn-gold" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button></section>'
+      /* R18: المستخدم المزدوج (نشاط + توصيل) يرى مدخل «مهام التوصيل» على
+         الرئيسية أثناء تصفحه من حساب نشاطه أيضًا — لا يضطر لطريق «حسابي» الملتف. */
+      + ((cuVac && (cuVac.courierGrant || cuVac.courierId)) ? '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">مهام التوصيل</b><p style="margin:6px 0 12px;color:var(--ink-2)">حسابك مفعّل لمهام التوصيل أيضًا — افتحها من هنا مباشرة وتابع الطلبات المتاحة لك.</p><button class="btn btn-gold" onclick="w15OpenPanel(\'courier\')">فتح مهام التوصيل</button></section>' : '');
   }
   var blockedCu = custBlocked();
   if(blockedCu){
@@ -13691,7 +13828,7 @@ function renderAdmin(){
     }
     return '<div class="panel-head"><h1>لوحة تحكم المنصة</h1></div><div class="empty">جارٍ تحميل صلاحيات جلستك من المنصة… لحظات وتظهر لك أقسام اللوحة المسموحة لك فقط.</div>';
   }
-  if(!adminTabVisible(adminTab)) adminTab = 'dash';
+  if(!adminTab || !adminTabVisible(adminTab)) adminTab = 'dash';
   /* D-12: إعادة إطلاق المزامنات العالقة عند رسم أي تبويب (العمليات/الدعم/الاشتراكات…) */
   try{ if(typeof w4KickStaleSyncs === 'function') w4KickStaleSyncs(); }catch(e){}
   /* أقسام اللوحة مجمّعة في قائمة منسدلة واحدة بسهم بدل صف طويل من الأزرار يملأ الصفحة:
@@ -14714,6 +14851,7 @@ function srvErrMsg(err, fallback){
 /* تحويل نشاط الخادم إلى شكل الواجهة المحلي (نفس تحويل الإقلاع في buildServerState) */
 function srvVendorToBiz(v){
   return {
+    id: v.id, uuid: v.id, ownerId: v.ownerId || '', ownerName: v.ownerName || null, createdAt: v.createdAt || '',
     id: v.id, uuid: v.id, ownerId: v.ownerId || '', createdAt: v.createdAt || '',
     name: v.nameAr || v.nameEn || '', cat: (S.catByUuid && S.catByUuid[v.categoryId]) || '',
     area: v.area || '', city: v.city || '', rating: parseFloat(v.ratingAvg) || 0, ratingCount: v.ratingCount || 0,
@@ -15208,6 +15346,10 @@ saveProduct = function(ev){
   /* لا يُدار إلا نشاط الحساب الحالي نفسه: أي نشاط لا يملكه المستخدم يُوقف هنا
      قبل أي إرسال إلى الخادم برسالة واضحة */
   if(b.ownerId !== S.currentCustomerId){ toast('لا يمكنك إضافة أو تعديل منتجات في نشاط لا يخص حسابك — أوقفنا العملية قبل أي إرسال.', true); return; }
+  /* R18 (OBS-2): نشاط موقوف لا يضيف منتجات ولا يعدّلها — الخادم يرفض الموقوف
+     فقط (400)؛ أما «قيد الانتظار» (active=false وstatus=pending) فيقبل الخادم
+     منتجاته، فلا يُحظر هنا إلا الموقوف فعليًا. */
+  if(b.status === 'suspended' || (b.active === false && b.status !== 'pending')){ toast('نشاطك موقوف حاليًا — لا يمكنك إضافة منتجات أو تعديلها حتى يعيد مالك المنصة تفعيله.', true); return; }
   var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: (img && img.indexOf('data:') !== 0) ? img : '', sizes: sizesArr};
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;
   if(editingProd){
@@ -15326,6 +15468,10 @@ finishOnboarding = function(){
     if(!catUuid){ toast('تعذّر الاتصال بالمنصة… حاول مجددًا', true); return; }
     apiPost('/vendors', {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd}).then(function(nv){
       if(nv && nv.id) upsertBizFromServer(nv);
+      /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
+         كانت تُسقط بصمت لأن addProdsTo لم يُستدعَ إلا في فرع النشاط الموجود. */
+      return (nv && nv.id && prods.length) ? addProdsTo(nv.id).catch(function(){}) : null;
+    }).then(function(){
       addLog('أرسل «' + cu.name + '» نشاطه «' + bizName + '» إلى المنصة — بانتظار اعتماد مالك المنصة قبل الظهور.');
       ownerInbox('«' + cu.name + '» أكمل إعداد نشاطه «' + bizName + '» — الطلب بانتظار اعتمادك وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الطلب واعتماد الاشتراك والعمولة');
       OB = null;
@@ -15419,7 +15565,7 @@ function w3MethodLabelAr(m){
   if(srv && W3_METHOD_AR[srv]) return W3_METHOD_AR[srv];
   return methodLabel(m);
 }
-var W3_ORDER_STATUS = {awaiting_payment_confirmation:'awaiting_payment_confirmation', new:'received', confirmed:'confirmed', preparing:'preparing', on_way:'with_courier', delivered:'delivered', cancelled:'cancelled'};
+var W3_ORDER_STATUS = {awaiting_payment_confirmation:'awaiting_payment_confirmation', new:'new', confirmed:'confirmed', preparing:'preparing', on_way:'with_courier', delivered:'delivered', cancelled:'cancelled'};
 var W3_BK_STATUS = {awaiting_payment_confirmation:'awaiting_payment_confirmation', confirmed:'confirmed', cancelled:'cancelled'};
 /* R14/F7: Arabic labels for vehicle types (server codes) — tuk-tuk included (note 10). */
 var W3_VEHICLE_AR = {motorcycle:'موتوسيكل', bicycle:'دراجة', car:'سيارة', on_foot:'سيرًا على الأقدام', tuk_tuk:'توكتوك'};
@@ -15601,6 +15747,14 @@ function w3RenderFeeLines(){
   var cc = document.getElementById('co-cod-total'); if(cc){ var bd1 = window.__w3feeQuote; if(bd1) cc.textContent = egp(bd1.totalFee); else if(window.__w3feeFailed){ var lb1 = null; try{ lb1 = w3DeliveryBreakdown(); }catch(e){} if(lb1) cc.textContent = egp(lb1.totalFee); } }
   var fb = document.getElementById('w3-fee-breakdown');
   if(fb){ try{ var fbHtml = w3FeeBreakdownHTML(); if(fbHtml) fb.outerHTML = fbHtml; }catch(e){} }
+  /* P18-15: وصول عرض المنصة يعيد كتابة عناوين الرسوم أيضًا — لا الأرقام
+     فقط — في السلة ونافذة التأكيد: سلة «مشوار واحد» تُظهر صياغة المشوار
+     الواحد في كل المواضع، وسلة المشاوير المنفصلة تُظهر صياغة «لكلٍّ لوحده». */
+  try{ var _al2 = document.getElementById('co-addr-label'); if(_al2){ _al2.innerHTML = 'عنوان التوصيل * (من دفتر عناوينك — رسوم التوصيل تُحسب تلقائيًا من منطقة العنوان المختار، ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد بمسؤول توصيل واحد — رسوم توصيل واحدة لكل الطلب' : 'وتُحسب رسوم لكل صاحب نشاط على حدة') + ')'; } }catch(e){}
+  try{ var _fl2 = document.getElementById('co-fee-label'); if(_fl2){ _fl2.textContent = 'رسوم التوصيل — نقدًا لمسؤول التوصيل عند الاستلام (من المنصة — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد بمسؤول توصيل واحد' : 'لكل صاحب نشاط حسب منطقة عنوانك') + ')'; } }catch(e){}
+  try{ document.querySelectorAll('.w3-fees-table-title').forEach(function(el){ el.textContent = 'رسوم التوصيل — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها'); }); }catch(e){}
+  try{ document.querySelectorAll('.w3-fees-table-note').forEach(function(el){ el.textContent = 'رسوم ثابتة لكل مكان من المنصة — مدينة 15 / قرى قريبة 25 / قرى بعيدة 35 / عزبة 45 جنيهًا هي الشرائح الاحتياطية لأي مكان بلا سعر خاص.' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? ' طلبك الحالي مشوار واحد بمسؤول توصيل واحد.' : ''); }); }catch(e){}
+  try{ var _pl2 = document.getElementById('w3-place-label'); if(_pl2){ _pl2.textContent = 'مكان التوصيل — رسوم التوصيل ثابتة من المنصة (' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')'; } }catch(e){}
 }
 var W3_VEHICLE = {'موتوسيكل':'motorcycle', 'دراجة':'bicycle', 'سيارة':'car', 'سيرًا على الأقدام':'on_foot', 'توكتوك':'tuk_tuk', motorcycle:'motorcycle', bicycle:'bicycle', car:'car', on_foot:'on_foot', tuk_tuk:'tuk_tuk'};
 function w3IsAuthed(){ return !!getToken(); }
@@ -15642,7 +15796,7 @@ function w3DeliveryFeesTableHTML(){
     var isMine = (typeof window!=='undefined' && window.__w3checkoutPlace) ? (nm===window.__w3checkoutPlace) : false;
     rows += '<div class="kv"><span>'+esc(nm)+(f.placeType ? ' <span class="small muted">('+esc(w3PlaceTypeAr(f.placeType))+')</span>' : '')+(isMine ? ' <span class="pill pill-new">مكانك</span>' : '')+'</span><b class="price">'+egp(Number(f.fee)||0)+'</b></div>';
   });
-  return '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 6px">رسوم التوصيل — لكل قرية لوحدها</h3><p class="small muted" style="margin:0 0 8px">رسوم ثابتة لكل مكان من المنصة — مدينة 15 / قرى قريبة 25 / قرى بعيدة 35 / عزبة 45 جنيهًا هي الشرائح الاحتياطية لأي مكان بلا سعر خاص.</p>' + rows + '</section>';
+  return '<section class="card form-card" style="margin-top:14px"><h3 class="w3-fees-table-title" style="margin:0 0 6px">رسوم التوصيل — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + '</h3><p class="small muted w3-fees-table-note" style="margin:0 0 8px">رسوم ثابتة لكل مكان من المنصة — مدينة 15 / قرى قريبة 25 / قرى بعيدة 35 / عزبة 45 جنيهًا هي الشرائح الاحتياطية لأي مكان بلا سعر خاص.' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? ' طلبك الحالي مشوار واحد بمسؤول توصيل واحد.' : '') + '</p>' + rows + '</section>';
 }
 function w8EnsureFees(){
   try{
@@ -15765,7 +15919,7 @@ function w3MirrorRxOrder(o){
   var local = {
     id:'srvrx-'+o.id, serverId:o.id, no:o.orderNumber || '', biz:o.vendorId,
     kind:'med', label:w3OrderItemsText(o) || 'طلب دواء', price:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0)))),
-    note:'', status:(o.status==='delivered' ? 'delivered' : (o.status==='confirmed' ? 'received' : (o.paymentStatus==='paid' ? 'received' : 'pending_payment'))),
+    note:'', status:(o.status==='delivered' ? 'delivered' : (o.status==='confirmed' ? 'confirmed' : (o.paymentStatus==='paid' ? 'confirmed' : 'pending_payment'))),
     paid:o.paymentStatus==='paid', paymentStatus:o.paymentStatus||null,
     payMethod:W3_LOCAL_METHOD[o.paymentMethod]||o.paymentMethod||null, fee:Number(o.deliveryFee||0),
     cashOnDeliveryFee:(o.cashOnDeliveryFee!=null ? Number(o.cashOnDeliveryFee) : Number(o.deliveryFee||0)),
@@ -15886,7 +16040,7 @@ function w3MirrorServiceBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerPhone:(b.customerPhone||null),
-      receiptNumber:(b.receiptNumber||null)};
+      receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in sv) ex[k]=sv[k]; ex.id=id; return ex; }
   S.svcBookings.unshift(sv); return sv;
@@ -15946,6 +16100,7 @@ function w3ApplyCourierGrant(){
    يضبطه جلب GET /couriers/me داخل w3RefreshAll نفسه للتحديثات اللاحقة. */
 function w3IsCourier(){ try{ return !!(S.meCourier || W3.myCourier); }catch(e){ return false; } }
 function w3Init(){
+  try{ if(window.__API_BOOT) S.cartCoupon = null; }catch(e){}
   w3LoadFees();
   if(w3IsAuthed()) w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
 }
@@ -16319,13 +16474,22 @@ function w3ShowPayDetail(kind, localId){
   var ent = w3FindMirror(kind, localId);
   if(!ent){ toast('تعذّر العثور على هذا الطلب.', true); return; }
   /* R8/D3: مرآة القائمة قد تفتقد vendorPaymentDetail — اقرأ الحجز المفرد
-     من الخادم قبل الرسم حتى تظهر بيانات التحويل ونموذج الإيصال. */
-  if(w3IsBookingMirror(ent) && !ent.vendorPaymentDetail && ent.serverId){
+     من الخادم قبل الرسم حتى تظهر بيانات التحويل ونموذج الإيصال.
+     R18 (إصلاح 3): القراءة من الخادم الآن لكل سجل مرتبط به (طلب أو حجز)
+     لا للحجوزات ناقصة البيانات فقط — حالة الإيصال في المرآة المحلية لا
+     تتحدث بقرارات جلسات أخرى، فبدون هذه القراءة لا يظهر إشعار «رُفض
+     الإيصال» أبدًا لمن رفض صاحب النشاط/المالك إيصاله في جلسة أخرى. */
+  if(ent.serverId){
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>بيانات الدفع</h3><div class="empty">جارٍ تحميل بيانات التحويل من المنصة…</div>');
-    apiGet('/bookings/' + ent.serverId).then(function(b){
-      var m = b ? w3MirrorBooking(b) : null;
-      if(m) openModal(w3PayDetailHTML(m, 'بيانات الدفع — '+(m.no||'')));
-      else openModal(w3PayDetailHTML(ent, 'بيانات الدفع — '+(ent.no||'')));
+    var isOrd = (kind==='order' || kind==='rx');
+    apiGet((isOrd ? '/orders/' : '/bookings/') + ent.serverId).then(function(res){
+      var m = null;
+      try{ m = isOrd ? (kind==='rx' ? w3MirrorRxOrder(res) : w3MirrorOrder(res)) : w3MirrorBooking(res); }catch(e){ m = null; }
+      if(m){ openModal(w3PayDetailHTML(m, 'بيانات الدفع — '+(m.no||''))); return; }
+      /* تعذّر بناء المرآة من الرد — حدّث حقول الإيصال على المرآة المحلية
+         من الرد نفسه حتى تظهر حالة الرفض/الانتظار كما قررها الخادم. */
+      if(res){ ent.receiptNumber = (res.receiptNumber!=null ? res.receiptNumber : ent.receiptNumber); ent.receiptStatus = (res.receiptStatus!=null ? res.receiptStatus : ent.receiptStatus); if(res.paymentStatus) ent.paymentStatus = res.paymentStatus; }
+      openModal(w3PayDetailHTML(ent, 'بيانات الدفع — '+(ent.no||'')));
     }).catch(function(){ openModal(w3PayDetailHTML(ent, 'بيانات الدفع — '+(ent.no||''))); });
     return;
   }
@@ -16404,7 +16568,7 @@ placeOrder = function(){
   Promise.all(bizIds.map(function(bid){ return w3VendorMethods(bid); })).then(function(methodsList){
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد طلبك — الدفع مباشر لصاحب النشاط</h3>'
       + '<div class="notice notice-gold">'+icon('info')+'<span>ستدفع <b>مباشرة لكل صاحب نشاط</b> ببيانات دفعه الخاصة — اختر طريقة الدفع لكل نشاط، وستظهر لك بيانات التحويل الخاصة بها فقط بعد التأكيد.</span></div>'
-      + '<div class="field" style="margin-top:12px"><label for="w3-place">مكان التوصيل — رسوم التوصيل ثابتة من المنصة (لكل قرية لوحدها)</label><select id="w3-place" onchange="w3CheckoutFeeUpdate()">'
+      + '<div class="field" style="margin-top:12px"><label for="w3-place" id="w3-place-label">مكان التوصيل — رسوم التوصيل ثابتة من المنصة (' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')</label><select id="w3-place" onchange="w3CheckoutFeeUpdate()">'
       + (W3.feesLoaded ? w3PlaceOptionsHTML(placeName) : '<option value="'+esc(placeName)+'" selected>'+esc(placeName)+' — '+egp(feeNow)+'</option>')
       + '</select></div>'
       + '<div class="kv"><span>عنوان التوصيل</span><b>'+esc(addressText(addr))+'</b></div>'
@@ -16522,15 +16686,75 @@ function w3SubmitCheckout(){
        ثم تحقق: إن لم يظهر أي طلب أُنشئ الآن في القائمة بعد الإبطال، أعد
        الجلب مرة واحدة (محاولة واحدة مقيدة — لا حلقة). */
     var _doneIds = done.map(function(m){ return m && m.serverId; }).filter(Boolean);
-    var _mineChecked = function(){
+    var _doneIds = done.map(function(m){ return m && m.serverId; }).filter(Boolean);
+    /* R18 (OBS-1): أدخل الطلبات المنشأة الآن في قائمة «طلباتي» فورًا من
+       مرايا الإنشاء (ظهور فوري بلا انتظار جلب)، ثم أكّدها بجلب مقيّد:
+       w4SyncMyOrders بلا حارس _refreshing فلا يُبتلَع، والجلب الكامل
+       يستبدل الصفوف المتفائلة بصفوف الخادم عند وصولها.
+       شكل الصف المتفائل = شكل صفوف /my-orders كما يقرؤها غلاف
+       mineUnifiedList (~L20332): kind/id/number/status/paymentStatus/
+       receiptNumber/receiptStatus/amount/createdAt/vendorName/timeline.
+       ملاحظتان: (أ) status هنا هي حالة المرآة المُعاد تعيينها أصلًا
+       (W3_ORDER_STATUS/W3_BK_STATUS) — الغلاف يعيد التعيين idempotently
+       فتبقى الشارة صحيحة؛ (ب) paymentMethod تُترك فارغة عمدًا (المرآة
+       تحمل الاسم المحلي لا كود الخادم) فيظهر «لم تُختَر بعد» مؤقتًا حتى
+       يصل صف الخادم — لا تُخمَّن قيمة. */
+    var _optimisticMineInsert = function(){
+      try{
+        if(typeof W4 === 'undefined' || !W4) return;
+        if(!Array.isArray(W4.myOrders)) W4.myOrders = [];
+        done.forEach(function(m){
+          if(!m || !m.serverId) return;
+          var already = false;
+          W4.myOrders.forEach(function(it){ if(it && it.id === m.serverId) already = true; });
+          if(already) return;
+          var vb = (typeof bizOf === 'function') ? bizOf(m.biz) : null;
+          var isBooking = !!(m.type === 'homesvc' || m.type === 'maint' || m.type === 'edu' || m.type === 'event' || m.kind === 'field' || m.kind === 'table' || m.kind === 'med' || m.resourceType);
+          var row = {
+            kind: isBooking ? 'booking' : 'order',
+            id: m.serverId, number: m.no || '',
+            status: m.status || 'new', paymentStatus: m.paymentStatus || null,
+            receiptNumber: m.receiptNumber || null, receiptStatus: m.receiptStatus || null,
+            amount: Number(m.total != null ? m.total : (m.price != null ? m.price : 0)),
+            onlinePayableTotal: Number(m.total != null ? m.total : (m.price != null ? m.price : 0)),
+            createdAt: m.ts || new Date().toISOString(),
+            vendorName: vb ? vb.name : null, timeline: [],
+            _optimistic: true
+          };
+          if(isBooking){
+            row.resourceName = m.title || '';
+            row.date = m.date || '';
+            row.startTime = m.startTime || null;
+            row.endTime = m.endTime || null;
+            var _rt = m.resourceType || (m.kind === 'field' ? 'field' : (m.kind === 'table' ? 'table' : (m.kind === 'med' ? 'doctor' : null)));
+            if(_rt) row.resourceType = _rt;
+          }
+          W4.myOrders.unshift(row);
+        });
+        W4.myOrdersLoaded = true; W4.myOrdersLoading = false;
+      }catch(e){}
+    };
+    var _pollTries = 0;
+    var _minePoll = function(){
       var missing = false;
       try{
-        _doneIds.forEach(function(id){ var f=false; (W4.myOrders||[]).forEach(function(it){ if(it.id===id) f=true; }); if(!f) missing=true; });
+        _doneIds.forEach(function(id){ var f=false; (W4.myOrders||[]).forEach(function(it){ if(it && it.id===id && !it._optimistic) f=true; }); if(!f) missing=true; });
       }catch(e){ missing = false; }
-      if(missing && typeof w4ReloadMyOrdersForView==='function') w4ReloadMyOrdersForView();
+      if(!missing || _pollTries >= 6) return;
+      _pollTries++;
+      setTimeout(function(){
+        if(typeof w4SyncMyOrders === 'function'){
+          w4SyncMyOrders().then(function(){
+            try{ _optimisticMineInsert(); }catch(e){}
+            try{ render(); }catch(e){}
+            _minePoll();
+          });
+        }
+      }, 5000);
     };
-    if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine').then(function(){ _mineChecked(); });
-    else w3RefreshAll().then(function(){ render(); _mineChecked(); });
+    _optimisticMineInsert();
+    if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine').then(function(){ try{ render(); }catch(e){} _minePoll(); });
+    else w3RefreshAll().then(function(){ render(); _minePoll(); });
     if(!done.length){
       toast('تعذّر إنشاء الطلب: '+(failed[0]?failed[0].err:''), true);
       return;
@@ -16667,6 +16891,7 @@ confirmPaymentReceived = function(refType, refId){
     apiPost(path, {}).then(function(res){
       if(isOrderKind){ if(refType==='rx') w3MirrorRxOrder(res); else w3MirrorOrder(res); } else w3MirrorBooking(res);
       toast('تم تأكيد استلام الدفع — ' + (refType==='med' ? 'الموعد مؤكد الآن.' : (refType==='booking' ? 'الحجز مؤكد الآن.' : 'الطلب مؤكد الآن وبدأ التجهيز/التوصيل.')));
+      try{ if(ent && ent.biz){ W8_VENDOR_PAYMENTS_AT[ent.biz] = 0; w8LoadVendorPayments(ent.biz, true); } }catch(e){}
       if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
       else w3RefreshAll().then(function(){ render(); });
       /* R15 (W8.3): صف الإيصال المؤكد يختفي فورًا — إعادة جلب قسرية للإيصالات المعلّقة ثم إعادة الرسم. */
@@ -16675,6 +16900,35 @@ confirmPaymentReceived = function(refType, refId){
     return;
   }
   return __w3orig_confirmPaymentReceived(refType, refId);
+};
+/* ---- «لم يصلني الدفع» من لوحة صاحب النشاط — رفض الإيصال عبر الخادم ---- */
+var __w3orig_markPaymentNotReceived = markPaymentNotReceived;
+markPaymentNotReceived = function(refType, refId){
+  var ent = w3FindMirror(refType, refId);
+  if(!ent){
+    /* تبويب «تحويلات بانتظار تأكيدي» يمرّر نوع «booking» لمرايا الطاولات
+       والمواعيد الطبية وحجوزات الخدمة أيضًا — ابحث في كل قوائم الحجوزات. */
+    [S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(l){ (l||[]).forEach(function(x){ if(x.id===refId) ent = x; }); });
+  }
+  if(ent && ent.serverId){
+    /* طلبات الصيدلية طلبات (إلى /orders)؛ وكل أنواع الحجوزات (ملعب /
+       طاولة / طبي / خدمة / قاعة) سجلات حجوزات في الخادم (إلى /bookings) —
+       ولكلا المسارين نقطة reject-receipt بنفس صلاحية تأكيد الإيصال.
+       بلا أي تعديل محلي قبل رد الخادم: النجاح وحده يحدّث المرآة من رده،
+       والفشل يعرض رسالته كما هي. */
+    var isOrderKind = (refType==='order' || refType==='rx');
+    var path = isOrderKind
+      ? '/orders/'+ent.serverId+'/reject-receipt'
+      : '/bookings/'+ent.serverId+'/reject-receipt';
+    apiPost(path, {}).then(function(res){
+      if(isOrderKind){ if(refType==='rx') w3MirrorRxOrder(res); else w3MirrorOrder(res); } else w3MirrorBooking(res);
+      toast('رُفض الإيصال — عاد الطلب/الحجز إلى «بانتظار الدفع» ليرسل صاحبه رقمًا صحيحًا.');
+      if(typeof w8LoadPendingReceipts === 'function') w8LoadPendingReceipts(true).then(function(){ try{ render(); }catch(e){} });
+      else try{ render(); }catch(e){}
+    }).catch(function(e){ toast((e&&e.message)||'تعذّر رفض الإيصال — حاول مجددًا.', true); });
+    return;
+  }
+  return __w3orig_markPaymentNotReceived(refType, refId);
 };
 /* ---- تغيير حالة الطلب من لوحة صاحب النشاط ---- */
 var __w3orig_setOrderStatus = setOrderStatus;
@@ -17453,17 +17707,21 @@ vendorAssignCourier = function(oid){
    ============================================================ */
 var __w3orig_adminDelivery = adminDelivery;
 adminDelivery = function(){
-  w3RefreshSoon();
-  w3RefreshCouriersIfStale();
   if(!S.isOwner){
-    /* موظف بلا صلاحية إدارة التوصيل يرى النسخة المحلية كما قبل */
+    /* R18 (إصلاح 6): الموظف يرى النسخة المحلية كما قبل — بلا أي ركلة
+       مزامنة قبل هذا الفحص: ركلة مسؤولي التوصيل لا تنتهي أبدًا لغير
+       المالك (lastCourierSync لا يُضبط له)، فكانت تعيد الجلب والرسم بلا
+       نهاية وتجمّد الصفحة عند فتح هذا التبويب. */
     return __w3orig_adminDelivery();
   }
+  w3RefreshSoon();
+  w3RefreshCouriersIfStale();
   var pendingC = (W3.srvCouriers||[]).filter(function(c){ return c.status==='pending_approval'; });
+  try{ if(typeof w4LoadOwnerDeliveries === 'function') w4LoadOwnerDeliveries(); }catch(e){}
   var h = '<p class="muted" style="margin-top:0">إدارة التوصيل من المنصة: طلبات الانضمام لفريق التوصيل، وإسناد المهام غير المسندة، ورسوم التوصيل الثابتة حسب المكان.</p>';
   h += '<div class="sec-head" style="margin-top:4px"><h2>إسناد المهام لمسؤولي التوصيل</h2><span class="line"></span></div>';
-  var unassigned = (W3.vendorDeliveries||[]).filter(function(d){ return !d.courierId && d.status==='pending'; });
-  if(!unassigned.length) h += W3.lastCourierSync ? '<div class="empty">لا توجد مهام غير مسندة حاليًا.</div>' : '<div class="empty">جارٍ تحميل بيانات التوصيل من المنصة…</div>';
+  var unassigned = (W4.ownerDeliveries||[]).filter(function(d){ return !d.courierId && d.status==='pending'; });
+  if(!unassigned.length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام غير مسندة حاليًا.</div>' : '<div class="empty">جارٍ تحميل بيانات التوصيل من المنصة…</div>';
   else{
     h += '<div class="grid" style="gap:10px">';
     unassigned.forEach(function(d){
@@ -17485,18 +17743,28 @@ adminDelivery = function(){
   }
   h += '<div class="sec-head"><h2>كل فريق التوصيل — الحالة والتغطية</h2><span class="line"></span></div><div class="grid" style="gap:10px;margin-bottom:14px">';
   (W3.srvCouriers||[]).forEach(function(c){
-    var cDone = (W3.vendorDeliveries||[]).filter(function(d){ return d.courierId===c.id && d.status==='delivered'; }).length;
-    var cActive = (W3.vendorDeliveries||[]).filter(function(d){ return d.courierId===c.id && ['accepted','picked_up','on_way'].indexOf(d.status)>-1; }).length;
-    h += '<div class="card row-card"><div class="grow"><b class="t">مسؤول توصيل — '+esc(c.name||'')+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>')+'<br /><span class="small muted">'+esc(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — '+(((c.availability==='busy' || c.hasActiveDelivery) ? 'مشغول' : 'متاح'))+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — '+cDone+' مكتملة، '+cActive+' نشطة</span></div>'
-      + (S.isOwner ? '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w8EditCourierCompany(\''+c.id+'\')">تعديل الانتماء</button>' + ((typeof w6AskDeleteCourier==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '') + '</div>' : '')
+    var cDone = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && d.status==='delivered'; }).length;
+    var cActive = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && ['accepted','picked_up','on_way'].indexOf(d.status)>-1; }).length;
+    h += '<div class="card row-card"><div class="grow"><b class="t">مسؤول توصيل — '+esc(c.name||'')+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+'<br /><span class="small muted">'+esc(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — '+(((c.availability==='busy' || c.hasActiveDelivery) ? 'مشغول' : 'متاح'))+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — '+cDone+' مكتملة، '+cActive+' نشطة</span></div>'
+      + (S.isOwner ? '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+((c.availability==='busy' || c.available===false) ? 'جعله متاحًا' : 'جعله مشغولًا')+'</button>'
+      + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
+      + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
+      + '<button class="btn btn-soft btn-sm" onclick="w8EditCourierCompany(\''+c.id+'\')">تعديل الانتماء</button>' + ((typeof w6AskDeleteCourier==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '') + '</div>' : '')
       + '</div>';
+  });
+  h += '</div>';
+  h += '<div class="sec-head"><h2>مسؤولو التوصيل ومستحقاتهم</h2><span class="line"></span></div><div class="grid stat-grid">';
+  (W3.srvCouriers||[]).forEach(function(c){
+    var doneT = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && d.status==='delivered'; });
+    var activeT = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && ['pending','accepted','picked_up','on_way'].indexOf(d.status)>-1; });
+    h += statCard('bike', c.name+' — '+(c.phone||''), egp(doneT.reduce(function(a,d){ return a+Number(d.fee||0); },0)), 'مستحقات محققة من '+doneT.length+' توصيلة مكتملة — '+activeT.length+' مهمة نشطة الآن');
   });
   h += '</div>';
   h += '<div class="sec-head"><h2>مناطق التغطية ورسوم التوصيل (من المنصة)</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   (W3.fees||[]).forEach(function(f){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(f.placeName)+'</b><br /><span class="small muted">رسوم التوصيل الحالية: '+egp(Number(f.fee))+'</span></div>'
       + '<div class="row-actions"><label class="small muted">الرسوم (ج.م) <input id="w3-fee-'+f.id+'" type="number" min="0" step="5" value="'+Number(f.fee)+'" style="width:84px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
-      + '<button class="btn btn-green btn-sm" onclick="w3SaveFee(\''+f.id+'\')">حفظ الرسوم</button></div></div>';
+      + '<button class="btn btn-green btn-sm" onclick="w3SaveFee(\''+f.id+'\')">حفظ الرسوم</button><button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\''+f.id+'\')">حذف المنطقة</button></div></div>';
   });
   h += '</div>'
     + '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 10px">إضافة منطقة تغطية جديدة</h3><div class="form-grid">'
@@ -17505,8 +17773,8 @@ adminDelivery = function(){
     + '<div class="field"><label for="w3-zone-type">نوع المكان</label><select id="w3-zone-type"><option value="village">قرية</option><option value="hamlet">عزبة / تجمع</option><option value="center">مدينة</option></select></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="w3AddFee()">إضافة المنطقة</button></div></section>';
   h += '<div class="sec-head"><h2>كل مهام التوصيل</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
-  if(!(W3.vendorDeliveries||[]).length) h += W3.lastCourierSync ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
-  (W3.vendorDeliveries||[]).forEach(function(d){
+  if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
+  (W4.ownerDeliveries||[]).forEach(function(d){
     var _dc2 = w4DeliveryCustomerName(d);
     h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';
   });
@@ -17532,10 +17800,15 @@ function w3AdminAssign(deliveryId){
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إسناد المهمة.', true); });
 }
 function w3RefreshCouriers(){
-  if(!w4IsOwner()) return Promise.resolve([]);
-  return apiGet('/couriers').then(function(l){ W3.srvCouriers=Array.isArray(l)?l:[]; W3.lastCourierSync=Date.now(); }).catch(function(){});
+  /* R18 (إصلاح 6): غير المالك لا تُجلب له قائمة مسؤولي التوصيل — لكن
+     يُعلَّم الجلب منتهيًا (lastCourierSync) حتى تنتهي ركلة «إن كان قديمًا»
+     بدل أن تعيد الجلب والرسم بلا نهاية عند كل رسم لتبويب التوصيل؛
+     والفشل يُعلَّم منتهيًا بالطريقة نفسها فلا يعيد المحاولة بلا توقف. */
+  if(!w4IsOwner()){ W3.lastCourierSync = Date.now(); return Promise.resolve([]); }
+  return apiGet('/couriers').then(function(l){ W3.srvCouriers=Array.isArray(l)?l:[]; W3.lastCourierSync=Date.now(); }).catch(function(){ W3.lastCourierSync = Date.now(); });
 }
 function w3RefreshCouriersIfStale(){
+  if(typeof w4IsOwner === 'function' && !w4IsOwner()) return;
   if(Date.now()-W3.lastCourierSync > 8000 && !W3._courierFetching){
     W3._courierFetching = true;
     w3RefreshCouriers().then(function(){ W3._courierFetching=false; try{ render(); }catch(e){} }).catch(function(){ W3._courierFetching=false; });
@@ -17751,12 +18024,16 @@ function w4ConfigVal(key, fb){ var v = W4.config ? W4.config[key] : undefined; r
 
 /* ---------- مزامنة خطط الاشتراك + اشتراك كل نشاط + قائمة المستحق ---------- */
 function w4SyncPlans(){
+  /* R18: حارس الجيل — مزامنتان متوازيتان قد تعود الأقدم ردًّا أخيرًا؛
+     الأحدث وحده يكتب قائمة الباقات (وإلا أعاد حذفٌ قديم باقةً محذوفة). */
+  var gen = (W4._plansGen = (W4._plansGen||0) + 1);
   return apiGet('/subscriptions/plans').then(function(list){
+    if(gen !== W4._plansGen) return W4.plans;
     W4.plans = Array.isArray(list) ? list : [];
     W4.plansById = {};
     W4.plans.forEach(function(p){ W4.plansById[p.id] = p; });
     return W4.plans;
-  }).catch(function(e){ w4LogErr('plans', e); return []; });
+  }).catch(function(e){ if(gen !== W4._plansGen) return W4.plans; w4LogErr('plans', e); return []; });
 }
 function w4SyncSubs(){
   /* D-ROL-7: for a non-owner the fetch below never runs, so subsLoaded
@@ -17838,7 +18115,10 @@ function w4SyncRoles(){
 
 /* ---------- مزامنة سجل التدقيق والتقارير ---------- */
 function w4SyncAudit(){
-  if(!w4IsOwner()) return Promise.resolve();
+  /* R18: نفس إنهاء w4SyncReports (P17-3a) — غير المالك لا تُجلب له بيانات
+     تدقيق، فتُعلَّم المزامنة منتهية بقائمة فارغة؛ وإلا بقي W4.audit فارغًا
+     للأبد وركلة adminLog لا تنتهي فتجمّد الصفحة عند أي موظف. */
+  if(!w4IsOwner()){ W4.audit = []; return Promise.resolve(); }
   return apiGet('/admin/audit-log?limit=100').then(function(list){
     W4.audit = Array.isArray(list) ? list : [];
     return W4.audit;
@@ -17859,11 +18139,15 @@ function w4SyncReports(){
     if(w14f.to) w14parts.push('to=' + encodeURIComponent(w14f.to));
     if(w14parts.length) w14qs = '?' + w14parts.join('&');
   }
-  return apiGet('/admin/reports/bookings-counts' + w14qs).then(function(r){
-    W4.reports = r || null;
+  return Promise.all([
+    apiGet('/admin/reports/bookings-counts' + w14qs).catch(function(e){ w4LogErr('reports', e); return null; }),
+    apiGet('/admin/reports/revenue' + w14qs).catch(function(e){ w4LogErr('revenue', e); return null; })
+  ]).then(function(parts){
+    W4.reports = parts[0] || null;
+    W4.reportsRevenue = parts[1] || null;
     W4.reportsLoaded = true;
     return W4.reports;
-  }).catch(function(e){ W4.reportsLoaded = true; w4LogErr('reports', e); return null; });
+  });
 }
 
 /* ---------- مزامنة الإشعارات ---------- */
@@ -17874,6 +18158,7 @@ function w4SyncNotifs(){
      عددي منفصل من /notifications/unread-count أبدًا */
   return apiGet('/notifications').then(function(list){
     W4.notifs = Array.isArray(list) ? list : [];
+    W4._notifsHasMore = (W4.notifs.length === 50);
     W4.unreadCount = W4.notifs.filter(function(n){ return !n.isRead; }).length;
     W4._notifsFetchOk = true;
     W4._notifsEverSynced = true;
@@ -18096,24 +18381,46 @@ function w4SyncOps(){
 /* ---------- مزامنة «طلباتي وحجوزاتي» الموحدة ---------- */
 function w4SyncMyOrders(){
   if(!w4IsAuthed()) return Promise.resolve();
+  /* R18 (إصلاح 3): لا تبدأ مزامنة جديدة أثناء أخرى جارية — استطلاع
+     «طلباتي» كل 5 ثوانٍ كان يرفع جيل المزامنة باستمرار فيُلقي حارس
+     الجيل كل رد يصل (قفل حي: لا يكتمل أي رد أبدًا تحت الحمل). */
+  if(W4._myOrdersInFlight) return W4._myOrdersInFlight;
   /* R16 (F5): حارس الجيل — مزامنتان متوازيتان (فاصل/إبطال/فتح) قد تعود
      الأقدم ردًّا أخيرًا؛ الأحدث وحده يكتب القائمة. */
   var gen = (W4._myOrdersGen = (W4._myOrdersGen||0) + 1);
   W4.myOrdersLoading = true; W4.myOrdersLoadFailed = false;
-  return apiGet('/my-orders').then(function(list){
+  var p = apiGet('/my-orders').then(function(list){
     if(gen !== W4._myOrdersGen) return W4.myOrders;
-    W4.myOrders = Array.isArray(list) ? list : [];
+    var fresh = Array.isArray(list) ? list : [];
+    /* R18 (إصلاح 3): دمج — الصفوف المتفائلة التي لم تصل بعد في رد
+       الخادم تبقى في رأس القائمة حتى يظهر صفها الخادمي، لا تختفي. */
+    try{
+      var keep = (W4.myOrders||[]).filter(function(it){ return it && it._optimistic && !fresh.some(function(f){ return f && f.id===it.id; }); });
+      if(keep.length) fresh = keep.concat(fresh);
+    }catch(e){}
+    W4.myOrders = fresh;
     W4.myOrdersLoaded = true; W4.myOrdersLoading = false; W4.myOrdersLoadFailed = false;
     return W4.myOrders;
   }).catch(function(e){
     if(gen !== W4._myOrdersGen) return [];
     w4LogErr('my-orders', e); W4.myOrdersLoading = false; W4.myOrdersLoadFailed = true; return [];
   });
+  W4._myOrdersInFlight = p;
+  var clearFlight = function(){ if(W4._myOrdersInFlight===p) W4._myOrdersInFlight = null; };
+  p.then(clearFlight, clearFlight);
+  return p;
 }
-/* إعادة جلب قسرية عند فتح «طلباتي وحجوزاتي»: تُبطل القائمة القديمة أولًا
-   حتى لا تُرسم كأنها حديثة أثناء انتظار الرد، ثم ترسم مرة واحدة بعد اكتماله. */
+/* إعادة جلب عند فتح «طلباتي وحجوزاتي» ثم رسم واحد بعد اكتماله.
+   R18 (إصلاح 3): إن وُجدت قائمة حالية (وفيها الصفوف المتفائلة من إتمام
+   الشراء) تبقى معروضة أثناء الجلب — لا تُخفى خلف مؤشر تحميل — حتى يصل
+   رد الخادم فتُدمج القائمة الجديدة. الإبطال الكامل يبقى لحالة عدم وجود
+   أي قائمة بعد. */
 function w4ReloadMyOrdersForView(){
-  W4.myOrdersLoaded = false; W4.myOrdersLoading = true; W4.myOrdersLoadFailed = false;
+  if(Array.isArray(W4.myOrders) && W4.myOrders.length){
+    W4.myOrdersLoaded = true; W4.myOrdersLoadFailed = false;
+  } else {
+    W4.myOrdersLoaded = false; W4.myOrdersLoading = true; W4.myOrdersLoadFailed = false;
+  }
   return w4SyncMyOrders().then(function(){ try{ render(); }catch(e){} });
 }
 
@@ -18203,7 +18510,7 @@ function w4SyncTeam(bizId){
 
 /* ---------- التحديث العام ---------- */
 function w4RefreshAll(){
-  if(!w4IsAuthed()) return Promise.resolve();
+  if(!w4IsAuthed()){ try{ W4.lastSync = Date.now(); }catch(e){} return Promise.resolve(); }
   if(W4._refreshing) return Promise.resolve();
   W4._refreshing = true;
   var jobs = [];
@@ -18225,10 +18532,12 @@ function w4RefreshAll(){
   jobs.push(w4SyncSubs());
   try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
   try{ if(typeof refreshServerJoinRequests === 'function') jobs.push(refreshServerJoinRequests(false)); }catch(e){}
-  return Promise.all(jobs).then(function(){
+  /* R18: كل مهمة تستقر وحدها — مهمة واحدة فاشلة (مثل /vendors) لا تُسقط
+     التحديث كله ولا تمنع lastSync، وإلا بقي شريط «جارٍ الاتصال» للأبد. */
+  return Promise.all(jobs.map(function(j){ return j.catch(function(){ return null; }); })).then(function(){
     W4.lastSync = Date.now(); W4._refreshing = false;
     try{ var w14se = document.getElementById('w14-sync-state'); if(w14se) w14se.textContent = 'آخر تحديث: ' + new Date(W4.lastSync).toLocaleTimeString('ar-EG'); }catch(e){}
-  }).catch(function(){ W4._refreshing = false; });
+  }).catch(function(){ try{ W4.lastSync = Date.now(); }catch(e){} W4._refreshing = false; });
 }
 /* ---- R8/D1: مركز إبطال واحد بعد كل طفرة — لا رسم قبل اكتمال إعادة الجلب.
    kind: 'subs' | 'vendors' | 'users' | 'ads' | 'tickets' | 'ops' | 'mine' | 'dues' | 'all'
@@ -18395,9 +18704,19 @@ function w4BellActionButtons(n){
   var k = n.actionKind || '';
   var h = '';
   if(k === 'vendor_approval' && n.data.vendorId){
+    var vb = (typeof bizOf === 'function') ? bizOf(n.data.vendorId) : null;
+    var vst = vb ? (vb.status || '') : '';
+    if(vst === 'approved') return '<span class="small" style="margin-top:6px;display:inline-block">تم اعتماد هذا الطلب.</span>' + ' <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="w4BellMarkRead(\'' + n.id + '\')">تمييز كمقروء</button>';
+    if(vst === 'rejected') return '<span class="small" style="margin-top:6px;display:inline-block">تم رفض هذا الطلب.</span>' + ' <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="w4BellMarkRead(\'' + n.id + '\')">تمييز كمقروء</button>';
     h += '<button class="btn btn-green btn-sm" style="margin-top:6px" onclick="w4BellVendorModal(\'' + n.data.vendorId + '\',\'' + n.id + '\')">اعتماد الطلب</button> ';
     h += '<button class="btn btn-danger btn-sm" style="margin-top:6px" onclick="w4BellVendorReject(\'' + n.data.vendorId + '\',\'' + n.id + '\')">رفض الطلب</button>';
   } else if(k === 'courier_approval' && n.data.courierId){
+    var cb = null;
+    try{ (W3.srvCouriers || []).forEach(function(c){ if(c.id === n.data.courierId) cb = c; }); }catch(e){}
+    if(!cb){ try{ (S.couriers || []).forEach(function(c){ if(c.id === n.data.courierId) cb = c; }); }catch(e){} }
+    var cst = cb ? (cb.status || '') : '';
+    if(cst === 'approved') return '<span class="small" style="margin-top:6px;display:inline-block">تم اعتماد مسؤول التوصيل.</span>' + ' <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="w4BellMarkRead(\'' + n.id + '\')">تمييز كمقروء</button>';
+    if(cst === 'rejected') return '<span class="small" style="margin-top:6px;display:inline-block">تم رفض طلب الانضمام.</span>' + ' <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="w4BellMarkRead(\'' + n.id + '\')">تمييز كمقروء</button>';
     h += '<button class="btn btn-green btn-sm" style="margin-top:6px" onclick="w4BellCourier(\'' + n.data.courierId + '\',\'' + n.id + '\',true)">اعتماد مسؤول التوصيل</button> ';
     h += '<button class="btn btn-danger btn-sm" style="margin-top:6px" onclick="w4BellCourier(\'' + n.data.courierId + '\',\'' + n.id + '\',false)">رفض</button>';
   } else if(k === 'ad_review' && n.data.adId){
@@ -18513,6 +18832,11 @@ function w4BellCourier(courierId, notifId, approve){
   var p = approve ? apiPatch('/couriers/' + courierId + '/approve', {}) : apiPatch('/couriers/' + courierId + '/reject', {});
   p.then(function(){
     closeModal(); toast(approve ? 'تم اعتماد مسؤول التوصيل.' : 'تم رفض مسؤول التوصيل.');
+    /* R18 (P18-5): تحديث قائمة مسؤولي التوصيل فورًا بعد القرار — حارس حالة
+       القرار في الجرس يقرأ W3.srvCouriers، وبدون التحديث تبقى أزرار
+       الاعتماد/الرفض ظاهرة حتى إعادة تحميل الصفحة (نفس نمط تحديث النشاط). */
+    return w3RefreshCouriers();
+  }).then(function(){
     w4BellAfterAction(notifId);
   }).catch(function(e){ w4Err(e); });
 }
@@ -18574,7 +18898,12 @@ function w4BellOpenTicket(ticketId, notifId){
 var __w4orig_adminLog = (typeof adminLog === 'function') ? adminLog : null;
 adminLog = function(){
   if(!W4.audit){
-    w4SyncAudit().then(function(){ try{ render(); }catch(e){} });
+    /* R18: غير المالك لا بيانات تدقيق له على المنصة — حالة صادقة نهائية بلا
+       أي ركلة مزامنة؛ وللمالك ركلة واحدة محروسة حتى لا تتكرر بلا نهاية. */
+    if(!w4IsOwner()){
+      return '<p class="muted" style="margin-top:0">سجل تدقيق المنصة: كل إجراء مهم (اعتماد نشاط، شروط، اعتماد مسؤول توصيل، إنشاء موظف، دفع كاش، تمديد سماح…) يُسجَّل هنا مع وقته.</p><div class="empty">سجل التدقيق الكامل يعرض بيانات المنصة لمالك المنصة فقط — لا توجد بيانات متاحة لحسابك.</div>';
+    }
+    if(!W4._auditSyncing){ W4._auditSyncing = true; w4SyncAudit().then(function(){ W4._auditSyncing = false; try{ render(); }catch(e){} }); }
     return '<p class="muted" style="margin-top:0">سجل تدقيق المنصة: كل إجراء مهم (اعتماد نشاط، شروط، اعتماد مسؤول توصيل، إنشاء موظف، دفع كاش، تمديد سماح…) يُسجَّل هنا مع وقته.</p><div class="empty">جارٍ تحميل سجل التدقيق من المنصة…</div>';
   }
   var h = '<p class="muted" style="margin-top:0">سجل تدقيق المنصة (قراءة فقط): كل إجراء مهم يُسجَّل هنا مع وقته وفاعله — لا يمكن تعديله أو حذفه من الواجهة.</p>'
@@ -18635,6 +18964,9 @@ function w4SubRow(b){
   var amt = null;
   if(sub && sub.amountMonthly !== undefined && sub.amountMonthly !== null) amt = Number(sub.amountMonthly) || 0;
   else if(b.subscriptionAmount !== undefined && b.subscriptionAmount !== null) amt = Number(b.subscriptionAmount) || 0;
+  /* R18 (P17-1c3): اشتراك بلا مبلغ وبلا تواريخ = لا اشتراك أصلًا — الخادم
+     يرجع صفًا لكل نشاط حتى غير المشترك، فـ sub وحده لا يكفي. */
+  var hasTerms = !!(sub && (sub.amountMonthly !== null || sub.startsAt || sub.endsAt || sub.paidAt));
   var comm = (b.commissionPercent == null ? 0 : Number(b.commissionPercent));
   var h = '<div class="card row-card"><div class="grow"><b class="t">' + esc(b.name) + '</b> — <span class="muted">' + esc(w4CatName(b.cat)) + '</span> '
     + (function(){
@@ -18653,10 +18985,10 @@ function w4SubRow(b){
       if(rowSt === 'active' && (st === 'owed' || st === 'past_due')) out = '<span class="pill pill-paid">' + esc(w4SubStatusAr('active')) + '</span> ' + out;
       return out;
     })()
-    + '<br /><span class="small muted">الاشتراك: ' + (sub ? ((amt === null ? '…' : egp(amt)) + '/شهر — من ' + w4ShortDate(sub.startsAt) + ' إلى ' + w4ShortDate(sub.endsAt) + (sub.graceUntil ? ' — سماح حتى ' + w4ShortDate(sub.graceUntil) : '') + (sub.paidAt ? ' — آخر دفع: ' + w4ShortDate(sub.paidAt) + ' (' + esc(sub.paymentMethod || '') + ')' : '') + (sub.planName ? ' — الباقة: ' + esc(sub.planName) : '')) : ((amt !== null) ? (egp(amt) + '/شهر — من ' + w4ShortDate(b.subscriptionStartsAt) + ' إلى ' + w4ShortDate(b.subscriptionEndsAt) + (b.subscriptionPlanName ? ' — الباقة: ' + esc(b.subscriptionPlanName) : '')) : 'لم يُنشأ بعد'))
+    + '<br /><span class="small muted">الاشتراك: ' + (hasTerms ? ((amt === null ? '…' : egp(amt)) + '/شهر — من ' + w4ShortDate(sub.startsAt) + ' إلى ' + w4ShortDate(sub.endsAt) + (sub.graceUntil ? ' — سماح حتى ' + w4ShortDate(sub.graceUntil) : '') + (sub.paidAt ? ' — آخر دفع: ' + w4ShortDate(sub.paidAt) + ' (' + esc(sub.paymentMethod || '') + ')' : '') + (sub.planName ? ' — الباقة: ' + esc(sub.planName) : '')) : ((amt !== null) ? (egp(amt) + '/شهر — من ' + w4ShortDate(b.subscriptionStartsAt) + ' إلى ' + w4ShortDate(b.subscriptionEndsAt) + (b.subscriptionPlanName ? ' — الباقة: ' + esc(b.subscriptionPlanName) : '')) : 'لم يُنشأ بعد'))
     + ' — عمولة الشراء: ' + comm + '%</span></div>'
     + '<div class="row-actions">';
-  if(sub){
+  if(hasTerms){
     h += '<button class="btn btn-gold btn-sm" onclick="w4SubCashPaid(\'' + sub.id + '\')">تأكيد دفع كاش</button>';
     h += '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="w4-grace-' + sub.id + '" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="w4SubExtendGrace(\'' + sub.id + '\')">تمديد</button></label>';
     if(sub.status !== 'suspended') h += '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + b.id + '\')">تعطيل مؤقت</button>';
@@ -20987,8 +21319,8 @@ function mineUnifiedHTML(){
         + (e.status==='delivered' ? '<br /><span class="pill pill-done">✓ استلمتها — تم التسليم</span>' : '')
         + (e.status==='cancelled' ? '<br /><span class="pill pill-late">ملغي — لا يظهر في التتبع النشط</span>' : '')
         + minePayLine(e) + mineRefundLine(e)
-        + ((e.ent && e.ent.receiptNumber) ? '<br /><span class="small muted">إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b> — بانتظار تأكيد صاحب النشاط.</span>' : '')
-        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="openOrderTimeline(\''+e.kind+'\',\''+e.id+'\')">السجل الزمني الكامل</button>' + w4CancelBtnHTML(e) + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && (e.paymentStatus==='awaiting_payment_confirmation' || e.paymentStatus==='pending_payment')) ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">أدخل رقم الإيصال</button>' : '') + '</div></div>';
+        + ((e.ent && e.ent.receiptNumber) ? (function(){ var _rs = e.ent.receiptStatus || ''; if(_rs==='confirmed') return '<br /><span class="small muted">إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b> — تم تأكيد استلام الدفع.</span>'; if(_rs==='rejected') return '<br /><span class="small" style="color:#c0392b">رُفس الإيصال رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b> — أرسل رقم إيصال صحيح.</span>'; return '<br /><span class="small muted">إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b> — بانتظار تأكيد صاحب النشاط.</span>'; })() : '')
+        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="openOrderTimeline(\''+e.kind+'\',\''+e.id+'\')">السجل الزمني الكامل</button>' + w4CancelBtnHTML(e) + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && (e.paymentStatus==='awaiting_payment_confirmation' || e.paymentStatus==='pending_payment')) ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">أدخل رقم الإيصال</button>' : '') + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && e.paymentStatus==='receipt_submitted') ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">عرض الإيصال المُرسل</button>' : '') + '</div></div>';
     });
     h += '</div>';
   }
@@ -21549,7 +21881,9 @@ function mineUnifiedHTML(){
   var __w6pending = 0;
   /* الشريط الكامل للمزامنة الأولى فقط: حتى يكتمل الإقلاع (__bootDone)
      وأول تحديث شامل (W4.lastSync). بعدها التحديثات الخلفية تكتفي بدوّار
-     صغير غير حاجب — ولا قاعدة إخفاء بعد مهلة أثناء بقاء طلبات معلّقة */
+     صغير غير حاجب — وقاعدة إخفاء بعد مهلة: الشريط الكامل لا يبقى أكثر
+     من 45 ثانية متواصلة حتى لو بقيت طلبات معلّقة (R18). */
+  var __w6barSince = 0;
   function w6BootPhase(){
     try{
       if(!window.__bootDone) return true;
@@ -21562,6 +21896,8 @@ function mineUnifiedHTML(){
       var bar = document.getElementById('w6LoadingBar');
       var dot = document.getElementById('w6SyncDot');
       if(__w6pending > 0 && w6BootPhase()){
+        if(!__w6barSince) __w6barSince = Date.now();
+        if(Date.now() - __w6barSince > 45000){ if(bar) bar.style.display = 'none'; if(dot) dot.style.display = 'block'; return; }
         if(!bar){
           bar = document.createElement('div');
           bar.id = 'w6LoadingBar';
@@ -21572,6 +21908,7 @@ function mineUnifiedHTML(){
         bar.style.display = 'flex';
         if(dot) dot.style.display = 'none';
       } else {
+        __w6barSince = 0;
         if(bar) bar.style.display = 'none';
         if(__w6pending > 0){
           if(!dot){
@@ -22803,7 +23140,7 @@ function w4NotifPersonName(n){
          صاحب النشاط بدل صاحب طلب الاسترداد. */
       var isRefund = !!(d.refundRequestId || d.refundId);
       var vid = d.vendorId || '';
-      if(!found && !isRefund && vid && typeof bizOf === 'function'){ var vb = bizOf(vid); if(vb && vb.ownerName) found = vb.ownerName; }
+      if(!found && !isRefund && vid && typeof bizOf === 'function'){ var vb = bizOf(vid); if(vb && vb.ownerName) found = vb.ownerName; if(!found && vb && vb.ownerId && typeof W4 !== 'undefined' && W4.users && W4.users[vb.ownerId]) found = W4.users[vb.ownerId].fullName || W4.users[vb.ownerId].name || ''; }
     }catch(e){}
     if(found && !w4NotifIsGenericName(String(found).trim())) name = String(found).trim(); else if(w4NotifIsGenericName(name)) name = '';
   }
@@ -22894,7 +23231,7 @@ if(typeof w4OpenNotificationsModal === 'function'){
               + '</span></div>';
           }).join('')
         + '</div>'
-        + '<div class="form-actions"><button class="btn btn-green" onclick="markAllNotifsRead()">تمييز الكل كمقروء</button></div>';
+        + '<div class="form-actions"><button class="btn btn-green" onclick="markAllNotifsRead()">تمييز الكل كمقروء</button>' + ((typeof W4 !== 'undefined' && W4 && W4._notifsHasMore) ? '<button class="btn btn-ghost" onclick="w4LoadMoreNotifs()">عرض إشعارات أقدم</button>' : '') + '</div>';
     }
     openModal(h);
   };
@@ -24277,13 +24614,21 @@ w6AskDeleteAd = function(id){
 /* ---------- G3: حذف الحساب — إزالة فورية من الدليل وسجل الموظفين معًا ---------- */
 w7AskDeleteUser = function(userId){
   if(!w7EffectiveOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
-  if(window.__w7deletingUser){ toast('حذف حساب آخر جارٍ — انتظر اكتماله قبل حذف حساب آخر.', true); return; }
+  if(window.__w7deletingUser){
+    try{
+      window.__w7deleteQueue = window.__w7deleteQueue || [];
+      var _qn = (typeof W4 !== 'undefined' && W4 && W4.users && W4.users[userId]) ? (W4.users[userId].fullName || userId) : userId;
+      window.__w7deleteQueue.push(userId);
+      toast('حذف حساب آخر جارٍ — سيُفتح حذف «' + _qn + '» فور اكتماله.');
+    }catch(e){ toast('حذف حساب آخر جارٍ — انتظر اكتماله قبل حذف حساب آخر.', true); }
+    return;
+  }
   var meId = '';
   try{ meId = (S.account && S.account.customerId) || S.currentCustomerId || ''; }catch(e){}
-  if(meId && String(meId) === String(userId)){ toast('لا يمكنك حذف الحساب المسجّل دخوله حاليًا.', true); return; }
   var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : null;
-  if(!u){ toast('لم يعد هذا الحساب موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   if(u && u.role === 'admin'){ toast('لا يمكن حذف حساب مالك المنصة.', true); return; }
+  if(meId && String(meId) === String(userId)){ toast('لا يمكنك حذف الحساب المسجّل دخوله حاليًا.', true); return; }
+  if(!u){ toast('لم يعد هذا الحساب موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   /* R-17 (P17-D1c): the modal must show WHO is being deleted and WHAT goes
      with him, and warn about the two blocks — the counts themselves are only
      known after the delete succeeds (API.md §13.44), so they go in the
@@ -24313,6 +24658,7 @@ w7AskDeleteUser = function(userId){
     apiDelete('/admin/users/' + userId).then(function(res){
       window.__w10suppressUserNotFound = false;
       window.__w7deletingUser = null;
+      try{ if(window.__w7deleteQueue && window.__w7deleteQueue.length){ var _nx = window.__w7deleteQueue.shift(); setTimeout(function(){ w7AskDeleteUser(_nx); }, 400); } }catch(e){}
       /* R-17: the 200 body carries counts — toast them, so the owner sees
          what actually went (orders, bookings, vendors, …). The optimistic
          removal above already took the row out; the refresh below re-reads
@@ -24327,6 +24673,7 @@ w7AskDeleteUser = function(userId){
     }).catch(function(e){
       window.__w10suppressUserNotFound = false;
       window.__w7deletingUser = null;
+      try{ if(window.__w7deleteQueue && window.__w7deleteQueue.length){ var _nx = window.__w7deleteQueue.shift(); setTimeout(function(){ w7AskDeleteUser(_nx); }, 400); } }catch(e){}
       /* R-17: a REFUSED delete must leave no trace. The tombstone set above
          (w9Tombstone) would otherwise make w4SyncUsers filter this user out
          of every later re-read — the user would vanish from the lists although
@@ -25415,7 +25762,12 @@ function w14GoTab(tab, highlightId){
 function w14ManualRefresh(){
   if(typeof W4 !== 'undefined' && W4 && W4._refreshing){ toast('التحديث جارٍ بالفعل — انتظر لحظات', true); return; }
   try{ W4.lastSync = 0; }catch(e){}
+  /* R18: أبطل كاش المشتركين قبل التحديث — وإلا أعاد الرسم أسماء الباقات
+     القديمة (ما قبل الإصلاح) من W6.subsData / W15_SUBROWS. */
+  try{ W15_SUBROWS = null; W15_SUBROWS_AT = 0; }catch(e){}
+  try{ if(typeof W6 !== 'undefined' && W6){ W6.subsData = null; W6.subsLoaded = false; W6.subsAt = 0; } }catch(e){}
   var done = function(){
+    try{ if(typeof w6LoadSubscribers === 'function') w6LoadSubscribers(); }catch(e){}
     try{ render(); }catch(e){}
     try{ var se = document.getElementById('w14-sync-state'); if(se && typeof W4 !== 'undefined' && W4.lastSync) se.textContent = 'آخر تحديث: ' + new Date(W4.lastSync).toLocaleTimeString('ar-EG'); }catch(e){}
     toast('تم تحديث اللوحة');
@@ -25537,6 +25889,15 @@ function w17ClearUserTombstone(userId){
 function w17AskDeletePlan(planId){
   if(typeof w4IsOwner === 'function' && !w4IsOwner()){ toast('حذف الباقة متاح لمالك المنصة فقط.', true); return; }
   if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('حذف باقات الاشتراك')) return;
+  if(window.__w7deletingPlan){
+    try{
+      window.__w7deletePlanQueue = window.__w7deletePlanQueue || [];
+      var _pn = (typeof W4 !== 'undefined' && W4 && W4.plansById && W4.plansById[planId]) ? (W4.plansById[planId].nameAr || planId) : planId;
+      window.__w7deletePlanQueue.push(planId);
+      toast('حذف باقة أخرى جارٍ — سيُفتح حذف «' + _pn + '» فور اكتماله.');
+    }catch(e){ toast('حذف باقة أخرى جارٍ — انتظر اكتماله قبل حذف باقة أخرى.', true); }
+    return;
+  }
   var p = (typeof W4 !== 'undefined' && W4 && W4.plansById) ? W4.plansById[planId] : null;
   if(!p){
     try{ w4SyncPlans().then(function(){ var p2 = (W4.plansById || {})[planId]; if(p2){ w17AskDeletePlan(planId); } else { toast('لم تعد هذه الباقة موجودة — حُدّثت القائمة.', true); try{ render(); }catch(e){} } }); }catch(e){ toast('لم تعد هذه الباقة موجودة — حُدّثت القائمة.', true); }
@@ -25548,6 +25909,7 @@ function w17AskDeletePlan(planId){
   var planCat = '';
   try{ planCat = w4CatName(w4LocalCat((p.features && p.features.category) || p.categoryId || '')); }catch(e){}
   w6ConfirmDo('حذف الباقة نهائيًا', 'سيُحذف «<b>' + esc(planName) + '</b>»' + (planCat ? ' — ' + esc(planCat) : '') + ' (' + egp(planPrice) + '/شهر) نهائيًا من المنصة. إن كان أي اشتراك — نشط أو سابق — يشير إلى هذه الباقة، سيرفض الخادم الحذف حتى يُنقل المشتركون إلى باقة أخرى أولًا. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'plan', id: planId, name: planName, run: function(){
+    window.__w7deletingPlan = planId;
     apiDelete('/subscriptions/plans/' + planId).then(function(res){
       try{
         if(typeof W4 !== 'undefined' && W4){
@@ -25559,7 +25921,9 @@ function w17AskDeletePlan(planId){
       var pr = (res && res.priceMonthly !== undefined && res.priceMonthly !== null) ? Number(res.priceMonthly) || 0 : planPrice;
       toast('تم حذف الباقة «' + nm + '» (' + egp(pr) + '/شهر) نهائيًا.');
       try{ w4SyncPlans().then(function(){ try{ render(); }catch(e){} }); }catch(e){ try{ render(); }catch(e){} }
-    }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+      window.__w7deletingPlan = null;
+      try{ if(window.__w7deletePlanQueue && window.__w7deletePlanQueue.length){ var _nx = window.__w7deletePlanQueue.shift(); setTimeout(function(){ w17AskDeletePlan(_nx); }, 400); } }catch(e){}
+    }).catch(function(e){ window.__w7deletingPlan = null; try{ if(window.__w7deletePlanQueue && window.__w7deletePlanQueue.length){ var _nx = window.__w7deletePlanQueue.shift(); setTimeout(function(){ w17AskDeletePlan(_nx); }, 400); } }catch(e){} if(typeof w4Err === 'function') w4Err(e); });
   }});
 }
 function w6AskDeleteRole(id){
@@ -26137,6 +26501,69 @@ try{
     closeModal = function(){ var r = __w14origCloseModal.apply(this, arguments); try{ setTimeout(w14FlushPending, 30); }catch(e){} return r; };
   }
 }catch(e){}
+/* R18 (P18-8): مدفوعات النشاط من الخادم — S.payments مرآة محلية لا تُزامَن
+   أبدًا في وضع الخادم، فكانت «مدفوعات نشاطي» صفرًا رغم دفع حقيقي. */
+var W8_VENDOR_PAYMENTS = {}; var W8_VENDOR_PAYMENTS_AT = {};
+function w8LoadVendorPayments(vendorId, force){
+  if(!vendorId) return Promise.resolve([]);
+  if(!force && W8_VENDOR_PAYMENTS[vendorId] && Date.now()-(W8_VENDOR_PAYMENTS_AT[vendorId]||0) < 15000) return Promise.resolve(W8_VENDOR_PAYMENTS[vendorId]);
+  return apiGet('/payments/vendor?vendorId=' + encodeURIComponent(vendorId)).then(function(list){
+    W8_VENDOR_PAYMENTS[vendorId] = Array.isArray(list) ? list : [];
+    W8_VENDOR_PAYMENTS_AT[vendorId] = Date.now();
+    return W8_VENDOR_PAYMENTS[vendorId];
+  }).catch(function(){ return W8_VENDOR_PAYMENTS[vendorId] || []; });
+}
+/* صف الخادم (B-02: kind/code/title/amount/method/vendorId/date/paidAt/
+   receiptNumber/customerName) → صف محلي يقرؤه receiptRow. */
+function w8VendorPayToLocal(r){
+  if(!r) return null;
+  return {
+    id: r.id, biz: r.vendorId, refType: (r.kind === 'booking' ? 'booking' : 'order'),
+    status: 'success', label: r.title || ('عملية دفع ' + (r.code || '')),
+    txn: r.code || '', method: r.method || null,
+    customer: r.customerName || '', time: (typeof w3FmtCairo === 'function' && r.date) ? w3FmtCairo(r.date) : (r.date || ''),
+    amount: Number(r.amount || 0), receiptNumber: r.receiptNumber || null
+  };
+}
+/* R18 (A-03): مهام التوصيل للمالك من الخادم — S.tasks محلية لا تُزامَن أبدًا. */
+function w4LoadOwnerDeliveries(force){
+  if(!force && W4.ownerDeliveries && Date.now()-(W4.ownerDeliveriesAt||0) < 15000) return Promise.resolve(W4.ownerDeliveries);
+  return apiGet('/deliveries').then(function(l){ W4.ownerDeliveries = Array.isArray(l)?l:[]; W4.ownerDeliveriesAt = Date.now(); return W4.ownerDeliveries; })
+    .catch(function(){ return W4.ownerDeliveries || []; });
+}
+/* R18 (bell cap): تحميل صفحات أقدم من الإشعارات — إلحاق بلا تكرار. */
+function w4LoadMoreNotifs(){
+  if(!W4._notifsHasMore || W4._notifsLoadingMore) return Promise.resolve();
+  var oldest = null;
+  try{
+    (W4.notifs || []).forEach(function(n){ var t = (n.server && n.server.createdAt) || n.createdAt || ''; if(t && (!oldest || t < oldest)) oldest = t; });
+  }catch(e){}
+  if(!oldest) return Promise.resolve();
+  W4._notifsLoadingMore = true;
+  return apiGet('/notifications?before=' + encodeURIComponent(oldest) + '&limit=50').then(function(list){
+    W4._notifsLoadingMore = false;
+    var rows = Array.isArray(list) ? list : [];
+    var seen = {};
+    (W4.notifs || []).forEach(function(n){ if(n && n.id) seen[n.id] = true; });
+    rows.forEach(function(r){ if(r && r.id && !seen[r.id]){ seen[r.id] = true; W4.notifs.push(r); } });
+    W4._notifsHasMore = (rows.length === 50);
+    try{ render(); }catch(e){}
+    /* R18 (P18-14): العرض من القائمة المُلحقة مباشرة — openNotifications تعيد
+       المزامنة وتستبدل W4.notifs بالصفحة الأولى فتمسح الصفوف الأقدم قبل عرضها. */
+    try{ w4OpenNotificationsModal(); }catch(e){}
+    return W4.notifs;
+  }).catch(function(){ W4._notifsLoadingMore = false; return W4.notifs; });
+}
+/* R18 (P18-21, owner path): حذف منطقة من جدول رسوم المنصة — الزر في
+   تبويب التوصيل الحيّ (الغلاف) لا في النسخة المحلية. */
+function w3DeleteFee(feeId){
+  if(!feeId) return;
+  apiDelete('/admin/delivery-fees/' + feeId).then(function(){
+    addLog('حذف المالك منطقة تغطية من رسوم المنصة.');
+    w3LoadFees().then(function(){ render(); });
+    toast('حُذفت المنطقة من مناطق التغطية.');
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حذف المنطقة.', true); });
+}
 
 </script>
 </body>
