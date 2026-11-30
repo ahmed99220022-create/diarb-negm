@@ -47,6 +47,19 @@ def call(method, path, token=None, body=None):
         except Exception:
             return e.code, {}
 
+def call_raw(method, path, token=None):
+    """Like call() but returns (status, headers, decoded text) — for the
+    R15 CSV export, which is text/csv, not JSON (json.loads would crash)."""
+    path = urllib.parse.quote(path, safe="/:?&=%")
+    req = urllib.request.Request(BASE + path, method=method)
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, dict(r.headers), r.read().decode("utf-8-sig")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read().decode("utf-8-sig", "ignore")
+
 def check(name, cond, detail=""):
     results.append((name, bool(cond), detail))
     print(("PASS " if cond else "FAIL ") + name + ((" | " + str(detail)[:220]) if detail else ""))
@@ -4044,6 +4057,218 @@ check("R15 R-31b heal is idempotent: second run corrects 0",
 s, _r15_heal403 = call("POST", "/subscriptions/admin/heal-plan-bindings", customer, {})
 check("R15 R-31b heal is owner-only (customer 403)",
       s == 403, _r15_heal403)
+# ================= FIX ROUND 15 — REPORTS (R-16 slug filter + R-22 CSV) =================
+# R-16: GET /admin/reports/bookings-counts?category=<slug> used to compare
+# the slug against a category UUID, so the activity filter always returned
+# zero rows. R-22: the CSV export was built client-side from a different
+# aggregation (hall bookings dropped, every vendor revenue 0, cancelled
+# rows counted, «اليوم» a third count). The server now exposes
+# GET /admin/reports/bookings-counts.csv serialising the SAME rows+totals
+# as the JSON report. These checks run on a seeded dataset (seeded field
+# booking + restaurant orders + a fresh hall booking) with cancelled rows.
+import csv as _csv15, io as _io15
+def _r15_parse_csv(text):
+    """Parse the R15 report CSV -> (summary dict, [row dicts], totals dict)."""
+    rows = list(_csv15.reader(_io15.StringIO(text)))
+    summary, data, totals, header_i = {}, [], None, None
+    for i, r in enumerate(rows):
+        if r and r[0] == "التاجر":
+            header_i = i
+            break
+        if len(r) >= 2 and r[0]:
+            summary[r[0]] = r[1]
+    if header_i is not None:
+        for r in rows[header_i + 1:]:
+            if not r or not r[0]:
+                continue
+            if r[0] == "الإجمالي":
+                totals = {"bookings": int(float(r[2])), "orders": int(float(r[3])),
+                          "revenue": float(r[4]), "commissions": float(r[5]), "refunds": float(r[6])}
+            else:
+                data.append({"vendorName": r[0], "categoryName": r[1],
+                             "bookings": int(float(r[2])), "orders": int(float(r[3])),
+                             "revenue": float(r[4]), "commissions": float(r[5]), "refunds": float(r[6])})
+    return summary, data, totals
+def _r15_close(a, b):
+    return abs(float(a) - float(b)) < 0.01
+_r15_cats = {c["slug"]: c for c in cats}
+_r15_rest_id = _r15_cats["restaurants"]["id"]
+_r15_pharm_id = _r15_cats["pharmacies"]["id"]
+_r15_sports_id = _r15_cats["sports"]["id"]
+_r15_events_id = _r15_cats["events"]["id"]
+# --- R-16: slug == UUID (same rows, same totals) ---
+s, _r15_by_id = call("GET", f"/admin/reports/bookings-counts?category={_r15_rest_id}", admin)
+s, _r15_by_slug = call("GET", "/admin/reports/bookings-counts?category=restaurants", admin)
+check("R15 R-16 slug filter == UUID filter (same rows, same totals)",
+      s == 200 and _r15_by_slug.get("rows") == _r15_by_id.get("rows")
+      and _r15_by_slug.get("totals") == _r15_by_id.get("totals")
+      and len(_r15_by_slug.get("rows") or []) >= 1
+      and all(r["category"] == _r15_rest_id for r in (_r15_by_slug.get("rows") or [])),
+      f"slug={len(_r15_by_slug.get('rows') or [])} id={len(_r15_by_id.get('rows') or [])}")
+check("R15 R-16 filters echo the resolved categoryId",
+      (_r15_by_slug.get("filters") or {}).get("categoryId") == _r15_rest_id
+      and (_r15_by_slug.get("filters") or {}).get("category") == "restaurants",
+      _r15_by_slug.get("filters"))
+s, _r15_ph = call("GET", "/admin/reports/bookings-counts?category=pharmacies", admin)
+check("R15 R-16 pharmacies slug returns rows, all in that category",
+      s == 200 and len(_r15_ph.get("rows") or []) >= 1
+      and all(r["category"] == _r15_pharm_id for r in (_r15_ph.get("rows") or [])), len(_r15_ph.get("rows") or []))
+s, _r15_ph_sg = call("GET", "/admin/reports/bookings-counts?category=pharmacy", admin)
+check("R15 R-16 singular 'pharmacy' resolves to the same rows as 'pharmacies'",
+      s == 200 and _r15_ph_sg.get("rows") == _r15_ph.get("rows"), len(_r15_ph_sg.get("rows") or []))
+s, _r15_food = call("GET", "/admin/reports/bookings-counts?category=food", admin)
+check("R15 R-16 frontend local key 'food' resolves to restaurants (same rows as UUID)",
+      s == 200 and _r15_food.get("rows") == _r15_by_id.get("rows"), len(_r15_food.get("rows") or []))
+s, _r15_ar = call("GET", "/admin/reports/bookings-counts?category=الملاعب والرياضة", admin)
+s, _r15_sp_id = call("GET", f"/admin/reports/bookings-counts?category={_r15_sports_id}", admin)
+check("R15 R-16 Arabic category name resolves to the same rows as the sports UUID",
+      s == 200 and _r15_ar.get("rows") == _r15_sp_id.get("rows")
+      and len(_r15_ar.get("rows") or []) >= 1, len(_r15_ar.get("rows") or []))
+s, _r15_unk = call("GET", "/admin/reports/bookings-counts?category=zzz-no-such-category", admin)
+check("R15 R-16 unknown category value returns empty rows + zero totals (not an error)",
+      s == 200 and _r15_unk.get("rows") == []
+      and _r15_unk.get("totals") == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0},
+      _r15_unk.get("totals"))
+# --- R-22 fixtures: a hall booking + cancelled rows on a seeded dataset ---
+_R15_TODAY = _cairo_today().isoformat()
+_R15_HALL_DATE = (_cairo_today() + datetime.timedelta(days=_OFF + 5)).isoformat()
+_R15_BK_DATE = (_cairo_today() + datetime.timedelta(days=_OFF + 6)).isoformat()
+# Range covers today (orders) through the cancelled-booking date, so both
+# cancelled fixtures actually fall inside the totals being compared.
+_r15_range = f"from={_R15_TODAY}&to={_R15_BK_DATE}"
+s, _r15_halls = call("GET", "/resources?type=hall")
+_r15_hall = _r15_halls[0] if s == 200 and _r15_halls else {}
+check("R15 R-22 seeded hall resource exists (قاعة ليالينا)", bool(_r15_hall.get("id")), _r15_hall.get("nameAr"))
+s, _r15_base = call("GET", f"/admin/reports/bookings-counts?{_r15_range}", admin)
+_r15_t0 = _r15_base.get("totals") or {}
+check("R15 R-22 baseline report readable for the fixture range", s == 200 and _r15_t0, _r15_t0)
+# Cancelled order must NOT move the totals (was counted in the old CSV).
+# Own fixture product (price 100, stock 10) + cash on delivery, so the
+# fixtures never depend on shared seed-product stock or on a vendor's
+# wallet configuration, both of which earlier suite sections mutate.
+# No addressId: `customer` is reassigned mid-suite (line 2488, R14
+# refund user), so the top-of-suite `addr` belongs to a different user
+# by the time this section runs and the lookup 404s — the R14 orders
+# just before this section likewise pass no addressId.
+s, _r15_prod = call("POST", f"/vendors/{rest['id']}/products", vendor,
+                   {"nameAr": "منتج اختبار تقارير R15", "categoryId": rest["categoryId"], "price": 100, "stock": 10})
+check("R15 R-22 fixture product created (own stock, no shared-product race)",
+      s in (200, 201) and _r15_prod.get("id"), _r15_prod)
+_r15_pid = _r15_prod.get("id")
+s, _r15_co = call("POST", "/orders", customer, {
+    "vendorId": rest["id"], "items": [{"productId": _r15_pid, "quantity": 1}],
+    "deliveryType": "delivery",
+    "paymentMethod": "cash_on_delivery", "place": "ديرب نجم",
+}) if _r15_pid else (0, {})
+check("R15 R-22 fixture order created (to be cancelled)", s in (200, 201) and _r15_co.get("id"), _r15_co)
+_r15_co_id = _r15_co.get("id")
+if _r15_co_id:
+    s, _r15_cx = call("POST", f"/orders/{_r15_co_id}/cancel", customer, {"reason": "R15 cancelled-row fixture"})
+    check("R15 R-22 fixture order cancelled", s in (200, 201), _r15_cx)
+else:
+    check("R15 R-22 fixture order cancelled", False, "order was never created")
+s, _r15_after_cx = call("GET", f"/admin/reports/bookings-counts?{_r15_range}", admin)
+_r15_t1 = _r15_after_cx.get("totals") or {}
+check("R15 R-22 cancelled order excluded: totals unchanged after cancelling it",
+      _r15_t1.get("orders") == _r15_t0.get("orders") and _r15_close(_r15_t1.get("revenue"), _r15_t0.get("revenue")),
+      f"before={_r15_t0} after={_r15_t1}")
+# Cancelled booking must NOT move the totals either.
+s, _r15_cb = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _R15_BK_DATE, "startTime": "20:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("R15 R-22 fixture field booking created (to be cancelled)", s in (200, 201) and _r15_cb.get("id"), _r15_cb)
+_r15_cb_id = _r15_cb.get("id")
+if _r15_cb_id:
+    s, _r15_cbx = call("POST", f"/bookings/{_r15_cb_id}/cancel", customer, {"reason": "R15 cancelled-row fixture"})
+    check("R15 R-22 fixture field booking cancelled", s in (200, 201), _r15_cbx)
+else:
+    check("R15 R-22 fixture field booking cancelled", False, "booking was never created")
+s, _r15_after_cbx = call("GET", f"/admin/reports/bookings-counts?{_r15_range}", admin)
+_r15_t2 = _r15_after_cbx.get("totals") or {}
+check("R15 R-22 cancelled booking excluded: totals unchanged after cancelling it",
+      _r15_t2.get("bookings") == _r15_t1.get("bookings") and _r15_close(_r15_t2.get("revenue"), _r15_t1.get("revenue")),
+      f"before={_r15_t1} after={_r15_t2}")
+# Live order (real revenue) + hall booking (hall must be counted).
+s, _r15_live = call("POST", "/orders", customer, {
+    "vendorId": rest["id"], "items": [{"productId": _r15_pid, "quantity": 2}],
+    "deliveryType": "delivery",
+    "paymentMethod": "cash_on_delivery", "place": "ديرب نجم",
+}) if _r15_pid else (0, {})
+check("R15 R-22 live fixture order created (2x100 = 200 EGP)", s in (200, 201) and float(_r15_live.get("total") or 0) == 200, _r15_live)
+s, _r15_hb = call("POST", "/bookings", customer, {
+    "resourceId": _r15_hall["id"], "date": _R15_HALL_DATE, "startTime": "12:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r15_hall_price = float(_r15_hb.get("totalPrice") or 0) if s in (200, 201) else 0
+check("R15 R-22 hall booking created with a real price (not dropped like the old CSV)",
+      s in (200, 201) and _r15_hall_price > 0, _r15_hb.get("totalPrice"))
+s, _r15_json = call("GET", f"/admin/reports/bookings-counts?{_r15_range}", admin)
+_r15_jt = _r15_json.get("totals") or {}
+check("R15 R-22 hall booking counted: bookings +1 and revenue += hall price + live order vs baseline",
+      _r15_jt.get("bookings") == _r15_t2.get("bookings") + 1
+      and _r15_close(_r15_jt.get("revenue"), float(_r15_t2.get("revenue") or 0) + _r15_hall_price + 200),
+      f"before={_r15_t2} after={_r15_jt} hall={_r15_hall_price}")
+_r15_hall_rows = [r for r in (_r15_json.get("rows") or []) if r.get("category") == _r15_events_id]
+check("R15 R-22 hall booking attributed to the events category row (not dropped)",
+      len(_r15_hall_rows) >= 1 and sum(r["bookings"] for r in _r15_hall_rows) >= 1
+      and sum(float(r["revenue"]) for r in _r15_hall_rows) >= _r15_hall_price, _r15_hall_rows)
+# --- CSV == JSON on the same range, same filters ---
+s, _r15_csv_h, _r15_csv = call_raw("GET", f"/admin/reports/bookings-counts.csv?{_r15_range}", admin)
+check("R15 R-22 CSV endpoint returns text/csv", s == 200 and "text/csv" in (_r15_csv_h.get("Content-Type") or _r15_csv_h.get("content-type") or ""), _r15_csv_h.get("Content-Type"))
+_r15_sum, _r15_crows, _r15_ctot = _r15_parse_csv(_r15_csv)
+check("R15 R-22 CSV TOTAL row == JSON totals (bookings/orders/revenue/commissions/refunds)",
+      _r15_ctot is not None and _r15_ctot["bookings"] == _r15_jt.get("bookings")
+      and _r15_ctot["orders"] == _r15_jt.get("orders")
+      and _r15_close(_r15_ctot["revenue"], _r15_jt.get("revenue"))
+      and _r15_close(_r15_ctot["commissions"], _r15_jt.get("commissions"))
+      and _r15_close(_r15_ctot["refunds"], _r15_jt.get("refunds")),
+      f"csv={_r15_ctot} json={_r15_jt}")
+_r15_jmap = {(r["vendorName"], r["categoryName"]): r for r in (_r15_json.get("rows") or [])}
+_r15_cmap = {(r["vendorName"], r["categoryName"]): r for r in _r15_crows}
+check("R15 R-22 CSV rows == JSON rows per vendor (same set, same bookings/orders/revenue)",
+      set(_r15_cmap) == set(_r15_jmap) and all(
+          _r15_cmap[k]["bookings"] == v["bookings"] and _r15_cmap[k]["orders"] == v["orders"]
+          and _r15_close(_r15_cmap[k]["revenue"], v["revenue"]) for k, v in _r15_jmap.items()),
+      f"csv_rows={len(_r15_crows)} json_rows={len(_r15_jmap)}")
+_r15_csv_hall = [r for r in _r15_crows if r["categoryName"] == "المناسبات والأفراح"]
+check("R15 R-22 CSV includes the hall bookings (events row present, bookings >= 1)",
+      len(_r15_csv_hall) >= 1 and sum(r["bookings"] for r in _r15_csv_hall) >= 1, _r15_csv_hall)
+_r15_csv_rest = [r for r in _r15_crows if r["vendorName"] == rest["nameAr"]]
+check("R15 R-22 CSV per-vendor revenue is real (restaurant row > 0, not 0 like the old CSV)",
+      len(_r15_csv_rest) >= 1 and sum(r["revenue"] for r in _r15_csv_rest) >= 200, _r15_csv_rest)
+# --- single consistent «today» count: CSV today == JSON from=to=today ---
+s, _r15_today_json = call("GET", f"/admin/reports/bookings-counts?from={_R15_TODAY}&to={_R15_TODAY}", admin)
+_r15_tt = _r15_today_json.get("totals") or {}
+check("R15 R-22 CSV 'today' == JSON today totals (one consistent count, Cairo day)",
+      _r15_sum.get("اليوم") == _R15_TODAY
+      and int(float(_r15_sum.get("حجوزات اليوم", -1))) == _r15_tt.get("bookings")
+      and int(float(_r15_sum.get("طلبات اليوم", -1))) == _r15_tt.get("orders")
+      and _r15_close(_r15_sum.get("إيرادات اليوم (ج.م)", -1), _r15_tt.get("revenue")),
+      f"csv_today={_r15_sum} json_today={_r15_tt}")
+# --- CSV honours the same filters + RBAC ---
+s, _r15_csv_cat_h, _r15_csv_cat = call_raw("GET", "/admin/reports/bookings-counts.csv?category=restaurants", admin)
+_r15_csum, _r15_ccrows, _r15_cctot = _r15_parse_csv(_r15_csv_cat)
+s, _r15_jcat = call("GET", "/admin/reports/bookings-counts?category=restaurants", admin)
+check("R15 R-22 CSV with a slug filter == JSON with the same slug filter",
+      s == 200 and _r15_cctot is not None and _r15_cctot["bookings"] == _r15_jcat.get("totals", {}).get("bookings")
+      and _r15_cctot["orders"] == _r15_jcat.get("totals", {}).get("orders")
+      and _r15_close(_r15_cctot["revenue"], _r15_jcat.get("totals", {}).get("revenue")),
+      f"csv={_r15_cctot} json={_r15_jcat.get('totals')}")
+s, _r15_csv403_h, _r15_csv403 = call_raw("GET", "/admin/reports/bookings-counts.csv", customer)
+check("R15 R-22 customer cannot download the CSV (403)", s == 403, s)
+# --- cleanup: delete the hall booking, cancel the live order, drop the fixture product ---
+if _r15_hb.get("id"):
+    s, _r15_hdel = call("DELETE", f"/bookings/{_r15_hb['id']}", admin)
+    check("R15 cleanup: hall fixture booking deleted", s in (200, 404), _r15_hdel)
+if _r15_live.get("id"):
+    s, _r15_lcx = call("POST", f"/orders/{_r15_live['id']}/cancel", customer, {"reason": "R15 cleanup"})
+    check("R15 cleanup: live fixture order cancelled", s in (200, 201), _r15_lcx)
+else:
+    check("R15 cleanup: live fixture order cancelled", False, "live order was never created")
+if _r15_pid:
+    s, _r15_pdel = call("DELETE", f"/products/{_r15_pid}", vendor)
+    check("R15 cleanup: fixture product deleted", s in (200, 404), _r15_pdel)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

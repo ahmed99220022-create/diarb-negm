@@ -5,6 +5,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException, ValidationPipe,
+  Header,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -683,6 +684,16 @@ export class AdminService {
     const all = await this.bookings.find();
     const resources = await this.resources.find();
     const cats = await this.categories.find();
+    // Fix round 15 (R-16): the UI sends a category SLUG (sports,
+    // pharmacies, food, ...) while every comparison below used the
+    // category UUID — no slug can ever equal a UUID, so the activity
+    // filter always returned zero rows. Resolve the filter value to a
+    // UUID first (id, slug, Arabic name, singular/plural, or the
+    // frontend's local key); a value that resolves to NO category
+    // matches NOTHING (zero rows) — it must not silently degrade to
+    // «no filter» and return the whole platform.
+    const categoryId = this.resolveCategoryId(opts.category, cats);
+    const categoryUnresolvable = !!opts.category?.trim() && !categoryId;
     const resById = new Map(resources.map((r) => [r.id, r]));
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
     const bySection: Record<string, number> = {};
@@ -754,7 +765,7 @@ export class AdminService {
       const vendorId = b.vendorId ?? r?.vendorId ?? null;
       if (!matchVendor(vendorId)) continue;
       const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
-      if (opts.category && category !== opts.category) continue;
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       const row = ensure(vendorId!, category);
       row.bookings += 1;
       row.revenue += Number(b.totalPrice ?? 0);
@@ -772,7 +783,7 @@ export class AdminService {
       if (!matchVendor(o.vendorId)) continue;
       const v = venById.get(o.vendorId);
       const category = v?.categoryId ?? 'unknown';
-      if (opts.category && category !== opts.category) continue;
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       const row = ensure(o.vendorId, category);
       row.orders += 1;
       row.revenue += Number(o.total ?? 0);
@@ -787,8 +798,9 @@ export class AdminService {
     // a merchant with nothing in the period would be misleading).
     if (!opts.from && !opts.to) {
       const candidates = vendors.filter((v) => {
+        if (categoryUnresolvable) return false;
         if (allowedVendorIds.size && !allowedVendorIds.has(v.id)) return false;
-        if (opts.category && v.categoryId !== opts.category) return false;
+        if (categoryId && v.categoryId !== categoryId) return false;
         return true;
       });
       for (const v of candidates) ensure(v.id, v.categoryId);
@@ -803,8 +815,92 @@ export class AdminService {
       total, bySection, byType, ordersTotal,
       note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts.',
       rows: rowsArr, totals,
-      filters: { category: opts.category ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
+      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
     };
+  }
+
+  /** Fix round 15 (R-16) — resolve a `category` filter value to a category
+   *  UUID. Accepts, in order: the UUID itself (the B6 contract), the
+   *  canonical slug (`sports`, `pharmacies`, `restaurants`, … — what the
+   *  UI sends), the Arabic name (`الملاعب والرياضة`), a singular/plural
+   *  variant (`pharmacy` → `pharmacies`, `foods` → `food`), and the
+   *  frontend's local keys, which `localToSlug()` passes through
+   *  unchanged (`food` → restaurants, `grocery` → supermarkets,
+   *  `gov` → government, `classified` → classifieds). Returns null for
+   *  an empty or unresolvable value (the caller then matches nothing,
+   *  i.e. zero rows — the pre-fix behaviour for unknown values). */
+  private resolveCategoryId(raw: string | undefined, cats: Category[]): string | null {
+    if (!raw) return null;
+    const v = raw.trim();
+    if (!v) return null;
+    const byId = cats.find((c) => c.id === v);
+    if (byId) return byId.id;
+    const lower = v.toLowerCase();
+    const bySlug = cats.find((c) => c.slug.toLowerCase() === lower);
+    if (bySlug) return bySlug.id;
+    const byName = cats.find((c) => c.nameAr.trim() === v);
+    if (byName) return byName.id;
+    // Frontend local keys (see R14-FRONTEND-PATCH-SPEC-C: slugToLocal /
+    // LOCAL_TO_SLUG) that reach this endpoint unchanged.
+    const aliases: Record<string, string> = {
+      food: 'restaurants', grocery: 'supermarkets',
+      gov: 'government', classified: 'classifieds',
+    };
+    // Singular/plural forms of the value: strip a trailing 's', add one,
+    // and the y<->ies pair ('pharmacy' <-> 'pharmacies' — plain +'s'
+    // would give the non-word 'pharmacys').
+    const forms = new Set<string>([lower]);
+    if (lower.endsWith('ies')) forms.add(`${lower.slice(0, -3)}y`);
+    if (lower.endsWith('s')) forms.add(lower.slice(0, -1));
+    else forms.add(`${lower}s`);
+    if (lower.endsWith('y')) forms.add(`${lower.slice(0, -1)}ies`);
+    for (const cand of forms) {
+      const hit = cats.find((c) => c.slug.toLowerCase() === cand)
+        ?? cats.find((c) => c.slug.toLowerCase() === (aliases[cand] ?? ''));
+      if (hit) return hit.id;
+    }
+    return null;
+  }
+
+  /** Fix round 15 (R-22) — server-side CSV export of the SAME report the
+   *  screen shows. The old export was built client-side from a different
+   *  aggregation: it dropped hall bookings (only 4 types counted),
+   *  reported every vendor's revenue as 0 (it summed «successful
+   *  payments», of which none exist), included cancelled rows, and
+   *  computed «اليوم» a third way. This endpoint serialises the exact
+   *  `rows` + `totals` of `bookingsCounts()` for the same query, so CSV
+   *  totals == on-screen totals by construction — halls included,
+   *  revenue = booking + order totals of non-cancelled rows, cancelled
+   *  rows excluded everywhere. The «اليوم» summary is the same
+   *  aggregation run with from=to=today (Africa/Cairo via `dayStr`),
+   *  so there is exactly one today count. The frontend's export button
+   *  should download this endpoint instead of building CSV locally.
+   *  Columns match the on-screen details table + TOTAL row. */
+  async bookingsCountsCsv(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}): Promise<string> {
+    const rep = await this.bookingsCounts(opts);
+    const today = dayStr(new Date()) ?? '';
+    const todayRep = await this.bookingsCounts({ from: today, to: today });
+    const cell = (val: unknown): string => {
+      const s = val == null ? '' : String(val);
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const line = (vals: unknown[]): string => vals.map(cell).join(',');
+    const out: string[] = [];
+    // Summary block — the single consistent «today» count.
+    out.push(line(['البيان', 'القيمة']));
+    out.push(line(['اليوم', today]));
+    out.push(line(['حجوزات اليوم', todayRep.totals.bookings]));
+    out.push(line(['طلبات اليوم', todayRep.totals.orders]));
+    out.push(line(['إيرادات اليوم (ج.م)', todayRep.totals.revenue]));
+    out.push('');
+    // Detail rows — identical to the JSON report's rows for this query.
+    out.push(line(['التاجر', 'النشاط', 'الحجوزات', 'الطلبات', 'الإيرادات (ج.م)', 'العمولات (ج.م)', 'المستردات (ج.م)']));
+    for (const r of rep.rows) {
+      out.push(line([r.vendorName, r.categoryName, r.bookings, r.orders, r.revenue, r.commissions, r.refunds]));
+    }
+    out.push(line(['الإجمالي', '', rep.totals.bookings, rep.totals.orders, rep.totals.revenue, rep.totals.commissions, rep.totals.refunds]));
+    // BOM so Excel opens the Arabic text as UTF-8.
+    return '\uFEFF' + out.join('\r\n') + '\r\n';
   }
 }
 
@@ -881,6 +977,21 @@ export class AdminController {
     @Query('to') to?: string,
   ) {
     return this.svc.bookingsCounts({ category, vendorId, ownerId, from, to });
+  }
+  /** Fix round 15 (R-22) — CSV export from the SAME aggregation as the
+   *  on-screen report (see bookingsCountsCsv). Same filters, same
+   *  permission; the UI's export button should download this. */
+  @RequirePermissions('admin.reports') @Get('reports/bookings-counts.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-report.csv"')
+  csvCounts(
+    @Query('category') category?: string,
+    @Query('vendorId') vendorId?: string,
+    @Query('ownerId') ownerId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.svc.bookingsCountsCsv({ category, vendorId, ownerId, from, to });
   }
 }
 
