@@ -113,18 +113,106 @@ export interface DoctorSettingsResolved {
   daysOff: string[];
   followUpCount: number;
   followUpPrices: number[];
+  /** Fix round 15 (R-07) — lowercase aliases of the two follow-up
+   *  fields. The UI reads/writes `followupCount`/`followupPrices`
+   *  (lowercase u); the backend historically used `followUpCount` /
+   *  `followUpPrices`. Every read returns BOTH casings with identical
+   *  values, so either spelling loads the real settings. */
+  followupCount: number;
+  followupPrices: number[];
 }
 /** Doctor settings with the round-14 defaults applied (used by the
  *  availability endpoint and by pricing — the stored row may predate
  *  round 14 and carry nulls). */
 export function doctorSettingsOf(r: BookableResource): DoctorSettingsResolved {
+  const followUpCount = r.followUpCount ?? DOCTOR_FOLLOW_UP_DEFAULT_COUNT;
+  const followUpPrices = r.followUpPrices ?? [...DOCTOR_FOLLOW_UP_DEFAULT_PRICES];
   return {
     consultationPrice: Number(r.pricePerUnit),
     workingDays: r.workingDays ?? null,
     daysOff: r.daysOff ?? [],
-    followUpCount: r.followUpCount ?? DOCTOR_FOLLOW_UP_DEFAULT_COUNT,
-    followUpPrices: r.followUpPrices ?? [...DOCTOR_FOLLOW_UP_DEFAULT_PRICES],
+    followUpCount,
+    followUpPrices,
+    followupCount: followUpCount,
+    followupPrices: [...followUpPrices],
   };
+}
+/** Fix round 15 (R-07) — present one resource for reads. Doctor
+ *  resources carry the RESOLVED follow-up settings (defaults applied,
+ *  never null) under BOTH casings, plus a `doctorSettings` object with
+ *  both casings — so a UI reading either spelling sees the real
+ *  settings instead of 0 / []. Non-doctor resources carry null under
+ *  both casings and `doctorSettings: null`. */
+/** A resource as returned to callers: the stored row plus the
+ *  lowercase follow-up aliases and a resolved `doctorSettings`
+ *  object (both casings). Still a BookableResource, so internal
+ *  callers can pass it to doctorSettingsOf / unitPriceFor /
+ *  presentBooking unchanged. */
+export type PresentedResource = BookableResource & {
+  followupCount: number | null;
+  followupPrices: number[] | null;
+  doctorSettings: DoctorSettingsResolved | null;
+};
+export function presentResource(r: BookableResource): PresentedResource {
+  const base = { ...(r as unknown as Record<string, any>) } as unknown as PresentedResource;
+  if (r.type === 'doctor') {
+    const s = doctorSettingsOf(r);
+    base.followUpCount = s.followUpCount;
+    base.followupCount = s.followupCount;
+    base.followUpPrices = [...s.followUpPrices];
+    base.followupPrices = [...s.followupPrices];
+    base.doctorSettings = { ...s, followUpPrices: [...s.followUpPrices], followupPrices: [...s.followupPrices] };
+  } else {
+    base.followUpCount = r.followUpCount ?? null;
+    base.followupCount = r.followUpCount ?? null;
+    base.followUpPrices = r.followUpPrices ?? null;
+    base.followupPrices = r.followUpPrices ?? null;
+    base.doctorSettings = null;
+  }
+  return base;
+}
+/** Fix round 15 (R-07) — coerce a follow-up count from either casing.
+ *  Accepts a number or a numeric string ("5"); anything else (a
+ *  non-integer, a non-numeric string, a boolean, an object) is a 400,
+ *  never silently dropped. `null` clears back to the default. */
+function coerceFollowUpCount(v: unknown): number | null {
+  if (v === null) return null;
+  if (typeof v === 'number') {
+    if (!Number.isInteger(v)) throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+    return v;
+  }
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (t === '') throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+    const n = Number(t);
+    if (!Number.isInteger(n)) throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+    return n;
+  }
+  throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+}
+/** Fix round 15 (R-07) — coerce follow-up prices from either casing.
+ *  Accepts an array of numbers / numeric strings, a single number, or
+ *  a comma-separated string ("30,80" — the shape the owner resprices
+ *  form sends). Anything else is a 400, never silently dropped.
+ *  `null` clears back to the default. */
+function coerceFollowUpPrices(v: unknown): number[] | null {
+  if (v === null) return null;
+  let raw: unknown[];
+  if (typeof v === 'string') {
+    const t = v.trim();
+    raw = t === '' ? [] : t.split(',').map((s) => s.trim());
+  } else if (typeof v === 'number') {
+    raw = [v];
+  } else if (Array.isArray(v)) {
+    raw = v;
+  } else {
+    throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+  }
+  const nums = raw.map((p) => (typeof p === 'number' ? p : typeof p === 'string' && p.trim() !== '' ? Number(p.trim()) : NaN));
+  if (nums.some((p) => typeof p !== 'number' || !Number.isFinite(p))) {
+    throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+  }
+  return nums;
 }
 /** Validate + normalize doctor-profile fields from a resource
  *  create/update body. `isDoctor` is the resource type (the stored
@@ -133,48 +221,70 @@ export function doctorSettingsOf(r: BookableResource): DoctorSettingsResolved {
  *  followUpPrices array is padded with 0 / truncated to followUpCount
  *  so every allowed ordinal has exactly one price. */
 function validateDoctorSettings(
-  input: Partial<DoctorSettings>,
+  input: Partial<DoctorSettings> & { followupCount?: unknown; followupPrices?: unknown },
   isDoctor: boolean,
   /** The resource's stored followUpCount (update path) — a
    *  prices-only PATCH must not silently shrink it. */
   currentCount?: number | null,
 ): Partial<DoctorSettings> {
-  const hasAny = input.workingDays !== undefined || input.daysOff !== undefined
-    || input.followUpCount !== undefined || input.followUpPrices !== undefined;
+  // Fix round 15 (R-07) — accept BOTH casings on write. The UI sends
+  // `followupCount` / `followupPrices` (lowercase u); the backend
+  // stores `followUpCount` / `followUpPrices`. A lowercase-only body
+  // used to fall through here unnoticed (the canonical keys were
+  // undefined) and the fields were silently dropped. Now the lowercase
+  // spelling is merged into the canonical one BEFORE any validation,
+  // so an invalid lowercase value is a 400, not a silent drop. When
+  // both casings are sent, the canonical one wins (documented in
+  // API.md §13.33); the lowercase one is then ignored, never stored.
+  const raw = (input ?? {}) as Record<string, unknown>;
+  const merged: Partial<DoctorSettings> = { ...(input as Partial<DoctorSettings>) };
+  if (merged.followUpCount === undefined && raw.followupCount !== undefined) {
+    merged.followUpCount = coerceFollowUpCount(raw.followupCount);
+  } else if (merged.followUpCount !== undefined) {
+    merged.followUpCount = coerceFollowUpCount(merged.followUpCount);
+  }
+  if (merged.followUpPrices === undefined && raw.followupPrices !== undefined) {
+    merged.followUpPrices = coerceFollowUpPrices(raw.followupPrices);
+  } else if (merged.followUpPrices !== undefined) {
+    merged.followUpPrices = coerceFollowUpPrices(merged.followUpPrices);
+  }
+  const hasAny = merged.workingDays !== undefined || merged.daysOff !== undefined
+    || merged.followUpCount !== undefined || merged.followUpPrices !== undefined
+    || raw.followupCount !== undefined || raw.followupPrices !== undefined;
   if (!isDoctor && hasAny) {
     throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices) apply only to doctor resources');
   }
   const out: Partial<DoctorSettings> = {};
-  if (input.workingDays !== undefined) {
-    if (input.workingDays !== null) {
-      if (!Array.isArray(input.workingDays) || input.workingDays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
+  if (merged.workingDays !== undefined) {
+    if (merged.workingDays !== null) {
+      if (!Array.isArray(merged.workingDays) || merged.workingDays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
         throw new BadRequestException('workingDays must be weekday numbers 0 (Sunday) to 6 (Saturday)');
       }
-      out.workingDays = [...new Set(input.workingDays)];
+      out.workingDays = [...new Set(merged.workingDays)];
     } else out.workingDays = null;
   }
-  if (input.daysOff !== undefined) {
-    if (input.daysOff !== null) {
-      if (!Array.isArray(input.daysOff) || input.daysOff.some((d) => typeof d !== 'string' || !DATE_RE.test(d) || Number.isNaN(Date.parse(d)))) {
+  if (merged.daysOff !== undefined) {
+    if (merged.daysOff !== null) {
+      if (!Array.isArray(merged.daysOff) || merged.daysOff.some((d) => typeof d !== 'string' || !DATE_RE.test(d) || Number.isNaN(Date.parse(d)))) {
         throw new BadRequestException('daysOff must be dates as YYYY-MM-DD');
       }
-      out.daysOff = [...new Set(input.daysOff)].sort();
+      out.daysOff = [...new Set(merged.daysOff)].sort();
     } else out.daysOff = null;
   }
-  if (input.followUpCount !== undefined) {
-    if (input.followUpCount !== null) {
-      if (!Number.isInteger(input.followUpCount) || input.followUpCount < 0 || input.followUpCount > 10) {
+  if (merged.followUpCount !== undefined) {
+    if (merged.followUpCount !== null) {
+      if (!Number.isInteger(merged.followUpCount) || merged.followUpCount < 0 || merged.followUpCount > 10) {
         throw new BadRequestException('followUpCount must be an integer from 0 to 10');
       }
-      out.followUpCount = input.followUpCount;
+      out.followUpCount = merged.followUpCount;
     } else out.followUpCount = null;
   }
-  if (input.followUpPrices !== undefined) {
-    if (input.followUpPrices !== null) {
-      if (!Array.isArray(input.followUpPrices) || input.followUpPrices.some((p) => typeof p !== 'number' || !Number.isFinite(p) || p < 0)) {
+  if (merged.followUpPrices !== undefined) {
+    if (merged.followUpPrices !== null) {
+      if (!Array.isArray(merged.followUpPrices) || merged.followUpPrices.some((p) => typeof p !== 'number' || !Number.isFinite(p) || p < 0)) {
         throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
       }
-      out.followUpPrices = [...input.followUpPrices];
+      out.followUpPrices = [...merged.followUpPrices];
     } else out.followUpPrices = null;
   }
   // Every allowed ordinal needs exactly one price: pad missing ordinals
@@ -383,6 +493,16 @@ export class CreateResourceDto {
   @IsOptional() @IsArray() daysOff?: string[] | null;
   @IsOptional() @IsInt() @Min(0) followUpCount?: number | null;
   @IsOptional() @IsArray() followUpPrices?: number[] | null;
+  /** Fix round 15 (R-07) — lowercase aliases the UI actually sends
+   *  (`followupCount` / `followupPrices`). They MUST be declared here:
+   *  the create endpoint runs a whitelisting ValidationPipe, which
+   *  strips any undeclared key before the service ever sees it — that
+   *  is how a lowercase-only create silently lost the fields. No
+   *  strict validators on the aliases: the service coerces ("5",
+   *  "30,80") and 400s on invalid values instead of the pipe doing so
+   *  before the canonical path can report them. */
+  @IsOptional() followupCount?: number | string | null;
+  @IsOptional() followupPrices?: number[] | string | null;
 }
 
 /** Fix round 14 (notes 4–7/15/18) — refund request DTOs. A request
@@ -2328,15 +2448,19 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
-    const { dayPricePerUnit, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number };
+    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number };
     // dayPricePerUnit is an alias for pricePerUnit (the day rate) — the
     // resource stores ONE day price, never two.
     const pricePerUnit = dayPricePerUnit ?? dto.pricePerUnit;
     // Fix round 14 — doctor profile fields (working days/days off/
     // follow-up count + per-follow-up prices); rejected on non-doctor
     // resources, normalized (prices padded/truncated to the count).
+    // Fix round 15 (R-07) — validateDoctorSettings merges the
+    // lowercase aliases too, and the response is presented (both
+    // casings) so the caller can confirm the save landed.
     const doctor = validateDoctorSettings(dto, dto.type === 'doctor');
-    return this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, ...doctor }));
+    const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, ...doctor }));
+    return presentResource(saved);
   }
   /** Owner (or the vendor himself) updates a resource — price, day/night
    *  rates, hours, active flag. This is how a wrong live price (e.g. the
@@ -2360,31 +2484,95 @@ export class CommerceService {
     // this endpoint only persisted `pricePerUnit` — so a day price saved
     // as 150 never landed and the resource kept charging its old flat
     // 200. dayPricePerUnit is now accepted as an alias for pricePerUnit.
-    const { dayPricePerUnit, ...rest } = dto;
+    // Fix round 15 (R-07) — the lowercase follow-up aliases are
+    // stripped from `rest` here (they are merged by
+    // validateDoctorSettings below); leaving them in would attach a
+    // non-column property to the entity.
+    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, ...rest } = dto as Partial<CreateResourceDto> & { dayPricePerUnit?: number | null; followupCount?: unknown; followupPrices?: unknown };
     if (dayPricePerUnit !== undefined && dayPricePerUnit !== null) {
       (rest as Partial<CreateResourceDto>).pricePerUnit = dayPricePerUnit;
     }
     // Fix round 14 — doctor profile fields on the doctor's own resource
     // (or the owner's): validated + normalized against the STORED
     // follow-up count, so a prices-only PATCH cannot shrink the count.
+    // Fix round 15 (R-07) — the response is presented (both casings)
+    // so the doctor/owner panel can confirm the save landed instead of
+    // silently re-reading 0 / [].
     const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount);
     Object.assign(r, rest, doctor);
-    return this.resources.save(r);
+    return presentResource(await this.resources.save(r));
   }
-  listResources(vendorId?: string, type?: string) {
+  async listResources(vendorId?: string, type?: string) {
     // Fix round 8 — deterministic order (createdAt ASC): the E2E suite
     // takes resources[0] by type and the doctor[0] MUST be the kids
     // clinic (150 / 09:00–17:00, created first). Without an order the
     // DB may return any doctor resource first.
-    return this.resources.find({
+    // Fix round 15 (R-07) — presented (both follow-up casings).
+    const rows = await this.resources.find({
       where: { ...(vendorId ? { vendorId } : {}), ...(type ? { type } : {}) },
       order: { createdAt: 'ASC' },
     });
+    return rows.map((r) => presentResource(r));
   }
   async getResource(id: string) {
     const r = await this.resources.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Resource not found');
-    return r;
+    // Fix round 15 (R-07) — presented (both follow-up casings).
+    return presentResource(r);
+  }
+  /** Fix round 15 (R-07) — `GET /resources/:id/followups`: the
+   *  doctor's follow-up configuration, in one call, under BOTH
+   *  casings — the endpoint the UI used to call and get a 404 for
+   *  (so it fell back to a local mirror that always read 0). Public
+   *  (like availability): the patient needs the terms before booking.
+   *  With `?patientName=<الاسم الرباعي>` the response also carries
+   *  that patient's live state — used / allowed / remaining, the next
+   *  follow-up's ordinal + price, and whether the allowance is
+   *  exhausted («الإعادات خلصت ولازم كشف جديد»). Without a patient
+   *  name, `patient` is null and only the configuration is returned.
+   *  Non-doctor resources are a 400. */
+  async getDoctorFollowUps(resourceId: string, patientNameRaw?: string) {
+    const row = await this.resources.findOne({ where: { id: resourceId } });
+    if (!row) throw new NotFoundException('Resource not found');
+    if (row.type !== 'doctor') {
+      throw new BadRequestException('Follow-ups apply to doctor resources only');
+    }
+    const settings = doctorSettingsOf(row);
+    const patientName = patientNameRaw ? normalizePatientName(patientNameRaw) : '';
+    let patient: Record<string, unknown> | null = null;
+    if (patientName) {
+      const st = await this.followUpState(this.bookings, row.id, patientName, settings);
+      const remaining = Math.max(0, st.allowed - st.used);
+      patient = {
+        patientName,
+        followUpsUsed: st.used,
+        followUpsAllowed: st.allowed,
+        followUpsRemaining: remaining,
+        nextFollowUpOrdinal: st.exhausted ? null : st.ordinal,
+        nextFollowUpPrice: st.exhausted ? null : st.price,
+        exhausted: st.exhausted,
+        messageAr: st.exhausted ? 'الإعادات خلصت ولازم كشف جديد' : null,
+      };
+    }
+    const followUps = settings.followUpPrices.map((price, i) => ({
+      ordinal: i + 1,
+      price,
+      used: patient ? i < (patient.followUpsUsed as number) : false,
+    }));
+    return {
+      resourceId: row.id,
+      resourceName: row.nameAr,
+      vendorId: row.vendorId,
+      consultationPrice: settings.consultationPrice,
+      workingDays: settings.workingDays,
+      daysOff: settings.daysOff,
+      followUpCount: settings.followUpCount,
+      followupCount: settings.followupCount,
+      followUpPrices: [...settings.followUpPrices],
+      followupPrices: [...settings.followupPrices],
+      followUps,
+      patient,
+    };
   }
   /** Public slot info — the slot length is the resource's canonical
    *  slotMinutes (doctor: 60 min since fix round 10 — the UI books
@@ -3750,6 +3938,12 @@ export class ResourcesController {
   @Get(':id/availability') availability(@Param('id') id: string, @Query('date') date: string) {
     return this.svc.availability(id, date);
   }
+  /** Fix round 15 (R-07) — the follow-up endpoint the UI was 404ing
+   *  on: the doctor's follow-up config + (with ?patientName=) that
+   *  patient's used/remaining state. Public, like availability. */
+  @Get(':id/followups') followups(@Param('id') id: string, @Query('patientName') patientName?: string) {
+    return this.svc.getDoctorFollowUps(id, patientName);
+  }
   /** Fix round 14 (B4 — note 22): the hall's pricing matrix (public
    *  read) and the owner's set endpoint (hall-pricing.manage — the
    *  hall OWNER, never the admin, sets his prices). */
@@ -3778,7 +3972,7 @@ export class ResourcesController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Patch(':id') update(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null }) {
+    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null; followupCount?: number | string | null; followupPrices?: number[] | string | null }) {
     return this.svc.updateResource(id, u, dto);
   }
 }

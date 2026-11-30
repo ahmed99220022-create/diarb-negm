@@ -708,6 +708,77 @@ describe('Round 14 — doctors: follow-up defaults, availability settings, booki
   });
 });
 
+// Fix round 15 (R-07) — the followUpCount vs followupCount casing
+// mismatch: the UI reads/writes the lowercase spelling, the backend
+// only spoke the canonical one, and GET /resources/:id/followups did
+// not exist. Read-only checks on the seeded doctor (no rows created),
+// order-independent: they assert the two casings agree and the new
+// endpoint mirrors the resource, never a value only one run order
+// produces.
+describe('Round 15 — doctors: dual-casing follow-ups + GET /resources/:id/followups', () => {
+  async function firstDoctor() {
+    const { status, body } = await get('/resources?type=doctor');
+    expect(status).toBe(200);
+    expect(Array.isArray(body)).toBe(true);
+    expect(body.length).toBeGreaterThan(0);
+    return body[0] as any;
+  }
+
+  it('(a) resource reads return BOTH follow-up casings with identical values', async () => {
+    const doc = await firstDoctor();
+    expect(doc.followUpCount).toBe(doc.followupCount);
+    expect(doc.followUpPrices.map(Number)).toEqual(doc.followupPrices.map(Number));
+    const { status, body } = await get(`/resources/${doc.id}`);
+    expect(status).toBe(200);
+    expect(body.followUpCount).toBe(body.followupCount);
+    expect(body.followUpPrices.map(Number)).toEqual(body.followupPrices.map(Number));
+  });
+
+  it('(b) GET /resources/:id/followups returns the config in both casings, patient null without a name', async () => {
+    const doc = await firstDoctor();
+    const { status, body } = await get(`/resources/${doc.id}/followups`);
+    expect(status).toBe(200);
+    expect(body.followUpCount).toBe(doc.followUpCount);
+    expect(body.followupCount).toBe(doc.followupCount);
+    expect(body.followUpPrices.map(Number)).toEqual(doc.followUpPrices.map(Number));
+    expect(body.followupPrices.map(Number)).toEqual(doc.followUpPrices.map(Number));
+    expect(body.patient).toBeNull();
+    expect(body.followUps.length).toBe(body.followUpCount);
+    expect(body.followUps.map((f: any) => Number(f.price))).toEqual(doc.followUpPrices.map(Number));
+  });
+
+  it('(c) GET followups?patientName (fresh patient): used 0, remaining == allowed, not exhausted', async () => {
+    const doc = await firstDoctor();
+    const name = encodeURIComponent('مريض اختبار جديد أحمد');
+    const { status, body } = await get(`/resources/${doc.id}/followups?patientName=${name}`);
+    expect(status).toBe(200);
+    expect(body.patient).toBeTruthy();
+    expect(body.patient.followUpsUsed).toBe(0);
+    expect(body.patient.followUpsAllowed).toBe(body.followUpCount);
+    expect(body.patient.followUpsRemaining).toBe(body.followUpCount);
+    expect(body.patient.exhausted).toBe(false);
+    expect(body.patient.nextFollowUpOrdinal).toBe(1);
+  });
+
+  it('(d) availability doctorSettings carries both casings', async () => {
+    const doc = await firstDoctor();
+    const { status, body } = await get(`/resources/${doc.id}/availability?date=${tomorrow()}`);
+    expect(status).toBe(200);
+    expect(body.doctorSettings.followUpCount).toBe(body.doctorSettings.followupCount);
+    expect(body.doctorSettings.followUpPrices.map(Number))
+      .toEqual(body.doctorSettings.followupPrices.map(Number));
+  });
+
+  it('(e) GET followups on a non-doctor resource -> 400', async () => {
+    const { status, body } = await get('/resources?type=field');
+    expect(status).toBe(200);
+    const field = (body as any[])[0];
+    expect(field).toBeTruthy();
+    const res = await get(`/resources/${field.id}/followups`);
+    expect(res.status).toBe(400);
+  });
+});
+
 // Fix round 14 (B4 — notes 22, 23, 25, 26, 12, 36): hall pricing
 // matrix, viewing hours/requests, and the ONE merged ads section.
 // These tests are deliberately order-independent: they pass whether
