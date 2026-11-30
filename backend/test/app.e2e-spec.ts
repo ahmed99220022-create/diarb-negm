@@ -250,8 +250,9 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
 // to the vendor's registered details, the vendor sees customer name +
 // phone + amount + receipt number + method and confirms (or rejects)
 // receipt; the delivery fee is cash on delivery, never in the online
-// payable total. The old mark-paid path stays only as a harmless
-// legacy endpoint. These tests use the SEED logins (same as
+// payable total. The old mark-paid path is wired to the receipt
+// flow (fix round 15, R-30: it requires + records the receipt
+// number). These tests use the SEED logins (same as
 // test-e2e.py: vendor 01000000001 / customer 01000000003) plus fresh
 // customers for the 403 probes.
 describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
@@ -558,6 +559,11 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect([200, 201]).toContain(order.status);
     const total = Number(order.body.total);
     expect(total).toBeGreaterThan(0);
+    // R15 (R-30): receipt first — confirm-payment is receipt-gated.
+    const receipt = await req('POST', `/orders/${order.body.id}/receipt`, customer.token, {
+      method: 'vodafone_cash', receiptNumber: `RCPT-JEST-C-${Date.now()}`, amount: total,
+    });
+    expect([200, 201]).toContain(receipt.status);
     const paid = await req('POST', `/orders/${order.body.id}/confirm-payment`, vTok);
     expect(paid.body.paymentStatus).toBe('paid');
     const cancelled = await req('POST', `/orders/${order.body.id}/cancel`, customer.token, { reason: 'غيرت رأيي' });
@@ -594,6 +600,11 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     });
     expect([200, 201]).toContain(order.status);
     const total = Number(order.body.total);
+    // R15 (R-30): receipt first — confirm-payment is receipt-gated.
+    const receipt = await req('POST', `/orders/${order.body.id}/receipt`, customer.token, {
+      method: 'vodafone_cash', receiptNumber: `RCPT-JEST-D-${Date.now()}`, amount: total,
+    });
+    expect([200, 201]).toContain(receipt.status);
     await req('POST', `/orders/${order.body.id}/confirm-payment`, vTok);
     const cancelled = await req('POST', `/orders/${order.body.id}/cancel`, customer.token, {});
     const requestId = cancelled.body.refund.refundRequestId as string;
@@ -606,6 +617,10 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect([200, 201]).toContain(next.status);
     expect(Number(next.body.walletCreditApplied)).toBe(total);
     expect(Number(next.body.amountDueOnline)).toBe(0);
+    // R15 (R-06): the fully-covered order auto-confirms at creation.
+    expect(next.body.status).toBe('confirmed');
+    expect(next.body.paymentStatus).toBe('paid');
+    expect(next.body.paidAt).toBeTruthy();
     expect(Number((await wallet(customer.token)).totalBalance)).toBe(0);
     const got = await req('GET', `/refunds/${requestId}`, customer.token);
     expect(got.body.status).toBe('settled_wallet');
@@ -625,7 +640,10 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect([200, 201]).toContain(booking.status);
     const totalPrice = Number(booking.body.totalPrice);
     expect(totalPrice).toBeGreaterThan(0);
-    const paid = await req('POST', `/bookings/${booking.body.id}/mark-paid`, customer.token);
+    // R15 (R-30): mark-paid carries the receipt number and records it.
+    const paid = await req('POST', `/bookings/${booking.body.id}/mark-paid`, customer.token, {
+      receiptNumber: `RCPT-JEST-E-${Date.now()}`, amount: totalPrice,
+    });
     expect(paid.body.paymentStatus).toBe('paid');
     const cancelled = await req('POST', `/bookings/${booking.body.id}/cancel`, customer.token);
     expect(cancelled.body.status).toBe('cancelled');

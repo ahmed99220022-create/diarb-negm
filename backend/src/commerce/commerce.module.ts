@@ -939,7 +939,49 @@ export class CommerceService {
     });
 
     await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id });
+    // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
+    // == 0) has nothing left to transfer, so there is no receipt the
+    // customer could ever submit for it; leaving it in
+    // awaiting_payment_confirmation stuck it forever (3/3 in the R14
+    // wallet test). Auto-confirm it at creation: same effects as a
+    // vendor receipt confirmation (confirmed + paid + delivery task in
+    // the pool + customer notified), with the audit row saying the
+    // refund credit covered the full total. Rx orders are excluded
+    // (no total yet) and so are COD orders (isDirect is false).
+    if (isDirect && !isRx && round2(Number(order.total) - Number(order.walletCreditApplied ?? 0)) === 0) {
+      await this.autoConfirmZeroAmountOrder(order, vendor, user);
+    }
     return this.getOrder(order.id, user);
+  }
+
+  /** Fix round 15 (R-06) — system-side confirmation of a zero-amount
+   *  order: the customer's refund credit with this business already
+   *  paid the whole online total, so no transfer and no receipt exist
+   *  to wait for. Mirrors confirmPayment's effects (confirmed + paid
+   *  + paidAt + history + audit + delivery task + customer notice)
+   *  without a vendor call — the money is already the vendor's own
+   *  refund debt being settled, not a transfer the vendor must verify. */
+  private async autoConfirmZeroAmountOrder(o: Order, vendor: Vendor, user: AuthedUser) {
+    const target = (await this.orders.findOne({ where: { id: o.id } })) ?? o;
+    if (target.status !== 'awaiting_payment_confirmation') return;
+    target.status = 'confirmed';
+    target.paymentStatus = 'paid';
+    if (!target.paidAt) target.paidAt = new Date();
+    await this.orders.save(target);
+    await this.orders.manager.save(OrderStatusHistory, {
+      orderId: target.id, status: 'confirmed', changedBy: user.id,
+      note: 'Wallet credit covered the full order total — auto-confirmed, no online transfer due',
+    });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'order.payment_confirmed', resourceType: 'order',
+      resourceId: target.id, details: {
+        orderNumber: target.orderNumber, amount: Number(target.total),
+        walletCreditApplied: Number(target.walletCreditApplied ?? 0),
+        autoConfirmed: true, reason: 'wallet_full_coverage',
+      },
+    }));
+    await this.createDeliveryForOrder(target, vendor);
+    await this.notify(target.userId, 'payment', 'تم تأكيد الدفع', `تم تأكيد طلبك ${target.orderNumber} — رصيد الاسترداد غطّى المبلغ كاملًا`, { orderId: target.id });
   }
 
   /** Only the vendor detail for the CHOSEN method is ever exposed, and only
@@ -999,10 +1041,19 @@ export class CommerceService {
   }
 
   /** Vendor confirms he RECEIVED the customer's direct transfer.
+   *  Fix round 15 (R-30) — this is NOT a free-standing confirmation
+   *  anymore: it confirms the PENDING receipt the customer submitted
+   *  (POST /orders/:id/receipt). A confirm with no receipt waiting is
+   *  rejected with 400 — a vendor could previously confirm any
+   *  awaiting order with no evidence at all (the R14 pay test
+   *  confirmed two old orders that had no receipt). The canonical
+   *  path stays POST /orders/:id/confirm-receipt; this endpoint is
+   *  its alias for old callers, with the same receipt requirement.
    *  Idempotency (friend prompt §22 rule 3): the same idempotencyKey can
    *  never confirm twice — a replay returns the same order instead of
    *  creating a second delivery task. A key already used for a DIFFERENT
-   *  order is rejected with 409. */
+   *  order is rejected with 409. The idempotency check runs FIRST, so a
+   *  replay of an already-confirmed order still returns it as-is. */
   async confirmPayment(orderId: string, user: AuthedUser, idempotencyKey?: string) {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'payment_confirmation', idempotencyKey } });
@@ -1020,13 +1071,19 @@ export class CommerceService {
     if (o.status !== 'awaiting_payment_confirmation') {
       throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
     }
+    // Fix round 15 (R-30) — no receipt, no confirm: the vendor may
+    // only confirm a payment the customer actually evidenced with a
+    // submitted receipt (number + method + amount).
+    if (o.receiptStatus !== 'pending') {
+      throw new BadRequestException('No pending receipt for this order — the customer must submit a payment receipt first (POST /orders/:id/receipt)');
+    }
     o.status = 'confirmed'; o.paymentStatus = 'paid';
     // Fix round 8 (D3/N8) — stamp the payment date for /payments/mine.
     if (!o.paidAt) o.paidAt = new Date();
     // Fix round 14 — a direct confirm also confirms a pending receipt
     // (the vendor confirming payment confirms whatever receipt is
-    // waiting); the receipt path is canonical, this is the harmless
-    // legacy fallback for old callers.
+    // waiting); the receipt path is canonical, this endpoint is its
+    // alias with the same receipt requirement (fix round 15, R-30).
     await this.markOrderReceiptConfirmed(o, user);
     await this.orders.save(o);
     if (idempotencyKey) {
@@ -1357,9 +1414,12 @@ export class CommerceService {
   // customer name + phone + amount + receipt number + method, and
   // confirms receipt (preparation/delivery starts) or rejects it.
   // The old «أكدت التحويل» / «أكدت الحجز» buttons are gone from the
-  // frontend; POST /bookings/:id/mark-paid stays only as a harmless
-  // legacy endpoint for the old E2E (see its comment) — the receipt
-  // path is the one the frontend uses.
+  // frontend; POST /bookings/:id/mark-paid is wired to the same flow
+  // (fix round 15, R-30: it requires + records the receipt number).
+  // Fix round 15 (R-06): an order whose refund credit covered the
+  // whole total (amountDueOnline == 0) is auto-confirmed at creation
+  // — there is no transfer and no receipt to wait for — and a
+  // zero-amount receipt is accepted for pre-fix stuck orders.
   /** What the customer still has to transfer online for this order:
    *  the online total minus any refund wallet credit already applied
    *  to it (round 14, notes 4–7). Normally the credit is 0, so this
@@ -1369,6 +1429,12 @@ export class CommerceService {
     return Number(o.total) - Number(o.walletCreditApplied ?? 0);
   }
 
+  // Fix round 15 (R-06) — amount 0 is allowed here: an order whose
+  // refund credit covered the whole total has an online payable of
+  // exactly 0 (a pre-fix stuck order is recovered by submitting that
+  // zero receipt). The per-endpoint equality check below is the real
+  // gate — the amount must equal the order/booking payable exactly,
+  // so a 0 receipt on a payable > 0 still 400s.
   private validateReceiptInput(b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
     if (!b || typeof b.method !== 'string' || !SUPPORTED_PAYMENT_METHODS.includes(b.method as PaymentMethod)) {
       throw new BadRequestException('method must be a supported payment method');
@@ -1376,8 +1442,8 @@ export class CommerceService {
     if (typeof b.receiptNumber !== 'string' || !b.receiptNumber.trim() || b.receiptNumber.trim().length > 64) {
       throw new BadRequestException('receiptNumber is required (max 64 characters)');
     }
-    if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || b.amount <= 0) {
-      throw new BadRequestException('amount must be a number > 0');
+    if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || b.amount < 0) {
+      throw new BadRequestException('amount must be a number >= 0');
     }
     return { method: b.method as PaymentMethod, receiptNumber: b.receiptNumber.trim(), amount: b.amount };
   }
@@ -1512,9 +1578,20 @@ export class CommerceService {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (o.paymentStatus === 'paid' && o.receiptStatus === 'confirmed') {
+      // Fix round 15 (R-30) — heal a legacy row whose receipt was
+      // confirmed before the booking/order status flipped (the old
+      // mark-paid path confirmed receipts without confirming the
+      // booking); a paid + receipt-confirmed order is confirmed.
+      if (o.status === 'awaiting_payment_confirmation') {
+        o.status = 'confirmed';
+        await this.orders.save(o);
+      }
       return this.presentOrderLoaded(o);
     }
-    if (o.receiptStatus !== 'pending' || o.paymentStatus !== 'receipt_submitted') {
+    // Fix round 15 (R-30) — the gate is the pending receipt alone: a
+    // booking declared paid via mark-paid carries paymentStatus 'paid'
+    // with a PENDING receipt, and its receipt must be confirmable here.
+    if (o.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this order');
     }
     o.status = 'confirmed'; o.paymentStatus = 'paid';
@@ -1546,7 +1623,7 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
     }
-    if (o.receiptStatus !== 'pending' || o.paymentStatus !== 'receipt_submitted') {
+    if (o.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this order');
     }
     o.receiptStatus = 'rejected';
@@ -1576,9 +1653,20 @@ export class CommerceService {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (b.paymentStatus === 'paid' && b.receiptStatus === 'confirmed') {
+      // Fix round 15 (R-30) — heal a legacy row whose receipt was
+      // confirmed before the booking status flipped (the old
+      // mark-paid path confirmed receipts without confirming the
+      // booking); a paid + receipt-confirmed booking is confirmed.
+      if (b.status === 'awaiting_payment_confirmation') {
+        b.status = 'confirmed';
+        await this.bookings.save(b);
+      }
       return this.presentBookingLoaded(b);
     }
-    if (b.receiptStatus !== 'pending' || b.paymentStatus !== 'receipt_submitted') {
+    // Fix round 15 (R-30) — the gate is the pending receipt alone: a
+    // booking declared paid via mark-paid carries paymentStatus 'paid'
+    // with a PENDING receipt, and its receipt must be confirmable here.
+    if (b.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this booking');
     }
     b.status = 'confirmed'; b.paymentStatus = 'paid';
@@ -1608,7 +1696,7 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
     }
-    if (b.receiptStatus !== 'pending' || b.paymentStatus !== 'receipt_submitted') {
+    if (b.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this booking');
     }
     b.receiptStatus = 'rejected';
@@ -3242,51 +3330,83 @@ export class CommerceService {
    *    status='confirmed' and keeps paymentStatus='paid').
    *  The receipt reads `paymentStatus`, so after this call it reads
    *  «مدفوع» and agrees with the dialog. */
-  async markBookingPaid(bookingId: string, user: AuthedUser) {
-    const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
-    if (b.userId !== user.id && user.role !== 'admin') {
+  /** Fix round 15 (R-30) — the customer's «أكدت التحويل» declaration,
+   *  wired to the receipt flow (R14 spec B1-B1): the call MUST carry
+   *  the transfer receipt number {receiptNumber, amount?} and the
+   *  number is SAVED as the booking's pending receipt evidence —
+   *  before this fix the endpoint set paymentStatus='paid' and threw
+   *  the number away silently, so a booking could read "paid" with
+   *  no receipt for the vendor to check. The vendor still confirms
+   *  the booking (confirm-payment / confirm-receipt) against that
+   *  pending receipt; this endpoint never confirms a receipt itself
+   *  (the old code did — which then left the vendor's confirm with
+   *  no pending receipt to act on). A booking that already has a
+   *  pending receipt keeps it (no duplicate row). Amount, when
+   *  given, must equal the booking total. */
+  async markBookingPaid(bookingId: string, user: AuthedUser, b?: { receiptNumber?: unknown; amount?: unknown }) {
+    const bk = await this.bookings.findOne({ where: { id: bookingId } });
+    if (!bk) throw new NotFoundException('Booking not found');
+    if (bk.userId !== user.id && user.role !== 'admin') {
       throw new ForbiddenException('Only the booking owner can mark it paid');
     }
-    const vendorId = await this.vendorIdForBooking(b);
-    if (b.paymentStatus === 'paid') return this.presentBookingLoaded(b);
-    if (b.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
-    if (b.status !== 'awaiting_payment_confirmation') {
-      throw new BadRequestException(`Booking is ${b.status}`);
+    const vendorId = await this.vendorIdForBooking(bk);
+    if (bk.paymentStatus === 'paid') return this.presentBookingLoaded(bk);
+    if (bk.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
+    if (bk.status !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Booking is ${bk.status}`);
     }
-    b.paymentStatus = 'paid';
+    const receiptNumber = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
+    if (!receiptNumber || receiptNumber.length > 64) {
+      throw new BadRequestException('receiptNumber is required (max 64 characters) — submit your transfer receipt number');
+    }
+    if (b?.amount !== undefined && b?.amount !== null) {
+      if (typeof b.amount !== 'number' || !Number.isFinite(b.amount)
+        || Math.abs(b.amount - Number(bk.totalPrice)) > 0.005) {
+        throw new BadRequestException(`Receipt amount must equal the booking total (${Number(bk.totalPrice)} EGP)`);
+      }
+    }
+    bk.paymentStatus = 'paid';
     // Fix round 8 (D3/N8) — stamp WHEN the customer declared the transfer
     // and keep the method snapshot (paymentMethod, chosen at booking):
     // GET /payments/mine reads paidAt as the payment date. The audit row
     // already recorded the amount + method; the row now does too.
-    b.paidAt = new Date();
-    // Fix round 14 — LEGACY endpoint («أكدت التحويل»): kept harmless so
-    // old E2E callers still pass, but the receipt flow (submit receipt
-    // -> vendor confirm) is the only customer payment-confirmation path
-    // the frontend uses. If a receipt is pending, this declaration
-    // confirms it too (the receipt IS the declaration).
-    if (b.receiptStatus === 'pending') {
-      b.receiptStatus = 'confirmed';
-      b.receiptConfirmedAt = new Date();
-      await this.receipts.update(
-        { kind: 'booking', bookingId: b.id, status: 'pending' },
-        { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
-      );
+    bk.paidAt = new Date();
+    if (bk.receiptStatus !== 'pending') {
+      // No receipt waiting yet: record this declaration's number as
+      // the pending evidence for the vendor to confirm (or reject).
+      await this.receipts.save(this.receipts.create({
+        kind: 'booking', bookingId: bk.id, userId: bk.userId, vendorId: vendorId ?? '',
+        method: bk.paymentMethod, receiptNumber, amount: Number(bk.totalPrice), status: 'pending',
+      }));
+      bk.receiptNumber = receiptNumber;
+      bk.receiptMethod = bk.paymentMethod;
+      bk.receiptAmount = Number(bk.totalPrice);
+      bk.receiptStatus = 'pending';
+      bk.receiptSubmittedAt = new Date();
     }
-    await this.bookings.save(b);
+    await this.bookings.save(bk);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.payment_marked_paid', resourceType: 'booking',
-      resourceId: b.id, details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice), paymentMethod: b.paymentMethod },
+      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, amount: Number(bk.totalPrice), paymentMethod: bk.paymentMethod, receiptNumber: bk.receiptNumber ?? receiptNumber },
     }));
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (v) {
       await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
-        `أكّد العميل تحويل ${Number(b.totalPrice)} جنيه لحجز ${b.bookingNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
-        { bookingId: b.id });
+        `أكّد العميل تحويل ${Number(bk.totalPrice)} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
+        { bookingId: bk.id });
     }
-    return this.presentBookingLoaded(b);
+    return this.presentBookingLoaded(bk);
   }
 
+  /** Vendor confirms he RECEIVED the customer's transfer for a
+   *  booking. Fix round 15 (R-30) — same rule as confirmPayment: it
+   *  confirms the PENDING receipt the customer submitted (via
+   *  POST /bookings/:id/receipt or via mark-paid, which now records
+   *  the receipt number). A confirm with no receipt waiting is
+   *  rejected with 400 — a vendor could previously confirm any
+   *  awaiting booking with no evidence at all. The canonical path
+   *  stays POST /bookings/:id/confirm-receipt; this endpoint is its
+   *  alias for old callers, with the same receipt requirement. */
   async confirmBookingPayment(bookingId: string, user: AuthedUser) {
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
@@ -3298,13 +3418,18 @@ export class CommerceService {
     if (b.status !== 'awaiting_payment_confirmation') {
       throw new BadRequestException(`Booking is ${b.status}`);
     }
+    // Fix round 15 (R-30) — no receipt, no confirm.
+    if (b.receiptStatus !== 'pending') {
+      throw new BadRequestException('No pending receipt for this booking — the customer must submit a payment receipt first (POST /bookings/:id/receipt)');
+    }
     b.status = 'confirmed'; b.paymentStatus = 'paid';
     // Fix round 8 (D3/N8) — a vendor-confirmed receipt is also a payment
     // date (a booking confirmed before any mark-paid still needs one).
     if (!b.paidAt) b.paidAt = new Date();
     // Fix round 14 — a direct confirm also confirms a pending receipt
     // (same rule as confirmPayment: the receipt path is canonical,
-    // this is the harmless legacy fallback for old callers).
+    // this endpoint is its alias with the same receipt requirement —
+    // fix round 15, R-30).
     if (b.receiptStatus === 'pending') {
       b.receiptStatus = 'confirmed';
       b.receiptConfirmedAt = new Date();
@@ -3862,12 +3987,14 @@ export class BookingsController {
    *  (every customer who can create a booking holds it); the service
    *  additionally enforces ownership. Sets paymentStatus='paid' while
    *  the booking stays awaiting the vendor's receipt confirmation.
-   *  Fix round 14 — LEGACY: kept harmless for old callers; the receipt
-   *  flow (POST /bookings/:id/receipt -> confirm-receipt) is the only
-   *  customer payment-confirmation path the frontend uses. */
+   *  Fix round 15 (R-30) — wired to the receipt flow: the call must
+   *  carry {receiptNumber, amount?} and the number is saved as the
+   *  booking's pending receipt (a body-less call is 400); the receipt
+   *  flow (POST /bookings/:id/receipt -> confirm-receipt) stays the
+   *  canonical customer payment-confirmation path. */
   @RequirePermissions('bookings.create')
-  @Post(':id/mark-paid') markPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.markBookingPaid(id, u);
+  @Post(':id/mark-paid') markPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { receiptNumber?: unknown; amount?: unknown }) {
+    return this.svc.markBookingPaid(id, u, b ?? {});
   }
   /** Fix round 14 (receipt flow, notes 1 + 21) — the customer submits
    *  his payment receipt {method, receiptNumber, amount}; the vendor
