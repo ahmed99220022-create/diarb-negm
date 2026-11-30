@@ -4,7 +4,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ValidationPipe,
+  ConflictException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -819,6 +819,43 @@ export class PeopleService {
       details: { nameAr: plan.nameAr, priceMonthlyBefore: before, priceMonthlyAfter: Number(plan.priceMonthly) },
     }));
     return saved;
+  }
+
+  /** Fix round 17 — owner hard-delete of a subscription plan
+   *  (DELETE /subscriptions/plans/:id, the same base path the panel
+   *  already uses for GET/POST/PATCH plans). The live re-check's stray
+   *  row «باقة الملاعب والرياضة — 601 ج.م» had no delete control
+   *  anywhere; this is it. Owner-only (the module's DB-role
+   *  assertOwner + the route's `subscriptions.manage` guard, like the
+   *  sibling plan routes), audit-logged (`plan.deleted`).
+   *  Rules: 404 for an unknown plan; 409 while ANY subscription —
+   *  active or historical — references the plan (a plan in use can
+   *  never be deleted out from under its subscribers; the owner
+   *  removes the subscriptions first, or moves the vendors to another
+   *  plan). A plan with zero references is hard-deleted — no
+   *  `isActive=false` soft state, so the row disappears from the
+   *  panel list entirely. `planId` is referenced ONLY by the
+   *  subscriptions table (entities.ts), so the subscription count is
+   *  the complete reference check. */
+  async deletePlan(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const plan = await this.plans.findOne({ where: { id } });
+    if (!plan) throw new NotFoundException('Plan not found');
+    const refs = await this.subs.count({ where: { planId: id } });
+    if (refs > 0) {
+      throw new ConflictException(
+        `Plan «${plan.nameAr}» is used by ${refs} subscription(s) — move or remove those subscriptions first`,
+      );
+    }
+    await this.plans.remove(plan);
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'plan.deleted', resourceType: 'subscription_plan', resourceId: id,
+      resourceName: plan.nameAr,
+      details: { nameAr: plan.nameAr, priceMonthly: Number(plan.priceMonthly), categoryId: plan.categoryId ?? null },
+    }));
+    return { deleted: true, planId: id, nameAr: plan.nameAr, priceMonthly: Number(plan.priceMonthly) };
   }
 
   async vendorSubscription(vendorId: string) {
@@ -1817,6 +1854,13 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Patch('plans/:id') updatePlan(@Param('id') id: string, @Body() dto: Partial<PlanDto>, @CurrentUser() u: AuthedUser) {
     return this.svc.updatePlan(id, dto, u);
+  }
+  /** Fix round 17 — owner hard-delete of a subscription plan (§13.44).
+   *  Same guard as the sibling plan routes + the service's DB-role
+   *  assertOwner; 409 while any subscription references the plan. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Delete('plans/:id') deletePlan(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deletePlan(id, u);
   }
   /** Fix round 10 (board D-01) — ONE call for the whole owner panel
    *  instead of 42 parallel per-vendor calls (see
