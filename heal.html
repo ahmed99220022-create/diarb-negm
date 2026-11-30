@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><title>Live heal helper (one-time)</title></head>
+<body>
+<h1>Live heal helper — one-time use</h1>
+<p id="status">جارٍ التنفيذ…</p>
+<h2>1) HEAL — POST /subscriptions/admin/heal-plan-bindings</h2>
+<pre id="heal">…</pre>
+<h2>2) SUBSCRIBERS — GET /subscriptions/admin/subscribers</h2>
+<pre id="subs">…</pre>
+<script>
+const API = 'https://diarb-negm-production.up.railway.app';
+function findToken() {
+  const stores = [localStorage, sessionStorage];
+  for (const s of stores) {
+    for (let i = 0; i < s.length; i++) {
+      const k = s.key(i); const v = s.getItem(k);
+      try { const o = JSON.parse(v); if (o && typeof o.token === 'string') return o.token; } catch (e) {}
+      if (typeof v === 'string' && v.split('.').length === 3) return v;
+    }
+  }
+  return '';
+}
+(async () => {
+  const tok = findToken();
+  const status = document.getElementById('status');
+  if (!tok) { status.textContent = 'NO TOKEN — owner is not signed in on this origin.'; document.getElementById('heal').textContent = 'NO TOKEN'; document.getElementById('subs').textContent = 'NO TOKEN'; return; }
+  status.textContent = 'Token found. Running heal, then subscribers…';
+  try {
+    const r1 = await fetch(API + '/subscriptions/admin/heal-plan-bindings', {method: 'POST', headers: {Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json'}});
+    document.getElementById('heal').textContent = 'HTTP ' + r1.status + '\n' + (await r1.text());
+  } catch (e) { document.getElementById('heal').textContent = 'FETCH ERROR: ' + e.message; }
+  try {
+    const r2 = await fetch(API + '/subscriptions/admin/subscribers', {headers: {Authorization: 'Bearer ' + tok}});
+    document.getElementById('subs').textContent = 'HTTP ' + r2.status + '\n' + (await r2.text());
+  } catch (e) { document.getElementById('subs').textContent = 'FETCH ERROR: ' + e.message; }
+  status.textContent = 'DONE.';
+})();
+</script>
+</body>
+</html>
