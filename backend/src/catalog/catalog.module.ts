@@ -64,11 +64,17 @@ export class OwnerVendorDto extends VendorDto {
 /** Owner-only terms for a vendor (step 2 of the join approval):
  *  commission % on online-buy sections + the monthly subscription.
  *  The owner may pass a planId, or an amountMonthly (a plan with that
- *  monthly price is found or created) — the app's panel sets an amount. */
+ *  monthly price is found or created) — the app's panel sets an amount.
+ *  Fix round 15 (R-31a): `categoryId` — the owner's publishing-section
+ *  choice. The old DTO had no such field, so ValidationPipe
+ *  (`whitelist: true`) silently stripped it and the vendor kept the
+ *  section he REQUESTED (a restaurant stayed in «الملاعب والرياضة»)
+ *  no matter what the owner picked at approval. */
 export class VendorTermsDto {
   @IsOptional() @IsNumber() commissionPercent?: number;
   @IsOptional() @IsString() planId?: string;
   @IsOptional() @IsNumber() amountMonthly?: number;
+  @IsOptional() @IsString() categoryId?: string;
 }
 /** Fix round 5, H6 — one-call join approval (atomic): approve the
  *  pending vendor AND set its terms in a single owner call, optionally
@@ -85,6 +91,10 @@ export class VendorApproveDto {
   @IsOptional() @IsNumber() amountMonthly?: number;
   @IsOptional() @IsNumber() commissionPercent?: number;
   @IsOptional() @IsString() planId?: string;
+  /** Fix round 15 (R-31a): the owner's publishing-section choice at
+   *  approval — applied BEFORE the status flip, so the auto-terms
+   *  (G1) are built for the CHOSEN section, not the requested one. */
+  @IsOptional() @IsString() categoryId?: string;
 }
 /** Fix round 5, H6 — the business activation toggle, persisted.
  *  The frontend toggle used to flip a LOCAL `active` flag only, so a
@@ -492,9 +502,24 @@ export class CatalogService {
    *  ⇔ active: true on every vendor object); the activation toggle
    *  persists through PATCH /vendors/:id/active (see setVendorActive).
    *  Returns the enriched vendor (ownerId + ownerName + active). */
-  async setVendorStatus(id: string, status: Vendor['status'], adminId?: string, ownerId?: string) {
+  async setVendorStatus(id: string, status: Vendor['status'], adminId?: string, ownerId?: string, categoryId?: string) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // Fix round 15 (R-31a): the owner's publishing-section choice may
+    // ride along with the status call (the two-step approve flow is
+    // PATCH status + PATCH terms). Apply it FIRST so the G1 auto-terms
+    // below — and every read after this call — use the CHOSEN section.
+    // Unknown category: 404, never a silent keep of the old section.
+    if (categoryId && categoryId !== v.categoryId) {
+      const cat = await this.cats.findOne({ where: { id: categoryId } });
+      if (!cat) throw new NotFoundException('Category not found');
+      const prevCategoryId = v.categoryId;
+      v.categoryId = categoryId;
+      await this.audit.save(this.audit.create({
+        actorId: adminId ?? undefined, action: 'vendor.category_changed', resourceType: 'vendor',
+        resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: categoryId },
+      }));
+    }
     if (status === 'approved' && ownerId && ownerId !== v.ownerId) {
       const requester = await this.users.findOne({ where: { id: ownerId } });
       if (!requester) throw new NotFoundException('Owner user not found');
@@ -604,6 +629,22 @@ export class CatalogService {
     if (v.status !== 'pending') {
       throw new ConflictException(`Vendor join request is already ${v.status}`);
     }
+    // Fix round 15 (R-31a) — the owner's publishing-section choice is
+    // applied BEFORE the status flip: setVendorStatus builds the G1
+    // auto-terms from the vendor's category, so applying the section
+    // after approval would leave the terms (and the plan) bound to the
+    // section the merchant REQUESTED. Unknown category: 404.
+    if (dto.categoryId && dto.categoryId !== v.categoryId) {
+      const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
+      if (!cat) throw new NotFoundException('Category not found');
+      const prevCategoryId = v.categoryId;
+      v.categoryId = dto.categoryId;
+      await this.vendors.save(v);
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'vendor.category_changed', resourceType: 'vendor',
+        resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
+      }));
+    }
     const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId);
     let terms: { subscription: Subscription | null; plan: SubscriptionPlan | null } = { subscription: null, plan: null };
     if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.planId) {
@@ -680,6 +721,22 @@ export class CatalogService {
   async setVendorTerms(id: string, dto: VendorTermsDto, admin: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // Fix round 15 (R-31a): honour the owner's publishing-section
+    // choice — applied BEFORE any plan resolution, because the plan
+    // is chosen for the vendor's CURRENT section. Unknown category:
+    // 404, never a silent keep of the old section.
+    let categoryChanged = false;
+    if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
+      const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
+      if (!cat) throw new NotFoundException('Category not found');
+      const prevCategoryId = v.categoryId;
+      v.categoryId = dto.categoryId;
+      categoryChanged = true;
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'vendor.category_changed', resourceType: 'vendor',
+        resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
+      }));
+    }
     if (dto.commissionPercent !== undefined) {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
         throw new BadRequestException('Commission percent must be 0–100');
@@ -694,13 +751,10 @@ export class CatalogService {
       if (!Number.isFinite(dto.amountMonthly) || dto.amountMonthly < 0) {
         throw new BadRequestException('Monthly amount must be a number >= 0');
       }
-      plan = await this.plans.findOne({ where: { priceMonthly: dto.amountMonthly, isActive: true } });
-      if (!plan) {
-        plan = await this.plans.save(this.plans.create({
-          nameAr: `باقة ${dto.amountMonthly} جنيه`, priceMonthly: dto.amountMonthly,
-          features: { custom: true },
-        }));
-      }
+      // Fix round 15 (R-31b): the plan is resolved for THIS vendor's
+      // section at this amount — never any same-price plan of another
+      // section (see PeopleService.planForCategoryAmount).
+      plan = await this.people.planForCategoryAmount(v.categoryId, dto.amountMonthly);
     } else if (dto.planId) {
       plan = await this.plans.findOne({ where: { id: dto.planId } });
       if (!plan) throw new NotFoundException('Plan not found');
@@ -734,11 +788,32 @@ export class CatalogService {
         }));
       }
     }
+    // Fix round 15 (R-31a): the section moved but no new terms were
+    // passed — the CURRENT subscription must follow the vendor into
+    // the new section: rebind it to the same-price plan of the new
+    // section (found or created), so it never keeps pointing at the
+    // old section's plan. No same-price plan and no rebind needed
+    // when the vendor has no subscription yet.
+    if (categoryChanged && !plan) {
+      const existing = await this.subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      if (existing) {
+        const oldPlan = await this.plans.findOne({ where: { id: existing.planId } });
+        if (oldPlan) {
+          const right = await this.people.planForCategoryAmount(v.categoryId, Number(oldPlan.priceMonthly));
+          if (right.id !== oldPlan.id) {
+            existing.planId = right.id;
+            sub = await this.subs.save(existing);
+            plan = right;
+          }
+        }
+      }
+    }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.terms_set', resourceType: 'vendor',
       resourceId: id, details: {
         commissionPercent: Number(v.commissionPercent),
         planId: plan?.id ?? null, amountMonthly: plan ? Number(plan.priceMonthly) : null,
+        categoryId: v.categoryId, categoryChanged,
       },
     }));
     await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
@@ -1239,8 +1314,8 @@ export class VendorsController {
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
   @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { status: Vendor['status']; ownerId?: string }) {
-    return this.svc.setVendorStatus(id, b?.status, u.id, b?.ownerId);
+    @Body() b: { status: Vendor['status']; ownerId?: string; categoryId?: string }) {
+    return this.svc.setVendorStatus(id, b?.status, u.id, b?.ownerId, b?.categoryId);
   }
   /** H6 — one-call join approval (approve + terms + owner repair). */
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')

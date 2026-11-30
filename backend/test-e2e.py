@@ -3346,6 +3346,192 @@ check("R14 my-orders row carries the cash fee + message (merchant amount exclude
       and float(_r14_mrow.get("cashOnDeliveryFee")) == 15
       and _r14_mrow.get("cashOnDeliveryMessageAr") == "ادفع للمندوب 15 جنيه عند الاستلام", _r14_mrow)
 
+# ================= FIX ROUND 15 — R15-ADMIN (R-10 + R-31) =================
+# R-10 (D-ROL-3): POST /admin/users/:id/assign-role 500'd on the role
+# NAMES the owner form sends (role-content / role-accountant /
+# role-support) — uuid-PK lookup of a name. The backend now seeds +
+# heals those roles and resolves id-or-name; the assigned role's
+# permissions must reach the user (details + fresh login).
+# R-31a: the owner's publishing-section choice at approval was
+# stripped by the DTO whitelist; the approve/terms/status paths must
+# persist + honour categoryId. R-31b: setVendorTerms bound a
+# subscription to ANY same-price plan (mobiles 350 won over pharmacies
+# 350); the plan must be resolved for the vendor's own section, and
+# the heal endpoint must correct already-wrong bindings.
+_R15_PHARM_CAT = next(c for c in cats if c["slug"] == "pharmacies")
+_R15_MOB_CAT = next(c for c in cats if c["slug"] == "mobiles")
+
+# --- R-10: the three staff roles exist, distinct, no owner powers ---
+s, _r15_roles = call("GET", "/admin/roles", admin)
+_r15_rc = next((r for r in _r15_roles if r.get("name") == "role-content"), None) if s == 200 else None
+_r15_ra = next((r for r in _r15_roles if r.get("name") == "role-accountant"), None) if s == 200 else None
+_r15_rs = next((r for r in _r15_roles if r.get("name") == "role-support"), None) if s == 200 else None
+check("R15 R-10 staff roles exist (role-content/accountant/support) with distinct permission sets",
+      s == 200 and _r15_rc and _r15_ra and _r15_rs
+      and sorted(_r15_rc.get("permissions") or []) != sorted(_r15_ra.get("permissions") or [])
+      and sorted(_r15_rc.get("permissions") or []) != sorted(_r15_rs.get("permissions") or [])
+      and sorted(_r15_ra.get("permissions") or []) != sorted(_r15_rs.get("permissions") or []),
+      [(_r.get("name"), len(_r.get("permissions") or [])) for _r in (_r15_rc, _r15_ra, _r15_rs) if _r])
+check("R15 R-10 no staff role carries owner powers (*, subscriptions.manage, refunds.execute, vendors.approve, employees.manage)",
+      all(not (set(_r.get("permissions") or []) & {"*", "subscriptions.manage", "refunds.execute", "vendors.approve", "couriers.approve", "employees.manage", "admin.roles", "orders.confirm_payment", "bookings.confirm_payment"})
+          for _r in (_r15_rc, _r15_ra, _r15_rs) if _r), "")
+check("R15 R-10 role-content manages ads but sees no money; accountant sees subs+reports but no ads; support manages tickets",
+      "ads.manage" in (_r15_rc.get("permissions") or []) and "subscriptions.manage" not in (_r15_rc.get("permissions") or [])
+      and "subscriptions.view" in (_r15_ra.get("permissions") or []) and "admin.reports" in (_r15_ra.get("permissions") or [])
+      and "ads.manage" not in (_r15_ra.get("permissions") or [])
+      and "tickets.manage" in (_r15_rs.get("permissions") or []) and "ads.manage" not in (_r15_rs.get("permissions") or [])
+      and "subscriptions.view" not in (_r15_rs.get("permissions") or []), "")
+
+def _r15_mk_employee(tag, job_title):
+    ph = "0109999" + str(random.randint(1000, 9999))
+    s, b = call("POST", "/admin/employees/with-user", admin,
+                {"fullName": f"موظف اختبار R15 {tag}", "phone": ph, "jobTitle": job_title})
+    assert s in (200, 201) and (b.get("employee") or {}).get("userId") and b.get("tempPassword"), f"with-user {tag} -> {s} {b}"
+    return ph, b["tempPassword"], (b.get("employee") or {}).get("userId")
+
+# --- R-10: assign by NAME (the exact failing probe) -> 200, stored as UUID ---
+_r15_c_phone, _r15_c_temp, _r15_c_uid = _r15_mk_employee("محتوى", "مديرة محتوى")
+s, _r15_asg = call("POST", f"/admin/users/{_r15_c_uid}/assign-role", admin, {"customRoleId": "role-content"})
+check("R15 R-10 assign-role by NAME 'role-content' returns 200 (was 500) and stores a UUID",
+      s in (200, 201) and _r15_asg.get("customRoleId") and _r15_asg.get("customRoleId") != "role-content"
+      and _r15_asg.get("customRoleName") == "role-content", _r15_asg)
+s, _r15_det = call("GET", f"/admin/users/{_r15_c_uid}/details", admin)
+_r15_det_role = (_r15_det.get("role") or {}).get("customRole") or {} if s == 200 else {}
+check("R15 R-10 user details carry the assigned custom role (name + permissions)",
+      s == 200 and _r15_det_role.get("name") == "role-content"
+      and "ads.manage" in (_r15_det_role.get("permissions") or []), _r15_det_role)
+s, _r15_c_login = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": _r15_c_temp})
+_r15_c_tok = _r15_c_login.get("token") if s in (200, 201) else None
+s, _r15_c_perms = call("GET", "/auth/permissions", _r15_c_tok)
+check("R15 R-10 fresh login as the content employee carries the ROLE permissions (ads.manage, no subscriptions.manage)",
+      s == 200 and "ads.manage" in (_r15_c_perms.get("permissions") or [])
+      and "subscriptions.manage" not in (_r15_c_perms.get("permissions") or [])
+      and "vendors.create" not in (_r15_c_perms.get("permissions") or []), _r15_c_perms)
+# --- R-10: accountant differs; assign by UUID id; unknown -> 404 (never 500) ---
+_r15_a_phone, _r15_a_temp, _r15_a_uid = _r15_mk_employee("محاسبة", "محاسب")
+s, _r15_asg2 = call("POST", f"/admin/users/{_r15_a_uid}/assign-role", admin, {"customRoleId": "role-accountant"})
+check("R15 R-10 assign-role by NAME 'role-accountant' returns 200",
+      s in (200, 201) and _r15_asg2.get("customRoleName") == "role-accountant", _r15_asg2)
+s, _r15_a_login = call("POST", "/auth/login", body={"phone": _r15_a_phone, "password": _r15_a_temp})
+_r15_a_tok = _r15_a_login.get("token") if s in (200, 201) else None
+s, _r15_a_perms = call("GET", "/auth/permissions", _r15_a_tok)
+check("R15 R-10 accountant login carries DIFFERENT permissions (subs.view + admin.reports, no ads.manage)",
+      s == 200 and "subscriptions.view" in (_r15_a_perms.get("permissions") or [])
+      and "admin.reports" in (_r15_a_perms.get("permissions") or [])
+      and "ads.manage" not in (_r15_a_perms.get("permissions") or [])
+      and sorted(_r15_a_perms.get("permissions") or []) != sorted(_r15_c_perms.get("permissions") or []), _r15_a_perms)
+_r15_s_phone, _r15_s_temp, _r15_s_uid = _r15_mk_employee("دعم", "موظف دعم فني")
+_r15_rs_id = _r15_rs["id"]
+s, _r15_asg3 = call("POST", f"/admin/users/{_r15_s_uid}/assign-role", admin, {"customRoleId": _r15_rs_id})
+check("R15 R-10 assign-role by UUID id also works",
+      s in (200, 201) and _r15_asg3.get("customRoleId") == _r15_rs_id, _r15_asg3)
+s, _r15_bad = call("POST", f"/admin/users/{_r15_s_uid}/assign-role", admin, {"customRoleId": "role-no-such-role"})
+check("R15 R-10 unknown role name is a clean 404, never a 500",
+      s == 404, _r15_bad)
+s, _r15_bad2 = call("POST", f"/admin/users/{_r15_s_uid}/assign-role", admin, {"customRoleId": "not-a-uuid-at-all"})
+check("R15 R-10 garbage non-UUID identifier is a clean 404, never a 500",
+      s == 404, _r15_bad2)
+s, _r15_revoke = call("POST", f"/admin/users/{_r15_c_uid}/assign-role", admin, {"customRoleId": None})
+check("R15 R-10 revoke (customRoleId null) clears the role",
+      s in (200, 201) and _r15_revoke.get("customRoleId") is None, _r15_revoke)
+s, _r15_c_login2 = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": _r15_c_temp})
+_r15_c_tok2 = _r15_c_login2.get("token") if s in (200, 201) else None
+s, _r15_c_perms2 = call("GET", "/auth/permissions", _r15_c_tok2)
+check("R15 R-10 after revoke the fresh login is back to plain customer permissions",
+      s == 200 and "ads.manage" not in (_r15_c_perms2.get("permissions") or [])
+      and "vendors.create" in (_r15_c_perms2.get("permissions") or []), _r15_c_perms2)
+
+# --- R-31a: one-call approval honours the chosen publishing section ---
+_r15_j1_tok, _r15_j1_uid, _ = _mk_email_user("r15j1", "صاحب مطعم اختبار R15")
+s, _r15_j1v = call("POST", "/vendors", _r15_j1_tok, {"nameAr": "مطعم اختبار R15 — قسم", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345680"})
+_r15_j1_vid = _r15_j1v["id"]
+s, _r15_appr = call("POST", f"/vendors/{_r15_j1_vid}/approve", admin,
+                    {"categoryId": _REST_CAT["id"], "amountMonthly": 500, "commissionPercent": 10})
+check("R15 R-31a one-call approve with categoryId=restaurants moves the sports request into restaurants",
+      s in (200, 201) and (_r15_appr.get("vendor") or {}).get("categoryId") == _REST_CAT["id"]
+      and (_r15_appr.get("vendor") or {}).get("status") == "approved", _r15_appr)
+s, _r15_j1g = call("GET", f"/vendors/{_r15_j1_vid}", admin)
+check("R15 R-31a re-read confirms the vendor sits in the chosen section (not the requested one)",
+      s == 200 and _r15_j1g.get("categoryId") == _REST_CAT["id"], _r15_j1g)
+s, _r15_badcat = call("POST", f"/vendors/{_r15_j1_vid}/approve", admin, {"categoryId": "00000000-0000-0000-0000-000000000000"})
+check("R15 R-31a approve with an unknown categoryId is 404 (409 already-approved also acceptable, never silent keep)",
+      s in (404, 409), _r15_badcat)
+# --- R-31a: two-step path — terms call carries the section choice ---
+_r15_j2_tok, _r15_j2_uid, _ = _mk_email_user("r15j2", "صاحب صيدلية اختبار R15")
+s, _r15_j2v = call("POST", "/vendors", _r15_j2_tok, {"nameAr": "صيدلية اختبار R15 — قسم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345681"})
+_r15_j2_vid = _r15_j2v["id"]
+s, _r15_st = call("PATCH", f"/vendors/{_r15_j2_vid}/status", admin, {"status": "approved"})
+check("R15 R-31a two-step: status approve succeeds",
+      s == 200 and _r15_st.get("status") == "approved", _r15_st)
+s, _r15_tm = call("PATCH", f"/vendors/{_r15_j2_vid}/terms", admin,
+                  {"categoryId": _R15_PHARM_CAT["id"], "amountMonthly": 350, "commissionPercent": 10})
+check("R15 R-31a two-step: PATCH terms with categoryId=pharmacies moves the restaurant request into pharmacies",
+      s == 200 and (_r15_tm.get("vendor") or {}).get("categoryId") == _R15_PHARM_CAT["id"], _r15_tm)
+s, _r15_j2g = call("GET", f"/vendors/{_r15_j2_vid}", admin)
+check("R15 R-31a re-read confirms the terms-path section change persisted",
+      s == 200 and _r15_j2g.get("categoryId") == _R15_PHARM_CAT["id"], _r15_j2g)
+s, _r15_badcat2 = call("PATCH", f"/vendors/{_r15_j2_vid}/terms", admin, {"categoryId": "00000000-0000-0000-0000-000000000000"})
+check("R15 R-31a terms with an unknown categoryId is 404",
+      s == 404, _r15_badcat2)
+
+# --- R-31b: same price (350), the plan must follow the SECTION, not the price ---
+# (Assertions read each vendor's OWN bound plan, so they hold even if
+# two same-price plans of one section exist.)
+s, _r15_j2sub = call("GET", f"/subscriptions/vendor/{_r15_j2_vid}", admin)
+_r15_j2_plan_id = _r15_j2sub.get("planId") if s == 200 else None
+s, _r15_plans = call("GET", "/subscriptions/plans", admin)
+_r15_plan_by_id = {p["id"]: p for p in _r15_plans} if s == 200 else {}
+_r15_j2_plan = _r15_plan_by_id.get(_r15_j2_plan_id or "")
+check("R15 R-31b pharmacy vendor approved at 350 is bound to a PHARMACIES-category plan (not mobiles)",
+      s == 200 and _r15_j2_plan is not None
+      and (_r15_j2_plan.get("features") or {}).get("category") == "pharmacies"
+      and float(_r15_j2sub.get("amountMonthly") or 0) == 350, (_r15_j2sub, _r15_j2_plan))
+_r15_j3_tok, _r15_j3_uid, _ = _mk_email_user("r15j3", "صاحب موبايلات اختبار R15")
+s, _r15_j3v = call("POST", "/vendors", _r15_j3_tok, {"nameAr": "محل موبايلات اختبار R15", "categoryId": _R15_MOB_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682"})
+_r15_j3_vid = _r15_j3v["id"]
+s, _r15_appr3 = call("POST", f"/vendors/{_r15_j3_vid}/approve", admin,
+                     {"amountMonthly": 350, "commissionPercent": 10})
+s, _r15_j3sub = call("GET", f"/subscriptions/vendor/{_r15_j3_vid}", admin)
+_r15_j3_plan_id = _r15_j3sub.get("planId") if s == 200 else None
+_r15_j3_plan = _r15_plan_by_id.get(_r15_j3_plan_id or "")
+check("R15 R-31b control: mobiles vendor approved at the SAME 350 is bound to a MOBILES-category plan, a different plan",
+      s == 200 and _r15_j3_plan is not None
+      and (_r15_j3_plan.get("features") or {}).get("category") == "mobiles"
+      and _r15_j3_plan_id != _r15_j2_plan_id, (_r15_j3sub, _r15_j3_plan))
+# --- R-31b: editing the pharmacy plan price now moves the pharmacy vendor (ADM1 Flow 4 rep 2) ---
+s, _r15_pe = call("PATCH", f"/subscriptions/plans/{_r15_j2_plan_id}", admin, {"priceMonthly": 380})
+s, _r15_j2sub2 = call("GET", f"/subscriptions/vendor/{_r15_j2_vid}", admin)
+s, _r15_j3sub2 = call("GET", f"/subscriptions/vendor/{_r15_j3_vid}", admin)
+check("R15 R-31b pharmacy plan 350->380 moves the pharmacy vendor to 380 and leaves the mobiles vendor at 350",
+      s == 200 and float(_r15_j2sub2.get("amountMonthly") or 0) == 380
+      and float(_r15_j3sub2.get("amountMonthly") or 0) == 350, (_r15_j2sub2, _r15_j3sub2))
+s, _r15_pr = call("PATCH", f"/subscriptions/plans/{_r15_j2_plan_id}", admin, {"priceMonthly": 350})
+check("R15 R-31b pharmacy plan price restored to 350",
+      s == 200 and float(_r15_pr.get("priceMonthly") or 0) == 350, _r15_pr)
+# --- R-31b: heal — corrupt the binding the way J2 was, then heal it ---
+s, _r15_j2sub3 = call("GET", f"/subscriptions/vendor/{_r15_j2_vid}", admin)
+_r15_j2_sub_id = _r15_j2sub3.get("id") if s == 200 else None
+psql(f"UPDATE subscriptions SET \"planId\"='{_r15_j3_plan_id}' WHERE id='{_r15_j2_sub_id}';")
+s, _r15_corrupt = call("GET", f"/subscriptions/vendor/{_r15_j2_vid}", admin)
+check("R15 R-31b corruption staged: pharmacy vendor now points at the mobiles plan (J2 state)",
+      s == 200 and _r15_corrupt.get("planId") == _r15_j3_plan_id, _r15_corrupt)
+s, _r15_heal = call("POST", "/subscriptions/admin/heal-plan-bindings", admin, {})
+_r15_heal_corr = [c for c in (_r15_heal.get("corrections") or []) if c.get("vendorId") == _r15_j2_vid]
+check("R15 R-31b heal corrects the pharmacy vendor back to the pharmacies plan",
+      s in (200, 201) and _r15_heal.get("corrected", 0) >= 1 and len(_r15_heal_corr) == 1
+      and _r15_heal_corr[0].get("toPlanId") == _r15_j2_plan_id
+      and _r15_heal_corr[0].get("fromPlanId") == _r15_j3_plan_id, _r15_heal)
+s, _r15_j2sub4 = call("GET", f"/subscriptions/vendor/{_r15_j2_vid}", admin)
+check("R15 R-31b re-read confirms the healed binding (pharmacies plan, 350)",
+      s == 200 and _r15_j2sub4.get("planId") == _r15_j2_plan_id
+      and float(_r15_j2sub4.get("amountMonthly") or 0) == 350, _r15_j2sub4)
+s, _r15_heal2 = call("POST", "/subscriptions/admin/heal-plan-bindings", admin, {})
+check("R15 R-31b heal is idempotent: second run corrects 0",
+      s in (200, 201) and _r15_heal2.get("corrected") == 0, _r15_heal2)
+s, _r15_heal403 = call("POST", "/subscriptions/admin/heal-plan-bindings", customer, {})
+check("R15 R-31b heal is owner-only (customer 403)",
+      s == 403, _r15_heal403)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
