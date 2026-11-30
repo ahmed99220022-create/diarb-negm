@@ -4644,6 +4644,66 @@ check("F15 PATCH-bypass COD confirm still works (no receipt step for cash on del
       s in (200, 201) and _f15cod_conf.get("status") == "confirmed"
       and _f15cod_conf.get("paymentStatus") == "pending_cod", _f15cod_conf)
 
+# ===== FIX ROUND 16 — B16-B (R-12 delivery fees: stored == quoted == displayed) =====
+# Repro pair from the R15 re-test: مطعم الشيف («وسط البلد») + سوبر ماركت
+# الخير («وسط البلد — شارع النصر») — the UI shows «مشوار واحد» / 15, the
+# old server rule called them FAR (exact area-string mismatch) and stored
+# 15+15. The aligned rule (zone keywords, then normalised base area) must
+# call them NEAR on BOTH quote endpoints, and order creation must store
+# anchor 15 + joiner 0. Far pairs must still charge per leg, with the
+# stored sum equal to the quoted total even when the FAR anchor was
+# created first (creation-time leg reprice).
+s, _f16_vendors = call("GET", "/vendors")
+_f16_chef = next(v for v in _f16_vendors if "الشيف" in v["nameAr"])
+_f16_kheir = next(v for v in _f16_vendors if "سوبر ماركت الخير" in v["nameAr"])
+_f16_mob2 = next(v for v in _f16_vendors if "عالم الموبايلات" in v["nameAr"])
+check("F16 R-12 seed areas are the repro pair (chef «وسط البلد», kheir «وسط البلد — شارع النصر»)",
+      _f16_chef.get("area") == "وسط البلد" and _f16_kheir.get("area") == "وسط البلد — شارع النصر",
+      (_f16_chef.get("area"), _f16_kheir.get("area")))
+def _f16_first_product(vid):
+    s, ps = call("GET", f"/vendors/{vid}/products")
+    assert s == 200 and ps, f"f16 products {vid} -> {s} {ps}"
+    return next(p for p in ps if float(p.get("stock", 0)) > 0)["id"]
+_f16_chef_pid = _f16_first_product(_f16_chef["id"])
+_f16_kheir_pid = _f16_first_product(_f16_kheir["id"])
+_f16_mob2_pid = _f16_first_product(_f16_mob2["id"])
+s, _f16_q_near = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_f16_chef["id"], _f16_kheir["id"]], "place": "ديرب نجم"})
+check("F16 R-12 quote NEAR pair: singleTrip=true, totalFee=15 (was 30)",
+      s in (200, 201) and _f16_q_near.get("singleTrip") is True and float(_f16_q_near.get("totalFee")) == 15
+      and _f16_q_near.get("courierCount") == 1, _f16_q_near)
+s, _f16_c_near = call("POST", "/delivery-fees/calculate", customer, {"vendorIds": [_f16_chef["id"], _f16_kheir["id"]], "place": "ديرب نجم"})
+check("F16 R-12 /calculate agrees with /quote on the near pair (singleTrip, total 15, single-trip legs)",
+      s in (200, 201) and _f16_c_near.get("singleTrip") is True and float(_f16_c_near.get("totalFee")) == 15
+      and all(l.get("reason") == "single-trip" for l in _f16_c_near.get("legs") or []), _f16_c_near)
+_f16_gn = f"f16-near-{int(time.time())}"
+s, _f16_n1 = call("POST", "/orders", customer, {"vendorId": _f16_chef["id"], "items": [{"productId": _f16_chef_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "deliveryGroupId": _f16_gn})
+s, _f16_n2 = call("POST", "/orders", customer, {"vendorId": _f16_kheir["id"], "items": [{"productId": _f16_kheir_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "deliveryGroupId": _f16_gn})
+check("F16 R-12 near-group orders at creation: anchor 15, joiner 0 (stored total 15, not 30)",
+      s in (200, 201) and float(_f16_n1.get("deliveryFee")) == 15 and float(_f16_n1.get("cashOnDeliveryFee")) == 15
+      and float(_f16_n2.get("deliveryFee")) == 0 and float(_f16_n2.get("cashOnDeliveryFee")) == 0
+      and _f16_n1.get("deliveryGroupId") == _f16_n2.get("deliveryGroupId"), (_f16_n1, _f16_n2))
+s, _f16_n1r = call("GET", f"/orders/{_f16_n1['id']}", customer)
+s, _f16_n2r = call("GET", f"/orders/{_f16_n2['id']}", customer)
+check("F16 R-12 stored fees on re-read still sum to the quoted total (15 == quote totalFee)",
+      s == 200 and float(_f16_n1r.get("deliveryFee")) + float(_f16_n2r.get("deliveryFee")) == float(_f16_q_near.get("totalFee")) == 15,
+      (_f16_n1r.get("deliveryFee"), _f16_n2r.get("deliveryFee")))
+s, _f16_q_far = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_f16_mob2["id"], _f16_chef["id"]], "place": "ديرب نجم"})
+check("F16 far pair (بهنيا + وسط البلد): singleTrip=false, totalFee=50 (legs 35+15)",
+      s in (200, 201) and _f16_q_far.get("singleTrip") is False and float(_f16_q_far.get("totalFee")) == 50
+      and _f16_q_far.get("courierCount") == 2, _f16_q_far)
+# Far anchor created FIRST: its creation-time fee is the customer-area fee
+# (15) — the creation-time reprice must correct it to its own leg (35),
+# so the stored sum equals the quoted total even in this order.
+_f16_gf = f"f16-far-{int(time.time())}"
+s, _f16_f1 = call("POST", "/orders", customer, {"vendorId": _f16_mob2["id"], "items": [{"productId": _f16_mob2_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "deliveryGroupId": _f16_gf})
+s, _f16_f2 = call("POST", "/orders", customer, {"vendorId": _f16_chef["id"], "items": [{"productId": _f16_chef_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "deliveryGroupId": _f16_gf})
+s, _f16_f1r = call("GET", f"/orders/{_f16_f1['id']}", customer)
+s, _f16_f2r = call("GET", f"/orders/{_f16_f2['id']}", customer)
+check("F16 far-group orders: far anchor repriced to its own leg 35 at creation, chef leg 15 (stored sum 50 == quote)",
+      s == 200 and float(_f16_f1r.get("deliveryFee")) == 35 and float(_f16_f1r.get("cashOnDeliveryFee")) == 35
+      and float(_f16_f2r.get("deliveryFee")) == 15 and float(_f16_f2r.get("cashOnDeliveryFee")) == 15
+      and float(_f16_f1r.get("deliveryFee")) + float(_f16_f2r.get("deliveryFee")) == float(_f16_q_far.get("totalFee")), (_f16_f1r, _f16_f2r))
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
