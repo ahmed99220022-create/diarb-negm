@@ -11877,6 +11877,14 @@ function adminGrants(){
       + '<button class="btn '+(cu.sellerGrant ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerGrantToggle(\''+cu.id+'\',\'sell\')">'+(cu.sellerGrant ? 'سحب صلاحية النشر' : 'فتح صلاحية النشر')+'</button>'
       + '<button class="btn '+(cu.courierGrant ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerGrantToggle(\''+cu.id+'\',\'deliver\')">'+(cu.courierGrant ? 'سحب إمكانية التوصيل' : 'منح إمكانية التوصيل')+'</button>'
       + (cu.status!=='banned' ? '<button class="btn btn-ghost btn-sm" onclick="ownerToggleCustomer(\''+cu.id+'\')">'+(cu.status==='active' ? 'إيقاف الحساب مؤقتًا' : 'إعادة تفعيل الحساب')+'</button>' : '')
+      /* R-17 (P17-D1a): delete the account itself. Same row, same owner-only
+         tab (adminGrants returns the owner-only empty state via
+         guardOwnerOnly at L11848), same self-guard as the suspend button:
+         the owner row never reaches this line — adminGrants returns early
+         for it (L11869-11873) with no action buttons — and w7AskDeleteUser
+         itself refuses the owner account and the signed-in account (P17-D1c).
+         The button label is the account action, not a role word. */
+      + '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteUser(\''+cu.id+'\')">حذف الحساب</button>'
       + '</div></div>';
   });
   h += '</div>';
@@ -13377,7 +13385,7 @@ function doLogout(){
   S.svcBookings = []; S.rxOrders = []; S.payments = []; S.refunds = []; S.tracking = [];
   try{
     if(typeof W4 !== 'undefined' && W4){
-      W4.notifs = null; W4.unreadCount = 0; W4.users = {}; W4.subsByVendor = {}; W4.subsLoaded = false; W4.dueList = [];
+      W4.notifs = null; W4.unreadCount = 0; W4.users = {}; W4.subsByVendor = {}; W4.subsLoaded = false; W4.subsLoadFailed = false; W4.opsLoaded = false; W4.reportsLoaded = false; W4.dueList = [];
       W4.ads = []; W4.adReport = null; W4.tickets = []; W4.ticketKpis = null; W4.ticketNotes = {}; W4.ticketMeta = {};
       W4.reports = null; W4.employees = []; W4.roles = []; W4.departments = []; W4.departmentsLoaded = false; W4.audit = null; W4.ops = null;
       W4.myOrders = []; W4.myOrdersLoaded = false; W4.orders = []; W4.bookings = [];
@@ -17628,11 +17636,11 @@ try{ if(typeof accountActive==='function' && accountActive()) w3Init(); else w3L
      المنصة (actionKind: ticket_review) ليظهر في الجرس بزر إجراء.
    ============================================================ */
 var W4 = {
-  plans: [], plansById: {}, subsByVendor: {}, subsLoaded: false, subsAt: 0,
+  plans: [], plansById: {}, subsByVendor: {}, subsLoaded: false, subsAt: 0, subsLoadFailed: false,
   dueList: [], employees: [], roles: [], departments: [], departmentsLoaded: false,
-  audit: null, reports: null, notifs: null, unreadCount: 0,
+  audit: null, reports: null, reportsLoaded: false, notifs: null, unreadCount: 0,
   ads: [], adReport: null, tickets: [], ticketKpis: null, ticketNotes: {},
-  ticketRepliesLoaded: {}, tasks: [], ops: null,
+  ticketRepliesLoaded: {}, tasks: [], ops: null, opsLoaded: false,
   myOrders: [], myOrdersLoaded: false, myOrdersLoading: false, myOrdersLoadFailed: false,
   badges: {}, badgeDetail: '', team: {}, teamLoaded: {},
   config: {}, deliveryFees: [], configLoaded: false,
@@ -17778,7 +17786,7 @@ function w4SyncSubs(){
     return (typeof w15FillSubsByVendor === 'function' ? w15FillSubsByVendor() : Promise.resolve()).then(function(){
       W4.subsLoaded = true; W4.subsAt = Date.now(); W4._subsSyncing = false;
     });
-  }).catch(function(e){ W4._subsSyncing = false; W4.subsLoaded = true; w4LogErr('subs', e); });
+  }).catch(function(e){ W4._subsSyncing = false; W4.subsLoaded = true; try{ W4.subsLoadFailed = true; }catch(_){} w4LogErr('subs', e); });
 }
 function w4SyncDue(){
   if(!w4IsOwner()) return Promise.resolve();
@@ -17834,10 +17842,13 @@ function w4SyncAudit(){
   return apiGet('/admin/audit-log?limit=100').then(function(list){
     W4.audit = Array.isArray(list) ? list : [];
     return W4.audit;
-  }).catch(function(e){ w4LogErr('audit', e); return []; });
+  }).catch(function(e){ W4.audit = []; w4LogErr('audit', e); return []; });
 }
 function w4SyncReports(){
-  if(!w4IsOwner()) return Promise.resolve();
+  /* D-ROL-7 sibling (R17 audit): same termination as w4SyncOps (P17-3a) —
+     a non-owner has no reports data to load; mark the load done so the
+     adminStats kick terminates instead of spinning on the resolved promise. */
+  if(!w4IsOwner()){ W4.reportsLoaded = true; return Promise.resolve(); }
   var w14f = (typeof W4 !== 'undefined' && W4 && W4.reportFilters) ? W4.reportFilters : null;
   var w14qs = '';
   if(w14f){
@@ -17850,8 +17861,9 @@ function w4SyncReports(){
   }
   return apiGet('/admin/reports/bookings-counts' + w14qs).then(function(r){
     W4.reports = r || null;
+    W4.reportsLoaded = true;
     return W4.reports;
-  }).catch(function(e){ w4LogErr('reports', e); return null; });
+  }).catch(function(e){ W4.reportsLoaded = true; w4LogErr('reports', e); return null; });
 }
 
 /* ---------- مزامنة الإشعارات ---------- */
@@ -18065,12 +18077,20 @@ function w4SyncTasks(){
 
 /* ---------- مزامنة مركز العمليات ---------- */
 function w4SyncOps(){
-  if(!w4IsOwner()) return Promise.resolve();
+  /* D-ROL-7 sibling (R17 audit): for a non-owner the fetch below never runs,
+     so W4.ops could never become non-null — and adminOps re-kicked this sync
+     and re-rendered on its resolved promise (infinite microtask loop that
+     wedged the page, exactly like the subs tab). A non-owner has no centre
+     data to load: mark the load done so the kick terminates. The fetch-
+     failure case is terminated the same way (the tab then shows its empty
+     state instead of spinning). */
+  if(!w4IsOwner()){ W4.opsLoaded = true; return Promise.resolve(); }
   return apiGet('/ops/center').then(function(r){
     W4.ops = r || null;
+    W4.opsLoaded = true;
     try{ if(adminTab==='ops'||adminTab==='ordersbookings') render(); }catch(e){}
     return W4.ops;
-  }).catch(function(e){ w4LogErr('ops', e); return null; });
+  }).catch(function(e){ W4.opsLoaded = true; w4LogErr('ops', e); return null; });
 }
 
 /* ---------- مزامنة «طلباتي وحجوزاتي» الموحدة ---------- */
@@ -18596,9 +18616,11 @@ adminStats = function(){
       + '<tr><td><b>الإجمالي (مجموع الأقسام)</b></td><td><b>' + fmt(r.total || 0) + '</b></td></tr>'
       + '</tbody></table></div>'
       + w14ReportsDetailsHTML(r);
-  } else {
+  } else if(!W4.reportsLoaded){
     w4SyncReports().then(function(){ try{ render(); }catch(e){} });
     h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة</h2><span class="line"></span></div><div class="empty">جارٍ تحميل تقرير الحجوزات من المنصة…</div>';
+  } else {
+    h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة</h2><span class="line"></span></div><div class="empty">لا توجد بيانات تقارير متاحة لحسابك — التقارير تعرض بيانات المنصة الكاملة لمالك المنصة فقط.</div>';
   }
   return h + (__w4orig_adminStats ? __w4orig_adminStats() : '');
 };
@@ -18615,8 +18637,23 @@ function w4SubRow(b){
   else if(b.subscriptionAmount !== undefined && b.subscriptionAmount !== null) amt = Number(b.subscriptionAmount) || 0;
   var comm = (b.commissionPercent == null ? 0 : Number(b.commissionPercent));
   var h = '<div class="card row-card"><div class="grow"><b class="t">' + esc(b.name) + '</b> — <span class="muted">' + esc(w4CatName(b.cat)) + '</span> '
-    + (function(){ var st = (b.subscriptionStanding || (sub && sub.status) || 'none'); var hasSub = !!sub || !!b.subscriptionStanding || amt !== null; if(!hasSub || st === 'none'){ return (sub && (sub.startsAt || sub.endsAt || sub.paidAt)) ? '<span class="pill pill-grace">' + esc(w4SubStatusAr(st === 'none' ? 'grace' : st)) + '</span>' : '<span class="pill pill-late">بلا اشتراك</span>'; } return '<span class="pill ' + (st === 'paid' ? 'pill-paid' : (st === 'owed' || st === 'past_due' ? 'pill-late' : (st === 'grace' ? 'pill-grace' : 'pill-susp'))) + '">' + esc(w4SubStatusAr(st)) + '</span>'; })()
-    + '<br /><span class="small muted">الاشتراك: ' + (sub ? ((amt === null ? '…' : egp(amt)) + '/شهر — من ' + w4ShortDate(sub.startsAt) + ' إلى ' + w4ShortDate(sub.endsAt) + (sub.graceUntil ? ' — سماح حتى ' + w4ShortDate(sub.graceUntil) : '') + (sub.paidAt ? ' — آخر دفع: ' + w4ShortDate(sub.paidAt) + ' (' + esc(sub.paymentMethod || '') + ')' : '')) : 'لم يُنشأ بعد')
+    + (function(){
+      var st = (b.subscriptionStanding || (sub && sub.status) || 'none');
+      /* R-17: terms state (raw row status) is a different truth from payment
+         standing (ledger). sub.status IS the row status (apply() stores
+         subscriptionRowStatus first, L25560); b.subscriptionRowStatus is the
+         same value from the vendor object (P17-1c1). */
+      var rowSt = (sub && sub.status) || b.subscriptionRowStatus || '';
+      var hasSub = !!sub || !!b.subscriptionStanding || amt !== null;
+      if(!hasSub || st === 'none'){ return (sub && (sub.startsAt || sub.endsAt || sub.paidAt)) ? '<span class="pill pill-grace">' + esc(w4SubStatusAr(st === 'none' ? 'grace' : st)) + '</span>' : '<span class="pill pill-late">بلا اشتراك</span>'; }
+      var out = '<span class="pill ' + (st === 'paid' ? 'pill-paid' : (st === 'owed' || st === 'past_due' ? 'pill-late' : (st === 'grace' ? 'pill-grace' : 'pill-susp'))) + '">' + esc(w4SubStatusAr(st)) + '</span>';
+      /* Terms live but payment due: show BOTH pills. One label alone
+         («مستحق») was read as «no subscription», and «نشط» was never
+         visible even though the subscription row is ACTIVE. */
+      if(rowSt === 'active' && (st === 'owed' || st === 'past_due')) out = '<span class="pill pill-paid">' + esc(w4SubStatusAr('active')) + '</span> ' + out;
+      return out;
+    })()
+    + '<br /><span class="small muted">الاشتراك: ' + (sub ? ((amt === null ? '…' : egp(amt)) + '/شهر — من ' + w4ShortDate(sub.startsAt) + ' إلى ' + w4ShortDate(sub.endsAt) + (sub.graceUntil ? ' — سماح حتى ' + w4ShortDate(sub.graceUntil) : '') + (sub.paidAt ? ' — آخر دفع: ' + w4ShortDate(sub.paidAt) + ' (' + esc(sub.paymentMethod || '') + ')' : '') + (sub.planName ? ' — الباقة: ' + esc(sub.planName) : '')) : ((amt !== null) ? (egp(amt) + '/شهر — من ' + w4ShortDate(b.subscriptionStartsAt) + ' إلى ' + w4ShortDate(b.subscriptionEndsAt) + (b.subscriptionPlanName ? ' — الباقة: ' + esc(b.subscriptionPlanName) : '')) : 'لم يُنشأ بعد'))
     + ' — عمولة الشراء: ' + comm + '%</span></div>'
     + '<div class="row-actions">';
   if(sub){
@@ -18644,9 +18681,20 @@ function w4SubRow(b){
       if(typeof W15_SUBROWS !== 'undefined' && W15_SUBROWS){ W15_SUBROWS.forEach(function(r){ if(r && r.vendorId === b.id) w16Row = r; }); }
       if(!w16Row && typeof W6 !== 'undefined' && W6 && typeof w6SubsItems === 'function'){ w6SubsItems().forEach(function(r){ if(r && r.vendorId === b.id) w16Row = r; }); }
       if(w16Row && typeof w16PlanIdForSubRow === 'function'){ var w16Pid = w16PlanIdForSubRow(w16Row); if(w16Pid && typeof w4PlanById === 'function') w15Plan = w4PlanById(w16Pid); }
-      if(!w15Plan && typeof w4PlanForCategory === 'function') w15Plan = w4PlanForCategory(b.cat);
+      /* R-32 live: the category first-match is the LAST resort and ONLY when
+         the vendor has NO subscribers row at all. When a row exists, its plan
+         is resolved by w16PlanIdForSubRow (category-first, P17-2a) above;
+         falling back here would re-select the cheap seed plan (restaurants
+         300 «باقة مطعم») over the vendor's true plan (500). */
+      if(!w16Row && !w15Plan && typeof w4PlanForCategory === 'function') w15Plan = w4PlanForCategory(b.cat);
     }catch(e){}
-    h += '<label class="small" style="font-weight:800">الباقة <select id="w4-sub-plan-' + b.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
+    /* R-32 live: the approved amount is its OWN field, never a plan key.
+       When a subscribers row exists, show it next to the select so the owner
+       sees approved-amount vs plan-price distinctly (cars: approved 600,
+       plan 400 — the two numbers are different facts). */
+    var w17AmtLine = '';
+    try{ if(w16Row && w16Row.amountMonthly !== undefined && w16Row.amountMonthly !== null) w17AmtLine = '<span class="small muted">المبلغ المعتمد: ' + egp(Number(w16Row.amountMonthly) || 0) + '/شهر — يُعرض هنا فقط ولا يحدد الباقة؛ الباقة تُختار حسب قسم النشاط.</span><br />'; }catch(e){}
+    h += w17AmtLine + '<label class="small" style="font-weight:800">الباقة <select id="w4-sub-plan-' + b.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
       + '<option value=""' + (!w15Plan ? ' selected' : '') + '>— اختر الباقة —</option>'
       + (W4.plans || []).map(function(p){ return '<option value="' + p.id + '"' + ((w15Plan && p.id === w15Plan.id) ? ' selected' : '') + '>' + esc(p.nameAr) + ' — ' + egp(p.priceMonthly) + '/شهر</option>'; }).join('')
       + '</select></label><button class="btn btn-green btn-sm" onclick="w4SubCreate(\'' + b.id + '\')">إنشاء اشتراك</button>';
@@ -18663,10 +18711,16 @@ adminSubs = function(){
   var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>نظام الإيراد:</b> اشتراك شهري فقط عند الإطلاق — يُستحق أول كل شهر، مع تنبيهات لمدة أسبوع قبل التعطيل المؤقت. الدفع نقدًا (كاش) تؤكده أنت يدويًا هنا، ويمكنك تمديد فترة السماح لأي صاحب نشاط. عمولة الشراء الأونلاين تُعتمد منك لكل نشاط — ولو صفرًا.</span></div>';
   /* شرائح الاشتراك (خطط الخادم) */
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك حسب الفئة (ج.م / شهر) — من المنصة</h3>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الباقة</th><th>الفئة</th><th>السعر الشهري</th><th>تعديل</th></tr></thead><tbody>'
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الباقة</th><th>الفئة</th><th>السعر الشهري</th><th>تعديل</th><th>حذف</th></tr></thead><tbody>'
     + (W4.plans || []).map(function(p){
         var catSlug = (p.features && p.features.category) || p.categoryId || '';
-        return '<tr><td><b>' + esc(p.nameAr) + '</b></td><td>' + esc(w4CatName(w4LocalCat(catSlug))) + '</td><td>' + egp(p.priceMonthly) + '</td><td><input id="w4-plan-price-' + p.id + '" type="number" min="0" step="10" value="' + (p.priceMonthly == null ? '' : p.priceMonthly) + '" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /> <button class="btn btn-gold btn-sm" data-enter-action onclick="w14EditPlan(\'' + p.id + '\')">حفظ السعر</button></td></tr>';
+        /* R-17 (P17-D2b): delete control per plan row. Owner-only in the row
+           template — the subs tab itself is visible to employees with
+           subs.view, so the button must never render for them (w17AskDeletePlan
+           guards again inside). The price input + «حفظ السعر» stay untouched. */
+        var w17DelBtn = '';
+        try{ if(typeof w4IsOwner === 'function' && w4IsOwner()) w17DelBtn = '<button class="btn btn-danger btn-sm" onclick="w17AskDeletePlan(\'' + p.id + '\')">حذف الباقة</button>'; }catch(e){}
+        return '<tr><td><b>' + esc(p.nameAr) + '</b></td><td>' + esc(w4CatName(w4LocalCat(catSlug))) + '</td><td>' + egp(p.priceMonthly) + '</td><td><input id="w4-plan-price-' + p.id + '" type="number" min="0" step="10" value="' + (p.priceMonthly == null ? '' : p.priceMonthly) + '" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /> <button class="btn btn-gold btn-sm" data-enter-action onclick="w14EditPlan(\'' + p.id + '\')">حفظ السعر</button></td><td>' + w17DelBtn + '</td></tr>';
       }).join('')
     + '</tbody></table></div>'
     + '<p class="small muted" style="margin:10px 0 0">يسري السعر الجديد على الاشتراكات الحالية على هذه الباقة أيضًا — الباقات مشتركة بالسعر، فتعديل السعر يؤثر في كل نشاط اشتراكه على هذه الباقة.</p>'
@@ -18693,7 +18747,11 @@ adminSubs = function(){
   }
   /* حالة سداد أصحاب الأنشطة */
   h += '<div class="sec-head" style="margin-top:8px"><h2>حالة سداد أصحاب الأنشطة</h2><span class="line"></span><p>' + ((S.businesses || []).length) + ' نشاط</p></div>';
-  if(!W4.subsLoaded) h += '<div class="empty">جارٍ تحميل اشتراكات الأنشطة من المنصة…</div>';
+  /* R-17: a failed load is NOT "no subscriptions" — show the failure and a
+     retry instead of painting «لم يُنشأ بعد» on every row. subsLoaded stays
+     true (P16-2a termination) so no kick spins; the retry is explicit. */
+  if(W4.subsLoadFailed) h += '<div class="empty">تعذّر تحميل اشتراكات الأنشطة من المنصة — تحقق من الاتصال ثم أعد المحاولة. <button class="btn btn-gold btn-sm" onclick="w14ManualRefresh()">تحديث الآن</button></div>';
+  else if(!W4.subsLoaded) h += '<div class="empty">جارٍ تحميل اشتراكات الأنشطة من المنصة…</div>';
   else{
     h += '<div class="grid" style="gap:10px">';
     (S.businesses || []).forEach(function(b){ h += w4SubRow(b); });
@@ -19750,9 +19808,12 @@ opsCenterData = function(){
 };
 adminOps = function(){
   var m = w4OpsMapped();
-  if(!m){
+  if(!m && !W4.opsLoaded){
     w4SyncOps().then(function(){ try{ render(); }catch(e){} });
     return '<p class="muted" style="margin-top:0">لوحة موحّدة لفريق التشغيل — من المنصة.</p><div class="empty">جارٍ تحميل مركز العمليات من المنصة…</div>';
+  }
+  if(!m){
+    return '<p class="muted" style="margin-top:0">لوحة موحّدة لفريق التشغيل — من المنصة.</p><div class="empty">لا توجد بيانات مركز عمليات متاحة لحسابك — مركز العمليات يعرض بيانات المنصة الكاملة لمالك المنصة فقط.</div>';
   }
   var d = m;
   var h = '<p class="muted" style="margin-top:0">لوحة موحّدة لفريق التشغيل — من المنصة: طلبات متأخرة + مشكلات مفتوحة + حالة فريق التوصيل + حجوزات تحتاج تدخلًا.</p>';
@@ -22078,6 +22139,11 @@ function w6ResolveDelRecord(kind, id){
     }
     if(kind === 'user'){ var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[id] : null; return u ? {name: String(u.fullName || '')} : null; }
     if(kind === 'ticket'){ var t = null; (S.complaints || []).forEach(function(x){ if(x.id === id) t = x; }); return t ? {name: String(t.subject || ''), no: String(t.no || '')} : null; }
+  /* R-17 (P17-D2a): plans live in W4.plansById (built by w4SyncPlans).
+     The confirm-time name check compares entry.name against nameAr, so a
+     plan renamed between opening the modal and confirming cancels safely,
+     like every other kind. */
+  if(kind === 'plan'){ var pl = (typeof W4 !== 'undefined' && W4 && W4.plansById) ? W4.plansById[id] : null; return pl ? {name: String(pl.nameAr || '')} : null; }
   }catch(e){}
   return null;
 }
@@ -23031,6 +23097,19 @@ adminSubscribers = function(){
       var started = w6SubField(it, ['startsAt', 'startedAt', 'startDate', 'createdAt'], '');
       var ownerName = w7SubOwnerName(it);
       var pays = w6SubPayments(it);
+      /* R-17 (P17-D1b): the account to delete is the vendor's OWNER, not the
+         vendor. The row carries only the owner's name (w7SubOwnerName), so
+         the id comes from the vendor object (bizOf().ownerId — the same
+         field ownerGrantToggle uses). No owner id, no button: deleting the
+         vendor is a different action (w6AskDeleteVendor) and must never be
+         offered as an account delete. The owner himself never owns a vendor,
+         but the guard below is the second line of defence anyway. */
+      var w17OwnerId = '';
+      try{ var w17Biz = (typeof bizOf === 'function') ? bizOf(it.vendorId) : null; if(w17Biz && w17Biz.ownerId) w17OwnerId = String(w17Biz.ownerId); }catch(e){}
+      var w17IsSelfOrOwner = false;
+      try{ if(w17OwnerId && typeof w14OwnerId === 'function' && w14OwnerId() && w17OwnerId === String(w14OwnerId())) w17IsSelfOrOwner = true; }catch(e){}
+      try{ if(w17OwnerId && typeof W4 !== 'undefined' && W4 && W4.users && W4.users[w17OwnerId] && W4.users[w17OwnerId].role === 'admin') w17IsSelfOrOwner = true; }catch(e){}
+      var w17CanDeleteUser = !!(w17OwnerId && !w17IsSelfOrOwner && typeof w7EffectiveOwner === 'function' && w7EffectiveOwner());
       h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w7SubBizName(it)) + '</b> <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
         + '<span class="small muted">' + (ownerName ? 'صاحب الاشتراك: <b>' + esc(ownerName) + '</b> — ' : '') + 'النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
         + '<div class="kv"><span>المبلغ الشهري</span><b class="price">' + egp(monthly) + '</b></div>'
@@ -23043,7 +23122,7 @@ adminSubscribers = function(){
               return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
             }).join('') : '<p class="small muted" style="margin:4px 0 0">لا توجد دفعات مسجلة في الفترة المحددة.</p>')
           + '</div>' : '')
-        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button></div></div>';
+        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>' + (w17CanDeleteUser ? '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteUser(\'' + esc(w17OwnerId) + '\')">حذف حساب صاحب الاشتراك</button>' : '') + '</div></div>';
     });
     h += '</div>';
   }
@@ -24205,7 +24284,12 @@ w7AskDeleteUser = function(userId){
   var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : null;
   if(!u){ toast('لم يعد هذا الحساب موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   if(u && u.role === 'admin'){ toast('لا يمكن حذف حساب مالك المنصة.', true); return; }
-  w6ConfirmDo('حذف الحساب نهائيًا', 'سيُحذف حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>» نهائيًا من المنصة بكل بياناته. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'user', id: userId, name: u ? (u.fullName || '') : '', run: function(){
+  /* R-17 (P17-D1c): the modal must show WHO is being deleted and WHAT goes
+     with him, and warn about the two blocks — the counts themselves are only
+     known after the delete succeeds (API.md §13.44), so they go in the
+     success toast (below), never here. */
+  var w17DelText = 'سيُحذف حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>»' + (u && u.email ? ' (<span dir="ltr">' + esc(u.email) + '</span>)' : '') + ' نهائيًا من المنصة مع كل بياناته الخاصة: طلباته وحجوزاته وعناوينه، وأنشطته التجارية بمنتجاتها واشتراكاتها وإعلاناتها، وسجل توصيله ومهامه. بيانات زبائن آخرين لا تُحذف معه أبدًا — إن كان يملك نشاطًا عليه طلبات حيّة أو استردادات غير محسومة لزبائن آخرين، سيرفض الخادم الحذف حتى تُلغى تلك الطلبات أو تُستكمل. هذا الإجراء لا يمكن التراجع عنه.';
+  w6ConfirmDo('حذف الحساب نهائيًا', w17DelText, 'حذف نهائيًا', {kind: 'user', id: userId, name: u ? (u.fullName || '') : '', run: function(){
     /* إزالة فورية من الدليل وسجل الموظفين + عرض الآن — طلب الخادم في
        الخلفية، وإن فشل يُعاد الحساب مع رسالة خطأ */
     var snapUser = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : undefined;
@@ -24226,21 +24310,42 @@ w7AskDeleteUser = function(userId){
     /* علم كتم «User not found» يُضبط حول استدعاء الحذف هذا فقط ويُمسح
        عند انتهائه نجاحًا أو فشلًا — لا يكتم الخطأ في أي سياق آخر */
     window.__w10suppressUserNotFound = true;
-    apiDelete('/admin/users/' + userId).then(function(){
+    apiDelete('/admin/users/' + userId).then(function(res){
       window.__w10suppressUserNotFound = false;
       window.__w7deletingUser = null;
-      toast('تم حذف الحساب نهائيًا.');
+      /* R-17: the 200 body carries counts — toast them, so the owner sees
+         what actually went (orders, bookings, vendors, …). The optimistic
+         removal above already took the row out; the refresh below re-reads
+         the affected lists from the server (users + vendors + couriers via
+         w7AfterDeleteRefresh, subscribers via the invalidation). */
+      var w17Counts = '';
+      try{ if(res && res.counts && typeof w17CountsSummary === 'function') w17Counts = w17CountsSummary(res.counts); }catch(e){}
+      toast('تم حذف الحساب «' + (u ? (u.fullName || '') : userId) + '» نهائيًا.' + (w17Counts ? ' ' + w17Counts : ''));
+      try{ if(typeof w8Invalidate === 'function') w8Invalidate('subscribers'); }catch(e){}
       /* الرسم مرة واحدة بعد إعادة جلب الدليل — لا قبلها */
       w7AfterDeleteRefresh();
     }).catch(function(e){
       window.__w10suppressUserNotFound = false;
       window.__w7deletingUser = null;
+      /* R-17: a REFUSED delete must leave no trace. The tombstone set above
+         (w9Tombstone) would otherwise make w4SyncUsers filter this user out
+         of every later re-read — the user would vanish from the lists although
+         the delete was refused and he still exists. Clear it, restore the
+         snapshot, re-render. */
+      try{ if(typeof w17ClearUserTombstone === 'function') w17ClearUserTombstone(userId); }catch(e){}
       if(typeof W4 !== 'undefined' && W4){
         if(snapUser !== undefined && W4.users) W4.users[userId] = snapUser;
         if(snapEmps) W4.employees = snapEmps;
       }
       try{ render(); }catch(e){}
-      toast('تعذّر حذف الحساب على المنصة — أُعيد إلى القائمة كما كان.', true);
+      /* R-17: the server's message IS the explanation — 409 names the business
+         + the live-order / unsettled-refund count, 403/404 name the reason.
+         w4Err toasts e.message as-is (apiAttempt puts data.message there).
+         Only a network failure (no server message at all) falls back to the
+         generic line. The server message is English; show it as-is, do not
+         translate it — it carries the business name and the count. */
+      if(e && e.message){ if(typeof w4Err === 'function') w4Err(e); }
+      else toast('تعذّر حذف الحساب على المنصة — أُعيد إلى القائمة كما كان.', true);
     });
   }});
 };
@@ -24722,8 +24827,14 @@ if(__w11orig_subStatusAr){
     return __w11orig_subStatusAr(st);
   };
 }
-function w11PatternLabel(p){
+function w11PatternLabel(p, hasTerms){
   if(!p) return '';
+  /* R-17: pattern 'none' means "never paid", NOT "no subscription". When
+     terms exist (a subscription row, a start date, a plan name or an
+     amount) the honest label is «لم يدفع بعد» — the backend's own
+     patternLabel for 'none' («لم يدفع أي اشتراك بعد»). «لا يوجد اشتراك»
+     is reserved for a vendor with no terms at all. */
+  if((p === 'none' || p === 'never_paid' || p === 'never') && hasTerms) return 'لم يدفع بعد';
   var map = {continuous: 'مستمر', active: 'مستمر', monthly: 'مستمر', stopped: 'اشترك ثم توقف', churned: 'اشترك ثم توقف', cancelled: 'اشترك ثم توقف', month_then_stop: 'اشترك شهرًا ثم توقف', one_month_stop: 'اشترك شهرًا ثم توقف', intermittent: 'متقطع', on_off: 'متقطع', month_on_off: 'متقطع', never_paid: 'لم يدفع بعد', never: 'لم يدفع بعد', none: 'لا يوجد اشتراك'};
   if(map[p]) return map[p];
   if(/[؀-ۿ]/.test(p)) return p;
@@ -24742,7 +24853,11 @@ if(__w11orig_subPattern){
 }
 
 /* ---------- G1: حقول اشتراك النشاط الجديدة من الخادم ---------- */
-var W11_SUB_FIELDS = ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount'];
+/* R-17: + subscriptionEndsAt / subscriptionRowStatus / subscriptionPlanName —
+   all three already arrive in GET /vendors?withSubs=1 (enrichVendor) but were
+   never copied onto the biz object, so the subs row could not render the
+   period end, the terms state, or the bound plan name from vendor fields. */
+var W11_SUB_FIELDS = ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount', 'subscriptionEndsAt', 'subscriptionRowStatus', 'subscriptionPlanName'];
 var __w11orig_srvVendorToBiz = (typeof srvVendorToBiz === 'function') ? srvVendorToBiz : null;
 if(__w11orig_srvVendorToBiz){
   srvVendorToBiz = function(v){
@@ -24772,7 +24887,8 @@ function w11StandingLine(o){
   var parts = [];
   if(o.subscriptionStanding) parts.push('حالة الاشتراك: ' + w4SubStatusAr(o.subscriptionStanding));
   if(o.subscriptionStartsAt) parts.push('بداية الاشتراك: ' + w4ShortDate(o.subscriptionStartsAt));
-  var pl = w11PatternLabel(o.subscriptionPattern);
+  var w17HasTerms = !!(o.subscriptionStartsAt || o.subscriptionPlanName || (o.subscriptionAmount !== undefined && o.subscriptionAmount !== null) || o.subscriptionTotalPaid);
+  var pl = w11PatternLabel(o.subscriptionPattern, w17HasTerms);
   if(pl) parts.push('النمط: ' + pl);
   if(o.subscriptionTotalPaid !== undefined && o.subscriptionTotalPaid !== null && o.subscriptionTotalPaid !== '') parts.push('المدفوع طوال الاشتراك: ' + egp(Number(o.subscriptionTotalPaid) || 0));
   var om = Number(o.subscriptionOwedMonths || 0), oa = Number(o.subscriptionOwedAmount || 0);
@@ -24799,11 +24915,19 @@ function w11SyncVendorSubs(force){
           if(hasNow && !had) changed = true;
         }catch(e){}
       });
-      /* P15: الكاتب الثاني لخريطة الاشتراكات — نفس مصدر صفوف المشتركين */
-      try{ if(typeof w15FillSubsByVendor === 'function') w15FillSubsByVendor(); }catch(e){}
-      try{
-        if(changed && ['merchants', 'subs', 'joinreq'].indexOf(adminTab) > -1 && !(typeof userIsInteracting === 'function' && userIsInteracting())) render();
-      }catch(e){}
+      /* P15: الكاتب الثاني لخريطة الاشتراكات — نفس مصدر صفوف المشتركين.
+         R-17 (P17-1a): this call used to be fire-and-forget, which started
+         the fill (BUSY=true) and let w4SyncSubs' own call bail on BUSY
+         with the empty map. Chain it: the changed-render below must wait
+         for the fill, so a render on the subs tab never paints rows from
+         the pre-fill map. */
+      var w17Fill = null;
+      try{ if(typeof w15FillSubsByVendor === 'function') w17Fill = w15FillSubsByVendor(); }catch(e){}
+      return Promise.resolve(w17Fill).then(function(){
+        try{
+          if(changed && ['merchants', 'subs', 'joinreq'].indexOf(adminTab) > -1 && !(typeof userIsInteracting === 'function' && userIsInteracting())) render();
+        }catch(e){}
+      });
     }).catch(function(){});
   }catch(e){ return Promise.resolve(); }
 }
@@ -25380,6 +25504,64 @@ function w15OwnedCats(){
 }
 /* R16-MISC/P3-1: تأكيد حذف الدور عبر نافذة التأكيد المشتركة —
    deleteRole يبقى المنفّذ الوحيد ويعيد فحص الحراس عند التأكيد */
+/* R-17 (P17-D1c/D1d): summarise the DELETE /admin/users/:id counts for the
+   success toast. counts is a per-entity map; deliveriesUnlinked counts
+   deliveries UNLINKED (courierId -> null), not deleted, so it is excluded
+   from the total. Non-numeric values are ignored. */
+function w17CountsSummary(counts){
+  if(!counts) return '';
+  var total = 0;
+  try{
+    Object.keys(counts).forEach(function(k){
+      if(k === 'deliveriesUnlinked') return;
+      var n = Number(counts[k]);
+      if(!isNaN(n) && n > 0) total += n;
+    });
+  }catch(e){}
+  if(!total) return '';
+  return 'أُزيل ' + total + ' سجلًا مرتبطًا به.';
+}
+/* R-17 (P17-D1c): clear one user's R9 tombstone after a REFUSED delete, so
+   w4SyncUsers stops filtering him out of later re-reads. There was no
+   w9Untombstone helper — this is it, scoped to exactly one user id. */
+function w17ClearUserTombstone(userId){
+  try{ if(typeof __w9deleted !== 'undefined' && __w9deleted) delete __w9deleted['user:' + String(userId)]; }catch(e){}
+}
+/* R-17 (P17-D2c): delete a subscription plan. Owner-only, via the shared
+   w6ConfirmDo modal (same as «حذف الدور» next to it). kind:'plan' needs the
+   P17-D2a resolver leg — without it w6ConfirmRun would cancel every
+   confirm. 409 (subscriptions reference the plan) shows the server's
+   message as-is via w4Err; 403/404 the same. Success removes the row from
+   W4.plans / W4.plansById at once, toasts name + price, then re-reads
+   GET /subscriptions/plans and re-renders. */
+function w17AskDeletePlan(planId){
+  if(typeof w4IsOwner === 'function' && !w4IsOwner()){ toast('حذف الباقة متاح لمالك المنصة فقط.', true); return; }
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('حذف باقات الاشتراك')) return;
+  var p = (typeof W4 !== 'undefined' && W4 && W4.plansById) ? W4.plansById[planId] : null;
+  if(!p){
+    try{ w4SyncPlans().then(function(){ var p2 = (W4.plansById || {})[planId]; if(p2){ w17AskDeletePlan(planId); } else { toast('لم تعد هذه الباقة موجودة — حُدّثت القائمة.', true); try{ render(); }catch(e){} } }); }catch(e){ toast('لم تعد هذه الباقة موجودة — حُدّثت القائمة.', true); }
+    return;
+  }
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح نافذة التأكيد — حاول مجددًا.', true); return; }
+  var planName = p.nameAr || '';
+  var planPrice = (p.priceMonthly === undefined || p.priceMonthly === null) ? 0 : Number(p.priceMonthly) || 0;
+  var planCat = '';
+  try{ planCat = w4CatName(w4LocalCat((p.features && p.features.category) || p.categoryId || '')); }catch(e){}
+  w6ConfirmDo('حذف الباقة نهائيًا', 'سيُحذف «<b>' + esc(planName) + '</b>»' + (planCat ? ' — ' + esc(planCat) : '') + ' (' + egp(planPrice) + '/شهر) نهائيًا من المنصة. إن كان أي اشتراك — نشط أو سابق — يشير إلى هذه الباقة، سيرفض الخادم الحذف حتى يُنقل المشتركون إلى باقة أخرى أولًا. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'plan', id: planId, name: planName, run: function(){
+    apiDelete('/subscriptions/plans/' + planId).then(function(res){
+      try{
+        if(typeof W4 !== 'undefined' && W4){
+          W4.plans = (W4.plans || []).filter(function(x){ return x && x.id !== planId; });
+          if(W4.plansById) delete W4.plansById[planId];
+        }
+      }catch(e){}
+      var nm = (res && res.nameAr) || planName;
+      var pr = (res && res.priceMonthly !== undefined && res.priceMonthly !== null) ? Number(res.priceMonthly) || 0 : planPrice;
+      toast('تم حذف الباقة «' + nm + '» (' + egp(pr) + '/شهر) نهائيًا.');
+      try{ w4SyncPlans().then(function(){ try{ render(); }catch(e){} }); }catch(e){ try{ render(); }catch(e){} }
+    }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+  }});
+}
 function w6AskDeleteRole(id){
   if(guardOwnerOnly('إدارة الأدوار والصلاحيات')) return;
   var srv = null;
@@ -25469,32 +25651,90 @@ function w15GrantRows(){
 var W15_SUBROWS = null;
 var W15_SUBROWS_AT = 0;
 var W15_SUBROWS_BUSY = false;
+/* R-17 (P17-1a): the in-flight subscribers fetch. A second caller must
+   AWAIT this promise, never take the (still empty) map — taking the map
+   while BUSY is what painted «لم يُنشأ بعد» on every row and then marked
+   the load done. Cleared on settle (success and failure alike). */
+var W15_SUBROWS_PROMISE = null;
 /* R-32: the subscribers row carries planName + amountMonthly, never a planId.
    Resolve the plan id by matching against the already-loaded W4.plans:
    (1) exact nameAr match on the row's planName; (2) same category AND same
    monthly price (the tier plan the server binds). Never invent an id, and
    never fall back to the first plan of the category — a miss returns null
    and the select stays on «— اختر الباقة —». */
+/* R-32 live: plan categories arrive in two shapes — categoryId (UUID, set
+   by planForCategoryAmount-created plans and by the panel's own create-plan
+   form) and features.category (slug, set by tierPlanFor / the seed) — and
+   the panel form ALSO stores a UUID in features.category. Resolve both to
+   the local category id; a plan whose category cannot be resolved matches
+   nothing, it never defaults to "any category". */
+function w17PlanCategory(p){
+  if(!p) return '';
+  var c = '';
+  try{ if(p.categoryId && typeof w4UuidToLocal === 'function') c = w4UuidToLocal(p.categoryId); }catch(e){}
+  if(c) return c;
+  var pc = (p.features && p.features.category) || p.categoryId || '';
+  if(!pc) return '';
+  try{ if(typeof w4UuidToLocal === 'function'){ var u = w4UuidToLocal(pc); if(u) return u; } }catch(e){}
+  try{ if(typeof w4LocalCat === 'function') return w4LocalCat(pc); }catch(e){}
+  return pc || '';
+}
+function w17VendorCategory(row, b){
+  var c = '';
+  try{ if(row && row.categoryId && typeof w4UuidToLocal === 'function') c = w4UuidToLocal(row.categoryId); }catch(e){}
+  if(!c){ try{ if(row && row.categoryId && typeof w4LocalCat === 'function') c = w4LocalCat(row.categoryId); }catch(e){} }
+  if(!c && b) c = b.cat || '';
+  return c || '';
+}
+/* R-32 live: the plan is resolved by the VENDOR'S CATEGORY — never by the
+   approved amount alone and never by the stored plan name alone.
+   The stored planName can point at another category's plan (pre-R-31b
+   amount-only approvals: cars 600 -> sports plan, pharmacy 250 -> clinic
+   plan), so a name hit is trusted ONLY when that plan belongs to the
+   vendor's own category. The approved amount is shown as its own field
+   (P17-2b); it is never used as a plan key on its own. */
 function w16PlanIdForSubRow(row){
   if(!row) return null;
   var plans = (typeof W4 !== 'undefined' && W4 && W4.plans) ? W4.plans : [];
   if(!plans.length) return null;
   var i, p;
-  var nm = (row.planName || '').trim();
-  if(nm){ for(i = 0; i < plans.length; i++){ p = plans[i]; if(p && (p.nameAr || '') === nm) return p.id; } }
+  var b = null;
+  try{ if(row.vendorId && typeof bizOf === 'function') b = bizOf(row.vendorId); }catch(e){}
+  var cat = '';
+  try{ if(typeof w17VendorCategory === 'function') cat = w17VendorCategory(row, b); }catch(e){}
   var amt = (row.amountMonthly !== undefined && row.amountMonthly !== null) ? Number(row.amountMonthly) : null;
-  if(amt !== null && !isNaN(amt)){
-    var cat = '';
-    try{ if(row.categoryId && typeof w4LocalCat === 'function') cat = w4LocalCat(row.categoryId); }catch(e){}
-    if(!cat){ try{ var _b = (typeof bizOf === 'function') ? bizOf(row.vendorId) : null; if(_b) cat = _b.cat || ''; }catch(e){} }
+  var nm = (row.planName || '').trim();
+  if(nm){
+    var nameHits = [];
+    for(i = 0; i < plans.length; i++){ p = plans[i]; if(p && (p.nameAr || '') === nm) nameHits.push(p); }
+    /* (1) Same name + same category + same approved amount — the exact
+       stored binding, when it is a binding of this vendor's own section.
+       This keeps the R-32 local PASS (the 9 vendors: tier plan name,
+       own category, approved amount) and disambiguates duplicate names
+       (e.g. a stray 601 twin of the 600 sports plan) by price. */
+    for(i = 0; i < nameHits.length; i++){
+      if((!cat || w17PlanCategory(nameHits[i]) === cat) && (amt === null || isNaN(amt) || Number(nameHits[i].priceMonthly) === amt)) return nameHits[i].id;
+    }
+    /* (1b) Same name + same category at another price (e.g. the plan price
+       was edited after binding): keep the vendor's own-section plan,
+       never another section's plan of the same name. */
+    for(i = 0; i < nameHits.length; i++){ if(!cat || w17PlanCategory(nameHits[i]) === cat) return nameHits[i].id; }
+    /* A name hit in ANOTHER category is a stale wrong binding — fall
+       through to the category search below; never return it. */
+  }
+  /* (2) Category + approved amount (the tierPlanFor / planForCategoryAmount
+     rule): the vendor's own category plan at the approved price. */
+  if(cat && amt !== null && !isNaN(amt)){
     for(i = 0; i < plans.length; i++){
       p = plans[i];
-      var pc = (p.features && p.features.category) || p.categoryId || '';
-      var pcat = pc;
-      try{ if(pc && typeof w4LocalCat === 'function') pcat = w4LocalCat(pc); }catch(e){}
-      if(pcat === cat && Number(p.priceMonthly) === amt) return p.id;
+      if(p && w17PlanCategory(p) === cat && Number(p.priceMonthly) === amt) return p.id;
     }
   }
+  /* (3) No same-price plan in the vendor's category (e.g. cars approved
+     600 while the cars plan is 400): return null. The select stays on
+     «— اختر الباقة —» and the owner picks by hand. A wrong-category plan
+     must never be pre-selected, and w4PlanForCategory's first-match must
+     never run here (see P17-2b). */
   return null;
 }
 /* P6c: join history is rebuilt from the server on every visit — the local
@@ -25575,9 +25815,12 @@ function w15FillSubsByVendor(){
     try{ if(typeof W6 !== 'undefined' && W6 && typeof w6SubsItems === 'function'){ var w16Reuse = w6SubsItems(); if(w16Reuse && w16Reuse.length){ apply(w16Reuse, false); return Promise.resolve((typeof W4 !== 'undefined' && W4 && W4.subsByVendor) || {}); } } }catch(e){}
   }catch(e){}
   if(W15_SUBROWS && (Date.now() - W15_SUBROWS_AT) < 15000){ apply(W15_SUBROWS, true); return Promise.resolve((typeof W4 !== 'undefined' && W4 && W4.subsByVendor) || {}); }
+  /* R-17: a fill is already in flight — await IT. Returning the map here
+     returned the pre-fill (empty) map and let w4SyncSubs mark the load done. */
+  if(W15_SUBROWS_BUSY && W15_SUBROWS_PROMISE) return W15_SUBROWS_PROMISE;
   if(W15_SUBROWS_BUSY) return Promise.resolve((typeof W4 !== 'undefined' && W4 && W4.subsByVendor) || {});
   W15_SUBROWS_BUSY = true;
-  return apiGet('/subscriptions/admin/subscribers').then(function(res){
+  W15_SUBROWS_PROMISE = apiGet('/subscriptions/admin/subscribers').then(function(res){
     W15_SUBROWS_BUSY = false;
     /* R-15: the endpoint returns an OBJECT {subscribers:[…], totals, from, to, q},
        never an array — Array.isArray(res) was always false, so the map stayed empty. */
@@ -25585,8 +25828,15 @@ function w15FillSubsByVendor(){
     try{ if(typeof w6SubsItems === 'function' && res && typeof res === 'object' && !Array.isArray(res)){ var _d = W6.subsData; W6.subsData = res; w16Rows = w6SubsItems(); W6.subsData = _d; } else if(Array.isArray(res)){ w16Rows = res; } }catch(e){ w16Rows = (res && Array.isArray(res.subscribers)) ? res.subscribers : []; }
     W15_SUBROWS = w16Rows;
     W15_SUBROWS_AT = Date.now();
-    return apply(W15_SUBROWS, true);
-  }).catch(function(){ W15_SUBROWS_BUSY = false; return (typeof W4 !== 'undefined' && W4 && W4.subsByVendor) || {}; });
+    /* R-17: success clears the failure flag (P17-1b) and the in-flight
+       promise. The apply() above fills the map BEFORE this promise
+       resolves, so any caller awaiting it (w4SyncSubs) now sees the
+       filled map when it sets subsLoaded. */
+    try{ if(typeof W4 !== 'undefined' && W4) W4.subsLoadFailed = false; }catch(e){}
+    var w17Out = apply(W15_SUBROWS, true);
+    W15_SUBROWS_PROMISE = null;
+    return w17Out;
+  }).catch(function(){ W15_SUBROWS_BUSY = false; W15_SUBROWS_PROMISE = null; try{ if(typeof W4 !== 'undefined' && W4) W4.subsLoadFailed = true; }catch(e){} return (typeof W4 !== 'undefined' && W4 && W4.subsByVendor) || {}; });
 }
 try{
   if(typeof __bridge === 'function'){
@@ -25596,9 +25846,14 @@ try{
     __bridge('w15AllToggle',function(){return w15AllToggle;},function(v){w15AllToggle=v;});
     __bridge('w16RefreshJoinState',function(){return w16RefreshJoinState;},function(v){w16RefreshJoinState=v;});
     __bridge('w16LoadDashViewings',function(){return w16LoadDashViewings;},function(v){w16LoadDashViewings=v;});
+    __bridge('w17PlanCategory',function(){return w17PlanCategory;},function(v){w17PlanCategory=v;});
+    __bridge('w17VendorCategory',function(){return w17VendorCategory;},function(v){w17VendorCategory=v;});
     __bridge('asstJobsAnswer',function(){return asstJobsAnswer;},function(v){asstJobsAnswer=v;});
     __bridge('w15OwnedCats',function(){return w15OwnedCats;},function(v){w15OwnedCats=v;});
     __bridge('w6AskDeleteRole',function(){return w6AskDeleteRole;},function(v){w6AskDeleteRole=v;});
+  __bridge('w17CountsSummary',function(){return w17CountsSummary;},function(v){w17CountsSummary=v;});
+  __bridge('w17ClearUserTombstone',function(){return w17ClearUserTombstone;},function(v){w17ClearUserTombstone=v;});
+  __bridge('w17AskDeletePlan',function(){return w17AskDeletePlan;},function(v){w17AskDeletePlan=v;});
   }
 }catch(e){}
 /* تعديل سعر باقة من جدول الباقات — السعر يسري على الاشتراكات الحالية أيضًا */
