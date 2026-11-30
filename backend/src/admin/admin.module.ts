@@ -106,8 +106,80 @@ export class AdminService {
       throw e;
     }
   }
+  /** Fix round 15 (R-10 / D-ROL-3) — the canonical staff roles the
+   *  owner's employee form sends by NAME (`role-content`,
+   *  `role-accountant`, `role-support` — the values of the `emp-f-role`
+   *  select). Those names never existed in the `roles` table, and
+   *  `assignRole` looked the value up as a UUID primary key, so
+   *  Postgres threw `invalid input syntax for type uuid` → 500, the
+   *  role stayed `null`, and every employee logged in with the identical
+   *  default customer permission set while the UI showed success.
+   *  These three rows are now seeded AND healed on read (same pattern
+   *  as `vendor_receptionist`), so the frontend's identifiers resolve.
+   *  The sets are deliberately DISTINCT and owner-only powers are in
+   *  none of them: no `admin.*`, no `subscriptions.manage`, no
+   *  `refunds.execute`, no `vendors.approve` / `couriers.approve`, no
+   *  `employees.manage`, no `categories.manage`, no payment
+   *  confirmation (`orders.confirm_payment` /
+   *  `bookings.confirm_payment`), no product writes. */
+  static readonly STAFF_ROLE_DEFS: { name: string; description: string; permissions: string[] }[] = [
+    {
+      name: 'role-content',
+      description: 'مدير محتوى: إدارة الإعلانات والمحتوى والأقسام قراءةً — بلا مدفوعات وبلا إيرادات',
+      permissions: [
+        'orders.view', 'bookings.view', 'products.view', 'vendors.view',
+        'categories.view', 'ads.view', 'ads.manage', 'badges.view',
+        'tickets.view', 'notifications.view', 'myorders.view',
+        'deliveries.view', 'addresses.manage', 'hall-pricing.view', 'viewing.view',
+      ],
+    },
+    {
+      name: 'role-accountant',
+      description: 'محاسب: قراءة الاشتراكات والاستردادات والتقارير المالية — بلا اعتماد وبلا تنفيذ دفع',
+      permissions: [
+        'orders.view', 'bookings.view', 'products.view', 'vendors.view',
+        'subscriptions.view', 'refunds.view', 'admin.reports', 'wallet.view',
+        'notifications.view', 'myorders.view', 'deliveries.view',
+        'addresses.manage', 'hall-pricing.view', 'viewing.view',
+      ],
+    },
+    {
+      name: 'role-support',
+      description: 'موظف دعم فني: تذاكر الدعم والمهام ومركز العمليات — بلا مدفوعات وبلا إيرادات',
+      permissions: [
+        'tickets.view', 'tickets.manage', 'tickets.assign', 'tasks.manage',
+        'ops.view', 'orders.view', 'bookings.view', 'vendors.view',
+        'products.view', 'notifications.view', 'myorders.view',
+        'deliveries.view', 'addresses.manage', 'badges.view',
+      ],
+    },
+  ];
+  /** Fix round 15 (R-10) — ensure the three staff roles exist (see
+   *  STAFF_ROLE_DEFS). Idempotent: an existing row — possibly edited
+   *  by the owner — is never touched. Same race-safe pattern as
+   *  `ensureVendorReceptionistRole` (unique index on `roles.name`). */
+  async ensureStaffRoles() {
+    const out: { name: string; ensured: boolean; roleId: string | null }[] = [];
+    for (const def of AdminService.STAFF_ROLE_DEFS) {
+      const existing = await this.roles.findOne({ where: { name: def.name } });
+      if (existing) { out.push({ name: def.name, ensured: false, roleId: existing.id }); continue; }
+      try {
+        const created = await this.roles.save(this.roles.create({
+          name: def.name, permissions: [...def.permissions], description: def.description,
+        }));
+        out.push({ name: def.name, ensured: true, roleId: created.id });
+      } catch (e) {
+        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+          const raced = await this.roles.findOne({ where: { name: def.name } });
+          out.push({ name: def.name, ensured: false, roleId: raced?.id ?? null });
+        } else { throw e; }
+      }
+    }
+    return out;
+  }
   async listRoles() {
     await this.ensureVendorReceptionistRole();
+    await this.ensureStaffRoles();
     return this.roles.find({ order: { createdAt: 'ASC' } });
   }
   async createRole(dto: RoleDto) {
@@ -129,25 +201,50 @@ export class AdminService {
     if (!r) throw new NotFoundException('Role not found');
     await this.roles.remove(r); return { deleted: true };
   }
+  /** Fix round 15 (R-10 / D-ROL-3) — resolve a role identifier by
+   *  UUID id OR by name. The owner's employee form sends the role NAME
+   *  (`role-content` / `role-accountant` / `role-support`), and the
+   *  old code did `findOne({ where: { id: <name> } })` on the uuid PK,
+   *  which Postgres rejects with `invalid input syntax for type uuid`
+   *  → 500, silently (the UI showed success). A value that matches
+   *  neither an id nor a name is now a clean 404, never a 500. The
+   *  RESOLVED role's UUID is what gets stored in `customRoleId`, so
+   *  `effectivePermissions()` (which reads by id) returns that role's
+   *  permissions on the user's very next login — no re-login dance,
+   *  no stale JWT role (the JWT only identifies the user; the role
+   *  always comes from the DB). */
+  private async resolveRole(identifier: string) {
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (uuidRe.test(identifier)) {
+      const byId = await this.roles.findOne({ where: { id: identifier } });
+      if (byId) return byId;
+    }
+    return this.roles.findOne({ where: { name: identifier } });
+  }
   async assignRole(userId: string, dto: AssignRoleDto, admin: AuthedUser) {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new NotFoundException('User not found');
+    let role: RoleEntity | null = null;
     if (dto.customRoleId) {
-      const r = await this.roles.findOne({ where: { id: dto.customRoleId } });
-      if (!r) throw new NotFoundException('Role not found');
+      role = await this.resolveRole(dto.customRoleId);
+      if (!role) throw new NotFoundException('Role not found');
+    }
+    if (dto.scopeVendorId) {
+      const scope = await this.ds.getRepository(Vendor).findOne({ where: { id: dto.scopeVendorId } });
+      if (!scope) throw new NotFoundException('Scope vendor not found');
     }
     // Explicit null (not undefined): revoking must CLEAR the column.
     // `?? undefined` used to leave the old role in place on revoke.
-    u.customRoleId = dto.customRoleId ?? null;
+    u.customRoleId = role ? role.id : null;
     u.scopeVendorId = dto.scopeVendorId ?? null;
     const saved = await this.users.save(u);
     await this.audit.save(this.audit.create({
       actorId: admin.id,
-      action: dto.customRoleId ? 'user.role_assigned' : 'user.role_revoked',
+      action: role ? 'user.role_assigned' : 'user.role_revoked',
       resourceType: 'user',
-      resourceId: userId, details: { customRoleId: dto.customRoleId, scopeVendorId: dto.scopeVendorId },
+      resourceId: userId, details: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: dto.scopeVendorId },
     }));
-    return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, scopeVendorId: saved.scopeVendorId };
+    return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: saved.scopeVendorId };
   }
 
   // ---- users ----

@@ -547,6 +547,99 @@ export class PeopleService {
     if (preloaded) preloaded.push(created);
     return created;
   }
+  /** Fix round 15 (R-31b) — the ONE category-aware plan resolver for
+   *  an owner-set monthly amount. The old `setVendorTerms` did
+   *  `findOne({ priceMonthly: amount })` with NO category filter, so
+   *  when two category plans share a price (mobiles 350 and pharmacies
+   *  350) whichever row the DB returned first won — a pharmacy ended
+   *  up bound to «باقة الموبايلات والإلكترونيات» and editing the
+   *  pharmacy plan's price could never move that vendor's amount.
+   *  Resolution order: (1) an ACTIVE plan with this price whose
+   *  `categoryId` is the vendor's category; (2) one whose
+   *  `features.category` is the vendor's category slug (the seed and
+   *  `tierPlanFor` store the category there — `categoryId` is null on
+   *  those rows); (3) otherwise CREATE a plan scoped to this category
+   *  (same price, `categoryId` + `features.category` both set) —
+   *  deliberately never reusing another category's plan as a
+   *  fallback, because that reuse IS the bug. */
+  async planForCategoryAmount(categoryId: string, amount: number): Promise<SubscriptionPlan> {
+    const catRepo = this.vendors.manager.getRepository(Category);
+    const cat = await catRepo.findOne({ where: { id: categoryId } }).catch(() => null);
+    const slug = (cat as any)?.slug as string | undefined;
+    const plans = await this.plans.find({ where: { priceMonthly: amount, isActive: true } });
+    const byCategoryId = plans.find((p) => p.categoryId === categoryId);
+    if (byCategoryId) return byCategoryId;
+    if (slug) {
+      const byFeature = plans.find((p) => (p.features as any)?.category === slug);
+      if (byFeature) return byFeature;
+    }
+    const nameAr = cat ? `باقة ${cat.nameAr}` : `باقة ${amount} جنيه`;
+    return this.plans.save(this.plans.create({
+      nameAr, priceMonthly: amount, categoryId,
+      features: slug ? { category: slug } : {},
+    }));
+  }
+  /** Fix round 15 (R-31b) — heal for wrongly-bound subscriptions.
+   *  For every vendor's CURRENT (latest) subscription, the plan must
+   *  belong to the vendor's own publishing section: a plan whose
+   *  category (via `categoryId`, else `features.category`) differs
+   *  from the vendor's category — or carries no category at all
+   *  (legacy custom-amount rows like «باقة 350 جنيه») — is rebound
+   *  to the same-price plan of the vendor's category (found or
+   *  created by `planForCategoryAmount`). Also backfills a plan's
+   *  `categoryId` when `features.category` resolves to a category
+   *  but the column is null, so future lookups match on the column
+   *  too. Idempotent: a second run corrects 0. Owner-only
+   *  (`subscriptions.manage`); one audit row summarises the run. */
+  async healPlanBindings(admin: AuthedUser) {
+    const catRepo = this.vendors.manager.getRepository(Category);
+    const cats = await catRepo.find();
+    const catById = new Map(cats.map((c: any) => [c.id, c]));
+    const catBySlug = new Map(cats.map((c: any) => [c.slug, c]));
+    const plans = await this.plans.find();
+    const planById = new Map(plans.map((p) => [p.id, p]));
+    const planCategorySlug = (p: SubscriptionPlan): string | null => {
+      if (p.categoryId && catById.get(p.categoryId)) return (catById.get(p.categoryId) as any).slug;
+      return (p.features as any)?.category ?? null;
+    };
+    let backfilled = 0;
+    for (const p of plans) {
+      const fslug = (p.features as any)?.category as string | undefined;
+      if (!p.categoryId && fslug && catBySlug.get(fslug)) {
+        p.categoryId = (catBySlug.get(fslug) as any).id;
+        await this.plans.save(p);
+        backfilled++;
+      }
+    }
+    const subs = await this.subs.find({ order: { createdAt: 'DESC' } });
+    const latestByVendor = new Map<string, Subscription>();
+    for (const s of subs) if (!latestByVendor.has(s.vendorId)) latestByVendor.set(s.vendorId, s);
+    const corrected: { vendorId: string; vendorName: string; subscriptionId: string; fromPlanId: string; fromPlanName: string; toPlanId: string; toPlanName: string; amountMonthly: number }[] = [];
+    for (const [vendorId, sub] of latestByVendor) {
+      const v = await this.vendors.findOne({ where: { id: vendorId } });
+      if (!v) continue;
+      const vendorSlug = (catById.get(v.categoryId) as any)?.slug as string | undefined;
+      if (!vendorSlug) continue;
+      const plan = planById.get(sub.planId);
+      if (!plan) continue;
+      if (planCategorySlug(plan) === vendorSlug) continue;
+      const right = await this.planForCategoryAmount(v.categoryId, Number(plan.priceMonthly));
+      if (right.id === plan.id) continue;
+      corrected.push({
+        vendorId, vendorName: v.nameAr, subscriptionId: sub.id,
+        fromPlanId: plan.id, fromPlanName: plan.nameAr,
+        toPlanId: right.id, toPlanName: right.nameAr,
+        amountMonthly: Number(plan.priceMonthly),
+      });
+      sub.planId = right.id;
+      await this.subs.save(sub);
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'subscription.plan_bindings_healed', resourceType: 'subscription',
+      details: { checked: latestByVendor.size, corrected: corrected.length, plansBackfilled: backfilled },
+    }));
+    return { checked: latestByVendor.size, corrected: corrected.length, plansBackfilled: backfilled, corrections: corrected };
+  }
   /** Materialise subscription TERMS for one approved vendor that has no
    *  subscription row (fix round 4, G1). Root cause of the live F2
    *  failure: the seed approves 41 demo vendors but never creates a
@@ -1765,6 +1858,12 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post('vendor/:vendorId/suspend') suspend(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.suspendVendor(id, u);
+  }
+  /** Fix round 15 (R-31b) — rebind wrongly-bound subscriptions to
+   *  their vendor's own section plan (see `healPlanBindings`). */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('admin/heal-plan-bindings') healPlanBindings(@CurrentUser() u: AuthedUser) {
+    return this.svc.healPlanBindings(u);
   }
   /** D3 — single owner endpoint that FULLY re-activates a vendor:
    *  clears the vendor suspension + the subscription suspension + any

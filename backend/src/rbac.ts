@@ -131,7 +131,13 @@ export async function effectivePermissions(
   if (!dbUser) return { permissions: [], scopeVendorId: null };
   if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null };
   if (dbUser.customRoleId) {
-    const r = await ds.getRepository(RoleEntity).findOne({ where: { id: dbUser.customRoleId } });
+    let r = await ds.getRepository(RoleEntity).findOne({ where: { id: dbUser.customRoleId } });
+    if (!r) {
+      // Fix round 15 (R-10) — defensive: a legacy row could carry a
+      // role NAME instead of a UUID (the pre-fix assign path stored
+      // whatever the caller sent). Resolve by name before giving up.
+      r = await ds.getRepository(RoleEntity).findOne({ where: { name: dbUser.customRoleId } });
+    }
     return {
       permissions: r ? r.permissions : [],
       scopeVendorId: dbUser.scopeVendorId ?? null,
