@@ -642,6 +642,12 @@ export class CommerceService {
     const v = o ? vById.get(o.vendorId) ?? await this.vendors.findOne({ where: { id: o.vendorId } }) : null;
     const c = d.courierId ? await this.couriers.findOne({ where: { id: d.courierId } }) : null;
     const cu = c ? await this.users.findOne({ where: { id: c.userId } }) : null;
+    // Fix round 16 (R-33): the pool payload carried no customer field at
+    // all, so the courier task row could only show the generic fallback
+    // «صاحب الطلب». The order's user is the customer — load him here so
+    // every delivery listing (pool, courier's own tasks, vendor's list,
+    // owner's list — all go through enrichDelivery) carries his name.
+    const orderUser = o ? await this.users.findOne({ where: { id: o.userId } }) : null;
     return {
       ...d,
       orderNumber: o?.orderNumber ?? null,
@@ -649,6 +655,8 @@ export class CommerceService {
       vendorId: o?.vendorId ?? null,
       total: o ? Number(o.total) : null,
       paymentMethod: o?.paymentMethod ?? null,
+      customerName: orderUser?.fullName ?? null,
+      customerId: o?.userId ?? null,
       courierName: cu?.fullName ?? null,
       groupOrderIds: groupIds,
       groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
@@ -662,6 +670,20 @@ export class CommerceService {
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+
+  /** Fix round 16 (R-33 / W-REP): order/booking/receipt/delivery events
+   *  used to notify only the vendor owner (or nobody at all), so the
+   *  owner's bell held ZERO notifications for them — an order + 3
+   *  bookings created nothing the owner could see. The owner (every
+   *  active admin) gets the same named notification; ids in `skip`
+   *  (e.g. a vendor owner who is also an admin) are not notified twice. */
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      if (skip.includes(a.id)) continue;
+      await this.notify(a.id, type, titleAr, bodyAr, data);
+    }
   }
 
   /** Fix round 15 (B-03 — same pattern as the round-14 B6 ticket fix):
@@ -800,12 +822,21 @@ export class CommerceService {
         }
       }
     }
-    return this.deliveries.save(this.deliveries.create({
+    const _r16delivery = await this.deliveries.save(this.deliveries.create({
       orderId: o.id, status: 'pending',
       fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
       groupOrderIds: [o.id],
       pickupAddress: vendor.nameAr, deliveryAddress,
     }));
+    // Fix round 16 (R-33): a new delivery task notified nobody — the
+    // owner only learned of it from the pool. Named notification to the
+    // admins (customer + merchant in body AND data, B-03 style). A
+    // group-join returns an EXISTING task above, so it notifies nothing.
+    const _r16dcn = await this.customerNameOf(o.userId);
+    await this.notifyAdmins('delivery', 'مهمة توصيل جديدة',
+      `مهمة توصيل جديدة للطلب ${o.orderNumber} — العميل «${_r16dcn ?? 'عميل'}» من «${vendor.nameAr}»`,
+      { deliveryId: _r16delivery.id, orderId: o.id, customerId: o.userId, customerName: _r16dcn, merchantName: vendor.nameAr, vendorId: vendor.id });
+    return _r16delivery;
   }
   /** Detach one order from its group job (cancel/delete). The job itself
    *  survives while any member order still rides it (re-anchored when the
@@ -1139,6 +1170,9 @@ export class CommerceService {
 
     const _r15cust = await this.customerNameOf(order.userId);
     await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id });
+    // Fix round 16 (R-33): the owner never saw orders — only the vendor
+    // owner was notified. Same named notification to every admin.
+    await this.notifyAdmins('order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه — النشاط: «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id }, [vendor.ownerId]);
     // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
     // == 0) has nothing left to transfer, so there is no receipt the
     // customer could ever submit for it; leaving it in
@@ -1745,6 +1779,10 @@ export class CommerceService {
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
         `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع بإيصال رقم ${input.receiptNumber} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
         { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id });
+      // Fix round 16 (R-33): the owner never saw payment receipts either.
+      await this.notifyAdmins('payment', 'إيصال دفع جديد',
+        `العميل «${customer?.fullName ?? 'عميل'}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه (إيصال رقم ${input.receiptNumber}) — النشاط: «${v.nameAr}»`,
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, amount: input.amount }, [v.ownerId]);
     }
     return this.presentOrderLoaded(o);
   }
@@ -1792,6 +1830,10 @@ export class CommerceService {
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
           `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع بإيصال رقم ${input.receiptNumber} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
           { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id });
+        // Fix round 16 (R-33): the owner never saw booking receipts either.
+        await this.notifyAdmins('payment', 'إيصال دفع جديد',
+          `العميل «${customer?.fullName ?? 'عميل'}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه (إيصال رقم ${input.receiptNumber}) — النشاط: «${v.nameAr}»`,
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, amount: input.amount }, [v.ownerId]);
       }
     }
     return this.presentBookingLoaded(bk);
@@ -3453,6 +3495,13 @@ export class CommerceService {
       // slotMinutes; field/table = hours*60) so the label and the record
       // can never disagree silently. H7: the create response carries
       // the same enriched end-time fields as every read.
+      // Fix round 16 (R-33): booking creation notified NOBODY — not the
+      // vendor, not the owner — so 3 bookings created zero bell rows.
+      // Both get the named notification (B-03 style: name in body + data).
+      const _r16bcn = await this.customerNameOf(user.id);
+      const _r16bkData = { bookingId: created.id, customerId: user.id, customerName: _r16bcn, merchantName: vendor.nameAr, vendorId: vendor.id };
+      await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${created.bookingNumber} — ${r.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16bkData);
+      await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${created.bookingNumber} — ${r.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
       return { ...this.presentBooking(created, r, product), unitPrice };
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -3513,6 +3562,11 @@ export class CommerceService {
       vendorPaymentDetail: detail,
       notes: dto.notes,
     }));
+    // Fix round 16 (R-33): service bookings notified nobody either.
+    const _r16sbcn = await this.customerNameOf(user.id);
+    const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, merchantName: vendor.nameAr, vendorId: vendor.id };
+    await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
+    await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
     return {
       ...this.presentBooking(created, null, product),
       unitPrice: Number(product.price),
@@ -3758,6 +3812,11 @@ export class CommerceService {
       await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
         `أكّد العميل «${_r15bcn ?? 'عميل'}» تحويل ${Number(bk.totalPrice)} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
         { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id });
+      // Fix round 16 (R-33): mark-paid is a receipt declaration too —
+      // the owner never saw it. Same named notification to the admins.
+      await this.notifyAdmins('payment', 'إيصال دفع جديد',
+        `العميل «${_r15bcn ?? 'عميل'}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${Number(bk.totalPrice)} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: Number(bk.totalPrice) }, [v.ownerId]);
     }
     return this.presentBookingLoaded(bk);
   }
