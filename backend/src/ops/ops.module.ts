@@ -722,17 +722,44 @@ export class OpsService {
       ? await this.resources.find({ where: [...new Set(staleBookings.map((b) => b.resourceId).filter((x): x is string => !!x))].map((id) => ({ id })) })
       : [];
     const staleResById = new Map(staleRes.map((r) => [r.id, r]));
+    // Fix round 15 (B-01 — same pattern as the round-14 B6 audit
+    // resourceName fix): the center returns ENRICHED shapes, not bare
+    // ids — the customer/merchant/activity names resolved server-side
+    // from the related rows, so the frontend never needs a mirror
+    // lookup (or a «غير معروف» fallback) to render a person line.
+    const orderUserIds = [...new Set(late.map((o) => o.userId))];
+    const orderVendorIds = [...new Set(late.map((o) => o.vendorId))];
+    const ticketUserIds = [...new Set(openTickets.map((t) => t.createdById))];
+    const staleUserIds = [...new Set(staleBookings.map((b) => b.userId))];
+    const staleVendorIds = [...new Set(staleRes.map((r) => r.vendorId))];
+    const busyCourierUserIds = [...new Set(couriers.filter((c) => busyCourierIds.has(c.id)).map((c) => c.userId))];
+    const allUserIds = [...new Set([...orderUserIds, ...ticketUserIds, ...staleUserIds, ...busyCourierUserIds])];
+    const allVendorIds = [...new Set([...orderVendorIds, ...staleVendorIds])];
+    const ocUsers = allUserIds.length
+      ? await this.users.find({ where: allUserIds.map((id) => ({ id })) })
+      : [];
+    const ocVendors = allVendorIds.length
+      ? await this.vendors.find({ where: allVendorIds.map((id) => ({ id })) })
+      : [];
+    const ocUserName = new Map(ocUsers.map((u) => [u.id, u.fullName]));
+    const ocVendorName = new Map(ocVendors.map((v) => [v.id, v.nameAr]));
     return {
       generatedAt: new Date().toISOString(),
-      lateOrders: { count: late.length, orders: late.map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, createdAt: o.createdAt })) },
-      openIssues: { count: openTickets.length, tickets: openTickets.slice(0, 10).map((t) => ({ id: t.id, ticketNumber: t.ticketNumber, priority: t.priority, status: t.status, subject: t.subject })) },
-      courierStatus,
+      lateOrders: { count: late.length, orders: late.map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, createdAt: o.createdAt, customerId: o.userId, customerName: ocUserName.get(o.userId) ?? null, merchantName: ocVendorName.get(o.vendorId) ?? null, vendorId: o.vendorId })) },
+      openIssues: { count: openTickets.length, tickets: openTickets.slice(0, 10).map((t) => ({ id: t.id, ticketNumber: t.ticketNumber, priority: t.priority, status: t.status, subject: t.subject, customerId: t.createdById, customerName: ocUserName.get(t.createdById) ?? null })) },
+      courierStatus: {
+        ...courierStatus,
+        busyCouriers: courierStatus.busyCouriers.map((bc) => ({
+          ...bc,
+          courierName: ocUserName.get(bc.userId) ?? null,
+        })),
+      },
       bookingsNeedingIntervention: {
         count: staleBookings.length,
         bookings: staleBookings.map((b) => {
           const r = b.resourceId ? staleResById.get(b.resourceId) : undefined;
           const dur = r?.type === 'doctor' ? (r?.workingHours?.slotMinutes ?? 30) : (b.hoursCount || 1) * 60;
-          return { id: b.id, bookingNumber: b.bookingNumber, date: b.date, startTime: b.startTime, endTime: b.endTime || (b.startTime ? addMinutes(b.startTime, dur) : null), createdAt: b.createdAt };
+          return { id: b.id, bookingNumber: b.bookingNumber, date: b.date, startTime: b.startTime, endTime: b.endTime || (b.startTime ? addMinutes(b.startTime, dur) : null), createdAt: b.createdAt, customerId: b.userId, customerName: ocUserName.get(b.userId) ?? null, merchantName: r ? (ocVendorName.get(r.vendorId) ?? null) : null, vendorId: r?.vendorId ?? null, activityName: r?.nameAr ?? null, resourceId: b.resourceId ?? null };
         }),
       },
     };
@@ -740,7 +767,7 @@ export class OpsService {
 
   // ---------------- ADS & SPONSORSHIP (§14) ----------------
   async createAd(user: AuthedUser, dto: CreateAdDto) {
-    await this.vendorOrAdmin(dto.vendorId, user);
+    const _r15adv = await this.vendorOrAdmin(dto.vendorId, user);
     // Fix round 14 (B4 — notes 36 + 12): the «النوع» must be one of
     // AD_TYPES (GET /ads/types) and the target area one of GET
     // /ads/areas. Both are optional (older callers send neither) but
@@ -776,7 +803,10 @@ export class OpsService {
       }));
     }
     // Owner must act: a new ad lands in his bell with an action.
-    await this.notifyAdmins('ad', 'إعلان جديد بانتظار الموافقة', `إعلان جديد: «${dto.titleAr}» — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review' });
+    // Fix round 15 (B-03): the notification names the submitter and
+    // the business in the body AND in `data` (same pattern as B6).
+    const _r15submitter = await this.users.findOne({ where: { id: user.id } });
+    await this.notifyAdmins('ad', 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv.nameAr}»: «${dto.titleAr}» — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv.nameAr, vendorId: dto.vendorId });
     return ad;
   }
   async listAds(user: AuthedUser) {
@@ -899,10 +929,11 @@ export class OpsService {
       await this.notify(v.ownerId, 'ad',
         status === 'approved' ? 'تمت الموافقة على إعلانك' : status === 'rejected' ? 'تم رفض إعلانك' : 'تم إيقاف إعلانك',
         status === 'approved'
-          ? `إعلان «${a.titleAr}» أصبح ظاهرًا الآن`
-          : `إعلان «${a.titleAr}» — ${note ?? 'راجعه المالك'}`,
+          ? `إعلان «${a.titleAr}» من «${v.nameAr}» أصبح ظاهرًا الآن`
+          : `إعلان «${a.titleAr}» من «${v.nameAr}» — ${note ?? 'راجعه المالك'}`,
         // F3 — the vendor's own notification carries NO action metadata.
-        { adId: id });
+        // Fix round 15 (B-03): it also carries the merchant name.
+        { adId: id, merchantName: v.nameAr, vendorId: a.vendorId });
     }
     return a;
   }
