@@ -4,13 +4,13 @@
 // Also: users, delivery fees, app config, audit log, reports.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
-  UseGuards, NotFoundException, ForbiddenException, BadRequestException, ValidationPipe,
+  UseGuards, NotFoundException, ForbiddenException, BadRequestException, ConflictException, ValidationPipe,
   Header,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, QueryFailedError } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn } from 'class-validator';
 import {
   RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
   BookableResource, Category, Order, Employee, Vendor, Subscription,
@@ -25,11 +25,32 @@ import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
+import { CatalogModule, CatalogService } from '../catalog/catalog.module';
+// Fix round 15 follow-up (B15-6) — the permission map/array
+// conversion lives in a dependency-free module so the jest unit
+// suite can cover it (see src/role-permissions.ts).
+import { normalizeRolePermissions, rolePermissionsToMap } from '../role-permissions';
 
 export class RoleDto {
   @IsString() name!: string;
-  @IsArray() permissions!: string[];
+  /** Fix round 15 follow-up (B15-6) — the permission list, in EITHER
+   *  shape: an array of codes (`['orders.view', ...]`, what the
+   *  server stores) or the frontend editor's map
+   *  (`{orders: {r: 1, w: 0, a: 0, d: 0, m: 0}}`, what the panel
+   *  sends — see rolePermissionsFromMap). Validated + normalised in
+   *  the service, never trusted raw. */
+  @IsOptional() permissions?: unknown;
   @IsOptional() @IsString() description?: string;
+}
+export class GrantDto {
+  /** 'sell' = sell on the platform (approved business in a publishing
+   *  section); 'deliver' = deliver orders (approved courier). */
+  @IsString() @IsIn(['sell', 'deliver']) kind!: 'sell' | 'deliver';
+  /** Publishing sections for a 'sell' grant (category UUIDs). Required
+   *  for 'sell'; ignored for 'deliver'. `categoryId` (singular) is
+   *  accepted as a one-element alias. */
+  @IsOptional() @IsArray() categoryIds?: string[];
+  @IsOptional() @IsString() categoryId?: string;
 }
 export class AssignRoleDto {
   @IsOptional() @IsString() customRoleId?: string | null;
@@ -66,7 +87,35 @@ export class AdminService {
     // Fix round 7, N2 — the ledger-derived subscription standing for the
     // directory detail (PeopleService owns the ONE subscription truth).
     private people: PeopleService,
+    // Fix round 15 follow-up (B15-2) — grant/revoke reuses the catalog's
+    // approve/suspend paths (setVendorStatus / createVendorByOwner) so a
+    // grant is exactly an approval, never a parallel re-implementation.
+    private catalog: CatalogService,
   ) {}
+
+  /** Fix round 15 follow-up (B15-2/B15-6) — these powers are the
+   *  OWNER's alone: the DB role must be admin, not merely a JWT claim
+   *  or a custom role holding an admin.* permission. (The same
+   *  DB-role check createVendorByOwner already uses.) */
+  private async assertOwner(admin: AuthedUser) {
+    const db = await this.users.findOne({ where: { id: admin.id } });
+    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
+  /** One role shape for every role read: the stored code array plus
+   *  the editor's map view of it (additive — the array stays the
+   *  truth the guard enforces). */
+  private presentRole(r: RoleEntity) {
+    return { ...r, permissionsMap: rolePermissionsToMap(r.permissions ?? []) };
+  }
+  /** Normalise a role's permissions (array or editor map) — a bad
+   *  shape is a 400, never a silent drop. */
+  private permsOf(input: unknown): string[] {
+    try {
+      return normalizeRolePermissions(input);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+  }
 
   // ---- roles (single source of truth for permissions) ----
   /** The canonical «موظف استقبال» (vendor receptionist) permission
@@ -181,26 +230,79 @@ export class AdminService {
   async listRoles() {
     await this.ensureVendorReceptionistRole();
     await this.ensureStaffRoles();
-    return this.roles.find({ order: { createdAt: 'ASC' } });
+    const rows = await this.roles.find({ order: { createdAt: 'ASC' } });
+    return rows.map((r) => this.presentRole(r));
   }
-  async createRole(dto: RoleDto) {
-    return this.roles.save(this.roles.create(dto));
+  /** Fix round 15 follow-up (B15-6) — create was owner-only in the
+   *  guard but had no audit row and a duplicate name exploded on the
+   *  unique index (500). Now: owner-only (DB role), duplicate name
+   *  is a clean 409, the permissions map form is accepted, and the
+   *  creation is audit-logged. */
+  async createRole(dto: RoleDto, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const name = (dto.name ?? '').trim();
+    if (!name) throw new BadRequestException('Role name is required');
+    const existing = await this.roles.findOne({ where: { name } });
+    if (existing) throw new ConflictException(`A role named '${name}' already exists`);
+    const permissions = this.permsOf(dto.permissions);
+    const saved = await this.roles.save(this.roles.create({
+      name, permissions, description: dto.description ?? undefined,
+    }));
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'role.created', resourceType: 'role',
+      resourceId: saved.id, resourceName: name, details: { permissions },
+    }));
+    return this.presentRole(saved);
   }
   async updateRole(id: string, dto: Partial<RoleDto>, admin: AuthedUser) {
+    await this.assertOwner(admin);
     const r = await this.roles.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Role not found');
-    Object.assign(r, dto);
+    if (dto.name !== undefined) {
+      const name = (dto.name ?? '').trim();
+      if (!name) throw new BadRequestException('Role name is required');
+      if (name !== r.name) {
+        const clash = await this.roles.findOne({ where: { name } });
+        if (clash) throw new ConflictException(`A role named '${name}' already exists`);
+        r.name = name;
+      }
+    }
+    // The permissions map form is normalised here (see createRole);
+    // an explicit empty array/map clears the role's permissions.
+    if (dto.permissions !== undefined) r.permissions = this.permsOf(dto.permissions);
+    if (dto.description !== undefined) r.description = dto.description ?? undefined;
     const saved = await this.roles.save(r);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'role.updated', resourceType: 'role',
-      resourceId: id, details: { permissions: saved.permissions },
+      resourceId: id, resourceName: saved.name, details: { permissions: saved.permissions },
     }));
-    return saved;
+    return this.presentRole(saved);
   }
-  async deleteRole(id: string) {
+  /** Fix round 15 follow-up (B15-6) — delete was owner-only in the
+   *  guard but had no audit row and deleted a role still assigned to
+   *  users, leaving their customRoleId dangling (they would then get
+   *  an empty permission set on next login). Now: owner-only (DB
+   *  role), a role assigned to ANY user is refused with 409 (unassign
+   *  first — POST /admin/users/:id/assign-role {customRoleId: null}),
+   *  and the deletion is audit-logged. */
+  async deleteRole(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
     const r = await this.roles.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Role not found');
-    await this.roles.remove(r); return { deleted: true };
+    const holders = await this.users.count({
+      where: [{ customRoleId: id }, { customRoleId: r.name }],
+    });
+    if (holders > 0) {
+      throw new ConflictException(
+        `Role '${r.name}' is assigned to ${holders} user(s) — unassign it first`,
+      );
+    }
+    await this.roles.remove(r);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'role.deleted', resourceType: 'role',
+      resourceId: id, resourceName: r.name, details: { permissions: r.permissions },
+    }));
+    return { deleted: true };
   }
   /** Fix round 15 (R-10 / D-ROL-3) — resolve a role identifier by
    *  UUID id OR by name. The owner's employee form sends the role NAME
@@ -246,6 +348,186 @@ export class AdminService {
       resourceId: userId, details: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: dto.scopeVendorId },
     }));
     return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: saved.scopeVendorId };
+  }
+
+  // ---- grants (B15-2) ----
+  /** Fix round 15 follow-up (B15-2) — the owner's grant/revoke
+   *  endpoint the «منح الصلاحيات» tab needs (ADMIN spec P10-2,
+   *  option (a)). One call grants/revokes a sell or deliver
+   *  capability for a user id, with an optional publishing-section
+   *  list for 'sell'. It is NOT a parallel permission system: a
+   *  grant IS the existing approval, so the effect is exactly what
+   *  the approval paths already do — and the user's EFFECTIVE
+   *  permissions change with it (the role promotion the approval
+   *  performs), verifiable on GET /auth/permissions:
+   *  - 'sell': every requested section approves the user's business
+   *    in that section (an existing pending row is approved in
+   *    place; when the user has NO business in that section the
+   *    owner creates one for him, named after him — the grants tab
+   *    lists ALL users, most with no join request). Approving
+   *    promotes customer -> vendor (products.create/update/delete,
+   *    vendors.update_own for his business only).
+   *  - 'deliver': the user's courier record is approved (an existing
+   *    pending/rejected row, or a fresh one the owner creates when
+   *    none exists — with no vehicle yet; the vehicle/coverage are
+   *    set from the courier profile afterwards, and
+   *    gpsAcknowledged is true because the grant itself is the
+   *    owner's assertion of the standing location rule). Approving
+   *    promotes customer -> courier (deliveries.accept/update_status).
+   *  Revoke suspends the business(es)/courier record(s) and demotes
+   *  the role back to customer when nothing approved remains.
+   *  Owner-only (DB role), audit-logged, idempotent (granting an
+   *  already-granted capability is a no-op success). */
+  async grantUser(userId: string, dto: GrantDto, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new BadRequestException('The owner account already holds every permission');
+    if (dto.kind === 'sell') return this.grantSell(u, dto, admin);
+    if (dto.kind === 'deliver') return this.grantDeliver(u, admin);
+    throw new BadRequestException("kind must be 'sell' or 'deliver'");
+  }
+  async revokeUser(userId: string, dto: GrantDto, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new BadRequestException('The owner account cannot be revoked');
+    if (dto.kind === 'sell') return this.revokeSell(u, dto, admin);
+    if (dto.kind === 'deliver') return this.revokeDeliver(u, admin);
+    throw new BadRequestException("kind must be 'sell' or 'deliver'");
+  }
+  private grantCategoryIds(dto: GrantDto): string[] {
+    const ids = [...(dto.categoryIds ?? [])];
+    if (dto.categoryId) ids.push(dto.categoryId);
+    return [...new Set(ids.map((c) => (c ?? '').trim()).filter(Boolean))];
+  }
+  private async grantSell(u: User, dto: GrantDto, admin: AuthedUser) {
+    const categoryIds = this.grantCategoryIds(dto);
+    if (!categoryIds.length) {
+      throw new BadRequestException('اختر قسم النشر أولًا — a publishing section is required for a sell grant');
+    }
+    const vendorsRepo = this.ds.getRepository(Vendor);
+    const catsRepo = this.ds.getRepository(Category);
+    const vendorIds: string[] = [];
+    for (const categoryId of categoryIds) {
+      const cat = await catsRepo.findOne({ where: { id: categoryId } });
+      if (!cat) throw new NotFoundException(`Category not found: ${categoryId}`);
+      const rows = await vendorsRepo.find({ where: { ownerId: u.id, categoryId } });
+      if (rows.length) {
+        for (const v of rows) {
+          if (v.status !== 'approved') {
+            await this.catalog.setVendorStatus(v.id, 'approved', admin.id, undefined, categoryId);
+          }
+          vendorIds.push(v.id);
+        }
+      } else {
+        // No business in this section yet: the owner creates one for
+        // him (approved, with real subscription terms — the same call
+        // the owner panel's «إضافة نشاط» flow uses).
+        const created = await this.catalog.createVendorByOwner(admin, {
+          ownerId: u.id, nameAr: u.fullName, categoryId,
+          phone: u.phone ?? undefined, city: 'ديرب نجم',
+        });
+        vendorIds.push(created.id);
+      }
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'user.granted', resourceType: 'user',
+      resourceId: u.id, resourceName: u.fullName,
+      details: { kind: 'sell', categoryIds, vendorIds },
+    }));
+    const fresh = await this.users.findOne({ where: { id: u.id } });
+    return { userId: u.id, kind: 'sell', categoryIds, vendorIds, role: fresh?.role ?? u.role };
+  }
+  private async grantDeliver(u: User, admin: AuthedUser) {
+    const couriersRepo = this.ds.getRepository(Courier);
+    const courierIds: string[] = [];
+    const rows = await couriersRepo.find({ where: { userId: u.id } });
+    if (rows.length) {
+      for (const c of rows) {
+        if (c.status !== 'approved') await this.people.setCourierStatus(c.id, 'approved', admin.id);
+        courierIds.push(c.id);
+      }
+    } else {
+      const created = await couriersRepo.save(couriersRepo.create({
+        userId: u.id, status: 'pending_approval',
+        vehicleType: undefined, coverageAreas: [],
+        gpsAcknowledged: true, gpsAckAt: new Date(),
+      }));
+      await this.people.setCourierStatus(created.id, 'approved', admin.id);
+      courierIds.push(created.id);
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'user.granted', resourceType: 'user',
+      resourceId: u.id, resourceName: u.fullName,
+      details: { kind: 'deliver', courierIds },
+    }));
+    const fresh = await this.users.findOne({ where: { id: u.id } });
+    return { userId: u.id, kind: 'deliver', courierIds, role: fresh?.role ?? u.role };
+  }
+  private async revokeSell(u: User, dto: GrantDto, admin: AuthedUser) {
+    const categoryIds = this.grantCategoryIds(dto);
+    const vendorsRepo = this.ds.getRepository(Vendor);
+    const rows = categoryIds.length
+      ? await vendorsRepo.find({ where: { ownerId: u.id, categoryId: In(categoryIds) } })
+      : await vendorsRepo.find({ where: { ownerId: u.id } });
+    const vendorIds: string[] = [];
+    for (const v of rows) {
+      if (v.status === 'approved') {
+        await this.catalog.setVendorStatus(v.id, 'suspended', admin.id);
+      }
+      vendorIds.push(v.id);
+    }
+    await this.demoteIfNothingApproved(u, 'vendor');
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'user.grant_revoked', resourceType: 'user',
+      resourceId: u.id, resourceName: u.fullName,
+      details: { kind: 'sell', categoryIds, vendorIds },
+    }));
+    const fresh = await this.users.findOne({ where: { id: u.id } });
+    return { userId: u.id, kind: 'sell', categoryIds, vendorIds, role: fresh?.role ?? u.role };
+  }
+  private async revokeDeliver(u: User, admin: AuthedUser) {
+    const couriersRepo = this.ds.getRepository(Courier);
+    const rows = await couriersRepo.find({ where: { userId: u.id } });
+    const courierIds: string[] = [];
+    for (const c of rows) {
+      if (c.status === 'approved') await this.people.setCourierStatus(c.id, 'suspended', admin.id);
+      courierIds.push(c.id);
+    }
+    await this.demoteIfNothingApproved(u, 'courier');
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'user.grant_revoked', resourceType: 'user',
+      resourceId: u.id, resourceName: u.fullName,
+      details: { kind: 'deliver', courierIds },
+    }));
+    const fresh = await this.users.findOne({ where: { id: u.id } });
+    return { userId: u.id, kind: 'deliver', courierIds, role: fresh?.role ?? u.role };
+  }
+  /** A promotion granted by a single business/courier record is
+   *  undone when that was the user's ONLY approved record: the role
+   *  falls back to customer. Staff with a custom role are never
+   *  touched, and an admin never demotes. */
+  private async demoteIfNothingApproved(u: User, role: 'vendor' | 'courier') {
+    const fresh = await this.users.findOne({ where: { id: u.id } });
+    if (!fresh || fresh.role !== role || fresh.customRoleId) return;
+    if (role === 'vendor') {
+      const remaining = await this.ds.getRepository(Vendor).count({
+        where: { ownerId: u.id, status: 'approved' },
+      });
+      if (remaining === 0) {
+        fresh.role = 'customer';
+        await this.users.save(fresh);
+      }
+    } else {
+      const remaining = await this.ds.getRepository(Courier).count({
+        where: { userId: u.id, status: 'approved' },
+      });
+      if (remaining === 0) {
+        fresh.role = 'customer';
+        await this.users.save(fresh);
+      }
+    }
   }
 
   // ---- users ----
@@ -914,13 +1196,13 @@ export class AdminController {
   // roles
   @RequirePermissions('admin.roles') @Get('roles') roles() { return this.svc.listRoles(); }
   @RequirePermissions('admin.roles') @Post('roles')
-  createRole(@Body(new ValidationPipe({ whitelist: true })) dto: RoleDto) { return this.svc.createRole(dto); }
+  createRole(@Body(new ValidationPipe({ whitelist: true })) dto: RoleDto, @CurrentUser() u: AuthedUser) { return this.svc.createRole(dto, u); }
   @RequirePermissions('admin.roles') @Patch('roles/:id')
   updateRole(@Param('id') id: string, @Body() dto: Partial<RoleDto>, @CurrentUser() u: AuthedUser) {
     return this.svc.updateRole(id, dto, u);
   }
   @RequirePermissions('admin.roles') @Delete('roles/:id')
-  deleteRole(@Param('id') id: string) { return this.svc.deleteRole(id); }
+  deleteRole(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteRole(id, u); }
   @RequirePermissions('admin.roles') @Post('users/:id/assign-role')
   assignRole(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: AssignRoleDto, @CurrentUser() u: AuthedUser) {
     return this.svc.assignRole(id, dto, u);
@@ -929,6 +1211,18 @@ export class AdminController {
   // users
   @RequirePermissions('admin.users') @Get('users') users(@Query('status') status?: string, @Query('pending') pending?: string) {
     return this.svc.listUsers({ status, pending });
+  }
+  /** Fix round 15 follow-up (B15-2) — grant/revoke a sell or deliver
+   *  capability for one user (ADMIN spec P10-2, option (a)). Owner-only
+   *  (DB role, enforced in the service); the grant IS the approval, so
+   *  the user's effective permissions change with it. */
+  @RequirePermissions('admin.users') @Post('users/:id/grant')
+  grantUser(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: GrantDto, @CurrentUser() u: AuthedUser) {
+    return this.svc.grantUser(id, dto, u);
+  }
+  @RequirePermissions('admin.users') @Post('users/:id/revoke')
+  revokeUser(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: GrantDto, @CurrentUser() u: AuthedUser) {
+    return this.svc.revokeUser(id, dto, u);
   }
   @RequirePermissions('admin.users') @Get('users/search') searchUsers(@Query('q') q?: string) {
     return this.svc.searchUsers(q ?? '');
@@ -996,7 +1290,7 @@ export class AdminController {
 }
 
 @Module({
-  imports: [PeopleModule, TypeOrmModule.forFeature([
+  imports: [PeopleModule, CatalogModule, TypeOrmModule.forFeature([
     RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
     BookableResource, Category, Order,
   ])],

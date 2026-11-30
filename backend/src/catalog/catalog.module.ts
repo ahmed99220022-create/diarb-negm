@@ -121,6 +121,30 @@ export class ProductDto {
    *  (default 'product'); settable on product create/update so a
    *  vendor can flag a service explicitly. */
   @IsOptional() @IsIn(['service', 'product']) kind?: 'service' | 'product';
+  /** Fix round 15 follow-up (R-26) — clothing sizes from the product's
+   *  own data, e.g. ['S','M','L','XL'] or abaya sizes
+   *  ['52','54','56','58','60']. Sent as an array, or as one
+   *  comma-separated string (the merchant panel's text field) —
+   *  normalised server-side (trimmed, de-duplicated, blanks dropped).
+   *  Null/empty = the product has no sizes. */
+  @IsOptional() sizes?: string[] | string | null;
+}
+
+/** Fix round 15 follow-up (R-26) — normalise a sizes value from any
+ *  product write (array or comma text) into the stored string array. */
+export function normalizeSizes(input: unknown): string[] | null {
+  if (input == null) return null;
+  const raw: string[] = Array.isArray(input)
+    ? input.map((s) => String(s))
+    // Split on the ASCII comma AND the Arabic comma (،) — a vendor
+    // typing sizes in Arabic writes «XL، XXL», not «XL, XXL».
+    : String(input).split(/[,،]/);
+  const out: string[] = [];
+  for (const s of raw) {
+    const t = s.trim();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out.length ? out : null;
 }
 
 /** Fix round 10 (W20-B3): the public vendor view now CARRIES the
@@ -907,7 +931,10 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
-    return this.products.save(this.products.create({ ...dto, vendorId }));
+    const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
+    return this.products.save(this.products.create({
+      ...rest, vendorId, sizes: normalizeSizes(sizes),
+    }));
   }
   listVendorProducts(vendorId: string) {
     return this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
@@ -930,7 +957,12 @@ export class CatalogService {
     if (!p) throw new NotFoundException('Product not found');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     if (!v || v.ownerId !== ownerId) throw new ForbiddenException('Not your product');
-    Object.assign(p, dto); return this.products.save(p);
+    const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
+    Object.assign(p, rest);
+    // An explicit sizes value (array, comma text, or null) replaces
+    // the stored sizes; omitting the key leaves them untouched.
+    if (sizes !== undefined) p.sizes = normalizeSizes(sizes);
+    return this.products.save(p);
   }
   async deleteProduct(id: string, ownerId: string) {
     const p = await this.products.findOne({ where: { id } });

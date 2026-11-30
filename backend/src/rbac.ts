@@ -52,6 +52,10 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     // wallet + refund requests and files refund requests. There is
     // no top-up permission because no top-up exists anywhere.
     'refunds.create', 'refunds.view', 'wallet.view',
+    // Fix round 15 follow-up (BD-NEW-1): home-service requests —
+    // the customer files a request and reads his own; a vendor
+    // reads/accepts the requests matching his service types.
+    'service_requests.create', 'service_requests.view',
   ],
   vendor: [
     'vendors.create', 'resources.create',
@@ -66,6 +70,10 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'tickets.create', 'tickets.view',
     'vendor_team.manage',
     'ads.create', 'ads.view', 'myorders.view',
+    // Fix round 15 follow-up (BD-NEW-1): the vendor files requests
+    // like any customer, and manages (accepts/assigns) the requests
+    // matching his own service types.
+    'service_requests.create', 'service_requests.view', 'service_requests.manage',
     // Fix round 14 (B4): the activity OWNER sets his own hall prices
     // and viewing hours (never the admin) and manages viewing requests.
     // Any signed-in user may request a viewing (like bookings.create).
@@ -92,6 +100,9 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'jobs.apply', 'seekers.create',
     // Fix round 14 — refunds-only wallet: read-only for couriers too.
     'wallet.view',
+    // Fix round 15 follow-up (BD-NEW-1): a courier files home-service
+    // requests like any other customer.
+    'service_requests.create', 'service_requests.view',
   ],
 };
 

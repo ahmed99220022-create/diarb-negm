@@ -3442,9 +3442,13 @@ check("R14 quote with no vendors is 400", s == 400, _r14_q400)
 _r14_g1 = f"r14-near-{int(time.time())}"
 s, _r14_n1 = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14_g1})
 s, _r14_n2 = call("POST", "/orders", customer, {"vendorId": _r14_nearB_vid, "items": [{"productId": _r14_nearB_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "deliveryGroupId": _r14_g1})
-check("R14 near-group orders at creation: total 100 merchant money, cash fee 15 each",
+# Fix round 15 follow-up (B-R12): at creation the ANCHOR alone
+# stores the group's single fee — the joiner's cash fee is 0 from
+# the start (before B-R12 both legs stored 15 at creation and the
+# joiner's dropped to 0 only at confirm).
+check("R14 near-group orders at creation: total 100 merchant money, anchor cash fee 15, joiner 0 (B-R12)",
       s in (200, 201) and float(_r14_n1.get("total")) == 100 and float(_r14_n1.get("cashOnDeliveryFee")) == 15
-      and float(_r14_n2.get("total")) == 100 and float(_r14_n2.get("cashOnDeliveryFee")) == 15, (_r14_n1, _r14_n2))
+      and float(_r14_n2.get("total")) == 100 and float(_r14_n2.get("cashOnDeliveryFee")) == 0, (_r14_n1, _r14_n2))
 s, _r14_n1c = pay_order(_r14_n1, admin, customer)
 s, _r14_n2c = pay_order(_r14_n2, admin, customer)
 check("R14 near-group orders confirmed", s in (200, 201) and _r14_n1c.get("status") == "confirmed" and _r14_n2c.get("status") == "confirmed", (_r14_n1c, _r14_n2c))
@@ -4269,6 +4273,376 @@ else:
 if _r15_pid:
     s, _r15_pdel = call("DELETE", f"/products/{_r15_pid}", vendor)
     check("R15 cleanup: fixture product deleted", s in (200, 404), _r15_pdel)
+
+# ===== FIX ROUND 15 — FOLLOW-UP (B15-2, B15-6, BD-NEW-1, R-26, BD-V1, B-R12, PATCH-status bypass) =====
+# All checks use fresh users (zero wallet balance) so the R-06
+# auto-confirm and the seed customer's 120 refund balance never
+# interfere; every order that must stay unpaid is created with
+# useWalletCredit=False, and every paid order goes through the
+# pay_order / pay_booking receipt helpers (R-30 is the law).
+_f15_vendors = call("GET", "/vendors", admin)[1]
+_f15_rest_cat = next(c for c in cats if c["slug"] == "restaurants")
+_f15_fash_cat = next(c for c in cats if c["slug"] == "fashion")
+_f15_fash = next(v for v in _f15_vendors if "الأميرة" in v["nameAr"])
+_f15_hsv1 = next(v for v in _f15_vendors if "أبو يوسف" in v["nameAr"])
+_f15_hsv2 = next(v for v in _f15_vendors if "اللمسة للنظافة" in v["nameAr"])
+_f15_evt1 = next(v for v in _f15_vendors if "ليالينا" in v["nameAr"])
+_f15_hsv_owner = login("01000000011", "vendor123")
+_f15_svc_date = (_cairo_today() + datetime.timedelta(days=50)).isoformat()
+_f15_view_date = _cairo_today() + datetime.timedelta(days=45)
+_f15_view_day = (_f15_view_date.weekday() + 1) % 7  # JS getUTCDay: Sunday=0
+_f15_view_s = _f15_view_date.isoformat()
+
+def _f15_perms(token):
+    s, b = call("GET", "/auth/permissions", token)
+    assert s == 200, f"/auth/permissions -> {s} {b}"
+    return b.get("permissions") or []
+
+# --- B15-2 grant/revoke: sell ---
+_f15u_tok, _f15u_id, _ = _mk_email_user("f15grant", "مستخدم اختبار المنح")
+check("F15 B15-2 fresh user has no products.create before the grant",
+      "products.create" not in _f15_perms(_f15u_tok), _f15_perms(_f15u_tok))
+s, _f15g_v403 = call("POST", f"/admin/users/{_f15u_id}/grant", vendor, {"kind": "sell", "categoryIds": [_f15_rest_cat["id"]]})
+check("F15 B15-2 vendor cannot grant (owner only) -> 403", s == 403, s)
+s, _f15g_nocat = call("POST", f"/admin/users/{_f15u_id}/grant", admin, {"kind": "sell"})
+check("F15 B15-2 sell grant without a section -> 400", s == 400, _f15g_nocat)
+s, _f15g_badcat = call("POST", f"/admin/users/{_f15u_id}/grant", admin, {"kind": "sell", "categoryIds": ["00000000-0000-0000-0000-000000000000"]})
+check("F15 B15-2 sell grant with an unknown section -> 404", s == 404, _f15g_badcat)
+s, _f15g_404 = call("POST", "/admin/users/00000000-0000-0000-0000-000000000000/grant", admin, {"kind": "sell", "categoryIds": [_f15_rest_cat["id"]]})
+check("F15 B15-2 grant for an unknown user -> 404", s == 404, _f15g_404)
+s, _f15g = call("POST", f"/admin/users/{_f15u_id}/grant", admin, {"kind": "sell", "categoryIds": [_f15_rest_cat["id"]]})
+check("F15 B15-2 owner grants sell with a section -> 200, role vendor",
+      s in (200, 201) and _f15g.get("role") == "vendor" and len(_f15g.get("vendorIds") or []) == 1, _f15g)
+_f15g_vid = (_f15g.get("vendorIds") or [None])[0]
+check("F15 B15-2 grant changes effective permissions (products.create appears)",
+      "products.create" in _f15_perms(_f15u_tok), _f15_perms(_f15u_tok))
+s, _f15g_prod = call("POST", f"/vendors/{_f15g_vid}/products", _f15u_tok,
+                    {"nameAr": "منتج اختبار المنح", "categoryId": _f15_rest_cat["id"], "price": 50, "stock": 5})
+check("F15 B15-2 granted user can create a product in his business (permission-gated endpoint)",
+      s in (200, 201) and _f15g_prod.get("id"), _f15g_prod)
+s, _f15g2 = call("POST", f"/admin/users/{_f15u_id}/grant", admin, {"kind": "sell", "categoryId": _f15_rest_cat["id"]})
+check("F15 B15-2 re-grant is idempotent (same vendor, still vendor)",
+      s in (200, 201) and _f15g2.get("vendorIds") == [_f15g_vid] and _f15g2.get("role") == "vendor", _f15g2)
+s, _f15r = call("POST", f"/admin/users/{_f15u_id}/revoke", admin, {"kind": "sell", "categoryIds": [_f15_rest_cat["id"]]})
+check("F15 B15-2 owner revokes sell -> 200, role back to customer",
+      s in (200, 201) and _f15r.get("role") == "customer", _f15r)
+check("F15 B15-2 revoke removes the permission (products.create gone)",
+      "products.create" not in _f15_perms(_f15u_tok), _f15_perms(_f15u_tok))
+s, _f15g3 = call("POST", f"/admin/users/{_f15u_id}/grant", admin, {"kind": "sell", "categoryIds": [_f15_rest_cat["id"]]})
+check("F15 B15-2 re-grant after revoke works (suspended business re-approved)",
+      s in (200, 201) and _f15g3.get("role") == "vendor", _f15g3)
+s, _f15r_all = call("POST", f"/admin/users/{_f15u_id}/revoke", admin, {"kind": "sell"})
+check("F15 B15-2 revoke with no sections revokes all -> customer",
+      s in (200, 201) and _f15r_all.get("role") == "customer", _f15r_all)
+
+# --- B15-2 grant/revoke: deliver ---
+_f15d_tok, _f15d_id, _ = _mk_email_user("f15deliv", "مندوب اختبار المنح")
+s, _f15jr = call("POST", "/couriers/join-request", _f15d_tok,
+                {"gpsAcknowledged": True, "vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"]})
+check("F15 B15-2 courier join request created (pending_approval)",
+      s in (200, 201) and _f15jr.get("status") == "pending_approval", _f15jr)
+check("F15 B15-2 fresh courier has no deliveries.accept before the grant",
+      "deliveries.accept" not in _f15_perms(_f15d_tok), _f15_perms(_f15d_tok))
+s, _f15gd = call("POST", f"/admin/users/{_f15d_id}/grant", admin, {"kind": "deliver"})
+check("F15 B15-2 owner grants deliver -> 200, role courier",
+      s in (200, 201) and _f15gd.get("role") == "courier" and len(_f15gd.get("courierIds") or []) == 1, _f15gd)
+check("F15 B15-2 deliver grant changes effective permissions (deliveries.accept appears)",
+      "deliveries.accept" in _f15_perms(_f15d_tok), _f15_perms(_f15d_tok))
+s, _f15rd = call("POST", f"/admin/users/{_f15d_id}/revoke", admin, {"kind": "deliver"})
+check("F15 B15-2 owner revokes deliver -> 200, role back to customer",
+      s in (200, 201) and _f15rd.get("role") == "customer", _f15rd)
+check("F15 B15-2 deliver revoke removes the permission",
+      "deliveries.accept" not in _f15_perms(_f15d_tok), _f15_perms(_f15d_tok))
+_f15d2_tok, _f15d2_id, _ = _mk_email_user("f15deliv2", "مندوب بلا طلب انضمام")
+s, _f15gd2 = call("POST", f"/admin/users/{_f15d2_id}/grant", admin, {"kind": "deliver"})
+check("F15 B15-2 deliver grant with no prior join request still works (owner creates the record)",
+      s in (200, 201) and _f15gd2.get("role") == "courier", _f15gd2)
+s, _f15rd2 = call("POST", f"/admin/users/{_f15d2_id}/revoke", admin, {"kind": "deliver"})
+check("F15 B15-2 revoke of the owner-created courier -> customer",
+      s in (200, 201) and _f15rd2.get("role") == "customer", _f15rd2)
+
+# --- B15-6 role-write endpoints ---
+s, _f15role403 = call("POST", "/admin/roles", vendor, {"name": "role-f15-nope", "permissions": []})
+check("F15 B15-6 vendor cannot create a role (owner only) -> 403", s == 403, s)
+s, _f15role = call("POST", "/admin/roles", admin,
+                  {"name": "role-f15-test", "permissions": {"orders": {"r": 1, "w": 0, "a": 0, "d": 0}, "bookings": {"r": 1, "w": 0, "a": 0, "d": 0}}})
+check("F15 B15-6 create role with the frontend map shape -> 201, array holds orders.view + bookings.view only",
+      s in (200, 201) and "orders.view" in (_f15role.get("permissions") or [])
+      and "bookings.view" in (_f15role.get("permissions") or [])
+      and "orders.create" not in (_f15role.get("permissions") or [])
+      and (_f15role.get("permissionsMap") or {}).get("orders", {}).get("r") == 1, _f15role)
+_f15_role_id = _f15role.get("id")
+s, _f15role_dup = call("POST", "/admin/roles", admin, {"name": "role-f15-test", "permissions": []})
+check("F15 B15-6 duplicate role name -> 409 (not 500)", s == 409, s)
+s, _f15role_bad = call("POST", "/admin/roles", admin, {"name": "role-f15-bad", "permissions": ["", "orders.view"]})
+check("F15 B15-6 blank permission code -> 400 (never silently dropped)", s == 400, s)
+s, _f15roles = call("GET", "/admin/roles", admin)
+check("F15 B15-6 GET /admin/roles lists the new role with its map view",
+      s == 200 and any(r.get("id") == _f15_role_id and r.get("permissionsMap", {}).get("bookings", {}).get("r") == 1 for r in _f15roles), _f15roles)
+s, _f15role_up = call("PATCH", f"/admin/roles/{_f15_role_id}", admin, {"permissions": {"orders": {"r": 1, "w": 1, "a": 0, "d": 0}}})
+check("F15 B15-6 patch role permissions (map) -> orders.create+update appear, bookings.view gone",
+      s in (200, 201) and "orders.create" in (_f15role_up.get("permissions") or [])
+      and "orders.update" in (_f15role_up.get("permissions") or [])
+      and "bookings.view" not in (_f15role_up.get("permissions") or []), _f15role_up)
+_f15e_tok, _f15e_id, _ = _mk_email_user("f15emp", "موظف اختبار الدور")
+s, _f15asg = call("POST", f"/admin/users/{_f15e_id}/assign-role", admin, {"customRoleId": _f15_role_id})
+check("F15 B15-6 assign the patched role to a user -> 200",
+      s in (200, 201) and _f15asg.get("customRoleId") == _f15_role_id, _f15asg)
+check("F15 B15-6 patched role propagates to its holder (orders.create in, bookings.view out)",
+      "orders.create" in _f15_perms(_f15e_tok) and "bookings.view" not in _f15_perms(_f15e_tok), _f15_perms(_f15e_tok))
+s, _f15role_del409 = call("DELETE", f"/admin/roles/{_f15_role_id}", admin)
+check("F15 B15-6 deleting a role in use -> 409", s == 409, _f15role_del409)
+s, _f15unasg = call("POST", f"/admin/users/{_f15e_id}/assign-role", admin, {"customRoleId": None})
+check("F15 B15-6 unassign the role -> 200, holder back to customer permissions (orders.update gone; orders.create stays as a customer base permission)",
+      s in (200, 201) and _f15unasg.get("customRoleId") is None
+      and "orders.update" not in _f15_perms(_f15e_tok) and "orders.create" in _f15_perms(_f15e_tok), _f15_perms(_f15e_tok))
+s, _f15role_del = call("DELETE", f"/admin/roles/{_f15_role_id}", admin)
+check("F15 B15-6 delete the unassigned role -> 200", s in (200, 201) and _f15role_del.get("deleted") is True, _f15role_del)
+s, _f15roles2 = call("GET", "/admin/roles", admin)
+check("F15 B15-6 role is gone from the list after delete",
+      s == 200 and not any(r.get("id") == _f15_role_id for r in _f15roles2), _f15roles2)
+s, _f15role_404 = call("PATCH", "/admin/roles/00000000-0000-0000-0000-000000000000", admin, {"permissions": []})
+check("F15 B15-6 patch an unknown role -> 404", s == 404, s)
+s, _f15role_d404 = call("DELETE", "/admin/roles/00000000-0000-0000-0000-000000000000", admin)
+check("F15 B15-6 delete an unknown role -> 404", s == 404, s)
+
+# --- BD-NEW-1 service requests ---
+_f15s_tok, _f15s_id, _ = _mk_email_user("f15svc", "عميل طلب خدمة")
+s, _f15sr_unauth = call("POST", "/service-requests", None,
+                       {"type": "كهرباء", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 14, "description": "عطل"})
+check("F15 BD-NEW-1 unauthenticated service request -> 401", s == 401, s)
+s, _f15sr_bad = call("POST", "/service-requests", _f15s_tok,
+                    {"type": "سباكة-وهمية", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 14, "description": "x"})
+check("F15 BD-NEW-1 unknown service type -> 400", s == 400, _f15sr_bad)
+s, _f15sr_badh = call("POST", "/service-requests", _f15s_tok,
+                     {"type": "كهرباء", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 25, "description": "x"})
+check("F15 BD-NEW-1 timeHour 25 -> 400", s == 400, _f15sr_badh)
+s, _f15sr = call("POST", "/service-requests", _f15s_tok,
+                {"type": "كهرباء", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 14, "description": "عطل كهرباء في الشقة"})
+_f15sr_offers = _f15sr.get("offers") or []
+check("F15 BD-NEW-1 create electricity request -> 201, SR- number, open, offers matched by TYPE (electricity only)",
+      s in (200, 201) and str(_f15sr.get("no", "")).startswith("SR-") and _f15sr.get("status") == "open"
+      and len(_f15sr_offers) == 2
+      and {o.get("name") for o in _f15sr_offers} == {"أبو يوسف — كهرباء وصيانة", "م. سامح — كهربائي معتمد"}
+      and all(o.get("vendorId") == _f15_hsv1["id"] for o in _f15sr_offers), _f15sr)
+_f15sr_id = _f15sr.get("id")
+s, _f15sr_mine = call("GET", "/service-requests/mine", _f15s_tok)
+check("F15 BD-NEW-1 GET /service-requests/mine lists my request (reload-proof)",
+      s == 200 and any(r.get("id") == _f15sr_id and r.get("no") == _f15sr.get("no") for r in _f15sr_mine), _f15sr_mine)
+s, _f15sr_all = call("GET", "/service-requests", admin)
+check("F15 BD-NEW-1 owner list shows the request with the customer name",
+      s == 200 and any(r.get("id") == _f15sr_id and r.get("customerName") for r in _f15sr_all), _f15sr_all)
+s, _f15sr_c403 = call("GET", "/service-requests", _f15s_tok)
+check("F15 BD-NEW-1 customer cannot list all requests -> 403", s == 403, s)
+s, _f15sr_ven = call("GET", "/service-requests/vendor", _f15_hsv_owner)
+check("F15 BD-NEW-1 matching vendor (home-services owner) sees the electricity request",
+      s == 200 and any(r.get("id") == _f15sr_id for r in _f15sr_ven), _f15sr_ven)
+s, _f15sr_ven_no = call("GET", "/service-requests/vendor", vendor)
+check("F15 BD-NEW-1 restaurant owner sees NO home-service request (type-matched, not all)",
+      s == 200 and not any(r.get("id") == _f15sr_id for r in _f15sr_ven_no), _f15sr_ven_no)
+s, _f15sr2 = call("POST", "/service-requests", _f15s_tok,
+                 {"type": "تنظيف", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 10, "description": "تنظيف شقة"})
+check("F15 BD-NEW-1 cleaning request offers are cleaning only (2, from the cleaning vendor)",
+      s in (200, 201) and len(_f15sr2.get("offers") or []) == 2
+      and all(o.get("vendorId") == _f15_hsv2["id"] for o in (_f15sr2.get("offers") or [])), _f15sr2)
+_f15sr2_id = _f15sr2.get("id")
+s, _f15sr_acc = call("PATCH", f"/service-requests/{_f15sr2_id}", _f15_hsv_owner, {"status": "accepted"})
+check("F15 BD-NEW-1 matching vendor accepts the request -> 200 accepted",
+      s in (200, 201) and _f15sr_acc.get("status") == "accepted", _f15sr_acc)
+s, _f15sr_badmove = call("PATCH", f"/service-requests/{_f15sr2_id}", _f15_hsv_owner, {"status": "open"})
+check("F15 BD-NEW-1 accepted -> open is an illegal move -> 400", s == 400, _f15sr_badmove)
+s, _f15sr_v403 = call("PATCH", f"/service-requests/{_f15sr_id}", vendor, {"status": "accepted"})
+check("F15 BD-NEW-1 non-matching vendor cannot accept -> 403", s == 403, _f15sr_v403)
+s, _f15sr_conf = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "confirmed", "bookingId": "bk-f15-test"})
+check("F15 BD-NEW-1 customer confirms his request (offer chosen) -> 200, bookingId stored",
+      s in (200, 201) and _f15sr_conf.get("status") == "confirmed" and _f15sr_conf.get("bookingId") == "bk-f15-test", _f15sr_conf)
+s, _f15sr_done403 = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "done"})
+check("F15 BD-NEW-1 customer cannot mark done (owner/vendor only) -> 403", s == 403, s)
+s, _f15sr_done = call("PATCH", f"/service-requests/{_f15sr_id}", admin, {"status": "done"})
+check("F15 BD-NEW-1 owner marks the confirmed request done -> 200",
+      s in (200, 201) and _f15sr_done.get("status") == "done", _f15sr_done)
+
+# --- R-26 Product.sizes ---
+s, _f15fprods = call("GET", f"/vendors/{_f15_fash['id']}/products")
+_f15abaya = next((p for p in _f15fprods if "عباية خليجية" in p["nameAr"]), None)
+_f15dress = next((p for p in _f15fprods if "فستان سهرة" in p["nameAr"]), None)
+check("F15 R-26 seeded abaya carries real sizes 52-60 (not a hardcoded list)",
+      _f15abaya is not None and _f15abaya.get("sizes") == ["52", "54", "56", "58", "60"], _f15abaya)
+check("F15 R-26 seeded dress carries real sizes 38-46",
+      _f15dress is not None and _f15dress.get("sizes") == ["38", "40", "42", "44", "46"], _f15dress)
+s, _f15p1 = call("GET", f"/products/{p1['id']}")
+check("F15 R-26 non-sized product reads sizes null",
+      s == 200 and _f15p1.get("sizes") in (None, []), _f15p1)
+s, _f15np = call("POST", f"/vendors/{_f15_fash['id']}/products", vendor,
+                {"nameAr": "عباية اختبار مقاسات", "categoryId": _f15_fash_cat["id"], "price": 500, "stock": 3, "sizes": ["S", "M", "L"]})
+check("F15 R-26 create a product with sizes -> 201, sizes stored",
+      s in (200, 201) and _f15np.get("sizes") == ["S", "M", "L"], _f15np)
+_f15np_id = _f15np.get("id")
+s, _f15np_get = call("GET", f"/products/{_f15np_id}")
+check("F15 R-26 read the product back -> sizes round-trip",
+      s == 200 and _f15np_get.get("sizes") == ["S", "M", "L"], _f15np_get)
+s, _f15np_up = call("PATCH", f"/products/{_f15np_id}", vendor, {"sizes": "XL، XXL"})
+check("F15 R-26 update sizes from comma text -> normalised array",
+      s in (200, 201) and _f15np_up.get("sizes") == ["XL", "XXL"], _f15np_up)
+s, _f15np_clr = call("PATCH", f"/products/{_f15np_id}", vendor, {"sizes": []})
+check("F15 R-26 clear sizes with an empty list -> null",
+      s in (200, 201) and _f15np_clr.get("sizes") in (None, []), _f15np_clr)
+s, _f15np_del = call("DELETE", f"/products/{_f15np_id}", vendor)
+check("F15 R-26 fixture product deleted", s in (200, 404), _f15np_del)
+
+# --- BD-V1 viewing-booked ---
+s, _f15vh = call("PATCH", f"/vendors/{_f15_evt1['id']}/viewing-hours", _f15_hsv_owner,
+                {"fromTime": "10:00", "toTime": "18:00", "slotMinutes": 60, "days": [_f15_view_day]})
+check("F15 BD-V1 hall owner sets viewing hours for the test day",
+      s in (200, 201) and _f15vh.get("fromTime") == "10:00", _f15vh)
+_f15va_tok, _f15va_id, _ = _mk_email_user("f15viewa", "عميل معاينة أ")
+s, _f15vr = call("POST", "/viewing-requests", _f15va_tok,
+                {"vendorId": _f15_evt1["id"], "date": _f15_view_s, "startTime": "12:00"})
+check("F15 BD-V1 customer books a viewing slot 12:00 -> 201",
+      s in (200, 201) and _f15vr.get("status") == "pending", _f15vr)
+_f15vr_id = _f15vr.get("id")
+s, _f15vb = call("GET", f"/vendors/{_f15_evt1['id']}/viewing-booked?date={_f15_view_s}")
+check("F15 BD-V1 booked endpoint lists 12:00 (public, no token)",
+      s == 200 and _f15vb.get("bookedStartTimes") == ["12:00"], _f15vb)
+_f15_free_date = (_cairo_today() + datetime.timedelta(days=46)).isoformat()
+s, _f15vb_free = call("GET", f"/vendors/{_f15_evt1['id']}/viewing-booked?date={_f15_free_date}")
+check("F15 BD-V1 a free date returns an empty booked list",
+      s == 200 and _f15vb_free.get("bookedStartTimes") == [], _f15vb_free)
+s, _f15vb_404 = call("GET", "/vendors/00000000-0000-0000-0000-000000000000/viewing-booked?date=" + _f15_view_s)
+check("F15 BD-V1 unknown vendor -> 404 (not 500)", s == 404, _f15vb_404)
+s, _f15vb_leg = call("GET", f"/vendors/b-food1/viewing-booked?date={_f15_view_s}")
+check("F15 BD-V1 legacy non-UUID vendor id -> 404 (not 500)", s == 404, _f15vb_leg)
+s, _f15vb_nodate = call("GET", f"/vendors/{_f15_evt1['id']}/viewing-booked")
+check("F15 BD-V1 missing date -> 400", s == 400, s)
+s, _f15vr_cxl = call("PATCH", f"/viewing-requests/{_f15vr_id}/status", _f15va_tok, {"status": "cancelled"})
+check("F15 BD-V1 customer cancels his viewing request",
+      s in (200, 201) and _f15vr_cxl.get("status") == "cancelled", _f15vr_cxl)
+s, _f15vb_after = call("GET", f"/vendors/{_f15_evt1['id']}/viewing-booked?date={_f15_view_s}")
+check("F15 BD-V1 cancelled slot frees again (booked list empty)",
+      s == 200 and _f15vb_after.get("bookedStartTimes") == [], _f15vb_after)
+_f15vb_tok, _, _ = _mk_email_user("f15viewb", "عميل معاينة ب")
+s, _f15vr2 = call("POST", "/viewing-requests", _f15vb_tok,
+                 {"vendorId": _f15_evt1["id"], "date": _f15_view_s, "startTime": "12:00"})
+check("F15 BD-V1 freed slot books again -> 201",
+      s in (200, 201) and _f15vr2.get("status") == "pending", _f15vr2)
+if _f15vr2.get("id"):
+    s, _f15vr2_cxl = call("PATCH", f"/viewing-requests/{_f15vr2['id']}/status", _f15vb_tok, {"status": "cancelled"})
+    check("F15 BD-V1 second viewing request cancelled (fixture tidy)",
+          s in (200, 201) and _f15vr2_cxl.get("status") == "cancelled", _f15vr2_cxl)
+
+# --- B-R12 anchor-only stored delivery fee ---
+_f15g_tok, _f15g_id, _ = _mk_email_user("f15grp", "عميل مجموعة التوصيل")
+s, _f15phprods = call("GET", f"/vendors/{pharm['id']}/products")
+_f15php = (_f15phprods or [{}])[0]
+_f15grp = f"f15-{int(time.time())}"
+s, _f15leg1 = call("POST", "/orders", _f15g_tok,
+                  {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+                   "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم",
+                   "deliveryGroupId": _f15grp, "useWalletCredit": False})
+check("F15 B-R12 anchor (first) order stores the full fee 15",
+      s in (200, 201) and float(_f15leg1.get("deliveryFee") or 0) == 15
+      and float(_f15leg1.get("cashOnDeliveryFee") or 0) == 15, _f15leg1)
+_f15leg1_id = _f15leg1.get("id")
+s, _f15leg2 = call("POST", "/orders", _f15g_tok,
+                  {"vendorId": pharm["id"], "items": [{"productId": _f15php.get("id"), "quantity": 1}],
+                   "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+                   "deliveryGroupId": _f15grp, "useWalletCredit": False})
+check("F15 B-R12 second order in the NEAR group stores NO fee (anchor-only)",
+      s in (200, 201) and float(_f15leg2.get("deliveryFee") or 0) == 0
+      and float(_f15leg2.get("cashOnDeliveryFee") or 0) == 0, _f15leg2)
+_f15leg2_id = _f15leg2.get("id")
+s, _f15leg1_r = call("GET", f"/orders/{_f15leg1_id}", _f15g_tok)
+s, _f15leg2_r = call("GET", f"/orders/{_f15leg2_id}", _f15g_tok)
+_f15_fee_sum = float(_f15leg1_r.get("deliveryFee") or 0) + float(_f15leg2_r.get("deliveryFee") or 0)
+_f15_cash_sum = float(_f15leg1_r.get("cashOnDeliveryFee") or 0) + float(_f15leg2_r.get("cashOnDeliveryFee") or 0)
+check("F15 B-R12 group total counts the fee exactly once (stored 15, cash 15)",
+      _f15_fee_sum == 15 and _f15_cash_sum == 15, f"deliveryFee sum={_f15_fee_sum} cash sum={_f15_cash_sum}")
+s, _f15lc1 = pay_order(_f15leg1, vendor, _f15g_tok)
+s, _f15ls2 = call("POST", f"/orders/{_f15leg2_id}/receipt", _f15g_tok,
+                 {"method": "vodafone_cash", "receiptNumber": _r15_receipt(),
+                  "amount": float(_f15leg2.get("amountDueOnline") or 0)})
+assert s in (200, 201), f"F15 leg2 receipt -> {s} {_f15ls2}"
+s, _f15lc2 = call("POST", f"/orders/{_f15leg2_id}/confirm-receipt", admin)
+check("F15 B-R12 both legs confirm via the receipt flow",
+      _f15lc1.get("paymentStatus") == "paid" and _f15lc2.get("paymentStatus") == "paid", (_f15lc1, _f15lc2))
+s, _f15leg1_c = call("GET", f"/orders/{_f15leg1_id}", _f15g_tok)
+s, _f15leg2_c = call("GET", f"/orders/{_f15leg2_id}", _f15g_tok)
+check("F15 B-R12 after confirm the joiner still stores 0 (fee stays anchor-only)",
+      float(_f15leg1_c.get("deliveryFee") or 0) == 15 and float(_f15leg2_c.get("deliveryFee") or 0) == 0
+      and float(_f15leg2_c.get("cashOnDeliveryFee") or 0) == 0, (_f15leg1_c, _f15leg2_c))
+# --- anchor cancelled before any job: the fee moves to the next member ---
+_f15grp2 = f"f15b-{int(time.time())}"
+s, _f15b1 = call("POST", "/orders", _f15g_tok,
+                {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+                 "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم",
+                 "deliveryGroupId": _f15grp2, "useWalletCredit": False})
+s, _f15b2 = call("POST", "/orders", _f15g_tok,
+                {"vendorId": pharm["id"], "items": [{"productId": _f15php.get("id"), "quantity": 1}],
+                 "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+                 "deliveryGroupId": _f15grp2, "useWalletCredit": False})
+_f15b1_id, _f15b2_id = _f15b1.get("id"), _f15b2.get("id")
+s, _f15b_cx = call("POST", f"/orders/{_f15b1_id}/cancel", _f15g_tok, {"reason": "F15 anchor cancel"})
+check("F15 B-R12 anchor cancelled while awaiting -> 200",
+      s in (200, 201) and _f15b_cx.get("status") == "cancelled", _f15b_cx)
+s, _f15b2_r = call("GET", f"/orders/{_f15b2_id}", _f15g_tok)
+check("F15 B-R12 fee moves to the next member when the anchor leaves (15, not 0)",
+      float(_f15b2_r.get("deliveryFee") or 0) == 15 and float(_f15b2_r.get("cashOnDeliveryFee") or 0) == 15, _f15b2_r)
+s, _f15b2_cx = call("POST", f"/orders/{_f15b2_id}/cancel", _f15g_tok, {"reason": "F15 tidy"})
+check("F15 B-R12 second group order cancelled (fixture tidy)", s in (200, 201), _f15b2_cx)
+
+# --- PATCH-status bypass: confirmed-without-paid is refused ---
+_f15p_tok, _f15p_id, _ = _mk_email_user("f15patch", "عميل فحص التأكيد")
+s, _f15po = call("POST", "/orders", _f15p_tok,
+                {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+                 "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+                 "useWalletCredit": False})
+check("F15 PATCH-bypass unpaid order starts awaiting_payment_confirmation",
+      s in (200, 201) and _f15po.get("status") == "awaiting_payment_confirmation", _f15po)
+_f15po_id = _f15po.get("id")
+s, _f15pb1 = call("PATCH", f"/orders/{_f15po_id}/status", vendor, {"status": "confirmed"})
+check("F15 PATCH-bypass vendor PATCH to confirmed on an UNPAID order -> 400", s == 400, _f15pb1)
+s, _f15pb2 = call("PATCH", f"/orders/{_f15po_id}/status", vendor, {"status": "confirmed", "force": True})
+check("F15 PATCH-bypass vendor force flag is ignored -> still 400", s == 400, _f15pb2)
+s, _f15po_r = call("GET", f"/orders/{_f15po_id}", _f15p_tok)
+check("F15 PATCH-bypass the order stays unconfirmed after the refused flips",
+      _f15po_r.get("status") == "awaiting_payment_confirmation"
+      and _f15po_r.get("paymentStatus") == "awaiting_payment_confirmation", _f15po_r)
+s, _f15pb3 = call("PATCH", f"/orders/{_f15po_id}/status", admin, {"status": "confirmed", "force": True})
+check("F15 PATCH-bypass OWNER force confirms (explicit override, audit-logged) -> 200",
+      s in (200, 201) and _f15pb3.get("status") == "confirmed"
+      and _f15pb3.get("paymentStatus") == "awaiting_payment_confirmation", _f15pb3)
+s, _f15po_cx = call("POST", f"/orders/{_f15po_id}/cancel", _f15p_tok, {"reason": "F15 tidy"})
+check("F15 PATCH-bypass force-confirmed order cancels cleanly (fixture tidy)", s in (200, 201), _f15po_cx)
+# --- paid order transitions still work end to end ---
+s, _f15pp = call("POST", "/orders", _f15p_tok,
+                {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+                 "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+                 "useWalletCredit": False})
+_f15pp_id = _f15pp.get("id")
+s, _f15pp_pay = pay_order(_f15pp, vendor, _f15p_tok)
+check("F15 PATCH-bypass paid order confirms via the receipt flow",
+      s in (200, 201) and _f15pp_pay.get("status") == "confirmed" and _f15pp_pay.get("paymentStatus") == "paid", _f15pp_pay)
+s, _f15pp_prep = call("PATCH", f"/orders/{_f15pp_id}/status", vendor, {"status": "preparing"})
+check("F15 PATCH-bypass paid order -> preparing still works",
+      s in (200, 201) and _f15pp_prep.get("status") == "preparing", _f15pp_prep)
+s, _f15pp_wc = call("PATCH", f"/orders/{_f15pp_id}/status", vendor, {"status": "with_courier"})
+check("F15 PATCH-bypass paid order -> with_courier still works",
+      s in (200, 201) and _f15pp_wc.get("status") == "with_courier", _f15pp_wc)
+s, _f15pp_del = call("PATCH", f"/orders/{_f15pp_id}/status", vendor, {"status": "delivered"})
+check("F15 PATCH-bypass paid order -> delivered still works",
+      s in (200, 201) and _f15pp_del.get("status") == "delivered", _f15pp_del)
+# --- COD orders keep their no-receipt confirm path ---
+s, _f15cod = call("POST", "/orders", _f15p_tok,
+                 {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+                  "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم",
+                  "useWalletCredit": False})
+_f15cod_id = _f15cod.get("id")
+check("F15 PATCH-bypass COD order starts pending_cod",
+      s in (200, 201) and _f15cod.get("paymentStatus") == "pending_cod", _f15cod)
+s, _f15cod_conf = call("PATCH", f"/orders/{_f15cod_id}/status", vendor, {"status": "confirmed"})
+check("F15 PATCH-bypass COD confirm still works (no receipt step for cash on delivery)",
+      s in (200, 201) and _f15cod_conf.get("status") == "confirmed"
+      and _f15cod_conf.get("paymentStatus") == "pending_cod", _f15cod_conf)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

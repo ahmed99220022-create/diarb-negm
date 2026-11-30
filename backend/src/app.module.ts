@@ -11,6 +11,7 @@ import { PeopleModule } from './people/people.module';
 import { AdminModule } from './admin/admin.module';
 import { OpsModule } from './ops/ops.module';
 import { JobsModule } from './jobs/jobs.module';
+import { ServiceRequestsModule } from './service-requests/service-requests.module';
 
 @Controller()
 export class HealthController {
@@ -90,6 +91,7 @@ export class HealthController {
     AdminModule,
     OpsModule,
     JobsModule,
+    ServiceRequestsModule,
   ],
   controllers: [HealthController],
 })

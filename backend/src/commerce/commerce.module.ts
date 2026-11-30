@@ -788,7 +788,12 @@ export class CommerceService {
           if (allMerchantsNear(points)) {
             d.groupOrderIds = [...new Set([...groupIds, o.id])];
             await this.deliveries.save(d);
+            // Fix round 15 follow-up (B-R12): the joiner stores no fee
+            // at all in a NEAR group — the anchor carries the group's
+            // single fee (cashOnDeliveryFee was already zeroed here;
+            // deliveryFee now too, so the two fields never disagree).
             o.cashOnDeliveryFee = 0;
+            o.deliveryFee = 0;
             await this.orders.save(o);
             return d;
           }
@@ -823,7 +828,11 @@ export class CommerceService {
     if (leaving && Number(leaving.cashOnDeliveryFee ?? 0) > 0) {
       const next = await this.orders.findOne({ where: { id: members[0] } });
       if (next) {
+        // Fix round 15 follow-up (B-R12): the fee moves whole — the
+        // stored deliveryFee moves with the cash fee, so the next
+        // member becomes the anchor in both fields.
         next.cashOnDeliveryFee = Number(d.fee);
+        next.deliveryFee = Number(d.fee);
         await this.orders.save(next);
       }
     }
@@ -1035,8 +1044,16 @@ export class CommerceService {
       : await this.deliveryFeeFor(dto.place ?? address?.area);
     // Fix round 14 (note 27): a LATER order joining a group that is
     // already FAR pays its own merchant-area leg fee from creation (the
-    // quote the customer saw). A NEAR group keeps the customer-area fee
-    // (it drops to 0 at confirm when it joins the one shared job).
+    // quote the customer saw).
+    // Fix round 15 follow-up (B-R12): a LATER order joining a NEAR
+    // group stores NO fee at all — the ANCHOR (first) order is the
+    // only one carrying the group's single stored fee (deliveryFee +
+    // cashOnDeliveryFee both 0 here). Before this fix every grouped
+    // order stored the full 15, so stored fees (15+15) never matched
+    // the displayed single-trip fee. A group that turns out FAR at
+    // confirm is repriced leg-by-leg by repriceGroupLegs, so a 0 here
+    // is corrected then; a cancelled anchor's fee moves to the next
+    // member in doCancelOrder.
     let groupLegFee: number | null = null;
     if (dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup') {
       const sibs = await this.orders.find({
@@ -1052,6 +1069,8 @@ export class CommerceService {
           groupLegFee = (await this.deliveryFeeForPlace(
             vendor.area ?? vendor.city ?? dto.place ?? address?.area,
           )).fee;
+        } else {
+          groupLegFee = 0;
         }
       }
     }
@@ -1297,12 +1316,40 @@ export class CommerceService {
     return this.presentOrder(fresh ?? o);
   }
 
-  async setOrderStatus(orderId: string, user: AuthedUser, status: string) {
+  async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean } = {}) {
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can update this order');
+    }
+    if (!status || typeof status !== 'string') {
+      throw new BadRequestException('status is required');
+    }
+    // Fix round 15 follow-up (PATCH-status bypass) — PATCHing an order
+    // to 'confirmed' used to skip the R-30 receipt gate entirely: no
+    // paymentStatus change, no delivery task. A direct-payment order
+    // (online transfer) that is not paid yet can only be confirmed
+    // through the receipt flow (customer submits the receipt, then the
+    // vendor confirms it via confirm-receipt / confirm-payment).
+    // COD orders (paymentStatus 'pending_cod') have no receipt step,
+    // so confirming them here stays legal, as does confirming an
+    // already-paid order. The OWNER may still force it with an
+    // explicit {force: true} — audit-logged — because the owner can
+    // delete or modify anything from his panel; a vendor's force flag
+    // is ignored (the DB role is checked, not the JWT claim).
+    if (status === 'confirmed'
+      && ['awaiting_payment_confirmation', 'receipt_submitted'].includes(o.paymentStatus)) {
+      const dbUser = await this.users.findOne({ where: { id: user.id } });
+      if (!opts.force || !dbUser || dbUser.role !== 'admin') {
+        throw new BadRequestException(
+          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا (an unpaid order cannot be confirmed without a receipt)',
+        );
+      }
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'order.confirmed_forced', resourceType: 'order',
+        resourceId: o.id, details: { orderNumber: o.orderNumber, paymentStatus: o.paymentStatus },
+      }));
     }
     o.status = status as Order['status'];
     await this.orders.save(o);
@@ -1400,6 +1447,25 @@ export class CommerceService {
     const d = await this.findDeliveryForOrder(o);
     if (d && ['pending', 'accepted', 'picked_up', 'on_way'].includes(d.status)) {
       await this.detachFromGroupDelivery(d, o.id);
+    }
+    // Fix round 15 follow-up (B-R12) — the anchor carries the group's
+    // single stored fee. If the anchor is cancelled BEFORE any
+    // delivery job exists (both orders still awaiting), no job exists
+    // to move the fee, so it moves here to the earliest remaining
+    // member — otherwise the group would keep a 0 fee forever. When a
+    // job existed, detachFromGroupDelivery already moved the fee and
+    // the guard below (a sibling already carries a fee) skips this.
+    if (Number(o.deliveryFee ?? 0) > 0 && o.deliveryGroupId) {
+      const siblings = (await this.orders.find({
+        where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
+      })).filter((s) => s.id !== o.id && s.status !== 'cancelled')
+        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      if (siblings.length && !siblings.some((s) => Number(s.deliveryFee ?? 0) > 0)) {
+        const next = siblings[0];
+        next.deliveryFee = Number(o.deliveryFee);
+        next.cashOnDeliveryFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee);
+        await this.orders.save(next);
+      }
     }
     await this.orders.manager.save(OrderStatusHistory, {
       orderId: o.id, status: 'cancelled', changedBy: user.id,
@@ -2964,6 +3030,35 @@ export class CommerceService {
     return this.viewingHours.save(row);
   }
 
+  /** Fix round 15 follow-up (BD-V1) — public booked viewing slots:
+   *  the startTimes other customers already booked for this vendor
+   *  on this Cairo date, so the frontend can mark them «محجوزة».
+   *  A slot is booked iff a viewing request exists for the same
+   *  vendor + date + startTime with status pending or confirmed;
+   *  cancelled / rejected rows free the slot (the same rule the
+   *  409 guard in createViewingRequest enforces). Unknown vendor —
+   *  or a non-UUID id such as a legacy `b-…` key — is a 404, never
+   *  a 500 (same family as the R-38 viewing 500). */
+  async getViewingBooked(vendorId: string, date?: string) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
+      throw new BadRequestException('date is required as YYYY-MM-DD');
+    }
+    const rows = await this.viewingRequests.find({
+      where: [
+        { vendorId, date, status: 'pending' },
+        { vendorId, date, status: 'confirmed' },
+      ],
+      order: { startTime: 'ASC' },
+    });
+    return {
+      vendorId, vendorName: v.nameAr, date,
+      bookedStartTimes: rows.map((r) => r.startTime),
+    };
+  }
+
   // ---------------- VIEWING REQUESTS (fix round 14, B4 — notes 25 + 26) ----------------
   private presentViewingRequest(vr: ViewingRequest, vendorName?: string | null, resourceName?: string | null) {
     return {
@@ -4132,8 +4227,11 @@ export class OrdersController {
     return this.svc.refundOrder(id, u, b?.amount, b?.reason, b?.idempotencyKey);
   }
   @RequirePermissions('orders.update_status')
-  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('status') status: string) {
-    return this.svc.setOrderStatus(id, u, status);
+  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status?: string; force?: boolean }) {
+    // Fix round 15 follow-up (PATCH-status bypass) — the owner-only
+    // {force: true} override rides in the same body; the service
+    // enforces it (a vendor's force flag is ignored).
+    return this.svc.setOrderStatus(id, u, b?.status ?? '', { force: b?.force === true });
   }
   /** F6 — owner-only hard delete (403 for everyone else, incl. vendors
    *  and staff). The service also checks the DB role = admin. */
@@ -4204,6 +4302,17 @@ export class ViewingHoursController {
     @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: ViewingHoursDto) {
     return this.svc.setViewingHours(u, vendorId, dto);
+  }
+}
+
+/** Fix round 15 follow-up (BD-V1): public booked viewing slots.
+ *  Read is public (the customer needs the booked set before
+ *  requesting a viewing); there is no write here. */
+@Controller('vendors/:vendorId/viewing-booked')
+export class ViewingBookedController {
+  constructor(private svc: CommerceService) {}
+  @Get() get(@Param('vendorId') vendorId: string, @Query('date') date?: string) {
+    return this.svc.getViewingBooked(vendorId, date);
   }
 }
 
@@ -4428,7 +4537,7 @@ export class WalletController {
     PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest,
   ])],
   providers: [CommerceService],
-  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, WalletController],
+  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, WalletController],
   exports: [CommerceService],
 })
 export class CommerceModule {}

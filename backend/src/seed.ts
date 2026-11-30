@@ -341,7 +341,7 @@ export async function seed(ds: DataSource) {
     p17: U + 'photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
     p18: U + 'photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=640&q=70',
   };
-  const PROD_SEED: [string, string, string, number, number | null, string, number][] = [
+  const PROD_SEED: [string, string, string, number, number | null, string, number, string[]?][] = [
     ['p1', 'b-food1', 'مشويات مشكلة (1 كجم)', 250, 300, 'كباب وكفتة وريش على الفحم مع أرز بسمتي وسلطات.', 12],
     ['p2', 'b-food1', 'كبسة فراخ', 120, null, 'فرخة كاملة على أرز كبسة بالمكسرات.', 20],
     ['p3', 'b-food1', 'طاجن لحمة بالبصل', 180, null, 'لحم بلدي مطهو ببطء في طاجن فخاري.', 8],
@@ -352,8 +352,12 @@ export async function seed(ds: DataSource) {
     ['p8', 'b-gro1', 'أرز مصري 5 كجم', 185, null, 'أرز أبيض فاخر حبة قصيرة.', 22],
     ['p9', 'b-gro1', 'سكر أبيض 1 كجم', 32, null, 'سكر ناعم معبأ.', 60],
     ['p10', 'b-gro2', 'طماطم بلدي (1 كجم)', 18, null, 'طماطم طازجة من مزارع ديرب.', 50],
-    ['p11', 'b-fash1', 'فستان سهرة', 850, 1100, 'فستان سهرة بقصّة عصرية، مقاسات 38–46.', 5],
-    ['p12', 'b-fash1', 'عباية خليجية', 620, null, 'عباية سوداء بتطريز ذهبي هادئ.', 7],
+    // Fix round 15 follow-up (R-26) — real sizes on the fashion
+    // vendor's sized goods (the dress already carried its range in
+    // its description; the abaya had none anywhere): dress 38–46,
+    // abaya 52–60. Other products carry no sizes (null).
+    ['p11', 'b-fash1', 'فستان سهرة', 850, 1100, 'فستان سهرة بقصّة عصرية، مقاسات 38–46.', 5, ['38', '40', '42', '44', '46']],
+    ['p12', 'b-fash1', 'عباية خليجية', 620, null, 'عباية سوداء بتطريز ذهبي هادئ.', 7, ['52', '54', '56', '58', '60']],
     ['p13', 'b-mob1', 'سماعات بلوتوث لاسلكية', 450, 550, 'عزل ضوضاء وبطارية 30 ساعة.', 14],
     ['p19', 'b-mob2', 'سماعات بلوتوث لاسلكية', 420, 520, 'عزل ضوضاء وبطارية 30 ساعة.', 9],
     ['p21', 'b-mob1', 'هاتف سمارت X5 — 128 جيجا', 8500, null, 'شاشة 6.5 بوصة، رام 8 جيجا، ضمان سنة.', 6],
@@ -365,12 +369,12 @@ export async function seed(ds: DataSource) {
     ['p17', 'b-sports1', 'حجز ملعب خماسي — ساعة', 150, null, 'حجز ساعة في الفترة النهارية.', 10],
     ['p18', 'b-sports1', 'حجز ملعب خماسي — ساعة ليلية', 200, null, 'حجز ساعة مع إضاءة ليلية كاملة.', 10],
   ];
-  for (const [pid, bizId, nameAr, price, oldPrice, description, stock] of PROD_SEED) {
+  for (const [pid, bizId, nameAr, price, oldPrice, description, stock, sizes] of PROD_SEED) {
     const v = bizId === 'b-sports1' ? field : vendorByBiz.get(bizId)!;
     await products.save(products.create({
       vendorId: v.id, categoryId: v.categoryId, nameAr, description,
       price, oldPrice: oldPrice ?? null, unit: 'piece', stock,
-      imageUrl: PROD_IMG[pid],
+      imageUrl: PROD_IMG[pid], sizes: sizes ?? null,
     }));
   }
 

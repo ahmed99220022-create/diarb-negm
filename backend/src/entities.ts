@@ -251,6 +251,12 @@ export class Product {
   @Column({ default: 'piece' }) unit!: string;
   @Column({ default: 0 }) stock!: number;
   @Column({ default: true }) isAvailable!: boolean;
+  /** Fix round 15 follow-up (R-26) — clothing sizes from real data,
+   *  not a hardcoded list: e.g. ['S','M','L','XL'] or abaya sizes
+   *  ['52','54','56','58','60']. Settable on product create/update
+   *  (owner/vendor) and returned on every product read. Null = the
+   *  product has no sizes (not a sized good). */
+  @Column({ type: 'jsonb', nullable: true }) sizes?: string[] | null;
   /** Fix round 10 follow-up (2026-11-29) — product vs service flag for
    *  the cars maintenance dropdown (and any service picker): 'service'
    *  for a priced service (car maintenance, courses, home services),
@@ -1267,6 +1273,60 @@ export class ViewingRequest {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** A home-service request (fix round 15 follow-up, BD-NEW-1 — R-20).
+ *  Before this, the request lived only in the customer's localStorage
+ *  (`submitSvcRequest`): it vanished on reload and never reached the
+ *  owner or any vendor. The request is the PRE-OFFER step — the
+ *  customer asks for a service type (one of SVC_TYPES, the frontend's
+ *  «نوع الخدمة» list), vendors offering that type reply with offers,
+ *  and choosing one creates the booking (POST /bookings) and flips
+ *  this row to 'confirmed'. `date` is a Cairo calendar day (type
+ *  'date', like Booking/ViewingRequest); instants are timestamptz. */
+export const SERVICE_REQUEST_TYPES: string[] = [
+  'سباكة', 'كهرباء', 'نجارة', 'دهانات', 'تكييف',
+  'صيانة أجهزة', 'تنظيف', 'مكافحة حشرات', 'نقل أثاث', 'حدائق',
+];
+export type ServiceRequestStatus =
+  | 'open' | 'accepted' | 'assigned' | 'confirmed' | 'done' | 'cancelled';
+/** Legal status moves. The customer may cancel his own open request
+ *  and confirm it (offer chosen, bookingId attached); a matching
+ *  vendor may accept/assign it; the owner may move it anywhere
+ *  legal — 'open' is never re-entered once left. */
+export const SERVICE_REQUEST_TRANSITIONS: Record<ServiceRequestStatus, ServiceRequestStatus[]> = {
+  open: ['accepted', 'assigned', 'confirmed', 'cancelled'],
+  accepted: ['assigned', 'confirmed', 'done', 'cancelled'],
+  assigned: ['confirmed', 'done', 'cancelled'],
+  confirmed: ['done', 'cancelled'],
+  done: [],
+  cancelled: [],
+};
+
+@Entity('service_requests')
+@Index(['requestNumber'], { unique: true })
+@Index(['userId'])
+@Index(['type'])
+@Index(['status'])
+export class ServiceRequest {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Public number shown in the UI ('SR-…'), the identity the
+   *  frontend's local mirror keys on. */
+  @Column() requestNumber!: string;
+  @Column() userId!: string;
+  /** One of SERVICE_REQUEST_TYPES (the frontend's SVC_TYPES list). */
+  @Column() type!: string;
+  @Column() area!: string;
+  /** Cairo calendar day the service is wanted (YYYY-MM-DD). */
+  @Column({ type: 'date' }) date!: string;
+  /** Preferred hour of day (0–23), the frontend's `timeHour`. */
+  @Column({ type: 'int' }) timeHour!: number;
+  @Column({ nullable: true }) description?: string;
+  @Column({ type: 'varchar', default: 'open' }) status!: ServiceRequestStatus;
+  /** Booking created when an offer was chosen (may be null until then). */
+  @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** One wallet movement. Signed amounts; the per-business balance is
  *  the SUM of rows for (userId, vendorId). balanceAfter is the running
  *  per-business balance after this row (audit convenience — the sum
@@ -1309,5 +1369,5 @@ export const ALL_ENTITIES = [
   Job, JobApplication, SeekerProfile,
   PaymentReceipt,
   RefundRequest, WalletLedgerEntry,
-  HallPricing, ViewingHours, ViewingRequest,
+  HallPricing, ViewingHours, ViewingRequest, ServiceRequest,
 ];
