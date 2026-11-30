@@ -1059,7 +1059,8 @@ check("F17 available-couriers rows carry company + affiliationLabel", s == 200 a
 s, b = call("DELETE", f"/couriers/{aff2['id']}", admin)
 check("F17 ordering-test courier cleaned up", s == 200 and b.get("deleted") is True, b)
 
-# ================= FIX ROUND 4 (G1/G7/G2/G10/F17) ==========import subprocess
+# ================= FIX ROUND 4 (G1/G7/G2/G10/F17) =================
+import subprocess
 def psql(q):
     env = {"PGPASSWORD": "diarbnegm_dev", "PATH": "/usr/bin:/bin:/usr/local/bin"}
     r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", "diarbnegm",
@@ -3691,6 +3692,173 @@ check("R15 R-30 corrected booking receipt resubmitted", s in (200, 201) and _r15
 s, _r15_bcf3 = call("POST", f"/bookings/{_r15_bk2id}/confirm-receipt", _r15_fowner)
 check("R15 R-30 corrected booking receipt confirms -> confirmed + paid",
       s in (200, 201) and _r15_bcf3.get("status") == "confirmed" and _r15_bcf3.get("paymentStatus") == "paid", _r15_bcf3)
+# ===== ROUND 15 — HALLS (R-24 + R-38 + B-01/B-03) =====
+# R-24: a hall WITHOUT an owner-set pricing matrix must be QUOTED and
+# CHARGED the same price — resource day/night rates + default 20%
+# Thursday premium — in every season. The R14 seed hall already has a
+# matrix (set by the R14 section above), so this uses a FRESH hall
+# resource created here (day 10000 / night 12000, deposit 3000).
+_r15_spring_thu = _next_wd(datetime.date(_cairo_today().year + 1, 3, 1), 3)  # spring Thursday
+_r15_cust_tok, _r15_cust_uid, _r15_cust_mail = _mk_email_user("r15cust", "عميل اختبار R15")
+_r15_hall = None
+s, _r15_res = call("POST", f"/resources/vendor/{_hall_vendor['id']}", hsv_owner,
+                   {"categoryId": _hall_vendor["categoryId"], "type": "hall",
+                    "nameAr": "قاعة اختبار R15 — بلا مصفوفة", "pricePerUnit": 10000,
+                    "nightPricePerUnit": 12000, "nightFromHour": 18, "depositAmount": 3000,
+                    "depositRefundPolicy": "عربون 3000 من إجمالي الحجز.",
+                    "workingHours": {"from": "08:00", "to": "23:00", "slotMinutes": 60}})
+check("R15 fresh no-matrix hall resource created (day 10000 / night 12000, deposit 3000)",
+      s in (200, 201) and _r15_res.get("id"), _r15_res)
+if s in (200, 201) and _r15_res.get("id"):
+    _r15_hall = _r15_res
+    _r15_hid = _r15_hall["id"]
+    s, _r15_hp = call("GET", f"/resources/{_r15_hid}/hall-pricing")
+    check("R15 no-matrix hall pricing readable: uncustomized, premium 20",
+          s == 200 and _r15_hp.get("customized") is False and float(_r15_hp.get("thursdayPremiumPercent")) == 20, _r15_hp)
+    # quote == booking in all four seasons (winter Thu night, spring Thu
+    # day, summer Wed day, autumn Wed night) + availability agrees.
+    _r15_cases = [
+        ("winter Thursday night", _R14_WINTER_THU, "night", "19:00", 14400),
+        ("spring Thursday day", _r15_spring_thu, "day", "12:00", 12000),
+        ("summer Wednesday day", _R14_SUMMER_WED, "day", "12:00", 10000),
+        ("autumn Wednesday night", _R14_AUTUMN_WED, "night", "19:00", 12000),
+    ]
+    for _r15_label, _r15_date, _r15_tod, _r15_start, _r15_expected in _r15_cases:
+        s, _r15_q = call("GET", f"/resources/{_r15_hid}/hall-price?date={_r15_date.isoformat()}&timeOfDay={_r15_tod}")
+        check(f"R15 no-matrix hall quote {_r15_label} = {_r15_expected} (deposit 3000)",
+              s == 200 and float(_r15_q.get("price")) == _r15_expected and float(_r15_q.get("depositAmount")) == 3000, _r15_q)
+        s, _r15_bk = call("POST", "/bookings", _r15_cust_tok,
+                          {"resourceId": _r15_hid, "date": _r15_date.isoformat(), "startTime": _r15_start,
+                           "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+        check(f"R15 no-matrix hall booking {_r15_label} charges the quoted price {_r15_expected}",
+              s in (200, 201) and float(_r15_bk.get("totalPrice")) == _r15_expected, _r15_bk)
+        if s in (200, 201) and _r15_bk.get("id"):
+            s, _r15_del = call("DELETE", f"/bookings/{_r15_bk['id']}", admin)
+            check(f"R15 no-matrix hall test booking cleaned up ({_r15_label})", s in (200, 404), _r15_del)
+    s, _r15_av = call("GET", f"/resources/{_r15_hid}/availability?date={_R14_WINTER_THU.isoformat()}")
+    check("R15 no-matrix hall availability priceByHour Thursday: 19h=14400 night, 12h=12000 day",
+          s == 200 and float(_r15_av.get("priceByHour", {}).get("19")) == 14400 and float(_r15_av.get("priceByHour", {}).get("12")) == 12000, _r15_av.get("priceByHour"))
+
+# R-38: legacy/unknown ids 404 (never 500); the two missing endpoints ship.
+s, _r15_vr500 = call("GET", "/viewing-requests/vendor/b-food1", customer)
+check("R38 GET /viewing-requests/vendor/b-food1 -> 404 (not 500)", s == 404, _r15_vr500)
+s, _r15_vr404 = call("GET", "/viewing-requests/vendor/00000000-0000-0000-0000-000000000000", customer)
+check("R38 GET /viewing-requests/vendor/<unknown uuid> -> 404", s == 404, _r15_vr404)
+s, _r15_loc0 = call("GET", "/couriers/me/location", _r15_cust_tok)
+check("R38 GET /couriers/me/location for a non-courier -> 200 documented empty state",
+      s == 200 and _r15_loc0.get("hasLocation") is False and _r15_loc0.get("lat") is None, _r15_loc0)
+s, _r15_loc1 = call("GET", "/couriers/me/location", courier)
+check("R38 GET /couriers/me/location for the seed courier -> 200 (hasLocation flag)",
+      s == 200 and "hasLocation" in _r15_loc1, _r15_loc1)
+s, _r15_loc2 = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4575})
+check("R38 courier posts his live location -> 200", s in (200, 201), _r15_loc2)
+s, _r15_loc3 = call("GET", "/couriers/me/location", courier)
+check("R38 GET /couriers/me/location returns the posted position",
+      s == 200 and _r15_loc3.get("hasLocation") is True and abs(float(_r15_loc3.get("lat"))) - 30.7515 < 0.001 and abs(float(_r15_loc3.get("lng"))) - 31.4575 < 0.001, _r15_loc3)
+s, _r15_calc = call("POST", "/delivery-fees/calculate", customer, {"vendorIds": [rest["id"]], "place": "ديرب نجم"})
+check("R38 POST /delivery-fees/calculate -> 200 single-trip quote + fee table",
+      s in (200, 201) and _r15_calc.get("singleTrip") is True and float(_r15_calc.get("totalFee")) == 15
+      and _r15_calc.get("legs") and _r15_calc["legs"][0].get("reason") == "single-trip"
+      and isinstance(_r15_calc.get("fees"), list) and len(_r15_calc["fees"]) >= 5, _r15_calc)
+s, _r15_calc404 = call("POST", "/delivery-fees/calculate", customer, {"vendorIds": ["b-food1"], "place": "ديرب نجم"})
+check("R38 POST /delivery-fees/calculate with a legacy vendor id -> 404 (not 500)", s == 404, _r15_calc404)
+s, _r15_q404b = call("POST", "/delivery-fees/quote", customer, {"vendorIds": ["b-food1"], "place": "ديرب نجم"})
+check("R38 POST /delivery-fees/quote with a legacy vendor id -> 404 (not 500)", s == 404, _r15_q404b)
+
+# B-03: order/payment/booking/delivery/ad notifications name the person
+# (body AND data). One named customer drives order + payment + booking;
+# the vendor + courier + admin bells are read after each step.
+s, _r15_addr = call("POST", "/addresses", _r15_cust_tok, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 1", "phone": "01000000003", "isDefault": True})
+check("R15 named customer address created", s in (200, 201) and _r15_addr.get("id"), _r15_addr)
+s, _r15_order = call("POST", "/orders", _r15_cust_tok, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+    "addressId": _r15_addr["id"], "deliveryType": "delivery",
+    "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+})
+check("R15 named customer order created", s in (200, 201) and _r15_order.get("id"), _r15_order)
+_r15_oid = _r15_order.get("id")
+if _r15_oid:
+    s, _r15_vnotes = call("GET", "/notifications", vendor)
+    _r15_on = next((n for n in _r15_vnotes if n.get("type") == "order" and (n.get("data") or {}).get("orderId") == _r15_oid), None)
+    check("B03 order notification names the customer (body + data) and the merchant",
+          _r15_on is not None and (_r15_on.get("data") or {}).get("customerName") == "عميل اختبار R15"
+          and "عميل اختبار R15" in (_r15_on.get("bodyAr") or "")
+          and (_r15_on.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_on)
+    s, _r15_conf = call("POST", f"/orders/{_r15_oid}/confirm-payment", vendor)
+    check("R15 vendor confirms the named order payment", s in (200, 201) and _r15_conf.get("status") == "confirmed", _r15_conf)
+    s, _r15_cnotes = call("GET", "/notifications", _r15_cust_tok)
+    _r15_pn = next((n for n in _r15_cnotes if n.get("type") == "payment" and (n.get("data") or {}).get("orderId") == _r15_oid), None)
+    check("B03 payment notification names the merchant (body + data)",
+          _r15_pn is not None and (_r15_pn.get("data") or {}).get("merchantName") == rest["nameAr"]
+          and rest["nameAr"] in (_r15_pn.get("bodyAr") or ""), _r15_pn)
+    # delivery: assign a FRESH courier to the pooled job, then his bell
+    s, _r15_pool = call("GET", "/deliveries/pool", courier)
+    _r15_job = next((d for d in _r15_pool if d.get("orderId") == _r15_oid), None)
+    check("R15 confirmed order has a pooled delivery job", _r15_job is not None, f"pool={len(_r15_pool)}")
+    if _r15_job:
+        _r15_cour_tok, _r15_cour_uid, _ = _mk_email_user("r15cour", "مندوب اختبار R15")
+        s, _r15_creg = call("POST", "/couriers/register", _r15_cour_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+        check("R15 fresh courier registered", s in (200, 201) and _r15_creg.get("id"), _r15_creg)
+        _r15_cid = _r15_creg.get("id")
+        if _r15_cid:
+            s, _r15_cappr = call("PATCH", f"/couriers/{_r15_cid}/approve", admin)
+            check("R15 fresh courier approved", s in (200, 201) and _r15_cappr.get("status") == "approved", _r15_cappr)
+            s, _r15_asg = call("POST", f"/deliveries/{_r15_job['id']}/assign", vendor, {"courierId": _r15_cid})
+            check("R15 vendor assigns the courier to the job", s in (200, 201), _r15_asg)
+            s, _r15_conotes = call("GET", "/notifications", _r15_cour_tok)
+            _r15_dn = next((n for n in _r15_conotes if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r15_job["id"]), None)
+            check("B03 delivery notification names the customer and the merchant (body + data)",
+                  _r15_dn is not None and (_r15_dn.get("data") or {}).get("customerName") == "عميل اختبار R15"
+                  and "عميل اختبار R15" in (_r15_dn.get("bodyAr") or "")
+                  and (_r15_dn.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_dn)
+            s, _r15_acc = call("POST", f"/deliveries/{_r15_job['id']}/accept", _r15_cour_tok)
+            check("R15 courier accepts the job (busy for the ops-center check)", s in (200, 201), _r15_acc)
+# booking: named customer books the no-matrix hall, hall owner confirms.
+if _r15_hall:
+    s, _r15_hbk = call("POST", "/bookings", _r15_cust_tok,
+                       {"resourceId": _r15_hall["id"], "date": _R14_WINTER_WED.isoformat(), "startTime": "12:00",
+                        "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R15 named customer books the hall (winter Wednesday day 10000)",
+          s in (200, 201) and float(_r15_hbk.get("totalPrice")) == 10000, _r15_hbk)
+    _r15_bkid = _r15_hbk.get("id")
+    if _r15_bkid:
+        s, _r15_bconf = call("POST", f"/bookings/{_r15_bkid}/confirm-payment", hsv_owner)
+        check("R15 hall owner confirms the booking", s in (200, 201) and _r15_bconf.get("status") == "confirmed", _r15_bconf)
+        s, _r15_cnotes2 = call("GET", "/notifications", _r15_cust_tok)
+        _r15_bn = next((n for n in _r15_cnotes2 if n.get("type") == "booking" and (n.get("data") or {}).get("bookingId") == _r15_bkid), None)
+        check("B03 booking notification names the merchant (body + data)",
+              _r15_bn is not None and (_r15_bn.get("data") or {}).get("merchantName") == _hall_vendor["nameAr"]
+              and _hall_vendor["nameAr"] in (_r15_bn.get("bodyAr") or ""), _r15_bn)
+# ad: seed vendor creates an ad; the owner's bell must name submitter + business.
+s, _r15_me_v = call("GET", "/auth/me", vendor)
+_r15_vname = _r15_me_v.get("fullName")
+s, _r15_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R15", "price": 500, "adType": "بيع", "area": "بهنيا"})
+check("R15 vendor ad created", s in (200, 201) and _r15_ad.get("id"), _r15_ad)
+if _r15_ad.get("id"):
+    s, _r15_anotes = call("GET", "/notifications", admin)
+    _r15_an = next((n for n in _r15_anotes if n.get("type") == "ad" and (n.get("data") or {}).get("adId") == _r15_ad["id"]), None)
+    check("B03 ad notification names the submitter and the merchant (body + data)",
+          _r15_an is not None and (_r15_an.get("data") or {}).get("customerName") == _r15_vname
+          and _r15_vname in (_r15_an.get("bodyAr") or "")
+          and (_r15_an.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_an)
+
+# B-01: ops center rows carry names. A ticket from the named customer
+# exercises openIssues; the accepted delivery exercises busyCouriers.
+s, _r15_tk = call("POST", "/tickets", _r15_cust_tok, {"type": "other", "subject": "تذكرة اختبار R15 — مركز العمليات"})
+check("R15 ticket created for the ops-center check", s in (200, 201) and _r15_tk.get("id"), _r15_tk)
+s, _r15_ops = call("GET", "/ops/center", admin)
+_r15_tkt = next((t for t in _r15_ops.get("openIssues", {}).get("tickets", []) if t.get("id") == _r15_tk.get("id")), None) if s == 200 else None
+check("B01 ops center ticket row carries the customer name",
+      s == 200 and _r15_tkt is not None and _r15_tkt.get("customerName") == "عميل اختبار R15", _r15_tkt)
+_r15_busy = _r15_ops.get("courierStatus", {}).get("busyCouriers", []) if s == 200 else []
+check("B01 ops center busy-courier rows carry the courier name",
+      s == 200 and len(_r15_busy) >= 1 and all(b.get("courierName") for b in _r15_busy), _r15_busy)
+_r15_late = _r15_ops.get("lateOrders", {}).get("orders", []) if s == 200 else []
+check("B01 ops center late-order rows (if any) carry customer + merchant names",
+      s == 200 and all(o.get("customerName") and o.get("merchantName") for o in _r15_late), f"late={len(_r15_late)}")
+_r15_stale = _r15_ops.get("bookingsNeedingIntervention", {}).get("bookings", []) if s == 200 else []
+check("B01 ops center stale-booking rows (if any) carry customer + merchant + activity names",
+      s == 200 and all(b.get("customerName") and b.get("merchantName") and b.get("activityName") for b in _r15_stale), f"stale={len(_r15_stale)}")
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

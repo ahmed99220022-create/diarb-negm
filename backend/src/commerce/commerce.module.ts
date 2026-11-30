@@ -350,6 +350,27 @@ export function hallPriceFor(
   const price = thursday ? Math.round(basePrice * (1 + premium / 100)) : basePrice;
   return { price, basePrice, season, isThursday: thursday, thursdayPremiumPercent: premium };
 }
+/** Fix round 15 (R-24): the fallback matrix for a hall whose owner
+ *  never set one — the resource's own day rate, its night rate (or
+ *  the day rate when no night rate is set), no seasonal prices, and
+ *  the default 20% Thursday premium. The quote endpoint, the
+ *  availability priceByHour and createBooking ALL price through
+ *  hallPriceFor() with this matrix, so a hall without a matrix is
+ *  quoted and charged exactly the same price in every season — the
+ *  D5 defect (Thursday night quoted 12000, booked 10000) was the
+ *  booking/availability paths using the flat unitPriceFor() with no
+ *  Thursday premium and no season at all. */
+export function hallFallbackPricing(r: BookableResource): HallPricing {
+  return {
+    dayPrice: Number(r.pricePerUnit),
+    nightPrice: r.nightPricePerUnit != null ? Number(r.nightPricePerUnit) : Number(r.pricePerUnit),
+    winterDayPrice: null, winterNightPrice: null,
+    springDayPrice: null, springNightPrice: null,
+    summerDayPrice: null, summerNightPrice: null,
+    autumnDayPrice: null, autumnNightPrice: null,
+    thursdayPremiumPercent: 20,
+  } as HallPricing;
+}
 /** The merged matrix view the GET endpoint returns: stored values when
  *  the owner set a matrix, else the resource's own prices as the base
  *  (day = pricePerUnit, night = nightPricePerUnit) with the default
@@ -643,6 +664,23 @@ export class CommerceService {
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
   }
 
+  /** Fix round 15 (B-03 — same pattern as the round-14 B6 ticket fix):
+   *  every order/payment/booking/delivery/ad notification carries the
+   *  PERSON in the body AND in `data`, so the UI renders a person line
+   *  without a mirror lookup. customerName = the ordering customer's
+   *  account name; merchantName = the business nameAr. Null when the
+   *  row is gone — the body then falls back to the bare wording. */
+  private async customerNameOf(userId: string | null | undefined): Promise<string | null> {
+    if (!userId) return null;
+    const u = await this.users.findOne({ where: { id: userId } });
+    return u?.fullName ?? null;
+  }
+  private async merchantNameOf(vendorId: string | null | undefined): Promise<string | null> {
+    if (!vendorId) return null;
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    return v?.nameAr ?? null;
+  }
+
   /** D5 — free a courier when he has no other active delivery (used by
    *  every path that finishes a delivery: courier marks delivered, the
    *  vendor marks the order delivered, the order is cancelled). The
@@ -846,6 +884,11 @@ export class CommerceService {
     if (dto.vendorIds.length > 20) {
       throw new BadRequestException('At most 20 vendors per quote');
     }
+    // Fix round 15 (R-38): a legacy/non-UUID vendor id must 404, never
+    // reach Postgres as a uuid cast and 500 (same family as the
+    // /viewing-requests/vendor/b-food1 500).
+    const badId = dto.vendorIds.find((id) => !UUID_RE.test(id));
+    if (badId) throw new NotFoundException(`Vendor not found: ${badId}`);
     const vendors = await this.vendors.find({
       where: dto.vendorIds.map((id) => ({ id })),
     });
@@ -894,6 +937,23 @@ export class CommerceService {
       messageAr: singleTrip
         ? `مشوار واحد بمندوب واحد — رسوم التوصيل ${totalFee} جنيه تدفع كاش للمندوب عند الاستلام`
         : `مشاوير منفصلة (${legs.length}) — رسوم التوصيل ${totalFee} جنيه تدفع كاش للمندوب عند الاستلام`,
+    };
+  }
+
+  /** Fix round 15 (R-38, BD-4): POST /delivery-fees/calculate — the
+   *  endpoint the checkout calls with {vendorIds, place}. It IS the
+   *  quote above, plus the per-leg reason the spec (BD-4) promises
+   *  ('single-trip' when the merchants share one trip, else
+   *  'separate-leg') and the active per-place fee table, so the UI
+   *  never needs a local fallback table. Same auth/permission as
+   *  /quote (orders.create); the quote never charges anything. */
+  async calculateDeliveryFees(user: AuthedUser, dto: DeliveryFeeQuoteDto) {
+    const q = await this.quoteDeliveryFees(user, dto);
+    const fees = await this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+    return {
+      ...q,
+      legs: q.legs.map((l) => ({ ...l, reason: q.singleTrip ? 'single-trip' : 'separate-leg' })),
+      fees: fees.map((f) => ({ placeName: f.placeName, placeType: f.placeType, fee: Number(f.fee) })),
     };
   }
 
@@ -1058,7 +1118,8 @@ export class CommerceService {
       return o;
     });
 
-    await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id });
+    const _r15cust = await this.customerNameOf(order.userId);
+    await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id });
     // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
     // == 0) has nothing left to transfer, so there is no receipt the
     // customer could ever submit for it; leaving it in
@@ -1231,7 +1292,7 @@ export class CommerceService {
     // Fix round 14: a NEAR multi-merchant group joins ONE job (one
     // courier, one cash fee) instead of spawning a job per merchant.
     await this.createDeliveryForOrder(o, v);
-    await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط أكد استلام دفعة الطلب ${o.orderNumber}`, { orderId: o.id });
+    await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط «${v.nameAr}» أكد استلام دفعة الطلب ${o.orderNumber}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrder(fresh ?? o);
   }
@@ -1522,7 +1583,8 @@ export class CommerceService {
       });
       await this.creditWalletForApproved(request, user);
     }
-    await this.notify(o.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للطلب ${o.orderNumber} — راجعه في «محفظتي»`, { orderId: o.id });
+    const _r15mn = await this.merchantNameOf(o.vendorId);
+    await this.notify(o.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للطلب ${o.orderNumber} من «${_r15mn ?? 'النشاط'}» — راجعه في «محفظتي»`, { orderId: o.id, merchantName: _r15mn, vendorId: o.vendorId });
     return this.presentOrder(o);
   }
 
@@ -1616,7 +1678,7 @@ export class CommerceService {
     if (v) {
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
         `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع بإيصال رقم ${input.receiptNumber} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
-        { orderId: o.id });
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id });
     }
     return this.presentOrderLoaded(o);
   }
@@ -1663,7 +1725,7 @@ export class CommerceService {
       if (v) {
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
           `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع بإيصال رقم ${input.receiptNumber} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
-          { bookingId: bk.id });
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id });
       }
     }
     return this.presentBookingLoaded(bk);
@@ -1727,7 +1789,7 @@ export class CommerceService {
       resourceId: o.id, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total) },
     }));
     await this.createDeliveryForOrder(o, v);
-    await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط أكد استلام دفعة الطلب ${o.orderNumber}`, { orderId: o.id });
+    await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط «${v.nameAr}» أكد استلام دفعة الطلب ${o.orderNumber}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
   }
@@ -1757,7 +1819,7 @@ export class CommerceService {
       actorId: user.id, action: 'order.receipt_rejected', resourceType: 'order',
       resourceId: o.id, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, reason: reason ?? null },
     }));
-    await this.notify(o.userId, 'payment', 'الإيصال مرفوض', `صاحب النشاط رفض إيصال الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { orderId: o.id });
+    await this.notify(o.userId, 'payment', 'الإيصال مرفوض', `صاحب النشاط «${v.nameAr}» رفض إيصال الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     return this.presentOrderLoaded(o);
   }
 
@@ -1802,7 +1864,7 @@ export class CommerceService {
       actorId: user.id, action: 'booking.receipt_confirmed', resourceType: 'booking',
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, method: b.receiptMethod, amount: Number(b.receiptAmount ?? b.totalPrice) },
     }));
-    await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${b.bookingNumber}`, { bookingId: b.id });
+    await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${b.bookingNumber} لدى «${v?.nameAr ?? 'النشاط'}»`, { bookingId: b.id, merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null });
     return this.presentBookingLoaded(b);
   }
 
@@ -1830,7 +1892,7 @@ export class CommerceService {
       actorId: user.id, action: 'booking.receipt_rejected', resourceType: 'booking',
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, reason: reason ?? null },
     }));
-    await this.notify(b.userId, 'booking', 'الإيصال مرفوض', `صاحب النشاط رفض إيصال الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { bookingId: b.id });
+    await this.notify(b.userId, 'booking', 'الإيصال مرفوض', `صاحب النشاط «${v?.nameAr ?? 'النشاط'}» رفض إيصال الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { bookingId: b.id, merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null });
     return this.presentBookingLoaded(b);
   }
 
@@ -2019,13 +2081,15 @@ export class CommerceService {
     }));
     const v = await this.vendors.findOne({ where: { id: input.vendorId } });
     if (v) {
+      const _r15cn = await this.customerNameOf(input.userId);
       await this.notify(v.ownerId, 'refund', 'طلب استرداد جديد',
-        `طلب استرداد ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه — بانتظار مراجعة الإدارة`, { refundRequestId: request.id });
+        `طلب استرداد من «${_r15cn ?? 'عميل'}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه — بانتظار مراجعة الإدارة`, { refundRequestId: request.id, customerId: input.userId, customerName: _r15cn, merchantName: v.nameAr, vendorId: v.id });
     }
     const admin = await this.users.findOne({ where: { role: 'admin' } });
     if (admin) {
+      const _r15cn2 = await this.customerNameOf(input.userId);
       await this.notify(admin.id, 'refund', 'طلب استرداد بانتظار الاعتماد',
-        `طلب استرداد ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه (${input.comp.ruleLabelAr})`, { refundRequestId: request.id });
+        `طلب استرداد من «${_r15cn2 ?? 'عميل'}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه (${input.comp.ruleLabelAr}) — النشاط: «${v?.nameAr ?? ''}»`, { refundRequestId: request.id, customerId: input.userId, customerName: _r15cn2, merchantName: v?.nameAr ?? null, vendorId: input.vendorId });
     }
     return { request, created: true };
   }
@@ -2370,12 +2434,14 @@ export class CommerceService {
       actorId: admin.id, action: 'refund.approved', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
     }));
+    const _r15mn2 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'تم اعتماد الاسترداد',
-      `اعتُمد استرداد ${Number(r.amount)} جنيه (${r.requestNumber}) — أُضيف إلى «محفظتي»`, { refundRequestId: r.id });
+      `اعتُمد استرداد ${Number(r.amount)} جنيه (${r.requestNumber}) من «${_r15mn2 ?? 'النشاط'}» — أُضيف إلى «محفظتي»`, { refundRequestId: r.id, merchantName: _r15mn2, vendorId: r.vendorId });
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (v) {
+      const _r15cn3 = await this.customerNameOf(r.userId);
       await this.notify(v.ownerId, 'refund', 'اعتُمد استرداد من نشاطك',
-        `اعتُمد الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه — سيُخصم من تسويتك القادمة`, { refundRequestId: r.id });
+        `اعتُمد الاسترداد ${r.requestNumber} للعميل «${_r15cn3 ?? 'عميل'}» بقيمة ${Number(r.amount)} جنيه — سيُخصم من تسويتك القادمة`, { refundRequestId: r.id, customerId: r.userId, customerName: _r15cn3, merchantName: v.nameAr, vendorId: v.id });
     }
     return this.presentRefund(r);
   }
@@ -2397,8 +2463,9 @@ export class CommerceService {
       actorId: admin.id, action: 'refund.rejected', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, reason: r.rejectReason },
     }));
+    const _r15mn3 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'رُفض طلب الاسترداد',
-      `رُفض طلب الاسترداد ${r.requestNumber} — ${r.rejectReason}`, { refundRequestId: r.id });
+      `رُفض طلب الاسترداد ${r.requestNumber} من «${_r15mn3 ?? 'النشاط'}» — ${r.rejectReason}`, { refundRequestId: r.id, merchantName: _r15mn3, vendorId: r.vendorId });
     return this.presentRefund(r);
   }
 
@@ -2429,8 +2496,10 @@ export class CommerceService {
     }));
     const admin = await this.users.findOne({ where: { role: 'admin' } });
     if (admin) {
+      const _r15cn4 = await this.customerNameOf(r.userId);
+      const _r15mn4 = await this.merchantNameOf(r.vendorId);
       await this.notify(admin.id, 'refund', 'إثبات استرداد نقدي بانتظار الاعتماد',
-        `النشاط أرفق إثبات دفع نقدي للاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه`, { refundRequestId: r.id });
+        `النشاط «${_r15mn4 ?? ''}» أرفق إثبات دفع نقدي للاسترداد ${r.requestNumber} للعميل «${_r15cn4 ?? 'عميل'}» بقيمة ${Number(r.amount)} جنيه`, { refundRequestId: r.id, customerId: r.userId, customerName: _r15cn4, merchantName: _r15mn4, vendorId: r.vendorId });
     }
     return this.presentRefund(r);
   }
@@ -2467,8 +2536,9 @@ export class CommerceService {
       actorId: admin.id, action: 'refund.cash_payout_approved', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: remaining },
     }));
+    const _r15mn5 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'تم الاسترداد نقدًا',
-      `تم تأكيد استلامك ${remaining} جنيه نقدًا للاسترداد ${r.requestNumber} — رصيدك من هذا النشاط عاد إلى صفر`, { refundRequestId: r.id });
+      `تم تأكيد استلامك ${remaining} جنيه نقدًا للاسترداد ${r.requestNumber} من «${_r15mn5 ?? 'النشاط'}» — رصيدك من هذا النشاط عاد إلى صفر`, { refundRequestId: r.id, merchantName: _r15mn5, vendorId: r.vendorId });
     return this.presentRefund(r);
   }
 
@@ -2689,14 +2759,16 @@ export class CommerceService {
     // Fix round 14 (B4) — a hall WITH an owner-set pricing matrix
     // quotes the matrix per hour (season + day/night + Thursday
     // premium), so the widget and the booking charge agree exactly.
-    // Halls without a matrix keep the resource day/night rates.
+    // Fix round 15 (R-24) — a hall WITHOUT a matrix quotes the same
+    // way from the fallback matrix (resource rates + default 20%
+    // Thursday premium), never the flat day/night rate.
     const hallMatrix = r.type === 'hall'
       ? await this.hallPricing.findOne({ where: { resourceId: r.id } })
       : null;
     for (let h = 0; h < 24; h++) {
       const hh = `${String(h).padStart(2, '0')}:00`;
-      priceByHour[String(h).padStart(2, '0')] = hallMatrix
-        ? hallPriceFor(hallMatrix, date, timeOfDayFor(hh, r.nightFromHour)).price
+      priceByHour[String(h).padStart(2, '0')] = r.type === 'hall'
+        ? hallPriceFor(hallMatrix ?? hallFallbackPricing(r), date, timeOfDayFor(hh, r.nightFromHour)).price
         : this.unitPriceFor(r, hh);
     }
     // Fix round 14 — doctor profile on the availability read, so the
@@ -2835,15 +2907,17 @@ export class CommerceService {
     const season = seasonForDate(date);
     const thursday = isThursday(date);
     if (!p) {
-      // No owner matrix yet: quote from the resource's own rates.
-      const basePrice = tod === 'day' ? Number(r.pricePerUnit) : (r.nightPricePerUnit != null ? Number(r.nightPricePerUnit) : Number(r.pricePerUnit));
-      const premium = 20;
+      // No owner matrix yet: quote from the resource's own rates via
+      // the SAME fallback matrix createBooking charges from (fix
+      // round 15, R-24) — base day/night rate + default 20% Thursday
+      // premium, so quote and booking can never disagree.
+      const q = hallPriceFor(hallFallbackPricing(r), date, tod);
       return {
         resourceId, resourceName: r.nameAr, vendorId: r.vendorId, date,
         dayOfWeek: weekdayOf(date), dayNameAr: WEEKDAY_AR[weekdayOf(date)],
         season, seasonAr: SEASON_AR[season], timeOfDay: tod, isThursday: thursday,
-        basePrice, thursdayPremiumPercent: premium,
-        price: thursday ? Math.round(basePrice * (1 + premium / 100)) : basePrice,
+        basePrice: q.basePrice, thursdayPremiumPercent: q.thursdayPremiumPercent,
+        price: q.price,
         depositAmount: Number(r.depositAmount), customized: false, currency: 'EGP',
       };
     }
@@ -2964,9 +3038,10 @@ export class CommerceService {
         await tx.save(vr);
         return vr;
       });
+      const _r15vcn = await this.customerNameOf(user.id);
       await this.notify(v.ownerId, 'viewing', 'طلب معاينة جديد',
-        `طلب معاينة جديد لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`,
-        { viewingRequestId: created.id, actionKind: 'viewing_review' });
+        `طلب معاينة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`,
+        { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, merchantName: v.nameAr, vendorId: v.id });
       return this.presentViewingRequest(created, v.nameAr, resource?.nameAr ?? null);
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -2980,6 +3055,10 @@ export class CommerceService {
     return this.enrichViewingRequests(list);
   }
   async listVendorViewingRequests(user: AuthedUser, vendorId: string) {
+    // Fix round 15 (R-38): a legacy/non-UUID vendor id (the export
+    // still calls /viewing-requests/vendor/b-food1 on every signed-in
+    // session) must 404, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     await this.assertVendorOwner(user, vendorId);
@@ -3033,7 +3112,7 @@ export class CommerceService {
       await this.notify(vr.userId, 'viewing',
         status === 'confirmed' ? 'تم تأكيد طلب المعاينة' : status === 'rejected' ? 'تم الاعتذار عن طلب المعاينة' : 'تم إلغاء طلب المعاينة',
         `طلب المعاينة لـ«${v?.nameAr ?? ''}» — ${vr.date} الساعة ${vr.startTime} — أصبح: ${status === 'confirmed' ? 'مؤكد' : status === 'rejected' ? 'مرفوض' : 'ملغى'}`,
-        { viewingRequestId: vr.id });
+        { viewingRequestId: vr.id, merchantName: v?.nameAr ?? null, vendorId: vr.vendorId });
     }
     const [enriched] = await this.enrichViewingRequests([saved]);
     return enriched;
@@ -3217,13 +3296,14 @@ export class CommerceService {
     let unitPrice = product ? Number(product.price) : this.unitPriceFor(r, dto.startTime);
     // Fix round 14 (B4) — a hall WITH an owner-set pricing matrix is
     // charged from the matrix (season + day/night + Thursday premium),
-    // the same price GET /resources/:id/hall-price quotes. Without a
-    // matrix, the resource day/night rates apply as before.
+    // the same price GET /resources/:id/hall-price quotes. Fix round
+    // 15 (R-24) — a hall WITHOUT a matrix is charged from the SAME
+    // fallback matrix the quote uses (resource rates + default 20%
+    // Thursday premium), never the flat unit price: Thursday night
+    // quoted 12000 must book at 12000, in every season.
     if (!product && r.type === 'hall') {
       const matrix = await this.hallPricing.findOne({ where: { resourceId: r.id } });
-      if (matrix) {
-        unitPrice = hallPriceFor(matrix, dto.date, timeOfDayFor(dto.startTime, r.nightFromHour)).price;
-      }
+      unitPrice = hallPriceFor(matrix ?? hallFallbackPricing(r), dto.date, timeOfDayFor(dto.startTime, r.nightFromHour)).price;
     }
     let totalPrice = r.type === 'table'
       ? Number(r.depositAmount)
@@ -3579,9 +3659,10 @@ export class CommerceService {
     }));
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (v) {
+      const _r15bcn = await this.customerNameOf(bk.userId);
       await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
-        `أكّد العميل تحويل ${Number(bk.totalPrice)} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
-        { bookingId: bk.id });
+        `أكّد العميل «${_r15bcn ?? 'عميل'}» تحويل ${Number(bk.totalPrice)} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id });
     }
     return this.presentBookingLoaded(bk);
   }
@@ -3631,7 +3712,7 @@ export class CommerceService {
       actorId: user.id, action: 'booking.payment_confirmed', resourceType: 'booking',
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice) },
     }));
-    await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${b.bookingNumber}`, { bookingId: b.id });
+    await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${b.bookingNumber} لدى «${v.nameAr}»`, { bookingId: b.id, merchantName: v.nameAr, vendorId: vendorId ?? null });
     // Fix round 6, I3 — the confirm response used to return the RAW row
     // (no endTime enrichment: no durationMinutes/slotMinutes/endHour),
     // while create/list/single all return the enriched shape.
@@ -3738,7 +3819,8 @@ export class CommerceService {
         await this.creditWalletForApproved(request, user);
       }
     }
-    await this.notify(b.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للحجز ${b.bookingNumber} — راجعه في «محفظتي»`, { bookingId: b.id });
+    const _r15bmn = await this.merchantNameOf(vendorId);
+    await this.notify(b.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للحجز ${b.bookingNumber} من «${_r15bmn ?? 'النشاط'}» — راجعه في «محفظتي»`, { bookingId: b.id, merchantName: _r15bmn, vendorId: vendorId ?? null });
     const presented = await this.presentBookingLoaded(b);
     return { ...presented, refund: { amount: refundAmount, rule: 'admin_direct', ruleLabelAr: 'استرداد مباشر معتمد من الإدارة', deliveryFeeIncluded: false } };
   }
@@ -3872,7 +3954,8 @@ export class CommerceService {
     if (!c) throw new BadRequestException('Courier not available');
     d.courierId = courierId;
     await this.deliveries.save(d);
-    await this.notify(c.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber}`, { deliveryId: d.id });
+    const _r15dcn = await this.customerNameOf(o?.userId);
+    await this.notify(c.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — العميل «${_r15dcn ?? 'عميل'}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
     return d;
   }
 
@@ -3981,6 +4064,13 @@ export class DeliveryFeeQuoteController {
   @RequirePermissions('orders.create')
   @Post('quote') quote(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeQuoteDto) {
     return this.svc.quoteDeliveryFees(u, dto);
+  }
+  /** Fix round 15 (R-38, BD-4): POST /delivery-fees/calculate — the
+   *  checkout's {vendorIds, place} call. Same quote as /quote, plus a
+   *  per-leg reason and the active fee table (see service). */
+  @RequirePermissions('orders.create')
+  @Post('calculate') calculate(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeQuoteDto) {
+    return this.svc.calculateDeliveryFees(u, dto);
   }
 }
 

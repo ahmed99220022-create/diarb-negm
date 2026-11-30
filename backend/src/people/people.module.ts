@@ -487,6 +487,25 @@ export class PeopleService {
     const c = await this.couriers.findOne({ where: { userId } });
     return c ? this.courierView(c) : null;
   }
+  /** Fix round 15 (R-38, BD-4): GET /couriers/me/location — the read
+   *  twin of POST /couriers/me/location (which was the only half
+   *  shipped: the UI polled the GET and got 404). Returns the
+   *  courier's last reported position, or a documented EMPTY state
+   *  (hasLocation: false, nulls) when he never reported one or has no
+   *  courier profile at all — the UI renders «no location yet»
+   *  instead of an error. Never 404s. */
+  async myLocation(userId: string) {
+    const c = await this.couriers.findOne({ where: { userId } });
+    if (!c) return { courierId: null, lat: null, lng: null, lastLocationAt: null, hasLocation: false };
+    const has = c.lat != null && c.lng != null;
+    return {
+      courierId: c.id,
+      lat: has ? Number(c.lat) : null,
+      lng: has ? Number(c.lng) : null,
+      lastLocationAt: c.lastLocationAt ?? null,
+      hasLocation: has,
+    };
+  }
 
   // ---- subscriptions ----
   /** Category default monthly subscription (fix round 4, G1 — ONE truth).
@@ -1637,6 +1656,11 @@ export class CouriersController {
     return this.svc.joinRequestCourier(u.id, dto);
   }
   @Get('me') me(@CurrentUser() u: AuthedUser) { return this.svc.myCourier(u.id); }
+  /** Fix round 15 (R-38): GET /couriers/me/location — read the
+   *  courier's last reported position (empty state when never
+   *  reported). Static route BEFORE ':id' so 'me' is never read as
+   *  a courier id. */
+  @Get('me/location') myLocation(@CurrentUser() u: AuthedUser) { return this.svc.myLocation(u.id); }
   /** Fix round 14 (note 10): the vehicle list the courier form offers —
    *  motorcycle / bicycle / car / on foot / tuk-tuk (توكتوك). */
   @Get('vehicle-types') vehicleTypes() {
