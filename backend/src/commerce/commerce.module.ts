@@ -1696,6 +1696,34 @@ export class CommerceService {
     return { method: b.method as PaymentMethod, receiptNumber: b.receiptNumber.trim(), amount: b.amount };
   }
 
+  // Fix round 16 (F3) — GLOBAL receipt-number uniqueness. One transfer
+  // receipt number evidences exactly ONE payment: the R15 re-test proved
+  // R15BU-RCPT-7103 was accepted for TWO different bookings
+  // (BK-MX2TT1DD-XIK0 and BK-MX2TW4BS-OJLC) because the only check was
+  // "one pending receipt per record". A live (pending/confirmed) receipt
+  // row for the same number on ANY other record — order or booking —
+  // is a 409 DUPLICATE_RECEIPT_NUMBER. Rows for THIS record are not a
+  // clash (the same-record re-submit is idempotent, see the callers);
+  // REJECTED rows do not block — the number was disproven as a payment,
+  // so its rightful record may still prove it with a fresh submission.
+  // No DB unique index: the live DB still holds the known R15 duplicate
+  // pair, and TypeORM synchronize would fail to build a unique index
+  // over it (boot risk on deploy). Once that pair is cleaned up, add a
+  // partial unique index on payment_receipts(receiptNumber) WHERE
+  // status IN ('pending','confirmed') as the race backstop.
+  private async assertReceiptNumberFree(kind: 'order' | 'booking', recordId: string, receiptNumber: string) {
+    const rows = await this.receipts.find({ where: { receiptNumber } });
+    const clash = rows.find((r) => r.status !== 'rejected'
+      && ((kind === 'order' && r.orderId !== recordId)
+        || (kind === 'booking' && r.bookingId !== recordId)));
+    if (clash) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: `Receipt number ${receiptNumber} was already submitted for another ${clash.kind === 'order' ? 'order' : 'booking'} — each transfer receipt number can be used only once`,
+      });
+    }
+  }
+
   /** Customer submits his payment receipt for an order. One PENDING
    *  receipt per order at a time (409 while one waits); after a
    *  rejection he may submit a corrected one. The amount must equal
@@ -1723,7 +1751,18 @@ export class CommerceService {
       throw new BadRequestException(`Receipt amount must equal the online payable total (${expected} EGP) — the delivery fee (${Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)} EGP) is cash on delivery`);
     }
     const pending = await this.receipts.findOne({ where: { kind: 'order', orderId, status: 'pending' } });
-    if (pending) throw new ConflictException('A receipt is already waiting for vendor confirmation for this order');
+    if (pending) {
+      // Fix round 16 (F3) — idempotent re-submit: the customer
+      // re-entering the SAME pending receipt (re-opened pay screen,
+      // double tap) gets the existing pending receipt back — no second
+      // row, no second notification. A DIFFERENT number while one waits
+      // is still 409 (R14 rule, unchanged).
+      if (pending.receiptNumber === input.receiptNumber) return this.presentOrderLoaded(o);
+      throw new ConflictException('A receipt is already waiting for vendor confirmation for this order');
+    }
+    // Fix round 16 (F3) — the number must not already evidence another
+    // order or booking (pending or confirmed).
+    await this.assertReceiptNumberFree('order', o.id, input.receiptNumber);
     const customer = await this.users.findOne({ where: { id: user.id } });
     await this.receipts.save(this.receipts.create({
       kind: 'order', orderId: o.id, userId: user.id, vendorId: o.vendorId,
@@ -1768,7 +1807,14 @@ export class CommerceService {
       throw new BadRequestException(`Receipt amount must equal the booking total (${expected} EGP)`);
     }
     const pending = await this.receipts.findOne({ where: { kind: 'booking', bookingId, status: 'pending' } });
-    if (pending) throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
+    if (pending) {
+      // Fix round 16 (F3) — idempotent re-submit, same rule as orders.
+      if (pending.receiptNumber === input.receiptNumber) return this.presentBookingLoaded(bk);
+      throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
+    }
+    // Fix round 16 (F3) — the number must not already evidence another
+    // booking or order (pending or confirmed).
+    await this.assertReceiptNumberFree('booking', bk.id, input.receiptNumber);
     const vendorId = await this.vendorIdForBooking(bk);
     const customer = await this.users.findOne({ where: { id: user.id } });
     await this.receipts.save(this.receipts.create({
@@ -3737,6 +3783,11 @@ export class CommerceService {
     if (bk.receiptStatus !== 'pending') {
       // No receipt waiting yet: record this declaration's number as
       // the pending evidence for the vendor to confirm (or reject).
+      // Fix round 16 (F3) — the number must not already evidence
+      // another booking or order. (A pending receipt already on THIS
+      // booking keeps its number: the call is idempotent and the
+      // vendor still has exactly one pending receipt to check.)
+      await this.assertReceiptNumberFree('booking', bk.id, receiptNumber);
       await this.receipts.save(this.receipts.create({
         kind: 'booking', bookingId: bk.id, userId: bk.userId, vendorId: vendorId ?? '',
         method: bk.paymentMethod, receiptNumber, amount: Number(bk.totalPrice), status: 'pending',

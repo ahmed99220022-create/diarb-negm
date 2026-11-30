@@ -4644,6 +4644,95 @@ check("F15 PATCH-bypass COD confirm still works (no receipt step for cash on del
       s in (200, 201) and _f15cod_conf.get("status") == "confirmed"
       and _f15cod_conf.get("paymentStatus") == "pending_cod", _f15cod_conf)
 
+# ===== FIX ROUND 16 — F3 (receipt numbers globally unique) + read-back =====
+# R15 re-test proved receipt R15BU-RCPT-7103 was accepted for TWO different
+# bookings (BK-MX2TT1DD-XIK0 and BK-MX2TW4BS-OJLC). The same number must now
+# 409 for ANY other record — booking or order, pending or confirmed — while
+# re-submitting the SAME number for the SAME record while pending is an
+# idempotent success (the customer re-entry flow). Read-back: GET
+# /orders/mine, /bookings/mine, /my-orders and /payments/mine must expose
+# the pending/confirmed receiptNumber + receiptStatus.
+# Dates: +7/+14 days from the proven R14 field booking date (same weekday,
+# so the field's working-day rules behave identically).
+_R16_BDATE1 = (datetime.date.fromisoformat(_R14_BDATE) + datetime.timedelta(days=7)).isoformat()
+_R16_BDATE2 = (datetime.date.fromisoformat(_R14_BDATE) + datetime.timedelta(days=14)).isoformat()
+s, _r16bk1 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _R16_BDATE1, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+_r16bk1id = _r16bk1.get("id") if s in (200, 201) else None
+s, _r16bk2 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _R16_BDATE2, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+_r16bk2id = _r16bk2.get("id") if s in (200, 201) else None
+check("R16 two field bookings created for the duplicate test",
+      _r16bk1id is not None and _r16bk2id is not None, (_r16bk1, _r16bk2))
+_r16dup = f"R16-DUP-{int(time.time())}"
+s, _r16s1 = call("POST", f"/bookings/{_r16bk1id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk1.get("totalPrice") or 0)}) if _r16bk1id else (0, {})
+check("R16 booking A submits receipt -> pending",
+      s in (200, 201) and _r16s1.get("receiptStatus") == "pending" and _r16s1.get("receiptNumber") == _r16dup, _r16s1)
+s, _r16s2 = call("POST", f"/bookings/{_r16bk2id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk2.get("totalPrice") or 0)}) if _r16bk2id else (0, {})
+check("R16 same receipt number for a DIFFERENT booking -> 409 DUPLICATE_RECEIPT_NUMBER",
+      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16s2), _r16s2)
+s, _r16b2 = call("GET", f"/bookings/{_r16bk2id}", customer) if _r16bk2id else (0, {})
+check("R16 rejected duplicate leaves booking B without a receipt",
+      s == 200 and _r16b2.get("receiptNumber") is None and _r16b2.get("receiptStatus") is None
+      and _r16b2.get("paymentStatus") == "awaiting_payment_confirmation", _r16b2)
+s, _r16mp = call("POST", f"/bookings/{_r16bk2id}/mark-paid", customer, {"receiptNumber": _r16dup}) if _r16bk2id else (0, {})
+check("R16 mark-paid with another record's receipt number -> 409 DUPLICATE_RECEIPT_NUMBER",
+      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16mp), _r16mp)
+s, _r16o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم", "useWalletCredit": False})
+_r16oid = _r16o.get("id") if s in (200, 201) else None
+s, _r16os = call("POST", f"/orders/{_r16oid}/receipt", customer, {"method": "instapay", "receiptNumber": _r16dup, "amount": float(_r16o.get("onlinePayableTotal") or 0)}) if _r16oid else (0, {})
+check("R16 same receipt number for an ORDER (cross-kind) -> 409 DUPLICATE_RECEIPT_NUMBER",
+      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16os), _r16os)
+s, _r16re = call("POST", f"/bookings/{_r16bk1id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk1.get("totalPrice") or 0)}) if _r16bk1id else (0, {})
+check("R16 same record + same number while pending -> idempotent success (still pending, same number)",
+      s in (200, 201) and _r16re.get("receiptStatus") == "pending" and _r16re.get("receiptNumber") == _r16dup, _r16re)
+s, _r16pend = call("GET", "/payments/pending-receipts", admin)
+_r16rows = [r for r in (_r16pend if isinstance(_r16pend, list) else []) if r.get("receiptNumber") == _r16dup]
+check("R16 idempotent re-submit created no second receipt row",
+      s == 200 and len(_r16rows) == 1 and _r16rows[0].get("bookingId") == _r16bk1id, _r16rows)
+s, _r16diff = call("POST", f"/bookings/{_r16bk1id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": f"R16-OTHER-{int(time.time())}", "amount": float(_r16bk1.get("totalPrice") or 0)}) if _r16bk1id else (0, {})
+check("R16 same record + DIFFERENT number while pending -> 409 (R14 rule kept)",
+      s == 409, _r16diff)
+_r16orn = f"R16-ORD-{int(time.time())}"
+s, _r16osub = call("POST", f"/orders/{_r16oid}/receipt", customer, {"method": "instapay", "receiptNumber": _r16orn, "amount": float(_r16o.get("onlinePayableTotal") or 0)}) if _r16oid else (0, {})
+check("R16 order submits its own receipt -> pending",
+      s in (200, 201) and _r16osub.get("receiptStatus") == "pending" and _r16osub.get("receiptNumber") == _r16orn, _r16osub)
+s, _r16mine = call("GET", "/orders/mine", customer)
+_r16mrow = next((r for r in (_r16mine if isinstance(_r16mine, list) else []) if r.get("id") == _r16oid), None)
+check("R16 GET /orders/mine exposes pending receiptNumber + receiptStatus",
+      s == 200 and _r16mrow is not None and _r16mrow.get("receiptNumber") == _r16orn
+      and _r16mrow.get("receiptStatus") == "pending", _r16mrow)
+s, _r16mineb = call("GET", "/bookings/mine", customer)
+_r16mbrow = next((r for r in (_r16mineb if isinstance(_r16mineb, list) else []) if r.get("id") == _r16bk1id), None)
+check("R16 GET /bookings/mine exposes pending receiptNumber + receiptStatus",
+      s == 200 and _r16mbrow is not None and _r16mbrow.get("receiptNumber") == _r16dup
+      and _r16mbrow.get("receiptStatus") == "pending", _r16mbrow)
+s, _r16myo = call("GET", "/my-orders", customer)
+_r16uyorow = next((r for r in (_r16myo if isinstance(_r16myo, list) else []) if r.get("id") == _r16oid), None)
+_r16uybrow = next((r for r in (_r16myo if isinstance(_r16myo, list) else []) if r.get("id") == _r16bk1id), None)
+check("R16 GET /my-orders exposes pending receiptNumber + receiptStatus (order + booking)",
+      s == 200 and _r16uyorow is not None and _r16uyorow.get("receiptNumber") == _r16orn
+      and _r16uyorow.get("receiptStatus") == "pending"
+      and _r16uybrow is not None and _r16uybrow.get("receiptNumber") == _r16dup
+      and _r16uybrow.get("receiptStatus") == "pending", (_r16uyorow, _r16uybrow))
+s, _r16conf = call("POST", f"/bookings/{_r16bk1id}/confirm-receipt", _r14_field_owner) if _r16bk1id else (0, {})
+check("R16 vendor confirms booking A receipt -> confirmed + paid",
+      s in (200, 201) and _r16conf.get("status") == "confirmed"
+      and _r16conf.get("paymentStatus") == "paid" and _r16conf.get("receiptStatus") == "confirmed", _r16conf)
+s, _r16dup2 = call("POST", f"/bookings/{_r16bk2id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk2.get("totalPrice") or 0)}) if _r16bk2id else (0, {})
+check("R16 number of a CONFIRMED receipt still 409 for another booking",
+      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16dup2), _r16dup2)
+s, _r16oconf = call("POST", f"/orders/{_r16oid}/confirm-receipt", vendor) if _r16oid else (0, {})
+check("R16 vendor confirms order receipt -> confirmed + paid",
+      s in (200, 201) and _r16oconf.get("paymentStatus") == "paid"
+      and _r16oconf.get("receiptStatus") == "confirmed", _r16oconf)
+s, _r16pay = call("GET", "/payments/mine", customer)
+_r16prow = next((r for r in (_r16pay if isinstance(_r16pay, list) else []) if r.get("id") == _r16bk1id), None)
+_r16porow = next((r for r in (_r16pay if isinstance(_r16pay, list) else []) if r.get("id") == _r16oid), None)
+check("R16 GET /payments/mine shows confirmed receiptNumber + receiptStatus (booking + order)",
+      s == 200 and _r16prow is not None and _r16prow.get("receiptNumber") == _r16dup
+      and _r16prow.get("receiptStatus") == "confirmed"
+      and _r16porow is not None and _r16porow.get("receiptNumber") == _r16orn
+      and _r16porow.get("receiptStatus") == "confirmed", (_r16prow, _r16porow))
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
