@@ -1583,6 +1583,22 @@ function exitActAs(){
   toast('عدت إلى وضع المالك — صلاحياتك كاملة الآن.');
 }
 function actAsBarHTML(){
+  /* R19 (P19-3): تحقق من الاختيار المخزّن عند كل رسم — معرّف موظف لم يعد
+     في قائمة الموظفين (حُذف) يُمسح ذاتيًا بدل أن يبقى مختارًا؛ ولا يُمسح
+     شيء ما دامت القائمتان فارغتين بعد (لم تُزامَنا بعد). قائمة الخادم
+     (W4.employees) هي المرجع حين تكون موجودة — مرآة الجلسة (S.employees)
+     قد تبقى على نسخة قديمة «نشط» بعد إنهاء الخدمة، فلا يجوز أن تُلغي
+     حكم الإنهاء الصادر عن الخادم. */
+  try{
+    if(typeof actingAs !== 'undefined' && actingAs){
+      var w19Srv = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees : [];
+      var w19Loc = (typeof S !== 'undefined' && S && Array.isArray(S.employees)) ? S.employees : [];
+      var w19Lists = w19Srv.length ? w19Srv : w19Loc;
+      var w19Found = false;
+      for(var w19i = 0; w19i < w19Lists.length; w19i++){ var w19e = w19Lists[w19i]; if(w19e && w19e.id === actingAs && w19e.accountStatus !== 'terminated' && w19e.status !== 'terminated'){ w19Found = true; break; } }
+      if(w19Lists.length && !w19Found){ actingAs = null; window.__actingAsSanctioned = null; }
+    }
+  }catch(e){}
   if(actingAs){
     var e = actingEmployee(); var r = actingRole();
     if(typeof EMP_SESSION!=='undefined' && EMP_SESSION){
@@ -1597,7 +1613,12 @@ function actAsBarHTML(){
      (S.employees عبر /auth/employees)؛ وإن خلت القائمتان فخيار واحد
      معطّل يوضح أنه لا يوجد موظفون مسجلون بعد. */
   var actOpts = '';
-  var srvEmps = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees : [];
+  /* R19 (P19-3): موظف منتهية خدمته لا يظهر في القائمة أصلًا — حذف الموظف
+     في الخادم إنهاء خدمة (accountStatus terminated) لا حذف صف، وقائمة
+     /admin/employees تعيده مع المنتهين، فبدون هذا الفلتر يبقى المحذوف
+     خيارًا في القائمة وقد يبقى مختارًا كأول خيار. */
+  var srvEmps = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees.filter(function(e){ return e && e.accountStatus !== 'terminated' && e.status !== 'terminated'; }) : [];
+  var locEmps = (typeof S !== 'undefined' && S && Array.isArray(S.employees)) ? S.employees.filter(function(e){ return e && e.accountStatus !== 'terminated' && e.status !== 'terminated'; }) : [];
   if(srvEmps.length){
     actOpts = srvEmps.map(function(e){
       var rn = (typeof w4EmpRoleName === 'function') ? w4EmpRoleName(e) : '';
@@ -1606,8 +1627,8 @@ function actAsBarHTML(){
       var nm = (typeof w4EmpNameOf === 'function') ? w4EmpNameOf(e) : (e.name || '—');
       return '<option value="' + e.id + '">' + esc(nm) + (rn ? ' — ' + esc(rn) : '') + '</option>';
     }).join('');
-  } else if((S.employees || []).length){
-    actOpts = S.employees.map(function(e){ return '<option value="' + e.id + '">' + esc(e.name) + ' — ' + esc(empDisplayRole(e)) + '</option>'; }).join('');
+  } else if(locEmps.length){
+    actOpts = locEmps.map(function(e){ return '<option value="' + e.id + '">' + esc(e.name) + ' — ' + esc(empDisplayRole(e)) + '</option>'; }).join('');
   } else {
     actOpts = '<option value="" disabled selected>لا يوجد موظفون مسجلون بعد على المنصة</option>';
   }
@@ -1620,7 +1641,7 @@ function actAsBarHTML(){
 
 /* ================= Helpers ================= */
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-function fmt(n){ return Number(n||0).toLocaleString('en-US'); }
+function fmt(n){ var num = Number(n||0); if(isNaN(num)) return String(n); return num.toLocaleString('en-US'); } /* R19 (P19-2): قيمة غير رقمية (مثل «…») تُعرض كما هي — لا NaN أبدًا. */
 function egp(n){ return fmt(n) + ' ج.م'; }
 function catOf(id){
   if(id == null) return null;
@@ -4522,17 +4543,24 @@ function adminDash(){
   var usersCount = (typeof W4 !== 'undefined' && W4.users && Object.keys(W4.users).length) ? Object.keys(W4.users).length : '…';
   /* عدّادا الطلبات والحجوزات لا يُظهران رقمًا قبل أول مزامنة W3 — «…» بدل صفر أو مرآة قديمة */
   var w3Synced = (typeof W3 !== 'undefined' && W3 && W3.lastSync > 0);
+  /* R19 (P19-2): لغير المالك مرايا W3 فارغة — عدّادا الطلبات والحجوزات
+     يُقرآن من تقرير الخادم (admin.reports) حين يكون محمّلًا، لا من مرايا
+     W3 الفارغة لهذه الجلسة؛ وعدّاد المستخدمين يبقى «…» لأن w4SyncUsers
+     للمالك وحده عمدًا (لا توسيع له). */
+  if(typeof w19HasReportsPerm === 'function' && w19HasReportsPerm() && typeof W4 !== 'undefined' && W4 && !W4.reportsLoaded && !W4._reportsSyncing){ W4._reportsSyncing = true; try{ w4SyncReports().then(function(){ W4._reportsSyncing = false; try{ render(); }catch(e){} }); }catch(e){ W4._reportsSyncing = false; } }
+  var dashOrders = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersTotal !== undefined && W4.reports.ordersTotal !== null) ? W4.reports.ordersTotal : (w3Synced ? S.orders.length : '…');
+  var dashBookings = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.total !== undefined && W4.reports.total !== null) ? W4.reports.total : (w3Synced ? bookingSectionsTotal() : '…');
   var overdue = (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.overdueCount !== undefined && W11.dues.overdueCount !== null) ? (Number(W11.dues.overdueCount) || 0) : '…';
   var h = '<div class="grid stat-grid">'
-    + statCard('users','مستخدمون مسجلون', fmt(usersCount), 'إجمالي الحسابات المسجلة على المنصة')
+    + statCard('users','مستخدمون مسجلون', (usersCount === '…' ? '…' : fmt(usersCount)), 'إجمالي الحسابات المسجلة على المنصة')
     + statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' مفعّل حاليًا' : 'جارٍ تحميل الأنشطة من المنصة…'))
-    + statCard('box','الطلبات', w3Synced ? S.orders.length : '…', w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…')
-    + statCard('cap','الحجوزات', w3Synced ? fmt(bookingSectionsTotal()) : '…', 'إجمالي الحجوزات غير الملغاة (ملاعب + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
+    + statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), (typeof W4 !== 'undefined' && W4 && W4.reports) ? 'حسب تقرير الطلبات والحجوزات من المنصة' : (w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…'))
+    + statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : fmt(dashBookings)), 'إجمالي الحجوزات غير الملغاة (ملاعب + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
     + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? egp(Number(W11.dues.totalPaidInPeriod) || 0) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? egp(Number(W6.subsData.totals.totalPaidInRange) || 0) : '…'), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? egp(Number(W11.dues.totalOwed) || 0) : '…')) : '')
     + (canNow('subs','r') ? statCard('bell','اشتراكات تحتاج متابعة', overdue, 'متأخر أو موقوف مؤقتًا') : '')
     + '</div>';
   /* D-12: زر إعادة تحميل يظهر فقط لو ظل عدّاد «…» أكثر من 20 ثانية من فتح اللوحة */
-  var dashPending = (usersCount === '…' || !w3Synced || overdue === '…' || !(typeof W4 !== 'undefined' && W4 && W4.lastSync > 0));
+  var dashPending = (((typeof w4IsOwner === 'function' && w4IsOwner()) && usersCount === '…') || !w3Synced || overdue === '…' || !(typeof W4 !== 'undefined' && W4 && W4.lastSync > 0));
   if(dashPending && typeof W4 !== 'undefined' && W4 && W4._dashOpenedAt && Date.now() - W4._dashOpenedAt > 20000){
     h += '<div style="margin:0 0 14px"><button class="btn btn-soft btn-sm" onclick="w4KickStaleSyncs();render()">إعادة تحميل العدّادات</button></div>';
   }
@@ -10542,11 +10570,18 @@ function w18OnbIsPhoneDefault(biz){
 }
 function w18OnboardingDone(biz){
   if(!biz) return false;
+  /* R19 (P19-1): الاكتمال = «بيانات النشاط مكتملة» نفسها
+     (trustDocsComplete): الاسم والقسم والمنطقة والهاتف والوصف وساعات
+     العمل وطريقة دفع مباشرة واحدة على الأقل. محفظة فودافون المنسوخة من
+     رقم الموبايل وحدها لا تكفي — لأن الوصف والمواعيد يكونان فارغين قبل
+     أن يملأ صاحب النشاط ورقة الإعداد؛ أما بعد أن يحفظهما عبر B-01 فأي
+     طريقة دفع (حتى محفظة برقم هاتفه نفسه) تُحتسب، لأن إكمال الورقة نفسه
+     هو الدليل. تسري على بطاقة الرئيسية وبطاقة الانضمام وبطاقة لوحة
+     النشاط معًا لأنها كلها تقرأ هذه الدالة نفسها. */
+  try{ if(typeof trustDocsComplete === 'function') return !!trustDocsComplete(biz); }catch(e){}
   var d = biz.paymentDetails || {};
   var w = d.wallets || {};
-  if(!d.bankAccount && !d.instapay && !w.vodafone && !w.etisalat && !w.orange) return false;
-  if(w18OnbIsPhoneDefault(biz)) return false;
-  return true;
+  return !!(biz.desc && biz.hours && (d.bankAccount || d.instapay || w.vodafone || w.etisalat || w.orange));
 }
 function vendorPayDetailFor(bizId, method){
   var d = vendorPayDetails(bizId);
@@ -11352,11 +11387,28 @@ function statsAgg(){
   function secsFor(pred){ return {fields: secCount(S.bookings, pred), tables: secCount(S.tableBookings, pred), svc: secCount(S.svcBookings, pred), med: secCount(S.medAppts, pred), rx: secCount(S.rxOrders, pred)}; }
   function secsTotal(s){ return s.fields+s.tables+s.svc+s.med; }
   var secsToday = secsFor(isToday), secsWeek = secsFor(isWeek), secsMonth = bookingSections();
-  return {
+  var w19Agg = {
     today: { revenue: sumAmt(paidOk, isToday), orders: count(S.orders, isToday), bookings: secsTotal(secsToday), sections: secsToday, refunds: sumAmt(apprRefunds, isToday) },
     week: { revenue: sumAmt(paidOk, isWeek), orders: count(S.orders, isWeek), bookings: secsTotal(secsWeek), sections: secsWeek, refunds: sumAmt(apprRefunds, isWeek) },
     month: { revenue: sumAmt(paidOk, function(){ return true; }), orders: S.orders.length, bookings: secsTotal(secsMonth), sections: secsMonth, refunds: sumAmt(apprRefunds, function(){ return true; }) }
   };
+  /* R19 (P19-2): لغير المالك مرايا W3 المحلية فارغة — عدّادات «اليوم/آخر 7
+     أيام» المحلية صفر كاذب فتُعرض «…»، و«كل الفترة» تُقرأ من تقرير الخادم
+     المحمّل (admin.reports) لا من المرايا. الاستردادات بلا مصدر خادم في
+     هذا التقرير فتُعرض «…» أيضًا لغير المالك بدل صفر كاذب. المالك بلا
+     أي تغيير. statsAgg() لا يستدعيه إلا adminStats. */
+  try{
+    if(typeof w4IsOwner === 'function' && !w4IsOwner()){
+      var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
+      var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…'};
+      w19Agg.today.orders = '…'; w19Agg.today.bookings = '…'; w19Agg.today.sections = w19Blank; w19Agg.today.refunds = '…';
+      w19Agg.week.orders = '…'; w19Agg.week.bookings = '…'; w19Agg.week.sections = w19Blank; w19Agg.week.refunds = '…';
+      w19Agg.month.orders = (w19Rep && w19Rep.ordersTotal !== undefined && w19Rep.ordersTotal !== null) ? w19Rep.ordersTotal : '…';
+      w19Agg.month.bookings = (w19Rep && w19Rep.total !== undefined && w19Rep.total !== null) ? w19Rep.total : '…';
+      w19Agg.month.sections = w19Blank; w19Agg.month.refunds = '…';
+    }
+  }catch(e){}
+  return w19Agg;
 }
 function adminStats(){
   var a = statsAgg();
@@ -15451,9 +15503,19 @@ finishOnboarding = function(){
   }
   var biz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : null;
   if(biz){
-    /* النشاط أُنشئ على الخادم باعتماد المالك لطلب الانضمام — الإعداد هنا يحدّث
-       طرق الدفع ويضيف المنتجات على الخادم في نفس النشاط، لا نشاطًا ثانيًا. */
-    apiPatch('/vendors/' + biz.id + '/payment-details', {paymentDetails: pd}).then(function(){
+    /* R19 (P19-1): الإعداد هنا يرسل بيانات النشاط (الاسم/الوصف/المواعيد/
+       المنطقة/الهاتف) عبر PATCH /vendors/:id أولًا، ويحدّث السجل المحلي
+       من ردّ الخادم حتى يُحسب الاكتمال من بيانات محفوظة لا من نسخة
+       المعالج — ثم طرق الدفع ثم المنتجات، وأي فشل يوقف السلسلة برسالة
+       الخطأ المعتادة دون ادعاء نجاح. */
+    apiPatch('/vendors/' + biz.id, {nameAr: OB.d.name, description: OB.d.desc, hours: OB.d.hours, area: OB.d.area, phone: OB.d.phone}).then(function(upd){
+      if(upd && upd.id){ upsertBizFromServer(upd); }
+      else { return apiGet('/vendors/' + biz.id).then(function(v){ if(v && v.id) upsertBizFromServer(v); }); }
+    }).then(function(){
+      biz = bizOf(biz.id) || biz;
+      return apiPatch('/vendors/' + biz.id + '/payment-details', {paymentDetails: pd});
+    }).then(function(){
+      biz = bizOf(biz.id) || biz;
       biz.paymentDetails = pd;
       return addProdsTo(biz.id);
     }).then(function(){
@@ -18124,11 +18186,40 @@ function w4SyncAudit(){
     return W4.audit;
   }).catch(function(e){ W4.audit = []; w4LogErr('audit', e); return []; });
 }
+/* R19 (P19-2): هل يحمل الفاعل صلاحية التقارير من الخادم (admin.reports)؟
+   المالك دائمًا؛ وفي وضع «تصرّف كموظف» تُقرأ صلاحيات الدور المُنتحَل؛ وفي
+   جلسة موظف دخل بنفسه تُقرأ صلاحيات الجلسة (S.serverPerms). قراءة فقط —
+   لا تمنح أي صلاحية جديدة. */
+function w19HasReportsPerm(){
+  try{ if(typeof w4IsOwner === 'function' && w4IsOwner()) return true; }catch(e){}
+  if(typeof actingAs !== 'undefined' && actingAs){
+    var r = null; try{ r = actingRole(); }catch(e){}
+    if(r && Array.isArray(r.permissions)) return r.permissions.indexOf('*') > -1 || r.permissions.indexOf('admin.*') > -1 || r.permissions.indexOf('admin.reports') > -1;
+    /* R19 fix pass 2: جلسة موظف دخل بنفسه تضبط actingAs على معرّفه هو
+       (L13453) بينما مرايا الموظفين المالكة-فقط فارغة، فيعيد actingRole()
+       null — لا يُرجَع false هنا؛ تُقرأ صلاحيات الجلسة نفسها أدناه
+       (S.serverPerms هي صلاحيات هذا الموظف بالذات). للمالك المُنتحِل
+       يبقى false الآمن إن لم يُحلّ الدور. */
+    if(typeof w4IsOwner === 'function' && w4IsOwner()) return false;
+  }
+  if(typeof S !== 'undefined' && S && Array.isArray(S.serverPerms)){
+    var p = S.serverPerms;
+    return p.indexOf('*') > -1 || p.indexOf('admin.*') > -1 || p.indexOf('admin.reports') > -1;
+  }
+  return false;
+}
 function w4SyncReports(){
-  /* D-ROL-7 sibling (R17 audit): same termination as w4SyncOps (P17-3a) —
-     a non-owner has no reports data to load; mark the load done so the
-     adminStats kick terminates instead of spinning on the resolved promise. */
-  if(!w4IsOwner()){ W4.reportsLoaded = true; return Promise.resolve(); }
+  /* R19 (P19-2): الإنهاء المبكر لغير المالك (D-ROL-7/P17-3a) كان يمنع جلب
+     التقارير حتى عمّن يحمل صلاحية admin.reports (المحاسب) رغم أن نقطتَي
+     الخادم تقبلانها — فيُجلب التقرير لكل حامل الصلاحية، ويُنهى فارغًا فقط
+     لمن لا يحملها. سجل التدقيق (w4SyncAudit) يبقى للمالك وحده بلا تغيير. */
+  if(!w19HasReportsPerm()){
+    /* R19 fix pass 2: لا تُسمَّم الحالة قبل وصول الصلاحيات — إن لم تُجلب
+       بعد (S.serverPerms ليست مصفوفة بعد) يُعاد المحاولة عند الرسم
+       التالي؛ أما من جُلبت صلاحياته بلا admin.reports فيُنهى فارغًا. */
+    if(typeof S === 'undefined' || !S || !Array.isArray(S.serverPerms)) return Promise.resolve();
+    W4.reportsLoaded = true; return Promise.resolve();
+  }
   var w14f = (typeof W4 !== 'undefined' && W4 && W4.reportFilters) ? W4.reportFilters : null;
   var w14qs = '';
   if(w14f){
@@ -19750,7 +19841,11 @@ deleteEmployeeGo = function(id){
   if(guardOwnerOnly('إنهاء خدمة موظف')) return;
   apiPatch('/admin/employees/' + id, {accountStatus: 'terminated'}).then(function(){
     toast('تم إنهاء خدمة الموظف — أُلغيت صلاحياته.');
-    w4SyncEmployees().then(function(){ render(); });
+    /* R19 (P19-3): إن كان المحذوف هو المختار في «تصرّف كموظف» فالوضع
+       ينتهي فورًا — لا يبقى معرّف ميت يشير إليه، ولا يبقى اسمه مختارًا
+       في القائمة بعد إعادة الرسم. */
+    if(typeof actingAs !== 'undefined' && actingAs === id){ actingAs = null; window.__actingAsSanctioned = null; }
+    w4SyncEmployees().then(function(){ render(); try{ var s = document.getElementById('actas-emp'); if(s) s.selectedIndex = 0; }catch(e){} });
   }).catch(function(e2){ w4Err(e2); });
 };
 assignRole = function(empId){
