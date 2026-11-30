@@ -3553,7 +3553,7 @@ check("R17 report Cairo-day bucket gains exactly the new order (from=to=today)",
 # R-17: the JS-Date write path (paidAt, set from `new Date()` on
 # confirm-payment) must also read back the same instant after the conversion.
 _r15_p0 = time.time()
-s, _r15_conf = call("POST", f"/orders/{_r15_ord['id']}/confirm-payment", admin)
+s, _r15_conf = pay_order(_r15_ord, vendor, customer)
 _r15_p1 = time.time()
 s, _r15_got2 = call("GET", f"/orders/{_r15_ord['id']}", customer)
 _r15_paid_epoch = _r15_epoch(_r15_got2.get("paidAt"))
@@ -3797,7 +3797,7 @@ if _r15_oid:
           _r15_on is not None and (_r15_on.get("data") or {}).get("customerName") == "عميل اختبار R15"
           and "عميل اختبار R15" in (_r15_on.get("bodyAr") or "")
           and (_r15_on.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_on)
-    s, _r15_conf = call("POST", f"/orders/{_r15_oid}/confirm-payment", vendor)
+    s, _r15_conf = pay_order(_r15_order, vendor, _r15_cust_tok)
     check("R15 vendor confirms the named order payment", s in (200, 201) and _r15_conf.get("status") == "confirmed", _r15_conf)
     s, _r15_cnotes = call("GET", "/notifications", _r15_cust_tok)
     _r15_pn = next((n for n in _r15_cnotes if n.get("type") == "payment" and (n.get("data") or {}).get("orderId") == _r15_oid), None)
@@ -3835,7 +3835,7 @@ if _r15_hall:
           s in (200, 201) and float(_r15_hbk.get("totalPrice")) == 10000, _r15_hbk)
     _r15_bkid = _r15_hbk.get("id")
     if _r15_bkid:
-        s, _r15_bconf = call("POST", f"/bookings/{_r15_bkid}/confirm-payment", hsv_owner)
+        s, _r15_bconf = pay_booking(_r15_hbk, hsv_owner, _r15_cust_tok)
         check("R15 hall owner confirms the booking", s in (200, 201) and _r15_bconf.get("status") == "confirmed", _r15_bconf)
         s, _r15_cnotes2 = call("GET", "/notifications", _r15_cust_tok)
         _r15_bn = next((n for n in _r15_cnotes2 if n.get("type") == "booking" and (n.get("data") or {}).get("bookingId") == _r15_bkid), None)
