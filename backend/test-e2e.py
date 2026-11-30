@@ -3232,6 +3232,104 @@ s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_
 check("R14 2nd follow-up under count 1 rejected 409 followups_exhausted",
       s == 409 and _b.get("reason") == "followups_exhausted", _b)
 
+# ===== FIX ROUND 15 — DOCTORS FOLLOW-UPS (R-07: followUpCount vs followupCount) =====
+# The UI reads/writes `followupCount`/`followupPrices` (lowercase u);
+# the backend used `followUpCount`/`followUpPrices` only, so every
+# doctor loaded with zero follow-ups, the UI rejected every follow-up,
+# and saves silently dropped the fields; GET /resources/:id/followups
+# did not exist (404). Contract now: accept BOTH casings on write,
+# return BOTH on every read, and GET /resources/:id/followups returns
+# the config + the patient's live used/remaining state.
+_R15_DAY = _R14_NEW2 + _dt.timedelta(days=1)   # Tuesday, a working day
+_R15_DAY_S = _R15_DAY.isoformat()
+_R15_PAT = "مريض إعادات اختبار أحمد"
+# create with LOWERCASE-only fields (also proves the whitelisting
+# ValidationPipe on POST no longer strips them)
+s, _r15res = call("POST", f"/resources/vendor/{doc_res['vendorId']}", admin, {
+    "categoryId": doc_res["categoryId"], "type": "doctor", "nameAr": "عيادة اختبار R15",
+    "pricePerUnit": 150, "workingHours": {"from": "09:00", "to": "17:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followupCount": 3, "followupPrices": [0, 10, 20],
+})
+check("R15 create with lowercase-only followupCount/followupPrices persists + returns BOTH casings",
+      s in (200, 201) and _r15res.get("followUpCount") == 3 and _r15res.get("followupCount") == 3
+      and [float(x) for x in (_r15res.get("followUpPrices") or [])] == [0.0, 10.0, 20.0]
+      and [float(x) for x in (_r15res.get("followupPrices") or [])] == [0.0, 10.0, 20.0], _r15res)
+_r15id = _r15res.get("id")
+s, _r15get = call("GET", f"/resources/{_r15id}")
+check("R15 GET /resources/:id returns BOTH casings",
+      s == 200 and _r15get.get("followUpCount") == 3 and _r15get.get("followupCount") == 3
+      and [float(x) for x in (_r15get.get("followUpPrices") or [])] == [0.0, 10.0, 20.0]
+      and [float(x) for x in (_r15get.get("followupPrices") or [])] == [0.0, 10.0, 20.0], _r15get)
+s, _r15fu = call("GET", f"/resources/{_r15id}/followups")
+check("R15 GET /resources/:id/followups returns config in BOTH casings (no patient)",
+      s == 200 and _r15fu.get("followUpCount") == 3 and _r15fu.get("followupCount") == 3
+      and [float(x) for x in (_r15fu.get("followUpPrices") or [])] == [0.0, 10.0, 20.0]
+      and [float(x) for x in (_r15fu.get("followupPrices") or [])] == [0.0, 10.0, 20.0]
+      and _r15fu.get("patient") is None
+      and [(f.get("ordinal"), float(f.get("price"))) for f in (_r15fu.get("followUps") or [])] == [(1, 0.0), (2, 10.0), (3, 20.0)], _r15fu)
+s, _r15fu0 = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+check("R15 GET followups?patientName (fresh patient): used 0, remaining 3, next ordinal 1 free",
+      s == 200 and (_r15fu0.get("patient") or {}).get("followUpsUsed") == 0
+      and (_r15fu0.get("patient") or {}).get("followUpsAllowed") == 3
+      and (_r15fu0.get("patient") or {}).get("followUpsRemaining") == 3
+      and (_r15fu0.get("patient") or {}).get("nextFollowUpOrdinal") == 1
+      and float((_r15fu0.get("patient") or {}).get("nextFollowUpPrice") or 0) == 0
+      and (_r15fu0.get("patient") or {}).get("exhausted") is False, _r15fu0)
+s, _b = call("GET", f"/resources/{field_res['id']}/followups")
+check("R15 GET followups on a non-doctor resource rejected 400", s == 400, _b)
+# PATCH with lowercase count + comma-separated prices string (the shape
+# the owner resprices form sends) — must persist, both casings in reply
+s, _r15upd = call("PATCH", f"/resources/{_r15id}", admin, {"followupCount": 2, "followupPrices": "30,80"})
+check("R15 PATCH lowercase followupCount 2 + prices '30,80' persists + returns BOTH casings",
+      s == 200 and _r15upd.get("followUpCount") == 2 and _r15upd.get("followupCount") == 2
+      and [float(x) for x in (_r15upd.get("followUpPrices") or [])] == [30.0, 80.0]
+      and [float(x) for x in (_r15upd.get("followupPrices") or [])] == [30.0, 80.0], _r15upd)
+for _bad, _why in (({"followupCount": 11}, "lowercase count 11"), ({"followupPrices": ["abc"]}, "lowercase non-numeric price"), ({"followUpCount": "abc"}, "canonical non-numeric count")):
+    s, _b = call("PATCH", f"/resources/{_r15id}", admin, _bad)
+    check(f"R15 invalid lowercase follow-up value rejected 400, not silently dropped ({_why})", s == 400, _b)
+s, _b = call("PATCH", f"/resources/{field_res['id']}", admin, {"followupCount": 2})
+check("R15 lowercase doctor settings on a non-doctor resource rejected 400", s == 400, _b)
+# full follow-up lifecycle against the patched profile (2 x [30, 80])
+s, _r15new = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "new"})
+check("R15 new consultation charges 150", s in (200, 201) and float(_r15new.get("totalPrice")) == 150, _r15new)
+s, _r15fu_a = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+check("R15 followups after a new consultation: used 0, remaining 2, next ordinal 1 price 30",
+      s == 200 and (_r15fu_a.get("patient") or {}).get("followUpsUsed") == 0
+      and (_r15fu_a.get("patient") or {}).get("followUpsRemaining") == 2
+      and (_r15fu_a.get("patient") or {}).get("nextFollowUpOrdinal") == 1
+      and float((_r15fu_a.get("patient") or {}).get("nextFollowUpPrice") or 0) == 30, _r15fu_a)
+s, _r15f1 = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "11:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "followup"})
+check("R15 1st follow-up charges 30 (ordinal 1)",
+      s in (200, 201) and float(_r15f1.get("totalPrice")) == 30 and _r15f1.get("followUpOrdinal") == 1, _r15f1)
+s, _r15fu_b = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+check("R15 followups after 1 follow-up: used 1, remaining 1, next ordinal 2 price 80",
+      s == 200 and (_r15fu_b.get("patient") or {}).get("followUpsUsed") == 1
+      and (_r15fu_b.get("patient") or {}).get("followUpsRemaining") == 1
+      and (_r15fu_b.get("patient") or {}).get("nextFollowUpOrdinal") == 2
+      and float((_r15fu_b.get("patient") or {}).get("nextFollowUpPrice") or 0) == 80, _r15fu_b)
+s, _r15f2 = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "12:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "followup"})
+check("R15 2nd follow-up charges 80 (ordinal 2)",
+      s in (200, 201) and float(_r15f2.get("totalPrice")) == 80 and _r15f2.get("followUpOrdinal") == 2, _r15f2)
+s, _r15fu_c = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+check("R15 followups exhausted: used 2, remaining 0, next null, «الإعادات خلصت» message",
+      s == 200 and (_r15fu_c.get("patient") or {}).get("followUpsUsed") == 2
+      and (_r15fu_c.get("patient") or {}).get("followUpsRemaining") == 0
+      and (_r15fu_c.get("patient") or {}).get("exhausted") is True
+      and (_r15fu_c.get("patient") or {}).get("nextFollowUpOrdinal") is None
+      and "الإعادات خلصت" in str((_r15fu_c.get("patient") or {}).get("messageAr", "")), _r15fu_c)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "13:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "followup"})
+check("R15 3rd follow-up rejected 409 followups_exhausted («الإعادات خلصت ولازم كشف جديد»)",
+      s == 409 and _b.get("reason") == "followups_exhausted" and "الإعادات خلصت ولازم كشف جديد" in str(_b.get("message", "")), _b)
+s, _r15new2 = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "14:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "new"})
+check("R15 a new consultation resets the allowance (charges 150 again)",
+      s in (200, 201) and float(_r15new2.get("totalPrice")) == 150, _r15new2)
+s, _r15fu_d = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+check("R15 followups after the reset consultation: used 0, remaining 2 again",
+      s == 200 and (_r15fu_d.get("patient") or {}).get("followUpsUsed") == 0
+      and (_r15fu_d.get("patient") or {}).get("followUpsRemaining") == 2
+      and (_r15fu_d.get("patient") or {}).get("exhausted") is False, _r15fu_d)
+
 # ================= FIX ROUND 14 — DELIVERY + MULTI-MERCHANT (notes 10/27/31) =================
 # (1) tuk-tuk vehicle + coverage areas on the courier profile
 # (2) per-village delivery-fee table (admin upsert by place name)
