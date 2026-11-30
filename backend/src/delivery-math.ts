@@ -1,26 +1,72 @@
-// Diarb Negm — delivery maths (fix round 14, 2026-11-29, notes 10/27/31).
+// Diarb Negm — delivery maths (fix round 14, 2026-11-29, notes 10/27/31;
+// nearness rule aligned with the UI zone rule in fix round 16, 2026-11-30,
+// R-12: the server used to demand the EXACT same area string, while the
+// UI maps areas to zones by keyword, so «وسط البلد» vs
+// «وسط البلد — شارع النصر» was NEAR on screen and FAR on the server —
+// the cart showed one trip / 15 EGP while the server stored 15+15).
 //
 // Dependency-free on purpose: the jest unit suite (rootDir src, ts-jest
 // CJS) cannot import @nestjs/typeorm v11 (ESM-only), so anything the unit
 // tests must cover lives here with NO imports at all. CommerceService
 // imports these helpers; the HTTP behaviour is covered by test-e2e.py.
 //
-// Rules (Ahmed, notes 27 + 31):
+// Rules (Ahmed, notes 27 + 31; R-12 alignment, round 16):
 // - Two merchants are NEAR when they are < 1 km apart (haversine over
 //   their registered lat/lng). Near merchants = ONE trip, ONE courier,
 //   ONE delivery fee (the customer's area fee).
 // - When either merchant has no coordinates, nearness falls back to the
-//   registered area name: the same area string = near, anything else =
-//   far (separate legs). An unknown distance is never silently called
-//   "near" — the courier is paid per leg he actually rides.
+//   registered area name, judged the way the UI judges it
+//   (v91 `bizZoneId` + `MAP_ZONE_KEYWORDS`): the area maps to a delivery
+//   zone by keyword substring, and two merchants in the SAME zone are
+//   near. An area that maps to no zone falls back to its normalised
+//   base name (the part before a « — …» / « - …» / «، …» suffix, e.g.
+//   «وسط البلد — شارع النصر» → «وسط البلد»): equal base names are near.
 // - A place with no coordinates AND no area cannot be proven near
 //   anything, so it counts as far.
+// - Coordinates still win when BOTH merchants have them: a real
+//   distance is ground truth, and the UI has no coordinates to compare
+//   (v91 `hasRealCoords` — today no seeded merchant carries lat/lng,
+//   so the area/zone rule is the live one; the < 1 km boundary stays
+//   unit-tested).
 export const NEAR_MERCHANT_KM = 1;
 
 export interface MerchantPoint {
   lat?: number | null;
   lng?: number | null;
   area?: string | null;
+}
+
+/** Delivery-zone keywords, mirroring the UI's `MAP_ZONE_KEYWORDS`
+ *  (v91 export) verbatim — same keywords, same zone order, so the
+ *  server and the UI map an area string to the same zone. Keep the two
+ *  in sync: if the owner renames a zone's keywords in the UI, this
+ *  table must change with it. */
+export const AREA_ZONE_KEYWORDS: Record<string, string[]> = {
+  'z-city': ['وسط البلد', 'ديرب نجم', 'شارع النصر', 'شارع الجمهورية'],
+  'z-near': ['صفط زريق'],
+  'z-far': ['بهنيا', 'المناحريت', 'طحا المرج', 'العصايد'],
+  'z-hamlet': ['عزبة', 'عزبه'],
+};
+
+/** Base area name: the part before a « — …» / « – …» / « - …» /
+ *  «، …» / «, …» suffix, trimmed with collapsed whitespace.
+ *  «وسط البلد — شارع النصر» → «وسط البلد»; «بهنيا» → «بهنيا». */
+export function normalizeArea(area?: string | null): string {
+  if (!area) return '';
+  const cut = area.split(/[\u2014\u2013-]|\u060c|,/)[0] ?? '';
+  return cut.trim().replace(/\s+/g, ' ');
+}
+
+/** Zone id an area string maps to by keyword substring (first match
+ *  in zone order), or null when no keyword matches. */
+export function areaZoneId(area?: string | null): string | null {
+  if (!area) return null;
+  for (const zoneId of Object.keys(AREA_ZONE_KEYWORDS)) {
+    for (const keyword of AREA_ZONE_KEYWORDS[zoneId]) {
+      if (area.includes(keyword)) return zoneId;
+    }
+  }
+  return null;
 }
 
 function hasCoords(p: MerchantPoint): p is MerchantPoint & { lat: number; lng: number } {
@@ -42,14 +88,18 @@ export function haversineKm(
 
 /** Are two merchants near each other (one trip) or far (one leg each)?
  *  Coordinates win when both merchants have them; otherwise the
- *  registered area name decides; no data at all means far. */
+ *  registered area name decides — same delivery zone (keyword), else
+ *  the same normalised base area; no data at all means far. */
 export function merchantsAreNear(a: MerchantPoint, b: MerchantPoint): boolean {
   if (hasCoords(a) && hasCoords(b)) {
     return haversineKm(a.lat, a.lng, b.lat, b.lng) < NEAR_MERCHANT_KM;
   }
-  const areaA = a.area?.trim();
-  const areaB = b.area?.trim();
-  if (areaA && areaB) return areaA === areaB;
+  const zoneA = areaZoneId(a.area);
+  const zoneB = areaZoneId(b.area);
+  if (zoneA && zoneB) return zoneA === zoneB;
+  const baseA = normalizeArea(a.area);
+  const baseB = normalizeArea(b.area);
+  if (baseA && baseB) return baseA === baseB;
   return false;
 }
 

@@ -642,6 +642,12 @@ export class CommerceService {
     const v = o ? vById.get(o.vendorId) ?? await this.vendors.findOne({ where: { id: o.vendorId } }) : null;
     const c = d.courierId ? await this.couriers.findOne({ where: { id: d.courierId } }) : null;
     const cu = c ? await this.users.findOne({ where: { id: c.userId } }) : null;
+    // Fix round 16 (R-33): the pool payload carried no customer field at
+    // all, so the courier task row could only show the generic fallback
+    // «صاحب الطلب». The order's user is the customer — load him here so
+    // every delivery listing (pool, courier's own tasks, vendor's list,
+    // owner's list — all go through enrichDelivery) carries his name.
+    const orderUser = o ? await this.users.findOne({ where: { id: o.userId } }) : null;
     return {
       ...d,
       orderNumber: o?.orderNumber ?? null,
@@ -649,6 +655,8 @@ export class CommerceService {
       vendorId: o?.vendorId ?? null,
       total: o ? Number(o.total) : null,
       paymentMethod: o?.paymentMethod ?? null,
+      customerName: orderUser?.fullName ?? null,
+      customerId: o?.userId ?? null,
       courierName: cu?.fullName ?? null,
       groupOrderIds: groupIds,
       groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
@@ -662,6 +670,20 @@ export class CommerceService {
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+
+  /** Fix round 16 (R-33 / W-REP): order/booking/receipt/delivery events
+   *  used to notify only the vendor owner (or nobody at all), so the
+   *  owner's bell held ZERO notifications for them — an order + 3
+   *  bookings created nothing the owner could see. The owner (every
+   *  active admin) gets the same named notification; ids in `skip`
+   *  (e.g. a vendor owner who is also an admin) are not notified twice. */
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      if (skip.includes(a.id)) continue;
+      await this.notify(a.id, type, titleAr, bodyAr, data);
+    }
   }
 
   /** Fix round 15 (B-03 — same pattern as the round-14 B6 ticket fix):
@@ -800,12 +822,21 @@ export class CommerceService {
         }
       }
     }
-    return this.deliveries.save(this.deliveries.create({
+    const _r16delivery = await this.deliveries.save(this.deliveries.create({
       orderId: o.id, status: 'pending',
       fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
       groupOrderIds: [o.id],
       pickupAddress: vendor.nameAr, deliveryAddress,
     }));
+    // Fix round 16 (R-33): a new delivery task notified nobody — the
+    // owner only learned of it from the pool. Named notification to the
+    // admins (customer + merchant in body AND data, B-03 style). A
+    // group-join returns an EXISTING task above, so it notifies nothing.
+    const _r16dcn = await this.customerNameOf(o.userId);
+    await this.notifyAdmins('delivery', 'مهمة توصيل جديدة',
+      `مهمة توصيل جديدة للطلب ${o.orderNumber} — العميل «${_r16dcn ?? 'عميل'}» من «${vendor.nameAr}»`,
+      { deliveryId: _r16delivery.id, orderId: o.id, customerId: o.userId, customerName: _r16dcn, merchantName: vendor.nameAr, vendorId: vendor.id });
+    return _r16delivery;
   }
   /** Detach one order from its group job (cancel/delete). The job itself
    *  survives while any member order still rides it (re-anchored when the
@@ -877,15 +908,22 @@ export class CommerceService {
   /** Fix round 14 (note 27) — multi-merchant delivery-fee quote. The
    *  frontend calls this at checkout, BEFORE the customer pays, and
    *  shows the breakdown (fee per merchant + total). Rules:
-   *  - Merchants NEAR each other (< 1 km apart, or same registered area
-   *    when coordinates are missing) = ONE trip: one courier, ONE fee —
-   *    the customer's area fee. `courierCount: 1`.
+   *  - Merchants NEAR each other (< 1 km apart when both have
+   *    coordinates, else the same delivery zone / normalised base area
+   *    — `merchantsAreNear`, aligned with the UI zone rule in round 16,
+   *    R-12) = ONE trip: one courier, ONE fee — the customer's area
+   *    fee. `courierCount: 1`.
    *  - Merchants FAR apart = one leg per merchant: each leg's fee comes
    *    from that merchant's own area (per-village table / fixed tiers);
    *    the total is the sum of the legs. Any of the couriers may take
    *    the legs (`courierCount` = number of legs).
    *  - The fee is ALWAYS cash on delivery (note 31): it is never added
-   *    to any online total — `cashOnDelivery: true` on every quote. */
+   *    to any online total — `cashOnDelivery: true` on every quote.
+   *  - This quote is the single source of truth for money: order
+   *    creation stores exactly what it says (B-R12 anchor storage +
+   *    the round-16 creation-time leg reprice), so stored == quoted ==
+   *    displayed. The UI must display this response, never its own
+   *    local zone maths, when it has it. */
   async quoteDeliveryFees(user: AuthedUser, dto: DeliveryFeeQuoteDto) {
     if (!dto.vendorIds?.length) {
       throw new BadRequestException('vendorIds must list at least one vendor');
@@ -1050,9 +1088,9 @@ export class CommerceService {
     // only one carrying the group's single stored fee (deliveryFee +
     // cashOnDeliveryFee both 0 here). Before this fix every grouped
     // order stored the full 15, so stored fees (15+15) never matched
-    // the displayed single-trip fee. A group that turns out FAR at
-    // confirm is repriced leg-by-leg by repriceGroupLegs, so a 0 here
-    // is corrected then; a cancelled anchor's fee moves to the next
+    // the displayed single-trip fee. A group that turns out FAR is
+    // repriced leg-by-leg by repriceGroupLegs at creation (below) and
+    // again at confirm; a cancelled anchor's fee moves to the next
     // member in doCancelOrder.
     let groupLegFee: number | null = null;
     if (dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup') {
@@ -1137,8 +1175,25 @@ export class CommerceService {
       return o;
     });
 
+    const _r16group = dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup';
+    if (_r16group) {
+      // Fix round 16 (R-12): stored == quoted == displayed, from
+      // creation — not only at confirm. The joiner's own fee above is
+      // already its leg fee, but the ANCHOR was priced when the group
+      // had one member, from the CUSTOMER's area fee: in a FAR group
+      // that is not its own leg fee (e.g. a بهنيا anchor created first
+      // for a city customer stored 15, while the quote charges its
+      // 35 leg — stored 15+15 vs quoted 50). Repricing the whole
+      // group now corrects the anchor to its own leg fee; NEAR groups
+      // return early inside repriceGroupLegs (anchor 15 + joiner 0).
+      await this.repriceGroupLegs(order);
+    }
+
     const _r15cust = await this.customerNameOf(order.userId);
     await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id });
+    // Fix round 16 (R-33): the owner never saw orders — only the vendor
+    // owner was notified. Same named notification to every admin.
+    await this.notifyAdmins('order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه — النشاط: «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id }, [vendor.ownerId]);
     // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
     // == 0) has nothing left to transfer, so there is no receipt the
     // customer could ever submit for it; leaving it in
@@ -1696,6 +1751,34 @@ export class CommerceService {
     return { method: b.method as PaymentMethod, receiptNumber: b.receiptNumber.trim(), amount: b.amount };
   }
 
+  // Fix round 16 (F3) — GLOBAL receipt-number uniqueness. One transfer
+  // receipt number evidences exactly ONE payment: the R15 re-test proved
+  // R15BU-RCPT-7103 was accepted for TWO different bookings
+  // (BK-MX2TT1DD-XIK0 and BK-MX2TW4BS-OJLC) because the only check was
+  // "one pending receipt per record". A live (pending/confirmed) receipt
+  // row for the same number on ANY other record — order or booking —
+  // is a 409 DUPLICATE_RECEIPT_NUMBER. Rows for THIS record are not a
+  // clash (the same-record re-submit is idempotent, see the callers);
+  // REJECTED rows do not block — the number was disproven as a payment,
+  // so its rightful record may still prove it with a fresh submission.
+  // No DB unique index: the live DB still holds the known R15 duplicate
+  // pair, and TypeORM synchronize would fail to build a unique index
+  // over it (boot risk on deploy). Once that pair is cleaned up, add a
+  // partial unique index on payment_receipts(receiptNumber) WHERE
+  // status IN ('pending','confirmed') as the race backstop.
+  private async assertReceiptNumberFree(kind: 'order' | 'booking', recordId: string, receiptNumber: string) {
+    const rows = await this.receipts.find({ where: { receiptNumber } });
+    const clash = rows.find((r) => r.status !== 'rejected'
+      && ((kind === 'order' && r.orderId !== recordId)
+        || (kind === 'booking' && r.bookingId !== recordId)));
+    if (clash) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: `Receipt number ${receiptNumber} was already submitted for another ${clash.kind === 'order' ? 'order' : 'booking'} — each transfer receipt number can be used only once`,
+      });
+    }
+  }
+
   /** Customer submits his payment receipt for an order. One PENDING
    *  receipt per order at a time (409 while one waits); after a
    *  rejection he may submit a corrected one. The amount must equal
@@ -1723,7 +1806,18 @@ export class CommerceService {
       throw new BadRequestException(`Receipt amount must equal the online payable total (${expected} EGP) — the delivery fee (${Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)} EGP) is cash on delivery`);
     }
     const pending = await this.receipts.findOne({ where: { kind: 'order', orderId, status: 'pending' } });
-    if (pending) throw new ConflictException('A receipt is already waiting for vendor confirmation for this order');
+    if (pending) {
+      // Fix round 16 (F3) — idempotent re-submit: the customer
+      // re-entering the SAME pending receipt (re-opened pay screen,
+      // double tap) gets the existing pending receipt back — no second
+      // row, no second notification. A DIFFERENT number while one waits
+      // is still 409 (R14 rule, unchanged).
+      if (pending.receiptNumber === input.receiptNumber) return this.presentOrderLoaded(o);
+      throw new ConflictException('A receipt is already waiting for vendor confirmation for this order');
+    }
+    // Fix round 16 (F3) — the number must not already evidence another
+    // order or booking (pending or confirmed).
+    await this.assertReceiptNumberFree('order', o.id, input.receiptNumber);
     const customer = await this.users.findOne({ where: { id: user.id } });
     await this.receipts.save(this.receipts.create({
       kind: 'order', orderId: o.id, userId: user.id, vendorId: o.vendorId,
@@ -1745,6 +1839,10 @@ export class CommerceService {
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
         `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع بإيصال رقم ${input.receiptNumber} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
         { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id });
+      // Fix round 16 (R-33): the owner never saw payment receipts either.
+      await this.notifyAdmins('payment', 'إيصال دفع جديد',
+        `العميل «${customer?.fullName ?? 'عميل'}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه (إيصال رقم ${input.receiptNumber}) — النشاط: «${v.nameAr}»`,
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, amount: input.amount }, [v.ownerId]);
     }
     return this.presentOrderLoaded(o);
   }
@@ -1768,7 +1866,14 @@ export class CommerceService {
       throw new BadRequestException(`Receipt amount must equal the booking total (${expected} EGP)`);
     }
     const pending = await this.receipts.findOne({ where: { kind: 'booking', bookingId, status: 'pending' } });
-    if (pending) throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
+    if (pending) {
+      // Fix round 16 (F3) — idempotent re-submit, same rule as orders.
+      if (pending.receiptNumber === input.receiptNumber) return this.presentBookingLoaded(bk);
+      throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
+    }
+    // Fix round 16 (F3) — the number must not already evidence another
+    // booking or order (pending or confirmed).
+    await this.assertReceiptNumberFree('booking', bk.id, input.receiptNumber);
     const vendorId = await this.vendorIdForBooking(bk);
     const customer = await this.users.findOne({ where: { id: user.id } });
     await this.receipts.save(this.receipts.create({
@@ -1792,6 +1897,10 @@ export class CommerceService {
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
           `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع بإيصال رقم ${input.receiptNumber} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
           { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id });
+        // Fix round 16 (R-33): the owner never saw booking receipts either.
+        await this.notifyAdmins('payment', 'إيصال دفع جديد',
+          `العميل «${customer?.fullName ?? 'عميل'}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه (إيصال رقم ${input.receiptNumber}) — النشاط: «${v.nameAr}»`,
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, amount: input.amount }, [v.ownerId]);
       }
     }
     return this.presentBookingLoaded(bk);
@@ -3453,6 +3562,13 @@ export class CommerceService {
       // slotMinutes; field/table = hours*60) so the label and the record
       // can never disagree silently. H7: the create response carries
       // the same enriched end-time fields as every read.
+      // Fix round 16 (R-33): booking creation notified NOBODY — not the
+      // vendor, not the owner — so 3 bookings created zero bell rows.
+      // Both get the named notification (B-03 style: name in body + data).
+      const _r16bcn = await this.customerNameOf(user.id);
+      const _r16bkData = { bookingId: created.id, customerId: user.id, customerName: _r16bcn, merchantName: vendor.nameAr, vendorId: vendor.id };
+      await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${created.bookingNumber} — ${r.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16bkData);
+      await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${created.bookingNumber} — ${r.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
       return { ...this.presentBooking(created, r, product), unitPrice };
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -3513,6 +3629,11 @@ export class CommerceService {
       vendorPaymentDetail: detail,
       notes: dto.notes,
     }));
+    // Fix round 16 (R-33): service bookings notified nobody either.
+    const _r16sbcn = await this.customerNameOf(user.id);
+    const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, merchantName: vendor.nameAr, vendorId: vendor.id };
+    await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
+    await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
     return {
       ...this.presentBooking(created, null, product),
       unitPrice: Number(product.price),
@@ -3737,6 +3858,11 @@ export class CommerceService {
     if (bk.receiptStatus !== 'pending') {
       // No receipt waiting yet: record this declaration's number as
       // the pending evidence for the vendor to confirm (or reject).
+      // Fix round 16 (F3) — the number must not already evidence
+      // another booking or order. (A pending receipt already on THIS
+      // booking keeps its number: the call is idempotent and the
+      // vendor still has exactly one pending receipt to check.)
+      await this.assertReceiptNumberFree('booking', bk.id, receiptNumber);
       await this.receipts.save(this.receipts.create({
         kind: 'booking', bookingId: bk.id, userId: bk.userId, vendorId: vendorId ?? '',
         method: bk.paymentMethod, receiptNumber, amount: Number(bk.totalPrice), status: 'pending',
@@ -3758,6 +3884,11 @@ export class CommerceService {
       await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
         `أكّد العميل «${_r15bcn ?? 'عميل'}» تحويل ${Number(bk.totalPrice)} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
         { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id });
+      // Fix round 16 (R-33): mark-paid is a receipt declaration too —
+      // the owner never saw it. Same named notification to the admins.
+      await this.notifyAdmins('payment', 'إيصال دفع جديد',
+        `العميل «${_r15bcn ?? 'عميل'}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${Number(bk.totalPrice)} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: Number(bk.totalPrice) }, [v.ownerId]);
     }
     return this.presentBookingLoaded(bk);
   }

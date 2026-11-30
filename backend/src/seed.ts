@@ -17,7 +17,7 @@ import {
   User, Category, Vendor, Product, BookableResource, Courier,
   SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, Job, ALL_ENTITIES,
   AdCampaign, Subscription, SubscriptionPayment, Booking, Order,
-  VendorTeamMember, VendorVerification, VendorViolation,
+  VendorTeamMember, VendorVerification, VendorViolation, Department,
 } from './entities';
 import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
 import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
@@ -64,6 +64,32 @@ export const CATEGORIES_18: [string, string, string][] = [
  *  alone. */
 export const MERGED_ADS_ACTIVITY_NAME = 'الإعلانات المبوبة';
 export const LEGACY_ADS_ACTIVITY_NAMES = ['سوق ديرب المستعمل', 'إعلانات أهالي ديرب'];
+/** Fix round 16 (R-18 seed): the merged activity's description used to
+ *  read «الإعلانات المبوبة لأهالي ديرب نجم» — the old activity name
+ *  «إعلانات أهالي ديرب» inside a description. One shared constant so
+ *  the seed row and both heal paths can never drift apart again. */
+export const MERGED_ADS_DESCRIPTION = 'الإعلانات المبوبة في ديرب نجم: بيع وشراء الأثاث والأجهزة المستعملة، إعلانات محلية، خدمات، مفقودات، ومنتجات منزلية.';
+
+/** Fix round 16 (D-ROL-6): the fresh seed planted ZERO company
+ *  departments, so the owner's employee form was dead-ended out of
+ *  the box — its save button is disabled while the department list
+ *  is empty and `saveEmployeeForm` requires a department. The three
+ *  starter departments are the ones the R15 re-test worker had to
+ *  create by hand (المحتوى، المحاسبة، الدعم). Seeds ONLY when the
+ *  departments table is completely empty — never duplicates on
+ *  re-boot, and never adds to a table the owner already manages
+ *  (even if one of the three names is missing there). Called at the
+ *  end of seed() AND from the boot heal in main.ts (a DB seeded
+ *  before this round gets them on its next boot). */
+export const DEFAULT_DEPARTMENTS = ['المحتوى', 'المحاسبة', 'الدعم'];
+export async function seedDefaultDepartments(ds: DataSource) {
+  const deps = ds.getRepository(Department);
+  if (await deps.count()) return { seeded: false, reason: 'departments already exist' };
+  for (const nameAr of DEFAULT_DEPARTMENTS) {
+    await deps.save(deps.create({ nameAr }));
+  }
+  return { seeded: true, names: [...DEFAULT_DEPARTMENTS] };
+}
 
 export async function healMergedAdsActivity(ds: DataSource) {
   const cats = ds.getRepository(Category);
@@ -86,7 +112,7 @@ export async function healMergedAdsActivity(ds: DataSource) {
     target = await vendors.save(vendors.create({
       ownerId: owner.id, nameAr: MERGED_ADS_ACTIVITY_NAME, categoryId: cls.id,
       city: 'ديرب نجم', area: 'أونلاين', status: 'approved',
-      description: 'الإعلانات المبوبة لأهالي ديرب نجم: بيع وشراء الأثاث والأجهزة المستعملة، إعلانات محلية، خدمات، مفقودات، ومنتجات منزلية.',
+      description: MERGED_ADS_DESCRIPTION,
       hours: 'على مدار الساعة', phone: '01000001701',
       paymentDetails: { wallets: { vodafone: '01000001701' } },
     }));
@@ -96,7 +122,7 @@ export async function healMergedAdsActivity(ds: DataSource) {
     // No merged row yet: the earliest legacy row BECOMES it.
     target = legacy[0];
     target.nameAr = MERGED_ADS_ACTIVITY_NAME;
-    target.description = 'الإعلانات المبوبة لأهالي ديرب نجم: بيع وشراء الأثاث والأجهزة المستعملة، إعلانات محلية، خدمات، مفقودات، ومنتجات منزلية.';
+    target.description = MERGED_ADS_DESCRIPTION;
     await vendors.save(target);
     renamed = true;
   }
@@ -243,7 +269,7 @@ export async function seed(ds: DataSource) {
     ['b-shp2', 'العطور الملكية', 'shops', 'مول ديرب — الدور الأرضي', 4.7, '0100 000 1502', '10 صباحًا — 10 مساءً', 'عطور شرقية وفرنسية وتركيب عطور حسب الطلب.'],
     ['b-gov1', 'مكتب بريد ديرب نجم', 'gov', 'وسط البلد', 4.0, '—', '8 صباحًا — 3 عصرًا', 'خدمات بريدية وحوالات وصرف معاشات. إدخال إرشادي ضمن الدليل المجتمعي.'],
     ['b-gov2', 'الوحدة الصحية بصفط زريق', 'gov', 'صفط زريق', 4.1, '—', '8 صباحًا — 2 ظهرًا', 'رعاية أولية وتطعيمات ومتابعة حمل. إدخال إرشادي ضمن الدليل المجتمعي.'],
-    ['b-cls1', 'الإعلانات المبوبة', 'classified', 'أونلاين', 4.2, '0100 000 1701', 'على مدار الساعة', 'الإعلانات المبوبة لأهالي ديرب نجم: بيع وشراء الأثاث والأجهزة المستعملة، إعلانات محلية، خدمات، مفقودات، ومنتجات منزلية.'],
+    ['b-cls1', 'الإعلانات المبوبة', 'classified', 'أونلاين', 4.2, '0100 000 1701', 'على مدار الساعة', MERGED_ADS_DESCRIPTION],
     ['b-nws1', 'أخبار ديرب نجم', 'news', 'أونلاين', 4.3, '—', 'على مدار الساعة', 'أخبار المدينة والقرى التابعة من مصادر معتمدة إداريًا قبل النشر.'],
     ['b-nws2', 'فعاليات ومناسبات الشرقية', 'news', 'أونلاين', 4.2, '—', 'على مدار الساعة', 'فعاليات رياضية وثقافية ومبادرات مجتمعية في ديرب نجم والشرقية.'],
   ];
@@ -519,6 +545,11 @@ export async function seed(ds: DataSource) {
   // endpoints exist in this API at all. Owner-only flag; Ahmed can later
   // choose whom to show it to and what rewards exist.
   await cfg.save(cfg.create({ key: 'loyalty', value: { visible: false, note: 'Points & rewards hidden by owner decision 2026-11-25' }, description: 'Loyalty visibility — owner control only' }));
+
+  // Fix round 16 (D-ROL-6): starter departments so employee creation
+  // works out of the box on a fresh DB (no-op when the table is not
+  // empty — see seedDefaultDepartments).
+  await seedDefaultDepartments(ds);
 
   return {
     seeded: true,

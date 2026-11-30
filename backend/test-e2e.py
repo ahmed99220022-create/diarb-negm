@@ -4644,6 +4644,331 @@ check("F15 PATCH-bypass COD confirm still works (no receipt step for cash on del
       s in (200, 201) and _f15cod_conf.get("status") == "confirmed"
       and _f15cod_conf.get("paymentStatus") == "pending_cod", _f15cod_conf)
 
+# ===== ROUND 16 (B16-D): default departments seed (D-ROL-6),
+# merged-ads vendor description (R-18 seed), grants suspend
+# PATCH /admin/users/:id/status (R15 re-test N49) =====
+# --- D-ROL-6: the fresh seed carries the 3 starter departments ---
+s, _r16_deps = call("GET", "/admin/departments", admin)
+_r16_dep_names = [d.get("nameAr") for d in _r16_deps] if s == 200 else []
+check("R16 D-ROL-6 fresh seed has the 3 default departments",
+      s == 200 and all(n in _r16_dep_names for n in ["المحتوى", "المحاسبة", "الدعم"]), _r16_dep_names)
+# --- R-18 seed: merged ads vendor description carries no old name ---
+s, _r16_vendors = call("GET", "/vendors")
+_r16_ads = next((v for v in _r16_vendors if v.get("nameAr") == "الإعلانات المبوبة"), None)
+check("R16 R-18 merged ads vendor exists once, description has no old name",
+      s == 200 and _r16_ads is not None
+      and "إعلانات أهالي ديرب" not in (_r16_ads.get("description") or "")
+      and "سوق أهالي ديرب" not in (_r16_ads.get("description") or "")
+      and "سوق ديرب المستعمل" not in (_r16_ads.get("description") or "")
+      and (_r16_ads.get("description") or "").startswith("الإعلانات المبوبة في ديرب نجم"),
+      _r16_ads.get("description") if _r16_ads else _r16_vendors)
+# --- server-only user: registered + activated via the API only, so the
+# frontend's local S.customers mirror never sees him (the N49 case) ---
+_R16_MAIL = f"r16suspend{int(time.time())}@example.com"
+s, _r16_reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم إيقاف اختبار", "email": _R16_MAIL, "password": "secret123"})
+check("R16 suspend fixture: server-only user registered", s in (200, 201) and _r16_reg.get("code"), _r16_reg)
+s, _r16_ver = call("POST", "/auth/verify-email", body={"email": _R16_MAIL, "code": _r16_reg.get("code")})
+check("R16 suspend fixture: server-only user activated", s in (200, 201) and _r16_ver.get("token"), _r16_ver)
+_r16_uid = _r16_ver.get("user", {}).get("id") or _r16_ver.get("id")
+if not _r16_uid:
+    s, _r16_me = call("GET", "/auth/me", _r16_ver.get("token"))
+    _r16_uid = _r16_me.get("id")
+_r16_tok = _r16_ver.get("token")
+# --- D-ROL-6: employee creation succeeds on a fresh seed with a SEEDED
+# department only (no manual POST /admin/departments in this section) ---
+_r16_dept = next(d for d in _r16_deps if d.get("nameAr") == "المحتوى")
+s, _r16_emp = call("POST", "/admin/employees", admin, {"userId": _r16_uid, "jobTitle": "موظف محتوى اختبار", "departmentId": _r16_dept["id"], "hireDate": "2026-11-30"})
+check("R16 D-ROL-6 employee creation works with a seeded department (no manual department)",
+      s in (200, 201) and _r16_emp.get("departmentId") == _r16_dept["id"], _r16_emp)
+# --- suspend: owner suspends the server-only user ---
+s, _r16_sus = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "suspended"})
+check("R16 suspend: owner suspends a server-only user -> 200 + status flips",
+      s in (200, 201) and _r16_sus.get("status") == "suspended", _r16_sus)
+s, _r16_login = call("POST", "/auth/login-email", body={"email": _R16_MAIL, "password": "secret123"})
+check("R16 suspend: suspended user cannot log in", s == 401, _r16_login)
+s, _r16_audit = call("GET", "/admin/audit-log", admin)
+check("R16 suspend: audit entry user.suspended written for the user",
+      s == 200 and any(a.get("action") == "user.suspended" and a.get("resourceId") == _r16_uid for a in _r16_audit),
+      f"entries={len(_r16_audit) if isinstance(_r16_audit, list) else '?'}")
+# --- suspend guards: owner/self, non-owner, bad status, unknown user ---
+s, _r16_self = call("PATCH", f"/admin/users/{admin_id}/status", admin, {"status": "suspended"})
+check("R16 suspend: owner suspending himself/the owner account -> 403",
+      s == 403, _r16_self)
+expect403("R16 suspend: customer cannot suspend anyone", "PATCH", f"/admin/users/{_r16_uid}/status", customer, {"status": "suspended"})
+s, _r16_bad = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "banned"})
+check("R16 suspend: unknown status value -> 400 (only active|suspended)",
+      s == 400, _r16_bad)
+s, _r16_nf = call("PATCH", "/admin/users/00000000-0000-0000-0000-000000000000/status", admin, {"status": "suspended"})
+check("R16 suspend: unknown user -> 404", s == 404, _r16_nf)
+# --- re-activate: the same user logs in again ---
+s, _r16_re = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "active"})
+check("R16 suspend: owner re-activates the user -> 200 + status active",
+      s in (200, 201) and _r16_re.get("status") == "active", _r16_re)
+s, _r16_login2 = call("POST", "/auth/login-email", body={"email": _R16_MAIL, "password": "secret123"})
+check("R16 suspend: re-activated user logs in again", s in (200, 201) and _r16_login2.get("token"), _r16_login2)
+
+# ===== FIX ROUND 16 — F3 (receipt numbers globally unique) + read-back =====
+# R15 re-test proved receipt R15BU-RCPT-7103 was accepted for TWO different
+# bookings (BK-MX2TT1DD-XIK0 and BK-MX2TW4BS-OJLC). The same number must now
+# 409 for ANY other record — booking or order, pending or confirmed — while
+# re-submitting the SAME number for the SAME record while pending is an
+# idempotent success (the customer re-entry flow). Read-back: GET
+# /orders/mine, /bookings/mine, /my-orders and /payments/mine must expose
+# the pending/confirmed receiptNumber + receiptStatus.
+# Dates: +7/+14 days from the proven R14 field booking date (same weekday,
+# so the field's working-day rules behave identically).
+_R16_BDATE1 = (datetime.date.fromisoformat(_R14_BDATE) + datetime.timedelta(days=7)).isoformat()
+_R16_BDATE2 = (datetime.date.fromisoformat(_R14_BDATE) + datetime.timedelta(days=14)).isoformat()
+s, _r16bk1 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _R16_BDATE1, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+_r16bk1id = _r16bk1.get("id") if s in (200, 201) else None
+s, _r16bk2 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _R16_BDATE2, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+_r16bk2id = _r16bk2.get("id") if s in (200, 201) else None
+check("R16 two field bookings created for the duplicate test",
+      _r16bk1id is not None and _r16bk2id is not None, (_r16bk1, _r16bk2))
+_r16dup = f"R16-DUP-{int(time.time())}"
+s, _r16s1 = call("POST", f"/bookings/{_r16bk1id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk1.get("totalPrice") or 0)}) if _r16bk1id else (0, {})
+check("R16 booking A submits receipt -> pending",
+      s in (200, 201) and _r16s1.get("receiptStatus") == "pending" and _r16s1.get("receiptNumber") == _r16dup, _r16s1)
+s, _r16s2 = call("POST", f"/bookings/{_r16bk2id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk2.get("totalPrice") or 0)}) if _r16bk2id else (0, {})
+check("R16 same receipt number for a DIFFERENT booking -> 409 DUPLICATE_RECEIPT_NUMBER",
+      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16s2), _r16s2)
+s, _r16b2 = call("GET", f"/bookings/{_r16bk2id}", customer) if _r16bk2id else (0, {})
+check("R16 rejected duplicate leaves booking B without a receipt",
+      s == 200 and _r16b2.get("receiptNumber") is None and _r16b2.get("receiptStatus") is None
+      and _r16b2.get("paymentStatus") == "awaiting_payment_confirmation", _r16b2)
+s, _r16mp = call("POST", f"/bookings/{_r16bk2id}/mark-paid", customer, {"receiptNumber": _r16dup}) if _r16bk2id else (0, {})
+check("R16 mark-paid with another record's receipt number -> 409 DUPLICATE_RECEIPT_NUMBER",
+      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16mp), _r16mp)
+s, _r16o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم", "useWalletCredit": False})
+_r16oid = _r16o.get("id") if s in (200, 201) else None
+s, _r16os = call("POST", f"/orders/{_r16oid}/receipt", customer, {"method": "instapay", "receiptNumber": _r16dup, "amount": float(_r16o.get("onlinePayableTotal") or 0)}) if _r16oid else (0, {})
+check("R16 same receipt number for an ORDER (cross-kind) -> 409 DUPLICATE_RECEIPT_NUMBER",
+      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16os), _r16os)
+s, _r16re = call("POST", f"/bookings/{_r16bk1id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk1.get("totalPrice") or 0)}) if _r16bk1id else (0, {})
+check("R16 same record + same number while pending -> idempotent success (still pending, same number)",
+      s in (200, 201) and _r16re.get("receiptStatus") == "pending" and _r16re.get("receiptNumber") == _r16dup, _r16re)
+s, _r16pend = call("GET", "/payments/pending-receipts", admin)
+_r16rows = [r for r in (_r16pend if isinstance(_r16pend, list) else []) if r.get("receiptNumber") == _r16dup]
+check("R16 idempotent re-submit created no second receipt row",
+      s == 200 and len(_r16rows) == 1 and _r16rows[0].get("bookingId") == _r16bk1id, _r16rows)
+s, _r16diff = call("POST", f"/bookings/{_r16bk1id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": f"R16-OTHER-{int(time.time())}", "amount": float(_r16bk1.get("totalPrice") or 0)}) if _r16bk1id else (0, {})
+check("R16 same record + DIFFERENT number while pending -> 409 (R14 rule kept)",
+      s == 409, _r16diff)
+_r16orn = f"R16-ORD-{int(time.time())}"
+s, _r16osub = call("POST", f"/orders/{_r16oid}/receipt", customer, {"method": "instapay", "receiptNumber": _r16orn, "amount": float(_r16o.get("onlinePayableTotal") or 0)}) if _r16oid else (0, {})
+check("R16 order submits its own receipt -> pending",
+      s in (200, 201) and _r16osub.get("receiptStatus") == "pending" and _r16osub.get("receiptNumber") == _r16orn, _r16osub)
+s, _r16mine = call("GET", "/orders/mine", customer)
+_r16mrow = next((r for r in (_r16mine if isinstance(_r16mine, list) else []) if r.get("id") == _r16oid), None)
+check("R16 GET /orders/mine exposes pending receiptNumber + receiptStatus",
+      s == 200 and _r16mrow is not None and _r16mrow.get("receiptNumber") == _r16orn
+      and _r16mrow.get("receiptStatus") == "pending", _r16mrow)
+s, _r16mineb = call("GET", "/bookings/mine", customer)
+_r16mbrow = next((r for r in (_r16mineb if isinstance(_r16mineb, list) else []) if r.get("id") == _r16bk1id), None)
+check("R16 GET /bookings/mine exposes pending receiptNumber + receiptStatus",
+      s == 200 and _r16mbrow is not None and _r16mbrow.get("receiptNumber") == _r16dup
+      and _r16mbrow.get("receiptStatus") == "pending", _r16mbrow)
+s, _r16myo = call("GET", "/my-orders", customer)
+_r16uyorow = next((r for r in (_r16myo if isinstance(_r16myo, list) else []) if r.get("id") == _r16oid), None)
+_r16uybrow = next((r for r in (_r16myo if isinstance(_r16myo, list) else []) if r.get("id") == _r16bk1id), None)
+check("R16 GET /my-orders exposes pending receiptNumber + receiptStatus (order + booking)",
+      s == 200 and _r16uyorow is not None and _r16uyorow.get("receiptNumber") == _r16orn
+      and _r16uyorow.get("receiptStatus") == "pending"
+      and _r16uybrow is not None and _r16uybrow.get("receiptNumber") == _r16dup
+      and _r16uybrow.get("receiptStatus") == "pending", (_r16uyorow, _r16uybrow))
+s, _r16conf = call("POST", f"/bookings/{_r16bk1id}/confirm-receipt", _r14_field_owner) if _r16bk1id else (0, {})
+check("R16 vendor confirms booking A receipt -> confirmed + paid",
+      s in (200, 201) and _r16conf.get("status") == "confirmed"
+      and _r16conf.get("paymentStatus") == "paid" and _r16conf.get("receiptStatus") == "confirmed", _r16conf)
+s, _r16dup2 = call("POST", f"/bookings/{_r16bk2id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk2.get("totalPrice") or 0)}) if _r16bk2id else (0, {})
+check("R16 number of a CONFIRMED receipt still 409 for another booking",
+      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16dup2), _r16dup2)
+s, _r16oconf = call("POST", f"/orders/{_r16oid}/confirm-receipt", vendor) if _r16oid else (0, {})
+check("R16 vendor confirms order receipt -> confirmed + paid",
+      s in (200, 201) and _r16oconf.get("paymentStatus") == "paid"
+      and _r16oconf.get("receiptStatus") == "confirmed", _r16oconf)
+s, _r16pay = call("GET", "/payments/mine", customer)
+_r16prow = next((r for r in (_r16pay if isinstance(_r16pay, list) else []) if r.get("id") == _r16bk1id), None)
+_r16porow = next((r for r in (_r16pay if isinstance(_r16pay, list) else []) if r.get("id") == _r16oid), None)
+check("R16 GET /payments/mine shows confirmed receiptNumber + receiptStatus (booking + order)",
+      s == 200 and _r16prow is not None and _r16prow.get("receiptNumber") == _r16dup
+      and _r16prow.get("receiptStatus") == "confirmed"
+      and _r16porow is not None and _r16porow.get("receiptNumber") == _r16orn
+      and _r16porow.get("receiptStatus") == "confirmed", (_r16prow, _r16porow))
+
+# ================= FIX ROUND 16 — NAMING / NOTIFICATIONS (R-33) =================
+# B16-C. Re-test findings (RESULTS-LIVE-2026-11-28.md, RE-TEST ROUND 15):
+# (1) GET /deliveries/pool carried NO customer field — enrichDelivery never
+# loaded the order's user, so courier task rows showed «صاحب الطلب»;
+# (2) courier-join notifications carried only {courierId, actionKind} — no
+# name anywhere, so the bell showed the generic label «مسؤول توصيل» as
+# the person; (3) an order + 3 bookings created ZERO owner notifications
+# (order notified the vendor owner only, booking creation notified nobody,
+# receipts notified the vendor owner only); (4) refund notifications
+# already carry customerName — verified here, not regressed.
+_r16_cust_tok, _r16_cust_uid, _ = _mk_email_user("r16cust", "عميل اختبار R16")
+_r16_name = "عميل اختبار R16"
+s, _r16_addr = call("POST", "/addresses", _r16_cust_tok, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 2", "phone": "01000000003", "isDefault": True})
+check("R16 named customer address created", s in (200, 201) and _r16_addr.get("id"), _r16_addr)
+s, _r16_order = call("POST", "/orders", _r16_cust_tok, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+    "addressId": _r16_addr["id"], "deliveryType": "delivery",
+    "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+})
+check("R16 named customer order created", s in (200, 201) and _r16_order.get("id"), _r16_order)
+_r16_oid = _r16_order.get("id")
+if _r16_oid:
+    s, _r16_anotes = call("GET", "/notifications", admin)
+    _r16_on = next((n for n in _r16_anotes if n.get("type") == "order" and (n.get("data") or {}).get("orderId") == _r16_oid), None)
+    check("R16 owner notification exists for a new order and names the customer (body + data)",
+          _r16_on is not None and (_r16_on.get("data") or {}).get("customerName") == _r16_name
+          and (_r16_on.get("data") or {}).get("customerId") == _r16_cust_uid
+          and _r16_name in (_r16_on.get("bodyAr") or ""), _r16_on)
+    s, _r16_vnotes = call("GET", "/notifications", vendor)
+    _r16_von = next((n for n in _r16_vnotes if n.get("type") == "order" and (n.get("data") or {}).get("orderId") == _r16_oid), None)
+    check("R16 vendor owner still notified of the new order (no regression)",
+          _r16_von is not None and (_r16_von.get("data") or {}).get("customerName") == _r16_name, _r16_von)
+    # Payment receipt: submit it, check the owner's bell, then confirm.
+    _r16_rn = _r15_receipt()
+    s, _r16_rc = call("POST", f"/orders/{_r16_oid}/receipt", _r16_cust_tok, {
+        "method": _r16_order["paymentMethod"], "receiptNumber": _r16_rn,
+        "amount": float(_r16_order.get("amountDueOnline") if _r16_order.get("amountDueOnline") is not None else _r16_order.get("total")),
+    })
+    check("R16 receipt submitted for the order", s in (200, 201), _r16_rc)
+    if s in (200, 201):
+        s, _r16_anotes2 = call("GET", "/notifications", admin)
+        _r16_rn_not = next((n for n in _r16_anotes2 if n.get("type") == "payment" and (n.get("data") or {}).get("orderId") == _r16_oid), None)
+        check("R16 owner notification exists for a payment receipt and names the customer (body + data)",
+              _r16_rn_not is not None and (_r16_rn_not.get("data") or {}).get("customerName") == _r16_name
+              and (_r16_rn_not.get("data") or {}).get("receiptNumber") == _r16_rn
+              and _r16_name in (_r16_rn_not.get("bodyAr") or ""), _r16_rn_not)
+    s, _r16_conf = call("POST", f"/orders/{_r16_oid}/confirm-payment", vendor)
+    check("R16 vendor confirms the order payment", s in (200, 201) and _r16_conf.get("status") == "confirmed", _r16_conf)
+    # Pool delivery: the confirmed order's job must carry the customer.
+    s, _r16_pool = call("GET", "/deliveries/pool", admin)
+    _r16_job = next((d for d in _r16_pool if d.get("orderId") == _r16_oid), None)
+    check("R16 pool delivery carries customerName + customerId matching the order's customer",
+          _r16_job is not None and _r16_job.get("customerName") == _r16_name
+          and _r16_job.get("customerId") == _r16_cust_uid, _r16_job)
+    s, _r16_vdel = call("GET", "/deliveries/vendor", vendor)
+    _r16_vjob = next((d for d in _r16_vdel if d.get("orderId") == _r16_oid), None)
+    check("R16 vendor delivery list carries the same customerName + customerId",
+          _r16_vjob is not None and _r16_vjob.get("customerName") == _r16_name
+          and _r16_vjob.get("customerId") == _r16_cust_uid, _r16_vjob)
+    s, _r16_anotes3 = call("GET", "/notifications", admin)
+    _r16_dn = next((n for n in _r16_anotes3 if n.get("type") == "delivery" and (n.get("data") or {}).get("orderId") == _r16_oid), None)
+    check("R16 owner notification exists for the new delivery task and names the customer",
+          _r16_dn is not None and (_r16_dn.get("data") or {}).get("customerName") == _r16_name
+          and _r16_name in (_r16_dn.get("bodyAr") or ""), _r16_dn)
+# Booking: named customer books the no-matrix hall (winter Thursday 12:00 —
+# the R15 hall cases booked other slots and were deleted, so this is free).
+if _r15_hall:
+    s, _r16_bk = call("POST", "/bookings", _r16_cust_tok,
+                      {"resourceId": _r15_hall["id"], "date": _R14_WINTER_THU.isoformat(), "startTime": "12:00",
+                       "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R16 named customer books the hall", s in (200, 201) and _r16_bk.get("id"), _r16_bk)
+    _r16_bkid = _r16_bk.get("id")
+    if _r16_bkid:
+        s, _r16_anotes4 = call("GET", "/notifications", admin)
+        _r16_bn = next((n for n in _r16_anotes4 if n.get("type") == "booking" and (n.get("data") or {}).get("bookingId") == _r16_bkid), None)
+        check("R16 owner notification exists for a new booking and names the customer (body + data)",
+              _r16_bn is not None and (_r16_bn.get("data") or {}).get("customerName") == _r16_name
+              and (_r16_bn.get("data") or {}).get("customerId") == _r16_cust_uid
+              and _r16_name in (_r16_bn.get("bodyAr") or ""), _r16_bn)
+        s, _r16_bconf = pay_booking(_r16_bk, hsv_owner, _r16_cust_tok)
+        check("R16 hall owner confirms the booking (cleanup)", s in (200, 201) and _r16_bconf.get("status") == "confirmed", _r16_bconf)
+# Courier-join: both entry points (register + join-request) must name the applicant.
+_r16_cour_tok, _r16_cour_uid, _ = _mk_email_user("r16cour", "مندوب اختبار R16")
+s, _r16_creg = call("POST", "/couriers/register", _r16_cour_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("R16 fresh courier registered", s in (200, 201) and _r16_creg.get("id"), _r16_creg)
+if _r16_creg.get("id"):
+    s, _r16_anotes5 = call("GET", "/notifications", admin)
+    _r16_cn = next((n for n in _r16_anotes5 if n.get("type") == "courier" and (n.get("data") or {}).get("courierId") == _r16_creg["id"]), None)
+    check("R16 courier-join notification data carries the applicant name + userId (body too)",
+          _r16_cn is not None and (_r16_cn.get("data") or {}).get("customerName") == "مندوب اختبار R16"
+          and (_r16_cn.get("data") or {}).get("userId") == _r16_cour_uid
+          and "مندوب اختبار R16" in (_r16_cn.get("bodyAr") or ""), _r16_cn)
+_r16_cour2_tok, _r16_cour2_uid, _ = _mk_email_user("r16cour2", "مندوب طلب انضمام R16")
+s, _r16_cjr = call("POST", "/couriers/join-request", _r16_cour2_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("R16 courier join-request submitted", s in (200, 201) and _r16_cjr.get("id"), _r16_cjr)
+if _r16_cjr.get("id"):
+    s, _r16_anotes6 = call("GET", "/notifications", admin)
+    _r16_cn2 = next((n for n in _r16_anotes6 if n.get("type") == "courier" and (n.get("data") or {}).get("courierId") == _r16_cjr["id"]), None)
+    check("R16 join-request notification data carries the applicant name + userId (body too)",
+          _r16_cn2 is not None and (_r16_cn2.get("data") or {}).get("customerName") == "مندوب طلب انضمام R16"
+          and (_r16_cn2.get("data") or {}).get("userId") == _r16_cour2_uid
+          and "مندوب طلب انضمام R16" in (_r16_cn2.get("bodyAr") or ""), _r16_cn2)
+# Refund: cancelling the paid R16 order must create a refund request whose
+# owner notification still carries the customer name (no regression).
+if _r16_oid:
+    s, _r16_cancel = call("POST", f"/orders/{_r16_oid}/cancel", _r16_cust_tok, {"reason": "اختبار R16 — إلغاء بعد الدفع"})
+    check("R16 paid order cancelled (refund path)", s in (200, 201), _r16_cancel)
+    s, _r16_anotes7 = call("GET", "/notifications", admin)
+    _r16_rf = next((n for n in _r16_anotes7 if n.get("type") == "refund" and (n.get("data") or {}).get("customerId") == _r16_cust_uid), None)
+    check("R16 refund notification data still carries customerName (no regression)",
+          _r16_rf is not None and (_r16_rf.get("data") or {}).get("customerName") == _r16_name
+          and _r16_name in (_r16_rf.get("bodyAr") or ""), _r16_rf)
+
+# ===== FIX ROUND 16 — B16-B (R-12 delivery fees: stored == quoted == displayed) =====
+# Repro pair from the R15 re-test: مطعم الشيف («وسط البلد») + سوبر ماركت
+# الخير («وسط البلد — شارع النصر») — the UI shows «مشوار واحد» / 15, the
+# old server rule called them FAR (exact area-string mismatch) and stored
+# 15+15. The aligned rule (zone keywords, then normalised base area) must
+# call them NEAR on BOTH quote endpoints, and order creation must store
+# anchor 15 + joiner 0. Far pairs must still charge per leg, with the
+# stored sum equal to the quoted total even when the FAR anchor was
+# created first (creation-time leg reprice).
+s, _f16_vendors = call("GET", "/vendors")
+_f16_chef = next(v for v in _f16_vendors if "الشيف" in v["nameAr"])
+_f16_kheir = next(v for v in _f16_vendors if "سوبر ماركت الخير" in v["nameAr"])
+_f16_mob2 = next(v for v in _f16_vendors if "عالم الموبايلات" in v["nameAr"])
+check("F16 R-12 seed areas are the repro pair (chef «وسط البلد», kheir «وسط البلد — شارع النصر»)",
+      _f16_chef.get("area") == "وسط البلد" and _f16_kheir.get("area") == "وسط البلد — شارع النصر",
+      (_f16_chef.get("area"), _f16_kheir.get("area")))
+def _f16_first_product(vid):
+    s, ps = call("GET", f"/vendors/{vid}/products")
+    assert s == 200 and ps, f"f16 products {vid} -> {s} {ps}"
+    return next(p for p in ps if float(p.get("stock", 0)) > 0)["id"]
+_f16_chef_pid = _f16_first_product(_f16_chef["id"])
+_f16_kheir_pid = _f16_first_product(_f16_kheir["id"])
+_f16_mob2_pid = _f16_first_product(_f16_mob2["id"])
+s, _f16_q_near = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_f16_chef["id"], _f16_kheir["id"]], "place": "ديرب نجم"})
+check("F16 R-12 quote NEAR pair: singleTrip=true, totalFee=15 (was 30)",
+      s in (200, 201) and _f16_q_near.get("singleTrip") is True and float(_f16_q_near.get("totalFee")) == 15
+      and _f16_q_near.get("courierCount") == 1, _f16_q_near)
+s, _f16_c_near = call("POST", "/delivery-fees/calculate", customer, {"vendorIds": [_f16_chef["id"], _f16_kheir["id"]], "place": "ديرب نجم"})
+check("F16 R-12 /calculate agrees with /quote on the near pair (singleTrip, total 15, single-trip legs)",
+      s in (200, 201) and _f16_c_near.get("singleTrip") is True and float(_f16_c_near.get("totalFee")) == 15
+      and all(l.get("reason") == "single-trip" for l in _f16_c_near.get("legs") or []), _f16_c_near)
+_f16_gn = f"f16-near-{int(time.time())}"
+s, _f16_n1 = call("POST", "/orders", customer, {"vendorId": _f16_chef["id"], "items": [{"productId": _f16_chef_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "deliveryGroupId": _f16_gn})
+s, _f16_n2 = call("POST", "/orders", customer, {"vendorId": _f16_kheir["id"], "items": [{"productId": _f16_kheir_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "deliveryGroupId": _f16_gn})
+check("F16 R-12 near-group orders at creation: anchor 15, joiner 0 (stored total 15, not 30)",
+      s in (200, 201) and float(_f16_n1.get("deliveryFee")) == 15 and float(_f16_n1.get("cashOnDeliveryFee")) == 15
+      and float(_f16_n2.get("deliveryFee")) == 0 and float(_f16_n2.get("cashOnDeliveryFee")) == 0
+      and _f16_n1.get("deliveryGroupId") == _f16_n2.get("deliveryGroupId"), (_f16_n1, _f16_n2))
+s, _f16_n1r = call("GET", f"/orders/{_f16_n1['id']}", customer)
+s, _f16_n2r = call("GET", f"/orders/{_f16_n2['id']}", customer)
+check("F16 R-12 stored fees on re-read still sum to the quoted total (15 == quote totalFee)",
+      s == 200 and float(_f16_n1r.get("deliveryFee")) + float(_f16_n2r.get("deliveryFee")) == float(_f16_q_near.get("totalFee")) == 15,
+      (_f16_n1r.get("deliveryFee"), _f16_n2r.get("deliveryFee")))
+s, _f16_q_far = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_f16_mob2["id"], _f16_chef["id"]], "place": "ديرب نجم"})
+check("F16 far pair (بهنيا + وسط البلد): singleTrip=false, totalFee=50 (legs 35+15)",
+      s in (200, 201) and _f16_q_far.get("singleTrip") is False and float(_f16_q_far.get("totalFee")) == 50
+      and _f16_q_far.get("courierCount") == 2, _f16_q_far)
+# Far anchor created FIRST: its creation-time fee is the customer-area fee
+# (15) — the creation-time reprice must correct it to its own leg (35),
+# so the stored sum equals the quoted total even in this order.
+_f16_gf = f"f16-far-{int(time.time())}"
+s, _f16_f1 = call("POST", "/orders", customer, {"vendorId": _f16_mob2["id"], "items": [{"productId": _f16_mob2_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "deliveryGroupId": _f16_gf})
+s, _f16_f2 = call("POST", "/orders", customer, {"vendorId": _f16_chef["id"], "items": [{"productId": _f16_chef_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "deliveryGroupId": _f16_gf})
+s, _f16_f1r = call("GET", f"/orders/{_f16_f1['id']}", customer)
+s, _f16_f2r = call("GET", f"/orders/{_f16_f2['id']}", customer)
+check("F16 far-group orders: far anchor repriced to its own leg 35 at creation, chef leg 15 (stored sum 50 == quote)",
+      s == 200 and float(_f16_f1r.get("deliveryFee")) == 35 and float(_f16_f1r.get("cashOnDeliveryFee")) == 35
+      and float(_f16_f2r.get("deliveryFee")) == 15 and float(_f16_f2r.get("cashOnDeliveryFee")) == 15
+      and float(_f16_f1r.get("deliveryFee")) + float(_f16_f2r.get("deliveryFee")) == float(_f16_q_far.get("totalFee")), (_f16_f1r, _f16_f2r))
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
