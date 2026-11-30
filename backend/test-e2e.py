@@ -4967,6 +4967,174 @@ if _r16_oid:
           _r16_rf is not None and (_r16_rf.get("data") or {}).get("customerName") == _r16_name
           and _r16_name in (_r16_rf.get("bodyAr") or ""), _r16_rf)
 
+# ===== FIX ROUND 17 — owner user-delete + plan-delete controls =====
+# (live re-check round 16: the owner panel had NO way to delete a user
+# or a plan — stray plan «باقة الملاعب والرياضة — 601 ج.م» and test
+# accounts r14-r1-417887 / r16-cust1 / r16-courier1 could not be removed)
+_R17_PRICE = 700 + (int(time.time()) % 89)  # unique per run: 700-788
+
+# --- R17 user delete: plain user, 200 + summary + counts + audit + gone ---
+_r17_tok, _r17_uid, _r17_mail = _mk_email_user("r17plain", "مستخدم حذف R17")
+expect403("R17 customer cannot delete a user", "DELETE", f"/admin/users/{_r17_uid}", mail_token)
+s, _r17_del = call("DELETE", f"/admin/users/{_r17_uid}", admin)
+check("R17 owner deletes a plain user (summary + counts)", s == 200 and _r17_del.get("deleted") is True
+      and _r17_del.get("email") == _r17_mail and isinstance(_r17_del.get("counts"), dict)
+      and _r17_del.get("counts", {}).get("users") == 1, _r17_del)
+s, _r17_det = call("GET", f"/admin/users/{_r17_uid}/details", admin)
+check("R17 deleted user is gone from the directory", s == 404, f"got {s}")
+s, _r17_login = call("POST", "/auth/login-email", body={"email": _r17_mail, "password": "secret123"})
+check("R17 deleted user can no longer log in", s == 401, f"got {s}")
+s, _r17_audit = call("GET", "/admin/audit-log", admin)
+_r17_arow = next((a for a in (_r17_audit if isinstance(_r17_audit, list) else []) if a.get("action") == "user.deleted" and a.get("resourceId") == _r17_uid), None) if s == 200 else None
+check("R17 user.deleted audit row carries id + email + name", _r17_arow is not None and (_r17_arow.get("details") or {}).get("email") == _r17_mail and _r17_arow.get("resourceName") == "مستخدم حذف R17", _r17_arow)
+
+# --- R17 user delete: a suspended account deletes fine (live r16-courier1 case) ---
+_r17s_tok, _r17s_uid, _r17s_mail = _mk_email_user("r17susp", "مستخدم موقوف R17")
+s, _b = call("PATCH", f"/admin/users/{_r17s_uid}/status", admin, {"status": "suspended"})
+check("R17 scratch user suspended first", s == 200 and _b.get("status") == "suspended", _b)
+s, _b = call("DELETE", f"/admin/users/{_r17s_uid}", admin)
+check("R17 owner deletes a suspended account", s == 200 and _b.get("deleted") is True, _b)
+
+# --- R17 user-delete guards: unknown user 404, owner self-delete 403 ---
+s, _b = call("DELETE", "/admin/users/00000000-0000-0000-0000-000000000000", admin)
+check("R17 unknown user delete is 404", s == 404, f"got {s}")
+s, _b = call("DELETE", f"/admin/users/{admin_id}", admin)
+check("R17 owner self-delete is 403", s == 403, f"got {s}: {str(_b)[:120]}")
+
+# --- R17 user delete: user with a cancelled PAID order (live case:
+# r14-r1-417887 had 3 cancelled orders) — 200, order + refund gone ---
+_r17c_tok, _r17c_uid, _r17c_mail = _mk_email_user("r17cx", "مستخدم طلب ملغي R17")
+s, _r17c_ord = call("POST", "/orders", _r17c_tok, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+check("R17 cancelled-order user order created", s in (200, 201) and _r17c_ord.get("id"), _r17c_ord)
+_r17c_oid = _r17c_ord["id"]
+s, _b = pay_order(_r17c_ord, vendor, _r17c_tok)
+check("R17 cancelled-order user order paid (receipt + confirm)", s in (200, 201), _b)
+s, _r17c_cx = call("POST", f"/orders/{_r17c_oid}/cancel", _r17c_tok, {"reason": "اختبار R17 — إلغاء بعد الدفع"})
+check("R17 paid order cancelled", s in (200, 201) and _r17c_cx.get("status") == "cancelled", _r17c_cx)
+_r17c_refid = (_r17c_cx.get("refund") or {}).get("refundRequestId")
+check("R17 cancelled paid order created a refund request", _r17c_refid is not None, _r17c_cx.get("refund"))
+s, _r17c_del = call("DELETE", f"/admin/users/{_r17c_uid}", admin)
+check("R17 owner deletes the user with a cancelled order", s == 200 and _r17c_del.get("deleted") is True
+      and _r17c_del.get("counts", {}).get("orders", 0) >= 1
+      and _r17c_del.get("counts", {}).get("refundRequests", 0) >= 1, _r17c_del)
+s, _b = call("GET", f"/orders/{_r17c_oid}", admin)
+check("R17 cancelled order is gone with its user", s == 404, f"got {s}")
+check("R17 no refund rows survive for the deleted user",
+      psql(f"SELECT COUNT(*) FROM refund_requests WHERE \"userId\"='{_r17c_uid}'").strip() == "0")
+check("R17 no wallet ledger rows survive for the deleted user",
+      psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17c_uid}'").strip() == "0")
+
+# --- R17 user delete: wallet ledger rows go with the account (psql
+# fixture — the same pattern the G2 employee-activity check uses) ---
+_r17w_tok, _r17w_uid, _r17w_mail = _mk_email_user("r17wal", "مستخدم محفظة R17")
+psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
+     f"VALUES (gen_random_uuid(), '{_r17w_uid}', '{rest['id']}', 'refund_credit', 50, 50, NOW());")
+check("R17 wallet fixture row exists before the delete",
+      psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17w_uid}'").strip() == "1")
+s, _r17w_del = call("DELETE", f"/admin/users/{_r17w_uid}", admin)
+check("R17 owner deletes the wallet user", s == 200 and _r17w_del.get("deleted") is True
+      and _r17w_del.get("counts", {}).get("walletLedger", 0) >= 1, _r17w_del)
+check("R17 wallet ledger row is gone with its user",
+      psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17w_uid}'").strip() == "0")
+
+# --- R17 user delete: merchant with a LIVE order from another customer -> 409 ---
+_r17m_tok, _r17m_uid, _r17m_mail = _mk_email_user("r17merch", "تاجر طلب حي R17")
+s, _r17m_v = call("POST", "/vendors", _r17m_tok, {"nameAr": "نشاط حذف R17 — طلب حي", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("R17 scratch merchant vendor created", s in (200, 201) and _r17m_v.get("id"), _r17m_v)
+_r17m_vid = _r17m_v["id"]
+s, _b = call("PATCH", f"/vendors/{_r17m_vid}/status", admin, {"status": "approved"})
+check("R17 scratch merchant vendor approved", s == 200 and _b.get("status") == "approved", _b)
+s, _r17m_p = call("POST", f"/vendors/{_r17m_vid}/products", _r17m_tok, {"nameAr": "منتج حذف R17", "categoryId": _REST_CAT["id"], "price": 40, "stock": 5})
+check("R17 product on scratch merchant vendor", s in (200, 201) and _r17m_p.get("id"), _r17m_p)
+s, _r17m_o = call("POST", "/orders", customer, {"vendorId": _r17m_vid, "items": [{"productId": _r17m_p["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+check("R17 live order from another customer created", s in (200, 201) and _r17m_o.get("id"), _r17m_o)
+_r17m_oid = _r17m_o["id"]
+s, _b = call("DELETE", f"/admin/users/{_r17m_uid}", admin)
+check("R17 merchant with a live order from another customer is 409", s == 409 and "live order" in str(_b.get("message", "")), f"got {s}: {str(_b)[:160]}")
+s, _b = call("GET", f"/vendors/{_r17m_vid}")
+check("R17 refused delete leaves the business untouched", s == 200 and _b.get("id") == _r17m_vid, f"got {s}")
+s, _b = call("POST", f"/orders/{_r17m_oid}/cancel", customer, {"reason": "اختبار R17 — إلغاء الطلب الحي"})
+check("R17 live order cancelled", s in (200, 201) and _b.get("status") == "cancelled", _b)
+s, _r17m_del = call("DELETE", f"/admin/users/{_r17m_uid}", admin)
+check("R17 merchant deletes once the order is cancelled", s == 200 and _r17m_del.get("deleted") is True
+      and _r17m_del.get("counts", {}).get("vendors", 0) == 1
+      and _r17m_del.get("counts", {}).get("orders", 0) >= 1, _r17m_del)
+s, _b = call("GET", f"/vendors/{_r17m_vid}")
+check("R17 deleted merchant's business is gone with him", s == 404, f"got {s}")
+
+# --- R17 user delete: merchant with an UNSETTLED refund from another customer -> 409 ---
+_r17r_tok, _r17r_uid, _r17r_mail = _mk_email_user("r17ref", "تاجر استرداد R17")
+s, _r17r_v = call("POST", "/vendors", _r17r_tok, {"nameAr": "نشاط حذف R17 — استرداد", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "paymentDetails": {"wallets": {"vodafone": "01009998877"}}})
+check("R17 refund-test vendor created", s in (200, 201) and _r17r_v.get("id"), _r17r_v)
+_r17r_vid = _r17r_v["id"]
+s, _b = call("PATCH", f"/vendors/{_r17r_vid}/status", admin, {"status": "approved"})
+check("R17 refund-test vendor approved", s == 200 and _b.get("status") == "approved", _b)
+s, _r17r_p = call("POST", f"/vendors/{_r17r_vid}/products", _r17r_tok, {"nameAr": "منتج استرداد R17", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
+check("R17 product on refund-test vendor", s in (200, 201) and _r17r_p.get("id"), _r17r_p)
+s, _r17r_login = call("POST", "/auth/login-email", body={"email": _r17r_mail, "password": "secret123"})
+check("R17 merchant re-login after approval (fresh vendor role)", s in (200, 201) and _r17r_login.get("token"), _r17r_login)
+_r17r_vtok = _r17r_login["token"]
+_r17q_tok, _r17q_uid, _r17q_mail = _mk_email_user("r17refc", "عميل استرداد R17")
+s, _r17r_o = call("POST", "/orders", _r17q_tok, {"vendorId": _r17r_vid, "items": [{"productId": _r17r_p["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+check("R17 refund-test order created", s in (200, 201) and _r17r_o.get("id"), _r17r_o)
+_r17r_oid = _r17r_o["id"]
+s, _b = pay_order(_r17r_o, _r17r_vtok, _r17q_tok)
+check("R17 refund-test order paid", s in (200, 201), _b)
+s, _r17r_cx = call("POST", f"/orders/{_r17r_oid}/cancel", _r17q_tok, {"reason": "اختبار R17 — إلغاء بعد الدفع"})
+check("R17 refund-test paid order cancelled", s in (200, 201) and _r17r_cx.get("status") == "cancelled", _r17r_cx)
+_r17r_refid = (_r17r_cx.get("refund") or {}).get("refundRequestId")
+check("R17 cancelled paid order left a pending refund", _r17r_refid is not None, _r17r_cx.get("refund"))
+s, _b = call("DELETE", f"/admin/users/{_r17r_uid}", admin)
+check("R17 merchant with an unsettled refund is 409", s == 409 and "refund" in str(_b.get("message", "")).lower(), f"got {s}: {str(_b)[:160]}")
+s, _b = call("POST", f"/refunds/{_r17r_refid}/reject", admin, {"reason": "اختبار R17 — رفض لتمكين الحذف"})
+check("R17 pending refund rejected", s in (200, 201), _b)
+s, _b = call("DELETE", f"/admin/users/{_r17r_uid}", admin)
+check("R17 merchant deletes once the refund is settled", s == 200 and _b.get("deleted") is True, _b)
+check("R17 rejected refund row is gone with the vendor",
+      psql(f"SELECT COUNT(*) FROM refund_requests WHERE \"vendorId\"='{_r17r_vid}'").strip() == "0")
+
+# --- R17 plan delete: no subscribers -> 200 + audit; unknown -> 404; non-owner -> 403 ---
+s, _r17_plans0 = call("GET", "/subscriptions/plans", admin)
+for _lp in (_r17_plans0 if isinstance(_r17_plans0, list) else []):
+    if _lp.get("nameAr") in ("باقة حذف R17 — بلا مشتركين", "باقة حذف R17 — مشترك"):
+        call("DELETE", f"/subscriptions/plans/{_lp['id']}", admin)
+s, _r17p1 = call("POST", "/subscriptions/plans", admin, {"nameAr": "باقة حذف R17 — بلا مشتركين", "priceMonthly": _R17_PRICE, "features": {"category": "sports"}})
+check("R17 scratch plan created", s in (200, 201) and _r17p1.get("id"), _r17p1)
+_r17p1_id = _r17p1["id"]
+expect403("R17 customer cannot delete a plan", "DELETE", f"/subscriptions/plans/{_r17p1_id}", mail_token)
+s, _b = call("DELETE", f"/subscriptions/plans/{_r17p1_id}", admin)
+check("R17 owner deletes a plan with no subscribers", s == 200 and _b.get("deleted") is True and _b.get("planId") == _r17p1_id, _b)
+s, _r17_plans = call("GET", "/subscriptions/plans", admin)
+check("R17 deleted plan is gone from the plans list", s == 200 and not any(p.get("id") == _r17p1_id for p in _r17_plans), _r17_plans)
+s, _r17_audit2 = call("GET", "/admin/audit-log", admin)
+_r17_prow = next((a for a in (_r17_audit2 if isinstance(_r17_audit2, list) else []) if a.get("action") == "plan.deleted" and a.get("resourceId") == _r17p1_id), None) if s == 200 else None
+check("R17 plan.deleted audit row recorded", _r17_prow is not None and _r17_prow.get("resourceName") == "باقة حذف R17 — بلا مشتركين", _r17_prow)
+s, _b = call("DELETE", "/subscriptions/plans/00000000-0000-0000-0000-000000000000", admin)
+check("R17 unknown plan delete is 404", s == 404, f"got {s}")
+
+# --- R17 plan delete: plan WITH a subscriber -> 409, then 200 after the vendor goes ---
+s, _r17p2 = call("POST", "/subscriptions/plans", admin, {"nameAr": "باقة حذف R17 — مشترك", "priceMonthly": _R17_PRICE + 1, "categoryId": _SPORT_CAT["id"], "features": {"category": "sports"}})
+check("R17 second scratch plan created", s in (200, 201) and _r17p2.get("id"), _r17p2)
+_r17p2_id = _r17p2["id"]
+_r17v_tok, _r17v_uid, _r17v_mail = _mk_email_user("r17plan", "صاحب باقة R17")
+s, _r17v = call("POST", "/vendors", _r17v_tok, {"nameAr": "نشاط باقة R17", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("R17 plan-test vendor created", s in (200, 201) and _r17v.get("id"), _r17v)
+_r17v_vid = _r17v["id"]
+s, _b = call("PATCH", f"/vendors/{_r17v_vid}/status", admin, {"status": "approved"})
+check("R17 plan-test vendor approved", s == 200 and _b.get("status") == "approved", _b)
+s, _r17_terms = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 10, "amountMonthly": _R17_PRICE + 1})
+check("R17 plan-test vendor terms set", s == 200 and _r17_terms.get("subscription", {}).get("status") == "active", _r17_terms)
+s, _r17_vsub = call("GET", f"/subscriptions/vendor/{_r17v_vid}", admin)
+check("R17 subscription is bound to the scratch plan", s == 200 and _r17_vsub.get("planId") == _r17p2_id, _r17_vsub)
+s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
+check("R17 plan with a subscriber is 409", s == 409 and "subscription" in str(_b.get("message", "")).lower(), f"got {s}: {str(_b)[:160]}")
+s, _b = call("DELETE", f"/vendors/{_r17v_vid}", admin)
+check("R17 plan-test vendor deleted (subscription goes with it)", s == 200 and _b.get("deleted") is True, _b)
+s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
+check("R17 plan deletes once its subscriber is gone", s == 200 and _b.get("deleted") is True, _b)
+s, _b = call("DELETE", f"/admin/users/{_r17v_uid}", admin)
+check("R17 plan-test user cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

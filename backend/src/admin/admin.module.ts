@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In, QueryFailedError } from 'typeorm';
+import { Repository, DataSource, In, Not, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn } from 'class-validator';
 import {
   RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
@@ -19,7 +19,9 @@ import {
   Product, EmployeeActivity, VendorTeamMember, TicketReply,
   TicketInternalNote, SubscriptionPayment, OtpCode, CompanyTask,
   VendorVerification, VerificationDocument, VendorViolation, Notification,
-  JobApplication, SeekerProfile,
+  JobApplication, SeekerProfile, Job, AdPayment, HallPricing,
+  ViewingHours, ViewingRequest, ServiceRequest, PaymentReceipt,
+  RefundRequest, WalletLedgerEntry,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
@@ -749,6 +751,21 @@ export class AdminService {
    *  itself and for the currently signed-in account (the owner cannot
    *  delete himself). (Was 400 before round 14; a forbidden action is a
    *  403, and the frontend shows the right message for it.)
+   *  Fix round 17 — owner-only hardening + the live-cleanup contract:
+   *  (1) the DB-role assertOwner FIRST (the route guard alone is not
+   *  enough: a custom role could hold `admin.users` — the same hole
+   *  setUserStatus closed in round 16); (2) a merchant whose business
+   *  has LIVE orders or UNSETTLED refunds from OTHER customers is
+   *  refused with 409 — deleting the business would destroy other
+   *  people's data (the live re-check's test accounts are plain
+   *  customers/couriers, so the cleanup is unaffected); the 409 check
+   *  runs INSIDE the transaction, before anything is deleted, so a
+   *  refused delete changes nothing; (3) the cascade now covers every
+   *  user-referencing row the earlier rounds missed (wallet ledger,
+   *  refund requests, payment receipts, viewing/service requests, jobs
+   *  posted by an owned business + their applications, ad payments,
+   *  hall pricing, viewing hours, service bookings by vendorId), and
+   *  the response returns the deleted summary + per-entity counts.
    *  Cascade (one transaction): addresses, courier record (deliveries
    *  unlinked), employee record + activity, team memberships, the
    *  user's own orders (items/history/delivery/payment confirmations,
@@ -759,8 +776,20 @@ export class AdminService {
    *  tickets/tasks assigned to him are unlinked (assignee → null), not
    *  deleted. Audit-log entries are NEVER deleted — they are the
    *  owner's permanent record. Fix round 10: job applications +
-   *  seeker profiles go with the account too (they used to orphan). */
+   *  seeker profiles go with the account too (they used to orphan).
+   *  Deletion semantics (§13.44): a user is deleted with ALL of his own
+   *  data; another customer's data is NEVER deleted with him — a live
+   *  order or an unsettled refund from another customer on one of his
+   *  businesses blocks the delete (409). Completed history attached to
+   *  a deleted business (delivered/cancelled orders, settled/rejected
+   *  refunds, past bookings) goes with the business, because the
+   *  business itself ceases to exist and keeping those rows would orphan
+   *  them (the same rule as DELETE /vendors/:id, round 2 R11). Company
+   *  tasks CREATED by the user keep a dangling createdById — the task
+   *  list renders raw rows and resolves no creator name, so no list
+   *  breaks; deleting them would remove another assignee's work. */
   async deleteUser(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     if (u.role === 'admin') throw new ForbiddenException('The owner account cannot be deleted');
@@ -769,57 +798,137 @@ export class AdminService {
     const role = u.role;
     const email = u.email;
     const phone = u.phone;
+    // Fix round 17 — per-entity cascaded-row counts for the response
+    // (and the audit details), plus the order/booking ids whose
+    // notifications must not survive them.
+    const counts: Record<string, number> = {};
+    const bump = (key: string, n: number | null | undefined) => {
+      counts[key] = (counts[key] ?? 0) + (n ?? 0);
+    };
+    const allOrderIds: string[] = [];
+    const allBookingIds: string[] = [];
     await this.ds.transaction(async (tx) => {
+      // Fix round 17 — the 409 guard, first inside the transaction:
+      // another customer's LIVE order (any status except cancelled /
+      // delivered) or UNSETTLED refund (pending / approved /
+      // cash_pending_admin) on a business this user owns blocks the
+      // delete. His OWN orders/refunds on his own business are his data
+      // and never block.
+      const myVendorsPre = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
+      for (const v of myVendorsPre) {
+        const liveOther = await tx.getRepository(Order).count({
+          where: { vendorId: v.id, userId: Not(id), status: Not(In(['cancelled', 'delivered'])) },
+        });
+        if (liveOther > 0) {
+          throw new ConflictException(
+            `Cannot delete this user: their business «${v.nameAr}» has ${liveOther} live order(s) from other customers — cancel or complete those orders first`,
+          );
+        }
+        const unsettledOther = await tx.getRepository(RefundRequest).count({
+          where: { vendorId: v.id, userId: Not(id), status: In(['pending', 'approved', 'cash_pending_admin']) },
+        });
+        if (unsettledOther > 0) {
+          throw new ConflictException(
+            `Cannot delete this user: their business «${v.nameAr}» has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
+          );
+        }
+      }
       // Own orders (same cascade as the order hard-delete).
       const myOrders = await tx.getRepository(Order).find({ where: { userId: id } });
       for (const o of myOrders) {
+        allOrderIds.push(o.id);
         const items = await tx.getRepository(OrderItem).find({ where: { orderId: o.id } });
         for (const it of items) {
           const p = await tx.getRepository(Product).findOne({ where: { id: it.productId } });
           if (p) { p.stock += it.quantity; await tx.getRepository(Product).save(p); }
         }
-        await tx.getRepository(OrderItem).delete({ orderId: o.id });
-        await tx.getRepository(OrderStatusHistory).delete({ orderId: o.id });
-        await tx.getRepository(Delivery).delete({ orderId: o.id });
-        await tx.getRepository(PaymentConfirmation).delete({ orderId: o.id });
+        bump('orderItems', (await tx.getRepository(OrderItem).delete({ orderId: o.id })).affected);
+        bump('orderStatusHistory', (await tx.getRepository(OrderStatusHistory).delete({ orderId: o.id })).affected);
+        bump('deliveries', (await tx.getRepository(Delivery).delete({ orderId: o.id })).affected);
+        bump('paymentConfirmations', (await tx.getRepository(PaymentConfirmation).delete({ orderId: o.id })).affected);
       }
-      await tx.getRepository(Order).delete({ userId: id });
-      await tx.getRepository(Booking).delete({ userId: id });
+      bump('orders', (await tx.getRepository(Order).delete({ userId: id })).affected);
+      const myBookings = await tx.getRepository(Booking).find({ where: { userId: id } });
+      allBookingIds.push(...myBookings.map((b) => b.id));
+      bump('bookings', (await tx.getRepository(Booking).delete({ userId: id })).affected);
       // Fix round 10 — jobs rows were NEVER in this cascade: deleting
       // an account left his job applications + seeker profile orphaned
       // (verified live 2026-11-29: seeker dce4e5e8… still listed after
       // its owner 9520ff30… was deleted, with no delete route to
       // remove it). Both go with the account now.
-      await tx.getRepository(JobApplication).delete({ userId: id });
-      await tx.getRepository(SeekerProfile).delete({ userId: id });
+      bump('jobApplications', (await tx.getRepository(JobApplication).delete({ userId: id })).affected);
+      bump('seekerProfiles', (await tx.getRepository(SeekerProfile).delete({ userId: id })).affected);
+      // Fix round 17 — the user's own money / request rows: the wallet
+      // ledger (refunds-only balance), refund requests, payment
+      // receipts, viewing requests and home-service requests all carry
+      // his userId and orphaned on delete before this round.
+      bump('walletLedger', (await tx.getRepository(WalletLedgerEntry).delete({ userId: id })).affected);
+      bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ userId: id })).affected);
+      bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ userId: id })).affected);
+      bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ userId: id })).affected);
+      bump('serviceRequests', (await tx.getRepository(ServiceRequest).delete({ userId: id })).affected);
       // Businesses he owns — full vendor cascade (mirrors deleteVendor).
       const myVendors = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
       for (const v of myVendors) {
         const resources = await tx.getRepository(BookableResource).find({ where: { vendorId: v.id } });
         const resIds = resources.map((r) => r.id);
-        if (resIds.length) await tx.getRepository(Booking).delete({ resourceId: In(resIds) });
+        if (resIds.length) {
+          const resBookings = await tx.getRepository(Booking).find({ where: { resourceId: In(resIds) } });
+          allBookingIds.push(...resBookings.map((b) => b.id));
+          bump('bookings', (await tx.getRepository(Booking).delete({ resourceId: In(resIds) })).affected);
+          bump('hallPricing', (await tx.getRepository(HallPricing).delete({ resourceId: In(resIds) })).affected);
+        }
+        // Fix round 17 — service bookings carry vendorId but no
+        // resourceId: deleteVendor already deletes them by vendorId,
+        // but the old user-delete loop only deleted by resourceId, so
+        // a service booking on a deleted business orphaned here.
+        const svcBookings = await tx.getRepository(Booking).find({ where: { vendorId: v.id } });
+        allBookingIds.push(...svcBookings.map((b) => b.id));
+        bump('bookings', (await tx.getRepository(Booking).delete({ vendorId: v.id })).affected);
         const vOrders = await tx.getRepository(Order).find({ where: { vendorId: v.id } });
         const vOrderIds = vOrders.map((o) => o.id);
+        allOrderIds.push(...vOrderIds);
         if (vOrderIds.length) {
-          await tx.getRepository(OrderItem).delete({ orderId: In(vOrderIds) });
-          await tx.getRepository(OrderStatusHistory).delete({ orderId: In(vOrderIds) });
-          await tx.getRepository(Delivery).delete({ orderId: In(vOrderIds) });
-          await tx.getRepository(PaymentConfirmation).delete({ orderId: In(vOrderIds) });
-          await tx.getRepository(Order).delete({ vendorId: v.id });
+          bump('orderItems', (await tx.getRepository(OrderItem).delete({ orderId: In(vOrderIds) })).affected);
+          bump('orderStatusHistory', (await tx.getRepository(OrderStatusHistory).delete({ orderId: In(vOrderIds) })).affected);
+          bump('deliveries', (await tx.getRepository(Delivery).delete({ orderId: In(vOrderIds) })).affected);
+          bump('paymentConfirmations', (await tx.getRepository(PaymentConfirmation).delete({ orderId: In(vOrderIds) })).affected);
+          bump('orders', (await tx.getRepository(Order).delete({ vendorId: v.id })).affected);
         }
-        await tx.getRepository(Product).delete({ vendorId: v.id });
-        await tx.getRepository(BookableResource).delete({ vendorId: v.id });
-        await tx.getRepository(SubscriptionPayment).delete({ vendorId: v.id });
-        await tx.getRepository(Subscription).delete({ vendorId: v.id });
-        await tx.getRepository(AdCampaign).delete({ vendorId: v.id });
-        await tx.getRepository(VendorTeamMember).delete({ vendorId: v.id });
-        await tx.getRepository(VendorVerification).delete({ vendorId: v.id });
-        await tx.getRepository(VerificationDocument).delete({ vendorId: v.id });
-        await tx.getRepository(VendorViolation).delete({ vendorId: v.id });
-        await tx.getRepository(Vendor).delete({ id: v.id });
+        bump('products', (await tx.getRepository(Product).delete({ vendorId: v.id })).affected);
+        bump('bookableResources', (await tx.getRepository(BookableResource).delete({ vendorId: v.id })).affected);
+        bump('subscriptionPayments', (await tx.getRepository(SubscriptionPayment).delete({ vendorId: v.id })).affected);
+        bump('subscriptions', (await tx.getRepository(Subscription).delete({ vendorId: v.id })).affected);
+        bump('adCampaigns', (await tx.getRepository(AdCampaign).delete({ vendorId: v.id })).affected);
+        bump('adPayments', (await tx.getRepository(AdPayment).delete({ vendorId: v.id })).affected);
+        bump('vendorTeamMembers', (await tx.getRepository(VendorTeamMember).delete({ vendorId: v.id })).affected);
+        bump('vendorVerifications', (await tx.getRepository(VendorVerification).delete({ vendorId: v.id })).affected);
+        bump('verificationDocuments', (await tx.getRepository(VerificationDocument).delete({ vendorId: v.id })).affected);
+        bump('vendorViolations', (await tx.getRepository(VendorViolation).delete({ vendorId: v.id })).affected);
+        // Fix round 17 — vendor-owned rows the old cascade missed: the
+        // wallet ledger and refund requests of OTHER customers on this
+        // business (only reachable here because the 409 guard above
+        // already refused live orders and unsettled refunds — what
+        // remains is settled/rejected history), payment receipts,
+        // viewing requests/hours, and jobs posted by the business with
+        // their applications.
+        bump('walletLedger', (await tx.getRepository(WalletLedgerEntry).delete({ vendorId: v.id })).affected);
+        bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ vendorId: v.id })).affected);
+        bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ vendorId: v.id })).affected);
+        bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ vendorId: v.id })).affected);
+        bump('viewingHours', (await tx.getRepository(ViewingHours).delete({ vendorId: v.id })).affected);
+        const vJobs = await tx.getRepository(Job).find({ where: { vendorId: v.id } });
+        if (vJobs.length) {
+          bump('jobApplications', (await tx.getRepository(JobApplication).delete({ jobId: In(vJobs.map((j) => j.id)) })).affected);
+          bump('jobs', (await tx.getRepository(Job).delete({ vendorId: v.id })).affected);
+        }
+        bump('vendors', (await tx.getRepository(Vendor).delete({ id: v.id })).affected);
         // Fix round 14, B6 (note 39) — a deleted vendor's join-approval
         // notifications must not survive as orphans: the owner's bell
         // would otherwise open an empty page («الفيندور غير موجود»).
+        bump('notifications', Number((await tx.query(
+          "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'vendorId' = $1", [v.id],
+        ))?.[0]?.c ?? 0));
         await tx.query("DELETE FROM notifications WHERE data ->> 'vendorId' = $1", [v.id]);
       }
       // Courier record (his deliveries lose the link, history kept).
@@ -828,9 +937,9 @@ export class AdminService {
       // a user somehow held more than one courier record.
       const couriers = await tx.getRepository(Courier).find({ where: { userId: id } });
       for (const courier of couriers) {
-        await tx.getRepository(Delivery).update({ courierId: courier.id }, { courierId: null });
+        bump('deliveriesUnlinked', (await tx.getRepository(Delivery).update({ courierId: courier.id }, { courierId: null })).affected);
       }
-      if (couriers.length) await tx.getRepository(Courier).delete({ userId: id });
+      if (couriers.length) bump('couriers', (await tx.getRepository(Courier).delete({ userId: id })).affected);
       // Employee record + activity.
       // Fix round 4, G2: delete ALL employee rows for this user (the
       // old code used findOne + deleted one row, so a second employee
@@ -838,21 +947,39 @@ export class AdminService {
       // their activity rows.
       const emps = await tx.getRepository(Employee).find({ where: { userId: id } });
       if (emps.length) {
-        await tx.getRepository(EmployeeActivity).delete({ employeeId: In(emps.map((e) => e.id)) });
-        await tx.getRepository(Employee).delete({ userId: id });
+        bump('employeeActivity', (await tx.getRepository(EmployeeActivity).delete({ employeeId: In(emps.map((e) => e.id)) })).affected);
+        bump('employees', (await tx.getRepository(Employee).delete({ userId: id })).affected);
       }
-      await tx.getRepository(VendorTeamMember).delete({ userId: id });
+      bump('vendorTeamMembers', (await tx.getRepository(VendorTeamMember).delete({ userId: id })).affected);
       // His support tickets (replies + internal notes go with them).
       const myTickets = await tx.getRepository(SupportTicket).find({ where: { createdById: id } });
       for (const t of myTickets) {
-        await tx.getRepository(TicketReply).delete({ ticketId: t.id });
-        await tx.getRepository(TicketInternalNote).delete({ ticketId: t.id });
+        bump('ticketReplies', (await tx.getRepository(TicketReply).delete({ ticketId: t.id })).affected);
+        bump('ticketInternalNotes', (await tx.getRepository(TicketInternalNote).delete({ ticketId: t.id })).affected);
       }
-      await tx.getRepository(SupportTicket).delete({ createdById: id });
+      bump('supportTickets', (await tx.getRepository(SupportTicket).delete({ createdById: id })).affected);
       // Fix round 14, B6 (note 39) — notifications that pointed at the
       // deleted tickets must not survive as orphans either.
       if (myTickets.length) {
+        bump('notifications', Number((await tx.query(
+          "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)],
+        ))?.[0]?.c ?? 0));
         await tx.query("DELETE FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)]);
+      }
+      // Fix round 17 — notifications that pointed at the deleted orders
+      // / bookings (e.g. the vendor's «new order» notice) would
+      // otherwise open an empty page for their recipient.
+      if (allOrderIds.length) {
+        bump('notifications', Number((await tx.query(
+          "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'orderId' = ANY($1)", [allOrderIds],
+        ))?.[0]?.c ?? 0));
+        await tx.query("DELETE FROM notifications WHERE data ->> 'orderId' = ANY($1)", [allOrderIds]);
+      }
+      if (allBookingIds.length) {
+        bump('notifications', Number((await tx.query(
+          "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds],
+        ))?.[0]?.c ?? 0));
+        await tx.query("DELETE FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds]);
       }
       // Unlink (do not delete) tickets/tasks assigned to him.
       // (QueryBuilder: a plain .update() set of { assigneeId: null }
@@ -863,20 +990,20 @@ export class AdminService {
       await tx.getRepository(CompanyTask).createQueryBuilder()
         .update().set({ assigneeId: () => 'NULL' })
         .where('assigneeId = :id', { id }).execute();
-      await tx.getRepository(Address).delete({ userId: id });
-      await tx.getRepository(Notification).delete({ userId: id });
-      if (email) await tx.getRepository(OtpCode).delete({ email });
-      if (phone) await tx.getRepository(OtpCode).delete({ phone });
-      await tx.getRepository(User).delete({ id });
+      bump('addresses', (await tx.getRepository(Address).delete({ userId: id })).affected);
+      bump('notifications', (await tx.getRepository(Notification).delete({ userId: id })).affected);
+      if (email) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ email })).affected);
+      if (phone) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ phone })).affected);
+      bump('users', (await tx.getRepository(User).delete({ id })).affected);
     });
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: actor?.fullName ?? null,
       action: 'user.deleted', resourceType: 'user', resourceId: id,
       resourceName: fullName,
-      details: { fullName, role },
+      details: { fullName, email, role, counts },
     }));
-    return { deleted: true, userId: id, fullName };
+    return { deleted: true, userId: id, fullName, email, counts };
   }
 
   // ---- delivery fees (fixed per place) ----
