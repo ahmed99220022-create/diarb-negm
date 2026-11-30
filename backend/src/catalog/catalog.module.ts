@@ -372,7 +372,14 @@ export class CatalogService {
     const v = this.vendors.create({ ...dto, ownerId, paymentDetails });
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
-    await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد: ${saved.nameAr}`, { vendorId: saved.id, actionKind: 'vendor_approval' });
+    // Fix round 18 (B-01, R-33 pattern): the notification carries the
+    // applicant's real name + userId in the body AND in `data`, so the
+    // bell renders «من:» without a mirror lookup. customerName is the
+    // trimmed account name (null when the user row is gone); ownerId
+    // duplicates userId so both frontend lookup paths resolve.
+    const _r18applicant = await this.users.findOne({ where: { id: ownerId } });
+    const _r18applicantName = _r18applicant?.fullName?.trim() || null;
+    await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد من «${_r18applicantName ?? 'مستخدم'}» — نشاط «${saved.nameAr}» بانتظار الاعتماد`, { vendorId: saved.id, actionKind: 'vendor_approval', customerName: _r18applicantName, userId: ownerId, ownerId });
     return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(saved.id), this.users);
   }
   /** Fix round 6, I1(a) — OWNER creates a business FOR a merchant
@@ -931,6 +938,9 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
+    // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
+    // same 400 as the order path (createOrder). Delete stays allowed.
+    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
     return this.products.save(this.products.create({
       ...rest, vendorId, sizes: normalizeSizes(sizes),
@@ -957,6 +967,8 @@ export class CatalogService {
     if (!p) throw new NotFoundException('Product not found');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     if (!v || v.ownerId !== ownerId) throw new ForbiddenException('Not your product');
+    // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
+    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
     Object.assign(p, rest);
     // An explicit sizes value (array, comma text, or null) replaces

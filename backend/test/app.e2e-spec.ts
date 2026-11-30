@@ -937,3 +937,56 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
     expect(status).toBe(404);
   });
 });
+
+describe('Round 18 — vendor payments, courier suspend/availability, notifications pagination, revenue, owner deliveries', () => {
+  it('(a) GET /payments/vendor: missing vendorId 400, unknown 404', async () => {
+    const admin = await ownerToken();
+    const missing = await req('GET', '/payments/vendor', admin);
+    expect(missing.status).toBe(400);
+    const unknown = await req('GET', '/payments/vendor?vendorId=00000000-0000-0000-0000-000000000000', admin);
+    expect(unknown.status).toBe(404);
+  });
+
+  it('(b) GET /admin/reports/revenue: owner 200 with today/week/all; vendor 403', async () => {
+    const admin = await ownerToken();
+    const { status, body } = await req('GET', '/admin/reports/revenue', admin);
+    expect(status).toBe(200);
+    for (const w of ['today', 'week', 'all']) {
+      expect((body as any)[w].revenue).toBeDefined();
+      expect((body as any)[w].orders).toBeDefined();
+      expect((body as any)[w].bookings).toBeDefined();
+    }
+    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: 'vendor123' });
+    expect([200, 201]).toContain(vendorLogin.status);
+    const denied = await req('GET', '/admin/reports/revenue', vendorLogin.body.token as string);
+    expect(denied.status).toBe(403);
+  });
+
+  it('(c) GET /notifications pagination: limit=1 returns 1, garbage before is 400', async () => {
+    const admin = await ownerToken();
+    const one = await req('GET', '/notifications?limit=1', admin);
+    expect(one.status).toBe(200);
+    expect(Array.isArray(one.body)).toBe(true);
+    expect((one.body as any[]).length).toBeLessThanOrEqual(1);
+    const bad = await req('GET', '/notifications?before=not-a-date', admin);
+    expect(bad.status).toBe(400);
+  });
+
+  it('(d) courier suspend/unsuspend + availability: unknown ids are 404', async () => {
+    const admin = await ownerToken();
+    const nil = '00000000-0000-0000-0000-000000000000';
+    expect((await req('PATCH', `/couriers/${nil}/suspend`, admin)).status).toBe(404);
+    expect((await req('PATCH', `/couriers/${nil}/unsuspend`, admin)).status).toBe(404);
+    expect((await req('PATCH', `/couriers/${nil}/availability`, admin, { availability: 'busy' })).status).toBe(404);
+  });
+
+  it('(e) GET /deliveries: owner 200 array; vendor 403', async () => {
+    const admin = await ownerToken();
+    const { status, body } = await req('GET', '/deliveries', admin);
+    expect(status).toBe(200);
+    expect(Array.isArray(body)).toBe(true);
+    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: 'vendor123' });
+    const denied = await req('GET', '/deliveries', vendorLogin.body.token as string);
+    expect(denied.status).toBe(403);
+  });
+});

@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { Repository, In, LessThan } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max } from 'class-validator';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
@@ -413,6 +413,11 @@ export class PeopleService {
   async setCourierStatus(id: string, status: Courier['status'], adminId: string) {
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
+    // Fix round 18 (B-03): the transition matters, not just the target.
+    // An unsuspend (suspended -> approved) is a RESUMPTION, not a new
+    // approval — it must not re-send «تم اعتماد حساب التوصيل» nor
+    // re-promote the role (the courier was already approved once).
+    const prevStatus = c.status;
     c.status = status;
     await this.couriers.save(c);
     await this.audit.save(this.audit.create({
@@ -422,7 +427,7 @@ export class PeopleService {
     // promotes his account from customer to courier so he gains
     // deliveries.accept / deliveries.update_status. Admins, vendors and
     // custom-role staff are never touched.
-    if (status === 'approved') {
+    if (status === 'approved' && prevStatus !== 'suspended') {
       const u = await this.users.findOne({ where: { id: c.userId } });
       if (u && u.role === 'customer' && !u.customRoleId) {
         u.role = 'courier';
@@ -438,7 +443,39 @@ export class PeopleService {
         data: { courierId: c.id },
       }));
     }
+    // Fix round 18 (B-03): suspending notifies the courier (mirrors the
+    // approve notification; same type/data shape). The status alone
+    // gates everything — availableCouriers excludes non-approved and
+    // updateLocation 403s non-approved — so the role is NOT demoted.
+    if (status === 'suspended') {
+      await this.notifications.save(this.notifications.create({
+        userId: c.userId, type: 'courier', titleAr: 'تم إيقاف حساب التوصيل مؤقتًا',
+        bodyAr: 'أوقف مالك المنصة حساب التوصيل الخاص بك مؤقتًا — لن تصلك مهام جديدة حتى يعيد تفعيله.',
+        data: { courierId: c.id },
+      }));
+    }
     return this.courierView(c);
+  }
+  /** Fix round 18 (B-03, D-ROL-8) — suspend a courier. 409 when already
+   *  suspended, or when never approved (pending/rejected: the correct
+   *  action there is reject, not suspend). The HTTP route is the only
+   *  caller of the 409 checks; the grants user-suspend path keeps
+   *  calling setCourierStatus directly (no 409 there). */
+  async suspendCourier(id: string, adminId: string) {
+    const c = await this.couriers.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Courier not found');
+    if (c.status === 'suspended') throw new ConflictException('Courier already suspended');
+    if (c.status === 'pending_approval' || c.status === 'rejected') throw new ConflictException('Courier was never approved');
+    return this.setCourierStatus(id, 'suspended', adminId);
+  }
+  /** Fix round 18 (B-03, D-ROL-8) — resume a suspended courier. 409
+   *  when not currently suspended. The approval notification is NOT
+   *  re-sent (see setCourierStatus: suspended -> approved skips it). */
+  async unsuspendCourier(id: string, adminId: string) {
+    const c = await this.couriers.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Courier not found');
+    if (c.status !== 'suspended') throw new ConflictException('Courier is not suspended');
+    return this.setCourierStatus(id, 'approved', adminId);
   }
   /** Owner hard-delete of a courier (Ahmed 2026-11-28: the owner can
    *  delete ANYTHING). Removes the courier record; his past deliveries
@@ -477,6 +514,21 @@ export class PeopleService {
     // effective-availability read (see effectiveAvailability).
     c.availability = availability; c.availabilitySource = 'manual';
     return this.courierView(await this.couriers.save(c));
+  }
+  /** Fix round 18 (B-07, A-05) — the OWNER sets a courier's availability
+   *  by courier id (the only route before this was the courier's own
+   *  PATCH /couriers/me/availability). Same manual semantics as
+   *  setAvailability (never auto-healed), audited with the admin id. */
+  async setAvailabilityByCourierId(id: string, availability: 'available' | 'busy', adminId: string) {
+    const c = await this.couriers.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Courier not found');
+    c.availability = availability; c.availabilitySource = 'manual';
+    const saved = await this.couriers.save(c);
+    await this.audit.save(this.audit.create({
+      actorId: adminId, action: 'courier.availability_changed', resourceType: 'courier', resourceId: id,
+      details: { availability },
+    }));
+    return this.courierView(saved);
   }
   /** D7 — courier posts his live position (free browser geolocation API:
    *  no key, no card). Auth: the courier himself (userId from the JWT).
@@ -1732,7 +1784,7 @@ export class PeopleService {
     return { deleted: ids.length, deletedVendors: orphanV.length, deletedTickets: orphanT.length };
   }
 
-  async listNotifications(user: AuthedUser) {
+  async listNotifications(user: AuthedUser, q: { limit?: string; before?: string } = {}) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     const isOwner = dbUser?.role === 'admin';
     // Fix round 14, B6 (note 39) — the owner's bell never self-cleaned:
@@ -1742,7 +1794,23 @@ export class PeopleService {
     if (isOwner) {
       try { await this.cleanupOrphanNotifications(user); } catch { /* best effort — never block the bell */ }
     }
-    const rows = await this.notifications.find({ where: { userId: user.id }, order: { createdAt: 'DESC' }, take: 50 });
+    // Fix round 18 (B-04) — pagination: `limit` (default 50, clamped
+    // [1, 100]) and `before` (ISO-8601; rows with createdAt < before,
+    // still DESC). The response stays a plain array; the frontend
+    // infers "more pages" as returned.length === limit.
+    let limit = parseInt(q.limit ?? '', 10);
+    if (!Number.isFinite(limit)) limit = 50;
+    limit = Math.min(100, Math.max(1, limit));
+    let before: Date | null = null;
+    if (q.before !== undefined && q.before !== '') {
+      const d = new Date(q.before);
+      if (Number.isNaN(d.getTime())) throw new BadRequestException('before must be an ISO-8601 timestamp');
+      before = d;
+    }
+    const rows = await this.notifications.find({
+      where: before ? { userId: user.id, createdAt: LessThan(before) } : { userId: user.id },
+      order: { createdAt: 'DESC' }, take: limit,
+    });
     if (isOwner) return rows;
     return rows.map((n) => {
       const { actionKind: _ak, actions: _ac, ...rest } = (n.data ?? {}) as Record<string, unknown>;
@@ -1825,6 +1893,26 @@ export class CouriersController {
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
   @Patch(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.setCourierStatus(id, 'rejected', u.id);
+  }
+  /** Fix round 18 (B-03, D-ROL-8) — suspend / resume a courier. Same
+   *  guard as approve/reject (couriers.approve); no request body. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
+  @Patch(':id/suspend') suspend(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.suspendCourier(id, u.id);
+  }
+  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
+  @Patch(':id/unsuspend') unsuspend(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.unsuspendCourier(id, u.id);
+  }
+  /** Fix round 18 (B-07, A-05) — the OWNER sets a courier's
+   *  availability by courier id. Body: { availability: 'available' |
+   *  'busy' }. Static 'me/availability' above stays the courier's own
+   *  path and is matched first. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
+  @Patch(':id/availability') setAvailabilityById(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body('availability') a: 'available' | 'busy') {
+    if (a !== 'available' && a !== 'busy') throw new BadRequestException('availability must be available or busy');
+    return this.svc.setAvailabilityByCourierId(id, a, u.id);
   }
   /** F16 — owner sets/changes the courier's company (affiliation).
    *  Body: { company?: string | null } — empty/null clears it (freelance). */
@@ -1947,7 +2035,11 @@ export class JoinRequestsController {
 @RequirePermissions('notifications.view')
 export class NotificationsController {
   constructor(private svc: PeopleService) {}
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listNotifications(u); }
+  /** Fix round 18 (B-04) — pagination: ?limit= (default 50, clamped
+   *  [1, 100]) and ?before= (ISO-8601; older rows). Plain array still. */
+  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('before') before?: string) {
+    return this.svc.listNotifications(u, { limit, before });
+  }
   @Get('unread-count') unread(@CurrentUser() u: AuthedUser) { return this.svc.unreadCount(u.id); }
   /** Fix round 14, B6 (note 39) — manual trigger for the orphan sweep
    *  (the owner's bell also sweeps lazily on every list). Owner-only

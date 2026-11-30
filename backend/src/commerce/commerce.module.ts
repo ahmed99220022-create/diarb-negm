@@ -3687,6 +3687,51 @@ export class CommerceService {
       this.bookings.find({ where: { userId: user.id, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
       this.orders.find({ where: { userId: user.id, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
     ]);
+    return this.paymentRows(bookings, orders, false);
+  }
+
+  /** Fix round 18 (B-02) — the VENDOR's received payments: paid orders
+   *  + paid bookings of ONE vendor, newest first, in the exact
+   *  listMyPayments row shape plus `customerName` (the buyer's full
+   *  name — the vendor tab renders «المستخدم: …» from it).
+   *  400 vendorId missing · 404 unknown vendor · 403 not your vendor
+   *  (a caller who owns no vendor at all is 403 too). The owner reads
+   *  any vendor. A vendor with no paid rows gets [] (not 404). */
+  async listVendorPayments(user: AuthedUser, vendorId?: string) {
+    if (!vendorId || !vendorId.trim()) throw new BadRequestException('vendorId is required');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (user.role !== 'admin') {
+      const mine = await this.vendors.find({ where: { ownerId: user.id } });
+      if (!mine.some((x) => x.id === vendorId)) throw new ForbiddenException('Not your vendor');
+    }
+    // Resource bookings carry vendorId NULL — their vendor is the
+    // resource's vendor. Both legs are paid-only, same as listMyPayments.
+    const vendorResources = await this.resources.find({ where: { vendorId } });
+    const resIds = vendorResources.map((r) => r.id);
+    const [bookings, orders] = await Promise.all([
+      this.bookings.find({
+        where: [
+          { vendorId, paymentStatus: 'paid' },
+          ...(resIds.length ? [{ resourceId: In(resIds), paymentStatus: 'paid' as const }] : []),
+        ],
+        order: { createdAt: 'DESC' },
+      }),
+      this.orders.find({ where: { vendorId, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
+    ]);
+    const seen = new Set<string>();
+    const uniqBookings = bookings.filter((b) => (seen.has(b.id) ? false : (seen.add(b.id), true)));
+    return this.paymentRows(uniqBookings, orders, true);
+  }
+
+  /** Shared row builder for listMyPayments / listVendorPayments — one
+   *  shape, one amount semantics (order `amount` = online total
+   *  excluding the delivery fee, which is cash on delivery; booking
+   *  `amount` = totalPrice). `withCustomer` adds `customerName` (the
+   *  buyer's full name, null when the user row is gone); /payments/mine
+   *  rows do NOT carry it, so the join is part of the vendor endpoint
+   *  only — listMyPayments output is byte-identical to before. */
+  private async paymentRows(bookings: Booking[], orders: Order[], withCustomer: boolean) {
     // Fix round 8 — service bookings have resourceId NULL: filter them
     // out of the resource batch and resolve their vendor/title from the
     // booking's own vendorId / product instead.
@@ -3705,6 +3750,13 @@ export class CommerceService {
     ])];
     const vendorRows = vIds.length ? await this.vendors.find({ where: vIds.map((id) => ({ id })) }) : [];
     const vById = new Map(vendorRows.map((v) => [v.id, v]));
+    // Fix round 18 (B-02) — the buyer behind each row, only when the
+    // caller asked for it (the vendor endpoint). One batch lookup.
+    const uIds = withCustomer
+      ? [...new Set([...bookings.map((b) => b.userId), ...orders.map((o) => o.userId)])]
+      : [];
+    const buyerRows = uIds.length ? await this.users.find({ where: uIds.map((id) => ({ id })) }) : [];
+    const buyerById = new Map(buyerRows.map((u) => [u.id, u.fullName ?? null]));
     const rows: Record<string, unknown>[] = [];
     for (const b of bookings) {
       const r = b.resourceId ? resById.get(b.resourceId) : undefined;
@@ -3716,6 +3768,7 @@ export class CommerceService {
         title: r?.nameAr ?? p?.nameAr ?? 'حجز',
         amount: Number(b.totalPrice), method: b.paymentMethod,
         vendorId: vId, vendorName: v?.nameAr ?? null,
+        ...(withCustomer ? { customerName: buyerById.get(b.userId) ?? null } : {}),
         date: (b.paidAt ?? b.updatedAt)?.toISOString?.() ?? b.updatedAt,
         paidAt: b.paidAt ?? null,
         // Fix round 14 — the receipt behind this payment (null when the
@@ -3740,6 +3793,7 @@ export class CommerceService {
           ? `ادفع للمندوب ${cashFee} جنيه عند الاستلام`
           : null,
         vendorId: o.vendorId, vendorName: v?.nameAr ?? null,
+        ...(withCustomer ? { customerName: buyerById.get(o.userId) ?? null } : {}),
         date: (o.paidAt ?? o.updatedAt)?.toISOString?.() ?? o.updatedAt,
         paidAt: o.paidAt ?? null,
         // Fix round 14 — the receipt behind this payment (null when the
@@ -4108,6 +4162,38 @@ export class CommerceService {
     return this.enrichDeliveries(await this.deliveries.find({
       where: ids.map((id) => ({ orderId: id })), order: { createdAt: 'DESC' },
     }));
+  }
+
+  /** Fix round 18 (B-08, A-03) — the OWNER's delivery tab: every
+   *  delivery, newest first, in the SAME row shape as
+   *  GET /deliveries/vendor (enrichDelivery: order number, vendor,
+   *  courier id/name or null, status, fee, addresses). Owner-only —
+   *  the DB role is checked here, not just the JWT (same pattern as
+   *  assertOwner); a vendor caller gets 403 (he has /deliveries/vendor
+   *  for his own rows). Optional filters: ?status= (e.g. pending),
+   *  ?vendorId= (anchor order's vendor), ?courierId=.
+   *
+   *  Implementer check (spec B-08): GET /ops/center does NOT cover
+   *  this — it returns lateOrders (>1h old, confirmed/preparing/
+   *  on_way), openIssues, courierStatus counts and stale bookings, and
+   *  carries NO delivery rows at all (no pending/unassigned jobs, no
+   *  fee, no courier link). The endpoint is therefore needed, and the
+   *  frontend reads it (P18-19), not W4.ops. */
+  async ownerDeliveries(user: AuthedUser, q: { status?: string; vendorId?: string; courierId?: string } = {}) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can list all deliveries');
+    const where: Record<string, unknown> = {};
+    if (q.status) where.status = q.status;
+    if (q.courierId) where.courierId = q.courierId;
+    let list = await this.deliveries.find({ where, order: { createdAt: 'DESC' } });
+    if (q.vendorId) {
+      // A delivery carries no vendor column — its vendor is the anchor
+      // order's vendor (group jobs anchor at one order).
+      const vOrders = await this.orders.find({ where: { vendorId: q.vendorId } });
+      const ids = new Set(vOrders.map((o) => o.id));
+      list = list.filter((d) => ids.has(d.orderId));
+    }
+    return this.enrichDeliveries(list);
   }
 
   async availableCouriers(user: AuthedUser) {
@@ -4565,6 +4651,14 @@ export class PaymentsController {
    *  scopes strictly to the caller's own userId. */
   @RequirePermissions('bookings.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyPayments(u); }
+  /** Fix round 18 (B-02) — the vendor's «مدفوعات نشاطي»: his paid
+   *  orders + bookings with the buyer's name. Same permission as
+   *  /payments/mine; the service scopes strictly to vendors the caller
+   *  owns (owner reads any vendor). */
+  @RequirePermissions('bookings.view')
+  @Get('vendor') vendorPayments(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId?: string) {
+    return this.svc.listVendorPayments(u, vendorId);
+  }
   /** Fix round 14 (receipt flow, notes 1 + 21) — the vendor's pending
    *  receipts (orders + bookings of his own businesses, oldest first),
    *  each with customer name + phone + amount + receipt number +
@@ -4580,6 +4674,15 @@ export class DeliveriesController {
   constructor(private svc: CommerceService) {}
   @RequirePermissions('deliveries.view')
   @Get('pool') pool(@CurrentUser() u: AuthedUser) { return this.svc.pool(u); }
+  /** Fix round 18 (B-08) — the owner's delivery tab list. Plain GET
+   *  (static sub-routes above take precedence); the service enforces
+   *  owner-only. GET /deliveries/available-couriers already exists and
+   *  already serves the owner too (P18-19's assign-dropdown source). */
+  @RequirePermissions('deliveries.view')
+  @Get() all(@CurrentUser() u: AuthedUser, @Query('status') status?: string,
+    @Query('vendorId') vendorId?: string, @Query('courierId') courierId?: string) {
+    return this.svc.ownerDeliveries(u, { status, vendorId, courierId });
+  }
   @RequirePermissions('deliveries.assign')
   @Get('vendor') vendor(@CurrentUser() u: AuthedUser) { return this.svc.vendorDeliveries(u); }
   @RequirePermissions('deliveries.assign')

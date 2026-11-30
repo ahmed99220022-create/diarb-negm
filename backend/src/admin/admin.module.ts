@@ -1252,6 +1252,87 @@ export class AdminService {
     };
   }
 
+  /** Fix round 18 (B-06, A-02) — owner revenue from the SERVER (the
+   *  frontend's adminStats used to sum S.payments / S.refunds, local
+   *  demo mirrors never synced in server mode, so the revenue cards
+   *  read 0 while real money moved). Same filters as bookingsCounts
+   *  (?from=&to=&vendorId=&category=, plus ?ownerId=). Response:
+   *  { today, week, all } each { revenue, orders, bookings }.
+   *  - revenue = PAID orders (paymentStatus='paid', `total` — online
+   *    money only, delivery fee excluded, same semantics as
+   *    listMyPayments) + PAID bookings (paymentStatus='paid',
+   *    totalPrice). Cancelled / refunded rows are excluded (a refunded
+   *    order's money is not revenue).
+   *  - Windows are by the payment moment (paidAt, falling back to
+   *    createdAt for rows paid before paidAt existed): `today` = the
+   *    current Cairo calendar day (dayStr, Africa/Cairo — same rule as
+   *    bookingsCounts), `week` = now − 7 days, `all` = everything.
+   *    With from/to, the windows are clipped to the range (`today` /
+   *    `week` computed inside it; `all` = the range). `orders` /
+   *    `bookings` count the paid rows in each window. */
+  async revenueReport(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
+    const cats = await this.categories.find();
+    const categoryId = this.resolveCategoryId(opts.category, cats);
+    const categoryUnresolvable = !!opts.category?.trim() && !categoryId;
+    const vendors = await this.ds.getRepository(Vendor).find();
+    const venById = new Map(vendors.map((v) => [v.id, v]));
+    const allowedVendorIds = new Set<string>();
+    if (opts.vendorId) {
+      if (venById.has(opts.vendorId)) allowedVendorIds.add(opts.vendorId);
+      else for (const v of vendors) if (v.ownerId === opts.vendorId) allowedVendorIds.add(v.id);
+    }
+    if (opts.ownerId) for (const v of vendors) if (v.ownerId === opts.ownerId) allowedVendorIds.add(v.id);
+    const matchVendor = (vendorId: string | null | undefined) => {
+      if (!vendorId) return false;
+      if (allowedVendorIds.size && !allowedVendorIds.has(vendorId)) return false;
+      return true;
+    };
+    const inRange = (day: string | null | undefined) => {
+      if (!day) return false;
+      const d = day.slice(0, 10);
+      if (opts.from && d < opts.from) return false;
+      if (opts.to && d > opts.to) return false;
+      return true;
+    };
+    const todayStr = dayStr(new Date()) ?? '';
+    const weekStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const acc = {
+      today: { revenue: 0, orders: 0, bookings: 0 },
+      week: { revenue: 0, orders: 0, bookings: 0 },
+      all: { revenue: 0, orders: 0, bookings: 0 },
+    };
+    const add = (amount: number, kind: 'orders' | 'bookings', when: Date | null | undefined) => {
+      if (!when) return;
+      const day = dayStr(when);
+      if (!inRange(day)) return;
+      acc.all.revenue += amount; acc.all[kind] += 1;
+      if (day === todayStr) { acc.today.revenue += amount; acc.today[kind] += 1; }
+      if (when.getTime() >= weekStart.getTime()) { acc.week.revenue += amount; acc.week[kind] += 1; }
+    };
+    const paidOrders = await this.orders.find({ where: { paymentStatus: 'paid' } });
+    for (const o of paidOrders) {
+      if (o.status === 'cancelled' || (o.status as string) === 'refunded') continue;
+      if (!matchVendor(o.vendorId)) continue;
+      const v = venById.get(o.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      add(Number(o.total ?? 0), 'orders', o.paidAt ?? o.createdAt);
+    }
+    const resources = await this.resources.find();
+    const resById = new Map(resources.map((r) => [r.id, r]));
+    const paidBookings = await this.bookings.find({ where: { paymentStatus: 'paid' } });
+    for (const b of paidBookings) {
+      if (b.status === 'cancelled' || (b.status as string) === 'refunded') continue;
+      const r = b.resourceId ? resById.get(b.resourceId) : undefined;
+      const vendorId = b.vendorId ?? r?.vendorId ?? null;
+      if (!matchVendor(vendorId)) continue;
+      const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      add(Number(b.totalPrice ?? 0), 'bookings', b.paidAt ?? b.createdAt);
+    }
+    return acc;
+  }
+
   /** Fix round 15 (R-16) — resolve a `category` filter value to a category
    *  UUID. Accepts, in order: the UUID itself (the B6 contract), the
    *  canonical slug (`sports`, `pharmacies`, `restaurants`, … — what the
@@ -1429,6 +1510,17 @@ export class AdminController {
     @Query('to') to?: string,
   ) {
     return this.svc.bookingsCounts({ category, vendorId, ownerId, from, to });
+  }
+  /** Fix round 18 (B-06) — owner revenue (paid orders + bookings).
+   *  Same filters and permission as bookings-counts. */
+  @RequirePermissions('admin.reports') @Get('reports/revenue') revenue(
+    @Query('category') category?: string,
+    @Query('vendorId') vendorId?: string,
+    @Query('ownerId') ownerId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.svc.revenueReport({ category, vendorId, ownerId, from, to });
   }
   /** Fix round 15 (R-22) — CSV export from the SAME aggregation as the
    *  on-screen report (see bookingsCountsCsv). Same filters, same

@@ -5135,6 +5135,275 @@ check("R17 plan deletes once its subscriber is gone", s == 200 and _b.get("delet
 s, _b = call("DELETE", f"/admin/users/{_r17v_uid}", admin)
 check("R17 plan-test user cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
+# --- Round 18 (B-01..B-08) ---
+# B-01: vendor_approval notification enrichment (applicant name + ids).
+_r18b_tok, _r18b_uid, _r18b_mail = _mk_email_user("r18b", "اسم اختبار B01")
+psql(f"UPDATE users SET \"fullName\" = '  اسم اختبار B01  ' WHERE id = '{_r18b_uid}';")
+s, _r18b_v = call("POST", "/vendors", _r18b_tok, {"nameAr": "نشاط اختبار B01", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+check("R18 B-01 join request created", s in (200, 201) and _r18b_v.get("status") == "pending", _r18b_v)
+s, _r18b_notes = call("GET", "/notifications?limit=100", admin)
+_r18b_row = next((n for n in _r18b_notes if (n.get("data") or {}).get("vendorId") == _r18b_v["id"] and (n.get("data") or {}).get("actionKind") == "vendor_approval"), None)
+check("R18 B-01 vendor_approval carries trimmed customerName + userId + ownerId, bodyAr names the applicant",
+      s == 200 and _r18b_row is not None
+      and (_r18b_row.get("data") or {}).get("customerName") == "اسم اختبار B01"
+      and (_r18b_row.get("data") or {}).get("userId") == _r18b_uid
+      and (_r18b_row.get("data") or {}).get("ownerId") == _r18b_uid
+      and "اسم اختبار B01" in (_r18b_row.get("bodyAr") or ""), _r18b_row)
+
+# B-01 regression + B-03 courier: one fresh courier serves both.
+_r18c_tok, _r18c_uid, _r18c_mail = _mk_email_user("r18cour", "مندوب اختبار R18")
+s, _r18c_reg = call("POST", "/couriers/register", _r18c_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("R18 B-01/B-03 setup: courier registered pending", s in (200, 201) and _r18c_reg.get("status") == "pending_approval", _r18c_reg)
+_r18c_id = _r18c_reg["id"]
+s, _r18c_notes = call("GET", "/notifications?limit=100", admin)
+_r18c_row = next((n for n in _r18c_notes if (n.get("data") or {}).get("courierId") == _r18c_id and (n.get("data") or {}).get("actionKind") == "courier_approval"), None)
+check("R18 B-01 regression: courier-join notification still carries customerName",
+      s == 200 and _r18c_row is not None and (_r18c_row.get("data") or {}).get("customerName") == "مندوب اختبار R18", _r18c_row)
+
+# B-02: vendor payments endpoint. Dedicated vendor with exact-price products.
+_r18v_tok, _r18v_uid, _r18v_mail = _mk_email_user("r18vend", "صاحب نشاط R18")
+s, _r18v = call("POST", "/vendors", _r18v_tok, {"nameAr": "نشاط اختبار R18", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+_r18v_id = _r18v["id"]
+s, _r18v_appr = call("POST", f"/vendors/{_r18v_id}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+check("R18 B-02 setup: vendor approved", s in (200, 201) and (_r18v_appr.get("vendor") or {}).get("status") == "approved", _r18v_appr)
+def _r18_prod(name, price):
+    s, p = call("POST", f"/vendors/{_r18v_id}/products", _r18v_tok, {"nameAr": name, "categoryId": _REST_CAT["id"], "price": price, "stock": 50})
+    assert s in (200, 201), f"r18 product {name} -> {s} {p}"
+    return p
+_r18p50 = _r18_prod("منتج R18 خمسون", 50)
+_r18p30 = _r18_prod("منتج R18 ثلاثون", 30)
+_r18p100 = _r18_prod("خدمة R18 مئة", 100)
+_r18p200 = _r18_prod("منتج R18 مئتان", 200)
+s, _r18o50 = call("POST", "/orders", customer, {"vendorId": _r18v_id, "items": [{"productId": _r18p50["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+assert s in (200, 201), f"r18 order 50 -> {s} {_r18o50}"
+s, _r18o50c = pay_order(_r18o50, _r18v_tok, customer)
+check("R18 B-02 setup: 50 EGP order paid", s in (200, 201) and _r18o50c.get("paymentStatus") == "paid", _r18o50c)
+s, _r18b100 = call("POST", "/bookings/service", customer, {"vendorId": _r18v_id, "productId": _r18p100["id"], "date": FIELD_DATE, "timeSlot": "morning", "paymentMethod": "vodafone_cash"})
+assert s in (200, 201), f"r18 service booking -> {s} {_r18b100}"
+s, _r18b100c = pay_booking(_r18b100, _r18v_tok, customer)
+check("R18 B-02 setup: 100 EGP service booking paid", s in (200, 201) and _r18b100c.get("paymentStatus") == "paid", _r18b100c)
+s, _r18vp = call("GET", f"/payments/vendor?vendorId={_r18v_id}", _r18v_tok)
+_r18vp_rows = _r18vp if isinstance(_r18vp, list) else []
+check("R18 B-02 vendor payments: 2 rows, amounts 50 + 100, customerName on both, newest first",
+      s == 200 and len(_r18vp_rows) == 2
+      and sorted([float(r.get("amount")) for r in _r18vp_rows]) == [50.0, 100.0]
+      and all(r.get("customerName") for r in _r18vp_rows)
+      and str(_r18vp_rows[0].get("date")) >= str(_r18vp_rows[1].get("date")), _r18vp_rows)
+_r18vp_ord = next((r for r in _r18vp_rows if r.get("kind") == "order"), None)
+check("R18 B-02 order row carries receiptNumber + confirmed receiptStatus",
+      _r18vp_ord is not None and _r18vp_ord.get("receiptNumber") and _r18vp_ord.get("receiptStatus") == "confirmed", _r18vp_ord)
+expect403("R18 B-02 other vendor owner -> 403", "GET", f"/payments/vendor?vendorId={_r18v_id}", vendor)
+s, _r18vp_adm = call("GET", f"/payments/vendor?vendorId={_r18v_id}", admin)
+check("R18 B-02 owner reads any vendor", s == 200 and len(_r18vp_adm) == 2, _r18vp_adm)
+s, _r18vp_404 = call("GET", "/payments/vendor?vendorId=00000000-0000-0000-0000-000000000000", admin)
+check("R18 B-02 unknown vendorId -> 404", s == 404, _r18vp_404)
+s, _r18vp_400 = call("GET", "/payments/vendor", admin)
+check("R18 B-02 missing vendorId -> 400", s == 400, _r18vp_400)
+_r18e_tok, _r18e_uid, _r18e_mail = _mk_email_user("r18empty", "صاحب نشاط فارغ R18")
+s, _r18e_v = call("POST", "/vendors", _r18e_tok, {"nameAr": "نشاط اختبار R18 فارغ", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345681"})
+s, _r18e_a = call("POST", f"/vendors/{_r18e_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+s, _r18e_p = call("GET", f"/payments/vendor?vendorId={_r18e_v['id']}", _r18e_tok)
+check("R18 B-02 vendor with no paid rows -> 200 []", s == 200 and _r18e_p == [], _r18e_p)
+s, _r18mine = call("GET", "/payments/mine", customer)
+check("R18 B-02 regression: /payments/mine still only the caller's own rows (incl. the R18 order, no customerName key)",
+      s == 200 and any(r.get("code") == _r18o50.get("orderNumber") for r in _r18mine)
+      and all("customerName" not in r for r in _r18mine), f"rows={len(_r18mine)}")
+
+# B-03: courier suspend / unsuspend.
+s, _r18c_appr = call("PATCH", f"/couriers/{_r18c_id}/approve", admin)
+check("R18 B-03 approve courier", s == 200 and _r18c_appr.get("status") == "approved", _r18c_appr)
+s, _r18c_me = call("GET", "/auth/me", _r18c_tok)
+check("R18 B-03 regression: approve promotes role to courier", s == 200 and _r18c_me.get("role") == "courier", _r18c_me)
+s, _r18c_n1 = call("GET", "/notifications", _r18c_tok)
+check("R18 B-03 regression: approve notifies exactly once",
+      s == 200 and len([n for n in _r18c_n1 if n.get("titleAr") == "تم اعتماد حساب التوصيل"]) == 1, f"notes={len(_r18c_n1)}")
+s, _r18c_susp = call("PATCH", f"/couriers/{_r18c_id}/suspend", admin)
+check("R18 B-03 suspend -> 200 suspended", s == 200 and _r18c_susp.get("status") == "suspended", _r18c_susp)
+s, _r18c_audit = call("GET", "/admin/audit-log", admin)
+check("R18 B-03 audit row courier.suspended exists",
+      s == 200 and any(x.get("action") == "courier.suspended" for x in _r18c_audit), f"entries={len(_r18c_audit)}")
+s, _r18c_n2 = call("GET", "/notifications", _r18c_tok)
+check("R18 B-03 courier receives the suspend notification",
+      s == 200 and any("تم إيقاف" in (n.get("titleAr") or "") for n in _r18c_n2), _r18c_n2)
+s, _r18c_free = call("GET", "/deliveries/available-couriers", admin)
+check("R18 B-03 suspended courier excluded from available-couriers",
+      s == 200 and all(c.get("id") != _r18c_id for c in _r18c_free), f"free={len(_r18c_free)}")
+s, _r18c_loc = call("POST", "/couriers/me/location", _r18c_tok, {"lat": 30.75, "lng": 31.45})
+check("R18 B-03 suspended courier location -> 403", s == 403, _r18c_loc)
+s, _r18c_s2 = call("PATCH", f"/couriers/{_r18c_id}/suspend", admin)
+check("R18 B-03 second suspend -> 409", s == 409, _r18c_s2)
+_r18p_tok, _r18p_uid, _r18p_mail = _mk_email_user("r18pend", "مندوب معلق R18")
+s, _r18p_reg = call("POST", "/couriers/register", _r18p_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+s, _r18p_s = call("PATCH", f"/couriers/{_r18p_reg['id']}/suspend", admin)
+check("R18 B-03 suspend a pending courier -> 409", s == 409, _r18p_s)
+s, _r18c_uns = call("PATCH", f"/couriers/{_r18c_id}/unsuspend", admin)
+check("R18 B-03 unsuspend -> 200 approved", s == 200 and _r18c_uns.get("status") == "approved", _r18c_uns)
+s, _r18c_free2 = call("GET", "/deliveries/available-couriers", admin)
+check("R18 B-03 unsuspended courier back in available-couriers",
+      s == 200 and any(c.get("id") == _r18c_id for c in _r18c_free2), f"free={len(_r18c_free2)}")
+s, _r18c_n3 = call("GET", "/notifications", _r18c_tok)
+check("R18 B-03 unsuspend sends NO second approval notification",
+      s == 200 and len([n for n in _r18c_n3 if n.get("titleAr") == "تم اعتماد حساب التوصيل"]) == 1, f"notes={len(_r18c_n3)}")
+s, _r18c_u2 = call("PATCH", f"/couriers/{_r18c_id}/unsuspend", admin)
+check("R18 B-03 unsuspend a non-suspended courier -> 409", s == 409, _r18c_u2)
+expect403("R18 B-03 suspend as non-owner -> 403", "PATCH", f"/couriers/{_r18c_id}/suspend", vendor)
+s, _r18c_404 = call("PATCH", "/couriers/00000000-0000-0000-0000-000000000000/suspend", admin)
+check("R18 B-03 suspend unknown id -> 404", s == 404, _r18c_404)
+
+# B-04: notifications pagination (120 seeded rows: 50 + 50 + 20 pages).
+_r18n_tok, _r18n_uid, _r18n_mail = _mk_email_user("r18notif", "مستخدم إشعارات R18")
+s, _r18n_base = call("GET", "/notifications", _r18n_tok)
+check("R18 B-04 baseline: fresh user has 0 notifications", s == 200 and _r18n_base == [], _r18n_base)
+for _i in range(120):
+    psql(f"INSERT INTO notifications (id, \"userId\", type, \"titleAr\", \"bodyAr\", data, \"isRead\", \"createdAt\") VALUES (gen_random_uuid(), '{_r18n_uid}', 'test', 'تنبيه {_i}', 'نص {_i}', '{{}}'::jsonb, false, NOW() - INTERVAL '{_i} minutes');")
+s, _r18n_p1 = call("GET", "/notifications", _r18n_tok)
+check("R18 B-04 page 1: 50 rows, newest first",
+      s == 200 and len(_r18n_p1) == 50 and _r18n_p1[0].get("titleAr") == "تنبيه 0"
+      and _r18n_p1[0].get("createdAt") >= _r18n_p1[-1].get("createdAt"), f"n={len(_r18n_p1)}")
+_r18n_before1 = _r18n_p1[-1].get("createdAt")
+s, _r18n_p2 = call("GET", f"/notifications?before={_r18n_before1}&limit=50", _r18n_tok)
+_r18n_ids12 = {n.get("id") for n in _r18n_p1} | {n.get("id") for n in _r18n_p2}
+check("R18 B-04 page 2: 50 more, no overlap, still DESC",
+      s == 200 and len(_r18n_p2) == 50 and len(_r18n_ids12) == 100
+      and _r18n_p2[0].get("createdAt") >= _r18n_p2[-1].get("createdAt"), f"n={len(_r18n_p2)}")
+_r18n_before2 = _r18n_p2[-1].get("createdAt")
+s, _r18n_p3 = call("GET", f"/notifications?before={_r18n_before2}&limit=50", _r18n_tok)
+_r18n_ids123 = _r18n_ids12 | {n.get("id") for n in _r18n_p3}
+check("R18 B-04 page 3: remaining 20, 120 total, no overlap",
+      s == 200 and len(_r18n_p3) == 20 and len(_r18n_ids123) == 120, f"n={len(_r18n_p3)}")
+s, _r18n_l20 = call("GET", "/notifications?limit=20", _r18n_tok)
+check("R18 B-04 limit=20 returns 20", s == 200 and len(_r18n_l20) == 20, f"n={len(_r18n_l20)}")
+s, _r18n_l500 = call("GET", "/notifications?limit=500", _r18n_tok)
+check("R18 B-04 limit=500 clamps to 100", s == 200 and len(_r18n_l500) == 100, f"n={len(_r18n_l500)}")
+s, _r18n_bad = call("GET", "/notifications?before=not-a-date", _r18n_tok)
+check("R18 B-04 before=garbage -> 400", s == 400, _r18n_bad)
+s, _r18n_small = call("GET", "/notifications", _r18e_tok)
+check("R18 B-04 regression: a user with < 50 notifications sees one page, DESC",
+      s == 200 and len(_r18n_small) < 50
+      and all(_r18n_small[i].get("createdAt") >= _r18n_small[i + 1].get("createdAt") for i in range(len(_r18n_small) - 1)), f"n={len(_r18n_small)}")
+
+# B-05: product create/update on a suspended vendor -> 400; delete stays allowed.
+_r18s_tok, _r18s_uid, _r18s_mail = _mk_email_user("r18susp", "صاحب نشاط موقوف R18")
+s, _r18s_v = call("POST", "/vendors", _r18s_tok, {"nameAr": "نشاط اختبار B05", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345680"})
+s, _r18s_a = call("POST", f"/vendors/{_r18s_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+s, _r18s_p = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05", "categoryId": _REST_CAT["id"], "price": 10, "stock": 5})
+_r18s_pid = _r18s_p["id"]
+s, _r18s_susp = call("PATCH", f"/vendors/{_r18s_v['id']}/status", admin, {"status": "suspended"})
+check("R18 B-05 setup: vendor suspended", s == 200 and _r18s_susp.get("status") == "suspended", _r18s_susp)
+s, _r18s_c = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05 جديد", "categoryId": _REST_CAT["id"], "price": 11, "stock": 5})
+check("R18 B-05 create product on suspended vendor -> 400 Vendor is suspended",
+      s == 400 and "Vendor is suspended" in str(_r18s_c.get("message", "")), _r18s_c)
+s, _r18s_u = call("PATCH", f"/products/{_r18s_pid}", _r18s_tok, {"price": 12})
+check("R18 B-05 update product on suspended vendor -> 400 Vendor is suspended",
+      s == 400 and "Vendor is suspended" in str(_r18s_u.get("message", "")), _r18s_u)
+s, _r18s_o2 = call("POST", "/orders", customer, {"vendorId": _r18s_v["id"], "items": [{"productId": _r18s_pid, "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+check("R18 B-05 regression: order from suspended vendor still 400",
+      s == 400 and "Vendor is suspended" in str(_r18s_o2.get("message", "")), _r18s_o2)
+s, _r18s_d = call("DELETE", f"/products/{_r18s_pid}", _r18s_tok)
+check("R18 B-05 delete on suspended vendor stays allowed", s == 200 and _r18s_d.get("deleted") is True, _r18s_d)
+s, _r18s_g = call("GET", f"/products/{_r18s_pid}")
+check("R18 B-05 deleted product is gone", s == 404, _r18s_g)
+s, _r18s_un = call("PATCH", f"/vendors/{_r18s_v['id']}/status", admin, {"status": "approved"})
+s, _r18s_c2 = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05 بعد التفعيل", "categoryId": _REST_CAT["id"], "price": 11, "stock": 5})
+check("R18 B-05 unsuspend: create works again (201)", s in (200, 201), _r18s_c2)
+s, _r18s_u2 = call("PATCH", f"/products/{_r18s_c2['id']}", _r18s_tok, {"price": 13})
+check("R18 B-05 unsuspend: update works again (200)", s == 200 and float(_r18s_u2.get("price")) == 13, _r18s_u2)
+
+# B-06: owner revenue report (same V2 vendor as B-02: 50 order + 100 booking paid today).
+s, _r18o30 = call("POST", "/orders", customer, {"vendorId": _r18v_id, "items": [{"productId": _r18p30["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+assert s in (200, 201), f"r18 order 30 -> {s} {_r18o30}"
+s, _r18o30c = pay_order(_r18o30, _r18v_tok, customer)
+check("R18 B-06 setup: 30 EGP order paid", s in (200, 201) and _r18o30c.get("paymentStatus") == "paid", _r18o30c)
+psql(f"UPDATE orders SET \"createdAt\" = NOW() - INTERVAL '10 days', \"paidAt\" = NOW() - INTERVAL '10 days' WHERE id = '{_r18o30['id']}';")
+s, _r18o200 = call("POST", "/orders", customer, {"vendorId": _r18v_id, "items": [{"productId": _r18p200["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+assert s in (200, 201), f"r18 order 200 -> {s} {_r18o200}"
+s, _r18o200c = pay_order(_r18o200, _r18v_tok, customer)
+s, _r18o200r = call("POST", f"/orders/{_r18o200['id']}/refund", admin, {"reason": "R18 revenue test refund", "idempotencyKey": f"r18-ref-{int(time.time())}"})
+check("R18 B-06 setup: 200 EGP order refunded", s in (200, 201) and _r18o200r.get("paymentStatus") == "refunded", _r18o200r)
+s, _r18oCx = call("POST", "/orders", customer, {"vendorId": _r18v_id, "items": [{"productId": _r18p50["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+s, _r18oCx2 = call("POST", f"/orders/{_r18oCx['id']}/cancel", customer, {"reason": "R18 revenue test cancel"})
+check("R18 B-06 setup: order cancelled", s in (200, 201) and _r18oCx2.get("status") == "cancelled", _r18oCx2)
+s, _r18rev = call("GET", f"/admin/reports/revenue?vendorId={_r18v_id}", admin)
+check("R18 B-06 revenue: today 150, week 150, all 180 (refunded/cancelled excluded)",
+      s == 200 and float(_r18rev.get("today", {}).get("revenue")) == 150
+      and float(_r18rev.get("week", {}).get("revenue")) == 150
+      and float(_r18rev.get("all", {}).get("revenue")) == 180
+      and _r18rev.get("today", {}).get("orders") == 1 and _r18rev.get("today", {}).get("bookings") == 1
+      and _r18rev.get("all", {}).get("orders") == 2 and _r18rev.get("all", {}).get("bookings") == 1, _r18rev)
+_today = _cairo_today().isoformat()
+s, _r18rev_r = call("GET", f"/admin/reports/revenue?vendorId={_r18v_id}&from={_today}&to={_today}", admin)
+check("R18 B-06 revenue range today..today: all = 150",
+      s == 200 and float(_r18rev_r.get("all", {}).get("revenue")) == 150, _r18rev_r)
+expect403("R18 B-06 non-owner -> 403", "GET", "/admin/reports/revenue", vendor)
+s, _r18bc = call("GET", "/admin/reports/bookings-counts", admin)
+check("R18 B-06 regression: bookings-counts unchanged (200 + totals + rows)",
+      s == 200 and "totals" in _r18bc and "rows" in _r18bc, f"keys={list(_r18bc.keys())[:6]}")
+
+# B-07: admin courier-availability endpoint (same courier as B-03, approved + available).
+s, _r18a_b = call("PATCH", f"/couriers/{_r18c_id}/availability", admin, {"availability": "busy"})
+check("R18 B-07 owner sets courier busy -> 200, availability busy, source manual",
+      s == 200 and _r18a_b.get("availability") == "busy" and _r18a_b.get("availabilitySource") == "manual", _r18a_b)
+s, _r18a_free = call("GET", "/deliveries/available-couriers", admin)
+check("R18 B-07 busy courier excluded from available-couriers",
+      s == 200 and all(c.get("id") != _r18c_id for c in _r18a_free), f"free={len(_r18a_free)}")
+s, _r18a_a = call("PATCH", f"/couriers/{_r18c_id}/availability", admin, {"availability": "available"})
+s, _r18a_free2 = call("GET", "/deliveries/available-couriers", admin)
+check("R18 B-07 back to available -> listed again",
+      s == 200 and _r18a_a.get("availability") == "available"
+      and any(c.get("id") == _r18c_id for c in _r18a_free2), f"free={len(_r18a_free2)}")
+expect403("R18 B-07 non-owner -> 403", "PATCH", f"/couriers/{_r18c_id}/availability", vendor, {"availability": "busy"})
+s, _r18a_404 = call("PATCH", "/couriers/00000000-0000-0000-0000-000000000000/availability", admin, {"availability": "busy"})
+check("R18 B-07 unknown id -> 404", s == 404, _r18a_404)
+s, _r18a_400 = call("PATCH", f"/couriers/{_r18c_id}/availability", admin, {"availability": "x"})
+check("R18 B-07 bad availability -> 400", s == 400, _r18a_400)
+s, _r18a_self = call("PATCH", "/couriers/me/availability", _r18c_tok, {"availability": "busy"})
+check("R18 B-07 regression: courier's own availability still works", s == 200 and _r18a_self.get("availability") == "busy", _r18a_self)
+s, _r18a_self2 = call("PATCH", "/couriers/me/availability", _r18c_tok, {"availability": "available"})
+check("R18 B-07 regression: courier back to available for B-08", s == 200 and _r18a_self2.get("availability") == "available", _r18a_self2)
+
+# B-08: owner deliveries list (+ B-03 accept-path verification: a suspended courier cannot accept).
+_r18d_tok, _r18d_uid, _r18d_mail = _mk_email_user("r18del", "صاحب نشاط توصيل R18")
+s, _r18d_v = call("POST", "/vendors", _r18d_tok, {"nameAr": "نشاط اختبار B08", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682"})
+s, _r18d_a = call("POST", f"/vendors/{_r18d_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+s, _r18d_p = call("POST", f"/vendors/{_r18d_v['id']}/products", _r18d_tok, {"nameAr": "منتج B08", "categoryId": _REST_CAT["id"], "price": 25, "stock": 50})
+s, _r18d_addr = call("POST", "/addresses", customer, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
+assert s in (200, 201), f"r18 delivery address -> {s} {_r18d_addr}"
+# NOTE: `addr` (line 138) belongs to the SEED customer, but `customer` was
+# reassigned at line 2540 (R14B wallet user) — the order's address lookup
+# is scoped to the caller, so R18 creates its own address here.
+s, _r18d_o = call("POST", "/orders", customer, {"vendorId": _r18d_v["id"], "items": [{"productId": _r18d_p["id"], "quantity": 1}], "addressId": _r18d_addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+assert s in (200, 201), f"r18 delivery order -> {s} {_r18d_o}"
+s, _r18d_oc = pay_order(_r18d_o, _r18d_tok, customer)
+check("R18 B-08 setup: paid delivery order confirmed", s in (200, 201) and _r18d_oc.get("paymentStatus") == "paid", _r18d_oc)
+s, _r18d_list = call("GET", "/deliveries", admin)
+_r18d_row = next((d for d in _r18d_list if d.get("orderId") == _r18d_o["id"]), None)
+check("R18 B-08 owner list returns the pending unassigned delivery (courierId null)",
+      s == 200 and _r18d_row is not None and _r18d_row.get("courierId") is None
+      and _r18d_row.get("status") == "pending" and _r18d_row.get("orderNumber") == _r18d_o.get("orderNumber"), _r18d_row)
+s, _r18d_pend = call("GET", "/deliveries?status=pending", admin)
+check("R18 B-08 ?status=pending includes it",
+      s == 200 and any(d.get("orderId") == _r18d_o["id"] for d in _r18d_pend), f"n={len(_r18d_pend)}")
+expect403("R18 B-08 vendor (non-owner) -> 403", "GET", "/deliveries", vendor)
+s, _r18d_susp = call("PATCH", f"/couriers/{_r18c_id}/suspend", admin)
+s, _r18d_acc = call("POST", f"/deliveries/{_r18d_row['id']}/accept", _r18c_tok)
+check("R18 B-03 accept-path: suspended courier accept -> 403", s == 403, _r18d_acc)
+s, _r18d_uns = call("PATCH", f"/couriers/{_r18c_id}/unsuspend", admin)
+check("R18 B-08 setup: courier unsuspended again", s == 200 and _r18d_uns.get("status") == "approved", _r18d_uns)
+s, _r18d_asg = call("POST", f"/deliveries/{_r18d_row['id']}/assign", admin, {"courierId": _r18c_id})
+check("R18 B-08 owner assigns courier -> 200", s in (200, 201), _r18d_asg)
+s, _r18d_list2 = call("GET", "/deliveries", admin)
+_r18d_row2 = next((d for d in _r18d_list2 if d.get("orderId") == _r18d_o["id"]), None)
+check("R18 B-08 assigned row shows the courier",
+      _r18d_row2 is not None and _r18d_row2.get("courierId") == _r18c_id, _r18d_row2)
+s, _r18d_vl = call("GET", "/deliveries/vendor", _r18d_tok)
+check("R18 B-08 regression: /deliveries/vendor unchanged (200, has the row)",
+      s == 200 and any(d.get("orderId") == _r18d_o["id"] for d in _r18d_vl), f"n={len(_r18d_vl)}")
+s, _r18d_pool = call("GET", "/deliveries/pool", _r18c_tok)
+check("R18 B-08 regression: /deliveries/pool unchanged (200)", s == 200, f"n={len(_r18d_pool)}")
+s, _r18d_mine = call("GET", "/deliveries/mine", _r18c_tok)
+check("R18 B-08 regression: /deliveries/mine unchanged (200, has the assigned row)",
+      s == 200 and any(d.get("orderId") == _r18d_o["id"] for d in _r18d_mine), f"n={len(_r18d_mine)}")
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
