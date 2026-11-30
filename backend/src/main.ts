@@ -3,7 +3,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
-import { seed, applyOwnerPassword, healMergedAdsActivity } from './seed';
+import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments } from './seed';
 import { PeopleService } from './people/people.module';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
@@ -164,6 +164,21 @@ async function bootstrap() {
     if (r.applied) console.log('[owner-password] applied to owner account');
   } catch (e) {
     console.error('[owner-password] failed:', (e as Error).message);
+  }
+
+  // Round-16 departments heal (fix round 16, D-ROL-6): seed the three
+  // starter departments (المحتوى، المحاسبة، الدعم) when the departments
+  // table is completely empty, so employee creation works out of the
+  // box. Runs right after the seed (which also calls it) so a DB seeded
+  // before this round gets them on its next boot. Idempotent — a
+  // non-empty table is never touched. A failure here must never fail
+  // the boot.
+  try {
+    const ds = app.get(DataSource);
+    const r16deps = await seedDefaultDepartments(ds);
+    console.log('[departments]', JSON.stringify(r16deps));
+  } catch (e) {
+    console.error('[departments] failed:', (e as Error).message);
   }
 
   // Round-15 ads heal (fix round 15, R-18 — «قسم واحد بس»): merge any

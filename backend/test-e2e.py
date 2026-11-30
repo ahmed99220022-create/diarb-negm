@@ -4644,6 +4644,69 @@ check("F15 PATCH-bypass COD confirm still works (no receipt step for cash on del
       s in (200, 201) and _f15cod_conf.get("status") == "confirmed"
       and _f15cod_conf.get("paymentStatus") == "pending_cod", _f15cod_conf)
 
+# ===== ROUND 16 (B16-D): default departments seed (D-ROL-6),
+# merged-ads vendor description (R-18 seed), grants suspend
+# PATCH /admin/users/:id/status (R15 re-test N49) =====
+# --- D-ROL-6: the fresh seed carries the 3 starter departments ---
+s, _r16_deps = call("GET", "/admin/departments", admin)
+_r16_dep_names = [d.get("nameAr") for d in _r16_deps] if s == 200 else []
+check("R16 D-ROL-6 fresh seed has the 3 default departments",
+      s == 200 and all(n in _r16_dep_names for n in ["المحتوى", "المحاسبة", "الدعم"]), _r16_dep_names)
+# --- R-18 seed: merged ads vendor description carries no old name ---
+s, _r16_vendors = call("GET", "/vendors")
+_r16_ads = next((v for v in _r16_vendors if v.get("nameAr") == "الإعلانات المبوبة"), None)
+check("R16 R-18 merged ads vendor exists once, description has no old name",
+      s == 200 and _r16_ads is not None
+      and "إعلانات أهالي ديرب" not in (_r16_ads.get("description") or "")
+      and "سوق أهالي ديرب" not in (_r16_ads.get("description") or "")
+      and "سوق ديرب المستعمل" not in (_r16_ads.get("description") or "")
+      and (_r16_ads.get("description") or "").startswith("الإعلانات المبوبة في ديرب نجم"),
+      _r16_ads.get("description") if _r16_ads else _r16_vendors)
+# --- server-only user: registered + activated via the API only, so the
+# frontend's local S.customers mirror never sees him (the N49 case) ---
+_R16_MAIL = f"r16suspend{int(time.time())}@example.com"
+s, _r16_reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم إيقاف اختبار", "email": _R16_MAIL, "password": "secret123"})
+check("R16 suspend fixture: server-only user registered", s in (200, 201) and _r16_reg.get("code"), _r16_reg)
+s, _r16_ver = call("POST", "/auth/verify-email", body={"email": _R16_MAIL, "code": _r16_reg.get("code")})
+check("R16 suspend fixture: server-only user activated", s in (200, 201) and _r16_ver.get("token"), _r16_ver)
+_r16_uid = _r16_ver.get("user", {}).get("id") or _r16_ver.get("id")
+if not _r16_uid:
+    s, _r16_me = call("GET", "/auth/me", _r16_ver.get("token"))
+    _r16_uid = _r16_me.get("id")
+_r16_tok = _r16_ver.get("token")
+# --- D-ROL-6: employee creation succeeds on a fresh seed with a SEEDED
+# department only (no manual POST /admin/departments in this section) ---
+_r16_dept = next(d for d in _r16_deps if d.get("nameAr") == "المحتوى")
+s, _r16_emp = call("POST", "/admin/employees", admin, {"userId": _r16_uid, "jobTitle": "موظف محتوى اختبار", "departmentId": _r16_dept["id"], "hireDate": "2026-11-30"})
+check("R16 D-ROL-6 employee creation works with a seeded department (no manual department)",
+      s in (200, 201) and _r16_emp.get("departmentId") == _r16_dept["id"], _r16_emp)
+# --- suspend: owner suspends the server-only user ---
+s, _r16_sus = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "suspended"})
+check("R16 suspend: owner suspends a server-only user -> 200 + status flips",
+      s in (200, 201) and _r16_sus.get("status") == "suspended", _r16_sus)
+s, _r16_login = call("POST", "/auth/login-email", body={"email": _R16_MAIL, "password": "secret123"})
+check("R16 suspend: suspended user cannot log in", s == 401, _r16_login)
+s, _r16_audit = call("GET", "/admin/audit-log", admin)
+check("R16 suspend: audit entry user.suspended written for the user",
+      s == 200 and any(a.get("action") == "user.suspended" and a.get("resourceId") == _r16_uid for a in _r16_audit),
+      f"entries={len(_r16_audit) if isinstance(_r16_audit, list) else '?'}")
+# --- suspend guards: owner/self, non-owner, bad status, unknown user ---
+s, _r16_self = call("PATCH", f"/admin/users/{admin_id}/status", admin, {"status": "suspended"})
+check("R16 suspend: owner suspending himself/the owner account -> 403",
+      s == 403, _r16_self)
+expect403("R16 suspend: customer cannot suspend anyone", "PATCH", f"/admin/users/{_r16_uid}/status", customer, {"status": "suspended"})
+s, _r16_bad = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "banned"})
+check("R16 suspend: unknown status value -> 400 (only active|suspended)",
+      s == 400, _r16_bad)
+s, _r16_nf = call("PATCH", "/admin/users/00000000-0000-0000-0000-000000000000/status", admin, {"status": "suspended"})
+check("R16 suspend: unknown user -> 404", s == 404, _r16_nf)
+# --- re-activate: the same user logs in again ---
+s, _r16_re = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "active"})
+check("R16 suspend: owner re-activates the user -> 200 + status active",
+      s in (200, 201) and _r16_re.get("status") == "active", _r16_re)
+s, _r16_login2 = call("POST", "/auth/login-email", body={"email": _R16_MAIL, "password": "secret123"})
+check("R16 suspend: re-activated user logs in again", s in (200, 201) and _r16_login2.get("token"), _r16_login2)
+
 # ===== FIX ROUND 16 — F3 (receipt numbers globally unique) + read-back =====
 # R15 re-test proved receipt R15BU-RCPT-7103 was accepted for TWO different
 # bookings (BK-MX2TT1DD-XIK0 and BK-MX2TW4BS-OJLC). The same number must now

@@ -710,14 +710,38 @@ export class AdminService {
       },
     };
   }
+  /** Fix round 16 (grants suspend) — PATCH /admin/users/:id/status
+   *  existed since round 3 but was an unguarded pass-through: it
+   *  accepted ANY status string (e.g. 'banned', garbage) straight
+   *  into the varchar column, let the owner suspend himself (and
+   *  lock himself out — auth rejects every non-'active' login), and
+   *  trusted the permission guard alone for owner-onlyness. The
+   *  frontend's `ownerToggleCustomer` never called it at all — it
+   *  flipped the local S.customers mirror, which holds only the
+   *  owner on a fresh session, so suspending a server-only user
+   *  failed with «تعذّر العثور على هذا الحساب» (R15 re-test N49).
+   *  Now: owner-only (DB role, like grant/revoke), status must be
+   *  exactly 'suspended' | 'active' (400 otherwise), 403 for the
+   *  owner account itself or the signed-in account (mirrors
+   *  deleteUser), audit-logged (`user.suspended` / `user.active`,
+   *  with from/to + the user's name). A suspended user's login is
+   *  already rejected by auth (`Account is suspended`); re-activating
+   *  restores it. */
   async setUserStatus(id: string, status: User['status'], admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (status !== 'active' && status !== 'suspended')
+      throw new BadRequestException("status must be 'active' or 'suspended'");
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new ForbiddenException('The owner account cannot be suspended');
+    if (u.id === admin.id) throw new ForbiddenException('You cannot suspend your own account');
+    const from = u.status;
     u.status = status; await this.users.save(u);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: `user.${status}`, resourceType: 'user', resourceId: id,
+      resourceName: u.fullName, details: { from, to: status },
     }));
-    return { id: u.id, phone: u.phone, status: u.status };
+    return { id: u.id, fullName: u.fullName, phone: u.phone, status: u.status, previousStatus: from };
   }
 
   /** Owner hard-delete of a USER account (fix round 3, 2026-11-28, F6).
@@ -1230,6 +1254,13 @@ export class AdminController {
   @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string) {
     return this.svc.userDetails(id);
   }
+  /** Fix round 16 (grants suspend) — suspend / re-activate a user
+   *  account: PATCH /admin/users/:id/status {status: 'suspended' |
+   *  'active'}. Owner-only (DB role), 403 for the owner account or
+   *  the signed-in account, 400 for any other status value,
+   *  audit-logged. This is the endpoint the frontend's
+   *  `ownerToggleCustomer` must call instead of flipping its local
+   *  S.customers mirror (which cannot see server-only users). */
   @RequirePermissions('admin.users') @Patch('users/:id/status')
   setUserStatus(@Param('id') id: string, @Body('status') status: User['status'], @CurrentUser() u: AuthedUser) {
     return this.svc.setUserStatus(id, status, u);
