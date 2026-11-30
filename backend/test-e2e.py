@@ -4791,6 +4791,118 @@ check("F16 far-group orders: far anchor repriced to its own leg 35 at creation, 
       s == 200 and float(_f16_f1r.get("deliveryFee")) == 35 and float(_f16_f1r.get("cashOnDeliveryFee")) == 35
       and float(_f16_f2r.get("deliveryFee")) == 15 and float(_f16_f2r.get("cashOnDeliveryFee")) == 15
       and float(_f16_f1r.get("deliveryFee")) + float(_f16_f2r.get("deliveryFee")) == float(_f16_q_far.get("totalFee")), (_f16_f1r, _f16_f2r))
+# ================= FIX ROUND 16 — NAMING / NOTIFICATIONS (R-33) =================
+# B16-C. Re-test findings (RESULTS-LIVE-2026-11-28.md, RE-TEST ROUND 15):
+# (1) GET /deliveries/pool carried NO customer field — enrichDelivery never
+# loaded the order's user, so courier task rows showed «صاحب الطلب»;
+# (2) courier-join notifications carried only {courierId, actionKind} — no
+# name anywhere, so the bell showed the generic label «مسؤول توصيل» as
+# the person; (3) an order + 3 bookings created ZERO owner notifications
+# (order notified the vendor owner only, booking creation notified nobody,
+# receipts notified the vendor owner only); (4) refund notifications
+# already carry customerName — verified here, not regressed.
+_r16_cust_tok, _r16_cust_uid, _ = _mk_email_user("r16cust", "عميل اختبار R16")
+_r16_name = "عميل اختبار R16"
+s, _r16_addr = call("POST", "/addresses", _r16_cust_tok, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 2", "phone": "01000000003", "isDefault": True})
+check("R16 named customer address created", s in (200, 201) and _r16_addr.get("id"), _r16_addr)
+s, _r16_order = call("POST", "/orders", _r16_cust_tok, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+    "addressId": _r16_addr["id"], "deliveryType": "delivery",
+    "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+})
+check("R16 named customer order created", s in (200, 201) and _r16_order.get("id"), _r16_order)
+_r16_oid = _r16_order.get("id")
+if _r16_oid:
+    s, _r16_anotes = call("GET", "/notifications", admin)
+    _r16_on = next((n for n in _r16_anotes if n.get("type") == "order" and (n.get("data") or {}).get("orderId") == _r16_oid), None)
+    check("R16 owner notification exists for a new order and names the customer (body + data)",
+          _r16_on is not None and (_r16_on.get("data") or {}).get("customerName") == _r16_name
+          and (_r16_on.get("data") or {}).get("customerId") == _r16_cust_uid
+          and _r16_name in (_r16_on.get("bodyAr") or ""), _r16_on)
+    s, _r16_vnotes = call("GET", "/notifications", vendor)
+    _r16_von = next((n for n in _r16_vnotes if n.get("type") == "order" and (n.get("data") or {}).get("orderId") == _r16_oid), None)
+    check("R16 vendor owner still notified of the new order (no regression)",
+          _r16_von is not None and (_r16_von.get("data") or {}).get("customerName") == _r16_name, _r16_von)
+    # Payment receipt: submit it, check the owner's bell, then confirm.
+    _r16_rn = _r15_receipt()
+    s, _r16_rc = call("POST", f"/orders/{_r16_oid}/receipt", _r16_cust_tok, {
+        "method": _r16_order["paymentMethod"], "receiptNumber": _r16_rn,
+        "amount": float(_r16_order.get("amountDueOnline") if _r16_order.get("amountDueOnline") is not None else _r16_order.get("total")),
+    })
+    check("R16 receipt submitted for the order", s in (200, 201), _r16_rc)
+    if s in (200, 201):
+        s, _r16_anotes2 = call("GET", "/notifications", admin)
+        _r16_rn_not = next((n for n in _r16_anotes2 if n.get("type") == "payment" and (n.get("data") or {}).get("orderId") == _r16_oid), None)
+        check("R16 owner notification exists for a payment receipt and names the customer (body + data)",
+              _r16_rn_not is not None and (_r16_rn_not.get("data") or {}).get("customerName") == _r16_name
+              and (_r16_rn_not.get("data") or {}).get("receiptNumber") == _r16_rn
+              and _r16_name in (_r16_rn_not.get("bodyAr") or ""), _r16_rn_not)
+    s, _r16_conf = call("POST", f"/orders/{_r16_oid}/confirm-payment", vendor)
+    check("R16 vendor confirms the order payment", s in (200, 201) and _r16_conf.get("status") == "confirmed", _r16_conf)
+    # Pool delivery: the confirmed order's job must carry the customer.
+    s, _r16_pool = call("GET", "/deliveries/pool", admin)
+    _r16_job = next((d for d in _r16_pool if d.get("orderId") == _r16_oid), None)
+    check("R16 pool delivery carries customerName + customerId matching the order's customer",
+          _r16_job is not None and _r16_job.get("customerName") == _r16_name
+          and _r16_job.get("customerId") == _r16_cust_uid, _r16_job)
+    s, _r16_vdel = call("GET", "/deliveries/vendor", vendor)
+    _r16_vjob = next((d for d in _r16_vdel if d.get("orderId") == _r16_oid), None)
+    check("R16 vendor delivery list carries the same customerName + customerId",
+          _r16_vjob is not None and _r16_vjob.get("customerName") == _r16_name
+          and _r16_vjob.get("customerId") == _r16_cust_uid, _r16_vjob)
+    s, _r16_anotes3 = call("GET", "/notifications", admin)
+    _r16_dn = next((n for n in _r16_anotes3 if n.get("type") == "delivery" and (n.get("data") or {}).get("orderId") == _r16_oid), None)
+    check("R16 owner notification exists for the new delivery task and names the customer",
+          _r16_dn is not None and (_r16_dn.get("data") or {}).get("customerName") == _r16_name
+          and _r16_name in (_r16_dn.get("bodyAr") or ""), _r16_dn)
+# Booking: named customer books the no-matrix hall (winter Thursday 12:00 —
+# the R15 hall cases booked other slots and were deleted, so this is free).
+if _r15_hall:
+    s, _r16_bk = call("POST", "/bookings", _r16_cust_tok,
+                      {"resourceId": _r15_hall["id"], "date": _R14_WINTER_THU.isoformat(), "startTime": "12:00",
+                       "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R16 named customer books the hall", s in (200, 201) and _r16_bk.get("id"), _r16_bk)
+    _r16_bkid = _r16_bk.get("id")
+    if _r16_bkid:
+        s, _r16_anotes4 = call("GET", "/notifications", admin)
+        _r16_bn = next((n for n in _r16_anotes4 if n.get("type") == "booking" and (n.get("data") or {}).get("bookingId") == _r16_bkid), None)
+        check("R16 owner notification exists for a new booking and names the customer (body + data)",
+              _r16_bn is not None and (_r16_bn.get("data") or {}).get("customerName") == _r16_name
+              and (_r16_bn.get("data") or {}).get("customerId") == _r16_cust_uid
+              and _r16_name in (_r16_bn.get("bodyAr") or ""), _r16_bn)
+        s, _r16_bconf = pay_booking(_r16_bk, hsv_owner, _r16_cust_tok)
+        check("R16 hall owner confirms the booking (cleanup)", s in (200, 201) and _r16_bconf.get("status") == "confirmed", _r16_bconf)
+# Courier-join: both entry points (register + join-request) must name the applicant.
+_r16_cour_tok, _r16_cour_uid, _ = _mk_email_user("r16cour", "مندوب اختبار R16")
+s, _r16_creg = call("POST", "/couriers/register", _r16_cour_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("R16 fresh courier registered", s in (200, 201) and _r16_creg.get("id"), _r16_creg)
+if _r16_creg.get("id"):
+    s, _r16_anotes5 = call("GET", "/notifications", admin)
+    _r16_cn = next((n for n in _r16_anotes5 if n.get("type") == "courier" and (n.get("data") or {}).get("courierId") == _r16_creg["id"]), None)
+    check("R16 courier-join notification data carries the applicant name + userId (body too)",
+          _r16_cn is not None and (_r16_cn.get("data") or {}).get("customerName") == "مندوب اختبار R16"
+          and (_r16_cn.get("data") or {}).get("userId") == _r16_cour_uid
+          and "مندوب اختبار R16" in (_r16_cn.get("bodyAr") or ""), _r16_cn)
+_r16_cour2_tok, _r16_cour2_uid, _ = _mk_email_user("r16cour2", "مندوب طلب انضمام R16")
+s, _r16_cjr = call("POST", "/couriers/join-request", _r16_cour2_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("R16 courier join-request submitted", s in (200, 201) and _r16_cjr.get("id"), _r16_cjr)
+if _r16_cjr.get("id"):
+    s, _r16_anotes6 = call("GET", "/notifications", admin)
+    _r16_cn2 = next((n for n in _r16_anotes6 if n.get("type") == "courier" and (n.get("data") or {}).get("courierId") == _r16_cjr["id"]), None)
+    check("R16 join-request notification data carries the applicant name + userId (body too)",
+          _r16_cn2 is not None and (_r16_cn2.get("data") or {}).get("customerName") == "مندوب طلب انضمام R16"
+          and (_r16_cn2.get("data") or {}).get("userId") == _r16_cour2_uid
+          and "مندوب طلب انضمام R16" in (_r16_cn2.get("bodyAr") or ""), _r16_cn2)
+# Refund: cancelling the paid R16 order must create a refund request whose
+# owner notification still carries the customer name (no regression).
+if _r16_oid:
+    s, _r16_cancel = call("POST", f"/orders/{_r16_oid}/cancel", _r16_cust_tok, {"reason": "اختبار R16 — إلغاء بعد الدفع"})
+    check("R16 paid order cancelled (refund path)", s in (200, 201), _r16_cancel)
+    s, _r16_anotes7 = call("GET", "/notifications", admin)
+    _r16_rf = next((n for n in _r16_anotes7 if n.get("type") == "refund" and (n.get("data") or {}).get("customerId") == _r16_cust_uid), None)
+    check("R16 refund notification data still carries customerName (no regression)",
+          _r16_rf is not None and (_r16_rf.get("data") or {}).get("customerName") == _r16_name
+          and _r16_name in (_r16_rf.get("bodyAr") or ""), _r16_rf)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

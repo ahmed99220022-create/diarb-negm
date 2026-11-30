@@ -304,12 +304,18 @@ export class PeopleService {
       }));
     }
     // Owner must act: a courier request lands in his bell with an action.
+    // Fix round 16 (R-33): the notification carried only {courierId,
+    // actionKind} — no name anywhere — so the bell showed the generic
+    // label «مسؤول توصيل» AS the person. B-03 style: the applicant's
+    // real name + userId in the body AND in `data`.
+    const _r16applicant = await this.users.findOne({ where: { id: userId } });
+    const _r16applicantName = _r16applicant?.fullName ?? null;
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
     for (const a of admins) {
       await this.notifications.save(this.notifications.create({
         userId: a.id, type: 'courier', titleAr: 'طلب انضمام مسؤول توصيل جديد',
-        bodyAr: 'مسؤول توصيل جديد طلب الانضمام — راجع طلبه وفعّل حسابه',
-        data: { courierId: saved.id, actionKind: 'courier_approval' },
+        bodyAr: `طلب انضمام مسؤول توصيل جديد من «${_r16applicantName ?? 'مستخدم'}» — راجع طلبه وفعّل حسابه`,
+        data: { courierId: saved.id, actionKind: 'courier_approval', customerId: userId, customerName: _r16applicantName, userId },
       }));
     }
     return this.courierView(saved);
