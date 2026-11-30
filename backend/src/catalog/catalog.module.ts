@@ -28,6 +28,7 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
+import { healMergedAdsActivity } from '../seed';
 
 export class CategoryDto {
   @IsString() nameAr!: string;
@@ -390,6 +391,11 @@ export class CatalogService {
    *  either activity's name; combine with `ownerId` to list all of one
    *  merchant's activities. */
   async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string) {
+    // Fix round 15, R-18 — lazy ads merge: a legacy two-activity
+    // classifieds pair created through the API is merged into the single
+    // «الإعلانات المبوبة» activity on the next list read (boot runs the
+    // same heal; both are idempotent no-ops once converged).
+    await healMergedAdsActivity(this.ds).catch(() => undefined);
     const list = await this.vendors.find({
       where: {
         ...(categoryId ? { categoryId } : {}),

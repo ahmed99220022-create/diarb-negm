@@ -2866,8 +2866,10 @@ if _hall and _hall_vendor:
     check("R14 GET /ads/areas: «الكل» FIRST, then city + every village",
           s == 200 and _al and _al[0] == "الكل" and "ديرب نجم" in _al and all(v in _al for v in ["بهنيا", "المناحريت", "طحا المرج", "العصايد", "صفط زريق", "كفر الجنيدي"]), _al)
     s, _uni0 = call("GET", "/ads/unified")
-    check("R14 GET /ads/unified: one merged section (إعلانات أهالي ديرب)",
-          s == 200 and _uni0.get("section") == "unified" and _uni0.get("sectionNameAr") == "إعلانات أهالي ديرب" and isinstance(_uni0.get("ads"), list), _uni0)
+    # Fix round 15, R-18 — the single merged section is now named
+    # «الإعلانات المبوبة» (was «إعلانات أهالي ديرب» in round 14).
+    check("R14 GET /ads/unified: one merged section (الإعلانات المبوبة)",
+          s == 200 and _uni0.get("section") == "unified" and _uni0.get("sectionNameAr") == "الإعلانات المبوبة" and isinstance(_uni0.get("ads"), list), _uni0)
     s, _ad14 = call("POST", "/ads", vendor,
                     {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R14 — بيع", "price": 500,
                      "adType": "بيع", "area": "بهنيا"})
@@ -3345,6 +3347,74 @@ check("R14 my-orders row carries the cash fee + message (merchant amount exclude
       _r14_mrow is not None and float(_r14_mrow.get("amount")) == 100
       and float(_r14_mrow.get("cashOnDeliveryFee")) == 15
       and _r14_mrow.get("cashOnDeliveryMessageAr") == "ادفع للمندوب 15 جنيه عند الاستلام", _r14_mrow)
+
+# --- R15 (fix round 15): R-17 timestamptz instants + Cairo day bucket; R-18 one merged ads activity ---
+# R-17: an order created at a known instant must read back the SAME instant
+# (pre-fix it read back ~2h early: naive `timestamp` written by Postgres
+# now() was re-read as Cairo-local time) and must land in the correct Cairo
+# day bucket in the admin report (pre-fix: orders 00:00-02:00 UTC landed on
+# the previous day, so from=to=2026-11-30 returned 7 orders, not 47).
+_r15_cairo_today = _cairo_today().isoformat()
+s, _r15_rep0 = call("GET", f"/admin/reports/bookings-counts?from={_r15_cairo_today}&to={_r15_cairo_today}&vendorId={rest['id']}", admin)
+_r15_n0 = (_r15_rep0.get("totals") or {}).get("orders", 0)
+# Fresh product (seed stock may be depleted by the earlier sections).
+# Created with the restaurant owner's token: creating a product for a
+# vendor requires its owner (admin gets 403 'Not your vendor').
+s, _r15_prod = call("POST", f"/vendors/{rest['id']}/products", vendor, {"nameAr": "منتج اختبار R15", "categoryId": rest["categoryId"], "price": 100, "stock": 50})
+check("R15 fresh product for the instant check", s in (200, 201) and _r15_prod.get("id"), _r15_prod)
+_r15_t0 = time.time()
+s, _r15_ord = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": _r15_prod["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+_r15_t1 = time.time()
+check("R15 order created for the instant check", s in (200, 201) and _r15_ord.get("id"), _r15_ord)
+def _r15_epoch(v):
+    try:
+        return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+s, _r15_got = call("GET", f"/orders/{_r15_ord['id']}", customer)
+_r15_created_epoch = _r15_epoch(_r15_got.get("createdAt"))
+check("R17 order createdAt reads back the same instant (not ~2h early)",
+      s == 200 and _r15_created_epoch is not None and _r15_t0 - 10 <= _r15_created_epoch <= _r15_t1 + 10,
+      f"createdAt={_r15_got.get('createdAt')} window=[{_r15_t0:.0f},{_r15_t1:.0f}]")
+s, _r15_rep1 = call("GET", f"/admin/reports/bookings-counts?from={_r15_cairo_today}&to={_r15_cairo_today}&vendorId={rest['id']}", admin)
+_r15_n1 = (_r15_rep1.get("totals") or {}).get("orders", 0)
+check("R17 report Cairo-day bucket gains exactly the new order (from=to=today)",
+      s == 200 and _r15_n1 == _r15_n0 + 1, f"before={_r15_n0} after={_r15_n1}")
+# R-17: the JS-Date write path (paidAt, set from `new Date()` on
+# confirm-payment) must also read back the same instant after the conversion.
+_r15_p0 = time.time()
+s, _r15_conf = call("POST", f"/orders/{_r15_ord['id']}/confirm-payment", admin)
+_r15_p1 = time.time()
+s, _r15_got2 = call("GET", f"/orders/{_r15_ord['id']}", customer)
+_r15_paid_epoch = _r15_epoch(_r15_got2.get("paidAt"))
+check("R17 order paidAt (JS-Date write path) reads back the same instant",
+      s == 200 and _r15_paid_epoch is not None and _r15_p0 - 10 <= _r15_paid_epoch <= _r15_p1 + 10,
+      f"paidAt={_r15_got2.get('paidAt')} window=[{_r15_p0:.0f},{_r15_p1:.0f}]")
+# R-18: fresh seed plants exactly ONE merged ads activity, named like the section.
+_r15_cls = next((c for c in cats if c.get("slug") == "classifieds"), None)
+check("R18 classifieds category exists", _r15_cls is not None, _r15_cls)
+s, _r15_cls_vendors = call("GET", f"/vendors?categoryId={_r15_cls['id']}", admin)
+check("R18 fresh seed: exactly ONE classifieds activity, named «الإعلانات المبوبة»",
+      s == 200 and len(_r15_cls_vendors) == 1 and _r15_cls_vendors[0].get("nameAr") == "الإعلانات المبوبة",
+      [v.get("nameAr") for v in _r15_cls_vendors] if isinstance(_r15_cls_vendors, list) else _r15_cls_vendors)
+s, _r15_unified = call("GET", "/ads/unified")
+check("R18 GET /ads/unified names the single merged section «الإعلانات المبوبة»",
+      s == 200 and _r15_unified.get("sectionNameAr") == "الإعلانات المبوبة", _r15_unified.get("sectionNameAr"))
+# R-18 legacy case: two old-named rows present -> the next list read heals
+# them into the single merged activity (boot does the same heal).
+_r15_tok, _r15_uid, _r15_mail = _mk_email_user("r15ads", "صاحب إعلانات R15")
+s, _r15_leg1 = call("POST", "/vendors/owner", admin, {"nameAr": "سوق ديرب المستعمل", "categoryId": _r15_cls["id"], "city": "ديرب نجم", "area": "أونلاين", "ownerId": _r15_uid, "amountMonthly": 100})
+check("R18 legacy row 1 (old name) created for the heal check", s in (200, 201) and _r15_leg1.get("id"), _r15_leg1)
+s, _r15_leg2 = call("POST", "/vendors/owner", admin, {"nameAr": "إعلانات أهالي ديرب", "categoryId": _r15_cls["id"], "city": "ديرب نجم", "area": "أونلاين", "ownerId": _r15_uid, "amountMonthly": 100})
+check("R18 legacy row 2 (old name) created for the heal check", s in (200, 201) and _r15_leg2.get("id"), _r15_leg2)
+s, _r15_healed = call("GET", f"/vendors?categoryId={_r15_cls['id']}", admin)
+check("R18 legacy two-activity rows heal to exactly ONE merged activity on list read",
+      s == 200 and len(_r15_healed) == 1 and _r15_healed[0].get("nameAr") == "الإعلانات المبوبة",
+      [v.get("nameAr") for v in _r15_healed] if isinstance(_r15_healed, list) else _r15_healed)
+s1, _r15_gone1 = call("GET", f"/vendors/{_r15_leg1['id']}", admin)
+s2, _r15_gone2 = call("GET", f"/vendors/{_r15_leg2['id']}", admin)
+check("R18 legacy row 1 is gone after the heal", s1 == 404, _r15_gone1)
+check("R18 legacy row 2 is gone after the heal", s2 == 404, _r15_gone2)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

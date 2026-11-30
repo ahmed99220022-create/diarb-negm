@@ -7,6 +7,21 @@ import {
   Index, ManyToOne, OneToMany, JoinColumn,
 } from 'typeorm';
 
+/** TIMESTAMP RULE (fix round 15, R-17, 2026-11-30) — every column that
+ *  stores an INSTANT is `timestamptz`, never naive `timestamp` and never
+ *  a bare @Column()/@CreateDateColumn() (whose Postgres default is
+ *  naive `timestamp`). Root cause of the ~2h skew: the app pins
+ *  TZ=Africa/Cairo while Postgres runs Etc/UTC. `createdAt`/`updatedAt`
+ *  are written by Postgres `now()` (UTC wall) but node-postgres reads a
+ *  naive wall back as process-local (Cairo) time, so every instant read
+ *  −2h; columns written from a JS `new Date()` round-tripped correctly
+ *  only by accident (pg serialises the Cairo wall, Postgres ignores the
+ *  offset on naive input, the same mis-read subtracts it back). With
+ *  `timestamptz` both write paths read back the exact instant whatever
+ *  the session/process timezone is. Calendar DAYS stay `type: 'date'`
+ *  (string) — they are not instants. A pre-boot converter in main.ts
+ *  migrates pre-existing live rows with the correct USING clause per
+ *  write path (see main.ts `convertLegacyTimestamps`). */
 export type Role = 'customer' | 'vendor' | 'courier' | 'admin';
 export type UserStatus = 'active' | 'blocked' | 'suspended';
 export type PaymentMethod =
@@ -41,11 +56,12 @@ export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
 export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped';
 export type AdPackage = 'weekly' | 'monthly';
 /** Fix round 14 (B4 — notes 36 + 12): the ONE ads section (merged
- *  «إعلانات أهالي ديرب» + «سوق أهالي ديرب») carries a «النوع» (type)
- *  field. The list is deliberately LONG and GENERAL (~26 types) so
- *  ANY ad can pick a suitable type title — never just 5–6. The
- *  frontend reads it from GET /ads/types; createAd rejects a type
- *  outside this list (400). */
+ *  «الإعلانات المبوبة», fix round 15 R-18 — it replaced the two legacy
+ *  activities «إعلانات أهالي ديرب» + «سوق ديرب المستعمل») carries a
+ *  «النوع» (type) field. The list is deliberately LONG and GENERAL
+ *  (~26 types) so ANY ad can pick a suitable type title — never just
+ *  5–6. The frontend reads it from GET /ads/types; createAd rejects a
+ *  type outside this list (400). */
 export const AD_TYPES: string[] = [
   'بيع', 'شراء', 'إيجار', 'خدمة', 'عرض عمل', 'مطلوب موظف',
   'مفقودات', 'موجودات', 'مناسبة', 'سيارات ومركبات', 'موبايلات',
@@ -135,8 +151,8 @@ export class User {
   @Column({ type: 'varchar', nullable: true }) scopeVendorId?: string | null;
   @Column({ type: 'varchar', nullable: true }) email?: string | null;
   @Column({ nullable: true }) city?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @OneToMany(() => Address, (a) => a.user) addresses!: Address[];
   @OneToMany(() => Vendor, (v) => v.owner) vendors!: Vendor[];
 }
@@ -150,10 +166,10 @@ export class OtpCode {
   @Column({ type: 'varchar', nullable: true }) email?: string | null;
   @Column() codeHash!: string;
   @Column() purpose!: string; // 'login' | 'activation'
-  @Column() expiresAt!: Date;
+  @Column({ type: 'timestamptz' }) expiresAt!: Date;
   @Column({ default: 0 }) attempts!: number;
-  @Column({ nullable: true }) usedAt?: Date;
-  @CreateDateColumn() createdAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) usedAt?: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 @Entity('categories')
@@ -167,8 +183,8 @@ export class Category {
   @Column({ nullable: true }) parentId?: string;
   @Column({ default: 0 }) sortOrder!: number;
   @Column({ default: true }) isActive!: boolean;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('vendors')
@@ -214,8 +230,8 @@ export class Vendor {
   @Column({ type: 'jsonb', default: {} }) paymentDetails!: PaymentDetails;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @Column({ default: 0 }) ratingCount!: number;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @OneToMany(() => Product, (p) => p.vendor) products!: Product[];
 }
 
@@ -242,8 +258,8 @@ export class Product {
    *  set ONLY by the seed / explicit product writes — never guessed
    *  from the name at runtime. */
   @Column({ type: 'varchar', default: 'product' }) kind!: 'service' | 'product';
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('addresses')
@@ -262,8 +278,8 @@ export class Address {
   @Column({ nullable: true }) apartment?: string;
   @Column({ nullable: true }) phone?: string;
   @Column({ default: false }) isDefault!: boolean;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('orders')
@@ -307,7 +323,7 @@ export class Order {
   @Column({ nullable: true }) place?: string;
   /** Cancellation / refund detail (unified «طلباتي وحجوزاتي» view). */
   @Column({ nullable: true }) cancelReason?: string;
-  @Column({ nullable: true }) cancelledAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) cancelledAt?: Date;
   /** Fix round 14 (receipt flow, notes 1 + 21): the customer's payment
    *  receipt for this order — the ONLY customer payment-confirmation
    *  path. The customer submits {method, receiptNumber, amount} after
@@ -321,16 +337,16 @@ export class Order {
   @Column({ type: 'varchar', nullable: true }) receiptMethod?: PaymentMethod | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
   @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
-  @Column({ type: 'timestamp', nullable: true }) receiptSubmittedAt?: Date | null;
-  @Column({ type: 'timestamp', nullable: true }) receiptConfirmedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
   /** Fix round 8 (D3/N8) — when the payment was confirmed as received
    *  (vendor confirm-payment). GET /payments/mine reads this as the
    *  payment date; without it the date fell back to updatedAt, which
    *  also moves on status changes. */
-  @Column({ type: 'timestamp', nullable: true }) paidAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) refundAmount?: number | null;
   @Column({ nullable: true }) refundReason?: string;
-  @Column({ nullable: true }) refundedAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) refundedAt?: Date;
   /** Fix round 14 (refunds-only wallet, notes 4–7/15/18) — wallet credit
    *  from an approved refund that was auto-applied to THIS order at
    *  creation (the customer's next invoice from the same business is
@@ -340,8 +356,8 @@ export class Order {
    *  has to transfer is total − walletCreditApplied. Never set by the
    *  client — computed server-side from the wallet ledger. */
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) walletCreditApplied!: number;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @OneToMany(() => OrderItem, (i) => i.order, { cascade: true }) items!: OrderItem[];
   @OneToMany(() => OrderStatusHistory, (h) => h.order, { cascade: true }) history!: OrderStatusHistory[];
 }
@@ -366,7 +382,7 @@ export class OrderStatusHistory {
   @Column() status!: string;
   @Column({ nullable: true }) changedBy?: string;
   @Column({ nullable: true }) note?: string;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** Doctor follow-up settings (fix round 14, 2026-11-29 — Ahmed notes
@@ -426,8 +442,8 @@ export class BookableResource {
   /** EGP price per follow-up ordinal: [1st, 2nd, ...] (null = default [0, 50]). */
   @Column({ type: 'jsonb', nullable: true }) followUpPrices?: number[] | null;
   @Column({ default: true }) isActive!: boolean;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('bookings')
@@ -491,7 +507,7 @@ export class Booking {
    *  (customer declared the transfer) and by confirm-payment (vendor
    *  confirmed receipt). GET /payments/mine reads this as the payment
    *  date. The method snapshot is paymentMethod (chosen at booking). */
-  @Column({ type: 'timestamp', nullable: true }) paidAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date | null;
   /** Fix round 14 (receipt flow, notes 1 + 21) — same receipt
    *  snapshot as Order: the customer's submitted receipt for this
    *  booking, confirmed/rejected by the vendor. Bookings are
@@ -500,11 +516,11 @@ export class Booking {
   @Column({ type: 'varchar', nullable: true }) receiptMethod?: PaymentMethod | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
   @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
-  @Column({ type: 'timestamp', nullable: true }) receiptSubmittedAt?: Date | null;
-  @Column({ type: 'timestamp', nullable: true }) receiptConfirmedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('couriers')
@@ -538,7 +554,7 @@ export class Courier {
    *  location ON at all times so the merchant sees the nearest courier.
    *  Registration is REJECTED without it. */
   @Column({ default: false }) gpsAcknowledged!: boolean;
-  @Column({ nullable: true }) gpsAckAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) gpsAckAt?: Date;
   /** Live position (free browser geolocation API — no key, no card).
    *  Updated by the courier himself via POST /couriers/me/location;
    *  surfaced to vendors/owner in the available-couriers and team lists.
@@ -551,8 +567,8 @@ export class Courier {
   @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?: number | null;
   @Column({ type: 'timestamptz', nullable: true }) lastLocationAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('deliveries')
@@ -573,9 +589,9 @@ export class Delivery {
   @Column({ nullable: true }) pickupAddress?: string;
   @Column({ nullable: true }) deliveryAddress?: string;
   @Column({ nullable: true }) proofImageUrl?: string;
-  @Column({ nullable: true }) deliveredAt?: Date;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) deliveredAt?: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('subscription_plans')
@@ -586,7 +602,7 @@ export class SubscriptionPlan {
   @Column({ type: 'decimal', precision: 10, scale: 2 }) priceMonthly!: number;
   @Column({ type: 'jsonb', default: {} }) features!: Record<string, unknown>;
   @Column({ default: true }) isActive!: boolean;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 @Entity('subscriptions')
@@ -601,10 +617,10 @@ export class Subscription {
   /** How the subscription was paid: cash | wallet | instapay | bank_transfer
    *  (the four real methods — customer->merchant and merchant->Ahmed). */
   @Column({ nullable: true }) paymentMethod?: string;
-  @Column({ nullable: true }) paidAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date;
   @Column({ type: 'date', nullable: true }) graceUntil?: string | null;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** One recorded payment from a vendor to the owner — the subscription /
@@ -631,13 +647,13 @@ export class SubscriptionPayment {
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
   /** cash | wallet | instapay | bank_transfer — the four real methods. */
   @Column({ type: 'varchar', nullable: true }) method?: string | null;
-  @Column({ type: 'timestamp' }) paidAt!: Date;
+  @Column({ type: 'timestamptz' }) paidAt!: Date;
   /** Calendar month the subscription payment covers (first/last day). Null for commission. */
   @Column({ type: 'date', nullable: true }) periodStart?: string | null;
   @Column({ type: 'date', nullable: true }) periodEnd?: string | null;
   /** 'live' = recorded at payment time; 'backfill' = reconstructed from audit log / subscription rows. */
   @Column({ type: 'varchar', default: 'live' }) source!: 'live' | 'backfill';
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 @Entity('delivery_fees')
@@ -648,8 +664,8 @@ export class DeliveryFee {
   @Column({ type: 'varchar' }) placeType!: string; // village | hamlet | center
   @Column({ type: 'decimal', precision: 10, scale: 2 }) fee!: number;
   @Column({ default: true }) isActive!: boolean;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('notifications')
@@ -662,7 +678,7 @@ export class Notification {
   @Column() bodyAr!: string;
   @Column({ type: 'jsonb', default: {} }) data!: Record<string, unknown>;
   @Column({ default: false }) isRead!: boolean;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 @Entity('roles')
@@ -672,7 +688,7 @@ export class RoleEntity {
   @Column() name!: string;
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
   @Column({ nullable: true }) description?: string;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 @Entity('audit_log')
@@ -693,7 +709,7 @@ export class AuditLog {
    *  code. Older rows are resolved at read time in AdminService.listAudit. */
   @Column({ type: 'varchar', nullable: true }) resourceName?: string | null;
   @Column({ type: 'jsonb', default: {} }) details!: Record<string, unknown>;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 @Entity('app_config')
@@ -703,7 +719,7 @@ export class AppConfig {
   @Column() key!: string;
   @Column({ type: 'jsonb' }) value!: unknown;
   @Column({ nullable: true }) description?: string;
-  @UpdateDateColumn() updatedAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 // ---------------------------------------------------------------------------
@@ -734,11 +750,11 @@ export class VendorVerification {
   @Column({ default: 0 }) openComplaints!: number;
   @Column({ default: 0 }) violationsCount!: number;
   @Column({ nullable: true }) grantedBy?: string;
-  @Column({ nullable: true }) grantedAt?: Date;
-  @Column({ nullable: true }) revokedAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) grantedAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) revokedAt?: Date;
   @Column({ nullable: true }) revokeReason?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** One submitted verification document (ID, trade licence, ...). */
@@ -750,10 +766,10 @@ export class VerificationDocument {
   @Column({ nullable: true }) fileUrl?: string;
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'approved' | 'rejected';
   @Column({ nullable: true }) reviewedBy?: string;
-  @Column({ nullable: true }) reviewedAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date;
   @Column({ nullable: true }) reviewNote?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** Vendor violation log — a proven violation can revoke a badge. */
@@ -765,7 +781,7 @@ export class VendorViolation {
   @Column({ type: 'varchar', default: 'minor' }) severity!: 'minor' | 'major' | 'critical';
   @Column({ nullable: true }) reportedBy?: string;
   @Column({ nullable: true }) ticketId?: string;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** Support ticket (friend prompt §17). Internal notes live in a SEPARATE
@@ -785,11 +801,11 @@ export class SupportTicket {
   @Column({ type: 'varchar', default: 'medium' }) priority!: TicketPriority;
   @Column({ type: 'varchar', default: 'new' }) status!: TicketStatus;
   @Column({ nullable: true }) assigneeId?: string;
-  @Column({ nullable: true }) firstResponseAt?: Date;
-  @Column({ nullable: true }) resolvedAt?: Date;
-  @Column({ nullable: true }) closedAt?: Date;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) firstResponseAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) resolvedAt?: Date;
+  @Column({ type: 'timestamptz', nullable: true }) closedAt?: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('ticket_replies')
@@ -800,7 +816,7 @@ export class TicketReply {
   @Column() authorId!: string;
   @Column() body!: string;
   @Column({ default: true }) visibleToCustomer!: boolean;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** Internal staff notes — invisible to customers by construction (separate
@@ -812,7 +828,7 @@ export class TicketInternalNote {
   @Column() ticketId!: string;
   @Column() authorId!: string;
   @Column() body!: string;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** Vendor team member (friend prompt §27 item 8): staff log in with their
@@ -828,8 +844,8 @@ export class VendorTeamMember {
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
   @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
   @Column({ nullable: true }) addedBy?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** Internal company task (friend prompt §27 item 9): a complaint, order or
@@ -846,8 +862,8 @@ export class CompanyTask {
   @Column({ type: 'date', nullable: true }) dueDate?: string | null;
   @Column({ type: 'varchar', default: 'open' }) status!: TaskStatus;
   @Column() createdById!: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** Ad / sponsorship campaign (friend prompt §14). Revenue is tracked
@@ -879,15 +895,15 @@ export class AdCampaign {
    *  No gateway is connected — this is the manual/direct payment record
    *  (amount + time), set when the caller passes paidAmount. */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) paidAmount?: number | null;
-  @Column({ type: 'timestamp', nullable: true }) paidAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date | null;
   @Column({ type: 'date', nullable: true }) startsAt?: string | null;
   @Column({ type: 'date', nullable: true }) endsAt?: string | null;
   @Column({ default: 0 }) impressions!: number;
   @Column({ default: 0 }) clicks!: number;
   @Column({ nullable: true }) reviewedBy?: string;
   @Column({ nullable: true }) reviewNote?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** Ads payment ledger (fix round 7, N7; policy REVERSED in fix round 9):
@@ -908,9 +924,9 @@ export class AdPayment {
   @Column({ type: 'varchar', nullable: true }) adId?: string | null;
   @Column() vendorId!: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
-  @Column({ type: 'timestamp' }) paidAt!: Date;
+  @Column({ type: 'timestamptz' }) paidAt!: Date;
   @Column({ type: 'varchar', default: 'live' }) source!: 'live' | 'backfill';
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** Company department — CRUD from the admin panel (friend prompt §4). */@Entity('departments')
@@ -920,8 +936,8 @@ export class Department {
   @Column() nameAr!: string;
   @Column({ nullable: true }) description?: string;
   @Column({ default: true }) isActive!: boolean;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** Company employee record (friend prompt §4). One user account per
@@ -936,8 +952,8 @@ export class Employee {
   @Column({ nullable: true }) managerId?: string; // Employee.id of direct manager
   @Column({ type: 'date', nullable: true }) hireDate?: string | null;
   @Column({ type: 'varchar', default: 'active' }) accountStatus!: EmployeeAccountStatus;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('employee_activity')
@@ -947,7 +963,7 @@ export class EmployeeActivity {
   @Column() employeeId!: string;
   @Column() action!: string;
   @Column({ type: 'jsonb', default: {} }) details!: Record<string, unknown>;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** Idempotency record for payment confirmations and refunds (friend prompt
@@ -962,7 +978,7 @@ export class PaymentConfirmation {
   @Column() idempotencyKey!: string;
   @Column({ nullable: true }) actorId?: string;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) amount?: number | null;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 // ---------------------------------------------------------------------------
@@ -990,8 +1006,8 @@ export class Job {
   @Column({ nullable: true }) salaryText?: string;
   @Column({ nullable: true }) description?: string;
   @Column({ nullable: true }) specialization?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** One application to a job. The (jobId, userId) unique index IS the
@@ -1006,7 +1022,7 @@ export class JobApplication {
   @Column() name!: string;
   @Column() phone!: string;
   @Column({ nullable: true }) notes?: string;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 /** A job seeker's public profile («باحثون عن عمل»). */
@@ -1027,8 +1043,8 @@ export class SeekerProfile {
    *  `note` is accepted as an alias of `notes` (same column) and both
    *  names are returned by the presenter. */
   @Column({ nullable: true }) area?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** Fix round 14 (receipt flow, notes 1 + 21 + 31) — one row per
@@ -1060,9 +1076,9 @@ export class PaymentReceipt {
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
   @Column({ nullable: true }) rejectReason?: string;
   @Column({ nullable: true }) confirmedBy?: string;
-  @Column({ type: 'timestamp', nullable: true }) confirmedAt?: Date | null;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) confirmedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 // ---------------------------------------------------------------------------
@@ -1103,8 +1119,8 @@ export class HallPricing {
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) autumnNightPrice?: number | null;
   /** Thursday premium, percent over the (seasonal) price. > 0 always. */
   @Column({ type: 'decimal', precision: 5, scale: 2, default: 20 }) thursdayPremiumPercent!: number;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 // ---------------------------------------------------------------------------
@@ -1190,11 +1206,11 @@ export class RefundRequest {
   @Column({ type: 'varchar', nullable: true }) proofImageUrl?: string | null;
   @Column({ type: 'varchar', nullable: true }) proofNote?: string | null;
   @Column({ type: 'varchar', nullable: true }) reviewedBy?: string | null;
-  @Column({ type: 'timestamp', nullable: true }) reviewedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date | null;
   @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;
-  @Column({ type: 'timestamp', nullable: true }) settledAt?: Date | null;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) settledAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** One activity's viewing/inspection hours (note 23). One row per
@@ -1212,8 +1228,8 @@ export class ViewingHours {
   @Column({ type: 'int', default: 60 }) slotMinutes!: number;
   @Column({ type: 'jsonb', default: [0, 1, 2, 3, 4, 5, 6] }) days!: number[];
   @Column({ nullable: true }) notes?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** A customer's viewing/inspection request (notes 25 + 26). The
@@ -1247,8 +1263,8 @@ export class ViewingRequest {
   @Column() endTime!: string; // "HH:MM" (start + slot length)
   @Column({ type: 'varchar', default: 'pending' }) status!: ViewingStatus;
   @Column({ nullable: true }) notes?: string;
-  @CreateDateColumn() createdAt!: Date;
-  @UpdateDateColumn() updatedAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 /** One wallet movement. Signed amounts; the per-business balance is
@@ -1278,7 +1294,7 @@ export class WalletLedgerEntry {
   // Fix round 14 (B1 cross-worker unblock — same Object-design-type
   // boot failure as RefundRequest.reason above: explicit type).
   @Column({ type: 'varchar', nullable: true }) note?: string | null;
-  @CreateDateColumn() createdAt!: Date;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 export const ALL_ENTITIES = [

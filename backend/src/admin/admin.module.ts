@@ -20,7 +20,7 @@ import {
   VendorVerification, VerificationDocument, VendorViolation, Notification,
   JobApplication, SeekerProfile,
 } from '../entities';
-import { JwtAuthGuard, CurrentUser } from '../common';
+import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -665,7 +665,13 @@ export class AdminService {
     const allOrders = await this.orders.find();
     for (const o of allOrders) {
       if (o.status === 'cancelled') continue;
-      if (!inRange(o.createdAt ? new Date(o.createdAt).toISOString() : null)) continue;
+      // Fix round 15, R-17 — the order's Cairo calendar day, NOT the UTC
+      // date: createdAt is now a true instant (timestamptz), but
+      // toISOString() is still UTC, so an order placed 01:00 Cairo
+      // (23:00 UTC the day before) would land on the wrong day. dayStr()
+      // derives the day in the app timezone (Africa/Cairo, pinned in
+      // main.ts) — the same rule the booking `date` field already uses.
+      if (!inRange(o.createdAt ? dayStr(o.createdAt) : null)) continue;
       if (!matchVendor(o.vendorId)) continue;
       const v = venById.get(o.vendorId);
       const category = v?.categoryId ?? 'unknown';

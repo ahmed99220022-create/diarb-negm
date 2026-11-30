@@ -752,7 +752,9 @@ describe('Round 14 — halls/ads (B4)', () => {
     const { status, body } = await get('/ads/unified');
     expect(status).toBe(200);
     expect((body as any).section).toBe('unified');
-    expect((body as any).sectionNameAr).toBe('إعلانات أهالي ديرب');
+    // Fix round 15, R-18 — the single merged section is now named
+    // «الإعلانات المبوبة» (was «إعلانات أهالي ديرب» in round 14).
+    expect((body as any).sectionNameAr).toBe('الإعلانات المبوبة');
     expect(Array.isArray((body as any).ads)).toBe(true);
   });
 

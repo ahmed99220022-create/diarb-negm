@@ -869,21 +869,23 @@ export class OpsService {
     }
     return { areas: ['الكل', city, ...villages], city, villages };
   }
-  /** THE single ads source (note 36): «إعلانات أهالي ديرب» +
-   *  «سوق أهالي ديرب» are ONE section server-side — one list, one
-   *  endpoint. Every approved campaign (paid/promotional AND general
-   *  community ads) comes from the single ad_campaigns table; the
-   *  «النوع» field is what distinguishes a market ad (بيع/شراء/…)
-   *  from a general ad. No ad record is lost in the merge — the
-   *  table is unchanged, only the section is unified. The frontend
-   *  renders ONE section from this endpoint (or GET /ads/active with
-   *  the same filters) instead of two. */
+  /** THE single ads source (note 36, merged in fix round 15, R-18):
+   *  the classifieds section is ONE activity — «الإعلانات المبوبة» —
+   *  which replaced the two legacy activities «إعلانات أهالي ديرب» and
+   *  «سوق ديرب المستعمل» (seed + boot heal in seed.ts). Every approved
+   *  campaign (paid/promotional AND general community ads) comes from
+   *  the single ad_campaigns table; the «النوع» field is what
+   *  distinguishes a market ad (بيع/شراء/…) from a general ad. No ad
+   *  record is lost in the merge — the table is unchanged, only the
+   *  section is unified. The frontend renders ONE section from this
+   *  endpoint (or GET /ads/active with the same filters) instead of
+   *  two. */
   async unifiedAds(type?: string, area?: string) {
     const ads = await this.activeAds(undefined, undefined, type, area);
     return {
       section: 'unified',
-      sectionNameAr: 'إعلانات أهالي ديرب',
-      mergedFrom: ['إعلانات أهالي ديرب', 'سوق أهالي ديرب'],
+      sectionNameAr: 'الإعلانات المبوبة',
+      mergedFrom: ['إعلانات أهالي ديرب', 'سوق ديرب المستعمل'],
       count: ads.length,
       ads,
     };

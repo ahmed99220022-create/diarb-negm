@@ -1,0 +1,50 @@
+// Fix round 15, R-17 — timestamptz guard.
+//
+// Every column that stores an INSTANT must be `timestamptz` (see the
+// TIMESTAMP RULE in entities.ts): with TZ=Africa/Cairo pinned in the
+// app and Postgres running Etc/UTC, a naive `timestamp` written by
+// `now()` reads back −2h, which mis-attributes orders to the previous
+// Cairo day in reports. Calendar days stay `type: 'date'` (string).
+//
+// This spec builds the TypeORM metadata WITHOUT a database connection
+// (DataSource.buildMetadatas), so it runs in the plain unit suite and
+// fails the build the moment anyone adds a naive instant column again.
+import { DataSource } from 'typeorm';
+import { ALL_ENTITIES } from './entities';
+
+describe('R-17 timestamptz rule (fix round 15)', () => {
+  it('no instant column is a naive timestamp', async () => {
+    const ds = new DataSource({ type: 'postgres', entities: ALL_ENTITIES, synchronize: false });
+    // buildMetadatas is protected on the type: reach it through a cast.
+    // It needs no connection — it only resolves the decorator metadata
+    // against the Postgres driver.
+    await (ds as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas();
+    const naive: string[] = [];
+    const wrongAudit: string[] = [];
+    let timestamptz = 0;
+    for (const meta of ds.entityMetadatas) {
+      for (const col of meta.columns) {
+        if (col.type === 'timestamp') naive.push(`${meta.name}.${col.propertyName}`);
+        if (col.type === 'timestamptz') timestamptz += 1;
+        if ((col.isCreateDate || col.isUpdateDate) && col.type !== 'timestamptz') {
+          wrongAudit.push(`${meta.name}.${col.propertyName} is ${col.type}`);
+        }
+        // Instant-valued columns end in "At" (paidAt, confirmedAt, …).
+        // Calendar days (type 'date': startsAt/endsAt/hireDate/…) are
+        // strings, not instants, and are excluded by the type check.
+        if (col.propertyName.endsWith('At') && col.type !== 'date' && col.type !== 'timestamptz') {
+          wrongAudit.push(`${meta.name}.${col.propertyName} is ${col.type}`);
+        }
+      }
+    }
+    expect(naive).toEqual([]);
+    expect(wrongAudit).toEqual([]);
+    // 42 @CreateDateColumn + 28 @UpdateDateColumn + 12 explicit
+    // `timestamp` columns + 13 bare @Column() Date columns + the
+    // pre-existing Courier.lastLocationAt = 96. If this number moves,
+    // an instant column was added or removed — update the count here
+    // deliberately, never by weakening the rule above.
+    expect(timestamptz).toBe(96);
+    await ds.destroy().catch(() => undefined);
+  });
+});

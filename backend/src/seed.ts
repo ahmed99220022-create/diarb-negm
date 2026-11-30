@@ -11,11 +11,13 @@
 //   demo owners 01000000010/11/12 / vendor123 (own the demo catalog businesses)
 // Delivery fees follow Ahmed's fixed schedule (city 15 / near villages 25 /
 // far villages 35 / hamlet 45 EGP) — see CITY_CONFIG in the frontend.
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import {
   User, Category, Vendor, Product, BookableResource, Courier,
   SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, Job, ALL_ENTITIES,
+  AdCampaign, Subscription, SubscriptionPayment, Booking, Order,
+  VendorTeamMember, VendorVerification, VendorViolation,
 } from './entities';
 import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
 import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
@@ -40,6 +42,88 @@ export const CATEGORIES_18: [string, string, string][] = [
   ['classifieds', 'الإعلانات المبوبة', 'Classifieds'],
   ['news', 'الأخبار والفعاليات المحلية', 'Local News & Events'],
 ];
+
+/** Fix round 15, R-18 (parent ruling: ONE merged ads activity — Ahmed
+ *  «قسم واحد بس»): the classifieds section has exactly ONE activity
+ *  vendor, named «الإعلانات المبوبة» (the same name as the section).
+ *  The seed used to plant TWO («سوق ديرب المستعمل» + «إعلانات أهالي
+ *  ديرب»), and the server sync re-published both on every boot.
+ *  `healMergedAdsActivity` converges any existing database to the same
+ *  single activity: legacy-named rows are merged into the one merged
+ *  row (their products, ads, resources, bookings, orders, team and
+ *  verifications are re-pointed at it; their subscription terms/ledger
+ *  rows — which belong to the removed demo row, not to the merged
+ *  activity — are deleted), and if no merged row exists at all one is
+ *  created (owned by the admin account). Idempotent: a converged DB
+ *  changes nothing. Runs on boot (main.ts, BEFORE the subscription
+ *  terms heal so no terms are ever created for a row about to be
+ *  merged away) and lazily at the top of GET /vendors (catalog), so a
+ *  legacy row created through the API is merged on the next list read.
+ *  Only the two exact legacy seed names are ever touched — a real
+ *  merchant's own classifieds business under any other name is left
+ *  alone. */
+export const MERGED_ADS_ACTIVITY_NAME = 'الإعلانات المبوبة';
+export const LEGACY_ADS_ACTIVITY_NAMES = ['سوق ديرب المستعمل', 'إعلانات أهالي ديرب'];
+
+export async function healMergedAdsActivity(ds: DataSource) {
+  const cats = ds.getRepository(Category);
+  const cls = await cats.findOne({ where: { slug: 'classifieds' } });
+  if (!cls) return { healed: false, reason: 'no classifieds category' };
+  const vendors = ds.getRepository(Vendor);
+  const legacy = await vendors.find({
+    where: { categoryId: cls.id, nameAr: In(LEGACY_ADS_ACTIVITY_NAMES) },
+    order: { createdAt: 'ASC' },
+  });
+  let target = await vendors.findOne({ where: { categoryId: cls.id, nameAr: MERGED_ADS_ACTIVITY_NAME } });
+  let renamed = false;
+  if (!legacy.length) {
+    if (target) return { healed: false, reason: 'already merged' };
+    // No merged row and no legacy rows (both were deleted): recreate the
+    // single activity so the section is never empty.
+    const users = ds.getRepository(User);
+    const owner = await users.findOne({ where: { role: 'admin' } }) ?? await users.findOne({ where: {} });
+    if (!owner) return { healed: false, reason: 'no owner user found' };
+    target = await vendors.save(vendors.create({
+      ownerId: owner.id, nameAr: MERGED_ADS_ACTIVITY_NAME, categoryId: cls.id,
+      city: 'ديرب نجم', area: 'أونلاين', status: 'approved',
+      description: 'الإعلانات المبوبة لأهالي ديرب نجم: بيع وشراء الأثاث والأجهزة المستعملة، إعلانات محلية، خدمات، مفقودات، ومنتجات منزلية.',
+      hours: 'على مدار الساعة', phone: '01000001701',
+      paymentDetails: { wallets: { vodafone: '01000001701' } },
+    }));
+    return { healed: true, created: true, keptId: target.id, removed: 0 };
+  }
+  if (!target) {
+    // No merged row yet: the earliest legacy row BECOMES it.
+    target = legacy[0];
+    target.nameAr = MERGED_ADS_ACTIVITY_NAME;
+    target.description = 'الإعلانات المبوبة لأهالي ديرب نجم: بيع وشراء الأثاث والأجهزة المستعملة، إعلانات محلية، خدمات، مفقودات، ومنتجات منزلية.';
+    await vendors.save(target);
+    renamed = true;
+  }
+  const doomed = legacy.filter((v) => v.id !== target!.id);
+  let removed = 0;
+  for (const dup of doomed) {
+    await ds.transaction(async (tx) => {
+      // Content follows the merged activity…
+      await tx.update(Product, { vendorId: dup.id }, { vendorId: target!.id });
+      await tx.update(AdCampaign, { vendorId: dup.id }, { vendorId: target!.id });
+      await tx.update(BookableResource, { vendorId: dup.id }, { vendorId: target!.id });
+      await tx.update(Booking, { vendorId: dup.id }, { vendorId: target!.id });
+      await tx.update(Order, { vendorId: dup.id }, { vendorId: target!.id });
+      await tx.update(VendorTeamMember, { vendorId: dup.id }, { vendorId: target!.id });
+      await tx.update(VendorVerification, { vendorId: dup.id }, { vendorId: target!.id });
+      await tx.update(VendorViolation, { vendorId: dup.id }, { vendorId: target!.id });
+      // …but the removed row's own subscription terms/ledger die with it:
+      // re-pointing them would give the merged activity two terms ledgers.
+      await tx.delete(SubscriptionPayment, { vendorId: dup.id });
+      await tx.delete(Subscription, { vendorId: dup.id });
+      await tx.query("DELETE FROM notifications WHERE data ->> 'vendorId' = $1", [dup.id]);
+      await tx.delete(Vendor, { id: dup.id });
+    });
+    removed += 1;
+  }
+  return { healed: true, created: false, keptId: target.id, removed, renamed };
+}
 
 export async function seed(ds: DataSource) {
   const users = ds.getRepository(User);
@@ -147,8 +231,7 @@ export async function seed(ds: DataSource) {
     ['b-shp2', 'العطور الملكية', 'shops', 'مول ديرب — الدور الأرضي', 4.7, '0100 000 1502', '10 صباحًا — 10 مساءً', 'عطور شرقية وفرنسية وتركيب عطور حسب الطلب.'],
     ['b-gov1', 'مكتب بريد ديرب نجم', 'gov', 'وسط البلد', 4.0, '—', '8 صباحًا — 3 عصرًا', 'خدمات بريدية وحوالات وصرف معاشات. إدخال إرشادي ضمن الدليل المجتمعي.'],
     ['b-gov2', 'الوحدة الصحية بصفط زريق', 'gov', 'صفط زريق', 4.1, '—', '8 صباحًا — 2 ظهرًا', 'رعاية أولية وتطعيمات ومتابعة حمل. إدخال إرشادي ضمن الدليل المجتمعي.'],
-    ['b-cls1', 'سوق ديرب المستعمل', 'classified', 'أونلاين', 4.2, '0100 000 1701', 'على مدار الساعة', 'بيع وشراء الأثاث والأجهزة المستعملة بين الأهالي.'],
-    ['b-cls2', 'إعلانات أهالي ديرب', 'classified', 'أونلاين', 4.0, '0100 000 1702', 'على مدار الساعة', 'إعلانات محلية: خدمات، مفقودات، ومنتجات منزلية.'],
+    ['b-cls1', 'الإعلانات المبوبة', 'classified', 'أونلاين', 4.2, '0100 000 1701', 'على مدار الساعة', 'الإعلانات المبوبة لأهالي ديرب نجم: بيع وشراء الأثاث والأجهزة المستعملة، إعلانات محلية، خدمات، مفقودات، ومنتجات منزلية.'],
     ['b-nws1', 'أخبار ديرب نجم', 'news', 'أونلاين', 4.3, '—', 'على مدار الساعة', 'أخبار المدينة والقرى التابعة من مصادر معتمدة إداريًا قبل النشر.'],
     ['b-nws2', 'فعاليات ومناسبات الشرقية', 'news', 'أونلاين', 4.2, '—', 'على مدار الساعة', 'فعاليات رياضية وثقافية ومبادرات مجتمعية في ديرب نجم والشرقية.'],
   ];

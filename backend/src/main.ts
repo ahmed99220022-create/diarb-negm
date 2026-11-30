@@ -3,7 +3,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
-import { seed, applyOwnerPassword } from './seed';
+import { seed, applyOwnerPassword, healMergedAdsActivity } from './seed';
 import { PeopleService } from './people/people.module';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
@@ -59,9 +59,72 @@ async function dedupeDuplicateEmails() {
   }
 }
 
+/** Fix round 15, R-17 — one-time conversion of pre-existing naive
+ *  `timestamp` columns to `timestamptz`, with the CORRECT instant per
+ *  write path (see entities.ts TIMESTAMP RULE). A plain
+ *  `ALTER COLUMN TYPE timestamptz` interprets the stored wall in the
+ *  session timezone (UTC here) — right for `created_at`/`updated_at`
+ *  (written by Postgres `now()`, UTC walls) but WRONG for every other
+ *  instant column (written from a JS `new Date()` through node-postgres,
+ *  which serialises the Cairo wall and Postgres stores verbatim,
+ *  ignoring the offset — so those walls are Cairo time, and a UTC
+ *  reading would shift them +2h). Hence:
+ *  `created_at`/`updated_at` → `AT TIME ZONE 'UTC'`;
+ *  every other naive timestamp → `AT TIME ZONE 'Africa/Cairo'`.
+ *  Runs BEFORE TypeORM initialises (same pre-ORM raw-pg pattern as
+ *  dedupeDuplicateEmails), so `synchronize` then sees matching types
+ *  and alters nothing. Idempotent (a `timestamptz` column no longer
+ *  appears in the information_schema query); a failure on any single
+ *  column is logged and never fails the boot — the column stays naive
+ *  and is converted by `synchronize` on the next boot instead (with
+ *  the UTC-reading caveat for JS-written columns, see API.md). On a
+ *  fresh DB there are no tables yet and this is a silent no-op. */
+async function convertLegacyTimestamps() {
+  const config = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
+    : {
+        host: process.env.DB_HOST ?? 'localhost',
+        port: Number(process.env.DB_PORT ?? 5432),
+        user: process.env.DB_USER ?? 'diarbnegm',
+        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
+        database: process.env.DB_NAME ?? 'diarbnegm',
+      };
+  const client = new Client(config);
+  try {
+    await client.connect();
+    const { rows } = await client.query(
+      `SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND data_type = 'timestamp without time zone'`,
+    );
+    let converted = 0;
+    const failed: string[] = [];
+    for (const r of rows as { table_name: string; column_name: string }[]) {
+      const zone = r.column_name === 'created_at' || r.column_name === 'updated_at' ? 'UTC' : 'Africa/Cairo';
+      try {
+        await client.query(
+          `ALTER TABLE "${r.table_name}" ALTER COLUMN "${r.column_name}"
+            TYPE timestamptz USING "${r.column_name}" AT TIME ZONE '${zone}'`,
+        );
+        converted += 1;
+      } catch (e) {
+        failed.push(`${r.table_name}.${r.column_name}: ${(e as Error).message}`);
+      }
+    }
+    console.log('[timestamps-to-timestamptz]', JSON.stringify({ found: rows.length, converted, failed }));
+  } catch (e) {
+    console.error('[timestamps-to-timestamptz] skipped:', (e as Error).message);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 async function bootstrap() {
   // Duplicate-email dedupe BEFORE the ORM boots (see above).
   await dedupeDuplicateEmails();
+  // Fix round 15, R-17 — convert pre-existing naive timestamps with the
+  // correct USING clause BEFORE synchronize sees the new timestamptz
+  // metadata (see convertLegacyTimestamps above).
+  await convertLegacyTimestamps();
   const app = await NestFactory.create(AppModule);
   // CORS open for local development (frontend team runs on other ports).
   // In production, restrict `origin` to the app/admin domains.
@@ -101,6 +164,21 @@ async function bootstrap() {
     if (r.applied) console.log('[owner-password] applied to owner account');
   } catch (e) {
     console.error('[owner-password] failed:', (e as Error).message);
+  }
+
+  // Round-15 ads heal (fix round 15, R-18 — «قسم واحد بس»): merge any
+  // legacy two-activity classifieds rows («سوق ديرب المستعمل» +
+  // «إعلانات أهالي ديرب») into the single «الإعلانات المبوبة» activity.
+  // Runs right after the seed and BEFORE the subscription-terms heal,
+  // so no terms are ever created for a row about to be merged away.
+  // Idempotent; also runs lazily at the top of GET /vendors. A failure
+  // here must never fail the boot.
+  try {
+    const ds = app.get(DataSource);
+    const r15ads = await healMergedAdsActivity(ds);
+    console.log('[ads-merge-heal]', JSON.stringify(r15ads));
+  } catch (e) {
+    console.error('[ads-merge-heal] failed:', (e as Error).message);
   }
 
   // Subscription truth heal (fix round 4, G1): materialise missing
