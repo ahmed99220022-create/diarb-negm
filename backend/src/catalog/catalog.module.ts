@@ -496,6 +496,58 @@ export class CatalogService {
     v.paymentDetails = sanitizePaymentDetails(dto.paymentDetails);
     return enrichVendor(this.subs, this.plans, await this.vendors.save(v), false, await this.summaryFor(vendorId), this.users);
   }
+  /** Fix round 19 (B-01, X7) — generic profile update for the
+   *  onboarding wizard's APPROVED path: the wizard's step-1 fields
+   *  (name/desc/hours/area/city/phone) had NO endpoint to land on —
+   *  only payment-details/status/active/terms existed — so the
+   *  completion check (desc && hours) could never flip. Partial
+   *  update, all fields optional; unknown keys ignored; strings
+   *  trimmed; '' is a legitimate clear for the nullable text fields
+   *  (never a reject); nameAr, when present, must be non-empty after
+   *  trim (400). Phone reuses the VendorDto rule (Egyptian mobile,
+   *  01 + 9 digits) — no stricter rule invented. status /
+   *  commissionPercent / amountMonthly / paymentDetails / categoryId /
+   *  ownerId are NOT touchable here (their own endpoints / flows).
+   *  Auth mirrors updatePaymentDetails (vendors.update_own) plus the
+   *  platform owner: the vendor's owner, or a DB-role 'admin'.
+   *  Returns the same enriched shape GET /vendors/:id returns. */
+  async updateVendorProfile(id: string, u: AuthedUser, b: {
+    nameAr?: unknown; description?: unknown; hours?: unknown;
+    area?: unknown; city?: unknown; phone?: unknown;
+  }) {
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== u.id) {
+      const me = await this.users.findOne({ where: { id: u.id } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your vendor');
+    }
+    const asText = (key: string, val: unknown): string | null => {
+      if (val === null) return null;
+      if (typeof val !== 'string') throw new BadRequestException(`${key} must be a string`);
+      return val.trim();
+    };
+    if (b.nameAr !== undefined) {
+      const name = asText('nameAr', b.nameAr);
+      if (!name) throw new BadRequestException('nameAr must not be empty');
+      v.nameAr = name;
+    }
+    for (const key of ['description', 'hours', 'area', 'city'] as const) {
+      if (b[key] !== undefined) (v as unknown as Record<string, unknown>)[key] = asText(key, b[key]);
+    }
+    if (b.phone !== undefined) {
+      const phone = asText('phone', b.phone);
+      if (phone && !/^01[0-9]{9}$/.test(phone)) {
+        throw new BadRequestException('phone must be an Egyptian mobile (01 + 9 digits)');
+      }
+      v.phone = phone;
+    }
+    const saved = await this.vendors.save(v);
+    await this.audit.save(this.audit.create({
+      actorId: u.id, action: 'vendor.profile_updated', resourceType: 'vendor',
+      resourceId: id, details: { nameAr: saved.nameAr },
+    }));
+    return this.getVendor(id, u);
+  }
   /** Fix round 14 (notes 1 + 21) — the vendor's FULL payment details
    *  for the payment-details screen: EVERY registered method with its
    *  value (wallet number per provider, InstaPay, bank account), not
@@ -1361,6 +1413,18 @@ export class VendorsController {
   updatePd(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: PaymentDetailsDto) {
     return this.svc.updatePaymentDetails(id, u.id, dto);
+  }
+  /** Fix round 19 (B-01, X7) — generic profile update (nameAr /
+   *  description / hours / area / city / phone). Same guard as
+   *  payment-details (vendors.update_own); the service additionally
+   *  allows the platform owner (DB role 'admin'). */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.update_own')
+  @Patch(':id')
+  updateProfile(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: {
+    nameAr?: unknown; description?: unknown; hours?: unknown;
+    area?: unknown; city?: unknown; phone?: unknown;
+  }) {
+    return this.svc.updateVendorProfile(id, u, b ?? {});
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
   @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser,

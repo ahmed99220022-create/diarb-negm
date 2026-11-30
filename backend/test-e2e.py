@@ -5404,6 +5404,152 @@ s, _r18d_mine = call("GET", "/deliveries/mine", _r18c_tok)
 check("R18 B-08 regression: /deliveries/mine unchanged (200, has the assigned row)",
       s == 200 and any(d.get("orderId") == _r18d_o["id"] for d in _r18d_mine), f"n={len(_r18d_mine)}")
 
+# --- Round 19 (B-01 profile PATCH, B-02 approved-refund delete guard, X8 accountant reports) ---
+def _r19_wallet_bal(vendor_id, cust_tok):
+    s, w = call("GET", "/wallet/mine", cust_tok)
+    assert s == 200, f"r19 wallet -> {s} {w}"
+    row = next((p for p in w.get("perVendor", []) if p.get("vendorId") == vendor_id), None)
+    return float(row["balance"]) if row else 0.0
+
+def _r19_mk_merchant(tag):
+    tok, uid, _ = _mk_email_user(f"r19m{tag}", f"صاحب نشاط R19 {tag}")
+    s, v = call("POST", "/vendors", tok, {"nameAr": f"نشاط اختبار R19 {tag}", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+    assert s in (200, 201), f"r19 vendor {tag} -> {s} {v}"
+    vid = v["id"]
+    s, appr = call("POST", f"/vendors/{vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+    assert s in (200, 201) and (appr.get("vendor") or {}).get("status") == "approved", f"r19 approve {tag} -> {s} {appr}"
+    s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج R19 {tag}", "categoryId": _REST_CAT["id"], "price": 50, "stock": 50})
+    assert s in (200, 201), f"r19 product {tag} -> {s} {p}"
+    return tok, uid, vid, p
+
+def _r19_paid_order(vid, prod, cust_tok, merchant_tok):
+    s, o = call("POST", "/orders", cust_tok, {"vendorId": vid, "items": [{"productId": prod["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+    assert s in (200, 201), f"r19 order -> {s} {o}"
+    s, paid = pay_order(o, merchant_tok, cust_tok)
+    assert s in (200, 201) and paid.get("paymentStatus") == "paid", f"r19 pay -> {s} {paid}"
+    return o
+
+def _r19_cancel_refund(order_id, cust_tok):
+    s, cx = call("POST", f"/orders/{order_id}/cancel", cust_tok, {"reason": "غيرت رأيي R19"})
+    assert s in (200, 201), f"r19 cancel -> {s} {cx}"
+    rf = cx.get("refund") or {}
+    assert rf.get("refundRequestId"), f"r19 cancel has no refund request: {cx}"
+    return rf["refundRequestId"]
+
+# B-01: approved-vendor flow — the wizard's step-1 fields land on the server now.
+_r19_tok, _r19_uid, _r19_mail = _mk_email_user("r19vend", "صاحب نشاط R19")
+s, _r19_v = call("POST", "/vendors", _r19_tok, {"nameAr": "نشاط اختبار R19", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+_r19_vid = _r19_v.get("id") if s in (200, 201) else None
+check("R19 B-01 join request created (pending, no desc/hours yet)",
+      s in (200, 201) and _r19_v.get("status") == "pending" and _r19_v.get("description") is None and _r19_v.get("hours") is None, _r19_v)
+s, _r19_appr = call("POST", f"/vendors/{_r19_vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+check("R19 B-01 setup: vendor approved", s in (200, 201) and (_r19_appr.get("vendor") or {}).get("status") == "approved", _r19_appr)
+s, _r19_patch = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"nameAr": "نشاط اختبار R19", "description": "وصف النشاط R19", "hours": "9 صباحًا - 10 مساءً", "area": "حي النور", "phone": "01012345679"})
+check("R19 B-01 owner PATCH profile -> 200 with all five fields",
+      s == 200 and _r19_patch.get("description") == "وصف النشاط R19" and _r19_patch.get("hours") == "9 صباحًا - 10 مساءً"
+      and _r19_patch.get("area") == "حي النور" and _r19_patch.get("phone") == "01012345679" and _r19_patch.get("nameAr") == "نشاط اختبار R19", _r19_patch)
+s, _r19_get = call("GET", f"/vendors/{_r19_vid}", _r19_tok)
+check("R19 B-01 GET persists all five fields",
+      s == 200 and _r19_get.get("description") == "وصف النشاط R19" and _r19_get.get("hours") == "9 صباحًا - 10 مساءً"
+      and _r19_get.get("area") == "حي النور" and _r19_get.get("phone") == "01012345679" and _r19_get.get("nameAr") == "نشاط اختبار R19", _r19_get)
+s, _r19_part = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"hours": "8 صباحًا - 11 مساءً"})
+check("R19 B-01 partial PATCH {hours} leaves description unchanged",
+      s == 200 and _r19_part.get("hours") == "8 صباحًا - 11 مساءً" and _r19_part.get("description") == "وصف النشاط R19", _r19_part)
+_r19_other_tok, _r19_other_uid, _ = _mk_email_user("r19other", "مستخدم آخر R19")
+expect403("R19 B-01 other ordinary user PATCH -> 403", "PATCH", f"/vendors/{_r19_vid}", _r19_other_tok, {"description": "x"})
+s, _r19_adm = call("PATCH", f"/vendors/{_r19_vid}", admin, {"city": "الزقازيق"})
+check("R19 B-01 platform owner PATCH -> 200", s == 200 and _r19_adm.get("city") == "الزقازيق", _r19_adm)
+s, _r19_nf = call("PATCH", "/vendors/00000000-0000-0000-0000-000000000000", _r19_tok, {"description": "x"})
+check("R19 B-01 PATCH unknown id -> 404", s == 404, s)
+s, _r19_bad = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"nameAr": "   "})
+check("R19 B-01 PATCH empty nameAr -> 400", s == 400, s)
+s, _r19_badph = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"phone": "12345"})
+check("R19 B-01 PATCH bad phone -> 400", s == 400, s)
+s, _r19_pd = call("PATCH", f"/vendors/{_r19_vid}/payment-details", _r19_tok, {"paymentDetails": {"wallets": {"vodafone": "01012345679"}}})
+check("R19 B-01 regression: PATCH payment-details still works", s in (200, 201), _r19_pd)
+s, _r19_v2 = call("POST", "/vendors", _r19_other_tok, {"nameAr": "نشاط R19 فرعي", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "description": "وصف أولي", "hours": "10 صباحًا - 9 مساءً"})
+check("R19 B-01 regression: POST /vendors still accepts desc/hours/area/phone",
+      s in (200, 201) and _r19_v2.get("description") == "وصف أولي" and _r19_v2.get("hours") == "10 صباحًا - 9 مساءً", _r19_v2)
+s, _r19_clr = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"description": ""})
+check("R19 B-01 empty-string description clears (not a 400)",
+      s == 200 and _r19_clr.get("description") == "", _r19_clr)
+# Restore the description so later reads of this fixture stay sane.
+s, _r19_rst = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"description": "وصف النشاط R19"})
+check("R19 B-01 description restored after clear check", s == 200 and _r19_rst.get("description") == "وصف النشاط R19", _r19_rst)
+
+# B-02: approved refund no longer blocks the merchant delete; pending / cash_pending_admin still do.
+_r19a_tok, _r19a_uid, _r19a_vid, _r19a_prod = _r19_mk_merchant("a")
+_r19a_cust, _r19a_cuid, _ = _mk_email_user("r19custA", "عميل R19 أ")
+_r19a_o = _r19_paid_order(_r19a_vid, _r19a_prod, _r19a_cust, _r19a_tok)
+_r19a_req = _r19_cancel_refund(_r19a_o["id"], _r19a_cust)
+s, _r19a_ap = call("POST", f"/refunds/{_r19a_req}/approve", admin)
+check("R19 B-02 setup: refund approved, wallet credited (+50)",
+      s in (200, 201) and _r19a_ap.get("status") == "approved" and _r19_wallet_bal(_r19a_vid, _r19a_cust) == 50, _r19a_ap)
+_r19a_bal_before = _r19_wallet_bal(_r19a_vid, _r19a_cust)
+s, _r19a_del = call("DELETE", f"/admin/users/{_r19a_uid}", admin)
+check("R19 B-02 merchant with ONLY approved refunds deletes -> 200",
+      s == 200 and _r19a_del.get("deleted") is True, _r19a_del)
+check("R19 B-02 customer wallet balance unchanged by the merchant delete",
+      _r19_wallet_bal(_r19a_vid, _r19a_cust) == _r19a_bal_before == 50, _r19_wallet_bal(_r19a_vid, _r19a_cust))
+
+_r19b_tok, _r19b_uid, _r19b_vid, _r19b_prod = _r19_mk_merchant("b")
+_r19b_cust, _r19b_cuid, _ = _mk_email_user("r19custB", "عميل R19 ب")
+_r19b_o = _r19_paid_order(_r19b_vid, _r19b_prod, _r19b_cust, _r19b_tok)
+_r19b_req = _r19_cancel_refund(_r19b_o["id"], _r19b_cust)
+s, _r19b_del = call("DELETE", f"/admin/users/{_r19b_uid}", admin)
+check("R19 B-02 merchant with a PENDING refund still -> 409 with the existing message",
+      s == 409 and "unsettled refund request(s)" in str(_r19b_del.get("message", "")), _r19b_del)
+
+_r19c_tok, _r19c_uid, _r19c_vid, _r19c_prod = _r19_mk_merchant("c")
+_r19c_cust, _r19c_cuid, _ = _mk_email_user("r19custC", "عميل R19 ج")
+_r19c_o = _r19_paid_order(_r19c_vid, _r19c_prod, _r19c_cust, _r19c_tok)
+_r19c_req = _r19_cancel_refund(_r19c_o["id"], _r19c_cust)
+s, _r19c_ap = call("POST", f"/refunds/{_r19c_req}/approve", admin)
+assert s in (200, 201) and _r19c_ap.get("status") == "approved", f"r19c approve -> {s} {_r19c_ap}"
+s, _r19c_cp = call("POST", f"/refunds/{_r19c_req}/cash-proof", _r19c_tok, {"proofImageUrl": "https://example.invalid/cash-proof-r19.jpg", "proofNote": "سلّمت العميل 50 جنيه نقدًا"})
+check("R19 B-02 setup: cash proof -> cash_pending_admin",
+      s in (200, 201) and _r19c_cp.get("status") == "cash_pending_admin", _r19c_cp)
+s, _r19c_del = call("DELETE", f"/admin/users/{_r19c_uid}", admin)
+check("R19 B-02 merchant with a cash_pending_admin refund still -> 409",
+      s == 409 and "unsettled refund request(s)" in str(_r19c_del.get("message", "")), _r19c_del)
+
+_r19d_tok, _r19d_uid, _r19d_vid, _r19d_prod = _r19_mk_merchant("d")
+_r19d_cust, _r19d_cuid, _ = _mk_email_user("r19custD", "عميل R19 د")
+s, _r19d_o = call("POST", "/orders", _r19d_cust, {"vendorId": _r19d_vid, "items": [{"productId": _r19d_prod["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+assert s in (200, 201), f"r19d live order -> {s} {_r19d_o}"
+s, _r19d_del = call("DELETE", f"/admin/users/{_r19d_uid}", admin)
+check("R19 B-02 regression: merchant with a LIVE order still -> 409 (live-order guard untouched)",
+      s == 409 and "live order(s)" in str(_r19d_del.get("message", "")), _r19d_del)
+
+_r19e_tok, _r19e_uid, _r19e_vid, _r19e_prod = _r19_mk_merchant("e")
+_r19e_cust, _r19e_cuid, _ = _mk_email_user("r19custE", "عميل R19 هـ")
+_r19e_o = _r19_paid_order(_r19e_vid, _r19e_prod, _r19e_cust, _r19e_tok)
+_r19e_req = _r19_cancel_refund(_r19e_o["id"], _r19e_cust)
+s, _r19e_ap = call("POST", f"/refunds/{_r19e_req}/approve", admin)
+assert s in (200, 201) and _r19e_ap.get("status") == "approved", f"r19e approve -> {s} {_r19e_ap}"
+s, _r19e_del = call("DELETE", f"/admin/users/{_r19e_cuid}", admin)
+check("R19 B-02 customer-self delete with an APPROVED refund -> 200 (no 500)",
+      s == 200 and _r19e_del.get("deleted") is True, _r19e_del)
+
+# X8 (backend side): the accountant (role-accountant, holds admin.reports) reads both reports.
+_r19_acc_phone = "0109999" + str(random.randint(1000, 9999))
+s, _r19_acc = call("POST", "/admin/employees/with-user", admin,
+                   {"fullName": "محاسب اختبار R19", "phone": _r19_acc_phone, "jobTitle": "محاسب"})
+assert s in (200, 201), f"r19 accountant employee -> {s} {_r19_acc}"
+_r19_acc_uid = (_r19_acc.get("employee") or {}).get("userId")
+s, _r19_acc_asg = call("POST", f"/admin/users/{_r19_acc_uid}/assign-role", admin, {"customRoleId": "role-accountant"})
+assert s in (200, 201), f"r19 accountant assign-role -> {s} {_r19_acc_asg}"
+s, _r19_acc_login = call("POST", "/auth/login", body={"phone": _r19_acc_phone, "password": _r19_acc.get("tempPassword")})
+assert s in (200, 201) and _r19_acc_login.get("token"), f"r19 accountant login -> {s} {_r19_acc_login}"
+_r19_acc_tok = _r19_acc_login["token"]
+s, _r19_bc = call("GET", "/admin/reports/bookings-counts", _r19_acc_tok)
+check("R19 X8 accountant reads bookings-counts -> 200 with real data",
+      s == 200 and isinstance(_r19_bc.get("total"), (int, float)) and isinstance(_r19_bc.get("rows"), list), _r19_bc)
+s, _r19_rv = call("GET", "/admin/reports/revenue", _r19_acc_tok)
+check("R19 X8 accountant reads revenue -> 200 with real data",
+      s == 200 and isinstance(_r19_rv.get("today"), dict) and isinstance(_r19_rv.get("all"), dict)
+      and isinstance((_r19_rv.get("all") or {}).get("revenue"), (int, float)), _r19_rv)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

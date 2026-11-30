@@ -810,10 +810,17 @@ export class AdminService {
     await this.ds.transaction(async (tx) => {
       // Fix round 17 — the 409 guard, first inside the transaction:
       // another customer's LIVE order (any status except cancelled /
-      // delivered) or UNSETTLED refund (pending / approved /
-      // cash_pending_admin) on a business this user owns blocks the
-      // delete. His OWN orders/refunds on his own business are his data
-      // and never block.
+      // delivered) or UNSETTLED refund on a business this user owns
+      // blocks the delete. Fix round 19 (B-02, X9): 'approved' is NO
+      // longer unsettled — approveRefund credits the customer's
+      // refunds-only wallet IMMEDIATELY, so the money is already with
+      // the customer; deleting the merchant cannot take it back
+      // (wallet rows belong to the customer) and the pending
+      // deduction from the next settlement dies with the business.
+      // Only refunds whose money has NOT moved yet block: 'pending'
+      // (not reviewed) and 'cash_pending_admin' (cash proof
+      // outstanding). His OWN orders/refunds on his own business are
+      // his data and never block.
       const myVendorsPre = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
       for (const v of myVendorsPre) {
         const liveOther = await tx.getRepository(Order).count({
@@ -825,7 +832,7 @@ export class AdminService {
           );
         }
         const unsettledOther = await tx.getRepository(RefundRequest).count({
-          where: { vendorId: v.id, userId: Not(id), status: In(['pending', 'approved', 'cash_pending_admin']) },
+          where: { vendorId: v.id, userId: Not(id), status: In(['pending', 'cash_pending_admin']) },
         });
         if (unsettledOther > 0) {
           throw new ConflictException(
@@ -906,13 +913,23 @@ export class AdminService {
         bump('verificationDocuments', (await tx.getRepository(VerificationDocument).delete({ vendorId: v.id })).affected);
         bump('vendorViolations', (await tx.getRepository(VendorViolation).delete({ vendorId: v.id })).affected);
         // Fix round 17 — vendor-owned rows the old cascade missed: the
-        // wallet ledger and refund requests of OTHER customers on this
-        // business (only reachable here because the 409 guard above
-        // already refused live orders and unsettled refunds — what
-        // remains is settled/rejected history), payment receipts,
-        // viewing requests/hours, and jobs posted by the business with
-        // their applications.
-        bump('walletLedger', (await tx.getRepository(WalletLedgerEntry).delete({ vendorId: v.id })).affected);
+        // refund requests of OTHER customers on this business (only
+        // reachable here because the 409 guard above already refused
+        // live orders and unsettled refunds — what remains is
+        // settled/rejected history), payment receipts, viewing
+        // requests/hours, and jobs posted by the business with their
+        // applications. Fix round 19 (B-02, X9): the WALLET LEDGER is
+        // NOT in that list any more. An approved refund's credit is
+        // already in the customer's refunds-only wallet, and deleting
+        // the merchant must not take it back — the vendor-delete path
+        // (deleteVendor) never touched ledger rows either. Only the
+        // deleted user's OWN ledger rows go, and those were already
+        // deleted by userId above; other customers' credits survive
+        // the business (spendable nowhere now, but still theirs —
+        // the balance read shows the vendor as gone, never 0 by
+        // confiscation). The refund-request ROWS still go with the
+        // business: the pending deduction from the next settlement
+        // dies with it, exactly as the guard comment states.
         bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ vendorId: v.id })).affected);
         bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ vendorId: v.id })).affected);
         bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ vendorId: v.id })).affected);
