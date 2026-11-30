@@ -877,15 +877,22 @@ export class CommerceService {
   /** Fix round 14 (note 27) — multi-merchant delivery-fee quote. The
    *  frontend calls this at checkout, BEFORE the customer pays, and
    *  shows the breakdown (fee per merchant + total). Rules:
-   *  - Merchants NEAR each other (< 1 km apart, or same registered area
-   *    when coordinates are missing) = ONE trip: one courier, ONE fee —
-   *    the customer's area fee. `courierCount: 1`.
+   *  - Merchants NEAR each other (< 1 km apart when both have
+   *    coordinates, else the same delivery zone / normalised base area
+   *    — `merchantsAreNear`, aligned with the UI zone rule in round 16,
+   *    R-12) = ONE trip: one courier, ONE fee — the customer's area
+   *    fee. `courierCount: 1`.
    *  - Merchants FAR apart = one leg per merchant: each leg's fee comes
    *    from that merchant's own area (per-village table / fixed tiers);
    *    the total is the sum of the legs. Any of the couriers may take
    *    the legs (`courierCount` = number of legs).
    *  - The fee is ALWAYS cash on delivery (note 31): it is never added
-   *    to any online total — `cashOnDelivery: true` on every quote. */
+   *    to any online total — `cashOnDelivery: true` on every quote.
+   *  - This quote is the single source of truth for money: order
+   *    creation stores exactly what it says (B-R12 anchor storage +
+   *    the round-16 creation-time leg reprice), so stored == quoted ==
+   *    displayed. The UI must display this response, never its own
+   *    local zone maths, when it has it. */
   async quoteDeliveryFees(user: AuthedUser, dto: DeliveryFeeQuoteDto) {
     if (!dto.vendorIds?.length) {
       throw new BadRequestException('vendorIds must list at least one vendor');
@@ -1050,9 +1057,9 @@ export class CommerceService {
     // only one carrying the group's single stored fee (deliveryFee +
     // cashOnDeliveryFee both 0 here). Before this fix every grouped
     // order stored the full 15, so stored fees (15+15) never matched
-    // the displayed single-trip fee. A group that turns out FAR at
-    // confirm is repriced leg-by-leg by repriceGroupLegs, so a 0 here
-    // is corrected then; a cancelled anchor's fee moves to the next
+    // the displayed single-trip fee. A group that turns out FAR is
+    // repriced leg-by-leg by repriceGroupLegs at creation (below) and
+    // again at confirm; a cancelled anchor's fee moves to the next
     // member in doCancelOrder.
     let groupLegFee: number | null = null;
     if (dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup') {
@@ -1136,6 +1143,20 @@ export class CommerceService {
       }
       return o;
     });
+
+    const _r16group = dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup';
+    if (_r16group) {
+      // Fix round 16 (R-12): stored == quoted == displayed, from
+      // creation — not only at confirm. The joiner's own fee above is
+      // already its leg fee, but the ANCHOR was priced when the group
+      // had one member, from the CUSTOMER's area fee: in a FAR group
+      // that is not its own leg fee (e.g. a بهنيا anchor created first
+      // for a city customer stored 15, while the quote charges its
+      // 35 leg — stored 15+15 vs quoted 50). Repricing the whole
+      // group now corrects the anchor to its own leg fee; NEAR groups
+      // return early inside repriceGroupLegs (anchor 15 + joiner 0).
+      await this.repriceGroupLegs(order);
+    }
 
     const _r15cust = await this.customerNameOf(order.userId);
     await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id });
