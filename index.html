@@ -163,6 +163,7 @@
       .toast-zone{position:fixed;bottom:18px;inset-inline-start:18px;z-index:300;display:flex;flex-direction:column;gap:8px;max-width:min(92vw,380px)}
       .toast{background:var(--green-950);color:#eef6ef;border:1px solid rgba(233,217,174,.4);border-radius:13px;padding:11px 15px;font-weight:700;box-shadow:var(--shadow);display:flex;gap:9px;align-items:flex-start;font-size:.94rem}
       .toast.err{background:#4a1712}
+      .toast .toast-x{margin-inline-start:auto;background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:2px 9px;font-weight:800;cursor:pointer;flex:none}
 
       /* ---------- Hero / search ---------- */
       .hero{background:linear-gradient(150deg,var(--green-800),var(--green-950));border-radius:22px;color:#fff;padding:28px 24px;position:relative;overflow:hidden}
@@ -1874,6 +1875,23 @@ function toast(msg, err){
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   z.appendChild(d);
   setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, 3400);
+}
+/* R28 (F2): رسالة رفض ثابتة — لا تختفي تلقائيًا. سببها: رفض حذفٍ
+   (409) كان يُعرض toast عابرًا 3.4 ثوانٍ فقط، فيفوت المستخدم إن كان
+   ينظر إلى تبويب آخر أو كانت الشبكة بطيئة (الخادم الحي أبطأ من
+   المحلي) — فيرى البطاقة اختفت ولا يرى سبب الرفض أبدًا. الرسالة
+   الثابتة تبقى في نفس مكان الـtoast وبنفس شكله حتى يغلقها المستخدم
+   بنفسه (✕)، فلا يمكن أن تفوته. */
+function toastSticky(msg){
+  var z = document.getElementById('toastZone');
+  if(!z) return;
+  var d = document.createElement('div'); d.className = 'toast err';
+  d.innerHTML = icon('x') + '<span>'+esc(msg)+'</span>';
+  var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
+  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+  x.onclick = function(){ try{ d.remove(); }catch(e){} };
+  d.appendChild(x);
+  z.appendChild(d);
 }
 /* الصفحات الداخلية: تُفتح كصفحة كاملة عادية (لا لوحة جانبية ولا نافذة عائمة) —
    شريط علوي فيه «رجوع»، وفتح صفحة من داخل صفحة يستبدلها مباشرة بلا تداخل. */
@@ -19715,7 +19733,7 @@ adminStats = function(){
     h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة (غير الملغاة)</h2><span class="line"></span></div>'
       + '<div class="grid stat-grid">'
       + statCard('cap', 'إجمالي الحجوزات (مجموع الأقسام)', fmt(r.total || 0), 'الإجمالي = مجموع الأقسام — الملغاة مستبعدة')
-      + statCard('box', 'إجمالي الطلبات', fmt(r.ordersTotal || 0), 'كل الطلبات المسجلة على المنصة')
+      + statCard('box', 'إجمالي الطلبات', fmt(r.ordersTotal || 0), 'الطلبات غير الملغاة — الملغاة مستبعدة')
       + '</div>'
       + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>القسم</th><th>عدد الحجوزات</th></tr></thead><tbody>'
       + (rows || '<tr><td colspan="2">لا توجد حجوزات مسجلة بعد.</td></tr>')
@@ -23416,6 +23434,31 @@ function w9IsDeleted(kind, id){ try{ return !!__w9deleted[kind + ':' + String(id
    tab session fail with «لم يعد هذا السجل موجودًا» even though the record
    still exists. Call this in every failure path that restores the mirrors. */
 function w9Untombstone(kind, id){ try{ if(kind && id != null) delete __w9deleted[kind + ':' + String(id)]; }catch(e){} }
+/* R28 (F2): نص رفض الحذف — يسمّي السبب بدل الفشل العام. الخادم يرسل
+   سبب الرفض في رسالة 409 (e.message عبر apiAttempt): «live order» أو
+   «unsettled refund» مع الاسم والعدد — يُترجَم السببان المعروفان إلى
+   عربية واضحة تقول ما الذي يمنع الحذف وما الذي يجب فعله أولًا، وأي
+   409 آخر يُعرض بنص الخادم كما هو (نمط toast رفض حذف الحساب في R-17)،
+   وأي خطأ برسالة خادم يُلحق رسالته، وبلا رسالة خادم يُعرض السطر العام. */
+function w9DeleteRefusalMsg(e, kindAr, name){
+  var m = '';
+  try{ m = String((e && e.message) || (e && e.data && e.data.message) || ''); }catch(_){}
+  var nm = name ? ' «' + name + '»' : '';
+  var n = null;
+  if(/live order/i.test(m)){
+    n = (/(\d+)\s+live order/i.exec(m) || [])[1] || '';
+    return 'تعذّر حذف ' + kindAr + nm + ' — لديه طلب نشط' + (n ? ' (' + n + ')' : '') + ' من عميل آخر؛ ألغِ الطلب أو أكمله أولًا ثم أعد المحاولة. بقي في القائمة كما كان.';
+  }
+  if(/unsettled refund/i.test(m)){
+    n = (/(\d+)\s+unsettled refund/i.exec(m) || [])[1] || '';
+    return 'تعذّر حذف ' + kindAr + nm + ' — لديه طلب استرداد لم يُحسم بعد' + (n ? ' (' + n + ')' : '') + '؛ احسم الاسترداد أولًا ثم أعد المحاولة. بقي في القائمة كما كان.';
+  }
+  if(e && e.status === 409 && m){
+    return 'رفض الخادم حذف ' + kindAr + nm + ' (409): ' + m + ' — بقي في القائمة كما كان.';
+  }
+  if(m) return 'تعذّر حذف ' + kindAr + nm + ' على المنصة: ' + m + ' — أُعيد إلى القائمة كما كان.';
+  return 'تعذّر حذف ' + kindAr + nm + ' على المنصة — أُعيد إلى القائمة كما كان.';
+}
 function w6ConfirmDo(title, textHtml, btnLabel, spec){
   var entry = (typeof spec === 'function') ? {run: spec} : (spec || {});
   var token = 'cf' + (++__w6confirmSeq) + '_' + Date.now();
@@ -24472,7 +24515,8 @@ function w7AskDeleteOrder(serverId){
       S.orders = snapshot;
       try{ saveState(); }catch(e){}
       render();
-      toast('تعذّر حذف الطلب على المنصة — أُعيد إلى القائمة كما كان.', true);
+      /* R28 (F2): نفس فئة رفض النشاط — رسالة ثابتة تسمّي سبب الخادم. */
+      toastSticky(w9DeleteRefusalMsg(e, 'الطلب', oName));
     });
   }});
 }
@@ -24513,7 +24557,8 @@ function w7AskDeleteBooking(serverId){
       ['bookings', 'tableBookings', 'medAppts', 'svcBookings'].forEach(function(k){ if(snapshots[k]) S[k] = snapshots[k]; });
       try{ saveState(); }catch(e){}
       render();
-      toast('تعذّر حذف الحجز على المنصة — أُعيد إلى القائمة كما كان.', true);
+      /* R28 (F2): نفس فئة رفض النشاط — رسالة ثابتة تسمّي سبب الخادم. */
+      toastSticky(w9DeleteRefusalMsg(e, 'الحجز', bkName));
     });
   }});
 }
@@ -25473,6 +25518,11 @@ w6AskDeleteVendor = function(id){
     try{ if(S.subs) delete S.subs[id]; }catch(e){}
     /* R9/D1: قلّم كل المرايا الأخرى التي قد تعرض النشاط — المشتركون وطلبات
        الانضمام ومنتجات النشاط — حتى لا يبقى له صف في أي قائمة */
+    /* R28 (F2): لقطة المرآتين قبل التقليم — عند رفض الحذف تُستردان في
+       الـcatch كما تُسترد S.businesses، وإلا بقي النشاط مخفيًا في تبويب
+       «المشتركون» / طلبات الانضمام حتى انتهاء مهلة التخزين المؤقت. */
+    var snapSubsData = (typeof W6 !== 'undefined' && W6 && Array.isArray(W6.subsData)) ? W6.subsData.slice() : null;
+    var snapJoinReq = Array.isArray(S.joinRequests) ? S.joinRequests.slice() : null;
     try{ if(typeof W6 !== 'undefined' && W6 && Array.isArray(W6.subsData)) W6.subsData = W6.subsData.filter(function(x){ return !x || (x.vendorId || x.bizId || x.id) !== id; }); }catch(e){}
     try{ if(Array.isArray(S.joinRequests)) S.joinRequests = S.joinRequests.filter(function(r){ return !(r && r.serverVendor && r.id === id); }); }catch(e){}
     try{ if(Array.isArray(S.products)) S.products = S.products.filter(function(p){ return !p || p.biz !== id; }); }catch(e){}
@@ -25499,9 +25549,15 @@ w6AskDeleteVendor = function(id){
       S.businesses = snapBiz;
       if(snapSub !== undefined && S.subs) S.subs[id] = snapSub;
       if(snapProducts) S.products = snapProducts;
+      /* R28 (F2): استرداد المرآتين المقلّمتين في الـrun — بلا هذا يبقى
+         النشاط مخفيًا في «المشتركون» / طلبات الانضمام بعد رفض الحذف. */
+      if(snapSubsData && typeof W6 !== 'undefined' && W6) W6.subsData = snapSubsData;
+      if(snapJoinReq) S.joinRequests = snapJoinReq;
       try{ saveState(); }catch(e){}
       try{ render(); }catch(e){}
-      toast('تعذّر حذف النشاط على المنصة — أُعيد إلى القائمة كما كان.', true);
+      /* R28 (F2): رسالة رفض ثابتة تسمّي السبب (طلب نشط / استرداد لم
+         يُحسم) بدل الـtoast العابر العام — تبقى حتى يغلقها المستخدم. */
+      toastSticky(w9DeleteRefusalMsg(e, 'النشاط', b ? (b.name || '') : ''));
     });
   }});
 };
@@ -25534,7 +25590,8 @@ w6AskDeleteCourier = function(id){
       if(snapLocal) S.couriers = snapLocal;
       try{ saveState(); }catch(e){}
       try{ render(); }catch(e){}
-      toast('تعذّر حذف مسؤول التوصيل على المنصة — أُعيد إلى القائمة كما كان.', true);
+      /* R28 (F2): نفس فئة رفض النشاط — رسالة ثابتة تسمّي سبب الخادم. */
+      toastSticky(w9DeleteRefusalMsg(e, 'مسؤول التوصيل', c ? (c.name || '') : ''));
     });
   }});
 };
@@ -25573,7 +25630,8 @@ w6AskDeleteAd = function(id){
       try{ render(); }catch(e){}
       /* الحذف لم يتم: أعد جلب التقرير حتى لا تبقى البطاقات على حالة التحميل */
       try{ if(typeof w4SyncAds === 'function') w4SyncAds().then(function(){ try{ render(); }catch(e){} }); }catch(e){}
-      toast('تعذّر حذف الإعلان على المنصة — أُعيد إلى القائمة كما كان.', true);
+      /* R28 (F2): نفس فئة رفض النشاط — رسالة ثابتة تسمّي سبب الخادم. */
+      toastSticky(w9DeleteRefusalMsg(e, 'الإعلان', adRec ? adRec.name : ''));
     });
   }});
 };
@@ -25768,11 +25826,16 @@ w7AskDeleteUser = function(userId){
       try{ render(); }catch(e){}
       /* R-17: the server's message IS the explanation — 409 names the business
          + the live-order / unsettled-refund count, 403/404 name the reason.
-         w4Err toasts e.message as-is (apiAttempt puts data.message there).
-         Only a network failure (no server message at all) falls back to the
-         generic line. The server message is English; show it as-is, do not
-         translate it — it carries the business name and the count. */
-      if(e && e.message){ if(typeof w4Err === 'function') w4Err(e); }
+         R28 (F2): a 409 refusal gets the same sticky reason-named notice
+         as the vendor delete — the transient w4Err toast could be missed
+         exactly like the vendor one was live. Other statuses keep w4Err
+         (its 401/403 branch opens the login — do not bypass it). The
+         server message is English; show it as-is inside the Arabic
+         wrapper for unknown 409s — it carries the business name and
+         the count. Only a network failure (no server message at all)
+         falls back to the generic line. */
+      if(e && e.status === 409){ toastSticky(w9DeleteRefusalMsg(e, 'الحساب', u ? (u.fullName || '') : '')); }
+      else if(e && e.message){ if(typeof w4Err === 'function') w4Err(e); }
       else toast('تعذّر حذف الحساب على المنصة — أُعيد إلى القائمة كما كان.', true);
     });
   }});
