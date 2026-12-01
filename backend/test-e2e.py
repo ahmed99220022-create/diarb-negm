@@ -693,6 +693,86 @@ check("D1 vendor object carries approved subscriptionAmount 500 (not category de
 s, vs = call("GET", f"/subscriptions/vendor/{jv_id}", admin)
 check("D1 vendor subscription carries amountMonthly 500", s == 200 and float(vs.get("amountMonthly")) == 500, vs)
 
+# S2 (round 29) — a vendor approved with subscription 0 must be SERVED 0 on
+# every endpoint the home banner reads (GET /vendors/:id,
+# GET /subscriptions/vendor/:id, GET /join-requests, GET /vendors?ownerId=);
+# a non-zero approval passes through unchanged, and the explicit amount wins
+# over a planId (R7/N5). The ONLY server path that serves a category-tier
+# amount (300 for tier-300 categories) is an approval that carries NO terms
+# at all (status-only) — the deliberate G1 default — pinned here so the
+# distinction stays explicit. Uses FRESH email users (like the R22 W5
+# snippet), so it is safe in any order and re-runnable against the same DB.
+# S1 (join-request dialog draft) is localStorage-only and S3 (delete-queue
+# overlap timing) is frontend-only — neither is server-observable.
+def _s2_user(tag):
+    mail = f"s2{tag}{int(time.time())}@example.com"
+    s, reg = call("POST", "/auth/register-email", body={"fullName": f"بائع اختبار S2-{tag}", "email": mail, "password": "TestPass2026!"})
+    assert s in (200, 201) and reg.get("code"), (s, reg)
+    s, ver = call("POST", "/auth/verify-email", body={"email": mail, "code": reg["code"]})
+    assert s in (200, 201) and ver.get("token"), (s, ver)
+    s, me = call("GET", "/auth/me", ver["token"])
+    assert s == 200 and me.get("id"), (s, me)
+    return ver["token"], me["id"]
+
+def _s2_reads(vid, owner_id, vtok):
+    s, v = call("GET", f"/vendors/{vid}", admin)
+    amt_v = v.get("subscriptionAmount") if s == 200 else None
+    s2, sub = call("GET", f"/subscriptions/vendor/{vid}", admin)
+    amt_s = sub.get("amountMonthly") if s2 == 200 else None
+    s3, jr = call("GET", "/join-requests", admin)
+    row = next((r for r in (jr.get("requests") or []) if r.get("id") == vid), None) if s3 == 200 else None
+    amt_j = row.get("subscriptionAmount") if row else None
+    s4, lst = call("GET", f"/vendors?ownerId={owner_id}", vtok)
+    row2 = next((x for x in (lst or []) if x.get("id") == vid), None) if s4 == 200 and isinstance(lst, list) else None
+    amt_o = row2.get("subscriptionAmount") if row2 else None
+    return amt_v, amt_s, amt_j, amt_o
+
+_s2_rest = next((c for c in cats if c.get("slug") == "restaurants"), cats[1])
+_s2_shops = next((c for c in cats if c.get("slug") == "shops"), None)
+assert _s2_shops, "shops category missing from seed"
+s, _s2_plans = call("GET", "/subscriptions/plans", admin)
+assert s == 200, (s, _s2_plans)
+_s2_plan300 = next((p for p in _s2_plans if (p.get("features") or {}).get("category") == "restaurants" and float(p.get("priceMonthly")) == 300), None)
+assert _s2_plan300, "seed 300-plan for restaurants missing"
+# S2-A: restaurants, atomic approve amount 0 + planId of the seed 300-plan
+# (the exact body the frontend sends — w4PlanForCategory returns that plan).
+_s2_tok_a, _s2_uid_a = _s2_user("a")
+s, _s2_va = call("POST", "/vendors", _s2_tok_a, {"nameAr": "مطعم اختبار S2-A", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
+check("S2-A pending vendor created", s in (200, 201) and _s2_va.get("status") == "pending", _s2_va)
+s, _s2_ra = call("POST", f"/vendors/{_s2_va['id']}/approve", admin, {"ownerId": _s2_uid_a, "amountMonthly": 0, "commissionPercent": 0, "categoryId": _s2_rest["id"], "planId": _s2_plan300["id"]})
+check("S2-A atomic approve 0 + 300-planId returns subscriptionAmount 0", s in (200, 201) and float((_s2_ra.get("vendor") or {}).get("subscriptionAmount")) == 0, _s2_ra.get("vendor"))
+_s2_a = _s2_reads(_s2_va["id"], _s2_uid_a, _s2_tok_a)
+check("S2-A all banner reads serve 0 (vendor/sub/joinreq/ownerId)", all(x is not None and float(x) == 0 for x in _s2_a), _s2_a)
+# S2-B: shops (tier 300), atomic approve amount 0, no planId.
+_s2_tok_b, _s2_uid_b = _s2_user("b")
+s, _s2_vb = call("POST", "/vendors", _s2_tok_b, {"nameAr": "محل اختبار S2-B", "categoryId": _s2_shops["id"], "city": "ديرب نجم"})
+check("S2-B pending vendor created", s in (200, 201) and _s2_vb.get("status") == "pending", _s2_vb)
+s, _s2_rb = call("POST", f"/vendors/{_s2_vb['id']}/approve", admin, {"ownerId": _s2_uid_b, "amountMonthly": 0, "commissionPercent": 0, "categoryId": _s2_shops["id"]})
+check("S2-B atomic approve 0 (no planId) returns subscriptionAmount 0", s in (200, 201) and float((_s2_rb.get("vendor") or {}).get("subscriptionAmount")) == 0, _s2_rb.get("vendor"))
+_s2_b = _s2_reads(_s2_vb["id"], _s2_uid_b, _s2_tok_b)
+check("S2-B all banner reads serve 0 for tier-300 category", all(x is not None and float(x) == 0 for x in _s2_b), _s2_b)
+# S2-C (control): restaurants, atomic approve amount 500 + planId of the
+# 300-plan — the explicit amount must win, not the plan's price.
+_s2_tok_c, _s2_uid_c = _s2_user("c")
+s, _s2_vc = call("POST", "/vendors", _s2_tok_c, {"nameAr": "مطعم اختبار S2-C", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
+check("S2-C pending vendor created", s in (200, 201) and _s2_vc.get("status") == "pending", _s2_vc)
+s, _s2_rc = call("POST", f"/vendors/{_s2_vc['id']}/approve", admin, {"ownerId": _s2_uid_c, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _s2_rest["id"], "planId": _s2_plan300["id"]})
+check("S2-C atomic approve 500 + 300-planId returns subscriptionAmount 500", s in (200, 201) and float((_s2_rc.get("vendor") or {}).get("subscriptionAmount")) == 500, _s2_rc.get("vendor"))
+_s2_c = _s2_reads(_s2_vc["id"], _s2_uid_c, _s2_tok_c)
+check("S2-C all banner reads serve 500 (amount wins over planId)", all(x is not None and float(x) == 500 for x in _s2_c), _s2_c)
+# S2-D: shops, status-only approve (NO terms) serves the tier-300 default
+# (documented G1 behaviour — NOT an approved amount); PATCH terms 0 then
+# overwrites it in place and every read serves 0.
+_s2_tok_d, _s2_uid_d = _s2_user("d")
+s, _s2_vd = call("POST", "/vendors", _s2_tok_d, {"nameAr": "محل اختبار S2-D", "categoryId": _s2_shops["id"], "city": "ديرب نجم"})
+check("S2-D pending vendor created", s in (200, 201) and _s2_vd.get("status") == "pending", _s2_vd)
+s, _s2_sd = call("PATCH", f"/vendors/{_s2_vd['id']}/status", admin, {"status": "approved"})
+check("S2-D status-only approve serves tier 300 (G1 default, no terms set)", s == 200 and float(_s2_sd.get("subscriptionAmount")) == 300, _s2_sd.get("subscriptionAmount"))
+s, _s2_td = call("PATCH", f"/vendors/{_s2_vd['id']}/terms", admin, {"commissionPercent": 0, "amountMonthly": 0})
+check("S2-D PATCH terms 0 returns subscriptionAmount 0", s == 200 and float((_s2_td.get("vendor") or {}).get("subscriptionAmount")) == 0, _s2_td.get("vendor"))
+_s2_d = _s2_reads(_s2_vd["id"], _s2_uid_d, _s2_tok_d)
+check("S2-D all banner reads serve 0 after terms 0", all(x is not None and float(x) == 0 for x in _s2_d), _s2_d)
+
 # D-ADDR — saved addresses persist server-side (GET after the run's earlier POST)
 s, addrs = call("GET", "/addresses", customer)
 check("D-ADDR saved address persists across reads", s == 200 and any(a["id"] == addr["id"] and a.get("isDefault") is True for a in addrs), f"count={len(addrs)}")
