@@ -160,7 +160,7 @@
 | `GET/POST/PATCH/DELETE /admin/delivery-fees` | `admin.delivery_fees` | رسوم ثابتة حسب المكان `{placeName, placeType: village\|hamlet\|center, fee}` |
 | `GET /admin/config` `POST /admin/config` | `admin.config` | إعدادات عامة `{key, value, description?}` — منها `default_delivery_fee` و`table_deposit` و`payment_methods` و`loyalty.visible=false` |
 | `GET /admin/audit-log` | `admin.audit` | قراءة فقط (لا تعديل ولا حذف) |
-| `GET /admin/reports/bookings-counts` | `admin.reports` | `{total, bySection: {...}, byType: {...}, ordersTotal}` — **قاعدة عد واحدة**: `total` = مجموع الأقسام؛ الحجوزات الملغاة مستبعدة؛ `byType` يفصل (field/table/doctor/...) حتى تطابق بطاقة لوحة المعلومات (ملاعب+طاولات) مع إجمالي التقرير من نفس الأرقام |
+| `GET /admin/reports/bookings-counts` | `admin.reports` | `{total, bySection: {...}, byType: {...}, ordersTotal}` — **قاعدة عد واحدة**: `total` = مجموع الأقسام؛ الحجوزات الملغاة مستبعدة؛ `ordersTotal` = الطلبات غير الملغاة فقط (R28 X1: كان يعدّ الملغاة أيضًا فخالف إجمالي جدول التفاصيل `totals.orders`)؛ `byType` يفصل (field/table/doctor/...) حتى تطابق بطاقة لوحة المعلومات (ملاعب+طاولات) مع إجمالي التقرير من نفس الأرقام |
 | `GET /notifications` `POST /notifications/:id/read` | `notifications.view` | إشعارات المستخدم الحالي (آخر 50) |
 
 ## 11. التوسعة الجديدة (برومبت الصديق — 2026-11-25)
@@ -884,7 +884,7 @@
 
 **3 — تعديل باقة الاشتراك (ملاحظة 40):** `PATCH /subscriptions/plans/:id` (جديدة، `subscriptions.manage`، مالك فقط) — جسم جزئي `{ nameAr?, categoryId?, priceMonthly?, features? }`؛ سعر سالب أو غير رقمي → **400**؛ خطة غير موجودة → **404**؛ وتُسجَّل في التدقيق `plan.price_updated` مع `priceMonthlyBefore/After` واسم الخطة. **أثر السعر فوري:** كل ملخصات الاشتراك تشتق `amountMonthly` حيًا من `priceMonthly` (`buildSubscriptionSummary`)، فتعديل الباقة يعيد تسعير كل اشتراك عليها فورًا بلا لمس كل تاجر.
 
-**4 — فلاتر التقارير (ملاحظتا 41 + 46):** `GET /admin/reports/bookings-counts?category=&vendorId=&ownerId=&from=&to=` — الحقول القديمة (`total`, `bySection`, `byType`, `ordersTotal`) بلا تغيير (حقيقة المنصة كلها، غير مفلترة)، ويضاف `rows` + `totals` + `filters`:
+**4 — فلاتر التقارير (ملاحظتا 41 + 46):** `GET /admin/reports/bookings-counts?category=&vendorId=&ownerId=&from=&to=` — الحقول القديمة (`total`, `bySection`, `byType`, `ordersTotal`) بلا تغيير (حقيقة المنصة كلها، غير مفلترة بفئة/تاجر/تاريخ)؛ `ordersTotal` يستبعد الملغاة منذ R28 (X1) ليتطابق مع `totals.orders`، ويضاف `rows` + `totals` + `filters`:
 - الصف: `{ vendorId, vendorName, ownerName, category, categoryName, bookings, orders, revenue, commissions, refunds }` — صف واحد لكل (تاجر، نشاط).
 - الأبعاد مستقلة: التاجر صاحب نشاطين يظهر صفَّين (نفس `vendorName`/`ownerName`، `categoryName` مختلف) — لأن كل نشاط صف تاجر مستقل. `vendorId` يقبل id صف التاجر **أو** id المستخدم المالك (فيطابق نشاطَيه معًا)؛ و`ownerId` نفس الفلتر بـ id المستخدم.
 - التاريخ `from`/`to` (YYYY-MM-DD، شامل الطرفين): يطبَّق على **تاريخ الحجز** للحجوزات وعلى **تاريخ الإنشاء** للطلبات. الحجوزات/الطلبات الملغاة مستثناة من الصفوف.

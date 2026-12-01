@@ -1219,7 +1219,18 @@ export class AdminService {
       bySection[section] = (bySection[section] ?? 0) + 1;
       if (r) byType[r.type] = (byType[r.type] ?? 0) + 1;
     }
-    const ordersTotal = await this.orders.count();
+    // Fix round 28 (X1) — ordersTotal uses the SAME rule as the details
+    // table below (cancelled excluded): the old `orders.count()` counted
+    // every order including cancelled ones, while `totals.orders` (and
+    // windows.all.orders) exclude them — so the summary card «إجمالي
+    // الطلبات» read 5 live while the «التفاصيل حسب النشاط» TOTAL row
+    // read 4. The unattributed order was the cancelled one (live class:
+    // DN-MX22B4JM-BM0R, cancelled 29 Nov; reproduced locally: a
+    // cancelled order is the ONLY class that drops out — an active
+    // pharmacy order IS attributed to its row, and a deleted vendor's
+    // orders are cascade-deleted, so they leave BOTH counts together).
+    // One counting rule for the whole response (API.md §bookings-counts).
+    const ordersTotal = await this.orders.count({ where: { status: Not('cancelled') } });
     // Fix round 14, B6 (notes 41 + 46) — filtered detail rows + totals.
     // Filters are independent dimensions: a merchant holding TWO activities
     // appears as TWO rows (same vendorName/ownerName, different
@@ -1228,8 +1239,10 @@ export class AdminService {
     // match); `ownerId` is the same filter by user id. Date range applies
     // to the booking DATE for bookings and to createdAt for orders
     // (YYYY-MM-DD, inclusive both ends). Cancelled bookings/orders are
-    // excluded from the filtered rows (the legacy `total`/`ordersTotal`
-    // above keep their original unfiltered meaning).
+    // excluded from the filtered rows — and, since fix round 28 (X1),
+    // from `ordersTotal` too (same cancelled-exclusion rule; `total` /
+    // `ordersTotal` still keep their original unfiltered-by-category /
+    // vendor / date meaning).
     const inRange = (day: string | null | undefined) => {
       if (!day) return false;
       const d = day.slice(0, 10);
