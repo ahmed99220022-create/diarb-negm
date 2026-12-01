@@ -4326,12 +4326,22 @@ check("R23 X2 windows.all matches the report totals (orders/bookings/refunds)",
       and _r23_win0.get("all", {}).get("bookings") == _r23_tot0.get("bookings")
       and abs(float(_r23_win0.get("all", {}).get("refunds", 0)) - float(_r23_tot0.get("refunds", 0))) < 0.01,
       {"windows_all": _r23_win0.get("all"), "totals": _r23_tot0})
-# Filtered call: from=to=today -> its windows.all == unfiltered windows.today.
+# Fix round 24 (Y1) — the filtered call's windows.all == its OWN totals
+# (same slot-date gate as rows/totals), NOT the unfiltered windows.today:
+# windows bucket by CREATION day while the from/to filter gates bookings
+# by SLOT date, so «slots today» (filtered all) and «made today»
+# (unfiltered today) differ whenever a booking made today has a future
+# slot (or vice versa). The old today-equality was the slot-date-bucketing
+# invariant and died with it; the windows.all === totals invariant is the
+# one that must hold for every filter.
 s, _r23_bc_t = call("GET", f"/admin/reports/bookings-counts?from={_r23_today}&to={_r23_today}", _r15_a_tok)
 _r23_win_t = (_r23_bc_t or {}).get("windows") or {}
-check("R23 X2 windows.today matches a from=to=today filtered call's windows.all",
-      s == 200 and _r23_win_t.get("all") == _r23_win0.get("today"),
-      {"today": _r23_win0.get("today"), "filtered_all": _r23_win_t.get("all")})
+_r23_tot_t = (_r23_bc_t or {}).get("totals") or {}
+check("R24 Y1 filtered from=to=today windows.all matches the filtered totals",
+      s == 200 and _r23_win_t.get("all", {}).get("orders") == _r23_tot_t.get("orders")
+      and _r23_win_t.get("all", {}).get("bookings") == _r23_tot_t.get("bookings")
+      and abs(float(_r23_win_t.get("all", {}).get("refunds", 0)) - float(_r23_tot_t.get("refunds", 0))) < 0.01,
+      {"filtered_all": _r23_win_t.get("all"), "filtered_totals": _r23_tot_t})
 
 # --- X1: a COD order AND an awaiting-confirmation order for the pharmacy ---
 s, _r23_phprods = call("GET", f"/vendors/{pharm['id']}/products")
@@ -4420,6 +4430,282 @@ if _r23_emp_id:
     s, _r23_del2 = call("DELETE", f"/admin/employees/{_r23_emp_id}", admin)
     check("R23 X4 deleting the same record again is 404", s == 404, _r23_del2)
 # ================= END FIX ROUND 23 — X1 + X2 + X4-backend =================
+
+# ================= FIX ROUND 24 — Y1 (7-day window) + Y5 (delete-merchant purge) =================
+# Y1 root causes (live 2026-12-01: owner 5 vs accountant 4 on the week cards):
+#   (a) bookingsCounts.windows bucketed bookings by SLOT date (b.date) while the
+#       owner dashboard buckets by CREATION instant — a booking made in-window
+#       for a future slot (live BK-MX24JDYP-7ZVQ: created 29 Nov 19:39 Cairo,
+#       slot 9 Dec) counted for the owner and not for the accountant.
+#   (b) the owner dashboard counts CANCELLED orders in its week cards
+#       (frontend statsAgg has no cancelled exclusion); the server excludes
+#       them — live DN-MX22B4JM-BM0R (cancelled, created 29 Nov 18:37).
+#   (c) revenueReport acc.week was a rolling now-7d instant while
+#       windows.week was 7 Cairo calendar days — a third definition.
+# Agreed definition (server-side, this round): today = current Cairo calendar
+# day; week = last 7 Cairo calendar days incl. today; bucket by CREATION day
+# (dayStr(createdAt), Africa/Cairo); cancelled excluded everywhere. The
+# frontend owner path must read the same server windows (frontend follow-up
+# in the round report — the owner half of (b) lives in statsAgg, not here).
+# Y5: deleteVendor hard-deletes the vendor AND its products in one
+# transaction, and every public product path already requires an approved
+# vendor; these checks prove no public endpoint serves a deleted (or
+# suspended) vendor's product afterwards.
+# Fixtures in scope: admin, _r15_a_tok (accountant), customer, vendor,
+# rest, pharm, field_res, p1; helpers call/check/psql/pay_order/_cairo_today.
+# NOTE: backdated createdAt/paidAt rows use psql (local DB only).
+def _r24_cairo_ts(d, hh=12, mm=0):
+    dt = datetime.datetime(d.year, d.month, d.day, hh, mm, tzinfo=_CAIRO_TZ)
+    off = dt.strftime("%z")  # '+0200' in winter, '+0300' in summer
+    return dt.strftime("%Y-%m-%d %H:%M:%S") + off[:3] + ":" + off[3:]
+def _r24_windows():
+    s, _b = call("GET", "/admin/reports/bookings-counts", _r15_a_tok)
+    assert s == 200, f"R24 bookings-counts -> {s} {_b}"
+    return (_b or {}).get("windows") or {}, (_b or {}).get("totals") or {}
+def _r24_acc():
+    s, _r = call("GET", "/admin/reports/revenue", _r15_a_tok)
+    assert s == 200, f"R24 revenue -> {s} {_r}"
+    return (_r or {}).get("today") or {}, (_r or {}).get("week") or {}, (_r or {}).get("all") or {}
+def _r24_mk_rest_order():
+    s, _o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+    return _o if s in (200, 201) and _o.get("id") else None
+
+_r24_today = _cairo_today()
+_r24_week_start = _r24_today - datetime.timedelta(days=6)
+_r24_out_day = _r24_today - datetime.timedelta(days=7)
+_r24_win0, _r24_tot0 = _r24_windows()
+s, _r24_bc0f = call("GET", f"/admin/reports/bookings-counts?from={_r24_today.isoformat()}&to={_r24_today.isoformat()}", _r15_a_tok)
+_r24_tot0f = (_r24_bc0f or {}).get("totals") or {}
+_r24_win0f = (_r24_bc0f or {}).get("windows") or {}
+s, _r24_bc0a = call("GET", "/admin/reports/bookings-counts", admin)
+check("R24 Y1 owner and accountant read identical server windows (one computation)",
+      s == 200 and (_r24_bc0a or {}).get("windows") == _r24_win0,
+      {"accountant": _r24_win0, "owner": (_r24_bc0a or {}).get("windows")})
+
+# --- Y1: booking made today for a FUTURE slot (the live BK-MX24JDYP-7ZVQ shape) ---
+s, _r24_fb = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "11:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("R24 Y1 future-slot field booking created (slot FIELD_DATE, made today)",
+      s in (200, 201) and _r24_fb.get("id") and _r24_fb.get("status") == "awaiting_payment_confirmation", _r24_fb)
+if _r24_fb.get("id"):
+    _r24_win1, _r24_tot1 = _r24_windows()
+    check("R24 Y1 booking made today for a future slot lands in windows.today + week (fields +1)",
+          _r24_win1.get("today", {}).get("bookings") == _r24_win0.get("today", {}).get("bookings", 0) + 1
+          and _r24_win1.get("today", {}).get("sections", {}).get("fields") == _r24_win0.get("today", {}).get("sections", {}).get("fields", 0) + 1
+          and _r24_win1.get("week", {}).get("bookings") == _r24_win0.get("week", {}).get("bookings", 0) + 1
+          and _r24_tot1.get("bookings") == _r24_tot0.get("bookings") + 1,
+          {"today_before": _r24_win0.get("today"), "today_after": _r24_win1.get("today")})
+    s, _r24_bc_f = call("GET", f"/admin/reports/bookings-counts?from={_r24_today.isoformat()}&to={_r24_today.isoformat()}", _r15_a_tok)
+    _r24_tot_f = (_r24_bc_f or {}).get("totals") or {}
+    _r24_win_f = (_r24_bc_f or {}).get("windows") or {}
+    check("R24 Y1 future-slot booking is NOT in the from=to=today filtered totals (slot-date gate)",
+          s == 200 and _r24_tot_f.get("bookings") == _r24_tot0f.get("bookings")
+          and _r24_win_f.get("all", {}).get("bookings") == _r24_win0f.get("all", {}).get("bookings"),
+          {"filtered_totals": _r24_tot_f, "filtered_before": _r24_tot0f})
+else:
+    _r24_win1, _r24_tot1 = _r24_win0, _r24_tot0
+
+# --- Y1: boundary seeds — exactly at the week edge, just inside, just outside ---
+_r24_bk_ids = {}
+for _r24_h, _r24_key in (("12:00", "exact"), ("13:00", "inside"), ("14:00", "outside")):
+    s, _r24_b = call("POST", "/bookings", customer, {
+        "resourceId": field_res["id"], "date": FIELD_DATE, "startTime": _r24_h,
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    if s in (200, 201) and _r24_b.get("id"):
+        _r24_bk_ids[_r24_key] = _r24_b["id"]
+check("R24 Y1 three boundary field bookings created (FIELD_DATE 12/13/14:00)",
+      len(_r24_bk_ids) == 3, _r24_bk_ids)
+if len(_r24_bk_ids) == 3:
+    # exact: week-start day 00:00 Cairo (inclusive boundary); inside: same
+    # day 00:30 Cairo (00:30 Cairo = 22:30 UTC the day before — a UTC-day
+    # computation would misplace it outside the week); outside: the day
+    # before the week, 23:59 Cairo (just outside).
+    psql(f"UPDATE bookings SET \"createdAt\"='{_r24_cairo_ts(_r24_week_start, 0, 0)}' WHERE id='{_r24_bk_ids['exact']}';")
+    psql(f"UPDATE bookings SET \"createdAt\"='{_r24_cairo_ts(_r24_week_start, 0, 30)}' WHERE id='{_r24_bk_ids['inside']}';")
+    psql(f"UPDATE bookings SET \"createdAt\"='{_r24_cairo_ts(_r24_out_day, 23, 59)}' WHERE id='{_r24_bk_ids['outside']}';")
+    _r24_win2, _r24_tot2 = _r24_windows()
+    check("R24 Y1 boundary bookings: exact-boundary + just-inside in week, just-outside only in all",
+          _r24_win2.get("week", {}).get("bookings") == _r24_win1.get("week", {}).get("bookings", 0) + 2
+          and _r24_win2.get("week", {}).get("sections", {}).get("fields") == _r24_win1.get("week", {}).get("sections", {}).get("fields", 0) + 2
+          and _r24_win2.get("today", {}).get("bookings") == _r24_win1.get("today", {}).get("bookings", 0)
+          and _r24_win2.get("all", {}).get("bookings") == _r24_win1.get("all", {}).get("bookings", 0) + 3
+          and _r24_tot2.get("bookings") == _r24_tot1.get("bookings") + 3,
+          {"week_before": _r24_win1.get("week"), "week_after": _r24_win2.get("week")})
+else:
+    _r24_win2, _r24_tot2 = _r24_win1, _r24_tot1
+
+# --- Y1: boundary orders (creation-day buckets, same rule) ---
+_r24_o_in = _r24_mk_rest_order()
+_r24_o_out = _r24_mk_rest_order()
+check("R24 Y1 two boundary orders created (restaurant COD)",
+      _r24_o_in is not None and _r24_o_out is not None, {"in": _r24_o_in, "out": _r24_o_out})
+if _r24_o_in and _r24_o_out:
+    psql(f"UPDATE orders SET \"createdAt\"='{_r24_cairo_ts(_r24_week_start, 12, 0)}' WHERE id='{_r24_o_in['id']}';")
+    psql(f"UPDATE orders SET \"createdAt\"='{_r24_cairo_ts(_r24_out_day, 12, 0)}' WHERE id='{_r24_o_out['id']}';")
+    _r24_win3, _r24_tot3 = _r24_windows()
+    check("R24 Y1 boundary orders: week-start-day order in week, day-before order only in all",
+          _r24_win3.get("week", {}).get("orders") == _r24_win2.get("week", {}).get("orders", 0) + 1
+          and _r24_win3.get("today", {}).get("orders") == _r24_win2.get("today", {}).get("orders", 0)
+          and _r24_win3.get("all", {}).get("orders") == _r24_win2.get("all", {}).get("orders", 0) + 2
+          and _r24_tot3.get("orders") == _r24_tot2.get("orders") + 2,
+          {"week_before": _r24_win2.get("week"), "week_after": _r24_win3.get("week")})
+else:
+    _r24_win3, _r24_tot3 = _r24_win2, _r24_tot2
+
+# --- Y1: a cancelled order inside the window counts for NEITHER path ---
+_r24_o_cx = _r24_mk_rest_order()
+check("R24 Y1 cancellable order created", _r24_o_cx is not None, _r24_o_cx)
+if _r24_o_cx:
+    _r24_win_pre, _r24_tot_pre = _r24_windows()
+    check("R24 Y1 fresh order lands in windows.today + week while active",
+          _r24_win_pre.get("today", {}).get("orders") == _r24_win3.get("today", {}).get("orders", 0) + 1
+          and _r24_win_pre.get("week", {}).get("orders") == _r24_win3.get("week", {}).get("orders", 0) + 1
+          and _r24_tot_pre.get("orders") == _r24_tot3.get("orders") + 1,
+          {"today_before": _r24_win3.get("today"), "today_after": _r24_win_pre.get("today")})
+    s, _r24_cx = call("POST", f"/orders/{_r24_o_cx['id']}/cancel", customer, {"reason": "اختبار جولة 24"})
+    check("R24 Y1 order cancelled", s in (200, 201) and _r24_cx.get("status") == "cancelled", _r24_cx)
+    _r24_win_post, _r24_tot_post = _r24_windows()
+    check("R24 Y1 cancelled order drops out of windows.today + week + totals (identical for both paths)",
+          _r24_win_post.get("today", {}).get("orders") == _r24_win3.get("today", {}).get("orders", 0)
+          and _r24_win_post.get("week", {}).get("orders") == _r24_win3.get("week", {}).get("orders", 0)
+          and _r24_tot_post.get("orders") == _r24_tot3.get("orders"),
+          {"today_after_cancel": _r24_win_post.get("today"), "today_baseline": _r24_win3.get("today")})
+
+# --- Y1: a cancelled booking inside the window drops out the same way ---
+s, _r24_bcx = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "16:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("R24 Y1 cancellable booking created", s in (200, 201) and _r24_bcx.get("id"), _r24_bcx)
+if _r24_bcx.get("id"):
+    _r24_win_bpre, _r24_tot_bpre = _r24_windows()
+    check("R24 Y1 fresh booking lands in windows.today + week while active",
+          _r24_win_bpre.get("today", {}).get("bookings") == _r24_win2.get("today", {}).get("bookings", 0) + 1
+          and _r24_win_bpre.get("week", {}).get("bookings") == _r24_win2.get("week", {}).get("bookings", 0) + 1,
+          {"today_after": _r24_win_bpre.get("today")})
+    s, _r24_bcx2 = call("POST", f"/bookings/{_r24_bcx['id']}/cancel", customer)
+    check("R24 Y1 booking cancelled", s in (200, 201) and _r24_bcx2.get("status") == "cancelled", _r24_bcx2)
+    _r24_win_bpost, _r24_tot_bpost = _r24_windows()
+    check("R24 Y1 cancelled booking drops out of windows.today + week + totals",
+          _r24_win_bpost.get("today", {}).get("bookings") == _r24_win2.get("today", {}).get("bookings", 0)
+          and _r24_win_bpost.get("week", {}).get("bookings") == _r24_win2.get("week", {}).get("bookings", 0)
+          and _r24_tot_bpost.get("bookings") == _r24_tot2.get("bookings"),
+          {"today_after_cancel": _r24_win_bpost.get("today")})
+
+# --- Y1: revenueReport acc.week now uses the same calendar-day week ---
+# A paid order, paid today, then paidAt backdated: week-start day keeps it
+# in acc.week (calendar-day rule, not the old rolling now-7d instant),
+# the day before the week drops it; windows never move with paidAt
+# (they bucket by creation, still today).
+s, _r24_po = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+_r24_pay = None
+if s in (200, 201) and _r24_po.get("id"):
+    s, _r24_pay = pay_order(_r24_po, vendor, customer)
+check("R24 Y1 paid order created for the acc.week shape test",
+      _r24_pay is not None and s in (200, 201) and _r24_pay.get("paymentStatus") == "paid", _r24_pay)
+if _r24_pay is not None and _r24_pay.get("paymentStatus") == "paid":
+    _r24_acc_t0, _r24_acc_w0, _r24_acc_a0 = _r24_acc()
+    _r24_win_p0, _r24_tot_p0 = _r24_windows()
+    psql(f"UPDATE orders SET \"paidAt\"='{_r24_cairo_ts(_r24_week_start, 15, 0)}' WHERE id='{_r24_po['id']}';")
+    _r24_acc_t1, _r24_acc_w1, _r24_acc_a1 = _r24_acc()
+    check("R24 Y1 paidAt on the week-start day leaves acc.week but drops acc.today",
+          _r24_acc_w1.get("orders") == _r24_acc_w0.get("orders")
+          and _r24_acc_t1.get("orders") == _r24_acc_t0.get("orders") - 1
+          and _r24_acc_a1.get("orders") == _r24_acc_a0.get("orders"),
+          {"acc_week_before": _r24_acc_w0, "acc_week_after": _r24_acc_w1})
+    _r24_win_p1, _r24_tot_p1 = _r24_windows()
+    check("R24 Y1 backdating paidAt does not move windows (creation-day buckets)",
+          _r24_win_p1.get("week", {}).get("orders") == _r24_win_p0.get("week", {}).get("orders", 0)
+          and _r24_win_p1.get("today", {}).get("orders") == _r24_win_p0.get("today", {}).get("orders", 0),
+          {"windows_week": _r24_win_p1.get("week")})
+    psql(f"UPDATE orders SET \"paidAt\"='{_r24_cairo_ts(_r24_out_day, 15, 0)}' WHERE id='{_r24_po['id']}';")
+    _r24_acc_t2, _r24_acc_w2, _r24_acc_a2 = _r24_acc()
+    check("R24 Y1 paidAt a day before the week drops acc.week but not acc.all",
+          _r24_acc_w2.get("orders") == _r24_acc_w0.get("orders") - 1
+          and _r24_acc_t2.get("orders") == _r24_acc_t0.get("orders") - 1
+          and _r24_acc_a2.get("orders") == _r24_acc_a0.get("orders"),
+          {"acc_week_before": _r24_acc_w0, "acc_week_after": _r24_acc_w2})
+
+# --- Y5: delete-merchant product purge (server side) ---
+# Restaurant vendor variant: /products, /products?vendorId=, /products/:id,
+# /products/compare, /vendors/:id/products. A second pharmacy variant below
+# covers /drugs. Suspended (terminated-equivalent: no 'terminated' vendor
+# status exists) is checked before the delete.
+_r24_tag = str(int(time.time()))[-6:]
+s, _r24_v = call("POST", "/vendors", customer, {"nameAr": f"متجر اختبار جولة 24 {_r24_tag}", "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد"})
+_r24_vid = _r24_v.get("id") if s in (200, 201) else None
+check("R24 Y5 test vendor created (pending)", _r24_vid is not None, _r24_v)
+_r24_pid = None
+if _r24_vid:
+    s, _r24_p = call("POST", f"/vendors/{_r24_vid}/products", customer, {"nameAr": f"منتج اختبار جولة 24 {_r24_tag}", "categoryId": rest["categoryId"], "price": 42, "stock": 5})
+    _r24_pid = _r24_p.get("id") if s in (200, 201) else None
+    check("R24 Y5 test product created under the pending vendor", _r24_pid is not None, _r24_p)
+if _r24_pid:
+    s, _r24_pub = call("GET", "/products")
+    check("R24 Y5 pending vendor's product invisible in public /products",
+          s == 200 and all(p.get("id") != _r24_pid for p in _r24_pub), f"products={len(_r24_pub) if s == 200 else _r24_pub}")
+    s, _r24_ap = call("PATCH", f"/vendors/{_r24_vid}/status", admin, {"status": "approved"})
+    check("R24 Y5 test vendor approved", s == 200 and _r24_ap.get("status") == "approved", _r24_ap)
+    s, _r24_pub2 = call("GET", "/products")
+    check("R24 Y5 approved vendor's product visible in public /products",
+          s == 200 and any(p.get("id") == _r24_pid for p in _r24_pub2), f"products={len(_r24_pub2) if s == 200 else _r24_pub2}")
+    _r24_pname = f"منتج اختبار جولة 24 {_r24_tag}"
+    s, _r24_cmp = call("GET", f"/products/compare?nameAr={_r24_pname}")
+    check("R24 Y5 approved product appears in /products/compare",
+          s == 200 and any(r.get("productId") == _r24_pid for r in _r24_cmp), _r24_cmp)
+    s, _r24_su = call("PATCH", f"/vendors/{_r24_vid}/status", admin, {"status": "suspended"})
+    check("R24 Y5 vendor suspended", s == 200 and _r24_su.get("status") == "suspended", _r24_su)
+    s, _r24_pub3 = call("GET", "/products")
+    check("R24 Y5 suspended vendor's product invisible in public /products",
+          s == 200 and all(p.get("id") != _r24_pid for p in _r24_pub3), f"products={len(_r24_pub3) if s == 200 else _r24_pub3}")
+    s, _r24_one = call("GET", f"/products/{_r24_pid}")
+    check("R24 Y5 suspended vendor's product is 404 by id for the public", s == 404, _r24_one)
+    s, _r24_own = call("GET", f"/vendors/{_r24_vid}/products", customer)
+    check("R24 Y5 owner still reads own suspended vendor's products (privileged read kept)",
+          s == 200 and any(p.get("id") == _r24_pid for p in _r24_own), _r24_own)
+    s, _r24_del = call("DELETE", f"/vendors/{_r24_vid}", admin)
+    check("R24 Y5 vendor deleted (200, hard delete)", s == 200 and _r24_del.get("deleted") is True, _r24_del)
+    s, _r24_pub4 = call("GET", "/products")
+    check("R24 Y5 deleted vendor's product gone from public /products",
+          s == 200 and all(p.get("id") != _r24_pid for p in _r24_pub4), f"products={len(_r24_pub4) if s == 200 else _r24_pub4}")
+    s, _r24_pub4v = call("GET", f"/products?vendorId={_r24_vid}")
+    check("R24 Y5 deleted vendor's product gone from /products?vendorId=",
+          s == 200 and all(p.get("id") != _r24_pid for p in _r24_pub4v), _r24_pub4v)
+    s, _r24_one2 = call("GET", f"/products/{_r24_pid}")
+    check("R24 Y5 deleted vendor's product is 404 by id", s == 404, _r24_one2)
+    s, _r24_cmp2 = call("GET", f"/products/compare?nameAr={_r24_pname}")
+    check("R24 Y5 deleted vendor's product gone from /products/compare",
+          s == 200 and all(r.get("productId") != _r24_pid for r in _r24_cmp2), _r24_cmp2)
+    s, _r24_vp2 = call("GET", f"/vendors/{_r24_vid}/products")
+    check("R24 Y5 deleted vendor's products list is empty", s == 200 and _r24_vp2 == [], _r24_vp2)
+# Pharmacy vendor variant: /drugs search + browse.
+s, _r24_vd = call("POST", "/vendors", customer, {"nameAr": f"صيدلية اختبار جولة 24 {_r24_tag}", "categoryId": pharm["categoryId"], "city": "ديرب نجم", "area": "وسط البلد"})
+_r24_vdid = _r24_vd.get("id") if s in (200, 201) else None
+check("R24 Y5 test pharmacy created (pending)", _r24_vdid is not None, _r24_vd)
+_r24_dpid = None
+if _r24_vdid:
+    s, _r24_dp = call("POST", f"/vendors/{_r24_vdid}/products", customer, {"nameAr": f"دواء اختبار جولة 24 {_r24_tag}", "categoryId": pharm["categoryId"], "price": 30, "stock": 5})
+    _r24_dpid = _r24_dp.get("id") if s in (200, 201) else None
+    check("R24 Y5 test drug product created under the pending pharmacy", _r24_dpid is not None, _r24_dp)
+if _r24_dpid:
+    s, _r24_ap2 = call("PATCH", f"/vendors/{_r24_vdid}/status", admin, {"status": "approved"})
+    check("R24 Y5 test pharmacy approved", s == 200 and _r24_ap2.get("status") == "approved", _r24_ap2)
+    _r24_dname = f"دواء اختبار جولة 24 {_r24_tag}"
+    s, _r24_dr = call("GET", f"/drugs?q={_r24_dname}")
+    check("R24 Y5 approved drug appears in /drugs search",
+          s == 200 and any(r.get("id") == _r24_dpid for r in _r24_dr), _r24_dr)
+    s, _r24_ddel = call("DELETE", f"/vendors/{_r24_vdid}", admin)
+    check("R24 Y5 test pharmacy deleted", s == 200 and _r24_ddel.get("deleted") is True, _r24_ddel)
+    s, _r24_dr2 = call("GET", f"/drugs?q={_r24_dname}")
+    check("R24 Y5 deleted pharmacy's drug gone from /drugs search",
+          s == 200 and all(r.get("id") != _r24_dpid for r in _r24_dr2), _r24_dr2)
+    s, _r24_dr3 = call("GET", "/drugs")
+    check("R24 Y5 deleted pharmacy's drug gone from /drugs browse",
+          s == 200 and all(r.get("id") != _r24_dpid for r in _r24_dr3), f"drugs={len(_r24_dr3) if s == 200 else _r24_dr3}")
+# ================= END FIX ROUND 24 — Y1 + Y5 =================
 _r15_s_phone, _r15_s_temp, _r15_s_uid = _r15_mk_employee("دعم", "موظف دعم فني")
 _r15_rs_id = _r15_rs["id"]
 s, _r15_asg3 = call("POST", f"/admin/users/{_r15_s_uid}/assign-role", admin, {"customRoleId": _r15_rs_id})
