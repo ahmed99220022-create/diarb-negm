@@ -872,6 +872,12 @@ check("R11 product on scratch vendor", s in (200, 201) and dvp.get("id"), dvp)
 s, dord = call("POST", "/orders", customer, {"vendorId": dv_id, "items": [{"productId": dvp["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery"})
 check("R11 order on scratch vendor", s in (200, 201) and dord.get("id"), dord)
 expect403("R11 customer cannot delete a vendor", "DELETE", f"/vendors/{dv_id}", mail_token)
+# R26 W3: the live-order guard blocks a vendor delete while the scratch
+# order above is live — cancel it first (a COD order by another customer).
+# The cascade assertions below still hold: the cancelled order and the
+# product go with the business.
+s, _dord_cx = call("POST", f"/orders/{dord['id']}/cancel", customer, {"reason": "تنظيف R11 — إلغاء قبل الحذف"})
+check("R11 scratch order cancelled first (live-order guard)", s in (200, 201) and _dord_cx.get("status") == "cancelled", _dord_cx)
 s, b = call("DELETE", f"/vendors/{dv_id}", admin)
 check("R11 owner hard-deletes vendor", s == 200 and b.get("deleted") is True, b)
 s, b = call("GET", f"/vendors/{dv_id}")
@@ -2507,6 +2513,11 @@ if _r9dv_id:
     s, _dvp = call("POST", f"/vendors/{_r9dv_id}/products", admin, {"nameAr": "منتج حذف R9", "categoryId": cats[1]["id"], "price": 30, "stock": 5})
     if s in (200, 201) and _dvp.get("id"):
         s, _dord = call("POST", "/orders", customer, {"vendorId": _r9dv_id, "items": [{"productId": _dvp["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery"})
+# R26 W3: the live-order guard blocks the vendor delete while the scratch
+# COD order above is live — cancel it first; the timed DELETE below still
+# measures the delete itself, not the cancel.
+if "_dord" in locals() and isinstance(_dord, dict) and _dord.get("id"):
+    call("POST", f"/orders/{_dord['id']}/cancel", customer, {"reason": "تنظيف R9 D1"})
 _s, _b, _el = _timed("DELETE", f"/vendors/{_r9dv_id}", admin) if _r9dv_id else (0, {}, 0)
 check("R9 D1 DELETE /vendors/:id is fast (<1s server-side)",
       _s == 200 and _b.get("deleted") is True and _el < 1.0, f"{_el*1000:.0f}ms {_b}")
@@ -2942,14 +2953,19 @@ s, _r14b_o7 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items"
 check("R14-B2 refused-order balance spent on the next order (cleanup)",
       s in (200, 201) and float(_r14b_o7.get("walletCreditApplied") or 0) == 120 and _r14b_bal(_r14b_wallet(), rest["id"]) == 0, _r14b_o7)
 
-# --- unpaid order cancel -> nothing refundable, no request ---
+# --- unpaid order cancel -> nothing refundable, but (R26 W1) a VISIBLE
+# rejected zero-amount request row: the old "no request" contract is
+# superseded — the UI cancel path must leave the outcome visible in
+# GET /refunds/mine and the owner's Refunds list, exactly like
+# POST /refunds on unpaid (R25 Z2). ---
 s, _r14b_o8 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
 _r14b_o8id = _r14b_o8.get("id") if s in (200, 201) else None
 s, _r14b_cx8 = call("POST", f"/orders/{_r14b_o8id}/cancel", customer, {"reason": "لم أدفع بعد"})
-check("R14-B2 unpaid order cancel -> amount 0, rule not_paid, no request",
+check("R26 W1 (ex-R14-B2) unpaid order cancel -> amount 0, rule not_paid, rejected zero-amount request row",
       s in (200, 201) and float((_r14b_cx8.get("refund") or {}).get("amount") or 0) == 0
       and (_r14b_cx8.get("refund") or {}).get("rule") == "not_paid"
-      and (_r14b_cx8.get("refund") or {}).get("refundRequestId") is None, _r14b_cx8)
+      and (_r14b_cx8.get("refund") or {}).get("refundRequestId") is not None
+      and ((_r14b_cx8.get("refund") or {}).get("request") or {}).get("status") == "rejected", _r14b_cx8)
 
 # --- cancelling an UNPAID order reverses its wallet spend (credit returns) ---
 s, _r14b_o10 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
@@ -6328,9 +6344,10 @@ check("R20 Y1 COD order created (status new, pending_cod)",
       _r20_o.get("status") == "new" and _r20_o.get("paymentStatus") == "pending_cod", _r20_o)
 s, _r20_cx = call("POST", f"/orders/{_r20_o['id']}/cancel", _r20_cust, {"reason": "غيرت رأيي"})
 _r20_rf = _r20_cx.get("refund") or {}
-check("R20 Y1 customer cancels a COD order -> cancelled, no refund request (not_paid)",
+check("R26 W1 (ex-R20 Y1) customer cancels a COD order -> cancelled, rejected zero-amount request (not_paid)",
       s in (200, 201) and _r20_cx.get("status") == "cancelled" and _r20_cx.get("cancelReason") == "غيرت رأيي"
-      and float(_r20_rf.get("amount") or 0) == 0 and _r20_rf.get("rule") == "not_paid" and _r20_rf.get("refundRequestId") is None, _r20_cx)
+      and float(_r20_rf.get("amount") or 0) == 0 and _r20_rf.get("rule") == "not_paid" and _r20_rf.get("refundRequestId") is not None
+      and (_r20_rf.get("request") or {}).get("status") == "rejected", _r20_cx)
 
 # Y1-a2: the exact live blocker — a merchant WITH a live COD order cannot be
 # deleted (409); once the COD order is cancelled the delete succeeds.
@@ -6817,6 +6834,391 @@ check("R25 Z4-B wallet entry amount unchanged after the vendor is hard-deleted",
 s, _r25b_cudel = call("DELETE", f"/admin/users/{_r25b_muid}", admin)
 check("R25 Z4-B merchant user deleted in cleanup (200)",
       s == 200 and _r25b_cudel.get("deleted") is True, (_r25b_cudel, s))
+
+# ================= FIX ROUND 26 — W1 (unpaid cancel leaves a visible rejected zero-amount refund) + W2 (RefundRequest vendorName snapshot) + W3 (live-order guard on DELETE /vendors/:id) + W7 (role-accountant badge diagnosis) =================
+# W1: the UI cancel dialog calls POST /orders/:id/cancel (doCancelOrder),
+# not POST /refunds — before this round an unpaid cancel left NO refund
+# row anywhere (response only carried a computed {amount 0, rule
+# 'not_paid', request: null}). Now doCancelOrder (and the booking twin
+# cancelBooking) also create the rejected zero-amount request via the
+# deduping createRefundRequest; the order/booking still ends up
+# 'cancelled'. POST /refunds on unpaid is unchanged (R25 Z2: 201 +
+# order stays active).
+# W2: RefundRequest now snapshots vendorName at creation (presentRefund
+# reads the snapshot first). DELETE /vendors/:id keeps the request rows
+# (unlike DELETE /admin/users/:id, which deletes them per the R17
+# contract) — so the surviving surface after a business hard-delete is
+# GET /refunds, asserted here. After a user delete the surviving surface
+# is the wallet ledger (R25 Z4), asserted here with the name EQUAL to
+# the business name (R25 only asserted it truthy).
+# W3: DELETE /vendors/:id had no live-order guard — it cascade-deleted
+# a live unpaid order. The guard (same rule as deleteUser) is now
+# first inside its transaction.
+# W7: diagnosis probe only — the backend is NOT stale: a plain user can
+# legitimately hold customRoleId=role-accountant with no Employee row
+# (the R19 accountant pattern), the directory data shows it, and the
+# Roles card counts employees only (frontend). Nothing is changed on
+# the seed customer 01000000003 here (psql read only).
+
+def _r26_merchant(tag):
+    """Minimal approved merchant: returns (token, uid, vendor_id, product_id, name)."""
+    mtok, muid, _ = _mk_email_user(f"r26{tag}", f"تاجر اختبار R26 {tag}")
+    _vname = f"نشاط اختبار R26 {tag}"
+    s, _v = call("POST", "/vendors", mtok, {"nameAr": _vname, "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد"})
+    assert s in (200, 201) and _v.get("id"), f"R26 {tag} vendor create -> {s} {_v}"
+    _vid = _v["id"]
+    s, _ap = call("PATCH", f"/vendors/{_vid}/status", admin, {"status": "approved"})
+    assert s == 200 and _ap.get("status") == "approved", f"R26 {tag} vendor approve -> {s} {_ap}"
+    s, _pd = call("PATCH", f"/vendors/{_vid}/payment-details", mtok,
+                  {"paymentDetails": {"wallets": {"vodafone": "01012345678"}}})
+    assert s in (200, 201), f"R26 {tag} payment-details -> {s} {_pd}"
+    s, _p = call("POST", f"/vendors/{_vid}/products", mtok, {"nameAr": f"منتج اختبار R26 {tag}", "categoryId": rest["categoryId"], "price": 60, "stock": 10})
+    assert s in (200, 201) and _p.get("id"), f"R26 {tag} product create -> {s} {_p}"
+    return mtok, muid, _vid, _p["id"], _vname
+
+def _r26_unpaid_order(vid, pid, tok=None):
+    s, _o = call("POST", "/orders", tok or customer, {"vendorId": vid, "items": [{"productId": pid, "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+    assert s in (200, 201) and _o.get("id"), f"R26 unpaid order -> {s} {_o}"
+    return _o
+
+def _r26_refunds_mine():
+    s, _m = call("GET", "/refunds/mine", customer)
+    assert s == 200, f"R26 /refunds/mine -> {s} {_m}"
+    return _m if isinstance(_m, list) else []
+
+def _r26_refunds_admin():
+    s, _a = call("GET", "/refunds", admin)
+    assert s == 200, f"R26 /refunds (admin) -> {s} {_a}"
+    return _a if isinstance(_a, list) else []
+
+# --- W1: unpaid ORDER cancel leaves a visible rejected zero-amount request ---
+s, _w1_o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+_w1_oid = _w1_o.get("id") if s in (200, 201) else None
+check("R26 W1 unpaid order created (awaiting_payment_confirmation)",
+      s in (200, 201) and _w1_oid is not None and _w1_o.get("status") == "awaiting_payment_confirmation", _w1_o)
+if _w1_oid:
+    s, _w1_cx = call("POST", f"/orders/{_w1_oid}/cancel", customer, {"reason": "اختبار R26 W1"})
+    _w1_rf = (_w1_cx.get("refund") or {})
+    _w1_req = _w1_rf.get("request") or {}
+    check("R26 W1 unpaid order cancel returns a rejected zero-amount request row (not null)",
+          s in (200, 201) and _w1_cx.get("status") == "cancelled"
+          and float(_w1_rf.get("amount") or 0) == 0 and _w1_rf.get("rule") == "not_paid"
+          and str(_w1_rf.get("requestNumber") or "").startswith("RF-")
+          and _w1_req.get("status") == "rejected" and float(_w1_req.get("amount") or 0) == 0, (_w1_cx, s))
+    _w1_rid = _w1_rf.get("refundRequestId")
+    s, _w1_mine = call("GET", "/refunds/mine", customer)
+    _w1_row = next((r for r in (_w1_mine if isinstance(_w1_mine, list) else []) if r.get("id") == _w1_rid), None)
+    check("R26 W1 rejected zero-amount request is visible via /refunds/mine",
+          s == 200 and _w1_row is not None and _w1_row.get("status") == "rejected"
+          and _w1_row.get("rule") == "not_paid" and float(_w1_row.get("amount") or 0) == 0, _w1_row)
+    s, _w1_all = call("GET", "/refunds", admin)
+    _w1_arow = next((r for r in (_w1_all if isinstance(_w1_all, list) else []) if r.get("id") == _w1_rid), None)
+    check("R26 W1 rejected zero-amount request is visible in the owner's Refunds list",
+          s == 200 and _w1_arow is not None and _w1_arow.get("status") == "rejected", _w1_arow)
+    s, _w1_cx2 = call("POST", f"/orders/{_w1_oid}/cancel", customer, {"reason": "تكرار"})
+    check("R26 W1 re-cancelling an already-cancelled order is a 400 (no second row)",
+          s == 400, (_w1_cx2, s))
+    _w1_rows = [r for r in _r26_refunds_mine() if r.get("orderId") == _w1_oid]
+    check("R26 W1 exactly ONE refund row exists for the cancelled unpaid order",
+          len(_w1_rows) == 1, _w1_rows)
+
+# --- W1: POST /refunds on unpaid still 201 + order stays; then cancel dedups ---
+_w1b_o = _r26_unpaid_order(rest["id"], p1["id"])
+_w1b_oid = _w1b_o["id"]
+s, _w1b_rf = call("POST", "/refunds", customer, {"orderId": _w1b_oid})
+check("R26 W1 POST /refunds on unpaid still 201 rejected zero-amount (R25 Z2 unchanged)",
+      s in (200, 201) and str(_w1b_rf.get("requestNumber") or "").startswith("RF-")
+      and _w1b_rf.get("status") == "rejected" and float(_w1b_rf.get("amount") or 0) == 0
+      and _w1b_rf.get("rule") == "not_paid", (_w1b_rf, s))
+s, _w1b_og = call("GET", f"/orders/{_w1b_oid}", customer)
+check("R26 W1 order stays active after POST /refunds on unpaid",
+      s == 200 and _w1b_og.get("status") == "awaiting_payment_confirmation", _w1b_og)
+s, _w1b_rf2 = call("POST", "/refunds", customer, {"orderId": _w1b_oid})
+check("R26 W1 repeat POST /refunds on unpaid is idempotent (same request)",
+      s in (200, 201) and _w1b_rf2.get("id") == _w1b_rf.get("id"), (_w1b_rf2, s))
+s, _w1b_cx = call("POST", f"/orders/{_w1b_oid}/cancel", customer, {"reason": "اختبار R26 W1"})
+_w1b_cxrf = (_w1b_cx.get("refund") or {})
+check("R26 W1 cancel after POST /refunds reuses the same rejected request (dedup, no second row)",
+      s in (200, 201) and _w1b_cx.get("status") == "cancelled"
+      and _w1b_cxrf.get("refundRequestId") == _w1b_rf.get("id"), (_w1b_cx, s))
+_w1b_rows = [r for r in _r26_refunds_mine() if r.get("orderId") == _w1b_oid]
+check("R26 W1 exactly ONE refund row exists after refund-then-cancel on the unpaid order",
+      len(_w1b_rows) == 1 and _w1b_rows[0].get("id") == _w1b_rf.get("id"), _w1b_rows)
+
+# --- W1: paid cancel still creates exactly ONE pending request ---
+_w1c_mtok, _w1c_muid, _w1c_vid, _w1c_pid, _w1c_name = _r26_merchant("w1c")
+_w1c_o = _r26_unpaid_order(_w1c_vid, _w1c_pid)
+s, _w1c_pay = pay_order(_w1c_o, _w1c_mtok, customer)
+check("R26 W1 paid-cancel fixture: order paid",
+      s in (200, 201) and _w1c_pay.get("paymentStatus") == "paid", (_w1c_pay, s))
+s, _w1c_cx = call("POST", f"/orders/{_w1c_o['id']}/cancel", customer, {"reason": "اختبار R26 W1"})
+_w1c_rf = (_w1c_cx.get("refund") or {})
+_w1c_req = _w1c_rf.get("request") or {}
+check("R26 W1 paid cancel creates ONE pending request (amount 60)",
+      s in (200, 201) and _w1c_cx.get("status") == "cancelled"
+      and _w1c_req.get("status") == "pending" and float(_w1c_req.get("amount") or 0) == 60, (_w1c_cx, s))
+_w1c_rows = [r for r in _r26_refunds_mine() if r.get("orderId") == _w1c_o["id"]]
+check("R26 W1 exactly ONE refund row exists for the cancelled paid order",
+      len(_w1c_rows) == 1, _w1c_rows)
+# Cleanup: approve the pending request (so the vendor delete is not
+# blocked by an unsettled refund), then remove the fixture vendor + user.
+s, _w1c_apr = call("POST", f"/refunds/{_w1c_rf.get('refundRequestId')}/approve", admin)
+check("R26 W1 paid-cancel fixture: refund approved in cleanup",
+      s in (200, 201) and _w1c_apr.get("status") == "approved", (_w1c_apr, s))
+s, _w1c_del = call("DELETE", f"/vendors/{_w1c_vid}", admin)
+check("R26 W1 paid-cancel fixture: vendor deleted in cleanup",
+      s == 200 and _w1c_del.get("deleted") is True, (_w1c_del, s))
+s, _w1c_udel = call("DELETE", f"/admin/users/{_w1c_muid}", admin)
+check("R26 W1 paid-cancel fixture: merchant user deleted in cleanup",
+      s == 200 and _w1c_udel.get("deleted") is True, (_w1c_udel, s))
+
+# --- W1 twin: unpaid BOOKING cancel leaves a visible rejected zero-amount request ---
+_w1bk_date = (_cairo_today() + datetime.timedelta(days=_OFF + 5)).isoformat()
+s, _w1bk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _w1bk_date, "startTime": "10:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_w1bk_id = _w1bk.get("id") if s in (200, 201) else None
+check("R26 W1 unpaid booking created (awaiting_payment_confirmation)",
+      s in (200, 201) and _w1bk_id is not None and _w1bk.get("status") == "awaiting_payment_confirmation", _w1bk)
+if _w1bk_id:
+    s, _w1bk_cx = call("POST", f"/bookings/{_w1bk_id}/cancel", customer)
+    _w1bk_rf = (_w1bk_cx.get("refund") or {})
+    _w1bk_req = _w1bk_rf.get("request") or {}
+    check("R26 W1 unpaid booking cancel returns a rejected zero-amount request row",
+          s in (200, 201) and _w1bk_cx.get("status") == "cancelled"
+          and float(_w1bk_rf.get("amount") or 0) == 0 and _w1bk_rf.get("rule") == "not_paid"
+          and str(_w1bk_rf.get("requestNumber") or "").startswith("RF-")
+          and _w1bk_req.get("status") == "rejected", (_w1bk_cx, s))
+    _w1bk_rows = [r for r in _r26_refunds_mine() if r.get("bookingId") == _w1bk_id]
+    check("R26 W1 rejected request for the unpaid booking is visible via /refunds/mine",
+          len(_w1bk_rows) == 1 and _w1bk_rows[0].get("status") == "rejected", _w1bk_rows)
+    # Refund-then-cancel dedup on the booking twin (fresh slot).
+    _w1bk2_date = (_cairo_today() + datetime.timedelta(days=_OFF + 6)).isoformat()
+    s, _w1bk2 = call("POST", "/bookings", customer, {
+        "resourceId": field_res["id"], "date": _w1bk2_date, "startTime": "10:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    _w1bk2_id = _w1bk2.get("id") if s in (200, 201) else None
+    check("R26 W1 second unpaid booking created for refund-then-cancel",
+          s in (200, 201) and _w1bk2_id is not None, _w1bk2)
+    if _w1bk2_id:
+        s, _w1bk2_rf = call("POST", "/refunds", customer, {"bookingId": _w1bk2_id})
+        check("R26 W1 POST /refunds on unpaid booking still 201 rejected (R25 Z2 twin unchanged)",
+              s in (200, 201) and _w1bk2_rf.get("status") == "rejected"
+              and _w1bk2_rf.get("rule") == "not_paid", (_w1bk2_rf, s))
+        s, _w1bk2_cx = call("POST", f"/bookings/{_w1bk2_id}/cancel", customer)
+        _w1bk2_cxrf = (_w1bk2_cx.get("refund") or {})
+        check("R26 W1 booking cancel after POST /refunds reuses the same rejected request",
+              s in (200, 201) and _w1bk2_cx.get("status") == "cancelled"
+              and _w1bk2_cxrf.get("refundRequestId") == _w1bk2_rf.get("id"), (_w1bk2_cx, s))
+        _w1bk2_rows = [r for r in _r26_refunds_mine() if r.get("bookingId") == _w1bk2_id]
+        check("R26 W1 exactly ONE refund row exists after refund-then-cancel on the unpaid booking",
+              len(_w1bk2_rows) == 1, _w1bk2_rows)
+
+# --- W2 path B: refund approved -> business hard-deleted -> GET /refunds keeps vendor name ---
+_w2b_mtok, _w2b_muid, _w2b_vid, _w2b_req, _w2b_rn = _r25_merchant_with_credit("r26w2b")
+_w2b_name = "نشاط اختبار R25 r26w2b"
+check("R26 W2-B fixture ready (approved refund, wallet credited)",
+      str(_w2b_rn or "").startswith("RF-"), _w2b_rn)
+# (product id for the fixture vendor: re-read it from the vendor's products)
+s, _w2b_prods = call("GET", f"/vendors/{_w2b_vid}/products", _w2b_mtok)
+_w2b_pid = _w2b_prods[0]["id"] if s == 200 and _w2b_prods else None
+check("R26 W2-B fixture product resolvable", _w2b_pid is not None, _w2b_prods)
+if _w2b_pid:
+    _w2b_uo = _r26_unpaid_order(_w2b_vid, _w2b_pid)
+    s, _w2b_ucx = call("POST", f"/orders/{_w2b_uo['id']}/cancel", customer, {"reason": "اختبار R26 W2"})
+    _w2b_urf = (_w2b_ucx.get("refund") or {})
+    check("R26 W2-B unpaid order cancelled first (W1 rejected row on the same vendor)",
+          s in (200, 201) and _w2b_urf.get("refundRequestId"), (_w2b_ucx, s))
+    _w2b_urid = _w2b_urf.get("refundRequestId")
+else:
+    _w2b_urid = None
+s, _w2b_del = call("DELETE", f"/vendors/{_w2b_vid}", admin)
+check("R26 W2-B vendor hard-deleted (200)",
+      s == 200 and _w2b_del.get("deleted") is True, (_w2b_del, s))
+_w2b_mine = _r26_refunds_mine()
+_w2b_row = next((r for r in _w2b_mine if r.get("id") == _w2b_req), None)
+check("R26 W2-B GET /refunds/mine still shows the approved request with the vendor NAME after the business is deleted",
+      _w2b_row is not None and _w2b_row.get("vendorName") == _w2b_name
+      and _w2b_row.get("requestNumber") == _w2b_rn and float(_w2b_row.get("amount") or 0) == 60, _w2b_row)
+_w2b_admin_rows = _r26_refunds_admin()
+_w2b_arow = next((r for r in _w2b_admin_rows if r.get("id") == _w2b_req), None)
+check("R26 W2-B owner's Refunds list still shows the vendor NAME after the business is deleted",
+      _w2b_arow is not None and _w2b_arow.get("vendorName") == _w2b_name
+      and _w2b_arow.get("requestNumber") == _w2b_rn, _w2b_arow)
+if _w2b_urid:
+    _w2b_urow = next((r for r in _w2b_mine if r.get("id") == _w2b_urid), None)
+    check("R26 W2-B the zero-amount rejected row also keeps the vendor NAME after the business is deleted",
+          _w2b_urow is not None and _w2b_urow.get("vendorName") == _w2b_name
+          and _w2b_urow.get("status") == "rejected", _w2b_urow)
+s, _w2b_udel = call("DELETE", f"/admin/users/{_w2b_muid}", admin)
+check("R26 W2-B merchant user deleted in cleanup",
+      s == 200 and _w2b_udel.get("deleted") is True, (_w2b_udel, s))
+
+# --- W2 path A: refund approved -> merchant USER deleted -> wallet keeps name + number ---
+_w2a_mtok, _w2a_muid, _w2a_vid, _w2a_req, _w2a_rn = _r25_merchant_with_credit("r26w2a")
+_w2a_name = "نشاط اختبار R25 r26w2a"
+_w2a_ent_pre, _w2a_wpre = _r25_wallet_entry(_w2a_req)
+check("R26 W2-A fixture ready (wallet entry carries the vendor name before delete)",
+      _w2a_ent_pre is not None and _w2a_ent_pre.get("vendorName") == _w2a_name
+      and _w2a_ent_pre.get("requestNumber") == _w2a_rn, _w2a_ent_pre)
+s, _w2a_del = call("DELETE", f"/admin/users/{_w2a_muid}", admin)
+check("R26 W2-A merchant user deleted (200)",
+      s == 200 and _w2a_del.get("deleted") is True, (_w2a_del, s))
+_w2a_ent, _w2a_wpost = _r25_wallet_entry(_w2a_req)
+check("R26 W2-A wallet entry keeps the vendor NAME (equal to the business name) after the merchant user is deleted",
+      _w2a_ent is not None and _w2a_ent.get("vendorName") == _w2a_name
+      and _w2a_ent.get("requestNumber") == _w2a_rn and float(_w2a_ent.get("amount") or 0) == 60, _w2a_ent)
+# The request ROW itself is gone by the R17 contract (user-delete
+# cascade) — the wallet is the surviving surface on this path, not
+# GET /refunds. Asserting the absence pins that contract.
+_w2a_mine = _r26_refunds_mine()
+check("R26 W2-A refund request row is gone with the user delete (R17 contract kept)",
+      all(r.get("id") != _w2a_req for r in _w2a_mine), _w2a_mine)
+
+# --- W3: live-order guard on DELETE /vendors/:id ---
+_w3a_mtok, _w3a_muid, _w3a_vid, _w3a_pid, _w3a_name = _r26_merchant("w3a")
+_w3a_o = _r26_unpaid_order(_w3a_vid, _w3a_pid)
+s, _w3a_del = call("DELETE", f"/vendors/{_w3a_vid}", admin)
+check("R26 W3 business delete with a live order from another customer is 409",
+      s == 409 and "live order" in json.dumps(_w3a_del), (_w3a_del, s))
+s, _w3a_vget = call("GET", f"/vendors/{_w3a_vid}", admin)
+check("R26 W3 business is intact after the refused delete",
+      s == 200 and _w3a_vget.get("id") == _w3a_vid, (_w3a_vget, s))
+s, _w3a_oget = call("GET", f"/orders/{_w3a_o['id']}", customer)
+check("R26 W3 the live order is intact after the refused delete",
+      s == 200 and _w3a_oget.get("status") == "awaiting_payment_confirmation", _w3a_oget)
+s, _w3a_cx = call("POST", f"/orders/{_w3a_o['id']}/cancel", customer, {"reason": "اختبار R26 W3"})
+check("R26 W3 the live order cancels cleanly",
+      s in (200, 201) and _w3a_cx.get("status") == "cancelled", (_w3a_cx, s))
+s, _w3a_del2 = call("DELETE", f"/vendors/{_w3a_vid}", admin)
+check("R26 W3 business delete succeeds after the order is cancelled",
+      s == 200 and _w3a_del2.get("deleted") is True, (_w3a_del2, s))
+s, _w3a_vget2 = call("GET", f"/vendors/{_w3a_vid}", admin)
+check("R26 W3 business is gone after the allowed delete",
+      s == 404, (_w3a_vget2, s))
+s, _w3a_udel = call("DELETE", f"/admin/users/{_w3a_muid}", admin)
+check("R26 W3-A merchant user deleted in cleanup",
+      s == 200 and _w3a_udel.get("deleted") is True, (_w3a_udel, s))
+
+# --- W3: unsettled-refund variant blocks too; approval unblocks ---
+_w3b_mtok, _w3b_muid, _w3b_vid, _w3b_pid, _w3b_name = _r26_merchant("w3b")
+_w3b_o = _r26_unpaid_order(_w3b_vid, _w3b_pid)
+s, _w3b_pay = pay_order(_w3b_o, _w3b_mtok, customer)
+check("R26 W3-B fixture: order paid",
+      s in (200, 201) and _w3b_pay.get("paymentStatus") == "paid", (_w3b_pay, s))
+s, _w3b_cx = call("POST", f"/orders/{_w3b_o['id']}/cancel", customer, {"reason": "اختبار R26 W3"})
+_w3b_req = ((_w3b_cx.get("refund") or {}).get("refundRequestId"))
+check("R26 W3-B fixture: paid cancel created a pending refund request",
+      s in (200, 201) and _w3b_req, (_w3b_cx, s))
+s, _w3b_del = call("DELETE", f"/vendors/{_w3b_vid}", admin)
+check("R26 W3 business delete with an unsettled refund from another customer is 409",
+      s == 409 and "unsettled refund" in json.dumps(_w3b_del), (_w3b_del, s))
+s, _w3b_vget = call("GET", f"/vendors/{_w3b_vid}", admin)
+check("R26 W3-B business is intact after the refused delete",
+      s == 200 and _w3b_vget.get("id") == _w3b_vid, (_w3b_vget, s))
+s, _w3b_apr = call("POST", f"/refunds/{_w3b_req}/approve", admin)
+check("R26 W3-B fixture: refund approved (approved is NOT unsettled, R19)",
+      s in (200, 201) and _w3b_apr.get("status") == "approved", (_w3b_apr, s))
+s, _w3b_del2 = call("DELETE", f"/vendors/{_w3b_vid}", admin)
+check("R26 W3 business delete succeeds once the refund is approved",
+      s == 200 and _w3b_del2.get("deleted") is True, (_w3b_del2, s))
+s, _w3b_udel = call("DELETE", f"/admin/users/{_w3b_muid}", admin)
+check("R26 W3-B merchant user deleted in cleanup",
+      s == 200 and _w3b_udel.get("deleted") is True, (_w3b_udel, s))
+
+# --- W3: the owner's OWN orders never block ---
+_w3c_mtok, _w3c_muid, _w3c_vid, _w3c_pid, _w3c_name = _r26_merchant("w3c")
+_w3c_o = _r26_unpaid_order(_w3c_vid, _w3c_pid, tok=_w3c_mtok)
+check("R26 W3-C fixture: the merchant placed an order on his own business",
+      _w3c_o.get("userId") == _w3c_muid and _w3c_o.get("status") == "awaiting_payment_confirmation", _w3c_o)
+s, _w3c_del = call("DELETE", f"/vendors/{_w3c_vid}", admin)
+check("R26 W3 business delete with only the owner's own live order succeeds (own orders never block)",
+      s == 200 and _w3c_del.get("deleted") is True, (_w3c_del, s))
+s, _w3c_udel = call("DELETE", f"/admin/users/{_w3c_muid}", admin)
+check("R26 W3-C merchant user deleted in cleanup",
+      s == 200 and _w3c_udel.get("deleted") is True, (_w3c_udel, s))
+
+# --- W7: diagnosis probe (backend surfaces are consistent; the divergence is the frontend's employee-only Roles count) ---
+# The seed assigns NO custom role to 01000000003 (read-only psql — the
+# account itself is never touched: no password reset, no delete, no
+# role change on it).
+check("R26 W7 seed customer 01000000003 holds no custom role on a fresh DB",
+      psql("SELECT COUNT(*) FROM users WHERE phone='01000000003' AND \"customRoleId\" IS NOT NULL").strip() == "0")
+_w7_tok, _w7_uid, _w7_mail = _mk_email_user("r26w7", "مستخدم اختبار R26 W7")
+s, _w7_roles = call("GET", "/admin/roles", admin)
+_w7_ra = next((r for r in (_w7_roles if isinstance(_w7_roles, list) else []) if r.get("name") == "role-accountant"), None)
+check("R26 W7 role-accountant exists in GET /admin/roles",
+      s == 200 and _w7_ra is not None, _w7_roles)
+if _w7_ra:
+    s, _w7_asg = call("POST", f"/admin/users/{_w7_uid}/assign-role", admin, {"customRoleId": "role-accountant"})
+    check("R26 W7 a plain user (no employee record) can hold role-accountant via assign-role",
+          s in (200, 201) and _w7_asg.get("customRoleName") == "role-accountant", (_w7_asg, s))
+    s, _w7_users = call("GET", "/admin/users", admin)
+    _w7_row = next((u for u in (_w7_users if isinstance(_w7_users, list) else []) if u.get("id") == _w7_uid), None)
+    check("R26 W7 the directory data (GET /admin/users) shows the custom role on the user",
+          s == 200 and _w7_row is not None and bool(_w7_row.get("customRoleId")), _w7_row)
+    s, _w7_emps = call("GET", "/admin/employees", admin)
+    _w7_emp = next((e for e in (_w7_emps if isinstance(_w7_emps, list) else []) if e.get("userId") == _w7_uid), None)
+    check("R26 W7 the same user has NO employee record (GET /admin/employees)",
+          s == 200 and _w7_emp is None, _w7_emps)
+    check("R26 W7 no employee row in the DB for the role-holding user (psql)",
+          psql(f"SELECT COUNT(*) FROM employees WHERE \"userId\"='{_w7_uid}'").strip() == "0")
+    # Cleanup: revoke the role, then delete the probe user.
+    s, _w7_rev = call("POST", f"/admin/users/{_w7_uid}/assign-role", admin, {"customRoleId": None})
+    check("R26 W7 probe role revoked in cleanup",
+          s in (200, 201) and _w7_rev.get("customRoleId") is None, (_w7_rev, s))
+    s, _w7_del = call("DELETE", f"/admin/users/{_w7_uid}", admin)
+    check("R26 W7 probe user deleted in cleanup",
+          s == 200 and _w7_del.get("deleted") is True, (_w7_del, s))
+
+# --- W7 FIX: deleting an employee record clears the user's custom role ---
+# Live cause (frontend worker's trace, confirmed in code): the directory
+# badge reads the live customRoleId from GET /admin/users, while the
+# Roles section counts employee records only. deleteEmployee removed
+# the record but left users.customRoleId (+ scopeVendorId) set, so
+# «مستخدم» 01000000003 — whose record was deleted in R23 X4 — kept
+# the role-accountant badge with "assigned to nobody" in Roles. The
+# fix clears both columns on record-delete. The probe user below is a
+# fresh scratch account; 01000000003 is never touched.
+_w7f_phone, _w7f_temp, _w7f_uid = _r15_mk_employee("r26w7fix", "محاسب")
+s, _w7f_emps = call("GET", "/admin/employees", admin)
+_w7f_emp = next((e for e in _w7f_emps if e.get("userId") == _w7f_uid), None) if s == 200 else None
+_w7f_emp_id = _w7f_emp.get("id") if _w7f_emp else None
+check("R26 W7-fix employee record created for the probe user",
+      _w7f_emp_id is not None, _w7f_emp)
+if _w7f_emp_id:
+    s, _w7f_asg = call("POST", f"/admin/users/{_w7f_uid}/assign-role", admin,
+                       {"customRoleId": "role-accountant", "scopeVendorId": rest["id"]})
+    check("R26 W7-fix role-accountant (+ scope) assigned to the employee's user",
+          s in (200, 201) and _w7f_asg.get("customRoleName") == "role-accountant"
+          and _w7f_asg.get("scopeVendorId") == rest["id"], (_w7f_asg, s))
+    s, _w7f_users = call("GET", "/admin/users", admin)
+    _w7f_row = next((u for u in (_w7f_users if isinstance(_w7f_users, list) else []) if u.get("id") == _w7f_uid), None)
+    check("R26 W7-fix directory data shows the custom role before the record-delete",
+          s == 200 and _w7f_row is not None and bool(_w7f_row.get("customRoleId"))
+          and _w7f_row.get("scopeVendorId") == rest["id"], _w7f_row)
+    s, _w7f_term = call("PATCH", f"/admin/employees/{_w7f_emp_id}", admin, {"accountStatus": "terminated"})
+    check("R26 W7-fix employee terminated via PATCH",
+          s == 200 and _w7f_term.get("accountStatus") == "terminated", _w7f_term)
+    s, _w7f_del = call("DELETE", f"/admin/employees/{_w7f_emp_id}", admin)
+    check("R26 W7-fix record-delete reports the role as cleared",
+          s == 200 and _w7f_del.get("deleted") is True and _w7f_del.get("roleCleared") is True, (_w7f_del, s))
+    s, _w7f_users2 = call("GET", "/admin/users", admin)
+    _w7f_row2 = next((u for u in (_w7f_users2 if isinstance(_w7f_users2, list) else []) if u.get("id") == _w7f_uid), None)
+    check("R26 W7-fix directory data no longer shows any custom role after the record-delete",
+          s == 200 and _w7f_row2 is not None and _w7f_row2.get("customRoleId") is None
+          and _w7f_row2.get("scopeVendorId") is None, _w7f_row2)
+    s, _w7f_emps2 = call("GET", "/admin/employees", admin)
+    check("R26 W7-fix employee record is gone from the list",
+          s == 200 and all(e.get("id") != _w7f_emp_id for e in _w7f_emps2), _w7f_emps2)
+    check("R26 W7-fix the user account itself survives the record-delete (same phone, still listed)",
+          _w7f_row2 is not None and _w7f_row2.get("phone") == _w7f_phone, _w7f_row2)
+    # Cleanup: remove the probe account (no live orders, no record left).
+    s, _w7f_udel = call("DELETE", f"/admin/users/{_w7f_uid}", admin)
+    check("R26 W7-fix probe user deleted in cleanup",
+          s == 200 and _w7f_udel.get("deleted") is True, (_w7f_udel, s))
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

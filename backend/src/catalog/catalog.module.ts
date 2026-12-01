@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In } from 'typeorm';
+import { Repository, DataSource, In, Not } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, Matches } from 'class-validator';
 import {
   Category, Vendor, Product, User, Notification, AuditLog,
@@ -19,7 +19,7 @@ import {
   paymentDetailForMethod,
   BookableResource, AdCampaign, VendorTeamMember, Order, OrderItem,
   OrderStatusHistory, Booking, Delivery, VendorVerification,
-  VerificationDocument, VendorViolation, PaymentConfirmation,
+  VerificationDocument, VendorViolation, PaymentConfirmation, RefundRequest,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import type { PaymentDetails } from '../entities';
@@ -958,6 +958,41 @@ export class CatalogService {
     const nameAr = v.nameAr;
     const ownerId = v.ownerId;
     await this.ds.transaction(async (tx) => {
+      // Fix round 26 (W3) — live-order guard, the same rule as the
+      // account-delete guard in AdminService.deleteUser (also first
+      // inside its transaction): another customer's LIVE order (any
+      // status except cancelled/delivered) or UNSETTLED refund
+      // (pending / cash_pending_admin — 'approved' is NOT unsettled,
+      // R19: the money is already with the customer) on this business
+      // blocks the delete. The owner's OWN orders/refunds are his
+      // data and never block. Before this fix the business delete had
+      // NO such guard: it succeeded with a live unpaid order and
+      // cascade-deleted it. That also explains the live "409 toast
+      // but the account was deleted anyway": the first account-delete
+      // attempt 409'd while the order was live, and a re-confirm
+      // after the business delete had already removed the order
+      // legitimately passed the guard — the guard transaction itself
+      // is atomic; the hole was this unguarded path. (Verified by
+      // tracing the frontend delete handler + queue auto-open:
+      // w7AskDeleteUser restores the row on a guard 409 and the
+      // queue only re-opens the confirm after a delete succeeds, so
+      // a 409 alone can never delete the account.)
+      const liveOther = await tx.getRepository(Order).count({
+        where: { vendorId: id, userId: Not(ownerId), status: Not(In(['cancelled', 'delivered'])) },
+      });
+      if (liveOther > 0) {
+        throw new ConflictException(
+          `Cannot delete this business «${nameAr}»: it has ${liveOther} live order(s) from other customers — cancel or complete those orders first`,
+        );
+      }
+      const unsettledOther = await tx.getRepository(RefundRequest).count({
+        where: { vendorId: id, userId: Not(ownerId), status: In(['pending', 'cash_pending_admin']) },
+      });
+      if (unsettledOther > 0) {
+        throw new ConflictException(
+          `Cannot delete this business «${nameAr}»: it has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
+        );
+      }
       const resources = await tx.find(BookableResource, { where: { vendorId: id } });
       const resIds = resources.map((r) => r.id);
       if (resIds.length) await tx.delete(Booking, { resourceId: In(resIds) });

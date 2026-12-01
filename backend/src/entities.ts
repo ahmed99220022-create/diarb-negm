@@ -1187,6 +1187,15 @@ export class RefundRequest {
   @Column() requestNumber!: string;
   @Column() userId!: string;
   @Column() vendorId!: string;
+  /** Fix round 26 (W2) — snapshot of the vendor's name at request
+   *  time (same pattern as the round-21 WalletLedgerEntry.vendorName
+   *  snapshot, and the round-25 requestNumber snapshot on the ledger).
+   *  presentRefund used to resolve the name via a live join, so after
+   *  the business was deleted the owner's Refunds section showed
+   *  «النشاط: —» (live RF-MX4VRKMI-6O5N). New rows carry the snapshot;
+   *  pre-existing rows (null) still fall back to the live join — no
+   *  backfill, and the pre-existing live row keeps its blank name. */
+  @Column({ type: 'varchar', nullable: true }) vendorName?: string | null;
   @Column({ type: 'varchar' }) kind!: 'order' | 'booking';
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;

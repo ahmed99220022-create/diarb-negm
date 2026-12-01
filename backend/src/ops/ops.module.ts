@@ -1384,8 +1384,31 @@ export class OpsService {
     if (linked?.role === 'admin') throw new ForbiddenException('The platform owner cannot be deleted');
     const activity = await this.empActivity.delete({ employeeId: id });
     await this.employees.remove(e);
-    await this.log(user.id, 'employee.deleted', 'employee', id, { userId: e.userId, jobTitle: e.jobTitle });
-    return { deleted: true, employeeId: id, userId: e.userId, jobTitle: e.jobTitle, activityDeleted: activity.affected ?? 0 };
+    // Fix round 26 (W7) — the deleted record was the ONLY thing that
+    // made this user "an employee": leaving users.customRoleId set
+    // left the directory badge (which reads the live customRoleId
+    // from GET /admin/users, resolved against the server roles)
+    // showing the role while the Roles section (which counts employee
+    // records only) said "assigned to nobody". Live case: «مستخدم»
+    // 01000000003 lost his employee record in R23 X4 but kept the
+    // dangling role. Clear the role AND its vendor scope — the same
+    // pair assignRole revokes together — so no dangling assignment
+    // survives a record-delete. The user account itself is untouched
+    // (password, base role and all data stay); a role assigned
+    // directly to a plain user with no employee record (the R19
+    // accountant pattern) is unaffected, since there is no record
+    // to delete. The other paths need no change: deleteUser removes
+    // the user row itself, and deleteRole already 409s while any
+    // user holds the role.
+    let roleCleared = false;
+    if (linked && linked.customRoleId) {
+      roleCleared = true;
+      linked.customRoleId = null;
+      linked.scopeVendorId = null;
+      await this.users.save(linked);
+    }
+    await this.log(user.id, 'employee.deleted', 'employee', id, { userId: e.userId, jobTitle: e.jobTitle, roleCleared });
+    return { deleted: true, employeeId: id, userId: e.userId, jobTitle: e.jobTitle, activityDeleted: activity.affected ?? 0, roleCleared };
   }
   /** Owner creates an employee + login account in one call. The temporary
    *  password (`Diarb-Temp-####`) is returned ONCE — the owner shows it to
