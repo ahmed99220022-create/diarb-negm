@@ -1560,10 +1560,25 @@ export class CommerceService {
       orderId: o.id, status: 'cancelled', changedBy: user.id,
       note: opts.vendorRefused ? 'Business refused the order — refund requested' : (reason ?? 'Order cancelled'),
     });
-    // The refund request (paid orders only — an unpaid order has
-    // nothing to refund; the response still reports amount 0 + rule).
+    // The refund request: ALWAYS created on cancel — paid orders get
+    // the pending request for their money; an unpaid order gets the
+    // visible rejected zero-amount outcome (rule 'not_paid') instead
+    // of vanishing. Fix round 26 (W1): the UI cancel dialog calls
+    // this path (not POST /refunds), so before this fix an unpaid
+    // cancel left NO row anywhere — the customer saw nothing in
+    // GET /refunds/mine and the owner saw nothing in Refunds.
+    // createRefundRequest dedups (an existing live OR rejected
+    // request for the same order is returned as-is), so a customer
+    // who POSTed /refunds first (rejected row) and then cancels
+    // gets no second row. Cancel semantics unchanged: the order
+    // still ends up 'cancelled'.
     let refundRequest: RefundRequest | null = null;
     if (o.paymentStatus === 'paid') {
+      refundRequest = (await this.createRefundRequest({
+        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+        comp, reason, actorId: user.id,
+      })).request;
+    } else {
       refundRequest = (await this.createRefundRequest({
         userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
         comp, reason, actorId: user.id,
@@ -2246,7 +2261,12 @@ export class CommerceService {
     return {
       ...r,
       amount: Number(r.amount),
-      vendorName: v?.nameAr ?? null,
+      // Fix round 26 (W2): the name comes from the per-request
+      // snapshot first — a deleted business has no live row to join
+      // against. Pre-round-26 rows (snapshot null) still use the
+      // live join. (The settlement list renders these same rows via
+      // presentRefund, so it is covered too.)
+      vendorName: r.vendorName ?? v?.nameAr ?? null,
       customerName: u?.fullName ?? null,
       orderNumber: o?.orderNumber ?? null,
       bookingNumber: b?.bookingNumber ?? null,
@@ -2282,6 +2302,9 @@ export class CommerceService {
     const request = await this.refunds.save(this.refunds.create({
       requestNumber: orderNumber('RF'),
       userId: input.userId, vendorId: input.vendorId, kind: input.kind,
+      // Fix round 26 (W2): snapshot the vendor name at creation —
+      // presentRefund reads this first (live join is the fallback).
+      vendorName: await this.merchantNameOf(input.vendorId),
       orderId: input.orderId ?? null, bookingId: input.bookingId ?? null,
       amount: round2(input.comp.amount),
       deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
@@ -2728,7 +2751,10 @@ export class CommerceService {
       actorId: admin.id, action: 'refund.approved', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
     }));
-    const _r15mn2 = await this.merchantNameOf(r.vendorId);
+    // Fix round 26 (W2): snapshot-first — the vendor may already be
+    // gone (a path-B hard-delete keeps the request row), so the live
+    // join alone would name no business in the notification.
+    const _r15mn2 = r.vendorName ?? (await this.merchantNameOf(r.vendorId));
     await this.notify(r.userId, 'refund', 'تم اعتماد الاسترداد',
       `اعتُمد استرداد ${Number(r.amount)} جنيه (${r.requestNumber}) من «${_r15mn2 ?? 'النشاط'}» — أُضيف إلى «محفظتي»`, { refundRequestId: r.id, merchantName: _r15mn2, vendorId: r.vendorId });
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
@@ -4149,6 +4175,16 @@ export class CommerceService {
     await this.bookings.save(b);
     let refundRequest: RefundRequest | null = null;
     if (b.paymentStatus === 'paid' && vendorId) {
+      refundRequest = (await this.createRefundRequest({
+        userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
+        comp, actorId: user.id,
+      })).request;
+    } else if (b.paymentStatus !== 'paid' && vendorId) {
+      // Fix round 26 (W1) — booking twin of the order fix above:
+      // cancelling an unpaid booking leaves the same visible
+      // rejected zero-amount request (rule 'not_paid') instead of
+      // no row. Dedup in createRefundRequest prevents a second row
+      // when POST /refunds was called first.
       refundRequest = (await this.createRefundRequest({
         userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
         comp, actorId: user.id,
