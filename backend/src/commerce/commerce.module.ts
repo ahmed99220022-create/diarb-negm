@@ -1058,6 +1058,9 @@ export class CommerceService {
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    // Fix round 23 (X3): a PENDING vendor takes no orders either —
+    // checkout is approved-vendors only, same as public discovery.
+    if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
     /** Fix round 10 follow-up (2026-11-29) — Rx prescription order:
      *  empty items + no paymentMethod yet (pharmacist prices it later).
      *  A normal order (items present) without a paymentMethod is still
@@ -3498,6 +3501,11 @@ export class CommerceService {
     }
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
+    // Fix round 23 (X3): createBooking checked NO vendor status at
+    // all — a pending (or suspended) vendor's resource could be
+    // booked. Checkout is approved-vendors only.
+    if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
     const detail = paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
     if (!detail) throw new BadRequestException('Vendor does not offer this payment method');
 
@@ -3662,6 +3670,9 @@ export class CommerceService {
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    // Fix round 23 (X3): a PENDING vendor takes no service bookings
+    // either — checkout is approved-vendors only.
+    if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
     if (!dto.productId) throw new BadRequestException('productId is required for a service booking');
     const product = await this.products.findOne({ where: { id: dto.productId } });
     if (!product || product.vendorId !== vendor.id) {

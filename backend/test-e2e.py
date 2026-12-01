@@ -6167,6 +6167,71 @@ s, _r21d_all2 = call("GET", "/products")
 check("R21 D1 pending-created product appears in the public listing AFTER approval",
       s == 200 and any(p.get("id") == _r21d_p.get("id") for p in _r21d_all2) and any(p.get("id") == _r21d_p2.get("id") for p in _r21d_all2), len(_r21d_all2))
 
+# --- Round 23, X3 (pending-vendor product server guards) ---
+# The R21 D1 filter closed the server discovery endpoints, but the
+# pending product still leaked via GET /vendors/:id/products (no auth,
+# no status filter) and GET /products/:id, and checkout accepted a
+# pending vendor's order server-side. Fix: owner-or-admin reads
+# unfiltered, everyone else approved-only; GET /products/:id is 404
+# for the public while the vendor is unapproved; checkout rejects
+# status !== 'approved' with 400.
+_r23x3_tok, _r23x3_uid, _ = _mk_email_user("r23x3", "صاحب نشاط R23 X3")
+_r23x3_cust, _r23x3_cuid, _ = _mk_email_user("r23x3c", "عميل R23 X3")
+_r23x3_other, _r23x3_other_uid, _ = _mk_email_user("r23x3o", "عميل آخر R23 X3")
+s, _r23x3_v = call("POST", "/vendors", _r23x3_tok, {"nameAr": "نشاط اختبار R23 X3 — معلق", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345670"})
+assert s in (200, 201) and _r23x3_v.get("status") == "pending", f"r23x3 vendor -> {s} {_r23x3_v}"
+_r23x3_vid = _r23x3_v["id"]
+s, _r23x3_p = call("POST", f"/vendors/{_r23x3_vid}/products", _r23x3_tok, {"nameAr": "منتج R23 X3 معلق", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
+assert s in (200, 201) and _r23x3_p.get("id"), f"r23x3 product -> {s} {_r23x3_p}"
+_r23x3_pid = _r23x3_p["id"]
+# (a) logged-out / other-user vendor product list is empty; the owner
+# still sees his own pending product; public GET /products hides it.
+s, _r23x3_list_guest = call("GET", f"/vendors/{_r23x3_vid}/products")
+check("R23 X3 logged-out GET /vendors/:id/products on a PENDING vendor returns []",
+      s == 200 and _r23x3_list_guest == [], (_r23x3_list_guest, s))
+s, _r23x3_list_other = call("GET", f"/vendors/{_r23x3_vid}/products", _r23x3_other)
+check("R23 X3 another user GET /vendors/:id/products on a PENDING vendor returns []",
+      s == 200 and _r23x3_list_other == [], (_r23x3_list_other, s))
+s, _r23x3_list_owner = call("GET", f"/vendors/{_r23x3_vid}/products", _r23x3_tok)
+check("R23 X3 owner GET /vendors/:id/products still lists his own pending product",
+      s == 200 and any(p.get("id") == _r23x3_pid for p in _r23x3_list_owner), _r23x3_list_owner)
+s, _r23x3_all = call("GET", "/products")
+check("R23 X3 pending product is NOT in public GET /products",
+      s == 200 and not any(p.get("id") == _r23x3_pid for p in _r23x3_all), len(_r23x3_all))
+# (c) GET /products/:id: logged-out and another user -> 404, owner -> 200.
+s, _r23x3_g_guest = call("GET", f"/products/{_r23x3_pid}")
+check("R23 X3 logged-out GET /products/:id on a pending product -> 404",
+      s == 404, (_r23x3_g_guest, s))
+s, _r23x3_g_other = call("GET", f"/products/{_r23x3_pid}", _r23x3_other)
+check("R23 X3 another user GET /products/:id on a pending product -> 404",
+      s == 404, (_r23x3_g_other, s))
+s, _r23x3_g_owner = call("GET", f"/products/{_r23x3_pid}", _r23x3_tok)
+check("R23 X3 owner GET /products/:id on his pending product -> 200",
+      s == 200 and _r23x3_g_owner.get("id") == _r23x3_pid, (_r23x3_g_owner, s))
+# (b) checkout: an order for a pending vendor's product -> 400, and a
+# service booking for the pending vendor -> 400.
+s, _r23x3_ord = call("POST", "/orders", _r23x3_cust, {"vendorId": _r23x3_vid, "items": [{"productId": _r23x3_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+check("R23 X3 POST /orders for a PENDING vendor's product -> 400",
+      s == 400, (_r23x3_ord, s))
+_r23x3_date = (_cairo_today() + datetime.timedelta(days=_OFF + 12)).isoformat()
+s, _r23x3_sb = call("POST", "/bookings/service", _r23x3_cust, {
+    "vendorId": _r23x3_vid, "productId": _r23x3_pid, "date": _r23x3_date,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash"})
+check("R23 X3 POST /bookings/service for a PENDING vendor -> 400",
+      s == 400, (_r23x3_sb, s))
+# After approval the same order succeeds and the product goes public.
+s, _r23x3_appr = call("POST", f"/vendors/{_r23x3_vid}/approve", admin, {"amountMonthly": 0, "commissionPercent": 10})
+assert s in (200, 201), f"r23x3 approve -> {s} {_r23x3_appr}"
+s, _r23x3_ord2 = call("POST", "/orders", _r23x3_cust, {"vendorId": _r23x3_vid, "items": [{"productId": _r23x3_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+check("R23 X3 POST /orders succeeds AFTER approval",
+      s in (200, 201) and _r23x3_ord2.get("id"), (_r23x3_ord2, s))
+s, _r23x3_g_pub = call("GET", f"/products/{_r23x3_pid}")
+check("R23 X3 logged-out GET /products/:id -> 200 AFTER approval",
+      s == 200 and _r23x3_g_pub.get("id") == _r23x3_pid, (_r23x3_g_pub, s))
+s, _r23x3_list_pub = call("GET", f"/vendors/{_r23x3_vid}/products")
+check("R23 X3 logged-out GET /vendors/:id/products lists it AFTER approval",
+      s == 200 and any(p.get("id") == _r23x3_pid for p in _r23x3_list_pub), _r23x3_list_pub)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

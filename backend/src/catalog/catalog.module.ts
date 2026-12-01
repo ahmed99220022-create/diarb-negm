@@ -1028,7 +1028,17 @@ export class CatalogService {
       ...rest, vendorId, sizes: normalizeSizes(sizes),
     }));
   }
-  listVendorProducts(vendorId: string) {
+  /** Fix round 23 (X3): a PENDING vendor's products leaked publicly
+   *  through GET /vendors/:id/products (no auth, no status filter) —
+   *  the shared mirror reads it. Owner-or-admin still reads
+   *  unfiltered (the vendor owner must see his own pending products
+   *  in his panel; R22 W1 relies on this); everyone else gets
+   *  approved-only — the same ownVendor rule as listProducts. */
+  async listVendorProducts(vendorId: string, caller?: AuthedUser) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) return [];
+    const privileged = !!caller && (caller.id === v.ownerId || caller.role === 'admin');
+    if (!privileged && v.status !== 'approved') return [];
     return this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
   }
   /** Public product catalog (optional vendor filter) — the app boots its
@@ -1055,9 +1065,16 @@ export class CatalogService {
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
     return qb.orderBy('p.createdAt', 'DESC').getMany();
   }
-  async getProduct(id: string) {
+  /** Fix round 23 (X3): a pending vendor's product was fetchable by
+   *  id by anyone. A product whose vendor is not approved is a 404
+   *  for the public — unless the caller is the vendor's owner or an
+   *  admin. (404, not 403, so the product's existence stays hidden.) */
+  async getProduct(id: string, caller?: AuthedUser) {
     const p = await this.products.findOne({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
+    const v = await this.vendors.findOne({ where: { id: p.vendorId } });
+    const privileged = !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
+    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('Product not found');
     return p;
   }
   async updateProduct(id: string, ownerId: string, dto: Partial<ProductDto>) {
@@ -1564,8 +1581,12 @@ export class VendorsController {
     @Body(new ValidationPipe({ whitelist: true })) dto: ProductDto) {
     return this.svc.createProduct(id, u.id, dto);
   }
-  @Get(':id/products') listProducts(@Param('id') id: string) {
-    return this.svc.listVendorProducts(id);
+  // Fix round 23 (X3): OptionalJwtGuard so the owner/admin read of
+  // a pending vendor's own products stays unfiltered while the
+  // public sees approved-only (listVendorProducts).
+  @UseGuards(OptionalJwtGuard)
+  @Get(':id/products') listProducts(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
+    return this.svc.listVendorProducts(id, u);
   }
 }
 
@@ -1587,7 +1608,10 @@ export class ProductsController {
   @UseGuards(OptionalJwtGuard)
   @Get() list(@Query('vendorId') vendorId?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u?.id); }
   @Get('compare') compare(@Query('nameAr') nameAr: string) { return this.svc.comparePrices(nameAr ?? ''); }
-  @Get(':id') get(@Param('id') id: string) { return this.svc.getProduct(id); }
+  // Fix round 23 (X3): OptionalJwtGuard so the owner/admin still
+  // read a pending vendor's product by id; the public gets a 404.
+  @UseGuards(OptionalJwtGuard)
+  @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) { return this.svc.getProduct(id, u); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.update')
   @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<ProductDto>) {
     return this.svc.updateProduct(id, u.id, dto);
