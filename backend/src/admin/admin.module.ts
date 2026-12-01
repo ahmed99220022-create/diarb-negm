@@ -1329,6 +1329,21 @@ export class AdminService {
     // windows.all.{orders,bookings,refunds} === totals.{orders,
     // bookings,refunds}); `today` = the current Cairo calendar day;
     // `week` = the last 7 Cairo calendar days including today.
+    // Fix round 24 (Y1) — the windows bucket by CREATION day, NOT by
+    // the booking's slot date: «حجوزات آخر 7 أيام» is activity taken
+    // in the last 7 days, the same question the orders side already
+    // answered by creation day. The old slot-date bucketing dropped a
+    // booking made in-window for a future slot from the accountant's
+    // week while the owner dashboard (creation-instant buckets) counted
+    // it — live 2026-12-01: BK-MX24JDYP-7ZVQ (created 29 Nov, slot
+    // 9 Dec) made the owner read 5 and the accountant 4. The report's
+    // from/to filter STILL gates by slot date for bookings (and by
+    // creation day for orders), exactly like `rows`/`totals`, so
+    // windows.all === totals keeps holding; only the today/week
+    // buckets moved to the creation day. (A from=to=today filtered
+    // call's windows.all therefore no longer equals the unfiltered
+    // windows.today for bookings — the filtered set is «slots today»,
+    // the today bucket is «made today» — and the E2E pins both.)
     // Booking sections: resource type field→fields, table→tables,
     // doctor→med; a resource-less (service) booking→svc. Hall/lesson
     // and any other resource type count in `bookings` only — no
@@ -1358,7 +1373,11 @@ export class AdminService {
       if (!matchVendor(vendorId)) continue;
       const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
-      bucket(b.date, (w) => {
+      // Fix round 24 (Y1) — bucket by the booking's CREATION day
+      // (dayStr(createdAt)), not its slot date: see the windows comment
+      // above. A booking made today for a slot next month is today's
+      // activity; a booking made a month ago for a slot today is not.
+      bucket(b.createdAt ? dayStr(b.createdAt) : null, (w) => {
         w.bookings += 1;
         if (!r) w.sections.svc += 1;
         else if (r.type === 'field') w.sections.fields += 1;
@@ -1382,7 +1401,7 @@ export class AdminService {
     }
     return {
       total, bySection, byType, ordersTotal, windows,
-      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
+      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
       rows: rowsArr, totals,
       filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
     };
@@ -1422,7 +1441,12 @@ export class AdminService {
    *  - Windows are by the payment moment (paidAt, falling back to
    *    createdAt for rows paid before paidAt existed): `today` = the
    *    current Cairo calendar day (dayStr, Africa/Cairo — same rule as
-   *    bookingsCounts), `week` = now − 7 days, `all` = everything.
+   *    bookingsCounts), `week` = the last 7 Cairo calendar days
+   *    including today (same rule as bookingsCounts.windows — fix
+   *    round 24, Y1: the old rolling now−7d instant disagreed with
+   *    the calendar-day week by up to a day at the 7th-day edge, so
+   *    the revenue cards and the bookings windows showed different
+   *    «آخر 7 أيام» totals for the same rows), `all` = everything.
    *    With from/to, the windows are clipped to the range (`today` /
    *    `week` computed inside it; `all` = the range). `orders` /
    *    `bookings` count the paid rows in each window. */
@@ -1451,7 +1475,11 @@ export class AdminService {
       return true;
     };
     const todayStr = dayStr(new Date()) ?? '';
-    const weekStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    // Fix round 24 (Y1) — one shared week rule with
+    // bookingsCounts.windows: the last 7 Cairo calendar days including
+    // today (dayStr, Africa/Cairo). The old rolling now−7d instant
+    // disagreed with the calendar-day week at the 7th-day edge.
+    const weekStartDay = dayStr(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) ?? '';
     const acc = {
       today: { revenue: 0, orders: 0, bookings: 0 },
       week: { revenue: 0, orders: 0, bookings: 0 },
@@ -1494,7 +1522,9 @@ export class AdminService {
       if (!inRange(day)) return;
       acc.all.revenue += amount; acc.all[kind] += 1;
       if (day === todayStr) { acc.today.revenue += amount; acc.today[kind] += 1; }
-      if (when.getTime() >= weekStart.getTime()) { acc.week.revenue += amount; acc.week[kind] += 1; }
+      // Fix round 24 (Y1) — calendar-day week, same rule as
+      // bookingsCounts.windows (was: rolling now−7d instant).
+      if (day && day >= weekStartDay && day <= todayStr) { acc.week.revenue += amount; acc.week[kind] += 1; }
     };
     // Fix round 23 (X1) — the `acc` cards stay PAID-ONLY, so this loop
     // feeds ONLY add(); byVendor is fed by the all-non-cancelled loops
