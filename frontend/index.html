@@ -3167,9 +3167,15 @@ function mineRefundFor(ent){
   (S.refunds||[]).forEach(function(x){ if(x.refId===ent.id) r = x; });
   return r;
 }
-/* مجموعة الحالة للفلتر: نشط / مكتمل / ملغي / له استرداد. */
+/* مجموعة الحالة للفلتر: نشط / مكتمل / ملغي / له استرداد.
+   R27 (F1): a REJECTED refund record must NOT move a still-live order out
+   of the 'active' group — otherwise its «إلغاء الطلب» button disappears
+   and refund-then-cancel via the UI is impossible. Only an unsettled or
+   approved record (pending / approved / cash_pending_admin) counts. */
 function mineStatusGroup(e){
-  if(e.refundRec || (e._w4 && w8RefundForServerId(e.id))) return 'refund';
+  var rr = e.refundRec || null;
+  if(!rr && e._w4 && typeof w8RefundForServerId === 'function') rr = w8RefundForServerId(e.id);
+  if(rr && rr.status !== 'rejected') return 'refund';
   if(e.status==='cancelled' || e.status==='rejected') return 'cancelled';
   if(e.status==='delivered' || e.status==='completed' || e.status==='attended' || e.status==='refunded') return 'done';
   return 'active';
@@ -23404,6 +23410,12 @@ function w6ResolveDelRecord(kind, id){
 var __w9deleted = {};
 function w9Tombstone(kind, id){ try{ if(kind && id != null) __w9deleted[kind + ':' + String(id)] = Date.now(); }catch(e){} }
 function w9IsDeleted(kind, id){ try{ return !!__w9deleted[kind + ':' + String(id)]; }catch(e){ return false; } }
+/* R27 (F2): clear one tombstone — a REFUSED delete must leave no trace.
+   The confirm-time guard (w6ResolveDelRecord) returns null for a tombstoned
+   record, so an uncleared tombstone makes every later delete retry in the
+   tab session fail with «لم يعد هذا السجل موجودًا» even though the record
+   still exists. Call this in every failure path that restores the mirrors. */
+function w9Untombstone(kind, id){ try{ if(kind && id != null) delete __w9deleted[kind + ':' + String(id)]; }catch(e){} }
 function w6ConfirmDo(title, textHtml, btnLabel, spec){
   var entry = (typeof spec === 'function') ? {run: spec} : (spec || {});
   var token = 'cf' + (++__w6confirmSeq) + '_' + Date.now();
@@ -24453,6 +24465,10 @@ function w7AskDeleteOrder(serverId){
       toast('تم حذف الطلب نهائيًا.');
       w7AfterDeleteRefresh();
     }).catch(function(e){
+      /* R27 (F2): same stale-tombstone flaw as the vendor delete — a
+         refused order delete must leave no trace, or the confirm-time
+         guard reports the order as gone for the rest of the session. */
+      w9Untombstone('order', serverId);
       S.orders = snapshot;
       try{ saveState(); }catch(e){}
       render();
@@ -24490,6 +24506,10 @@ function w7AskDeleteBooking(serverId){
         w7AfterDeleteRefresh();
         return;
       }
+      /* R27 (F2): same stale-tombstone flaw as the vendor delete — a
+         refused booking delete must leave no trace (the 404 branch above
+         keeps the tombstone on purpose: the record is truly gone). */
+      w9Untombstone('booking', serverId);
       ['bookings', 'tableBookings', 'medAppts', 'svcBookings'].forEach(function(k){ if(snapshots[k]) S[k] = snapshots[k]; });
       try{ saveState(); }catch(e){}
       render();
@@ -25471,6 +25491,11 @@ w6AskDeleteVendor = function(id){
       try{ if(typeof w4RefreshAll === 'function') jobs.push(w4RefreshAll()); }catch(e){}
       Promise.all(jobs.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){ render(); });
     }).catch(function(e){
+      /* R27 (F2): the delete was refused — clear the tombstone set at run
+         start, or the confirm-time guard reports the business as gone for
+         the rest of the tab session and the retry after cancelling the
+         live order can never succeed. */
+      w9Untombstone('vendor', id);
       S.businesses = snapBiz;
       if(snapSub !== undefined && S.subs) S.subs[id] = snapSub;
       if(snapProducts) S.products = snapProducts;
@@ -25501,6 +25526,10 @@ w6AskDeleteCourier = function(id){
       var done = (typeof w3RefreshCouriers === 'function') ? w3RefreshCouriers() : Promise.resolve();
       Promise.resolve(done).catch(function(){}).then(function(){ render(); });
     }).catch(function(e){
+      /* R27 (F2): same stale-tombstone flaw as the vendor delete — a
+         refused courier delete must leave no trace, or the retry fails
+         with «لم يعد هذا السجل موجودًا» for the rest of the session. */
+      w9Untombstone('courier', id);
       if(snapSrv) W3.srvCouriers = snapSrv;
       if(snapLocal) S.couriers = snapLocal;
       try{ saveState(); }catch(e){}
@@ -25533,6 +25562,10 @@ w6AskDeleteAd = function(id){
       var done = (typeof w4SyncAds === 'function') ? w4SyncAds() : Promise.resolve();
       Promise.resolve(done).catch(function(){}).then(function(){ render(); });
     }).catch(function(e){
+      /* R27 (F2): same stale-tombstone flaw as the vendor delete — a
+         refused ad delete must leave no trace, or the retry fails with
+         «لم يعد هذا السجل موجودًا» for the rest of the session. */
+      w9Untombstone('ad', id);
       S.listings = snapListings;
       if(snapAds) W4.ads = snapAds;
       if(snapAdmin) S.adCampaignsAdmin = snapAdmin;
