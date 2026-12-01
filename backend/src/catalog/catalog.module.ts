@@ -7,7 +7,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ConflictException, ValidationPipe,
+  ConflictException, ValidationPipe, CanActivate, ExecutionContext,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -25,7 +25,7 @@ import {
 import type { PaymentDetails } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
@@ -1002,12 +1002,18 @@ export class CatalogService {
     return this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
   }
   /** Public product catalog (optional vendor filter) — the app boots its
-   *  product lists from here instead of one request per vendor. */
+   *  product lists from here instead of one request per vendor.
+   *  Fix round 21, pass 2 (D1): only APPROVED vendors' products are
+   *  public. A pending vendor's products (created by its owner while
+   *  awaiting approval, now possible via CreateProductGuard) must not
+   *  leak into the store before approval. The owner's own view is
+   *  GET /vendors/:id/products, which stays unfiltered. */
   listProducts(vendorId?: string) {
-    return this.products.find({
-      where: vendorId ? { vendorId } : {},
-      order: { createdAt: 'DESC' },
-    });
+    const qb = this.products.createQueryBuilder('p')
+      .leftJoin('p.vendor', 'v')
+      .where('v.status = :approved', { approved: 'approved' });
+    if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
+    return qb.orderBy('p.createdAt', 'DESC').getMany();
   }
   async getProduct(id: string) {
     const p = await this.products.findOne({ where: { id } });
@@ -1042,6 +1048,10 @@ export class CatalogService {
       .leftJoinAndSelect('p.vendor', 'v')
       .where('p.nameAr ILIKE :n', { n: `%${nameAr}%` })
       .andWhere('p.isAvailable = true')
+      // Fix round 21, pass 2 (D1): no price comparison against a
+      // vendor the public cannot buy from yet — pending vendors stay
+      // out of public product discovery until approved.
+      .andWhere('v.status = :approved', { approved: 'approved' })
       .orderBy('p.price', 'ASC')
       .getMany();
     return rows.map((p) => ({
@@ -1059,8 +1069,10 @@ export class CatalogService {
    *  still listed, with inStock:false — the customer can ask for an
    *  alternative instead of seeing a silent miss). */
   async searchDrugs(q?: string) {
+    // Fix round 21, pass 2 (D1): only APPROVED pharmacies are
+    // searchable — a pending pharmacy's drugs must not leak publicly.
     const pharmacies = await this.vendors.find({
-      where: { categoryId: (await this.cats.findOne({ where: { slug: 'pharmacies' } }))?.id ?? '' },
+      where: { categoryId: (await this.cats.findOne({ where: { slug: 'pharmacies' } }))?.id ?? '', status: 'approved' },
     });
     const ids = pharmacies.map((v) => v.id);
     if (!ids.length) return [];
@@ -1371,6 +1383,42 @@ export class CategoriesController {
   @Delete(':id') remove(@Param('id') id: string) { return this.svc.deleteCategory(id); }
 }
 
+/** Fix round 21, pass 2 (D1) — product creation on a vendor.
+ *  The plain `products.create` permission only exists on the vendor
+ *  role, but a join requester is still role `customer` until his
+ *  vendor is APPROVED — so the onboarding sheet's unapproved branch
+ *  (POST /vendors -> 201 pending, then POST /vendors/:id/products)
+ *  could never save the entered product (403, product lost).
+ *  This guard allows the create when EITHER the caller holds
+ *  `products.create` (approved vendor / admin / granted staff — the
+ *  old behaviour) OR the caller OWNS the vendor AND the vendor is
+ *  still `pending` approval. Nothing else is granted: a different
+ *  customer still gets 403, a rejected vendor's owner still gets 403
+ *  (suspended is also a 400 in the service), and the exception grants
+ *  no other permission — update/delete/publish still go through their
+ *  own `products.*` guards. The service re-checks ownership
+ *  (`Not your vendor`) as defence in depth. */
+@Injectable()
+export class CreateProductGuard implements CanActivate {
+  constructor(@InjectDataSource() private ds: DataSource) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const req = ctx.switchToHttp().getRequest();
+    const user = req.user as AuthedUser | undefined;
+    if (!user) throw new ForbiddenException('Not authenticated');
+    const { permissions } = await effectivePermissions(this.ds, user);
+    if (permissions.includes('*') || permissions.includes('products.create')) return true;
+    const vendorId = req.params?.id as string | undefined;
+    if (vendorId) {
+      const v = await this.ds.getRepository(Vendor).findOne({ where: { id: vendorId } });
+      if (v && v.ownerId === user.id && v.status === 'pending') return true;
+    }
+    throw new ForbiddenException(
+      `Missing permission(s): products.create (role: ${user.role})`,
+    );
+  }
+}
+
 @Controller('vendors')
 export class VendorsController {
   constructor(private svc: CatalogService) {}
@@ -1456,7 +1504,7 @@ export class VendorsController {
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteVendor(id, u);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.create')
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Post(':id/products') addProduct(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: ProductDto) {
@@ -1496,7 +1544,7 @@ export class ProductsController {
     Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
     BookableResource,
   ])],
-  providers: [CatalogService],
+  providers: [CatalogService, CreateProductGuard],
   controllers: [CategoriesController, VendorsController, DrugsController, ProductsController],
   exports: [CatalogService],
 })

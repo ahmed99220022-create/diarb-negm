@@ -5699,6 +5699,53 @@ _r21b_w2, _r21b_ents2 = _r21_wallet_entries(_r21b_vid, _r21b_cust)
 check("R21 Z4 wallet entry KEEPS the vendor name after the business is deleted (snapshot)",
       len(_r21b_ents2) == 1 and _r21b_ents2[0].get("vendorName") == "نشاط اختبار R19 r21z4" and _r21b_w2.get("totalBalance") == 50, _r21b_ents2)
 
+# --- Round 21, pass 2 (D1: unapproved-branch onboarding product lost) ---
+# Root cause: POST /vendors/:id/products required `products.create`,
+# which only the vendor role holds — but a join requester is still
+# role customer until his vendor is APPROVED, so the onboarding
+# sheet's unapproved branch (vendor 201 pending, then product POST)
+# always 403'd and the entered product was lost (pre-existing since
+# R18). Fix: CreateProductGuard also allows the vendor's OWNER while
+# the vendor is still pending; the public catalog (GET /products)
+# only lists APPROVED vendors' products, so the pending product
+# stays invisible until approval.
+_r21d_tok, _r21d_uid, _ = _mk_email_user("r21d1", "صاحب نشاط R21 D1")
+_r21d_other, _r21d_other_uid, _ = _mk_email_user("r21d1o", "عميل آخر R21 D1")
+s, _r21d_me = call("GET", "/auth/me", _r21d_tok)
+check("R21 D1 requester is still role customer before approval",
+      s == 200 and _r21d_me.get("role") == "customer", _r21d_me.get("role"))
+s, _r21d_v = call("POST", "/vendors", _r21d_tok, {"nameAr": "نشاط اختبار R21 D1 — معلق", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+assert s in (200, 201) and _r21d_v.get("status") == "pending", f"r21d vendor -> {s} {_r21d_v}"
+_r21d_vid = _r21d_v["id"]
+# (a) pending-vendor owner creates a product -> 201, and it persists.
+s, _r21d_p = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_tok, {"nameAr": "منتج R21 D1 معلق", "categoryId": _REST_CAT["id"], "price": 80, "stock": 5})
+check("R21 D1 pending-vendor owner creates a product -> 201",
+      s in (200, 201) and _r21d_p.get("id"), (_r21d_p, s))
+s, _r21d_list = call("GET", f"/vendors/{_r21d_vid}/products", _r21d_tok)
+check("R21 D1 pending-vendor product persists (owner list)",
+      s == 200 and any(p.get("id") == _r21d_p.get("id") for p in _r21d_list), _r21d_list)
+# (b) a different customer on the same pending vendor -> 403.
+s, _r21d_no = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_other, {"nameAr": "منتج دخيل R21 D1", "categoryId": _REST_CAT["id"], "price": 1, "stock": 1})
+check("R21 D1 other customer cannot create on the pending vendor -> 403",
+      s == 403, (_r21d_no, s))
+# (d) pending vendor's products are NOT in the public store listing.
+s, _r21d_all = call("GET", "/products")
+check("R21 D1 pending vendor's product is NOT in the public store listing (GET /products)",
+      s == 200 and not any(p.get("id") == _r21d_p.get("id") for p in _r21d_all), len(_r21d_all))
+s, _r21d_filt = call("GET", f"/products?vendorId={_r21d_vid}")
+check("R21 D1 pending vendor's product is NOT in GET /products?vendorId=<pending>",
+      s == 200 and not any(p.get("id") == _r21d_p.get("id") for p in _r21d_filt), _r21d_filt)
+# (c) after approval the owner (now vendor role) still creates -> 201,
+# and the pending-created product becomes publicly visible.
+s, _r21d_appr = call("POST", f"/vendors/{_r21d_vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+assert s in (200, 201) and (_r21d_appr.get("vendor") or {}).get("status") == "approved", f"r21d approve -> {s} {_r21d_appr}"
+s, _r21d_p2 = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_tok, {"nameAr": "منتج R21 D1 بعد الاعتماد", "categoryId": _REST_CAT["id"], "price": 90, "stock": 5})
+check("R21 D1 approved vendor still creates a product -> 201",
+      s in (200, 201) and _r21d_p2.get("id"), (_r21d_p2, s))
+s, _r21d_all2 = call("GET", "/products")
+check("R21 D1 pending-created product appears in the public listing AFTER approval",
+      s == 200 and any(p.get("id") == _r21d_p.get("id") for p in _r21d_all2) and any(p.get("id") == _r21d_p2.get("id") for p in _r21d_all2), len(_r21d_all2))
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
