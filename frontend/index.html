@@ -11389,22 +11389,34 @@ function nextStepLine(kind){
 /* ---- stats (C15) ---- */
 /* تجميع إحصاءات التقارير: الإيرادات والطلبات والحجوزات (لكل قسم + الإجمالي) والاستردادات — لنوافذ اليوم وآخر 7 أيام وكل الفترة. */
 function statsAgg(){
-  /* R1 fix: windows are computed from the real ISO timestamp (ts) stored with each record —
-     «اليوم» = the current calendar day, «آخر 7 أيام» = from now minus 7 days up to now.
-     Records without a parseable ts fall back to their relative text («أمس» → yesterday, otherwise → now),
-     matching the migratePhase7 backfill so legacy demo data keeps its displayed numbers. */
+  /* R1 fix: windows are computed from the real ISO timestamp (ts) stored with each record.
+     R24 (Y1): the local-mirror fallback buckets by CAIRO CALENDAR DAY, not by a rolling
+     168h instant — «اليوم» = the current Cairo calendar day, «آخر 7 أيام» = the last 7
+     Cairo calendar days including today — the same rule the server windows use
+     (GET /admin/reports/bookings-counts). Cancelled orders are excluded everywhere,
+     like cancelled bookings. Records without a parseable ts fall back to their relative
+     text («أمس» → yesterday, otherwise → now), matching the migratePhase7 backfill
+     so legacy demo data keeps its displayed numbers. */
   var nowMs = Date.now();
-  var dayStart = new Date(); dayStart.setHours(0,0,0,0);
-  var dayStartMs = dayStart.getTime();
-  var weekStartMs = nowMs - 7*24*60*60*1000;
+  /* Cairo calendar-day strings (YYYY-MM-DD) via Intl — independent of the
+     browser's local timezone, so the fallback matches the server rule. */
+  function cairoDayStr(ms){
+    try{
+      var y='', m='', d='';
+      new Intl.DateTimeFormat('en-CA', {timeZone:'Africa/Cairo', year:'numeric', month:'2-digit', day:'2-digit'}).formatToParts(new Date(ms)).forEach(function(p){ if(p.type==='year') y=p.value; if(p.type==='month') m=p.value; if(p.type==='day') d=p.value; });
+      return y+'-'+m+'-'+d;
+    }catch(e){ var dt = new Date(ms); return dt.getFullYear()+'-'+('0'+(dt.getMonth()+1)).slice(-2)+'-'+('0'+dt.getDate()).slice(-2); }
+  }
+  var todayStr = cairoDayStr(nowMs);
+  var weekStartStr = cairoDayStr(Date.parse(todayStr+'T00:00:00Z') - 6*24*60*60*1000);
   function recMs(x){
     if(x && x.ts){ var t = Date.parse(x.ts); if(!isNaN(t)) return t; }
     var txt = String((x && (x.created||x.time))||'');
     if(txt.indexOf('أمس')===0) return nowMs - 24*60*60*1000;
     return nowMs;
   }
-  function isToday(x){ var t = recMs(x); return t>=dayStartMs && t<=nowMs; }
-  function isWeek(x){ var t = recMs(x); return t>=weekStartMs && t<=nowMs; }
+  function isToday(x){ return cairoDayStr(recMs(x)) === todayStr; }
+  function isWeek(x){ var d = cairoDayStr(recMs(x)); return d>=weekStartStr && d<=todayStr; }
   function sumAmt(list, pred){ return list.filter(pred).reduce(function(a,x){ return a+(x.amount||0); },0); }
   function count(list, pred){ return list.filter(pred).length; }
   var paidOk = S.payments.filter(function(p){ return p.status==='success'; });
@@ -11414,33 +11426,44 @@ function statsAgg(){
   /* Phase 8 (Work 2): per-section booking counters — same cancelled-exclusion
      rule everywhere; the total is the SUM of the sections. */
   function secCount(list, pred){ return list.filter(function(x){ return x.status!=='cancelled' && x.status!=='ملغاة' && x.status!=='rejected' && pred(x); }).length; }
+  /* R24 (Y1): cancelled orders are excluded from every order counter — the
+     server excludes them everywhere; the owner path counted them (the live
+     5-vs-4 gap). Local mirrors carry status via W3_ORDER_STATUS, which maps
+     server 'cancelled' to 'cancelled'. */
+  function orderNotCancelled(o){ return o.status!=='cancelled' && o.status!=='ملغاة' && o.status!=='rejected'; }
   function secsFor(pred){ return {fields: secCount(S.bookings, pred), tables: secCount(S.tableBookings, pred), svc: secCount(S.svcBookings, pred), med: secCount(S.medAppts, pred), rx: secCount(S.rxOrders, pred)}; }
   function secsTotal(s){ return s.fields+s.tables+s.svc+s.med; }
   var secsToday = secsFor(isToday), secsWeek = secsFor(isWeek), secsMonth = bookingSections();
   var w19Agg = {
-    today: { revenue: sumAmt(paidOk, isToday), orders: count(S.orders, isToday), bookings: secsTotal(secsToday), sections: secsToday, refunds: sumAmt(apprRefunds, isToday) },
-    week: { revenue: sumAmt(paidOk, isWeek), orders: count(S.orders, isWeek), bookings: secsTotal(secsWeek), sections: secsWeek, refunds: sumAmt(apprRefunds, isWeek) },
-    month: { revenue: sumAmt(paidOk, function(){ return true; }), orders: S.orders.length, bookings: secsTotal(secsMonth), sections: secsMonth, refunds: sumAmt(apprRefunds, function(){ return true; }) }
+    today: { revenue: sumAmt(paidOk, isToday), orders: count(S.orders, function(o){ return orderNotCancelled(o) && isToday(o); }), bookings: secsTotal(secsToday), sections: secsToday, refunds: sumAmt(apprRefunds, isToday) },
+    week: { revenue: sumAmt(paidOk, isWeek), orders: count(S.orders, function(o){ return orderNotCancelled(o) && isWeek(o); }), bookings: secsTotal(secsWeek), sections: secsWeek, refunds: sumAmt(apprRefunds, isWeek) },
+    month: { revenue: sumAmt(paidOk, function(){ return true; }), orders: count(S.orders, orderNotCancelled), bookings: secsTotal(secsMonth), sections: secsMonth, refunds: sumAmt(apprRefunds, function(){ return true; }) }
   };
   /* R19 (P19-2): لغير المالك مرايا W3 المحلية فارغة — عدّادات «اليوم/آخر 7
      أيام» المحلية صفر كاذب فتُعرض «…»، و«كل الفترة» تُقرأ من تقرير الخادم
      المحمّل (admin.reports) لا من المرايا. الاستردادات بلا مصدر خادم في
-     هذا التقرير فتُعرض «…» أيضًا لغير المالك بدل صفر كاذب. المالك بلا
-     أي تغيير. statsAgg() لا يستدعيه إلا adminStats. */
+     هذا التقرير فتُعرض «…» أيضًا لغير المالك بدل صفر كاذب.
+     R24 (Y1): نوافذ الخادم (W4.reports.windows من
+     GET /admin/reports/bookings-counts) تملأ اليوم/آخر 7 أيام/كل الفترة
+     للمالك وغير المالك على حد سواء — طلبات وحجوزات وأقسام واستردادات من
+     الخادم لا من المرايا المحلية، فيقرأ المالك والمحاسب الرقم نفسه.
+     «…» تبقى فقط ما دام التقرير لم يُحمَّل بعد (W4.reportsLoaded false)
+     أو غابت النوافذ (خادم أقدم)؛ ولغير المالك تُعرض «…» بدل أصفار المرايا
+     الفارغة، أما المالك فيبقى على المرايا المحلية (المُصلَحة أعلاه: بلا
+     ملغاة، بأيام تقويمية قاهرية) حتى يُحمَّل التقرير.
+     statsAgg() لا يستدعيه إلا adminStats. */
   try{
-    if(typeof w4IsOwner === 'function' && !w4IsOwner()){
-      var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
-      var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…'};
-      /* R23 (X2): نوافذ الخادم (W4.reports.windows من
-         GET /admin/reports/bookings-counts) تملأ اليوم/آخر 7 أيام/كل الفترة
-         لغير المالك — طلبات وحجوزات وأقسام واستردادات من الخادم لا من
-         المرايا المحلية الفارغة. «…» تبقى فقط ما دام التقرير لم يُحمَّل
-         بعد (W4.reportsLoaded false) أو غابت النوافذ (خادم أقدم) — أما
-         «كل الفترة» فتُقرأ من النوافذ لا من ordersTotal/total. */
-      var w23Win = (w19Rep && w19Rep.windows) ? w19Rep.windows : null;
-      var w23Num = function(v){ return (v !== undefined && v !== null) ? v : '…'; };
-      var w23Sec = function(w){ return (w && w.sections) ? w.sections : w19Blank; };
-      if(w23Win){
+    var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
+    var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…'};
+    /* R23 (X2): نوافذ الخادم تملأ اليوم/آخر 7 أيام/كل الفترة — طلبات
+       وحجوزات وأقسام واستردادات من الخادم لا من المرايا المحلية الفارغة.
+       «…» تبقى فقط ما دام التقرير لم يُحمَّل بعد (W4.reportsLoaded false)
+       أو غابت النوافذ (خادم أقدم) — أما «كل الفترة» فتُقرأ من النوافذ لا
+       من ordersTotal/total. */
+    var w23Win = (w19Rep && w19Rep.windows) ? w19Rep.windows : null;
+    var w23Num = function(v){ return (v !== undefined && v !== null) ? v : '…'; };
+    var w23Sec = function(w){ return (w && w.sections) ? w.sections : w19Blank; };
+    if(w23Win){
         w19Agg.today.orders = w23Num(w23Win.today && w23Win.today.orders);
         w19Agg.today.bookings = w23Num(w23Win.today && w23Win.today.bookings);
         w19Agg.today.sections = w23Sec(w23Win.today);
@@ -11453,14 +11476,16 @@ function statsAgg(){
         w19Agg.month.bookings = w23Num(w23Win.all && w23Win.all.bookings);
         w19Agg.month.sections = w23Sec(w23Win.all);
         w19Agg.month.refunds = w23Num(w23Win.all && w23Win.all.refunds);
-      } else {
+      } else if(typeof w4IsOwner === 'function' && !w4IsOwner()) {
+        /* R24 (Y1): بلا نوافذ (خادم أقدم) لغير المالك فقط تُعرض «…» بدل
+           أصفار المرايا الفارغة؛ أما المالك فيبقى على المرايا المحلية
+           المُصلَحة أعلاه. */
         w19Agg.today.orders = '…'; w19Agg.today.bookings = '…'; w19Agg.today.sections = w19Blank; w19Agg.today.refunds = '…';
         w19Agg.week.orders = '…'; w19Agg.week.bookings = '…'; w19Agg.week.sections = w19Blank; w19Agg.week.refunds = '…';
         w19Agg.month.orders = (w19Rep && w19Rep.ordersTotal !== undefined && w19Rep.ordersTotal !== null) ? w19Rep.ordersTotal : '…';
         w19Agg.month.bookings = (w19Rep && w19Rep.total !== undefined && w19Rep.total !== null) ? w19Rep.total : '…';
         w19Agg.month.sections = w19Blank; w19Agg.month.refunds = '…';
       }
-    }
   }catch(e){}
   return w19Agg;
 }
@@ -11504,7 +11529,7 @@ function adminStats(){
         return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
       }).join('')
     + '</tbody></table></div>'
-    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات اليوم الحالي، وأعمدة «آخر 7 أيام» من نافذة زمنية حقيقية (من الآن ناقص 7 أيام حتى الآن)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الحجوزات الملغاة من عدّادات الحجوزات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الأربعة</b> (ملاعب + طاولات + خدمات + أطباء)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
+    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات يوم القاهرة الحالي، وأعمدة «آخر 7 أيام» من آخر 7 أيام تقويمية بتوقيت القاهرة بما فيها اليوم الحالي (حسب يوم إنشاء السجل)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الطلبات والحجوزات الملغاة من كل العدّادات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الأربعة</b> (ملاعب + طاولات + خدمات + أطباء)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
   return h;
 }
 function exportStatsCSV(){
