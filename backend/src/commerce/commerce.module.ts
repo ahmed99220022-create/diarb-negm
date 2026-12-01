@@ -2329,6 +2329,9 @@ export class CommerceService {
         // Fix round 21 (Z4): snapshot the vendor name — the history
         // must keep it after the business is deleted.
         vendorName: await this.merchantNameOf(r.vendorId),
+        // Fix round 25 (Z4): snapshot the request number too — same
+        // reason (the request row may go with a deleted business).
+        requestNumber: r.requestNumber,
         kind: 'refund_credit', amount: round2(Number(r.amount)),
         balanceAfter: round2(balance + Number(r.amount)),
         note: `استرداد معتمد ${r.requestNumber} — ${r.ruleLabelAr ?? ''}`,
@@ -2395,6 +2398,9 @@ export class CommerceService {
       await tx.save(tx.create(WalletLedgerEntry, {
         userId, vendorId, refundRequestId: r.id, orderId,
         vendorName,
+        // Fix round 25 (Z4): snapshot the request number (see
+        // creditWalletForApproved).
+        requestNumber: r.requestNumber,
         kind: 'wallet_spend', amount: -take, balanceAfter: running,
         note: `خصم تلقائي من رصيد الاسترداد ${r.requestNumber} في الطلب الجديد`,
       }));
@@ -2429,20 +2435,23 @@ export class CommerceService {
     for (const s of spends) {
       const back = round2(Math.abs(Number(s.amount)));
       running = round2(running + back);
+      // Fix round 25 (Z4): snapshot the request number — the request
+      // row is fetched here anyway for the settled->approved flip.
+      const r = s.refundRequestId
+        ? await this.refunds.findOne({ where: { id: s.refundRequestId } })
+        : null;
       await this.ledger.save(this.ledger.create({
         userId: o.userId, vendorId: o.vendorId,
         vendorName,
         refundRequestId: s.refundRequestId ?? undefined, orderId: o.id,
+        requestNumber: r?.requestNumber ?? undefined,
         kind: 'spend_reversal', amount: back, balanceAfter: running,
         note: 'إلغاء طلب غير مدفوع — إعادة رصيد الاسترداد المستخدم فيه',
       }));
-      if (s.refundRequestId) {
-        const r = await this.refunds.findOne({ where: { id: s.refundRequestId } });
-        if (r && r.status === 'settled_wallet') {
-          r.status = 'approved';
-          r.settledAt = null;
-          await this.refunds.save(r);
-        }
+      if (r && r.status === 'settled_wallet') {
+        r.status = 'approved';
+        r.settledAt = null;
+        await this.refunds.save(r);
       }
     }
   }
@@ -2509,7 +2518,13 @@ export class CommerceService {
         amount: Number(e.amount),
         balanceAfter: Number(e.balanceAfter),
         vendorName: vendorNameOf(e.vendorId, e.vendorName),
-        requestNumber: e.refundRequestId ? reqNumbers.get(e.refundRequestId) ?? null : null,
+        // Fix round 25 (Z4): the number comes from the per-entry
+        // snapshot first — a deleted business's refund-request row
+        // no longer takes the history's reference with it.
+        // Pre-round-25 rows (snapshot null) still use the live join.
+        requestNumber: e.refundRequestId
+          ? (e.requestNumber ?? reqNumbers.get(e.refundRequestId) ?? null)
+          : null,
       })),
       pendingRequests: await this.presentRefunds(pendingRequests),
     };
@@ -2561,7 +2576,11 @@ export class CommerceService {
    *  booking (note 18's live case: an already-cancelled paid order
    *  with no refund anywhere gets one here). An active paid order/
    *  booking is cancelled first (same rules engine, same request).
-   *  A delivered order needs defective=true (replacement, no money).
+   *  An UNPAID order/booking is never cancelled by this endpoint:
+   *  nothing was paid, so the request is recorded as a visible
+   *  rejected zero-amount outcome (rule 'not_paid') and the
+   *  order/booking stays active awaiting payment. A delivered order
+   *  needs defective=true (replacement, no money).
    *  Duplicate live requests are a 409. */
   async requestRefund(user: AuthedUser, dto: CreateRefundDto) {
     if (!dto.orderId && !dto.bookingId) {
@@ -2604,6 +2623,29 @@ export class CommerceService {
         });
         return this.presentRefund(request);
       }
+      // Fix round 25 (Z2) — an UNPAID active order has nothing to
+      // refund, so it must NOT be cancelled here: the old code
+      // cancelled first and then presentRefund(null) threw a 500 on
+      // the already-cancelled order (doCancelOrder creates a request
+      // for paid orders only). Price it from the stored state like
+      // the terminal branch — a visible rejected zero-amount request
+      // (rule 'not_paid') — and leave the order active.
+      if (o.paymentStatus !== 'paid') {
+        const dispatched = await this.orderWasDispatched(o);
+        const comp = computeOrderRefund({
+          paid: false,
+          paidAmount: Number(o.total) - this.feePaidOnline(o),
+          deliveryFeePaidOnline: this.feePaidOnline(o),
+          orderStatus: o.status,
+          dispatched,
+          defective: dto.defective,
+        });
+        const { request } = await this.createRefundRequest({
+          userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+          comp, reason: dto.reason, actorId: user.id,
+        });
+        return this.presentRefund(request);
+      }
       // Active paid order: cancel first (same rules engine, same
       // request), then return it.
       const cancelled = await this.cancelOrder(o.id, user, dto.reason ?? 'طلب استرداد');
@@ -2627,6 +2669,19 @@ export class CommerceService {
       // A completed booking is never re-cancelled: price it from the
       // stored state (appointment in the past → no refund) and record
       // the request so the outcome is visible.
+      const comp = await this.bookingRefundComputation(b);
+      const { request } = await this.createRefundRequest({
+        userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
+        comp, reason: dto.reason, actorId: user.id,
+      });
+      return this.presentRefund(request);
+    }
+    // Fix round 25 (Z2 twin) — same crash as orders: cancelBooking
+    // creates a request for paid bookings only, so refunding an
+    // active unpaid booking cancelled it first and then 500'd on
+    // null. Price it from the stored state (rule 'not_paid', amount
+    // 0, status 'rejected') and leave the booking active.
+    if (b.paymentStatus !== 'paid') {
       const comp = await this.bookingRefundComputation(b);
       const { request } = await this.createRefundRequest({
         userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
@@ -2765,6 +2820,8 @@ export class CommerceService {
       // Fix round 21 (Z4): snapshot the vendor name — the history
       // must keep it after the business is deleted.
       vendorName: await this.merchantNameOf(r.vendorId),
+      // Fix round 25 (Z4): snapshot the request number too.
+      requestNumber: r.requestNumber,
       kind: 'cash_payout', amount: -remaining,
       balanceAfter: round2(balance - remaining),
       note: `استرداد نقدي ${r.requestNumber} — بإثبات ${r.proofImageUrl ?? ''}`,

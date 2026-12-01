@@ -6648,6 +6648,176 @@ s, _r23x3_list_pub = call("GET", f"/vendors/{_r23x3_vid}/products")
 check("R23 X3 logged-out GET /vendors/:id/products lists it AFTER approval",
       s == 200 and any(p.get("id") == _r23x3_pid for p in _r23x3_list_pub), _r23x3_list_pub)
 
+# ================= FIX ROUND 25 — Z2 (unpaid refund must not 500/cancel) + Z4 (wallet requestNumber survives merchant delete) =================
+# Z2 repro (exact): fresh customer order, paymentMethod vodafone_cash
+# (status awaiting_payment_confirmation, paymentStatus unpaid), then
+# POST /refunds {orderId} as that customer. Pre-fix: 500
+# {"statusCode":500,"message":"Internal server error"} AND the order
+# was silently cancelled first (doCancelOrder creates a request for
+# paid orders only, so presentRefund(null) threw). Fixed: the request
+# is recorded as a visible rejected zero-amount outcome (rule
+# 'not_paid') and the order stays active awaiting payment.
+# The booking twin had the identical crash (cancelBooking also
+# creates a request for paid bookings only) and is fixed the same way.
+# Z4: after a merchant is deleted the buyer's wallet JSON diff was
+# only entries[0].requestNumber 'RF-…' -> null — the user-delete
+# cascade deleted the refund-request row the ledger entry linked to.
+# Preserving the ROW was tried and reverted: R17 pins the opposite
+# contract ("rejected refund row is gone with the vendor" — the
+# cascade deletes settled/rejected request rows with the business,
+# and the pending deduction dies with it), so keeping the rows would
+# break the merchant-delete flow. The fix is the number instead:
+# every ledger entry snapshots its requestNumber at write time (same
+# pattern as the round-21 vendorName snapshot), so the wallet history
+# keeps its reference even though the row is gone. Both
+# merchant-delete paths are covered below: DELETE /admin/users/:id
+# (the path that deletes the rows — the row is asserted GONE here,
+# which is what proves the snapshot, not a live join, carries the
+# number) and DELETE /vendors/:id (owner hard-delete, which never
+# deleted request rows).
+def _r25_wallet_entry(req_id):
+    s, _w = call("GET", "/wallet/mine", customer)
+    assert s == 200, f"R25 wallet mine -> {s} {_w}"
+    return next((e for e in (_w.get("entries") or []) if e.get("refundRequestId") == req_id), None), _w
+
+# --- Z2: unpaid order refund ---
+s, _r25_w0 = call("GET", "/wallet/mine", customer)
+_r25_bal0 = float(_r25_w0.get("totalBalance") or 0) if s == 200 else None
+s, _r25_o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+_r25_oid = _r25_o.get("id") if s in (200, 201) else None
+check("R25 Z2 unpaid order created (awaiting_payment_confirmation / unpaid)",
+      s in (200, 201) and _r25_oid is not None and _r25_o.get("status") == "awaiting_payment_confirmation"
+      and _r25_o.get("paymentStatus") == "awaiting_payment_confirmation", _r25_o)
+if _r25_oid:
+    s, _r25_rf = call("POST", "/refunds", customer, {"orderId": _r25_oid})
+    check("R25 Z2 POST /refunds on UNPAID order is NOT a 500 (rejected zero-amount request)",
+          s in (200, 201) and str(_r25_rf.get("requestNumber") or "").startswith("RF-")
+          and _r25_rf.get("status") == "rejected" and float(_r25_rf.get("amount") or 0) == 0
+          and _r25_rf.get("rule") == "not_paid", (_r25_rf, s))
+    s, _r25_og = call("GET", f"/orders/{_r25_oid}", customer)
+    check("R25 Z2 unpaid order is NOT cancelled by the refund request (still awaiting payment)",
+          s == 200 and _r25_og.get("status") == "awaiting_payment_confirmation"
+          and _r25_og.get("paymentStatus") == "awaiting_payment_confirmation", _r25_og)
+    s, _r25_rf2 = call("POST", "/refunds", customer, {"orderId": _r25_oid})
+    check("R25 Z2 repeat refund on the unpaid order is idempotent (same rejected request, order still active)",
+          s in (200, 201) and _r25_rf2.get("id") == _r25_rf.get("id")
+          and _r25_rf2.get("status") == "rejected", (_r25_rf2, s))
+    s, _r25_og2 = call("GET", f"/orders/{_r25_oid}", customer)
+    check("R25 Z2 order still active after the repeat refund request",
+          s == 200 and _r25_og2.get("status") == "awaiting_payment_confirmation", _r25_og2)
+    s, _r25_w1 = call("GET", "/wallet/mine", customer)
+    check("R25 Z2 unpaid refund moves no wallet money",
+          s == 200 and float(_r25_w1.get("totalBalance") or 0) == _r25_bal0, _r25_w1)
+    # Cleanup: cancel the still-active unpaid order so it leaves no
+    # live order behind for later delete-guard checks.
+    s, _r25_cx = call("POST", f"/orders/{_r25_oid}/cancel", customer, {"reason": "تنظيف اختبار R25"})
+    check("R25 Z2 unpaid order cancels cleanly afterwards",
+          s in (200, 201) and _r25_cx.get("status") == "cancelled", _r25_cx)
+
+# --- Z2 twin: unpaid booking refund ---
+# NOTE: own date (_OFF+4, unused anywhere else in the suite) + 10:00 —
+# FIELD_DATE 11:00 is held by the R24 Y1 booking and 10:00/12:00-14:00
+# by earlier field bookings, so a fresh slot avoids a 409 here.
+_r25_bdate = (_cairo_today() + datetime.timedelta(days=_OFF + 4)).isoformat()
+s, _r25_b = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r25_bdate, "startTime": "10:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r25_bid = _r25_b.get("id") if s in (200, 201) else None
+check("R25 Z2 unpaid booking created (awaiting_payment_confirmation)",
+      s in (200, 201) and _r25_bid is not None and _r25_b.get("status") == "awaiting_payment_confirmation", _r25_b)
+if _r25_bid:
+    s, _r25_brf = call("POST", "/refunds", customer, {"bookingId": _r25_bid})
+    check("R25 Z2 POST /refunds on UNPAID booking is NOT a 500 (rejected zero-amount request)",
+          s in (200, 201) and str(_r25_brf.get("requestNumber") or "").startswith("RF-")
+          and _r25_brf.get("status") == "rejected" and float(_r25_brf.get("amount") or 0) == 0
+          and _r25_brf.get("rule") == "not_paid", (_r25_brf, s))
+    s, _r25_bg = call("GET", f"/bookings/{_r25_bid}", customer)
+    check("R25 Z2 unpaid booking is NOT cancelled by the refund request",
+          s == 200 and _r25_bg.get("status") == "awaiting_payment_confirmation", _r25_bg)
+
+# --- Z4 helper: one merchant + paid order -> approved refund -> wallet credit ---
+def _r25_merchant_with_credit(tag):
+    """Create a merchant user + approved vendor + product, place a paid
+    order as the seed customer, cancel it, approve the refund. Returns
+    (merchant_token, merchant_uid, vendor_id, request_id, request_number)."""
+    mtok, muid, _ = _mk_email_user(f"r25{tag}", f"تاجر اختبار R25 {tag}")
+    s, _v = call("POST", "/vendors", mtok, {"nameAr": f"نشاط اختبار R25 {tag}", "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد"})
+    assert s in (200, 201) and _v.get("id"), f"R25 {tag} vendor create -> {s} {_v}"
+    _vid = _v["id"]
+    s, _ap = call("PATCH", f"/vendors/{_vid}/status", admin, {"status": "approved"})
+    assert s == 200 and _ap.get("status") == "approved", f"R25 {tag} vendor approve -> {s} {_ap}"
+    # A fresh vendor offers no direct payment method until its wallets
+    # are configured (createOrder 400s otherwise) — give it a Vodafone
+    # wallet so vodafone_cash orders can be placed on it.
+    s, _pd = call("PATCH", f"/vendors/{_vid}/payment-details", mtok,
+                  {"paymentDetails": {"wallets": {"vodafone": "01012345678"}}})
+    assert s in (200, 201), f"R25 {tag} payment-details -> {s} {_pd}"
+    s, _p = call("POST", f"/vendors/{_vid}/products", mtok, {"nameAr": f"منتج اختبار R25 {tag}", "categoryId": rest["categoryId"], "price": 60, "stock": 10})
+    assert s in (200, 201) and _p.get("id"), f"R25 {tag} product create -> {s} {_p}"
+    s, _o = call("POST", "/orders", customer, {"vendorId": _vid, "items": [{"productId": _p["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+    assert s in (200, 201) and _o.get("id"), f"R25 {tag} order create -> {s} {_o}"
+    s, _pay = pay_order(_o, mtok, customer)
+    assert s in (200, 201) and _pay.get("paymentStatus") == "paid", f"R25 {tag} order paid -> {s} {_pay}"
+    s, _cx = call("POST", f"/orders/{_o['id']}/cancel", customer, {"reason": "اختبار R25 Z4"})
+    assert s in (200, 201) and _cx.get("status") == "cancelled", f"R25 {tag} order cancel -> {s} {_cx}"
+    _req = (_cx.get("refund") or {}).get("refundRequestId")
+    assert _req, f"R25 {tag} refund request missing: {_cx}"
+    s, _apr = call("POST", f"/refunds/{_req}/approve", admin)
+    assert s in (200, 201) and _apr.get("status") == "approved", f"R25 {tag} refund approve -> {s} {_apr}"
+    _rn = _apr.get("requestNumber")
+    _ent, _w = _r25_wallet_entry(_req)
+    assert _ent is not None and _ent.get("requestNumber") == _rn, f"R25 {tag} wallet entry before delete: {_ent} vs {_rn}"
+    return mtok, muid, _vid, _req, _rn
+
+# --- Z4 path A: DELETE /admin/users/:id (the merchant's account) ---
+_r25a_mtok, _r25a_muid, _r25a_vid, _r25a_req, _r25a_rn = _r25_merchant_with_credit("a")
+check("R25 Z4-A merchant fixture ready (approved refund credited, wallet entry carries RF-…)",
+      str(_r25a_rn or "").startswith("RF-"), _r25a_rn)
+s, _r25a_wpre = call("GET", "/wallet/mine", customer)
+_r25a_bal_pre = float(next((p.get("balance") for p in (_r25a_wpre.get("perVendor") or []) if p.get("vendorId") == _r25a_vid), 0))
+s, _r25a_del = call("DELETE", f"/admin/users/{_r25a_muid}", admin)
+check("R25 Z4-A merchant user deleted (200)",
+      s == 200 and _r25a_del.get("deleted") is True, (_r25a_del, s))
+_r25a_ent, _r25a_wpost = _r25_wallet_entry(_r25a_req)
+check("R25 Z4-A wallet entry keeps its requestNumber after the merchant user is deleted",
+      _r25a_ent is not None and _r25a_ent.get("requestNumber") == _r25a_rn, _r25a_ent)
+check("R25 Z4-A wallet balance + vendor name unchanged after the merchant user is deleted",
+      _r25a_ent is not None and float(_r25a_ent.get("amount") or 0) == 60
+      and float(next((p.get("balance") for p in (_r25a_wpost.get("perVendor") or []) if p.get("vendorId") == _r25a_vid), 0)) == _r25a_bal_pre
+      and _r25a_ent.get("vendorName"), _r25a_ent)
+# The request ROW itself is gone with the vendor (R17 contract —
+# the user-delete cascade deletes settled/rejected request rows;
+# the R17 check "rejected refund row is gone with the vendor" pins
+# it). The wallet entry still carries the number: that is the
+# snapshot doing the work, not a live join — the row being gone is
+# what proves it.
+s, _r25a_mine = call("GET", "/refunds/mine", customer)
+check("R25 Z4-A refund request row is gone with the vendor (R17 contract kept)",
+      s == 200 and all(r.get("id") != _r25a_req
+                       for r in (_r25a_mine if isinstance(_r25a_mine, list) else [])), _r25a_mine)
+check("R25 Z4-A refund_requests row is gone in the DB (psql) yet the wallet keeps the number",
+      psql(f"SELECT COUNT(*) FROM refund_requests WHERE id='{_r25a_req}'").strip() == "0"
+      and _r25a_ent is not None and _r25a_ent.get("requestNumber") == _r25a_rn)
+
+# --- Z4 path B: DELETE /vendors/:id (owner hard-delete of the business) ---
+_r25b_mtok, _r25b_muid, _r25b_vid, _r25b_req, _r25b_rn = _r25_merchant_with_credit("b")
+check("R25 Z4-B merchant fixture ready (approved refund credited, wallet entry carries RF-…)",
+      str(_r25b_rn or "").startswith("RF-"), _r25b_rn)
+s, _r25b_del = call("DELETE", f"/vendors/{_r25b_vid}", admin)
+check("R25 Z4-B vendor hard-deleted (200)",
+      s == 200 and _r25b_del.get("deleted") is True, (_r25b_del, s))
+_r25b_ent, _r25b_wpost = _r25_wallet_entry(_r25b_req)
+check("R25 Z4-B wallet entry keeps its requestNumber after the vendor is hard-deleted",
+      _r25b_ent is not None and _r25b_ent.get("requestNumber") == _r25b_rn, _r25b_ent)
+check("R25 Z4-B wallet entry amount unchanged after the vendor is hard-deleted",
+      _r25b_ent is not None and float(_r25b_ent.get("amount") or 0) == 60, _r25b_ent)
+# Cleanup: the path-B merchant user no longer owns a vendor; remove the
+# account so the run leaves no stray users behind.
+s, _r25b_cudel = call("DELETE", f"/admin/users/{_r25b_muid}", admin)
+check("R25 Z4-B merchant user deleted in cleanup (200)",
+      s == 200 and _r25b_cudel.get("deleted") is True, (_r25b_cudel, s))
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

@@ -1358,6 +1358,14 @@ export class WalletLedgerEntry {
    *  the live join — no backfill. */
   @Column({ type: 'varchar', nullable: true }) vendorName?: string | null;
   @Column({ type: 'varchar', nullable: true }) refundRequestId?: string | null;
+  /** Fix round 25 (Z4) — snapshot of the refund request's number at
+   *  entry time (same pattern as the round-21 vendorName snapshot
+   *  above). getWallet used to resolve it via a live join, so after
+   *  the business was deleted and its refund-request rows went with
+   *  it, the history showed null. New rows carry the snapshot;
+   *  pre-existing rows (null) still fall back to the live join — no
+   *  backfill. */
+  @Column({ type: 'varchar', nullable: true }) requestNumber?: string | null;
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
   @Column({ type: 'varchar' }) kind!: 'refund_credit' | 'wallet_spend' | 'cash_payout' | 'spend_reversal';
   /** Signed EGP: +credit, −spend, −payout. */
