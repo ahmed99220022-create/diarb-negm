@@ -1000,7 +1000,16 @@ function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){}
 function clearToken(){ try{ localStorage.removeItem(TOKEN_KEY); }catch(e){} }
 /* طلب واحد للخادم: يضيف التوكن إن وُجد، ويعيد JSON، ويرمي خطأً مميزًا عند فشل
    الشبكة (err.isNetwork) أو خطأً برسالة الخادم عند رد غير ناجح (err.status). */
-function apiAttempt(path, method, body, attempt){
+function apiAttempt(path, method, body, attempt, opts){
+  opts = opts || {};
+  /* R22 (W2): per-call overrides. timeoutMs (default 15000) and retries
+     (default 2) — a DELETE passes { timeoutMs: 120000, retries: 0 }
+     via apiDelete below. The old comment claimed a no-answer failure
+     is safe to retry for ANY method — that is false for a DELETE: the
+     15 s abort cancels only the client, the server keeps cascading,
+     and the retry starts a SECOND full delete for the same user. */
+  var __timeoutMs = (typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0) ? opts.timeoutMs : 15000;
+  var __maxRetries = (typeof opts.retries === 'number' && opts.retries >= 0) ? opts.retries : 2;
   var headers = {'Content-Type':'application/json'};
   var tok = getToken();
   if(tok) headers['Authorization'] = 'Bearer ' + tok;
@@ -1012,7 +1021,7 @@ function apiAttempt(path, method, body, attempt){
   var __timer = null;
   if(__ctrl){
     opts.signal = __ctrl.signal;
-    __timer = setTimeout(function(){ try{ __ctrl.abort(); }catch(e){} }, 15000);
+    __timer = setTimeout(function(){ try{ __ctrl.abort(); }catch(e){} }, __timeoutMs);
   }
   return fetch(API_BASE + path, opts).then(function(res){
     if(__timer){ clearTimeout(__timer); __timer = null; }
@@ -1036,9 +1045,9 @@ function apiAttempt(path, method, body, attempt){
     var retryable = false;
     if(e && e.status){ retryable = (method==='GET') && (e.status >= 500 && e.status <= 599); }
     else retryable = true; /* خطأ شبكة / إلغاء / مهلة — لم يصل أي رد، فإعادة المحاولة آمنة لأي طريقة */
-    if(retryable && (attempt||0) < 2){
+    if(retryable && (attempt||0) < __maxRetries){
       var delay = (attempt===0) ? 800 : 2000;
-      return new Promise(function(res){ setTimeout(res, delay); }).then(function(){ return apiAttempt(path, method, body, (attempt||0)+1); });
+      return new Promise(function(res){ setTimeout(res, delay); }).then(function(){ return apiAttempt(path, method, body, (attempt||0)+1, opts); });
     }
     if(e && e.status) throw e;
     var nerr = new Error('تعذّر الاتصال بالمنصة');
@@ -1046,11 +1055,17 @@ function apiAttempt(path, method, body, attempt){
     throw nerr;
   });
 }
-function api(path, method, body){ return apiAttempt(path, method, body, 0); }
-function apiGet(path){ return api(path, 'GET'); }
-function apiPost(path, body){ return api(path, 'POST', body || {}); }
-function apiPatch(path, body){ return api(path, 'PATCH', body || {}); }
-function apiDelete(path){ return api(path, 'DELETE'); }
+function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }
+function apiGet(path, opts){ return api(path, 'GET', undefined, opts); }
+function apiPost(path, body, opts){ return api(path, 'POST', body || {}, opts); }
+function apiPatch(path, body, opts){ return api(path, 'PATCH', body || {}, opts); }
+/* R22 (W2): a DELETE is never retried blindly and gets 120 s — long
+   enough for the slowest legitimate cascade (measured 25 s pre-fix,
+   well under 1 s post-fix) with headroom. The server-side registry
+   returns 409 DELETE_IN_PROGRESS for any concurrent attempt instead
+   of running a duplicate cascade. Callers may still pass an explicit
+   opts object to override the default. */
+function apiDelete(path, opts){ return api(path, 'DELETE', undefined, opts || { timeoutMs: 120000, retries: 0 }); }
 
 /* خريطة أقسام الخادم (slug) إلى معرّفات الواجهة المحلية — والباقي مطابق كما هو */
 var SLUG_TO_LOCAL = {'restaurants':'food','pharmacies':'pharmacy','supermarkets':'grocery','real-estate':'estate','education':'edu','home-services':'homesvc','government':'gov','classifieds':'classified'};
@@ -4547,7 +4562,14 @@ function adminDash(){
     W4._usersSyncedAt = Date.now();
     w4SyncUsers().then(function(){ try{ render(); }catch(e){} });
   }
-  var usersCount = (typeof W4 !== 'undefined' && W4.users && Object.keys(W4.users).length) ? Object.keys(W4.users).length : '…';
+  /* R22 W3: لغير المالك ممن يحمل admin.reports (المحاسب) — عدّاد المستخدمين
+     من نقطة العدّادات لا من قائمة المستخدمين (التي تتطلب admin.users) —
+     تُجلب مرة واحدة وتُحفظ في W4.usersCount. */
+  if(typeof w4IsOwner === 'function' && !w4IsOwner() && typeof w19HasReportsPerm === 'function' && w19HasReportsPerm() && typeof W4 !== 'undefined' && W4 && W4.usersCount === undefined && !W4._usersCountSyncing && typeof apiGet === 'function'){
+    W4._usersCountSyncing = true;
+    apiGet('/admin/reports/dashboard-counters').then(function(c){ W4.usersCount = (c && c.users != null) ? Number(c.users) : null; W4._usersCountSyncing = false; try{ render(); }catch(e){} }).catch(function(){ W4._usersCountSyncing = false; });
+  }
+  var usersCount = (typeof W4 !== 'undefined' && W4.users && Object.keys(W4.users).length) ? Object.keys(W4.users).length : ((typeof W4 !== 'undefined' && W4 && W4.usersCount !== undefined && W4.usersCount !== null) ? W4.usersCount : '…');
   /* عدّادا الطلبات والحجوزات لا يُظهران رقمًا قبل أول مزامنة W3 — «…» بدل صفر أو مرآة قديمة */
   var w3Synced = (typeof W3 !== 'undefined' && W3 && W3.lastSync > 0);
   /* R19 (P19-2): لغير المالك مرايا W3 فارغة — عدّادا الطلبات والحجوزات
@@ -11446,6 +11468,11 @@ function adminStats(){
     + '</tbody></table></div>'
     + '<div class="sec-head"><h2>الإيرادات والمستحقات حسب النشاط</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>النشاط</th><th>إيراداته (ج.م)</th><th>طلباته</th><th>مستحقاته الصافية (ج.م)</th></tr></thead><tbody>'
     + S.businesses.map(function(b){
+        /* R22 W3: صفوف الخادم أولًا (byVendor من تقرير الإيرادات) — المرايا
+           المحلية فارغة لغير المالك فتقرأ كلها 0؛ وإلا المرايا كما كانت. */
+        var srv = null;
+        try{ if(typeof W4 !== 'undefined' && W4 && W4.reportsRevenue && Array.isArray(W4.reportsRevenue.byVendor)){ W4.reportsRevenue.byVendor.forEach(function(r){ if(r && r.vendorId === b.id) srv = r; }); } }catch(e){}
+        if(srv) return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(Number(srv.revenue)||0)+'</td><td>'+fmt(Number(srv.orders)||0)+'</td><td>'+egp((Number(srv.netDue)||0) - settledBiz(b.id))+'</td></tr>';
         return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
       }).join('')
     + '</tbody></table></div>'
@@ -11872,7 +11899,9 @@ function renderJoinTab(){
     h += '<div class="notice notice-green" style="margin-bottom:10px">'+icon('check')+'<span><b>وافق مالك المنصة على طلبك.</b> أكمل إعداد نشاطك التجاري الآن: بيانات النشاط، منتجاتك، وطرق الدفع الخاصة بك.</span></div>'
       + '<div class="form-actions"><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></div>';
   } else if(pendSell){
-    h += '<p class="small" style="margin:0">طلبك مُرسل وحالته: '+joinStatusPill('pending')+'<br /><span class="muted">المراجعة والقرار يدويًا من مالك المنصة فقط — لن يتغير حسابك تلقائيًا، وستظهر هنا نتيجة القرار.</span></p>';
+    h += '<p class="small" style="margin:0">طلبك مُرسل وحالته: '+joinStatusPill('pending')+'<br /><span class="muted">المراجعة والقرار يدويًا من مالك المنصة فقط — لن يتغير حسابك تلقائيًا، وستظهر هنا نتيجة القرار.</span></p>'
+      + '<div class="form-actions" style="margin-top:10px"><button class="btn btn-gold" onclick="startOnboarding()">تعديل بيانات النشاط — العنوان والهاتف وطرق الدفع</button></div>'
+      + '<p class="small muted" style="margin:6px 0 0">يمكنك تعديل العنوان وبيانات النشاط الآن؛ يبقى الطلب قيد المراجعة حتى يعتمده مالك المنصة، وتضيف منتجاتك بعد الاعتماد.</p>';
   } else {
     h += (w15OwnBiz.length
       ? '<p class="small" style="margin:0 0 10px"><b>طلب نشاط إضافي:</b> لديك نشاط يعمل بالفعل — هذا طلب لنشاط إضافي باسمك نفسه، ويُعتمد من مالك المنصة مثله مثل الأول. اختر أقسام النشاط الجديد (واحدًا أو أكثر — أو «الكل») وسيصل المالك طلب مستقل لكل قسم.</p>'
@@ -12190,11 +12219,54 @@ function ownerSetCourierStatus(cid, st){
 
 /* ================= إعداد النشاط التجاري (بعد منح المالك) ================= */
 var OB = null;
+/* R22 (W5): the current user's own PENDING vendor row (status pending,
+   owned by this account) — the wizard's pre-approval entry point. The row
+   is in S.businesses via refreshServerJoinRequests (GET
+   /vendors?ownerId=<me>); syncMyVendorState deliberately does NOT put a
+   pending vendor in onboardedBiz/sellerGrant, so this helper is the only
+   way to find him. Returns null when there is none. */
+function myPendingVendor(){
+  try{
+    var uid = (S.account && S.account.customerId) || '';
+    if(!uid) return null;
+    var found = null;
+    (S.businesses || []).forEach(function(b){ if(!found && b && b.ownerId === uid && b.status === 'pending') found = b; });
+    return found;
+  }catch(e){ return null; }
+}
+/* R22 (W1/F1): the current user's own vendor for ONE category (any
+   status — pending or approved). The local mirror stores NO categoryId:
+   srvVendorToBiz (14939) and buildServerState (1139) keep only `cat`,
+   the LOCAL slug (e.g. 'food'), derived from the server UUID via
+   S.catUuid — so a lookup by b.categoryId === catUuid can never
+   match locally. Match by local slug, with a UUID fallback for any row
+   that does carry categoryId (e.g. a fresh server row). A merchant may
+   hold vendors in DIFFERENT categories (two activities) — only the
+   same-category row is ever reused; a pending vendor in another
+   category must NOT swallow this sheet's finish. Returns null when
+   there is none. */
+function myVendorForCat(catUuid, catLocal){
+  try{
+    var uid = (S.account && S.account.customerId) || '';
+    if(!uid || (!catUuid && !catLocal)) return null;
+    var found = null;
+    (S.businesses || []).forEach(function(b){
+      if(found || !b || b.ownerId !== uid) return;
+      var bUuid = b.categoryId || (S.catUuid && S.catUuid[b.cat]) || '';
+      if((catUuid && bUuid && bUuid === catUuid) || (catLocal && b.cat && b.cat === catLocal)) found = b;
+    });
+    return found;
+  }catch(e){ return null; }
+}
 function startOnboarding(){
   var cu = currentCustomer();
-  if(!cu || !cu.sellerGrant){ toast('إعداد النشاط يفتح بعد موافقة مالك المنصة على طلبك.', true); return; }
-  var exBiz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : null;
-  OB = {step:1, d:{name: exBiz ? exBiz.name : '', cat:(cu.sellerCat || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || cu.phone || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}};
+  /* R22 (W5): a pending vendor may open the wizard to set his business
+     data (address included) — approval is still the owner's manual act,
+     and nothing here publishes anything. No pending vendor and no grant
+     → the old gate toast stays. */
+  if(!cu || (!cu.sellerGrant && !myPendingVendor())){ toast('إعداد النشاط يفتح بعد موافقة مالك المنصة على طلبك.', true); return; }
+  var exBiz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor();
+  OB = {step:1, d:{name: exBiz ? exBiz.name : '', cat:(cu.sellerCat || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || cu.phone || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending')};
   delete IMG_TMP['ob-biz']; delete IMG_TMP['obp'];
   /* R21-Z2-fix: مسودات W6 للورقة لا تُمسح أبدًا — فكانت تُعيد ملء ورقة جديدة
      بقيم الجلسة السابقة (محفظة قديمة تظهر في ورقة جديدة). تُصفَّى عند الفتح. */
@@ -12235,11 +12307,11 @@ function obSnapshotSheet(){
 }
 function renderOnboarding(){
   var cu = currentCustomer();
-  if(!cu || !cu.sellerGrant) return '<div class="empty">إعداد النشاط التجاري يفتح بعد موافقة مالك المنصة على طلب انضمامك من صفحة «حسابي — الانضمام للمنصة».</div>';
-  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : null; OB = {step:1, d:{name: exBiz2 ? exBiz2.name : '', cat:(cu.sellerCat || (exBiz2 ? exBiz2.cat : '') || 'food'), phone:(exBiz2 && exBiz2.phone) || cu.phone || '', area: exBiz2 ? (exBiz2.area || '') : '', hours:(exBiz2 && exBiz2.hours && exBiz2.hours!=='—') ? exBiz2.hours : '9 صباحًا — 10 مساءً', desc: exBiz2 ? (exBiz2.desc || '') : '', img: exBiz2 ? (exBiz2.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}}; }
+  if(!cu || (!cu.sellerGrant && !myPendingVendor())) return '<div class="empty">إعداد النشاط التجاري يفتح بعد موافقة مالك المنصة على طلب انضمامك من صفحة «حسابي — الانضمام للمنصة».</div>';
+  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor(); OB = {step:1, d:{name: exBiz2 ? exBiz2.name : '', cat:(cu.sellerCat || (exBiz2 ? exBiz2.cat : '') || 'food'), phone:(exBiz2 && exBiz2.phone) || cu.phone || '', area: exBiz2 ? (exBiz2.area || '') : '', hours:(exBiz2 && exBiz2.hours && exBiz2.hours!=='—') ? exBiz2.hours : '9 صباحًا — 10 مساءً', desc: exBiz2 ? (exBiz2.desc || '') : '', img: exBiz2 ? (exBiz2.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz2 && exBiz2.status === 'pending')}; }
   obSnapshotSheet();
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="mineTab=\'join\';goMine()">الانضمام للمنصة</button> ‹ <span>إعداد النشاط التجاري</span></nav>'
-    + '<div class="panel-head"><h1>إعداد نشاطك التجاري</h1><span class="demo-badge">بعد اعتماد المالك</span></div>'
+    + '<div class="panel-head"><h1>إعداد نشاطك التجاري</h1><span class="demo-badge">'+((OB && OB._pending) ? 'قيد مراجعة المالك' : 'بعد اعتماد المالك')+'</span></div>'
     + '<p class="muted" style="margin-top:0">ثلاث خطوات واضحة ويصبح نشاطك ظاهرًا في المنصة. يمكنك تعديل كل شيء لاحقًا من «إدارة نشاطي».</p>'
     + obStepsBar();
   if(OB.step===1){
@@ -12284,7 +12356,7 @@ function renderOnboarding(){
       + '<div class="field"><label for="ob-wallet">رقم المحفظة</label><input id="ob-wallet" dir="ltr" value="'+esc(OB.d.wallet)+'" placeholder="01xxxxxxxxx" /></div>'
       + '<div class="field"><label for="ob-instapay">رقم / عنوان InstaPay</label><input id="ob-instapay" dir="ltr" value="'+esc(OB.d.insta)+'" placeholder="InstaPay" /></div>'
       + '</div>'
-      + '<div class="form-actions" style="margin-top:16px"><button class="btn btn-ghost" onclick="OB.step=2;render()">السابق</button><button class="btn btn-gold" onclick="finishOnboarding()">إنهاء — إنشاء نشاطي</button></div></section>';
+      + '<div class="form-actions" style="margin-top:16px"><button class="btn btn-ghost" onclick="OB.step=2;render()">السابق</button><button class="btn btn-gold" id="ob-finish-btn" onclick="finishOnboarding()">إنهاء — إنشاء نشاطي</button></div></section>';
   }
   return h;
 }
@@ -13174,7 +13246,7 @@ function renderHome(){
       } else if(cuHome && cuHome.sellerGrant){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+egp((cuHome.subAmount!==undefined && cuHome.subAmount!==null) ? cuHome.subAmount : (S.tiers[cuHome.sellerCat]||0))+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
       } else if(cuHome && myPendingBiz){
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">طلب الإعلان عن نشاطك قيد مراجعة مالك المنصة</b><p style="margin:6px 0 0;color:var(--ink-2)">المالك وصلته رسالتك — هو وحده من يعتمد الطلب ويحدد قيمة اشتراكك ونسبة عمولتك، وستظهر النتيجة في «حسابي — الانضمام للمنصة».</p></section>';
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">طلب الإعلان عن نشاطك قيد مراجعة مالك المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">المالك وصلته رسالتك — هو وحده من يعتمد الطلب ويحدد قيمة اشتراكك ونسبة عمولتك، وستظهر النتيجة في «حسابي — الانضمام للمنصة».</p><button class="btn btn-gold" onclick="startOnboarding()">تعديل بيانات النشاط — العنوان والهاتف</button></section>';
       } else {
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">عندك نشاط تجاري في '+esc(cityName())+'؟</b>'
           + '<p style="margin:6px 0 12px;color:var(--ink-2)">أعلن عن منتجاتك على المنصة: أرسل رسالة لمالك المنصة باسم نشاطك وقسمه، وهو من يعتمد طلبك ويحدد قيمة اشتراكك ونسبة عمولتك بنفسه قبل ما تنشر أي حاجة.</p>'
@@ -15021,6 +15093,27 @@ function refreshServerProducts(vendorId){
     return list;
   });
 }
+/* R22 (W1/F2): re-fetch the CURRENT user's own vendors' products and
+   merge them into S.products — the reload re-sync (bootFromApi →
+   buildServerState from GET /products) is approved-only, so a product
+   on a pending vendor vanished from S.products on every reload. This
+   uses refreshServerProducts(vendorId) per owned vendor (GET
+   /vendors/:id/products, unfiltered — same merge + prune as the
+   post-save refresh), so the merchant's own panel never depends on the
+   public list. The public store keeps using approved-only GET
+   /products; nothing here changes it. Returns a promise that resolves
+   when all owned vendors' products are merged (never rejects). */
+function refreshMyVendorProducts(){
+  try{
+    var uid = (S.account && S.account.customerId) || '';
+    if(!uid) return Promise.resolve([]);
+    var mine = (S.businesses || []).filter(function(b){ return b && b.ownerId === uid; });
+    if(!mine.length) return Promise.resolve([]);
+    return Promise.all(mine.map(function(b){
+      return refreshServerProducts(b.id).catch(function(){ return null; });
+    }));
+  }catch(e){ return Promise.resolve([]); }
+}
 function refreshCatalogFromServer(){
   return refreshServerVendors().then(function(){ return refreshServerProducts(); });
 }
@@ -15057,6 +15150,13 @@ function refreshServerJoinRequests(rerender){
     mergeServerJoinRequests(all);
     all.forEach(upsertBizFromServer);
     syncMyVendorState();
+    /* R22 (W1/F2): the merchant's own products must survive the
+       reload re-sync — GET /products is approved-only, so after the
+       join-request sync (which runs at boot in bootFromApi phase 2 and
+       after every finish) re-fetch each owned vendor's products and
+       merge them into S.products. Fire-and-forget: a failure here
+       leaves the approved-only list in place, never breaks the sync. */
+    try{ if(typeof refreshMyVendorProducts === 'function') refreshMyVendorProducts().catch(function(){}); }catch(e){}
     if(rerender) render();
   }).catch(function(){});
 }
@@ -15521,6 +15621,27 @@ finishOnboarding = function(){
   try{ if(typeof obReadStep3 === 'function') obReadStep3(); }catch(e){}
   var bank = v('ob-bank'), wType = v('ob-wallet-type') || 'vodafone', wallet = v('ob-wallet'), insta = v('ob-instapay');
   if(!bank && !wallet && !insta){ toast('سجّل طريقة دفع واحدة على الأقل (حساب بنكي أو محفظة أو InstaPay).', true); return; }
+  /* R22 (W4): immediate feedback + in-flight guard — the chain below is
+     2–4 server calls (PATCH profile, PATCH payment-details, one POST per
+     product) and the live proxy stalls every request with a body 12–15 s,
+     so the success toast can arrive a minute after the click; until then
+     the button did nothing visible and every repeat click started a whole
+     new chain (repro: 3 clicks → 7 PATCH attempts, first feedback at
+     t+48.3 s). One click = one chain; the button stays disabled with a
+     «جارٍ حفظ…» label until the chain settles, then it is restored so a
+     failed save can be retried. The existing success toasts in both
+     branches stay exactly as they are. */
+  if(window.__obFinishing){ return; }
+  window.__obFinishing = true;
+  var __obFinBtn = document.getElementById('ob-finish-btn');
+  var __obFinBtnLabel = __obFinBtn ? __obFinBtn.innerHTML : '';
+  if(__obFinBtn){ __obFinBtn.disabled = true; __obFinBtn.innerHTML = 'جارٍ حفظ بيانات نشاطك…'; }
+  toast('جارٍ حفظ بيانات نشاطك…');
+  function __obFinishDone(){
+    window.__obFinishing = false;
+    var b = document.getElementById('ob-finish-btn');
+    if(b){ b.disabled = false; b.innerHTML = __obFinBtnLabel; }
+  }
   var wallets = {vodafone:'', etisalat:'', orange:''};
   if(wallet) wallets[wType] = wallet;
   var pd = {bankAccount: bank, wallets: wallets, instapay: insta};
@@ -15555,50 +15676,102 @@ finishOnboarding = function(){
       prods.forEach(function(p){ if(p.sizes && p.sizes.length){ S.products.forEach(function(lp){ if(lp.biz===bizId && lp.name===p.name && !lp.sizes) lp.sizes = p.sizes.slice(); }); } });
     });
   }
-  var biz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : null;
-  if(biz){
-    /* R19 (P19-1): الإعداد هنا يرسل بيانات النشاط (الاسم/الوصف/المواعيد/
-       المنطقة/الهاتف) عبر PATCH /vendors/:id أولًا، ويحدّث السجل المحلي
-       من ردّ الخادم حتى يُحسب الاكتمال من بيانات محفوظة لا من نسخة
-       المعالج — ثم طرق الدفع ثم المنتجات، وأي فشل — بما فيه فشل إضافة منتج — يوقف السلسلة برسالة خطأ تسمّي المنتج، دون توست نجاح ودون فتح اللوحة؛ والمنتجات الناجحة لا تُعاد عند إعادة المحاولة. */
-    apiPatch('/vendors/' + biz.id, {nameAr: OB.d.name, description: OB.d.desc, hours: OB.d.hours, area: OB.d.area, phone: OB.d.phone}).then(function(upd){
-      if(upd && upd.id){ upsertBizFromServer(upd); }
-      else { return apiGet('/vendors/' + biz.id).then(function(v){ if(v && v.id) upsertBizFromServer(v); }); }
-    }).then(function(){
-      biz = bizOf(biz.id) || biz;
-      return apiPatch('/vendors/' + biz.id + '/payment-details', {paymentDetails: pd});
-    }).then(function(){
-      biz = bizOf(biz.id) || biz;
-      biz.paymentDetails = pd;
-      return addProdsTo(biz.id);
-    }).then(function(){
-      addLog('أكمل «' + cu.name + '» بيانات نشاطه «' + biz.name + '» على المنصة — سجّل طرق دفعه المباشرة وأضاف ' + prods.length + ' منتجًا.');
-      try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
-      OB = null;
-      toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك — نشاطك ظاهر في قسمه، ومنتجاتك في صفحة نشاطك والبحث.');
-      w15OpenPanel('vendor');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ بيانات النشاط — حاول مرة أخرى.'), true); });
-  } else {
-    /* لا نشاط معتمد على الخادم بعد: إتمام الإعداد = طلب انضمام جديد على الخادم
-       بحالته (قيد الانتظار) حتى يعتمده المالك بخطوتيه. */
-    if(!catUuid){ toast('تعذّر الاتصال بالمنصة… حاول مجددًا', true); return; }
-    var prodErr = null;
-    apiPost('/vendors', {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd}).then(function(nv){
-      if(nv && nv.id) upsertBizFromServer(nv);
-      /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
-         كانت تُسقط بصمت لأن addProdsTo لم يُستدعَ إلا في فرع النشاط الموجود. */
-      return (nv && nv.id && prods.length) ? addProdsTo(nv.id).catch(function(err){ prodErr = err; }) : null;
-    }).then(function(){
-      addLog('أرسل «' + cu.name + '» نشاطه «' + bizName + '» إلى المنصة — بانتظار اعتماد مالك المنصة قبل الظهور.');
-      ownerInbox('«' + cu.name + '» أكمل إعداد نشاطه «' + bizName + '» — الطلب بانتظار اعتمادك وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الطلب واعتماد الاشتراك والعمولة');
-      try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
-      OB = null;
-      refreshServerJoinRequests(false);
-      if(prodErr){ toast(srvErrMsg(prodErr, 'تعذّرت إضافة منتجات نشاطك — يمكنك إضافتها لاحقًا من «إدارة نشاطي» بعد الاعتماد.'), true); }
-      toast('تم إرسال نشاطك «' + bizName + '» — حالته الآن «قيد الانتظار» حتى يعتمده مالك المنصة، وسيظهر في «طلباتي» بحالته.');
-      mineTab = 'join'; goMine();
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال النشاط — حاول مرة أخرى.'), true); });
-  }
+  /* R22 (W5): a pending vendor has no onboardedBiz yet (syncMyVendorState
+     only sets it for approved+active vendors) — resolve him from his own
+     pending row so finish PATCHes it instead of POSTing a duplicate
+     vendor (the old else branch would have created a second pending
+     request for the same business). */
+  /* R22 (W1/F1): re-sync BEFORE deciding the branch. An approved
+     vendor that exists on the server is never missed because the
+     session hadn't synced yet (stale localStorage, approval landed
+     after boot, sheet opened before the async sync). The refresh GETs
+     /vendors?ownerId=<me>, upserts into S.businesses and re-runs
+     syncMyVendorState — so after it, cu.onboardedBiz is set when the
+     vendor is approved+active, and the category lookup below finds
+     pending and unsynced-approved rows alike. A failed refresh falls
+     through to the local mirror (best effort) — never to a dead
+     button: the P22-1 guard is released only by its existing release
+     sites inside the branches. */
+  refreshServerJoinRequests(false).catch(function(){}).then(function(){
+    /* R22 (W1/F1): reuse the merchant's EXISTING vendor for the
+       sheet's CHOSEN category (any status) instead of POSTing a
+       duplicate. This supersedes P22-2 Change 4(a)'s category-blind
+       myPendingVendor() in the finish path only — myPendingVendor()
+       stays the wizard gate/prefill resolver (P22-2 Changes 2–3). A
+       merchant with activities in different categories keeps them
+       separate: only the same-category row is reused, and only when
+       NO vendor exists for this merchant+category does the else
+       branch POST /vendors (the backend B1 dedup is belt-and-braces).
+       Composed behaviour: a PENDING resolved vendor flows into the
+       biz branch with the P22-2 pending rule — PATCH profile +
+       payment-details, products SKIPPED (products.create is
+       vendor-only and would 403), pending success toast + landing;
+       an APPROVED resolved vendor flows into the biz branch with
+       products saved via addProdsTo. */
+    var biz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myVendorForCat(catUuid, OB.d.cat);
+    if(biz){
+      /* R19 (P19-1): الإعداد هنا يرسل بيانات النشاط (الاسم/الوصف/المواعيد/
+         المنطقة/الهاتف) عبر PATCH /vendors/:id أولًا، ويحدّث السجل المحلي
+         من ردّ الخادم حتى يُحسب الاكتمال من بيانات محفوظة لا من نسخة
+         المعالج — ثم طرق الدفع ثم المنتجات، وأي فشل — بما فيه فشل إضافة منتج — يوقف السلسلة برسالة خطأ تسمّي المنتج، دون توست نجاح ودون فتح اللوحة؛ والمنتجات الناجحة لا تُعاد عند إعادة المحاولة. */
+      apiPatch('/vendors/' + biz.id, {nameAr: OB.d.name, description: OB.d.desc, hours: OB.d.hours, area: OB.d.area, phone: OB.d.phone}).then(function(upd){
+        /* R22 (W1/F1): the vendor was resolved by category, not by
+           onboardedBiz — record it first thing, so the rest of the
+           session (and a later finish) sees the business. */
+        cu.onboardedBiz = biz.id;
+        if(upd && upd.id){ upsertBizFromServer(upd); }
+        else { return apiGet('/vendors/' + biz.id).then(function(v){ if(v && v.id) upsertBizFromServer(v); }); }
+      }).then(function(){
+        biz = bizOf(biz.id) || biz;
+        return apiPatch('/vendors/' + biz.id + '/payment-details', {paymentDetails: pd});
+      }).then(function(){
+        biz = bizOf(biz.id) || biz;
+        biz.paymentDetails = pd;
+        /* R22 fix-pass (W1-B): a pending vendor's owner DOES have
+           products.create (backend D1, r21 — CreateProductGuard permits
+           an owner to create products on his own still-pending vendor).
+           The old W5 skip predates that backend fix. Post the sheet
+           products to the pending vendor like any other: they are saved
+           now and become publicly visible only after approval
+           (listProducts filters approved vendors). */
+        return addProdsTo(biz.id);
+      }).then(function(){
+        __obFinishDone();
+        if(biz.status === 'pending') addLog('حدّث «' + cu.name + '» بيانات نشاطه «' + biz.name + '» قبل الاعتماد — سجّل طرق دفعه المباشرة وأضاف ' + prods.length + ' منتجًا (تظهر بعد الاعتماد).');
+        else addLog('أكمل «' + cu.name + '» بيانات نشاطه «' + biz.name + '» على المنصة — سجّل طرق دفعه المباشرة وأضاف ' + prods.length + ' منتجًا.');
+        try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
+        OB = null;
+        if(biz.status === 'pending'){
+          toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك وطرق الدفع — يبقى قيد المراجعة حتى يعتمده مالك المنصة، وستظهر منتجاتك بعد الاعتماد.');
+          mineTab = 'join'; goMine();
+          return;
+        }
+        toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك — نشاطك ظاهر في قسمه، ومنتجاتك في صفحة نشاطك والبحث.');
+        w15OpenPanel('vendor');
+      }).catch(function(err){ __obFinishDone(); toast(srvErrMsg(err, 'تعذّر حفظ بيانات النشاط — حاول مرة أخرى.'), true); });
+    } else {
+      /* لا نشاط معتمد على الخادم بعد: إتمام الإعداد = طلب انضمام جديد على الخادم
+         بحالته (قيد الانتظار) حتى يعتمده المالك بخطوتيه. */
+      if(!catUuid){ __obFinishDone(); toast('تعذّر الاتصال بالمنصة… حاول مجددًا', true); return; }
+      var prodErr = null;
+      apiPost('/vendors', {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd}).then(function(nv){
+        if(nv && nv.id) upsertBizFromServer(nv);
+        /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
+           كانت تُسقط بصمت لأن addProdsTo لم يُستدعَ إلا في فرع النشاط الموجود. */
+        return (nv && nv.id && prods.length) ? addProdsTo(nv.id).catch(function(err){ prodErr = err; }) : null;
+      }).then(function(){
+        __obFinishDone();
+        addLog('أرسل «' + cu.name + '» نشاطه «' + bizName + '» إلى المنصة — بانتظار اعتماد مالك المنصة قبل الظهور.');
+        ownerInbox('«' + cu.name + '» أكمل إعداد نشاطه «' + bizName + '» — الطلب بانتظار اعتمادك وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الطلب واعتماد الاشتراك والعمولة');
+        try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
+        OB = null;
+        refreshServerJoinRequests(false);
+        if(prodErr){ toast(srvErrMsg(prodErr, 'تعذّرت إضافة منتجات نشاطك — يمكنك إضافتها لاحقًا من «إدارة نشاطي» بعد الاعتماد.'), true); }
+        toast('تم إرسال نشاطك «' + bizName + '» — حالته الآن «قيد الانتظار» حتى يعتمده مالك المنصة، وسيظهر في «طلباتي» بحالته.');
+        mineTab = 'join'; goMine();
+      }).catch(function(err){ __obFinishDone(); toast(srvErrMsg(err, 'تعذّر إرسال النشاط — حاول مرة أخرى.'), true); });
+    }
+  });
 };
 /* ---------- ٦) صفحة النشاط: تحديث فوري من الخادم عند الفتح ---------- */
 var __p2PrevGoBiz = goBiz;
@@ -16976,6 +17149,11 @@ function w3CancelOrder(localId){
   var reason = reasonEl ? reasonEl.value.trim() : '';
   apiPost('/orders/'+o.serverId+'/cancel', {reason:reason||undefined}).then(function(res){
     var mirror = w3MirrorOrder(res);
+    /* R22 (W6): the server restores the reserved stock on cancel, but
+       S.products — the single source prodCard renders — was never
+       re-fetched here, so every product card kept the pre-cancel stock
+       until a reload. Re-fetch this vendor's products now. */
+    if(typeof refreshServerProducts === 'function' && o.biz){ refreshServerProducts(o.biz).then(function(){ try{ render(); }catch(e){} }).catch(function(){}); }
     /* R15: الخادم أنشأ طلب الاسترداد مع الإلغاء — يُثبَّت على المرآة ويُعلن رقمه. */
     if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
     closeModal();
@@ -17058,6 +17236,10 @@ setOrderStatus = function(oid, st){
     if(st==='rejected'){
       apiPost('/orders/'+o.serverId+'/cancel', {reason:'رفض صاحب النشاط'}).then(function(res){
         var mirror = w3MirrorOrder(res);
+        /* R22 (W6): a vendor reject cancels through the same server
+           endpoint, so the server restores the stock here too — and the
+           vendor's own product cards go stale the same way. */
+        if(typeof refreshServerProducts === 'function' && o.biz){ refreshServerProducts(o.biz).then(function(){ try{ render(); }catch(e){} }).catch(function(){}); }
         /* R15: طلب الاسترداد الذي أنشأه الخادم مع الرفض — يُثبَّت على المرآة ويُعلن رقمه. */
         if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
         w8Invalidate('mine');
@@ -18043,7 +18225,24 @@ window.W4 = W4;
 
 function w4IsAuthed(){ try{ return !!getToken(); }catch(e){ return false; } }
 function w4IsOwner(){ try{ return !!(S && S.isOwner); }catch(e){ return false; } }
-function w4Err(e){ try{ toast((e && e.message) ? e.message : 'تعذّر الاتصال بالمنصة', true); }catch(_){} }
+function w4Err(e){
+  try{
+    /* R22 (W7): a 401/403 on a save means the session no longer matches
+       the account on screen (flipped or expired login — in-memory
+       S.isOwner stays true while the stored token belongs to another
+       role). The raw English server message («Missing permission(s):
+       employees.manage (role: customer)») tells an Arabic-speaking user
+       nothing to DO, and lives only 3.4 s. Say so in Arabic and offer
+       re-login instead of leaving the panel looking dead. Other statuses
+       keep the existing behaviour (server message as-is). */
+    if(e && (e.status === 401 || e.status === 403)){
+      toast('انتهت صلاحية جلستك أو تغيّر الحساب المسجّل دخوله — سجّل دخولك مرة أخرى ثم أعد المحاولة.', true);
+      try{ if(typeof openLogin === 'function') openLogin(); }catch(_){}
+      return;
+    }
+    toast((e && e.message) ? e.message : 'تعذّر الاتصال بالمنصة', true);
+  }catch(_){}
+}
 function w4LogErr(tag, e){ try{ if(window.console) console.warn('[W4] ' + tag, e); }catch(_){} }
 function w4Today(){ try{ return dateISO(0); }catch(e){ var d = new Date(); return d.toISOString().slice(0, 10); } }
 function w4AddDays(iso, n){ var d = new Date((iso || w4Today()) + 'T12:00:00'); d.setDate(d.getDate() + (n || 0)); return d.toISOString().slice(0, 10); }
@@ -18236,7 +18435,7 @@ function w4SyncDepartments(){
     }catch(e){}
     W4.departmentsLoaded = true;
     return W4.departments;
-  }).catch(function(e){ W4.departmentsLoaded = true; w4LogErr('departments', e); return []; });
+  }).catch(function(e){ W4.departmentsLoaded = true; w4LogErr('departments', e); try{ if(!W4._deptErrToasted){ W4._deptErrToasted = true; toast('تعذّر تحميل الأقسام من المنصة — حفظ الموظف متوقف حتى تُحمَّل؛ حدّث الصفحة وحاول مجددًا.', true); } }catch(_){} return []; });
 }
 function w4SyncRoles(){
   if(!w4IsOwner()) return Promise.resolve();
@@ -19684,7 +19883,7 @@ adminRoles = function(){
     + '<div class="field"><label for="emp-f-hire">تاريخ التعيين</label><input id="emp-f-hire" type="date" value="' + dateISO(0) + '" /></div>'
     + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="terminated">منتهٍ</option></select></div>'
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات) — من المنصة</label><select id="emp-f-role"' + (!w4StaffRoles().length ? ' disabled' : '') + '><option value="">لا دور مُسندًا — بلا صلاحيات</option>' + w4StaffRoles().map(function(x){ return '<option value="' + x.id + '">' + esc(x.name) + '</option>'; }).join('') + '</select></div>'
-    + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="saveEmployeeForm()"' + (!(W4.departments || []).length ? ' disabled title="أضف قسمًا أولًا من «الأقسام» أعلاه — لا يمكن حفظ سجل موظف بلا قسم"' : '') + '>حفظ سجل الموظف</button><button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
+    + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="saveEmployeeForm()"' + (!(W4.departments || []).length ? ' disabled title="أضف قسمًا أولًا من «الأقسام» أعلاه — لا يمكن حفظ سجل موظف بلا قسم"' : '') + '>حفظ سجل الموظف</button>' + (!(W4.departments || []).length ? '<span class="small" style="color:#c0392b">الحفظ متوقف — لا توجد أقسام محمّلة بعد؛ أضف قسمًا أولًا من «الأقسام» أعلاه، أو حدّث الصفحة وحاول مجددًا.</span>' : '') + '<button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
     + (!(W4.departments || []).length ? ((W4.departmentsLoaded ? '<div class="notice notice-gold" style="margin:8px 0 0">' + icon('info') + '<span><b>لا توجد أقسام بعد — لا يمكن حفظ سجل موظف بلا قسم.</b> أنشئ قسمًا أولًا من قسم «الأقسام» أعلاه (حقل «اسم القسم الجديد» + زر «إضافة القسم»)، ثم احفظ سجل الموظف. <button class="btn btn-gold btn-sm" onclick="document.getElementById(\'dept-name\').scrollIntoView();document.getElementById(\'dept-name\').focus()">إنشاء قسم الآن</button></span></div>' : '<p class="small muted" style="margin:8px 0 0">جارٍ تحميل الأقسام…</p>')) : '')
     + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته (الاسم والهاتف لا يُعدَّلان من هنا — هما بيانات الحساب). عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول ← دخول الموظف» ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
   /* تعيين مستخدم مسجل كموظف — من الخادم (أحمد 2026-11-27): اختر أي مستخدم
@@ -21493,6 +21692,10 @@ function w4CancelRxGo(serverId){
   var reason = reasonEl ? reasonEl.value.trim() : '';
   apiPost('/orders/'+serverId+'/cancel', {reason:reason||undefined}).then(function(res){
     if(typeof w3MirrorOrder === 'function') w3MirrorOrder(res);
+    /* R22 (W6): same as w3CancelOrder — the server restores the stock,
+       S.products does not know until it is re-fetched. */
+    var _rx = null; (S.rxOrders||[]).forEach(function(x){ if(x.serverId===serverId) _rx=x; });
+    if(typeof refreshServerProducts === 'function' && _rx && _rx.biz){ refreshServerProducts(_rx.biz).then(function(){ try{ render(); }catch(e){} }).catch(function(){}); }
     closeModal();
     if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
     else if(typeof w3RefreshAll === 'function'){ w3RefreshAll().then(function(){ try{ render(); }catch(e){} }); }
@@ -21510,6 +21713,12 @@ function w4CancelDirectGo(kind, serverId){
   var path = (kind === 'order') ? '/orders/'+serverId+'/cancel' : '/bookings/'+serverId+'/cancel';
   apiPost(path, {}).then(function(){
     closeModal();
+    /* R22 (W6): same as w3CancelOrder — orders only; bookings carry no
+       product stock. The mirror is found by its server UUID. */
+    if(kind === 'order'){
+      var _o = null; (S.orders||[]).forEach(function(x){ if(x.serverId===serverId) _o=x; });
+      if(typeof refreshServerProducts === 'function' && _o && _o.biz){ refreshServerProducts(_o.biz).then(function(){ try{ render(); }catch(e){} }).catch(function(){}); }
+    }
     if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
     else if(typeof w3RefreshAll === 'function'){ w3RefreshAll().then(function(){ try{ render(); }catch(e){} }); }
     else { try{ render(); }catch(e){} }
@@ -24865,6 +25074,67 @@ w6AskDeleteAd = function(id){
     });
   }});
 };
+function w7PollDeleteDone(inFlightId, inFlightName){
+  /* R22 (W2): confirm-poller for the delete queue. Polls GET
+     /admin/users/<id>/details every 2 s until it 404s (the user is
+     gone — the delete completed) or 120 s elapse, then drains the queue
+     (clear flag, re-render, auto-open the next queued delete's confirm).
+     The flag is NEVER cleared on abort — an aborted or failed probe
+     leaves it set, so the queue keeps its place in line. */
+  try{
+    if(window.__w7pollingDelete) return;
+    window.__w7pollingDelete = true;
+    var __pollStarted = Date.now();
+    function __tick(){
+      try{
+        if(Date.now() - __pollStarted > 120000){
+          window.__w7pollingDelete = false;
+          try{ if(window.__w7deletingUser === inFlightId) window.__w7deletingUser = null; }catch(e){}
+          try{ render(); }catch(e){}
+          return;
+        }
+        apiGet('/admin/users/' + inFlightId + '/details').then(function(){
+          setTimeout(__tick, 2000);
+        }).catch(function(e){
+          if(e && e.status === 404){
+            window.__w7pollingDelete = false;
+            try{ if(window.__w7deletingUser === inFlightId) window.__w7deletingUser = null; }catch(e){}
+            try{ render(); }catch(e){}
+            try{
+              window.__w7deleteQueue = window.__w7deleteQueue || [];
+              var next = window.__w7deleteQueue.shift();
+              if(next){
+                /* R22 fix-pass (W2 cross-tab): the queued user was
+                   optimistically removed from W4.users + tombstoned
+                   before his DELETE got the 409 — restore his row
+                   (stashed by the 409 branch) and clear the tombstone
+                   first, or w7AskDeleteUser early-returns on !u and
+                   the queued delete is silently lost. */
+                try{
+                  window.__w7queuedUsers = window.__w7queuedUsers || {};
+                  var _qu = window.__w7queuedUsers[next];
+                  if(_qu && typeof W4 !== 'undefined' && W4 && W4.users) W4.users[next] = _qu;
+                  delete window.__w7queuedUsers[next];
+                }catch(e){}
+                try{ if(typeof w17ClearUserTombstone === 'function') w17ClearUserTombstone(next); }catch(e){}
+                w7AskDeleteUser(next);
+              }
+            }catch(e){}
+            return;
+          }
+          setTimeout(__tick, 2000);
+        });
+      }catch(e){
+        window.__w7pollingDelete = false;
+        try{ if(window.__w7deletingUser === inFlightId) window.__w7deletingUser = null; }catch(e){}
+        try{ render(); }catch(e){}
+      }
+    }
+    setTimeout(__tick, 2000);
+  }catch(e){
+    window.__w7pollingDelete = false;
+  }
+}
 /* ---------- G3: حذف الحساب — إزالة فورية من الدليل وسجل الموظفين معًا ---------- */
 w7AskDeleteUser = function(userId){
   if(!w7EffectiveOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
@@ -24918,9 +25188,13 @@ w7AskDeleteUser = function(userId){
     /* علم كتم «User not found» يُضبط حول استدعاء الحذف هذا فقط ويُمسح
        عند انتهائه نجاحًا أو فشلًا — لا يكتم الخطأ في أي سياق آخر */
     window.__w10suppressUserNotFound = true;
-    apiDelete('/admin/users/' + userId).then(function(res){
+    apiDelete('/admin/users/' + userId, { timeoutMs: 120000, retries: 0 }).then(function(res){
       window.__w10suppressUserNotFound = false;
       window.__w7deletingUser = null;
+      /* R22 (W2): start the confirm-poller so the queue drains even if
+         this tab's .then never fires the 400 ms drain (flap / tab
+         closed) — the poller watches the user disappear server-side. */
+      try{ if(typeof w7PollDeleteDone === 'function') w7PollDeleteDone(userId, (u ? (u.fullName || '') : '')); }catch(e){}
       /* R20 (Y3): أعدّ علم تحميل مرآة الموظفين لتُعاد قراءتها من الخادم */
       try{ if(typeof W8 !== 'undefined' && W8) W8.empsLoaded = false; }catch(e){}
       /* R20 (Y3c): server confirmation — reload the session mirror from
@@ -24943,6 +25217,38 @@ w7AskDeleteUser = function(userId){
       w7AfterDeleteRefresh();
     }).catch(function(e){
       window.__w10suppressUserNotFound = false;
+      /* R22 (W2): the server refused because ANOTHER delete is already
+         running (409 DELETE_IN_PROGRESS — a delete started in another
+         tab, or the in-flight one). Treat it exactly like the
+         in-flight branch at the top of this function: queue this user,
+         show the named toast, and do NOT restore the snapshot / show
+         the refusal error — the optimistic removal stays, the row is
+         still going to be deleted when its turn comes. The in-flight
+         user's name comes from the 409 body (e.data.inFlightName) —
+         no second read. The flag is re-pointed at the IN-FLIGHT user
+         (not this user) and the confirm-poller (P22-W2-3) watches THAT
+         user disappear, then drains the queue. If the body carries no
+         in-flight id (older backend), fall through to the normal
+         refusal path below — never queue a delete we cannot confirm. */
+      if(e && e.status === 409 && e.data && e.data.code === 'DELETE_IN_PROGRESS' && e.data.inFlightUserId){
+        var _inFlightId = e.data.inFlightUserId;
+        var _inFlightName = e.data.inFlightName || '';
+        try{
+          window.__w7deleteQueue = window.__w7deleteQueue || [];
+          window.__w7deleteQueue.push(userId);
+          /* R22 fix-pass (W2 cross-tab): stash the queued user's row —
+             the drain re-enters w7AskDeleteUser(id), which early-returns
+             on !u, and this user was optimistically removed from
+             W4.users + tombstoned before the DELETE fired. The poller
+             drain restores him from this stash before re-entering. */
+          try{ window.__w7queuedUsers = window.__w7queuedUsers || {}; if(u) window.__w7queuedUsers[userId] = u; }catch(err){}
+          window.__w7deletingUser = _inFlightId;
+          toast('حذف حساب «' + _inFlightName + '» جارٍ — سيُفتح حذف «' + (u ? (u.fullName || '') : userId) + '» فور اكتماله.');
+        }catch(err){ toast('حذف حساب آخر جارٍ — انتظر اكتماله قبل حذف حساب آخر.', true); }
+        try{ if(typeof w7PollDeleteDone === 'function') w7PollDeleteDone(_inFlightId, _inFlightName); }catch(err){}
+        try{ render(); }catch(err){}
+        return;
+      }
       window.__w7deletingUser = null;
       try{ if(window.__w7deleteQueue && window.__w7deleteQueue.length){ var _nx = window.__w7deleteQueue.shift(); setTimeout(function(){ w7AskDeleteUser(_nx); }, 400); } }catch(e){}
       /* R-17: a REFUSED delete must leave no trace. The tombstone set above
@@ -25600,7 +25906,10 @@ if(__w11orig_adminMerchants){
 function w11LoadDues(){
   if(W11.duesLoading) return;
   W11.duesLoading = true;
-  apiGet('/subscriptions/admin/dues').then(function(d){
+  /* R22 W3: نقطة التقارير بدل نقطة الاشتراكات — نفس الملخص بالضبط، لكن
+     بصلاحية admin.reports فيحملها المحاسب أيضًا؛ نقطة الاشتراكات القديمة
+     تتطلب subscriptions.manage فيبقى 403 للمحاسب. */
+  apiGet('/admin/reports/dues').then(function(d){
     W11.duesLoading = false;
     W11.dues = d || null;
     try{
@@ -25613,8 +25922,14 @@ if(__w11orig_adminDash){
   adminDash = function(){
     var h = __w11orig_adminDash();
     try{
-      if(typeof w4IsOwner === 'function' && w4IsOwner()){
+      /* R22 W3: تحميل المستحقات لكل من يقرأ الاشتراكات (المحاسب أيضًا)،
+         لا للمالك وحده — بطاقة الاشتراكات في لوحة المعلومات تُعرض لمن
+         يحمل subs:read أصلًا. تنبيه «راجع قسم المشتركين» أدناه يبقى
+         للمالك وحده لأن ذلك القسم لا يظهر للمحاسب. */
+      if((typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('subs','r'))){
         if(!W11.dues && !W11.duesLoading) w11LoadDues();
+        /* R22 W3: التنبيهات أدناه للمالك وحده (تشير لقسم «المشتركين» الذي لا يظهر للمحاسب). */
+        if(typeof w4IsOwner === 'function' && w4IsOwner()){
         var d = W11.dues;
         var redRe = /<div class="notice notice-red"[^>]*>[\s\S]*?تنبيه مستحقات[\s\S]*?<\/div>/;
         var greenRe = /<div class="notice notice-green">[\s\S]*?مسددون[\s\S]*?<\/div>/;
@@ -25637,6 +25952,7 @@ if(__w11orig_adminDash){
             else if(redRe.test(h)) h = h.replace(redRe, alert);
             else h = alert + h;
           }
+        }
         }
       }
     }catch(e){}
