@@ -6,7 +6,7 @@
 // the vendor's own published business payment details.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
-  UseGuards, NotFoundException, ForbiddenException, BadRequestException,
+  UseGuards, Res, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, CanActivate, ExecutionContext,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -25,6 +25,7 @@ import {
 import type { PaymentDetails } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
+import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
@@ -369,6 +370,35 @@ export class CatalogService {
     const paymentDetails = hasPaymentDetail(dto.paymentDetails)
       ? dto.paymentDetails!
       : CatalogService.defaultPaymentDetailsFromPhone(dto.phone);
+    // Fix round 22 (W1 / B1): one vendor per merchant per category per NAME.
+    // finishOnboarding's else branch used to POST /vendors on every
+    // sheet finish while onboardedBiz was empty, minting a duplicate
+    // pending row (same owner, same category) and attaching the sheet's
+    // product to it — while the join-request vendor kept the address and
+    // the product vanished on reload (approved-only GET /products).
+    // Return the existing row (any status — pending or approved) instead
+    // of inserting a duplicate; the controller maps the __deduped marker
+    // to HTTP 200 and strips it before responding. A merchant may still
+    // hold vendors in DIFFERENT categories (two activities) — and the
+    // suite (and the product) legitimately hold several same-owner+category
+    // vendors with DIFFERENT names, so only the same
+    // (ownerId, categoryId, nameAr) dedups: the sheet duplicate always
+    // carries the same business name as the join-request vendor. No second
+    // owner notification:
+    // the original row already notified the owner.
+    // NOTE: no DB unique index was added — the vendors table has no
+    // deleted/soft-delete column for a partial index to condition on,
+    // and a plain unique index would fail synchronize on any DB that
+    // already holds duplicates from this bug (live + local test DBs do).
+    const existing = await this.vendors.findOne({
+      where: { ownerId, categoryId: dto.categoryId, nameAr: dto.nameAr },
+      order: { createdAt: 'ASC' },
+    });
+    if (existing) {
+      const out: any = await enrichVendor(this.subs, this.plans, existing, false, await this.summaryFor(existing.id), this.users);
+      out.__deduped = true;
+      return out;
+    }
     const v = this.vendors.create({ ...dto, ownerId, paymentDetails });
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
@@ -1007,11 +1037,21 @@ export class CatalogService {
    *  public. A pending vendor's products (created by its owner while
    *  awaiting approval, now possible via CreateProductGuard) must not
    *  leak into the store before approval. The owner's own view is
-   *  GET /vendors/:id/products, which stays unfiltered. */
-  listProducts(vendorId?: string) {
+   *  GET /vendors/:id/products, which stays unfiltered.
+   *  Fix round 22 (W1 / B2): when the caller is authenticated and OWNS
+   *  the vendor in ?vendorId=, the approved-only filter is dropped, so
+   *  the merchant's own panel can read his own pending products through
+   *  this list too (the reload re-sync path). Any other caller — another
+   *  user, or logged out — still sees approved-only rows. */
+  async listProducts(vendorId?: string, callerId?: string) {
+    let ownVendor = false;
+    if (vendorId && callerId) {
+      const v = await this.vendors.findOne({ where: { id: vendorId } });
+      ownVendor = !!v && v.ownerId === callerId;
+    }
     const qb = this.products.createQueryBuilder('p')
-      .leftJoin('p.vendor', 'v')
-      .where('v.status = :approved', { approved: 'approved' });
+      .leftJoin('p.vendor', 'v');
+    if (!ownVendor) qb.where('v.status = :approved', { approved: 'approved' });
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
     return qb.orderBy('p.createdAt', 'DESC').getMany();
   }
@@ -1423,8 +1463,14 @@ export class CreateProductGuard implements CanActivate {
 export class VendorsController {
   constructor(private svc: CatalogService) {}
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.create')
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: VendorDto) {
-    return this.svc.createVendor(u.id, dto);
+  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: VendorDto, @Res({ passthrough: true }) res: Response) {
+    // Fix round 22 (W1 / B1): a deduped create returns the EXISTING
+    // vendor with HTTP 200 (not a fresh 201) — the service marks it
+    // with __deduped; strip the marker before responding.
+    return this.svc.createVendor(u.id, dto).then((v: any) => {
+      if (v && v.__deduped) { delete v.__deduped; res.status(200); }
+      return v;
+    });
   }
   /** Fix round 6, I1(a) — owner creates a business FOR a merchant
    *  (approved, real terms, ledger-derived standing — never fake paid).
@@ -1534,7 +1580,12 @@ export class DrugsController {
 @Controller('products')
 export class ProductsController {
   constructor(private svc: CatalogService) {}
-  @Get() list(@Query('vendorId') vendorId?: string) { return this.svc.listProducts(vendorId); }
+  // Fix round 22 (W1 / B2): OptionalJwtGuard so an authenticated owner
+  // reads his own pending products via ?vendorId= (listProducts drops
+  // the approved-only filter for the vendor's owner); guests and other
+  // users still get the approved-only public list.
+  @UseGuards(OptionalJwtGuard)
+  @Get() list(@Query('vendorId') vendorId?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u?.id); }
   @Get('compare') compare(@Query('nameAr') nameAr: string) { return this.svc.comparePrices(nameAr ?? ''); }
   @Get(':id') get(@Param('id') id: string) { return this.svc.getProduct(id); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.update')
