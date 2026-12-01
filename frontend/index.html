@@ -1608,10 +1608,21 @@ function actAsBarHTML(){
     if(typeof actingAs !== 'undefined' && actingAs){
       var w19Srv = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees : [];
       var w19Loc = (typeof S !== 'undefined' && S && Array.isArray(S.employees)) ? S.employees : [];
-      var w19Lists = w19Srv.length ? w19Srv : w19Loc;
-      var w19Found = false;
-      for(var w19i = 0; w19i < w19Lists.length; w19i++){ var w19e = w19Lists[w19i]; if(w19e && w19e.id === actingAs && w19e.accountStatus !== 'terminated' && w19e.status !== 'terminated'){ w19Found = true; break; } }
-      if(w19Lists.length && !w19Found){ actingAs = null; window.__actingAsSanctioned = null; }
+      /* R25 (Z1): لا يُمسح المُنتحَل لمجرد غيابه عن قائمة قديمة — قائمة
+         المالك قد تسبق إنشاء الموظف المُنتحَل (لم تُزامَن بعد بدء
+         التقمّص) فيُساء فهم الغياب حذفًا. سجل جلسة الموظف نفسه
+         (S.meEmployee من رد التقمّص/الدخول، ويُحدَّث من /auth/me عند
+         كل مزامنة) مرجعٌ أحدث: إن طابق actingAs ولم يكن منتهيًا، يبقى
+         الوضع قائمًا، ويتولى w25RevalidateImpersonation الإسقاط عند
+         الإنهاء أو الحذف الفعلي. بلا سجل جلسة مطابق يبقى الحكم القديم. */
+      var w25SelfAlive = false;
+      try{ var w25me = (typeof S !== 'undefined' && S) ? S.meEmployee : null; if(w25me && w25me.id === actingAs && w25me.accountStatus !== 'terminated' && w25me.status !== 'terminated') w25SelfAlive = true; }catch(e){}
+      if(!w25SelfAlive){
+        var w19Lists = w19Srv.length ? w19Srv : w19Loc;
+        var w19Found = false;
+        for(var w19i = 0; w19i < w19Lists.length; w19i++){ var w19e = w19Lists[w19i]; if(w19e && w19e.id === actingAs && w19e.accountStatus !== 'terminated' && w19e.status !== 'terminated'){ w19Found = true; break; } }
+        if(w19Lists.length && !w19Found){ actingAs = null; window.__actingAsSanctioned = null; }
+      }
     }
   }catch(e){}
   if(actingAs){
@@ -1634,16 +1645,25 @@ function actAsBarHTML(){
      خيارًا في القائمة وقد يبقى مختارًا كأول خيار. */
   var srvEmps = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees.filter(function(e){ return e && e.accountStatus !== 'terminated' && e.status !== 'terminated'; }) : [];
   var locEmps = (typeof S !== 'undefined' && S && Array.isArray(S.employees)) ? S.employees.filter(function(e){ return e && e.accountStatus !== 'terminated' && e.status !== 'terminated'; }) : [];
-  if(srvEmps.length){
-    actOpts = srvEmps.map(function(e){
+  /* R25 (Z1): اتحاد القائمتين بدل تفضيل قائمة الخادم حصريًا — أيٌّ منهما
+     قد تكون أقدم من الأخرى: W4.employees تُزامَن عند مزامنة المالك فقط،
+     وS.employees عند تحميل المرآة مرة واحدة في الجلسة؛ موظف جديد قد
+     يكون في إحداهما دون الأخرى فيختفي من القائمة حتى تحديث الصفحة.
+     المنتهون يُستبعدون من الاتحاد بقائمة W4 المرجعية، فلا تُعيد مرآة
+     قديمة موظفًا أُنهيت خدمته إلى القائمة. */
+  var w25TermIds = {};
+  (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees) ? W4.employees : []).forEach(function(e){ if(e && (e.accountStatus === 'terminated' || e.status === 'terminated')) w25TermIds[e.id] = true; });
+  var actList = srvEmps.slice();
+  locEmps.forEach(function(e){ if(e && !w25TermIds[e.id] && !actList.some(function(x){ return x.id === e.id; })) actList.push(e); });
+  if(actList.length){
+    actOpts = actList.map(function(e){
       var rn = (typeof w4EmpRoleName === 'function') ? w4EmpRoleName(e) : '';
       if(!rn && typeof empDisplayRole === 'function') rn = empDisplayRole(e);
       if(rn && typeof w10RoleNameAr === 'function') rn = w10RoleNameAr(rn);
-      var nm = (typeof w4EmpNameOf === 'function') ? w4EmpNameOf(e) : (e.name || '—');
+      /* مرآة الجلسة تحمل الاسم في e.name، وسجل الخادم في e.fullName */
+      var nm = e.name || ((typeof w4EmpNameOf === 'function') ? w4EmpNameOf(e) : (e.fullName || '—'));
       return '<option value="' + e.id + '">' + esc(nm) + (rn ? ' — ' + esc(rn) : '') + '</option>';
     }).join('');
-  } else if(locEmps.length){
-    actOpts = locEmps.map(function(e){ return '<option value="' + e.id + '">' + esc(e.name) + ' — ' + esc(empDisplayRole(e)) + '</option>'; }).join('');
   } else {
     /* R20 (Y3b): while nothing has loaded yet, «لا يوجد موظفون» is a lie
        — show the loading option instead, so the select never holds two
@@ -16553,7 +16573,13 @@ function w3RefreshAll(){
   if((typeof w4IsOwner==='function' && w4IsOwner()) || S.meVendorId) jobs.push(w8LoadPendingReceipts().catch(function(){}));
   /* R15 (R-11): قائمة الاستردادات الكاملة للمالك فقط. */
   if(typeof w4IsOwner==='function' && w4IsOwner()) jobs.push(w8LoadRefundsSrv().catch(function(){}));
-  jobs.push(apiGet('/resources').then(function(l){ W3.resources=Array.isArray(l)?l:[]; w3IndexResources(); }).catch(function(){}));
+  /* R25 (Z3): حجوزات بلا مورد مفهرس تُسقَط صامتة من المرآة — وكان جلب
+     الحجوزات والموارد متوازيين مستقلين، فإن سبق GET /bookings
+     GET /resources سُقطت كل حجوزات الخادم حتى التحديث التالي. يُعاد
+     تمثيل الحجوزات المجلوبة فور وصول الفهرس (w3MirrorBooking متماثل:
+     يحدّث الموجود ولا يكرّر)، فيبقى الجلبان متوازيين بلا إبطاء،
+     وتكون الحالة النهائية بعد كل تحديث صحيحة أيًّا كان ترتيب الوصول. */
+  jobs.push(apiGet('/resources').then(function(l){ W3.resources=Array.isArray(l)?l:[]; w3IndexResources(); try{ w3SyncBookings(W3.srvBookings || []); }catch(e){} }).catch(function(){}));
   jobs.push(apiGet('/viewing-requests/mine').then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v); }catch(e){} }); }).catch(function(){}));
   if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) jobs.push(apiGet('/viewing-requests/vendor/' + encodeURIComponent(VENDOR_BIZ)).then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v, null, true); }catch(e){} }); }).catch(function(){}));
   jobs.push(apiGet('/orders').then(function(l){ W3.srvOrders=Array.isArray(l)?l:[]; w3SyncOrders(W3.srvOrders); w3SyncRxOrders(W3.srvOrders); /* تقليم: أي مرآة خادم لم تعد في قائمة هذا الحساب تُحذف — لا تُدمج طلبات حساب آخر كأنها للمستخدم الحالي */ var keepO={}; W3.srvOrders.forEach(function(o){ keepO[o.id]=1; }); S.orders = S.orders.filter(function(x){ return keepO[x.serverId] || (!window.__API_BOOT && !x.serverId); }); S.rxOrders = S.rxOrders.filter(function(x){ return !x.serverId || keepO[x.serverId]; }); }).catch(function(){}));
@@ -18592,9 +18618,66 @@ function w4SyncDue(){
   }).catch(function(e){ w4LogErr('due', e); return []; });
 }
 
+/* R25 (Z1): إعادة التحقق من جلسة «تصرّف كموظف» عند كل مزامنة.
+   المشكلة: w4SyncEmployees كانت تعود فورًا لغير المالك، وبينما يُنتحَل
+   موظفٌ يكون S.isOwner === false فلا تُحدَّث قائمة الموظفين أبدًا،
+   فيبقى التبويب يتصرّف بصفة موظف أُنهيت خدمته في تبويب آخر حتى إعادة
+   الدخول. الحل: بينما التقمّص قائم (أو جلسة موظف دخل بنفسه) يُعاد
+   التحقق من سجل الموظف نفسه عبر GET /auth/me — نقطة موجودة أصلًا
+   ويصل إليها توكن الموظف، وتعيد ربط الجلسة (employee.accountStatus)
+   دون أي توسيع صلاحيات أو نقطة جديدة. سجل محذوف (employee null) أو
+   منتهٍ (terminated) أو توكن ميت (401/403) يُسقط التقمّص فورًا
+   (يُستعاد توكن المالك، بلا إعادة تحميل)؛ خطأ شبكة عابر يترك الجلسة
+   كما هي وتعيد المزامنة التالية المحاولة. */
+function w25RevalidateImpersonation(){
+  /* R25 (Z1) — لقطة المعرّف عند بدء الفحص: قراءة actingAs الحيّة عند
+     وصول الرد تُخطئ إن مسحها عقوبة R19 (قائمة قديمة) أو خروج المستخدم
+     أثناء الطلب — فيُقارَن الرد باللقطة لا بالحالة المتغيرة. */
+  var targetId = (typeof actingAs !== 'undefined') ? actingAs : null;
+  if(!targetId) return Promise.resolve([]);
+  if(typeof apiGet !== 'function') return Promise.resolve([]);
+  return apiGet('/auth/me').then(function(me){
+    var emp = me ? me.employee : null;
+    var alive = !!(emp && emp.id === targetId && emp.accountStatus !== 'terminated' && emp.status !== 'terminated');
+    if(!alive){
+      var gone = !emp || emp.id !== targetId;
+      w25DropImpersonation(gone ? 'record-deleted' : 'terminated');
+      return [];
+    }
+    try{ if(typeof S !== 'undefined' && S && S.meEmployee && emp.accountStatus) S.meEmployee.accountStatus = emp.accountStatus; }catch(e){}
+    return [];
+  }).catch(function(e){
+    if(e && (e.status === 401 || e.status === 403)) w25DropImpersonation('token-invalid');
+    return [];
+  });
+}
+function w25DropImpersonation(reason){
+  try{
+    var msg = reason === 'record-deleted'
+      ? 'حُذف سجل الموظف من المنصة — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
+      : reason === 'token-invalid'
+      ? 'انتهت صلاحية جلسة الموظف — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
+      : 'أُنهيت خدمة الموظف — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.';
+    try{ addLog(msg); }catch(e){}
+    /* exitActAs (غلاف W9) هو المرجع الوحيد لاستعادة توكن المالك ومسح
+       actingAs — لا تُكرَّر خطواته هنا. */
+    try{ if(typeof exitActAs === 'function') exitActAs(); }catch(e){}
+    try{ toast(msg); }catch(e){}
+  }catch(e){}
+}
+
 /* ---------- مزامنة الموظفين والأقسام والأدوار ---------- */
 function w4SyncEmployees(){
-  if(!w4IsOwner()) return Promise.resolve();
+  if(!w4IsOwner()){
+    /* R25 (Z1): غير المالك العادي لا يُجلب له شيء كالسابق؛ أما المُنتحِل
+       (أو الموظف الداخل بنفسه) فيُعاد التحقق من سجله بدل الإنهاء المبكر. */
+    if(typeof actingAs !== 'undefined' && actingAs
+      && (((typeof W9 !== 'undefined' && W9) && W9.impersonating)
+        || (typeof EMP_SESSION !== 'undefined' && EMP_SESSION))){
+      return w25RevalidateImpersonation();
+    }
+    return Promise.resolve();
+  }
   W4._empsSyncing = true; W4._empsSyncErr = false;
   var w14eqs = '';
   try{
@@ -20230,6 +20313,11 @@ saveEmployeeForm = function(){
     var afterRole = function(){
       Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('emp-f-') === 0) delete W6_DRAFTS[id]; });
       w4SyncEmployees().then(function(){
+        /* R25 (Z1): مرآة «تصرّف كموظف» (S.employees) تُحمَّل مرة واحدة
+           في الجلسة — بلا إعادة تحميل هنا لا يظهر الموظف الجديد في
+           القائمة حتى تحديث الصفحة. تُعاد الآن فور إنشائه. */
+        try{ if(typeof W8 !== 'undefined' && W8) W8.empsLoaded = false; }catch(e){}
+        try{ if(typeof w8LoadActAsEmployees === 'function') w8LoadActAsEmployees(); }catch(e){}
         var found = null;
         (W4.employees || []).forEach(function(x){ if((emp && x.id === emp.id) || (emp && emp.userId && x.userId === emp.userId) || (res && res.userId && x.userId === res.userId)) found = x; });
         if(found){
@@ -24735,7 +24823,11 @@ if(__w8orig_approveListing){
   };
 }
 function w8LoadActAsEmployees(){
-  if(W8.empsLoading || W8.empsLoaded) return;
+  /* R25 (Z1): طلب أثناء تحميل جارٍ كان يُبتلَع صامتًا فيعيد التحميل
+     الجاري قائمة أقدم من لحظة الطلب؛ يُحجَز إعادة تحميل واحدة بعده
+     بدلًا من ذلك، فيرى الطالب القائمة الأحدث دائمًا. */
+  if(W8.empsLoading){ W8.empsReloadQueued = true; return; }
+  if(W8.empsLoaded) return;
   if(typeof apiGet !== 'function'){ W8.empsLoaded = true; return; }
   W8.empsLoading = true;
   apiGet('/auth/employees').then(function(list){
@@ -24746,7 +24838,8 @@ function w8LoadActAsEmployees(){
       S.employees = list.map(function(e){ return {id: e.id, name: e.fullName, roleId: null, title: (e.jobTitle || (e.employee && e.employee.jobTitle) || ''), deptId: (e.departmentId || null), managerId: null, hireDate: (e.hireDate || ''), status: 'active', tempPassword: null, mustChangePassword: false}; });
     }
     try{ render(); }catch(e){}
-  }).catch(function(){ W8.empsLoading = false; W8.empsLoaded = true; });
+    if(W8.empsReloadQueued){ W8.empsReloadQueued = false; W8.empsLoaded = false; w8LoadActAsEmployees(); }
+  }).catch(function(){ W8.empsLoading = false; W8.empsLoaded = true; if(W8.empsReloadQueued){ W8.empsReloadQueued = false; W8.empsLoaded = false; w8LoadActAsEmployees(); } });
 }
 var __w8orig_actAsBarHTML = (typeof actAsBarHTML === 'function') ? actAsBarHTML : null;
 if(__w8orig_actAsBarHTML){
