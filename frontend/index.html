@@ -2104,7 +2104,7 @@ function prodCard(p, showBiz){
   var extraBtns = '';
   if(b && b.cat==='food' && p.stock>0) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
   if(p.cmp){
-    var alts = S.products.filter(function(x){ return x.cmp===p.cmp && x.biz!==p.biz; });
+    var alts = S.products.filter(function(x){ if(!(x.cmp===p.cmp && x.biz!==p.biz)) return false; var b2 = bizOf(x.biz); if(!b2 || !b2.active) return false; return true; });
     if(alts.length) extraBtns += '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="openCompare(\''+p.id+'\')">قارن السعر في المحلات الأخرى</button>';
   }
   return '<article class="card prod-card">'
@@ -2207,7 +2207,7 @@ function renderHome(){
   /* قسم الأخبار مخفي افتراضيًا بقرار مالك المنصة (2026-11-25) — يظهر فقط إذا فعّله المالك من «إعدادات المنصة». */
   var enabledCats = S.cats.filter(function(c){return c.enabled && (c.id!=='news' || (S.settings && S.settings.newsVisible));});
   var offers = S.products.filter(function(p){return p.active!==false && p.oldPrice && p.oldPrice>p.price && p.stock>0;});
-  var top = S.products.filter(function(p){return p.active!==false;}).slice().sort(function(a,b){return b.orders-a.orders;}).slice(0,8);
+  var top = S.products.filter(function(p){ if(p.active===false) return false; var b = bizOf(p.biz); if(!b || !b.active) return false; return true; }).slice().sort(function(a,b){return b.orders-a.orders;}).slice(0,8);
   var nearby = S.businesses.filter(function(b){return b.active;}).slice(0,6);
   var h = '';
   if(VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:0 0 12px">'+icon('store')+'<span>أنت تتصفح الآن من حساب نشاطك «'+esc(bizOf(VENDOR_BIZ)?bizOf(VENDOR_BIZ).name:'')+'» — يمكنك الطلب والحجز من أي قسم آخر بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
@@ -2319,7 +2319,8 @@ function renderBizPage(){
   var b = bizOf(view.biz);
   if(!b) return '<div class="empty">النشاط غير موجود.</div>';
   var c = catOf(b.cat);
-  var prods = S.products.filter(function(p){return p.biz===b.id && p.active!==false;});
+  var w23OwnBizPage = (typeof w4IsOwner === 'function' && w4IsOwner()) || (b.ownerId && S.account && S.account.customerId && b.ownerId===S.account.customerId);
+  var prods = (!b.active && !w23OwnBizPage) ? [] : S.products.filter(function(p){return p.biz===b.id && p.active!==false;});
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+b.cat+'\')">'+esc(c?c.name:'')+'</button> ‹ <span>'+esc(b.name)+'</span></nav>';
   h += '<section class="card" style="overflow:hidden">'
      + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:190px;object-fit:cover;display:block" />' : '')
@@ -2353,7 +2354,7 @@ function renderSearchPage(){
      + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث عن نشاط أو منتج…" aria-label="بحث شامل" /><button type="submit">بحث</button></form>';
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في الأنشطة والمنتجات.</div>'; return h; }
   var bizRes = S.businesses.filter(function(b){ return b.active && (b.name.indexOf(q)>-1 || b.desc.indexOf(q)>-1 || (catOf(b.cat)&&catOf(b.cat).name.indexOf(q)>-1)); });
-  var prodRes = S.products.filter(function(p){ return p.name.indexOf(q)>-1 || p.desc.indexOf(q)>-1; });
+  var prodRes = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || !b.active) return false; return p.name.indexOf(q)>-1 || p.desc.indexOf(q)>-1; });
   h += '<div class="sec-head" style="margin-top:4px"><h2>نتائج «'+esc(q)+'»</h2><span class="demo-badge">بحث</span><span class="line"></span><p>'+(bizRes.length+prodRes.length)+' نتيجة</p></div>';
   if(!bizRes.length && !prodRes.length){ h += '<div class="empty">لا توجد نتائج مطابقة. جرّب كلمات مثل: مشويات، صيدلية، ملعب، سماعات، أرز.</div>'; return h; }
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
@@ -3009,7 +3010,7 @@ function cancelTable(id){
 /* ================= Phase 3: price comparison ================= */
 function openCompare(pid){
   var p = prodOf(pid); if(!p || !p.cmp) return;
-  var rows = S.products.filter(function(x){ return x.cmp===p.cmp; }).slice().sort(function(a,b){ return a.price-b.price; });
+  var rows = S.products.filter(function(x){ if(x.cmp!==p.cmp) return false; var b2 = bizOf(x.biz); if(!b2 || !b2.active) return false; return true; }).slice().sort(function(a,b){ return a.price-b.price; });
   var cheapest = rows.length ? rows[0].price : 0;
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>مقارنة الأسعار — '+esc(p.name)+'</h3>'
     + '<p class="muted small" style="margin-top:0">سعر هذا المنتج في المحلات المختلفة داخل ديرب نجم، مرتبًا من الأرخص للأغلى.</p>'
@@ -7705,7 +7706,7 @@ function renderSearchPage(){
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في كل بيانات التطبيق.</div>'; return h; }
   var numQ = parseFloat(q.replace(/[^\d.]/g,''));
   var bizRes = S.businesses.filter(function(b){ return b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (matchAr(b.name,q) || matchAr(b.desc,q) || matchAr(b.area,q) || (catOf(b.cat)&&matchAr(catOf(b.cat).name,q))); });
-  var prodRes = S.products.filter(function(p){ return p.active!==false && p.reviewStatus!=='pending' && p.reviewStatus!=='rejected' && (matchAr(p.name,q) || matchAr(p.desc,q) || (!isNaN(numQ) && numQ>0 && p.price<=numQ)); });
+  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!b || !b.active) return false; return (matchAr(p.name,q) || matchAr(p.desc,q) || (!isNaN(numQ) && numQ>0 && p.price<=numQ)); });
   var docRes = S.doctors.filter(function(d){ return matchAr(d.name,q) || matchAr(d.spec,q) || matchAr('دكتور '+d.spec,q); });
   var jobRes = S.jobsList.filter(function(j){ return matchAr(j.title,q) || matchAr(j.spec,q) || matchAr(j.area,q); });
   var lstRes = S.listings.filter(function(l){ return l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q) || (!isNaN(numQ) && numQ>0 && l.price<=numQ)); });
@@ -11430,11 +11431,35 @@ function statsAgg(){
     if(typeof w4IsOwner === 'function' && !w4IsOwner()){
       var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
       var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…'};
-      w19Agg.today.orders = '…'; w19Agg.today.bookings = '…'; w19Agg.today.sections = w19Blank; w19Agg.today.refunds = '…';
-      w19Agg.week.orders = '…'; w19Agg.week.bookings = '…'; w19Agg.week.sections = w19Blank; w19Agg.week.refunds = '…';
-      w19Agg.month.orders = (w19Rep && w19Rep.ordersTotal !== undefined && w19Rep.ordersTotal !== null) ? w19Rep.ordersTotal : '…';
-      w19Agg.month.bookings = (w19Rep && w19Rep.total !== undefined && w19Rep.total !== null) ? w19Rep.total : '…';
-      w19Agg.month.sections = w19Blank; w19Agg.month.refunds = '…';
+      /* R23 (X2): نوافذ الخادم (W4.reports.windows من
+         GET /admin/reports/bookings-counts) تملأ اليوم/آخر 7 أيام/كل الفترة
+         لغير المالك — طلبات وحجوزات وأقسام واستردادات من الخادم لا من
+         المرايا المحلية الفارغة. «…» تبقى فقط ما دام التقرير لم يُحمَّل
+         بعد (W4.reportsLoaded false) أو غابت النوافذ (خادم أقدم) — أما
+         «كل الفترة» فتُقرأ من النوافذ لا من ordersTotal/total. */
+      var w23Win = (w19Rep && w19Rep.windows) ? w19Rep.windows : null;
+      var w23Num = function(v){ return (v !== undefined && v !== null) ? v : '…'; };
+      var w23Sec = function(w){ return (w && w.sections) ? w.sections : w19Blank; };
+      if(w23Win){
+        w19Agg.today.orders = w23Num(w23Win.today && w23Win.today.orders);
+        w19Agg.today.bookings = w23Num(w23Win.today && w23Win.today.bookings);
+        w19Agg.today.sections = w23Sec(w23Win.today);
+        w19Agg.today.refunds = w23Num(w23Win.today && w23Win.today.refunds);
+        w19Agg.week.orders = w23Num(w23Win.week && w23Win.week.orders);
+        w19Agg.week.bookings = w23Num(w23Win.week && w23Win.week.bookings);
+        w19Agg.week.sections = w23Sec(w23Win.week);
+        w19Agg.week.refunds = w23Num(w23Win.week && w23Win.week.refunds);
+        w19Agg.month.orders = w23Num(w23Win.all && w23Win.all.orders);
+        w19Agg.month.bookings = w23Num(w23Win.all && w23Win.all.bookings);
+        w19Agg.month.sections = w23Sec(w23Win.all);
+        w19Agg.month.refunds = w23Num(w23Win.all && w23Win.all.refunds);
+      } else {
+        w19Agg.today.orders = '…'; w19Agg.today.bookings = '…'; w19Agg.today.sections = w19Blank; w19Agg.today.refunds = '…';
+        w19Agg.week.orders = '…'; w19Agg.week.bookings = '…'; w19Agg.week.sections = w19Blank; w19Agg.week.refunds = '…';
+        w19Agg.month.orders = (w19Rep && w19Rep.ordersTotal !== undefined && w19Rep.ordersTotal !== null) ? w19Rep.ordersTotal : '…';
+        w19Agg.month.bookings = (w19Rep && w19Rep.total !== undefined && w19Rep.total !== null) ? w19Rep.total : '…';
+        w19Agg.month.sections = w19Blank; w19Agg.month.refunds = '…';
+      }
     }
   }catch(e){}
   return w19Agg;
@@ -11472,7 +11497,10 @@ function adminStats(){
            المحلية فارغة لغير المالك فتقرأ كلها 0؛ وإلا المرايا كما كانت. */
         var srv = null;
         try{ if(typeof W4 !== 'undefined' && W4 && W4.reportsRevenue && Array.isArray(W4.reportsRevenue.byVendor)){ W4.reportsRevenue.byVendor.forEach(function(r){ if(r && r.vendorId === b.id) srv = r; }); } }catch(e){}
-        if(srv) return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(Number(srv.revenue)||0)+'</td><td>'+fmt(Number(srv.orders)||0)+'</td><td>'+egp((Number(srv.netDue)||0) - settledBiz(b.id))+'</td></tr>';
+        /* R23 (X1): «طلباته» من ordersAll — كل الصفوف غير الملغاة من
+           الخادم (byVendor)، لا orders المحلي؛ احتياطًا إن غاب ordersAll
+           (خادم أقدم) يُستخدم orders. */
+        if(srv) return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(Number(srv.revenue)||0)+'</td><td>'+fmt(Number((srv.ordersAll!==undefined && srv.ordersAll!==null) ? srv.ordersAll : srv.orders)||0)+'</td><td>'+egp((Number(srv.netDue)||0) - settledBiz(b.id))+'</td></tr>';
         return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
       }).join('')
     + '</tbody></table></div>'
@@ -13177,7 +13205,10 @@ function renderHome(){
     /* عروض اليوم للمشتركين فقط: اشتراك مدفوع/سماح — نشاط موقوف لعدم السداد لا يعمل عروض */
     return !sub || sub.status==='paid' || sub.status==='grace';
   });
-  var top = S.products.filter(function(p){return prodVisible(p);}).slice().sort(function(a,b){return (b.orders||0)-(a.orders||0);}).slice(0,8);
+  /* R23 (X3): «الأكثر طلبًا» للأنشطة المفعّلة (المعتمدة) فقط — منتج
+     نشاط قيد المراجعة/موقوف لا يظهر للعامة؛ b.active صحيح فقط حين
+     status==='approved' على الخادم. */
+  var top = S.products.filter(function(p){ if(!prodVisible(p)) return false; var b = bizOf(p.biz); if(!b || !b.active) return false; return true; }).slice().sort(function(a,b){return (b.orders||0)-(a.orders||0);}).slice(0,8);
   var h = '';
   if(VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:0 0 12px">'+icon('store')+'<span>أنت تتصفح الآن من حساب نشاطك «'+esc(bizOf(VENDOR_BIZ)?bizOf(VENDOR_BIZ).name:'')+'» — يمكنك الطلب والحجز من أي قسم آخر بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
   if(COURIER_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:0 0 12px">' + icon('store') + '<span>أنت تتصفح الآن من حساب التوصيل الخاص بك — يمكنك الطلب والحجز من أي قسم آخر بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToCourierPanel()">عودة إلى مهام التوصيل</button></span></div>'; }
@@ -13366,7 +13397,7 @@ function prodCard(p, showBiz){
   var extraBtns = '';
   if(b && b.cat==='food' && p.stock>0) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
   if(p.cmp){
-    var alts = S.products.filter(function(x){ return x.cmp===p.cmp && x.biz!==p.biz && prodVisible(x); });
+    var alts = S.products.filter(function(x){ if(!(x.cmp===p.cmp && x.biz!==p.biz && prodVisible(x))) return false; var b2 = bizOf(x.biz); if(!b2 || !b2.active) return false; return true; });
     if(alts.length) extraBtns += '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="openCompare(\''+p.id+'\')">قارن السعر في المحلات الأخرى</button>';
   }
   return '<article class="card prod-card">'
@@ -13392,7 +13423,12 @@ function renderBizPage(){
      of a hidden category shows the notice, unless the viewer is the
      owner or news is visible. (The vendor themself sees their own page.) */
   if(c && c.id==='news' && !(S.settings && S.settings.newsVisible) && !w4IsOwner() && !(b.ownerId && S.account && S.account.customerId && b.ownerId===S.account.customerId)) return '<div class="empty">قسم الأخبار والفعاليات مخفي حاليًا بقرار من مالك المنصة.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">الرئيسية</button></div>';
-  var prods = S.products.filter(function(p){return p.biz===b.id && prodVisible(p);});
+  /* R23 (X3): منتجات نشاط غير مفعّل (قيد المراجعة/موقوف) لا تظهر
+     للعامة على صفحة النشاط — صاحب النشاط نفسه ومالك المنصة فقط
+     يريانها، مطابقةً لقاعدة الخادم (owner-or-admin معفى من 404).
+     لوحة صاحب النشاط نفسه (vendorTab products) لا تمر من هنا أصلًا. */
+  var w23OwnBizPage = (typeof w4IsOwner === 'function' && w4IsOwner()) || (b.ownerId && S.account && S.account.customerId && b.ownerId===S.account.customerId);
+  var prods = (!b.active && !w23OwnBizPage) ? [] : S.products.filter(function(p){return p.biz===b.id && prodVisible(p);});
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+b.cat+'\')">'+esc(c?c.name:'')+'</button> ‹ <span>'+esc(b.name)+'</span></nav>';
   if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
   h += '<section class="card" style="overflow:hidden">'
@@ -15086,6 +15122,9 @@ function refreshServerProducts(vendorId){
       if(ex){ for(var k in lp){ if(k === 'sizes') continue; ex[k] = lp[k]; } if(lp.sizes && lp.sizes.length) ex.sizes = lp.sizes.slice(); }
       else S.products.unshift(lp);
     });
+    /* R23 (X5): دمج إعادة الجلب لا يُعيد منتجات نشاط حُذف في هذه الجلسة
+       (قبر w9) — وإلا عادت إلى «الأكثر طلبًا» بعد حذف ناجح. */
+    try{ if(Array.isArray(S.products) && typeof w9IsDeleted === 'function') S.products = S.products.filter(function(p){ return !p || !w9IsDeleted('vendor', p.biz); }); }catch(e){}
     if(vendorId){
       var keep = {}; (list || []).forEach(function(p){ keep[p.id] = 1; });
       S.products = S.products.filter(function(p){ return p.biz !== vendorId || keep[p.id]; });
@@ -19922,7 +19961,9 @@ adminRoles = function(){
       + '<button class="btn btn-soft btn-sm" onclick="openEmpForm(\'' + e.id + '\')">تعديل السجل</button>'
       + '<button class="btn btn-soft btn-sm" onclick="openEmpDetails(\'' + e.id + '\')">التفاصيل وسجل النشاط</button>'
       + '<button class="btn btn-gold btn-sm" onclick="resetEmpPassword(\'' + e.id + '\')">إعادة تعيين كلمة المرور</button>'
-      + '<button class="btn btn-danger btn-sm" onclick="deleteEmployee(\'' + e.id + '\')">إنهاء خدمة الموظف</button></div></div>';
+      + ((e.accountStatus === 'terminated' || e.status === 'terminated')
+          ? ((typeof w4IsOwner === 'function' && w4IsOwner()) ? '<button class="btn btn-danger btn-sm" onclick="deleteEmployeeRecord(\'' + e.id + '\')">حذف السجل</button>' : '')
+          : '<button class="btn btn-danger btn-sm" onclick="deleteEmployee(\'' + e.id + '\')">إنهاء خدمة الموظف</button>') + '</div></div>';
   });
   h += '</div>';
   /* قسم صلاحيات المستخدمين — كل المستخدمين من دليل الخادم (W4.users) */
@@ -20151,6 +20192,38 @@ deleteEmployeeGo = function(id){
     try{ render(); }catch(e){}
     w4SyncEmployees().then(function(){ render(); try{ var s = document.getElementById('actas-emp'); if(s) s.selectedIndex = 0; }catch(e){} });
   }).catch(function(e2){ w4Err(e2); });
+};
+/* R23 (X4): حذف سجل موظف منتهية خدمته نهائيًا — DELETE /admin/employees/:id
+   (الخادم: مالك فقط، 409 ما لم يكن accountStatus==='terminated'، 404 إن
+   غاب السجل؛ يحذف صف الموظف وسجل نشاطه ولا يمس حساب المستخدم). الزر
+   يظهر فقط على السجلات المنتهية وللمالك فقط؛ غير المنتهي بلا زر حذف. */
+deleteEmployeeRecord = function(id){
+  if(guardOwnerOnly('حذف سجل موظف')) return;
+  var e = w4EmpById(id);
+  if(!e){ toast('تعذّر العثور على سجل الموظف.', true); return; }
+  if(e.accountStatus !== 'terminated' && e.status !== 'terminated'){ toast('لا يمكن حذف سجل موظف ما زالت خدمته قائمة — أنهِ خدمته أولًا ثم احذف السجل.', true); return; }
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حذف سجل موظف</h3>'
+    + '<p>حذف سجل «' + esc(w4EmpNameOf(e)) + '» نهائيًا من المنصة؟ سيُحذف السجل وسجل نشاطه، ويبقى حساب المستخدم نفسه دون مساس. هذا الإجراء لا يمكن التراجع عنه.</p>'
+    + '<div class="form-actions"><button class="btn btn-danger" onclick="closeModal();deleteEmployeeRecordGo(\'' + id + '\')">حذف السجل نهائيًا</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+};
+deleteEmployeeRecordGo = function(id){
+  if(guardOwnerOnly('حذف سجل موظف')) return;
+  apiDelete('/admin/employees/' + id).then(function(){
+    toast('حُذف سجل الموظف نهائيًا.');
+    /* إزالة متفائلة من المرايا ثم إعادة مزامنة الموظفين والأقسام —
+       عدّاد «N موظف منسوب إلى هذا القسم» يُحسب من W4.employees فيُسقط
+       المحذوف فور وصول القائمة الجديدة. */
+    try{ if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) W4.employees = W4.employees.filter(function(e){ return e && e.id !== id; }); }catch(e){}
+    try{ if(typeof S !== 'undefined' && S && Array.isArray(S.employees)) S.employees = S.employees.filter(function(e){ return e && e.id !== id; }); }catch(e){}
+    try{ if(typeof actingAs !== 'undefined' && actingAs === id){ actingAs = null; window.__actingAsSanctioned = null; } }catch(e){}
+    try{ render(); }catch(e){}
+    w4SyncEmployees().then(function(){ return w4SyncDepartments(); }).then(function(){ render(); });
+  }).catch(function(e2){
+    if(e2 && e2.status === 409) toast('لا يمكن حذف هذا السجل — ما زالت خدمة الموظف قائمة؛ أنهِ خدمته أولًا ثم احذف السجل.', true);
+    else if(e2 && e2.status === 404){ toast('سجل الموظف غير موجود — ربما حُذف بالفعل؛ تُحدَّث القائمة.', true); w4SyncEmployees().then(function(){ render(); }); }
+    else if(typeof w4Err === 'function') w4Err(e2);
+    else toast((e2 && e2.message) || 'تعذّر حذف سجل الموظف.', true);
+  });
 };
 assignRole = function(empId){
   if(guardOwnerOnly('إسناد أدوار الموظفين')) return;
@@ -23024,6 +23097,10 @@ function w6AskDeleteVendor(id){
   try{ b = bizOf(id); }catch(e){}
   w6ConfirmDo('حذف النشاط نهائيًا', 'سيُحذف النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
     apiDelete('/vendors/' + id).then(function(){
+      /* R23 (X5): إبطال مرآة المنتجات عند نجاح الحذف — منتجات النشاط
+         المحذوف تختفي من «الأكثر طلبًا» فورًا بلا إعادة تحميل. */
+      try{ if(Array.isArray(S.products)) S.products = S.products.filter(function(p){ return !p || p.biz !== id; }); }catch(e){}
+      try{ saveState(); }catch(e){}
       toast('تم حذف النشاط نهائيًا.');
       /* R8/D1: لا رسم قبل اكتمال إعادة جلب كل المجموعات المتأثرة من الخادم */
       w8RefreshAndRender('all');
@@ -24985,6 +25062,7 @@ w6AskDeleteVendor = function(id){
     try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
     var snapBiz = (S.businesses || []).slice();
     var snapSub = (S.subs && S.subs[id] !== undefined) ? S.subs[id] : undefined;
+    var snapProducts = Array.isArray(S.products) ? S.products.slice() : null;
     S.businesses = (S.businesses || []).filter(function(x){ return x.id !== id; });
     try{ if(S.subs) delete S.subs[id]; }catch(e){}
     /* R9/D1: قلّم كل المرايا الأخرى التي قد تعرض النشاط — المشتركون وطلبات
@@ -24996,6 +25074,11 @@ w6AskDeleteVendor = function(id){
     closeModal();
     try{ render(); }catch(e){}
     apiDelete('/vendors/' + id).then(function(){
+      /* R23 (X5): إبطال مرآة المنتجات عند نجاح الحذف — منتجات النشاط
+         المحذوف تختفي من «الأكثر طلبًا» فورًا بلا إعادة تحميل؛ التقليم
+         المتفائل وحده لا يكفي إن أعادت مزامنة لاحقة دمجها مجددًا. */
+      try{ if(Array.isArray(S.products)) S.products = S.products.filter(function(p){ return !p || p.biz !== id; }); }catch(e){}
+      try{ saveState(); }catch(e){}
       toast('تم حذف النشاط نهائيًا.');
       var jobs = [];
       try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
@@ -25004,6 +25087,7 @@ w6AskDeleteVendor = function(id){
     }).catch(function(e){
       S.businesses = snapBiz;
       if(snapSub !== undefined && S.subs) S.subs[id] = snapSub;
+      if(snapProducts) S.products = snapProducts;
       try{ saveState(); }catch(e){}
       try{ render(); }catch(e){}
       toast('تعذّر حذف النشاط على المنصة — أُعيد إلى القائمة كما كان.', true);
