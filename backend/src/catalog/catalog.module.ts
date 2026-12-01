@@ -1456,7 +1456,7 @@ export class VendorsController {
   @Get(':id/payment-details') details(@Param('id') id: string) {
     return this.svc.getVendorPaymentMethods(id);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.update_own')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Patch(':id/payment-details')
   updatePd(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: PaymentDetailsDto) {
@@ -1465,8 +1465,16 @@ export class VendorsController {
   /** Fix round 19 (B-01, X7) — generic profile update (nameAr /
    *  description / hours / area / city / phone). Same guard as
    *  payment-details (vendors.update_own); the service additionally
-   *  allows the platform owner (DB role 'admin'). */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.update_own')
+   *  allows the platform owner (DB role 'admin').
+   *  Fix round 22 (W5 / P22-2-backend): @RequirePermissions removed —
+   *  a PENDING vendor is still role customer (promotion to vendor
+   *  happens only on approval), so the permission blocked him from
+   *  PATCHing his own business address. The service's ownerId (or
+   *  DB-role admin) check is the real guard and is unchanged; the
+   *  whitelist still excludes status / commissionPercent /
+   *  amountMonthly / paymentDetails / categoryId / ownerId, so no
+   *  self-approval or term-setting is possible through this route. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Patch(':id')
   updateProfile(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: {
     nameAr?: unknown; description?: unknown; hours?: unknown;
