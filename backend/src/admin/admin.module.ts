@@ -1187,6 +1187,10 @@ export class AdminService {
   // category; byType breaks the same total down by resource type
   // (field/table/doctor/hall/lesson) so the dashboard card (fields+tables)
   // and the report total can both be derived from the same numbers.
+  // Fix round 23 (X2) — `windows` adds the same filtered rows bucketed
+  // by Cairo calendar day ({today, week, all} x {orders, bookings,
+  // sections {fields, tables, svc, med, rx}, refunds}) so the
+  // accountant's stats tab stops hard-coding '…' for today/week.
   async bookingsCounts(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
     const all = await this.bookings.find();
     const resources = await this.resources.find();
@@ -1318,9 +1322,67 @@ export class AdminService {
       revenue: t.revenue + r.revenue, commissions: t.commissions + r.commissions,
       refunds: t.refunds + r.refunds,
     }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0 });
+    // Fix round 23 (X2) — windowed aggregates over the SAME filtered
+    // rows as `rows` above (same vendor/category/date gating, same
+    // cancelled-exclusion, same Cairo-day rule via dayStr): `all` =
+    // the whole filtered set (including future-dated bookings, so
+    // windows.all.{orders,bookings,refunds} === totals.{orders,
+    // bookings,refunds}); `today` = the current Cairo calendar day;
+    // `week` = the last 7 Cairo calendar days including today.
+    // Booking sections: resource type field→fields, table→tables,
+    // doctor→med; a resource-less (service) booking→svc. Hall/lesson
+    // and any other resource type count in `bookings` only — no
+    // section bucket exists for them. Order sections: orders from a
+    // pharmacy-category vendor→rx (other orders count in `orders`
+    // only). Refunds = refunded-order amounts (refundAmount ?? total),
+    // bucketed by the order's Cairo creation day — the same rule the
+    // `rows` refunds use, so windows.all.refunds === totals.refunds.
+    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number }; refunds: number };
+    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0 }, refunds: 0 });
+    const windows = { today: blankWindow(), week: blankWindow(), all: blankWindow() };
+    const winTodayStr = dayStr(new Date()) ?? '';
+    const winWeekStartDay = dayStr(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) ?? '';
+    const bucket = (day: string | null | undefined, fn: (w: WindowAgg) => void) => {
+      if (!day) return;
+      const d = day.slice(0, 10);
+      fn(windows.all);
+      if (d === winTodayStr) fn(windows.today);
+      if (d >= winWeekStartDay && d <= winTodayStr) fn(windows.week);
+    };
+    const pharmCatId = this.resolveCategoryId('pharmacies', cats);
+    for (const b of all) {
+      if (b.status === 'cancelled') continue;
+      if (!inRange(b.date)) continue;
+      const r = b.resourceId ? resById.get(b.resourceId) : undefined;
+      const vendorId = b.vendorId ?? r?.vendorId ?? null;
+      if (!matchVendor(vendorId)) continue;
+      const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      bucket(b.date, (w) => {
+        w.bookings += 1;
+        if (!r) w.sections.svc += 1;
+        else if (r.type === 'field') w.sections.fields += 1;
+        else if (r.type === 'table') w.sections.tables += 1;
+        else if (r.type === 'doctor') w.sections.med += 1;
+      });
+    }
+    for (const o of allOrders) {
+      if (o.status === 'cancelled') continue;
+      const day = o.createdAt ? dayStr(o.createdAt) : null;
+      if (!inRange(day)) continue;
+      if (!matchVendor(o.vendorId)) continue;
+      const v = venById.get(o.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      bucket(day, (w) => {
+        w.orders += 1;
+        if (pharmCatId && category === pharmCatId) w.sections.rx += 1;
+        if (o.paymentStatus === 'refunded') w.refunds += Number(o.refundAmount ?? o.total ?? 0);
+      });
+    }
     return {
-      total, bySection, byType, ordersTotal,
-      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts.',
+      total, bySection, byType, ordersTotal, windows,
+      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
       rows: rowsArr, totals,
       filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
     };
@@ -1335,16 +1397,20 @@ export class AdminService {
    *  `byVendor` (fix round 22, W3) — one row per matching vendor:
    *  { vendorId, vendorName, category, categoryName, revenue, orders,
    *  bookings, ordersAll, bookingsAll, commissions, refunds, netDue }.
-   *  - revenue = PAID orders (paymentStatus='paid', `total` — online
-   *    money only, delivery fee excluded, same semantics as
-   *    listMyPayments) + PAID bookings (paymentStatus='paid',
-   *    totalPrice). Cancelled / refunded rows are excluded (a refunded
-   *    order's money is not revenue).
-   *  - orders / bookings count the PAID rows behind that revenue;
-   *    ordersAll / bookingsAll count ALL non-cancelled rows in range
-   *    (same rule as bookingsCounts).
-   *  - commissions = paid-order total x vendor commission % (0 at
-   *    launch — the platform takes subscriptions, not commission).
+   *  - Fix round 23 (X1) — byVendor revenue/orders/bookings count ALL
+   *    non-cancelled rows in range (same rule as bookingsCounts):
+   *    orders (`total`, delivery fee excluded) + bookings
+   *    (`totalPrice`). COD orders never become 'paid' in normal flow,
+   *    so the old paid-only byVendor read 0 for pharmacies and the
+   *    restaurant while the «التفاصيل حسب النشاط» table (bookingsCounts)
+   *    showed real revenue. The top `acc` cards (today/week/all) stay
+   *    PAID-ONLY (paymentStatus='paid', same semantics as
+   *    listMyPayments); a refunded order's money is not paid revenue.
+   *  - orders / bookings now equal ordersAll / bookingsAll (both count
+   *    ALL non-cancelled rows in range); the two fields are kept so the
+   *    frontend's «طلباته» column keeps its meaning.
+   *  - commissions = all-non-cancelled-order total x vendor commission %
+   *    (0 at launch — the platform takes subscriptions, not commission).
    *  - refunds = still-owed balance of approved / cash_pending_admin
    *    refund requests for the vendor (wallet-ledger remaining, the
    *    same number the frontend's refundsBiz() sums from GET /refunds).
@@ -1392,11 +1458,12 @@ export class AdminService {
       all: { revenue: 0, orders: 0, bookings: 0 },
     };
     // Fix round 22 (W3) — per-vendor breakdown for the stats tab's
-    // «الإيرادات والمستحقات حسب النشاط» table. That table was built
-    // from local mirrors (payGrossBiz / S.orders / vendorDue) which
-    // are EMPTY for non-owner sessions, so every row read 0 for the
-    // accountant while the server cards above showed real money.
-    // These rows use the same paid-only semantics as `acc` above.
+    // «الإيرادات والمستحقات حسب النشاط» table. Fix round 23 (X1) —
+    // these rows count ALL non-cancelled rows in range (same rule as
+    // bookingsCounts), NOT the paid-only semantics of `acc` above:
+    // COD orders never become 'paid' in normal flow, so the paid-only
+    // rows read 0 for pharmacies and the restaurant while the
+    // «التفاصيل حسب النشاط» table showed real revenue.
     type VendorRow = {
       vendorId: string; vendorName: string; category: string; categoryName: string;
       revenue: number; orders: number; bookings: number;
@@ -1429,6 +1496,9 @@ export class AdminService {
       if (day === todayStr) { acc.today.revenue += amount; acc.today[kind] += 1; }
       if (when.getTime() >= weekStart.getTime()) { acc.week.revenue += amount; acc.week[kind] += 1; }
     };
+    // Fix round 23 (X1) — the `acc` cards stay PAID-ONLY, so this loop
+    // feeds ONLY add(); byVendor is fed by the all-non-cancelled loops
+    // below (same rule as bookingsCounts).
     const paidOrders = await this.orders.find({ where: { paymentStatus: 'paid' } });
     for (const o of paidOrders) {
       if (o.status === 'cancelled' || (o.status as string) === 'refunded') continue;
@@ -1437,14 +1507,6 @@ export class AdminService {
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       add(Number(o.total ?? 0), 'orders', o.paidAt ?? o.createdAt);
-      // byVendor uses the same gating as add() (in-range paid moment).
-      const day = dayStr(o.paidAt ?? o.createdAt);
-      if (inRange(day)) {
-        const row = ensureVendor(o.vendorId);
-        row.revenue += Number(o.total ?? 0);
-        row.orders += 1;
-        row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
-      }
     }
     const resources = await this.resources.find();
     const resById = new Map(resources.map((r) => [r.id, r]));
@@ -1457,16 +1519,13 @@ export class AdminService {
       const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       add(Number(b.totalPrice ?? 0), 'bookings', b.paidAt ?? b.createdAt);
-      const day = dayStr(b.paidAt ?? b.createdAt);
-      if (inRange(day)) {
-        const row = ensureVendor(vendorId!);
-        row.revenue += Number(b.totalPrice ?? 0);
-        row.bookings += 1;
-      }
     }
-    // ordersAll / bookingsAll: every non-cancelled row in range (same
-    // rule as bookingsCounts) — the «طلباته» count the old local table
-    // showed, kept so the frontend can keep that column's meaning.
+    // Fix round 23 (X1) — byVendor revenue/orders/bookings come from
+    // EVERY non-cancelled row in range (same rule as bookingsCounts),
+    // not from the paid-only loops above: COD orders never become
+    // 'paid', so the paid-only byVendor read 0 for pharmacies and the
+    // restaurant. ordersAll / bookingsAll keep the same value (the
+    // «طلباته» count the old local table showed).
     const allOrders = await this.orders.find();
     for (const o of allOrders) {
       if (o.status === 'cancelled') continue;
@@ -1475,7 +1534,11 @@ export class AdminService {
       const v = venById.get(o.vendorId);
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
-      ensureVendor(o.vendorId).ordersAll += 1;
+      const row = ensureVendor(o.vendorId);
+      row.revenue += Number(o.total ?? 0);
+      row.orders += 1;
+      row.ordersAll += 1;
+      row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
     }
     const allBookings = await this.bookings.find();
     for (const b of allBookings) {
@@ -1486,7 +1549,10 @@ export class AdminService {
       if (!matchVendor(vendorId)) continue;
       const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
-      ensureVendor(vendorId!).bookingsAll += 1;
+      const row = ensureVendor(vendorId!);
+      row.revenue += Number(b.totalPrice ?? 0);
+      row.bookings += 1;
+      row.bookingsAll += 1;
     }
     // refunds: still-owed balance of approved / cash_pending_admin
     // requests (wallet-ledger remaining — the same number presentRefund

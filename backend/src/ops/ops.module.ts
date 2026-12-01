@@ -1362,6 +1362,31 @@ export class OpsService {
     await this.log(user.id, 'employee.updated', 'employee', id, { changes: dto });
     return saved;
   }
+  /** Fix round 23 (X4) — owner-only hard delete of a TERMINATED
+   *  employee record (DELETE /admin/employees/:id). Only the employee
+   *  row and its activity log go — the linked user account is NOT
+   *  deleted (that is DELETE /admin/users/:id, which already purges
+   *  the employee record + activity with the account). Guards: the DB
+   *  role must be admin (not just the JWT claim — same rule as
+   *  deleteTicket/deleteUser, so no custom role that somehow holds
+   *  employees.manage can delete), 404 for a missing record, 409
+   *  unless the record is terminated, 403 if the linked user is the
+   *  platform owner (he can never be terminated, so such a row must
+   *  never be deletable through this path either). Writes one audit
+   *  entry (`employee.deleted`); the audit log itself is NEVER deleted. */
+  async deleteEmployee(id: string, user: AuthedUser) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    const e = await this.employees.findOne({ where: { id } });
+    if (!e) throw new NotFoundException('Employee not found');
+    if (e.accountStatus !== 'terminated') throw new ConflictException('Only a terminated employee record can be deleted');
+    const linked = await this.users.findOne({ where: { id: e.userId } });
+    if (linked?.role === 'admin') throw new ForbiddenException('The platform owner cannot be deleted');
+    const activity = await this.empActivity.delete({ employeeId: id });
+    await this.employees.remove(e);
+    await this.log(user.id, 'employee.deleted', 'employee', id, { userId: e.userId, jobTitle: e.jobTitle });
+    return { deleted: true, employeeId: id, userId: e.userId, jobTitle: e.jobTitle, activityDeleted: activity.affected ?? 0 };
+  }
   /** Owner creates an employee + login account in one call. The temporary
    *  password (`Diarb-Temp-####`) is returned ONCE — the owner shows it to
    *  the employee, who must change it on first login. */
@@ -1689,6 +1714,11 @@ export class OpsAdminController {
   getEmp(@Param('id') id: string) { return this.svc.getEmployee(id); }
   @RequirePermissions('employees.manage') @Patch('employees/:id')
   updateEmp(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<EmployeeDto> & { accountStatus?: Employee['accountStatus'] }) { return this.svc.updateEmployee(id, u, dto); }
+  /** Fix round 23 (X4) — owner-only delete of a terminated employee
+   *  record. The service enforces the DB-role owner check plus the
+   *  terminated-only 409; the permission gate keeps non-staff out. */
+  @RequirePermissions('employees.manage') @Delete('employees/:id')
+  deleteEmp(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteEmployee(id, u); }
   @RequirePermissions('employees.manage') @Post('employees/:id/reset-password')
   resetPw(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('newPassword') pw: string) { return this.svc.resetEmployeePassword(id, u, pw); }
   @RequirePermissions('employees.manage') @Post('employees/:id/temp-password')

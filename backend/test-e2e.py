@@ -4274,22 +4274,152 @@ expect403("R22 W3 customer cannot read dashboard counters", "GET", "/admin/repor
 # Revenue by vendor: the suite paid order `oid` for vendor `rest` in the
 # main flow, so the paid totals are non-zero and the per-vendor rows must
 # add up to them exactly (same paid-only semantics as the cards).
+# Fix round 23 (X1) — byVendor is now ALL non-cancelled rows (same rule
+# as bookingsCounts), while the acc cards stay paid-only: the rows sum
+# to the bookings-counts totals, NOT to the paid `all` card.
+s, _w3_bc = call("GET", "/admin/reports/bookings-counts", _r15_a_tok)
+_w3_bc_tot = (_w3_bc or {}).get("totals") or {}
 s, _w3_rev = call("GET", "/admin/reports/revenue", _r15_a_tok)
 _w3_bv = _w3_rev.get("byVendor") if s == 200 else None
 _w3_rest_row = next((r for r in (_w3_bv or []) if r.get("vendorId") == rest["id"]), None) if _w3_bv is not None else None
-check("R22 W3 accountant revenue report has byVendor rows that sum to the totals",
+check("R22 W3 accountant revenue report has byVendor rows that sum to the bookings-counts totals (R23 X1: all non-cancelled rows)",
       s == 200 and isinstance(_w3_bv, list) and len(_w3_bv) >= 1
-      and abs(sum(r.get("revenue", 0) for r in _w3_bv) - (_w3_rev.get("all") or {}).get("revenue", 0)) < 0.01
-      and sum(r.get("orders", 0) for r in _w3_bv) == (_w3_rev.get("all") or {}).get("orders")
-      and sum(r.get("bookings", 0) for r in _w3_bv) == (_w3_rev.get("all") or {}).get("bookings")
+      and abs(sum(r.get("revenue", 0) for r in _w3_bv) - float(_w3_bc_tot.get("revenue", 0))) < 0.01
+      and sum(r.get("orders", 0) for r in _w3_bv) == _w3_bc_tot.get("orders")
+      and sum(r.get("bookings", 0) for r in _w3_bv) == _w3_bc_tot.get("bookings")
       and all(abs(r.get("netDue", 0) - (r.get("revenue", 0) - r.get("refunds", 0))) < 0.01 for r in _w3_bv),
-      {"all": (_w3_rev or {}).get("all"), "rows": len(_w3_bv or [])})
+      {"all": (_w3_rev or {}).get("all"), "bc_totals": _w3_bc_tot, "rows": len(_w3_bv or [])})
 check("R22 W3 byVendor row for the paid vendor carries the real paid revenue (not 0)",
       _w3_rest_row is not None and _w3_rest_row.get("revenue", 0) > 0
       and _w3_rest_row.get("orders", 0) >= 1
       and _w3_rest_row.get("ordersAll", 0) >= _w3_rest_row.get("orders", 0)
       and _w3_rest_row.get("vendorName") and _w3_rest_row.get("categoryName"), _w3_rest_row)
 # ================= END FIX ROUND 22 — W3 =================
+# ================= FIX ROUND 23 — X1 + X2 + X4-backend =================
+# X1: byVendor revenue counts ALL non-cancelled rows (COD + awaiting
+#   orders included) while the acc cards stay paid-only.
+# X2: bookingsCounts gains the `windows` matrix {today, week, all} x
+#   {orders, bookings, sections {fields, tables, svc, med, rx}, refunds}.
+# X4: DELETE /admin/employees/:id — owner-only, terminated-only.
+# Fixtures in scope: admin, _r15_a_tok (accountant), rest, pharm,
+#   customer, field_res; helpers call/check/expect403/_cairo_today.
+# NOTE: these checks use only HTTP calls. They do NOT use psql.
+
+# --- X1 + X2 baselines (before the new activity below) ---
+_r23_today = _cairo_today().isoformat()
+s, _r23_rev0 = call("GET", "/admin/reports/revenue", _r15_a_tok)
+_r23_bv0 = {r["vendorId"]: r for r in (_r23_rev0.get("byVendor") or [])} if s == 200 else {}
+_r23_ph0 = _r23_bv0.get(pharm["id"]) or {}
+_r23_acc0 = (_r23_rev0 or {}).get("all") or {}
+s, _r23_bc0 = call("GET", "/admin/reports/bookings-counts", _r15_a_tok)
+_r23_win0 = (_r23_bc0 or {}).get("windows") or {}
+_r23_tot0 = (_r23_bc0 or {}).get("totals") or {}
+
+# --- X2: shape + invariants on the baseline ---
+check("R23 X2 windows matrix present with today/week/all x orders/bookings/sections/refunds",
+      s == 200 and all(k in _r23_win0 for k in ("today", "week", "all"))
+      and all(all(k in _r23_win0[w] for k in ("orders", "bookings", "sections", "refunds")) for w in ("today", "week", "all"))
+      and all(all(k in _r23_win0[w]["sections"] for k in ("fields", "tables", "svc", "med", "rx")) for w in ("today", "week", "all"))
+      and all(isinstance(_r23_win0[w][k], (int, float)) for w in ("today", "week", "all") for k in ("orders", "bookings", "refunds")), _r23_win0)
+check("R23 X2 windows.all matches the report totals (orders/bookings/refunds)",
+      _r23_win0.get("all", {}).get("orders") == _r23_tot0.get("orders")
+      and _r23_win0.get("all", {}).get("bookings") == _r23_tot0.get("bookings")
+      and abs(float(_r23_win0.get("all", {}).get("refunds", 0)) - float(_r23_tot0.get("refunds", 0))) < 0.01,
+      {"windows_all": _r23_win0.get("all"), "totals": _r23_tot0})
+# Filtered call: from=to=today -> its windows.all == unfiltered windows.today.
+s, _r23_bc_t = call("GET", f"/admin/reports/bookings-counts?from={_r23_today}&to={_r23_today}", _r15_a_tok)
+_r23_win_t = (_r23_bc_t or {}).get("windows") or {}
+check("R23 X2 windows.today matches a from=to=today filtered call's windows.all",
+      s == 200 and _r23_win_t.get("all") == _r23_win0.get("today"),
+      {"today": _r23_win0.get("today"), "filtered_all": _r23_win_t.get("all")})
+
+# --- X1: a COD order AND an awaiting-confirmation order for the pharmacy ---
+s, _r23_phprods = call("GET", f"/vendors/{pharm['id']}/products")
+_r23_stock = [p for p in _r23_phprods if p.get("stock", 0) > 0] if isinstance(_r23_phprods, list) else []
+_r23_cod_item = _r23_aw_item = None
+if len(_r23_stock) >= 2:
+    _r23_cod_item, _r23_aw_item = _r23_stock[0], _r23_stock[1]
+elif len(_r23_stock) == 1 and _r23_stock[0].get("stock", 0) >= 2:
+    _r23_cod_item = _r23_aw_item = _r23_stock[0]
+_r23_cod = _r23_aw = None
+if _r23_cod_item and _r23_aw_item:
+    s, _r23_cod = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_cod_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+    check("R23 X1 COD pharmacy order created (unpaid, status new / pending_cod)",
+          s in (200, 201) and _r23_cod.get("id") and _r23_cod.get("status") == "new" and _r23_cod.get("paymentStatus") == "pending_cod", _r23_cod)
+    s, _r23_aw = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_aw_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+    check("R23 X1 awaiting-confirmation pharmacy order created (unpaid)",
+          s in (200, 201) and _r23_aw.get("id") and _r23_aw.get("status") == "awaiting_payment_confirmation" and _r23_aw.get("paymentStatus") == "awaiting_payment_confirmation", _r23_aw)
+else:
+    check("R23 X1 COD pharmacy order created (unpaid, status new / pending_cod)", False, "no in-stock pharmacy product")
+    check("R23 X1 awaiting-confirmation pharmacy order created (unpaid)", False, "no in-stock pharmacy product")
+# --- X2: one field booking dated TODAY (per-run slot, so re-runs do not 409) ---
+_r23_slot = f"{8 + (_OFF % 13):02d}:00"
+s, _r23_bk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r23_today, "startTime": _r23_slot,
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("R23 X2 field booking dated today created (unpaid, awaiting)",
+      s in (200, 201) and _r23_bk.get("id") and _r23_bk.get("status") == "awaiting_payment_confirmation", _r23_bk)
+
+# --- X1 + X2: re-read and assert the deltas ---
+s, _r23_rev1 = call("GET", "/admin/reports/revenue", _r15_a_tok)
+_r23_bv1 = {r["vendorId"]: r for r in (_r23_rev1.get("byVendor") or [])} if s == 200 else {}
+_r23_ph1 = _r23_bv1.get(pharm["id"]) or {}
+_r23_acc1 = (_r23_rev1 or {}).get("all") or {}
+if _r23_cod and _r23_aw:
+    _r23_new_total = float(_r23_cod.get("total") or 0) + float(_r23_aw.get("total") or 0)
+    check("R23 X1 COD + awaiting orders appear in byVendor with full totals",
+          s == 200 and abs(float(_r23_ph1.get("revenue", 0)) - float(_r23_ph0.get("revenue", 0)) - _r23_new_total) < 0.01
+          and _r23_ph1.get("orders", 0) == (_r23_ph0.get("orders", 0) or 0) + 2
+          and _r23_ph1.get("ordersAll", 0) == (_r23_ph0.get("ordersAll", 0) or 0) + 2
+          and _r23_ph1.get("orders", 0) == _r23_ph1.get("ordersAll", 0),
+          {"before": _r23_ph0, "after": _r23_ph1, "new_total": _r23_new_total})
+    check("R23 X1 paid-only acc cards unchanged by the unpaid orders",
+          abs(float(_r23_acc1.get("revenue", 0)) - float(_r23_acc0.get("revenue", 0))) < 0.01
+          and _r23_acc1.get("orders") == _r23_acc0.get("orders")
+          and _r23_acc1.get("bookings") == _r23_acc0.get("bookings"),
+          {"before": _r23_acc0, "after": _r23_acc1})
+s, _r23_bc1 = call("GET", "/admin/reports/bookings-counts", _r15_a_tok)
+_r23_win1 = (_r23_bc1 or {}).get("windows") or {}
+_r23_tot1 = (_r23_bc1 or {}).get("totals") or {}
+if _r23_cod and _r23_aw:
+    check("R23 X2 the two new pharmacy orders land in windows.today (orders +2, rx +2) and week",
+          s == 200 and _r23_win1.get("today", {}).get("orders") == _r23_win0.get("today", {}).get("orders", 0) + 2
+          and _r23_win1.get("today", {}).get("sections", {}).get("rx") == _r23_win0.get("today", {}).get("sections", {}).get("rx", 0) + 2
+          and _r23_win1.get("week", {}).get("orders") == _r23_win0.get("week", {}).get("orders", 0) + 2
+          and _r23_tot1.get("orders") == _r23_tot0.get("orders") + 2,
+          {"today_before": _r23_win0.get("today"), "today_after": _r23_win1.get("today")})
+if _r23_bk.get("id"):
+    check("R23 X2 the today field booking lands in windows.today (bookings +1, fields +1) and week",
+          _r23_win1.get("today", {}).get("bookings") == _r23_win0.get("today", {}).get("bookings", 0) + 1
+          and _r23_win1.get("today", {}).get("sections", {}).get("fields") == _r23_win0.get("today", {}).get("sections", {}).get("fields", 0) + 1
+          and _r23_win1.get("week", {}).get("bookings") == _r23_win0.get("week", {}).get("bookings", 0) + 1
+          and _r23_tot1.get("bookings") == _r23_tot0.get("bookings") + 1,
+          {"today_before": _r23_win0.get("today"), "today_after": _r23_win1.get("today")})
+
+# --- X4: owner deletes a terminated employee; guards hold ---
+_r23_e_phone, _r23_e_temp, _r23_e_uid = _r15_mk_employee("إنهاء", "موظف اختبار إنهاء")
+s, _r23_emps = call("GET", "/admin/employees", admin)
+_r23_emp = next((e for e in _r23_emps if e.get("userId") == _r23_e_uid), None) if s == 200 else None
+_r23_emp_id = _r23_emp.get("id") if _r23_emp else None
+check("R23 X4 terminated-test employee record found", _r23_emp_id is not None, _r23_emp)
+if _r23_emp_id:
+    s, _r23_del_active = call("DELETE", f"/admin/employees/{_r23_emp_id}", admin)
+    check("R23 X4 owner cannot delete a non-terminated employee (409)", s == 409, _r23_del_active)
+    expect403("R23 X4 non-owner (accountant) cannot delete an employee", "DELETE", f"/admin/employees/{_r23_emp_id}", _r15_a_tok)
+    s, _r23_term = call("PATCH", f"/admin/employees/{_r23_emp_id}", admin, {"accountStatus": "terminated"})
+    check("R23 X4 employee terminated via PATCH", s == 200 and _r23_term.get("accountStatus") == "terminated", _r23_term)
+    s, _r23_del = call("DELETE", f"/admin/employees/{_r23_emp_id}", admin)
+    check("R23 X4 owner deletes a terminated employee (200)", s == 200 and _r23_del.get("deleted") is True and _r23_del.get("employeeId") == _r23_emp_id, _r23_del)
+    s, _r23_emps2 = call("GET", "/admin/employees", admin)
+    check("R23 X4 deleted employee record is gone from the list",
+          s == 200 and all(e.get("id") != _r23_emp_id for e in _r23_emps2), f"count={len(_r23_emps2) if s == 200 else _r23_emps2}")
+    s, _r23_users = call("GET", "/admin/users", admin)
+    check("R23 X4 deleting the employee record leaves the user account intact",
+          s == 200 and any(u.get("id") == _r23_e_uid for u in _r23_users), f"users={len(_r23_users) if s == 200 else _r23_users}")
+    s, _r23_del2 = call("DELETE", f"/admin/employees/{_r23_emp_id}", admin)
+    check("R23 X4 deleting the same record again is 404", s == 404, _r23_del2)
+# ================= END FIX ROUND 23 — X1 + X2 + X4-backend =================
 _r15_s_phone, _r15_s_temp, _r15_s_uid = _r15_mk_employee("دعم", "موظف دعم فني")
 _r15_rs_id = _r15_rs["id"]
 s, _r15_asg3 = call("POST", f"/admin/users/{_r15_s_uid}/assign-role", admin, {"customRoleId": _r15_rs_id})
