@@ -330,6 +330,12 @@ export class Order {
   /** Cancellation / refund detail (unified «طلباتي وحجوزاتي» view). */
   @Column({ nullable: true }) cancelReason?: string;
   @Column({ type: 'timestamptz', nullable: true }) cancelledAt?: Date;
+  /** Fix round 21 (Z3) — stock-restore guard. Cancelling an order
+   *  returns its reserved stock exactly once; an owner hard-delete of
+   *  an already-cancelled order must NOT restore it a second time,
+   *  and a direct admin refund after a cancel must not either.
+   *  False for every pre-existing row (synchronize default). */
+  @Column({ type: 'boolean', default: false }) stockRestored!: boolean;
   /** Fix round 14 (receipt flow, notes 1 + 21): the customer's payment
    *  receipt for this order — the ONLY customer payment-confirmation
    *  path. The customer submits {method, receiptNumber, amount} after
@@ -1345,6 +1351,12 @@ export class WalletLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
   @Column() vendorId!: string;
+  /** Fix round 21 (Z4) — snapshot of the vendor's name at entry time.
+   *  getWallet used to resolve the name via a live join, so after the
+   *  business was deleted the history showed an empty name. New rows
+   *  carry the snapshot; pre-existing rows (null) still fall back to
+   *  the live join — no backfill. */
+  @Column({ type: 'varchar', nullable: true }) vendorName?: string | null;
   @Column({ type: 'varchar', nullable: true }) refundRequestId?: string | null;
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
   @Column({ type: 'varchar' }) kind!: 'refund_credit' | 'wallet_spend' | 'cash_payout' | 'spend_reversal';

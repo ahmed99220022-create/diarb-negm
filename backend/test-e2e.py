@@ -5610,6 +5610,95 @@ check("R20 Y1 COD order with wallet credit cancels -> 200 cancelled",
 check("R20 Y1 cancelling the COD order returns the spent credit (balance 50 again)",
       _r19_wallet_bal(_r20b_vid, _r20b_cust) == 50, _r19_wallet_bal(_r20b_vid, _r20b_cust))
 
+# --- Round 21 (Z3: cancel restores stock; Z4: wallet vendor-name snapshot) ---
+# Root cause Z3: doCancelOrder never returned the stock reserved at
+# placement (owner hard-delete was the only path that did), so the
+# live round-20 re-check saw stock 10 -> 8 stay 8 after both orders
+# were cancelled. Root cause Z4: getWallet resolved the vendor name
+# via a live join, so a deleted business left an empty name «» in the
+# history (balance itself was correct).
+def _r21_stock(vid, pid, tok):
+    s, prods = call("GET", f"/vendors/{vid}/products", tok)
+    assert s == 200, f"r21 products -> {s} {prods}"
+    p = next((x for x in prods if x["id"] == pid), None)
+    assert p is not None, "r21 product missing from vendor list"
+    return float(p.get("stock"))
+
+def _r21_wallet_entries(vid, cust_tok):
+    s, w = call("GET", "/wallet/mine", cust_tok)
+    assert s == 200, f"r21 wallet -> {s} {w}"
+    return w, [e for e in w.get("entries", []) if e.get("vendorId") == vid]
+
+# Z3: the R19 fixture product carries stock 50 (price 50).
+_r21_tok, _r21_uid, _r21_vid, _r21_prod = _r19_mk_merchant("r21z3")
+_r21_cust, _r21_cuid, _ = _mk_email_user("r21custZ3", "عميل R21 Z3")
+_r21_stock0 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 fixture product stock is 50", _r21_stock0 == 50, _r21_stock0)
+# Paid order qty 2 -> 48; cancel -> 50 again.
+s, _r21_paid = call("POST", "/orders", _r21_cust, {"vendorId": _r21_vid, "items": [{"productId": _r21_prod["id"], "quantity": 2}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
+assert s in (200, 201), f"r21 paid order -> {s} {_r21_paid}"
+s, _r21_paid2 = pay_order(_r21_paid, _r21_tok, _r21_cust)
+assert s in (200, 201) and _r21_paid2.get("paymentStatus") == "paid", f"r21 pay -> {s} {_r21_paid2}"
+_r21_stock1 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 paid order qty 2 reserves stock (50 -> 48)", _r21_stock1 == 48, _r21_stock1)
+s, _r21_cx1 = call("POST", f"/orders/{_r21_paid['id']}/cancel", _r21_cust, {"reason": "إلغاء اختبار Z3 — مدفوع"})
+_r21_stock2 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 cancelling the PAID order restores its stock (48 -> 50)",
+      s in (200, 201) and _r21_cx1.get("status") == "cancelled" and _r21_stock2 == 50, (_r21_cx1.get("status"), _r21_stock2))
+# COD order qty 3 -> 47; cancel -> 50 again.
+s, _r21_cod = call("POST", "/orders", _r21_cust, {"vendorId": _r21_vid, "items": [{"productId": _r21_prod["id"], "quantity": 3}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+assert s in (200, 201), f"r21 COD order -> {s} {_r21_cod}"
+_r21_stock3 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 COD order qty 3 reserves stock (50 -> 47)", _r21_stock3 == 47, _r21_stock3)
+s, _r21_cx2 = call("POST", f"/orders/{_r21_cod['id']}/cancel", _r21_cust, {"reason": "إلغاء اختبار Z3 — COD"})
+_r21_stock4 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 cancelling the COD order restores its stock (47 -> 50)",
+      s in (200, 201) and _r21_cx2.get("status") == "cancelled" and _r21_stock4 == 50, (_r21_cx2.get("status"), _r21_stock4))
+# Double-cancel must fail (400) and must NOT restore twice.
+s, _r21_cx3 = call("POST", f"/orders/{_r21_cod['id']}/cancel", _r21_cust, {"reason": "إلغاء مكرر"})
+_r21_stock5 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 double-cancel -> 400 and stock stays 50 (no double-restore)",
+      s == 400 and _r21_stock5 == 50, (s, _r21_stock5))
+# Owner hard-delete of an already-cancelled order must not restore again.
+s, _r21_del = call("DELETE", f"/orders/{_r21_cod['id']}", admin)
+_r21_stock6 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 owner hard-delete of a cancelled order keeps stock at 50 (no double-restore)",
+      s == 200 and _r21_del.get("deleted") is True and _r21_stock6 == 50, (_r21_del, _r21_stock6))
+# Admin direct refund of a paid order cancels it — stock comes back too.
+_r21_paid3 = _r19_paid_order(_r21_vid, _r21_prod, _r21_cust, _r21_tok)
+_r21_stock7 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 second paid order qty 1 reserves stock (50 -> 49)", _r21_stock7 == 49, _r21_stock7)
+s, _r21_rf = call("POST", f"/orders/{_r21_paid3['id']}/refund", admin, {"amount": 50, "reason": "استرداد مباشر اختبار Z3"})
+_r21_stock8 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 admin direct refund of a paid order restores its stock (49 -> 50)",
+      s in (200, 201) and _r21_rf.get("status") == "cancelled" and _r21_rf.get("paymentStatus") == "refunded" and _r21_stock8 == 50, (_r21_rf.get("status"), _r21_rf.get("paymentStatus"), _r21_stock8))
+# Vendor PATCH-cancelling an order via /orders/:id/status is a cancel too.
+s, _r21_cod2 = call("POST", "/orders", _r21_cust, {"vendorId": _r21_vid, "items": [{"productId": _r21_prod["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+assert s in (200, 201), f"r21 COD order 2 -> {s} {_r21_cod2}"
+_r21_stock9 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 third COD order qty 1 reserves stock (50 -> 49)", _r21_stock9 == 49, _r21_stock9)
+s, _r21_patch = call("PATCH", f"/orders/{_r21_cod2['id']}/status", _r21_tok, {"status": "cancelled"})
+_r21_stock10 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
+check("R21 Z3 vendor PATCH to cancelled also restores stock (49 -> 50)",
+      s == 200 and _r21_patch.get("status") == "cancelled" and _r21_stock10 == 50, (_r21_patch.get("status"), _r21_stock10))
+
+# Z4: approved refund credits the wallet; after the merchant is deleted
+# the entry must still carry his name (snapshot), balance unchanged.
+_r21b_tok, _r21b_uid, _r21b_vid, _r21b_prod = _r19_mk_merchant("r21z4")
+_r21b_cust, _r21b_cuid, _ = _mk_email_user("r21custZ4", "عميل R21 Z4")
+_r21b_o = _r19_paid_order(_r21b_vid, _r21b_prod, _r21b_cust, _r21b_tok)
+_r21b_req = _r19_cancel_refund(_r21b_o["id"], _r21b_cust)
+s, _r21b_ap = call("POST", f"/refunds/{_r21b_req}/approve", admin)
+assert s in (200, 201) and _r21b_ap.get("status") == "approved", f"r21b approve -> {s} {_r21b_ap}"
+_r21b_w, _r21b_ents = _r21_wallet_entries(_r21b_vid, _r21b_cust)
+check("R21 Z4 wallet entry carries the vendor name before delete",
+      len(_r21b_ents) == 1 and _r21b_ents[0].get("vendorName") == "نشاط اختبار R19 r21z4" and _r21b_w.get("totalBalance") == 50, _r21b_ents)
+s, _r21b_del = call("DELETE", f"/admin/users/{_r21b_uid}", admin)
+assert s == 200 and _r21b_del.get("deleted") is True, f"r21b merchant delete -> {s} {_r21b_del}"
+_r21b_w2, _r21b_ents2 = _r21_wallet_entries(_r21b_vid, _r21b_cust)
+check("R21 Z4 wallet entry KEEPS the vendor name after the business is deleted (snapshot)",
+      len(_r21b_ents2) == 1 and _r21b_ents2[0].get("vendorName") == "نشاط اختبار R19 r21z4" and _r21b_w2.get("totalBalance") == 50, _r21b_ents2)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

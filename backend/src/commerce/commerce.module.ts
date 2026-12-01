@@ -1406,8 +1406,17 @@ export class CommerceService {
         resourceId: o.id, details: { orderNumber: o.orderNumber, paymentStatus: o.paymentStatus },
       }));
     }
+    const statusBefore = o.status;
     o.status = status as Order['status'];
     await this.orders.save(o);
+    // Fix round 21 (Z3): a vendor/owner PATCH that sets the order to
+    // 'cancelled' is also a cancellation — the reserved stock comes
+    // back. Only from a live status: a delivered order never returns
+    // stock (goods received), and an already-cancelled order never
+    // restores twice (guarded by stockRestored as well).
+    if (status === 'cancelled' && !['delivered', 'cancelled'].includes(statusBefore)) {
+      await this.restoreOrderStock(o);
+    }
     await this.orders.manager.save(OrderStatusHistory, { orderId: o.id, status, changedBy: user.id });
     // D5: the vendor marking the order delivered also completes the
     // delivery task and frees the courier — this path used to leave the
@@ -1469,6 +1478,23 @@ export class CommerceService {
     return this.doCancelOrder(o, user, reason ?? 'رفض صاحب النشاط للطلب', { vendorRefused: true });
   }
 
+  /** Fix round 21 (Z3) — return an order's reserved stock. Idempotent:
+   *  guarded by Order.stockRestored, so a cancel followed by an owner
+   *  hard-delete (or a direct admin refund after a cancel) never
+   *  restores twice. Whole-order quantities only — there is no partial
+   *  cancel in the API. An order whose product was deleted since is
+   *  skipped gracefully (same rule as deleteOrder's restore). */
+  private async restoreOrderStock(o: Order): Promise<void> {
+    if (o.stockRestored) return;
+    const items = await this.orderItems.find({ where: { orderId: o.id } });
+    for (const it of items) {
+      const p = await this.products.findOne({ where: { id: it.productId } });
+      if (p) { p.stock += it.quantity; await this.products.save(p); }
+    }
+    o.stockRestored = true;
+    await this.orders.save(o);
+  }
+
   /** Shared cancel core (customer cancel + business refuse). The refund
    *  is computed BEFORE the status flips (the engine needs the
    *  pre-cancel status + dispatch signal), and a refund request is
@@ -1493,6 +1519,11 @@ export class CommerceService {
     o.cancelReason = opts.vendorRefused ? 'vendor_refused' : (reason ?? undefined);
     o.cancelledAt = new Date();
     await this.orders.save(o);
+    // Fix round 21 (Z3): cancelling returns the reserved stock — BOTH
+    // paths reserve it at placement (paid orders and COD orders alike),
+    // so both get it back here. The guard in restoreOrderStock makes a
+    // second cancel impossible anyway (already-cancelled throws above).
+    await this.restoreOrderStock(o);
     // D5: cancelling frees the courier and returns the delivery to the
     // pool (cancelled) — a cancelled order used to leave the courier
     // 'busy' with a dangling active delivery. Fix round 14: a member
@@ -1573,10 +1604,17 @@ export class CommerceService {
     const vendorId = o.vendorId;
     let courierId: string | null = null;
     await this.ds.transaction(async (tx) => {
-      const items = await tx.find(OrderItem, { where: { orderId } });
-      for (const it of items) {
-        const p = await tx.findOne(Product, { where: { id: it.productId } });
-        if (p) { p.stock += it.quantity; await tx.save(p); }
+      // Fix round 21 (Z3): restore the reserved stock ONLY if the
+      // cancel path has not already returned it — a cancelled order
+      // carries stockRestored=true, and restoring again here would
+      // double-count. A never-cancelled order (including one cancelled
+      // before round 21, when cancel never restored) still restores.
+      if (!o.stockRestored) {
+        const items = await tx.find(OrderItem, { where: { orderId } });
+        for (const it of items) {
+          const p = await tx.findOne(Product, { where: { id: it.productId } });
+          if (p) { p.stock += it.quantity; await tx.save(p); }
+        }
       }
       const d = await tx.findOne(Delivery, { where: { orderId } });
       if (d) {
@@ -1659,6 +1697,11 @@ export class CommerceService {
       o.cancelledAt = new Date();
     }
     await this.orders.save(o);
+    // Fix round 21 (Z3): a direct admin refund that cancels a
+    // non-delivered paid order returns its reserved stock too.
+    // Delivered orders keep their stock consumed (goods received).
+    // restoreOrderStock no-ops when the cancel path already restored.
+    if (o.status === 'cancelled') await this.restoreOrderStock(o);
     if (idempotencyKey) {
       try {
         await this.idem.save(this.idem.create({
@@ -2280,6 +2323,9 @@ export class CommerceService {
       const balance = await this.walletBalance(r.userId, r.vendorId);
       await this.ledger.save(this.ledger.create({
         userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
+        // Fix round 21 (Z4): snapshot the vendor name — the history
+        // must keep it after the business is deleted.
+        vendorName: await this.merchantNameOf(r.vendorId),
         kind: 'refund_credit', amount: round2(Number(r.amount)),
         balanceAfter: round2(balance + Number(r.amount)),
         note: `استرداد معتمد ${r.requestNumber} — ${r.ruleLabelAr ?? ''}`,
@@ -2338,11 +2384,14 @@ export class CommerceService {
     }
     const applied = plan.reduce((s, p) => s + p.take, 0);
     if (applied <= 0) return 0;
+    // Fix round 21 (Z4): snapshot the vendor name on every spend row.
+    const vendorName = await this.merchantNameOf(vendorId);
     let running = balance;
     for (const { r, take } of plan) {
       running = round2(running - take);
       await tx.save(tx.create(WalletLedgerEntry, {
         userId, vendorId, refundRequestId: r.id, orderId,
+        vendorName,
         kind: 'wallet_spend', amount: -take, balanceAfter: running,
         note: `خصم تلقائي من رصيد الاسترداد ${r.requestNumber} في الطلب الجديد`,
       }));
@@ -2372,11 +2421,14 @@ export class CommerceService {
     if (!spends.length) return;
     const entries = await this.ledger.find({ where: { userId: o.userId, vendorId: o.vendorId } });
     let running = round2(entries.reduce((s, e) => s + Number(e.amount), 0));
+    // Fix round 21 (Z4): snapshot the vendor name on every reversal row.
+    const vendorName = await this.merchantNameOf(o.vendorId);
     for (const s of spends) {
       const back = round2(Math.abs(Number(s.amount)));
       running = round2(running + back);
       await this.ledger.save(this.ledger.create({
         userId: o.userId, vendorId: o.vendorId,
+        vendorName,
         refundRequestId: s.refundRequestId ?? undefined, orderId: o.id,
         kind: 'spend_reversal', amount: back, balanceAfter: running,
         note: 'إلغاء طلب غير مدفوع — إعادة رصيد الاسترداد المستخدم فيه',
@@ -2419,10 +2471,19 @@ export class CommerceService {
     for (const e of entries) {
       byVendor.set(e.vendorId, round2((byVendor.get(e.vendorId) ?? 0) + Number(e.amount)));
     }
+    // Fix round 21 (Z4): the name comes from the per-entry snapshot
+    // first — a deleted business has no live row to join against.
+    // Pre-round-21 rows (vendorName null) still use the live join.
+    const snapName = new Map<string, string>();
+    for (const e of entries) {
+      if (e.vendorName && !snapName.has(e.vendorId)) snapName.set(e.vendorId, e.vendorName);
+    }
+    const vendorNameOf = (vendorId: string, fallback?: string | null) =>
+      snapName.get(vendorId) ?? vById.get(vendorId)?.nameAr ?? fallback ?? null;
     const perVendor = [...byVendor.entries()]
       .filter(([, b]) => b > 0)
       .map(([vendorId, balance]) => ({
-        vendorId, vendorName: vById.get(vendorId)?.nameAr ?? null, balance,
+        vendorId, vendorName: vendorNameOf(vendorId), balance,
       }))
       .sort((a, b) => b.balance - a.balance);
     const totalBalance = round2(perVendor.reduce((s, p) => s + p.balance, 0));
@@ -2444,7 +2505,7 @@ export class CommerceService {
         ...e,
         amount: Number(e.amount),
         balanceAfter: Number(e.balanceAfter),
-        vendorName: vById.get(e.vendorId)?.nameAr ?? null,
+        vendorName: vendorNameOf(e.vendorId, e.vendorName),
         requestNumber: e.refundRequestId ? reqNumbers.get(e.refundRequestId) ?? null : null,
       })),
       pendingRequests: await this.presentRefunds(pendingRequests),
@@ -2698,6 +2759,9 @@ export class CommerceService {
     const balance = await this.walletBalance(r.userId, r.vendorId);
     await this.ledger.save(this.ledger.create({
       userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
+      // Fix round 21 (Z4): snapshot the vendor name — the history
+      // must keep it after the business is deleted.
+      vendorName: await this.merchantNameOf(r.vendorId),
       kind: 'cash_payout', amount: -remaining,
       balanceAfter: round2(balance - remaining),
       note: `استرداد نقدي ${r.requestNumber} — بإثبات ${r.proofImageUrl ?? ''}`,
