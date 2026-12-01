@@ -5550,6 +5550,66 @@ check("R19 X8 accountant reads revenue -> 200 with real data",
       s == 200 and isinstance(_r19_rv.get("today"), dict) and isinstance(_r19_rv.get("all"), dict)
       and isinstance((_r19_rv.get("all") or {}).get("revenue"), (int, float)), _r19_rv)
 
+# --- Round 20 (Y1: COD order cancel — the live round-19 defect) ---
+# Root cause (frontend, v109): the unified «طلباتي» list passes the LOCAL
+# mirror id (srv-<uuid>) to w4CancelUnified, which compared it against
+# ent.serverId and never matched, so it always fell through to
+# w4CancelDirect posting /orders/srv-<uuid>/cancel -> 404, and the confirm
+# dialog never closed. The API itself was never the problem — these checks
+# pin the API side (COD cancel + wallet-credit reversal + the merchant-delete
+# chain the stuck COD order blocked live), so a future backend regression
+# cannot hide behind the frontend again.
+def _r20_cod_order(vid, prod, cust_tok):
+    s, o = call("POST", "/orders", cust_tok, {"vendorId": vid, "items": [{"productId": prod["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+    assert s in (200, 201), f"r20 COD order -> {s} {o}"
+    return o
+
+# Y1-a: plain COD order (status new / pending_cod) cancels from the customer.
+_r20_tok, _r20_uid, _r20_vid, _r20_prod = _r19_mk_merchant("r20a")
+_r20_cust, _r20_cuid, _ = _mk_email_user("r20custA", "عميل R20 أ")
+_r20_o = _r20_cod_order(_r20_vid, _r20_prod, _r20_cust)
+check("R20 Y1 COD order created (status new, pending_cod)",
+      _r20_o.get("status") == "new" and _r20_o.get("paymentStatus") == "pending_cod", _r20_o)
+s, _r20_cx = call("POST", f"/orders/{_r20_o['id']}/cancel", _r20_cust, {"reason": "غيرت رأيي"})
+_r20_rf = _r20_cx.get("refund") or {}
+check("R20 Y1 customer cancels a COD order -> cancelled, no refund request (not_paid)",
+      s in (200, 201) and _r20_cx.get("status") == "cancelled" and _r20_cx.get("cancelReason") == "غيرت رأيي"
+      and float(_r20_rf.get("amount") or 0) == 0 and _r20_rf.get("rule") == "not_paid" and _r20_rf.get("refundRequestId") is None, _r20_cx)
+
+# Y1-a2: the exact live blocker — a merchant WITH a live COD order cannot be
+# deleted (409); once the COD order is cancelled the delete succeeds.
+_r20a2_tok, _r20a2_uid, _r20a2_vid, _r20a2_prod = _r19_mk_merchant("r20a2")
+_r20a2_cust, _r20a2_cuid, _ = _mk_email_user("r20custA2", "عميل R20 أ2")
+_r20a2_o = _r20_cod_order(_r20a2_vid, _r20a2_prod, _r20a2_cust)
+s, _r20a2_del1 = call("DELETE", f"/admin/users/{_r20a2_uid}", admin)
+check("R20 Y1 merchant with a LIVE COD order still -> 409 (live-order guard)",
+      s == 409 and "live order(s)" in str(_r20a2_del1.get("message", "")), _r20a2_del1)
+s, _r20a2_cx = call("POST", f"/orders/{_r20a2_o['id']}/cancel", _r20a2_cust, {"reason": "غيرت رأيي"})
+assert s in (200, 201) and _r20a2_cx.get("status") == "cancelled", f"r20a2 COD cancel -> {s} {_r20a2_cx}"
+s, _r20a2_del2 = call("DELETE", f"/admin/users/{_r20a2_uid}", admin)
+check("R20 Y1 merchant delete succeeds once his COD order is cancelled (round-19 chain)",
+      s == 200 and _r20a2_del2.get("deleted") is True, _r20a2_del2)
+
+# Y1-b: the exact round-19 scenario — the customer holds an approved refund
+# balance, the next COD order auto-applies the wallet credit, then cancels:
+# the credit must come back.
+_r20b_tok, _r20b_uid, _r20b_vid, _r20b_prod = _r19_mk_merchant("r20b")
+_r20b_cust, _r20b_cuid, _ = _mk_email_user("r20custB", "عميل R20 ب")
+_r20b_paid = _r19_paid_order(_r20b_vid, _r20b_prod, _r20b_cust, _r20b_tok)
+_r20b_req = _r19_cancel_refund(_r20b_paid["id"], _r20b_cust)
+s, _r20b_ap = call("POST", f"/refunds/{_r20b_req}/approve", admin)
+assert s in (200, 201), f"r20b approve -> {s} {_r20b_ap}"
+check("R20 Y1 setup: approved refund gives a wallet balance of 50",
+      _r19_wallet_bal(_r20b_vid, _r20b_cust) == 50, _r19_wallet_bal(_r20b_vid, _r20b_cust))
+_r20b_cod = _r20_cod_order(_r20b_vid, _r20b_prod, _r20b_cust)
+check("R20 Y1 COD order auto-applies the refund balance (credit 50, balance 0)",
+      float(_r20b_cod.get("walletCreditApplied") or 0) == 50 and _r19_wallet_bal(_r20b_vid, _r20b_cust) == 0, _r20b_cod)
+s, _r20b_cx = call("POST", f"/orders/{_r20b_cod['id']}/cancel", _r20b_cust, {"reason": "غيرت رأيي"})
+check("R20 Y1 COD order with wallet credit cancels -> 200 cancelled",
+      s in (200, 201) and _r20b_cx.get("status") == "cancelled", _r20b_cx)
+check("R20 Y1 cancelling the COD order returns the spent credit (balance 50 again)",
+      _r19_wallet_bal(_r20b_vid, _r20b_cust) == 50, _r19_wallet_bal(_r20b_vid, _r20b_cust))
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
