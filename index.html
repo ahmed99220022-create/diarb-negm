@@ -1608,10 +1608,21 @@ function actAsBarHTML(){
     if(typeof actingAs !== 'undefined' && actingAs){
       var w19Srv = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees : [];
       var w19Loc = (typeof S !== 'undefined' && S && Array.isArray(S.employees)) ? S.employees : [];
-      var w19Lists = w19Srv.length ? w19Srv : w19Loc;
-      var w19Found = false;
-      for(var w19i = 0; w19i < w19Lists.length; w19i++){ var w19e = w19Lists[w19i]; if(w19e && w19e.id === actingAs && w19e.accountStatus !== 'terminated' && w19e.status !== 'terminated'){ w19Found = true; break; } }
-      if(w19Lists.length && !w19Found){ actingAs = null; window.__actingAsSanctioned = null; }
+      /* R25 (Z1): لا يُمسح المُنتحَل لمجرد غيابه عن قائمة قديمة — قائمة
+         المالك قد تسبق إنشاء الموظف المُنتحَل (لم تُزامَن بعد بدء
+         التقمّص) فيُساء فهم الغياب حذفًا. سجل جلسة الموظف نفسه
+         (S.meEmployee من رد التقمّص/الدخول، ويُحدَّث من /auth/me عند
+         كل مزامنة) مرجعٌ أحدث: إن طابق actingAs ولم يكن منتهيًا، يبقى
+         الوضع قائمًا، ويتولى w25RevalidateImpersonation الإسقاط عند
+         الإنهاء أو الحذف الفعلي. بلا سجل جلسة مطابق يبقى الحكم القديم. */
+      var w25SelfAlive = false;
+      try{ var w25me = (typeof S !== 'undefined' && S) ? S.meEmployee : null; if(w25me && w25me.id === actingAs && w25me.accountStatus !== 'terminated' && w25me.status !== 'terminated') w25SelfAlive = true; }catch(e){}
+      if(!w25SelfAlive){
+        var w19Lists = w19Srv.length ? w19Srv : w19Loc;
+        var w19Found = false;
+        for(var w19i = 0; w19i < w19Lists.length; w19i++){ var w19e = w19Lists[w19i]; if(w19e && w19e.id === actingAs && w19e.accountStatus !== 'terminated' && w19e.status !== 'terminated'){ w19Found = true; break; } }
+        if(w19Lists.length && !w19Found){ actingAs = null; window.__actingAsSanctioned = null; }
+      }
     }
   }catch(e){}
   if(actingAs){
@@ -1634,16 +1645,25 @@ function actAsBarHTML(){
      خيارًا في القائمة وقد يبقى مختارًا كأول خيار. */
   var srvEmps = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees.filter(function(e){ return e && e.accountStatus !== 'terminated' && e.status !== 'terminated'; }) : [];
   var locEmps = (typeof S !== 'undefined' && S && Array.isArray(S.employees)) ? S.employees.filter(function(e){ return e && e.accountStatus !== 'terminated' && e.status !== 'terminated'; }) : [];
-  if(srvEmps.length){
-    actOpts = srvEmps.map(function(e){
+  /* R25 (Z1): اتحاد القائمتين بدل تفضيل قائمة الخادم حصريًا — أيٌّ منهما
+     قد تكون أقدم من الأخرى: W4.employees تُزامَن عند مزامنة المالك فقط،
+     وS.employees عند تحميل المرآة مرة واحدة في الجلسة؛ موظف جديد قد
+     يكون في إحداهما دون الأخرى فيختفي من القائمة حتى تحديث الصفحة.
+     المنتهون يُستبعدون من الاتحاد بقائمة W4 المرجعية، فلا تُعيد مرآة
+     قديمة موظفًا أُنهيت خدمته إلى القائمة. */
+  var w25TermIds = {};
+  (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees) ? W4.employees : []).forEach(function(e){ if(e && (e.accountStatus === 'terminated' || e.status === 'terminated')) w25TermIds[e.id] = true; });
+  var actList = srvEmps.slice();
+  locEmps.forEach(function(e){ if(e && !w25TermIds[e.id] && !actList.some(function(x){ return x.id === e.id; })) actList.push(e); });
+  if(actList.length){
+    actOpts = actList.map(function(e){
       var rn = (typeof w4EmpRoleName === 'function') ? w4EmpRoleName(e) : '';
       if(!rn && typeof empDisplayRole === 'function') rn = empDisplayRole(e);
       if(rn && typeof w10RoleNameAr === 'function') rn = w10RoleNameAr(rn);
-      var nm = (typeof w4EmpNameOf === 'function') ? w4EmpNameOf(e) : (e.name || '—');
+      /* مرآة الجلسة تحمل الاسم في e.name، وسجل الخادم في e.fullName */
+      var nm = e.name || ((typeof w4EmpNameOf === 'function') ? w4EmpNameOf(e) : (e.fullName || '—'));
       return '<option value="' + e.id + '">' + esc(nm) + (rn ? ' — ' + esc(rn) : '') + '</option>';
     }).join('');
-  } else if(locEmps.length){
-    actOpts = locEmps.map(function(e){ return '<option value="' + e.id + '">' + esc(e.name) + ' — ' + esc(empDisplayRole(e)) + '</option>'; }).join('');
   } else {
     /* R20 (Y3b): while nothing has loaded yet, «لا يوجد موظفون» is a lie
        — show the loading option instead, so the select never holds two
@@ -11389,22 +11409,34 @@ function nextStepLine(kind){
 /* ---- stats (C15) ---- */
 /* تجميع إحصاءات التقارير: الإيرادات والطلبات والحجوزات (لكل قسم + الإجمالي) والاستردادات — لنوافذ اليوم وآخر 7 أيام وكل الفترة. */
 function statsAgg(){
-  /* R1 fix: windows are computed from the real ISO timestamp (ts) stored with each record —
-     «اليوم» = the current calendar day, «آخر 7 أيام» = from now minus 7 days up to now.
-     Records without a parseable ts fall back to their relative text («أمس» → yesterday, otherwise → now),
-     matching the migratePhase7 backfill so legacy demo data keeps its displayed numbers. */
+  /* R1 fix: windows are computed from the real ISO timestamp (ts) stored with each record.
+     R24 (Y1): the local-mirror fallback buckets by CAIRO CALENDAR DAY, not by a rolling
+     168h instant — «اليوم» = the current Cairo calendar day, «آخر 7 أيام» = the last 7
+     Cairo calendar days including today — the same rule the server windows use
+     (GET /admin/reports/bookings-counts). Cancelled orders are excluded everywhere,
+     like cancelled bookings. Records without a parseable ts fall back to their relative
+     text («أمس» → yesterday, otherwise → now), matching the migratePhase7 backfill
+     so legacy demo data keeps its displayed numbers. */
   var nowMs = Date.now();
-  var dayStart = new Date(); dayStart.setHours(0,0,0,0);
-  var dayStartMs = dayStart.getTime();
-  var weekStartMs = nowMs - 7*24*60*60*1000;
+  /* Cairo calendar-day strings (YYYY-MM-DD) via Intl — independent of the
+     browser's local timezone, so the fallback matches the server rule. */
+  function cairoDayStr(ms){
+    try{
+      var y='', m='', d='';
+      new Intl.DateTimeFormat('en-CA', {timeZone:'Africa/Cairo', year:'numeric', month:'2-digit', day:'2-digit'}).formatToParts(new Date(ms)).forEach(function(p){ if(p.type==='year') y=p.value; if(p.type==='month') m=p.value; if(p.type==='day') d=p.value; });
+      return y+'-'+m+'-'+d;
+    }catch(e){ var dt = new Date(ms); return dt.getFullYear()+'-'+('0'+(dt.getMonth()+1)).slice(-2)+'-'+('0'+dt.getDate()).slice(-2); }
+  }
+  var todayStr = cairoDayStr(nowMs);
+  var weekStartStr = cairoDayStr(Date.parse(todayStr+'T00:00:00Z') - 6*24*60*60*1000);
   function recMs(x){
     if(x && x.ts){ var t = Date.parse(x.ts); if(!isNaN(t)) return t; }
     var txt = String((x && (x.created||x.time))||'');
     if(txt.indexOf('أمس')===0) return nowMs - 24*60*60*1000;
     return nowMs;
   }
-  function isToday(x){ var t = recMs(x); return t>=dayStartMs && t<=nowMs; }
-  function isWeek(x){ var t = recMs(x); return t>=weekStartMs && t<=nowMs; }
+  function isToday(x){ return cairoDayStr(recMs(x)) === todayStr; }
+  function isWeek(x){ var d = cairoDayStr(recMs(x)); return d>=weekStartStr && d<=todayStr; }
   function sumAmt(list, pred){ return list.filter(pred).reduce(function(a,x){ return a+(x.amount||0); },0); }
   function count(list, pred){ return list.filter(pred).length; }
   var paidOk = S.payments.filter(function(p){ return p.status==='success'; });
@@ -11414,33 +11446,44 @@ function statsAgg(){
   /* Phase 8 (Work 2): per-section booking counters — same cancelled-exclusion
      rule everywhere; the total is the SUM of the sections. */
   function secCount(list, pred){ return list.filter(function(x){ return x.status!=='cancelled' && x.status!=='ملغاة' && x.status!=='rejected' && pred(x); }).length; }
+  /* R24 (Y1): cancelled orders are excluded from every order counter — the
+     server excludes them everywhere; the owner path counted them (the live
+     5-vs-4 gap). Local mirrors carry status via W3_ORDER_STATUS, which maps
+     server 'cancelled' to 'cancelled'. */
+  function orderNotCancelled(o){ return o.status!=='cancelled' && o.status!=='ملغاة' && o.status!=='rejected'; }
   function secsFor(pred){ return {fields: secCount(S.bookings, pred), tables: secCount(S.tableBookings, pred), svc: secCount(S.svcBookings, pred), med: secCount(S.medAppts, pred), rx: secCount(S.rxOrders, pred)}; }
   function secsTotal(s){ return s.fields+s.tables+s.svc+s.med; }
   var secsToday = secsFor(isToday), secsWeek = secsFor(isWeek), secsMonth = bookingSections();
   var w19Agg = {
-    today: { revenue: sumAmt(paidOk, isToday), orders: count(S.orders, isToday), bookings: secsTotal(secsToday), sections: secsToday, refunds: sumAmt(apprRefunds, isToday) },
-    week: { revenue: sumAmt(paidOk, isWeek), orders: count(S.orders, isWeek), bookings: secsTotal(secsWeek), sections: secsWeek, refunds: sumAmt(apprRefunds, isWeek) },
-    month: { revenue: sumAmt(paidOk, function(){ return true; }), orders: S.orders.length, bookings: secsTotal(secsMonth), sections: secsMonth, refunds: sumAmt(apprRefunds, function(){ return true; }) }
+    today: { revenue: sumAmt(paidOk, isToday), orders: count(S.orders, function(o){ return orderNotCancelled(o) && isToday(o); }), bookings: secsTotal(secsToday), sections: secsToday, refunds: sumAmt(apprRefunds, isToday) },
+    week: { revenue: sumAmt(paidOk, isWeek), orders: count(S.orders, function(o){ return orderNotCancelled(o) && isWeek(o); }), bookings: secsTotal(secsWeek), sections: secsWeek, refunds: sumAmt(apprRefunds, isWeek) },
+    month: { revenue: sumAmt(paidOk, function(){ return true; }), orders: count(S.orders, orderNotCancelled), bookings: secsTotal(secsMonth), sections: secsMonth, refunds: sumAmt(apprRefunds, function(){ return true; }) }
   };
   /* R19 (P19-2): لغير المالك مرايا W3 المحلية فارغة — عدّادات «اليوم/آخر 7
      أيام» المحلية صفر كاذب فتُعرض «…»، و«كل الفترة» تُقرأ من تقرير الخادم
      المحمّل (admin.reports) لا من المرايا. الاستردادات بلا مصدر خادم في
-     هذا التقرير فتُعرض «…» أيضًا لغير المالك بدل صفر كاذب. المالك بلا
-     أي تغيير. statsAgg() لا يستدعيه إلا adminStats. */
+     هذا التقرير فتُعرض «…» أيضًا لغير المالك بدل صفر كاذب.
+     R24 (Y1): نوافذ الخادم (W4.reports.windows من
+     GET /admin/reports/bookings-counts) تملأ اليوم/آخر 7 أيام/كل الفترة
+     للمالك وغير المالك على حد سواء — طلبات وحجوزات وأقسام واستردادات من
+     الخادم لا من المرايا المحلية، فيقرأ المالك والمحاسب الرقم نفسه.
+     «…» تبقى فقط ما دام التقرير لم يُحمَّل بعد (W4.reportsLoaded false)
+     أو غابت النوافذ (خادم أقدم)؛ ولغير المالك تُعرض «…» بدل أصفار المرايا
+     الفارغة، أما المالك فيبقى على المرايا المحلية (المُصلَحة أعلاه: بلا
+     ملغاة، بأيام تقويمية قاهرية) حتى يُحمَّل التقرير.
+     statsAgg() لا يستدعيه إلا adminStats. */
   try{
-    if(typeof w4IsOwner === 'function' && !w4IsOwner()){
-      var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
-      var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…'};
-      /* R23 (X2): نوافذ الخادم (W4.reports.windows من
-         GET /admin/reports/bookings-counts) تملأ اليوم/آخر 7 أيام/كل الفترة
-         لغير المالك — طلبات وحجوزات وأقسام واستردادات من الخادم لا من
-         المرايا المحلية الفارغة. «…» تبقى فقط ما دام التقرير لم يُحمَّل
-         بعد (W4.reportsLoaded false) أو غابت النوافذ (خادم أقدم) — أما
-         «كل الفترة» فتُقرأ من النوافذ لا من ordersTotal/total. */
-      var w23Win = (w19Rep && w19Rep.windows) ? w19Rep.windows : null;
-      var w23Num = function(v){ return (v !== undefined && v !== null) ? v : '…'; };
-      var w23Sec = function(w){ return (w && w.sections) ? w.sections : w19Blank; };
-      if(w23Win){
+    var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
+    var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…'};
+    /* R23 (X2): نوافذ الخادم تملأ اليوم/آخر 7 أيام/كل الفترة — طلبات
+       وحجوزات وأقسام واستردادات من الخادم لا من المرايا المحلية الفارغة.
+       «…» تبقى فقط ما دام التقرير لم يُحمَّل بعد (W4.reportsLoaded false)
+       أو غابت النوافذ (خادم أقدم) — أما «كل الفترة» فتُقرأ من النوافذ لا
+       من ordersTotal/total. */
+    var w23Win = (w19Rep && w19Rep.windows) ? w19Rep.windows : null;
+    var w23Num = function(v){ return (v !== undefined && v !== null) ? v : '…'; };
+    var w23Sec = function(w){ return (w && w.sections) ? w.sections : w19Blank; };
+    if(w23Win){
         w19Agg.today.orders = w23Num(w23Win.today && w23Win.today.orders);
         w19Agg.today.bookings = w23Num(w23Win.today && w23Win.today.bookings);
         w19Agg.today.sections = w23Sec(w23Win.today);
@@ -11453,14 +11496,16 @@ function statsAgg(){
         w19Agg.month.bookings = w23Num(w23Win.all && w23Win.all.bookings);
         w19Agg.month.sections = w23Sec(w23Win.all);
         w19Agg.month.refunds = w23Num(w23Win.all && w23Win.all.refunds);
-      } else {
+      } else if(typeof w4IsOwner === 'function' && !w4IsOwner()) {
+        /* R24 (Y1): بلا نوافذ (خادم أقدم) لغير المالك فقط تُعرض «…» بدل
+           أصفار المرايا الفارغة؛ أما المالك فيبقى على المرايا المحلية
+           المُصلَحة أعلاه. */
         w19Agg.today.orders = '…'; w19Agg.today.bookings = '…'; w19Agg.today.sections = w19Blank; w19Agg.today.refunds = '…';
         w19Agg.week.orders = '…'; w19Agg.week.bookings = '…'; w19Agg.week.sections = w19Blank; w19Agg.week.refunds = '…';
         w19Agg.month.orders = (w19Rep && w19Rep.ordersTotal !== undefined && w19Rep.ordersTotal !== null) ? w19Rep.ordersTotal : '…';
         w19Agg.month.bookings = (w19Rep && w19Rep.total !== undefined && w19Rep.total !== null) ? w19Rep.total : '…';
         w19Agg.month.sections = w19Blank; w19Agg.month.refunds = '…';
       }
-    }
   }catch(e){}
   return w19Agg;
 }
@@ -11504,7 +11549,7 @@ function adminStats(){
         return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
       }).join('')
     + '</tbody></table></div>'
-    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات اليوم الحالي، وأعمدة «آخر 7 أيام» من نافذة زمنية حقيقية (من الآن ناقص 7 أيام حتى الآن)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الحجوزات الملغاة من عدّادات الحجوزات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الأربعة</b> (ملاعب + طاولات + خدمات + أطباء)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
+    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات يوم القاهرة الحالي، وأعمدة «آخر 7 أيام» من آخر 7 أيام تقويمية بتوقيت القاهرة بما فيها اليوم الحالي (حسب يوم إنشاء السجل)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الطلبات والحجوزات الملغاة من كل العدّادات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الأربعة</b> (ملاعب + طاولات + خدمات + أطباء)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
   return h;
 }
 function exportStatsCSV(){
@@ -12286,6 +12331,98 @@ function myVendorForCat(catUuid, catLocal){
     return found;
   }catch(e){ return null; }
 }
+/* R24 (Y2): the wizard must RE-DISPLAY saved data when reopened. Until
+   now startOnboarding() built OB with products: [] and empty payment
+   fields, so after a reload the product/payment steps showed EMPTY forms
+   even though the data was saved (visible in «إدارة نشاطي»/«بيانات
+   الدفع») — a vendor reopening the wizard could think the data was
+   lost. The prefill below reads the vendor's own saved products
+   (S.products, synced at boot by refreshMyVendorProducts) and saved
+   paymentDetails (on the vendor row) into the wizard steps — for
+   approved AND pending vendors alike (exBiz is myPendingVendor() when
+   unapproved). Prefilled products carry _savedId so finishOnboarding
+   never re-POSTs them; removing one in the wizard records its id in
+   OB._removedSaved so finish deletes it server-side instead of silently
+   leaving it. Payment prefill shows ONE wallet slot (the wizard has one
+   wallet field): the first saved wallet (vodafone → etisalat → orange)
+   with its type; any other saved wallet slots are preserved by the
+   finish merge, never wiped. */
+function obSavedForBiz(exBiz){
+  var out = {products: [], bank: '', wType: 'vodafone', wallet: '', insta: ''};
+  if(!exBiz) return out;
+  try{
+    (S.products || []).forEach(function(p){
+      if(p && p.biz === exBiz.id){
+        out.products.push({name: p.name || '', price: Number(p.price) || 0, stock: (p.stock == null ? 0 : p.stock), desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: p.img || '', _savedId: p.id});
+      }
+    });
+  }catch(e){}
+  try{
+    /* Read paymentDetails DIRECTLY off the biz row — vendorPayDetails()
+       fabricates a phone-default vodafone wallet when none is stored,
+       which must never be presented as a saved method here. */
+    var d = (exBiz.paymentDetails && typeof exBiz.paymentDetails === 'object') ? exBiz.paymentDetails : null;
+    if(d){
+      out.bank = d.bankAccount || '';
+      out.insta = d.instapay || '';
+      var w = d.wallets || {};
+      var types = ['vodafone', 'etisalat', 'orange'];
+      for(var i = 0; i < types.length; i++){
+        if(w[types[i]]){ out.wType = types[i]; out.wallet = w[types[i]]; break; }
+      }
+    }
+  }catch(e){}
+  return out;
+}
+function obBuildDraft(exBiz, cu){
+  var saved = obSavedForBiz(exBiz);
+  return {step:1, d:{name: exBiz ? exBiz.name : '', cat:((cu && cu.sellerCat) || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
+}
+/* R24 (Y2): belt-and-braces for the reload race — the boot re-sync
+   (refreshServerJoinRequests → refreshMyVendorProducts) is fire-and-
+   forget, so a vendor opening the wizard <1 s after reload could still
+   be missing his products locally. Re-fetch his products + vendor row
+   and merge anything the open-time prefill missed: products by _savedId
+   (never duplicated), payment fields only into EMPTY OB.d fields (and,
+   when step 3 is on screen, into the empty DOM inputs too, so the
+   snapshot in renderOnboarding() cannot wipe the merge). A render is
+   issued only on step 2 (the product list is visible there) and only
+   when the user is not typing. Never throws. */
+function obMergeSaved(exBiz){
+  if(!exBiz || !OB || (typeof view !== 'undefined' && view && view.page !== 'onboarding')) return;
+  var bizId = exBiz.id;
+  function mergeFromLocal(){
+    if(!OB || (typeof view !== 'undefined' && view && view.page !== 'onboarding')) return;
+    var saved = null;
+    try{ saved = obSavedForBiz(bizOf(bizId) || exBiz); }catch(e){ return; }
+    if(!saved) return;
+    var have = {};
+    OB.products.forEach(function(p){ if(p && p._savedId) have[p._savedId] = 1; });
+    var addedProd = false;
+    saved.products.forEach(function(p){ if(p._savedId && !have[p._savedId]){ OB.products.push(p); addedProd = true; } });
+    var d = OB.d;
+    function fillPay(key, val, inputId){
+      if(!val || d[key]) return;
+      d[key] = val;
+      try{ var el = document.getElementById(inputId); if(el && !el.value) el.value = val; }catch(e){}
+    }
+    fillPay('bank', saved.bank, 'ob-bank');
+    fillPay('insta', saved.insta, 'ob-instapay');
+    if(saved.wallet && !d.wallet){
+      d.wallet = saved.wallet; d.wType = saved.wType;
+      try{ var wEl = document.getElementById('ob-wallet'); if(wEl && !wEl.value) wEl.value = saved.wallet; var tEl = document.getElementById('ob-wallet-type'); if(tEl) tEl.value = saved.wType; }catch(e){}
+    }
+    if(addedProd && OB.step === 2 && !(typeof userIsInteracting === 'function' && userIsInteracting())){ try{ render(); }catch(e){} }
+  }
+  try{
+    var pr = (typeof refreshServerProducts === 'function') ? refreshServerProducts(bizId) : Promise.resolve();
+    Promise.resolve(pr).catch(function(){}).then(function(){
+      try{
+        if(typeof apiGet === 'function') return apiGet('/vendors/' + bizId).then(function(v){ try{ if(v && v.id && typeof upsertBizFromServer === 'function') upsertBizFromServer(v); }catch(e){} }).catch(function(){});
+      }catch(e){}
+    }).then(mergeFromLocal);
+  }catch(e){}
+}
 function startOnboarding(){
   var cu = currentCustomer();
   /* R22 (W5): a pending vendor may open the wizard to set his business
@@ -12294,13 +12431,15 @@ function startOnboarding(){
      → the old gate toast stays. */
   if(!cu || (!cu.sellerGrant && !myPendingVendor())){ toast('إعداد النشاط يفتح بعد موافقة مالك المنصة على طلبك.', true); return; }
   var exBiz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor();
-  OB = {step:1, d:{name: exBiz ? exBiz.name : '', cat:(cu.sellerCat || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || cu.phone || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending')};
+  OB = obBuildDraft(exBiz, cu);
   delete IMG_TMP['ob-biz']; delete IMG_TMP['obp'];
   /* R21-Z2-fix: مسودات W6 للورقة لا تُمسح أبدًا — فكانت تُعيد ملء ورقة جديدة
      بقيم الجلسة السابقة (محفظة قديمة تظهر في ورقة جديدة). تُصفَّى عند الفتح. */
   try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
   view = {page:'onboarding', cat:null, biz:null, q:''};
   render(); window.scrollTo(0,0);
+  /* R24 (Y2): merge anything the boot re-sync had not landed yet. */
+  try{ if(exBiz) obMergeSaved(exBiz); }catch(e){}
 }
 function obStepsBar(){
   var steps = ['بيانات النشاط','منتجاتك','طرق الدفع الخاصة بك'];
@@ -12336,7 +12475,7 @@ function obSnapshotSheet(){
 function renderOnboarding(){
   var cu = currentCustomer();
   if(!cu || (!cu.sellerGrant && !myPendingVendor())) return '<div class="empty">إعداد النشاط التجاري يفتح بعد موافقة مالك المنصة على طلب انضمامك من صفحة «حسابي — الانضمام للمنصة».</div>';
-  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor(); OB = {step:1, d:{name: exBiz2 ? exBiz2.name : '', cat:(cu.sellerCat || (exBiz2 ? exBiz2.cat : '') || 'food'), phone:(exBiz2 && exBiz2.phone) || cu.phone || '', area: exBiz2 ? (exBiz2.area || '') : '', hours:(exBiz2 && exBiz2.hours && exBiz2.hours!=='—') ? exBiz2.hours : '9 صباحًا — 10 مساءً', desc: exBiz2 ? (exBiz2.desc || '') : '', img: exBiz2 ? (exBiz2.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz2 && exBiz2.status === 'pending')}; }
+  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor(); OB = obBuildDraft(exBiz2, cu); }
   obSnapshotSheet();
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="mineTab=\'join\';goMine()">الانضمام للمنصة</button> ‹ <span>إعداد النشاط التجاري</span></nav>'
     + '<div class="panel-head"><h1>إعداد نشاطك التجاري</h1><span class="demo-badge">'+((OB && OB._pending) ? 'قيد مراجعة المالك' : 'بعد اعتماد المالك')+'</span></div>'
@@ -12407,7 +12546,16 @@ function obAddProduct(){
   render();
   toast('أُضيف المنتج إلى قائمة نشاطك — أضف آخر أو تابع للخطوة التالية.');
 }
-function obRemoveProduct(i){ OB.products.splice(i, 1); render(); }
+function obRemoveProduct(i){
+  /* R24 (Y2): a prefilled (already saved) product removed here must be
+     deleted server-side at finish — otherwise the wizard shows it gone
+     while «إدارة نشاطي» still lists it. Record its id; finish deletes. */
+  try{
+    var p = OB.products[i];
+    if(p && p._savedId){ OB._removedSaved = OB._removedSaved || []; if(OB._removedSaved.indexOf(p._savedId) < 0) OB._removedSaved.push(p._savedId); }
+  }catch(e){}
+  OB.products.splice(i, 1); render();
+}
 function finishOnboarding(){
   var cu = currentCustomer(); if(!cu || !OB) return;
   if(cu.sellerCat) OB.d.cat = cu.sellerCat; /* صلاحية النشر مقصورة على القسم الذي حدّده المالك عند المنح */
@@ -15685,6 +15833,10 @@ finishOnboarding = function(){
   if(wallet) wallets[wType] = wallet;
   var pd = {bankAccount: bank, wallets: wallets, instapay: insta};
   var prods = OB.products.slice();
+  /* R24 (Y2): names of prefilled products the vendor removed in the
+     wizard whose server delete failed at finish — warned about in the
+     success toast instead of failing the whole save. */
+  var __obDelFailed = [];
   var bizName = OB.d.name;
   var catUuid = (S.catUuid && S.catUuid[OB.d.cat]) || '';
   function addProdsTo(bizId){
@@ -15762,6 +15914,17 @@ finishOnboarding = function(){
         else { return apiGet('/vendors/' + biz.id).then(function(v){ if(v && v.id) upsertBizFromServer(v); }); }
       }).then(function(){
         biz = bizOf(biz.id) || biz;
+        /* R24 (Y2): the wizard shows ONE wallet slot — merge, don't wipe.
+           Start from the vendor's SAVED wallets and overlay only the slot
+           the wizard edits; the other slots survive untouched. Bank /
+           InstaPay are single fields, so the wizard value (prefilled from
+           the saved value) already carries the whole truth for them. */
+        try{
+          var _prevPd = (biz && biz.paymentDetails) || {};
+          var _prevW = (_prevPd.wallets) || {};
+          pd.wallets = {vodafone: _prevW.vodafone || '', etisalat: _prevW.etisalat || '', orange: _prevW.orange || ''};
+          pd.wallets[wType] = wallet || '';
+        }catch(e){}
         return apiPatch('/vendors/' + biz.id + '/payment-details', {paymentDetails: pd});
       }).then(function(){
         biz = bizOf(biz.id) || biz;
@@ -15773,7 +15936,24 @@ finishOnboarding = function(){
            products to the pending vendor like any other: they are saved
            now and become publicly visible only after approval
            (listProducts filters approved vendors). */
-        return addProdsTo(biz.id);
+        return addProdsTo(biz.id).then(function(){
+          /* R24 (Y2): products the vendor removed from the PREFILLED list
+             in the wizard must actually go — otherwise the wizard shows
+             them gone while «إدارة نشاطي» still lists them. Best-effort:
+             a failed delete is warned about, never fails the save. */
+          var removed = (OB && OB._removedSaved) ? OB._removedSaved.slice() : [];
+          var chain = Promise.resolve();
+          removed.forEach(function(pid){
+            chain = chain.then(function(){
+              return apiDelete('/products/' + pid).then(function(){
+                try{ S.products = S.products.filter(function(p){ return p.id !== pid; }); }catch(e){}
+              }).catch(function(){
+                try{ var _rp = prodOf(pid); __obDelFailed.push(_rp ? _rp.name : pid); }catch(e){ __obDelFailed.push(pid); }
+              });
+            });
+          });
+          return chain;
+        });
       }).then(function(){
         __obFinishDone();
         if(biz.status === 'pending') addLog('حدّث «' + cu.name + '» بيانات نشاطه «' + biz.name + '» قبل الاعتماد — سجّل طرق دفعه المباشرة وأضاف ' + prods.length + ' منتجًا (تظهر بعد الاعتماد).');
@@ -15782,10 +15962,12 @@ finishOnboarding = function(){
         OB = null;
         if(biz.status === 'pending'){
           toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك وطرق الدفع — يبقى قيد المراجعة حتى يعتمده مالك المنصة، وستظهر منتجاتك بعد الاعتماد.');
+          if(__obDelFailed.length) toast('تنبيه: تعذّر حذف منتج أزلتَه من الورقة: ' + __obDelFailed.join('، ') + ' — ما زال موجودًا في «إدارة نشاطي» ويمكنك حذفه من هناك.', true);
           mineTab = 'join'; goMine();
           return;
         }
         toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك — نشاطك ظاهر في قسمه، ومنتجاتك في صفحة نشاطك والبحث.');
+        if(__obDelFailed.length) toast('تنبيه: تعذّر حذف منتج أزلتَه من الورقة: ' + __obDelFailed.join('، ') + ' — ما زال موجودًا في «إدارة نشاطي» ويمكنك حذفه من هناك.', true);
         w15OpenPanel('vendor');
       }).catch(function(err){ __obFinishDone(); toast(srvErrMsg(err, 'تعذّر حفظ بيانات النشاط — حاول مرة أخرى.'), true); });
     } else {
@@ -16391,7 +16573,13 @@ function w3RefreshAll(){
   if((typeof w4IsOwner==='function' && w4IsOwner()) || S.meVendorId) jobs.push(w8LoadPendingReceipts().catch(function(){}));
   /* R15 (R-11): قائمة الاستردادات الكاملة للمالك فقط. */
   if(typeof w4IsOwner==='function' && w4IsOwner()) jobs.push(w8LoadRefundsSrv().catch(function(){}));
-  jobs.push(apiGet('/resources').then(function(l){ W3.resources=Array.isArray(l)?l:[]; w3IndexResources(); }).catch(function(){}));
+  /* R25 (Z3): حجوزات بلا مورد مفهرس تُسقَط صامتة من المرآة — وكان جلب
+     الحجوزات والموارد متوازيين مستقلين، فإن سبق GET /bookings
+     GET /resources سُقطت كل حجوزات الخادم حتى التحديث التالي. يُعاد
+     تمثيل الحجوزات المجلوبة فور وصول الفهرس (w3MirrorBooking متماثل:
+     يحدّث الموجود ولا يكرّر)، فيبقى الجلبان متوازيين بلا إبطاء،
+     وتكون الحالة النهائية بعد كل تحديث صحيحة أيًّا كان ترتيب الوصول. */
+  jobs.push(apiGet('/resources').then(function(l){ W3.resources=Array.isArray(l)?l:[]; w3IndexResources(); try{ w3SyncBookings(W3.srvBookings || []); }catch(e){} }).catch(function(){}));
   jobs.push(apiGet('/viewing-requests/mine').then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v); }catch(e){} }); }).catch(function(){}));
   if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) jobs.push(apiGet('/viewing-requests/vendor/' + encodeURIComponent(VENDOR_BIZ)).then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v, null, true); }catch(e){} }); }).catch(function(){}));
   jobs.push(apiGet('/orders').then(function(l){ W3.srvOrders=Array.isArray(l)?l:[]; w3SyncOrders(W3.srvOrders); w3SyncRxOrders(W3.srvOrders); /* تقليم: أي مرآة خادم لم تعد في قائمة هذا الحساب تُحذف — لا تُدمج طلبات حساب آخر كأنها للمستخدم الحالي */ var keepO={}; W3.srvOrders.forEach(function(o){ keepO[o.id]=1; }); S.orders = S.orders.filter(function(x){ return keepO[x.serverId] || (!window.__API_BOOT && !x.serverId); }); S.rxOrders = S.rxOrders.filter(function(x){ return !x.serverId || keepO[x.serverId]; }); }).catch(function(){}));
@@ -18430,9 +18618,66 @@ function w4SyncDue(){
   }).catch(function(e){ w4LogErr('due', e); return []; });
 }
 
+/* R25 (Z1): إعادة التحقق من جلسة «تصرّف كموظف» عند كل مزامنة.
+   المشكلة: w4SyncEmployees كانت تعود فورًا لغير المالك، وبينما يُنتحَل
+   موظفٌ يكون S.isOwner === false فلا تُحدَّث قائمة الموظفين أبدًا،
+   فيبقى التبويب يتصرّف بصفة موظف أُنهيت خدمته في تبويب آخر حتى إعادة
+   الدخول. الحل: بينما التقمّص قائم (أو جلسة موظف دخل بنفسه) يُعاد
+   التحقق من سجل الموظف نفسه عبر GET /auth/me — نقطة موجودة أصلًا
+   ويصل إليها توكن الموظف، وتعيد ربط الجلسة (employee.accountStatus)
+   دون أي توسيع صلاحيات أو نقطة جديدة. سجل محذوف (employee null) أو
+   منتهٍ (terminated) أو توكن ميت (401/403) يُسقط التقمّص فورًا
+   (يُستعاد توكن المالك، بلا إعادة تحميل)؛ خطأ شبكة عابر يترك الجلسة
+   كما هي وتعيد المزامنة التالية المحاولة. */
+function w25RevalidateImpersonation(){
+  /* R25 (Z1) — لقطة المعرّف عند بدء الفحص: قراءة actingAs الحيّة عند
+     وصول الرد تُخطئ إن مسحها عقوبة R19 (قائمة قديمة) أو خروج المستخدم
+     أثناء الطلب — فيُقارَن الرد باللقطة لا بالحالة المتغيرة. */
+  var targetId = (typeof actingAs !== 'undefined') ? actingAs : null;
+  if(!targetId) return Promise.resolve([]);
+  if(typeof apiGet !== 'function') return Promise.resolve([]);
+  return apiGet('/auth/me').then(function(me){
+    var emp = me ? me.employee : null;
+    var alive = !!(emp && emp.id === targetId && emp.accountStatus !== 'terminated' && emp.status !== 'terminated');
+    if(!alive){
+      var gone = !emp || emp.id !== targetId;
+      w25DropImpersonation(gone ? 'record-deleted' : 'terminated');
+      return [];
+    }
+    try{ if(typeof S !== 'undefined' && S && S.meEmployee && emp.accountStatus) S.meEmployee.accountStatus = emp.accountStatus; }catch(e){}
+    return [];
+  }).catch(function(e){
+    if(e && (e.status === 401 || e.status === 403)) w25DropImpersonation('token-invalid');
+    return [];
+  });
+}
+function w25DropImpersonation(reason){
+  try{
+    var msg = reason === 'record-deleted'
+      ? 'حُذف سجل الموظف من المنصة — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
+      : reason === 'token-invalid'
+      ? 'انتهت صلاحية جلسة الموظف — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
+      : 'أُنهيت خدمة الموظف — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.';
+    try{ addLog(msg); }catch(e){}
+    /* exitActAs (غلاف W9) هو المرجع الوحيد لاستعادة توكن المالك ومسح
+       actingAs — لا تُكرَّر خطواته هنا. */
+    try{ if(typeof exitActAs === 'function') exitActAs(); }catch(e){}
+    try{ toast(msg); }catch(e){}
+  }catch(e){}
+}
+
 /* ---------- مزامنة الموظفين والأقسام والأدوار ---------- */
 function w4SyncEmployees(){
-  if(!w4IsOwner()) return Promise.resolve();
+  if(!w4IsOwner()){
+    /* R25 (Z1): غير المالك العادي لا يُجلب له شيء كالسابق؛ أما المُنتحِل
+       (أو الموظف الداخل بنفسه) فيُعاد التحقق من سجله بدل الإنهاء المبكر. */
+    if(typeof actingAs !== 'undefined' && actingAs
+      && (((typeof W9 !== 'undefined' && W9) && W9.impersonating)
+        || (typeof EMP_SESSION !== 'undefined' && EMP_SESSION))){
+      return w25RevalidateImpersonation();
+    }
+    return Promise.resolve();
+  }
   W4._empsSyncing = true; W4._empsSyncErr = false;
   var w14eqs = '';
   try{
@@ -20068,6 +20313,11 @@ saveEmployeeForm = function(){
     var afterRole = function(){
       Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('emp-f-') === 0) delete W6_DRAFTS[id]; });
       w4SyncEmployees().then(function(){
+        /* R25 (Z1): مرآة «تصرّف كموظف» (S.employees) تُحمَّل مرة واحدة
+           في الجلسة — بلا إعادة تحميل هنا لا يظهر الموظف الجديد في
+           القائمة حتى تحديث الصفحة. تُعاد الآن فور إنشائه. */
+        try{ if(typeof W8 !== 'undefined' && W8) W8.empsLoaded = false; }catch(e){}
+        try{ if(typeof w8LoadActAsEmployees === 'function') w8LoadActAsEmployees(); }catch(e){}
         var found = null;
         (W4.employees || []).forEach(function(x){ if((emp && x.id === emp.id) || (emp && emp.userId && x.userId === emp.userId) || (res && res.userId && x.userId === res.userId)) found = x; });
         if(found){
@@ -24573,7 +24823,11 @@ if(__w8orig_approveListing){
   };
 }
 function w8LoadActAsEmployees(){
-  if(W8.empsLoading || W8.empsLoaded) return;
+  /* R25 (Z1): طلب أثناء تحميل جارٍ كان يُبتلَع صامتًا فيعيد التحميل
+     الجاري قائمة أقدم من لحظة الطلب؛ يُحجَز إعادة تحميل واحدة بعده
+     بدلًا من ذلك، فيرى الطالب القائمة الأحدث دائمًا. */
+  if(W8.empsLoading){ W8.empsReloadQueued = true; return; }
+  if(W8.empsLoaded) return;
   if(typeof apiGet !== 'function'){ W8.empsLoaded = true; return; }
   W8.empsLoading = true;
   apiGet('/auth/employees').then(function(list){
@@ -24584,7 +24838,8 @@ function w8LoadActAsEmployees(){
       S.employees = list.map(function(e){ return {id: e.id, name: e.fullName, roleId: null, title: (e.jobTitle || (e.employee && e.employee.jobTitle) || ''), deptId: (e.departmentId || null), managerId: null, hireDate: (e.hireDate || ''), status: 'active', tempPassword: null, mustChangePassword: false}; });
     }
     try{ render(); }catch(e){}
-  }).catch(function(){ W8.empsLoading = false; W8.empsLoaded = true; });
+    if(W8.empsReloadQueued){ W8.empsReloadQueued = false; W8.empsLoaded = false; w8LoadActAsEmployees(); }
+  }).catch(function(){ W8.empsLoading = false; W8.empsLoaded = true; if(W8.empsReloadQueued){ W8.empsReloadQueued = false; W8.empsLoaded = false; w8LoadActAsEmployees(); } });
 }
 var __w8orig_actAsBarHTML = (typeof actAsBarHTML === 'function') ? actAsBarHTML : null;
 if(__w8orig_actAsBarHTML){
@@ -25854,7 +26109,26 @@ if(__w11orig_subPattern){
   w6SubPattern = function(it){
     try{
       var p = it && (it.pattern || it.subscriptionPattern);
-      var lbl = w11PatternLabel(p);
+      /* R24 (Y4): the pattern badge MUST see the same terms the card
+         shows. w11PatternLabel('none') without hasTerms always returns
+         «لا يوجد اشتراك» — so every never-paid subscriber card (start
+         date + monthly amount + months owed, all from the same server
+         row) carried a badge contradicting its own data. A subscriber
+         row carries its terms in startsAt / planName / amountMonthly /
+         totalPaid / owedMonths / subscriptionId / subscriptionRowStatus
+         (see backend buildSubscriptionSummary): a row with ANY of those
+         has a subscription that was simply never paid («لم يدفع بعد»);
+         «لا يوجد اشتراك» is only for a row with none of them (no
+         subscription row at all: startsAt null, amount null, owed 0). */
+      var hasTerms = !!(it && (it.startsAt || it.startedAt || it.startDate || it.subscriptionStartsAt
+        || it.planName || it.subscriptionPlanName || it.subscriptionId
+        || (it.amountMonthly !== undefined && it.amountMonthly !== null)
+        || (it.monthlyAmount !== undefined && it.monthlyAmount !== null)
+        || (it.amount !== undefined && it.amount !== null)
+        || it.totalPaid || it.totalPaidLifetime || it.totalPaidAllTime || it.paidTotal
+        || it.arrearsMonths || it.owedMonths || it.dueMonths
+        || it.subscriptionRowStatus));
+      var lbl = w11PatternLabel(p, hasTerms);
       if(lbl) return lbl;
     }catch(e){}
     return __w11orig_subPattern(it);
