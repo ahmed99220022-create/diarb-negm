@@ -70,6 +70,21 @@ export class ConfigDto {
   @IsOptional() @IsString() description?: string;
 }
 
+// Fix round 22 (W2) — server-side in-flight delete registry. The
+// frontend delete queue is gated on one in-memory flag whose lifetime
+// is exactly one DELETE HTTP request as the browser sees it (set on
+// confirm, cleared when apiDelete settles), capped by a 15 s
+// AbortController timeout with 2 retries. A slow delete therefore
+// fired a DUPLICATE concurrent cascade — the 15 s abort cancels only
+// the client; the retry starts a second full deleteUser transaction
+// for the same user — and a delete started in a second tab never saw
+// the flag at all. This registry is the server-side backstop: at most
+// one user delete runs at a time. The endpoint is owner-only, so a
+// single process-global entry is enough (one Railway instance);
+// the Map shape keeps the in-flight user's id + full name so the 409
+// body can carry them for the frontend's named queue toast.
+const inflightUserDeletes = new Map<string, { fullName: string; startedAt: number }>();
+
 @Injectable()
 export class AdminService {
   constructor(
@@ -798,229 +813,271 @@ export class AdminService {
     const role = u.role;
     const email = u.email;
     const phone = u.phone;
-    // Fix round 17 — per-entity cascaded-row counts for the response
-    // (and the audit details), plus the order/booking ids whose
-    // notifications must not survive them.
-    const counts: Record<string, number> = {};
-    const bump = (key: string, n: number | null | undefined) => {
-      counts[key] = (counts[key] ?? 0) + (n ?? 0);
-    };
-    const allOrderIds: string[] = [];
-    const allBookingIds: string[] = [];
-    await this.ds.transaction(async (tx) => {
-      // Fix round 17 — the 409 guard, first inside the transaction:
-      // another customer's LIVE order (any status except cancelled /
-      // delivered) or UNSETTLED refund on a business this user owns
-      // blocks the delete. Fix round 19 (B-02, X9): 'approved' is NO
-      // longer unsettled — approveRefund credits the customer's
-      // refunds-only wallet IMMEDIATELY, so the money is already with
-      // the customer; deleting the merchant cannot take it back
-      // (wallet rows belong to the customer) and the pending
-      // deduction from the next settlement dies with the business.
-      // Only refunds whose money has NOT moved yet block: 'pending'
-      // (not reviewed) and 'cash_pending_admin' (cash proof
-      // outstanding). His OWN orders/refunds on his own business are
-      // his data and never block.
-      const myVendorsPre = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
-      for (const v of myVendorsPre) {
-        const liveOther = await tx.getRepository(Order).count({
-          where: { vendorId: v.id, userId: Not(id), status: Not(In(['cancelled', 'delivered'])) },
-        });
-        if (liveOther > 0) {
-          throw new ConflictException(
-            `Cannot delete this user: their business «${v.nameAr}» has ${liveOther} live order(s) from other customers — cancel or complete those orders first`,
+    // Fix round 22 (W2) — refuse a concurrent delete while another is
+    // in flight (see the registry above). The 409 body carries the
+    // in-flight user's id + full name so the frontend can queue the
+    // second delete and show the named toast without a second read.
+    // NOTE the object form: ConflictException's 2nd constructor arg is
+    // options (cause / description), NOT body fields — the fields must
+    // be in the response object itself (same shape as the
+    // DUPLICATE_RECEIPT_NUMBER 409 in commerce.module.ts; Nest's
+    // BaseExceptionFilter sends an object response through as the JSON
+    // body, with the HTTP status from getStatus()).
+    if (inflightUserDeletes.size > 0) {
+      const [inFlightUserId, inflight] = [...inflightUserDeletes.entries()][0];
+      throw new ConflictException({
+        code: 'DELETE_IN_PROGRESS',
+        message: `A user delete is already in progress («${inflight.fullName}») — wait for it to finish before deleting another user`,
+        inFlightUserId,
+        inFlightName: inflight.fullName,
+      });
+    }
+    inflightUserDeletes.set(id, { fullName, startedAt: Date.now() });
+    try {
+      // Fix round 17 — per-entity cascaded-row counts for the response
+      // (and the audit details), plus the order/booking ids whose
+      // notifications must not survive them.
+      const counts: Record<string, number> = {};
+      const bump = (key: string, n: number | null | undefined) => {
+        counts[key] = (counts[key] ?? 0) + (n ?? 0);
+      };
+      const allOrderIds: string[] = [];
+      const allBookingIds: string[] = [];
+      await this.ds.transaction(async (tx) => {
+        // Fix round 17 — the 409 guard, first inside the transaction:
+        // another customer's LIVE order (any status except cancelled /
+        // delivered) or UNSETTLED refund on a business this user owns
+        // blocks the delete. Fix round 19 (B-02, X9): 'approved' is NO
+        // longer unsettled — approveRefund credits the customer's
+        // refunds-only wallet IMMEDIATELY, so the money is already with
+        // the customer; deleting the merchant cannot take it back
+        // (wallet rows belong to the customer) and the pending
+        // deduction from the next settlement dies with the business.
+        // Only refunds whose money has NOT moved yet block: 'pending'
+        // (not reviewed) and 'cash_pending_admin' (cash proof
+        // outstanding). His OWN orders/refunds on his own business are
+        // his data and never block.
+        const myVendorsPre = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
+        for (const v of myVendorsPre) {
+          const liveOther = await tx.getRepository(Order).count({
+            where: { vendorId: v.id, userId: Not(id), status: Not(In(['cancelled', 'delivered'])) },
+          });
+          if (liveOther > 0) {
+            throw new ConflictException(
+              `Cannot delete this user: their business «${v.nameAr}» has ${liveOther} live order(s) from other customers — cancel or complete those orders first`,
+            );
+          }
+          const unsettledOther = await tx.getRepository(RefundRequest).count({
+            where: { vendorId: v.id, userId: Not(id), status: In(['pending', 'cash_pending_admin']) },
+          });
+          if (unsettledOther > 0) {
+            throw new ConflictException(
+              `Cannot delete this user: their business «${v.nameAr}» has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
+            );
+          }
+        }
+        // Own orders (same cascade as the order hard-delete).
+        const myOrders = await tx.getRepository(Order).find({ where: { userId: id } });
+        for (const o of myOrders) allOrderIds.push(o.id);
+        if (myOrders.length) {
+          const myOrderIds = myOrders.map((o) => o.id);
+          // Fix round 22 (W2) — batch the stock restore: the old per-item
+          // Product.findOne + save was the only per-row N+1 loop in the
+          // cascade (3,000 own orders ≈ 9.4 s, 6,000 ≈ 25 s server-side).
+          // One grouped UPDATE per productId now, plus one batched delete
+          // per child table instead of four per order. Same rows, same
+          // counts, same transaction — only the round-trips go away.
+          // Semantics unchanged: stock is restored for EVERY own order's
+          // items, exactly as the old loop did (including orders already
+          // cancelled — their stock was already restored once at cancel
+          // time by the Z3 guard; that pre-existing double-restore is
+          // out of scope here, and the grouped UPDATE preserves it
+          // rather than silently changing it).
+          const grouped = await tx.query(
+            'SELECT "productId", SUM(quantity) AS qty FROM order_items WHERE "orderId" = ANY($1) GROUP BY "productId"',
+            [myOrderIds],
           );
+          for (const row of grouped as { productId: string; qty: string }[]) {
+            await tx.query('UPDATE products SET stock = stock + $1 WHERE id = $2', [Number(row.qty), row.productId]);
+          }
+          bump('orderItems', (await tx.getRepository(OrderItem).delete({ orderId: In(myOrderIds) })).affected);
+          bump('orderStatusHistory', (await tx.getRepository(OrderStatusHistory).delete({ orderId: In(myOrderIds) })).affected);
+          bump('deliveries', (await tx.getRepository(Delivery).delete({ orderId: In(myOrderIds) })).affected);
+          bump('paymentConfirmations', (await tx.getRepository(PaymentConfirmation).delete({ orderId: In(myOrderIds) })).affected);
         }
-        const unsettledOther = await tx.getRepository(RefundRequest).count({
-          where: { vendorId: v.id, userId: Not(id), status: In(['pending', 'cash_pending_admin']) },
-        });
-        if (unsettledOther > 0) {
-          throw new ConflictException(
-            `Cannot delete this user: their business «${v.nameAr}» has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
-          );
+        bump('orders', (await tx.getRepository(Order).delete({ userId: id })).affected);
+        const myBookings = await tx.getRepository(Booking).find({ where: { userId: id } });
+        allBookingIds.push(...myBookings.map((b) => b.id));
+        bump('bookings', (await tx.getRepository(Booking).delete({ userId: id })).affected);
+        // Fix round 10 — jobs rows were NEVER in this cascade: deleting
+        // an account left his job applications + seeker profile orphaned
+        // (verified live 2026-11-29: seeker dce4e5e8… still listed after
+        // its owner 9520ff30… was deleted, with no delete route to
+        // remove it). Both go with the account now.
+        bump('jobApplications', (await tx.getRepository(JobApplication).delete({ userId: id })).affected);
+        bump('seekerProfiles', (await tx.getRepository(SeekerProfile).delete({ userId: id })).affected);
+        // Fix round 17 — the user's own money / request rows: the wallet
+        // ledger (refunds-only balance), refund requests, payment
+        // receipts, viewing requests and home-service requests all carry
+        // his userId and orphaned on delete before this round.
+        bump('walletLedger', (await tx.getRepository(WalletLedgerEntry).delete({ userId: id })).affected);
+        bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ userId: id })).affected);
+        bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ userId: id })).affected);
+        bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ userId: id })).affected);
+        bump('serviceRequests', (await tx.getRepository(ServiceRequest).delete({ userId: id })).affected);
+        // Businesses he owns — full vendor cascade (mirrors deleteVendor).
+        const myVendors = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
+        for (const v of myVendors) {
+          const resources = await tx.getRepository(BookableResource).find({ where: { vendorId: v.id } });
+          const resIds = resources.map((r) => r.id);
+          if (resIds.length) {
+            const resBookings = await tx.getRepository(Booking).find({ where: { resourceId: In(resIds) } });
+            allBookingIds.push(...resBookings.map((b) => b.id));
+            bump('bookings', (await tx.getRepository(Booking).delete({ resourceId: In(resIds) })).affected);
+            bump('hallPricing', (await tx.getRepository(HallPricing).delete({ resourceId: In(resIds) })).affected);
+          }
+          // Fix round 17 — service bookings carry vendorId but no
+          // resourceId: deleteVendor already deletes them by vendorId,
+          // but the old user-delete loop only deleted by resourceId, so
+          // a service booking on a deleted business orphaned here.
+          const svcBookings = await tx.getRepository(Booking).find({ where: { vendorId: v.id } });
+          allBookingIds.push(...svcBookings.map((b) => b.id));
+          bump('bookings', (await tx.getRepository(Booking).delete({ vendorId: v.id })).affected);
+          const vOrders = await tx.getRepository(Order).find({ where: { vendorId: v.id } });
+          const vOrderIds = vOrders.map((o) => o.id);
+          allOrderIds.push(...vOrderIds);
+          if (vOrderIds.length) {
+            bump('orderItems', (await tx.getRepository(OrderItem).delete({ orderId: In(vOrderIds) })).affected);
+            bump('orderStatusHistory', (await tx.getRepository(OrderStatusHistory).delete({ orderId: In(vOrderIds) })).affected);
+            bump('deliveries', (await tx.getRepository(Delivery).delete({ orderId: In(vOrderIds) })).affected);
+            bump('paymentConfirmations', (await tx.getRepository(PaymentConfirmation).delete({ orderId: In(vOrderIds) })).affected);
+            bump('orders', (await tx.getRepository(Order).delete({ vendorId: v.id })).affected);
+          }
+          bump('products', (await tx.getRepository(Product).delete({ vendorId: v.id })).affected);
+          bump('bookableResources', (await tx.getRepository(BookableResource).delete({ vendorId: v.id })).affected);
+          bump('subscriptionPayments', (await tx.getRepository(SubscriptionPayment).delete({ vendorId: v.id })).affected);
+          bump('subscriptions', (await tx.getRepository(Subscription).delete({ vendorId: v.id })).affected);
+          bump('adCampaigns', (await tx.getRepository(AdCampaign).delete({ vendorId: v.id })).affected);
+          bump('adPayments', (await tx.getRepository(AdPayment).delete({ vendorId: v.id })).affected);
+          bump('vendorTeamMembers', (await tx.getRepository(VendorTeamMember).delete({ vendorId: v.id })).affected);
+          bump('vendorVerifications', (await tx.getRepository(VendorVerification).delete({ vendorId: v.id })).affected);
+          bump('verificationDocuments', (await tx.getRepository(VerificationDocument).delete({ vendorId: v.id })).affected);
+          bump('vendorViolations', (await tx.getRepository(VendorViolation).delete({ vendorId: v.id })).affected);
+          // Fix round 17 — vendor-owned rows the old cascade missed: the
+          // refund requests of OTHER customers on this business (only
+          // reachable here because the 409 guard above already refused
+          // live orders and unsettled refunds — what remains is
+          // settled/rejected history), payment receipts, viewing
+          // requests/hours, and jobs posted by the business with their
+          // applications. Fix round 19 (B-02, X9): the WALLET LEDGER is
+          // NOT in that list any more. An approved refund's credit is
+          // already in the customer's refunds-only wallet, and deleting
+          // the merchant must not take it back — the vendor-delete path
+          // (deleteVendor) never touched ledger rows either. Only the
+          // deleted user's OWN ledger rows go, and those were already
+          // deleted by userId above; other customers' credits survive
+          // the business (spendable nowhere now, but still theirs —
+          // the balance read shows the vendor as gone, never 0 by
+          // confiscation). The refund-request ROWS still go with the
+          // business: the pending deduction from the next settlement
+          // dies with it, exactly as the guard comment states.
+          bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ vendorId: v.id })).affected);
+          bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ vendorId: v.id })).affected);
+          bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ vendorId: v.id })).affected);
+          bump('viewingHours', (await tx.getRepository(ViewingHours).delete({ vendorId: v.id })).affected);
+          const vJobs = await tx.getRepository(Job).find({ where: { vendorId: v.id } });
+          if (vJobs.length) {
+            bump('jobApplications', (await tx.getRepository(JobApplication).delete({ jobId: In(vJobs.map((j) => j.id)) })).affected);
+            bump('jobs', (await tx.getRepository(Job).delete({ vendorId: v.id })).affected);
+          }
+          bump('vendors', (await tx.getRepository(Vendor).delete({ id: v.id })).affected);
+          // Fix round 14, B6 (note 39) — a deleted vendor's join-approval
+          // notifications must not survive as orphans: the owner's bell
+          // would otherwise open an empty page («الفيندور غير موجود»).
+          bump('notifications', Number((await tx.query(
+            "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'vendorId' = $1", [v.id],
+          ))?.[0]?.c ?? 0));
+          await tx.query("DELETE FROM notifications WHERE data ->> 'vendorId' = $1", [v.id]);
         }
-      }
-      // Own orders (same cascade as the order hard-delete).
-      const myOrders = await tx.getRepository(Order).find({ where: { userId: id } });
-      for (const o of myOrders) {
-        allOrderIds.push(o.id);
-        const items = await tx.getRepository(OrderItem).find({ where: { orderId: o.id } });
-        for (const it of items) {
-          const p = await tx.getRepository(Product).findOne({ where: { id: it.productId } });
-          if (p) { p.stock += it.quantity; await tx.getRepository(Product).save(p); }
+        // Courier record (his deliveries lose the link, history kept).
+        // Fix round 4, G2: delete ALL courier rows for this user, not
+        // just the first one found — the old findOne left orphans when
+        // a user somehow held more than one courier record.
+        const couriers = await tx.getRepository(Courier).find({ where: { userId: id } });
+        for (const courier of couriers) {
+          bump('deliveriesUnlinked', (await tx.getRepository(Delivery).update({ courierId: courier.id }, { courierId: null })).affected);
         }
-        bump('orderItems', (await tx.getRepository(OrderItem).delete({ orderId: o.id })).affected);
-        bump('orderStatusHistory', (await tx.getRepository(OrderStatusHistory).delete({ orderId: o.id })).affected);
-        bump('deliveries', (await tx.getRepository(Delivery).delete({ orderId: o.id })).affected);
-        bump('paymentConfirmations', (await tx.getRepository(PaymentConfirmation).delete({ orderId: o.id })).affected);
-      }
-      bump('orders', (await tx.getRepository(Order).delete({ userId: id })).affected);
-      const myBookings = await tx.getRepository(Booking).find({ where: { userId: id } });
-      allBookingIds.push(...myBookings.map((b) => b.id));
-      bump('bookings', (await tx.getRepository(Booking).delete({ userId: id })).affected);
-      // Fix round 10 — jobs rows were NEVER in this cascade: deleting
-      // an account left his job applications + seeker profile orphaned
-      // (verified live 2026-11-29: seeker dce4e5e8… still listed after
-      // its owner 9520ff30… was deleted, with no delete route to
-      // remove it). Both go with the account now.
-      bump('jobApplications', (await tx.getRepository(JobApplication).delete({ userId: id })).affected);
-      bump('seekerProfiles', (await tx.getRepository(SeekerProfile).delete({ userId: id })).affected);
-      // Fix round 17 — the user's own money / request rows: the wallet
-      // ledger (refunds-only balance), refund requests, payment
-      // receipts, viewing requests and home-service requests all carry
-      // his userId and orphaned on delete before this round.
-      bump('walletLedger', (await tx.getRepository(WalletLedgerEntry).delete({ userId: id })).affected);
-      bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ userId: id })).affected);
-      bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ userId: id })).affected);
-      bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ userId: id })).affected);
-      bump('serviceRequests', (await tx.getRepository(ServiceRequest).delete({ userId: id })).affected);
-      // Businesses he owns — full vendor cascade (mirrors deleteVendor).
-      const myVendors = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
-      for (const v of myVendors) {
-        const resources = await tx.getRepository(BookableResource).find({ where: { vendorId: v.id } });
-        const resIds = resources.map((r) => r.id);
-        if (resIds.length) {
-          const resBookings = await tx.getRepository(Booking).find({ where: { resourceId: In(resIds) } });
-          allBookingIds.push(...resBookings.map((b) => b.id));
-          bump('bookings', (await tx.getRepository(Booking).delete({ resourceId: In(resIds) })).affected);
-          bump('hallPricing', (await tx.getRepository(HallPricing).delete({ resourceId: In(resIds) })).affected);
+        if (couriers.length) bump('couriers', (await tx.getRepository(Courier).delete({ userId: id })).affected);
+        // Employee record + activity.
+        // Fix round 4, G2: delete ALL employee rows for this user (the
+        // old code used findOne + deleted one row, so a second employee
+        // record for the same user survived as an orphan) and ALL of
+        // their activity rows.
+        const emps = await tx.getRepository(Employee).find({ where: { userId: id } });
+        if (emps.length) {
+          bump('employeeActivity', (await tx.getRepository(EmployeeActivity).delete({ employeeId: In(emps.map((e) => e.id)) })).affected);
+          bump('employees', (await tx.getRepository(Employee).delete({ userId: id })).affected);
         }
-        // Fix round 17 — service bookings carry vendorId but no
-        // resourceId: deleteVendor already deletes them by vendorId,
-        // but the old user-delete loop only deleted by resourceId, so
-        // a service booking on a deleted business orphaned here.
-        const svcBookings = await tx.getRepository(Booking).find({ where: { vendorId: v.id } });
-        allBookingIds.push(...svcBookings.map((b) => b.id));
-        bump('bookings', (await tx.getRepository(Booking).delete({ vendorId: v.id })).affected);
-        const vOrders = await tx.getRepository(Order).find({ where: { vendorId: v.id } });
-        const vOrderIds = vOrders.map((o) => o.id);
-        allOrderIds.push(...vOrderIds);
-        if (vOrderIds.length) {
-          bump('orderItems', (await tx.getRepository(OrderItem).delete({ orderId: In(vOrderIds) })).affected);
-          bump('orderStatusHistory', (await tx.getRepository(OrderStatusHistory).delete({ orderId: In(vOrderIds) })).affected);
-          bump('deliveries', (await tx.getRepository(Delivery).delete({ orderId: In(vOrderIds) })).affected);
-          bump('paymentConfirmations', (await tx.getRepository(PaymentConfirmation).delete({ orderId: In(vOrderIds) })).affected);
-          bump('orders', (await tx.getRepository(Order).delete({ vendorId: v.id })).affected);
+        bump('vendorTeamMembers', (await tx.getRepository(VendorTeamMember).delete({ userId: id })).affected);
+        // His support tickets (replies + internal notes go with them).
+        const myTickets = await tx.getRepository(SupportTicket).find({ where: { createdById: id } });
+        for (const t of myTickets) {
+          bump('ticketReplies', (await tx.getRepository(TicketReply).delete({ ticketId: t.id })).affected);
+          bump('ticketInternalNotes', (await tx.getRepository(TicketInternalNote).delete({ ticketId: t.id })).affected);
         }
-        bump('products', (await tx.getRepository(Product).delete({ vendorId: v.id })).affected);
-        bump('bookableResources', (await tx.getRepository(BookableResource).delete({ vendorId: v.id })).affected);
-        bump('subscriptionPayments', (await tx.getRepository(SubscriptionPayment).delete({ vendorId: v.id })).affected);
-        bump('subscriptions', (await tx.getRepository(Subscription).delete({ vendorId: v.id })).affected);
-        bump('adCampaigns', (await tx.getRepository(AdCampaign).delete({ vendorId: v.id })).affected);
-        bump('adPayments', (await tx.getRepository(AdPayment).delete({ vendorId: v.id })).affected);
-        bump('vendorTeamMembers', (await tx.getRepository(VendorTeamMember).delete({ vendorId: v.id })).affected);
-        bump('vendorVerifications', (await tx.getRepository(VendorVerification).delete({ vendorId: v.id })).affected);
-        bump('verificationDocuments', (await tx.getRepository(VerificationDocument).delete({ vendorId: v.id })).affected);
-        bump('vendorViolations', (await tx.getRepository(VendorViolation).delete({ vendorId: v.id })).affected);
-        // Fix round 17 — vendor-owned rows the old cascade missed: the
-        // refund requests of OTHER customers on this business (only
-        // reachable here because the 409 guard above already refused
-        // live orders and unsettled refunds — what remains is
-        // settled/rejected history), payment receipts, viewing
-        // requests/hours, and jobs posted by the business with their
-        // applications. Fix round 19 (B-02, X9): the WALLET LEDGER is
-        // NOT in that list any more. An approved refund's credit is
-        // already in the customer's refunds-only wallet, and deleting
-        // the merchant must not take it back — the vendor-delete path
-        // (deleteVendor) never touched ledger rows either. Only the
-        // deleted user's OWN ledger rows go, and those were already
-        // deleted by userId above; other customers' credits survive
-        // the business (spendable nowhere now, but still theirs —
-        // the balance read shows the vendor as gone, never 0 by
-        // confiscation). The refund-request ROWS still go with the
-        // business: the pending deduction from the next settlement
-        // dies with it, exactly as the guard comment states.
-        bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ vendorId: v.id })).affected);
-        bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ vendorId: v.id })).affected);
-        bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ vendorId: v.id })).affected);
-        bump('viewingHours', (await tx.getRepository(ViewingHours).delete({ vendorId: v.id })).affected);
-        const vJobs = await tx.getRepository(Job).find({ where: { vendorId: v.id } });
-        if (vJobs.length) {
-          bump('jobApplications', (await tx.getRepository(JobApplication).delete({ jobId: In(vJobs.map((j) => j.id)) })).affected);
-          bump('jobs', (await tx.getRepository(Job).delete({ vendorId: v.id })).affected);
+        bump('supportTickets', (await tx.getRepository(SupportTicket).delete({ createdById: id })).affected);
+        // Fix round 14, B6 (note 39) — notifications that pointed at the
+        // deleted tickets must not survive as orphans either.
+        if (myTickets.length) {
+          bump('notifications', Number((await tx.query(
+            "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)],
+          ))?.[0]?.c ?? 0));
+          await tx.query("DELETE FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)]);
         }
-        bump('vendors', (await tx.getRepository(Vendor).delete({ id: v.id })).affected);
-        // Fix round 14, B6 (note 39) — a deleted vendor's join-approval
-        // notifications must not survive as orphans: the owner's bell
-        // would otherwise open an empty page («الفيندور غير موجود»).
-        bump('notifications', Number((await tx.query(
-          "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'vendorId' = $1", [v.id],
-        ))?.[0]?.c ?? 0));
-        await tx.query("DELETE FROM notifications WHERE data ->> 'vendorId' = $1", [v.id]);
-      }
-      // Courier record (his deliveries lose the link, history kept).
-      // Fix round 4, G2: delete ALL courier rows for this user, not
-      // just the first one found — the old findOne left orphans when
-      // a user somehow held more than one courier record.
-      const couriers = await tx.getRepository(Courier).find({ where: { userId: id } });
-      for (const courier of couriers) {
-        bump('deliveriesUnlinked', (await tx.getRepository(Delivery).update({ courierId: courier.id }, { courierId: null })).affected);
-      }
-      if (couriers.length) bump('couriers', (await tx.getRepository(Courier).delete({ userId: id })).affected);
-      // Employee record + activity.
-      // Fix round 4, G2: delete ALL employee rows for this user (the
-      // old code used findOne + deleted one row, so a second employee
-      // record for the same user survived as an orphan) and ALL of
-      // their activity rows.
-      const emps = await tx.getRepository(Employee).find({ where: { userId: id } });
-      if (emps.length) {
-        bump('employeeActivity', (await tx.getRepository(EmployeeActivity).delete({ employeeId: In(emps.map((e) => e.id)) })).affected);
-        bump('employees', (await tx.getRepository(Employee).delete({ userId: id })).affected);
-      }
-      bump('vendorTeamMembers', (await tx.getRepository(VendorTeamMember).delete({ userId: id })).affected);
-      // His support tickets (replies + internal notes go with them).
-      const myTickets = await tx.getRepository(SupportTicket).find({ where: { createdById: id } });
-      for (const t of myTickets) {
-        bump('ticketReplies', (await tx.getRepository(TicketReply).delete({ ticketId: t.id })).affected);
-        bump('ticketInternalNotes', (await tx.getRepository(TicketInternalNote).delete({ ticketId: t.id })).affected);
-      }
-      bump('supportTickets', (await tx.getRepository(SupportTicket).delete({ createdById: id })).affected);
-      // Fix round 14, B6 (note 39) — notifications that pointed at the
-      // deleted tickets must not survive as orphans either.
-      if (myTickets.length) {
-        bump('notifications', Number((await tx.query(
-          "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)],
-        ))?.[0]?.c ?? 0));
-        await tx.query("DELETE FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)]);
-      }
-      // Fix round 17 — notifications that pointed at the deleted orders
-      // / bookings (e.g. the vendor's «new order» notice) would
-      // otherwise open an empty page for their recipient.
-      if (allOrderIds.length) {
-        bump('notifications', Number((await tx.query(
-          "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'orderId' = ANY($1)", [allOrderIds],
-        ))?.[0]?.c ?? 0));
-        await tx.query("DELETE FROM notifications WHERE data ->> 'orderId' = ANY($1)", [allOrderIds]);
-      }
-      if (allBookingIds.length) {
-        bump('notifications', Number((await tx.query(
-          "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds],
-        ))?.[0]?.c ?? 0));
-        await tx.query("DELETE FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds]);
-      }
-      // Unlink (do not delete) tickets/tasks assigned to him.
-      // (QueryBuilder: a plain .update() set of { assigneeId: null }
-      // is not assignable to the entity's string type.)
-      await tx.getRepository(SupportTicket).createQueryBuilder()
-        .update().set({ assigneeId: () => 'NULL' })
-        .where('assigneeId = :id', { id }).execute();
-      await tx.getRepository(CompanyTask).createQueryBuilder()
-        .update().set({ assigneeId: () => 'NULL' })
-        .where('assigneeId = :id', { id }).execute();
-      bump('addresses', (await tx.getRepository(Address).delete({ userId: id })).affected);
-      bump('notifications', (await tx.getRepository(Notification).delete({ userId: id })).affected);
-      if (email) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ email })).affected);
-      if (phone) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ phone })).affected);
-      bump('users', (await tx.getRepository(User).delete({ id })).affected);
-    });
-    const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: actor?.fullName ?? null,
-      action: 'user.deleted', resourceType: 'user', resourceId: id,
-      resourceName: fullName,
-      details: { fullName, email, role, counts },
-    }));
-    return { deleted: true, userId: id, fullName, email, counts };
+        // Fix round 17 — notifications that pointed at the deleted orders
+        // / bookings (e.g. the vendor's «new order» notice) would
+        // otherwise open an empty page for their recipient.
+        if (allOrderIds.length) {
+          bump('notifications', Number((await tx.query(
+            "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'orderId' = ANY($1)", [allOrderIds],
+          ))?.[0]?.c ?? 0));
+          await tx.query("DELETE FROM notifications WHERE data ->> 'orderId' = ANY($1)", [allOrderIds]);
+        }
+        if (allBookingIds.length) {
+          bump('notifications', Number((await tx.query(
+            "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds],
+          ))?.[0]?.c ?? 0));
+          await tx.query("DELETE FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds]);
+        }
+        // Unlink (do not delete) tickets/tasks assigned to him.
+        // (QueryBuilder: a plain .update() set of { assigneeId: null }
+        // is not assignable to the entity's string type.)
+        await tx.getRepository(SupportTicket).createQueryBuilder()
+          .update().set({ assigneeId: () => 'NULL' })
+          .where('assigneeId = :id', { id }).execute();
+        await tx.getRepository(CompanyTask).createQueryBuilder()
+          .update().set({ assigneeId: () => 'NULL' })
+          .where('assigneeId = :id', { id }).execute();
+        bump('addresses', (await tx.getRepository(Address).delete({ userId: id })).affected);
+        bump('notifications', (await tx.getRepository(Notification).delete({ userId: id })).affected);
+        if (email) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ email })).affected);
+        if (phone) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ phone })).affected);
+        bump('users', (await tx.getRepository(User).delete({ id })).affected);
+      });
+      const actor = await this.users.findOne({ where: { id: admin.id } });
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, actorName: actor?.fullName ?? null,
+        action: 'user.deleted', resourceType: 'user', resourceId: id,
+        resourceName: fullName,
+        details: { fullName, email, role, counts },
+      }));
+      return { deleted: true, userId: id, fullName, email, counts };
+    } finally {
+      // Fix round 22 (W2) — always release the registry entry, on
+      // success AND on any refusal/error inside the transaction, so a
+      // failed delete never blocks the next one.
+      inflightUserDeletes.delete(id);
+    }
   }
 
   // ---- delivery fees (fixed per place) ----
@@ -1274,12 +1331,28 @@ export class AdminService {
    *  demo mirrors never synced in server mode, so the revenue cards
    *  read 0 while real money moved). Same filters as bookingsCounts
    *  (?from=&to=&vendorId=&category=, plus ?ownerId=). Response:
-   *  { today, week, all } each { revenue, orders, bookings }.
+   *  { today, week, all } each { revenue, orders, bookings }, plus
+   *  `byVendor` (fix round 22, W3) — one row per matching vendor:
+   *  { vendorId, vendorName, category, categoryName, revenue, orders,
+   *  bookings, ordersAll, bookingsAll, commissions, refunds, netDue }.
    *  - revenue = PAID orders (paymentStatus='paid', `total` — online
    *    money only, delivery fee excluded, same semantics as
    *    listMyPayments) + PAID bookings (paymentStatus='paid',
    *    totalPrice). Cancelled / refunded rows are excluded (a refunded
    *    order's money is not revenue).
+   *  - orders / bookings count the PAID rows behind that revenue;
+   *    ordersAll / bookingsAll count ALL non-cancelled rows in range
+   *    (same rule as bookingsCounts).
+   *  - commissions = paid-order total x vendor commission % (0 at
+   *    launch — the platform takes subscriptions, not commission).
+   *  - refunds = still-owed balance of approved / cash_pending_admin
+   *    refund requests for the vendor (wallet-ledger remaining, the
+   *    same number the frontend's refundsBiz() sums from GET /refunds).
+   *  - netDue = revenue − refunds (settlements stay local-only — the
+   *    frontend subtracts its settledBiz where it has it).
+   *  - With no date filter every matching vendor gets a row (even a
+   *    zero row); with a date range only vendors with in-range
+   *    activity appear (same rule as bookingsCounts).
    *  - Windows are by the payment moment (paidAt, falling back to
    *    createdAt for rows paid before paidAt existed): `today` = the
    *    current Cairo calendar day (dayStr, Africa/Cairo — same rule as
@@ -1318,6 +1391,36 @@ export class AdminService {
       week: { revenue: 0, orders: 0, bookings: 0 },
       all: { revenue: 0, orders: 0, bookings: 0 },
     };
+    // Fix round 22 (W3) — per-vendor breakdown for the stats tab's
+    // «الإيرادات والمستحقات حسب النشاط» table. That table was built
+    // from local mirrors (payGrossBiz / S.orders / vendorDue) which
+    // are EMPTY for non-owner sessions, so every row read 0 for the
+    // accountant while the server cards above showed real money.
+    // These rows use the same paid-only semantics as `acc` above.
+    type VendorRow = {
+      vendorId: string; vendorName: string; category: string; categoryName: string;
+      revenue: number; orders: number; bookings: number;
+      ordersAll: number; bookingsAll: number;
+      commissions: number; refunds: number; netDue: number;
+    };
+    const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
+    const byVendor = new Map<string, VendorRow>();
+    const ensureVendor = (vendorId: string): VendorRow => {
+      let row = byVendor.get(vendorId);
+      if (!row) {
+        const v = venById.get(vendorId);
+        const category = v?.categoryId ?? 'unknown';
+        row = {
+          vendorId, vendorName: v?.nameAr ?? '—',
+          category, categoryName: catName.get(category) ?? category,
+          revenue: 0, orders: 0, bookings: 0,
+          ordersAll: 0, bookingsAll: 0,
+          commissions: 0, refunds: 0, netDue: 0,
+        };
+        byVendor.set(vendorId, row);
+      }
+      return row;
+    };
     const add = (amount: number, kind: 'orders' | 'bookings', when: Date | null | undefined) => {
       if (!when) return;
       const day = dayStr(when);
@@ -1334,6 +1437,14 @@ export class AdminService {
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       add(Number(o.total ?? 0), 'orders', o.paidAt ?? o.createdAt);
+      // byVendor uses the same gating as add() (in-range paid moment).
+      const day = dayStr(o.paidAt ?? o.createdAt);
+      if (inRange(day)) {
+        const row = ensureVendor(o.vendorId);
+        row.revenue += Number(o.total ?? 0);
+        row.orders += 1;
+        row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
+      }
     }
     const resources = await this.resources.find();
     const resById = new Map(resources.map((r) => [r.id, r]));
@@ -1346,8 +1457,100 @@ export class AdminService {
       const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       add(Number(b.totalPrice ?? 0), 'bookings', b.paidAt ?? b.createdAt);
+      const day = dayStr(b.paidAt ?? b.createdAt);
+      if (inRange(day)) {
+        const row = ensureVendor(vendorId!);
+        row.revenue += Number(b.totalPrice ?? 0);
+        row.bookings += 1;
+      }
     }
-    return acc;
+    // ordersAll / bookingsAll: every non-cancelled row in range (same
+    // rule as bookingsCounts) — the «طلباته» count the old local table
+    // showed, kept so the frontend can keep that column's meaning.
+    const allOrders = await this.orders.find();
+    for (const o of allOrders) {
+      if (o.status === 'cancelled') continue;
+      if (!inRange(o.createdAt ? dayStr(o.createdAt) : null)) continue;
+      if (!matchVendor(o.vendorId)) continue;
+      const v = venById.get(o.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      ensureVendor(o.vendorId).ordersAll += 1;
+    }
+    const allBookings = await this.bookings.find();
+    for (const b of allBookings) {
+      if (b.status === 'cancelled') continue;
+      if (!inRange(b.date)) continue;
+      const r = b.resourceId ? resById.get(b.resourceId) : undefined;
+      const vendorId = b.vendorId ?? r?.vendorId ?? null;
+      if (!matchVendor(vendorId)) continue;
+      const category = r?.categoryId ?? venById.get(vendorId!)?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      ensureVendor(vendorId!).bookingsAll += 1;
+    }
+    // refunds: still-owed balance of approved / cash_pending_admin
+    // requests (wallet-ledger remaining — the same number presentRefund
+    // exposes as remainingBalance for GET /refunds). Clipped by
+    // request creation day when a date range is given.
+    const refundRows = await this.ds.getRepository(RefundRequest).find({
+      where: [{ status: 'approved' }, { status: 'cash_pending_admin' }],
+    });
+    const refundIds = refundRows.map((r) => r.id);
+    const remainingById = new Map<string, number>();
+    if (refundIds.length) {
+      const ledger = await this.ds.getRepository(WalletLedgerEntry).find({
+        where: refundIds.map((id) => ({ refundRequestId: id })),
+      });
+      for (const e of ledger) {
+        if (!e.refundRequestId) continue;
+        remainingById.set(e.refundRequestId, (remainingById.get(e.refundRequestId) ?? 0) + Number(e.amount ?? 0));
+      }
+    }
+    for (const r of refundRows) {
+      if (!matchVendor(r.vendorId)) continue;
+      const v = venById.get(r.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      if (!inRange(r.createdAt ? dayStr(r.createdAt) : null)) continue;
+      const row = ensureVendor(r.vendorId);
+      // Same number presentRefund exposes as remainingBalance: the
+      // wallet-ledger sum for the request (0 when no ledger rows yet —
+      // NOT the request amount, or the dues would double-count).
+      row.refunds += Math.max(0, remainingById.get(r.id) ?? 0);
+    }
+    // With no date filter every matching vendor gets a row (even zero)
+    // — the stats table lists all activities, like bookingsCounts.
+    if (!opts.from && !opts.to) {
+      const candidates = vendors.filter((v) => {
+        if (categoryUnresolvable) return false;
+        if (allowedVendorIds.size && !allowedVendorIds.has(v.id)) return false;
+        if (categoryId && v.categoryId !== categoryId) return false;
+        return true;
+      });
+      for (const v of candidates) ensureVendor(v.id);
+    }
+    for (const row of byVendor.values()) row.netDue = row.revenue - row.refunds;
+    const byVendorArr = [...byVendor.values()].sort((a, b) =>
+      (a.vendorName + a.categoryName).localeCompare(b.vendorName + b.categoryName, 'ar'));
+    return { ...acc, byVendor: byVendorArr };
+  }
+
+  /** Fix round 22 (W3) — count-only dashboard counters for roles that
+   *  hold admin.reports but NOT admin.users (the accountant): the
+   *  dashboard «مستخدمون مسجلون» card reads W4.users, which
+   *  w4SyncUsers() only fills for the owner, and GET /admin/users
+   *  403s without admin.users — so the counter stayed «…» forever.
+   *  Counts only, no user rows, no PII. */
+  async dashboardCounters() {
+    return { users: await this.users.count() };
+  }
+
+  /** Fix round 22 (W3) — GET /admin/reports/dues: the exact
+   *  PeopleService.duesSummary() the dashboard subscription cards
+   *  read, exposed under the admin.reports permission (see the
+   *  controller comment). Thin alias — no second implementation. */
+  async duesSummaryViaPeople() {
+    return this.people.duesSummary();
   }
 
   /** Fix round 15 (R-16) — resolve a `category` filter value to a category
@@ -1528,6 +1731,23 @@ export class AdminController {
   ) {
     return this.svc.bookingsCounts({ category, vendorId, ownerId, from, to });
   }
+  /** Fix round 22 (W3) — count-only dashboard counters. Same
+   *  permission as the other report endpoints (admin.reports), so the
+   *  accountant — who holds admin.reports but not admin.users — can
+   *  read the users counter the dashboard card needs. */
+  @RequirePermissions('admin.reports') @Get('reports/dashboard-counters')
+  dashboardCounters() { return this.svc.dashboardCounters(); }
+  /** Fix round 22 (W3) — the dues summary behind the dashboard
+   *  subscription cards, for admin.reports holders. The frontend's
+   *  cards read GET /subscriptions/admin/dues, which is (and stays)
+   *  subscriptions.manage — so for the accountant it 403'd and the
+   *  cards stayed «…» forever. Widening that endpoint to
+   *  subscriptions.view is NOT safe: vendors hold subscriptions.view
+   *  too (their own vendor/:id view), and this summary is
+   *  platform-wide. This alias is gated on admin.reports instead,
+   *  which vendors do not hold; it returns the exact same summary. */
+  @RequirePermissions('admin.reports') @Get('reports/dues')
+  reportsDues() { return this.svc.duesSummaryViaPeople(); }
   /** Fix round 18 (B-06) — owner revenue (paid orders + bookings).
    *  Same filters and permission as bookings-counts. */
   @RequirePermissions('admin.reports') @Get('reports/revenue') revenue(
