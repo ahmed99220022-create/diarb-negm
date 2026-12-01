@@ -12194,8 +12194,11 @@ function startOnboarding(){
   var cu = currentCustomer();
   if(!cu || !cu.sellerGrant){ toast('إعداد النشاط يفتح بعد موافقة مالك المنصة على طلبك.', true); return; }
   var exBiz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : null;
-  OB = {step:1, d:{name: exBiz ? exBiz.name : '', cat:(cu.sellerCat || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || cu.phone || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : ''}, products:[]};
+  OB = {step:1, d:{name: exBiz ? exBiz.name : '', cat:(cu.sellerCat || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || cu.phone || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}};
   delete IMG_TMP['ob-biz']; delete IMG_TMP['obp'];
+  /* R21-Z2-fix: مسودات W6 للورقة لا تُمسح أبدًا — فكانت تُعيد ملء ورقة جديدة
+     بقيم الجلسة السابقة (محفظة قديمة تظهر في ورقة جديدة). تُصفَّى عند الفتح. */
+  try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
   view = {page:'onboarding', cat:null, biz:null, q:''};
   render(); window.scrollTo(0,0);
 }
@@ -12210,10 +12213,31 @@ function obReadStep1(){
   OB.d.name = v('ob-name'); OB.d.cat = v('ob-cat') || 'food'; OB.d.phone = v('ob-phone');
   OB.d.area = v('ob-area'); OB.d.hours = v('ob-hours'); OB.d.desc = v('ob-desc');
 }
+function obReadStep3(){
+  if(!OB) return;
+  var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  OB.d.bank = v('ob-bank'); OB.d.wType = v('ob-wallet-type') || 'vodafone'; OB.d.wallet = v('ob-wallet'); OB.d.insta = v('ob-instapay');
+}
+function obReadDraftProd(){
+  if(!OB) return;
+  var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  OB.draftProd = {name: v('obp-name'), price: v('obp-price'), stock: v('obp-stock') || '10', desc: v('obp-desc'), sizes: v('obp-sizes')};
+}
+/* R21-Z2-fix: لقطة قبل كل إعادة رسم — قيم الورقة تعيش في DOM فقط ما لم تُنسخ،
+   فأي render() (تحديث الخلفية كل 30 ثانية) كان يمسحها. تُقرأ القيم الحية
+   هنا قبل بناء الـ HTML، فيُعاد بناؤها من OB.d فتبقى — بما فيها القيم
+   التي وصلت دون حدث input (ملء تلقائي). */
+function obSnapshotSheet(){
+  if(!OB) return;
+  if(document.getElementById('ob-name')) obReadStep1();
+  if(document.getElementById('obp-name')) obReadDraftProd();
+  if(document.getElementById('ob-wallet')) obReadStep3();
+}
 function renderOnboarding(){
   var cu = currentCustomer();
   if(!cu || !cu.sellerGrant) return '<div class="empty">إعداد النشاط التجاري يفتح بعد موافقة مالك المنصة على طلب انضمامك من صفحة «حسابي — الانضمام للمنصة».</div>';
-  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : null; OB = {step:1, d:{name: exBiz2 ? exBiz2.name : '', cat:(cu.sellerCat || (exBiz2 ? exBiz2.cat : '') || 'food'), phone:(exBiz2 && exBiz2.phone) || cu.phone || '', area: exBiz2 ? (exBiz2.area || '') : '', hours:(exBiz2 && exBiz2.hours && exBiz2.hours!=='—') ? exBiz2.hours : '9 صباحًا — 10 مساءً', desc: exBiz2 ? (exBiz2.desc || '') : '', img: exBiz2 ? (exBiz2.img || '') : ''}, products:[]}; }
+  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : null; OB = {step:1, d:{name: exBiz2 ? exBiz2.name : '', cat:(cu.sellerCat || (exBiz2 ? exBiz2.cat : '') || 'food'), phone:(exBiz2 && exBiz2.phone) || cu.phone || '', area: exBiz2 ? (exBiz2.area || '') : '', hours:(exBiz2 && exBiz2.hours && exBiz2.hours!=='—') ? exBiz2.hours : '9 صباحًا — 10 مساءً', desc: exBiz2 ? (exBiz2.desc || '') : '', img: exBiz2 ? (exBiz2.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}}; }
+  obSnapshotSheet();
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="mineTab=\'join\';goMine()">الانضمام للمنصة</button> ‹ <span>إعداد النشاط التجاري</span></nav>'
     + '<div class="panel-head"><h1>إعداد نشاطك التجاري</h1><span class="demo-badge">بعد اعتماد المالك</span></div>'
     + '<p class="muted" style="margin-top:0">ثلاث خطوات واضحة ويصبح نشاطك ظاهرًا في المنصة. يمكنك تعديل كل شيء لاحقًا من «إدارة نشاطي».</p>'
@@ -12235,12 +12259,12 @@ function renderOnboarding(){
     h += '<section class="card form-card"><h3 style="margin:0 0 4px">٢ — منتجاتك</h3>'
       + '<p class="small muted" style="margin:0 0 12px">أضف منتجًا تلو الآخر — يمكنك إضافة أكثر من منتج في نفس الخطوة، وتعديلها أو إضافة المزيد لاحقًا من «إدارة نشاطي». يمكنك أيضًا المتابعة الآن وإضافة المنتجات لاحقًا.</p>'
       + '<div class="form-grid">'
-      + '<div class="field"><label for="obp-name">اسم المنتج *</label><input id="obp-name" placeholder="مثال: كفتة مشوية" /></div>'
-      + '<div class="field"><label for="obp-price">السعر (ج.م) *</label><input id="obp-price" type="number" min="1" step="any" placeholder="100" /></div>'
-      + '<div class="field"><label for="obp-stock">المخزون</label><input id="obp-stock" type="number" min="0" step="1" value="10" /></div>'
+      + '<div class="field"><label for="obp-name">اسم المنتج *</label><input id="obp-name" value="'+esc(OB.draftProd.name)+'" placeholder="مثال: كفتة مشوية" /></div>'
+      + '<div class="field"><label for="obp-price">السعر (ج.م) *</label><input id="obp-price" type="number" min="1" step="any" value="'+esc(OB.draftProd.price)+'" placeholder="100" /></div>'
+      + '<div class="field"><label for="obp-stock">المخزون</label><input id="obp-stock" type="number" min="0" step="1" value="'+esc(OB.draftProd.stock || '10')+'" /></div>'
       + '</div>'
-      + '<div class="field" style="margin-top:12px"><label for="obp-desc">وصف المنتج</label><textarea id="obp-desc" rows="2"></textarea></div>'
-      + '<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة (لأقسام الملابس والعبايات فقط)</label><input id="obp-sizes" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
+      + '<div class="field" style="margin-top:12px"><label for="obp-desc">وصف المنتج</label><textarea id="obp-desc" rows="2">'+esc(OB.draftProd.desc)+'</textarea></div>'
+      + '<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة (لأقسام الملابس والعبايات فقط)</label><input id="obp-sizes" value="'+esc(OB.draftProd.sizes)+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
       + '<div class="field" style="margin-top:12px"><label>صورة المنتج</label>'+imgUploadHTML('obp', '')+'</div>'
       + '<div class="form-actions"><button class="btn btn-soft" onclick="obAddProduct()">'+icon('plus')+' أضف هذا المنتج</button></div>';
     if(OB.products.length){
@@ -12255,10 +12279,10 @@ function renderOnboarding(){
     h += '<section class="card form-card"><h3 style="margin:0 0 4px">٣ — طرق الدفع الخاصة بك</h3>'
       + '<p class="small muted" style="margin:0 0 12px">الدفع يصلك <b>مباشرة</b> من المستخدمين إلى بياناتك أنت — المنصة لا تأخذ عمولة ولا تتوسط في المال. سجّل ما تملكه فقط (واحد على الأقل):</p>'
       + '<div class="form-grid">'
-      + '<div class="field"><label for="ob-bank">رقم الحساب البنكي</label><input id="ob-bank" dir="ltr" placeholder="رقم الحساب" /></div>'
-      + '<div class="field"><label for="ob-wallet-type">نوع المحفظة</label><select id="ob-wallet-type"><option value="vodafone">فودافون كاش</option><option value="etisalat">اتصالات كاش</option><option value="orange">أورانج كاش</option></select></div>'
-      + '<div class="field"><label for="ob-wallet">رقم المحفظة</label><input id="ob-wallet" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-      + '<div class="field"><label for="ob-instapay">رقم / عنوان InstaPay</label><input id="ob-instapay" dir="ltr" placeholder="InstaPay" /></div>'
+      + '<div class="field"><label for="ob-bank">رقم الحساب البنكي</label><input id="ob-bank" dir="ltr" value="'+esc(OB.d.bank)+'" placeholder="رقم الحساب" /></div>'
+      + '<div class="field"><label for="ob-wallet-type">نوع المحفظة</label><select id="ob-wallet-type"><option value="vodafone"'+(OB.d.wType==='vodafone' ? ' selected' : '')+'>فودافون كاش</option><option value="etisalat"'+(OB.d.wType==='etisalat' ? ' selected' : '')+'>اتصالات كاش</option><option value="orange"'+(OB.d.wType==='orange' ? ' selected' : '')+'>أورانج كاش</option></select></div>'
+      + '<div class="field"><label for="ob-wallet">رقم المحفظة</label><input id="ob-wallet" dir="ltr" value="'+esc(OB.d.wallet)+'" placeholder="01xxxxxxxxx" /></div>'
+      + '<div class="field"><label for="ob-instapay">رقم / عنوان InstaPay</label><input id="ob-instapay" dir="ltr" value="'+esc(OB.d.insta)+'" placeholder="InstaPay" /></div>'
       + '</div>'
       + '<div class="form-actions" style="margin-top:16px"><button class="btn btn-ghost" onclick="OB.step=2;render()">السابق</button><button class="btn btn-gold" onclick="finishOnboarding()">إنهاء — إنشاء نشاطي</button></div></section>';
   }
@@ -12276,6 +12300,10 @@ function obAddProduct(){
   if(!name || !(price > 0)){ toast('أدخل اسم المنتج وسعرًا صحيحًا.', true); return; }
   OB.products.push({name:name, price:price, stock:isNaN(stock) ? 0 : stock, desc:v('obp-desc'), sizes:parseSizesList(v('obp-sizes')), img: imgVal('obp', '')});
   delete IMG_TMP['obp'];
+  OB.draftProd = {name:'', price:'', stock:'10', desc:'', sizes:''};
+  try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
+  /* R21-fix D6: clear the DOM inputs BEFORE render() — obSnapshotSheet() runs at the top of renderOnboarding() and would otherwise re-read the just-added values back into OB.draftProd, leaving the form filled and duplicating on a second «أضف». */
+  ['obp-name','obp-price','obp-stock','obp-desc','obp-sizes'].forEach(function(id){ var el = document.getElementById(id); if(el) el.value = (id === 'obp-stock' ? '10' : ''); });
   render();
   toast('أُضيف المنتج إلى قائمة نشاطك — أضف آخر أو تابع للخطوة التالية.');
 }
@@ -15488,7 +15516,9 @@ saveVendorPayDetails = function(){
 finishOnboarding = function(){
   var cu = currentCustomer(); if(!cu || !OB) return;
   if(cu.sellerCat) OB.d.cat = cu.sellerCat;
+  if(OB.d.phone && !/^01[0-9]{9}$/.test(OB.d.phone)){ toast('رقم هاتف النشاط غير صحيح — لازم يبدأ بـ 01 ويكون 11 رقمًا.', true); return; }
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  try{ if(typeof obReadStep3 === 'function') obReadStep3(); }catch(e){}
   var bank = v('ob-bank'), wType = v('ob-wallet-type') || 'vodafone', wallet = v('ob-wallet'), insta = v('ob-instapay');
   if(!bank && !wallet && !insta){ toast('سجّل طريقة دفع واحدة على الأقل (حساب بنكي أو محفظة أو InstaPay).', true); return; }
   var wallets = {vodafone:'', etisalat:'', orange:''};
@@ -15498,13 +15528,30 @@ finishOnboarding = function(){
   var bizName = OB.d.name;
   var catUuid = (S.catUuid && S.catUuid[OB.d.cat]) || '';
   function addProdsTo(bizId){
+    var failed = [];
+    function postOne(p){
+      /* منتج حُفظ فعلًا في محاولة سابقة (أعيد فتح الإنهاء بعد فشل جزئي)
+         لا يُرسَل مرة ثانية — وإلا تكرر في القائمة. */
+      if(p._savedId) return Promise.resolve();
+      return apiPost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : [])}).then(function(sp){
+        if(sp && sp.id) p._savedId = sp.id;
+      }).catch(function(err){ failed.push({p: p, err: err}); });
+    }
     var chain = Promise.resolve();
     prods.forEach(function(p){
-      chain = chain.then(function(){
-        return apiPost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : [])}).catch(function(err){ toast(srvErrMsg(err, 'تعذّرت إضافة أحد المنتجات — حاول مرة أخرى.'), true); });
-      });
+      chain = chain.then(function(){ return postOne(p); });
     });
-    return chain.then(function(){ return refreshServerProducts(bizId); }).then(function(){
+    return chain.then(function(){
+      /* أي منتج فشل يُسقط الحفظ كله برسالة تسمّيه — لا توست نجاح ولا فتح
+         لوحة ولا OB = null؛ تبقى الورقة مفتوحة فيعيد المستخدم «إنهاء» فيُرسَل
+         الفاشل وحده (الناجح محفوظ في p._savedId فلا يتكرر). */
+      if(failed.length){
+        var err = new Error('تعذّرت إضافة منتج: ' + failed.map(function(f){ return f.p.name; }).join('، ') + ' — لم يُحفظ نشاطك بالكامل؛ أعد المحاولة.');
+        err.failedProducts = failed.map(function(f){ return f.p; });
+        throw err;
+      }
+      return refreshServerProducts(bizId);
+    }).then(function(){
       prods.forEach(function(p){ if(p.sizes && p.sizes.length){ S.products.forEach(function(lp){ if(lp.biz===bizId && lp.name===p.name && !lp.sizes) lp.sizes = p.sizes.slice(); }); } });
     });
   }
@@ -15513,8 +15560,7 @@ finishOnboarding = function(){
     /* R19 (P19-1): الإعداد هنا يرسل بيانات النشاط (الاسم/الوصف/المواعيد/
        المنطقة/الهاتف) عبر PATCH /vendors/:id أولًا، ويحدّث السجل المحلي
        من ردّ الخادم حتى يُحسب الاكتمال من بيانات محفوظة لا من نسخة
-       المعالج — ثم طرق الدفع ثم المنتجات، وأي فشل يوقف السلسلة برسالة
-       الخطأ المعتادة دون ادعاء نجاح. */
+       المعالج — ثم طرق الدفع ثم المنتجات، وأي فشل — بما فيه فشل إضافة منتج — يوقف السلسلة برسالة خطأ تسمّي المنتج، دون توست نجاح ودون فتح اللوحة؛ والمنتجات الناجحة لا تُعاد عند إعادة المحاولة. */
     apiPatch('/vendors/' + biz.id, {nameAr: OB.d.name, description: OB.d.desc, hours: OB.d.hours, area: OB.d.area, phone: OB.d.phone}).then(function(upd){
       if(upd && upd.id){ upsertBizFromServer(upd); }
       else { return apiGet('/vendors/' + biz.id).then(function(v){ if(v && v.id) upsertBizFromServer(v); }); }
@@ -15527,6 +15573,7 @@ finishOnboarding = function(){
       return addProdsTo(biz.id);
     }).then(function(){
       addLog('أكمل «' + cu.name + '» بيانات نشاطه «' + biz.name + '» على المنصة — سجّل طرق دفعه المباشرة وأضاف ' + prods.length + ' منتجًا.');
+      try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
       OB = null;
       toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك — نشاطك ظاهر في قسمه، ومنتجاتك في صفحة نشاطك والبحث.');
       w15OpenPanel('vendor');
@@ -15535,16 +15582,19 @@ finishOnboarding = function(){
     /* لا نشاط معتمد على الخادم بعد: إتمام الإعداد = طلب انضمام جديد على الخادم
        بحالته (قيد الانتظار) حتى يعتمده المالك بخطوتيه. */
     if(!catUuid){ toast('تعذّر الاتصال بالمنصة… حاول مجددًا', true); return; }
+    var prodErr = null;
     apiPost('/vendors', {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd}).then(function(nv){
       if(nv && nv.id) upsertBizFromServer(nv);
       /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
          كانت تُسقط بصمت لأن addProdsTo لم يُستدعَ إلا في فرع النشاط الموجود. */
-      return (nv && nv.id && prods.length) ? addProdsTo(nv.id).catch(function(){}) : null;
+      return (nv && nv.id && prods.length) ? addProdsTo(nv.id).catch(function(err){ prodErr = err; }) : null;
     }).then(function(){
       addLog('أرسل «' + cu.name + '» نشاطه «' + bizName + '» إلى المنصة — بانتظار اعتماد مالك المنصة قبل الظهور.');
       ownerInbox('«' + cu.name + '» أكمل إعداد نشاطه «' + bizName + '» — الطلب بانتظار اعتمادك وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الطلب واعتماد الاشتراك والعمولة');
+      try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
       OB = null;
       refreshServerJoinRequests(false);
+      if(prodErr){ toast(srvErrMsg(prodErr, 'تعذّرت إضافة منتجات نشاطك — يمكنك إضافتها لاحقًا من «إدارة نشاطي» بعد الاعتماد.'), true); }
       toast('تم إرسال نشاطك «' + bizName + '» — حالته الآن «قيد الانتظار» حتى يعتمده مالك المنصة، وسيظهر في «طلباتي» بحالته.');
       mineTab = 'join'; goMine();
     }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال النشاط — حاول مرة أخرى.'), true); });
@@ -19544,12 +19594,25 @@ function w4EmpStatusPill(st){
   return '<span class="pill">' + esc(orderStatusLabel(st)) + '</span>';
 }
 adminRoles = function(){
-  if(!W4.employees.length || !W4.departments.length){
-    w4SyncEmployees().then(function(){ w4SyncDepartments(); w4SyncRoles(); w4SyncUsers(); render(); });
+  /* R21-Z1: the empty-list kick below used to fire on EVERY render while
+     employees or departments were empty, and its .then(render) re-entered
+     adminRoles — a self-perpetuating render loop (~14 renders/sec locally)
+     that destroyed the employee form under the user's hands. Throttle it:
+     at most one kick per 30 s, never while one is in flight, and the promise
+     ALWAYS settles (never a never-resolving placeholder — that was the W14
+     regression that hid newly created employees). Creation flows
+     (w4MakeEmployee/saveEmployeeForm/addDept) drive their own sync+render,
+     so this kick is only an initial-load fallback. */
+  var now = Date.now();
+  if((!W4.employees.length || !W4.departments.length) && !W4._rolesKickInflight && (now - (W4._rolesKickAt || 0) > 30000)){
+    W4._rolesKickAt = now; W4._rolesKickInflight = true;
+    w4SyncEmployees().then(function(){ w4SyncDepartments(); w4SyncRoles(); w4SyncUsers(); render(); })
+      .catch(function(){})
+      .finally(function(){ W4._rolesKickInflight = false; });
   }
-  if(!W4._usersSyncedAt || Date.now() - W4._usersSyncedAt > 10000){
+  if(!W4._usersSyncedAt || Date.now() - W4._usersSyncedAt > 30000){
     W4._usersSyncedAt = Date.now();
-    w4SyncUsers().then(function(){ render(); });
+    w4SyncUsers().then(function(){ if(!w6IsEmpFormDirty()) render(); else W6.pendingRefresh = true; });
   }
   var h = '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('users') + '<span><b>أحمد — مالك المنصة ومديرها الوحيد — صلاحياته كاملة دائمًا ولا تُقيَّد بهذه الشاشة.</b> الموظفون أدناه سجلات حقيقية على المنصة: أنشئ سجل موظف مع حساب دخول، وستُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة — يدخل بها من «تسجيل الدخول ← دخول الموظف» ويُجبر على تغييرها عند أول دخول. إسناد الدور يتم من بطاقة الموظف، وكل تغيير يُسجَّل في سجل التدقيق.</span></div>';
   var rcC = roleOf('role-content'), rcA = roleOf('role-accountant');
@@ -19743,6 +19806,7 @@ saveEmployeeForm = function(){
     apiPatch('/admin/employees/' + empId, body).then(function(){
       var e = w4EmpById(empId);
       var afterRole = function(){
+        Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('emp-f-') === 0) delete W6_DRAFTS[id]; });
         toast('تم حفظ سجل الموظف.');
         w4SyncEmployees().then(function(){ w4SyncUsers(); render(); });
       };
@@ -19762,6 +19826,7 @@ saveEmployeeForm = function(){
     var emp = res ? res.employee : null;
     var temp = res ? res.tempPassword : '';
     var afterRole = function(){
+      Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('emp-f-') === 0) delete W6_DRAFTS[id]; });
       w4SyncEmployees().then(function(){
         var found = null;
         (W4.employees || []).forEach(function(x){ if((emp && x.id === emp.id) || (emp && emp.userId && x.userId === emp.userId) || (res && res.userId && x.userId === res.userId)) found = x; });
@@ -21068,6 +21133,7 @@ function w4MakeEmployee(){
       (W4.employees || []).forEach(function(x){ if(x.userId === uid) found = true; });
       if(found){
         toast(msg);
+        ['w4-mk-user','w4-mk-title','w4-mk-dept','w4-mk-role'].forEach(function(id){ delete W6_DRAFTS[id]; });
         w4SyncUsers(); render();
       } else {
         toast('تعذّر التحقق من إنشاء سجل الموظف — أعد تحميل الصفحة وتأكد من القائمة.', true);
@@ -22254,10 +22320,28 @@ function userIsInteracting(){
 }
 window.userIsInteracting = userIsInteracting;
 
+/* R21-Z1: true while the owner has unsaved input in either employee form.
+   Scoped to the w4-mk- and emp-f- field prefixes only (not every drafted
+   field) so a stray search-box draft can never stall dashboard refreshes
+   forever. */
+function w6IsEmpFormDirty(){
+  try{
+    var ids = Object.keys(W6_DRAFTS || {});
+    for(var i = 0; i < ids.length; i++){
+      var id = ids[i];
+      if(id.indexOf('w4-mk-') !== 0 && id.indexOf('emp-f-') !== 0) continue;
+      var el = document.getElementById(id);
+      if(el && W6_DRAFTS[id] !== '' && W6_DRAFTS[id] != null) return true;
+    }
+  }catch(e){}
+  return false;
+}
+window.w6IsEmpFormDirty = w6IsEmpFormDirty;
+
 var __w6orig_w4MaybeRefresh = (typeof w4MaybeRefresh === 'function') ? w4MaybeRefresh : null;
 if(__w6orig_w4MaybeRefresh){
   w4MaybeRefresh = function(){
-    if(userIsInteracting()){ W6.pendingRefresh = true; return; }
+    if(userIsInteracting() || (typeof w6IsEmpFormDirty === 'function' && w6IsEmpFormDirty())){ W6.pendingRefresh = true; return; }
     return __w6orig_w4MaybeRefresh();
   };
 }
@@ -22297,12 +22381,23 @@ document.addEventListener('pointerdown', function(){ W6.lastInteract = Date.now(
 document.addEventListener('keydown', function(){ W6.lastInteract = Date.now(); }, true);
 
 function w6AfterRender(background){
+  /* R21-Z1: restore unconditionally. The old gate (background || focused)
+     could never be true for a freshly rebuilt element during active use —
+     focus is restored AFTER this runs, and any keystroke refreshes
+     lastInteract — so the else-branch DELETED the draft whenever the user
+     was actually typing/selecting. Drafts are now deleted only by explicit
+     form actions (see Fix 2b), never by a render. */
   Object.keys(W6_DRAFTS).forEach(function(id){
     var el = document.getElementById(id);
     if(!el) return;
     if(el.value !== W6_DRAFTS[id]){
-      if(background || document.activeElement === el) el.value = W6_DRAFTS[id];
-      else if(el.value === '') delete W6_DRAFTS[id];
+      if(el.tagName === 'SELECT'){
+        var ok = false;
+        for(var i = 0; i < el.options.length; i++) if(el.options[i].value === W6_DRAFTS[id]){ ok = true; break; }
+        if(ok) el.value = W6_DRAFTS[id];
+      } else {
+        el.value = W6_DRAFTS[id];
+      }
     }
   });
   if(W6.hlText){
