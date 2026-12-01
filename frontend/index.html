@@ -12286,6 +12286,98 @@ function myVendorForCat(catUuid, catLocal){
     return found;
   }catch(e){ return null; }
 }
+/* R24 (Y2): the wizard must RE-DISPLAY saved data when reopened. Until
+   now startOnboarding() built OB with products: [] and empty payment
+   fields, so after a reload the product/payment steps showed EMPTY forms
+   even though the data was saved (visible in «إدارة نشاطي»/«بيانات
+   الدفع») — a vendor reopening the wizard could think the data was
+   lost. The prefill below reads the vendor's own saved products
+   (S.products, synced at boot by refreshMyVendorProducts) and saved
+   paymentDetails (on the vendor row) into the wizard steps — for
+   approved AND pending vendors alike (exBiz is myPendingVendor() when
+   unapproved). Prefilled products carry _savedId so finishOnboarding
+   never re-POSTs them; removing one in the wizard records its id in
+   OB._removedSaved so finish deletes it server-side instead of silently
+   leaving it. Payment prefill shows ONE wallet slot (the wizard has one
+   wallet field): the first saved wallet (vodafone → etisalat → orange)
+   with its type; any other saved wallet slots are preserved by the
+   finish merge, never wiped. */
+function obSavedForBiz(exBiz){
+  var out = {products: [], bank: '', wType: 'vodafone', wallet: '', insta: ''};
+  if(!exBiz) return out;
+  try{
+    (S.products || []).forEach(function(p){
+      if(p && p.biz === exBiz.id){
+        out.products.push({name: p.name || '', price: Number(p.price) || 0, stock: (p.stock == null ? 0 : p.stock), desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: p.img || '', _savedId: p.id});
+      }
+    });
+  }catch(e){}
+  try{
+    /* Read paymentDetails DIRECTLY off the biz row — vendorPayDetails()
+       fabricates a phone-default vodafone wallet when none is stored,
+       which must never be presented as a saved method here. */
+    var d = (exBiz.paymentDetails && typeof exBiz.paymentDetails === 'object') ? exBiz.paymentDetails : null;
+    if(d){
+      out.bank = d.bankAccount || '';
+      out.insta = d.instapay || '';
+      var w = d.wallets || {};
+      var types = ['vodafone', 'etisalat', 'orange'];
+      for(var i = 0; i < types.length; i++){
+        if(w[types[i]]){ out.wType = types[i]; out.wallet = w[types[i]]; break; }
+      }
+    }
+  }catch(e){}
+  return out;
+}
+function obBuildDraft(exBiz, cu){
+  var saved = obSavedForBiz(exBiz);
+  return {step:1, d:{name: exBiz ? exBiz.name : '', cat:((cu && cu.sellerCat) || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
+}
+/* R24 (Y2): belt-and-braces for the reload race — the boot re-sync
+   (refreshServerJoinRequests → refreshMyVendorProducts) is fire-and-
+   forget, so a vendor opening the wizard <1 s after reload could still
+   be missing his products locally. Re-fetch his products + vendor row
+   and merge anything the open-time prefill missed: products by _savedId
+   (never duplicated), payment fields only into EMPTY OB.d fields (and,
+   when step 3 is on screen, into the empty DOM inputs too, so the
+   snapshot in renderOnboarding() cannot wipe the merge). A render is
+   issued only on step 2 (the product list is visible there) and only
+   when the user is not typing. Never throws. */
+function obMergeSaved(exBiz){
+  if(!exBiz || !OB || (typeof view !== 'undefined' && view && view.page !== 'onboarding')) return;
+  var bizId = exBiz.id;
+  function mergeFromLocal(){
+    if(!OB || (typeof view !== 'undefined' && view && view.page !== 'onboarding')) return;
+    var saved = null;
+    try{ saved = obSavedForBiz(bizOf(bizId) || exBiz); }catch(e){ return; }
+    if(!saved) return;
+    var have = {};
+    OB.products.forEach(function(p){ if(p && p._savedId) have[p._savedId] = 1; });
+    var addedProd = false;
+    saved.products.forEach(function(p){ if(p._savedId && !have[p._savedId]){ OB.products.push(p); addedProd = true; } });
+    var d = OB.d;
+    function fillPay(key, val, inputId){
+      if(!val || d[key]) return;
+      d[key] = val;
+      try{ var el = document.getElementById(inputId); if(el && !el.value) el.value = val; }catch(e){}
+    }
+    fillPay('bank', saved.bank, 'ob-bank');
+    fillPay('insta', saved.insta, 'ob-instapay');
+    if(saved.wallet && !d.wallet){
+      d.wallet = saved.wallet; d.wType = saved.wType;
+      try{ var wEl = document.getElementById('ob-wallet'); if(wEl && !wEl.value) wEl.value = saved.wallet; var tEl = document.getElementById('ob-wallet-type'); if(tEl) tEl.value = saved.wType; }catch(e){}
+    }
+    if(addedProd && OB.step === 2 && !(typeof userIsInteracting === 'function' && userIsInteracting())){ try{ render(); }catch(e){} }
+  }
+  try{
+    var pr = (typeof refreshServerProducts === 'function') ? refreshServerProducts(bizId) : Promise.resolve();
+    Promise.resolve(pr).catch(function(){}).then(function(){
+      try{
+        if(typeof apiGet === 'function') return apiGet('/vendors/' + bizId).then(function(v){ try{ if(v && v.id && typeof upsertBizFromServer === 'function') upsertBizFromServer(v); }catch(e){} }).catch(function(){});
+      }catch(e){}
+    }).then(mergeFromLocal);
+  }catch(e){}
+}
 function startOnboarding(){
   var cu = currentCustomer();
   /* R22 (W5): a pending vendor may open the wizard to set his business
@@ -12294,13 +12386,15 @@ function startOnboarding(){
      → the old gate toast stays. */
   if(!cu || (!cu.sellerGrant && !myPendingVendor())){ toast('إعداد النشاط يفتح بعد موافقة مالك المنصة على طلبك.', true); return; }
   var exBiz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor();
-  OB = {step:1, d:{name: exBiz ? exBiz.name : '', cat:(cu.sellerCat || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || cu.phone || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending')};
+  OB = obBuildDraft(exBiz, cu);
   delete IMG_TMP['ob-biz']; delete IMG_TMP['obp'];
   /* R21-Z2-fix: مسودات W6 للورقة لا تُمسح أبدًا — فكانت تُعيد ملء ورقة جديدة
      بقيم الجلسة السابقة (محفظة قديمة تظهر في ورقة جديدة). تُصفَّى عند الفتح. */
   try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
   view = {page:'onboarding', cat:null, biz:null, q:''};
   render(); window.scrollTo(0,0);
+  /* R24 (Y2): merge anything the boot re-sync had not landed yet. */
+  try{ if(exBiz) obMergeSaved(exBiz); }catch(e){}
 }
 function obStepsBar(){
   var steps = ['بيانات النشاط','منتجاتك','طرق الدفع الخاصة بك'];
@@ -12336,7 +12430,7 @@ function obSnapshotSheet(){
 function renderOnboarding(){
   var cu = currentCustomer();
   if(!cu || (!cu.sellerGrant && !myPendingVendor())) return '<div class="empty">إعداد النشاط التجاري يفتح بعد موافقة مالك المنصة على طلب انضمامك من صفحة «حسابي — الانضمام للمنصة».</div>';
-  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor(); OB = {step:1, d:{name: exBiz2 ? exBiz2.name : '', cat:(cu.sellerCat || (exBiz2 ? exBiz2.cat : '') || 'food'), phone:(exBiz2 && exBiz2.phone) || cu.phone || '', area: exBiz2 ? (exBiz2.area || '') : '', hours:(exBiz2 && exBiz2.hours && exBiz2.hours!=='—') ? exBiz2.hours : '9 صباحًا — 10 مساءً', desc: exBiz2 ? (exBiz2.desc || '') : '', img: exBiz2 ? (exBiz2.img || '') : '', bank:'', wType:'vodafone', wallet:'', insta:''}, products:[], draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz2 && exBiz2.status === 'pending')}; }
+  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor(); OB = obBuildDraft(exBiz2, cu); }
   obSnapshotSheet();
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="mineTab=\'join\';goMine()">الانضمام للمنصة</button> ‹ <span>إعداد النشاط التجاري</span></nav>'
     + '<div class="panel-head"><h1>إعداد نشاطك التجاري</h1><span class="demo-badge">'+((OB && OB._pending) ? 'قيد مراجعة المالك' : 'بعد اعتماد المالك')+'</span></div>'
@@ -12407,7 +12501,16 @@ function obAddProduct(){
   render();
   toast('أُضيف المنتج إلى قائمة نشاطك — أضف آخر أو تابع للخطوة التالية.');
 }
-function obRemoveProduct(i){ OB.products.splice(i, 1); render(); }
+function obRemoveProduct(i){
+  /* R24 (Y2): a prefilled (already saved) product removed here must be
+     deleted server-side at finish — otherwise the wizard shows it gone
+     while «إدارة نشاطي» still lists it. Record its id; finish deletes. */
+  try{
+    var p = OB.products[i];
+    if(p && p._savedId){ OB._removedSaved = OB._removedSaved || []; if(OB._removedSaved.indexOf(p._savedId) < 0) OB._removedSaved.push(p._savedId); }
+  }catch(e){}
+  OB.products.splice(i, 1); render();
+}
 function finishOnboarding(){
   var cu = currentCustomer(); if(!cu || !OB) return;
   if(cu.sellerCat) OB.d.cat = cu.sellerCat; /* صلاحية النشر مقصورة على القسم الذي حدّده المالك عند المنح */
@@ -15685,6 +15788,10 @@ finishOnboarding = function(){
   if(wallet) wallets[wType] = wallet;
   var pd = {bankAccount: bank, wallets: wallets, instapay: insta};
   var prods = OB.products.slice();
+  /* R24 (Y2): names of prefilled products the vendor removed in the
+     wizard whose server delete failed at finish — warned about in the
+     success toast instead of failing the whole save. */
+  var __obDelFailed = [];
   var bizName = OB.d.name;
   var catUuid = (S.catUuid && S.catUuid[OB.d.cat]) || '';
   function addProdsTo(bizId){
@@ -15762,6 +15869,17 @@ finishOnboarding = function(){
         else { return apiGet('/vendors/' + biz.id).then(function(v){ if(v && v.id) upsertBizFromServer(v); }); }
       }).then(function(){
         biz = bizOf(biz.id) || biz;
+        /* R24 (Y2): the wizard shows ONE wallet slot — merge, don't wipe.
+           Start from the vendor's SAVED wallets and overlay only the slot
+           the wizard edits; the other slots survive untouched. Bank /
+           InstaPay are single fields, so the wizard value (prefilled from
+           the saved value) already carries the whole truth for them. */
+        try{
+          var _prevPd = (biz && biz.paymentDetails) || {};
+          var _prevW = (_prevPd.wallets) || {};
+          pd.wallets = {vodafone: _prevW.vodafone || '', etisalat: _prevW.etisalat || '', orange: _prevW.orange || ''};
+          pd.wallets[wType] = wallet || '';
+        }catch(e){}
         return apiPatch('/vendors/' + biz.id + '/payment-details', {paymentDetails: pd});
       }).then(function(){
         biz = bizOf(biz.id) || biz;
@@ -15773,7 +15891,24 @@ finishOnboarding = function(){
            products to the pending vendor like any other: they are saved
            now and become publicly visible only after approval
            (listProducts filters approved vendors). */
-        return addProdsTo(biz.id);
+        return addProdsTo(biz.id).then(function(){
+          /* R24 (Y2): products the vendor removed from the PREFILLED list
+             in the wizard must actually go — otherwise the wizard shows
+             them gone while «إدارة نشاطي» still lists them. Best-effort:
+             a failed delete is warned about, never fails the save. */
+          var removed = (OB && OB._removedSaved) ? OB._removedSaved.slice() : [];
+          var chain = Promise.resolve();
+          removed.forEach(function(pid){
+            chain = chain.then(function(){
+              return apiDelete('/products/' + pid).then(function(){
+                try{ S.products = S.products.filter(function(p){ return p.id !== pid; }); }catch(e){}
+              }).catch(function(){
+                try{ var _rp = prodOf(pid); __obDelFailed.push(_rp ? _rp.name : pid); }catch(e){ __obDelFailed.push(pid); }
+              });
+            });
+          });
+          return chain;
+        });
       }).then(function(){
         __obFinishDone();
         if(biz.status === 'pending') addLog('حدّث «' + cu.name + '» بيانات نشاطه «' + biz.name + '» قبل الاعتماد — سجّل طرق دفعه المباشرة وأضاف ' + prods.length + ' منتجًا (تظهر بعد الاعتماد).');
@@ -15782,10 +15917,12 @@ finishOnboarding = function(){
         OB = null;
         if(biz.status === 'pending'){
           toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك وطرق الدفع — يبقى قيد المراجعة حتى يعتمده مالك المنصة، وستظهر منتجاتك بعد الاعتماد.');
+          if(__obDelFailed.length) toast('تنبيه: تعذّر حذف منتج أزلتَه من الورقة: ' + __obDelFailed.join('، ') + ' — ما زال موجودًا في «إدارة نشاطي» ويمكنك حذفه من هناك.', true);
           mineTab = 'join'; goMine();
           return;
         }
         toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك — نشاطك ظاهر في قسمه، ومنتجاتك في صفحة نشاطك والبحث.');
+        if(__obDelFailed.length) toast('تنبيه: تعذّر حذف منتج أزلتَه من الورقة: ' + __obDelFailed.join('، ') + ' — ما زال موجودًا في «إدارة نشاطي» ويمكنك حذفه من هناك.', true);
         w15OpenPanel('vendor');
       }).catch(function(err){ __obFinishDone(); toast(srvErrMsg(err, 'تعذّر حفظ بيانات النشاط — حاول مرة أخرى.'), true); });
     } else {
@@ -25854,7 +25991,26 @@ if(__w11orig_subPattern){
   w6SubPattern = function(it){
     try{
       var p = it && (it.pattern || it.subscriptionPattern);
-      var lbl = w11PatternLabel(p);
+      /* R24 (Y4): the pattern badge MUST see the same terms the card
+         shows. w11PatternLabel('none') without hasTerms always returns
+         «لا يوجد اشتراك» — so every never-paid subscriber card (start
+         date + monthly amount + months owed, all from the same server
+         row) carried a badge contradicting its own data. A subscriber
+         row carries its terms in startsAt / planName / amountMonthly /
+         totalPaid / owedMonths / subscriptionId / subscriptionRowStatus
+         (see backend buildSubscriptionSummary): a row with ANY of those
+         has a subscription that was simply never paid («لم يدفع بعد»);
+         «لا يوجد اشتراك» is only for a row with none of them (no
+         subscription row at all: startsAt null, amount null, owed 0). */
+      var hasTerms = !!(it && (it.startsAt || it.startedAt || it.startDate || it.subscriptionStartsAt
+        || it.planName || it.subscriptionPlanName || it.subscriptionId
+        || (it.amountMonthly !== undefined && it.amountMonthly !== null)
+        || (it.monthlyAmount !== undefined && it.monthlyAmount !== null)
+        || (it.amount !== undefined && it.amount !== null)
+        || it.totalPaid || it.totalPaidLifetime || it.totalPaidAllTime || it.paidTotal
+        || it.arrearsMonths || it.owedMonths || it.dueMonths
+        || it.subscriptionRowStatus));
+      var lbl = w11PatternLabel(p, hasTerms);
       if(lbl) return lbl;
     }catch(e){}
     return __w11orig_subPattern(it);
