@@ -2930,11 +2930,13 @@ function cancelBooking(id){
   var bk = null; S.bookings.forEach(function(x){ if(x.id===id) bk=x; });
   if(!bk) return;
   var rf = refundFor(bk.date, bk.start);
-  bk.status = 'cancelled'; bk.refund = Math.round(bk.total * rf.pct / 100);
+  /* R26 (W1): لا استرداد أصلًا لملغى غير مدفوع — المبلغ وفق السياسة
+     يُحسب فقط إن كان مدفوعًا؛ وإلا صفر، والتوست يقول ذلك صراحة. */
+  bk.status = 'cancelled'; bk.refund = bk.paid ? Math.round(bk.total * rf.pct / 100) : 0;
   pushHistory(bk, 'cancelled', 'ألغى المستخدم الحجز — الاسترداد وفق السياسة: '+egp(bk.refund));
   addLog('أُلغي حجز الملعب '+bk.no+' — استرداد '+egp(bk.refund)+' وفق السياسة.');
   saveState(); closeModal(); render();
-  toast('تم إلغاء الحجز '+bk.no+' — لطلب الاسترداد ('+egp(bk.refund||0)+') اضغط «طلب استرداد» بجواره وسيُراجع في لوحة الإدارة.');
+  toast(bk.paid ? ('تم إلغاء الحجز '+bk.no+' — لطلب الاسترداد ('+egp(bk.refund||0)+') اضغط «طلب استرداد» بجواره وسيُراجع في لوحة الإدارة.') : ('تم إلغاء الحجز '+bk.no+' — لم يُدفع أي مبلغ بعد، فلا يوجد ما يُسترد.'));
 }
 
 /* ================= Phase 3: restaurant table booking ================= */
@@ -3020,11 +3022,12 @@ function cancelTable(id){
   var tb = null; S.tableBookings.forEach(function(x){ if(x.id===id) tb=x; });
   if(!tb) return;
   var rf = refundFor(tb.date, tb.time);
-  tb.status = 'cancelled'; tb.refund = rf.pct===100 ? tb.deposit : 0;
+  /* R26 (W1): العربون يُسترد فقط إن كان مدفوعًا أصلًا. */
+  tb.status = 'cancelled'; tb.refund = (tb.paid && rf.pct===100) ? tb.deposit : 0;
   pushHistory(tb, 'cancelled', 'ألغى المستخدم الحجز — استرداد العربون: '+egp(tb.refund));
   addLog('أُلغي حجز الطاولة '+tb.no+' — استرداد العربون: '+egp(tb.refund)+'.');
   saveState(); closeModal(); render();
-  toast('تم إلغاء حجز الطاولة '+tb.no+' — لطلب استرداد العربون ('+egp(tb.refund||0)+') اضغط «طلب استرداد» بجواره وسيُراجع في لوحة الإدارة.');
+  toast(tb.paid ? ('تم إلغاء حجز الطاولة '+tb.no+' — لطلب استرداد العربون ('+egp(tb.refund||0)+') اضغط «طلب استرداد» بجواره وسيُراجع في لوحة الإدارة.') : ('تم إلغاء حجز الطاولة '+tb.no+' — لم يُدفع أي عربون بعد، فلا يوجد ما يُسترد.'));
 }
 
 /* ================= Phase 3: price comparison ================= */
@@ -7569,11 +7572,12 @@ function cancelSvc(id){
   var sv = null; S.svcBookings.forEach(function(x){ if(x.id===id) sv=x; });
   if(!sv) return;
   var rf = refundFor(sv.date, sv.time);
-  sv.status = 'cancelled'; sv.refund = Math.round(sv.price * rf.pct / 100);
+  /* R26 (W1): لا استرداد أصلًا لملغى غير مدفوع. */
+  sv.status = 'cancelled'; sv.refund = sv.paid ? Math.round(sv.price * rf.pct / 100) : 0;
   pushHistory(sv, 'cancelled', 'ألغى المستخدم الحجز — الاسترداد وفق السياسة: '+egp(sv.refund));
   addLog('أُلغي حجز الخدمة '+sv.no+' — استرداد '+egp(sv.refund)+'.');
   saveState(); closeModal(); render();
-  toast('تم إلغاء الحجز '+sv.no+' — اطلب الاسترداد ('+egp(sv.refund||0)+') من جواره إن كان مدفوعًا.');
+  toast(sv.paid ? ('تم إلغاء الحجز '+sv.no+' — اطلب الاسترداد ('+egp(sv.refund||0)+') من جواره إن كان مدفوعًا.') : ('تم إلغاء الحجز '+sv.no+' — لم يُدفع أي مبلغ بعد، فلا يوجد ما يُسترد.'));
 }
 function payMedNow(id){
   var a = null; S.medAppts.forEach(function(x){ if(x.id===id) a=x; });
@@ -11509,6 +11513,16 @@ function statsAgg(){
   }catch(e){}
   return w19Agg;
 }
+/* R26 (W4): إجمالي جدول «حجوزات كل قسم» هو مجموع صفوفه الظاهرة نفسها
+   (ملاعب + طاولات + خدمات + أطباء) — لا قيمة «الحجوزات» العامة، فتلك
+   قد تضمّ حجوزات بلا قسم (قاعة/درس) في تقرير الخادم فتختلف عن مجموع
+   الصفوف. «…» إن لم تُحمَّل الأقسام بعد. */
+function w26SecSum4(s){
+  if(!s) return '…';
+  var vs = [s.fields, s.tables, s.svc, s.med];
+  for(var i = 0; i < vs.length; i++){ if(typeof vs[i] !== 'number') return '…'; }
+  return vs[0] + vs[1] + vs[2] + vs[3];
+}
 function adminStats(){
   var a = statsAgg();
   if(!W4.reportsLoaded && !W4._reportsSyncing){ W4._reportsSyncing = true; try{ w4SyncReports().then(function(){ W4._reportsSyncing = false; try{ render(); }catch(e){} }); }catch(e){ W4._reportsSyncing = false; } }
@@ -11533,8 +11547,7 @@ function adminStats(){
     + '<tr><td><b>طاولات مطاعم</b></td><td>'+fmt(a.today.sections.tables)+'</td><td>'+fmt(a.week.sections.tables)+'</td><td>'+fmt(a.month.sections.tables)+'</td></tr>'
     + '<tr><td><b>خدمات منزلية وعامة</b></td><td>'+fmt(a.today.sections.svc)+'</td><td>'+fmt(a.week.sections.svc)+'</td><td>'+fmt(a.month.sections.svc)+'</td></tr>'
     + '<tr><td><b>أطباء</b></td><td>'+fmt(a.today.sections.med)+'</td><td>'+fmt(a.week.sections.med)+'</td><td>'+fmt(a.month.sections.med)+'</td></tr>'
-    + '<tr><td><b>صيدلية (طلبات أدوية وروشتات)</b></td><td>'+fmt(a.today.sections.rx)+'</td><td>'+fmt(a.week.sections.rx)+'</td><td>'+fmt(a.month.sections.rx)+'</td></tr>'
-    + '<tr><td><b>الإجمالي (مجموع الأقسام)</b></td><td><b>'+fmt(a.today.bookings)+'</b></td><td><b>'+fmt(a.week.bookings)+'</b></td><td><b>'+fmt(a.month.bookings)+'</b></td></tr>'
+    + '<tr><td><b>الإجمالي (مجموع الأقسام)</b></td><td><b>'+fmt(w26SecSum4(a.today.sections))+'</b></td><td><b>'+fmt(w26SecSum4(a.week.sections))+'</b></td><td><b>'+fmt(w26SecSum4(a.month.sections))+'</b></td></tr>'
     + '</tbody></table></div>'
     + '<div class="sec-head"><h2>الإيرادات والمستحقات حسب النشاط</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>النشاط</th><th>إيراداته (ج.م)</th><th>طلباته</th><th>مستحقاته الصافية (ج.م)</th></tr></thead><tbody>'
     + S.businesses.map(function(b){
@@ -11638,7 +11651,7 @@ function setSvcStatus(id, st){
       apiPost('/bookings/'+sv.serverId+'/cancel', {reason:'ألغى صاحب النشاط حجز الخدمة'}).then(function(res){
         var mirror = (typeof w3MirrorBooking==='function') ? w3MirrorBooking(res) : null;
         if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
-        if(res && res.refund) toast('أُلغي حجز الخدمة '+sv.no+' — أُنشئ طلب استرداد '+(res.refund.requestNumber||'')+' بمبلغ '+egp(res.refund.amount||0)+' — بانتظار اعتماد الإدارة.');
+        if(res && res.refund) toast(w3CancelRefundMsg(res, 'أُلغي حجز الخدمة '+sv.no, false));
         w8ReloadWalletRefunds();
       }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء حجز الخدمة.', true); });
     } else if(sv.paid && !sv.serverId){
@@ -12376,8 +12389,91 @@ function obSavedForBiz(exBiz){
 }
 function obBuildDraft(exBiz, cu){
   var saved = obSavedForBiz(exBiz);
-  return {step:1, d:{name: exBiz ? exBiz.name : '', cat:((cu && cu.sellerCat) || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
+  var ob = {step:1, d:{name: exBiz ? exBiz.name : '', cat:((cu && cu.sellerCat) || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
+  /* R26 (W5): مسودة غير محفوظة من جلسة سابقة تملأ فراغات هذه الورقة. */
+  return obApplyDraft(ob);
 }
+/* R26 (W5): مسودة ورقة الإعداد — يُحفظ العمل غير المحفوظ داخل الورقة
+   (خطوة 1: بيانات النشاط والعنوان؛ خطوة 2: المنتجات المضافة حديثًا +
+   نموذج المنتج الجاري كتابته؛ خطوة 3: طرق الدفع) في localStorage عند
+   كل إعادة رسم (ومنها كل تغيير خطوة) وعند مغادرة الصفحة، وتُستعاد عند
+   فتح الورقة من جديد. المفتاح لكل حساب على حدة (customerId) ولا يبدأ
+   بـ 'diarbNegm' فينجو من تنظيف الإقلاع W5. والبيانات المحفوظة على
+   الخادم تفوز دائمًا — المسودة تملأ الفراغات فقط (حقل فارغ، منتج بلا
+   _savedId، محذوفات مسجلة). تُمسح المسودة عند الإنهاء الناجح فقط؛ فشل
+   الحفظ يُبقيها لإعادة المحاولة. لا تُحفظ هنا أسرار دفع ولا بطاقات —
+   الحقول هي نفسها التي تحفظها خطوة الدفع أصلًا (حساب بنكي / محفظة /
+   InstaPay)، وصور data: تُستثنى من الحفظ (قد تتجاوز حصة localStorage)
+   فيُعاد رفعها بعد إعادة التحميل. */
+var OB_DRAFT_KEY = 'diarb-wizard-draft-';
+function obDraftKey(){
+  try{
+    var cid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
+    return cid ? (OB_DRAFT_KEY + cid) : '';
+  }catch(e){ return ''; }
+}
+function obStripImg(v){ return (typeof v === 'string' && v.indexOf('data:') === 0) ? '' : (v || ''); }
+function obSaveDraft(){
+  if(!OB) return;
+  var key = obDraftKey(); if(!key) return;
+  try{
+    var d = OB.d || {};
+    var prods = [];
+    (OB.products || []).forEach(function(p){
+      /* منتج محفوظ أصلًا (_savedId) يعود من الخادم عند الفتح — لا حاجة
+         لحفظه في المسودة؛ المسودة للجديد غير المحفوظ فقط. */
+      if(!p || !p.name || p._savedId) return;
+      prods.push({name: p.name, price: p.price, stock: p.stock, desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: obStripImg(p.img)});
+    });
+    var dp = OB.draftProd || {};
+    var snap = {step: OB.step, d: {name: d.name || '', cat: d.cat || '', phone: d.phone || '', area: d.area || '', hours: d.hours || '', desc: d.desc || '', img: obStripImg(d.img), bank: d.bank || '', wType: d.wType || 'vodafone', wallet: d.wallet || '', insta: d.insta || ''}, products: prods, draftProd: {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''}, _pending: !!OB._pending, _removedSaved: (OB._removedSaved || []).slice()};
+    localStorage.setItem(key, JSON.stringify(snap));
+  }catch(e){}
+}
+function obLoadDraft(){
+  var key = obDraftKey(); if(!key) return null;
+  try{
+    var raw = localStorage.getItem(key); if(!raw) return null;
+    var dd = JSON.parse(raw);
+    if(!dd || typeof dd !== 'object' || !dd.d || typeof dd.d !== 'object') return null;
+    return dd;
+  }catch(e){ return null; }
+}
+function obClearDraft(){
+  var key = obDraftKey(); if(!key) return;
+  try{ localStorage.removeItem(key); }catch(e){}
+}
+function obApplyDraft(ob){
+  var draft = obLoadDraft(); if(!draft) return ob;
+  try{
+    /* مسودة نشاط آخر (قسم مختلف) لا تُطبَّق على هذه الورقة. */
+    if(draft.d.cat && ob.d.cat && draft.d.cat !== ob.d.cat) return ob;
+    /* خطوة 1: المسودة تملأ الحقول الفارغة فقط — المحفوظ يفوز. */
+    ['name', 'phone', 'area', 'hours', 'desc', 'img'].forEach(function(k){ if(!ob.d[k] && draft.d[k]) ob.d[k] = draft.d[k]; });
+    /* خطوة 2: منتجات المسودة جديدة كلها (بلا _savedId) فتُلحق كما هي؛
+       ونموذج المنتج الجاري كتابته يعود إن كان فيه شيء. */
+    (draft.products || []).forEach(function(p){ if(p && p.name) ob.products.push({name: p.name, price: p.price, stock: (p.stock == null ? 0 : p.stock), desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: p.img || ''}); });
+    var dp = draft.draftProd || {};
+    if(dp.name || dp.price || dp.desc || dp.sizes) ob.draftProd = {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''};
+    /* خطوة 3: طرق الدفع تملأ الفراغات فقط — كخطوة 1 (المحفظة مع نوعها). */
+    if(draft.d.wallet && !ob.d.wallet){ ob.d.wallet = draft.d.wallet; ob.d.wType = draft.d.wType || ob.d.wType; }
+    ['bank', 'insta'].forEach(function(k){ if(!ob.d[k] && draft.d[k]) ob.d[k] = draft.d[k]; });
+    /* المحذوفات المحفوظة تبقى مسجلة لتُحذف عند الإنهاء. */
+    if(Array.isArray(draft._removedSaved) && draft._removedSaved.length) ob._removedSaved = draft._removedSaved.slice();
+    /* العودة إلى الخطوة التي كان فيها المستخدم. */
+    if(draft.step >= 1 && draft.step <= 3) ob.step = draft.step;
+  }catch(e){}
+  return ob;
+}
+/* R26 (W5): إعادة تحميل منتصف الورقة — قبل مغادرة الصفحة تُقرأ القيم
+   الحية من الـ DOM إلى OB (نفس لقطة obSnapshotSheet) وتُحفظ المسودة،
+   فلا يضيع ما كُتب دون أي نقرة «التالي». تُسجَّل مرة واحدة فقط. */
+try{
+  if(!window.__obDraftUnloadHooked){
+    window.__obDraftUnloadHooked = true;
+    window.addEventListener('beforeunload', function(){ try{ if(OB && typeof view !== 'undefined' && view && view.page === 'onboarding'){ obSnapshotSheet(); obSaveDraft(); } }catch(e){} });
+  }
+}catch(e){}
 /* R24 (Y2): belt-and-braces for the reload race — the boot re-sync
    (refreshServerJoinRequests → refreshMyVendorProducts) is fire-and-
    forget, so a vendor opening the wizard <1 s after reload could still
@@ -12471,6 +12567,10 @@ function obSnapshotSheet(){
   if(document.getElementById('ob-name')) obReadStep1();
   if(document.getElementById('obp-name')) obReadDraftProd();
   if(document.getElementById('ob-wallet')) obReadStep3();
+  /* R26 (W5): كل إعادة رسم تحفظ المسودة — ومنها كل تغيير خطوة
+     (التالي/السابق) وإضافة منتج أو حذفه، فإعادة التحميل بعدها تعيد
+     العمل غير المحفوظ. */
+  try{ obSaveDraft(); }catch(e){}
 }
 function renderOnboarding(){
   var cu = currentCustomer();
@@ -12577,7 +12677,7 @@ function finishOnboarding(){
   cu.onboardedBiz = id;
   S.vendorBiz = id;
   addLog('أكمل «'+cu.name+'» إعداد نشاطه التجاري «'+biz.name+'» ('+(cat.name || '')+') بعد منح المالك — أضاف '+OB.products.length+' منتجًا وسجّل طرق دفعه المباشرة.');
-  OB = null;
+  obClearDraft(); OB = null;
   saveState();
   toast('تم إنشاء نشاطك «'+biz.name+'» — يظهر الآن في المنصة، وهذه لوحة إدارته.');
   w15OpenPanel('vendor');
@@ -14053,7 +14153,7 @@ function finishOnboarding(){
   S.vendorBiz = id;
   addLog(preBiz ? 'أكمل «'+cu.name+'» بيانات نشاطه «'+biz.name+'» ('+(cat.name || '')+') الذي أُنشئ عند اعتماد طلبه — بالاشتراك المعتمد من المالك '+egp(amt)+'/شهر وعمولة '+cm+'%؛ النشاط ظاهر في قسمه، ومنتجاته الجديدة قيد مراجعة الإدارة قبل الظهور.' : 'أكمل «'+cu.name+'» إعداد نشاطه «'+biz.name+'» ('+(cat.name || '')+') بالاشتراك المعتمد من المالك '+egp(amt)+'/شهر وعمولة '+cm+'% — النشاط ومنتجاته قيد مراجعة الإدارة قبل الظهور للمستخدمين.');
   ownerInbox(preBiz ? '«'+cu.name+'» أكمل بيانات نشاطه «'+biz.name+'» ورفع '+OB.products.length+' منتج — المنتجات بانتظار مراجعتك واعتمادك قبل ما تظهر للناس (النشاط نفسه معتمد وظاهر من اعتمادك لطلب انضمامه).' : '«'+cu.name+'» أكمل إعداد نشاطه «'+biz.name+'» ورفع '+OB.products.length+' منتج — النشاط والمنتجات بانتظار مراجعتك واعتمادك قبل ما تظهر للناس.', 'prodreview', 'مراجعة النشاط والمنتجات واعتمادها');
-  OB = null;
+  obClearDraft(); OB = null;
   saveState();
   toast(preBiz ? 'تم حفظ بيانات نشاطك «'+biz.name+'» — نشاطك ظاهر في قسمه، ومنتجاتك الجديدة قيد مراجعة إدارة المنصة وستظهر في صفحة نشاطك وقسمك والبحث فور اعتمادها. اشتراكك المعتمد: '+egp(amt)+'/شهر — عمولة الشراء: '+cm+'%.' : 'تم إنشاء نشاطك «'+biz.name+'» — هو ومنتجاتك دلوقتي قيد مراجعة إدارة المنصة، وهيظهروا للمستخدمين فور الاعتماد. اشتراكك المعتمد: '+egp(amt)+'/شهر — عمولة الشراء: '+cm+'%.');
   w15OpenPanel('vendor');
@@ -15959,7 +16059,7 @@ finishOnboarding = function(){
         if(biz.status === 'pending') addLog('حدّث «' + cu.name + '» بيانات نشاطه «' + biz.name + '» قبل الاعتماد — سجّل طرق دفعه المباشرة وأضاف ' + prods.length + ' منتجًا (تظهر بعد الاعتماد).');
         else addLog('أكمل «' + cu.name + '» بيانات نشاطه «' + biz.name + '» على المنصة — سجّل طرق دفعه المباشرة وأضاف ' + prods.length + ' منتجًا.');
         try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
-        OB = null;
+        obClearDraft(); OB = null;
         if(biz.status === 'pending'){
           toast('تم حفظ بيانات نشاطك «' + biz.name + '» ومنتجاتك وطرق الدفع — يبقى قيد المراجعة حتى يعتمده مالك المنصة، وستظهر منتجاتك بعد الاعتماد.');
           if(__obDelFailed.length) toast('تنبيه: تعذّر حذف منتج أزلتَه من الورقة: ' + __obDelFailed.join('، ') + ' — ما زال موجودًا في «إدارة نشاطي» ويمكنك حذفه من هناك.', true);
@@ -15985,7 +16085,7 @@ finishOnboarding = function(){
         addLog('أرسل «' + cu.name + '» نشاطه «' + bizName + '» إلى المنصة — بانتظار اعتماد مالك المنصة قبل الظهور.');
         ownerInbox('«' + cu.name + '» أكمل إعداد نشاطه «' + bizName + '» — الطلب بانتظار اعتمادك وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الطلب واعتماد الاشتراك والعمولة');
         try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
-        OB = null;
+        obClearDraft(); OB = null;
         refreshServerJoinRequests(false);
         if(prodErr){ toast(srvErrMsg(prodErr, 'تعذّرت إضافة منتجات نشاطك — يمكنك إضافتها لاحقًا من «إدارة نشاطي» بعد الاعتماد.'), true); }
         toast('تم إرسال نشاطك «' + bizName + '» — حالته الآن «قيد الانتظار» حتى يعتمده مالك المنصة، وسيظهر في «طلباتي» بحالته.');
@@ -17369,6 +17469,35 @@ function w3AskCancelOrder(localId){
     + '<div class="field"><label for="w3-cancel-reason">سبب الإلغاء (اختياري)</label><input id="w3-cancel-reason" placeholder="مثال: غيّرت رأيي" /></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="w3CancelOrder(\''+localId+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
+/* R26 (W1): نصّ توست الإلغاء الصادق — الخادم يردّ دائمًا بكتلة refund
+   حتى للملغى غير المدفوع (amount 0 وrule/status 'not_paid' وrequest
+   null)، فشرط «res.refund موجود» وحده كان يعلن إنشاء طلب استرداد لم
+   يُنشأ. يُعلن الإنشاء فقط عند وجود طلب حيّ فعلًا (رقم طلب + حالة غير
+   مرفوضة)؛ أما نتيجة «غير مدفوع» (بلا طلب، أو طلب مرفوض بمبلغ صفر كما
+   سيردّ خادم R26) فيُقال بصراحة: أُلغي العنصر ولم يُدفع أي مبلغ بعد فلا
+   يوجد ما يُسترد — مع ذكر رقم الطلب المرفوض إن وُجد فعلًا. وطلب مرفوض
+   لمدفوع (سياسة بلا استرداد: مبلغ صفر) يُذكر مرفوضًا لا «بانتظار
+   الاعتماد». حالة الدفع تبقى حرفيًا كما كانت: نفس الصيغة ونفس رقم
+   الطلب والمبلغ والقاعدة. */
+function w3CancelRefundMsg(res, cancelledText, withRule){
+  var rf = (res && res.refund) || null;
+  if(!rf) return cancelledText;
+  var req = rf.request || null;
+  var reqNo = (req && req.requestNumber) || rf.requestNumber || '';
+  var reqStatus = (req && req.status) || rf.status || '';
+  /* طلب حيّ بانتظار الاعتماد — الصيغة القديمة حرفيًا. */
+  if(reqNo && reqStatus !== 'rejected' && reqStatus !== 'not_paid' && rf.rule !== 'not_paid'){
+    return cancelledText + ' — أُنشئ طلب استرداد ' + reqNo + ' بمبلغ ' + egp(rf.amount || 0) + (withRule ? ' (' + (rf.ruleLabelAr || '') + ')' : '') + ' — بانتظار اعتماد الإدارة.';
+  }
+  /* غير مدفوع: بلا طلب، أو طلب مرفوض بمبلغ صفر. */
+  if(rf.rule === 'not_paid' || reqStatus === 'not_paid'){
+    return cancelledText + ' — لم يُدفع أي مبلغ بعد، فلا يوجد ما يُسترد.' + (reqNo ? ' (سُجِّل طلب الاسترداد ' + reqNo + ' مرفوضًا بمبلغ صفر.)' : '');
+  }
+  if(reqStatus === 'rejected' && reqNo){
+    return cancelledText + ' — طلب الاسترداد ' + reqNo + ' مرفوض، فلا مبلغ مستردًا.';
+  }
+  return cancelledText;
+}
 function w3CancelOrder(localId){
   var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
   if(!o || !o.serverId){ closeModal(); return; }
@@ -17386,7 +17515,7 @@ function w3CancelOrder(localId){
     closeModal();
     if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
     else w3RefreshAll().then(function(){ render(); });
-    if(res && res.refund) toast('تم إلغاء الطلب '+esc(o.no||'')+' — أُنشئ طلب استرداد '+(res.refund.requestNumber||'')+' بمبلغ '+egp(res.refund.amount||0)+' ('+(res.refund.ruleLabelAr||'')+') — بانتظار اعتماد الإدارة.');
+    if(res && res.refund) toast(w3CancelRefundMsg(res, 'تم إلغاء الطلب '+esc(o.no||''), true));
     else toast('تم إلغاء الطلب '+esc(o.no||''));
     w8ReloadWalletRefunds();
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الطلب.', true); });
@@ -17470,8 +17599,7 @@ setOrderStatus = function(oid, st){
         /* R15: طلب الاسترداد الذي أنشأه الخادم مع الرفض — يُثبَّت على المرآة ويُعلن رقمه. */
         if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
         w8Invalidate('mine');
-        if(res && res.refund) toast('تم رفض الطلب — أُنشئ طلب استرداد '+(res.refund.requestNumber||'')+' بمبلغ '+egp(res.refund.amount||0)+' — بانتظار اعتماد الإدارة.');
-        else toast('تم رفض الطلب.');
+        toast(w3CancelRefundMsg(res, 'تم رفض الطلب', false));
         w8ReloadWalletRefunds();
       }).catch(function(e){ toast((e&&e.message)||'تعذّر رفض الطلب.', true); });
       return;
@@ -17780,8 +17908,7 @@ cancelBooking = function(id){
       /* R15: الخادم أنشأ طلب الاسترداد مع الإلغاء — يُثبَّت على المرآة ويُعلن رقمه. */
       if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
       closeModal(); w3RefreshAll().then(function(){ render(); });
-      if(res && res.refund) toast('تم إلغاء الحجز '+esc(bk.no||'')+' — أُنشئ طلب استرداد '+(res.refund.requestNumber||'')+' بمبلغ '+egp(res.refund.amount||0)+' ('+(res.refund.ruleLabelAr||'')+') — بانتظار اعتماد الإدارة.');
-      else toast('تم إلغاء الحجز '+esc(bk.no||''));
+      toast(w3CancelRefundMsg(res, 'تم إلغاء الحجز '+esc(bk.no||''), true));
       w8ReloadWalletRefunds();
     }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الحجز.', true); });
     return;
@@ -17800,8 +17927,7 @@ if(__w3orig_cancelTable){
         /* R15: الخادم أنشأ طلب الاسترداد مع الإلغاء — يُثبَّت على المرآة ويُعلن رقمه. */
         if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
         closeModal(); w3RefreshAll().then(function(){ render(); });
-        if(res && res.refund) toast('تم إلغاء حجز الطاولة '+esc(tb.no||'')+' — أُنشئ طلب استرداد '+(res.refund.requestNumber||'')+' بمبلغ '+egp(res.refund.amount||0)+' ('+(res.refund.ruleLabelAr||'')+') — بانتظار اعتماد الإدارة.');
-        else toast('تم إلغاء حجز الطاولة '+esc(tb.no||''));
+        toast(w3CancelRefundMsg(res, 'تم إلغاء حجز الطاولة '+esc(tb.no||''), true));
         w8ReloadWalletRefunds();
       }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الحجز.', true); });
       return;
@@ -21838,7 +21964,7 @@ openLogin = function(){
   }catch(_){}
 };
 /* (2) تغيير كلمة المرور: الأصل كان يقبل 4 أحرف في الواجهة بينما الخادم يرفض
-   أقل من 6 (‏@MinLength(6)‏) — نوحّد الحد على 6 حتى لا يفشل الحفظ برسالة
+   أقل من 6 (@MinLength(6)) — نوحّد الحد على 6 حتى لا يفشل الحفظ برسالة
    تحقق مبهمة. باقي السلوك كما هو: POST /auth/change-password لكل الأدوار. */
 var __w4orig_submitChangePass = (typeof submitChangePass === 'function') ? submitChangePass : null;
 submitChangePass = function(){
@@ -24531,7 +24657,10 @@ if(__w7orig_cancelBooking){
         closeModal();
         if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
         else { var done = (typeof w3RefreshAll === 'function') ? w3RefreshAll() : Promise.resolve(); Promise.resolve(done).then(function(){ render(); }); }
-        toast('تم إلغاء الحجز ' + (bk.no || ''));
+        /* R26 (W1): الغلاف كان يخفي نتيجة الاسترداد كلها؛ نصّ الإلغاء
+           الصادق من w3CancelRefundMsg — يُعلن الطلب الحيّ، ولا يدّعي
+           استردادًا لملغى غير مدفوع. */
+        toast(typeof w3CancelRefundMsg === 'function' ? w3CancelRefundMsg(res, 'تم إلغاء الحجز ' + (bk.no || ''), true) : ('تم إلغاء الحجز ' + (bk.no || '')));
       }).catch(function(e){
         w7CancelBusyOff(btn);
         toast((e && e.message) || 'تعذّر إلغاء الحجز.', true);
@@ -24558,7 +24687,8 @@ if(__w7orig_cancelTable){
         closeModal();
         if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
         else { var done = (typeof w3RefreshAll === 'function') ? w3RefreshAll() : Promise.resolve(); Promise.resolve(done).then(function(){ render(); }); }
-        toast('تم إلغاء حجز الطاولة ' + (tb.no || ''));
+        /* R26 (W1): نصّ الإلغاء الصادق — انظر غلاف cancelBooking أعلاه. */
+        toast(typeof w3CancelRefundMsg === 'function' ? w3CancelRefundMsg(res, 'تم إلغاء حجز الطاولة ' + (tb.no || ''), true) : ('تم إلغاء حجز الطاولة ' + (tb.no || '')));
       }).catch(function(e){
         w7CancelBusyOff(btn);
         toast((e && e.message) || 'تعذّر إلغاء الحجز.', true);
@@ -24585,7 +24715,8 @@ if(__w7orig_cancelMed){
         closeModal();
         if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
         else { var done = (typeof w3RefreshAll === 'function') ? w3RefreshAll() : Promise.resolve(); Promise.resolve(done).then(function(){ render(); }); }
-        toast('تم إلغاء الموعد ' + (a.no || ''));
+        /* R26 (W1): نصّ الإلغاء الصادق — انظر غلاف cancelBooking أعلاه. */
+        toast(typeof w3CancelRefundMsg === 'function' ? w3CancelRefundMsg(res, 'تم إلغاء الموعد ' + (a.no || ''), true) : ('تم إلغاء الموعد ' + (a.no || '')));
       }).catch(function(e){
         w7CancelBusyOff(btn);
         toast((e && e.message) || 'تعذّر إلغاء الموعد.', true);
