@@ -542,6 +542,67 @@ s, terms = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"commissionPercent":
 check("owner sets terms: commission 10 + 500 sub", s == 200 and float(terms["vendor"].get("commissionPercent")) == 10 and terms.get("subscription", {}).get("status") == "active", terms)
 s, audit = call("GET", "/admin/audit-log", admin)
 check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") == "vendor.approved" for a in audit) and any(a.get("action") == "vendor.terms_set" for a in audit), len(audit))
+# R22 W5 — E2E snippet for backend/test-e2e.py (P22-2-backend).
+# DO NOT run standalone: it uses the suite's call()/check() helpers and the
+# suite-level `admin`, `customer`, `cats` variables.
+#
+# SPLICE POINT: paste the whole block below right after the
+# "# vendor join request -> admin bell -> approve -> owner sets terms" section
+# (after the `check("audit has vendor approve + terms rows", ...)` line, i.e.
+# before "# Phase 2 backend: approval promotes owner customer -> vendor").
+# It uses FRESH email-registered users (not the shared `customer` token,
+# whose role flips to vendor later in the suite) and a fresh pending vendor,
+# so it is safe to run in any order and re-runnable against the same DB.
+#
+# What it pins (backend fix round 22, W5): a PENDING vendor (still role
+# customer — promotion happens only on approval) may PATCH his OWN vendor
+# profile (area) and payment-details, because the service's ownerId check
+# is the real guard; a different customer may not; and the profile PATCH
+# whitelist still blocks self-approval / term-setting / owner transfer.
+
+# R22 W5 (P22-2-backend): pending vendor may PATCH his own profile
+W5_MAIL = f"w5pending{int(time.time())}@example.com"
+W5_OTHER_MAIL = f"w5other{int(time.time())}@example.com"
+s, w5reg = call("POST", "/auth/register-email", body={"fullName": "بائع معلّق W5", "email": W5_MAIL, "password": "TestPass2026!"})
+check("R22 W5: pending-vendor test user registered", s in (200, 201) and w5reg.get("code"), w5reg)
+s, w5ver = call("POST", "/auth/verify-email", body={"email": W5_MAIL, "code": w5reg["code"]})
+check("R22 W5: pending-vendor test user verified", s in (200, 201) and w5ver.get("token"), w5ver)
+w5_tok = w5ver["token"]
+s, w5oreg = call("POST", "/auth/register-email", body={"fullName": "عميل آخر W5", "email": W5_OTHER_MAIL, "password": "TestPass2026!"})
+check("R22 W5: non-owner test user registered", s in (200, 201) and w5oreg.get("code"), w5oreg)
+s, w5over = call("POST", "/auth/verify-email", body={"email": W5_OTHER_MAIL, "code": w5oreg["code"]})
+check("R22 W5: non-owner test user verified", s in (200, 201) and w5over.get("token"), w5over)
+w5_other_tok = w5over["token"]
+s, w5me = call("GET", "/auth/me", w5_other_tok)
+w5_other_id = w5me.get("id")
+s, w5jv = call("POST", "/vendors", w5_tok, {"nameAr": "نشاط معلّق W5", "categoryId": cats[1]["id"], "city": "ديرب نجم"})
+check("R22 W5: pending vendor request created", s in (200, 201) and w5jv.get("status") == "pending", w5jv)
+w5_vid = w5jv["id"]
+# Pending owner PATCHes his own area -> 200 and persisted
+s, w5p = call("PATCH", f"/vendors/{w5_vid}", w5_tok, {"area": "وسط البلد — شارع النصر"})
+check("R22 W5: pending owner PATCH area -> 200", s == 200, w5p)
+s, w5g = call("GET", f"/vendors/{w5_vid}", w5_tok)
+check("R22 W5: GET shows the new area", s == 200 and w5g.get("area") == "وسط البلد — شارع النصر", w5g.get("area"))
+# A different customer PATCHes the same vendor -> 403 'Not your vendor', area unchanged
+s, w5x = call("PATCH", f"/vendors/{w5_vid}", w5_other_tok, {"area": "منطقة الغير"})
+check("R22 W5: non-owner PATCH -> 403 Not your vendor", s == 403 and "Not your vendor" in str(w5x.get("message", "")), w5x)
+s, w5g2 = call("GET", f"/vendors/{w5_vid}", w5_tok)
+check("R22 W5: area unchanged after non-owner attempt", s == 200 and w5g2.get("area") == "وسط البلد — شارع النصر", w5g2.get("area"))
+# Owner (admin) PATCHes the same pending vendor -> 200
+s, w5a = call("PATCH", f"/vendors/{w5_vid}", admin, {"area": "حي الجامعة — شارع الجمهورية"})
+check("R22 W5: owner PATCH area -> 200", s == 200, w5a)
+s, w5p2 = call("PATCH", f"/vendors/{w5_vid}", w5_tok, {"area": "وسط البلد — شارع النصر"})
+check("R22 W5: pending owner re-PATCHes area -> 200", s == 200, w5p2)
+# Self-approval / term-setting / owner transfer are NOT whitelisted on the profile PATCH
+s, w5s = call("PATCH", f"/vendors/{w5_vid}", w5_tok, {"status": "approved", "commissionPercent": 0, "amountMonthly": 0, "ownerId": w5_other_id})
+s, w5g3 = call("GET", f"/vendors/{w5_vid}", w5_tok)
+check("R22 W5: PATCH {status:'approved'} does NOT approve (still pending)", w5g3.get("status") == "pending", {"patch_status": s, "vendor_status": w5g3.get("status")})
+check("R22 W5: ownerId not transferable via profile PATCH", w5g3.get("ownerId") != w5_other_id, w5g3.get("ownerId"))
+# Pending owner PATCHes payment-details -> 200 and persisted
+s, w5pd = call("PATCH", f"/vendors/{w5_vid}/payment-details", w5_tok, {"paymentDetails": {"wallets": {"vodafone": "01012345678"}}})
+check("R22 W5: pending owner PATCH payment-details -> 200", s in (200, 201), w5pd)
+s, w5pdg = call("GET", f"/vendors/{w5_vid}/payment-details", w5_tok)
+check("R22 W5: payment-details persisted", s == 200 and (w5pdg.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01012345678", w5pdg)
 
 # Phase 2 backend: approval promotes owner customer -> vendor; phone; ownerId filter; product delete
 s, me2 = call("GET", "/auth/me", customer)
@@ -1013,6 +1074,7 @@ check("F6 owner deletes the business owner user", s == 200 and b.get("deleted") 
 s, b = call("GET", f"/vendors/{dbv['id']}")
 check("F6 the deleted user's business is gone with him", s == 404, b)
 
+
 # F7 — booking cancellation latency (server-side): timed, must be fast
 s, f7_bk = call("POST", "/bookings", customer, {
     "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "17:00",
@@ -1081,6 +1143,217 @@ def psql(q):
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
     return r.stdout.strip()
+
+# ================= FIX ROUND 22, W2 — delete-queue backend checks =================
+# STANDALONE SNIPPET — do NOT run on its own. Splice into backend/test-e2e.py
+# (another worker owns that file) IMMEDIATELY AFTER the `def psql(q)` helper
+# (Round 4 section head). It MUST sit after psql: the heavy-seed + audit
+# checks below call psql(), and psql is defined only there — an earlier
+# splice (e.g. after the F6 block) crashes with NameError. It reuses the
+# suite's globals — call(), check(), psql(), admin, customer, vendor,
+# vendor_id, cats, login() — and its own helpers below (all prefixed w2_). Nothing
+# here is defined twice: w2_call_long is new (call() has a 10 s timeout,
+# too short for a heavy first delete), and every test user/email is
+# per-run unique (int(time.time()) suffixes, same pattern as DEL_MAIL).
+#
+# What it pins (backend half of R22-W2; the frontend half is verified by
+# the coordinator in a real browser — see R22-FRONTEND-PATCH-SPEC-W2.md):
+#   W2-1  a refused delete is still a fast plain 409 (no DELETE_IN_PROGRESS
+#         code, no queue/registry entry, user still exists);
+#   W2-2  a second DELETE while one is in flight gets 409 DELETE_IN_PROGRESS
+#         carrying the in-flight user's id + full name (registry backstop);
+#   W2-3  exactly ONE cascade runs — one 200, one audit row, no duplicate;
+#   W2-4  the batched stock restore returns EXACTLY the reserved stock
+#         (and the counts match the old per-order loop);
+#   W2-5  a heavy delete (6,000 own orders + 20k notifications) is fast
+#         post-fix (was 9.4 s / 3,000 orders, 25 s / 6,000 pre-fix).
+# Heavy seed size is tunable: env W2_HEAVY_ORDERS (default 6000), env
+# W2_HEAVY_NOTIFICATIONS (default 20000). Cleanup: every user created
+# here is deleted by the checks themselves; the refused-delete merchant
+# is deleted at the end of W2-1 after his live order is cancelled.
+# ---------------------------------------------------------------------------
+import threading as _w2_threading
+import urllib.request as _w2_urllib_request
+import urllib.error as _w2_urllib_error
+
+def w2_call_long(method, path, token=None, body=None, timeout=60):
+    """Like call() but with a caller-chosen timeout — the heavy first
+    delete runs for seconds, and call()'s 10 s timeout would abort the
+    client mid-cascade (which is exactly the bug this round fixes)."""
+    path = urllib.parse.quote(path, safe="/:?&=%")
+    req = _w2_urllib_request.Request(BASE + path, method=method)
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    data = json.dumps(body).encode() if body is not None else None
+    try:
+        with _w2_urllib_request.urlopen(req, data=data, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except _w2_urllib_error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except Exception:
+            return e.code, {}
+
+def w2_mk_email_user(prefix, full_name):
+    """Register + verify an email user; returns (token, user_id). Same
+    flow as the F6 block (register-email returns the dev verification
+    code in the body)."""
+    email = f"{prefix}{int(time.time())}@example.com"
+    s, reg = call("POST", "/auth/register-email",
+                  body={"fullName": full_name, "email": email, "password": "secret123"})
+    assert s in (200, 201) and reg.get("code"), f"w2 register {email} -> {s} {reg}"
+    s, ver = call("POST", "/auth/verify-email", body={"email": email, "code": reg["code"]})
+    assert s in (200, 201) and ver.get("token"), f"w2 verify {email} -> {s} {ver}"
+    return ver["token"], ver["id"], email
+
+def w2_mk_vendor(token, name):
+    """Create + approve a vendor for the given user token; returns
+    (vendor_id, product_id). Mirrors the W2 diagnosis repro (approve
+    with amountMonthly 500, commissionPercent 10) so orders can be
+    placed on it."""
+    s, v = call("POST", "/vendors", token,
+                {"nameAr": name, "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد",
+                 "phone": "01012345678"})
+    assert s in (200, 201) and v.get("id"), f"w2 vendor create -> {s} {v}"
+    s, ap = call("POST", f"/vendors/{v['id']}/approve", admin,
+                 {"amountMonthly": 500, "commissionPercent": 10})
+    assert s in (200, 201), f"w2 vendor approve -> {s} {ap}"
+    s, p = call("POST", f"/vendors/{v['id']}/products", token,
+                {"nameAr": "منتج اختبار W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
+    assert s in (200, 201) and p.get("id"), f"w2 product create -> {s} {p}"
+    return v["id"], p["id"]
+
+# ---- W2-1: refused delete is still a fast plain 409 (no registry entry) ----
+_w2_ref_tok, _w2_ref_uid, _w2_ref_mail = w2_mk_email_user("w2ref", "تاجر رفض W2")
+_w2_ref_vid, _w2_ref_pid = w2_mk_vendor(_w2_ref_tok, "نشاط رفض W2")
+s, _w2_live = call("POST", "/orders", customer,
+                   {"vendorId": _w2_ref_vid, "items": [{"productId": _w2_ref_pid, "quantity": 1}],
+                    "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+                    "useWalletCredit": False})
+check("W2 refused-delete live order placed (other customer, not settled)",
+      s in (200, 201) and _w2_live.get("id"), _w2_live)
+_w2_t0 = time.time()
+s, _w2_ref = call("DELETE", f"/admin/users/{_w2_ref_uid}", admin)
+_w2_ref_elapsed = time.time() - _w2_t0
+check("W2 refused delete is still 409 fast (<1s, plain guard — no DELETE_IN_PROGRESS)",
+      s == 409 and _w2_ref_elapsed < 1 and _w2_ref.get("code") != "DELETE_IN_PROGRESS"
+      and "live order" in str(_w2_ref.get("message", "")), f"elapsed={_w2_ref_elapsed:.2f}s {str(_w2_ref)[:160]}")
+s, _w2_still = call("GET", f"/admin/users/{_w2_ref_uid}/details", admin)
+check("W2 refused delete leaves the user in place (no queue/registry entry)",
+      s == 200 and (_w2_still.get("user") or {}).get("id") == _w2_ref_uid, f"got {s}")
+s, _w2_cx = call("POST", f"/orders/{_w2_live['id']}/cancel", customer, {"reason": "W2 cleanup"}) if _w2_live.get("id") else (None, {})
+check("W2 refused-delete live order cancelled for cleanup",
+      s in (200, 201) and _w2_cx.get("status") == "cancelled", _w2_cx)
+s, _w2_del = call("DELETE", f"/admin/users/{_w2_ref_uid}", admin)
+check("W2 refused-delete merchant deletes cleanly once the order settles",
+      s == 200 and _w2_del.get("deleted") is True, _w2_del)
+
+# ---- W2-2 / W2-3 / W2-5: concurrent delete gets 409 DELETE_IN_PROGRESS; one cascade ----
+_w2_heavy_tok, _w2_heavy_uid, _w2_heavy_mail = w2_mk_email_user("w2heavy", "تاجر ثقيل W2")
+_w2_heavy_vid, _w2_heavy_pid = w2_mk_vendor(_w2_heavy_tok, "نشاط ثقيل W2")
+_w2_n = int(os.environ.get("W2_HEAVY_ORDERS", "6000"))
+_w2_nn = int(os.environ.get("W2_HEAVY_NOTIFICATIONS", "20000"))
+# Bulk OWN orders (userId = merchant — the only per-row N+1 loop pre-fix)
+# + notifications the JSONB scans walk. Same shape as the W2 diagnosis
+# bulk SQL (r22-w2-diag REPORT §5, runs B2/B3); all orders 'delivered'
+# so the 409 guard never blocks. Direct SQL: 6,000 API orders would
+# take minutes to place one by one.
+psql(f"""INSERT INTO orders (id, "orderNumber", "userId", "vendorId", status, "paymentStatus",
+        subtotal, "deliveryFee", total, "deliveryType", "paymentMethod", place, "createdAt", "updatedAt")
+        SELECT uuid_generate_v4(), 'W2H-' || LPAD(g::text, 6, '0'), '{_w2_heavy_uid}', '{_w2_heavy_vid}',
+        'delivered', 'paid', 50, 15, 65, 'delivery', 'vodafone_cash', 'ديرب نجم', now(), now()
+        FROM generate_series(1, {_w2_n}) g;""")
+psql(f"""INSERT INTO order_items (id, "orderId", "productId", "nameSnapshot", "priceSnapshot", quantity, total)
+        SELECT uuid_generate_v4(), o.id, '{_w2_heavy_pid}', 'منتج W2', 50, 1, 50
+        FROM orders o WHERE o."orderNumber" LIKE 'W2H-%' AND o."userId" = '{_w2_heavy_uid}';""")
+psql(f"""INSERT INTO notifications (id, "userId", type, "titleAr", "bodyAr", data, "isRead", "createdAt")
+        SELECT uuid_generate_v4(), '{_w2_heavy_uid}', 'order', 'طلب W2', 'طلب اختبار W2',
+        jsonb_build_object('vendorId', '{_w2_heavy_vid}', 'orderId', uuid_generate_v4()::text), false, now()
+        FROM generate_series(1, {_w2_nn}) g;""")
+_w2_heavy_result = {}
+def _w2_first_delete():
+    _t = time.time()
+    _s, _b = w2_call_long("DELETE", f"/admin/users/{_w2_heavy_uid}", admin, timeout=120)
+    _w2_heavy_result.update(status=_s, body=_b, elapsed=time.time() - _t)
+_w2_thread = _w2_threading.Thread(target=_w2_first_delete, daemon=True)
+_w2_thread.start()
+time.sleep(0.05)  # land the second attempt while the first is still cascading
+_w2_t0 = time.time()
+s, _w2_second = call("DELETE", f"/admin/users/{_w2_heavy_uid}", admin)
+_w2_second_elapsed = time.time() - _w2_t0
+_w2_thread.join(timeout=130)
+check("W2 second delete while one is in flight gets 409 DELETE_IN_PROGRESS with the in-flight name",
+      s == 409 and _w2_second.get("code") == "DELETE_IN_PROGRESS"
+      and _w2_second.get("inFlightUserId") == _w2_heavy_uid
+      and _w2_second.get("inFlightName") == "تاجر ثقيل W2",
+      f"elapsed={_w2_second_elapsed:.2f}s {str(_w2_second)[:220]}")
+check("W2 concurrent attempt is refused fast (registry check, not a second cascade)",
+      _w2_second_elapsed < 1, f"elapsed={_w2_second_elapsed:.2f}s")
+check("W2 first delete still succeeds (200 + counts) after the blocked attempt",
+      _w2_heavy_result.get("status") == 200 and _w2_heavy_result.get("body", {}).get("deleted") is True,
+      _w2_heavy_result)
+check("W2 heavy delete is fast post-fix (6,000 own orders + 20k notifications, was ~25 s)",
+      _w2_heavy_result.get("elapsed", 999) < 5,
+      f"elapsed={_w2_heavy_result.get('elapsed', 0):.2f}s counts={(_w2_heavy_result.get('body') or {}).get('counts')}")
+check("W2 batched cascade counts match the old per-order loop (orders + items)",
+      (_w2_heavy_result.get("body") or {}).get("counts", {}).get("orders", 0) >= _w2_n
+      and (_w2_heavy_result.get("body") or {}).get("counts", {}).get("orderItems", 0) >= _w2_n,
+      (_w2_heavy_result.get("body") or {}).get("counts"))
+s, _w2_gone = call("GET", f"/admin/users/{_w2_heavy_uid}/details", admin)
+check("W2 heavy merchant is gone after the single cascade", s == 404, f"got {s}")
+_w2_audit = psql(f"""SELECT COUNT(*) FROM audit_log WHERE action = 'user.deleted'
+        AND "resourceId" = '{_w2_heavy_uid}';""")
+check("W2 exactly ONE audit row for the heavy delete (no duplicate cascade ran)",
+      _w2_audit.strip() == "1", f"audit rows={_w2_audit.strip()}")
+
+# ---- W2-4: batched stock restore returns EXACTLY the reserved stock ----
+# Own orders placed through the API on the SEED vendor's product (the
+# seed vendor survives — only the merchant is deleted — so his product's
+# stock is readable afterwards). Orders are never cancelled here, so
+# stockRestored stays false and the restore must equal the ordered qty.
+s, _w2_seed_vendors = call("GET", "/vendors", admin)
+_w2_seed_vid = next((v["id"] for v in (_w2_seed_vendors or []) if v.get("ownerId") == vendor_id
+                    and ((v.get("paymentDetails") or {}).get("wallets") or {}).get("vodafone")), None)
+assert _w2_seed_vid, f"w2 seed vendor not found in {str(_w2_seed_vendors)[:200]}"
+# Dedicated high-stock product on the seed vendor (seed products only
+# carry stock 12–100 — too small for 25 x qty 2, and shared with other
+# checks). Created + deleted by this snippet; the seed vendor owns it.
+s, _w2_seed_prod = call("POST", f"/vendors/{_w2_seed_vid}/products", vendor,
+                        {"nameAr": "منتج مخزون W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
+assert s in (200, 201) and _w2_seed_prod.get("id"), f"w2 stock product -> {s} {_w2_seed_prod}"
+_w2_stock_tok, _w2_stock_uid, _w2_stock_mail = w2_mk_email_user("w2stock", "عميل مخزون W2")
+_w2_stock_before = _w2_seed_prod["stock"]
+_w2_k = 25
+for _w2_i in range(_w2_k):
+    s, _w2_o = call("POST", "/orders", _w2_stock_tok,
+                    {"vendorId": _w2_seed_vid, "items": [{"productId": _w2_seed_prod["id"], "quantity": 2}],
+                     "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+                     "useWalletCredit": False})
+    assert s in (200, 201) and _w2_o.get("id"), f"w2 stock order {_w2_i} -> {s} {_w2_o}"
+s, _w2_after_orders = call("GET", f"/vendors/{_w2_seed_vid}/products", vendor)
+_w2_stock_mid = next(p["stock"] for p in _w2_after_orders if p["id"] == _w2_seed_prod["id"])
+check("W2 placing orders reserves stock (creation decrements it)",
+      _w2_stock_mid == _w2_stock_before - 2 * _w2_k,
+      f"before={_w2_stock_before} after-orders={_w2_stock_mid}")
+_w2_t0 = time.time()
+s, _w2_stock_del = call("DELETE", f"/admin/users/{_w2_stock_uid}", admin)
+_w2_stock_elapsed = time.time() - _w2_t0
+check("W2 light delete of the stock-test user succeeds",
+      s == 200 and _w2_stock_del.get("deleted") is True, _w2_stock_del)
+s, _w2_after_del = call("GET", f"/vendors/{_w2_seed_vid}/products", vendor)
+_w2_stock_after = next(p["stock"] for p in _w2_after_del if p["id"] == _w2_seed_prod["id"])
+check("W2 batched stock restore returns EXACTLY the reserved stock (no more, no less)",
+      _w2_stock_after == _w2_stock_before,
+      f"before={_w2_stock_before} after-delete={_w2_stock_after} (orders={_w2_k} x qty 2)")
+check("W2 stock-test delete counts carry the own orders + items",
+      (_w2_stock_del.get("counts") or {}).get("orders", 0) >= _w2_k
+      and (_w2_stock_del.get("counts") or {}).get("orderItems", 0) >= _w2_k,
+      _w2_stock_del.get("counts"))
+s, _w2_prod_del = call("DELETE", f"/products/{_w2_seed_prod['id']}", vendor)
+check("W2 dedicated stock-test product cleaned up",
+      s == 200 and _w2_prod_del.get("deleted") is True, _w2_prod_del)
+# ================= END FIX ROUND 22, W2 =================
 
 _G4_TODAY = _cairo_today()
 _G4_CUR = _G4_TODAY.replace(day=1)
@@ -3950,6 +4223,73 @@ check("R15 R-10 accountant login carries DIFFERENT permissions (subs.view + admi
       and "admin.reports" in (_r15_a_perms.get("permissions") or [])
       and "ads.manage" not in (_r15_a_perms.get("permissions") or [])
       and sorted(_r15_a_perms.get("permissions") or []) != sorted(_r15_c_perms.get("permissions") or []), _r15_a_perms)
+# ================= FIX ROUND 22 — W3 (accountant dashboard) =================
+# SNIPPET for the coordinator to splice into backend/test-e2e.py.
+# DO NOT run this file standalone: it uses test-e2e.py's helpers (call,
+# check, expect403) and its module-level logins/fixtures.
+#
+# SPLICE POINT: immediately AFTER the check
+#   "R15 R-10 accountant login carries DIFFERENT permissions ..."
+# (the _r15_a_tok accountant login, ~line 3953), i.e. right before
+#   _r15_s_phone, _r15_s_temp, _r15_s_uid = _r15_mk_employee(...)
+# PREREQUISITES in scope at that point: admin, vendor, customer tokens;
+#   _r15_a_tok (accountant employee token, role-accountant); rest (the
+#   seed restaurant vendor whose order `oid` the main flow paid).
+# WHAT IT COVERS (live re-check 2026-12-01: the accountant's dashboard
+#   «مستخدمون مسجلون» + subscription-money counters stayed «…» forever,
+#   and the stats tab's «الإيرادات والمستحقات حسب النشاط» table showed
+#   all 0s while the server revenue cards showed real money):
+#   (a) GET /admin/reports/dashboard-counters — users count, no PII;
+#   (b) GET /admin/reports/dues — the dues summary under admin.reports;
+#   (c) GET /admin/reports/revenue gains byVendor rows that sum exactly
+#       to the paid totals, with the paid vendor's row non-zero.
+#   Plus the negative guards: the accountant still 403s on /admin/users
+#   and on the manage-gated dues/subscribers endpoints, and vendors /
+#   customers 403 on the new reports endpoints (vendors hold
+#   subscriptions.view, so the old endpoints must stay manage-gated).
+# NOTE: these checks use only HTTP calls. They do NOT use psql.
+
+s, _w3_users_admin = call("GET", "/admin/users", admin)
+_w3_users_n = len(_w3_users_admin) if s == 200 and isinstance(_w3_users_admin, list) else None
+s, _w3_cnt = call("GET", "/admin/reports/dashboard-counters", _r15_a_tok)
+check("R22 W3 accountant reads dashboard counters (users count, no user rows)",
+      s == 200 and _w3_cnt.get("users") == _w3_users_n and _w3_users_n is not None
+      and _w3_cnt.get("users", 0) > 0, _w3_cnt)
+s, _w3_dues_admin = call("GET", "/subscriptions/admin/dues", admin)
+s, _w3_dues = call("GET", "/admin/reports/dues", _r15_a_tok)
+check("R22 W3 accountant reads the dues summary via /admin/reports/dues (same as owner's)",
+      s == 200 and _w3_dues.get("totalOwed") == (_w3_dues_admin or {}).get("totalOwed")
+      and _w3_dues.get("overdueCount") == (_w3_dues_admin or {}).get("overdueCount")
+      and _w3_dues.get("totalPaidInPeriod") == (_w3_dues_admin or {}).get("totalPaidInPeriod")
+      and isinstance(_w3_dues.get("totalOwed"), (int, float)), _w3_dues)
+expect403("R22 W3 accountant still cannot list admin users (admin.users)", "GET", "/admin/users", _r15_a_tok)
+expect403("R22 W3 accountant still cannot read manage-gated dues", "GET", "/subscriptions/admin/dues", _r15_a_tok)
+expect403("R22 W3 accountant still cannot list subscribers (manage-gated)", "GET", "/subscriptions/admin/subscribers", _r15_a_tok)
+expect403("R22 W3 vendor cannot read reports dues (no admin.reports)", "GET", "/admin/reports/dues", vendor)
+expect403("R22 W3 vendor cannot read dashboard counters", "GET", "/admin/reports/dashboard-counters", vendor)
+expect403("R22 W3 vendor still cannot read manage-gated dues", "GET", "/subscriptions/admin/dues", vendor)
+expect403("R22 W3 vendor still cannot list subscribers", "GET", "/subscriptions/admin/subscribers", vendor)
+expect403("R22 W3 customer cannot read reports dues", "GET", "/admin/reports/dues", customer)
+expect403("R22 W3 customer cannot read dashboard counters", "GET", "/admin/reports/dashboard-counters", customer)
+# Revenue by vendor: the suite paid order `oid` for vendor `rest` in the
+# main flow, so the paid totals are non-zero and the per-vendor rows must
+# add up to them exactly (same paid-only semantics as the cards).
+s, _w3_rev = call("GET", "/admin/reports/revenue", _r15_a_tok)
+_w3_bv = _w3_rev.get("byVendor") if s == 200 else None
+_w3_rest_row = next((r for r in (_w3_bv or []) if r.get("vendorId") == rest["id"]), None) if _w3_bv is not None else None
+check("R22 W3 accountant revenue report has byVendor rows that sum to the totals",
+      s == 200 and isinstance(_w3_bv, list) and len(_w3_bv) >= 1
+      and abs(sum(r.get("revenue", 0) for r in _w3_bv) - (_w3_rev.get("all") or {}).get("revenue", 0)) < 0.01
+      and sum(r.get("orders", 0) for r in _w3_bv) == (_w3_rev.get("all") or {}).get("orders")
+      and sum(r.get("bookings", 0) for r in _w3_bv) == (_w3_rev.get("all") or {}).get("bookings")
+      and all(abs(r.get("netDue", 0) - (r.get("revenue", 0) - r.get("refunds", 0))) < 0.01 for r in _w3_bv),
+      {"all": (_w3_rev or {}).get("all"), "rows": len(_w3_bv or [])})
+check("R22 W3 byVendor row for the paid vendor carries the real paid revenue (not 0)",
+      _w3_rest_row is not None and _w3_rest_row.get("revenue", 0) > 0
+      and _w3_rest_row.get("orders", 0) >= 1
+      and _w3_rest_row.get("ordersAll", 0) >= _w3_rest_row.get("orders", 0)
+      and _w3_rest_row.get("vendorName") and _w3_rest_row.get("categoryName"), _w3_rest_row)
+# ================= END FIX ROUND 22 — W3 =================
 _r15_s_phone, _r15_s_temp, _r15_s_uid = _r15_mk_employee("دعم", "موظف دعم فني")
 _r15_rs_id = _r15_rs["id"]
 s, _r15_asg3 = call("POST", f"/admin/users/{_r15_s_uid}/assign-role", admin, {"customRoleId": _r15_rs_id})
@@ -5728,6 +6068,87 @@ check("R21 D1 pending-vendor product persists (owner list)",
 s, _r21d_no = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_other, {"nameAr": "منتج دخيل R21 D1", "categoryId": _REST_CAT["id"], "price": 1, "stock": 1})
 check("R21 D1 other customer cannot create on the pending vendor -> 403",
       s == 403, (_r21d_no, s))
+"""R22 W1 E2E snippet — DO NOT RUN STANDALONE. Splice into backend/test-e2e.py.
+
+SPLICE POINT: immediately after the Round 21 pass 2 (D1) block — i.e. after
+the check "R21 D1 other customer cannot create on the pending vendor -> 403".
+Requires the helpers already defined above that point in test-e2e.py:
+call(), check(), _mk_email_user(prefix, full_name), _REST_CAT, _SPORT_CAT.
+No new imports, no new helpers. Run as part of the full suite against a
+fresh seeded local backend on http://localhost:3000 (SEED=true).
+
+Covers W1 backend fix (B1 + B2):
+  B1 — POST /vendors dedups on (ownerId, categoryId, nameAr): same
+       owner+category+NAME returns the EXISTING row with 200 and creates
+       no second row; the key includes nameAr because the sheet duplicate
+       always carries the same business name as the join-request vendor
+       (the wizard prefills it), while the suite (and the product)
+       legitimately hold several same-owner+category vendors with
+       DIFFERENT names — a merchant may run two restaurants, just not
+       the same one twice. A DIFFERENT name in the same category still
+       creates a second row, and a DIFFERENT category too.
+  B2 — GET /products?vendorId=<id> drops the approved-only filter ONLY
+       for the vendor's owner: owner sees his own pending products,
+       another user and logged-out callers do not; after approval the
+       product becomes publicly visible.
+"""
+
+# --- Round 22, W1 (B1: POST /vendors dedup + B2: owner read of own pending products) ---
+_r22w1_tok, _r22w1_uid, _ = _mk_email_user("r22w1", "صاحب نشاط R22 W1")
+_r22w1_other, _r22w1_other_uid, _ = _mk_email_user("r22w1o", "عميل آخر R22 W1")
+# (B1) first create in restaurants -> 201 pending, join-request vendor.
+s, _r22w1_v1 = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+assert s in (200, 201) and _r22w1_v1.get("status") == "pending", f"r22w1 vendor1 -> {s} {_r22w1_v1}"
+_r22w1_vid1 = _r22w1_v1["id"]
+# (B1) second create, SAME owner + SAME category + SAME name (the old
+# finishOnboarding else branch did exactly this on every sheet finish —
+# the wizard prefills the business name from the join-request vendor) ->
+# 200, SAME id, no new row.
+s, _r22w1_dup = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+check("R22 W1 B1 duplicate POST /vendors same owner+category+name -> 200 same id",
+      s == 200 and _r22w1_dup.get("id") == _r22w1_vid1, (_r22w1_dup, s))
+check("R22 W1 B1 dedup marker does not leak into the response body",
+      "__deduped" not in _r22w1_dup, _r22w1_dup)
+s, _r22w1_mine = call("GET", f"/vendors?ownerId={_r22w1_uid}", _r22w1_tok)
+_r22w1_mine_rest = [v for v in _r22w1_mine if v.get("categoryId") == _REST_CAT["id"]]
+check("R22 W1 B1 exactly one vendor row per merchant+category+name after duplicate POST",
+      s == 200 and len(_r22w1_mine_rest) == 1, _r22w1_mine_rest)
+# (B1) DIFFERENT name in the SAME category -> a genuinely different
+# business, so a real second row (the G1 fixtures rely on this).
+s, _r22w1_v1b = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم آخر", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+check("R22 W1 B1 different name same category still creates a second vendor -> 201 new id",
+      s in (200, 201) and _r22w1_v1b.get("id") and _r22w1_v1b.get("id") != _r22w1_vid1, (_r22w1_v1b, s))
+# (B1) DIFFERENT category -> a real second row (two activities are legitimate).
+s, _r22w1_v2 = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — رياضة", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+check("R22 W1 B1 different category still creates a second vendor -> 201 new id",
+      s in (200, 201) and _r22w1_v2.get("id") and _r22w1_v2.get("id") != _r22w1_vid1, (_r22w1_v2, s))
+# (B2) owner creates a product on the PENDING vendor (R21 D1 guard allows it).
+s, _r22w1_p = call("POST", f"/vendors/{_r22w1_vid1}/products", _r22w1_tok, {"nameAr": "منتج R22 W1 معلق", "categoryId": _REST_CAT["id"], "price": 100, "stock": 10})
+assert s in (200, 201) and _r22w1_p.get("id"), f"r22w1 product -> {s} {_r22w1_p}"
+_r22w1_pid = _r22w1_p["id"]
+s, _r22w1_list_owner = call("GET", f"/products?vendorId={_r22w1_vid1}", _r22w1_tok)
+check("R22 W1 B2 GET /products?vendorId as OWNER returns own pending product",
+      s == 200 and any(p.get("id") == _r22w1_pid for p in _r22w1_list_owner), _r22w1_list_owner)
+s, _r22w1_list_other = call("GET", f"/products?vendorId={_r22w1_vid1}", _r22w1_other)
+check("R22 W1 B2 GET /products?vendorId as ANOTHER user hides the pending product",
+      s == 200 and not any(p.get("id") == _r22w1_pid for p in _r22w1_list_other), _r22w1_list_other)
+s, _r22w1_list_guest = call("GET", f"/products?vendorId={_r22w1_vid1}")
+check("R22 W1 B2 GET /products?vendorId LOGGED OUT hides the pending product",
+      s == 200 and not any(p.get("id") == _r22w1_pid for p in _r22w1_list_guest), _r22w1_list_guest)
+s, _r22w1_list_public = call("GET", "/products")
+check("R22 W1 B2 public GET /products (no vendorId) hides the pending product",
+      s == 200 and not any(p.get("id") == _r22w1_pid for p in _r22w1_list_public), len(_r22w1_list_public))
+# (B2 regression) after approval the same product IS publicly visible.
+s, _r22w1_appr = call("POST", f"/vendors/{_r22w1_vid1}/approve", admin, {"amountMonthly": 0, "commissionPercent": 10})
+assert s in (200, 201), f"r22w1 approve -> {s} {_r22w1_appr}"
+s, _r22w1_list_pub2 = call("GET", f"/products?vendorId={_r22w1_vid1}")
+check("R22 W1 B2 after approval, GET /products?vendorId logged out shows the product",
+      s == 200 and any(p.get("id") == _r22w1_pid for p in _r22w1_list_pub2), _r22w1_list_pub2)
+# Cleanup: the different-name second vendor is a fixture only — the
+# same-name vendor + the sports vendor stay, as in the original snippet.
+s, _r22w1_del1b = call("DELETE", f"/vendors/{_r22w1_v1b['id']}", admin)
+check("R22 W1 B1 different-name fixture vendor cleaned up",
+      s == 200 and _r22w1_del1b.get("deleted") is True, _r22w1_del1b)
 # (d) pending vendor's products are NOT in the public store listing.
 s, _r21d_all = call("GET", "/products")
 check("R21 D1 pending vendor's product is NOT in the public store listing (GET /products)",
