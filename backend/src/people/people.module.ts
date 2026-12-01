@@ -1975,14 +1975,23 @@ export class SubscriptionsController {
   @Get('due/list') due() { return this.svc.listDue(7); }
   /** R18 «المشتركين»: per-subscriber subscription view + totals.
    *  Query: ?from=YYYY-MM-DD&to=YYYY-MM-DD&q=text. Owner-only in
-   *  practice (subscriptions.manage); the frontend tab is owner-only. */
+   *  practice (subscriptions.manage); the frontend tab is owner-only.
+   *  (Round 22 W3 note: this was briefly widened to
+   *  subscriptions.view for the accountant's dashboard cards, then
+   *  reverted — VENDORS also hold subscriptions.view (for their own
+   *  vendor/:id view), so .view here would leak the whole platform's
+   *  subscriber list to every vendor. The accountant reads the dues
+   *  summary via GET /admin/reports/dues instead, gated on
+   *  admin.reports, which vendors do not hold.) */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('admin/subscribers') subscribers(
     @Query('from') from?: string, @Query('to') to?: string, @Query('q') q?: string,
   ) { return this.svc.listSubscribers({ from, to, q }); }
   /** G1/F10 — dashboard dues alert: the SAME summary rows as the
    *  subscribers list, aggregated (totalOwed, overdue list,
-   *  allSettled). The frontend alert must read this, not local data. */
+   *  allSettled). The frontend alert must read this, not local data.
+   *  Owner-only (subscriptions.manage); the accountant's dashboard
+   *  cards read the same summary via GET /admin/reports/dues. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('admin/dues') dues() { return this.svc.duesSummary(); }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
