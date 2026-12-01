@@ -1630,7 +1630,14 @@ function actAsBarHTML(){
   } else if(locEmps.length){
     actOpts = locEmps.map(function(e){ return '<option value="' + e.id + '">' + esc(e.name) + ' — ' + esc(empDisplayRole(e)) + '</option>'; }).join('');
   } else {
-    actOpts = '<option value="" disabled selected>لا يوجد موظفون مسجلون بعد على المنصة</option>';
+    /* R20 (Y3b): while nothing has loaded yet, «لا يوجد موظفون» is a lie
+       — show the loading option instead, so the select never holds two
+       contradictory status options and the wrapper needs no injection. */
+    var _r20notLoaded = false;
+    try{ _r20notLoaded = !(W4 && W4._empsLoadedOnce) && !(typeof W8 !== 'undefined' && W8 && W8.empsLoaded); }catch(e){}
+    actOpts = _r20notLoaded
+      ? '<option value="" disabled selected>جارٍ تحميل الموظفين من المنصة…</option>'
+      : '<option value="" disabled selected>لا يوجد موظفون مسجلون بعد على المنصة</option>';
   }
   return '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">تصرّف كموظف — اختبار فرض الصلاحيات فعليًا <span class="demo-badge">موظفون مسجَّلون</span></h3>'
     + '<p class="small muted" style="margin:0 0 10px">اختر أحد الموظفين المسجلين على المنصة، فيتحول عرض لوحة الإدارة إلى وضع الموظف: ما يملك دوره صلاحيته يعمل كالمعتاد، وما لا يملكه يُمنع برسالة «ليست لديك صلاحية…» ولا يُنفَّذ.</p>'
@@ -16883,7 +16890,7 @@ payLineOrder = function(o){
   if(o.serverId && o.vendorPaymentDetail && o.status==='awaiting_payment_confirmation'){
     h += '<br /><button class="btn btn-soft btn-sm" onclick="w3ShowPayDetail(\'order\',\''+o.id+'\')">عرض بيانات الدفع</button>';
   }
-  if(o.serverId && (o.status==='awaiting_payment_confirmation'||o.status==='received'||o.status==='confirmed'||o.status==='preparing'||o.status==='with_courier')){
+  if(o.serverId && (o.status==='new'||o.status==='awaiting_payment_confirmation'||o.status==='received'||o.status==='confirmed'||o.status==='preparing'||o.status==='with_courier')){
     h += ' <button class="btn btn-danger btn-sm" onclick="w3AskCancelOrder(\''+o.id+'\')">إلغاء الطلب</button>';
   }
   return h;
@@ -18153,8 +18160,22 @@ function w4SyncEmployees(){
   return apiGet('/admin/employees' + w14eqs).then(function(list){
     W4.employees = Array.isArray(list) ? list : [];
     W4._empsSyncing = false;
+    /* R20 (Y3): أول استقرار للمزامنة (نجاحًا أو فشلًا) يميّز «لم تُحمَّل
+       بعد» عن «حُمّلت سابقًا وتُعاد مزامنتها» حتى لا تبقى قائمة
+       الموظفين معلّقة على «جارٍ تحميل…» بعد إزالة متفائلة فارغة. */
+    W4._empsLoadedOnce = true;
+    /* R20 (Y3): نظّف مرآة الجلسة S.employees من أي موظف منتهٍ ظهر في
+       قائمة W4.employees — المرآة هي احتياط باني قائمة «تصرّف كموظف»
+       ويجب ألا تحتفظ بمنتهٍ بعد مزامنة جديدة. */
+    try{
+      if(typeof S !== 'undefined' && S && Array.isArray(S.employees)){
+        var termIds = {};
+        W4.employees.forEach(function(e){ if(e && (e.accountStatus==='terminated' || e.status==='terminated')) termIds[e.id] = true; });
+        if(Object.keys(termIds).length) S.employees = S.employees.filter(function(e){ return e && !termIds[e.id]; });
+      }
+    }catch(e){}
     return W4.employees;
-  }).catch(function(e){ W4._empsSyncing = false; W4._empsSyncErr = true; w4LogErr('employees', e); return []; });
+  }).catch(function(e){ W4._empsSyncing = false; W4._empsSyncErr = true; W4._empsLoadedOnce = true; w4LogErr('employees', e); return []; });
 }
 function w4SyncDepartments(){
   if(!w4IsOwner()) return Promise.resolve();
@@ -19622,7 +19643,7 @@ adminRoles = function(){
   var w14EmpList = w14FilterEmployees(W4.employees || []);
   h += w14EmpFilterCardHTML();
   h += '<div class="sec-head"><h2>الموظفون وإسناد الأدوار — من المنصة</h2><span class="line"></span><p>' + w14EmpList.length + ' نتيجة</p></div><div class="grid" style="gap:10px">';
-  if(W4._empsSyncing && !(W4.employees || []).length) h += '<div class="empty">جارٍ تحميل الموظفين من المنصة…</div>';
+  if(W4._empsSyncing && !(W4.employees || []).length && !W4._empsLoadedOnce) h += '<div class="empty">جارٍ تحميل الموظفين من المنصة…</div>';
   else if(W4._empsSyncErr && !(W4.employees || []).length) h += '<div class="empty">تعذّر تحميل الموظفين من المنصة — <button class="btn btn-green btn-sm" onclick="w4SyncEmployees().then(function(){render();})">إعادة المحاولة</button></div>';
   else if(!w14EmpList.length) h += ((W4.empFilters && (W4.empFilters.q || W4.empFilters.from || W4.empFilters.to)) ? '<div class="empty">لا توجد نتائج مطابقة للبحث والتواريخ</div>' : '<div class="empty">لا يوجد موظفون مسجلون بعد — أنشئ أول موظف من النموذج أعلاه.</div>');
   w14EmpList.forEach(function(e){
@@ -19845,6 +19866,25 @@ deleteEmployeeGo = function(id){
        ينتهي فورًا — لا يبقى معرّف ميت يشير إليه، ولا يبقى اسمه مختارًا
        في القائمة بعد إعادة الرسم. */
     if(typeof actingAs !== 'undefined' && actingAs === id){ actingAs = null; window.__actingAsSanctioned = null; }
+    /* R20 (Y3): S.employees هي مرآة الإقلاع من GET /auth/employees
+       (النشطون فقط من الخادم) ولا تُحدَّث إلا مرة واحدة في الجلسة عبر
+       w8LoadActAsEmployees (بحارس W8.empsLoaded) — ولا deleteEmployeeGo
+       ولا الحذف النهائي كان يلمسها، وw4SyncEmployees يحدّث W4.employees
+       فقط. بعد إنهاء الموظف الوحيد، كان باني القائمة يجد srvEmps (من
+       W4، مصفّاة من المنتهيين) فارغة فيرجع إلى S.employees القديمة التي
+       ما زالت تحويه — فيبقى ظاهرًا ومختارًا حتى إعادة تحميل الصفحة.
+       لذلك: حدّث محليًا الآن (علّم W4.employees بالانتهاء واحذفه من
+       S.employees) وأعدّ W8.empsLoaded ليُعاد تحميل المرآة من الخادم. */
+    try{
+      if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)){
+        W4.employees.forEach(function(e){ if(e && e.id===id) e.accountStatus = 'terminated'; });
+      }
+      if(typeof S !== 'undefined' && S && Array.isArray(S.employees)){
+        S.employees = S.employees.filter(function(e){ return e && e.id!==id; });
+      }
+      if(typeof W8 !== 'undefined' && W8) W8.empsLoaded = false;
+    }catch(e){}
+    try{ render(); }catch(e){}
     w4SyncEmployees().then(function(){ render(); try{ var s = document.getElementById('actas-emp'); if(s) s.selectedIndex = 0; }catch(e){} });
   }).catch(function(e2){ w4Err(e2); });
 };
@@ -21325,37 +21365,62 @@ function w4CancelBtnHTML(e){
     return ' <button class="btn btn-danger btn-sm" onclick="w4CancelUnified(\''+e.kind+'\',\''+esc(e.id||'')+'\')">'+label+'</button>';
   }catch(err){ return ''; }
 }
-function w4CancelUnified(kind, serverId){
+/* R20 (Y1): w4CancelBtnHTML passes the LOCAL mirror id from mineUnifiedList
+   (e.g. 'srv-<uuid>' for orders, 'srvrx-…' for pharmacy, 'srvb-'/'srvt-'/
+   'srvm-'/'srvh-'/'srvs-' for bookings) — NOT the server UUID. Every lookup
+   below must resolve that local id against the mirror's own id first (and
+   accept a real serverId too); comparing it only to x.serverId never
+   matches, so the old code always fell through to w4CancelDirect with the
+   local id, posted /orders/srv-<uuid>/cancel → 404, and the confirm dialog
+   never closed. The local id must be resolved to the server UUID before
+   anything reaches the API. */
+function w4CancelUnified(kind, id){
   try{
     if(kind === 'order'){
       var o = null;
-      (S.orders||[]).forEach(function(x){ if(x.serverId===serverId) o=x; });
+      (S.orders||[]).forEach(function(x){ if(x.id===id || x.serverId===id) o=x; });
       if(o && typeof w3AskCancelOrder === 'function'){ w3AskCancelOrder(o.id); return; }
-      w4CancelDirect('order', serverId);
+      var srv = w4ServerIdForMine(kind, id);
+      if(srv){ w4CancelDirect('order', srv); return; }
+      toast('تعذّر العثور على الطلب — حدّث القائمة وحاول مجددًا.', true);
       return;
     }
     if(kind === 'rx'){
       var rx = null;
-      (S.rxOrders||[]).forEach(function(x){ if(x.serverId===serverId) rx=x; });
-      if(!rx){ w4CancelDirect('order', serverId); return; }
-      /* Same cancel flow as a shop order: confirm modal with the order
-         number + vendor + total, then POST /orders/:id/cancel.
-         w3AskCancelOrder is NOT used here — it only searches S.orders. */
+      (S.rxOrders||[]).forEach(function(x){ if(x.id===id || x.serverId===id) rx=x; });
+      if(!rx){
+        var srvRx = w4ServerIdForMine(kind, id);
+        if(srvRx){ w4CancelDirect('order', srvRx); return; }
+        toast('تعذّر العثور على الطلب — حدّث القائمة وحاول مجددًا.', true);
+        return;
+      }
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+esc(rx.no||'')+'</h3>'
         + '<p>سيُلغى الطلب «'+esc(rx.no||'')+'» لدى «'+esc(bizOf(rx.biz)?bizOf(rx.biz).name:'')+'» — الإجمالي: <b class="price">'+egp(rx.price||0)+'</b></p>'
         + '<div class="field"><label for="w3-cancel-reason">سبب الإلغاء (اختياري)</label><input id="w3-cancel-reason" placeholder="مثال: غيّرت رأيي" /></div>'
-        + '<div class="form-actions"><button class="btn btn-danger" onclick="w4CancelRxGo(\''+esc(serverId)+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+        + '<div class="form-actions"><button class="btn btn-danger" onclick="w4CancelRxGo(\''+esc(rx.serverId||'')+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
       return;
     }
     var arr = (kind === 'table') ? (S.tableBookings||[]) : (kind === 'med' ? (S.medAppts||[]) : (S.bookings||[]));
     var bk = null;
-    arr.forEach(function(x){ if(x.serverId===serverId) bk=x; });
+    arr.forEach(function(x){ if(x.id===id || x.serverId===id) bk=x; });
     if(bk){
       if(kind === 'table' && typeof askCancelTable === 'function'){ askCancelTable(bk.id); return; }
       if(kind !== 'table' && kind !== 'med' && typeof askCancelBooking === 'function'){ askCancelBooking(bk.id); return; }
     }
-    w4CancelDirect('booking', serverId);
+    var srvBk = w4ServerIdForMine(kind, id);
+    if(srvBk){ w4CancelDirect('booking', srvBk); return; }
+    toast('تعذّر العثور على الحجز — حدّث القائمة وحاول مجددًا.', true);
   }catch(err){ toast('تعذّر الإلغاء.', true); }
+}
+function w4ServerIdForMine(kind, id){
+  try{
+    var list = (typeof mineUnifiedList === 'function') ? mineUnifiedList() : [];
+    for(var i=0;i<list.length;i++){
+      var e = list[i];
+      if(e && e.kind===kind && e.id===id && e.ent && e.ent.serverId) return e.ent.serverId;
+    }
+  }catch(err){}
+  return null;
 }
 function w4CancelRxGo(serverId){
   var reasonEl = document.getElementById('w3-cancel-reason');
@@ -21374,6 +21439,8 @@ function w4CancelDirect(kind, serverId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+title+'</h3><p>سيُلغى هذا العنصر نهائيًا ولا يمكن التراجع.</p><div class="form-actions"><button class="btn btn-danger" onclick="w4CancelDirectGo(\''+kind+'\',\''+serverId+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function w4CancelDirectGo(kind, serverId){
+  /* R20 (Y1): a local mirror id (srv-…) must never reach the API — it 404s and leaves the confirm dialog open. Refuse loudly instead. */
+  if(!serverId || String(serverId).indexOf('srv') === 0){ toast('تعذّر الإلغاء — معرّف غير صالح. حدّث القائمة وحاول مجددًا.', true); return; }
   var path = (kind === 'order') ? '/orders/'+serverId+'/cancel' : '/bookings/'+serverId+'/cancel';
   apiPost(path, {}).then(function(){
     closeModal();
@@ -24155,12 +24222,9 @@ if(__w8orig_actAsBarHTML){
         var hasEmps = (S.employees || []).length > 0 || (typeof W4 !== 'undefined' && W4 && (W4.employees || []).length > 0);
         if(!hasEmps){
           if(!W8.empsLoaded) w8LoadActAsEmployees();
-          var note = W8.empsLoaded ? 'لا يوجد موظفون مسجلون بعد على المنصة' : 'جارٍ تحميل الموظفين من المنصة…';
-          var idx = h.indexOf('id="actas-emp"');
-          if(idx > -1){
-            var gt = h.indexOf('>', idx);
-            if(gt > -1) h = h.slice(0, gt + 1) + '<option value="" disabled selected>' + note + '</option>' + h.slice(gt + 1);
-          }
+          /* R20 (Y3b): the base builder now renders the loading option
+             itself while nothing has loaded yet — nothing is injected
+             here, so the select never holds two status options. */
         }
       }
     }catch(e){}
@@ -24734,9 +24798,18 @@ w7AskDeleteUser = function(userId){
        الخلفية، وإن فشل يُعاد الحساب مع رسالة خطأ */
     var snapUser = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : undefined;
     var snapEmps = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)) ? W4.employees.slice() : null;
+    var snapSEmps = (typeof S !== 'undefined' && S && Array.isArray(S.employees)) ? S.employees.slice() : null;
     if(typeof W4 !== 'undefined' && W4){
       if(W4.users) delete W4.users[userId];
       if(snapEmps) W4.employees = W4.employees.filter(function(e){ return e.userId !== userId && e.id !== userId; });
+      /* R20 (Y3c): S.employees entries carry ONLY {id: employee UUID,
+         name} — GET /auth/employees returns no userId — so filtering
+         them by userId can never match (verified: the P20-2 filter was
+         a no-op). Resolve the employee id from the W4 snapshot (its
+         entries DO carry userId) and filter the session mirror by that. */
+      var _r20empId = null;
+      try{ if(snapEmps) snapEmps.forEach(function(e){ if(e && e.userId===userId) _r20empId = e.id; }); }catch(e){}
+      try{ if(_r20empId && typeof S !== 'undefined' && S && Array.isArray(S.employees)) S.employees = S.employees.filter(function(e){ return e && e.id!==_r20empId; }); }catch(e){}
     }
     w9Tombstone('user', userId);
     closeModal();
@@ -24753,6 +24826,14 @@ w7AskDeleteUser = function(userId){
     apiDelete('/admin/users/' + userId).then(function(res){
       window.__w10suppressUserNotFound = false;
       window.__w7deletingUser = null;
+      /* R20 (Y3): أعدّ علم تحميل مرآة الموظفين لتُعاد قراءتها من الخادم */
+      try{ if(typeof W8 !== 'undefined' && W8) W8.empsLoaded = false; }catch(e){}
+      /* R20 (Y3c): server confirmation — reload the session mirror from
+         GET /auth/employees (active-only), so the dropdown is correct
+         even if the employee record was absent from W4 at delete time.
+         The loader is internally guarded (no-op while a load is in
+         flight or already loaded), and empsLoaded was just reset above. */
+      try{ if(typeof w8LoadActAsEmployees === 'function') w8LoadActAsEmployees(); }catch(e){}
       try{ if(window.__w7deleteQueue && window.__w7deleteQueue.length){ var _nx = window.__w7deleteQueue.shift(); setTimeout(function(){ w7AskDeleteUser(_nx); }, 400); } }catch(e){}
       /* R-17: the 200 body carries counts — toast them, so the owner sees
          what actually went (orders, bookings, vendors, …). The optimistic
@@ -24778,6 +24859,7 @@ w7AskDeleteUser = function(userId){
       if(typeof W4 !== 'undefined' && W4){
         if(snapUser !== undefined && W4.users) W4.users[userId] = snapUser;
         if(snapEmps) W4.employees = snapEmps;
+        if(snapSEmps && typeof S !== 'undefined' && S) S.employees = snapSEmps;
       }
       try{ render(); }catch(e){}
       /* R-17: the server's message IS the explanation — 409 names the business
