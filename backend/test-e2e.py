@@ -7220,6 +7220,87 @@ if _w7f_emp_id:
     check("R26 W7-fix probe user deleted in cleanup",
           s == 200 and _w7f_udel.get("deleted") is True, (_w7f_udel, s))
 
+# ================= FIX ROUND 28 — X1 + Z1-server =================
+# X1: GET /admin/reports/bookings-counts `ordersTotal` (the «إجمالي
+#   الطلبات» summary card) must equal the details table's
+#   `totals.orders` — both exclude cancelled orders. Before the fix
+#   ordersTotal was orders.count() (all statuses) while totals.orders
+#   excluded cancelled, so live read 5 vs 4 (the unattributed order
+#   was the cancelled DN-MX22B4JM-BM0R class; probe-x1.mjs proved a
+#   cancelled order is the ONLY class that drops out — pharmacy orders
+#   ARE attributed, deleted vendors' orders leave BOTH counts).
+# Z1-server (gap found this round): the browser driver (drive-z13)
+#   proves the UI discards an impersonation session when the employee
+#   is terminated, and F3 proves issuance + bell scoping — but no HTTP
+#   check pinned the SERVER half: after termination, re-impersonation
+#   and the employee's own login must both be refused at issuance
+#   (auth.module.ts impersonateEmployee / employeeLogin check
+#   accountStatus). NOTE (pinned behaviour, not a fix): JwtAuthGuard
+#   verifies only signature/expiry, so a token issued BEFORE the
+#   termination stays technically valid until expiry — Z1 invalidation
+#   is the frontend discarding it (drive-z13 Path A/B). If server-side
+#   revocation is ever required, that is a separate auth decision.
+# Fixtures in scope: admin, _r15_a_tok (accountant), customer, rest,
+#   pharm, p1, _r15_mk_employee. NOTE: these checks use only HTTP calls.
+_r28_bc0_s, _r28_bc0 = call("GET", "/admin/reports/bookings-counts", _r15_a_tok)
+_r28_bc0 = _r28_bc0 or {}
+check("R28 X1 summary ordersTotal == details totals.orders == windows.all.orders (baseline)",
+      _r28_bc0_s == 200 and _r28_bc0.get("ordersTotal") == (_r28_bc0.get("totals") or {}).get("orders")
+      and _r28_bc0.get("ordersTotal") == ((_r28_bc0.get("windows") or {}).get("all") or {}).get("orders"),
+      {"ordersTotal": _r28_bc0.get("ordersTotal"), "totals": _r28_bc0.get("totals"), "windows_all": (_r28_bc0.get("windows") or {}).get("all")})
+_r28_base_total = _r28_bc0.get("ordersTotal")
+s, _r28_o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+check("R28 X1 probe order created (COD, unpaid)", s in (200, 201) and _r28_o.get("id"), _r28_o)
+if _r28_o.get("id"):
+    s, _r28_bc1 = call("GET", "/admin/reports/bookings-counts", _r15_a_tok)
+    _r28_bc1 = _r28_bc1 or {}
+    check("R28 X1 a live order is counted in ordersTotal AND totals.orders (+1 both)",
+          s == 200 and _r28_bc1.get("ordersTotal") == (_r28_base_total or 0) + 1
+          and (_r28_bc1.get("totals") or {}).get("orders") == ((_r28_bc0.get("totals") or {}).get("orders") or 0) + 1,
+          {"before": _r28_bc0.get("ordersTotal"), "after": _r28_bc1.get("ordersTotal")})
+    s, _r28_cx = call("POST", f"/orders/{_r28_o['id']}/cancel", customer, {"reason": "بروب R28 X1"})
+    check("R28 X1 probe order cancelled", s in (200, 201) and _r28_cx.get("status") == "cancelled", _r28_cx)
+    s, _r28_bc2 = call("GET", "/admin/reports/bookings-counts", _r15_a_tok)
+    _r28_bc2 = _r28_bc2 or {}
+    check("R28 X1 a cancelled order leaves BOTH counts (ordersTotal back to baseline, still == totals.orders)",
+          s == 200 and _r28_bc2.get("ordersTotal") == _r28_base_total
+          and _r28_bc2.get("ordersTotal") == (_r28_bc2.get("totals") or {}).get("orders")
+          and _r28_bc2.get("ordersTotal") == ((_r28_bc2.get("windows") or {}).get("all") or {}).get("orders"),
+          {"ordersTotal": _r28_bc2.get("ordersTotal"), "totals": _r28_bc2.get("totals")})
+    s, _r28_mine = call("GET", "/orders/mine", customer)
+    check("R28 X1 the cancelled order still EXISTS (it is excluded from the counts, not deleted)",
+          s == 200 and any(o.get("id") == _r28_o["id"] and o.get("status") == "cancelled" for o in (_r28_mine if isinstance(_r28_mine, list) else [])), f"mine={len(_r28_mine) if isinstance(_r28_mine, list) else _r28_mine}")
+
+# --- Z1-server: termination refuses re-impersonation + employee login ---
+_r28_z_phone, _r28_z_temp, _r28_z_uid = _r15_mk_employee("r28z1", "موظف اختبار Z1")
+s, _r28_z_emps = call("GET", "/admin/employees", admin)
+_r28_z_emp = next((e for e in _r28_z_emps if e.get("userId") == _r28_z_uid), None) if s == 200 else None
+_r28_z_emp_id = _r28_z_emp.get("id") if _r28_z_emp else None
+check("R28 Z1 probe employee record found", _r28_z_emp_id is not None, _r28_z_emp)
+if _r28_z_emp_id:
+    s, _r28_z_imp = call("POST", "/auth/impersonate", admin, {"employeeId": _r28_z_emp_id})
+    check("R28 Z1 owner impersonates the active probe employee (token issued)",
+          s in (200, 201) and _r28_z_imp.get("token") and _r28_z_imp.get("impersonated") is True, f"got {s}")
+    s, _r28_z_term = call("PATCH", f"/admin/employees/{_r28_z_emp_id}", admin, {"accountStatus": "terminated"})
+    check("R28 Z1 probe employee terminated via PATCH",
+          s == 200 and _r28_z_term.get("accountStatus") == "terminated", _r28_z_term)
+    s, _r28_z_reimp = call("POST", "/auth/impersonate", admin, {"employeeId": _r28_z_emp_id})
+    check("R28 Z1 re-impersonating a TERMINATED employee is refused (400)",
+          s == 400, (_r28_z_reimp, s))
+    s, _r28_z_elog = call("POST", "/auth/employee-login", body={"employeeId": _r28_z_emp_id, "password": _r28_z_temp})
+    check("R28 Z1 terminated employee's own login is refused (401)",
+          s == 401, (_r28_z_elog, s))
+    s, _r28_z_pub = call("GET", "/auth/employees")
+    check("R28 Z1 terminated employee is gone from the public employee list",
+          s == 200 and all(e.get("id") != _r28_z_emp_id for e in (_r28_z_pub if isinstance(_r28_z_pub, list) else [])), f"count={len(_r28_z_pub) if isinstance(_r28_z_pub, list) else _r28_z_pub}")
+    s, _r28_z_del = call("DELETE", f"/admin/employees/{_r28_z_emp_id}", admin)
+    check("R28 Z1 terminated probe employee record deleted in cleanup",
+          s == 200 and _r28_z_del.get("deleted") is True, (_r28_z_del, s))
+    s, _r28_z_udel = call("DELETE", f"/admin/users/{_r28_z_uid}", admin)
+    check("R28 Z1 probe user deleted in cleanup",
+          s == 200 and _r28_z_udel.get("deleted") is True, (_r28_z_udel, s))
+# ================= END FIX ROUND 28 — X1 + Z1-server =================
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
