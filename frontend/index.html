@@ -1067,6 +1067,31 @@ function apiPatch(path, body, opts){ return api(path, 'PATCH', body || {}, opts)
    of running a duplicate cascade. Callers may still pass an explicit
    opts object to override the default. */
 function apiDelete(path, opts){ return api(path, 'DELETE', undefined, opts || { timeoutMs: 120000, retries: 0 }); }
+/* R35 (create-path hardening): every record-creating POST goes through
+   dnCreatePost — the R34 approve treatment ({timeoutMs: 60000, retries: 0})
+   plus a mutation flag that pauses the background refresh bursts while the
+   create is in flight, so the burst cannot starve or abort it. Why: the
+   create POST used apiPost defaults (15 s, 2 retries); under a slow network
+   the browser's ~6-connection queue behind the w3/w4 refresh burst (~20-40
+   requests) can hold the POST past 15 s, abort it client-side, and the
+   blind retry can then create a DUPLICATE record server-side (the first
+   attempt may already have landed) — or lose the create entirely. With
+   retries: 0 there is no duplicate-creating retry and the 60 s window
+   absorbs the burst drain; the flag (a counter, so overlapping creates
+   stay covered) stops NEW bursts starting mid-create. The flag clears on
+   settle — success or failure — before any caller .then runs (attached
+   first), so post-create refreshes (w11RefreshDues, w3/w4RefreshAll) still
+   fire exactly as before. Behaviour otherwise identical: same validation,
+   toasts, dues math, audit rows — only the transport opts change.
+   Approve POSTs keep their own inline {timeoutMs: 60000, retries: 0}
+   (R34) and are NOT routed here (their 409 handling differs). */
+function dnCreatePost(path, body){
+  try{ window.__dnMutCount = (window.__dnMutCount || 0) + 1; }catch(e){}
+  var __p = apiPost(path, body, {timeoutMs: 60000, retries: 0});
+  var __clear = function(){ try{ window.__dnMutCount = Math.max(0, (window.__dnMutCount || 0) - 1); }catch(e){} };
+  __p.then(__clear, __clear);
+  return __p;
+}
 
 /* خريطة أقسام الخادم (slug) إلى معرّفات الواجهة المحلية — والباقي مطابق كما هو */
 var SLUG_TO_LOCAL = {'restaurants':'food','pharmacies':'pharmacy','supermarkets':'grocery','real-estate':'estate','education':'edu','home-services':'homesvc','government':'gov','classifieds':'classified'};
@@ -4807,7 +4832,7 @@ function addMerchant(ev){
      commissionPercent فيُطبَّق شريحة القسم، وبلا أي سجل اشتراك محلي
      مختلق: حالة الاشتراك تأتي من دفتر الخادم في الرد نفسه
      (subscriptionStanding — نشاط جديد بلا دفعات يقرأ owed لا paid أبدًا) */
-  apiPost('/vendors/owner', {nameAr: name, categoryId: catUuid, phone: phone, area: area, city: cityName(), description: desc, hours: hours, paymentDetails: pd, ownerId: ownerId}).then(function(res){
+  dnCreatePost('/vendors/owner', {nameAr: name, categoryId: catUuid, phone: phone, area: area, city: cityName(), description: desc, hours: hours, paymentDetails: pd, ownerId: ownerId}).then(function(res){
     var vend = (res && res.vendor) ? res.vendor : res;
     var b = (vend && vend.id) ? upsertBizFromServer(vend) : null;
     var standing = b ? (b.subscriptionStanding || 'none') : 'none';
@@ -5962,7 +5987,7 @@ function submitRefund(refType, id){
   var body = {reason: reason};
   if(refType==='order' || refType==='rx') body.orderId = srvId; else body.bookingId = srvId;
   if(defective) body.defective = true;
-  apiPost('/refunds', body).then(function(r){
+  dnCreatePost('/refunds', body).then(function(r){
     closeModal();
     var msg = 'تم إرسال طلب الاسترداد '+(r.requestNumber||'')+' — '+esc(r.ruleLabelAr||'');
     if(r.amount!=null) msg += ' — المبلغ: '+egp(r.amount);
@@ -6398,7 +6423,7 @@ function addZone(){
   var name = document.getElementById('zone-name').value.trim();
   var fee = parseFloat(document.getElementById('zone-fee-new').value);
   if(!name || isNaN(fee) || fee<0){ toast('أدخل اسم المنطقة ورسمًا صحيحًا.', true); return; }
-  apiPost('/admin/delivery-fees', {placeName: name, placeType: 'village', fee: fee}).then(function(){
+  dnCreatePost('/admin/delivery-fees', {placeName: name, placeType: 'village', fee: fee}).then(function(){
     addLog('أضاف المالك منطقة تغطية جديدة: «'+name+'» برسوم '+egp(fee)+'.');
     w3LoadFees().then(function(){ render(); });
     toast('أُضيفت منطقة «'+name+'» — متاحة الآن في سلة المستخدم.');
@@ -6938,7 +6963,7 @@ function createRole(){
   PERM_DOMAINS.forEach(function(d){ perms[d[0]] = {r:0,w:0,a:0,d:0}; });
   /* Server-backed: the role list renders from GET /admin/roles (W4.roles),
      so a local-only role would never appear there. Do not unshift locally. */
-  apiPost('/admin/roles', {name: name, permissions: perms}).then(function(res){
+  dnCreatePost('/admin/roles', {name: name, permissions: perms}).then(function(res){
     return w4SyncRoles();
   }).then(function(){
     try{ addLog('أنشأ المالك دورًا جديدًا للموظفين: «'+name+'» (يبدأ بلا صلاحيات).'); }catch(e){}
@@ -7563,7 +7588,7 @@ function w8ConfirmServiceBooking(){
   var method = w3PickedMethod('w8svc-method');
   if(!method){ toast('اختر طريقة الدفع أولًا.', true); return; }
   var slot = String(o.timeHour).padStart(2,'0')+':00';
-  apiPost('/bookings/service', {vendorId:o.vendorId, productId:o.productId, date:o.date, timeSlot:slot, paymentMethod:method, notes:o.note||undefined}).then(function(bk){
+  dnCreatePost('/bookings/service', {vendorId:o.vendorId, productId:o.productId, date:o.date, timeSlot:slot, paymentMethod:method, notes:o.note||undefined}).then(function(bk){
     closeModal();
     var mirror = null;
     try{ if(typeof w3MirrorBooking==='function') mirror = w3MirrorBooking(bk); }catch(e){}
@@ -8128,7 +8153,7 @@ function submitRx(){
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : '')};
     if(serverAddrId) body.addressId = serverAddrId;
-    return apiPost('/orders', body);
+    return dnCreatePost('/orders', body);
   }).then(function(o){
     var r = w3MirrorRxOrder(o);
     if(r){ r.kind = 'rx'; r.label = 'روشتة مرفوعة: '+fname; r.note = note||'بانتظار مراجعة الصيدلي لتحديد الأدوية والسعر'; r.status = 'received'; r.price = 0; }
@@ -8364,7 +8389,7 @@ function submitApplication(jobId){
   if(!name || !phone){ toast('أدخل الاسم ورقم الهاتف.', true); return; }
   if(!cvf && !summary){ toast('ارفع سيرة ذاتية (اسم ملف) أو اكتب ملخص خبراتك.', true); return; }
   if(window.__API_BOOT){
-    apiPost('/jobs/' + jobId + '/apply', {name:name, phone:phone, cv: cvf || undefined, summary: summary || undefined}).then(function(){
+    dnCreatePost('/jobs/' + jobId + '/apply', {name:name, phone:phone, cv: cvf || undefined, summary: summary || undefined}).then(function(){
       closeModal(); render();
       toast('تم إرسال تقديمك — حالته «قيد المراجعة» وتتابعه من «طلباتي» هنا وفي حسابك.');
       W8_MY_APPS = null; w8LoadMyApplications().then(function(){ try{ render(); }catch(e){} });
@@ -8452,7 +8477,7 @@ function submitSvcRequest(){
   /* R15: يُرسَل الطلب إلى الخادم أولًا (BD-NEW-1). القائمة المحلية
      مرآة فقط — لا تُعرض طلبات لم تصل إلى الخادم كأنها مرسلة. */
   var body = {type:type, area:area, date:date, timeHour:time, description:desc};
-  apiPost('/service-requests', body).then(function(srv){
+  dnCreatePost('/service-requests', body).then(function(srv){
     var r = w3SvcRequestFromServer(srv, offers);
     S.svcRequests.unshift(r);
     saveState();
@@ -8492,7 +8517,7 @@ function w3SyncSvcRequests(){
     rows.forEach(function(s){ var m = w3SvcRequestFromServer(s, null); if(m) merged.push(m); });
     kept.forEach(function(r){
       /* أعد إرسال الطلبات المعلّقة مرة واحدة لكل إقلاع/مزامنة. */
-      if(!r._syncTried){ r._syncTried = true; apiPost('/service-requests', {type:r.type, area:r.area, date:r.date, timeHour:r.time, description:r.desc}).then(function(srv){ var m = w3SvcRequestFromServer(srv, r.offers||[]); if(m){ var i = S.svcRequests.indexOf(r); if(i>-1) S.svcRequests[i] = m; saveState(); render(); } }).catch(function(){}); }
+      if(!r._syncTried){ r._syncTried = true; dnCreatePost('/service-requests', {type:r.type, area:r.area, date:r.date, timeHour:r.time, description:r.desc}).then(function(srv){ var m = w3SvcRequestFromServer(srv, r.offers||[]); if(m){ var i = S.svcRequests.indexOf(r); if(i>-1) S.svcRequests[i] = m; saveState(); render(); } }).catch(function(){}); }
       merged.push(r);
     });
     S.svcRequests = merged;
@@ -10986,7 +11011,7 @@ function saveAddressForm(editId){
   if(typeof getToken === 'function' && getToken()){
     var body = {label: label, city: 'ديرب نجم', area: (typeof zoneName === 'function' ? zoneName(zone) : '') || 'ديرب نجم', street: text, phone: phone, isDefault: isDef};
     var exA = editId ? addressById(editId) : null;
-    var req = (exA && exA.serverId) ? apiPatch('/addresses/' + exA.serverId, body) : apiPost('/addresses', body);
+    var req = (exA && exA.serverId) ? apiPatch('/addresses/' + exA.serverId, body) : dnCreatePost('/addresses', body);
     req.then(function(){ return loadServerAddresses(); }).then(function(){
       closeModal(); render();
       toast('تم حفظ العنوان — سيظهر لصاحب النشاط ومسؤول التوصيل عند التوصيل.');
@@ -11223,7 +11248,7 @@ function confirmMedOrder(mid){
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name};
     if(serverAddrId) body.addressId = serverAddrId;
-    return apiPost('/orders', body);
+    return dnCreatePost('/orders', body);
   }).then(function(o){
     var r = w3MirrorRxOrder(o);
     closeModal();
@@ -12274,7 +12299,7 @@ function submitJoinRequest(type){
     /* R15: طلب التوصيل لا يُحفَظ محليًا أبدًا — يُرسَل إلى الخادم
        (POST /couriers/join-request) حتى لو وصل هذا المسار الأصلي
        بدل غلاف W11. إقرار الموقع إلزامي في الجسم (الخادم يرفض بدونه). */
-    apiPost('/couriers/join-request', {gpsAcknowledged:true, detail:detail||undefined}).then(function(){
+    dnCreatePost('/couriers/join-request', {gpsAcknowledged:true, detail:detail||undefined}).then(function(){
       /* R29 (S1): نجح إرسال طلب التوصيل — تُمسح نبذته من المسودة فقط. */
       JRS.deliver = ''; try{ jrSaveDraft(); }catch(e){}
       joinStore().unshift({id:'jr'+Date.now(), userId:cu.id, name:cu.name, phone:cu.phone||'', type:type, detail:detail, status:'pending', time:nowStr(), serverJoinSent:true});
@@ -15105,7 +15130,7 @@ function submitJobSeeker(){
   if(!name || !spec){ toast('اكتب اسمك وتخصصك أولًا.', true); return; }
   if(!/^01[0-9]{9}$/.test(phone)){ toast('حط رقم موبايل صحيح: يبدأ بـ 01 ومكوّن من 11 رقمًا.', true); return; }
   if(window.__API_BOOT){
-    apiPost('/jobs/seekers', {name:name, specialization: spec, area:area, phone:phone, note:note}).then(function(){
+    dnCreatePost('/jobs/seekers', {name:name, specialization: spec, area:area, phone:phone, note:note}).then(function(){
       W8_SEEKERS = null;
       w8LoadSeekers(true).then(function(){ try{ render(); }catch(e){} });
       toast('اتنشرت بياناتك في قائمة «عاوز وظيفة» — أصحاب العمل هيشوفوك ويتواصلوا معاك.');
@@ -15176,7 +15201,7 @@ function confirmEventBooking(bizId, date, period){
   hallServerQuote(bizId, date, period).then(function(q){
     if(!q){ toast('تعذّرت قراءة سعر هذه الفترة من المنصة — أعد المحاولة بعد لحظات.', true); return; }
     window.__hallQuote = {bizId: bizId, date: date, period: period, quote: q};
-  apiPost('/bookings', {resourceId: pol.resourceId, date: date, startTime: startTime, paymentMethod: method, notes: 'نوع المناسبة: '+occ+' — موعد مقابلة صاحب القاعة: '+mdate+' — '+fmtHour(mtime)+' — سياسة القاعة: '+(pol.terms||'')}).then(function(bk){
+  dnCreatePost('/bookings', {resourceId: pol.resourceId, date: date, startTime: startTime, paymentMethod: method, notes: 'نوع المناسبة: '+occ+' — موعد مقابلة صاحب القاعة: '+mdate+' — '+fmtHour(mtime)+' — سياسة القاعة: '+(pol.terms||'')}).then(function(bk){
     var mirror = null;
     try{ if(typeof w3MirrorBooking==='function') mirror = w3MirrorBooking(bk); }catch(e){}
     if(!mirror && typeof w3MirrorServiceBooking==='function'){ try{ mirror = w3MirrorServiceBooking(bk); }catch(e){} }
@@ -15211,7 +15236,7 @@ function w8RequestViewing(bizId){
   if(btn) btn.disabled = true; // منع النقر المزدوج: طلب واحد لكل ضغطة
   var body = {vendorId: bizId, date: date, startTime: startTime};
   if(pol.resourceId) body.resourceId = pol.resourceId;
-  apiPost('/viewing-requests', body).then(function(v){
+  dnCreatePost('/viewing-requests', body).then(function(v){
     var rec = w3MirrorViewing(v, b);
     var vNo = (v && (v.number || v.viewingNumber || v.id)) || (rec && rec.no) || '';
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم إرسال طلب موعد المعاينة</h3>'
@@ -15379,7 +15404,7 @@ function submitListing(kind){
     var secUuid = (S.catUuid && S.catUuid[kind]) || '';
     var adBody = {vendorId: myBiz.id, package: 'weekly', titleAr: title, price: 0, paidAmount: 0, targetSectionId: secUuid || undefined, adType: type, description: (desc || '')};
     if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }
-    apiPost('/ads', adBody).then(function(ad){
+    dnCreatePost('/ads', adBody).then(function(ad){
       W8_LISTING_GATE = '';
       var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
       S.listings.unshift(l);
@@ -15463,7 +15488,7 @@ function submitCarListing(){
   if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
   if(!myBiz){ W8_LISTING_GATE = 'نشر إعلان سيارة يحتاج نشاطًا مسجلًا ومعتمدًا على المنصة باسم حسابك — سجّل نشاطك أولًا من «أنا صاحب نشاط» في حسابك، وبعد اعتماده ارجع وانشر إعلانك.'; toast(W8_LISTING_GATE, true); render(); return; }
   var secUuid = (S.catUuid && S.catUuid['cars']) || '';
-  apiPost('/ads', {vendorId: myBiz.id, package: 'weekly', titleAr: title, price: 0, paidAmount: 0, targetSectionId: secUuid || undefined}).then(function(ad){
+  dnCreatePost('/ads', {vendorId: myBiz.id, package: 'weekly', titleAr: title, price: 0, paidAmount: 0, targetSectionId: secUuid || undefined}).then(function(ad){
     W8_LISTING_GATE = '';
     var l = {id:'lst'+Date.now(), kind:'cars', type:'سيارة للبيع', title:title, price:price, size:null, areaName:'ديرب نجم', desc:desc||'—', features:feat, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color:'#4a5a6a', rejectReason:'', time: nowStr()};
     S.listings.unshift(l);
@@ -15777,7 +15802,7 @@ submitJoinRequest = function(type){
     chain = chain.then(function(){
       var catUuid = (S.catUuid && S.catUuid[catOne]) || '';
       if(!catUuid){ failedCats.push(catOne); return; }
-      return apiPost('/vendors', {nameAr: bizName, categoryId: catUuid, description: detail || ('صاحب نشاط «' + bizName + '» يريد الإعلان ونشر منتجاته على المنصة.'), hours: '', city: cityName(), area: '', phone: phone, paymentDetails: {}}).then(function(v){
+      return dnCreatePost('/vendors', {nameAr: bizName, categoryId: catUuid, description: detail || ('صاحب نشاط «' + bizName + '» يريد الإعلان ونشر منتجاته على المنصة.'), hours: '', city: cityName(), area: '', phone: phone, paymentDetails: {}}).then(function(v){
         if(v && v.id) upsertBizFromServer(v);
         createdCats.push(catOne);
       }).catch(function(){ failedCats.push(catOne); });
@@ -15831,7 +15856,7 @@ submitAdvertise = function(){
       if(!catUuid){ failedCats.push(catOne); return; }
       var catName = catOf(catOne) ? catOf(catOne).name : catOne;
       var detail = 'أنا صاحب نشاط «' + bizName + '» (' + catName + ') وعاوز أعلن عن منتجاتي على المنصة عشان أقدر أنزّل منتجاتي في قسمي.' + (msg ? ' رسالتي: ' + msg : '');
-      return apiPost('/vendors', {nameAr: bizName, categoryId: catUuid, description: detail, hours: '', city: cityName(), area: '', phone: phone, paymentDetails: {}}).then(function(vv){
+      return dnCreatePost('/vendors', {nameAr: bizName, categoryId: catUuid, description: detail, hours: '', city: cityName(), area: '', phone: phone, paymentDetails: {}}).then(function(vv){
         if(vv && vv.id) upsertBizFromServer(vv);
         createdCats.push(catOne);
       }).catch(function(){ failedCats.push(catOne); });
@@ -16112,7 +16137,7 @@ saveProduct = function(ev){
       toast('تم حفظ تعديلات المنتج.');
     }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ المنتج — حاول مرة أخرى.'), true); });
   } else {
-    apiPost('/vendors/' + b.id + '/products', payload).then(function(sp){
+    dnCreatePost('/vendors/' + b.id + '/products', payload).then(function(sp){
       if(sp && sp.id){ var lp = srvProductToLocal(sp); lp.img = img || lp.img; lp.color = color; lp.sizes = sizesArr; var exLp = prodOf(lp.id); if(exLp) exLp.sizes = sizesArr; else S.products.unshift(lp); }
       addLog('أضاف صاحب نشاط «' + b.name + '» منتجًا جديدًا «' + name + '» — حُفظ على المنصة ويظهر في صفحة نشاطه وقسمه والبحث.');
       if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
@@ -16219,7 +16244,7 @@ finishOnboarding = function(){
       /* منتج حُفظ فعلًا في محاولة سابقة (أعيد فتح الإنهاء بعد فشل جزئي)
          لا يُرسَل مرة ثانية — وإلا تكرر في القائمة. */
       if(p._savedId) return Promise.resolve();
-      return apiPost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : [])}).then(function(sp){
+      return dnCreatePost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : [])}).then(function(sp){
         if(sp && sp.id) p._savedId = sp.id;
       }).catch(function(err){ failed.push({p: p, err: err}); });
     }
@@ -16349,7 +16374,7 @@ finishOnboarding = function(){
          بحالته (قيد الانتظار) حتى يعتمده المالك بخطوتيه. */
       if(!catUuid){ __obFinishDone(); toast('تعذّر الاتصال بالمنصة… حاول مجددًا', true); return; }
       var prodErr = null;
-      apiPost('/vendors', {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd}).then(function(nv){
+      dnCreatePost('/vendors', {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd}).then(function(nv){
         if(nv && nv.id) upsertBizFromServer(nv);
         /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
            كانت تُسقط بصمت لأن addProdsTo لم يُستدعَ إلا في فرع النشاط الموجود. */
@@ -16936,7 +16961,7 @@ function w3SyncBookings(list){ (list||[]).forEach(function(b){ try{ w3MirrorBook
 /* ---- مزامنة عامة (بعد الدخول وبعد كل تغيير) ---- */
 function w3RefreshAll(){
   if(!w3IsAuthed()){ return w3LoadFees(); }
-  if(W3._refreshing) return Promise.resolve();
+  if(W3._refreshing || (window.__dnMutCount || 0) > 0) return Promise.resolve(); /* R35: no new burst during a create */
   W3._refreshing = true;
   var jobs = [w3LoadFees()];
   /* R15: المحفظة وطلبات الاسترداد من الخادم — مع كل تحديث، لا مرايا محلية. */
@@ -16975,7 +17000,7 @@ function w3RefreshAll(){
   }).catch(function(){ W3._refreshing=false; });
 }
 function w3RefreshSoon(){
-  if(Date.now()-W3.lastSync < 8000 || W3._refreshing) return;
+  if(Date.now()-W3.lastSync < 8000 || W3._refreshing || (window.__dnMutCount || 0) > 0) return; /* R35: no new burst during a create */
   w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
 }
 /* بعد اعتماد مالك المنصة لمسؤول التوصيل يظهر له زر «مهام التوصيل» في الرئيسية
@@ -17004,7 +17029,7 @@ function w3EnsureServerAddress(addr){
   var street = [addr.street, addr.building?('عمارة '+addr.building):'', addr.floor?('الدور '+addr.floor):'', addr.apt?('شقة '+addr.apt):''].filter(Boolean).join('، ');
   var body = {label: addr.label||'البيت', city:'ديرب نجم', area: addr.district||zoneName(addr.zone)||'ديرب نجم',
     street: street||addr.text||'شارع غير محدد', phone: addr.phone||''};
-  return apiPost('/addresses', body).then(function(a){
+  return dnCreatePost('/addresses', body).then(function(a){
     if(a && a.id) W3.addrMap[addr.id]=a.id;
     return a?a.id:null;
   }).catch(function(){ return null; });
@@ -17319,7 +17344,7 @@ function w3SubmitReceipt(serverId, kind){
     toast(amount>0 ? 'تعذّر تحديد طريقة الدفع المسجلة لهذا الطلب — أعد فتح شاشة الدفع وحاول مجددًا.' : 'لا يوجد مبلغ مستحق لهذا الحجز — لا حاجة لإرسال إيصال.', true);
     return;
   }
-  apiPost(path, {method: method, receiptNumber: receiptNumber, amount: amount}).then(function(res){
+  dnCreatePost(path, {method: method, receiptNumber: receiptNumber, amount: amount}).then(function(res){
     var echoed = res && (res.receiptNumber || (res.order && res.order.receiptNumber) || (res.booking && res.booking.receiptNumber));
     if(echoed !== receiptNumber){
       if(btn) btn.disabled = false;
@@ -17535,7 +17560,7 @@ function w3SubmitCheckout(){
            (BD-4) ويعيدها في الرد (deliveryFee + cashOnDeliveryFee). */
         var body = {vendorId:bid, items:items, deliveryType:'delivery', paymentMethod:method, place:place, notes:notesParts.join(' | ')||undefined, deliveryGroupId:groupId};
         if(serverAddrId) body.addressId = serverAddrId;
-        return apiPost('/orders', body).then(function(o){
+        return dnCreatePost('/orders', body).then(function(o){
           /* R15 (R-14): مسح فوري بمجرّد نجاح الإنشاء — بمعرّف النشاط من
              الرد الخام نفسه، لا من المرآة؛ وبمعرّفات المنتجات من سياق
              إتمام الشراء نفسه، لا من prodOf. */
@@ -18092,7 +18117,7 @@ function w3SubmitBooking(resourceId, date, startTime, hoursCount, mirrorKind, bi
   var _visit = (mirrorKind==='med' && (window.__w3medVisit || (window.__w3booking && window.__w3booking.visit))) ? (window.__w3medVisit || window.__w3booking.visit) : null;
   var _body = {resourceId:resourceId, date:date, startTime:startTime, hoursCount:hoursCount, paymentMethod:method};
   if(_visit){ _body.visitReason = _visit.visitReason; _body.patientName = _visit.patientName; }
-  apiPost('/bookings', _body).then(function(b){
+  dnCreatePost('/bookings', _body).then(function(b){
     var mirror = w3MirrorBooking(b);
     if(mirror){
       if(mirrorKind==='table' && window.__w3tableGuests!=null) mirror.guests = window.__w3tableGuests;
@@ -18233,7 +18258,7 @@ registerCourier = function(){
 };
 function w3SubmitCourierRegister(vehicle, zoneLabel){
   var v = W3_VEHICLE[vehicle] || 'motorcycle';
-  apiPost('/couriers/register', {vehicleType:v, coverageAreas:[zoneLabel], gpsAcknowledged:true}).then(function(c){
+  dnCreatePost('/couriers/register', {vehicleType:v, coverageAreas:[zoneLabel], gpsAcknowledged:true}).then(function(c){
     W3.myCourier = c||null;
     try{
       var cu = (typeof currentCustomer==='function') ? currentCustomer() : null;
@@ -18263,7 +18288,7 @@ saveCourierSetup = function(){
   var zones = areas;
   var ack = document.getElementById('cs-loc');
   if(!ack || !ack.checked){ toast('لازم تأكّد تنبيه الموقع الأول: الموقع يفضل شغّال معاك طول الوقت عشان تظهر كأقرب مسؤول توصيل.', true); return; }
-  apiPost('/couriers/register', {vehicleType:(W3_VEHICLE[vehicle]||'motorcycle'), licenseNo:v('cs-idno')||undefined, coverageAreas:areas, gpsAcknowledged:true, company:v('cs-company')||undefined}).then(function(c){
+  dnCreatePost('/couriers/register', {vehicleType:(W3_VEHICLE[vehicle]||'motorcycle'), licenseNo:v('cs-idno')||undefined, coverageAreas:areas, gpsAcknowledged:true, company:v('cs-company')||undefined}).then(function(c){
     W3.myCourier = c||null;
     cu.courierId = c?c.id:cu.courierId;
     toast('تم إرسال طلبك — ستظهر لك مهام التوصيل بعد اعتماد مالك المنصة. وخليك فاكر: الموقع شغّال على طول.');
@@ -18781,7 +18806,7 @@ function w3AddFee(){
   var fee = feeEl ? parseFloat(feeEl.value) : NaN;
   if(!name){ toast('اكتب اسم المنطقة.', true); return; }
   if(isNaN(fee) || fee<0){ toast('أدخل رسمًا صحيحًا.', true); return; }
-  apiPost('/admin/delivery-fees', {placeName:name, placeType:typeEl?typeEl.value:'village', fee:fee}).then(function(){
+  dnCreatePost('/admin/delivery-fees', {placeName:name, placeType:typeEl?typeEl.value:'village', fee:fee}).then(function(){
     toast('تمت إضافة المنطقة برسوم '+egp(fee)+'.');
     w3LoadFees().then(function(){ render(); });
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إضافة المنطقة.', true); });
@@ -19556,7 +19581,7 @@ function w4SyncTeam(bizId){
 /* ---------- التحديث العام ---------- */
 function w4RefreshAll(){
   if(!w4IsAuthed()){ try{ W4.lastSync = Date.now(); }catch(e){} return Promise.resolve(); }
-  if(W4._refreshing) return Promise.resolve();
+  if(W4._refreshing || (window.__dnMutCount || 0) > 0) return Promise.resolve(); /* R35: no new burst during a create */
   W4._refreshing = true;
   var jobs = [];
   jobs.push(w4SyncConfig());
@@ -19662,7 +19687,7 @@ function w8RefreshAndRender(kind){
 }
 function w4MaybeRefresh(){
   try{
-    if(!w4IsAuthed() || W4._refreshing) return;
+    if(!w4IsAuthed() || W4._refreshing || (window.__dnMutCount || 0) > 0) return; /* R35: no new burst during a create */
     if(Date.now() - (W4.lastSync || 0) < 20000) return;
     w4RefreshAll().then(function(){ try{ if(!(typeof W4!=='undefined' && W4 && W4._refreshing)) render(); }catch(e){} });
   }catch(e){}
@@ -20159,7 +20184,7 @@ function w4CreatePlan(){
   if(isNaN(price) || price < 0){ toast('أدخل سعرًا صحيحًا.', true); return; }
   var slug = catLocal;
   try{ if(typeof localToSlug === 'function') slug = localToSlug(catLocal); }catch(e){}
-  apiPost('/subscriptions/plans', {nameAr: name, priceMonthly: price, features: {category: slug}}).then(function(){
+  dnCreatePost('/subscriptions/plans', {nameAr: name, priceMonthly: price, features: {category: slug}}).then(function(){
     toast('أُنشئت الباقة «' + name + '».');
     w4SyncPlans().then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
@@ -20241,7 +20266,7 @@ function w4SubCreate(vendorId){
   if(guardOwnerOnly('إنشاء اشتراك')) return;
   var planId = (document.getElementById('w4-sub-plan-' + vendorId) || {}).value || '';
   if(!planId){ toast('اختر الباقة أولًا.', true); return; }
-  apiPost('/subscriptions/vendor/' + vendorId, {planId: planId}).then(function(){
+  dnCreatePost('/subscriptions/vendor/' + vendorId, {planId: planId}).then(function(){
     toast('أُنشئ الاشتراك الشهري.');
     /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
@@ -20669,7 +20694,7 @@ addDept = function(){
   var name = (document.getElementById('dept-name') || {}).value || '';
   name = name.trim();
   if(!name){ toast('اكتب اسم القسم الجديد.', true); return; }
-  apiPost('/admin/departments', {nameAr: name}).then(function(){
+  dnCreatePost('/admin/departments', {nameAr: name}).then(function(){
     toast('أُضيف القسم «' + name + '».');
     w4SyncDepartments().then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
@@ -20732,7 +20757,7 @@ saveEmployeeForm = function(){
   if(email) dto.email = email;
   if(manager) dto.managerId = manager;
   if(hire) dto.hireDate = hire;
-  apiPost('/admin/employees/with-user', dto).then(function(res){
+  dnCreatePost('/admin/employees/with-user', dto).then(function(res){
     var emp = res ? res.employee : null;
     var temp = res ? res.tempPassword : '';
     var afterRole = function(){
@@ -21045,7 +21070,7 @@ addTicketNote = function(id){
   var el = document.getElementById('tkn-' + id);
   var text = el ? el.value.trim() : '';
   if(!text){ toast('اكتب الملاحظة الداخلية أولًا.', true); return false; }
-  apiPost('/tickets/' + id + '/internal-notes', {body: text}).then(function(){
+  dnCreatePost('/tickets/' + id + '/internal-notes', {body: text}).then(function(){
     toast('حُفظت الملاحظة الداخلية — لا يراها المستخدم.');
     w4LoadTicketNotes(id).then(function(){ w14AfterMutation('tickets'); });
   }).catch(function(e){ w4Err(e); });
@@ -21098,7 +21123,7 @@ submitComplaint = function(btn){
   /* حالة إرسال على الزر نفسه حتى يستقر الطلب */
   var btnOld = btn ? btn.innerHTML : '';
   if(btn){ btn.disabled = true; btn.innerHTML = 'جارٍ إرسال التذكرة…'; }
-  apiPost('/tickets', body).then(function(t){
+  dnCreatePost('/tickets', body).then(function(t){
     if(t && t.id){
       /* تُسجَّل كمنشأة من المستخدم الحالي (mine) ثم تُدخل في القائمة
          فورًا — لا انتظار لمزامنة التذاكر */
@@ -21197,7 +21222,7 @@ saveInternalTask = function(){
   var srvSrc = localSrc === 'ticket' ? 'complaint' : (localSrc === 'order' ? 'order' : 'ops_issue');
   var body = {sourceType: srvSrc, titleAr: title, assigneeId: asgEl.value, priority: W4_TICKET_PRI_SRV[priEl ? priEl.value : 'normal'] || 'medium', dueDate: due};
   if(siEl && siEl.value) body.sourceId = siEl.value;
-  apiPost('/tasks', body).then(function(t){
+  dnCreatePost('/tasks', body).then(function(t){
     closeModal();
     toast('أُنشئت المهمة الداخلية وأُسندت إلى ' + w4EmpName(asgEl.value) + '.');
     w4SyncTasks().then(function(){ render(); });
@@ -21420,7 +21445,7 @@ submitAdRequest = function(){
   if(catUuid) body.targetSectionId = catUuid;
   if(zoneEl && zoneEl.value) body.targetZone = zoneEl.value;
   if(imgEl && imgEl.value.trim()) body.imageUrl = imgEl.value.trim();
-  apiPost('/ads', body).then(function(){
+  dnCreatePost('/ads', body).then(function(){
     toast('تم دفع ' + egp(pkg.price) + ' وإرسال الإعلان للمراجعة — لن يظهر قبل اعتماد المالك.');
     w8RefreshAndRender('ads');
   }).catch(function(e){ w4Err(e); });
@@ -21443,7 +21468,7 @@ vendorRenewAd = function(id){
   if(catUuid) body.targetSectionId = catUuid;
   if(old.zone) body.targetZone = old.zone;
   if(old.img) body.imageUrl = old.img;
-  apiPost('/ads', body).then(function(){
+  dnCreatePost('/ads', body).then(function(){
     toast('تم دفع ' + egp(pkg.price) + ' وإرسال طلب التجديد للمراجعة — النسخة الجديدة بانتظار اعتماد الإدارة.');
     w8RefreshAndRender('ads');
   }).catch(function(e){ w4Err(e); });
@@ -21484,7 +21509,7 @@ submitCustomerAd = function(){
   if(catUuid) body.targetSectionId = catUuid;
   var zoneEl = document.getElementById('ca-zone');
   if(zoneEl && zoneEl.value && zoneEl.value !== 'الكل'){ body.targetZone = zoneEl.value; body.area = zoneEl.value; }
-  apiPost('/ads', body).then(function(){
+  dnCreatePost('/ads', body).then(function(){
     closeModal();
     toast('أُرسل إعلانك «'+title+'» للمراجعة — غير مدفوع (بانتظار تنسيق الدفع مع الإدارة بعد الاعتماد)، ولن يظهر قبل اعتماد المالك.');
     w8RefreshAndRender('ads');
@@ -21976,7 +22001,7 @@ addTeamMember = function(){
     var el = document.getElementById('tm-perm-' + p.key);
     if(el && el.checked && W4_TEAM_PERM[p.key]) perms.push(W4_TEAM_PERM[p.key]);
   });
-  apiPost('/vendors/' + bizId + '/team', {userId: userId, role: role, permissions: perms}).then(function(){
+  dnCreatePost('/vendors/' + bizId + '/team', {userId: userId, role: role, permissions: perms}).then(function(){
     toast('أُضيف عضو الفريق — يدخل بحسابه الخاص على المنصة، دون مشاركة كلمة مرورك.');
     w4SyncTeam(bizId).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
@@ -22027,7 +22052,7 @@ resetTeamPass = function(memberId){
 var __w4orig_refreshAll = w4RefreshAll;
 w4RefreshAll = function(){
   if(!w4IsAuthed()) return Promise.resolve();
-  if(W4._refreshing) return Promise.resolve();
+  if(W4._refreshing || (window.__dnMutCount || 0) > 0) return Promise.resolve(); /* R35: no new burst during a create */
   return __w4orig_refreshAll().then(function(){
     if(w4IsOwner()) return w4SyncUsers().then(function(){});
     return null;
@@ -22096,7 +22121,7 @@ function w4MakeEmployee(){
       verifyAndToast(msg + ' وأُسند إليه الدور.');
     }).catch(function(e){ w4Err(e); verifyAndToast(msg + ' — لكن إسناد الدور فشل.'); });
   };
-  apiPost('/admin/employees', body).then(function(){
+  dnCreatePost('/admin/employees', body).then(function(){
     grantRole('أُضيف «' + uname + '» كموظف');
   }).catch(function(e){
     if(e && e.status === 409) grantRole('«' + uname + '» موظف بالفعل — تم تحديث دوره');
@@ -24552,7 +24577,7 @@ if(__w7orig_w3SubmitBooking){
     var _visit = (mirrorKind==='med' && (window.__w3medVisit || (window.__w3booking && window.__w3booking.visit))) ? (window.__w3medVisit || window.__w3booking.visit) : null;
     var _body = {resourceId: resourceId, date: date, startTime: startTime, hoursCount: hoursCount, paymentMethod: method};
     if(_visit){ _body.visitReason = _visit.visitReason; _body.patientName = _visit.patientName; }
-    apiPost('/bookings', _body).then(function(b){
+    dnCreatePost('/bookings', _body).then(function(b){
       /* N4: إبطال خانات التوافر لهذا المورد وهذا التاريخ فقط بعد نجاح إنشاء
          الحجز — مخزن الأسعار الدائم (W3.priceCache) لا يُمس */
       try{ if(typeof W3 !== 'undefined' && W3 && W3.availCache && typeof w6AvailKey === 'function') delete W3.availCache[w6AvailKey(resourceId, date)]; }catch(e){}
@@ -27154,7 +27179,7 @@ function w11SubmitDeliverJoin(){
     if(license) body.licenseNo = license;
     if(company) body.company = company;
     if(W11.deliverDetail) body.detail = W11.deliverDetail;
-    apiPost('/couriers/join-request', body).then(function(){
+    dnCreatePost('/couriers/join-request', body).then(function(){
       var cu = currentCustomer();
       closeModal();
       if(cu){
