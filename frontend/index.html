@@ -1,8 +1,10 @@
 <!--
-  المنصة الخدمية - مدينة ديرب نجم | Diarb Negm — ملف التطبيق الكامل (نموذج تجريبي)
+  المنصة الخدمية - ديرب نجم | Diarb Negm — ملف الواجهة الكامل
   =====================================================================
-  هذا الملف الواحد هو التطبيق كاملًا: يفتح في أي متصفح بلا خادم وبلا تثبيت،
-  وبياناته التجريبية تُحفظ في متصفح الجهاز نفسه (localStorage).
+  هذا الملف الواحد هو واجهة التطبيق كاملة (التصميم + كل الشاشات): يفتح في أي
+  متصفح بلا تثبيت، ويأخذ كل بياناته الحقيقية من الخادم (NestJS + PostgreSQL)
+  — لا بيانات تجريبية في التشغيل العادي، ولا شيء يُحفظ في المتصفح إلا توكن
+  الجلسة وبعض التفضيلات.
 
   كيف تقرأ الملف؟
   - الأعلى: تنسيقات الشكل (CSS) + هيكل الصفحة (الترويسة، الصفحة، الفوتر).
@@ -18,9 +20,10 @@
     * المرحلة 8 (2026-11-25): الدفع المباشر لصاحب النشاط، عدّادات الأقسام، الأصوات،
       الصلاحيات والظهور، إخفاء النقاط، صاحب النشاط كمستخدم.
   - الدليل الكامل للرموز (الدوال والمتغيرات) بلغة بسيطة في:
-    diarb-negm-code-guide.md (بجوار هذا الملف في مجلد files).
-  - لا يوجد باك إند بعد — قرار أحمد 2026-11-25 20:32: يُبنى الباك إند بعد
-    اعتماد النموذج بالكامل. أسماء الحقول (مثل paymentDetails) جاهزة له.
+    diarb-negm-code-guide.md (بجوار هذا الملف في نفس المجلد frontend/).
+  - الباك إند حيّ: backend/ (NestJS + PostgreSQL) على Railway مع قاعدة
+    Supabase — يُبنى ويُفحص قبل أي نشر. الخادم هو مصدر الحقيقة الوحيد
+    للبيانات؛ هذا الملف يعرض ما يرسله الخادم فقط.
 -->
 <!doctype html>
 <html lang="ar" dir="rtl">
@@ -29,7 +32,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="data:," />
-    <title>المنصة الخدمية - مدينة ديرب نجم — ديرب نجم.. كل احتياجاتك في مكان واحد.</title>
+    <title>المنصة الخدمية - ديرب نجم</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet" />
@@ -638,7 +641,7 @@ var BIZ_SEED = [
   ['b-est2','عقارات المستقبل','estate','طحا المرج',4.2,'0100 000 0802','10 صباحًا — 9 مساءً','تسويق عقاري وتشطيبات، مع معاينة مجانية.'],
   ['b-car1','معرض النور للسيارات','cars','طريق ديرب — الزقازيق',4.5,'0100 000 0901','10 صباحًا — 10 مساءً','سيارات جديدة ومستعملة مع إمكانية التقسيط عبر البنوك.'],
   ['b-car2','مركز الأمان لصيانة السيارات','cars','العصايد',4.6,'0100 000 0902','9 صباحًا — 9 مساءً','ميكانيكا وكهرباء وعفشة، وكشف كمبيوتر.'],
-  ['b-job1','شركة النخبة للتوظيف','jobs','برج الأطباء — الدور الثالث',4.1,'0100 000 1001','9 صباحًا — 5 مساءً','فرص عمل داخل الشرقية والقاهرة للمؤهلات المختلفة.'],
+  ['b-job1','شركة النخبة للتوظيف','jobs','برج الأطباء — الدور الثالث',4.1,'0100 000 1001','9 صباحًا — 5 مساءً','فرص عمل داخل ديرب نجم وقراها للمؤهلات المختلفة.'],
   ['b-job2','بوابة وظائف ديرب','jobs','أونلاين',4.0,'0100 000 1002','على مدار الساعة','إعلانات وظائف محلية محدثة من أصحاب الأعمال في المدينة والقرى.'],
   ['b-edu1','مركز التفوق التعليمي','edu','شارع النصر',4.7,'0100 000 1101','12 ظهرًا — 9 مساءً','دروس تقوية لجميع المراحل، ومجموعات صغيرة.'],
   ['b-edu2','حضانة براعم المستقبل','edu','كفر الجنيدي',4.8,'0100 000 1102','7 صباحًا — 3 عصرًا','حضانة مرخصة بمنهج منتسوري وحديقة ألعاب آمنة.'],
@@ -858,7 +861,7 @@ function cityGov(){ return citySettings().governorate; }
 /* يطبّق اسم المدينة وشعارها على العنوان وشاشة البداية والترويسة والتذييل (خارج #app). */
 function applyCitySettings(){
   var c = citySettings();
-  document.title = 'المنصة الخدمية - مدينة ' + c.nameAr + ' — ' + c.slogan;
+  document.title = 'المنصة الخدمية - ' + c.nameAr;
   var sn = document.querySelector('.splash-name'); if(sn) sn.innerHTML = 'المنصة الخدمية<span class="splash-city">مدينة ' + c.nameAr + '</span>';
   var ss = document.querySelector('.splash-slogan'); if(ss) ss.textContent = c.slogan;
   var ssub = document.querySelector('.splash-sub'); if(ssub) ssub.textContent = 'المنصة الخدمية الشاملة لـ' + c.coverage + ' — محافظة ' + c.governorate;
@@ -6007,10 +6010,10 @@ function w4NotifPerson(n){
   try{
     if(d.orderId){
       var o = null; (S.orders || []).forEach(function(x){ if(x.id === d.orderId || x.serverId === d.orderId) o = x; });
-      if(o) who = 'العميل: ' + (o.customer || '') + ' — النشاط: ' + ((typeof bizOf === 'function' && bizOf(o.biz)) ? bizOf(o.biz).name : '');
+      if(o) who = 'صاحب الطلب: ' + (o.customer || '') + ' — النشاط: ' + ((typeof bizOf === 'function' && bizOf(o.biz)) ? bizOf(o.biz).name : '');
     } else if(d.bookingId){
       var bk = w4OpsMirrorBooking(d.bookingId);
-      if(bk) who = 'العميل: ' + w4CustomerNameOf(bk) + ' — ' + ((typeof bizOf === 'function' && bizOf(bk.biz)) ? bizOf(bk.biz).name : '');
+      if(bk) who = 'صاحب الطلب: ' + w4CustomerNameOf(bk) + ' — ' + ((typeof bizOf === 'function' && bizOf(bk.biz)) ? bizOf(bk.biz).name : '');
     } else if(d.ticketId){
       var c = null; (S.complaints || []).forEach(function(x){ if(x.id === d.ticketId) c = x; });
       if(c) who = 'من: ' + (c.customer || '');
@@ -6033,7 +6036,7 @@ function adminDelivery(){
     h += '<div class="grid" style="gap:10px">';
     unassigned.forEach(function(t){
       var _to = w4TaskOrder(t);
-      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(_to ? (_to.no || '') : '')+'» من «'+esc(t.from)+'»</b> '+taskPill(t.status)+'<br /><span>العميل: <b>'+esc(_to ? (_to.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+'</span><br /><span class="muted small">قيمة الطلب '+egp(t.value)+' — أجر مسؤول التوصيل '+egp(t.fee)+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(_to ? (_to.no || '') : '')+'» من «'+esc(t.from)+'»</b> '+taskPill(t.status)+'<br /><span>صاحب الطلب: <b>'+esc(_to ? (_to.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+'</span><br /><span class="muted small">قيمة الطلب '+egp(t.value)+' — أجر مسؤول التوصيل '+egp(t.fee)+'</span></div>'
         + '<div class="row-actions"><label class="small muted">مسؤول التوصيل (المتاحون المعتمدون فقط) <select id="asg-'+t.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)">'
         + availableCouriers(t).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(zoneName(c.zone))+'</option>'; }).join('')
         + '</select></label><button class="btn btn-green btn-sm" onclick="assignTask(\''+t.id+'\')">إسناد المهمة</button></div></div>';
@@ -6089,7 +6092,7 @@ function adminDelivery(){
   if(!S.tasks.length) h += '<div class="empty">لا توجد مهام توصيل.</div>';
   S.tasks.forEach(function(t){
     var _to2 = w4TaskOrder(t);
-    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(_to2 ? (_to2.no || '') : '')+'» من «'+esc(t.from)+'»</b><br /><span class="muted small">العميل: <b>'+esc(_to2 ? (_to2.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+' — مسؤول التوصيل: '+esc(t.courier?courierName(t.courier):'غير مسند')+' — قيمة الطلب '+egp(t.value)+' — الأجر '+egp(t.fee)+(t.proof?' — إثبات التسليم: '+esc(t.proof):'')+'</span></div>'+taskPill(t.status)+'</div>';
+    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(_to2 ? (_to2.no || '') : '')+'» من «'+esc(t.from)+'»</b><br /><span class="muted small">صاحب الطلب: <b>'+esc(_to2 ? (_to2.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+' — مسؤول التوصيل: '+esc(t.courier?courierName(t.courier):'غير مسند')+' — قيمة الطلب '+egp(t.value)+' — الأجر '+egp(t.fee)+(t.proof?' — إثبات التسليم: '+esc(t.proof):'')+'</span></div>'+taskPill(t.status)+'</div>';
   });
   return h + '</div>';
 }
@@ -6615,7 +6618,7 @@ function adminRoles(){
     + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="onleave">إجازة</option></select></div>'
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات)</label><select id="emp-f-role"><option value="">لا دور مُسندًا — بلا صلاحيات</option>'+S.roles.map(function(x){ return '<option value="'+x.id+'">'+esc(x.name)+'</option>'; }).join('')+'</select></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveEmployeeForm()">حفظ سجل الموظف</button><button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
-    + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته. عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول ← دخول الموظف» ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
+    + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته. عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول ← دخول فريق المنصة» ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
   h += '<div class="sec-head"><h2>الموظفون وإسناد الأدوار</h2><span class="demo-badge">موظفون مسجَّلون</span><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.employees.forEach(function(e){
     var r = roleOf(e.roleId);
@@ -6639,7 +6642,7 @@ function adminRoles(){
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800">المستخدم الحالي <select id="cu-pick" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
     + S.customers.map(function(c){ return '<option value="'+c.id+'"'+(c.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' selected':'')+'>'+esc(c.name)+' — '+esc(c.phone)+'</option>'; }).join('')
     + '</select></label><button class="btn btn-green btn-sm" onclick="setCurrentCustomer(document.getElementById(\'cu-pick\').value)">تعيين كحساب حالي</button></div></section>'
-    + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا أو حظره مع سبب. <b>الحظر والإيقاف يسريان فورًا:</b> المستخدم المميز بشارة «الحساب الحالي» هو حسابك الحالي — جرّب إيقافه ثم بدّل الدور إلى «مستخدم» وحاول الطلب أو الحجز لترى الرسالة بنفسك.</p><div class="grid" style="gap:10px">';
+    + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا أو حظره مع سبب. <b>الحظر والإيقاف يسريان فورًا:</b> المستخدم المميز بشارة «الحساب الحالي» هو حسابك الحالي — جرّب إيقافه ثم بدّل إلى حساب مستخدم عادي وحاول الطلب أو الحجز لترى الرسالة بنفسك.</p><div class="grid" style="gap:10px">';
   S.customers.forEach(function(cu, idx){
     var pill = cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '+pill+(cu.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' <span class="demo-badge">الحساب الحالي</span>':'')+'<br /><span class="small muted">'+esc(cu.phone)+(cu.reason?' — سبب الإجراء: '+esc(cu.reason):'')+'</span></div>'
@@ -6815,7 +6818,7 @@ function saveEmployeeForm(){
     S.employees.unshift(ne);
     addLog('أضاف المالك موظفًا جديدًا: '+name+' — المسمى «'+title+'»، القسم «'+deptName(deptId)+'»، الحالة: '+empStatusLabel(status)+'، الدور: '+(roleOf(roleId)?roleOf(roleId).name:'لا دور مُسندًا')+' — ووُلّدت له كلمة مرور مؤقتة تُعرض للمالك مرة واحدة فقط، ويجب تغييرها عند أول دخول.');
     saveState(); render();
-    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أُضيف الموظف — كلمة مروره المؤقتة</h3><div class="notice notice-green">'+icon('info')+'<span><b>'+esc(name)+'</b> أصبح في سجلات الشركة ويستطيع الدخول بنفسه من «تسجيل الدخول ← دخول الموظف» باسمه وكلمة المرور المؤقتة.<br />كلمة المرور المؤقتة: <b dir="ltr">'+esc(temp)+'</b><br />أرسلها له مرة واحدة — ولن تظهر مرة أخرى بهذه الشاشة؛ سيُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقته.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
+    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أُضيف الموظف — كلمة مروره المؤقتة</h3><div class="notice notice-green">'+icon('info')+'<span><b>'+esc(name)+'</b> أصبح في سجلات الشركة ويستطيع الدخول بنفسه من «تسجيل الدخول ← دخول فريق المنصة» باسمه وكلمة المرور المؤقتة.<br />كلمة المرور المؤقتة: <b dir="ltr">'+esc(temp)+'</b><br />أرسلها له مرة واحدة — ولن تظهر مرة أخرى بهذه الشاشة؛ سيُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقته.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
   }
 }
 /* تغيير حالة حساب موظف (نشط/موقوف/إجازة) — الإيقاف يمنعه من تنفيذ أفعال
@@ -9900,11 +9903,10 @@ var ASST_VOICE = {
   noteErr: false,
   supported: (typeof window !== 'undefined') && !!((window.SpeechRecognition) || (window.webkitSpeechRecognition))
 };
-var ASST_MIC_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg>';
 function asstMicBtnHtml(){
-  if(!ASST_VOICE.supported) return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" disabled>'+ASST_MIC_SVG+'تحدث</button>';
-  if(ASST_VOICE.listening) return '<button type="button" class="btn asst-mic listening" id="asst-mic" onclick="asstToggleMic()">'+ASST_MIC_SVG+'إيقاف</button>';
-  return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" onclick="asstToggleMic()">'+ASST_MIC_SVG+'تحدث</button>';
+  if(!ASST_VOICE.supported) return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" disabled>🎤 تحدث</button>';
+  if(ASST_VOICE.listening) return '<button type="button" class="btn asst-mic listening" id="asst-mic" onclick="asstToggleMic()">🎤 إيقاف</button>';
+  return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" onclick="asstToggleMic()">🎤 تحدث</button>';
 }
 function asstSpkBtnHtml(){
   return '<button type="button" class="btn btn-soft asst-spk" id="asst-spk" onclick="asstToggleSpeak()" aria-pressed="'+(ASST_VOICE.speak?'true':'false')+'" title="تشغيل أو كتم نطق ردود المساعد صوتيًا">'+(ASST_VOICE.speak?'🔊':'🔇')+' صوت الرد</button>';
@@ -13571,10 +13573,10 @@ function openLogin(){
     + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" type="password" dir="ltr" autocomplete="current-password" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitLogin()">دخول</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p>'
-    + '<div style="border-top:1.5px dashed var(--line);margin-top:16px;padding-top:12px"><p class="small" style="margin:0 0 10px"><b>دخول الموظف</b> — موظف في فريق إدارة المنصة؟ ادخل بنفسك باسمك وكلمة المرور التي أعطاها لك مالك المنصة (المؤقتة في أول مرة — وسيُطلب منك تغييرها فورًا — ثم كلمتك الخاصة بعد ذلك).</p>'
-    + '<div class="field"><label for="el-name">اسم الموظف *</label><select id="el-name"><option value="">جارٍ تحميل أسماء الموظفين…</option></select></div>'
+    + '<div style="border-top:1.5px dashed var(--line);margin-top:16px;padding-top:12px"><p class="small" style="margin:0 0 10px"><b>دخول فريق المنصة</b> — عضو في فريق إدارة المنصة؟ ادخل بنفسك باسمك وكلمة المرور التي أعطاها لك مالك المنصة (المؤقتة في أول مرة — وسيُطلب منك تغييرها فورًا — ثم كلمتك الخاصة بعد ذلك).</p>'
+    + '<div class="field"><label for="el-name">اسمك *</label><select id="el-name"><option value="">جارٍ تحميل الأسماء…</option></select></div>'
     + '<div class="field" style="margin-top:10px"><label for="el-pass">كلمة المرور *</label><input id="el-pass" type="password" dir="ltr" autocomplete="current-password" /></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="empLogin()">دخول الموظف</button></div></div>');
+    + '<div class="form-actions"><button class="btn btn-green" onclick="empLogin()">دخول فريق المنصة</button></div></div>');
   /* أسماء الموظفين تأتي من الخادم (أسماء فقط) وتُحفظ في الذاكرة لتعمل بها بقية الشاشات */
   apiGet('/auth/employees').then(function(list){
     S.employees = (list || []).map(function(e){ return {id:e.id, name:e.fullName, roleId:null, title:(e.jobTitle || (e.employee && e.employee.jobTitle) || ''), deptId:(e.departmentId || null), managerId:null, hireDate:(e.hireDate || ''), status:'active', tempPassword:null, mustChangePassword:false}; });
@@ -13582,7 +13584,7 @@ function openLogin(){
     if(sel) sel.innerHTML = '<option value="">— اختر اسمك —</option>' + S.employees.map(function(e){ return '<option value="'+e.id+'">'+esc(e.name)+'</option>'; }).join('');
   }).catch(function(){
     var sel = document.getElementById('el-name');
-    if(sel) sel.innerHTML = '<option value="">— تعذّر تحميل أسماء الموظفين —</option>';
+    if(sel) sel.innerHTML = '<option value="">— تعذّر تحميل الأسماء —</option>';
   });
 }
 function submitLogin(){
@@ -13671,7 +13673,7 @@ function empLogin(){
     toast('أهلًا بعودتك، '+rec.name+' — دي لوحة الإدارة بصلاحيات دورك بس، وأي إجراء برّه صلاحياتك هيتمنع برسالة واضحة.');
   }).catch(function(err){
     if(err && err.status===401) toast('كلمة المرور غير صحيحة — راجع مالك المنصة لو نسيتها ليعيد تعيينها لك.', true);
-    else toast((err && err.message) || 'تعذّر تسجيل دخول الموظف — حاول مرة أخرى.', true);
+    else toast((err && err.message) || 'تعذّر تسجيل الدخول — حاول مرة أخرى.', true);
   });
 }
 /* تغيير كلمة المرور المؤقتة عند أول دخول — إجباري: النافذة بلا زر إغلاق،
@@ -18182,7 +18184,7 @@ adminDelivery = function(){
     h += '<div class="grid" style="gap:10px">';
     unassigned.forEach(function(d){
       var _dc = w4DeliveryCustomerName(d);
-      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b> '+w3DeliveryPill(d.status)+'<br /><span>العميل: <b>'+esc(_dc)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+'</span><br /><span class="small muted">أجر التوصيل '+egp(Number(d.fee||0))+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b> '+w3DeliveryPill(d.status)+'<br /><span>صاحب الطلب: <b>'+esc(_dc)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+'</span><br /><span class="small muted">أجر التوصيل '+egp(Number(d.fee||0))+'</span></div>'
         + '<div class="row-actions"><span id="w3-asg-wrap-'+d.id+'"><button class="btn btn-green btn-sm" onclick="w3LoadFreeCouriersAdmin(\''+d.id+'\')">عرض المتاحين وإسناد</button></span></div></div>';
     });
     h += '</div>';
@@ -18232,7 +18234,7 @@ adminDelivery = function(){
   if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
   (W4.ownerDeliveries||[]).forEach(function(d){
     var _dc2 = w4DeliveryCustomerName(d);
-    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';
+    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">صاحب الطلب: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';
   });
   return h + '</div>';
 };
@@ -20050,7 +20052,7 @@ adminRoles = function(){
     W4._usersSyncedAt = Date.now();
     w4SyncUsers().then(function(){ if(!w6IsEmpFormDirty()) render(); else W6.pendingRefresh = true; });
   }
-  var h = '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('users') + '<span><b>أحمد — مالك المنصة ومديرها الوحيد — صلاحياته كاملة دائمًا ولا تُقيَّد بهذه الشاشة.</b> الموظفون أدناه سجلات حقيقية على المنصة: أنشئ سجل موظف مع حساب دخول، وستُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة — يدخل بها من «تسجيل الدخول ← دخول الموظف» ويُجبر على تغييرها عند أول دخول. إسناد الدور يتم من بطاقة الموظف، وكل تغيير يُسجَّل في سجل التدقيق.</span></div>';
+  var h = '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('users') + '<span><b>أحمد — مالك المنصة ومديرها الوحيد — صلاحياته كاملة دائمًا ولا تُقيَّد بهذه الشاشة.</b> الموظفون أدناه سجلات حقيقية على المنصة: أنشئ سجل موظف مع حساب دخول، وستُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة — يدخل بها من «تسجيل الدخول ← دخول فريق المنصة» ويُجبر على تغييرها عند أول دخول. إسناد الدور يتم من بطاقة الموظف، وكل تغيير يُسجَّل في سجل التدقيق.</span></div>';
   var rcC = roleOf('role-content'), rcA = roleOf('role-accountant');
   h += '<div class="notice notice-green" style="margin-bottom:14px">' + icon('check') + '<span><b>فحص حي الآن بدالة can():</b> دور «مدير المحتوى» ← اعتماد المدفوعات: <b>' + (rcC ? (can(rcC, 'payments', 'a') ? 'مسموح' : 'ممنوع') : '—') + '</b>، وتعديل الأقسام: <b>' + (rcC ? (can(rcC, 'cats', 'w') ? 'مسموح' : 'ممنوع') : '—') + '</b> — دور «المحاسب» ← اعتماد المدفوعات: <b>' + (rcA ? (can(rcA, 'payments', 'a') ? 'مسموح' : 'ممنوع') : '—') + '</b>، وتعديل الأقسام: <b>' + (rcA ? (can(rcA, 'cats', 'w') ? 'مسموح' : 'ممنوع') : '—') + '</b> — المالك: <b>مسموح دائمًا في كل شيء</b>.</span></div>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إنشاء دور جديد لموظف</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="role-name" placeholder="اسم الدور — مثال: مسؤول مخزون" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" /><button class="btn btn-green" data-enter-action onclick="createRole()">' + icon('plus') + ' إنشاء الدور (يبدأ بلا صلاحيات)</button></div></section>';
@@ -20122,7 +20124,7 @@ adminRoles = function(){
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات) — من المنصة</label><select id="emp-f-role"' + (!w4StaffRoles().length ? ' disabled' : '') + '><option value="">لا دور مُسندًا — بلا صلاحيات</option>' + w4StaffRoles().map(function(x){ return '<option value="' + x.id + '">' + esc(x.name) + '</option>'; }).join('') + '</select></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="saveEmployeeForm()"' + (!(W4.departments || []).length ? ' disabled title="أضف قسمًا أولًا من «الأقسام» أعلاه — لا يمكن حفظ سجل موظف بلا قسم"' : '') + '>حفظ سجل الموظف</button>' + (!(W4.departments || []).length ? '<span class="small" style="color:#c0392b">الحفظ متوقف — لا توجد أقسام محمّلة بعد؛ أضف قسمًا أولًا من «الأقسام» أعلاه، أو حدّث الصفحة وحاول مجددًا.</span>' : '') + '<button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
     + (!(W4.departments || []).length ? ((W4.departmentsLoaded ? '<div class="notice notice-gold" style="margin:8px 0 0">' + icon('info') + '<span><b>لا توجد أقسام بعد — لا يمكن حفظ سجل موظف بلا قسم.</b> أنشئ قسمًا أولًا من قسم «الأقسام» أعلاه (حقل «اسم القسم الجديد» + زر «إضافة القسم»)، ثم احفظ سجل الموظف. <button class="btn btn-gold btn-sm" onclick="document.getElementById(\'dept-name\').scrollIntoView();document.getElementById(\'dept-name\').focus()">إنشاء قسم الآن</button></span></div>' : '<p class="small muted" style="margin:8px 0 0">جارٍ تحميل الأقسام…</p>')) : '')
-    + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته (الاسم والهاتف لا يُعدَّلان من هنا — هما بيانات الحساب). عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول ← دخول الموظف» ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
+    + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته (الاسم والهاتف لا يُعدَّلان من هنا — هما بيانات الحساب). عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول ← دخول فريق المنصة» ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
   /* تعيين مستخدم مسجل كموظف — من الخادم (أحمد 2026-11-27): اختر أي مستخدم
      مسجل (باحثًا كان أم صاحب نشاط أم مندوبًا) وامنحه سجل موظف + دورًا بصلاحيات
      تختارها أنت؛ يحتفظ بكلمة مروره الخاصة ويدخل من «دخول الموظف» باسمه. */
