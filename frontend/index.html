@@ -1262,6 +1262,16 @@ function upsertSessionCustomer(u){
 }
 function applyMe(me){
   if(!me) return;
+  /* R30 (T1): تبديل الحساب يُصفّر مسودتَي الانضمام والإعلان في الذاكرة —
+     قيم الحساب السابق لا تبقى لتظهر للحساب الجديد؛ مسودة الحساب الجديد
+     تُستعاد من التخزين عند فتح النموذج (jrApplyDraft/advApplyDraft). */
+  try{
+    var prevCid = (S.account && S.account.customerId) || S.currentCustomerId || '';
+    if(prevCid !== me.id){
+      if(typeof jrResetInMemory === 'function') jrResetInMemory();
+      if(typeof advResetInMemory === 'function') advResetInMemory();
+    }
+  }catch(e){}
   S.meRole = me.role || null;
   S.isOwner = (me.role === 'admin');
   S.currentCustomerId = me.id;
@@ -11953,6 +11963,24 @@ function clearImg(key){
 /* مسودة نموذج الانضمام: تُحفظ عند كل إدخال وتُعاد عند أي إعادة رسم (مزامنة خلفية)
    حتى لا يمسح النموذج نفسه ولا يرفض طلبًا مملوءًا */
 var JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:''};
+/* R30 (T1): تسريب مسودة الانضمام عبر الحسابات — السبب الجذري: مفتاح
+   localStorage كان لكل حساب فعلًا، لكن كائن الذاكرة JRS نفسه مشترك بين كل
+   الحسابات في جلسة الصفحة الواحدة ولا يُصفَّر أبدًا: doLogout() يمسح
+   S.account وS.currentCustomerId ويعيد الإقلاع بلا إعادة تحميل للصفحة،
+   وapplyMe() يبدّل الحساب، وكلاهما يترك JRS بقيم الحساب السابق؛ ثم
+   renderJoinTab() يبني النموذج من JRS مباشرة، وjrApplyDraft() تملأ الحقول
+   الفارغة فقط من مفتاح الحساب الحالي فتكون لا-عملية للحساب الجديد، فيبقى
+   النموذج معبّأً بقيم الحساب السابق. الإصلاح: JRS_CID يتتبّع الحساب الذي
+   تخصه قيم الذاكرة الحالية، وعند أي تبديل حساب (أو ضيف) تُصفَّر الذاكرة
+   أولًا ثم تُستعاد مسودة الحساب الحالي فقط من التخزين. نفس الخلل في ADV. */
+var JRS_CID = '';
+function jrCurrentCid(){
+  try{ return (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || ''; }catch(e){ return ''; }
+}
+function jrResetInMemory(){
+  JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:''};
+  JRS_CID = '';
+}
 /* R29 (S1): مسودة نموذج الانضمام — JRS كانت في الذاكرة فقط فتضيع عند إعادة
    التحميل، بينما مسودة ورقة الإعداد (OB_DRAFT_KEY) تنجو لأنها في localStorage.
    نفس الآلية هنا: مفتاح لكل حساب على حدة لا يبدأ بـ 'diarbNegm' فينجو من
@@ -11963,14 +11991,13 @@ var JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:''};
    أصلًا. لا تُحفظ هنا أي أسرار — الحقول هي نفسها التي يرسلها الطلب. */
 var JR_DRAFT_KEY = 'diarb-join-draft-';
 function jrDraftKey(){
-  try{
-    var cid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
-    return cid ? (JR_DRAFT_KEY + cid) : '';
-  }catch(e){ return ''; }
+  var cid = jrCurrentCid();
+  return cid ? (JR_DRAFT_KEY + cid) : '';
 }
 function jrSaveDraft(){
   var key = jrDraftKey(); if(!key) return;
   try{
+    JRS_CID = jrCurrentCid();
     var snap = {biz: JRS.biz || '', phone: JRS.phone || '', detail: JRS.detail || '', cat: JRS.cat || '', cats: (JRS.cats || []).slice(), deliver: JRS.deliver || ''};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
@@ -11985,10 +12012,17 @@ function jrLoadDraft(){
   }catch(e){ return null; }
 }
 function jrClearDraft(){
+  /* R30 (T1): المسح يعني المسح — من التخزين ومن الذاكرة معًا، حتى لا يبقى
+     النموذج معبّأً بقيم مُرسَلة عند إعادة فتحه في الجلسة نفسها. */
+  jrResetInMemory();
   var key = jrDraftKey(); if(!key) return;
   try{ localStorage.removeItem(key); }catch(e){}
 }
 function jrApplyDraft(){
+  var cid = jrCurrentCid();
+  /* R30 (T1): حدّ الحساب — إن كانت قيم الذاكرة لحساب آخر (أو لضيف بعد
+     خروج حساب مسجَّل) تُصفَّر قبل أي استعادة، فلا تتسرّب قيم حساب إلى آخر. */
+  if(JRS_CID !== cid){ jrResetInMemory(); JRS_CID = cid; }
   var draft = jrLoadDraft(); if(!draft) return;
   try{
     if(!JRS.biz && draft.biz) JRS.biz = draft.biz;
@@ -12012,16 +12046,25 @@ function jrSnapshotDraft(){
 /* R29 (S1): مسودة نافذة «أنا صاحب نشاط» (openAdvertise) — نفس آلية JRS
    وبنفس نمط المفتاح، لأنها حوار طلب انضمام أيضًا وتسبق الورقة. */
 var ADV = {biz:'', phone:'', msg:'', cats:[]};
+/* R30 (T1): نفس تسريب JRS — ADV كائن ذاكرة مشترك بين الحسابات في جلسة
+   الصفحة الواحدة؛ ADV_CID يتتبّع مالك قيمه الحالية (انظر تعليق JRS_CID). */
+var ADV_CID = '';
+function advCurrentCid(){
+  try{ return (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || ''; }catch(e){ return ''; }
+}
+function advResetInMemory(){
+  ADV = {biz:'', phone:'', msg:'', cats:[]};
+  ADV_CID = '';
+}
 var ADV_DRAFT_KEY = 'diarb-adv-draft-';
 function advDraftKey(){
-  try{
-    var cid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
-    return cid ? (ADV_DRAFT_KEY + cid) : '';
-  }catch(e){ return ''; }
+  var cid = advCurrentCid();
+  return cid ? (ADV_DRAFT_KEY + cid) : '';
 }
 function advSaveDraft(){
   var key = advDraftKey(); if(!key) return;
   try{
+    ADV_CID = advCurrentCid();
     var snap = {biz: ADV.biz || '', phone: ADV.phone || '', msg: ADV.msg || '', cats: (ADV.cats || []).slice()};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
@@ -12036,10 +12079,15 @@ function advLoadDraft(){
   }catch(e){ return null; }
 }
 function advClearDraft(){
+  /* R30 (T1): المسح يعني المسح — من التخزين ومن الذاكرة معًا (كـ jrClearDraft). */
+  advResetInMemory();
   var key = advDraftKey(); if(!key) return;
   try{ localStorage.removeItem(key); }catch(e){}
 }
 function advApplyDraft(){
+  var cid = advCurrentCid();
+  /* R30 (T1): حدّ الحساب — تُصفَّر قيم الذاكرة إن كانت لحساب آخر قبل الاستعادة. */
+  if(ADV_CID !== cid){ advResetInMemory(); ADV_CID = cid; }
   var draft = advLoadDraft(); if(!draft) return;
   try{
     if(!ADV.biz && draft.biz) ADV.biz = draft.biz;
@@ -14122,6 +14170,10 @@ function doLogout(){
   addLog('سجّل «'+nm+'» الخروج من حسابه وعاد للتصفح كضيف.');
   S.account = {status:'guest', name:'', email:'', code:'', customerId:''};
   S.currentCustomerId = '';
+  /* R30 (T1): الخروج يُصفّر مسودتَي الانضمام والإعلان في الذاكرة — لا يبقى
+     أي أثر لقيم الحساب الخارج لتظهر لضيف أو لحساب آخر على نفس المتصفح. */
+  try{ if(typeof jrResetInMemory === 'function') jrResetInMemory(); }catch(e){}
+  try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
   /* لا تبقى طلبات/حجوزات هذه الجلسة ظاهرة لأي حساب يدخل بعدها على نفس الجهاز */
   S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
   /* تسجيل الخروج يمسح كل شيء: لا إشعارات ولا قوائم متزامنة ولا سجلات تبقى
