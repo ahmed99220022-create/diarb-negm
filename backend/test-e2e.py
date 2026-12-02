@@ -795,6 +795,39 @@ check("R31 U1 dues back to pre-approve after delete", s == 200 and float(_u1_due
 s, _u1_cu = call("DELETE", f"/admin/users/{_s2_uid_u1}", admin)
 check("R31 U1 fixture user deleted", s == 200 and _u1_cu.get("deleted") is True, _u1_cu)
 
+# R32 U1 — the dues read must stay FAST after a mutation: the old code
+# re-ran the full subscription heal chain (~13 sequential round trips:
+# ensure terms + full backfill + 3 orphan DELETEs) on EVERY dues /
+# subscribers / join-requests read, which cost ~15 s live per read and
+# ~15-30 s under the post-mutation burst. The fix probes first (one
+# EXISTS query) and heals only when something is missing, so a
+# steady-state dues read is just the read itself. Locally the old read
+# was ~0.05 s too, so the 2 s bound below is a canary against the heal
+# chain (or any other per-read full scan) coming back — it is 40x the
+# measured post-fix latency, not a tight performance target. A second
+# approve/delete cycle proves the probe does not latch: the totals must
+# move on every cycle, with no restart in between.
+_s2_tok_u1b, _s2_uid_u1b = _s2_user("u1b")
+_t32 = time.time(); s, _u1b_dues0 = call("GET", "/admin/reports/dues", admin); _u1b_t0 = time.time() - _t32
+check("R32 U1 steady-state dues read is fast (<2s)", s == 200 and _u1b_t0 < 2, f"{_u1b_t0:.2f}s")
+_u1b_owed0 = float(_u1b_dues0.get("totalOwed") or 0)
+s, _u1b_v = call("POST", "/vendors", _s2_tok_u1b, {"nameAr": "مطعم اختبار U1b", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
+check("R32 U1 second-cycle vendor created", s in (200, 201) and _u1b_v.get("status") == "pending", _u1b_v)
+s, _u1b_ap = call("POST", f"/vendors/{_u1b_v['id']}/approve", admin, {"ownerId": _s2_uid_u1b, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _s2_rest["id"]})
+check("R32 U1 second-cycle vendor approved @500", s in (200, 201), _u1b_ap)
+_t32 = time.time(); s, _u1b_dues1 = call("GET", "/admin/reports/dues", admin); _u1b_t1 = time.time() - _t32
+check("R32 U1 dues fresh AND fast after approve (<2s)", s == 200 and _u1b_t1 < 2 and float(_u1b_dues1.get("totalOwed") or 0) == _u1b_owed0 + 500, f"{_u1b_t1:.2f}s owed={_u1b_dues1.get('totalOwed')}")
+_t32 = time.time(); s, _u1b_subs = call("GET", "/subscriptions/admin/subscribers", admin); _u1b_t2 = time.time() - _t32
+check("R32 U1 subscribers read fast after approve (<2s)", s == 200 and _u1b_t2 < 2, f"{_u1b_t2:.2f}s")
+_t32 = time.time(); s, _u1b_jr = call("GET", "/join-requests", admin); _u1b_t3 = time.time() - _t32
+check("R32 U1 join-requests read fast after approve (<2s)", s == 200 and _u1b_t3 < 2, f"{_u1b_t3:.2f}s")
+s, _u1b_del = call("DELETE", f"/vendors/{_u1b_v['id']}", admin)
+check("R32 U1 second-cycle vendor deleted", s == 200 and _u1b_del.get("deleted") is True, _u1b_del)
+_t32 = time.time(); s, _u1b_dues2 = call("GET", "/admin/reports/dues", admin); _u1b_t4 = time.time() - _t32
+check("R32 U1 dues back to baseline AND fast after delete (<2s)", s == 200 and _u1b_t4 < 2 and float(_u1b_dues2.get("totalOwed") or 0) == _u1b_owed0, f"{_u1b_t4:.2f}s owed={_u1b_dues2.get('totalOwed')}")
+s, _u1b_cu = call("DELETE", f"/admin/users/{_s2_uid_u1b}", admin)
+check("R32 U1 second-cycle fixture user deleted", s == 200 and _u1b_cu.get("deleted") is True, _u1b_cu)
+
 # D-ADDR — saved addresses persist server-side (GET after the run's earlier POST)
 s, addrs = call("GET", "/addresses", customer)
 check("D-ADDR saved address persists across reads", s == 200 and any(a["id"] == addr["id"] and a.get("isDefault") is True for a in addrs), f"count={len(addrs)}")

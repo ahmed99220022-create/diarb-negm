@@ -1362,16 +1362,93 @@ export class PeopleService {
     };
     return row;
   }
+  /** Round 32 (U1) — the dues/subscribers reads are the dashboard's
+   *  hot path, and the lazy subscription heals ran IN FULL on every
+   *  single read: ensureSubscriptionTerms (vendors + subs + categories
+   *  + plans), backfillSubscriptionPayments (ALL payments + ALL
+   *  cash-paid audit lines + ALL subs + ALL plans + paid-subs) and
+   *  cleanupOrphanSubscriptions (3 DELETEs) — ~13 sequential DB
+   *  round trips before the read itself even starts. Locally that is
+   *  ~25 ms, but Railway -> Supabase pooler round trips cost
+   *  ~0.2-1 s each (measured live 2026-12-02: GET /categories
+   *  0.5-1.5 s, GET /vendors?withSubs=1 1.4-1.9 s vs /health 0.34 s),
+   *  so one dues read cost ~15 s live, and the post-mutation burst
+   *  (dues + subscribers + vendors + join-requests, each re-running
+   *  the chain against a 10-connection pool) stretched it to
+   *  ~15-30 s — the R30/R31 live lag the frontend refresh alone
+   *  could never fix (the vendors list, which never ran the chain,
+   *  updated "at once" live while dues lagged).
+   *  The heals are still needed — but only when something is actually
+   *  missing. This ONE cheap probe (a single round trip of EXISTS
+   *  checks) decides whether any of them has work to do; the full
+   *  heal runs only then, in the same order as before. The checks
+   *  mirror the heal logic exactly (the probe only DECIDES; the full
+   *  heal stays the authority, so a false positive costs one wasted
+   *  run and never a wrong result):
+   *  - terms: an approved vendor with no subscription row (approve /
+   *    status / terms paths already create terms synchronously, and
+   *    boot heals the seed — so this is normally false). The probe
+   *    returns the DISTINCT category slugs of such vendors and the
+   *    check runs against CATEGORY_TIERS in code: tier-0 categories
+   *    (government, news) NEVER get terms by design, so a bare
+   *    "approved vendor without a row" EXISTS would fire on every
+   *    read forever for their seed vendors; and the TS map stays the
+   *    single source of truth for which slugs carry a tier;
+   *  - backfill: a cash-paid audit line, or a subscription row with
+   *    paidAt, that has NO ledger row for the same vendor + kind +
+   *    Cairo calendar day (the backfill dedup key — dayStr runs in
+   *    Africa/Cairo, hence AT TIME ZONE 'Africa/Cairo') AND would
+   *    actually insert (amount > 0: the plan price for subscription
+   *    lines, the recorded amount for commission lines). Lines the
+   *    backfill would skip (plan price 0, or a deleted vendor's row)
+   *    do NOT trigger a run — otherwise every read would re-run the
+   *    full backfill forever;
+   *  - orphans: the same three NOT IN predicates the DELETEs use.
+   *  Boot (main.ts) still runs the full heals unconditionally, and
+   *  every mutation that creates terms/payments (approve, setVendor
+   *  Terms, markCashPaid, delete cascade) maintains the data, so a
+   *  steady-state read does no heal work at all. */
+  private async runSubscriptionHealsIfNeeded(): Promise<void> {
+    const rows: any[] = await this.subs.query(
+      `SELECT
+        (SELECT string_agg(DISTINCT c.slug, ',') FROM vendors v LEFT JOIN categories c ON c.id::text = v."categoryId" WHERE v.status = 'approved'
+          AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s."vendorId" = v.id::text)) AS "missingTermSlugs",
+        (EXISTS (SELECT 1 FROM audit_log a
+          WHERE a.action IN ('subscription.cash_paid', 'commission.cash_paid')
+          AND NOT EXISTS (SELECT 1 FROM subscription_payments p
+            WHERE p."vendorId" = COALESCE(a.details ->> 'vendorId', a."resourceId")
+              AND p.kind = CASE WHEN a.action = 'commission.cash_paid' THEN 'commission' ELSE 'subscription' END
+              AND DATE(p."paidAt" AT TIME ZONE 'Africa/Cairo') = DATE(a."createdAt" AT TIME ZONE 'Africa/Cairo'))
+          AND CASE WHEN a.action = 'commission.cash_paid'
+            THEN CASE WHEN a.details ->> 'amount' ~ '^[0-9]+(\\.[0-9]+)?$' THEN (a.details ->> 'amount')::numeric ELSE 0 END
+            ELSE COALESCE(
+              (SELECT sp."priceMonthly" FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId" WHERE s.id::text = a."resourceId"),
+              (SELECT sp."priceMonthly" FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId" WHERE s."vendorId" = COALESCE(a.details ->> 'vendorId', a."resourceId") ORDER BY s."createdAt" DESC LIMIT 1),
+              0) END > 0)
+        OR EXISTS (SELECT 1 FROM subscriptions s JOIN subscription_plans sp ON sp.id::text = s."planId"
+          WHERE s."paidAt" IS NOT NULL AND sp."priceMonthly" > 0
+          AND NOT EXISTS (SELECT 1 FROM subscription_payments p
+            WHERE p."vendorId" = s."vendorId" AND p.kind = 'subscription'
+            AND DATE(p."paidAt" AT TIME ZONE 'Africa/Cairo') = DATE(s."paidAt" AT TIME ZONE 'Africa/Cairo')))) AS "needBackfill",
+        (EXISTS (SELECT 1 FROM subscriptions s WHERE s."vendorId" NOT IN (SELECT id::text FROM vendors))
+          OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."vendorId" NOT IN (SELECT id::text FROM vendors))
+          OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."subscriptionId" IS NOT NULL AND p."subscriptionId" NOT IN (SELECT id::text FROM subscriptions))) AS "needCleanup"`,
+    );
+    const r = rows?.[0] ?? {};
+    const missingTermSlugs = String(r.missingTermSlugs ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const needTerms = missingTermSlugs.some((s) => (PeopleService.CATEGORY_TIERS[s] ?? 0) > 0);
+    if (needTerms) await this.ensureSubscriptionTerms();
+    if (r.needBackfill) await this.backfillSubscriptionPayments();
+    if (r.needCleanup) await this.cleanupOrphanSubscriptions();
+  }
   async listSubscribers(opts: { from?: string; to?: string; q?: string }) {
     // G1 — heal before reading: materialise missing tier terms, then
-    // rebuild any pre-ledger history (both idempotent). The rows below
-    // come from subscriptionSummary — the same function every other
-    // surface reads.
-    await this.ensureSubscriptionTerms();
-    await this.backfillSubscriptionPayments();
-    // Fix round 6, I1(c) — lazy orphan heal (boot runs it too): a
-    // subscription row whose vendor is gone must never inflate this tab.
-    await this.cleanupOrphanSubscriptions();
+    // rebuild any pre-ledger history (both idempotent). Round 32 (U1):
+    // the probe above runs the full heals only when something is
+    // actually missing — a steady-state read used to pay ~13 round
+    // trips here before returning anything. The rows below come from
+    // subscriptionSummary — the same function every other surface reads.
+    await this.runSubscriptionHealsIfNeeded();
     // Round 8c — lazy user-names heal (boot runs it too): owner names
     // render in this tab, so no «تجريبي» may survive in a fullName.
     await this.cleanTrialUserNames();
@@ -1415,10 +1492,11 @@ export class PeopleService {
    *  still showed unpaid, because it read a different source (local
    *  tier data / a totals field that ignored term-less vendors). */
   async duesSummary() {
-    await this.ensureSubscriptionTerms();
-    await this.backfillSubscriptionPayments();
-    // Fix round 6, I1(c) — lazy orphan heal (boot runs it too).
-    await this.cleanupOrphanSubscriptions();
+    // Round 32 (U1): probe-first heals — see runSubscriptionHealsIfNeeded.
+    // The old code ran the full heal chain (~13 sequential round trips)
+    // on EVERY dues read, which cost ~15 s live per read and ~15-30 s
+    // under the post-mutation burst.
+    await this.runSubscriptionHealsIfNeeded();
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     // Fix round 6, I8 — batched (was ~5 queries per vendor).
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
@@ -1483,7 +1561,10 @@ export class PeopleService {
    *  null while terms are not set yet, i.e. before approval); courier
    *  rows carry company/affiliation/gpsAck/note. Ordered newest first. */
   async listJoinRequests() {
-    await this.ensureSubscriptionTerms();
+    // Round 32 (U1): probe-first heals (was ensureSubscriptionTerms
+    // alone, 4 round trips per read). The probe also fires the
+    // backfill/orphan heals when — and only when — they have work.
+    await this.runSubscriptionHealsIfNeeded();
     const vendors = await this.vendors.find({ order: { createdAt: 'DESC' } });
     const couriers = await this.couriers.find({ order: { createdAt: 'DESC' } });
     const summaries = await this.subscriptionSummariesFor(vendors.map((v) => v.id));
