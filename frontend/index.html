@@ -12608,7 +12608,7 @@ function obSavedForBiz(exBiz){
 }
 function obBuildDraft(exBiz, cu){
   var saved = obSavedForBiz(exBiz);
-  var ob = {step:1, d:{name: exBiz ? exBiz.name : '', cat:((cu && cu.sellerCat) || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
+  var ob = {step:1, d:{name: exBiz ? exBiz.name : '', cat:((cu && cu.sellerCat) || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', lat: (exBiz && exBiz.lat != null) ? Number(exBiz.lat) : null, lng: (exBiz && exBiz.lng != null) ? Number(exBiz.lng) : null, hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
   /* R26 (W5): مسودة غير محفوظة من جلسة سابقة تملأ فراغات هذه الورقة. */
   return obApplyDraft(ob);
 }
@@ -12645,7 +12645,7 @@ function obSaveDraft(){
       prods.push({name: p.name, price: p.price, stock: p.stock, desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: obStripImg(p.img)});
     });
     var dp = OB.draftProd || {};
-    var snap = {step: OB.step, d: {name: d.name || '', cat: d.cat || '', phone: d.phone || '', area: d.area || '', hours: d.hours || '', desc: d.desc || '', img: obStripImg(d.img), bank: d.bank || '', wType: d.wType || 'vodafone', wallet: d.wallet || '', insta: d.insta || ''}, products: prods, draftProd: {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''}, _pending: !!OB._pending, _removedSaved: (OB._removedSaved || []).slice()};
+    var snap = {step: OB.step, d: {name: d.name || '', cat: d.cat || '', phone: d.phone || '', area: d.area || '', hours: d.hours || '', desc: d.desc || '', img: obStripImg(d.img), bank: d.bank || '', wType: d.wType || 'vodafone', wallet: d.wallet || '', insta: d.insta || '', lat: (typeof d.lat === 'number' ? d.lat : null), lng: (typeof d.lng === 'number' ? d.lng : null)}, products: prods, draftProd: {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''}, _pending: !!OB._pending, _removedSaved: (OB._removedSaved || []).slice()};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
 }
@@ -12669,6 +12669,7 @@ function obApplyDraft(ob){
     if(draft.d.cat && ob.d.cat && draft.d.cat !== ob.d.cat) return ob;
     /* خطوة 1: المسودة تملأ الحقول الفارغة فقط — المحفوظ يفوز. */
     ['name', 'phone', 'area', 'hours', 'desc', 'img'].forEach(function(k){ if(!ob.d[k] && draft.d[k]) ob.d[k] = draft.d[k]; });
+    if((ob.d.lat == null || ob.d.lng == null) && typeof draft.d.lat === 'number' && typeof draft.d.lng === 'number'){ ob.d.lat = draft.d.lat; ob.d.lng = draft.d.lng; }
     /* خطوة 2: منتجات المسودة جديدة كلها (بلا _savedId) فتُلحق كما هي؛
        ونموذج المنتج الجاري كتابته يعود إن كان فيه شيء. */
     (draft.products || []).forEach(function(p){ if(p && p.name) ob.products.push({name: p.name, price: p.price, stock: (p.stock == null ? 0 : p.stock), desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: p.img || ''}); });
@@ -12791,6 +12792,30 @@ function obSnapshotSheet(){
      العمل غير المحفوظ. */
   try{ obSaveDraft(); }catch(e){}
 }
+/* R35: حالة موقع النشاط في ورقة الإعداد + زر التقاطه من GPS الحالي.
+   الإحداثيات اختيارية (النشاط يعمل بلا عنوان إحداثي)، لكنها إن سُجّلت
+   فهي حقيقية من جهاز صاحب النشاط — لا قيمة افتراضية ولا دبوس وهمي. */
+function obGeoStatusHTML(){
+  if(OB && typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){
+    return 'الإحداثيات المسجلة: <b dir="ltr">' + OB.d.lat.toFixed(6) + '، ' + OB.d.lng.toFixed(6) + '</b> — <a href="https://www.google.com/maps/search/?api=1&query=' + OB.d.lat + ',' + OB.d.lng + '" target="_blank" rel="noopener">عرض في جوجل مابس</a>';
+  }
+  return '<span class="muted">لم يُحدَّد موقع النشاط بعد — اضغط الزر لتحديده من موقعك الحالي.</span>';
+}
+function w3VendorGeoCapture(){
+  var st = document.getElementById('ob-geo-status');
+  if(st) st.innerHTML = '<span class="muted">جارٍ تحديد موقعك…</span>';
+  w3GeoCurrentPosition().then(function(p){
+    if(!OB) return;
+    OB.d.lat = p.lat; OB.d.lng = p.lng;
+    try{ obSaveDraft(); }catch(e){}
+    var st2 = document.getElementById('ob-geo-status');
+    if(st2) st2.innerHTML = obGeoStatusHTML();
+    toast('تم تحديد موقع نشاطك — سيُحفظ مع بيانات النشاط عند الإنهاء.');
+  }).catch(function(err){
+    var st3 = document.getElementById('ob-geo-status');
+    if(st3) st3.innerHTML = '<span class="pill pill-late">تعذّر تحديد الموقع</span> <span class="small muted">' + esc(err || 'فعّل إذن الموقع من إعدادات المتصفح ثم حاول مرة أخرى.') + '</span>';
+  });
+}
 function renderOnboarding(){
   var cu = currentCustomer();
   if(!cu || (!cu.sellerGrant && !myPendingVendor())) return '<div class="empty">إعداد النشاط التجاري يفتح بعد موافقة مالك المنصة على طلب انضمامك من صفحة «حسابي — الانضمام للمنصة».</div>';
@@ -12809,6 +12834,7 @@ function renderOnboarding(){
       + '<div class="field"><label for="ob-phone">رقم الهاتف *</label><input id="ob-phone" value="'+esc(OB.d.phone)+'" placeholder="01xxxxxxxxx" /></div>'
       + '<div class="field"><label for="ob-area">العنوان / المنطقة *</label><input id="ob-area" value="'+esc(OB.d.area)+'" placeholder="مثال: وسط البلد — شارع النصر" /></div>'
       + '<div class="field"><label for="ob-hours">مواعيد العمل</label><input id="ob-hours" value="'+esc(OB.d.hours)+'" /></div>'
+      + '<div class="field"><label>موقع النشاط (GPS)</label><div class="small muted" style="margin-bottom:6px">حدّد موقع نشاطك الحقيقي حتى يظهر في جوجل مابس، وحتى يصلك أقرب مسؤول توصيل عند الطلبات الأونلاين. الإحداثيات تُحفظ مع بيانات النشاط فقط.</div><div id="ob-geo-status">' + obGeoStatusHTML() + '</div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3VendorGeoCapture()">تحديد موقعي الحالي (GPS)</button></div></div>'
       + '</div>'
       + '<div class="field" style="margin-top:12px"><label for="ob-desc">وصف مختصر</label><textarea id="ob-desc" rows="2" placeholder="جملة قصيرة تصف نشاطك للمستخدمين">'+esc(OB.d.desc)+'</textarea></div>'
       + '<div class="field" style="margin-top:12px"><label>صورة النشاط</label>'+imgUploadHTML('ob-biz', OB.d.img || '')+'</div>'
@@ -16279,7 +16305,9 @@ finishOnboarding = function(){
          المنطقة/الهاتف) عبر PATCH /vendors/:id أولًا، ويحدّث السجل المحلي
          من ردّ الخادم حتى يُحسب الاكتمال من بيانات محفوظة لا من نسخة
          المعالج — ثم طرق الدفع ثم المنتجات، وأي فشل — بما فيه فشل إضافة منتج — يوقف السلسلة برسالة خطأ تسمّي المنتج، دون توست نجاح ودون فتح اللوحة؛ والمنتجات الناجحة لا تُعاد عند إعادة المحاولة. */
-      apiPatch('/vendors/' + biz.id, {nameAr: OB.d.name, description: OB.d.desc, hours: OB.d.hours, area: OB.d.area, phone: OB.d.phone}).then(function(upd){
+      var _profBody = {nameAr: OB.d.name, description: OB.d.desc, hours: OB.d.hours, area: OB.d.area, phone: OB.d.phone};
+      if(typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){ _profBody.lat = OB.d.lat; _profBody.lng = OB.d.lng; }
+      apiPatch('/vendors/' + biz.id, _profBody).then(function(upd){
         /* R22 (W1/F1): the vendor was resolved by category, not by
            onboardedBiz — record it first thing, so the rest of the
            session (and a later finish) sees the business. */
@@ -16349,7 +16377,9 @@ finishOnboarding = function(){
          بحالته (قيد الانتظار) حتى يعتمده المالك بخطوتيه. */
       if(!catUuid){ __obFinishDone(); toast('تعذّر الاتصال بالمنصة… حاول مجددًا', true); return; }
       var prodErr = null;
-      apiPost('/vendors', {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd}).then(function(nv){
+      var _nvBody = {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd};
+      if(typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){ _nvBody.lat = OB.d.lat; _nvBody.lng = OB.d.lng; }
+      apiPost('/vendors', _nvBody).then(function(nv){
         if(nv && nv.id) upsertBizFromServer(nv);
         /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
            كانت تُسقط بصمت لأن addProdsTo لم يُستدعَ إلا في فرع النشاط الموجود. */
@@ -16959,7 +16989,7 @@ function w3RefreshAll(){
   jobs.push(apiGet('/orders').then(function(l){ W3.srvOrders=Array.isArray(l)?l:[]; w3SyncOrders(W3.srvOrders); w3SyncRxOrders(W3.srvOrders); /* تقليم: أي مرآة خادم لم تعد في قائمة هذا الحساب تُحذف — لا تُدمج طلبات حساب آخر كأنها للمستخدم الحالي */ var keepO={}; W3.srvOrders.forEach(function(o){ keepO[o.id]=1; }); S.orders = S.orders.filter(function(x){ return keepO[x.serverId] || (!window.__API_BOOT && !x.serverId); }); S.rxOrders = S.rxOrders.filter(function(x){ return !x.serverId || keepO[x.serverId]; }); }).catch(function(){}));
   jobs.push(apiGet('/bookings').then(function(l){ W3.srvBookings=Array.isArray(l)?l:[]; w3SyncBookings(W3.srvBookings); var keepB={}; W3.srvBookings.forEach(function(b){ keepB[b.id]=1; }); var pruneB=function(x){ return keepB[x.serverId] || (!window.__API_BOOT && !x.serverId); }; S.bookings = S.bookings.filter(pruneB); S.tableBookings = S.tableBookings.filter(pruneB); S.medAppts = S.medAppts.filter(pruneB); S.svcBookings = S.svcBookings.filter(function(x){ return !x.serverId || keepB[x.serverId]; }); }).catch(function(){}));
   jobs.push(w3SyncSvcRequests());
-  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); }).catch(function(){ W3.myCourier=null; }));
+  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ فقط عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود فورًا إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} } }).catch(function(){ W3.myCourier=null; }));
   /* W20-M1: role-gated fetches never fire for a plain customer. */
   if(w4IsOwner()) jobs.push(w3RefreshCouriers());
   if(w3IsCourier()) jobs.push(apiGet('/deliveries/mine').then(function(l){ W3.myDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myDeliveries=[]; }));
@@ -18425,6 +18455,23 @@ function w3GeoRequest(){
     }, {enableHighAccuracy:true, timeout:15000, maximumAge:60000});
   });
 }
+/* R35: قراءة موقع لمرة واحدة دون إرسال — لالتقاط إحداثيات مكان النشاط
+   عند التسجيل (تُرسَل مع بيانات النشاط فقط، لا إلى مسار المندوب).
+   يرفض برسالة عربية واضحة عند غياب الدعم أو رفض الإذن؛ لا يخترع
+   إحداثيات أبدًا. */
+function w3GeoCurrentPosition(){
+  return new Promise(function(resolve, reject){
+    if(!('geolocation' in navigator) || !navigator.geolocation || typeof navigator.geolocation.getCurrentPosition!=='function'){
+      reject('هذا المتصفح لا يدعم تحديد الموقع.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(function(pos){
+      resolve({lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy});
+    }, function(e){
+      reject(e && e.code===1 ? 'إذن الموقع مرفوض من المتصفح — فعّله من إعدادات المتصفح ثم حاول مرة أخرى.' : 'تعذّر تحديد الموقع حاليًا — حاول مرة أخرى.');
+    }, {enableHighAccuracy:true, timeout:15000, maximumAge:60000});
+  });
+}
 function w3GeoWatchStart(){
   if(W3.geo.watchId!==null && W3.geo.watchId!==undefined) return;
   if(!('geolocation' in navigator) || !navigator.geolocation || typeof navigator.geolocation.watchPosition!=='function') return;
@@ -18577,7 +18624,7 @@ vendorCourierBox = function(o){
   if(!d){
     h += '<span class="small muted">مهمة التوصيل تُنشأ تلقائيًا عند تأكيد الطلب المدفوع (أو قبول الدفع عند الاستلام) — تظهر بعدها في مجمّع فريق التوصيل.</span>';
   } else {
-    h += '<span class="small"><b>مهمة التوصيل:</b> '+w3DeliveryPill(d.status).replace(/<[^>]+>/g,'')+' — '+(d.courierId?('مسؤول التوصيل: <b>'+esc(d.courierName||'')+'</b>'):'في المجمّع بانتظار قبول مسؤول توصيل')+' — أجر مسؤول التوصيل: <b>'+egp(Number(d.fee||0))+'</b></span><br />';
+    h += '<span class="small"><b>مهمة التوصيل:</b> '+w3DeliveryPill(d.status).replace(/<[^>]+>/g,'')+' — '+(d.courierId?('مسؤول التوصيل: <b>'+esc(d.courierName||'')+'</b>' + ((['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')):'في المجمّع بانتظار قبول مسؤول توصيل')+' — أجر مسؤول التوصيل: <b>'+egp(Number(d.fee||0))+'</b></span><br />';
     if(!d.courierId && d.status==='pending'){
       h += '<span class="small muted">مسؤولو التوصيل المتاحون — اختر واحدًا لإسناد المهمة إليه (إن رفض، اختر آخر):</span><br /><span id="w3-vc-wrap-'+o.id+'"><button class="btn btn-gold btn-sm" onclick="w3LoadFreeCouriers(\''+o.id+'\',\''+d.id+'\')">عرض المتاحين</button></span>';
     } else if(d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1){
@@ -18598,16 +18645,37 @@ function w3SortCouriersByLocation(list){
     if(c.currentLat!=null && c.currentLng!=null) return 1;
     return 0;
   };
+  /* R35 (D4): الخادم يرتّب بالأقرب مسافة فعلية عند توفر إحداثيات النشاط
+     (distanceKm) — لا تعيد الترتيب حسب الحداثة فوقه فتُلغيه. */
+  var hasDist = (list||[]).some(function(c){ return c.distanceKm!=null && isFinite(c.distanceKm); });
+  if(hasDist) return (list||[]).slice().sort(function(a,b){
+    var da = (a.distanceKm!=null && isFinite(a.distanceKm)) ? a.distanceKm : Infinity;
+    var db = (b.distanceKm!=null && isFinite(b.distanceKm)) ? b.distanceKm : Infinity;
+    if(da!==db) return da-db;
+    return score(b)-score(a);
+  });
   return (list||[]).slice().sort(function(a,b){ return score(b)-score(a); });
 }
+/* R35 (D4): وصف مسافة المندوب عن النشاط — مسافة حقيقية بالكم/متر عند
+   توفرها، وإلا الحالة الصادقة: موقع محدَّث أو بلا موقع حي (لا يُدَّعى
+   قرب بلا إحداثيات). */
+function w3CourierDistanceLabel(c){
+  if(c.distanceKm!=null && isFinite(c.distanceKm)){
+    return c.distanceKm < 1 ? ' — على بُعد ' + Math.round(c.distanceKm*1000) + ' م' : ' — على بُعد ' + (+c.distanceKm).toFixed(1) + ' كم';
+  }
+  if(c.lastLocationAt||c.locationUpdatedAt||c.lat!=null||c.currentLat!=null) return ' — موقعه مُحدَّث';
+  return ' — بلا موقع حي';
+}
 function w3LoadFreeCouriers(orderLocalId, deliveryId){
-  apiGet('/deliveries/available-couriers').then(function(list){
+  var _vid = (typeof S !== 'undefined' && S.meVendorId) ? S.meVendorId : '';
+  var _q = _vid ? ('?vendorId=' + encodeURIComponent(_vid) + '&deliveryId=' + encodeURIComponent(deliveryId)) : '';
+  apiGet('/deliveries/available-couriers' + _q).then(function(list){
     W3.freeCouriers = w3SortCouriersByLocation(Array.isArray(list)?list:[]);
     var wrap = document.getElementById('w3-vc-wrap-'+orderLocalId);
     if(!wrap) return;
     if(!W3.freeCouriers.length){ wrap.innerHTML = '<span class="small muted">لا يوجد مسؤول توصيل متاح حاليًا — سيرى مسؤولو التوصيل المهمة في المجمّع فور توفرهم.</span>'; return; }
     wrap.innerHTML = '<label class="small muted">اختر مسؤول توصيلًا متاحًا <select id="vc-'+orderLocalId+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)">'
-      + W3.freeCouriers.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name||'')+' — '+w3VehicleLabelAr(c.vehicleType)+' — '+esc(w8CourierCompanyLabel(c))+' — '+esc((c.coverageAreas||[]).join('، ')||'')+((c.lastLocationAt||c.locationUpdatedAt||c.lat!=null||c.currentLat!=null) ? ' — موقعه مُحدَّث (الأقرب أولًا)' : '')+'</option>'; }).join('')
+      + W3.freeCouriers.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name||'')+' — '+w3VehicleLabelAr(c.vehicleType)+' — '+esc(w8CourierCompanyLabel(c))+' — '+esc((c.coverageAreas||[]).join('، ')||'')+ w3CourierDistanceLabel(c) +'</option>'; }).join('')
       + '</select></label> <button class="btn btn-gold btn-sm" onclick="w3VendorAssign(\''+orderLocalId+'\',\''+deliveryId+'\')">إسناد المهمة إليه</button>';
   }).catch(function(e){ toast((e&&e.message)||'تعذّر تحميل المتاحين.', true); });
 }
@@ -18704,18 +18772,20 @@ adminDelivery = function(){
   if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
   (W4.ownerDeliveries||[]).forEach(function(d){
     var _dc2 = w4DeliveryCustomerName(d);
-    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';
+    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';
   });
   return h + '</div>';
 };
 function w3LoadFreeCouriersAdmin(deliveryId){
-  apiGet('/deliveries/available-couriers').then(function(list){
+  var _dv = null; (W4.ownerDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv = x; });
+  var _q2 = (_dv && _dv.vendorId) ? ('?vendorId=' + encodeURIComponent(_dv.vendorId) + '&deliveryId=' + encodeURIComponent(deliveryId)) : '';
+  apiGet('/deliveries/available-couriers' + _q2).then(function(list){
     W3.freeCouriers = w3SortCouriersByLocation(Array.isArray(list)?list:[]);
     var wrap = document.getElementById('w3-asg-wrap-'+deliveryId);
     if(!wrap) return;
     if(!W3.freeCouriers.length){ wrap.innerHTML = '<span class="small muted">لا يوجد مسؤول توصيل متاح حاليًا.</span>'; return; }
     wrap.innerHTML = '<label class="small muted">مسؤول التوصيل <select id="w3-asg-'+deliveryId+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)">'
-      + W3.freeCouriers.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name||'')+' — '+w3VehicleLabelAr(c.vehicleType)+' — '+esc(w8CourierCompanyLabel(c))+' — '+esc((c.coverageAreas||[]).join('، ')||'')+((c.lastLocationAt||c.locationUpdatedAt||c.lat!=null||c.currentLat!=null) ? ' — موقعه مُحدَّث (الأقرب أولًا)' : '')+'</option>'; }).join('')
+      + W3.freeCouriers.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name||'')+' — '+w3VehicleLabelAr(c.vehicleType)+' — '+esc(w8CourierCompanyLabel(c))+' — '+esc((c.coverageAreas||[]).join('، ')||'')+ w3CourierDistanceLabel(c) +'</option>'; }).join('')
       + '</select></label> <button class="btn btn-green btn-sm" onclick="w3AdminAssign(\''+deliveryId+'\')">إسناد المهمة</button>';
   }).catch(function(e){ toast((e&&e.message)||'تعذّر تحميل المتاحين.', true); });
 }

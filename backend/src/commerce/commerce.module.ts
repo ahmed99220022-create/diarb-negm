@@ -43,6 +43,7 @@ import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
+  FRESH_LOCATION_MINUTES, sortCouriersForVendor,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
 
@@ -658,6 +659,14 @@ export class CommerceService {
       customerName: orderUser?.fullName ?? null,
       customerId: o?.userId ?? null,
       courierName: cu?.fullName ?? null,
+      // R35 (D5): live-location truth on the delivery row — the vendor
+      // sees whether the assigned courier is sharing a live position
+      // (accept deliberately proceeds without one, R15 — but the
+      // vendor must SEE that, not discover it later). Fresh = reported
+      // inside the F17 10-minute window.
+      courierHasLocation: !!(c && c.lat != null && c.lng != null),
+      courierHasFreshLocation: !!(c && c.lat != null && c.lng != null && c.lastLocationAt
+        && new Date(c.lastLocationAt).getTime() >= Date.now() - FRESH_LOCATION_MINUTES * 60 * 1000),
       groupOrderIds: groupIds,
       groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
       groupVendorNames: [...new Set(groupOrders.map((g) => vById.get(g.vendorId)?.nameAr).filter(Boolean))],
@@ -4309,11 +4318,15 @@ export class CommerceService {
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c || c.status !== 'approved') throw new ForbiddenException('Courier not approved');
     // Unified pool: tasks from ALL sections, pending or offered to me.
+    // R35 (D2): a job this courier refused is hidden from him (he is
+    // never re-offered it); the owner still sees the whole pool above.
     const list = await this.deliveries.find({
       where: [{ status: 'pending' }],
       order: { createdAt: 'ASC' },
     });
-    return this.enrichDeliveries(list);
+    return this.enrichDeliveries(
+      list.filter((d) => !(d.declinedCourierIds ?? []).includes(c.id)),
+    );
   }
 
   /** Deliveries of the vendor's own orders (for his panel: assign a free
@@ -4364,7 +4377,7 @@ export class CommerceService {
     return this.enrichDeliveries(list);
   }
 
-  async availableCouriers(user: AuthedUser) {
+  async availableCouriers(user: AuthedUser, q: { vendorId?: string; deliveryId?: string } = {}) {
     // Vendor sees all FREE (available + approved) couriers to tap one.
     // Availability is the EFFECTIVE value (single truth shared with the
     // owner team list — see PeopleService.effectiveAvailability), and
@@ -4372,8 +4385,30 @@ export class CommerceService {
     // F17 — ordering prefers FRESH locations: a courier whose position
     // was reported in the last 10 minutes sorts first, then couriers
     // with any (stale) location, then couriers with no location at all.
+    // R35 — ?vendorId= orders by TRUE distance (haversine over the
+    // vendor's registered place coordinates and each courier's live
+    // position) inside the fresh set; see sortCouriersForVendor in
+    // delivery-math.ts. Without a vendorId, or when the vendor has no
+    // coordinates, every distanceKm is null and the order is exactly
+    // the old F17 fresh-first order. A vendorId that is not one of the
+    // caller's own vendors (and the caller is not the owner) is 403.
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (!mine.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
+    let vendor: { lat?: number | null; lng?: number | null } | null = null;
+    if (q.vendorId) {
+      vendor = mine.find((v) => v.id === q.vendorId) ?? null;
+      if (!vendor && user.role === 'admin') {
+        vendor = await this.vendors.findOne({ where: { id: q.vendorId } });
+      }
+      if (!vendor) throw new ForbiddenException('Not your vendor');
+    }
+    // R35 (D2): when the vendor is staffing ONE delivery, couriers
+    // who refused that job are not offered again for it.
+    let declinedForDelivery: Set<string> | null = null;
+    if (q.deliveryId) {
+      const dd = await this.deliveries.findOne({ where: { id: q.deliveryId } });
+      if (dd) declinedForDelivery = new Set(dd.declinedCourierIds ?? []);
+    }
     const all = await this.couriers.find({ where: { status: 'approved' } });
     const eff = await this.people.effectiveAvailability(all);
     const users = all.length
@@ -4381,7 +4416,7 @@ export class CommerceService {
       : [];
     const byId: Record<string, (typeof users)[number]> = {};
     users.forEach((u) => { byId[u.id] = u; });
-    const freshCutoff = Date.now() - 10 * 60 * 1000;
+    const freshCutoff = Date.now() - FRESH_LOCATION_MINUTES * 60 * 1000;
     // Fix round 4: strip a leading «شركة» before labelling (a name
     // typed as «شركة X» used to render «شركة شركة X»).
     const affiliationLabel = (c: Courier) => {
@@ -4390,6 +4425,7 @@ export class CommerceService {
     };
     const rows = all
       .filter((c) => eff.get(c.id)?.availability === 'available')
+      .filter((c) => !declinedForDelivery || !declinedForDelivery.has(c.id))
       .map((c) => ({
         ...c,
         availability: 'available',
@@ -4400,15 +4436,10 @@ export class CommerceService {
         hasFreshLocation: !!(c.lat != null && c.lng != null && c.lastLocationAt && new Date(c.lastLocationAt).getTime() >= freshCutoff),
         hasLocation: c.lat != null && c.lng != null,
       }));
-    rows.sort((a, b) => {
-      if (a.hasFreshLocation !== b.hasFreshLocation) return a.hasFreshLocation ? -1 : 1;
-      if (a.hasLocation !== b.hasLocation) return a.hasLocation ? -1 : 1;
-      const at = a.lastLocationAt ? new Date(a.lastLocationAt).getTime() : 0;
-      const bt = b.lastLocationAt ? new Date(b.lastLocationAt).getTime() : 0;
-      if (at !== bt) return bt - at;
-      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-    });
-    return rows;
+    return sortCouriersForVendor(
+      vendor ? { lat: vendor.lat ?? null, lng: vendor.lng ?? null } : null,
+      rows,
+    );
   }
 
   /** Vendor taps a specific courier: the task is offered to him; he accepts/rejects online. */
@@ -4430,8 +4461,18 @@ export class CommerceService {
       throw new ForbiddenException('Only the vendor can assign a courier');
     }
     if (d.status !== 'pending') throw new BadRequestException(`Delivery is ${d.status}`);
-    const c = await this.couriers.findOne({ where: { id: courierId, status: 'approved', availability: 'available' } });
+    const c = await this.couriers.findOne({ where: { id: courierId, status: 'approved' } });
     if (!c) throw new BadRequestException('Courier not available');
+    // R35 (D2): a courier who refused this job is never re-offered it.
+    if ((d.declinedCourierIds ?? []).includes(courierId)) {
+      throw new BadRequestException('Courier declined this delivery');
+    }
+    // R35 (D3): the free list shows EFFECTIVE availability (a stale
+    // delivery-driven 'busy' is healed on read) — assign must use the
+    // same truth, or a courier the vendor was just shown as free 400s
+    // here. effectiveAvailability() persists the heal, as the lists do.
+    const eff = await this.people.effectiveAvailability([c]);
+    if (eff.get(c.id)?.availability !== 'available') throw new BadRequestException('Courier not available');
     d.courierId = courierId;
     await this.deliveries.save(d);
     const _r15dcn = await this.customerNameOf(o?.userId);
@@ -4443,11 +4484,15 @@ export class CommerceService {
     return this.ds.transaction(async (tx) => {
       const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' } });
       if (!c) throw new ForbiddenException('Courier not approved');
-      if (c.availability !== 'available') throw new ConflictException('Courier is busy');
       const d = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
       if (!d) throw new NotFoundException('Delivery not found');
       if (d.status !== 'pending') throw new ConflictException(`Delivery already ${d.status}`);
       if (d.courierId && d.courierId !== c.id) throw new ConflictException('Delivery offered to another courier');
+      // R35 (D2): a courier who refused this job cannot self-accept it
+      // either (the pool hides it from him; this closes the direct-id path).
+      if ((d.declinedCourierIds ?? []).includes(c.id)) {
+        throw new ConflictException('Courier declined this delivery');
+      }
       const active = await tx.findOne(Delivery, {
         where: [
           { courierId: c.id, status: 'accepted' },
@@ -4456,6 +4501,14 @@ export class CommerceService {
         ],
       });
       if (active) throw new ConflictException('Courier already has an active delivery');
+      // R35 (D3): the free list shows EFFECTIVE availability — a stale
+      // delivery-driven 'busy' (no active delivery) is healed by the
+      // accept itself (it sets busy/delivery with the new task). Only a
+      // MANUAL off-duty flag still 409s. (The frontend pre-repair in
+      // w3CourierAccept stays as belt-and-braces.)
+      if (c.availability === 'busy' && c.availabilitySource === 'manual') {
+        throw new ConflictException('Courier is busy');
+      }
       d.courierId = c.id; d.status = 'accepted';
       c.availability = 'busy';
       c.availabilitySource = 'delivery';
@@ -4476,7 +4529,37 @@ export class CommerceService {
     // properties, so `undefined` left the old courierId in the row
     // (found by Phase 3 wiring probe, 2026-11-27: reject returned 201
     // but the delivery stayed assigned to the rejecting courier).
+    // R35 (D2): record the refuser — he is never re-offered this job
+    // (pool() hides it from him; assign() 400s for him).
+    const declined = new Set<string>(d.declinedCourierIds ?? []);
+    declined.add(c.id);
+    d.declinedCourierIds = [...declined];
     await this.deliveries.save(d);
+    // R35 (D1): a refusal must REACH the vendor(s) — otherwise «vendor
+    // picks another» depends on the vendor noticing courierId went null
+    // on his next poll. Mirror assign(): notify the anchor order's
+    // vendor owner(s) + the owner, with the delivery/order ids.
+    const o = d.orderId ? await this.orders.findOne({ where: { id: d.orderId } }) : null;
+    if (o) {
+      const courierUser = await this.users.findOne({ where: { id: c.userId } });
+      const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+      const groupOrders = groupIds.length > 1
+        ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
+        : [o];
+      const groupVendors = groupOrders.length
+        ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+        : [];
+      const v = groupVendors.find((x) => x.id === o.vendorId) ?? groupVendors[0] ?? null;
+      const courierName = courierUser?.fullName ?? 'مسؤول التوصيل';
+      for (const gv of groupVendors) {
+        await this.notify(gv.ownerId, 'delivery', 'رفض مسؤول التوصيل المهمة',
+          `رفض «${courierName}» مهمة توصيل الطلب ${o.orderNumber} — اختر مسؤول توصيل آخر من قائمة المتاحين.`,
+          { deliveryId: d.id, orderId: d.orderId, vendorId: gv.id, courierId: c.id });
+      }
+      await this.notifyAdmins('delivery', 'رفض مسؤول التوصيل مهمة',
+        `رفض «${courierName}» مهمة توصيل الطلب ${o.orderNumber} من «${v?.nameAr ?? 'نشاط'}».`,
+        { deliveryId: d.id, orderId: d.orderId, vendorId: v?.id ?? null, courierId: c.id });
+    }
     return d;
   }
 
@@ -4854,7 +4937,7 @@ export class DeliveriesController {
   @RequirePermissions('deliveries.assign')
   @Get('vendor') vendor(@CurrentUser() u: AuthedUser) { return this.svc.vendorDeliveries(u); }
   @RequirePermissions('deliveries.assign')
-  @Get('available-couriers') free(@CurrentUser() u: AuthedUser) { return this.svc.availableCouriers(u); }
+  @Get('available-couriers') free(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId?: string, @Query('deliveryId') deliveryId?: string) { return this.svc.availableCouriers(u, { vendorId, deliveryId }); }
   @RequirePermissions('deliveries.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.myDeliveries(u); }
   @RequirePermissions('deliveries.accept')

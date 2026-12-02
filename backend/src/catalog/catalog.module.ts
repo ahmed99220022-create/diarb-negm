@@ -550,6 +550,7 @@ export class CatalogService {
   async updateVendorProfile(id: string, u: AuthedUser, b: {
     nameAr?: unknown; description?: unknown; hours?: unknown;
     area?: unknown; city?: unknown; phone?: unknown;
+    lat?: unknown; lng?: unknown;
   }) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
@@ -576,6 +577,34 @@ export class CatalogService {
         throw new BadRequestException('phone must be an Egyptian mobile (01 + 9 digits)');
       }
       v.phone = phone;
+    }
+    /* R35 — place location (real GPS coordinates of the business).
+     * lat/lng arrive together or not at all: both numbers (range-checked)
+     * to set, both null to clear, both absent to leave untouched. One
+     * without the other, a non-number, or an out-of-range value is 400.
+     * The coordinates feed the vendor's Google Maps directions link, the
+     * schematic-map pin, and the true-distance courier order — never a
+     * demo pin: null means «no registered place location». */
+    if (b.lat !== undefined || b.lng !== undefined) {
+      const asCoord = (key: string, val: unknown): number | null => {
+        if (val === null) return null;
+        if (typeof val !== 'number' || !Number.isFinite(val)) {
+          throw new BadRequestException(`${key} must be a number`);
+        }
+        return val;
+      };
+      const lat = asCoord('lat', b.lat);
+      const lng = asCoord('lng', b.lng);
+      if ((lat === null) !== (lng === null)) {
+        throw new BadRequestException('lat and lng must be set together');
+      }
+      if (lat !== null && (lat < -90 || lat > 90)) {
+        throw new BadRequestException('lat must be between -90 and 90');
+      }
+      if (lng !== null && (lng < -180 || lng > 180)) {
+        throw new BadRequestException('lng must be between -180 and 180');
+      }
+      v.lat = lat; v.lng = lng;
     }
     const saved = await this.vendors.save(v);
     await this.audit.save(this.audit.create({
@@ -1686,6 +1715,7 @@ export class VendorsController {
   updateProfile(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: {
     nameAr?: unknown; description?: unknown; hours?: unknown;
     area?: unknown; city?: unknown; phone?: unknown;
+    lat?: unknown; lng?: unknown;
   }) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
   }

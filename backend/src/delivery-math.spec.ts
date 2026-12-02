@@ -4,7 +4,8 @@
 // when coordinates are missing.
 import {
   NEAR_MERCHANT_KM, haversineKm, merchantsAreNear, allMerchantsNear,
-  maxPairwiseKm, normalizeArea, areaZoneId,
+  maxPairwiseKm, normalizeArea, areaZoneId, courierDistanceKm,
+  sortCouriersForVendor,
 } from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
@@ -152,5 +153,57 @@ describe('delivery-math (round 16, R-12 zone alignment)', () => {
     const a = { lat: 30.751545, lng: 31.457491, area: 'وسط البلد' };
     const farSameArea = { lat: 30.85, lng: 31.55, area: 'وسط البلد — شارع النصر' };
     expect(merchantsAreNear(a, farSameArea)).toBe(false);
+  });
+});
+
+describe('delivery-math (round 35 — courier distance order)', () => {
+  const NOW = new Date('2026-12-02T12:00:00Z').getTime();
+  const minsAgo = (m: number) => new Date(NOW - m * 60 * 1000).toISOString();
+  const daysAgo = (d: number) => new Date(NOW - d * 86400 * 1000).toISOString();
+
+  it('courierDistanceKm: ~0 km at the vendor door, null without coords', () => {
+    expect(courierDistanceKm(CITY, { lat: 30.751545, lng: 31.457491 })).toBe(0);
+    expect(courierDistanceKm(CITY, { lat: 30.7518, lng: 31.4578 })).toBeLessThan(0.1);
+    expect(courierDistanceKm(CITY, {})).toBeNull();
+    expect(courierDistanceKm(null, { lat: 30.75, lng: 31.45 })).toBeNull();
+    expect(courierDistanceKm({ area: 'ديرب نجم' }, { lat: 30.75, lng: 31.45 })).toBeNull();
+  });
+
+  it('sortCouriersForVendor: fresh couriers nearest-first by true distance', () => {
+    const near = { id: 'near', lat: 30.752, lng: 31.458, lastLocationAt: minsAgo(1), createdAt: daysAgo(2) };
+    const mid = { id: 'mid', lat: 30.76, lng: 31.47, lastLocationAt: minsAgo(2), createdAt: daysAgo(1) };
+    const far = { id: 'far', lat: 30.85, lng: 31.55, lastLocationAt: minsAgo(1), createdAt: daysAgo(3) };
+    const out = sortCouriersForVendor(CITY, [far, mid, near], NOW);
+    expect(out.map((c) => c.id)).toEqual(['near', 'mid', 'far']);
+    expect(out[0].distanceKm).toBeLessThan(0.2);
+    expect(out[2].distanceKm).toBeGreaterThan(10);
+  });
+
+  it('sortCouriersForVendor: stale beats no-location; fresh-with-distance beats stale even when farther', () => {
+    const staleNear = { id: 'staleNear', lat: 30.752, lng: 31.458, lastLocationAt: minsAgo(30), createdAt: daysAgo(2) };
+    const freshFar = { id: 'freshFar', lat: 30.85, lng: 31.55, lastLocationAt: minsAgo(1), createdAt: daysAgo(1) };
+    const noLoc = { id: 'noLoc', lastLocationAt: null, createdAt: daysAgo(3) };
+    const out = sortCouriersForVendor(CITY, [noLoc, staleNear, freshFar], NOW);
+    expect(out.map((c) => c.id)).toEqual(['freshFar', 'staleNear', 'noLoc']);
+    expect(out[1].distanceKm).toBeLessThan(0.2); // stale still gets its distance
+    expect(out[2].distanceKm).toBeNull();
+  });
+
+  it('courierDistanceKm: TypeORM decimal strings ("30.7515") still count as coordinates', () => {
+    // Postgres decimal columns read back as strings — a stored position
+    // must not silently become «no coordinates».
+    expect(courierDistanceKm(
+      { lat: '30.751545' as unknown as number, lng: '31.457491' as unknown as number },
+      { lat: '30.7518' as unknown as number, lng: '31.4578' as unknown as number },
+    )).toBeLessThan(0.1);
+  });
+
+  it('sortCouriersForVendor: no vendor coords = old F17 fresh-first order, all distances null', () => {
+    const fresh = { id: 'fresh', lat: 30.75, lng: 31.45, lastLocationAt: minsAgo(1), createdAt: daysAgo(2) };
+    const stale = { id: 'stale', lat: 30.75, lng: 31.45, lastLocationAt: minsAgo(30), createdAt: daysAgo(1) };
+    const noLoc = { id: 'noLoc', lastLocationAt: null, createdAt: daysAgo(3) };
+    const out = sortCouriersForVendor(null, [noLoc, stale, fresh], NOW);
+    expect(out.map((c) => c.id)).toEqual(['fresh', 'stale', 'noLoc']);
+    expect(out.every((c) => c.distanceKm === null)).toBe(true);
   });
 });

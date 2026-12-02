@@ -7529,6 +7529,141 @@ if _r28_z_emp_id:
           s == 200 and _r28_z_udel.get("deleted") is True, (_r28_z_udel, s))
 # ================= END FIX ROUND 28 — X1 + Z1-server =================
 
+# ================= FIX ROUND 35 — live GPS verify + D1/D2/D3/D4/D5 =================
+# The watchPosition loop + POST/GET /couriers/me/location PRE-EXISTED (R15/F17)
+# — this section proves that pipeline and the R35 fixes: true nearest-by-
+# distance (D4), refuse notifies + excludes (D1/D2), effective-availability
+# assign/accept (D3), no-location visibility (D5), vendor place coordinates
+# at registration (S3). Fixtures are fresh per-run users; seed state is
+# restored at the end (rest coords cleared, seed courier back near).
+def _r35_mk_courier(tag):
+    tok, uid, _em = _mk_email_user(f"r35{tag}", f"مندوب اختبار R35 {tag}")
+    s, c = call("POST", "/couriers/register", tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+    assert s in (200, 201) and c.get("id"), f"R35 register {tag} -> {s} {c}"
+    s, b = call("PATCH", f"/couriers/{c['id']}/approve", admin)
+    assert s == 200 and b.get("status") == "approved", f"R35 approve {tag} -> {s} {b}"
+    return tok, c["id"]
+
+def _r35_paid_order():
+    s, o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "addressId": addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+    assert s in (200, 201), f"R35 order -> {s} {o}"
+    s, b = pay_order(o, vendor, customer)
+    assert s in (200, 201), f"R35 confirm -> {s} {b}"
+    s, pool = call("GET", "/deliveries/pool", courier)
+    d = next((x for x in pool if x["orderId"] == o["id"]), None)
+    assert d is not None, "R35 delivery missing from pool"
+    return o, d
+
+_r35a_tok, _r35a_id = _r35_mk_courier("a")
+check("R35 fresh courier A registered + approved", True)
+_r35b_tok, _r35b_id = _r35_mk_courier("b")
+check("R35 fresh courier B registered + approved (never posts a location)", True)
+
+# --- vendor place coordinates: PATCH round-trip + validation (S3) ---
+s, _r35v = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": 30.751545, "lng": 31.457491})
+check("R35 vendor sets place coordinates (city centre)", s == 200 and _r35v.get("lat") is not None and abs(float(_r35v.get("lat")) - 30.751545) < 1e-6 and abs(float(_r35v.get("lng")) - 31.457491) < 1e-6, _r35v.get("lat"))
+s, _r35v2 = call("GET", f"/vendors/{rest['id']}", vendor)
+check("R35 place coordinates persist on re-read", s == 200 and abs(float(_r35v2.get("lat")) - 30.751545) < 1e-6, _r35v2.get("lat"))
+s, _r35bad = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": 30.75})
+check("R35 lat without lng rejected (400)", s == 400, _r35bad)
+s, _r35bad2 = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": 100, "lng": 31.4})
+check("R35 out-of-range lat rejected (400)", s == 400, _r35bad2)
+s, _r35bad3 = call("PATCH", f"/vendors/{rest['id']}", customer, {"lat": 30.75, "lng": 31.45})
+check("R35 non-owner cannot set place coordinates (403)", s == 403, _r35bad3)
+
+# --- D4: true nearest-by-distance (freshness must NOT outrank distance) ---
+# Seed courier posts NEAR first, courier A posts FAR after him (fresher) —
+# fresh-first order would rank the far courier first; distance must win.
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+assert s in (200, 201), f"R35 seed loc -> {s}"
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.85, "lng": 31.55})
+assert s in (200, 201), f"R35 A loc -> {s}"
+s, _r35free = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}", vendor)
+_r35seed_row = next((c for c in _r35free if c.get("id") == (seed_courier or {}).get("id")), None)
+_r35a_row = next((c for c in _r35free if c.get("id") == _r35a_id), None)
+check("R35 distanceKm computed vendor place -> courier", s == 200 and _r35seed_row is not None and _r35seed_row.get("distanceKm") is not None and float(_r35seed_row["distanceKm"]) < 0.1 and _r35a_row is not None and float(_r35a_row["distanceKm"]) > 10, (_r35seed_row or {}).get("distanceKm"))
+check("R35 nearest-first: near courier outranks fresher far courier (D4)", s == 200 and _r35seed_row is not None and _r35a_row is not None and _r35free.index(_r35seed_row) < _r35free.index(_r35a_row), [c.get("id") for c in _r35free[:3]])
+# Swap the positions: the order must flip with them (distance, not identity).
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.85, "lng": 31.55})
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.7515, "lng": 31.4574})
+s, _r35free2 = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}", vendor)
+_r35seed2 = next((c for c in _r35free2 if c.get("id") == (seed_courier or {}).get("id")), None)
+_r35a2 = next((c for c in _r35free2 if c.get("id") == _r35a_id), None)
+check("R35 order flips when positions swap (D4)", s == 200 and _r35seed2 is not None and _r35a2 is not None and _r35free2.index(_r35a2) < _r35free2.index(_r35seed2), [c.get("id") for c in _r35free2[:3]])
+# Vendor without coordinates: distanceKm null everywhere, old fresh-first kept.
+s, _r35free3 = call("GET", f"/deliveries/available-couriers?vendorId={pharm['id']}", admin)
+check("R35 vendor without coords: distanceKm null, fresh-first kept", s == 200 and all(c.get("distanceKm") is None for c in _r35free3), f"free={len(_r35free3)}")
+s, _r35free4 = call("GET", f"/deliveries/available-couriers?vendorId={pharm['id']}", customer)
+check("R35 non-vendor cannot list free couriers (403)", s == 403, _r35free4)
+
+# --- D3 (assign): stale delivery-driven busy must not block assign ---
+_r35o1, _r35d1 = _r35_paid_order()
+psql(f"UPDATE couriers SET availability='busy', \"availabilitySource\"='delivery' WHERE id='{_r35a_id}'")
+s, _r35free5 = call("GET", "/deliveries/available-couriers", vendor)
+check("R35 stale delivery-busy courier still listed free", s == 200 and any(c["id"] == _r35a_id for c in _r35free5), f"free={len(_r35free5)}")
+s, _r35asg = call("POST", f"/deliveries/{_r35d1['id']}/assign", vendor, {"courierId": _r35a_id})
+check("R35 assign to stale-busy courier succeeds (D3)", s in (200, 201), _r35asg)
+
+# --- D1 + D2: refusal notifies the vendor and excludes the refuser ---
+s, _r35rej = call("POST", f"/deliveries/{_r35d1['id']}/reject", _r35a_tok)
+check("R35 courier rejects offered delivery", s in (200, 201) and _r35rej.get("courierId") is None, _r35rej)
+s, _r35vd = call("GET", "/deliveries/vendor", vendor)
+_r35d1_row = next((d for d in _r35vd if d["id"] == _r35d1["id"]), None)
+check("R35 refuser recorded on the delivery (declinedCourierIds)", s == 200 and _r35d1_row is not None and _r35a_id in (_r35d1_row.get("declinedCourierIds") or []), (_r35d1_row or {}).get("declinedCourierIds"))
+s, _r35notes = call("GET", "/notifications", vendor)
+check("R35 vendor notified of the refusal (D1)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d1["id"] and "رفض" in (n.get("titleAr") or "") for n in _r35notes), f"notes={len(_r35notes)}")
+s, _r35pool = call("GET", "/deliveries/pool", _r35a_tok)
+check("R35 refused job hidden from refuser pool (D2)", s == 200 and not any(d["id"] == _r35d1["id"] for d in _r35pool), f"pool={len(_r35pool)}")
+s, _r35asg2 = call("POST", f"/deliveries/{_r35d1['id']}/assign", vendor, {"courierId": _r35a_id})
+check("R35 re-assign to refuser rejected (D2)", s == 400, _r35asg2)
+s, _r35free6 = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}&deliveryId={_r35d1['id']}", vendor)
+check("R35 assign list for this delivery excludes refuser (D2)", s == 200 and not any(c["id"] == _r35a_id for c in _r35free6), f"free={len(_r35free6)}")
+s, _r35acc_ref = call("POST", f"/deliveries/{_r35d1['id']}/accept", _r35a_tok)
+check("R35 refuser cannot self-accept the refused job (D2)", s == 409, _r35acc_ref)
+
+# --- D3 (accept): stale delivery-driven busy must not block accept ---
+_r35o2, _r35d2 = _r35_paid_order()
+psql(f"UPDATE couriers SET availability='busy', \"availabilitySource\"='delivery' WHERE id='{_r35a_id}'")
+s, _r35acc = call("POST", f"/deliveries/{_r35d2['id']}/accept", _r35a_tok)
+check("R35 stale-busy courier accepts (D3)", s in (200, 201) and _r35acc.get("status") == "accepted", _r35acc)
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_r35d2['id']}/status", _r35a_tok, {"status": _st})
+    assert s == 200, f"R35 deliver {_st} -> {s} {_b}"
+
+# --- D5: no-location accept is visible on the delivery row (R15 preserved: accept proceeds) ---
+_r35o3, _r35d3 = _r35_paid_order()
+s, _r35acc3 = call("POST", f"/deliveries/{_r35d3['id']}/accept", _r35b_tok)
+check("R35 courier with NO location can still accept (R15 trade-off kept)", s in (200, 201) and _r35acc3.get("status") == "accepted", _r35acc3)
+s, _r35vd2 = call("GET", "/deliveries/vendor", vendor)
+_r35d2_row = next((d for d in _r35vd2 if d["id"] == _r35d2["id"]), None)
+_r35d3_row = next((d for d in _r35vd2 if d["id"] == _r35d3["id"]), None)
+check("R35 delivery row flags fresh location when courier shares it (D5)", s == 200 and _r35d2_row is not None and _r35d2_row.get("courierHasFreshLocation") is True, (_r35d2_row or {}).get("courierHasFreshLocation"))
+check("R35 delivery row flags NO live location for the location-less accept (D5)", s == 200 and _r35d3_row is not None and _r35d3_row.get("courierHasFreshLocation") is False and _r35d3_row.get("courierHasLocation") is False, (_r35d3_row or {}))
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_r35d3['id']}/status", _r35b_tok, {"status": _st})
+    assert s == 200, f"R35 deliver B {_st} -> {s} {_b}"
+
+# --- GET /couriers/me/location empty state (never 404s) ---
+s, _r35ml = call("GET", "/couriers/me/location", _r35b_tok)
+check("R35 GET /couriers/me/location empty state for never-located courier", s == 200 and _r35ml.get("hasLocation") is False and _r35ml.get("lat") is None, _r35ml)
+
+# --- static frontend checks: the pre-existing watch + the R35 wiring ---
+_fx35 = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "index.html"), encoding="utf-8").read()
+check("R35 frontend: watchPosition loop exists (R15, not re-implemented)", "navigator.geolocation.watchPosition" in _fx35 and "function w3GeoWatchStart" in _fx35, "")
+check("R35 frontend: watch resumes on reload for available courier", "if(c && c.status==='approved' && c.availability==='available'" in _fx35 and "w3GeoWatchStart();" in _fx35, "")
+check("R35 frontend: vendor GPS capture at registration (S3)", "function w3VendorGeoCapture" in _fx35 and "ob-geo-status" in _fx35 and "function w3GeoCurrentPosition" in _fx35, "")
+check("R35 frontend: distance label + vendorId passthrough (D4)", "function w3CourierDistanceLabel" in _fx35 and "vendorId=" in _fx35 and "على بُعد" in _fx35, "")
+check("R35 frontend: no-live-location badge on delivery rows (D5)", "courierHasFreshLocation===false" in _fx35, "")
+
+# --- restore seed state + cleanup ---
+s, _r35clr = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": None, "lng": None})
+check("R35 place coordinates cleared with nulls (seed restored)", s == 200 and _r35clr.get("lat") is None and _r35clr.get("lng") is None, _r35clr)
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+check("R35 seed courier location restored near", s in (200, 201), "")
+for _cid in (_r35a_id, _r35b_id):
+    s, _b = call("DELETE", f"/couriers/{_cid}", admin)
+    check(f"R35 probe courier {_cid[:8]} cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
