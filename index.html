@@ -1262,6 +1262,16 @@ function upsertSessionCustomer(u){
 }
 function applyMe(me){
   if(!me) return;
+  /* R30 (T1): تبديل الحساب يُصفّر مسودتَي الانضمام والإعلان في الذاكرة —
+     قيم الحساب السابق لا تبقى لتظهر للحساب الجديد؛ مسودة الحساب الجديد
+     تُستعاد من التخزين عند فتح النموذج (jrApplyDraft/advApplyDraft). */
+  try{
+    var prevCid = (S.account && S.account.customerId) || S.currentCustomerId || '';
+    if(prevCid !== me.id){
+      if(typeof jrResetInMemory === 'function') jrResetInMemory();
+      if(typeof advResetInMemory === 'function') advResetInMemory();
+    }
+  }catch(e){}
   S.meRole = me.role || null;
   S.isOwner = (me.role === 'admin');
   S.currentCustomerId = me.id;
@@ -11953,6 +11963,24 @@ function clearImg(key){
 /* مسودة نموذج الانضمام: تُحفظ عند كل إدخال وتُعاد عند أي إعادة رسم (مزامنة خلفية)
    حتى لا يمسح النموذج نفسه ولا يرفض طلبًا مملوءًا */
 var JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:''};
+/* R30 (T1): تسريب مسودة الانضمام عبر الحسابات — السبب الجذري: مفتاح
+   localStorage كان لكل حساب فعلًا، لكن كائن الذاكرة JRS نفسه مشترك بين كل
+   الحسابات في جلسة الصفحة الواحدة ولا يُصفَّر أبدًا: doLogout() يمسح
+   S.account وS.currentCustomerId ويعيد الإقلاع بلا إعادة تحميل للصفحة،
+   وapplyMe() يبدّل الحساب، وكلاهما يترك JRS بقيم الحساب السابق؛ ثم
+   renderJoinTab() يبني النموذج من JRS مباشرة، وjrApplyDraft() تملأ الحقول
+   الفارغة فقط من مفتاح الحساب الحالي فتكون لا-عملية للحساب الجديد، فيبقى
+   النموذج معبّأً بقيم الحساب السابق. الإصلاح: JRS_CID يتتبّع الحساب الذي
+   تخصه قيم الذاكرة الحالية، وعند أي تبديل حساب (أو ضيف) تُصفَّر الذاكرة
+   أولًا ثم تُستعاد مسودة الحساب الحالي فقط من التخزين. نفس الخلل في ADV. */
+var JRS_CID = '';
+function jrCurrentCid(){
+  try{ return (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || ''; }catch(e){ return ''; }
+}
+function jrResetInMemory(){
+  JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:''};
+  JRS_CID = '';
+}
 /* R29 (S1): مسودة نموذج الانضمام — JRS كانت في الذاكرة فقط فتضيع عند إعادة
    التحميل، بينما مسودة ورقة الإعداد (OB_DRAFT_KEY) تنجو لأنها في localStorage.
    نفس الآلية هنا: مفتاح لكل حساب على حدة لا يبدأ بـ 'diarbNegm' فينجو من
@@ -11963,14 +11991,13 @@ var JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:''};
    أصلًا. لا تُحفظ هنا أي أسرار — الحقول هي نفسها التي يرسلها الطلب. */
 var JR_DRAFT_KEY = 'diarb-join-draft-';
 function jrDraftKey(){
-  try{
-    var cid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
-    return cid ? (JR_DRAFT_KEY + cid) : '';
-  }catch(e){ return ''; }
+  var cid = jrCurrentCid();
+  return cid ? (JR_DRAFT_KEY + cid) : '';
 }
 function jrSaveDraft(){
   var key = jrDraftKey(); if(!key) return;
   try{
+    JRS_CID = jrCurrentCid();
     var snap = {biz: JRS.biz || '', phone: JRS.phone || '', detail: JRS.detail || '', cat: JRS.cat || '', cats: (JRS.cats || []).slice(), deliver: JRS.deliver || ''};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
@@ -11985,10 +12012,17 @@ function jrLoadDraft(){
   }catch(e){ return null; }
 }
 function jrClearDraft(){
+  /* R30 (T1): المسح يعني المسح — من التخزين ومن الذاكرة معًا، حتى لا يبقى
+     النموذج معبّأً بقيم مُرسَلة عند إعادة فتحه في الجلسة نفسها. */
+  jrResetInMemory();
   var key = jrDraftKey(); if(!key) return;
   try{ localStorage.removeItem(key); }catch(e){}
 }
 function jrApplyDraft(){
+  var cid = jrCurrentCid();
+  /* R30 (T1): حدّ الحساب — إن كانت قيم الذاكرة لحساب آخر (أو لضيف بعد
+     خروج حساب مسجَّل) تُصفَّر قبل أي استعادة، فلا تتسرّب قيم حساب إلى آخر. */
+  if(JRS_CID !== cid){ jrResetInMemory(); JRS_CID = cid; }
   var draft = jrLoadDraft(); if(!draft) return;
   try{
     if(!JRS.biz && draft.biz) JRS.biz = draft.biz;
@@ -12012,16 +12046,25 @@ function jrSnapshotDraft(){
 /* R29 (S1): مسودة نافذة «أنا صاحب نشاط» (openAdvertise) — نفس آلية JRS
    وبنفس نمط المفتاح، لأنها حوار طلب انضمام أيضًا وتسبق الورقة. */
 var ADV = {biz:'', phone:'', msg:'', cats:[]};
+/* R30 (T1): نفس تسريب JRS — ADV كائن ذاكرة مشترك بين الحسابات في جلسة
+   الصفحة الواحدة؛ ADV_CID يتتبّع مالك قيمه الحالية (انظر تعليق JRS_CID). */
+var ADV_CID = '';
+function advCurrentCid(){
+  try{ return (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || ''; }catch(e){ return ''; }
+}
+function advResetInMemory(){
+  ADV = {biz:'', phone:'', msg:'', cats:[]};
+  ADV_CID = '';
+}
 var ADV_DRAFT_KEY = 'diarb-adv-draft-';
 function advDraftKey(){
-  try{
-    var cid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
-    return cid ? (ADV_DRAFT_KEY + cid) : '';
-  }catch(e){ return ''; }
+  var cid = advCurrentCid();
+  return cid ? (ADV_DRAFT_KEY + cid) : '';
 }
 function advSaveDraft(){
   var key = advDraftKey(); if(!key) return;
   try{
+    ADV_CID = advCurrentCid();
     var snap = {biz: ADV.biz || '', phone: ADV.phone || '', msg: ADV.msg || '', cats: (ADV.cats || []).slice()};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
@@ -12036,10 +12079,15 @@ function advLoadDraft(){
   }catch(e){ return null; }
 }
 function advClearDraft(){
+  /* R30 (T1): المسح يعني المسح — من التخزين ومن الذاكرة معًا (كـ jrClearDraft). */
+  advResetInMemory();
   var key = advDraftKey(); if(!key) return;
   try{ localStorage.removeItem(key); }catch(e){}
 }
 function advApplyDraft(){
+  var cid = advCurrentCid();
+  /* R30 (T1): حدّ الحساب — تُصفَّر قيم الذاكرة إن كانت لحساب آخر قبل الاستعادة. */
+  if(ADV_CID !== cid){ advResetInMemory(); ADV_CID = cid; }
   var draft = advLoadDraft(); if(!draft) return;
   try{
     if(!ADV.biz && draft.biz) ADV.biz = draft.biz;
@@ -14122,6 +14170,10 @@ function doLogout(){
   addLog('سجّل «'+nm+'» الخروج من حسابه وعاد للتصفح كضيف.');
   S.account = {status:'guest', name:'', email:'', code:'', customerId:''};
   S.currentCustomerId = '';
+  /* R30 (T1): الخروج يُصفّر مسودتَي الانضمام والإعلان في الذاكرة — لا يبقى
+     أي أثر لقيم الحساب الخارج لتظهر لضيف أو لحساب آخر على نفس المتصفح. */
+  try{ if(typeof jrResetInMemory === 'function') jrResetInMemory(); }catch(e){}
+  try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
   /* لا تبقى طلبات/حجوزات هذه الجلسة ظاهرة لأي حساب يدخل بعدها على نفس الجهاز */
   S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
   /* تسجيل الخروج يمسح كل شيء: لا إشعارات ولا قوائم متزامنة ولا سجلات تبقى
@@ -15837,6 +15889,15 @@ approveJoinRequest = function(id){
   if(isNaN(subAmt) || subAmt < 0){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
   if(isNaN(commRate) || commRate < 0 || commRate > 100){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
   var grantCatName = (catOf(chosenCat) ? catOf(chosenCat).name : chosenCat);
+  /* R30 (T3): اسم قسم النشر المعتمد يُقرأ في رسالة نجاح خطوة التحقق
+     اللاحقة أيضًا — يُعلن هنا (نطاق الدالة كلها) بدل إعلانه داخل رد POST
+     وحده، حيث كان الوصول إليه من خطوة التحقق يرمي ReferenceError ويحوّل
+     نجاحًا ثابتًا إلى toast «لم يثبت الاعتماد». القيمة الافتراضية هي
+     القسم الذي اختاره المالك، ويحدّثها رد POST أدناه باسم الخادم الفعلي. */
+  var w15RespCatName = grantCatName;
+  /* R30 (T3): هل أثبت رد POST نفسه الاعتماد؟ يُضبط من رد الخادم فقط —
+     فشل إعادة القراءة (مهلة/شبكة) لا يعني أن الطلب ما زال معلّقًا. */
+  var w14ApproveProven = false;
   /* اعتماد ذرّي واحد على الخادم: POST /vendors/:id/approve يربط النشاط
      بصاحبه (ownerId من صف طلب الانضمام نفسه) ويفعّله ويطبّق الشروط —
      لا استدعاءان منفصلان للحالة والشروط بعد الآن */
@@ -15849,12 +15910,15 @@ approveJoinRequest = function(id){
   var w14DoApprove = function(){
   apiPost('/vendors/' + vendorId + '/approve', approveBody).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
+    /* R30 (T3): رد الخادم نفسه هو إثبات الاعتماد — حالته approved تعني
+       أن الاعتماد ثبت حتى لو فشلت إعادة القراءة اللاحقة. */
+    if(res && res.vendor && res.vendor.status === 'approved') w14ApproveProven = true;
     /* P31: القسم المعتمد فعليًا يُقرأ من رد الخادم نفسه لا من الطلب الأصلي */
     var w15RespCatLocal = '';
     try{ if(res && res.vendor && res.vendor.categoryId) w15RespCatLocal = w4UuidToLocal(res.vendor.categoryId) || w4LocalCat(res.vendor.categoryId); }catch(e){}
     r.cat = (w15RespCatLocal && catOf(w15RespCatLocal)) ? w15RespCatLocal : chosenCat;
     var w15RespBiz = bizOf(vendorId) || bizOf(id);
-    var w15RespCatName = (w15RespBiz && catOf(w15RespBiz.cat)) ? catOf(w15RespBiz.cat).name : grantCatName;
+    w15RespCatName = (w15RespBiz && catOf(w15RespBiz.cat)) ? catOf(w15RespBiz.cat).name : grantCatName;
     var b = bizOf(id);
     if(b){ b.active = true; b.status = 'approved'; }
     /* حالة الاشتراك بعد الاعتماد من دفتر الخادم (subscriptionStanding على
@@ -15900,7 +15964,15 @@ approveJoinRequest = function(id){
       }
     }).catch(function(){
       render();
-      toast('لم يثبت الاعتماد على المنصة — الطلب ما زال معلّقًا، حاول مرة أخرى', true);
+      /* R30 (T3): فشل إعادة القراءة نفسها (مهلة/شبكة/خطأ) ليس دليلًا على
+         أن الطلب ما زال معلّقًا — رد POST أثبت الاعتماد فعلًا، فتُعرض
+         رسالة النجاح نفسها. أما بلا إثبات من POST (مسار 409 مثلًا)
+         فالرسالة محايدة: تعذّر التأكد، لا ادعاء بأن الطلب معلّق. */
+      if(w14ApproveProven){
+        toast('تم الاعتماد: اشتراك ' + egp(subAmt) + '/شهر وعمولة ' + commRate + '% وقسم نشر «' + w15RespCatName + '» — النشاط ظاهر في قسمه من دلوقتي، وصاحبه يدير منتجاته من لوحته.');
+      } else {
+        toast('تعذّر التأكد من حالة الطلب على المنصة — حدّث القائمة وراجع حالة الطلب قبل إعادة المحاولة.', true);
+      }
     });
   }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد الطلب — حاول مرة أخرى.'), true); });
   };
@@ -25668,8 +25740,10 @@ w6AskDeleteVendor = function(id){
     w9Tombstone('vendor', id);
     /* حذف فوري من المرآة المحلية + عرض الآن — لا انتظار لرحلة الخادم؛
        طلب الحذف يعمل في الخلفية، وإن فشل يُعاد الصف مع رسالة خطأ */
-    /* إبطال المستحقات فورًا: حذف النشاط يغيّر إجماليات المستحق، فلا تبقى قيمة ما قبل الحذف */
-    try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
+    /* R30 (T2): لا إبطال للمستحقات هنا — جلبها قبل اكتمال الحذف يقرأ
+       إجماليات ما قبل الحذف من الخادم ويثبّتها في W11.dues، فتبقى بطاقتا
+       لوحة المعلومات على القيم القديمة حتى إعادة تحميل الصفحة. الإبطال
+       وإعادة الجلب بعد نجاح الحذف فقط (في .then أدناه). */
     var snapBiz = (S.businesses || []).slice();
     var snapSub = (S.subs && S.subs[id] !== undefined) ? S.subs[id] : undefined;
     var snapProducts = Array.isArray(S.products) ? S.products.slice() : null;
@@ -25701,6 +25775,11 @@ w6AskDeleteVendor = function(id){
       try{ if(Array.isArray(S.products)) S.products = S.products.filter(function(p){ return !p || p.biz !== id; }); }catch(e){}
       try{ saveState(); }catch(e){}
       toast('تم حذف النشاط نهائيًا.');
+      /* R30 (T2): الحذف اكتمل على الخادم — أبطل المستحقات وأعد جلبها الآن
+         حتى تعرض بطاقتا لوحة المعلومات الإجماليات الجديدة بلا إعادة تحميل.
+         w4RefreshAll أدناه لا يجلب W11.dues، فبدون هذا يبقى عدّادا
+         «المستحق غير المسدد» و«اشتراكات تحتاج متابعة» على قيم ما قبل الحذف. */
+      try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
       var jobs = [];
       try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
       try{ if(typeof w4RefreshAll === 'function') jobs.push(w4RefreshAll()); }catch(e){}
@@ -25943,6 +26022,10 @@ w7AskDeleteUser = function(userId){
       try{ if(res && res.counts && typeof w17CountsSummary === 'function') w17Counts = w17CountsSummary(res.counts); }catch(e){}
       toast('تم حذف الحساب «' + (u ? (u.fullName || '') : userId) + '» نهائيًا.' + (w17Counts ? ' ' + w17Counts : ''));
       try{ if(typeof w8Invalidate === 'function') w8Invalidate('subscribers'); }catch(e){}
+      /* R30 (T2): حذف الحساب يشطب أنشطته واشتراكاتها معه — أبطل المستحقات
+         وأعد جلبها حتى تعرض بطاقتا لوحة المعلومات الإجماليات الجديدة بلا
+         إعادة تحميل (w7AfterDeleteRefresh لا يجلب W11.dues). */
+      try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
       /* الرسم مرة واحدة بعد إعادة جلب الدليل — لا قبلها */
       w7AfterDeleteRefresh();
     }).catch(function(e){
