@@ -38,7 +38,7 @@ export type OrderStatus =
   | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
   | 'on_way' | 'delivered' | 'cancelled';
 export type PaymentStatus =
-  | 'awaiting_payment_confirmation' | 'receipt_submitted' | 'paid' | 'pending_cod' | 'refunded';
+  | 'awaiting_payment_confirmation' | 'receipt_submitted' | 'paid' | 'partially_paid' | 'pending_cod' | 'refunded';
 export type BookingStatus =
   | 'awaiting_payment_confirmation' | 'confirmed' | 'cancelled'
   | 'completed' | 'no_show';
@@ -462,6 +462,11 @@ export class BookableResource {
 @Index(['bookingNumber'], { unique: true })
 // DB-level double-booking guard (phase-1 §4.6): one confirmed/awaiting booking
 // per resource+date+start_time. Cancelled/completed bookings do not block.
+// R35-HALLS: this index is only the exact-startTime backstop. A hall is
+// sold per DAY/NIGHT period, not per hour, so two hall bookings on the
+// same date at different startTimes inside one period are a conflict too —
+// that period guard lives in createBooking() (app-level, in-transaction);
+// a period cannot be expressed in this index without a generated column.
 @Index(['resourceId', 'date', 'startTime'], {
   unique: true,
   where: `"status" IN ('confirmed','awaiting_payment_confirmation')`,
@@ -495,6 +500,14 @@ export class Booking {
   @Column({ default: 1 }) hoursCount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) totalPrice!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositPaid!: number;
+  /** R35-HALLS (D-02 staged deposit): cumulative CONFIRMED receipt
+   *  money on this booking (deposit + any balance paid). depositPaid
+   *  tracks only the deposit portion; paidAmount tracks everything, so
+   *  the remaining balance is totalPrice - paidAmount and the refund
+   *  engine prices what was actually paid (not the full total). 0
+   *  until a receipt is vendor-confirmed; legacy rows stay 0 and the
+   *  refund path falls back to paymentStatus='paid' => totalPrice. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidAmount!: number;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: BookingStatus;
   @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
@@ -1284,6 +1297,11 @@ export class ViewingRequest {
   @Column() endTime!: string; // "HH:MM" (start + slot length)
   @Column({ type: 'varchar', default: 'pending' }) status!: ViewingStatus;
   @Column({ nullable: true }) notes?: string;
+  /** R35-HALLS (D-42): what the slot is for — 'viewing' (a viewing
+   *  inside the vendor's viewing hours) or 'meeting' (the hall-owner
+   *  meeting appointment: same slot mechanics + overlap guard, but no
+   *  viewing-hours window — the owner agrees the time directly). */
+  @Column({ type: 'varchar', nullable: true }) purpose?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

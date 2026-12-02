@@ -1358,15 +1358,16 @@ export class AdminService {
     // windows.today for bookings — the filtered set is «slots today»,
     // the today bucket is «made today» — and the E2E pins both.)
     // Booking sections: resource type field→fields, table→tables,
-    // doctor→med; a resource-less (service) booking→svc. Hall/lesson
-    // and any other resource type count in `bookings` only — no
-    // section bucket exists for them. Order sections: orders from a
+    // doctor→med; a resource-less (service) booking→svc; hall→halls
+    // (R35-HALLS, D-05 — halls used to count in `bookings` only, so
+    // the per-section table summed below the "حجوزات اليوم/الأسبوع"
+    // cards on the same screen). Order sections: orders from a
     // pharmacy-category vendor→rx (other orders count in `orders`
     // only). Refunds = refunded-order amounts (refundAmount ?? total),
     // bucketed by the order's Cairo creation day — the same rule the
     // `rows` refunds use, so windows.all.refunds === totals.refunds.
-    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number }; refunds: number };
-    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0 }, refunds: 0 });
+    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number; halls: number }; refunds: number };
+    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0, halls: 0 }, refunds: 0 });
     const windows = { today: blankWindow(), week: blankWindow(), all: blankWindow() };
     const winTodayStr = dayStr(new Date()) ?? '';
     const winWeekStartDay = dayStr(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) ?? '';
@@ -1396,6 +1397,7 @@ export class AdminService {
         else if (r.type === 'field') w.sections.fields += 1;
         else if (r.type === 'table') w.sections.tables += 1;
         else if (r.type === 'doctor') w.sections.med += 1;
+        else if (r.type === 'hall') w.sections.halls += 1;
       });
     }
     for (const o of allOrders) {
@@ -1414,7 +1416,7 @@ export class AdminService {
     }
     return {
       total, bySection, byType, ordersTotal, windows,
-      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
+      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, resource-less service bookings→svc (lesson counts in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
       rows: rowsArr, totals,
       filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
     };
