@@ -667,6 +667,16 @@ export class CommerceService {
       courierHasLocation: !!(c && c.lat != null && c.lng != null),
       courierHasFreshLocation: !!(c && c.lat != null && c.lng != null && c.lastLocationAt
         && new Date(c.lastLocationAt).getTime() >= Date.now() - FRESH_LOCATION_MINUTES * 60 * 1000),
+      // R35 (S5-D6): the courier's ACTUAL live position, for the
+      // customer tracking tab (and the vendor/owner rows) — the free
+      // route: numbers only; the frontend turns them into an official
+      // Google Maps link, no key, no in-app map (D-09 holds the
+      // schematic). Null when the courier shares nothing — never a
+      // fabricated pin. Decimal columns come back as strings from
+      // Postgres, so coerce with Number() (same trap as delivery-math).
+      courierLat: c && c.lat != null ? Number(c.lat) : null,
+      courierLng: c && c.lng != null ? Number(c.lng) : null,
+      courierLastLocationAt: c?.lastLocationAt ?? null,
       groupOrderIds: groupIds,
       groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
       groupVendorNames: [...new Set(groupOrders.map((g) => vById.get(g.vendorId)?.nameAr).filter(Boolean))],
@@ -4467,22 +4477,47 @@ export class CommerceService {
     if ((d.declinedCourierIds ?? []).includes(courierId)) {
       throw new BadRequestException('Courier declined this delivery');
     }
-    // R35 (D3): the free list shows EFFECTIVE availability (a stale
-    // delivery-driven 'busy' is healed on read) — assign must use the
-    // same truth, or a courier the vendor was just shown as free 400s
-    // here. effectiveAvailability() persists the heal, as the lists do.
-    const eff = await this.people.effectiveAvailability([c]);
-    if (eff.get(c.id)?.availability !== 'available') throw new BadRequestException('Courier not available');
-    d.courierId = courierId;
-    await this.deliveries.save(d);
+    // R35 (D-38, binding): concurrent assigns and accepts must serialize.
+    // The mutation runs in a transaction that locks BOTH the delivery row
+    // and the courier row (pessimistic_write), and the effective-availability
+    // check (D3: a stale delivery-driven 'busy' is healed on read) is
+    // re-done inside the transaction from the locked rows — the pre-lock
+    // read above is only a fast pre-check, never the decision.
+    const saved = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!locked) throw new NotFoundException('Delivery not found');
+      if (locked.status !== 'pending') throw new BadRequestException(`Delivery is ${locked.status}`);
+      const lc = await tx.findOne(Courier, { where: { id: courierId, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
+      if (!lc) throw new BadRequestException('Courier not available');
+      const active = await tx.findOne(Delivery, {
+        where: [
+          { courierId, status: 'accepted' },
+          { courierId, status: 'picked_up' },
+          { courierId, status: 'on_way' },
+        ],
+      });
+      if (active) throw new BadRequestException('Courier not available');
+      if (lc.availability === 'busy' && lc.availabilitySource === 'manual') {
+        throw new BadRequestException('Courier not available');
+      }
+      // Stale delivery-driven 'busy' with no active delivery = effectively
+      // free; the heal itself is persisted by effectiveAvailability() on
+      // the next list read (same as the free-list path).
+      locked.courierId = courierId;
+      return tx.save(locked);
+    });
     const _r15dcn = await this.customerNameOf(o?.userId);
     await this.notify(c.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — العميل «${_r15dcn ?? 'عميل'}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
-    return d;
+    return saved;
   }
 
   async accept(deliveryId: string, user: AuthedUser) {
-    return this.ds.transaction(async (tx) => {
-      const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' } });
+    // R35 (D-38, binding): lock the courier row too — the delivery row
+    // lock alone does not serialize two couriers accepting (or an assign
+    // racing an accept); the courier-row lock is the shared mutex for
+    // "who holds this courier".
+    const saved = await this.ds.transaction(async (tx) => {
+      const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
       if (!c) throw new ForbiddenException('Courier not approved');
       const d = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
       if (!d) throw new NotFoundException('Delivery not found');
@@ -4515,6 +4550,25 @@ export class CommerceService {
       await tx.save(d); await tx.save(c);
       return d;
     });
+    // R35 (D-58, binding): an accept must REACH the vendor(s) — mirror
+    // the reject notification (D1). Vendor learns without re-polling.
+    const o = await this.orders.findOne({ where: { id: saved.orderId } });
+    const groupIds = saved.groupOrderIds?.length ? saved.groupOrderIds : [saved.orderId];
+    const groupOrders = groupIds.length > 1
+      ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
+      : (o ? [o] : []);
+    const groupVendors = groupOrders.length
+      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+      : [];
+    const v = o ? groupVendors.find((x) => x.id === o.vendorId) ?? null : null;
+    const courier = await this.couriers.findOne({ where: { id: saved.courierId! } });
+    const courierUser = courier ? await this.users.findOne({ where: { id: courier.userId } }) : null;
+    const courierName = courierUser?.fullName ?? 'مسؤول توصيل';
+    for (const gv of groupVendors) {
+      await this.notify(gv.ownerId, 'delivery', 'قَبِل مسؤول التوصيل المهمة', `«${courierName}» قَبِل مهمة توصيل الطلب ${o?.orderNumber ?? ''} من «${gv.nameAr ?? 'نشاط'}» — حالة المهمة الآن «مقبولة» ويمكنك متابعة موقعه الحي من لوحة التوصيل.`, { deliveryId: saved.id, orderId: saved.orderId, courierId: saved.courierId });
+    }
+    await this.notifyAdmins('delivery', 'قَبِل مسؤول التوصيل المهمة', `«${courierName}» قَبِل مهمة توصيل الطلب ${o?.orderNumber ?? ''} من «${v?.nameAr ?? 'نشاط'}».`, { deliveryId: saved.id, orderId: saved.orderId, vendorId: v?.id ?? null, courierId: saved.courierId });
+    return saved;
   }
 
   async reject(deliveryId: string, user: AuthedUser) {
@@ -4599,6 +4653,24 @@ export class CommerceService {
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c) return [];
     return this.enrichDeliveries(await this.deliveries.find({ where: { courierId: c.id }, order: { createdAt: 'DESC' } }));
+  }
+
+  // R35 (S5-D6, spec §14 «تتبع على الخريطة»): the CUSTOMER's own
+  // orders' deliveries, so the «تتبع طلباتي» tab can show the courier's
+  // live position (courierLat/courierLng from enrichDelivery) — the
+  // tab used to read local mirrors only and never saw a server delivery
+  // row. Scoped strictly to the caller's own orders (anchor orderId or
+  // any id in groupOrderIds); another customer's deliveries are never
+  // returned. Transport deliveries flow through the same Delivery rows
+  // once F-Transport wires the request flow (D-22), so this endpoint
+  // serves them too without further change.
+  async myOrderDeliveries(user: AuthedUser) {
+    const myOrders = await this.orders.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    const myIds = new Set(myOrders.map((o) => o.id));
+    if (!myIds.size) return [];
+    const all = await this.deliveries.find({ order: { createdAt: 'DESC' } });
+    const mine = all.filter((d) => myIds.has(d.orderId) || (d.groupOrderIds ?? []).some((id) => myIds.has(id)));
+    return this.enrichDeliveries(mine);
   }
 }
 
@@ -4940,6 +5012,9 @@ export class DeliveriesController {
   @Get('available-couriers') free(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId?: string, @Query('deliveryId') deliveryId?: string) { return this.svc.availableCouriers(u, { vendorId, deliveryId }); }
   @RequirePermissions('deliveries.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.myDeliveries(u); }
+  // R35 (S5-D6): the customer's own deliveries for the tracking tab.
+  @RequirePermissions('deliveries.view')
+  @Get('my-orders') myOrders(@CurrentUser() u: AuthedUser) { return this.svc.myOrderDeliveries(u); }
   @RequirePermissions('deliveries.accept')
   @Post(':id/accept') accept(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.accept(id, u);

@@ -6451,21 +6451,43 @@ function deliveryStepsHTML(t){
   });
   return h + '</div>';
 }
+/* R35 (S5-D6, spec §14 «تتبع على الخريطة»): the courier's live position
+   from the server delivery row (W3.myOrderDeliveries) — real coordinates
+   only, turned into an official Google Maps link (free, no key, no in-app
+   map per D-09). When the courier shares nothing, the text says so
+   honestly — never a fabricated street or a demo pin. */
+function w3CourierLivePositionHTML(d){
+  if(!d) return '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span>يظهر الموقع الحي لمسؤول التوصيل هنا فور ربط الطلب بمهمة توصيل على الخادم.</span></div>';
+  var active = d.status==='accepted' || d.status==='picked_up' || d.status==='on_way';
+  if(!active) return '';
+  if(d.courierLat != null && d.courierLng != null){
+    var mins = d.courierLastLocationAt ? Math.max(0, Math.round((Date.now() - new Date(d.courierLastLocationAt).getTime()) / 60000)) : null;
+    var fresh = mins != null && mins < 10;
+    var ago = mins == null ? '' : (mins === 0 ? ' — آخر تحديث: الآن' : (mins < 60 ? ' — آخر تحديث: منذ ' + mins + ' دقيقة' : ' — آخر تحديث: منذ أكثر من ساعة'));
+    return '<div class="notice ' + (fresh ? 'notice-green' : 'notice-gold') + '" style="margin-top:10px">' + icon('pin') + '<span><b>الموقع الحي لمسؤول التوصيل' + (fresh ? '' : ' (قد يكون غير محدّث)') + ':</b> '
+      + '<a href="https://www.google.com/maps/search/?api=1&query=' + d.courierLat + ',' + d.courierLng + '" target="_blank" rel="noopener">افتح موقعه الآن في جوجل مابس</a>'
+      + esc(ago) + '</span></div>';
+  }
+  return '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span>مسؤول التوصيل لم يشارك موقعه الحي بعد — يظهر موقعه هنا فور مشاركته (الموقع مطلوب طوال فترة التوصيل).</span></div>';
+}
 function routeSchematicHTML(t){
   var idx = {pending:0, accepted:1, picked:2, onway:3, delivered:4}[t.status] || 0;
   function cls(nodeIdx){ return idx>nodeIdx ? 'done' : (idx===nodeIdx ? 'on' : ''); }
+  /* R35: the old onway text invented a street («موقعه الحالي: شارع النصر،
+     ديرب نجم») — a fabricated position. The real position, when shared,
+     is shown by w3CourierLivePositionHTML below from the server row. */
   var locText = t.status==='delivered' ? 'وصل مسؤول التوصيل إلى عنوان التسليم وتم التسليم' :
-    (t.status==='onway' ? 'مسؤول التوصيل في الطريق — موقعه الحالي: شارع النصر، ديرب نجم' :
+    (t.status==='onway' ? 'مسؤول التوصيل في الطريق إليك' :
     (t.status==='picked' ? 'مسؤول التوصيل استلم الطلب وغادر النشاط للتو' :
     (t.status==='accepted' ? 'مسؤول التوصيل في طريقه إلى النشاط للاستلام' : 'بانتظار إسناد مسؤول توصيل من الإدارة أو قبول مسؤول توصيل للمهمة')));
   return '<div class="route-box"><b>تتبع التوصيل</b>'
     + '<div class="route-nodes">'
     + '<span class="rnode '+cls(1)+'">النشاط: '+esc(t.from)+'</span>'
-    + '<span class="rnode '+cls(3)+'">مسؤول التوصيل: '+esc(t.courier?courierName(t.courier):'لم يُسند بعد')+'</span>'
+    + '<span class="rnode '+cls(3)+'">مسؤول التوصيل: '+esc(t._srvCourierName || (t.courier?courierName(t.courier):'لم يُسند بعد'))+'</span>'
     + '<span class="rnode '+cls(4)+'">عنوانك (التسليم)</span>'
     + '</div>'
     + '<div class="kv"><span>حالة الموقع</span><b>'+esc(locText)+'</b></div>'
-    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span><b>التتبع اللحظي على خريطة حية غير مفعّل:</b> المعروض هنا مراحل التوصيل فقط. أما موقع النشاط فيفتحه زر «الموقع في جوجل مابس» في صفحة النشاط مباشرة داخل جوجل مابس.</span></div>'
+    + w3CourierLivePositionHTML(t._srv || null)
     + (t.proof ? '<div class="kv" style="margin-top:6px"><span>إثبات التسليم</span><b>'+esc(t.proof)+'</b></div>' : '')
     + '</div>';
 }
@@ -6478,6 +6500,24 @@ function renderTrackingTab(){
   h += '<div class="grid" style="gap:12px">';
   myOrders.forEach(function(o){
     var b = bizOf(o.biz); var t = taskForOrder(o.id);
+    /* R35 (S5-D6): the SERVER delivery row is the tracking truth. If no
+       local task mirror exists (order paid on another device, or local
+       storage cleared), create it with the app's own createTaskForOrder;
+       then sync the mirror's status + courier from the server row, so
+       the steps and the live position follow the real delivery instead
+       of a stale local mirror (nothing updated S.tasks from the server
+       before — the steps could sit on «pending» forever). */
+    var _srvD = null; (W3.myOrderDeliveries||[]).forEach(function(x){ if(x.orderId===o.serverId || (x.groupOrderIds||[]).indexOf(o.serverId) >= 0) _srvD = x; });
+    if(!t && _srvD && typeof createTaskForOrder==='function'){ t = createTaskForOrder(o); }
+    if(t){
+      t._srv = _srvD;
+      if(_srvD){
+        var _smap = {accepted:'accepted', picked_up:'picked', on_way:'onway', delivered:'delivered'};
+        if(_smap[_srvD.status]) t.status = _smap[_srvD.status];
+        if(_srvD.courierId) t.courier = _srvD.courierId;
+        if(_srvD.courierName) t._srvCourierName = _srvD.courierName;
+      }
+    }
     h += '<div class="card row-card" style="display:block"><div class="grow" style="min-width:0"><b class="t">'+esc(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
       + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
       + '<span>'+esc(o.items)+'</span><br />'
@@ -14247,7 +14287,7 @@ function doLogout(){
     }
     if(typeof W3 !== 'undefined' && W3){
       W3.srvOrders = []; W3.srvBookings = []; W3.srvCouriers = []; W3.freeCouriers = [];
-      W3.myCourier = null; W3.pool = []; W3.myDeliveries = []; W3.vendorDeliveries = [];
+      W3.myCourier = null; W3.pool = []; W3.myDeliveries = []; W3.vendorDeliveries = []; W3.myOrderDeliveries = [];
       if(typeof w3GeoWatchStop === 'function') w3GeoWatchStop();
     }
   }catch(e){}
@@ -16464,7 +16504,7 @@ var W3 = {
      مورد|تاريخ)، وpriceCache للأسعار (دائم نسبيًا: 10 دقائق لكل مورد)،
      وavailPending خريطة الوعود المعلّقة لإزالة تكرار الجلب أثناء الطيران */
   availCache: {}, priceCache: {}, availPending: {},
-  myCourier: null, pool: [], myDeliveries: [], vendorDeliveries: [],
+  myCourier: null, pool: [], myDeliveries: [], vendorDeliveries: [], myOrderDeliveries: [],
   srvOrders: [], srvBookings: [], srvCouriers: [], freeCouriers: [],
   addrMap: {}, lastSync: 0, lastCourierSync: 0, _refreshing: false, _courierFetching: false,
   geo: {status:'off', watchId:null, lastSent:0, lat:null, lng:null, lastAt:0}
@@ -16993,6 +17033,10 @@ function w3RefreshAll(){
   /* W20-M1: role-gated fetches never fire for a plain customer. */
   if(w4IsOwner()) jobs.push(w3RefreshCouriers());
   if(w3IsCourier()) jobs.push(apiGet('/deliveries/mine').then(function(l){ W3.myDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myDeliveries=[]; }));
+  /* R35 (S5-D6, spec §14 «تتبع على الخريطة»): the customer's own orders'
+     deliveries, so «تتبع طلباتي» can show the courier's live position —
+     the tab used to read local mirrors only and never saw a server row. */
+  if(S.account) jobs.push(apiGet('/deliveries/my-orders').then(function(l){ W3.myOrderDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myOrderDeliveries=[]; }));
   if(w3IsCourier()) jobs.push(apiGet('/deliveries/pool').then(function(l){ W3.pool=Array.isArray(l)?l:[]; }).catch(function(){ W3.pool=[]; }));
   if(S.meVendorId) jobs.push(apiGet('/deliveries/vendor').then(function(l){ W3.vendorDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.vendorDeliveries=[]; }));
   return Promise.all(jobs).then(function(){
@@ -27214,9 +27258,13 @@ function w11SubmitDeliverJoin(){
   }
   w3GeoRequest().then(function(ok){
     if(!ok){
-      var msg = 'تنبيه: إذن الموقع (GPS) مرفوض أو غير مفعّل — أُرسل طلبك، لكن فعّل إذن الموقع من إعدادات المتصفح حتى يراك صاحب النشاط كأقرب مسؤول توصيل؛ بدون الموقع لن تصلك طلبات.';
+      /* R35 (Fees D6): the w11 modal promises the request is NOT sent without
+         location permission — the old code warned and posted anyway (with
+         gpsAcknowledged: true). Return early: nothing is sent. */
+      var msg = 'لم يُرسَل طلبك: إذن الموقع (GPS) مرفوض أو غير مفعّل — فعّل إذن الموقع من إعدادات المتصفح ثم أعد إرسال الطلب؛ بدون الموقع لن يراك صاحب النشاط كأقرب مسؤول توصيل ولن تصلك طلبات.';
       if(errBox) errBox.innerHTML = '<div class="notice notice-red" style="margin-top:10px">' + icon('pin') + '<span>' + msg + '</span></div>';
       toast(msg, true);
+      return;
     }
     var body = {gpsAcknowledged: true};
     if(vehicle) body.vehicleType = (typeof W3_VEHICLE !== 'undefined' && W3_VEHICLE[vehicle]) || vehicle;

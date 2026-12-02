@@ -7545,7 +7545,11 @@ def _r35_mk_courier(tag):
     return tok, c["id"]
 
 def _r35_paid_order():
-    s, o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "addressId": addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+    # Fresh address per order: the suite's early `addr` fixture is deleted
+    # by later sections (address-book tests), so a shared fixture 404s here.
+    s, _r35a = call("POST", "/addresses", customer, {"label": "بيت R35", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
+    assert s in (200, 201), f"R35 address -> {s} {_r35a}"
+    s, o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "addressId": _r35a["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
     assert s in (200, 201), f"R35 order -> {s} {o}"
     s, b = pay_order(o, vendor, customer)
     assert s in (200, 201), f"R35 confirm -> {s} {b}"
@@ -7643,6 +7647,40 @@ for _st in ("picked_up", "on_way", "delivered"):
     s, _b = call("PATCH", f"/deliveries/{_r35d3['id']}/status", _r35b_tok, {"status": _st})
     assert s == 200, f"R35 deliver B {_st} -> {s} {_b}"
 
+# --- S5-D6: customer tracking sees the courier's LIVE position (GET /deliveries/my-orders) ---
+_r35o4, _r35d4 = _r35_paid_order()
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.7520, "lng": 31.4580})
+assert s in (200, 201), f"R35 A live loc -> {s}"
+s, _r35acc4 = call("POST", f"/deliveries/{_r35d4['id']}/accept", _r35a_tok)
+check("R35 accept for tracking order (D-58 notify below)", s in (200, 201) and _r35acc4.get("status") == "accepted", _r35acc4)
+s, _r35myo = call("GET", "/deliveries/my-orders", customer)
+_r35d4_row = next((d for d in _r35myo if d["id"] == _r35d4["id"]), None)
+check("R35 my-orders returns the customer's own delivery (S5-D6)", s == 200 and _r35d4_row is not None, f"rows={len(_r35myo)}")
+check("R35 tracking row carries the courier's live coords (S5-D6)", s == 200 and _r35d4_row is not None and _r35d4_row.get("courierLat") is not None and abs(float(_r35d4_row["courierLat"]) - 30.7520) < 1e-6 and abs(float(_r35d4_row["courierLng"]) - 31.4580) < 1e-6 and _r35d4_row.get("courierHasFreshLocation") is True, (_r35d4_row or {}))
+s, _r35notes2 = call("GET", "/notifications", vendor)
+check("R35 vendor notified of the accept (D-58)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d4["id"] and "قَبِل" in (n.get("titleAr") or "") for n in _r35notes2), f"notes={len(_r35notes2)}")
+check("R35 accept notification names the REAL courier, not the fallback (D-58)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d4["id"] and "مندوب اختبار R35 a" in (n.get("bodyAr") or "") for n in _r35notes2), "")
+s, _r35asg3 = call("POST", f"/deliveries/{_r35d4['id']}/assign", vendor, {"courierId": _r35b_id})
+check("R35 assign to an already-accepted delivery rejected (D-38 sequential)", s == 400, _r35asg3)
+s, _r35acc5 = call("POST", f"/deliveries/{_r35d4['id']}/accept", _r35b_tok)
+check("R35 second courier cannot accept an accepted delivery (D-38 sequential)", s == 409, _r35acc5)
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_r35d4['id']}/status", _r35a_tok, {"status": _st})
+    assert s == 200, f"R35 deliver 4 {_st} -> {s} {_b}"
+# Location-less accept: the tracking row honestly carries null coords.
+_r35o5, _r35d5 = _r35_paid_order()
+s, _r35acc6 = call("POST", f"/deliveries/{_r35d5['id']}/accept", _r35b_tok)
+assert s in (200, 201), f"R35 B accept 5 -> {s} {_r35acc6}"
+s, _r35myo2 = call("GET", "/deliveries/my-orders", customer)
+_r35d5_row = next((d for d in _r35myo2 if d["id"] == _r35d5["id"]), None)
+check("R35 tracking row is honestly null when the courier shares no position (S5-D6)", s == 200 and _r35d5_row is not None and _r35d5_row.get("courierLat") is None and _r35d5_row.get("courierHasLocation") is False, (_r35d5_row or {}))
+# Scoping: a user with no orders sees no deliveries.
+s, _r35myo3 = call("GET", "/deliveries/my-orders", _r35a_tok)
+check("R35 my-orders scoped to the caller's own orders", s == 200 and _r35myo3 == [], f"rows={len(_r35myo3)}")
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_r35d5['id']}/status", _r35b_tok, {"status": _st})
+    assert s == 200, f"R35 deliver 5 {_st} -> {s} {_b}"
+
 # --- GET /couriers/me/location empty state (never 404s) ---
 s, _r35ml = call("GET", "/couriers/me/location", _r35b_tok)
 check("R35 GET /couriers/me/location empty state for never-located courier", s == 200 and _r35ml.get("hasLocation") is False and _r35ml.get("lat") is None, _r35ml)
@@ -7654,6 +7692,9 @@ check("R35 frontend: watch resumes on reload for available courier", "if(c && c.
 check("R35 frontend: vendor GPS capture at registration (S3)", "function w3VendorGeoCapture" in _fx35 and "ob-geo-status" in _fx35 and "function w3GeoCurrentPosition" in _fx35, "")
 check("R35 frontend: distance label + vendorId passthrough (D4)", "function w3CourierDistanceLabel" in _fx35 and "vendorId=" in _fx35 and "على بُعد" in _fx35, "")
 check("R35 frontend: no-live-location badge on delivery rows (D5)", "courierHasFreshLocation===false" in _fx35, "")
+check("R35 frontend: w11 join returns early when GPS denied (Fees D6)", "لم يُرسَل طلبك" in _fx35 and "function w11SubmitDeliverJoin" in _fx35, "")
+check("R35 frontend: tracking shows the courier live position (S5-D6)", "function w3CourierLivePositionHTML" in _fx35 and "/deliveries/my-orders" in _fx35 and "افتح موقعه الآن في جوجل مابس" in _fx35 and "_srvCourierName" in _fx35, "")
+check("R35 frontend: no fabricated courier street in tracking text (S5-D6)", "موقعه الحالي: شارع النصر" not in _fx35 and "التتبع اللحظي على خريطة حية غير مفعّل" not in _fx35, "")
 
 # --- restore seed state + cleanup ---
 s, _r35clr = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": None, "lng": None})
