@@ -326,6 +326,11 @@ export class Order {
   @Column({ type: 'varchar', nullable: true }) deliveryGroupId?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
   @Column({ nullable: true }) notes?: string;
+  /** R35 (D-13) — the prescription photo itself, as a resized data URL
+   *  (max 880px, JPEG — the same pattern as the cash-proof image):
+   *  text column, because a base64 data URL is far over varchar(255).
+   *  The pharmacist opens the real image; no file-storage infra. */
+  @Column({ type: 'text', nullable: true }) rxImageDataUrl?: string | null;
   @Column({ nullable: true }) place?: string;
   /** Cancellation / refund detail (unified «طلباتي وحجوزاتي» view). */
   @Column({ nullable: true }) cancelReason?: string;
@@ -415,6 +420,14 @@ export interface DoctorSettings {
   followUpCount?: number | null;
   /** EGP price per follow-up ordinal: [1st, 2nd, ...]. null = default. */
   followUpPrices?: number[] | null;
+  /** R35 (D5) — doctor working hours {from: "HH:MM", to: "HH:MM",
+   *  slotMinutes}. Required for doctor resources; validated in
+   *  validateDoctorSettings (never passed through unvalidated). */
+  workingHours?: { from: string; to: string; slotMinutes: number } | null;
+  /** R35 (D6) — disabled slot start-hours (0–23) for this doctor:
+   *  the doctor switched those hours off in his panel; no booking
+   *  may start in one. null/undefined = none disabled. */
+  disabledSlots?: number[] | null;
 }
 /** Defaults for doctors that predate round 14 (seed + boot heal):
  *  2 follow-ups per consultation; 1st free, 2nd 50 EGP. */
@@ -453,6 +466,10 @@ export class BookableResource {
   @Column({ type: 'int', nullable: true }) followUpCount?: number | null;
   /** EGP price per follow-up ordinal: [1st, 2nd, ...] (null = default [0, 50]). */
   @Column({ type: 'jsonb', nullable: true }) followUpPrices?: number[] | null;
+  /** R35 (D6) — disabled slot start-hours (0–23) for this doctor,
+   *  set from his panel (toggleDocSlot / saveDoctorHours /
+   *  saveDoctorProfile). A booking may never start in a disabled hour. */
+  @Column({ type: 'jsonb', nullable: true }) disabledSlots?: number[] | null;
   @Column({ default: true }) isActive!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;

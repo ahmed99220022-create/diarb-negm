@@ -99,6 +99,34 @@ export function isFourPartName(name: string): boolean {
   return normalizePatientName(name).split(' ').filter(Boolean).length >= 4;
 }
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** R35 (D5) — strict HH:MM (00:00–23:59, two digits). */
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+/** R35 (D5) — normalize a time to padded HH:MM ("9:00" → "09:00");
+ *  anything else (missing, "25:00", "9:5") returns null. Used by
+ *  createBooking so a non-padded start time can never defeat the
+ *  lexicographic working-hours comparison. */
+export function normalizeHHMM(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const m = v.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+/** R35 (D5) — a resource's working-hours window, normalized, or null
+ *  when the resource has none or they are malformed. slotMinutes
+ *  defaults to 60 when absent or out of range. */
+function workingHoursWindow(r: BookableResource): { from: string; to: string; slotMinutes: number } | null {
+  const wh = r.workingHours;
+  if (!wh || typeof wh !== 'object') return null;
+  const from = normalizeHHMM(wh.from);
+  const to = normalizeHHMM(wh.to);
+  if (!from || !to || !(from < to)) return null;
+  const slotMinutes = typeof wh.slotMinutes === 'number' && Number.isFinite(wh.slotMinutes) && wh.slotMinutes >= 5 && wh.slotMinutes <= 240
+    ? Math.round(wh.slotMinutes) : 60;
+  return { from, to, slotMinutes };
+}
 /** Weekday of a YYYY-MM-DD date as JS getUTCDay: 0 = Sunday … 6 =
  *  Saturday. Noon UTC avoids any timezone shifting the day. */
 export function weekdayOf(date: string): number {
@@ -113,6 +141,8 @@ export interface DoctorSettingsResolved {
   daysOff: string[];
   followUpCount: number;
   followUpPrices: number[];
+  /** R35 (D6) — disabled slot start-hours (0–23) for this doctor. */
+  disabledSlots: number[];
   /** Fix round 15 (R-07) — lowercase aliases of the two follow-up
    *  fields. The UI reads/writes `followupCount`/`followupPrices`
    *  (lowercase u); the backend historically used `followUpCount` /
@@ -133,6 +163,7 @@ export function doctorSettingsOf(r: BookableResource): DoctorSettingsResolved {
     daysOff: r.daysOff ?? [],
     followUpCount,
     followUpPrices,
+    disabledSlots: Array.isArray(r.disabledSlots) ? [...r.disabledSlots] : [],
     followupCount: followUpCount,
     followupPrices: [...followUpPrices],
   };
@@ -226,6 +257,13 @@ function validateDoctorSettings(
   /** The resource's stored followUpCount (update path) — a
    *  prices-only PATCH must not silently shrink it. */
   currentCount?: number | null,
+  /** The resource's stored followUpPrices (update path) — a
+   *  count-only PATCH must not silently push the count past the
+   *  priced ordinals (R35 D8). */
+  currentPrices?: number[] | null,
+  /** The resource's stored workingHours (update path) — hours not
+   *  sent in this request fall back to the stored ones (R35 D5). */
+  currentWorkingHours?: { from: string; to: string; slotMinutes: number } | null,
 ): Partial<DoctorSettings> {
   // Fix round 15 (R-07) — accept BOTH casings on write. The UI sends
   // `followupCount` / `followupPrices` (lowercase u); the backend
@@ -250,9 +288,10 @@ function validateDoctorSettings(
   }
   const hasAny = merged.workingDays !== undefined || merged.daysOff !== undefined
     || merged.followUpCount !== undefined || merged.followUpPrices !== undefined
+    || merged.disabledSlots !== undefined
     || raw.followupCount !== undefined || raw.followupPrices !== undefined;
   if (!isDoctor && hasAny) {
-    throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices) apply only to doctor resources');
+    throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices, disabledSlots) apply only to doctor resources');
   }
   const out: Partial<DoctorSettings> = {};
   if (merged.workingDays !== undefined) {
@@ -271,6 +310,35 @@ function validateDoctorSettings(
       out.daysOff = [...new Set(merged.daysOff)].sort();
     } else out.daysOff = null;
   }
+  /* R35 (D5) — doctors must declare working hours, and they must be
+     valid: from/to as HH:MM with from < to, slotMinutes 5–240 (default
+     60). On update, hours not sent in this request fall back to the
+     stored hours — so a legacy doctor without hours cannot be PATCHed
+     at all until he sets them (the panel always sends hours). */
+  if (isDoctor) {
+    const whRaw = (merged as Record<string, unknown>).workingHours;
+    const wh = whRaw !== undefined ? whRaw : currentWorkingHours;
+    if (wh == null || typeof wh !== 'object') {
+      throw new BadRequestException('workingHours are required for doctor resources (from/to as HH:MM)');
+    }
+    const whFrom = normalizeHHMM((wh as Record<string, unknown>).from);
+    const whTo = normalizeHHMM((wh as Record<string, unknown>).to);
+    const slotRaw = (wh as Record<string, unknown>).slotMinutes;
+    if (!whFrom || !whTo || !(whFrom < whTo)) {
+      throw new BadRequestException('workingHours must be {from: "HH:MM", to: "HH:MM"} with from < to');
+    }
+    const slotMinutes = typeof slotRaw === 'number' && Number.isFinite(slotRaw) && slotRaw >= 5 && slotRaw <= 240
+      ? Math.round(slotRaw) : 60;
+    out.workingHours = { from: whFrom, to: whTo, slotMinutes };
+  }
+  if (merged.disabledSlots !== undefined) {
+    if (merged.disabledSlots !== null) {
+      if (!Array.isArray(merged.disabledSlots) || merged.disabledSlots.some((h) => !Number.isInteger(h) || h < 0 || h > 23)) {
+        throw new BadRequestException('disabledSlots must be slot start-hours 0–23');
+      }
+      out.disabledSlots = [...new Set(merged.disabledSlots)].sort((a, b) => a - b);
+    } else out.disabledSlots = null;
+  }
   if (merged.followUpCount !== undefined) {
     if (merged.followUpCount !== null) {
       if (!Number.isInteger(merged.followUpCount) || merged.followUpCount < 0 || merged.followUpCount > 10) {
@@ -287,16 +355,25 @@ function validateDoctorSettings(
       out.followUpPrices = [...merged.followUpPrices];
     } else out.followUpPrices = null;
   }
-  // Every allowed ordinal needs exactly one price: pad missing ordinals
-  // with 0 (free) and drop prices past the allowed count. The count is
-  // the one sent in this request, else the stored count, else the
-  // prices' own length — and the count is only WRITTEN when the caller
-  // sent it (a prices-only PATCH never shrinks the stored count).
+  // R35 (D8) — every allowed follow-up needs exactly one price (note 37:
+  // the doctor sets the price of EACH follow-up). A prices list shorter
+  // than the allowed count used to be padded with 0 — silently making
+  // the extra follow-ups FREE. Now it is a 400, on both shapes: prices
+  // sent short in this request, and a count-only PATCH that would push
+  // the count past the stored (or default) priced ordinals. Prices past
+  // the count are still dropped (truncation is harmless).
   if (out.followUpPrices !== null && out.followUpPrices !== undefined) {
     const count = out.followUpCount ?? currentCount ?? out.followUpPrices.length;
     if (typeof count === 'number') {
-      while (out.followUpPrices.length < count) out.followUpPrices.push(0);
+      if (out.followUpPrices.length < count) {
+        throw new BadRequestException(`followUpPrices must price every allowed follow-up (${count} prices for ${count} follow-ups — got ${out.followUpPrices.length})`);
+      }
       out.followUpPrices = out.followUpPrices.slice(0, count);
+    }
+  } else if (out.followUpCount !== undefined && out.followUpCount !== null) {
+    const priced = currentPrices ?? [...DOCTOR_FOLLOW_UP_DEFAULT_PRICES];
+    if (out.followUpCount > priced.length) {
+      throw new BadRequestException(`followUpCount (${out.followUpCount}) exceeds the priced follow-ups (${priced.length}) — set a price for each follow-up`);
     }
   }
   return out;
@@ -422,6 +499,10 @@ export class CreateOrderDto {
   @IsOptional() @IsString() paymentMethod?: PaymentMethod;
   @IsOptional() @IsString() place?: string;
   @IsOptional() @IsString() notes?: string;
+  /** R35 (D-13) — the prescription photo as a resized data URL
+   *  (max 880px JPEG from the client). Stored in the order's
+   *  rxImageDataUrl text column; the pharmacist opens the real image. */
+  @IsOptional() @IsString() rxImageDataUrl?: string;
   /** Fix round 14 (notes 27 + 31): client-generated checkout-group id
    *  (one UUID per multi-merchant checkout). Orders sharing it are one
    *  checkout; near merchants share ONE delivery job and ONE courier. */
@@ -514,6 +595,8 @@ export class CreateResourceDto {
   @IsOptional() @IsArray() daysOff?: string[] | null;
   @IsOptional() @IsInt() @Min(0) followUpCount?: number | null;
   @IsOptional() @IsArray() followUpPrices?: number[] | null;
+  /** R35 (D6) — disabled slot start-hours (0–23) for doctor resources. */
+  @IsOptional() @IsArray() disabledSlots?: number[] | null;
   /** Fix round 15 (R-07) — lowercase aliases the UI actually sends
    *  (`followupCount` / `followupPrices`). They MUST be declared here:
    *  the create endpoint runs a whitelisting ValidationPipe, which
@@ -1076,6 +1159,22 @@ export class CommerceService {
     if (isDirect && !detail) {
       throw new BadRequestException('Vendor does not offer this payment method');
     }
+    // R35 (D-13) — the prescription photo itself (resized data URL from
+    // the client, max 880px JPEG): stored in the order's rxImageDataUrl
+    // text column so the pharmacist opens the real image. Only for Rx
+    // (empty-items) orders; capped at 1 MB — a client sending a raw
+    // multi-MB photo is a 400, not a silent truncation.
+    let rxImageDataUrl: string | null = null;
+    if (dto.rxImageDataUrl !== undefined && dto.rxImageDataUrl !== null && dto.rxImageDataUrl !== '') {
+      if (!isRx) throw new BadRequestException('rxImageDataUrl applies only to prescription (Rx) orders');
+      if (typeof dto.rxImageDataUrl !== 'string' || !dto.rxImageDataUrl.startsWith('data:image/')) {
+        throw new BadRequestException('rxImageDataUrl must be an image data URL (data:image/…)');
+      }
+      if (dto.rxImageDataUrl.length > 1000000) {
+        throw new BadRequestException('Prescription image is too large (max 1 MB after resizing)');
+      }
+      rxImageDataUrl = dto.rxImageDataUrl;
+    }
     let address: Address | null = null;
     if (dto.addressId) {
       address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
@@ -1155,6 +1254,7 @@ export class CommerceService {
         total: subtotal,
         deliveryGroupId: dto.deliveryGroupId?.trim() ? dto.deliveryGroupId.trim() : null,
         notes: dto.notes, place: dto.place ?? address?.area,
+        rxImageDataUrl,
         items,
       });
       await tx.save(o);
@@ -1242,6 +1342,30 @@ export class CommerceService {
     await this.notify(target.userId, 'payment', 'تم تأكيد الدفع', `تم تأكيد طلبك ${target.orderNumber} — رصيد الاسترداد غطّى المبلغ كاملًا`, { orderId: target.id });
   }
 
+  /** R35 (D2) — system-side confirmation of a zero-total booking (a
+   *  free follow-up, a free service): nothing is owed, so no transfer
+   *  and no receipt exist to wait for. Mirrors
+   *  autoConfirmZeroAmountOrder (confirmed + paid + paidAt + audit +
+   *  customer notice) without a vendor call and without a delivery
+   *  (bookings have none). */
+  private async autoConfirmZeroAmountBooking(b: Booking, vendor: Vendor, user: AuthedUser) {
+    const target = (await this.bookings.findOne({ where: { id: b.id } })) ?? b;
+    if (target.status !== 'awaiting_payment_confirmation') return target;
+    target.status = 'confirmed';
+    target.paymentStatus = 'paid';
+    if (!target.paidAt) target.paidAt = new Date();
+    await this.bookings.save(target);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'booking.payment_confirmed', resourceType: 'booking',
+      resourceId: target.id, details: {
+        bookingNumber: target.bookingNumber, amount: Number(target.totalPrice),
+        autoConfirmed: true, reason: 'zero_total',
+      },
+    }));
+    await this.notify(target.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${target.bookingNumber} — لا يوجد مبلغ مستحق`, { bookingId: target.id });
+    return target;
+  }
+
   /** Only the vendor detail for the CHOSEN method is ever exposed, and only
    *  to: the ordering customer, the vendor owner, or an admin. */
   async getOrder(id: string, user?: AuthedUser) {
@@ -1312,6 +1436,105 @@ export class CommerceService {
    *  creating a second delivery task. A key already used for a DIFFERENT
    *  order is rejected with 409. The idempotency check runs FIRST, so a
    *  replay of an already-confirmed order still returns it as-is. */
+  /** R35 (D-RX-1) — pharmacist prices a prescription (Rx) order.
+   *  Rx orders are created with empty items + total 0 and wait on the
+   *  pharmacist (see createOrder's isRx branch); before this endpoint
+   *  nothing ever wrote the price back, so the order could never be
+   *  prepaid or delivered and the local price was wiped by the next
+   *  sync. Only the order's vendor (or the owner) may price it, only
+   *  while it is still an unpriced Rx order (empty items, awaiting
+   *  payment confirmation, total 0). The priced total is the online
+   *  payable amount (the delivery fee stays cash on delivery, note 31);
+   *  the customer then pays through the normal receipt flow and the
+   *  order proceeds like any paid order. */
+  async priceOrder(orderId: string, user: AuthedUser, body: { price?: unknown; itemsText?: unknown }) {
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the vendor can price this order');
+    }
+    const price = typeof body?.price === 'number' ? body.price : Number(body?.price);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new BadRequestException('price must be a number greater than 0');
+    }
+    if (price > 1000000) {
+      throw new BadRequestException('price is unreasonably large');
+    }
+    const items = await this.orderItems.find({ where: { orderId: o.id } });
+    if (items.length) {
+      throw new BadRequestException('Only prescription (Rx) orders with no items can be priced this way');
+    }
+    if (o.status !== 'awaiting_payment_confirmation' || o.paymentStatus !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Order is ${o.status} / ${o.paymentStatus} — only an unpriced Rx order awaiting payment can be priced`);
+    }
+    // R35 (item 1) — re-pricing is allowed while the order still awaits
+    // payment (the pharmacist correcting a price before the customer
+    // pays); the history row says so. Once paid/confirmed, the status
+    // gate above already blocks any change.
+    const wasPriced = Number(o.total) > 0;
+    const itemsText = typeof body?.itemsText === 'string' ? body.itemsText.trim().slice(0, 1000) : '';
+    o.subtotal = price;
+    o.total = price;
+    if (itemsText) {
+      o.notes = o.notes ? `${o.notes} — أدوية: ${itemsText}` : `أدوية: ${itemsText}`;
+    }
+    await this.orders.save(o);
+    await this.orders.manager.save(OrderStatusHistory, {
+      orderId: o.id, status: o.status, changedBy: user.id,
+      note: `${wasPriced ? 'Pharmacist re-priced the prescription' : 'Pharmacist priced the prescription'} — ${price} EGP`,
+    });
+    await this.notify(o.userId, 'payment', 'تم تحديد سعر الروشتة', `حدّدت «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${price} جنيه — ادفع مسبقًا ليتم التوصيل`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    const fresh = await this.orders.findOne({ where: { id: o.id } });
+    return this.presentOrder(fresh ?? o);
+  }
+
+  /** R35 (D-RX-1) — the customer chooses the direct-payment method for
+   *  his prescription order. Rx orders are created with NO paymentMethod
+   *  (the pharmacist prices first; the method is the customer's choice
+   *  at pay time), and the receipt flow refuses an order with no method
+   *  — so without this step a priced Rx could never be prepaid. Only
+   *  the ordering customer (or the owner) may set it, only once, only
+   *  while the order still awaits payment, and only to a direct method
+   *  the vendor actually offers (COD / cash-on-site are refused: Rx is
+   *  prepaid-only). The chosen method's vendor payment detail is
+   *  snapshotted, so the pay screen can show exactly where to transfer. */
+  async setOrderPaymentMethod(orderId: string, user: AuthedUser, paymentMethod: unknown) {
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    if (o.userId !== user.id && user.role !== 'admin') {
+      throw new ForbiddenException('Only the customer who placed the order can choose its payment method');
+    }
+    if (o.paymentMethod) {
+      throw new BadRequestException('Payment method is already set for this order');
+    }
+    if (o.status !== 'awaiting_payment_confirmation' || o.paymentStatus !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Order is ${o.status} / ${o.paymentStatus} — the payment method can only be chosen while it awaits payment`);
+    }
+    const items = await this.orderItems.find({ where: { orderId: o.id } });
+    if (items.length) {
+      throw new BadRequestException('Only prescription (Rx) orders with no items take a payment method this way');
+    }
+    if (typeof paymentMethod !== 'string' || !paymentMethod) {
+      throw new BadRequestException('paymentMethod is required');
+    }
+    assertSupportedMethod(paymentMethod as PaymentMethod);
+    if (!DIRECT_PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
+      throw new BadRequestException('Prescription orders are prepaid only — choose a direct payment method');
+    }
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const detail = paymentDetailForMethod(paymentMethod as PaymentMethod, v.paymentDetails);
+    if (!detail) {
+      throw new BadRequestException('Vendor does not offer this payment method');
+    }
+    o.paymentMethod = paymentMethod as PaymentMethod;
+    o.vendorPaymentDetail = detail;
+    await this.orders.save(o);
+    const fresh = await this.orders.findOne({ where: { id: o.id } });
+    return this.presentOrder(fresh ?? o);
+  }
+
   async confirmPayment(orderId: string, user: AuthedUser, idempotencyKey?: string) {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'payment_confirmation', idempotencyKey } });
@@ -2941,7 +3164,7 @@ export class CommerceService {
     // Fix round 15 (R-07) — validateDoctorSettings merges the
     // lowercase aliases too, and the response is presented (both
     // casings) so the caller can confirm the save landed.
-    const doctor = validateDoctorSettings(dto, dto.type === 'doctor');
+    const doctor = validateDoctorSettings(dto, dto.type === 'doctor', null, null, null);
     const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, ...doctor }));
     return presentResource(saved);
   }
@@ -2981,7 +3204,7 @@ export class CommerceService {
     // Fix round 15 (R-07) — the response is presented (both casings)
     // so the doctor/owner panel can confirm the save landed instead of
     // silently re-reading 0 / [].
-    const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount);
+    const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount, r.followUpPrices, r.workingHours);
     Object.assign(r, rest, doctor);
     return presentResource(await this.resources.save(r));
   }
@@ -3034,7 +3257,12 @@ export class CommerceService {
         nextFollowUpOrdinal: st.exhausted ? null : st.ordinal,
         nextFollowUpPrice: st.exhausted ? null : st.price,
         exhausted: st.exhausted,
-        messageAr: st.exhausted ? 'الإعادات خلصت ولازم كشف جديد' : null,
+        /* R35 (D1) — no prior consultation: a follow-up is not
+           bookable at all until the patient has a كشف جديد here. */
+        hasPriorConsultation: st.hasPriorConsultation,
+        requiresConsultation: !st.hasPriorConsultation,
+        messageAr: st.exhausted ? 'الإعادات خلصت ولازم كشف جديد'
+          : (!st.hasPriorConsultation ? 'الإعادة تتطلب كشفًا جديدًا أولًا عند هذا الطبيب' : null),
       };
     }
     const followUps = settings.followUpPrices.map((price, i) => ({
@@ -3116,6 +3344,12 @@ export class CommerceService {
       hasNightRate: r.nightPricePerUnit != null,
       priceByHour,
       bookedStartTimes: booked.map((b) => b.startTime),
+      /* R35 (D6) — hours the doctor switched off in his panel: the
+         booking widget must not offer them, and createBooking rejects
+         them server-side too. */
+      disabledStartTimes: r.type === 'doctor'
+        ? (doctorSettings ? doctorSettings.disabledSlots.map((h) => `${String(h).padStart(2, '0')}:00`) : [])
+        : [],
       doctorSettings,
       dayOff: doctorSettings ? doctorSettings.daysOff.includes(date) : false,
       workingDay: doctorSettings
@@ -3548,14 +3782,18 @@ export class CommerceService {
   /** Fix round 14 — follow-up state for one patient at one doctor.
    *  Follow-ups are counted BY THE FOUR-PART NAME (note 19) since the
    *  patient's most recent «كشف جديد» at this doctor — a new
-   *  consultation resets the allowance; with no prior consultation
-   *  all of the patient's follow-ups at this doctor count. Cancelled
-   *  bookings never count (a cancelled follow-up is not a used one).
-   *  Pre-round-14 doctor rows carry visitReason NULL and were all
-   *  consultations (the only kind that existed) — they reset the
-   *  count too. `repo` is the transaction's repository when called
-   *  in-transaction, so two concurrent «إعادة» bookings cannot both
-   *  slip under the limit. */
+   *  consultation resets the allowance. Cancelled bookings never count
+   *  (a cancelled follow-up is not a used one). Pre-round-14 doctor
+   *  rows carry visitReason NULL and were all consultations (the only
+   *  kind that existed) — they reset the count too. `repo` is the
+   *  transaction's repository when called in-transaction, so two
+   *  concurrent «إعادة» bookings cannot both slip under the limit.
+   *  R35 (D1) — an إعادة is a return visit AFTER a كشف (notes 19/20):
+   *  with NO prior live consultation `hasPriorConsultation` is false
+   *  and no follow-up may be booked at all (previously the allowance
+   *  counted from zero and ordinal 1 was allowed). R35 (D8) — an
+   *  ordinal past the priced ordinals has `price: null` + `unpriced:
+   *  true` (never silently 0 = free); the caller rejects it. */
   private async followUpState(
     repo: Repository<Booking>,
     resourceId: string,
@@ -3567,17 +3805,25 @@ export class CommerceService {
     // Latest consultation = first 'new'/NULL row in DESC order; only
     // follow-ups more recent than it (earlier in this list) count.
     const lastNewIdx = live.findIndex((b) => b.visitReason === 'new' || b.visitReason === null);
-    const recent = lastNewIdx === -1 ? live : live.slice(0, lastNewIdx);
+    const hasPriorConsultation = lastNewIdx !== -1;
+    const recent = lastNewIdx === -1 ? [] : live.slice(0, lastNewIdx);
     const used = recent.filter((b) => b.visitReason === 'followup').length;
     const allowed = settings.followUpCount;
     const ordinal = used + 1;
-    const price = settings.followUpPrices[ordinal - 1] ?? 0;
-    return { used, allowed, ordinal, price, exhausted: used >= allowed };
+    const rawPrice = settings.followUpPrices[ordinal - 1];
+    const unpriced = rawPrice === undefined;
+    const price = unpriced ? null : rawPrice;
+    return { used, allowed, ordinal, price, unpriced, hasPriorConsultation, exhausted: used >= allowed };
   }
 
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
     const r = await this.getResource(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('Resource is not active');
+    // R35 (D5) — normalize the start time first: a non-padded "9:00"
+    // used to defeat the lexicographic working-hours comparison, and
+    // an invalid time reached the clash check / stored row.
+    const startTime = normalizeHHMM(dto.startTime);
+    if (!startTime) throw new BadRequestException('startTime must be HH:MM (00:00–23:59)');
     assertSupportedMethod(dto.paymentMethod);
     if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
       throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
@@ -3589,8 +3835,23 @@ export class CommerceService {
     // booked. Checkout is approved-vendors only.
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
-    const detail = paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
-    if (!detail) throw new BadRequestException('Vendor does not offer this payment method');
+    // R35 (D2) — a FREE follow-up owes nothing, so no vendor payment
+    // detail can be required for it: the detail check is skipped when
+    // the provisional follow-up price is 0. The method itself must
+    // still be a supported one (assertSupportedMethod above); the
+    // in-transaction followUpState stays authoritative for exhaustion
+    // and pricing, and a zero total auto-confirms after creation.
+    let zeroTotalFollowup = false;
+    if (r.type === 'doctor' && dto.visitReason === 'followup') {
+      const _acct = await this.users.findOne({ where: { id: user.id } });
+      const _pname = normalizePatientName(dto.patientName ?? _acct?.fullName ?? '');
+      if (isFourPartName(_pname)) {
+        const _st = await this.followUpState(this.bookings, r.id, _pname, doctorSettingsOf(r));
+        if (!_st.exhausted && _st.hasPriorConsultation && _st.price === 0) zeroTotalFollowup = true;
+      }
+    }
+    const detail = zeroTotalFollowup ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
+    if (!zeroTotalFollowup && !detail) throw new BadRequestException('Vendor does not offer this payment method');
 
     // Fix round 8 — optional productId: the product must belong to the
     // resource's vendor, and when present the price comes from it (the
@@ -3606,12 +3867,32 @@ export class CommerceService {
     }
 
     const hours = dto.hoursCount ?? 1;
-    const slotMins = r.workingHours?.slotMinutes ?? 60;
+    const wh = workingHoursWindow(r);
+    const slotMins = r.type === 'doctor' ? (wh?.slotMinutes ?? 60) : (r.workingHours?.slotMinutes ?? 60);
     const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
-    const endTime = addMinutes(dto.startTime, durationMins);
-    if (r.workingHours) {
-      if (dto.startTime < r.workingHours.from || endTime > r.workingHours.to) {
-        throw new BadRequestException(`Outside working hours ${r.workingHours.from}–${r.workingHours.to}`);
+    const endTime = addMinutes(startTime, durationMins);
+    // R35 (D5) — a doctor with no (or malformed) working hours takes no
+    // bookings at all (the hours check used to be skipped entirely when
+    // null); other resources keep the old leniency (no hours set = no
+    // window check). R35 (D6) — a slot the doctor switched off never
+    // books, whatever the availability widget showed.
+    if (r.type === 'doctor') {
+      if (!wh) {
+        throw new BadRequestException('Doctor working hours are not set — the doctor must set his working hours before bookings can be accepted');
+      }
+      if (startTime < wh.from || endTime > wh.to) {
+        throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+      }
+      const _startHour = hourNum(startTime);
+      if (_startHour !== null && doctorSettingsOf(r).disabledSlots.includes(_startHour)) {
+        throw new BadRequestException({
+          statusCode: 400, message: 'هذه الفترة معطّلة من الطبيب — اختر وقتًا آخر',
+          error: 'Bad Request', reason: 'doctor_slot_disabled', startTime,
+        });
+      }
+    } else if (wh) {
+      if (startTime < wh.from || endTime > wh.to) {
+        throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
       }
     }
     // Fix round 14 — doctor bookings (Ahmed notes 19/20/37): days off
@@ -3652,7 +3933,7 @@ export class CommerceService {
         });
       }
     }
-    let unitPrice = product ? Number(product.price) : this.unitPriceFor(r, dto.startTime);
+    let unitPrice = product ? Number(product.price) : this.unitPriceFor(r, startTime);
     // Fix round 14 (B4) — a hall WITH an owner-set pricing matrix is
     // charged from the matrix (season + day/night + Thursday premium),
     // the same price GET /resources/:id/hall-price quotes. Fix round
@@ -3662,7 +3943,7 @@ export class CommerceService {
     // quoted 12000 must book at 12000, in every season.
     if (!product && r.type === 'hall') {
       const matrix = await this.hallPricing.findOne({ where: { resourceId: r.id } });
-      unitPrice = hallPriceFor(matrix ?? hallFallbackPricing(r), dto.date, timeOfDayFor(dto.startTime, r.nightFromHour)).price;
+      unitPrice = hallPriceFor(matrix ?? hallFallbackPricing(r), dto.date, timeOfDayFor(startTime, r.nightFromHour)).price;
     }
     let totalPrice = r.type === 'table'
       ? Number(r.depositAmount)
@@ -3672,8 +3953,8 @@ export class CommerceService {
       const created = await this.ds.transaction(async (tx) => {
         const clash = await tx.findOne(Booking, {
           where: [
-            { resourceId: r.id, date: dto.date, startTime: dto.startTime, status: 'confirmed' },
-            { resourceId: r.id, date: dto.date, startTime: dto.startTime, status: 'awaiting_payment_confirmation' },
+            { resourceId: r.id, date: dto.date, startTime: startTime, status: 'confirmed' },
+            { resourceId: r.id, date: dto.date, startTime: startTime, status: 'awaiting_payment_confirmation' },
           ],
         });
         if (clash) throw new ConflictException('This time slot is already booked');
@@ -3686,11 +3967,27 @@ export class CommerceService {
         // A follow-up is prepaid online exactly like a consultation.
         if (r.type === 'doctor' && visitReason === 'followup' && doctorSettings && patientName) {
           const st = await this.followUpState(tx.getRepository(Booking), r.id, patientName, doctorSettings);
+          // R35 (D1) — no prior consultation: a follow-up is not
+          // bookable at all (notes 19/20: an إعادة follows a كشف).
+          if (!st.hasPriorConsultation) {
+            throw new ConflictException({
+              statusCode: 409, message: 'الإعادة تتطلب كشفًا جديدًا أولًا عند هذا الطبيب',
+              error: 'Conflict', reason: 'followup_requires_consultation',
+            });
+          }
           if (st.exhausted) {
             throw new ConflictException({
               statusCode: 409, message: 'الإعادات خلصت ولازم كشف جديد',
               error: 'Conflict', reason: 'followups_exhausted',
               followUpsUsed: st.used, followUpsAllowed: st.allowed,
+            });
+          }
+          // R35 (D8) — an ordinal past the priced ordinals is never
+          // free by default: the doctor must price each follow-up.
+          if (st.unpriced || st.price === null) {
+            throw new BadRequestException({
+              statusCode: 400, message: 'سعر هذه الإعادة غير محدد من الطبيب — لا يمكن حجزها',
+              error: 'Bad Request', reason: 'followup_price_missing',
             });
           }
           followUpOrdinal = st.ordinal;
@@ -3701,7 +3998,7 @@ export class CommerceService {
           bookingNumber: orderNumber('BK'),
           userId: user.id, resourceId: r.id,
           productId: product?.id ?? null,
-          date: dto.date, startTime: dto.startTime, endTime,
+          date: dto.date, startTime: startTime, endTime,
           hoursCount: hours, totalPrice,
           depositPaid: r.type === 'table' ? Number(r.depositAmount) : 0,
           status: 'awaiting_payment_confirmation',
@@ -3713,6 +4010,15 @@ export class CommerceService {
         await tx.save(b);
         return b;
       });
+      // R35 (D2) — a zero-total booking (a free follow-up) owes nothing:
+      // there is no transfer and no receipt that could ever confirm it,
+      // so it auto-confirms at creation, mirroring
+      // autoConfirmZeroAmountOrder. Without this it sat in
+      // awaiting_payment_confirmation forever with its slot blocked.
+      let presented = created;
+      if (Number(created.totalPrice) === 0) {
+        presented = await this.autoConfirmZeroAmountBooking(created, vendor, user);
+      }
       // D8d: the recorded booking states its exact duration (doctor =
       // slotMinutes; field/table = hours*60) so the label and the record
       // can never disagree silently. H7: the create response carries
@@ -3721,10 +4027,10 @@ export class CommerceService {
       // vendor, not the owner — so 3 bookings created zero bell rows.
       // Both get the named notification (B-03 style: name in body + data).
       const _r16bcn = await this.customerNameOf(user.id);
-      const _r16bkData = { bookingId: created.id, customerId: user.id, customerName: _r16bcn, merchantName: vendor.nameAr, vendorId: vendor.id };
-      await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${created.bookingNumber} — ${r.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16bkData);
-      await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${created.bookingNumber} — ${r.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
-      return { ...this.presentBooking(created, r, product), unitPrice };
+      const _r16bkData = { bookingId: presented.id, customerId: user.id, customerName: _r16bcn, merchantName: vendor.nameAr, vendorId: vendor.id };
+      await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, _r16bkData);
+      await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
+      return { ...this.presentBooking(presented, r, product), unitPrice };
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('This time slot is already booked (DB constraint)');
@@ -3773,10 +4079,13 @@ export class CommerceService {
     if (!startTime) {
       throw new BadRequestException('timeSlot must be morning, afternoon, evening or HH:MM');
     }
-    const detail = paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
-    if (!detail) throw new BadRequestException('Vendor does not offer this payment method');
+    // R35 (D2) — a free service (price 0) owes nothing: no vendor
+    // payment detail can be required for it.
+    const zeroTotalService = Number(product.price) === 0;
+    const detail = zeroTotalService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
+    if (!zeroTotalService && !detail) throw new BadRequestException('Vendor does not offer this payment method');
     const endTime = addMinutes(startTime, 60);
-    const created = await this.bookings.save(this.bookings.create({
+    let created = await this.bookings.save(this.bookings.create({
       bookingNumber: orderNumber('BK'),
       userId: user.id, resourceId: null, vendorId: vendor.id,
       productId: product.id, date: dto.date, startTime, endTime,
@@ -3787,6 +4096,12 @@ export class CommerceService {
       vendorPaymentDetail: detail,
       notes: dto.notes,
     }));
+    // R35 (D2) — a free service owes nothing: auto-confirm at creation,
+    // mirroring the order path, instead of leaving it awaiting a
+    // receipt that can never exist.
+    if (Number(created.totalPrice) === 0) {
+      created = await this.autoConfirmZeroAmountBooking(created, vendor, user);
+    }
     // Fix round 16 (R-33): service bookings notified nobody either.
     const _r16sbcn = await this.customerNameOf(user.id);
     const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, merchantName: vendor.nameAr, vendorId: vendor.id };
@@ -4610,6 +4925,22 @@ export class OrdersController {
   @Post(':id/refund') refund(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body() b: { amount?: number; reason?: string; idempotencyKey?: string }) {
     return this.svc.refundOrder(id, u, b?.amount, b?.reason, b?.idempotencyKey);
+  }
+  /** R35 (D-RX-1) — pharmacist prices a prescription (Rx) order:
+   *  POST /orders/:id/price {price, itemsText?}. Vendor-only (the
+   *  service enforces vendor-or-owner + the unpriced-Rx shape). */
+  @RequirePermissions('orders.update_status')
+  @Post(':id/price') price(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { price?: unknown; itemsText?: unknown }) {
+    return this.svc.priceOrder(id, u, b ?? {});
+  }
+  /** R35 (D-RX-1) — the customer chooses the direct-payment method for
+   *  his prescription order: POST /orders/:id/payment-method
+   *  {paymentMethod}. Rx orders are created with no method; without
+   *  this step the receipt flow (which needs a method) could never run
+   *  for them. Customer-only (or owner); once, while awaiting payment. */
+  @RequirePermissions('orders.create')
+  @Post(':id/payment-method') setPaymentMethod(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { paymentMethod?: unknown }) {
+    return this.svc.setOrderPaymentMethod(id, u, b?.paymentMethod);
   }
   @RequirePermissions('orders.update_status')
   @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status?: string; force?: boolean }) {

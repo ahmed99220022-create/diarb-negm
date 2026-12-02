@@ -121,6 +121,11 @@ export const MAINT_PRODUCTS_R8: R8Product[] = [
   { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — كهرباء سيارات (كشف مبدئي)', price: 120, description: 'خدمة كهرباء سيارات في مركز الأمان — كشف مبدئي 120 جنيه.', stock: 99, kind: 'service' },
   { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — غسيل وتلميع', price: 80, description: 'غسيل وتلميع سيارات في مركز الأمان.', stock: 99, kind: 'service' },
   { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — إطارات وبطاريات', price: 100, description: 'خدمة إطارات وبطاريات في مركز الأمان.', stock: 99, kind: 'service' },
+  /* R35 (D-27) — mobile repair as service-kind products with a booking
+     path (same pattern as the car services above): b-mob2 advertises
+     screen/battery repair but had no service product, so repair could
+     never be booked. */
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'صيانة موبايلات — فحص وإصلاح', price: 50, description: 'فحص وتشخيص عطل الموبايل وإصلاحه (شاشة، بطارية، سوفت وير) مع ضمان على الإصلاح.', stock: 99, kind: 'service' },
 ];
 
 /** TEACHERS (frontend) — courses as products. Name = subject + teacher;
