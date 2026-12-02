@@ -7695,6 +7695,7 @@ check("R35 frontend: no-live-location badge on delivery rows (D5)", "courierHasF
 check("R35 frontend: w11 join returns early when GPS denied (Fees D6)", "لم يُرسَل طلبك" in _fx35 and "function w11SubmitDeliverJoin" in _fx35, "")
 check("R35 frontend: tracking shows the courier live position (S5-D6)", "function w3CourierLivePositionHTML" in _fx35 and "/deliveries/my-orders" in _fx35 and "افتح موقعه الآن في جوجل مابس" in _fx35 and "_srvCourierName" in _fx35, "")
 check("R35 frontend: no fabricated courier street in tracking text (S5-D6)", "موقعه الحالي: شارع النصر" not in _fx35 and "التتبع اللحظي على خريطة حية غير مفعّل" not in _fx35, "")
+check("R35 frontend: vendor mirror coerces lat/lng to numbers (decimal-string trap)", "lat: (v.lat == null ? null : Number(v.lat))" in _fx35, "")
 
 # --- restore seed state + cleanup ---
 s, _r35clr = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": None, "lng": None})

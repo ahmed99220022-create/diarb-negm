@@ -1162,7 +1162,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       paymentMethods: v.paymentMethods || [],
       /* بيانات الدفع الحقيقية لا تأتي إلا من الخادم (للمالك/الإدارة فقط) — لا تُشتق محليًا أبدًا */
       paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : {},
-      reviewStatus: 'approved', img: '', lat: (v.lat == null ? null : v.lat), lng: (v.lng == null ? null : v.lng)
+      reviewStatus: 'approved', img: '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))
     };
     /* حقول اشتراك الدفتر من الخادم (نفس W11_SUB_FIELDS) — subscriptionStanding
        هو مصدر تسمية الاشتراك الوحيد لأي نشاط خادم */
@@ -15618,7 +15618,7 @@ function srvVendorToBiz(v){
     subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
     paymentMethods: v.paymentMethods || [],
     paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : ((bizOf(v.id) || {}).paymentDetails || {}),
-    reviewStatus: 'approved', img: '', lat: (v.lat == null ? null : v.lat), lng: (v.lng == null ? null : v.lng)
+    reviewStatus: 'approved', img: '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))
   };
 }
 function srvProductToLocal(p){
@@ -18522,13 +18522,30 @@ function w3GeoWatchStart(){
   try{
     W3.geo.watchId = navigator.geolocation.watchPosition(function(pos){
       var now = Date.now();
-      if(now - W3.geo.lastSent < 20000) { W3.geo.lat = pos.coords.latitude; W3.geo.lng = pos.coords.longitude; W3.geo.lastAt = now; return; }
+      W3.geo.lat = pos.coords.latitude; W3.geo.lng = pos.coords.longitude; W3.geo.lastAt = now;
+      if(now - W3.geo.lastSent < 20000){
+        /* R35: a move inside the 20 s throttle used to be silently
+           DROPPED — the local coords updated but the server never learned
+           the new spot until the NEXT move (a courier who moves once and
+           stops would stay pinned at the old place). Queue ONE flush for
+           the moment the window opens, carrying the LATEST position; a
+           newer move re-arms the same timer, so at most one post per 20 s
+           still holds. */
+        try{ if(W3.geo._flushT) clearTimeout(W3.geo._flushT); }catch(e){}
+        W3.geo._flushT = setTimeout(function(){
+          W3.geo._flushT = null;
+          W3.geo.lastSent = Date.now();
+          w3GeoSend(W3.geo.lat, W3.geo.lng);
+        }, 20000 - (now - W3.geo.lastSent));
+        return;
+      }
       W3.geo.lastSent = now;
       w3GeoSend(pos.coords.latitude, pos.coords.longitude);
     }, function(){ W3.geo.status = 'denied'; }, {enableHighAccuracy:true, maximumAge:30000});
   }catch(e){}
 }
 function w3GeoWatchStop(){
+  try{ if(W3.geo._flushT){ clearTimeout(W3.geo._flushT); W3.geo._flushT = null; } }catch(e){}
   if(W3.geo.watchId!==null && W3.geo.watchId!==undefined && 'geolocation' in navigator && navigator.geolocation && typeof navigator.geolocation.clearWatch==='function'){
     try{ navigator.geolocation.clearWatch(W3.geo.watchId); }catch(e){}
   }
@@ -18712,6 +18729,12 @@ function w3CourierDistanceLabel(c){
 }
 function w3LoadFreeCouriers(orderLocalId, deliveryId){
   var _vid = (typeof S !== 'undefined' && S.meVendorId) ? S.meVendorId : '';
+  /* R35 (D4): the distance must be measured from the business the
+     DELIVERY belongs to — not the vendor's primary business
+     (S.meVendorId), which is a different activity for a multi-business
+     vendor. The admin variant already does this via the delivery row. */
+  var _dv2 = null; (W3.vendorDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv2 = x; });
+  if(_dv2 && _dv2.vendorId) _vid = _dv2.vendorId;
   var _q = _vid ? ('?vendorId=' + encodeURIComponent(_vid) + '&deliveryId=' + encodeURIComponent(deliveryId)) : '';
   apiGet('/deliveries/available-couriers' + _q).then(function(list){
     W3.freeCouriers = w3SortCouriersByLocation(Array.isArray(list)?list:[]);
