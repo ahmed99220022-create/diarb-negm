@@ -229,12 +229,19 @@ async function enrichVendor(
   const sub = preload?.sub !== undefined
     ? preload.sub
     : await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
-  const plan = sub
-    ? (preload?.plan !== undefined ? preload.plan : await plans.findOne({ where: { id: sub.planId } }))
-    : null;
-  const owner = users
-    ? (preload?.owner !== undefined ? preload.owner : await users.findOne({ where: { id: v.ownerId } }))
-    : null;
+  // Fix round 34 (R34) — the plan needs sub.planId, so it cannot run
+  // before the sub read; plan + owner are independent of each other,
+  // so they run together instead of as two sequential round trips.
+  // Same three lookups, same result — one fewer sequential trip per
+  // enrich (the approve path alone enriches three times).
+  const [plan, owner] = await Promise.all([
+    sub
+      ? (preload?.plan !== undefined ? preload.plan : plans.findOne({ where: { id: sub.planId } }))
+      : null,
+    users
+      ? (preload?.owner !== undefined ? preload.owner : users.findOne({ where: { id: v.ownerId } }))
+      : null,
+  ]);
   return {
     ...base,
     // Fix round 8 (ratings honesty): the seed writes ratingAvg 4.x with
@@ -620,7 +627,16 @@ export class CatalogService {
    *  ⇔ active: true on every vendor object); the activation toggle
    *  persists through PATCH /vendors/:id/active (see setVendorActive).
    *  Returns the enriched vendor (ownerId + ownerName + active). */
-  async setVendorStatus(id: string, status: Vendor['status'], adminId?: string, ownerId?: string, categoryId?: string) {
+  async setVendorStatus(id: string, status: Vendor['status'], adminId?: string, ownerId?: string, categoryId?: string,
+    // Fix round 34 (R34) — approve-path only, both default off:
+    // skipEnrich: skip the final summaryFor + enrichVendor (the caller
+    // re-reads the vendor itself after the terms land — see
+    // approveVendorJoin); skipEnsureTerms: skip the G1 auto-terms
+    // materialisation (ensureTermsForVendor) because the caller is
+    // about to set explicit terms, which create the subscription row
+    // directly. Standalone callers (status toggle, reactivate, bulk
+    // approve) pass neither, so their behaviour is unchanged.
+    opts?: { skipEnrich?: boolean; skipEnsureTerms?: boolean }) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Fix round 15 (R-31a): the owner's publishing-section choice may
@@ -686,7 +702,12 @@ export class CatalogService {
       // the join-requests list and business management never show a
       // 0/null amount for an approved business. Owner-set terms
       // (setVendorTerms, step 2) update this row in place afterwards.
-      await this.people.ensureTermsForVendor(id);
+      // Fix round 34 (R34) — skipped when the caller passes
+      // skipEnsureTerms (approveVendorJoin with explicit terms): the
+      // row would be INSERTed here and immediately UPDATEd in place
+      // by setVendorTerms, so setVendorTerms creates it directly
+      // instead (with the G1 row's dates — see setVendorTerms).
+      if (!opts?.skipEnsureTerms) await this.people.ensureTermsForVendor(id);
     }
     // Approval promotes the owner from customer to vendor (so he gains
     // products.create/update/delete + vendors.update_own for HIS business
@@ -718,6 +739,11 @@ export class CatalogService {
       // the owner's bell only. The read path also strips them for
       // non-owners; this keeps them out of the stored row too.
       { vendorId: id });
+    // Fix round 34 (R34) — skipEnrich: the approve path re-reads the
+    // vendor after the terms land (R30/N5), so this intermediate
+    // summary + enrich is pure waste there. Return the saved row —
+    // the approve caller only needs ownerId off it.
+    if (opts?.skipEnrich) return saved;
     return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(id), this.users);
   }
 
@@ -752,9 +778,13 @@ export class CatalogService {
     // auto-terms from the vendor's category, so applying the section
     // after approval would leave the terms (and the plan) bound to the
     // section the merchant REQUESTED. Unknown category: 404.
+    // Fix round 34 (R34) — remember the fetched category: the tier
+    // check below reuses it instead of a second category read.
+    let changedCat: Category | null = null;
     if (dto.categoryId && dto.categoryId !== v.categoryId) {
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('Category not found');
+      changedCat = cat;
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
       await this.vendors.save(v);
@@ -763,14 +793,41 @@ export class CatalogService {
         resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
       }));
     }
-    const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId);
+    // Fix round 34 (R34) — this path was the live 15–20 s spinner:
+    // the ledger summary + vendor enrich were computed THREE times
+    // (inside setVendorStatus, inside setVendorTerms, and the final
+    // re-read below) and the G1 terms row was INSERTed only to be
+    // UPDATEd in place by setVendorTerms. Now: summary + enrich are
+    // computed ONCE (the final re-read, per the R30/N5 comment below
+    // — the response must carry post-terms truth) and the redundant
+    // G1 materialisation is skipped when explicit terms will create
+    // the subscription row directly. Audit rows and notifications are
+    // untouched — every one is a required record. skipEnsureTerms is
+    // only set when the terms call will actually create a row
+    // (amountMonthly or planId): a commission-only approve creates no
+    // row, so G1 must still run there.
+    const willCreateSub = dto.amountMonthly !== undefined || !!dto.planId;
+    const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId, undefined,
+      { skipEnrich: true, skipEnsureTerms: willCreateSub });
     let terms: { subscription: Subscription | null; plan: SubscriptionPlan | null } = { subscription: null, plan: null };
     if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.planId) {
+      // Fix round 34 (R34) — G1 only materialises a row for a tier>0
+      // category (government/news are tier 0: G1 creates nothing and
+      // setVendorTerms dates the new row from today). The G1-dates flag
+      // must stay off for tier-0, or the new row's startsAt would move
+      // from today to the vendor's creation date. One category read
+      // (reused when the section just changed above).
+      let g1WouldCreate = false;
+      if (willCreateSub) {
+        const cat = changedCat ?? await this.cats.findOne({ where: { id: v.categoryId } });
+        const slug = (cat as any)?.slug as string | undefined;
+        g1WouldCreate = slug ? (PeopleService.CATEGORY_TIERS[slug] ?? 0) > 0 : false;
+      }
       const t = await this.setVendorTerms(id, {
         commissionPercent: dto.commissionPercent,
         amountMonthly: dto.amountMonthly,
         planId: dto.planId,
-      }, admin);
+      }, admin, { skipEnrich: true, useVendorCreatedAtForNewSub: g1WouldCreate });
       terms = { subscription: t.subscription, plan: t.plan };
     } else {
       await this.people.ensureTermsForVendor(id);
@@ -836,7 +893,20 @@ export class CatalogService {
    *  owner typed 500 for a sports vendor and the approval applied the
    *  600 tier plan. amountMonthly must be a finite number >= 0 (0 is a
    *  legitimate owner decision — "صفر مسموح"; negatives/NaN are 400). */
-  async setVendorTerms(id: string, dto: VendorTermsDto, admin: AuthedUser) {
+  async setVendorTerms(id: string, dto: VendorTermsDto, admin: AuthedUser,
+    // Fix round 34 (R34) — approve-path only, both default off:
+    // skipEnrich: skip the trailing summaryFor + enrichVendor (the
+    // approve caller re-reads the vendor itself after the terms
+    // land); useVendorCreatedAtForNewSub: when creating a NEW
+    // subscription row (no existing row), date it like the G1 row
+    // approveVendorJoin skipped — startsAt = vendor creation date,
+    // endsAt rolled forward to the future — instead of today. The
+    // old flow INSERTed the G1 row then updated it in place, which
+    // preserved G1's startsAt; creating with today's dates instead
+    // would move firstMonth from the creation month to the approval
+    // month and silently shrink the owed-months/dues count.
+    // Standalone calls keep today's dates (unchanged).
+    opts?: { skipEnrich?: boolean; useVendorCreatedAtForNewSub?: boolean }) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Fix round 15 (R-31a): honour the owner's publishing-section
@@ -898,10 +968,23 @@ export class CatalogService {
         }
         sub = await this.subs.save(existing);
       } else {
+        // Fix round 34 (R34) — see the opts comment above: when the
+        // approve path skipped the G1 row, create with G1's dates.
+        let startsAt = dayStr(now)!;
+        let endsAt = dayStr(ends)!;
+        if (opts?.useVendorCreatedAtForNewSub) {
+          const start = new Date(v.createdAt);
+          startsAt = dayStr(start)!;
+          const rolled = new Date(start); rolled.setMonth(rolled.getMonth() + 1);
+          const today = new Date();
+          let guard = 0;
+          while (rolled < today && guard++ < 120) rolled.setMonth(rolled.getMonth() + 1);
+          endsAt = dayStr(rolled)!;
+        }
         sub = await this.subs.save(this.subs.create({
           vendorId: v.id, planId: plan.id,
-          startsAt: dayStr(now)!,
-          endsAt: dayStr(ends)!,
+          startsAt,
+          endsAt,
           status: 'active',
         }));
       }
@@ -938,7 +1021,11 @@ export class CatalogService {
       `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
       // F3 — the vendor's own notification carries NO action metadata.
       { vendorId: id });
-    return { vendor: await enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(id), this.users), subscription: sub, plan };
+    // Fix round 34 (R34) — skipEnrich: the approve caller re-reads
+    // the vendor after the terms land, so this intermediate summary +
+    // enrich is pure waste there. Return the saved row (approve
+    // discards it — it only needs subscription + plan from here).
+    return { vendor: opts?.skipEnrich ? v : await enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(id), this.users), subscription: sub, plan };
   }
 
   /** Owner hard-delete of a business (Ahmed 2026-11-28: the owner can

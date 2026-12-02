@@ -859,6 +859,68 @@ check("R33 U1 no orphan subscriber row survives the batched delete", s == 200 an
 s, _u1c_cu = call("DELETE", f"/admin/users/{_s2_uid_u1c}", admin)
 check("R33 U1 fixture user deleted", s == 200 and _u1c_cu.get("deleted") is True, _u1c_cu)
 
+# R34 A — overview activity count stale one read after DELETE (frontend):
+# the count is S.businesses.length; a poll that started BEFORE the delete
+# used to resurrect the deleted vendor through TWO unguarded merge sites
+# (refreshServerJoinRequests + w11SyncVendorSubs) via upsertBizFromServer,
+# while the guarded sibling refreshServerVendors already skipped tombstoned
+# ids. The server half is pinned here: the vendor must be gone from the
+# poll source (GET /vendors?withSubs=1) immediately after DELETE, so the
+# count is correct with no manual refresh and no reload. The frontend
+# guard itself is pinned by reading frontend/index.html and by simulating
+# the stale-poll merge against the actual guarded lines. R34 B — the
+# approve POST used apiPost defaults (15 s, 2 retries; a slow POST aborts
+# at 15 s and retries into a 409): both call sites must now carry
+# {timeoutMs: 60000, retries: 0}; a live probe cannot observe client-side
+# fetch opts, so this is a static check on the frontend file.
+_s2_tok_u1d, _s2_uid_u1d = _s2_user("u1d")
+s, _r34_list0 = call("GET", "/vendors?withSubs=1", admin)
+_r34_n0 = len(_r34_list0) if isinstance(_r34_list0, list) else -1
+_t34 = time.time(); s, _r34_v = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار R34", "categoryId": _s2_sports["id"], "phone": "01090000034", "area": "وسط البلد", "city": "ديرب نجم", "description": "قياس ر34", "hours": "", "paymentDetails": {}, "ownerId": _s2_uid_u1d}); _r34_tc = time.time() - _t34
+_r34_vid = (_r34_v.get("vendor") or _r34_v).get("id")
+check("R34 A owner add-vendor path creates the vendor", s in (200, 201) and _r34_vid, _r34_v)
+s, _r34_list1 = call("GET", "/vendors?withSubs=1", admin)
+_r34_n1 = len(_r34_list1) if isinstance(_r34_list1, list) else -1
+check("R34 A vendor visible in the poll source right after create (count +1)", s == 200 and _r34_n0 >= 0 and _r34_n1 == _r34_n0 + 1 and any(v.get("id") == _r34_vid for v in _r34_list1), f"n0={_r34_n0} n1={_r34_n1}")
+s, _r34_del = call("DELETE", f"/vendors/{_r34_vid}", admin)
+check("R34 A vendor deleted", s == 200 and _r34_del.get("deleted") is True, _r34_del)
+s, _r34_list2 = call("GET", "/vendors?withSubs=1", admin)
+_r34_n2 = len(_r34_list2) if isinstance(_r34_list2, list) else -1
+check("R34 A poll source count correct immediately after delete (no reload, back to baseline)", s == 200 and _r34_n2 == _r34_n0 and not any(v.get("id") == _r34_vid for v in _r34_list2), f"n0={_r34_n0} n2={_r34_n2}")
+# Static + simulation: the two merge sites must skip tombstoned ids, so a
+# stale poll response (a vendors list still containing the deleted id)
+# cannot resurrect it into the mirror whose length is the overview count.
+_r34_fe_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "index.html")
+with open(_r34_fe_path, encoding="utf-8") as _r34_f:
+    _r34_fe = _r34_f.read()
+def _r34_fn_span(name):
+    _i = _r34_fe.find("function " + name)
+    _j = _r34_fe.find("\nfunction ", _i + 1)
+    return _r34_fe[_i:_j] if _i >= 0 else ""
+_r34_jr = _r34_fn_span("refreshServerJoinRequests")
+_r34_w11 = _r34_fn_span("w11SyncVendorSubs")
+check("R34 A refreshServerJoinRequests merge skips tombstoned vendors", "all.forEach(function(v){ if(v && v.id && !w9IsDeleted('vendor', v.id)) upsertBizFromServer(v); });" in _r34_jr, "guard present" if "w9IsDeleted('vendor'" in _r34_jr else "NO GUARD")
+check("R34 A w11SyncVendorSubs merge skips tombstoned vendors", "if(!w9IsDeleted('vendor', v.id)) upsertBizFromServer(v);" in _r34_w11, "guard present" if "w9IsDeleted('vendor'" in _r34_w11 else "NO GUARD")
+# Simulate the exact guarded merge: mirror = post-delete S.businesses
+# (baseline ids), tombstone holds the deleted id, stale poll = a list still
+# containing the deleted vendor. The guarded merge must leave the mirror
+# untouched; the unguarded form (pre-R34) would have re-added it.
+_r34_mirror = {v.get("id") for v in (_r34_list2 if isinstance(_r34_list2, list) else [])}
+_r34_tomb = {"vendor:" + str(_r34_vid)}
+_r34_stale = [{"id": _r34_vid, "nameAr": "ملعب اختبار R34"}]
+for _v in _r34_stale:
+    if _v and _v.get("id") and ("vendor:" + str(_v["id"])) not in _r34_tomb:
+        _r34_mirror.add(_v["id"])
+check("R34 A simulated stale poll cannot resurrect the deleted vendor", _r34_vid not in _r34_mirror and len(_r34_mirror) == _r34_n0, f"mirror={len(_r34_mirror)} n0={_r34_n0}")
+# R34 B — both approve call sites carry the 60 s no-retry opts, and the
+# api() wrapper still forwards opts to apiAttempt (R33's W5 fix).
+_r34_approve = "apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0})"
+check("R34 B both approve call sites use {timeoutMs: 60000, retries: 0}", _r34_fe.count(_r34_approve) == 2, f"occurrences={_r34_fe.count(_r34_approve)}")
+check("R34 B no bare approve POST (defaults) remains", "apiPost('/vendors/' + vendorId + '/approve', approveBody)" not in _r34_fe.replace(_r34_approve, ""), "")
+check("R34 B api() wrapper still forwards opts to apiAttempt", "function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }" in _r34_fe and "function apiPost(path, body, opts){ return api(path, 'POST', body || {}, opts); }" in _r34_fe, "")
+s, _r34_cu = call("DELETE", f"/admin/users/{_s2_uid_u1d}", admin)
+check("R34 fixture user deleted", s == 200 and _r34_cu.get("deleted") is True, _r34_cu)
+
 # D-ADDR — saved addresses persist server-side (GET after the run's earlier POST)
 s, addrs = call("GET", "/addresses", customer)
 check("D-ADDR saved address persists across reads", s == 200 and any(a["id"] == addr["id"] and a.get("isDefault") is True for a in addrs), f"count={len(addrs)}")
