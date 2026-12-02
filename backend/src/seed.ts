@@ -367,6 +367,21 @@ export async function seed(ds: DataSource) {
     p17: U + 'photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
     p18: U + 'photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=640&q=70',
   };
+  // D9: صور الأنشطة — كل نشاط له صورة مطابقة من صوره الموثقة (صورة منتج
+  // من نفس النشاط حيث أمكن؛ مول ديرب والعطور ومعرض السيارات بصور موثقة
+  // جديدة من نفس البحث). تُطبَّق على البائعين المنشأين أعلاه.
+  const VENDOR_IMG: Record<string, string> = {
+    'b-food1': PROD_IMG['p1'], 'b-gro1': PROD_IMG['p7'], 'b-gro2': PROD_IMG['p10'],
+    'b-fash1': PROD_IMG['p12'], 'b-mob1': PROD_IMG['p21'], 'b-mob2': PROD_IMG['p22'],
+    'b-pha1': PROD_IMG['p15'], 'b-sports1': PROD_IMG['p17'],
+    'b-shp1': 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1',
+    'b-shp2': 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg',
+    'b-car1': 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg',
+  };
+  for (const [bizId, imageUrl] of Object.entries(VENDOR_IMG)) {
+    const v = vendorByBiz.get(bizId);
+    if (v) { v.imageUrl = imageUrl; await vendors.save(v); }
+  }
   // D-S3-05: وحدة البيع للبقالة — الكيلو/اللتر بدل «قطعة» الافتراضية.
   const PROD_SEED_UNITS: Record<string, string> = { p7: 'liter', p8: 'kilo', p9: 'kilo', p10: 'kilo' };
   const PROD_SEED: [string, string, string, number, number | null, string, number, string[]?][] = [

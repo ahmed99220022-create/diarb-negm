@@ -691,6 +691,14 @@ var PROD_IMG = {
   p17: IMG_U+'photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
   p18: IMG_U+'photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=640&q=70'
 };
+var BIZ_SEED_IMG = {
+  'b-food1': PROD_IMG['p1'], 'b-gro1': PROD_IMG['p7'], 'b-gro2': PROD_IMG['p10'],
+  'b-fash1': PROD_IMG['p12'], 'b-mob1': PROD_IMG['p21'], 'b-mob2': PROD_IMG['p22'],
+  'b-pha1': PROD_IMG['p15'], 'b-sports1': PROD_IMG['p17'],
+  'b-shp1': 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1',
+  'b-shp2': 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg',
+  'b-car1': 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg'
+};
 var PROD_SEED = [
   /* vendor's own products (b-food1) */
   ['p1','b-food1','مشويات مشكلة (1 كجم)',250,300,'كباب وكفتة وريش على الفحم مع أرز بسمتي وسلطات.',12,'#a35a10','food',148],
@@ -959,7 +967,7 @@ function defaultState(){
   };
   CATS_SEED.forEach(function(c){ st.tiers[c.id] = c.tier; });
   BIZ_SEED.forEach(function(b){
-    st.businesses.push({id:b[0],name:b[1],cat:b[2],area:b[3],rating:b[4],phone:b[5],hours:b[6],desc:b[7],active:true,paymentDetails:defaultPaymentDetails(b[0], b[5])});
+    st.businesses.push({id:b[0],name:b[1],cat:b[2],area:b[3],rating:b[4],phone:b[5],hours:b[6],desc:b[7],img:(typeof BIZ_SEED_IMG!=='undefined' && BIZ_SEED_IMG[b[0]]) ? BIZ_SEED_IMG[b[0]] : '',active:true,paymentDetails:defaultPaymentDetails(b[0], b[5])});
   });
   PROD_SEED.forEach(function(p){
     st.products.push({id:p[0],biz:p[1],name:p[2],price:p[3],oldPrice:p[4],desc:p[5],stock:p[6],color:p[7],icon:p[8],orders:p[9],img:(typeof PROD_IMG!=='undefined' && PROD_IMG[p[0]]) ? PROD_IMG[p[0]] : '',cmp:p[10]||''});
@@ -1166,7 +1174,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       paymentMethods: v.paymentMethods || [],
       /* بيانات الدفع الحقيقية لا تأتي إلا من الخادم (للمالك/الإدارة فقط) — لا تُشتق محليًا أبدًا */
       paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : {},
-      reviewStatus: 'approved', img: '', lat: (v.lat == null ? null : v.lat), lng: (v.lng == null ? null : v.lng)
+      reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : v.lat), lng: (v.lng == null ? null : v.lng)
     };
     /* حقول اشتراك الدفتر من الخادم (نفس W11_SUB_FIELDS) — subscriptionStanding
        هو مصدر تسمية الاشتراك الوحيد لأي نشاط خادم */
@@ -2201,7 +2209,7 @@ function renderMapPage(){
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){
       var z = bizZoneId(b);
-      h += '<article class="card biz-card"><div class="biz-body">'
+      h += '<article class="card biz-card">' + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '') + '<div class="biz-body">'
         + '<b>' + esc(b.name) + '</b>'
         + '<div class="biz-meta"><span>' + icon('pin') + esc(b.area) + '</span></div>'
         + '<div class="biz-meta"><span>المنطقة: ' + esc(z ? zoneName(z) : 'غير محددة من اسم المكان') + '</span>'
@@ -12522,11 +12530,12 @@ function migrateCatalog(){
   BIZ_SEED.forEach(function(sb){
     var ex = bizById[sb[0]];
     if(!ex){
-      S.businesses.push({id:sb[0], name:sb[1], cat:sb[2], area:sb[3], rating:sb[4], phone:sb[5], hours:sb[6], desc:sb[7], active:true, paymentDetails:defaultPaymentDetails(sb[0], sb[5])});
+      S.businesses.push({id:sb[0], name:sb[1], cat:sb[2], area:sb[3], rating:sb[4], phone:sb[5], hours:sb[6], desc:sb[7], img:(typeof BIZ_SEED_IMG!=='undefined' && BIZ_SEED_IMG[sb[0]]) ? BIZ_SEED_IMG[sb[0]] : '', active:true, paymentDetails:defaultPaymentDetails(sb[0], sb[5])});
       if(!S.subs[sb[0]]) S.subs[sb[0]] = {status:(typeof SUB_STATUS_SEED!=='undefined' && SUB_STATUS_SEED[sb[0]]) || 'paid', graceExtra:0, reminders:0, lastReminder:''};
     } else if(typeof ex.rating !== 'number' || !isFinite(ex.rating)){ ex.rating = sb[4]; }
   });
   S.businesses.forEach(function(b){
+    if(!b.img && typeof BIZ_SEED_IMG!=='undefined' && BIZ_SEED_IMG[b.id]) b.img = BIZ_SEED_IMG[b.id];
     if(typeof b.rating !== 'number' || !isFinite(b.rating)) b.rating = 4.5;
     if(b.active===undefined) b.active = true;
     if(!catById[b.cat] && b.cat) { /* نشاط قسمه غير موجود في الحالة القديمة: أعد ربطه بقسمه الافتراضي إن وُجد في البذرة */ }
@@ -14962,7 +14971,7 @@ function carsExtraHTML(){
     h += '<div class="grid biz-grid">';
     vehProds.forEach(function(p){
       var vb = bizOf(p.biz);
-      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')"><div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img src="'+esc(p.img)+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
         + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
         + '<p>'+esc(p.desc||'')+'</p>'
         + '<div class="biz-meta"><span>المعرض: '+esc(vb?vb.name:'')+'</span></div>'
@@ -15105,7 +15114,7 @@ function srvVendorToBiz(v){
     subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
     paymentMethods: v.paymentMethods || [],
     paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : ((bizOf(v.id) || {}).paymentDetails || {}),
-    reviewStatus: 'approved', img: '', lat: (v.lat == null ? null : v.lat), lng: (v.lng == null ? null : v.lng)
+    reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : v.lat), lng: (v.lng == null ? null : v.lng)
   };
 }
 function srvProductToLocal(p){

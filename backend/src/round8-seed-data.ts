@@ -92,26 +92,26 @@ export const DRUGS_R8: R8Product[] = [
  *  b-shp2 (العطور الملكية): perfumes — عود / مسك / عطر فرنسي; b-shp1
  *  (مول ديرب التجاري): general goods / gifts. */
 export const SHOP_PRODUCTS_R8: R8Product[] = [
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عود ملكي شرقي (30 مل)', price: 450, description: 'عود شرقي فاخر — تركيبة ثابتة تدوم طوال اليوم.', stock: 10 },
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك أبيض نقي', price: 180, description: 'مسك أبيض أصلي للجسم والملابس.', stock: 15 },
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر فرنسي «ليالي باريس» (100 مل)', price: 650, oldPrice: 750, description: 'عطر فرنسي زهري — زجاجة 100 مل.', stock: 8 },
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر عود وعنبر (50 مل)', price: 520, description: 'مزيج العود والعنبر الشرقي — زجاجة 50 مل.', stock: 8 },
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك الطهارة (12 مل)', price: 120, description: 'مسك الطهارة الأصلي — زجاجة 12 مل.', stock: 20 },
-  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'طقم هدايا (عطر + شمعة)', price: 350, description: 'طقم هدايا جاهز للتغليف — عطر صغير وشمعة معطرة.', stock: 12 },
-  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'شنطة يد جلد طبيعي', price: 480, description: 'شنطة يد جلد طبيعي — تصميم عملي بألوان متعددة.', stock: 6 },
-  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'ساعة يد كلاسيكية', price: 750, oldPrice: 900, description: 'ساعة يد كلاسيكية — مقاومة للماء وضمان سنة.', stock: 5 },
-  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'لعبة أطفال تعليمية', price: 220, description: 'لعبة تعليمية تنمّي مهارات الأطفال من سن 3 سنوات.', stock: 18 },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عود ملكي شرقي (30 مل)', price: 450, description: 'عود شرقي فاخر — تركيبة ثابتة تدوم طوال اليوم.', stock: 10, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg' },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك أبيض نقي', price: 180, description: 'مسك أبيض أصلي للجسم والملابس.', stock: 15, imageUrl: 'https://images.pexels.com/photos/15926320/pexels-photo-15926320/free-photo-of-white-vial-of-perfume.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر فرنسي «ليالي باريس» (100 مل)', price: 650, oldPrice: 750, description: 'عطر فرنسي زهري — زجاجة 100 مل.', stock: 8, imageUrl: 'https://images.pexels.com/photos/32645088/pexels-photo-32645088/free-photo-of-elegant-perfume-bottle-on-minimalist-background.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر عود وعنبر (50 مل)', price: 520, description: 'مزيج العود والعنبر الشرقي — زجاجة 50 مل.', stock: 8, imageUrl: 'https://images.pexels.com/photos/12402362/pexels-photo-12402362.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك الطهارة (12 مل)', price: 120, description: 'مسك الطهارة الأصلي — زجاجة 12 مل.', stock: 20, imageUrl: 'https://images.pexels.com/photos/16198425/pexels-photo-16198425/free-photo-of-vial-of-perfume.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'طقم هدايا (عطر + شمعة)', price: 350, description: 'طقم هدايا جاهز للتغليف — عطر صغير وشمعة معطرة.', stock: 12, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/7/79/A_Suma-perfume_by_Coty.1.jpg/960px-A_Suma-perfume_by_Coty.1.jpg' },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'شنطة يد جلد طبيعي', price: 480, description: 'شنطة يد جلد طبيعي — تصميم عملي بألوان متعددة.', stock: 6, imageUrl: 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'ساعة يد كلاسيكية', price: 750, oldPrice: 900, description: 'ساعة يد كلاسيكية — مقاومة للماء وضمان سنة.', stock: 5, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/0/0d/Zenith_Watches_-_Zenith_Men%27s_TimeComand_Wrist_Watch%2C_Quartz_Movement%2C_Analog_Time_With_LED_Digital_Readout%2C_Original_Watch_Band%2C_Swiss-Made%2C_Circa_1970s_%2824941225578%29.jpg/960px-thumbnail.jpg' },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'لعبة أطفال تعليمية', price: 220, description: 'لعبة تعليمية تنمّي مهارات الأطفال من سن 3 سنوات.', stock: 18, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/6/65/Wooden_toy_castle.jpg/960px-Wooden_toy_castle.jpg' },
   { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'طقم أكواب زجاج (6 قطع)', price: 160, description: 'طقم أكواب زجاجية أنيقة للضيافة اليومية.', stock: 14 },
 ];
 
 /** VEHICLES (frontend) — vendor mapping kept as the array has it: vh4
  *  (battery) belongs to b-car2 (مركز الأمان), the rest to b-car1. */
 export const VEHICLE_PRODUCTS_R8: R8Product[] = [
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'هيونداي إلنترا 2019', price: 720000, description: 'حالة ممتازة، فحص كامل متاح بالمعرض، صيانة دورية بالتوكيل. — موديل 2019 — عداد 85000 كم.', stock: 1 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'شيفروليه أوبترا 2025', price: 890000, description: 'زيرو، ضمان الوكيل 3 سنوات، تقسيط عبر البنوك. — موديل 2025 — عداد 0 كم.', stock: 1 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'موتوسيكل هوندا 150 — 2022', price: 68000, description: 'استخدام شخصي خفيف، أوراق سارية. — موديل 2022 — عداد 12000 كم.', stock: 1 },
-  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'بطارية سيارة 70 أمبير (جديدة بضمان)', price: 3200, description: 'بطارية جافة بضمان سنة مع تركيب مجاني داخل المركز. — موديل 2025.', stock: 8 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'كيا سيراتو 2016', price: 560000, description: 'أوتوماتيك، رش خارجي نظافة، موتور وعفشة بحالة جيدة. — موديل 2016 — عداد 132000 كم.', stock: 1 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'هيونداي إلنترا 2019', price: 720000, description: 'حالة ممتازة، فحص كامل متاح بالمعرض، صيانة دورية بالتوكيل. — موديل 2019 — عداد 85000 كم.', stock: 1, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg' },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'شيفروليه أوبترا 2025', price: 890000, description: 'زيرو، ضمان الوكيل 3 سنوات، تقسيط عبر البنوك. — موديل 2025 — عداد 0 كم.', stock: 1, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/e/eb/Chevrolet_Sail_LTZ_2024.jpg/960px-Chevrolet_Sail_LTZ_2024.jpg' },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'موتوسيكل هوندا 150 — 2022', price: 68000, description: 'استخدام شخصي خفيف، أوراق سارية. — موديل 2022 — عداد 12000 كم.', stock: 1, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/2/28/2023_Honda_CB150R_ABS.jpg/960px-2023_Honda_CB150R_ABS.jpg' },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'بطارية سيارة 70 أمبير (جديدة بضمان)', price: 3200, description: 'بطارية جافة بضمان سنة مع تركيب مجاني داخل المركز. — موديل 2025.', stock: 8, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/0/04/Batterie_TUNDRA_EFB.jpg' },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'كيا سيراتو 2016', price: 560000, description: 'أوتوماتيك، رش خارجي نظافة، موتور وعفشة بحالة جيدة. — موديل 2016 — عداد 132000 كم.', stock: 1, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/f/fb/%2714-%2716_Kia_Forte.jpg/960px-%2714-%2716_Kia_Forte.jpg' },
 ];
 
 /** MAINT_PRICES (frontend) — the 4 car-maintenance services of b-car2.

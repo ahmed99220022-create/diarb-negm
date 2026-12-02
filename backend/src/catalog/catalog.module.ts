@@ -1487,10 +1487,10 @@ export class CatalogService {
     // empty rows, keyed on the seed names — a vendor-set unit is never
     // overwritten. Idempotent; also runs on boot via main.ts.
     const GROCERY_UNITS: [string, string, string][] = [
-      ['سوبر ماركت النور', 'زيت عباد الشمس 1 لتر', 'liter'],
-      ['سوبر ماركت النور', 'أرز مصري 5 كجم', 'kilo'],
-      ['سوبر ماركت النور', 'سكر أبيض 1 كجم', 'kilo'],
-      ['سوبر ماركت البركة', 'طماطم بلدي (1 كجم)', 'kilo'],
+      ['سوبر ماركت الخير', 'زيت عباد الشمس 1 لتر', 'liter'],
+      ['سوبر ماركت الخير', 'أرز مصري 5 كجم', 'kilo'],
+      ['سوبر ماركت الخير', 'سكر أبيض 1 كجم', 'kilo'],
+      ['خضار وفاكهة البلد', 'طماطم بلدي (1 كجم)', 'kilo'],
     ];
     for (const [vendorName, nameAr, unit] of GROCERY_UNITS) {
       const v = byName.get(vendorName);
@@ -1501,6 +1501,33 @@ export class CatalogService {
         (existing as Product).unit = unit;
         await this.products.save(existing);
         out.productsUnitFixed = (out.productsUnitFixed ?? 0) + 1;
+      }
+    }
+
+    // Fix round 35 (D9) — backfill vendor photos for the seed
+    // businesses whose seed gained an imageUrl after they were
+    // inserted. Guarded: only empty rows, keyed on the seed names.
+    // Idempotent; also runs on boot via main.ts.
+    const VENDOR_IMG_HEAL: [string, string][] = [
+      ['مطعم دار الضيافة', 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70'],
+      ['سوبر ماركت الخير', 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=640&q=70'],
+      ['خضار وفاكهة البلد', 'https://images.unsplash.com/photo-1592924357228-91a4daadcfea?auto=format&fit=crop&w=640&q=70'],
+      ['أزياء الأميرة', 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=640&q=70'],
+      ['فون ستور', 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70'],
+      ['عالم الموبايلات والصيانة', 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70'],
+      ['صيدلية الشفاء', 'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70'],
+      ['ملعب النجوم الخماسي', 'https://images.unsplash.com/photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70'],
+      ['مول ديرب التجاري', 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1'],
+      ['العطور الملكية', 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg'],
+      ['معرض النور للسيارات', 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg'],
+    ];
+    for (const [vendorName, imageUrl] of VENDOR_IMG_HEAL) {
+      const v = byName.get(vendorName);
+      if (!v) continue;
+      if (!(v as Vendor).imageUrl) {
+        (v as Vendor).imageUrl = imageUrl;
+        await this.vendors.save(v);
+        out.vendorImageFixed = (out.vendorImageFixed ?? 0) + 1;
       }
     }
     return out;
