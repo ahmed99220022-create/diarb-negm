@@ -14092,7 +14092,7 @@ function renderAdmin(){
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
     {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
-    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (S.complaints.filter(function(c){return ['resolved','closed'].indexOf(c.status)===-1;}).length+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)']]},
+    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (S.complaints.filter(function(c){return ['resolved','closed'].indexOf(c.status)===-1;}).length+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['loyalty','النقاط والمكافآت (مخفية)'],['log','سجل العمليات']]}
   ];
   var adminOpts = '';
@@ -14143,6 +14143,7 @@ function renderAdmin(){
   else if(adminTab==='complaints' && typeof adminComplaints==='function') h += adminComplaints();
   else if(adminTab==='support' && typeof adminSupport==='function') h += adminSupport();
   else if(adminTab==='tasks' && typeof adminInternalTasks==='function') h += adminInternalTasks();
+  else if(adminTab==='ordersbookings' && typeof adminOrdersBookings==='function') h += adminOrdersBookings();
   else if(adminTab==='settings') h += adminSettings();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='loyalty') h += adminLoyalty();
@@ -20831,7 +20832,7 @@ function w4OpsMapped(){
     var _bk = w4OpsMirrorBooking(b.id);
     var _who = '';
     try{ if(_bk){ if(_bk.biz){ var _bb = bizOf(_bk.biz); _who = _bb ? _bb.name : ''; } if(!_who && _bk.doctorId){ var _dd = doctorOf(_bk.doctorId); _who = _dd ? _dd.name : ''; } } }catch(e){}
-    return {kind: 'unpaid', refKind: 'booking', refId: b.id, label: b.bookingNumber + ' — ' + (b.date || ''), title: ((b.resourceName || b.productName || _who || 'حجز') + ' — ' + (b.vendorName || _who || '')), customerName: (b.customerName || (_bk ? w4CustomerNameOf(_bk) : '') || null), customer: (_bk ? w4CustomerNameOf(_bk) : ''), who: _who, reason: 'محجوز ولم يُدفع بعد — بانتظار الدفع المسبق', date: b.date || '', amt: (_bk ? ((_bk.total != null ? _bk.total : (_bk.deposit != null ? _bk.deposit : (_bk.fee != null ? _bk.fee : (_bk.price || 0))))) : 0)};
+    return {kind: 'awaiting_vendor', code: b.bookingNumber, refKind: 'booking', refId: b.id, label: b.bookingNumber + ' — ' + (b.date || ''), title: ((b.resourceName || b.productName || _who || 'حجز') + ' — ' + (b.vendorName || _who || '')), customerName: (b.customerName || (_bk ? w4CustomerNameOf(_bk) : '') || null), customer: (_bk ? w4CustomerNameOf(_bk) : ''), who: _who, reason: 'حوّل صاحب الحجز ولم يؤكد صاحب النشاط الاستلام منذ أكثر من ٢٤ ساعة', date: b.date || '', amt: (_bk ? ((_bk.total != null ? _bk.total : (_bk.deposit != null ? _bk.deposit : (_bk.fee != null ? _bk.fee : (_bk.price || 0))))) : 0)};
   }) : [];
   return {
     late: late, issues: issues, couriers: couriers, bookings: books,
@@ -20863,7 +20864,7 @@ adminOps = function(){
     + statCard('clock', 'طلبات متأخرة', d.counts.late, 'طلب قيد التنفيذ تجاوز ساعة من إنشائه')
     + statCard('bell', 'مشكلات مفتوحة', d.counts.issues, 'تذاكر دعم مفتوحة')
     + statCard('truck', 'فريق التوصيل متاحون / مشغولون', d.couriers.available + ' / ' + d.couriers.busy, d.couriers.offline + ' غير متاح — ' + d.couriers.pendingApproval + ' بانتظار الاعتماد')
-    + statCard('cap', 'حجوزات تحتاج تدخلًا', d.counts.bookings, 'محجوزة ولم تُدفع منذ أكثر من يوم')
+    + statCard('cap', 'حجوزات تحتاج تدخلًا', d.counts.bookings, 'حوّل العميل ولم يؤكد صاحب النشاط منذ أكثر من يوم')
     + '</div>';
   h += '<div class="sec-head"><h2>الطلبات المتأخرة</h2><span class="line"></span><p>' + d.late.length + '</p></div>';
   if(!d.late.length) h += '<div class="empty">لا توجد طلبات متأخرة حاليًا.</div>';
@@ -20896,8 +20897,8 @@ adminOps = function(){
   else{
     h += '<div class="grid" style="gap:10px">';
     d.bookings.forEach(function(bk){
-      h += '<div class="card row-card"><div class="grow"><b class="t">حجز «' + esc(bk.who || bk.title || 'نشاط') + '» — ' + esc(bk.customerName || bk.customer || 'عميل غير معروف') + '</b> <span class="pill pill-new">محجوز بلا دفع</span> <span class="demo-badge">' + esc(bk.label) + '</span><br />'
-        + '<span class="small"><b>صاحب الحجز:</b> ' + esc(bk.customerName || bk.customer || 'عميل غير معروف') + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">حجز «' + esc(bk.who || bk.title || 'نشاط') + '» — ' + esc(bk.customerName || bk.customer || ('الحجز ' + (bk.code || bk.refId))) + '</b> <span class="pill pill-conf">بانتظار تأكيد صاحب النشاط</span> <span class="demo-badge">' + esc(bk.label) + '</span><br />'
+        + '<span class="small"><b>صاحب الحجز:</b> ' + esc(bk.customerName || bk.customer || ('الحجز ' + (bk.code || bk.refId))) + '</span><br />'
         + '<span class="small muted">' + esc(bk.reason) + (bk.date ? ' — التاريخ: ' + esc(bk.date) : '') + (bk.amt ? ' — المبلغ: ' + egp(bk.amt) : '') + '</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w4OpsShowBooking(\'' + bk.refId + '\')">فتح الحجز</button></div></div>';
     });
