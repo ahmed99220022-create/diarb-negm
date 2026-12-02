@@ -33,6 +33,7 @@
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="data:," />
     <title>المنصة الخدمية - ديرب نجم</title>
+    <script>try{var _t=localStorage.getItem('dn-theme');if(_t==='dark')document.documentElement.setAttribute('data-theme','dark');else if(_t==='light')document.documentElement.setAttribute('data-theme','light');}catch(e){}</script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet" />
@@ -58,6 +59,21 @@
           --gold-bg:#2b2413; --danger-bg:#3a1d1a; --warn-bg:#38300f; --ok-bg:#14301f; --info-bg:#16283a;
           --shadow:0 10px 30px rgba(0,0,0,.45); --shadow-sm:0 2px 10px rgba(0,0,0,.35);
         }
+      }
+      /* D8: مظهر يدوي — يتغلّب على تفضيل النظام (html[data-theme] أعلى تخصيصًا من :root) */
+      html[data-theme="dark"]{
+        --bg:#0c130f; --surface:#14211a; --surface-2:#1a2a21;
+        --ink:#eef4ee; --ink-2:#b9c8bc; --ink-3:#8b9c8f;
+        --line:#26382d; --green-100:#1c3327; --green-50:#16281f;
+        --gold-bg:#2b2413; --danger-bg:#3a1d1a; --warn-bg:#38300f; --ok-bg:#14301f; --info-bg:#16283a;
+        --shadow:0 10px 30px rgba(0,0,0,.45); --shadow-sm:0 2px 10px rgba(0,0,0,.35);
+      }
+      html[data-theme="light"]{
+        --bg:#f5f7f5; --surface:#ffffff; --surface-2:#eef2ee;
+        --ink:#14231b; --ink-2:#43544a; --ink-3:#71806f;
+        --line:#dde5dd; --green-100:#e3f0e8; --green-50:#f0f6f2;
+        --gold-bg:#faf3df; --danger-bg:#fbeae8; --warn-bg:#fdf3d7; --ok-bg:#e2f2e7; --info-bg:#e5eef7;
+        --shadow:0 10px 30px rgba(7,39,28,.10); --shadow-sm:0 2px 10px rgba(7,39,28,.08);
       }
       *{box-sizing:border-box}
       html{scroll-behavior:smooth;font-size:17px}
@@ -123,7 +139,7 @@
       /* إجراءات سريعة في الرئيسية: شبكة بلاطات منظمة بدل صف أزرار مزدحم */
       .quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px;margin-top:14px}
       .quick-tile{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow-sm);padding:12px 8px 10px;display:flex;flex-direction:column;align-items:center;gap:7px;font-weight:800;font-size:.88rem;color:var(--green-800);font-family:inherit;width:100%}
-      @media (prefers-color-scheme: dark){.quick-tile{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .quick-tile{color:#cfe6d6}}
       .quick-tile svg{width:23px;height:23px;color:var(--gold)}
       .quick-tile:active{transform:scale(.98)}
       /* أداة رفع الصور: معاينة + زر رفع يفتح منتقي ملفات الجهاز */
@@ -137,7 +153,7 @@
       .ob-step.on{background:var(--green-800);color:#fff;border-color:var(--green-800)}
       .ob-step.done{background:var(--green-100);color:var(--green-800)}
       .sec-head h2{margin:0;font-size:1.35rem;font-weight:900;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){.sec-head h2{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sec-head h2{color:#cfe6d6}}
       .sec-head .line{flex:1;height:2px;background:linear-gradient(to left,var(--gold-soft),transparent);border-radius:2px;min-width:40px}
       .sec-head p{margin:0;color:var(--ink-3);font-size:.92rem}
       .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:12px;border:1px solid transparent;padding:8px 16px;font-weight:800;font-size:.95rem;text-decoration:none;transition:filter .15s,background .15s}
@@ -152,14 +168,14 @@
       .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-sm)}
       .muted{color:var(--ink-3)} .small{font-size:.86rem}
       .price{font-weight:900;color:var(--green-800)}
-      @media (prefers-color-scheme: dark){.price{color:#8fd3a8}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .price{color:#8fd3a8}}
       .old-price{color:var(--ink-3);text-decoration:line-through;font-size:.85rem;font-weight:500}
       .pill{display:inline-block;border-radius:999px;padding:2px 11px;font-size:.8rem;font-weight:800}
       .pill-paid{background:var(--ok-bg);color:var(--ok)} .pill-late{background:var(--danger-bg);color:var(--danger)}
       .pill-grace{background:var(--warn-bg);color:var(--warn)} .pill-susp{background:#ece7f5;color:#5b4a8a}
-      @media (prefers-color-scheme: dark){.pill-susp{background:#2c2542;color:#c4b5ec}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .pill-susp{background:#2c2542;color:#c4b5ec}}
       .pill-new{background:var(--info-bg);color:var(--info)} .pill-conf{background:var(--warn-bg);color:var(--warn)}
-      .pill-prep{background:#fdeeda;color:#a35a10} @media (prefers-color-scheme: dark){.pill-prep{background:#3a2a12;color:#f0b26b}}
+      .pill-prep{background:#fdeeda;color:#a35a10} @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .pill-prep{background:#3a2a12;color:#f0b26b}}
       .pill-done{background:var(--ok-bg);color:var(--ok)} .pill-off{background:var(--surface-2);color:var(--ink-3)}
       .empty{padding:34px 18px;text-align:center;color:var(--ink-3);border:1.5px dashed var(--line);border-radius:var(--radius);background:var(--surface)}
       .grid{display:grid;gap:14px}
@@ -236,7 +252,7 @@
       /* ---------- Panels (vendor/admin/courier) ---------- */
       .panel-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
       .panel-head h1{margin:0;font-size:1.5rem;font-weight:900;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){.panel-head h1{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .panel-head h1{color:#cfe6d6}}
       .tabs{display:flex;gap:7px;flex-wrap:wrap;margin:14px 0 18px;border-bottom:2px solid var(--line);padding-bottom:10px}
       .tab-btn{background:var(--surface);border:1px solid var(--line);color:var(--ink-2);border-radius:999px;padding:7px 17px;font-weight:800;font-size:.93rem}
       .tab-btn.active{background:var(--green-800);color:#fff;border-color:var(--green-800)}
@@ -245,7 +261,7 @@
       .admin-picker label{display:block;font-weight:800;font-size:.92rem;color:var(--ink-2);margin-bottom:6px}
       .admin-picker-box{position:relative}
       .admin-picker-box select{width:100%;appearance:none;-webkit-appearance:none;background:var(--surface);border:2px solid var(--green-800);border-radius:12px;padding:10px 16px;padding-inline-end:48px;font-weight:800;font-size:1.03rem;color:var(--green-900);cursor:pointer;box-shadow:var(--shadow-sm)}
-      @media (prefers-color-scheme: dark){.admin-picker-box select{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .admin-picker-box select{color:#cfe6d6}}
       .admin-picker-box select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
       .admin-picker-arrow{position:absolute;inset-inline-end:15px;top:50%;transform:translateY(-50%);display:inline-flex;color:var(--green-800);pointer-events:none}
       .stat-grid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
@@ -298,7 +314,7 @@
       .sheet-back{display:inline-flex;align-items:center;gap:7px;background:var(--green-50);border:1px solid var(--green-100);color:var(--green-800);border-radius:999px;padding:6px 16px;font-weight:800;font-size:.92rem}
       .sheet-back svg{width:17px;height:17px}
       .sheet-bar .sheet-title{font-weight:900;font-size:1.02rem;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){.sheet-bar .sheet-title{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sheet-bar .sheet-title{color:#cfe6d6}}
       .sheet h3{margin:0 0 4px;font-size:1.25rem;font-weight:900}
       .sheet .x{display:none}
       /* ---------- Phase 3: booking / checkout / compare ---------- */
@@ -317,7 +333,7 @@
       .radio-card:has(input:checked){border-color:var(--green-700);background:var(--green-50)}
       .receipt{border:2px dashed var(--gold);border-radius:16px;padding:16px 18px;background:var(--gold-bg)}
       .receipt h4{margin:0 0 8px;font-size:1.1rem;font-weight:900;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){.receipt h4{color:#e9d9ae}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .receipt h4{color:#e9d9ae}}
       .cmp-table{width:100%;border-collapse:collapse;font-size:.93rem}
       .cmp-table th,.cmp-table td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
       .cmp-table th{color:var(--ink-2);font-size:.84rem;background:var(--surface-2)}
@@ -339,9 +355,9 @@
       .bucket-grid{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
       .bucket{padding:16px 18px}
       .bucket h4{margin:0 0 4px;font-size:1rem;font-weight:900;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){.bucket h4{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .bucket h4{color:#cfe6d6}}
       .bucket .amt{font-size:1.45rem;font-weight:900;color:var(--green-800)}
-      @media (prefers-color-scheme: dark){.bucket .amt{color:#8fd3a8}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .bucket .amt{color:#8fd3a8}}
       .fin-table{width:100%;border-collapse:collapse;font-size:.9rem}
       .fin-table th,.fin-table td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
       .fin-table th{color:var(--ink-2);font-size:.82rem;background:var(--surface-2)}
@@ -413,6 +429,19 @@
         .sheet-bar{margin:0 -14px 12px;padding-inline:14px}
         .quick-grid{grid-template-columns:repeat(3,1fr)}
       }
+
+      /* D8: نفس تعديلات الوضع الداكن أعلاه، لكن عند فرض «داكن» يدويًا ونظام التشغيل فاتح */
+      html[data-theme="dark"] .quick-tile{color:#cfe6d6}
+      html[data-theme="dark"] .sec-head h2{color:#cfe6d6}
+      html[data-theme="dark"] .price{color:#8fd3a8}
+      html[data-theme="dark"] .pill-susp{background:#2c2542;color:#c4b5ec}
+      html[data-theme="dark"] .pill-prep{background:#3a2a12;color:#f0b26b}
+      html[data-theme="dark"] .panel-head h1{color:#cfe6d6}
+      html[data-theme="dark"] .admin-picker-box select{color:#cfe6d6}
+      html[data-theme="dark"] .sheet-bar .sheet-title{color:#cfe6d6}
+      html[data-theme="dark"] .receipt h4{color:#e9d9ae}
+      html[data-theme="dark"] .bucket h4{color:#cfe6d6}
+      html[data-theme="dark"] .bucket .amt{color:#8fd3a8}
     </style>
   </head>
   <body>
@@ -523,6 +552,7 @@
         <div class="top-actions">
           <button class="cart-btn" id="bellBtn" onclick="openNotifications()" aria-label="مركز الإشعارات" style="display:none"></button>
           <button class="cart-btn" id="soundBtn" onclick="toggleSounds()" aria-label="تشغيل/كتم الأصوات">♪</button>
+          <button class="cart-btn" id="themeBtn" onclick="cycleTheme()" aria-label="تبديل المظهر (تلقائي/داكن/فاتح)">◐ تلقائي</button>
           <button class="cart-btn" id="cartBtn" onclick="openCart()"></button>
           <button class="reg-btn" id="regBtn" onclick="openRegister()">تسجيل حساب جديد</button>
           <button class="reset-btn" id="mineBtn" onclick="goMine()">حسابي</button>
@@ -2031,6 +2061,15 @@ function setSounds(on){
   toast(on ? 'تم تشغيل الأصوات.' : 'تم كتم الأصوات — لن يصدر أي صوت.');
 }
 function toggleSounds(){ setSounds(!soundsOn()); if(soundsOn()) playClick(); }
+/* D8: مظهر يدوي — تلقائي (يتبع النظام) / داكن / فاتح؛ يُحفظ في dn-theme. */
+function themeStored(){ try{ var v = localStorage.getItem('dn-theme'); return (v==='dark'||v==='light') ? v : 'auto'; }catch(e){ return 'auto'; } }
+function applyTheme(mode){
+  var m = mode || themeStored();
+  try{ var root = document.documentElement; if(m==='dark') root.setAttribute('data-theme','dark'); else if(m==='light') root.setAttribute('data-theme','light'); else root.removeAttribute('data-theme'); }catch(e){}
+  var b = document.getElementById('themeBtn');
+  if(b){ b.textContent = m==='dark' ? '☾ داكن' : (m==='light' ? '☀ فاتح' : '◐ تلقائي'); b.setAttribute('aria-label', m==='dark' ? 'المظهر داكن — اضغط للفاتح' : (m==='light' ? 'المظهر فاتح — اضغط للتلقائي' : 'المظهر تلقائي — اضغط للداكن')); }
+}
+function cycleTheme(){ var m = themeStored(); var next = m==='auto' ? 'dark' : (m==='dark' ? 'light' : 'auto'); try{ localStorage.setItem('dn-theme', next); }catch(e){} applyTheme(next); }
 function updateSoundBtn(){
   var b = document.getElementById('soundBtn'); if(!b) return;
   var on = soundsOn();
@@ -10430,7 +10469,7 @@ try{
     fab.onclick = openAssistant;
     document.body.appendChild(fab);
     var _render = render;
-    render = function(){ _render(); updateBell(); updateSoundBtn(); var f = document.getElementById('asstFab'); if(f) f.style.display = (role==='customer') ? '' : 'none'; };
+    render = function(){ _render(); updateBell(); updateSoundBtn(); applyTheme(); var f = document.getElementById('asstFab'); if(f) f.style.display = (role==='customer') ? '' : 'none'; };
     render();
   }catch(e){}
 })();
