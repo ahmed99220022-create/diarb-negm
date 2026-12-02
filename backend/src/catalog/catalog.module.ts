@@ -256,6 +256,10 @@ async function enrichVendor(
     // suspended for non-payment).
     manuallySuspended: (v as Vendor).manuallySuspended ?? false,
     commissionPercent: Number(v.commissionPercent),
+    // R35 (S12-D-03): whether the owner explicitly set this vendor's
+    // commission (any value incl. 0%) — the frontend's effective-rate
+    // fallback needs it to tell an approved 0% from "never set".
+    commissionExplicit: !!(v as Vendor).commissionExplicit,
     subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
     // Fix round 7, N1 — when no summary was loaded (no caller does
     // that any more — listVendors always loads it), the standing is
@@ -930,6 +934,11 @@ export class CatalogService {
         throw new BadRequestException('Commission percent must be 0–100');
       }
       v.commissionPercent = dto.commissionPercent;
+      // R35 (S12-D-03): the owner has now explicitly set this vendor's
+      // rate (any value incl. 0%) — it wins over the global rate. Without
+      // this flag a 0% approval would be indistinguishable from "never
+      // set" (the column default is 0) and the global rate would apply.
+      v.commissionExplicit = true;
     }
     await this.vendors.save(v);
     let sub: Subscription | null = null;

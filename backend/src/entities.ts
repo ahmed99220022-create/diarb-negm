@@ -220,6 +220,12 @@ export class Vendor {
   /** Owner-set commission % on online-buy sections (Ahmed 2026-11-26:
    *  fixed at 10%, adjustable any time, owner-only). 0 = no commission. */
   @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  /** R35 (S12-D-03) — true once the owner has explicitly set this vendor's
+   *  commission via setVendorTerms (any value incl. 0%). Distinguishes an
+   *  owner-approved 0% from "no per-vendor rate set" (the column default
+   *  is 0), so the global commission rate applies only to the latter.
+   *  Added by synchronize (default false for all pre-existing rows). */
+  @Column({ default: false }) commissionExplicit!: boolean;
   /** Real coordinates, collected later at REAL vendor registration.
    *  Ahmed 2026-11-25 21:50 («مش هادخل بطاقات خالص»): Google Maps is
    *  REJECTED entirely — no Maps key field/setting anywhere in this backend

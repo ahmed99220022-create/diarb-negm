@@ -1110,9 +1110,74 @@ export class AdminService {
   // ---- app config (owner-changeable settings) ----
   listConfig() { return this.config.find(); }
   async setConfig(dto: ConfigDto) {
+    this.validateConfigValue(dto.key, dto.value);
     const existing = await this.config.findOne({ where: { key: dto.key } });
     if (existing) { existing.value = dto.value; return this.config.save(existing); }
     return this.config.save(this.config.create(dto));
+  }
+
+  /** R35 (S12-D-03/D-04/D-05) — shape validation for the structured
+   *  owner settings that the frontend round-trips through /admin/config.
+   *  A corrupt value here would break every boot (public-settings) or
+   *  every report (global commission), so bad shapes are rejected 400
+   *  instead of stored. Unknown keys keep the old behaviour (any
+   *  object value) — city.*, table_deposit, news_visible,
+   *  default_delivery_fee are unaffected. */
+  private validateConfigValue(key: string, value: unknown): void {
+    const bad = (msg: string): never => { throw new BadRequestException(`Invalid config ${key}: ${msg}`); };
+    const asObj = (v: unknown, what: string): Record<string, unknown> => {
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) bad(what);
+      return v as Record<string, unknown>;
+    };
+    const numIn = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+    if (key === 'commission_global') {
+      const o = asObj(value, 'expected {percent: 0..100}');
+      if (!numIn(o.percent, 0, 100)) bad('expected {percent: 0..100}');
+    } else if (key === 'ad_packages') {
+      const o = asObj(value, 'expected {packages: [...]} with at least one package');
+      if (!Array.isArray(o.packages) || !o.packages.length) bad('expected {packages: [...]} with at least one package');
+      const ids = new Set<string>();
+      for (const p of o.packages as unknown[]) {
+        const pkg = asObj(p, 'each package must be an object');
+        if (typeof pkg.id !== 'string' || !pkg.id.trim() || typeof pkg.name !== 'string' || !pkg.name.trim()) bad('each package needs a non-empty id and name');
+        if (!Number.isInteger(pkg.days) || (pkg.days as number) < 1) bad('each package needs days >= 1');
+        if (!numIn(pkg.price, 0, 1e9)) bad('each package needs price >= 0');
+        if (ids.has(pkg.id as string)) bad('duplicate package id ' + String(pkg.id));
+        ids.add(pkg.id as string);
+      }
+    } else if (key === 'loyalty') {
+      const o = asObj(value, 'expected an object');
+      if (o.visible !== undefined && typeof o.visible !== 'boolean') bad('visible must be a boolean');
+      if (o.audience !== undefined && !['all', 'specific', 'none'].includes(String(o.audience))) bad('audience must be all | specific | none');
+      for (const f of ['earnPer100', 'redeemRate', 'redeemMin'] as const) {
+        if (o[f] !== undefined && !numIn(o[f], 0, 1e9)) bad(`${f} must be a number >= 0`);
+      }
+      if (o.audienceIds !== undefined && (!Array.isArray(o.audienceIds) || (o.audienceIds as unknown[]).some((x) => typeof x !== 'string'))) {
+        bad('audienceIds must be an array of strings');
+      }
+    }
+  }
+
+  /** R35 (S12-D-03) — the owner-set global commission % (app_config
+   *  `commission_global`, {percent}); absent/invalid => the 10% the
+   *  panel has always displayed as the default. */
+  async globalCommissionPercent(): Promise<number> {
+    const row = await this.config.findOne({ where: { key: 'commission_global' } });
+    const p = (row?.value as { percent?: unknown } | null)?.percent;
+    return typeof p === 'number' && p >= 0 && p <= 100 ? p : 10;
+  }
+
+  /** R35 (S12-D-03) — COMPOSITION RULE (stated): the owner's explicit
+   *  per-vendor rate wins (any value incl. 0%, once set via
+   *  setVendorTerms — see `commissionExplicit`); a vendor with no
+   *  explicit rate falls back to the global %. Legacy rows: a
+   *  commissionPercent > 0 also counts as explicit, because the
+   *  seed/column default is 0, so a nonzero rate could only have come
+   *  from an explicit owner terms-set. No vendor => global %. */
+  effectiveCommissionPercent(v: Vendor | null | undefined, globalPct: number): number {
+    if (!v) return globalPct;
+    if ((v as Vendor).commissionExplicit || Number(v.commissionPercent) > 0) return Number(v.commissionPercent) || 0;
+    return globalPct;
   }
 
   // ---- audit log (read-only, never editable) ----
@@ -1254,6 +1319,9 @@ export class AdminService {
     const users = await this.users.find();
     const venById = new Map(vendors.map((v) => [v.id, v]));
     const userById = new Map(users.map((u) => [u.id, u]));
+    // R35 (S12-D-03): commissions below use the effective rate —
+    // explicit per-vendor % wins, otherwise the global %.
+    const globalPct = await this.globalCommissionPercent();
     const allowedVendorIds = new Set<string>();
     if (opts.vendorId) {
       if (venById.has(opts.vendorId)) allowedVendorIds.add(opts.vendorId);
@@ -1311,7 +1379,7 @@ export class AdminService {
       const row = ensure(o.vendorId, category);
       row.orders += 1;
       row.revenue += Number(o.total ?? 0);
-      row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
+      row.commissions += Number(o.total ?? 0) * this.effectiveCommissionPercent(v, globalPct) / 100;
       if (o.paymentStatus === 'refunded') row.refunds += Number(o.refundAmount ?? o.total ?? 0);
     }
     // Fix round 14, B6 (notes 41 + 46) — with NO date filter, a merchant
@@ -1414,7 +1482,7 @@ export class AdminService {
     }
     return {
       total, bySection, byType, ordersTotal, windows,
-      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
+      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x effective commission % (explicit per-vendor % wins, else the owner-set global % — R35, S12-D-03); refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
       rows: rowsArr, totals,
       filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
     };
@@ -1441,8 +1509,10 @@ export class AdminService {
    *  - orders / bookings now equal ordersAll / bookingsAll (both count
    *    ALL non-cancelled rows in range); the two fields are kept so the
    *    frontend's «طلباته» column keeps its meaning.
-   *  - commissions = all-non-cancelled-order total x vendor commission %
-   *    (0 at launch — the platform takes subscriptions, not commission).
+   *  - commissions = all-non-cancelled-order total x the EFFECTIVE
+   *    commission % (R35, S12-D-03): the owner's explicit per-vendor %
+   *    wins (any value incl. 0%); a vendor with no explicit rate falls
+   *    back to the owner-set global % (default 10%).
    *  - refunds = still-owed balance of approved / cash_pending_admin
    *    refund requests for the vendor (wallet-ledger remaining, the
    *    same number the frontend's refundsBiz() sums from GET /refunds).
@@ -1470,6 +1540,9 @@ export class AdminService {
     const vendors = await this.ds.getRepository(Vendor).find();
     const venById = new Map(vendors.map((v) => [v.id, v]));
     const allowedVendorIds = new Set<string>();
+    // R35 (S12-D-03): commissions below use the effective rate —
+    // explicit per-vendor % wins, otherwise the global %.
+    const globalPct = await this.globalCommissionPercent();
     if (opts.vendorId) {
       if (venById.has(opts.vendorId)) allowedVendorIds.add(opts.vendorId);
       else for (const v of vendors) if (v.ownerId === opts.vendorId) allowedVendorIds.add(v.id);
@@ -1581,7 +1654,7 @@ export class AdminService {
       row.revenue += Number(o.total ?? 0);
       row.orders += 1;
       row.ordersAll += 1;
-      row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
+      row.commissions += Number(o.total ?? 0) * this.effectiveCommissionPercent(v, globalPct) / 100;
     }
     const allBookings = await this.bookings.find();
     for (const b of allBookings) {
@@ -1718,7 +1791,11 @@ export class AdminService {
    *  aggregation run with from=to=today (Africa/Cairo via `dayStr`),
    *  so there is exactly one today count. The frontend's export button
    *  should download this endpoint instead of building CSV locally.
-   *  Columns match the on-screen details table + TOTAL row. */
+   *  Columns match the on-screen details table + TOTAL row. R35
+   *  (S12-D-08): the same file also carries the per-section table
+   *  (fields/tables/svc/med/rx, today/week/all) and the filtered-set
+   *  revenue/commissions/refunds summary, so the export covers the
+   *  whole reports screen, not just the details table. */
   async bookingsCountsCsv(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}): Promise<string> {
     const rep = await this.bookingsCounts(opts);
     const today = dayStr(new Date()) ?? '';
@@ -1742,6 +1819,34 @@ export class AdminService {
       out.push(line([r.vendorName, r.categoryName, r.bookings, r.orders, r.revenue, r.commissions, r.refunds]));
     }
     out.push(line(['الإجمالي', '', rep.totals.bookings, rep.totals.orders, rep.totals.revenue, rep.totals.commissions, rep.totals.refunds]));
+    out.push('');
+    // R35 (S12-D-08) — the per-section table of the same reports screen
+    // (fields/tables/svc/med + rx) for the same filtered set, from the
+    // same windows aggregation the screen's table reads. Columns match
+    // the on-screen table (اليوم / آخر 7 أيام / كل الفترة); the TOTAL
+    // row sums the five section rows shown here (the screen's total
+    // sums four — pharmacy has no row on screen, D-07, owned by
+    // F-Booking — so the CSV total can exceed the screen total by the
+    // pharmacy row; the rx row itself is labelled).
+    const sec = (w: { sections: { fields: number; tables: number; svc: number; med: number; rx: number } }) => w.sections;
+    out.push(line(['حجوزات كل قسم', 'اليوم', 'آخر 7 أيام', 'كل الفترة']));
+    out.push(line(['ملاعب', sec(rep.windows.today).fields, sec(rep.windows.week).fields, sec(rep.windows.all).fields]));
+    out.push(line(['طاولات مطاعم', sec(rep.windows.today).tables, sec(rep.windows.week).tables, sec(rep.windows.all).tables]));
+    out.push(line(['خدمات منزلية وعامة', sec(rep.windows.today).svc, sec(rep.windows.week).svc, sec(rep.windows.all).svc]));
+    out.push(line(['أطباء', sec(rep.windows.today).med, sec(rep.windows.week).med, sec(rep.windows.all).med]));
+    out.push(line(['صيدلية (طلبات أدوية)', sec(rep.windows.today).rx, sec(rep.windows.week).rx, sec(rep.windows.all).rx]));
+    const secSum = (w: { sections: { fields: number; tables: number; svc: number; med: number; rx: number } }) =>
+      sec(w).fields + sec(w).tables + sec(w).svc + sec(w).med + sec(w).rx;
+    out.push(line(['الإجمالي (مجموع الأقسام الظاهرة)', secSum(rep.windows.today), secSum(rep.windows.week), secSum(rep.windows.all)]));
+    out.push('');
+    // R35 (S12-D-08) — the filtered-set summary behind the screen's
+    // summary cards (same totals object as the details table above).
+    out.push(line(['ملخص المجموعة المفلترة', 'القيمة (ج.م)']));
+    out.push(line(['إجمالي الإيرادات', rep.totals.revenue]));
+    out.push(line(['إجمالي العمولات', rep.totals.commissions]));
+    out.push(line(['إجمالي المستردات', rep.totals.refunds]));
+    out.push(line(['إجمالي الحجوزات', rep.totals.bookings]));
+    out.push(line(['إجمالي الطلبات', rep.totals.orders]));
     // BOM so Excel opens the Arabic text as UTF-8.
     return '\uFEFF' + out.join('\r\n') + '\r\n';
   }
