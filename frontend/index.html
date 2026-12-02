@@ -15889,6 +15889,15 @@ approveJoinRequest = function(id){
   if(isNaN(subAmt) || subAmt < 0){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
   if(isNaN(commRate) || commRate < 0 || commRate > 100){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
   var grantCatName = (catOf(chosenCat) ? catOf(chosenCat).name : chosenCat);
+  /* R30 (T3): اسم قسم النشر المعتمد يُقرأ في رسالة نجاح خطوة التحقق
+     اللاحقة أيضًا — يُعلن هنا (نطاق الدالة كلها) بدل إعلانه داخل رد POST
+     وحده، حيث كان الوصول إليه من خطوة التحقق يرمي ReferenceError ويحوّل
+     نجاحًا ثابتًا إلى toast «لم يثبت الاعتماد». القيمة الافتراضية هي
+     القسم الذي اختاره المالك، ويحدّثها رد POST أدناه باسم الخادم الفعلي. */
+  var w15RespCatName = grantCatName;
+  /* R30 (T3): هل أثبت رد POST نفسه الاعتماد؟ يُضبط من رد الخادم فقط —
+     فشل إعادة القراءة (مهلة/شبكة) لا يعني أن الطلب ما زال معلّقًا. */
+  var w14ApproveProven = false;
   /* اعتماد ذرّي واحد على الخادم: POST /vendors/:id/approve يربط النشاط
      بصاحبه (ownerId من صف طلب الانضمام نفسه) ويفعّله ويطبّق الشروط —
      لا استدعاءان منفصلان للحالة والشروط بعد الآن */
@@ -15901,12 +15910,15 @@ approveJoinRequest = function(id){
   var w14DoApprove = function(){
   apiPost('/vendors/' + vendorId + '/approve', approveBody).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
+    /* R30 (T3): رد الخادم نفسه هو إثبات الاعتماد — حالته approved تعني
+       أن الاعتماد ثبت حتى لو فشلت إعادة القراءة اللاحقة. */
+    if(res && res.vendor && res.vendor.status === 'approved') w14ApproveProven = true;
     /* P31: القسم المعتمد فعليًا يُقرأ من رد الخادم نفسه لا من الطلب الأصلي */
     var w15RespCatLocal = '';
     try{ if(res && res.vendor && res.vendor.categoryId) w15RespCatLocal = w4UuidToLocal(res.vendor.categoryId) || w4LocalCat(res.vendor.categoryId); }catch(e){}
     r.cat = (w15RespCatLocal && catOf(w15RespCatLocal)) ? w15RespCatLocal : chosenCat;
     var w15RespBiz = bizOf(vendorId) || bizOf(id);
-    var w15RespCatName = (w15RespBiz && catOf(w15RespBiz.cat)) ? catOf(w15RespBiz.cat).name : grantCatName;
+    w15RespCatName = (w15RespBiz && catOf(w15RespBiz.cat)) ? catOf(w15RespBiz.cat).name : grantCatName;
     var b = bizOf(id);
     if(b){ b.active = true; b.status = 'approved'; }
     /* حالة الاشتراك بعد الاعتماد من دفتر الخادم (subscriptionStanding على
@@ -15952,7 +15964,15 @@ approveJoinRequest = function(id){
       }
     }).catch(function(){
       render();
-      toast('لم يثبت الاعتماد على المنصة — الطلب ما زال معلّقًا، حاول مرة أخرى', true);
+      /* R30 (T3): فشل إعادة القراءة نفسها (مهلة/شبكة/خطأ) ليس دليلًا على
+         أن الطلب ما زال معلّقًا — رد POST أثبت الاعتماد فعلًا، فتُعرض
+         رسالة النجاح نفسها. أما بلا إثبات من POST (مسار 409 مثلًا)
+         فالرسالة محايدة: تعذّر التأكد، لا ادعاء بأن الطلب معلّق. */
+      if(w14ApproveProven){
+        toast('تم الاعتماد: اشتراك ' + egp(subAmt) + '/شهر وعمولة ' + commRate + '% وقسم نشر «' + w15RespCatName + '» — النشاط ظاهر في قسمه من دلوقتي، وصاحبه يدير منتجاته من لوحته.');
+      } else {
+        toast('تعذّر التأكد من حالة الطلب على المنصة — حدّث القائمة وراجع حالة الطلب قبل إعادة المحاولة.', true);
+      }
     });
   }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد الطلب — حاول مرة أخرى.'), true); });
   };
