@@ -38,11 +38,11 @@ import type { RefundComputation, RefundRuleKey } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import {
-  NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
+  NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm, normalizeArea, namesakeZoneId,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
 
@@ -622,6 +622,24 @@ export class CommerceService {
     if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
   }
 
+  /** R35 courier fix (S9-D8): the FULL delivery address as one
+   *  display string — street + building + floor + apartment + area +
+   *  city + customer phone. The old code stored «street, area» only
+   *  and dropped the rest, so the courier could not find the door. */
+  private formatDeliveryAddress(addr: Address | null | undefined): string | undefined {
+    if (!addr) return undefined;
+    const parts: string[] = [];
+    if (addr.street) parts.push(addr.street);
+    if (addr.building) parts.push(`عمارة ${addr.building}`);
+    if (addr.floor) parts.push(`الدور ${addr.floor}`);
+    if (addr.apartment) parts.push(`شقة ${addr.apartment}`);
+    if (addr.area) parts.push(addr.area);
+    if (addr.city) parts.push(addr.city);
+    const base = parts.filter(Boolean).join('، ');
+    const phone = addr.phone ? ` — هاتف: ${addr.phone}` : '';
+    return base || phone ? `${base}${phone}` : undefined;
+  }
+
   /** Attach order/vendor/courier display fields to a delivery — the pool,
    *  vendor and courier screens need the order number, vendor name and
    *  total without a second round-trip (and the courier may NOT read the
@@ -648,8 +666,24 @@ export class CommerceService {
     // every delivery listing (pool, courier's own tasks, vendor's list,
     // owner's list — all go through enrichDelivery) carries his name.
     const orderUser = o ? await this.users.findOne({ where: { id: o.userId } }) : null;
+    // R35 courier fix (S10/S9-D8): the delivery row's stored address
+    // used to be «street, area» only. Resolve the order's chosen
+    // address fresh here so every listing carries the FULL address
+    // (building/floor/apartment/phone) even for jobs created before
+    // the fix, when only the truncated string was stored.
+    const addr = o?.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
+    const fullAddress = this.formatDeliveryAddress(addr) ?? d.deliveryAddress ?? null;
     return {
       ...d,
+      deliveryAddress: fullAddress,
+      deliveryAddressDetails: addr ? {
+        label: addr.label ?? null, street: addr.street ?? null,
+        building: addr.building ?? null, floor: addr.floor ?? null,
+        apartment: addr.apartment ?? null, area: addr.area ?? null,
+        city: addr.city ?? null, governorate: addr.governorate ?? null,
+        phone: addr.phone ?? null,
+      } : null,
+      customerPhone: orderUser?.phone ?? null,
       orderNumber: o?.orderNumber ?? null,
       vendorName: v?.nameAr ?? null,
       vendorId: o?.vendorId ?? null,
@@ -792,7 +826,7 @@ export class CommerceService {
   private async createDeliveryForOrder(o: Order, vendor: Vendor): Promise<Delivery> {
     await this.repriceGroupLegs(o);
     const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
-    const deliveryAddress = addr ? `${addr.street}, ${addr.area ?? ''}` : undefined;
+    const deliveryAddress = this.formatDeliveryAddress(addr);
     if (o.deliveryGroupId) {
       const siblings = await this.orders.find({
         where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
@@ -877,26 +911,64 @@ export class CommerceService {
    *  1. `village`: an exact active row for that village (the admin-set
    *     per-village table — `GET /delivery-fees` lists it, the owner
    *     sets it via `POST /admin/delivery-fees`).
-   *  2. `tier`: the place name appears inside a grouped tier row
-   *     (e.g. 'بهنيا' inside 'القرى البعيدة (بهنيا — المناحريت — …)'),
-   *     i.e. one of Ahmed's fixed tiers — city 15 / near villages 25 /
-   *     far villages 35 / hamlet 45 EGP.
-   *  3. `default`: the `default_delivery_fee` config (city rate, 15).
+   *  2. `village-base`: the same exact match on the NORMALISED base
+   *     area (the part before a «، …» / « — …» suffix), so a full
+   *     address such as «بهنيا، ديرب نجم» hits the «بهنيا» row instead
+   *     of mis-zoning as city (R35 fees D4).
+   *  3. `tier-label`: the place IS a tier row's group label
+   *     (placeName minus its parenthetical village list, e.g.
+   *     «القرى البعيدة») — exact match on the stripped label, never
+   *     a substring scan.
+   *  4. `tier`: the row whose explicit `zoneId` equals the place's
+   *     zone — but ONLY when the place IS the zone's namesake
+   *     (namesakeZoneId: the normalised base area equals a zone
+   *     keyword). A compound name such as «عزبة النور» is a specific
+   *     hamlet, not the hamlet tier itself: it prices from its own
+   *     row, else the default (R35: R14 pin «unknown place → 15»
+   *     preserved; the hamlet-tier-via-compound-name question is a
+   *     pricing-policy decision, not something to invent here).
+   *     Matching on the zoneId link (R35 settings F-D6/D-35) means
+   *     renaming a tier in admin cannot break tier matching.
+   *  5. `default`: the `default_delivery_fee` config (city rate, 15).
    *  A village with its own row always beats its tier group. */
   private async deliveryFeeForPlace(place?: string): Promise<{
     fee: number; source: 'village' | 'tier' | 'default'; matchedPlace: string | null;
   }> {
     const def = async () => {
       const cfg = await this.config.findOne({ where: { key: 'default_delivery_fee' } });
+      // NOTE (R35): the `?? 10` fallback contradicts the seeded city
+      // rate 15 — that literal is F-Address's (D-70) to fix; do NOT
+      // change it here (avoids a duplicate edit / merge conflict).
       return Number((cfg?.value as { fee?: number })?.fee ?? 10);
     };
     if (place) {
       const exact = await this.fees.findOne({ where: { placeName: place, isActive: true } });
       if (exact) return { fee: Number(exact.fee), source: 'village', matchedPlace: exact.placeName };
-      const rows = await this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+      const base = normalizeArea(place);
+      if (base && base !== place) {
+        const baseRow = await this.fees.findOne({ where: { placeName: base, isActive: true } });
+        if (baseRow) return { fee: Number(baseRow.fee), source: 'village', matchedPlace: baseRow.placeName };
+      }
+      const rows = await this.fees.find({ where: { isActive: true } });
       const p = place.trim();
-      const tier = rows.find((r) => r.placeName.includes(p) || p.includes(r.placeName));
-      if (tier) return { fee: Number(tier.fee), source: 'tier', matchedPlace: tier.placeName };
+      const stripLabel = (name: string) => name.replace(/\s*\([^)]*\)\s*/g, '').trim();
+      const labelHit = rows.find((r) => stripLabel(r.placeName) === p || (base && stripLabel(r.placeName) === base));
+      if (labelHit) return { fee: Number(labelHit.fee), source: 'tier', matchedPlace: labelHit.placeName };
+      const zone = namesakeZoneId(place);
+      if (zone) {
+        const tier = rows.find((r) => r.zoneId === zone);
+        if (tier) return { fee: Number(tier.fee), source: 'tier', matchedPlace: tier.placeName };
+        // Pre-migration fallback: DBs seeded before R35 carry no
+        // zoneId on any row, so the zone link matches nothing. The
+        // old substring tier scan keeps those DBs pricing correctly
+        // until an admin re-saves the tiers (which stamps zoneId).
+        // It fires ONLY when no row carries a zoneId at all.
+        if (!rows.some((r) => r.zoneId)) {
+          const legacy = rows.slice().sort((a, b) => Number(a.fee) - Number(b.fee))
+            .find((r) => r.placeName.includes(p) || p.includes(r.placeName));
+          if (legacy) return { fee: Number(legacy.fee), source: 'tier', matchedPlace: legacy.placeName };
+        }
+      }
     }
     return { fee: await def(), source: 'default', matchedPlace: null };
   }
@@ -1015,7 +1087,7 @@ export class CommerceService {
    *  + الرقم) طلب الأوردر ده بقيمة كذا ودفع بإيصال رقم كذا») — passed
    *  in by the read paths that load the customer (get/list bulk-load
    *  once); confirmation responses that do not load it carry null. */
-  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null) {
+  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null, address?: Address | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
     return {
@@ -1025,6 +1097,18 @@ export class CommerceService {
       cashOnDeliveryFee: fee,
       total: Number(o.total),
       onlinePayableTotal: Number(o.total),
+      /** R35 courier fix (S9-D8): the vendor's order read used to
+       *  carry only `addressId` — no resolved address at all. The
+       *  full chosen address (building/floor/apartment/phone) now
+       *  rides on the order, so the vendor sees where to send it. */
+      deliveryAddress: address ? this.formatDeliveryAddress(address) : null,
+      deliveryAddressDetails: address ? {
+        label: address.label ?? null, street: address.street ?? null,
+        building: address.building ?? null, floor: address.floor ?? null,
+        apartment: address.apartment ?? null, area: address.area ?? null,
+        city: address.city ?? null, governorate: address.governorate ?? null,
+        phone: address.phone ?? null,
+      } : null,
       /** Fix round 14 — refunds-only wallet: credit auto-applied from
        *  the customer's refund balance with this business, and what he
        *  still has to transfer online (total − credit). The delivery
@@ -1046,11 +1130,15 @@ export class CommerceService {
     const uids = [...new Set(list.map((o) => o.userId))];
     const users = await this.users.find({ where: uids.map((id) => ({ id })) });
     const byId = new Map(users.map((u) => [u.id, u]));
-    return list.map((o) => this.presentOrder(o, byId.get(o.userId) ?? null));
+    const aids = [...new Set(list.map((o) => o.addressId).filter((a): a is string => !!a))];
+    const addrs = aids.length ? await this.addresses.find({ where: aids.map((id) => ({ id })) }) : [];
+    const addrById = new Map(addrs.map((a) => [a.id, a]));
+    return list.map((o) => this.presentOrder(o, byId.get(o.userId) ?? null, o.addressId ? addrById.get(o.addressId) ?? null : null));
   }
   private async presentOrderLoaded(o: Order) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
-    return this.presentOrder(o, customer ?? null);
+    const address = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
+    return this.presentOrder(o, customer ?? null, address ?? null);
   }
 
   // ---------------- ORDERS ----------------
@@ -1371,7 +1459,7 @@ export class CommerceService {
     await this.createDeliveryForOrder(o, v);
     await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط «${v.nameAr}» أكد استلام دفعة الطلب ${o.orderNumber}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrder(fresh ?? o);
+    return this.presentOrderLoaded(fresh ?? o);
   }
 
   async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean } = {}) {
@@ -1454,7 +1542,7 @@ export class CommerceService {
       if (!existing) await this.createDeliveryForOrder(o, v);
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrder(fresh ?? o);
+    return this.presentOrderLoaded(fresh ?? o);
   }
 
   async cancelOrder(orderId: string, user: AuthedUser, reason?: string) {
@@ -1595,7 +1683,7 @@ export class CommerceService {
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return {
-      ...this.presentOrder(fresh ?? o),
+      ...(await this.presentOrderLoaded(fresh ?? o)),
       refund: {
         amount: comp.amount, rule: comp.rule, ruleLabelAr: comp.ruleLabelAr,
         deliveryFeeIncluded: comp.deliveryFeeIncluded,
@@ -1767,7 +1855,7 @@ export class CommerceService {
     }
     const _r15mn = await this.merchantNameOf(o.vendorId);
     await this.notify(o.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للطلب ${o.orderNumber} من «${_r15mn ?? 'النشاط'}» — راجعه في «محفظتي»`, { orderId: o.id, merchantName: _r15mn, vendorId: o.vendorId });
-    return this.presentOrder(o);
+    return this.presentOrderLoaded(o);
   }
 
   // ---------------- PAYMENT RECEIPTS (fix round 14, notes 1 + 21 + 31) ----------------
@@ -4308,12 +4396,17 @@ export class CommerceService {
     }
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c || c.status !== 'approved') throw new ForbiddenException('Courier not approved');
-    // Unified pool: tasks from ALL sections, pending or offered to me.
+    // R35 courier fix (S10-D6): the pool is scoped to the requesting
+    // courier — unassigned jobs plus jobs offered to ME only. Jobs
+    // offered to another courier must not leak to me (the frontend
+    // hid them, the API returned them).
+    // R35 courier fix (S10-D2): jobs I refused are excluded too.
     const list = await this.deliveries.find({
       where: [{ status: 'pending' }],
       order: { createdAt: 'ASC' },
     });
-    return this.enrichDeliveries(list);
+    const mine = list.filter((d) => (!d.courierId || d.courierId === c.id) && !(d.declinedCourierIds ?? []).includes(c.id));
+    return this.enrichDeliveries(mine);
   }
 
   /** Deliveries of the vendor's own orders (for his panel: assign a free
@@ -4349,11 +4442,34 @@ export class CommerceService {
    *  frontend reads it (P18-19), not W4.ops. */
   async ownerDeliveries(user: AuthedUser, q: { status?: string; vendorId?: string; courierId?: string } = {}) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can list all deliveries');
+    if (!dbUser) throw new ForbiddenException('Only the owner can list all deliveries');
+    // R35 (D-57): staff employees (customRoleId) holding
+    // `deliveries.view` get the same server-backed delivery list as
+    // the owner — the controller guard already enforces that
+    // permission; this resolves the effective permissions from the DB
+    // (never the JWT claim alone). Base-role vendors/couriers/
+    // customers are NOT admitted here even though they hold
+    // `deliveries.view` — they have /deliveries/vendor and
+    // /deliveries/pool for their own rows. A scoped employee
+    // (scopeVendorId) sees only his vendor's deliveries.
+    let scopeVendorId: string | null = null;
+    if (dbUser.role !== 'admin') {
+      if (!dbUser.customRoleId) throw new ForbiddenException('Only the owner can list all deliveries');
+      const eff = await effectivePermissions(this.ds, user);
+      if (!eff.permissions.includes('*') && !eff.permissions.includes('deliveries.view')) {
+        throw new ForbiddenException('Only the owner can list all deliveries');
+      }
+      scopeVendorId = eff.scopeVendorId;
+    }
     const where: Record<string, unknown> = {};
     if (q.status) where.status = q.status;
     if (q.courierId) where.courierId = q.courierId;
     let list = await this.deliveries.find({ where, order: { createdAt: 'DESC' } });
+    if (scopeVendorId) {
+      const vOrders = await this.orders.find({ where: { vendorId: scopeVendorId } });
+      const ids = new Set(vOrders.map((o) => o.id));
+      list = list.filter((d) => ids.has(d.orderId) || (d.groupOrderIds ?? []).some((id) => ids.has(id)));
+    }
     if (q.vendorId) {
       // A delivery carries no vendor column — its vendor is the anchor
       // order's vendor (group jobs anchor at one order).
@@ -4411,14 +4527,27 @@ export class CommerceService {
     return rows;
   }
 
-  /** Vendor taps a specific courier: the task is offered to him; he accepts/rejects online. */
+  /** Vendor taps a specific courier: the task is offered to him; he accepts/rejects online.
+   *  R35 courier fix (S9-D7): the whole offer runs in ONE transaction
+   *  with the courier row locked FIRST (then the delivery row), so two
+   *  vendors offering the same courier at the same instant serialise
+   *  on the courier lock — the loser sees the winner's pending offer
+   *  and is refused instead of both succeeding.
+   *  R35 courier fix (S10-D3): the check is the EFFECTIVE availability
+   *  (same definition as the free list): a stale delivery-driven
+   *  'busy' flag with no active delivery is healed in-transaction
+   *  and the offer proceeds — the vendor no longer gets a 400 for a
+   *  courier his own free list shows. A manual off-duty 'busy' is
+   *  never healed and still refuses.
+   *  R35 courier fix (S10-D2): a courier who declined this job can
+   *  never be re-offered it. */
   async assign(deliveryId: string, user: AuthedUser, courierId: string) {
-    const d = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d) throw new NotFoundException('Delivery not found');
-    const o = await this.orders.findOne({ where: { id: d.orderId } });
+    const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
+    if (!d0) throw new NotFoundException('Delivery not found');
+    const o = await this.orders.findOne({ where: { id: d0.orderId } });
     // Fix round 14: a group job belongs to every merchant in it — any
     // of them (or the owner) may offer it to a courier.
-    const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+    const groupIds = d0.groupOrderIds?.length ? d0.groupOrderIds : [d0.orderId];
     const groupOrders = groupIds.length > 1
       ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
       : (o ? [o] : []);
@@ -4429,25 +4558,99 @@ export class CommerceService {
     if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
       throw new ForbiddenException('Only the vendor can assign a courier');
     }
-    if (d.status !== 'pending') throw new BadRequestException(`Delivery is ${d.status}`);
-    const c = await this.couriers.findOne({ where: { id: courierId, status: 'approved', availability: 'available' } });
-    if (!c) throw new BadRequestException('Courier not available');
-    d.courierId = courierId;
-    await this.deliveries.save(d);
+    const d = await this.ds.transaction(async (tx) => {
+      // Courier row locked FIRST: concurrent assigns of the same
+      // courier serialise here (lock ordering courier -> delivery
+      // avoids the delivery-then-courier deadlock).
+      const c = await tx.findOne(Courier, {
+        where: { id: courierId, status: 'approved' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!c) throw new BadRequestException('Courier not available');
+      const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException('Delivery not found');
+      if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
+      if (row.courierId && row.courierId !== courierId) throw new ConflictException('Delivery already offered to another courier');
+      if (row.courierId === courierId) return row; // already offered to him — idempotent, no second notify
+      if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('Courier declined this delivery');
+      // Effective availability, in-transaction (same rule as
+      // PeopleService.effectiveAvailability): an active delivery
+      // means busy; a stale delivery-driven 'busy' with no active
+      // delivery is healed; a manual 'busy' stays busy.
+      const active = await tx.findOne(Delivery, {
+        where: [
+          { courierId: c.id, status: 'accepted' },
+          { courierId: c.id, status: 'picked_up' },
+          { courierId: c.id, status: 'on_way' },
+        ],
+      });
+      if (active) throw new BadRequestException('Courier not available');
+      if (c.availability === 'busy' && c.availabilitySource !== 'manual') {
+        c.availability = 'available';
+        await tx.save(c);
+      } else if (c.availability !== 'available') {
+        throw new BadRequestException('Courier not available');
+      }
+      // No double-offer: he already holds a pending offer elsewhere.
+      const offered = await tx.findOne(Delivery, { where: [{ courierId: c.id, status: 'pending' }] });
+      if (offered) throw new ConflictException('Courier already offered another delivery');
+      row.courierId = courierId;
+      await tx.save(row);
+      return row;
+    });
+    // Notify AFTER the transaction commits (a rollback must not leave
+    // a bell behind for an offer that never happened).
     const _r15dcn = await this.customerNameOf(o?.userId);
-    await this.notify(c.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — العميل «${_r15dcn ?? 'عميل'}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
+    const cu = await this.couriers.findOne({ where: { id: courierId } });
+    if (cu) {
+      await this.notify(cu.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — العميل «${_r15dcn ?? 'عميل'}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
+    }
     return d;
   }
 
+  /** R35 (D-58): the vendors of a delivery job — anchor order's vendor
+   *  plus every group member's vendor. Shared by accept()/reject()
+   *  notifications so the vendor(s) + owner learn of every refusal
+   *  and acceptance. */
+  private async deliveryVendors(d: Delivery) {
+    const o = await this.orders.findOne({ where: { id: d.orderId } });
+    const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+    const groupOrders = groupIds.length > 1
+      ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
+      : (o ? [o] : []);
+    const groupVendors = groupOrders.length
+      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+      : [];
+    const v = o ? groupVendors.find((x) => x.id === o.vendorId) ?? null : null;
+    return { order: o, groupOrders, groupVendors, vendor: v };
+  }
+
   async accept(deliveryId: string, user: AuthedUser) {
-    return this.ds.transaction(async (tx) => {
-      const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' } });
+    const accepted = await this.ds.transaction(async (tx) => {
+      const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
       if (!c) throw new ForbiddenException('Courier not approved');
-      if (c.availability !== 'available') throw new ConflictException('Courier is busy');
+      // R35 courier fix (S10-D3): effective availability, healed
+      // in-transaction — a stale delivery-driven 'busy' with no
+      // active delivery no longer 409s an accept. Manual off-duty
+      // 'busy' is never healed.
+      const active0 = await tx.findOne(Delivery, {
+        where: [
+          { courierId: c.id, status: 'accepted' },
+          { courierId: c.id, status: 'picked_up' },
+          { courierId: c.id, status: 'on_way' },
+        ],
+      });
+      if (active0) throw new ConflictException('Courier already has an active delivery');
+      if (c.availability === 'busy' && c.availabilitySource !== 'manual') {
+        c.availability = 'available'; // healed below by the accept save
+      } else if (c.availability !== 'available') {
+        throw new ConflictException('Courier is busy');
+      }
       const d = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
       if (!d) throw new NotFoundException('Delivery not found');
       if (d.status !== 'pending') throw new ConflictException(`Delivery already ${d.status}`);
       if (d.courierId && d.courierId !== c.id) throw new ConflictException('Delivery offered to another courier');
+      if ((d.declinedCourierIds ?? []).includes(c.id)) throw new ConflictException('You declined this delivery');
       const active = await tx.findOne(Delivery, {
         where: [
           { courierId: c.id, status: 'accepted' },
@@ -4460,23 +4663,64 @@ export class CommerceService {
       c.availability = 'busy';
       c.availabilitySource = 'delivery';
       await tx.save(d); await tx.save(c);
-      return d;
+      return { d, courierId: c.id, courierUserId: c.userId };
     });
+    // R35 (D-58): acceptance notifies the vendor(s) + owner — mirror
+    // of the reject notification. AFTER the transaction commits.
+    const { order: o, groupVendors, vendor: v } = await this.deliveryVendors(accepted.d);
+    const courierUser = await this.users.findOne({ where: { id: accepted.courierUserId } });
+    const courierName = courierUser?.fullName ?? 'مسؤول التوصيل';
+    const ownerIds = [...new Set(groupVendors.map((x) => x.ownerId))];
+    for (const ownerId of ownerIds) {
+      await this.notify(ownerId, 'delivery', 'قبل مسؤول التوصيل مهمة التوصيل',
+        `قبل «${courierName}» مهمة توصيل الطلب ${o?.orderNumber ?? ''} من «${v?.nameAr ?? 'نشاط'}» — المهمة قيد التنفيذ لديه.`,
+        { deliveryId: accepted.d.id, orderId: accepted.d.orderId, courierId: accepted.courierId, courierName, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
+    }
+    await this.notifyAdmins('delivery', 'قبل مسؤول التوصيل مهمة التوصيل',
+      `قبل «${courierName}» مهمة توصيل الطلب ${o?.orderNumber ?? ''} من «${v?.nameAr ?? 'نشاط'}».`,
+      { deliveryId: accepted.d.id, orderId: accepted.d.orderId, courierId: accepted.courierId, courierName, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null },
+      ownerIds);
+    return accepted.d;
   }
 
   async reject(deliveryId: string, user: AuthedUser) {
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c) throw new ForbiddenException('Courier not found');
-    const d = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d) throw new NotFoundException('Delivery not found');
-    if (d.courierId !== c.id) throw new ForbiddenException('Not offered to you');
-    if (d.status !== 'pending') throw new BadRequestException(`Delivery is ${d.status}`);
-    d.courierId = null; // back to the pool — vendor picks another courier
-    // NOTE: must be null, not undefined — TypeORM save() skips undefined
-    // properties, so `undefined` left the old courierId in the row
-    // (found by Phase 3 wiring probe, 2026-11-27: reject returned 201
-    // but the delivery stayed assigned to the rejecting courier).
-    await this.deliveries.save(d);
+    const d = await this.ds.transaction(async (tx) => {
+      const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException('Delivery not found');
+      if (row.courierId !== c.id) throw new ForbiddenException('Not offered to you');
+      if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
+      // R35 courier fix (S10-D2): record the refusal — the refuser
+      // is excluded from this job's pool view and from re-assignment
+      // (the legacy local flow had this; the server migration lost it).
+      const declined = [...(row.declinedCourierIds ?? [])];
+      if (!declined.includes(c.id)) declined.push(c.id);
+      row.declinedCourierIds = declined;
+      row.courierId = null; // back to the pool — vendor picks another courier
+      // NOTE: must be null, not undefined — TypeORM save() skips undefined
+      // properties, so `undefined` left the old courierId in the row
+      // (found by Phase 3 wiring probe, 2026-11-27: reject returned 201
+      // but the delivery stayed assigned to the rejecting courier).
+      await tx.save(row);
+      return row;
+    });
+    // R35 courier fix (S10-D1): refusal notifies the vendor(s) of
+    // the job AND the owner — mirror of assign(). Notify AFTER the
+    // transaction commits, so a rollback leaves no bell behind.
+    const { order: o, groupVendors, vendor: v } = await this.deliveryVendors(d);
+    const courierUser = await this.users.findOne({ where: { id: c.userId } });
+    const courierName = courierUser?.fullName ?? 'مسؤول التوصيل';
+    const ownerIds = [...new Set(groupVendors.map((x) => x.ownerId))];
+    for (const ownerId of ownerIds) {
+      await this.notify(ownerId, 'delivery', 'رفض مسؤول التوصيل مهمة التوصيل',
+        `رفض «${courierName}» مهمة توصيل الطلب ${o?.orderNumber ?? ''} من «${v?.nameAr ?? 'نشاط'}» — عادت المهمة إلى المجمّع؛ اختر مسؤول توصيل آخر متاحًا.`,
+        { deliveryId: d.id, orderId: d.orderId, courierId: c.id, courierName, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
+    }
+    await this.notifyAdmins('delivery', 'رفض مسؤول التوصيل مهمة التوصيل',
+      `رفض «${courierName}» مهمة توصيل الطلب ${o?.orderNumber ?? ''} من «${v?.nameAr ?? 'نشاط'}» — عادت المهمة إلى المجمّع.`,
+      { deliveryId: d.id, orderId: d.orderId, courierId: c.id, courierName, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null },
+      ownerIds);
     return d;
   }
 

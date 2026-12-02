@@ -631,7 +631,7 @@ var BIZ_SEED = [
   ['b-doc2','مركز النور الطبي','doctors','وسط البلد',4.5,'0100 000 0502','9 صباحًا — 11 مساءً','عيادات باطنة وأسنان وجلدية ومعمل تحاليل في مكان واحد.'],
   ['b-pha1','صيدلية الشفاء','pharmacy','شارع الجمهورية',4.8,'0100 000 0601','24 ساعة','توصيل للمنازل داخل ديرب نجم، وقياس ضغط وسكر مجانًا.'],
   ['b-pha2','صيدلية الحياة','pharmacy','صفط زريق',4.6,'0100 000 0602','8 صباحًا — 2 صباحًا','أدوية ومستحضرات تجميل ومنتجات أطفال.'],
-  ['b-gro1','سوبر ماركت الخير','grocery','وسط البلد — شارع النصر',4.7,'0100 000 0701','7 صباحًا — 1 صباحًا','بقالة وخضروات ولحوم مجمدة، وتوصيل مجاني داخل المدينة للطلبات فوق 200 ج.'],
+  ['b-gro1','سوبر ماركت الخير','grocery','وسط البلد — شارع النصر',4.7,'0100 000 0701','7 صباحًا — 1 صباحًا','بقالة وخضروات ولحوم مجمدة.'],
   ['b-gro2','خضار وفاكهة البلد','grocery','سوق ديرب نجم',4.5,'0100 000 0702','6 صباحًا — 10 مساءً','خضروات وفاكهة طازجة يوميًا من المزارع المحلية.'],
   ['b-gro3','مخبز التنور البلدي','grocery','المناحريت',4.8,'0100 000 0703','5 صباحًا — 9 مساءً','عيش بلدي وفينو ومخبوزات بالسمن البلدي.'],
   ['b-est1','مكتب النجم للعقارات','estate','شارع الجمهورية',4.4,'0100 000 0801','10 صباحًا — 9 مساءً','شقق وأراضٍ ومحلات للبيع والإيجار في ديرب نجم وقراها.'],
@@ -2649,15 +2649,31 @@ var MAP_ZONE_KEYWORDS = {
   'z-far': ['بهنيا', 'المناحريت', 'طحا المرج', 'العصايد'],
   'z-hamlet': ['عزبة', 'عزبه']
 };
-/* منطقة صاحب النشاط من اسم منطقته النصي (b.area) — معرّف منطقة أو null إن لم يطابق الاسم أي منطقة */
+/* Base area name: the part before a « — …» / « - …» / «، …» / «, …»
+   suffix — the specific place, e.g. «بهنيا» in «بهنيا، ديرب نجم».
+   Mirrors the server's normalizeArea (delivery-math.ts). */
+/* منطقة صاحب النشاط من اسم منطقته النصي (b.area) — معرّف منطقة أو null إن لم يطابق الاسم أي منطقة.
+   R35 (fees D4): the normalised BASE area is matched first and the
+   longest keyword wins, mirroring the server's areaZoneId — a
+   full-address area such as «بهنيا، ديرب نجم» zones as the village,
+   not as the city qualifier suffix. */
+function baseAreaName(area){
+  if(!area) return '';
+  return String(area).split(/[—–\-,،]/)[0].trim().replace(/\s+/g, ' ');
+}
 function bizZoneId(b){
   var area = (b && b.area) ? String(b.area) : '';
+  if(!area) return null;
   var ids = mapZoneOrder();
-  for(var i=0;i<ids.length;i++){
-    var keys = MAP_ZONE_KEYWORDS[ids[i]] || [];
-    for(var k=0;k<keys.length;k++){ if(area.indexOf(keys[k]) > -1) return ids[i]; }
-  }
-  return null;
+  var bestIn = function(text){
+    var best = null, bestLen = -1;
+    for(var i=0;i<ids.length;i++){
+      var keys = MAP_ZONE_KEYWORDS[ids[i]] || [];
+      for(var k=0;k<keys.length;k++){ if(text.indexOf(keys[k]) > -1 && keys[k].length > bestLen){ best = ids[i]; bestLen = keys[k].length; } }
+    }
+    return best;
+  };
+  return bestIn(baseAreaName(area)) || bestIn(area);
 }
 
 /* هل يملك هذا السجل إحداثيات حقيقية مسجّلة؟ (اليوم: لا — كل أصحاب الأنشطة بلا lat/lng) */
@@ -2800,6 +2816,19 @@ function placeOrder(){
   var groups = {};
   S.cart.forEach(function(c){ var p = prodOf(c.pid); if(!p) return; (groups[p.biz] = groups[p.biz] || []).push({p:p, c:c}); });
   var made = 0, firstOrder = null, orderIds = [], grandTotal = 0;
+  /* R35 (sections 38 / D-72): the legacy fallback groups like the server
+     — vendors near EACH OTHER (same zone / same base area) share ONE trip
+     and ONE fee (the customer's zone fee, once); vendors elsewhere pay
+     each their own zone's fee. The old code charged the customer's fee
+     per vendor even when near. */
+  var _bizIds = Object.keys(groups);
+  var _zones = _bizIds.map(function(bid){ var b = bizOf(bid); return b ? bizZoneId(b) : null; });
+  var _singleTrip = _bizIds.length>0 && _zones.every(function(z){ return z !== null && z === _zones[0]; });
+  if(!_singleTrip && _bizIds.length>1){
+    var _bases = _bizIds.map(function(bid){ var b = bizOf(bid); return b ? baseAreaName(b.area) : ''; });
+    _singleTrip = _bases.every(function(x){ return !!x && x === _bases[0]; });
+  }
+  var _first = true;
   Object.keys(groups).forEach(function(bizId){
     var items = groups[bizId].map(function(g){
       var s = g.p.name+' ×'+g.c.qty;
@@ -2814,10 +2843,16 @@ function placeOrder(){
        Delivery fee is charged PER vendor (each vendor needs its own courier). */
     var stockLines = groups[bizId].map(function(g){ return {pid:g.p.id, qty:g.c.qty}; });
     S.seq.ord++;
-    var ord = {id:'o'+Date.now()+bizId, no:'ORD-'+S.seq.ord, biz:bizId, customer:((S.account&&S.account.name)||'أنت'), items:items, total:total, fee:fee, status:'received', flow:'v2', address:address, addressId:addr.id, zone:addr.zone, payment:null, paid:false, payMethod:null, mine:true, time: nowStr(), ts: new Date().toISOString(), stockLines:stockLines, stockDeducted:false};
+    /* R35 (sections 38 / D-72): per-order fee from the grouping above —
+       one fee on the first order when single-trip, else each vendor's
+       own zone fee. */
+    var _bz = bizZoneId(bizOf(bizId));
+    var orderFee = _singleTrip ? (_first ? fee : 0) : (_bz ? zoneFee(_bz) : fee);
+    _first = false;
+    var ord = {id:'o'+Date.now()+bizId, no:'ORD-'+S.seq.ord, biz:bizId, customer:((S.account&&S.account.name)||'أنت'), items:items, total:total, fee:orderFee, status:'received', flow:'v2', address:address, addressId:addr.id, zone:addr.zone, payment:null, paid:false, payMethod:null, mine:true, time: nowStr(), ts: new Date().toISOString(), stockLines:stockLines, stockDeducted:false};
     pushHistory(ord, ord.status, 'أُنشئ الطلب — بانتظار اختيار طريقة الدفع');
     S.orders.unshift(ord);
-    orderIds.push(ord.id); grandTotal += total + fee;
+    orderIds.push(ord.id); grandTotal += total + orderFee;
     if(!firstOrder) firstOrder = ord;
     made++;
   });
@@ -4347,6 +4382,15 @@ function vendorPay(){
 
 <script>
 /* ================= Courier panel ================= */
+/* R35 (S10-D7) — LEGACY LOCAL-STATE courier panel, kept ONLY for the
+   unauthenticated/demo view: the W3 server-backed override below
+   (renderCourier = function(){...}) replaces this for every signed-in
+   courier, and server tasks reaching setTask are delegated to the W3
+   API wrappers. The SERVER is the single source of truth for courier
+   tasks; this local path must never be used for a real delivery, and
+   its refuse semantics (exclude refuser + notify vendor) are now
+   mirrored server-side (reject() in commerce.module.ts). Do NOT add
+   new behaviour here — add it to the server path. */
 function renderCourier(){
   var me = courierById(COURIER_ID) || S.couriers[0];
   var approved = S.couriers.filter(function(c){ return c.status==='approved'; });
@@ -4420,6 +4464,11 @@ function taskActions(t){
 }
 var TASK_FLOW = {pending:['accepted','rejected'], accepted:['picked'], picked:['onway'], onway:['delivered'], delivered:[], rejected:[]};
 var TASK_LABELS = {pending:'بانتظار القبول', accepted:'مقبولة', picked:'تم الاستلام', onway:'في الطريق', delivered:'تم التسليم', rejected:'مرفوضة'};
+/* R35 (S10-D7) — LEGACY local-state task transition (see renderCourier
+   note above): server tasks are delegated to the W3 API wrappers by the
+   override below; this body only ever runs for local/demo tasks. Its
+   refuse semantics (declinedBy exclusion + vendor notify) are now
+   mirrored server-side — do not let the two drift apart again. */
 function setTask(id, st){
   var t = null; S.tasks.forEach(function(x){ if(x.id===id) t=x; });
   if(!t){ toast('تعذّر العثور على هذه المهمة — قد تكون محذوفة.', true); return; }
@@ -6301,6 +6350,10 @@ function w4NotifPerson(n){
   return who;
 }
 
+/* R35 (S10-D7) — LEGACY local-state owner delivery tab: the W3
+   server-backed override below replaces this for the owner; the
+   non-owner-staff branch still renders this local view (demo data
+   only — staff have no server delivery list). Server is authoritative. */
 function adminDelivery(){
   var h = '<p class="muted" style="margin-top:0">إدارة التوصيل: أسند أي مهمة لمسؤول توصيل من القائمة، أو اتركها غير مسندة ليقبلها مسؤول التوصيل من واجهته. مناطق التغطية ورسومها تظهر فورًا في سلة المستخدم.</p>';
   h += '<div class="sec-head" style="margin-top:4px"><h2>إسناد المهام للمسؤولي توصيل</h2><span class="line"></span></div>';
@@ -6473,8 +6526,12 @@ function renderTrackingTab(){
   var myOrders = S.orders.filter(function(o){ return o.mine && o.flow==='v2'; });
   var cancelledOrders = myOrders.filter(function(o){ return o.status==='cancelled' || o.status==='rejected'; });
   myOrders = myOrders.filter(function(o){ return o.status!=='cancelled' && o.status!=='rejected'; });
-  var h = '<p class="muted" style="margin-top:0">تتبع حي لحالة توصيل طلباتك: تتحدث المراحل كما يغيّرها النشاط ومسؤول التوصيل — من الاستلام حتى التسليم مع إثبات.</p>';
-  if(!myOrders.length && !cancelledOrders.length) return h + emptyState('لا توجد طلبات قابلة للتتبع بعد — أتمم طلبًا من أي مطعم أو متجر أولًا.','اطلب الآن','goHome()');
+  /* R35 (sections 48 / D-30): bookings belong here too — the tab is
+     order AND booking tracking, not v2 product orders only. */
+  var myBookings = mineUnifiedList().filter(function(e){ return ['field','table','med','svc','viewing','svcreq'].indexOf(e.kind) > -1 && e.status !== 'cancelled' && e.status !== 'rejected'; });
+  var h = '<p class="muted" style="margin-top:0">تتبع حي لحالة توصيل طلباتك وحجوزاتك: تتحدث المراحل كما يغيّرها النشاط ومسؤول التوصيل — من الاستلام حتى التسليم مع إثبات، وحالة كل حجز من «طلباتي وحجوزاتي».</p>';
+  if(!myOrders.length && !cancelledOrders.length && !myBookings.length) return h + emptyState('لا توجد طلبات أو حجوزات قابلة للتتبع بعد — أتمم طلبًا من أي مطعم أو متجر، أو احجز موعدًا، أولًا.','اطلب الآن','goHome()');
+  if(myOrders.length) h += '<div class="sec-head"><h2>طلباتي — تتبع التوصيل</h2><span class="line"></span><p>'+myOrders.length+'</p></div>';
   h += '<div class="grid" style="gap:12px">';
   myOrders.forEach(function(o){
     var b = bizOf(o.biz); var t = taskForOrder(o.id);
@@ -6497,6 +6554,15 @@ function renderTrackingTab(){
         + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
         + '<span>'+esc(o.items)+'</span><br />'
         + '<span class="muted small">الإجمالي: </span><b class="price">'+egp((o.total||0)+(o.fee||0))+'</b><span class="muted small"> — '+esc(o.time||'')+'</span></div></div>';
+    });
+    h += '</div>';
+  }
+  if(myBookings.length){
+    h += '<div class="sec-head"><h2>حجوزاتي — الحالة الآن</h2><span class="line"></span><p>'+myBookings.length+'</p></div><div class="grid" style="gap:10px">';
+    myBookings.forEach(function(e){
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.typeLabel)+' — '+esc(e.provider)+'</b> <span class="pill">'+esc(orderStatusLabel(e.status))+'</span>'+(e.no ? ' <span class="demo-badge">'+esc(e.no)+'</span>' : '')+'<br />'
+        + '<span>'+esc(e.details)+'</span><br />'
+        + '<span class="muted small">المبلغ: </span><b class="price">'+egp((e.amount||0)+(e.fee||0))+'</b><span class="muted small"> — '+esc(e.created||'')+'</span></div></div>';
     });
     h += '</div>';
   }
@@ -10904,7 +10970,7 @@ function defaultAddress(){ var d=null; (S.addresses||[]).forEach(function(a){ if
 function addressText(a){ return a ? ((a.label?a.label+' — ':'')+a.text+' ('+zoneName(a.zone)+') — هاتف: '+a.phone) : ''; }
 function addressOptionsHTML(){
   if(!(S.addresses||[]).length) return '<option value="">لا توجد عناوين محفوظة — أضف عنوانًا أولًا</option>';
-  return S.addresses.map(function(a){ return '<option value="'+a.id+'"'+(a.isDefault?' selected':'')+'>'+esc((a.label?a.label+' — ':'')+a.text+' — '+zoneName(a.zone)+' — رسوم '+egp(zoneFee(a.zone)))+(a.isDefault?' (افتراضي)':'')+'</option>'; }).join('');
+  return S.addresses.map(function(a){ return '<option value="'+a.id+'"'+(a.isDefault?' selected':'')+'>'+esc((a.label?a.label+' — ':'')+a.text+' — '+zoneName(a.zone)+' — رسوم '+egp(w3FeeForAddress(a)))+(a.isDefault?' (افتراضي)':'')+'</option>'; }).join('');
 }
 function selectedCheckoutAddress(){
   var s = el('co-addr'); if(s && s.value) return addressById(s.value);
@@ -10913,10 +10979,14 @@ function selectedCheckoutAddress(){
   return defaultAddress();
 }
 /* R14/F7: fee breakdown per vendor (note 27). Server quote (BD-4) wins when
-   present; otherwise the client fallback: vendors in the customer's own
-   zone/area share ONE trip (one fee); each vendor elsewhere is a separate
-   leg charged at that vendor's own place fee. The fallback is approximate —
-   true distance needs vendor lat/lng (BD-6) — and is labelled as such in the UI. */
+   present; otherwise the client fallback. R35 (fees D1 / D-72): nearness
+   is merchant↔merchant — the SAME rule as the server (merchantsAreNear):
+   vendors in the same zone (or the same base area when no zone matches)
+   share ONE trip (one fee: the customer's zone fee, once); each vendor
+   elsewhere is a separate leg charged at THAT vendor's own place fee.
+   The customer's zone never decides nearness, and a far leg is never
+   priced from the customer's fee. Approximate — true distance needs
+   vendor lat/lng — and labelled as such in the UI. */
 function w3DeliveryBreakdown(){
   var addr = selectedCheckoutAddress() || defaultAddress();
   if(!addr) return null;
@@ -10925,13 +10995,21 @@ function w3DeliveryBreakdown(){
   var ids = Object.keys(vendors);
   var baseFee = w8FeeForZone(addr.zone);
   if(baseFee==null) baseFee = zoneFee(addr.zone);
-  var legs = ids.map(function(bid){
+  var zones = ids.map(function(bid){ var b = bizOf(bid); return b ? bizZoneId(b) : null; });
+  var singleTrip = ids.length>0 && zones.every(function(z){ return z !== null && z === zones[0]; });
+  if(!singleTrip && ids.length>1){
+    var bases = ids.map(function(bid){ var b = bizOf(bid); return b ? baseAreaName(b.area) : ''; });
+    singleTrip = bases.every(function(x){ return !!x && x === bases[0]; });
+  }
+  var legs = ids.map(function(bid, i){
     var b = bizOf(bid);
-    var bz = b ? bizZoneId(b) : null;
-    var near = (bz===addr.zone);
-    return {vendorId:bid, vendorName:(b?b.name:''), fee:(near ? 0 : baseFee), near:near, reason:(near ? 'single-trip' : 'separate-leg')};
+    var bz = zones[i];
+    var legFee;
+    if(singleTrip) legFee = 0;
+    else if(bz){ legFee = w8FeeForZone(bz); if(legFee==null) legFee = zoneFee(bz); }
+    else { var pf = (b && b.area) ? w3FeeForPlace(b.area) : null; legFee = (pf!=null ? pf : baseFee); }
+    return {vendorId:bid, vendorName:(b?b.name:''), fee:legFee, near:singleTrip, reason:(singleTrip ? 'single-trip' : 'separate-leg')};
   });
-  var singleTrip = legs.length>0 && legs.every(function(l){ return l.near; });
   if(singleTrip && legs.length){
     legs[0].fee = baseFee; legs[0].reason = 'single-trip';
   }
@@ -10961,7 +11039,21 @@ function openAddressForm(editId){
 function srvAddressToLocal(a){
   var zone = 'z-city';
   (S.zones || []).forEach(function(z){ if(z.name === a.area) zone = z.id; });
-  return {id: a.id, serverId: a.id, label: a.label || 'البيت', text: a.street || '', zone: zone, phone: a.phone || '', isDefault: !!a.isDefault};
+  /* R35 (F-D5): keep the server area name on the mirror — the zone id
+     alone cannot resolve a per-village fee (e.g. بهنيا = 40 vs the
+     z-far tier 35); displays resolve per place from W3.fees first. */
+  return {id: a.id, serverId: a.id, label: a.label || 'البيت', text: a.street || '', area: a.area || '', zone: zone, phone: a.phone || '', isDefault: !!a.isDefault};
+}
+/* R35 (F-D5): the fee shown for an address — the exact server row for
+   its place name first (per-village override), else its zone's fee. */
+function w3FeeForAddress(a){
+  if(!a) return null;
+  if(a.area && typeof w3FeeForPlace === 'function'){
+    var f = w3FeeForPlace(a.area);
+    if(f != null) return f;
+  }
+  if(typeof w8FeeForZone === 'function'){ var zf = w8FeeForZone(a.zone); if(zf != null) return zf; }
+  return zoneFee(a.zone);
 }
 function loadServerAddresses(){
   if(!(typeof getToken === 'function' && getToken())) return Promise.resolve();
@@ -11054,7 +11146,7 @@ function renderAddressesTab(){
   if(!(S.addresses||[]).length) return h + emptyState('لا توجد عناوين محفوظة بعد — أضف عنوانك الأول ليتم التوصيل إليك.','إضافة عنوان جديد','openAddressForm()');
   S.addresses.forEach(function(a){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.label||'عنوان')+'</b> '+(a.isDefault?'<span class="pill pill-paid">افتراضي</span>':'')+'<br />'
-      + '<span class="small muted">'+esc(a.text)+' — '+esc(zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(zoneFee(a.zone))+'</b> — هاتف التواصل: <b>'+esc(a.phone)+'</b></span></div>'
+      + '<span class="small muted">'+esc(a.text)+' — '+esc(zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(w3FeeForAddress(a))+'</b> — هاتف التواصل: <b>'+esc(a.phone)+'</b></span></div>'
       + '<div class="row-actions">'
       + (a.isDefault ? '' : '<button class="btn btn-gold btn-sm" onclick="setDefaultAddress(\''+a.id+'\')">تعيين افتراضيًا</button>')
       + '<button class="btn btn-soft btn-sm" onclick="openAddressForm(\''+a.id+'\')">تعديل</button>'
@@ -14937,7 +15029,7 @@ function vendorCourierBox(o){
       if(av.length){
         var bz = bizZoneId(bizOf(o.biz));
         h += '<span class="small muted">مسؤولو التوصيل المتاحون — <b>مرتبين من الأقرب لنشاطك</b> (حسب منطقتهم والموقع الشغّال معاهم):</span><br /><label class="small muted">اختر مسؤول توصيلًا متاحًا <select id="vc-'+o.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)">'
-          + av.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(zoneName(c.zone))+(c.zone===bz ? ' — الأقرب إليك (نفس منطقتك)' : '')+'</option>'; }).join('')
+          + av.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(w8CourierCompanyLabel(c))+' — '+esc(zoneName(c.zone))+(c.zone===bz ? ' — الأقرب إليك (نفس منطقتك)' : '')+'</option>'; }).join('')
           + '</select></label> <button class="btn btn-gold btn-sm" onclick="vendorAssignCourier(\''+o.id+'\')">إسناد المهمة إليه</button>';
       } else {
         h += '<span class="small muted">لا يوجد مسؤول توصيل متاح حاليًا في المنطقة — سيرى مسؤولو التوصيل المهمة في المجمّع فور توفرهم.</span>';
@@ -14955,7 +15047,7 @@ function vendorRxCourierBox(r){
   if(!av.length) return '<span class="small muted">لا يوجد مسؤول توصيل متاح حاليًا.</span>';
   var bz = bizZoneId(bizOf(r.biz));
   return '<label class="small muted">مسؤول توصيل (الأقرب أولًا) <select id="vrx-'+r.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)">'
-    + av.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(zoneName(c.zone))+(c.zone===bz ? ' — الأقرب إليك' : '')+'</option>'; }).join('')
+    + av.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(w8CourierCompanyLabel(c))+' — '+esc(zoneName(c.zone))+(c.zone===bz ? ' — الأقرب إليك' : '')+'</option>'; }).join('')
     + '</select></label> <button class="btn btn-gold btn-sm" onclick="vendorAssignCourierRx(\''+r.id+'\')">إسناد المهمة</button>';
 }
 var __regCourierOrig = registerCourier;
@@ -16462,13 +16554,23 @@ function w3VehicleLabelAr(v){
   return esc(String(v));
 }
 /* R14/F7: fallback delivery tiers (note 10) — used ONLY when the server fee
-   table has no row for a place. Source: CITY_CONFIG.zones (15/25/35/45). */
+   table has no row for a place. Values are read LIVE from S.zones (which
+   w5ApplyFeeList keeps in sync with the server table); the literals below
+   are the last resort when no zone row exists at all. R35 (F-D7). */
 var W3_FALLBACK_FEES = {center:15, near:25, far:35, hamlet:45};
 function w3FallbackFeeForType(placeType){
-  if(placeType==='center') return 15;
-  if(placeType==='hamlet') return 45;
-  if(placeType==='far') return 35;
-  return 25; /* village / near / unknown -> 25 */
+  var byZone = {'center':'z-city', 'hamlet':'z-hamlet', 'far':'z-far', 'near':'z-near', 'village':'z-near'}[placeType];
+  if(byZone && typeof zoneFee === 'function'){
+    var f = zoneFee(byZone);
+    if(f != null && !isNaN(Number(f))) return Number(f);
+  }
+  return W3_FALLBACK_FEES[placeType] || W3_FALLBACK_FEES.near;
+}
+/* R35 (F-D7): the customer-facing tier note, built from the LIVE zone
+   fees (S.zones, synced from the server fee table) — never hardcoded
+   numbers, so it stays true when the owner changes a fee. */
+function w3TierNoteText(){
+  return 'رسوم ثابتة لكل مكان من المنصة — مدينة ' + egp(zoneFee('z-city')) + ' / قرى قريبة ' + egp(zoneFee('z-near')) + ' / قرى بعيدة ' + egp(zoneFee('z-far')) + ' / عزبة ' + egp(zoneFee('z-hamlet')) + ' هي الشرائح الاحتياطية لأي مكان بلا سعر خاص.';
 }
 /* R14/F7: fee for one named place. Exact server row wins; otherwise the
    fallback tier for its type. Never returns null when fees are loaded. */
@@ -16640,7 +16742,7 @@ function w3RenderFeeLines(){
   try{ var _al2 = document.getElementById('co-addr-label'); if(_al2){ _al2.innerHTML = 'عنوان التوصيل * (من دفتر عناوينك — رسوم التوصيل تُحسب تلقائيًا من منطقة العنوان المختار، ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد بمسؤول توصيل واحد — رسوم توصيل واحدة لكل الطلب' : 'وتُحسب رسوم لكل صاحب نشاط على حدة') + ')'; } }catch(e){}
   try{ var _fl2 = document.getElementById('co-fee-label'); if(_fl2){ _fl2.textContent = 'رسوم التوصيل — نقدًا لمسؤول التوصيل عند الاستلام (من المنصة — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد بمسؤول توصيل واحد' : 'لكل صاحب نشاط حسب منطقة عنوانك') + ')'; } }catch(e){}
   try{ document.querySelectorAll('.w3-fees-table-title').forEach(function(el){ el.textContent = 'رسوم التوصيل — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها'); }); }catch(e){}
-  try{ document.querySelectorAll('.w3-fees-table-note').forEach(function(el){ el.textContent = 'رسوم ثابتة لكل مكان من المنصة — مدينة 15 / قرى قريبة 25 / قرى بعيدة 35 / عزبة 45 جنيهًا هي الشرائح الاحتياطية لأي مكان بلا سعر خاص.' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? ' طلبك الحالي مشوار واحد بمسؤول توصيل واحد.' : ''); }); }catch(e){}
+  try{ document.querySelectorAll('.w3-fees-table-note').forEach(function(el){ el.textContent = w3TierNoteText() + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? ' طلبك الحالي مشوار واحد بمسؤول توصيل واحد.' : ''); }); }catch(e){}
   try{ var _pl2 = document.getElementById('w3-place-label'); if(_pl2){ _pl2.textContent = 'مكان التوصيل — رسوم التوصيل ثابتة من المنصة (' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')'; } }catch(e){}
 }
 var W3_VEHICLE = {'موتوسيكل':'motorcycle', 'دراجة':'bicycle', 'سيارة':'car', 'سيرًا على الأقدام':'on_foot', 'توكتوك':'tuk_tuk', motorcycle:'motorcycle', bicycle:'bicycle', car:'car', on_foot:'on_foot', tuk_tuk:'tuk_tuk'};
@@ -16683,7 +16785,7 @@ function w3DeliveryFeesTableHTML(){
     var isMine = (typeof window!=='undefined' && window.__w3checkoutPlace) ? (nm===window.__w3checkoutPlace) : false;
     rows += '<div class="kv"><span>'+esc(nm)+(f.placeType ? ' <span class="small muted">('+esc(w3PlaceTypeAr(f.placeType))+')</span>' : '')+(isMine ? ' <span class="pill pill-new">مكانك</span>' : '')+'</span><b class="price">'+egp(Number(f.fee)||0)+'</b></div>';
   });
-  return '<section class="card form-card" style="margin-top:14px"><h3 class="w3-fees-table-title" style="margin:0 0 6px">رسوم التوصيل — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + '</h3><p class="small muted w3-fees-table-note" style="margin:0 0 8px">رسوم ثابتة لكل مكان من المنصة — مدينة 15 / قرى قريبة 25 / قرى بعيدة 35 / عزبة 45 جنيهًا هي الشرائح الاحتياطية لأي مكان بلا سعر خاص.' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? ' طلبك الحالي مشوار واحد بمسؤول توصيل واحد.' : '') + '</p>' + rows + '</section>';
+  return '<section class="card form-card" style="margin-top:14px"><h3 class="w3-fees-table-title" style="margin:0 0 6px">رسوم التوصيل — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + '</h3><p class="small muted w3-fees-table-note" style="margin:0 0 8px">' + w3TierNoteText() + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? ' طلبك الحالي مشوار واحد بمسؤول توصيل واحد.' : '') + '</p>' + rows + '</section>';
 }
 function w8EnsureFees(){
   try{
@@ -18635,7 +18737,10 @@ vendorAssignCourier = function(oid){
    ============================================================ */
 var __w3orig_adminDelivery = adminDelivery;
 adminDelivery = function(){
-  if(!S.isOwner){
+  /* R35 (D-57): staff with deliveries.view take the server path too —
+     the backend admits them to GET /deliveries (scoped by
+     scopeVendorId). Staff WITHOUT it keep the local version. */
+  if(!S.isOwner && !w4CanSeeServerDelivery()){
     /* R18 (إصلاح 6): الموظف يرى النسخة المحلية كما قبل — بلا أي ركلة
        مزامنة قبل هذا الفحص: ركلة مسؤولي التوصيل لا تنتهي أبدًا لغير
        المالك (lastCourierSync لا يُضبط له)، فكانت تعيد الجلب والرسم بلا
@@ -18655,7 +18760,7 @@ adminDelivery = function(){
     unassigned.forEach(function(d){
       var _dc = w4DeliveryCustomerName(d);
       h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b> '+w3DeliveryPill(d.status)+'<br /><span>العميل: <b>'+esc(_dc)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+'</span><br /><span class="small muted">أجر التوصيل '+egp(Number(d.fee||0))+'</span></div>'
-        + '<div class="row-actions"><span id="w3-asg-wrap-'+d.id+'"><button class="btn btn-green btn-sm" onclick="w3LoadFreeCouriersAdmin(\''+d.id+'\')">عرض المتاحين وإسناد</button></span></div></div>';
+        + (w4HasSrvPerm('deliveries.assign') ? '<div class="row-actions"><span id="w3-asg-wrap-'+d.id+'"><button class="btn btn-green btn-sm" onclick="w3LoadFreeCouriersAdmin(\''+d.id+'\')">عرض المتاحين وإسناد</button></span></div>' : '') + '</div>';
     });
     h += '</div>';
   }
@@ -18665,7 +18770,8 @@ adminDelivery = function(){
     h += '<div class="grid" style="gap:10px;margin-bottom:14px">';
     pendingC.forEach(function(c){
       h += '<div class="card row-card"><div class="grow"><b class="t">طلب انضمام لفريق التوصيل — '+esc(c.name||'')+'</b> <span class="pill pill-conf">بانتظار الاعتماد</span><br /><span class="small muted">'+esc(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — إقرار الموقع: '+(c.gpsAcknowledged?'مؤكَّد':'غير مؤكَّد')+'</span></div>'
-        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w3ApproveCourier(\''+c.id+'\')">اعتماد وتفعيل</button><button class="btn btn-danger btn-sm" onclick="w3RejectCourier(\''+c.id+'\')">رفض التسجيل</button></div></div>';
+        + (w4HasSrvPerm('couriers.approve') ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w3ApproveCourier(\''+c.id+'\')">اعتماد وتفعيل</button><button class="btn btn-danger btn-sm" onclick="w3RejectCourier(\''+c.id+'\')">رفض التسجيل</button></div>' : '')
+        + '</div>';
     });
     h += '</div>';
   }
@@ -18674,10 +18780,10 @@ adminDelivery = function(){
     var cDone = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && d.status==='delivered'; }).length;
     var cActive = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && ['accepted','picked_up','on_way'].indexOf(d.status)>-1; }).length;
     h += '<div class="card row-card"><div class="grow"><b class="t">مسؤول توصيل — '+esc(c.name||'')+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+'<br /><span class="small muted">'+esc(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — '+(((c.availability==='busy' || c.hasActiveDelivery) ? 'مشغول' : 'متاح'))+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — '+cDone+' مكتملة، '+cActive+' نشطة</span></div>'
-      + (S.isOwner ? '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+((c.availability==='busy' || c.available===false) ? 'جعله متاحًا' : 'جعله مشغولًا')+'</button>'
+      + ((S.isOwner || w4CanSeeServerCouriers()) ? '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+((c.availability==='busy' || c.available===false) ? 'جعله متاحًا' : 'جعله مشغولًا')+'</button>'
       + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
       + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
-      + '<button class="btn btn-soft btn-sm" onclick="w8EditCourierCompany(\''+c.id+'\')">تعديل الانتماء</button>' + ((typeof w6AskDeleteCourier==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '') + '</div>' : '')
+      + '<button class="btn btn-soft btn-sm" onclick="w8EditCourierCompany(\''+c.id+'\')">تعديل الانتماء</button>' + ((S.isOwner && typeof w6AskDeleteCourier==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '') + '</div>' : '')
       + '</div>';
   });
   h += '</div>';
@@ -18690,16 +18796,24 @@ adminDelivery = function(){
   h += '</div>';
   h += '<div class="sec-head"><h2>مناطق التغطية ورسوم التوصيل (من المنصة)</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   (W3.fees||[]).forEach(function(f){
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(f.placeName)+'</b><br /><span class="small muted">رسوم التوصيل الحالية: '+egp(Number(f.fee))+'</span></div>'
-      + '<div class="row-actions"><label class="small muted">الرسوم (ج.م) <input id="w3-fee-'+f.id+'" type="number" min="0" step="5" value="'+Number(f.fee)+'" style="width:84px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
-      + '<button class="btn btn-green btn-sm" onclick="w3SaveFee(\''+f.id+'\')">حفظ الرسوم</button><button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\''+f.id+'\')">حذف المنطقة</button></div></div>';
+    var fEta = (f.etaMin != null && !isNaN(Number(f.etaMin))) ? Number(f.etaMin) : zoneEtaMin(bizZoneId({area: f.placeName}) || 'z-city');
+    var canFee = w4HasSrvPerm('admin.delivery_fees');
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(f.placeName)+'</b><br /><span class="small muted">رسوم التوصيل الحالية: '+egp(Number(f.fee))+(canFee ? '' : ' — الوقت المتوقع: ~'+fEta+' دقيقة')+'</span></div>'
+      + (canFee
+        ? '<div class="row-actions"><label class="small muted">الرسوم (ج.م) <input id="w3-fee-'+f.id+'" type="number" min="0" step="5" value="'+Number(f.fee)+'" style="width:84px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
+        + '<label class="small muted">الوقت المتوقع (دقيقة) <input id="w3-fee-eta-'+f.id+'" type="number" min="5" step="5" value="'+fEta+'" style="width:70px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
+        + '<button class="btn btn-green btn-sm" onclick="w3SaveFee(\''+f.id+'\')">حفظ الرسوم</button><button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\''+f.id+'\')">حذف المنطقة</button></div>'
+        : '')
+      + '</div>';
   });
   h += '</div>'
-    + '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 10px">إضافة منطقة تغطية جديدة</h3><div class="form-grid">'
-    + '<div class="field"><label for="w3-zone-name">اسم المنطقة</label><input id="w3-zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div>'
-    + '<div class="field"><label for="w3-zone-fee">رسوم التوصيل (ج.م)</label><input id="w3-zone-fee" type="number" min="0" step="5" value="30" /></div>'
-    + '<div class="field"><label for="w3-zone-type">نوع المكان</label><select id="w3-zone-type"><option value="village">قرية</option><option value="hamlet">عزبة / تجمع</option><option value="center">مدينة</option></select></div>'
-    + '</div><div class="form-actions"><button class="btn btn-green" onclick="w3AddFee()">إضافة المنطقة</button></div></section>';
+    + (w4HasSrvPerm('admin.delivery_fees')
+      ? '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 10px">إضافة منطقة تغطية جديدة</h3><div class="form-grid">'
+      + '<div class="field"><label for="w3-zone-name">اسم المنطقة</label><input id="w3-zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div>'
+      + '<div class="field"><label for="w3-zone-fee">رسوم التوصيل (ج.م)</label><input id="w3-zone-fee" type="number" min="0" step="5" value="30" /></div>'
+      + '<div class="field"><label for="w3-zone-type">نوع المكان</label><select id="w3-zone-type"><option value="village">قرية</option><option value="hamlet">عزبة / تجمع</option><option value="center">مدينة</option></select></div>'
+      + '</div><div class="form-actions"><button class="btn btn-green" onclick="w3AddFee()">إضافة المنطقة</button></div></section>'
+      : '');
   h += '<div class="sec-head"><h2>كل مهام التوصيل</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
   (W4.ownerDeliveries||[]).forEach(function(d){
@@ -18728,15 +18842,17 @@ function w3AdminAssign(deliveryId){
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إسناد المهمة.', true); });
 }
 function w3RefreshCouriers(){
-  /* R18 (إصلاح 6): غير المالك لا تُجلب له قائمة مسؤولي التوصيل — لكن
-     يُعلَّم الجلب منتهيًا (lastCourierSync) حتى تنتهي ركلة «إن كان قديمًا»
-     بدل أن تعيد الجلب والرسم بلا نهاية عند كل رسم لتبويب التوصيل؛
-     والفشل يُعلَّم منتهيًا بالطريقة نفسها فلا يعيد المحاولة بلا توقف. */
-  if(!w4IsOwner()){ W3.lastCourierSync = Date.now(); return Promise.resolve([]); }
+  /* R18 (إصلاح 6): من لا يملك couriers.manage لا تُجلب له قائمة
+     مسؤولي التوصيل — لكن يُعلَّم الجلب منتهيًا (lastCourierSync) حتى
+     تنتهي ركلة «إن كان قديمًا» بدل أن تعيد الجلب والرسم بلا نهاية عند
+     كل رسم لتبويب التوصيل؛ والفشل يُعلَّم منتهيًا بالطريقة نفسها فلا
+     يعيد المحاولة بلا توقف. R35 (D-57): staff with couriers.manage
+     fetches the roster like the owner. */
+  if(!w4IsOwner() && !w4CanSeeServerCouriers()){ W3.lastCourierSync = Date.now(); return Promise.resolve([]); }
   return apiGet('/couriers').then(function(l){ W3.srvCouriers=Array.isArray(l)?l:[]; W3.lastCourierSync=Date.now(); }).catch(function(){ W3.lastCourierSync = Date.now(); });
 }
 function w3RefreshCouriersIfStale(){
-  if(typeof w4IsOwner === 'function' && !w4IsOwner()) return;
+  if(typeof w4IsOwner === 'function' && !w4IsOwner() && !w4CanSeeServerCouriers()) return;
   if(Date.now()-W3.lastCourierSync > 8000 && !W3._courierFetching){
     W3._courierFetching = true;
     w3RefreshCouriers().then(function(){ W3._courierFetching=false; try{ render(); }catch(e){} }).catch(function(){ W3._courierFetching=false; });
@@ -18768,7 +18884,11 @@ function w3SaveFee(feeId){
   var elx = document.getElementById('w3-fee-'+feeId);
   var fee = elx ? parseFloat(elx.value) : NaN;
   if(isNaN(fee) || fee<0){ toast('أدخل رسمًا صحيحًا.', true); return; }
-  apiPatch('/admin/delivery-fees/'+feeId, {fee:fee}).then(function(){
+  var etaEl = document.getElementById('w3-fee-eta-'+feeId);
+  var eta = etaEl ? parseInt(etaEl.value, 10) : NaN;
+  var body = {fee:fee};
+  if(!isNaN(eta) && eta>0) body.etaMin = eta;
+  apiPatch('/admin/delivery-fees/'+feeId, body).then(function(){
     toast('تم حفظ رسوم التوصيل — تسري فورًا على الطلبات الجديدة.');
     w3LoadFees().then(function(){ render(); });
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ الرسوم.', true); });
@@ -18852,6 +18972,25 @@ window.W4 = W4;
 
 function w4IsAuthed(){ try{ return !!getToken(); }catch(e){ return false; } }
 function w4IsOwner(){ try{ return !!(S && S.isOwner); }catch(e){ return false; } }
+/* R35 (D-57): raw server-permission check — S.serverPerms carries the
+   backend's literal permission strings ('deliveries.view',
+   'couriers.manage', …). NOTE: do NOT route these through serverCan():
+   its SRV_DOM maps 'couriers' → 'deliveries', so serverCan('couriers',
+   'manage') would look for 'deliveries.manage' and miss a staff
+   member who genuinely holds 'couriers.manage'. */
+function w4HasSrvPerm(p){
+  try{
+    if(typeof w4IsOwner === 'function' && w4IsOwner()) return true;
+    var perms = (S && S.serverPerms) || [];
+    return perms.indexOf('*') > -1 || perms.indexOf(p) > -1;
+  }catch(e){ return false; }
+}
+/* R35 (D-57): staff employees holding deliveries.view see the same
+   server-backed delivery tab as the owner (the backend admits them to
+   GET /deliveries with their effective permissions, scoped by
+   scopeVendorId); base-role vendors keep their vendor/pool views. */
+function w4CanSeeServerDelivery(){ return w4HasSrvPerm('deliveries.view'); }
+function w4CanSeeServerCouriers(){ return w4HasSrvPerm('couriers.manage'); }
 function w4Err(e){
   try{
     /* R22 (W7): a 401/403 on a save means the session no longer matches
@@ -22656,26 +22795,37 @@ function mineUnifiedHTML(){
       if(typeof S === 'undefined' || !S || !Array.isArray(S.zones) || !S.zones.length) return false;
       var rows = list.filter(function(r){ return r && r.isActive !== false && r.fee !== undefined && r.fee !== null && !isNaN(parseFloat(r.fee)); });
       if(!rows.length) return false;
-      var sorted = rows.slice().sort(function(a, b){ return parseFloat(a.fee) - parseFloat(b.fee); });
       var applied = {};
       S.zones.forEach(function(z, idx){
-        var fee = null, i;
+        var fee = null, matchedRow = null, i;
         /* 1) تطابق الاسم حرفيًا مع اسم المنطقة المحلي (بذرة الخادم
            نسخت أسماء CITY_CONFIG نفسها) — هذا ما يميّز بين صفّي
            «المدينة» (15) عند تغيير أحدهما فقط. */
         for(i = 0; i < rows.length; i++){
-          if(rows[i].placeName && rows[i].placeName === z.name){ fee = parseFloat(rows[i].fee); break; }
+          if(rows[i].placeName && rows[i].placeName === z.name){ fee = parseFloat(rows[i].fee); matchedRow = rows[i]; break; }
         }
-        /* 2) مطابقة الكلمات المفتاحية (مركز/قريبة/بعيدة/عزبة) */
+        /* 2) R35 (F-D6): رابط المنطقة الصريح — صف الشريحة يحمل zoneId
+           (z-city / z-near / …)؛ لا يعتمد على اسم العرض. */
         if(fee === null){
           for(i = 0; i < rows.length; i++){
-            if(W5_ZONE_KEYWORDS[z.id] && W5_ZONE_KEYWORDS[z.id](rows[i])){ fee = parseFloat(rows[i].fee); break; }
+            if(rows[i].zoneId && rows[i].zoneId === z.id){ fee = parseFloat(rows[i].fee); matchedRow = rows[i]; break; }
           }
         }
-        /* 3) احتياطي: ترتيب الرسوم تصاعديًا */
-        if(fee === null && sorted[idx]) fee = parseFloat(sorted[idx].fee);
+        /* 3) مطابقة الكلمات المفتاحية (مركز/قريبة/بعيدة/عزبة) — للصفوف
+           القديمة بلا zoneId فقط. */
+        if(fee === null){
+          for(i = 0; i < rows.length; i++){
+            if(W5_ZONE_KEYWORDS[z.id] && W5_ZONE_KEYWORDS[z.id](rows[i])){ fee = parseFloat(rows[i].fee); matchedRow = rows[i]; break; }
+          }
+        }
+        /* R35 (F-D5): لا احتياطي موضعي — ترتيب الرسوم تصاعديًا كان
+           يُسند رسوم قرية لقرية أخرى عند إضافة/حذف صف. بلا تطابق
+           يبقى رسم المنطقة المحلي كما هو. */
         if(fee === null || isNaN(fee)) return;
         z.fee = fee;
+        /* R35 (F-D7): الوقت المتوقع للمنطقة يأتي من صف الشريحة
+           المطابق (etaMin) متى وُجد، فيبقى zoneEtaMin حيًّا. */
+        if(matchedRow && matchedRow.etaMin != null && !isNaN(Number(matchedRow.etaMin))) z.etaMin = Number(matchedRow.etaMin);
         applied[z.id] = fee;
       });
       /* R14/F7: احتفظ بالقائمة الكاملة لكل قرية/مكان — لا تُختزل في 4 مناطق.
@@ -27177,7 +27327,7 @@ if(__w11orig_refreshCouriers){
   w3RefreshCouriers = function(){
     var p = __w11orig_refreshCouriers();
     return Promise.resolve(p).then(function(){
-      if(!(typeof w4IsOwner === 'function' && w4IsOwner())) return Promise.resolve(p);
+      if(!(typeof w4CanSeeServerCouriers === 'function' ? w4CanSeeServerCouriers() : (typeof w4IsOwner === 'function' && w4IsOwner()))) return Promise.resolve(p);
       return apiGet('/couriers?status=pending_approval').then(function(l){
         var arr = Array.isArray(l) ? l : ((l && (l.couriers || l.items || l.data)) || []);
         var byId = {};

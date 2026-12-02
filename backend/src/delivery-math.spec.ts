@@ -4,7 +4,7 @@
 // when coordinates are missing.
 import {
   NEAR_MERCHANT_KM, haversineKm, merchantsAreNear, allMerchantsNear,
-  maxPairwiseKm, normalizeArea, areaZoneId,
+  maxPairwiseKm, normalizeArea, areaZoneId, namesakeZoneId,
 } from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
@@ -107,6 +107,29 @@ describe('delivery-math (round 16, R-12 zone alignment)', () => {
     expect(areaZoneId('عزبة النور')).toBe('z-hamlet');
     expect(areaZoneId('مول ديرب — الدور الثاني')).toBeNull();
     expect(areaZoneId(null)).toBeNull();
+  });
+
+  it('areaZoneId (R35 fees D4): the specific place beats the city qualifier suffix', () => {
+    // A far-village address written as a full address («بهنيا، ديرب نجم»)
+    // must zone as the village, not as the city qualifier after the comma.
+    expect(areaZoneId('بهنيا، ديرب نجم')).toBe('z-far');
+    expect(areaZoneId('بهنيا - ديرب نجم')).toBe('z-far');
+    expect(areaZoneId('المناحريت، ديرب نجم')).toBe('z-far');
+    expect(areaZoneId('صفط زريق، ديرب نجم')).toBe('z-near');
+    expect(areaZoneId('عزبة النور، ديرب نجم')).toBe('z-hamlet');
+  });
+
+  it('namesakeZoneId (R35 fees D4/F-D6): only a place that IS the zone namesake takes the tier', () => {
+    expect(namesakeZoneId('بهنيا')).toBe('z-far');
+    expect(namesakeZoneId('بهنيا، ديرب نجم')).toBe('z-far');
+    expect(namesakeZoneId('صفط زريق')).toBe('z-near');
+    expect(namesakeZoneId('ديرب نجم')).toBe('z-city');
+    expect(namesakeZoneId('وسط البلد')).toBe('z-city');
+    // A compound name is a specific place, not the tier itself.
+    expect(namesakeZoneId('عزبة النور')).toBeNull();
+    expect(namesakeZoneId('كفر بهنيا')).toBeNull();
+    expect(namesakeZoneId('القرى البعيدة')).toBeNull();
+    expect(namesakeZoneId(null)).toBeNull();
   });
 
   it('R-12 repro pair is NEAR: «وسط البلد» + «وسط البلد — شارع النصر»', () => {
