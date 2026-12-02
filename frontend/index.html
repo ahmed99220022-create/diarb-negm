@@ -1136,7 +1136,7 @@ function listingDemoBadge(l){
 }
 /* بناء حالة التطبيق كاملة من ردود الخادم: الأقسام بمعرّفات الواجهة المحلية + uuid الخادم،
    والأعمال والمنتجات بمعرّفات uuid، والموارد موزعة على قوائم الحجز المحلية. */
-function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds){
+function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds, srvBanners){
   var st = shellState();
   var seedById = {}; CATS_SEED.forEach(function(c){ seedById[c.id] = c; });
   var slugMap = {}, uuidMap = {}, byUuid = {};
@@ -1149,6 +1149,12 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
     st.tiers[local] = seed.tier || 0;
   });
   st.slugToLocal = slugMap; st.catUuid = uuidMap; st.catByUuid = byUuid;
+  /* R35 (F-LocalOnly, D-71): banners come from the server — the seed
+     banners in the shell state are demo content and must not show on
+     the home page. An empty server list means no banners, not the seed. */
+  st.banners = (srvBanners || []).map(function(b){
+    return {id: b.id, uuid: b.id, title: b.title, text: b.text, color: b.color || '#11603f', active: b.active !== false};
+  });
   st.businesses = (srvVendors || []).map(function(v){
     var biz = {
       id: v.id, uuid: v.id, ownerId: v.ownerId || '', createdAt: v.createdAt || '',
@@ -1349,9 +1355,9 @@ function bootFromApi(){
   splashBootUI('loading');
   __bootAttempts++;
   return apiGet('/health').then(function(){
-    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; })]);
+    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })]);
   }).then(function(res){
-    buildServerState(res[0], res[1], res[2], res[3], res[4]);
+    buildServerState(res[0], res[1], res[2], res[3], res[4], res[6]);
     try{ var __ps = res[5]; if(__ps && typeof __ps.newsVisible === 'boolean'){ if(!S.settings) S.settings = {}; S.settings.newsVisible = !!__ps.newsVisible; } }catch(e){}
     window.__bootDone = true;
     var restore = getToken() ? apiGet('/auth/me').then(function(me){
@@ -4721,12 +4727,36 @@ function moveCat(i, d){
   var j = i+d; if(j<0 || j>=S.cats.length) return;
   var tmp = S.cats[i]; S.cats[i] = S.cats[j]; S.cats[j] = tmp;
   addLog('أعاد المالك ترتيب الأقسام: «'+tmp.name+'» أصبح في الموضع '+(j+1)+'.');
+  /* R35 (F-LocalOnly, D-71): the order lives on the server (sortOrder).
+     Re-index every server-backed category in the new order, then reload
+     the list from the server — the old local-only swap evaporated. */
+  if(typeof getToken === 'function' && getToken()){
+    var jobs = [];
+    S.cats.forEach(function(c, idx){ if(c.uuid) jobs.push(apiPatch('/categories/' + c.uuid, {sortOrder: (idx+1)*10})); });
+    Promise.all(jobs).then(function(){ return w35RefreshCats(); }).then(function(){
+      toast('تم تغيير ترتيب القسم — حدّث واجهة المستخدم لترى الترتيب الجديد.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حفظ الترتيب الجديد على المنصة — أُعيد تحميل الترتيب المحفوظ.'), true); w35RefreshCats().catch(function(){}); });
+    saveState(); render();
+    return;
+  }
   saveState(); render();
   toast('تم تغيير ترتيب القسم — حدّث واجهة المستخدم لترى الترتيب الجديد.');
 }
 function toggleCat(id, on){
   if(guardPerm('cats','w','تفعيل/تعطيل الأقسام')){ render(); return; }
-  var c = catOf(id); c.enabled = on;
+  var c = catOf(id); if(!c){ toast('تعذّر العثور على هذا القسم.', true); return; }
+  /* R35 (F-LocalOnly, D-71): enabled lives on the server (isActive).
+     No optimistic flip — the switch moves only after the server confirms. */
+  if(c.uuid && typeof getToken === 'function' && getToken()){
+    apiPatch('/categories/' + c.uuid, {isActive: !!on}).then(function(){
+      c.enabled = !!on;
+      addLog((on?'فعّل':'عطّل')+' المالك قسم «'+c.name+'».');
+      saveState(); render();
+      toast(on? 'تم تفعيل قسم «'+c.name+'» — يظهر الآن للمستخدمين.' : 'تم تعطيل قسم «'+c.name+'» — اختفى من الصفحة الرئيسية للمستخدم.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر تغيير حالة القسم — حاول مرة أخرى.'), true); render(); });
+    return;
+  }
+  c.enabled = on;
   addLog((on?'فعّل':'عطّل')+' المالك قسم «'+c.name+'».');
   saveState(); render();
   toast(on? 'تم تفعيل قسم «'+c.name+'» — يظهر الآن للمستخدمين.' : 'تم تعطيل قسم «'+c.name+'» — اختفى من الصفحة الرئيسية للمستخدم.');
@@ -6069,6 +6099,14 @@ function settledBiz(biz){
 function vendorDue(biz){ return payGrossBiz(biz) - refundsBiz(biz) - settledBiz(biz); }
 var STL = {biz:null};
 function adminFinance(){
+  /* R35 (F-LocalOnly, D-71): settlements are server rows — fetch the
+     list once per session when the finance tab opens (the local list
+     starts empty in API mode). A failed fetch keeps the local list. */
+  if(!window.__w35SettlementsSynced && typeof getToken === 'function' && getToken()){
+    window.__w35SettlementsSynced = true;
+    w35RefreshSettlements().catch(function(){ try{ window.__w35SettlementsSynced = false; }catch(e){} });
+  }
+
   var custGross = S.payments.filter(function(p){ return p.refType!=='sub' && (p.status==='success' || p.status==='refunded'); }).reduce(function(a,p){ return a+p.amount; },0);
   var custRefunded = (W4.refundsSrv||[]).filter(function(r){ return r.status==='approved' || r.status==='cash_pending_admin'; }).reduce(function(a,r){ return a+Number(r.remainingBalance!=null?r.remainingBalance:r.amount||0); },0);
   var totalDue = S.businesses.reduce(function(a,b){ return a + Math.max(0, vendorDue(b.id)); },0);
@@ -6179,6 +6217,29 @@ function w8OwnerRejectReceipt(kind, serverId){
     if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر رفض الإيصال — حاول مجددًا.', true); });
 }
+/* R35 (F-LocalOnly, D-71): settlements live on the server now
+   (GET/POST /settlements + POST /settlements/:id/mark-paid). The amounts
+   are the snapshot the owner settles on; the server validates the vendor
+   and the no-duplicate rule. */
+function w35SettlementName(userId){
+  try{
+    if(userId && typeof W4 !== 'undefined' && W4 && W4.users && W4.users[userId] && W4.users[userId].fullName) return W4.users[userId].fullName;
+    if(userId && S.account && userId === S.account.customerId) return S.account.name || 'مالك المنصة';
+  }catch(e){}
+  return 'مالك المنصة';
+}
+function w35SettlementFromServer(s){
+  var fmt = (typeof w3FmtCairo === 'function') ? w3FmtCairo : function(x){ return x || ''; };
+  return {id: s.id, no: 'STL-' + String(s.id).slice(0,8).toUpperCase(), biz: s.vendorId, period: s.period, sales: Number(s.sales)||0, refundsAmt: Number(s.refundsAmt)||0, net: Number(s.net)||0, status: s.status, by: w35SettlementName(s.createdBy), created: fmt(s.createdAt), paidDate: s.paidDate ? fmt(s.paidDate) : '', paidBy: s.paidBy ? w35SettlementName(s.paidBy) : ''};
+}
+function w35RefreshSettlements(){
+  return apiGet('/settlements').then(function(rows){
+    S.settlements = (rows || []).map(w35SettlementFromServer);
+    try{ window.__w35SettlementsSynced = true; }catch(e){}
+    saveState(); render();
+    return S.settlements;
+  });
+}
 function createSettlement(){
   if(guardPerm('payments','w','إنشاء التسويات المالية')) return;
   var bizId = document.getElementById('stl-biz').value;
@@ -6188,6 +6249,16 @@ function createSettlement(){
   /* QA-fix M17: no duplicate settlement for the same vendor + period while one is open/paid */
   var dupS = null; S.settlements.forEach(function(x){ if(x.biz===bizId && x.period===period && (x.status==='review' || x.status==='paid')) dupS=x; });
   if(dupS){ toast('توجد تسوية '+(dupS.status==='paid'?'مدفوعة':'قيد المراجعة')+' بالفعل لهذا صاحب النشاط عن فترة «'+period+'» ('+dupS.no+') — لا يمكن إنشاء تسوية مكررة.', true); return; }
+  if(typeof getToken === 'function' && getToken()){
+    apiPost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
+      return w35RefreshSettlements().then(function(){ return s; });
+    }).then(function(s){
+      var disp = s ? w35SettlementFromServer(s) : null;
+      addLog('أنشأ المالك تسوية '+(disp?disp.no:'')+' لـ«'+bizOf(bizId).name+'» بصافي '+egp(net)+' — الحالة: قيد المراجعة.');
+      toast('أُنشئت التسوية '+(disp?disp.no:'')+' بصافي '+egp(net)+' — سجّلها «مدفوعة» من القائمة بعد صرفها.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر إنشاء التسوية — حاول مرة أخرى.'), true); });
+    return;
+  }
   S.seq.stl++;
   var s = {id:'stl'+Date.now(), no:'STL-'+S.seq.stl, biz:bizId, period:period, sales:payGrossBiz(bizId), refundsAmt:refundsBiz(bizId), net:net, status:'review', by:'أحمد — المالك', created: nowStr(), paidDate:'', paidBy:''};
   S.settlements.unshift(s);
@@ -6201,12 +6272,23 @@ function markSettlementPaid(id){
   if(!s){ toast('تعذّر العثور على هذه التسوية.', true); return; }
   if(s.status==='paid'){ toast('التسوية '+s.no+' مسجَّلة كمدفوعة بالفعل بتاريخ '+s.paidDate+' — لا يمكن تسجيلها مجددًا.', true); return; }
   if(s.status!=='review'){ toast('لا يمكن تسجيل هذه التسوية كمدفوعة من حالتها الحالية.', true); return; }
+  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
+    apiPost('/settlements/' + id + '/mark-paid', {}).then(function(){
+      return w35RefreshSettlements();
+    }).then(function(){
+      notify('vendor', 'سُجّلت التسوية '+s.no+' بمبلغ '+egp(s.net)+' عن فترة «'+s.period+'» كمدفوعة.', s.biz);
+      addLog('سجّل المالك التسوية '+s.no+' لـ«'+bizOf(s.biz).name+'» كمدفوعة — '+egp(s.net)+'.');
+      toast('سُجّلت التسوية '+s.no+' كمدفوعة — خُصمت من مستحقات صاحب النشاط وأُشعر بها.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر تسجيل التسوية كمدفوعة — حاول مرة أخرى.'), true); });
+    return;
+  }
   s.status = 'paid'; s.paidDate = nowStr(); s.paidBy = 'أحمد — المالك';
   notify('vendor', 'سُجّلت التسوية '+s.no+' بمبلغ '+egp(s.net)+' عن فترة «'+s.period+'» كمدفوعة بتاريخ '+s.paidDate+'.', s.biz);
   addLog('سجّل المالك التسوية '+s.no+' لـ«'+bizOf(s.biz).name+'» كمدفوعة — '+egp(s.net)+'.');
   saveState(); render();
   toast('سُجّلت التسوية '+s.no+' كمدفوعة — خُصمت من مستحقات صاحب النشاط وأُشعر بها.');
 }
+
 
 /* ================= Phase 4: delivery admin (assignment, zones, couriers) ================= */
 function courierName(id){ for(var i=0;i<S.couriers.length;i++) if(S.couriers[i].id===id) return S.couriers[i].name; return '—'; }
@@ -6754,14 +6836,36 @@ function saveAdminPrice(pid){
   var oldRaw = document.getElementById('ao-'+pid).value;
   var oldPrice = oldRaw===''? null : parseFloat(oldRaw);
   if(!(price>0)){ toast('أدخل سعرًا صحيحًا أكبر من صفر.', true); return; }
+  var nextOld = (oldPrice && oldPrice>price) ? oldPrice : null;
+  /* R35 (F-LocalOnly, D-71): a server product (uuid id) is priced on
+     the server — same pattern as the product toggle (no optimistic
+     write; the local price moves only after the server confirms).
+     A legacy local-only product id keeps the old local path. */
+  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pid) && typeof getToken === 'function' && getToken()){
+    apiPatch('/products/' + pid, {price: price, oldPrice: nextOld}).then(function(){
+      p.price = price;
+      p.oldPrice = nextOld;
+      addLog('عدّل المالك سعر «'+p.name+'» ('+(bizOf(p.biz)?bizOf(p.biz).name:'')+') إلى '+egp(price)+(p.oldPrice?' مع عرض قبل الخصم '+egp(p.oldPrice):' بدون عرض')+'.');
+      saveState(); render();
+      toast('تم حفظ سعر «'+p.name+'» — انعكس فورًا في واجهة المستخدم.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حفظ السعر — حاول مرة أخرى.'), true); });
+    return;
+  }
   p.price = price;
-  p.oldPrice = (oldPrice && oldPrice>price) ? oldPrice : null;
+  p.oldPrice = nextOld;
   addLog('عدّل المالك سعر «'+p.name+'» ('+(bizOf(p.biz)?bizOf(p.biz).name:'')+') إلى '+egp(price)+(p.oldPrice?' مع عرض قبل الخصم '+egp(p.oldPrice):' بدون عرض')+'.');
   saveState(); render();
   toast('تم حفظ سعر «'+p.name+'» — انعكس فورًا في واجهة المستخدم.');
 }
 /* ---- Banners ---- */
 function adminBanners(){
+  /* R35 (F-LocalOnly, D-71): the boot read is the public active-only
+     list; the admin tab needs the full list (including hidden banners)
+     — fetch it once per session and re-render. */
+  if(typeof w4IsOwner === 'function' && w4IsOwner() && !window.__w35BannersSynced && typeof getToken === 'function' && getToken()){
+    window.__w35BannersSynced = true;
+    w35RefreshBanners(true).catch(function(){ try{ window.__w35BannersSynced = false; }catch(e){} });
+  }
   var h = '<p class="muted" style="margin-top:0">البنرات تظهر في الصفحة الرئيسية لواجهة المستخدم مباشرة تحت شريط البحث. أضف بنرًا أو عدّله أو عطّله أو احذفه — دون أي تدخل برمجي.</p>'
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إضافة بنر جديد</h3><div class="form-grid">'
     + '<div class="field"><label for="bn-title">عنوان البنر *</label><input id="bn-title" placeholder="مثال: خصومات نهاية الأسبوع" /></div>'
@@ -6781,12 +6885,38 @@ function adminBanners(){
   });
   return h + '</div>';
 }
+/* R35 (F-LocalOnly, D-71): banners live on the server now
+   (GET /banners public active-only for the home page,
+   GET /banners/admin + POST/PATCH/DELETE for the owner). Every mutation
+   below writes to the server first and re-reads the list; the local
+   list is only the server's mirror. */
+function w35BannerFromServer(b){
+  return {id: b.id, uuid: b.id, title: b.title, text: b.text, color: b.color || '#11603f', active: b.active !== false};
+}
+function w35RefreshBanners(admin){
+  var url = (admin && typeof getToken === 'function' && getToken()) ? '/banners/admin' : '/banners';
+  return apiGet(url).then(function(rows){
+    S.banners = (rows || []).map(w35BannerFromServer);
+    try{ window.__w35BannersSynced = true; }catch(e){}
+    saveState(); render();
+    return S.banners;
+  });
+}
 function addBanner(){
   if(guardPerm('cats','w','إضافة بنرات الصفحة الرئيسية')) return;
   var title = document.getElementById('bn-title').value.trim();
   var text = document.getElementById('bn-text').value.trim();
   var color = document.getElementById('bn-color').value;
   if(!title || !text){ toast('أدخل عنوان البنر ونصه.', true); return; }
+  if(typeof getToken === 'function' && getToken()){
+    apiPost('/banners', {title: title, text: text, color: color}).then(function(){
+      return w35RefreshBanners(true);
+    }).then(function(){
+      addLog('أضاف المالك بنرًا جديدًا للصفحة الرئيسية: «'+title+'».');
+      toast('أُضيف البنر «'+title+'» — يظهر الآن في الصفحة الرئيسية للمستخدم.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر إضافة البنر — حاول مرة أخرى.'), true); });
+    return;
+  }
   S.banners.unshift({id:'bn'+Date.now(), title:title, text:text, color:color, active:true});
   addLog('أضاف المالك بنرًا جديدًا للصفحة الرئيسية: «'+title+'».');
   saveState(); render();
@@ -6796,8 +6926,19 @@ function saveBanner(id){
   if(guardPerm('cats','w','تعديل بنرات الصفحة الرئيسية')) return;
   var bn = null; S.banners.forEach(function(x){ if(x.id===id) bn=x; });
   if(!bn) return;
-  bn.title = document.getElementById('bnt-'+id).value.trim() || bn.title;
-  bn.text = document.getElementById('bnx-'+id).value.trim() || bn.text;
+  var title = document.getElementById('bnt-'+id).value.trim() || bn.title;
+  var text = document.getElementById('bnx-'+id).value.trim() || bn.text;
+  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
+    apiPatch('/banners/' + id, {title: title, text: text}).then(function(){
+      return w35RefreshBanners(true);
+    }).then(function(){
+      addLog('عدّل المالك البنر «'+title+'».');
+      toast('تم حفظ تعديل البنر — انعكس في الصفحة الرئيسية.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حفظ تعديل البنر — حاول مرة أخرى.'), true); });
+    return;
+  }
+  bn.title = title;
+  bn.text = text;
   addLog('عدّل المالك البنر «'+bn.title+'».');
   saveState(); render();
   toast('تم حفظ تعديل البنر — انعكس في الصفحة الرئيسية.');
@@ -6806,7 +6947,17 @@ function toggleBanner(id){
   if(guardPerm('cats','w','إظهار/إخفاء بنرات الصفحة الرئيسية')) return;
   var bn = null; S.banners.forEach(function(x){ if(x.id===id) bn=x; });
   if(!bn) return;
-  bn.active = !bn.active;
+  var next = !bn.active;
+  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
+    apiPatch('/banners/' + id, {active: next}).then(function(){
+      return w35RefreshBanners(true);
+    }).then(function(){
+      addLog((next?'أظهر':'أخفى')+' المالك البنر «'+bn.title+'».');
+      toast(next ? 'يظهر البنر الآن للمستخدمين.' : 'أُخفي البنر عن المستخدمين.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر تغيير حالة البنر — حاول مرة أخرى.'), true); });
+    return;
+  }
+  bn.active = next;
   addLog((bn.active?'أظهر':'أخفى')+' المالك البنر «'+bn.title+'».');
   saveState(); render();
   toast(bn.active ? 'يظهر البنر الآن للمستخدمين.' : 'أُخفي البنر عن المستخدمين.');
@@ -6814,11 +6965,21 @@ function toggleBanner(id){
 function deleteBanner(id){
   if(guardPerm('cats','d','حذف بنرات الصفحة الرئيسية')) return;
   var bn = null; S.banners.forEach(function(x){ if(x.id===id) bn=x; });
+  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
+    apiDelete('/banners/' + id).then(function(){
+      return w35RefreshBanners(true);
+    }).then(function(){
+      addLog('حذف المالك البنر «'+(bn?bn.title:id)+'».');
+      toast('حُذف البنر نهائيًا.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حذف البنر — حاول مرة أخرى.'), true); });
+    return;
+  }
   S.banners = S.banners.filter(function(x){ return x.id!==id; });
   addLog('حذف المالك البنر «'+(bn?bn.title:id)+'».');
   saveState(); render();
   toast('حُذف البنر نهائيًا.');
 }
+
 /* ---- Roles, employees, customers ---- */
 var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات']];
 var PERM_KEYS = [['r','قراءة'],['w','كتابة/تعديل'],['a','اعتماد'],['d','حذف']];
@@ -11658,6 +11819,37 @@ function exportStatsCSV(){
   }).catch(function(){ toast('تعذّر تصدير التقرير من المنصة — حاول مرة أخرى.', true); });
 }
 /* ---- categories (C16) ---- */
+/* R35 (F-LocalOnly, D-71): re-read the category list from the server
+   into S.cats — same mapping as buildServerState (local id from the
+   slug, server uuid kept, enabled from isActive). Local tier values
+   are preserved: the server has no tier field. */
+function w35RefreshCats(){
+  return apiGet('/categories').then(function(rows){
+    var seedById = {}; (typeof CATS_SEED !== 'undefined' ? CATS_SEED : []).forEach(function(c){ seedById[c.id] = c; });
+    var cats = (rows || []).slice().sort(function(a,b){ return (a.sortOrder||0) - (b.sortOrder||0); });
+    var slugMap = {}, uuidMap = {}, byUuid = {};
+    S.cats = cats.map(function(c){
+      var local = slugToLocal(c.slug);
+      slugMap[c.slug] = local; uuidMap[local] = c.id; byUuid[c.id] = local;
+      var seed = seedById[local] || {};
+      return {id: local, uuid: c.id, slug: c.slug, name: c.nameAr || seed.name || c.slug, icon: c.icon || seed.icon || 'box', color: seed.color || '#11603f', enabled: c.isActive !== false};
+    });
+    S.slugToLocal = slugMap; S.catUuid = uuidMap; S.catByUuid = byUuid;
+    saveState(); render();
+    return S.cats;
+  });
+}
+/* R35 (F-LocalOnly, D-71): the server requires a slug; Arabic names
+   have no canonical latin slug and the slug is never user-visible, so
+   a latin name is slugified when possible and anything else gets a
+   unique generated slug. */
+function w35CatSlug(name){
+  var base = String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if(!base) base = 'cat-' + Date.now().toString(36);
+  var slug = base, n = 2;
+  while(S.cats.some(function(c){ return c.slug === slug || c.id === slug; })){ slug = base + '-' + (n++); }
+  return slug;
+}
 function addCat(){
   if(guardPerm('cats','w','إضافة الأقسام')) return;
   var nameEl = el('cat-name'), iconEl = el('cat-icon'), tierEl = el('cat-tier');
@@ -11667,6 +11859,22 @@ function addCat(){
   if(S.cats.some(function(c){ return c.name===name; })){ toast('يوجد قسم بهذا الاسم بالفعل.', true); return; }
   var icon = iconEl ? iconEl.value : 'store';
   var tier = tierEl ? (parseFloat(tierEl.value)||0) : 0;
+  /* R35 (F-LocalOnly, D-71): the category is created on the server
+     first; the list is then re-read from the server. The old local-only
+     push evaporated on reload. */
+  if(typeof getToken === 'function' && getToken()){
+    var slug = w35CatSlug(name);
+    apiPost('/categories', {nameAr: name, slug: slug, icon: icon, sortOrder: (S.cats.length+1)*10}).then(function(){
+      return w35RefreshCats();
+    }).then(function(){
+      var created = catOf(slug);
+      if(created){ if(!S.tiers) S.tiers = {}; S.tiers[created.id] = tier; }
+      addLog('أضاف المالك قسمًا جديدًا: «'+name+'» — اشتراك '+(tier>0?egp(tier)+'/شهر':'بلا اشتراك')+'.');
+      saveState(); render();
+      toast('أُضيف القسم «'+name+'» — يظهر الآن في الصفحة الرئيسية ويمكن إضافة أنشطة إليه.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر إضافة القسم — حاول مرة أخرى.'), true); });
+    return;
+  }
   var id = 'cat'+Date.now();
   S.cats.push({id:id, name:name, icon:icon, color:'#11603f', enabled:true});
   if(!S.tiers) S.tiers = {};
@@ -11675,6 +11883,7 @@ function addCat(){
   saveState(); render();
   toast('أُضيف القسم «'+name+'» — يظهر الآن في الصفحة الرئيسية ويمكن إضافة أنشطة إليه.');
 }
+
 function deleteCat(id){
   if(guardPerm('cats','d','حذف الأقسام')) return;
   var c = catOf(id);
@@ -11685,12 +11894,26 @@ function deleteCat(id){
 }
 function doDeleteCat(id){
   var c = catOf(id); if(!c){ closeModal(); toast('تعذّر العثور على هذا القسم.', true); return; }
+  /* R35 (F-LocalOnly, D-71): the delete happens on the server (which
+     also refuses in-use categories with 409); the list is then re-read
+     from the server. The old local-only filter evaporated on reload. */
+  if(c.uuid && typeof getToken === 'function' && getToken()){
+    apiDelete('/categories/' + c.uuid).then(function(){
+      S.cats = S.cats.filter(function(x){ return x.id!==id; });
+      if(S.tiers) delete S.tiers[id];
+      addLog('حذف المالك القسم «'+c.name+'» (كان غير مستخدم).');
+      saveState(); closeModal(); render();
+      toast('حُذف القسم «'+c.name+'».');
+    }).catch(function(e){ closeModal(); toast(srvErrMsg(e, 'تعذّر حذف القسم — قد يكون مستخدمًا من نشاط.'), true); });
+    return;
+  }
   S.cats = S.cats.filter(function(x){ return x.id!==id; });
   if(S.tiers) delete S.tiers[id];
   addLog('حذف المالك القسم «'+c.name+'» (كان غير مستخدم).');
   saveState(); closeModal(); render();
   toast('حُذف القسم «'+c.name+'».');
 }
+
 /* ---- product active toggle (M09) ---- */
 function toggleProductActive(pid){
   var p = prodOf(pid);
@@ -12170,7 +12393,8 @@ function renderJoinTab(){
     + ((typeof accountActive==='function' && accountActive()) ? '<p style="margin:0 0 8px"><span class="pill pill-paid">حساب مسجّل ومفعّل بكود التفعيل</span></p>' : '')
     + '<p class="small muted" style="margin:0 0 12px">التسجيل في المنصة بسيط: الاسم والإيميل فقط، ثم تفعيل الحساب بكود التفعيل الذي يصلك على الإيميل — بلا أي اختيار دور. بعد التفعيل يمكنك الطلب والحجز، وأي إمكانية إضافية (النشر في قسم محدد أو التوصيل) تُمنح يدويًا من مالك المنصة بعد طلبك من هذه الصفحة، وتُسجَّل في سجل العمليات.</p>'
     + '<div class="form-grid"><div class="field"><label for="jr-name">الاسم</label><input id="jr-name" value="'+esc(cu.name||'')+'" /></div>'
-    + '<div class="field"><label for="jr-email">الإيميل</label><input id="jr-email" type="email" dir="ltr" value="'+esc(cu.email||'')+'" placeholder="name@mail.com" /></div></div>'
+    + '<div class="field"><label for="jr-email">الإيميل</label><input id="jr-email" type="email" dir="ltr" value="'+esc(cu.email||'')+'" placeholder="name@mail.com" readonly title="الإيميل مسجّل ولا يمكن تغييره من هنا" /></div></div>'
+    + '<p class="small muted" style="margin:6px 0 0">الإيميل هو معرّف دخولك ووجهة كود التفعيل — لا يمكن تغييره من هنا.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveRegProfile()">حفظ البيانات</button></div></section>';
   /* البيع على المنصة */
   h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">صاحب عمل / مستثمر — عايز تعرض نشاطك أو خدمتك وتبيع على المنصة؟</h3>';
@@ -12246,6 +12470,21 @@ function saveRegProfile(){
   var email = document.getElementById('jr-email').value.trim();
   if(!name){ toast('أدخل الاسم.', true); return; }
   if(email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ toast('أدخل إيميلًا صحيحًا أو اتركه فارغًا.', true); return; }
+  /* R35 (F-LocalOnly, D-71): the display name is saved on the server
+     (PATCH /auth/me) and re-applied to the session. The email is
+     read-only in the form: it is the login identity and the activation
+     code destination, so it cannot change without re-verification. */
+  if(typeof getToken === 'function' && getToken()){
+    apiPatch('/auth/me', {fullName: name}).then(function(me){
+      try{
+        if(me && typeof applyMe === 'function') applyMe(me);
+        else { S.account.name = name; if(me && typeof upsertSessionCustomer === 'function') upsertSessionCustomer(me); }
+      }catch(e){ S.account.name = name; }
+      saveState(); render();
+      toast('تم حفظ اسم حسابك.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حفظ البيانات — حاول مرة أخرى.'), true); });
+    return;
+  }
   cu.name = name; cu.email = email;
   saveState(); render();
   toast('تم حفظ بيانات حسابك (الاسم والإيميل).');
@@ -14185,6 +14424,13 @@ function empLogout(){
   EMP_TEMP_PASS = '';
   /* إنهاء الجلسة يمسح مرايا طلباتها وحجوزاتها وسجل الموظف من الذاكرة */
   S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
+  /* R35 (F-LocalOnly, D-49): same as doLogout — the employee logout
+     also clears the session's cart, coupon, wallet and addresses. */
+  S.cart = []; S.cartCoupon = null;
+  try{ localStorage.removeItem(DN_CART_KEY); }catch(e){}
+  S.wallet = {real:0, promo:0, points:0, txns:[]};
+  S.addresses = [];
+  try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}
   S.meEmployee = null; S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
   clearToken();
   S.serverPerms = null; S.meRole = null; S.isOwner = false;
@@ -14208,6 +14454,16 @@ function doLogout(){
   /* تسجيل الخروج يمسح كل شيء: لا إشعارات ولا قوائم متزامنة ولا سجلات تبقى
      ظاهرة بعد الخروج — العرض يعود لزائر عادي تمامًا */
   S.notifications = [];
+  /* R35 (F-LocalOnly, D-49): logout also clears the session's cart,
+     coupon, wallet and addresses — the next account on this device
+     must never see the previous account's cart, promo balance or
+     address book. The signed-cart key in localStorage is removed as
+     well; the server address book and wallet re-sync on the next login. */
+  S.cart = []; S.cartCoupon = null;
+  try{ localStorage.removeItem(DN_CART_KEY); }catch(e){}
+  S.wallet = {real:0, promo:0, points:0, txns:[]};
+  S.addresses = [];
+  try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}
   S.complaints = []; S.joinRequests = []; S.logs = [];
   S.adCampaigns = []; S.adCampaignsAdmin = []; S.reports = []; S.internalTasks = [];
   S.svcBookings = []; S.rxOrders = []; S.payments = []; S.refunds = []; S.tracking = [];

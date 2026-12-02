@@ -4,7 +4,7 @@
 // devOnly:true so flows can be tested; in production it must be delivered
 // by SMS only and the code must never be returned.
 import {
-  Module, Injectable, Controller, Post, Get, Body, BadRequestException,
+  Module, Injectable, Controller, Post, Patch, Get, Body, BadRequestException,
   UnauthorizedException, ForbiddenException, NotFoundException,
   UseGuards, ValidationPipe,
 } from '@nestjs/common';
@@ -76,6 +76,15 @@ export class LoginEmailDto {
 export class ChangePasswordDto {
   @IsString() currentPassword!: string;
   @IsString() @MinLength(6) newPassword!: string;
+}
+/** R35 (F-LocalOnly, D-71): the «بيانات حسابك» save (saveRegProfile)
+ *  edited the local customer mirror only. The display name now has a
+ *  server write-through. Email is deliberately NOT editable here: it
+ *  is the login identity and the activation-code destination — changing
+ *  it without re-verification could lock the account out of email codes.
+ *  The frontend shows the email read-only. */
+export class UpdateMeDto {
+  @IsString() @MinLength(2) fullName!: string;
 }
 /** Employee login (the app's «دخول الموظف» screen: name select + password).
  *  Resolved server-side via the employee record — no phone is exposed. */
@@ -292,6 +301,17 @@ export class AuthService {
     };
   }
 
+  /** R35 (F-LocalOnly, D-71): update the caller's own display name.
+   *  Email is not editable here (see UpdateMeDto). Returns the same
+   *  shape as me() so the frontend can re-apply the session. */
+  async updateMe(userId: string, dto: UpdateMeDto) {
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u) throw new UnauthorizedException('User not found');
+    u.fullName = dto.fullName.trim();
+    await this.users.save(u);
+    return this.me(userId);
+  }
+
   /** Employee login by employee-record id (the app's name-select screen). */
   async employeeLogin(dto: EmployeeLoginDto) {
     const e = await this.employees.findOne({ where: { id: dto.employeeId } });
@@ -437,6 +457,12 @@ export class AuthController {
   @Get('me')
   me(@CurrentUser() u: AuthedUser) {
     return this.svc.me(u.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('me')
+  updateMe(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateMeDto) {
+    return this.svc.updateMe(u.id, dto);
   }
 
   /** Effective permissions for the caller — the frontend uses this exact

@@ -36,6 +36,10 @@ export class CategoryDto {
   @IsString() slug!: string;
   @IsOptional() @IsString() icon?: string;
   @IsOptional() @IsNumber() sortOrder?: number;
+  // R35 (F-LocalOnly, D-71): the column exists on the entity (isActive,
+  // default true) but the DTO never exposed it, so the owner enable/
+  // disable toggle (toggleCat) had no server field to write to.
+  @IsOptional() @IsBoolean() isActive?: boolean;
 }
 export class VendorDto {
   @IsString() nameAr!: string;
@@ -365,6 +369,11 @@ export class CatalogService {
   async deleteCategory(id: string) {
     const c = await this.cats.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Category not found');
+    // R35 (F-LocalOnly, D-71): the frontend blocks deleting a category
+    // in use, but the server must not trust that — deleting a category
+    // vendors point at would orphan them. Same guard, server-side.
+    const used = await this.vendors.count({ where: { categoryId: id } });
+    if (used > 0) throw new ConflictException(`Category is used by ${used} vendor(s)`);
     await this.cats.remove(c); return { deleted: true };
   }
 
@@ -1225,7 +1234,15 @@ export class CatalogService {
     const p = await this.products.findOne({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
-    if (!v || v.ownerId !== ownerId) throw new ForbiddenException('Not your product');
+    // R35 (F-LocalOnly, D-71): the owner edits vendor prices from the
+    // admin «offers» tab (saveAdminPrice) — the old owner-only check
+    // 403'd every such edit. Same admin bypass updateVendorProfile
+    // already has: the platform owner may edit any vendor's product.
+    if (!v) throw new ForbiddenException('Not your product');
+    if (v.ownerId !== ownerId) {
+      const me = await this.users.findOne({ where: { id: ownerId } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your product');
+    }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
