@@ -24358,7 +24358,7 @@ function w7AskDeleteOrder(serverId){
   (S.orders || []).forEach(function(x){ if(x.serverId === serverId || x.id === serverId) o = x; });
   if(!o){ toast('لم يعد هذا الطلب موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   var oName = o ? String(o.no || o.id || '') : String(serverId);
-  var oText = 'سيُحذف الطلب رقم «<b>' + esc(oName) + '</b>' + (o ? ' — العميل: <b>' + esc(o.customer || '—') + '</b>' + (o.time ? ' — ' + esc(o.time) : '') : '') + ' نهائيًا من المنصة بكل تفاصيله. هذا الإجراء لا يمكن التراجع عنه.';
+  var oText = 'سيُحذف الطلب رقم «<b>' + esc(oName) + '</b>' + (o ? ' — صاحب الطلب: <b>' + esc(o.customer || '—') + '</b>' + (o.time ? ' — ' + esc(o.time) : '') : '') + ' نهائيًا من المنصة بكل تفاصيله. هذا الإجراء لا يمكن التراجع عنه.';
   w6ConfirmDo('حذف الطلب نهائيًا', oText, 'حذف نهائيًا', {kind: 'order', id: serverId, name: oName, run: function(){
     /* حذف فوري من المرآة المحلية + عرض الآن — طلب الخادم في الخلفية،
        وإن فشل يُعاد الصف مع رسالة خطأ */
