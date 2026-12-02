@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { json } from 'express';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
@@ -129,6 +130,10 @@ async function bootstrap() {
   // CORS open for local development (frontend team runs on other ports).
   // In production, restrict `origin` to the app/admin domains.
   app.enableCors({ origin: true, credentials: true });
+  // D-13: vendor-uploaded product photos persist as resized data URLs
+  // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
+  // reject them with 413. 2mb covers a photo with ample headroom.
+  app.use(json({ limit: '2mb' }));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   // Fix round 8, D5 — log every 5xx with method + URL + stack (the
   // intermittent «تعذّر الاتصال بالخادم» left no trace before this).

@@ -3868,7 +3868,7 @@ function vendorProducts(b){
      pending) ليس موقوفًا، والخادم نفسه يقبل إنشاء منتجاته، فلا يُخفى عنه النموذج. */
   if(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending'))){ h += '<section class="card form-card"><div class="notice notice-red">نشاطك موقوف حاليًا — إضافة المنتجات وتعديلها متوقفة حتى يعيد مالك المنصة تفعيله.</div></section>'; } else {
   h += '<section class="card form-card"><h3 style="margin:0 0 4px">'+(ep?'تعديل منتج':'إضافة منتج جديد')+'</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">ارفع صورة المنتج من جهازك (كاميرا أو معرض أو ملفات) وستظهر معاينتها قبل الحفظ — وإن لم ترفع صورة يظهر لون وأيقونة القسم تلقائيًا في واجهة التصفح. الصور المرفوعة تُحفظ على جهازك حاليًا.</p>'
+    + '<p class="small muted" style="margin:0 0 12px">ارفع صورة المنتج من جهازك (كاميرا أو معرض أو ملفات) وستظهر معاينتها قبل الحفظ — وإن لم ترفع صورة يظهر لون وأيقونة القسم تلقائيًا في واجهة التصفح. الصور المرفوعة تُحفظ مع المنتج على المنصة وتظهر لكل المستخدمين.</p>'
     + '<form onsubmit="saveProduct(event)">'
     + '<div class="form-grid">'
     + '<div class="field"><label for="pf-name">اسم المنتج *</label><input id="pf-name" required value="'+esc(ep?ep.name:'')+'" placeholder="مثال: كفتة مشوية" /></div>'
@@ -15665,7 +15665,7 @@ saveProduct = function(ev){
      منتجاته، فلا يُحظر هنا إلا الموقوف فعليًا. */
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending')){ toast('نشاطك موقوف حاليًا — لا يمكنك إضافة منتجات أو تعديلها حتى يعيد مالك المنصة تفعيله.', true); return; }
   if(b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); return; }
-  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: (img && img.indexOf('data:') !== 0) ? img : '', sizes: sizesArr, unit: unitVal};
+  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: img || '', sizes: sizesArr, unit: unitVal};
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;
   if(editingProd){
     var pid = editingProd;
@@ -15786,7 +15786,7 @@ finishOnboarding = function(){
       /* منتج حُفظ فعلًا في محاولة سابقة (أعيد فتح الإنهاء بعد فشل جزئي)
          لا يُرسَل مرة ثانية — وإلا تكرر في القائمة. */
       if(p._savedId) return Promise.resolve();
-      return apiPost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : [])}).then(function(sp){
+      return apiPost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: p.img || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : [])}).then(function(sp){
         if(sp && sp.id) p._savedId = sp.id;
       }).catch(function(err){ failed.push({p: p, err: err}); });
     }
