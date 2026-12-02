@@ -4635,7 +4635,10 @@ function adminDash(){
      W3 الفارغة لهذه الجلسة؛ وعدّاد المستخدمين يبقى «…» لأن w4SyncUsers
      للمالك وحده عمدًا (لا توسيع له). */
   if(typeof w19HasReportsPerm === 'function' && w19HasReportsPerm() && typeof W4 !== 'undefined' && W4 && !W4.reportsLoaded && !W4._reportsSyncing){ W4._reportsSyncing = true; try{ w4SyncReports().then(function(){ W4._reportsSyncing = false; try{ render(); }catch(e){} }); }catch(e){ W4._reportsSyncing = false; } }
-  var dashOrders = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersTotal !== undefined && W4.reports.ordersTotal !== null) ? W4.reports.ordersTotal : (w3Synced ? S.orders.length : '…');
+  /* R31 (U1): لمن يحمل admin.reports لا تُعرض مرآة S.orders المحلية قبل
+     وصول التقرير — المرآة تعدّ الملغاة أيضًا بينما التقرير يستبعدها،
+     فكانت البطاقة تومض برقم المرآة ثم تستقر على رقم التقرير أثناء التحميل. */
+  var dashOrders = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersTotal !== undefined && W4.reports.ordersTotal !== null) ? W4.reports.ordersTotal : (((typeof w19HasReportsPerm === 'function' && w19HasReportsPerm()) && !(typeof W4 !== 'undefined' && W4 && W4.reportsLoaded)) ? '…' : (w3Synced ? S.orders.length : '…'));
   var dashBookings = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.total !== undefined && W4.reports.total !== null) ? W4.reports.total : (w3Synced ? bookingSectionsTotal() : '…');
   var overdue = (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.overdueCount !== undefined && W11.dues.overdueCount !== null) ? (Number(W11.dues.overdueCount) || 0) : '…';
   var h = '<div class="grid stat-grid">'
@@ -4851,9 +4854,10 @@ function toggleMerchant(id, on, cbEl){
         /* بعد التسوية: مزامنة الاشتراكات (W4.subsByVendor) ومزامنة حقول
            الاشتراك بالقوة (تجاوز خنق 15 ثانية) حتى يعكس سطر تفاصيل الاشتراك
            الحالة الجديدة فورًا، وإبطال المستحقات لتُعاد قراءتها من الخادم —
-           والرسم يحدث بعد وصول المزامنتين لا قبلهما */
-        try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
+           والرسم يحدث بعد وصول المزامنات لا قبلهما
+           R31 (U1): جلب المستحقات الجديدة إحدى المزامنات المُنتظَرة */
         var syncs = [];
+        try{ if(typeof w11RefreshDues === 'function') syncs.push(w11RefreshDues()); }catch(e){}
         try{ if(typeof w4SyncSubs === 'function') syncs.push(w4SyncSubs()); }catch(e){}
         try{ if(typeof w11SyncVendorSubs === 'function') syncs.push(w11SyncVendorSubs(true)); }catch(e){}
         return Promise.all(syncs);
@@ -19786,7 +19790,13 @@ function w4BellMarkRead(id){
 }
 function w4BellAfterAction(notifId){
   if(notifId) w4MarkNotifRead(notifId);
-  w4RefreshAll().then(function(){ try{ render(); }catch(e){} });
+  /* R31 (U1): إجراءات الجرس (اعتماد نشاط من الجرس خاصةً) تغيّر
+     المستحقات، وw4RefreshAll لا يجلب W11.dues — بلا هذا بقيت بطاقتا
+     لوحة المعلومات على قيم ما قبل الاعتماد حتى إعادة التحميل. الجلب
+     هنا إحدى المهام المُنتظَرة قبل الرسم. */
+  var duesP = null;
+  try{ if(typeof w11RefreshDues === 'function') duesP = w11RefreshDues(); }catch(e){}
+  Promise.all([w4RefreshAll(), Promise.resolve(duesP)]).then(function(){ try{ render(); }catch(e){} });
 }
 /* اعتماد طلب انضمام من الجرس مباشرة: الاشتراك والعمولة يُعتمدان هنا */
 function w4BellVendorModal(vendorId, notifId){
@@ -20126,7 +20136,11 @@ function w4SubCashPaid(subId){
     toast('تم تأكيد الدفع النقدي — الاشتراك نشط.');
     /* إعادة تحميل حالة النشاط من الخادم فورًا حتى يزول حظر الطلب في الحال */
     return refreshServerVendors();
-  }).then(function(){ try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){} w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); }).then(function(){ render(); }); }).catch(function(e){ w4Err(e); });
+  }).then(function(){
+    /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
+    var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
+    return Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]);
+  }).then(function(){ render(); }).catch(function(e){ w4Err(e); });
 }
 function w4SubCommissionCash(vendorId){
   if(guardOwnerOnly('تعليم عمولة مدفوعة')) return;
@@ -20135,8 +20149,9 @@ function w4SubCommissionCash(vendorId){
   if(isNaN(amount) || amount < 0){ toast('أدخل مبلغ عمولة صحيحًا.', true); return; }
   apiPost('/subscriptions/vendor/' + vendorId + '/commission-cash-paid', {amount: amount, method: method}).then(function(){
     toast('تم تعليم عمولة ' + egp(amount) + ' مدفوعة (' + ({cash:'نقدي', wallet:'محفظة', instapay:'إنستاباي', bank_transfer:'تحويل بنكي'})[method] + ') لهذا النشاط.');
-    try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
-    w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); }).then(function(){ render(); });
+    /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
+    var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
+    Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 }
 function w4SubReactivate(vendorId){
@@ -20159,10 +20174,11 @@ function w4SubReactivate(vendorId){
     return refreshServerVendors();
   }).then(function(){
     /* إبطال المستحقات + مزامنة حقول الاشتراك بالقوة قبل الرسم — حتى لا يبقى
-       سطر التفاصيل على «موقوف» القديمة بعد إعادة التفعيل */
-    try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
+       سطر التفاصيل على «موقوف» القديمة بعد إعادة التفعيل
+       R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
+    var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
     var forced = (typeof w11SyncVendorSubs === 'function') ? w11SyncVendorSubs(true) : null;
-    return Promise.resolve(forced).then(function(){ w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); }).then(function(){ render(); }); });
+    return Promise.all([Promise.resolve(w31dp).catch(function(){}), Promise.resolve(forced).then(function(){ return w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); }); })]).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 }
 function w4SubExtendGrace(subId){
@@ -20178,10 +20194,11 @@ function w4SubSuspend(vendorId){
   if(guardOwnerOnly('تعطيل نشاط مؤقتًا')) return;
   apiPost('/subscriptions/vendor/' + vendorId + '/suspend', {}).then(function(){
     toast('تم تعطيل النشاط مؤقتًا بسبب تأخر السداد.');
-    /* إبطال المستحقات + مزامنة حقول الاشتراك بالقوة قبل الرسم */
-    try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
+    /* إبطال المستحقات + مزامنة حقول الاشتراك بالقوة قبل الرسم
+       R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
+    var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
     var forced = (typeof w11SyncVendorSubs === 'function') ? w11SyncVendorSubs(true) : null;
-    return Promise.resolve(forced).then(function(){ w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); }).then(function(){ render(); }); });
+    return Promise.all([Promise.resolve(w31dp).catch(function(){}), Promise.resolve(forced).then(function(){ return w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); }); })]).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 }
 function w4SubCreate(vendorId){
@@ -20190,8 +20207,9 @@ function w4SubCreate(vendorId){
   if(!planId){ toast('اختر الباقة أولًا.', true); return; }
   apiPost('/subscriptions/vendor/' + vendorId, {planId: planId}).then(function(){
     toast('أُنشئ الاشتراك الشهري.');
-    try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
-    w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); }).then(function(){ render(); });
+    /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
+    var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
+    Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); })]).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 }
 function w4SubSaveComm(bizId){
@@ -25160,23 +25178,14 @@ if(__w8orig_adminDash){
         && typeof w6LoadSubscribers === 'function'
         && typeof w4IsOwner === 'function' && w4IsOwner()){
         w6LoadSubscribers();
-        w8WatchDashOwed();
       }
     }catch(e){}
-    var owed = w8TotalOwed();
-    var subsReady = false;
-    try{ subsReady = !!(typeof W6 !== 'undefined' && W6 && W6.subsLoaded); }catch(e){}
-    if(!subsReady){
-      /* بيانات المشتركين لم تصل بعد: لا يظهر الأخضر «مسددون» ولا الأحمر — تنبيه تحميل ذهبي بدلًا منهما */
-      var duesLoadAlert8 = '<div class="notice notice-gold">' + icon('info') + '<span><b>المستحقات:</b> جارٍ تحميل مستحقات الاشتراكات من المنصة…</span></div>';
-      var repLoad = h.replace(/<div class="notice notice-green">[\s\S]*?جميع أصحاب الأنشطة مسددون[\s\S]*?<\/div>/, duesLoadAlert8);
-      h = (repLoad !== h) ? repLoad : h;
-    }
-    else if(owed !== null && owed > 0){
-      var alert = '<div class="notice notice-red" style="margin-bottom:12px">' + icon('bell') + '<span><b>تنبيه مستحقات:</b> يوجد مبلغ مستحق غير مسدد على أصحاب الأنشطة بقيمة <b>' + egp(owed) + '</b> حسب إجماليات المشتركين القادمة من المنصة — راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.</span></div>';
-      var replaced = h.replace(/<div class="notice notice-green">[\s\S]*?جميع أصحاب الأنشطة مسددون[\s\S]*?<\/div>/, alert);
-      h = (replaced !== h) ? replaced : (alert + h);
-    }
+    /* R31 (U1): لا تنبيه مستحقات هنا بعد الآن — مصدر واحد فقط: تنبيه
+       W11 من GET /admin/reports/dues (نفس مصدر بطاقتَي لوحة المعلومات).
+       التنبيه القديم هنا كان يقرأ إجماليات W6.subsData — مصدر ثانٍ
+       يُحمَّل مرة واحدة ولا يُبطَل عند الطفرات — فأظهر للمحاسب 27,800
+       بينما البطاقة (من W11.dues) أظهرت 27,300 الصحيحة. w8TotalOwed
+       أُبقيت للتوافق ولم تعد تُستخدم في التنبيه. */
     return h;
   };
 }
@@ -25778,9 +25787,12 @@ w6AskDeleteVendor = function(id){
       /* R30 (T2): الحذف اكتمل على الخادم — أبطل المستحقات وأعد جلبها الآن
          حتى تعرض بطاقتا لوحة المعلومات الإجماليات الجديدة بلا إعادة تحميل.
          w4RefreshAll أدناه لا يجلب W11.dues، فبدون هذا يبقى عدّادا
-         «المستحق غير المسدد» و«اشتراكات تحتاج متابعة» على قيم ما قبل الحذف. */
-      try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
+         «المستحق غير المسدد» و«اشتراكات تحتاج متابعة» على قيم ما قبل الحذف.
+         R31 (U1): الجلب هنا إحدى المهام المُنتظَرة — الرسم أدناه لا يحدث
+         إلا بعد وصول الإجماليات الجديدة، وإلا رُسمت القيم القديمة وانتظر
+         الرسم التالي استطلاع ~20 ثانية. */
       var jobs = [];
+      try{ if(typeof w11RefreshDues === 'function') jobs.push(w11RefreshDues()); }catch(e){}
       try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
       try{ if(typeof w4RefreshAll === 'function') jobs.push(w4RefreshAll()); }catch(e){}
       Promise.all(jobs.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){ render(); });
@@ -26024,10 +26036,12 @@ w7AskDeleteUser = function(userId){
       try{ if(typeof w8Invalidate === 'function') w8Invalidate('subscribers'); }catch(e){}
       /* R30 (T2): حذف الحساب يشطب أنشطته واشتراكاتها معه — أبطل المستحقات
          وأعد جلبها حتى تعرض بطاقتا لوحة المعلومات الإجماليات الجديدة بلا
-         إعادة تحميل (w7AfterDeleteRefresh لا يجلب W11.dues). */
-      try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
+         إعادة تحميل (w7AfterDeleteRefresh لا يجلب W11.dues).
+         R31 (U1): الرسم أدناه ينتظر الجلب — بلا هذا رُسمت القيم القديمة. */
+      var w31DuesP = null;
+      try{ if(typeof w11RefreshDues === 'function') w31DuesP = w11RefreshDues(); }catch(e){}
       /* الرسم مرة واحدة بعد إعادة جلب الدليل — لا قبلها */
-      w7AfterDeleteRefresh();
+      Promise.resolve(w31DuesP).catch(function(){}).then(function(){ w7AfterDeleteRefresh(); });
     }).catch(function(e){
       window.__w10suppressUserNotFound = false;
       /* R22 (W2): the server refused because ANOTHER delete is already
@@ -26740,19 +26754,57 @@ if(__w11orig_adminMerchants){
 }
 
 /* ---------- G1: تنبيه المستحقات من نقطة الخادم الجديدة ---------- */
+/* R31 (U1): w11LoadDues يُعيد وعد الجلب الآن، ويحمي من سباق «رد قديم يختم
+   قيمة قديمة»: إن طُلب إبطال أثناء جلب جارٍ (قد يحمل إجماليات ما قبل
+   الطفرة) لا يُبتلع الإبطال كما كان يفعل الإرجاع المبكر القديم، بل
+   يُحجز جلبٌ ثانٍ، ويُسقَط الرد القديم عند وصوله بدل تثبيته في
+   W11.dues، فيُقرأ الجلب الثاني الإجماليات بعد الطفرة. بدون هذا بقيت
+   بطاقتا لوحة المعلومات على قيم ما قبل الحذف حتى استطلاع ~20 ثانية. */
 function w11LoadDues(){
-  if(W11.duesLoading) return;
+  if(W11.duesLoading){
+    W11._duesReloadQueued = true;
+    return (W11._duesPromise || Promise.resolve(null));
+  }
   W11.duesLoading = true;
+  var gen = (W11._duesGen = (W11._duesGen || 0) + 1);
   /* R22 W3: نقطة التقارير بدل نقطة الاشتراكات — نفس الملخص بالضبط، لكن
      بصلاحية admin.reports فيحملها المحاسب أيضًا؛ نقطة الاشتراكات القديمة
      تتطلب subscriptions.manage فيبقى 403 للمحاسب. */
-  apiGet('/admin/reports/dues').then(function(d){
+  W11._duesPromise = apiGet('/admin/reports/dues').then(function(d){
     W11.duesLoading = false;
+    if(W11._duesReloadQueued){
+      /* طُلب إبطال أثناء هذا الجلب — رده قد يكون من قبل الطفرة، فلا
+         يُثبَّت أبدًا؛ الجلب المحجوز يقرأ الإجماليات الجديدة. */
+      W11._duesReloadQueued = false;
+      return w11LoadDues();
+    }
+    if(gen !== W11._duesGen) return d;
     W11.dues = d || null;
     try{
       if(typeof adminTab !== 'undefined' && adminTab === 'dash' && !(typeof userIsInteracting === 'function' && userIsInteracting())) render();
     }catch(e){}
-  }).catch(function(){ W11.duesLoading = false; });
+    return d;
+  }).catch(function(){
+    if(gen === W11._duesGen) W11.duesLoading = false;
+    if(W11._duesReloadQueued){
+      W11._duesReloadQueued = false;
+      return w11LoadDues();
+    }
+    return null;
+  });
+  return W11._duesPromise;
+}
+/* R31 (U1): نقطة الإبطال الواحدة للمستحقات — تُلغي المخزّن وتعيد الجلب
+   فورًا، وتُعيد وعد الجلب حتى ينتظر مسار الطفرة الإجماليات الجديدة
+   قبل الرسم بدل الرسم على القيم القديمة وانتظار استطلاع ~20 ثانية. */
+function w11RefreshDues(){
+  try{
+    if(typeof W11 !== 'undefined' && W11){
+      W11.dues = null;
+      if(typeof w11LoadDues === 'function') return w11LoadDues();
+    }
+  }catch(e){}
+  return Promise.resolve(null);
 }
 var __w11orig_adminDash = (typeof adminDash === 'function') ? adminDash : null;
 if(__w11orig_adminDash){
@@ -26765,8 +26817,12 @@ if(__w11orig_adminDash){
          للمالك وحده لأن ذلك القسم لا يظهر للمحاسب. */
       if((typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('subs','r'))){
         if(!W11.dues && !W11.duesLoading) w11LoadDues();
-        /* R22 W3: التنبيهات أدناه للمالك وحده (تشير لقسم «المشتركين» الذي لا يظهر للمحاسب). */
-        if(typeof w4IsOwner === 'function' && w4IsOwner()){
+        /* R31 (U1): التنبيه أدناه لكل من يقرأ الاشتراكات (المحاسب أيضًا) —
+           مصدره W11.dues، نفس مصدر البطاقتين، فلا ينشطر التنبيه عن
+           البطاقة بعد الآن. إحالة «راجع قسم المشتركين» للمالك وحده لأن
+           ذلك القسم لا يظهر للمحاسب. */
+        var w11IsOwner = (typeof w4IsOwner === 'function' && w4IsOwner());
+        if(w11IsOwner || (typeof canNow === 'function' && canNow('subs','r'))){
         var d = W11.dues;
         var redRe = /<div class="notice notice-red"[^>]*>[\s\S]*?تنبيه مستحقات[\s\S]*?<\/div>/;
         var greenRe = /<div class="notice notice-green">[\s\S]*?مسددون[\s\S]*?<\/div>/;
@@ -26784,7 +26840,7 @@ if(__w11orig_adminDash){
             if(redRe.test(h)) h = h.replace(redRe, green);
             else if(!greenRe.test(h)) h = green + h;
           } else if(owed > 0){
-            var alert = '<div class="notice notice-red" style="margin-bottom:12px">' + icon('bell') + '<span><b>تنبيه مستحقات:</b> يوجد مبلغ مستحق غير مسدد على أصحاب الأنشطة بقيمة <b>' + egp(owed) + '</b>' + (d.overdueCount ? ' — عدد الأنشطة المتأخرة: <b>' + fmt(Number(d.overdueCount) || 0) + '</b>' : '') + ' حسب المنصة — راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.</span></div>';
+            var alert = '<div class="notice notice-red" style="margin-bottom:12px">' + icon('bell') + '<span><b>تنبيه مستحقات:</b> يوجد مبلغ مستحق غير مسدد على أصحاب الأنشطة بقيمة <b>' + egp(owed) + '</b>' + (d.overdueCount ? ' — عدد الأنشطة المتأخرة: <b>' + fmt(Number(d.overdueCount) || 0) + '</b>' : '') + ' حسب المنصة' + (w11IsOwner ? ' — راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.' : '.') + '</span></div>';
             if(greenRe.test(h)) h = h.replace(greenRe, alert);
             else if(redRe.test(h)) h = h.replace(redRe, alert);
             else h = alert + h;
