@@ -14113,7 +14113,7 @@ function renderAdmin(){
       ? '<p class="muted" style="margin-top:0">هذه أقسام اللوحة المتاحة لك حسب الصلاحيات الممنوحة لك من مالك المنصة — لا يظهر لك أي قسم أو سجل خارج نطاقك، وكل إجراء هنا يُحفظ ويُسجَّل.</p>'
       : '<p class="muted" style="margin-top:0">تحكم كامل في المنصة: الأقسام، أصحاب الأنشطة، الاشتراكات والعمولات، ومراجعة كل إضافة قبل ظهورها. كل إجراء هنا يُحفظ ويُسجَّل ويظهر أثره فورًا في باقي الواجهات — وكل حدث في التطبيق بيوصلك في الإشعارات.</p>')
     + actAsBarHTML()
-    + '<div class="admin-search"><label for="panel-search">بحث داخل اللوحة</label><input id="panel-search" type="search" placeholder="ابحث عن مشترك، نشاط، طلب، حجز، إعلان، موظف، مسؤول توصيل، مستخدم…" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelQ||'') : '')+'" oninput="w6PanelSearch(this.value)" autocomplete="off" /><div id="panel-search-results"></div></div>'
+    + '<div class="admin-search"><label for="panel-search">بحث داخل اللوحة</label><input id="panel-search" type="search" placeholder="ابحث عن مشترك، نشاط، طلب، حجز، إعلان، موظف، مسؤول توصيل، مستخدم، استرداد، بلاغ، شكوى، مهمة، كوبون، عملية مالية…" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelQ||'') : '')+'" oninput="w6PanelSearch(this.value)" autocomplete="off" /><div id="panel-search-results"></div></div>'
     + '<div class="admin-picker"><label for="admin-tab-select">قسم اللوحة</label>'
     + '<div class="admin-picker-box"><select id="admin-tab-select" onchange="adminTab=this.value;render()">'+adminOpts+'</select>'
     + '<span class="admin-picker-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l7 7 7-7"/></svg></span></div></div>';
@@ -23774,6 +23774,38 @@ function w6SearchAll(q){
   Object.keys(typeof W4 !== 'undefined' && W4 && W4.users ? W4.users : {}).forEach(function(uid){ var u = W4.users[uid]; if(w6Match(u.fullName, q) || w6Match(u.email, q) || w6Match(u.phone, q)) usrs.push({title: u.fullName || '—', sub: u.email || u.phone || '', hl: u.fullName || ''}); });
   (S.customers || []).forEach(function(c){ if(w6Match(c.name, q) || w6Match(c.email, q) || w6Match(c.phone, q)) usrs.push({title: c.name, sub: c.email || c.phone || '', hl: c.name}); });
   add('المستخدمون', 'grants', usrs);
+  /* الاسترداد — محتوى الطلبات: رقم الطلب، العميل، النشاط، السبب */
+  var rfs = [];
+  ((typeof W4 !== 'undefined' && W4 && W4.refundsSrv) || S.refunds || []).forEach(function(r){ if(w6Match(r.requestNumber, q) || w6Match(r.customerName, q) || w6Match(r.vendorName, q) || w6Match(r.orderNumber, q) || w6Match(r.bookingNumber, q) || w6Match(r.reason, q) || w6Match(r.ruleLabelAr, q)) rfs.push({title: r.requestNumber || r.id, sub: 'استرداد — ' + (r.customerName || '') + ' — ' + egp(r.amount || 0), hl: r.requestNumber || r.id}); });
+  add('الاسترداد', 'refunds', rfs);
+  /* المالية — سجل العمليات + المستحقات (بحث «مستحق/متأخر» يعرض من عليه مستحق) */
+  var fins = [];
+  (S.payments || []).forEach(function(p){ var b = null; try{ b = bizOf(p.biz); }catch(e){} if(w6Match(p.txn, q) || w6Match(p.label, q) || w6Match(p.customer, q) || (b && w6Match(b.name, q))) fins.push({title: p.txn || p.label || p.id, sub: (b ? b.name : '') + ' — ' + egp(p.amount || 0), hl: p.txn || p.label || p.id}); });
+  if(w6Match('مستحق', q) || w6Match('متأخر', q) || w6Match('مستحقات', q) || w6Match('مديونية', q)){
+    (S.businesses || []).forEach(function(b){ var d = 0; try{ d = vendorDue(b.id); }catch(e){} if(d > 0) fins.push({title: b.name, sub: 'مستحق عليه: ' + egp(d), hl: b.name}); });
+  }
+  add('المالية', 'finance', fins);
+  /* البلاغات — محتوى البلاغ لا رقمه فقط */
+  add('البلاغات', 'reports', (S.reports || []).filter(function(r){ return w6Match(r.no, q) || w6Match(r.by, q) || w6Match(r.reason, q) || w6Match(r.targetLabel, q); }).map(function(r){ return {title: r.no || r.id, sub: 'بلاغ — ' + (r.targetLabel || '') + ' — ' + (r.reason || ''), hl: r.no || r.id}; }));
+  /* الشكاوى والتذاكر — الموضوع والمحتوى والمرسِل (نفس سجلات تذاكر الدعم) */
+  add('الشكاوى والتذاكر', 'complaints', (S.complaints || []).filter(function(c){ return w6Match(c.no, q) || w6Match(c.subject, q) || w6Match(c.details, q) || w6Match(c.customer, q); }).map(function(c){ return {title: c.subject || c.no || c.id, sub: 'شكوى — ' + (c.customer || '') + (c.no ? ' — ' + c.no : ''), hl: c.subject || c.no || c.id}; }));
+  /* المهام الداخلية */
+  add('المهام الداخلية', 'tasks', (S.internalTasks || []).filter(function(t){ return w6Match(t.no, q) || w6Match(t.title, q) || w6Match(t.assignee, q); }).map(function(t){ return {title: t.title || t.no || t.id, sub: 'مهمة — ' + (t.assignee || '') + (t.no ? ' — ' + t.no : ''), hl: t.title || t.no || t.id}; }));
+  /* البنرات */
+  add('البنرات', 'banners', (S.banners || []).filter(function(bn){ return w6Match(bn.title, q) || w6Match(bn.text, q); }).map(function(bn){ return {title: bn.title || bn.id, sub: 'بنر — ' + (bn.text || ''), hl: bn.title || bn.id}; }));
+  /* العروض والكوبونات — محتوى الكوبونات */
+  add('العروض والكوبونات', 'offers', (S.coupons || []).filter(function(c){ return w6Match(c.code, q) || w6Match(c.desc, q); }).map(function(c){ return {title: c.code || c.id, sub: 'كوبون — ' + (c.desc || ''), hl: c.code || c.id}; }));
+  /* مركز العمليات — الطلبات المتأخرة والمشكلات المفتوحة والحجوزات */
+  var ops = [];
+  try{
+    var m = (typeof opsCenterData === 'function') ? opsCenterData() : null;
+    if(m){
+      (m.late || []).forEach(function(o){ if(w6Match(o.no, q) || w6Match(o.customer, q) || w6Match(o.items, q)) ops.push({title: o.no || o.id, sub: 'طلب متأخر — ' + (o.customer || ''), hl: o.no || o.id}); });
+      (m.issues || []).forEach(function(s){ if(w6Match(s.no, q) || w6Match(s.title, q) || w6Match(s.customer, q)) ops.push({title: s.title || s.no || s.id, sub: 'مشكلة مفتوحة — ' + (s.customer || ''), hl: s.title || s.no || s.id}); });
+      (m.bookings || []).forEach(function(bk){ if(w6Match(bk.label, q) || w6Match(bk.title, q) || w6Match(bk.customerName, q) || w6Match(bk.customer, q) || w6Match(bk.reason, q)) ops.push({title: bk.title || bk.label || bk.refId, sub: 'حجز يحتاج تدخلًا — ' + (bk.customerName || bk.customer || ''), hl: bk.title || bk.label || bk.refId}); });
+    }
+  }catch(e){}
+  add('مركز العمليات', 'ops', ops);
   return groups;
 }
 function w6PanelSearch(q){
