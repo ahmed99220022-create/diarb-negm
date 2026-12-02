@@ -4812,8 +4812,25 @@ function addMerchant(ev){
     var b = (vend && vend.id) ? upsertBizFromServer(vend) : null;
     var standing = b ? (b.subscriptionStanding || 'none') : 'none';
     addLog('أنشأ المالك نشاطًا جديدًا على المنصة: «'+name+'» في قسم «'+catOf(cat).name+'» لصاحبه من دليل المستخدمين — حالة الاشتراك من المنصة: '+w4SubStatusAr(standing)+'.');
-    saveState(); render();
+    saveState();
     toast('أُنشئ النشاط على المنصة — حالة الاشتراك: ' + w4SubStatusAr(standing));
+    /* R33 (U1): إنشاء نشاط جديد يغيّر المستحقات فورًا (شريحة القسم تُضاف
+       للمستحق — 600 مثلًا) — والمسار القديم لم يجلب W11.dues أبدًا: لا
+       w11RefreshDues هنا ولا w4RefreshAll يجلبها، فبقيت بطاقتا لوحة
+       المعلومات والتنبيه على قيم ما قبل الإنشاء حتى إعادة تحميل الصفحة
+       (حيًا: >90 ثانية بلا تحديث، و«تحديث الآن» لم يغيّر شيئًا)، بينما
+       عدّاد الأنشطة تحدّث فورًا من الحالة المحلية. الرسم الآن ينتظر جلب
+       المستحقات الجديدة كما في باقي مسارات الطفرة (R31). */
+    var syncs = [];
+    try{ if(typeof w11RefreshDues === 'function') syncs.push(w11RefreshDues()); }catch(e){}
+    try{ if(typeof w4SyncSubs === 'function') syncs.push(w4SyncSubs()); }catch(e){}
+    try{ if(typeof w11SyncVendorSubs === 'function') syncs.push(w11SyncVendorSubs(true)); }catch(e){}
+    return Promise.all(syncs.map(function(p){ return Promise.resolve(p).catch(function(){}); }));
+  }).then(function(){
+    /* R8/D1: إبطال «المشتركين» بعد المزامنات وقبل الرسم */
+    return w8Invalidate('subscribers');
+  }).then(function(){
+    try{ render(); }catch(e){}
   }).catch(function(err){
     if(btn) btn.disabled = false;
     toast(srvErrMsg(err, 'تعذّر إنشاء النشاط على المنصة — حاول مرة أخرى.'), true);
@@ -5231,6 +5248,10 @@ function confirmCash(id){
     apiPost('/subscriptions/' + srvSub.id + '/mark-cash-paid', {}).then(function(){
       return refreshServerVendors();
     }).then(function(){ return (typeof w4SyncSubs === 'function') ? w4SyncSubs() : null; }).then(function(){
+      /* R33 (U1): تأكيد الدفع الكاش يخفض المستحق — أبطل المستحقات وأعد جلبها قبل الرسم. */
+      var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+      return Promise.resolve(w33dp).catch(function(){});
+    }).then(function(){
       addLog('أكّد المالك دفعًا نقديًا (كاش) من «'+b.name+'» — الحالة الآن: مدفوع، والحساب مفعّل.');
       render();
       toast('تم تأكيد الدفع الكاش لـ«'+b.name+'» — الحالة: مدفوع، وزال حظر الطلب فورًا.');
@@ -5259,6 +5280,10 @@ function unsuspendBiz(id){
     apiPost('/subscriptions/vendor/' + id + '/reactivate', {}).then(function(){
       return refreshServerVendors();
     }).then(function(){ return (typeof w4SyncSubs === 'function') ? w4SyncSubs() : null; }).then(function(){
+      /* R33 (U1): إعادة التفعيل تعيد النشاط والاشتراك معًا — أبطل المستحقات وأعد جلبها قبل الرسم. */
+      var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+      return Promise.resolve(w33dp).catch(function(){});
+    }).then(function(){
       addLog('ألغى المالك التعطيل المؤقت لحساب «'+b.name+'» — أُعيد تفعيل النشاط والاشتراك معًا على المنصة.');
       render();
       toast('أُلغي التعطيل — «'+b.name+'» مفعّل الآن ويقبل الطلبات.');
@@ -16018,7 +16043,9 @@ ownerSetTerms = function(userId){
     else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; }
     addLog('اعتمد المالك لـ«' + cu.name + '» اشتراكًا شهريًا ' + egp(sv) + ' وعمولة شراء أونلاين ' + cv + '% — الاعتماد من المالك فقط، ولو كانت النسبة صفرًا.');
     ownerInbox('تم اعتماد اشتراك وعمولة «' + cu.name + '»: اشتراك ' + egp(sv) + '/شهر — عمولة ' + cv + '%.', 'subs', 'فتح إدارة الاشتراكات');
-    w8Invalidate('subscribers').then(function(){ render(); });
+    /* R33 (U1): تغيير مبلغ الاشتراك يغيّر المستحقات — أبطلها وأعد جلبها قبل الرسم. */
+    var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+    Promise.all([Promise.resolve(w33dp).catch(function(){}), w8Invalidate('subscribers')]).then(function(){ render(); });
     toast('تم اعتماد المبلغ والعمولة لـ«' + cu.name + '» وسُجّل القرار باسمك.');
   }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.'), true); });
 };
@@ -19548,6 +19575,13 @@ function w4RefreshAll(){
   jobs.push(w4SyncOps());
   jobs.push(w4SyncMyOrders());
   jobs.push(w4SyncSubs());
+  /* R33 (U1): الاستطلاع الدوري (~20-30 ث) كان لا يجلب W11.dues أبدًا —
+     فأي مسار طفرة يفوته الإبطال الصريح، أو أي تغيير من جلسة أخرى، بقيت
+     مستحقاته قديمة حتى إعادة تحميل الصفحة. جلبٌ بلا تصفير (w11LoadDues
+     لا w11RefreshDues) حتى لا يومض تنبيه «جارٍ التحميل» كل استطلاع؛
+     ويُتخطَّى إن كان جلب مستحقات جاريًا أصلًا — نتيجته ستصل، وطلبٌ ثانٍ
+     كان سيُحجز إعادة جلب متسلسلة بلا داعٍ عبر _duesReloadQueued (R31). */
+  try{ if(typeof w11LoadDues === 'function' && !(typeof W11 !== 'undefined' && W11 && W11.duesLoading)) jobs.push(w11LoadDues()); }catch(e){}
   try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
   try{ if(typeof refreshServerJoinRequests === 'function') jobs.push(refreshServerJoinRequests(false)); }catch(e){}
   /* R18: كل مهمة تستقر وحدها — مهمة واحدة فاشلة (مثل /vendors) لا تُسقط
@@ -20187,7 +20221,9 @@ function w4SubExtendGrace(subId){
   if(isNaN(days) || days < 1 || days > 60){ toast('أدخل عدد أيام صحيحًا (1–60).', true); return; }
   apiPost('/subscriptions/' + subId + '/extend-grace', {days: days}).then(function(){
     toast('تم تمديد فترة السماح ' + days + ' يوم.');
-    w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); }).then(function(){ render(); });
+    /* R33 (U1): تمديد السماح قد يخرج نشاطًا موقوفًا من «متأخر» — أبطل المستحقات وأعد جلبها قبل الرسم. */
+    var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+    Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 }
 function w4SubSuspend(vendorId){
@@ -20247,7 +20283,9 @@ saveBizTerms = function(bizId){
       S.subs[bizId].amount = sv; S.subs[bizId].comm = cv;
     }catch(e){}
     toast('تم اعتماد اشتراك وعمولة «' + b.name + '» وسُجّل القرار.');
-    w4SyncSubs().then(function(){ w4SyncAudit(); return w8Invalidate('subscribers'); }).then(function(){ render(); });
+    /* R33 (U1): تغيير مبلغ الاشتراك يغيّر المستحقات — أبطلها وأعد جلبها قبل الرسم. */
+    var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+    Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncAudit(); return w8Invalidate('subscribers'); })]).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 };
 </script>
@@ -22803,8 +22841,16 @@ function mineUnifiedHTML(){
   window.__w5RetryApi = w5RetryApi;
   try{
     var __w5orig_api = api;
-    api = function(path, method, body){
-      return __w5orig_api(path, method, body).then(function(res){
+    /* R33 (U1b): مرّر opts (الوسيط الرابع) — النسخة القديمة هنا كانت
+       تُسقطه، فلم تصل خيارات كل استدعاء إلى apiAttempt أبدًا: جلب
+       المستحقات بمهلة 60 ث وبلا إعادة (w11LoadDues) وحذف R22 بمهلة
+       120 ث وبلا إعادة (apiDelete) كانا يعملان فعليًا بالافتراضي
+       (15 ث + محاولتان) رغم تمرير الخيارات صراحةً — وهو ما أبقى سلوك
+       الإجهاض-وإعادة حيًا رغم الخيارات. أُثبت حيًا بمسبار محلي: جلب
+       متوقف 20 ث أُجهض عند 15 ث وأُعيد بعد 800 مللي ثانية بدل أن ينجح
+       عند 20 ث. (w6 أدناه يمرّر arguments كاملةً فلا يحتاج إصلاحًا.) */
+    api = function(path, method, body, opts){
+      return __w5orig_api(path, method, body, opts).then(function(res){
         __w5ApiWasUpFlag = true;
         w5HideApiBanner();
         return res;
@@ -26765,12 +26811,24 @@ function w11LoadDues(){
     W11._duesReloadQueued = true;
     return (W11._duesPromise || Promise.resolve(null));
   }
+  /* R33 (U1b): a fresh fetch supersedes any retry pending from an
+     earlier failed generation — clear it so the chains never stack. */
+  try{ if(W11._duesRetryTimer){ clearTimeout(W11._duesRetryTimer); W11._duesRetryTimer = null; } }catch(e){}
   W11.duesLoading = true;
   var gen = (W11._duesGen = (W11._duesGen || 0) + 1);
   /* R22 W3: نقطة التقارير بدل نقطة الاشتراكات — نفس الملخص بالضبط، لكن
      بصلاحية admin.reports فيحملها المحاسب أيضًا؛ نقطة الاشتراكات القديمة
-     تتطلب subscriptions.manage فيبقى 403 للمحاسب. */
-  W11._duesPromise = apiGet('/admin/reports/dues').then(function(d){
+     تتطلب subscriptions.manage فيبقى 403 للمحاسب.
+     R33 (U1b): جلبٌ بمهلة 60 ث ومحاولة واحدة — قراءة المستحقات هي
+     الأثقل في دفعة ما بعد الطفرة (~7 طلبات GET دفعة واحدة حيًا، كل
+     منها 1.4–2.7 ث عبر المجمّع)، فمهلة 15 ث الافتراضية + محاولتين
+     كانتا تُجهضان قراءة ~16 ث وتعيدانها فتصير ~48 ث إجهاضًا وإعادة،
+     ثم يُبتلع الفشل في .catch أدناه. apiGet يمرّر الخيارات إلى
+     apiAttempt (timeoutMs/retries تُقرآن قبل الطلب الأول)؛ وبـ
+     retries: 0 لا تُطلق إعادة apiAttempt أبدًا، فلا يهم أن مسار
+     إعادتها الداخلي يعيد قراءة الخيارات الافتراضية. إعادة المحاولة
+     هنا يملكها منطق إعادة المحاولة أدناه لا apiAttempt. */
+  W11._duesPromise = apiGet('/admin/reports/dues', {timeoutMs: 60000, retries: 0}).then(function(d){
     W11.duesLoading = false;
     if(W11._duesReloadQueued){
       /* طُلب إبطال أثناء هذا الجلب — رده قد يكون من قبل الطفرة، فلا
@@ -26779,16 +26837,53 @@ function w11LoadDues(){
       return w11LoadDues();
     }
     if(gen !== W11._duesGen) return d;
+    /* R33 (U1b): النجاح يصفّر عدّاد الفشل المتتالي ويلغي أي إعادة
+       محاولة معلّقة. */
+    W11._duesFailCount = 0;
+    try{ if(W11._duesRetryTimer){ clearTimeout(W11._duesRetryTimer); W11._duesRetryTimer = null; } }catch(e){}
     W11.dues = d || null;
     try{
       if(typeof adminTab !== 'undefined' && adminTab === 'dash' && !(typeof userIsInteracting === 'function' && userIsInteracting())) render();
     }catch(e){}
     return d;
-  }).catch(function(){
+  }).catch(function(err){
     if(gen === W11._duesGen) W11.duesLoading = false;
     if(W11._duesReloadQueued){
       W11._duesReloadQueued = false;
       return w11LoadDues();
+    }
+    if(gen !== W11._duesGen) return null;
+    /* R33 (U1b): إعادة محاولة عند الفشل بدل ابتلاعه — الفشل القديم
+       كان يُعيد null ويُبقي W11.dues فارغًا، فلا تعافي إلا مع الاستطلاع
+       أو التحديث اليدوي التالي. إعادة المحاولة في الخلفية (لا تُسلسَل
+       في الوعد المُعاد): مسارات الطفرة المنتظِرة (R31) ترسم فورًا على
+       تنبيه التحميل، ثم يصل الجلب الناجح ويُثبَّت ويُعاد الرسم عبر
+       مسار .then العادي؛ تسلسلها في الوعد كان سيُعلّق الرسم حتى
+       ~6 دقائق (6 × 60 ث + التراجع) عند تعطل الخادم المستمر.
+       سلسلة إعادة واحدة لكل جيل: جلبٌ واحد يجري في كل مرة (duesLoading)
+       فـ .catch واحد لكل جيل، والمؤقّت الواحد المخزّن في
+       _duesRetryTimer يُمسح عند بدء أي جلب جديد، فلا تتكدّس سلاسل.
+       حتى 5 محاولات إعادة (1 + 5 = 6 جلبات كحد أقصى) بتراجع
+       1/2/4/8/16 ث، ثم التوقف — الاستطلاع والتحديث اليدوي والإبطال
+       التالي يعيدون المحاولة بعدها. لا إعادة لأخطاء 4xx (401/403:
+       جلسة منتهية لن تُصلحها إعادة المحاولة)؛ الشبكة و5xx فقط. */
+    var retryable = !err || !err.status || err.status >= 500;
+    if(retryable){
+      /* غير القابلة لإعادة المحاولة (4xx) لا تستهلك الميزانية — عدّاد
+         الفشل يحسب الفشل المتتالي القابل لإعادة المحاولة فقط. */
+      var fails = (W11._duesFailCount || 0) + 1;
+      W11._duesFailCount = fails;
+      if(fails <= 5 && !W11._duesRetryTimer){
+        var delay = [1000, 2000, 4000, 8000, 16000][fails - 1] || 16000;
+        W11._duesRetryTimer = setTimeout(function(){
+          W11._duesRetryTimer = null;
+          try{
+            /* أعد فقط إن بقيت المستحقات مفقودة ولا جلب جارٍ — نجاحٌ أو
+               جلبٌ جديد أثناء الانتظار يُلغي هذه السلسلة. */
+            if(!W11.dues && !W11.duesLoading && typeof w11LoadDues === 'function') w11LoadDues();
+          }catch(e){}
+        }, delay);
+      }
     }
     return null;
   });
@@ -27253,7 +27348,15 @@ function w14ManualRefresh(){
     try{ var se = document.getElementById('w14-sync-state'); if(se && typeof W4 !== 'undefined' && W4.lastSync) se.textContent = 'آخر تحديث: ' + new Date(W4.lastSync).toLocaleTimeString('ar-EG'); }catch(e){}
     toast('تم تحديث اللوحة');
   };
-  if(typeof w4RefreshAll === 'function'){ w4RefreshAll().then(done).catch(done); }
+  /* R33 (U1): «تحديث الآن» كان يعيد كل شيء إلا المستحقات — w4RefreshAll
+     لم يكن يجلب W11.dues — فبقيت البطاقات والتنبيه على القيم القديمة رغم
+     أن المستخدم طلب التحديث صراحةً (حيًا: بلا أي أثر). الجلب هنا صريح
+     ومُنتظَر قبل الرسم؛ وجلبُ الاستطلاع داخل w4RefreshAll يُتخطَّى
+     تلقائيًا أثناءه (W11.duesLoading) فلا جلب مكرر. */
+  var w33dp = null;
+  try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+  if(typeof w4RefreshAll === 'function'){ Promise.all([w4RefreshAll(), Promise.resolve(w33dp).catch(function(){})]).then(done).catch(done); }
+  else if(w33dp){ Promise.resolve(w33dp).catch(function(){}).then(done); }
   else done();
 }
 /* شريط العودة فوق الرئيسية عندما يشاهدها مالك المنصة (للمالك فقط) */
@@ -27768,7 +27871,9 @@ function w14EditPlan(planId){
   if(isNaN(v) || v < 0){ toast('أدخل سعرًا صحيحًا (صفر أو أكثر).', true); return; }
   apiPatch('/subscriptions/plans/' + planId, {priceMonthly: v}).then(function(){
     toast('تم تعديل سعر الباقة');
-    w4SyncPlans().then(function(){ return w4SyncSubs(); }).then(function(){ render(); });
+    /* R33 (U1): سعر الباقة يسري على الاشتراكات الحالية أيضًا — أبطل المستحقات وأعد جلبها قبل الرسم. */
+    var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+    Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncPlans().then(function(){ return w4SyncSubs(); })]).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 }
 /* حفظ مبلغ اشتراك نشاط بعينه من صف الاشتراكات */
@@ -27782,7 +27887,9 @@ function w14SaveVendorSub(bizId){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
     try{ addLog('عدّل المالك اشتراك «' + (b ? b.name : bizId) + '» إلى ' + egp(sv) + '/شهر.'); }catch(e){}
     toast('تم حفظ الاشتراك — ' + egp(sv) + '/شهر.');
-    return w4SyncSubs();
+    /* R33 (U1): تغيير مبلغ الاشتراك يغيّر المستحقات — أبطلها وأعد جلبها قبل الرسم. */
+    var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+    return Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncSubs()]);
   }).then(function(){ return w8Invalidate('subscribers'); }).then(function(){ render(); }).catch(function(e){ w4Err(e); });
 }
 /* اعتماد اشتراك وعمولة نشاط بعينه بمعرّف النشاط مباشرة (منح الصلاحيات) */
