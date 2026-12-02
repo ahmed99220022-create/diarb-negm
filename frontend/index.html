@@ -6473,9 +6473,9 @@ function w3CourierLivePositionHTML(d){
 function routeSchematicHTML(t){
   var idx = {pending:0, accepted:1, picked:2, onway:3, delivered:4}[t.status] || 0;
   function cls(nodeIdx){ return idx>nodeIdx ? 'done' : (idx===nodeIdx ? 'on' : ''); }
-  /* R35: the old onway text invented a street («موقعه الحالي: شارع النصر،
-     ديرب نجم») — a fabricated position. The real position, when shared,
-     is shown by w3CourierLivePositionHTML below from the server row. */
+  /* R35: the old onway text invented a street address for the courier —
+     a fabricated position. The real position, when shared, is shown by
+     w3CourierLivePositionHTML below from the server row. */
   var locText = t.status==='delivered' ? 'وصل مسؤول التوصيل إلى عنوان التسليم وتم التسليم' :
     (t.status==='onway' ? 'مسؤول التوصيل في الطريق إليك' :
     (t.status==='picked' ? 'مسؤول التوصيل استلم الطلب وغادر النشاط للتو' :
