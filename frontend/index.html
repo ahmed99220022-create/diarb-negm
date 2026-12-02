@@ -2120,7 +2120,7 @@ function bizCard(b){
     + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span></div>'
     + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(b.phone!=='—'?'<span>'+icon('tel')+esc(b.phone)+'</span>':'')+'</div>'
     + '<p>'+esc(b.desc)+'</p>'
-    + '<div class="biz-foot"><button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">عرض النشاط والمنتجات</button></div>'
+    + '<div class="biz-foot"><button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">'+(b.cat==='gov'?'عرض بيانات الجهة':'عرض النشاط والمنتجات')+'</button></div>'
     + '</div></article>';
 }
 function w8RatingStarsHTML(b){
@@ -2257,6 +2257,7 @@ function addToCart(pid, extras, extrasTotal, note, size){
   if(custBlocked()){ toast('حسابك '+(custBlocked().status==='banned'?'محظور':'موقوف مؤقتًا')+' من الإدارة — لا يمكنك الطلب حاليًا. السبب: '+(custBlocked().reason||'—'), true); return; }
   var b = bizOf(p.biz);
   if(b && !b.active){ toast('حساب هذا النشاط موقوف مؤقتًا — لا يمكن الطلب منه حاليًا.', true); return; }
+  if(b && b.cat==='gov'){ toast('هذا القسم دليل إرشادي فقط — لا بيع فيه.', true); return; }
   if(p.stock<=0){ toast('هذا المنتج نفد مخزونه.', true); return; }
   extras = extras||[]; extrasTotal = extrasTotal||0; note = note||'';
   var line = null;
@@ -2272,6 +2273,7 @@ function w8AddToCart(pid, btn){
   var _sz = ''; try{ var card = btn ? btn.closest('.prod-card') : null; var sel = card ? card.querySelector('select[id^="size-"]') : null; _sz = sel ? sel.value : w8ProdSize(pid); }catch(e){ _sz = w8ProdSize(pid); }
   var _pp = null; try{ _pp = prodOf(pid); }catch(e){}
   var _bb = _pp ? bizOf(_pp.biz) : null;
+  if(_bb && _bb.cat==='gov'){ toast('هذا القسم دليل إرشادي فقط — لا بيع فيه.', true); return; }
   if(_bb && _bb.cat==='fashion' && w8SizeOptions(_pp) && !_sz){ toast('اختر المقاس أولًا.', true); return; }
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:[], extrasTotal:0, note:'', size:_sz||''}); }catch(e){}
@@ -3281,8 +3283,8 @@ function renderVendor(){
     h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>حساب نشاطك موقوف مؤقتًا</b> بسبب تأخر سداد الاشتراك. ادفع الاشتراك من تبويب «الاشتراك» لإعادة التفعيل فورًا.</span></div>';
   }
   h += '<div class="tabs">'
-    + (vendorVis('products') ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
-    + (vendorVis('orders') ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
+    + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
+    + ((b.cat!=='gov' && vendorVis('orders')) ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
     + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'" onclick="vendorTab=\'bookings\';render()">'+(isField?'حجوزات الملعب':'حجوزات الطاولات')+' ('+myBkCount+')</button>' : '')
     + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'" onclick="vendorTab=\'payments\';render()">مدفوعات نشاطي والتسويات</button>' : '')
     + ((isField && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'" onclick="vendorTab=\'field\';render()">أسعار ومواعيد الملعب</button>' : '')
@@ -3299,8 +3301,8 @@ function renderVendor(){
   /* Phase 8: normalize the vendor tab against category + owner visibility —
      a hidden tab can never be rendered, even by direct assignment. */
   var _vtAllowed = [];
-  if(vendorVis('products')) _vtAllowed.push('products');
-  if(vendorVis('orders')) _vtAllowed.push('orders');
+  if(b.cat!=='gov' && vendorVis('products')) _vtAllowed.push('products');
+  if(b.cat!=='gov' && vendorVis('orders')) _vtAllowed.push('orders');
   if(vendorVis('bookings')) _vtAllowed.push('bookings');
   if(vendorVis('payments')) _vtAllowed.push('payments');
   if(vendorVis('sub')) _vtAllowed.push('sub');
@@ -8143,6 +8145,17 @@ function newsExtraHTML(){
 /* ---------- 10. Government directory ---------- */
 function govExtraHTML(){
   var h = '<div class="notice notice-gold" style="margin:14px 0">'+icon('landmark')+'<span>بيانات الجهات من سجلات المنصة — الجهات الحكومية المسجلة تظهر كبطاقات أنشطة في هذا القسم بتفاصيلها المسجلة على المنصة، والخدمات الحكومية الفعلية تتم عبر الجهات الرسمية وقنواتها.</span></div>';
+  h += '<div class="sec-head"><h2>مستشفيات حكومية</h2><span class="line"></span></div>'
+    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('med')+'</span><div class="grow"><b class="t">مستشفى ديرب نجم المركزي</b><br /><span class="small muted">مستشفى حكومي مركزي — طوارئ وعيادات — ديرب نجم</span></div></div>';
+  h += '<div class="sec-head"><h2>مكاتب حكومية</h2><span class="line"></span></div>'
+    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">رئاسة مركز ومدينة ديرب نجم</b><br /><span class="small muted">مجلس المدينة — ديرب نجم</span></div></div>'
+    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">مكتب بريد ديرب نجم السوق</b><br /><span class="small muted">مكتب بريد — ديرب نجم</span></div></div>'
+    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">مكتب بريد كفر العكل</b><br /><span class="small muted">مكتب بريد — قرية كفر العكل</span></div></div>';
+  h += '<div class="sec-head"><h2>صراف آلي (ATM)</h2><span class="line"></span></div>'
+    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">بنك القاهرة — فرع ديرب نجم</b><br /><span class="small muted">ميدان العروبة — ت: 0553760390</span></div></div>'
+    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">بنك مصر — فرع ديرب نجم</b><br /><span class="small muted">شارع النصر — ت: 0553760660</span></div></div>'
+    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">البنك الزراعي المصري — فرع ديرب نجم</b><br /><span class="small muted">طريق الزقازيق المنصورة — ت: 0553760341</span></div></div>'
+    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">البنك الأهلي المصري — ماكينة صراف آلي</b><br /><span class="small muted">ديرب نجم</span></div></div>';
   h += '<div class="sec-head"><h2>أرقام طوارئ عامة</h2><span class="line"></span></div>'
     + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('tel')+'</span><div class="grow"><b class="t">أرقام طوارئ عامة</b><br /><span class="small muted">الشرطة 122 — الإسعاف 123 — المطافئ 180 — طوارئ الكهرباء 121</span></div></div>';
   return h;
@@ -13415,10 +13428,11 @@ function prodCard(p, showBiz){
   else { imgHtml = icon(p.icon||'box'); }
   var off = (p.oldPrice && p.oldPrice>p.price) ? '<span class="off">خصم '+Math.round((1-p.price/p.oldPrice)*100)+'%</span>' : '';
   var isSvc = (typeof w8IsServiceProduct === 'function') ? w8IsServiceProduct(p) : false;
-  var stockHtml = (isSvc && !(b && b.cat==='cars')) ? '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>' : (isSvc ? '' : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>'));
+  var isGov = !!(b && b.cat==='gov');
+  var stockHtml = isGov ? '<span class="small muted">دليل إرشادي — لا بيع في هذا القسم</span>' : (isSvc && !(b && b.cat==='cars')) ? '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>' : (isSvc ? '' : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>'));
   var extraBtns = '';
   if(b && b.cat==='food' && p.stock>0) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
-  if(p.cmp){
+  if(p.cmp && !isGov){
     var alts = S.products.filter(function(x){ if(!(x.cmp===p.cmp && x.biz!==p.biz && prodVisible(x))) return false; var b2 = bizOf(x.biz); if(!b2 || !b2.active) return false; return true; });
     if(alts.length) extraBtns += '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="openCompare(\''+p.id+'\')">قارن السعر في المحلات الأخرى</button>';
   }
@@ -13432,7 +13446,7 @@ function prodCard(p, showBiz){
     + (p.oldPrice? '<span class="old-price">'+egp(p.oldPrice)+'</span>':'')
     + '<span style="flex:1"></span>'+stockHtml+'</div>'
     + (extraBtns ? '<div style="display:flex;gap:7px;flex-wrap:wrap">'+extraBtns+'</div>' : '')
-    + (isSvc ? '' : '<span class="small muted">المخزون المتاح: '+p.stock+'</span>')
+    + ((isSvc || isGov) ? '' : '<span class="small muted">المخزون المتاح: '+p.stock+'</span>')
     + '</div></article>';
 }
 
@@ -13474,8 +13488,8 @@ function renderBizPage(){
     h += '<div class="sec-head"><h2>حجز الملعب</h2><span class="line"></span><p>اختر التاريخ ثم الفترة المتاحة</p></div>'
        + '<section class="card form-card" id="bkZone">'+bookingHTML(b)+'</section>';
   }
-  h += '<div class="sec-head"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':'المنتجات والخدمات')+'</h2><span class="line"></span></div>';
-  if(!prods.length){ h += '<div class="empty">لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.</div>'; }
+  h += '<div class="sec-head"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':(b.cat==='gov'?'بيانات الجهة':'المنتجات والخدمات'))+'</h2><span class="line"></span></div>';
+  if(!prods.length){ h += '<div class="empty">'+(b.cat==='gov' ? 'لا توجد بيانات إضافية مسجلة لهذه الجهة بعد.' : 'لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.')+'</div>'; }
   else { h += '<div class="grid prod-grid">'; prods.forEach(function(p){ h += prodCard(p,false); }); h += '</div>'; }
   if(b.cat==='grocery' || b.cat==='transport' || b.cat==='mobiles'){ w8EnsureFees(); h += w3DeliveryFeesTableHTML(); }
   h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b) : '');
