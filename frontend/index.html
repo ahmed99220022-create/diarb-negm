@@ -198,7 +198,7 @@
       .cat-hero-ic svg{width:30px;height:30px}
       .reg-btn{background:var(--gold);color:#231a04;border:0;border-radius:999px;padding:8px 18px;font-weight:900;cursor:pointer;font-family:inherit;font-size:.92rem;box-shadow:0 4px 10px rgba(160,120,20,.3)}
       .reg-btn:hover{filter:brightness(1.06)}
-      .reg-code-box{font-size:1.55rem;font-weight:900;letter-spacing:6px;color:var(--green-800,#0d4a2e);background:#fff;border:1.5px dashed var(--gold);border-radius:12px;padding:8px 14px;display:inline-block;margin-top:6px}
+      /* R35: .reg-code-box removed — the activation code is never shown on screen. */
 
       /* ---------- Business / product cards ---------- */
       .biz-grid{grid-template-columns:repeat(auto-fill,minmax(255px,1fr))}
@@ -12956,8 +12956,8 @@ function saveCourierSetup(){
       أنشطة/منتجات أو حقولًا (مثل active أو rating) فتظهر صفحات الأقسام فارغة. الدمج بالمعرّف فقط:
       لا يحذف ولا يستبدل أي بيانات موجودة، ويضيف الناقص ويصلح الحقول الناقصة.
    ٢) التسجيل: زر «تسجيل حساب جديد» ظاهر دائمًا — الاسم والإيميل، ثم كود تفعيل من 6 أرقام
-      «يُرسل إلى الإيميل» (في هذا النموذج التجريبي يظهر الكود داخل الشاشة نفسها بدل إيميل فعلي،
-      كما هو موضّح للمستخدم داخل النموذج) — وبدون حساب مفعّل لا تُتمّ أي خدمة (طلب/حجز/دفع).
+      يُرسل إلى الإيميل (R35: إيميل حقيقي عبر Brevo SMTP — الكود لا يظهر على الشاشة أبدًا
+      ولا يعود في أي رد من الخادم) — وبدون حساب مفعّل لا تُتمّ أي خدمة (طلب/حجز/دفع).
    ٣) صاحب النشاط: بعد التفعيل يضغط «أنا صاحب نشاط — أريد الإعلان عن منتجاتي» فيصل طلبه لمالك
       المنصة، وبعد التعاقد يفتح له المالك صلاحية النشر على قسم واحد محدد (sellerCat) — ويُقفل
       قسم إعداد النشاط على هذا القسم وحده. */
@@ -13015,67 +13015,39 @@ function openRegister(msg, edit){
       + '<button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
     return;
   }
-  if(!edit && S.account && S.account.status==='pending' && S.account.code){ openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'}); return; }
+  if(!edit && S.account && S.account.status==='pending'){ openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'}); return; }
   openModal(regStep1HTML(msg));
 }
-function regStep1HTML(msg){
-  var a = S.account || {name:'', email:''};
-  return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل حساب جديد</h3>'
-    + (msg ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>'+esc(msg)+'</span></div>' : '')
-    + '<p class="small muted" style="margin-top:0">سجّل باسمك وإيميلك، وسيصلك <b>كود تفعيل</b> على الإيميل — أدخله في الخطوة التالية ويعمل حسابك فورًا للطلب والحجز وكل الخدمات.</p>'
-    + '<div class="field"><label for="rg-name">الاسم بالكامل *</label><input id="rg-name" value="'+esc(a.name||'')+'" placeholder="مثال: أحمد محمد" autocomplete="name" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="rg-email">الإيميل *</label><input id="rg-email" type="email" dir="ltr" value="'+esc(a.email||'')+'" placeholder="name@mail.com" autocomplete="email" /></div>'
-    + '<div class="form-actions"><button class="btn btn-gold" onclick="sendRegCode()">إرسال كود التفعيل إلى إيميلي</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>';
-}
+/* R35: the live step-1 form is the second regStep1HTML below (name +
+   email + password, server registration). The old local-only form
+   that generated the code in the browser was removed with the demo
+   on-screen code — the code now arrives only by real email. */
 function regStep2HTML(){
   var a = S.account || {};
   return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>'
-    + '<p class="small" style="margin-top:0">أرسلنا كود تفعيل من 6 أرقام إلى إيميلك <b dir="ltr">'+esc(a.email||'')+'</b> — أدخله هنا لتفعيل حسابك.</p>'
-    + '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كود التفعيل الخاص بك يظهر هنا — أدخله بالأسفل لتفعيل حسابك فورًا:<br /><span class="reg-code-box" dir="ltr">'+esc(a.code||'')+'</span></span></div>'
+    + '<p class="small" style="margin-top:0">أرسلنا كود تفعيل من 6 أرقام إلى إيميلك <b dir="ltr">'+esc(a.email||'')+'</b> — أدخله هنا لتفعيل حسابك. لم يصلك؟ تحقّق من مجلد الرسائل غير المرغوب فيها (Spam)، أو اضغط «إعادة إرسال الكود».</p>'
     + '<div class="field"><label for="rg-code">كود التفعيل *</label><input id="rg-code" dir="ltr" inputmode="numeric" maxlength="6" placeholder="______" style="letter-spacing:4px;font-size:1.15rem;text-align:center" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="verifyRegCode()">تفعيل حسابي</button><button class="btn btn-soft" onclick="resendRegCode()">إعادة إرسال الكود</button><button class="btn btn-ghost" onclick="openRegister(\'\',true)">تعديل الاسم/الإيميل</button></div>';
 }
-function sendRegCode(){
-  var name = (document.getElementById('rg-name')||{}).value || '';
-  var email = (document.getElementById('rg-email')||{}).value || '';
-  name = name.trim(); email = email.trim();
-  if(!name){ toast('أدخل اسمك بالكامل.', true); return; }
-  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ toast('أدخل إيميلًا صحيحًا ليصلك كود التفعيل.', true); return; }
-  var code = String(Math.floor(100000 + Math.random()*900000));
-  S.account = {status:'pending', name:name, email:email, code:code, customerId:''};
-  saveState();
-  openModal(regStep2HTML());
-  toast('تم إرسال كود التفعيل إلى إيميلك — أدخله لتفعيل حسابك.');
-}
+/* R35: the live sendRegCode / verifyRegCode are the server-based
+   versions below (register-email / verify-email). The old local-only
+   versions that generated and compared the code in the browser were
+   removed with the demo on-screen code. */
 function resendRegCode(){
   if(!S.account || S.account.status!=='pending' || !S.account.email){ openRegister(); return; }
   apiPost('/auth/resend-code', {email: S.account.email}).then(function(res){
-    if(res && res.code) S.account.code = String(res.code);
     openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'});
     toast('تم إرسال كود تفعيل جديد إلى إيميلك.');
   }).catch(function(err){
+    /* R35-D9: resend cooldown (429) gets its own message — the user
+       just got a code; a raw server message would confuse them. */
+    if(err && err.status === 429){
+      toast('أرسلنا لك كودًا منذ لحظات — انتظر دقيقة قبل طلب كود جديد.', true);
+      return;
+    }
     toast((err && err.message) || 'تعذّر إرسال كود جديد — حاول مرة أخرى.', true);
   });
 }
-function verifyRegCode(){
-  var a = S.account || {};
-  var v = ((document.getElementById('rg-code')||{}).value || '').trim();
-  if(!v){ toast('أدخل كود التفعيل.', true); return; }
-  if(a.status!=='pending' || !a.code){ openRegister(); return; }
-  if(v !== a.code){ toast('كود التفعيل غير صحيح — راجع الإيميل وحاول مرة أخرى.', true); return; }
-  var id = 'cu' + Date.now();
-  if(!Array.isArray(S.customers)) S.customers = [];
-  S.customers.push({id:id, name:a.name, email:a.email, phone:'', canAds:true, canReview:true, status:'active', reason:'', sellerGrant:false, onboardedBiz:'', courierGrant:false, courierId:''});
-  S.currentCustomerId = id;
-  S.account = {status:'active', name:a.name, email:a.email, code:'', customerId:id};
-  addLog('سجّل «'+a.name+'» حسابًا جديدًا ('+a.email+') وفعّله بكود التفعيل المُرسل إلى إيميله.');
-  saveState();
-  closeModal();
-  if(typeof playSuccess==='function') playSuccess();
-  toast('تم تفعيل حسابك بنجاح — أهلًا بك في المنصة، يمكنك الآن الطلب والحجز.');
-  render();
-}
-
 /* ---------- طلب الإعلان لصاحب النشاط ---------- */
 function openAdvertise(){
   if(!accountActive()){ openRegister('سجّل وفعّل حسابك أولًا، ثم أرسل طلب الإعلان عن نشاطك لمالك المنصة.'); return; }
@@ -13991,12 +13963,20 @@ function sendRegCode(){
   if(!isFourPartName(name)){ toast('أدخل اسمك الرباعي كاملًا (أربعة أسماء على الأقل) — مثال: أحمد محمد علي حسن.', true); return; }
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ toast('أدخل إيميلًا صحيحًا ليصلك كود التفعيل.', true); return; }
   if(pass.length<6){ toast('اعمل رقم سري من 6 أحرف أو أرقام على الأقل.', true); return; }
-  /* التسجيل على الخادم: ينشئ الحساب ويعيد كود التفعيل (يُعرض هنا في النسخة التجريبية) */
+  /* التسجيل على الخادم: ينشئ الحساب ويرسل كود التفعيل إلى الإيميل (R35:
+     إيميل حقيقي — الخادم لا يعيد الكود أبدًا ولا يظهر على الشاشة) */
   apiPost('/auth/register-email', {fullName:name, email:email, password:pass}).then(function(res){
-    S.account = {status:'pending', name:name, email:email, code:(res && res.code) ? String(res.code) : '', customerId:''};
+    S.account = {status:'pending', name:name, email:email, code:'', customerId:''};
     openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'});
     toast('تم إرسال كود التفعيل إلى إيميلك — أدخله لتفعيل حسابك.');
   }).catch(function(err){
+    /* R35-D9: re-submitting the form for an unverified address inside
+       the 60 s resend cooldown surfaces as 429, not as a registration
+       failure — say so plainly. */
+    if(err && err.status === 429){
+      toast('أرسلنا لك كودًا منذ لحظات — أدخل الكود الذي وصلك، أو انتظر دقيقة قبل طلب كود جديد.', true);
+      return;
+    }
     toast((err && err.message) || 'تعذّر إنشاء الحساب — حاول مرة أخرى.', true);
   });
 }
@@ -14033,6 +14013,15 @@ function verifyRegCode(){
     try{ w9MergeGuestCart(); }catch(e){}
     try{ w9SaveSignedCart(); }catch(e){}
   }).catch(function(err){
+    /* R35-D6: the backend distinguishes expired/invalid from wrong —
+       the UI must too. An expired code is NOT a wrong code: say so and
+       point at resend (the step-2 modal already carries the
+       «إعادة إرسال الكود» button). */
+    var m = (err && err.message) || '';
+    if(/expired|invalid/i.test(m)){
+      toast('انتهت صلاحية هذا الكود — اضغط «إعادة إرسال الكود» ليصلك كود جديد على إيميلك.', true);
+      return;
+    }
     toast('كود التفعيل غير صحيح — راجع الإيميل وحاول مرة أخرى.', true);
   });
 }

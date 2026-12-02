@@ -4,9 +4,9 @@
 // devOnly:true so flows can be tested; in production it must be delivered
 // by SMS only and the code must never be returned.
 import {
-  Module, Injectable, Controller, Post, Get, Body, BadRequestException,
+  Module, Injectable, Controller, Post, Get, Body, Query, BadRequestException,
   UnauthorizedException, ForbiddenException, NotFoundException,
-  UseGuards, ValidationPipe,
+  UseGuards, ValidationPipe, HttpException, HttpStatus,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -22,6 +22,8 @@ import type { AuthedUser } from '../common';
 import { effectivePermissions } from '../rbac';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError } from 'typeorm';
+import { MailerService } from '../mail/mailer.service';
+import { MailModule } from '../mail/mail.module';
 
 /** Session binding resolved from the DB (D2 fix, 2026-11-28): a login used
  *  to return ONLY users.role ('customer' for every employee, vendor and
@@ -97,6 +99,7 @@ export class AuthService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Courier) private couriers: Repository<Courier>,
     private jwt: JwtService,
+    private mailer: MailerService,
   ) {}
 
   /** Resolve the session binding for a user: employee record, owned
@@ -177,22 +180,58 @@ export class AuthService {
   }
 
   // ---- email signup + activation (the app's registration form) ----
-  private async issueEmailCode(email: string, purpose = 'activation') {
+  // R35: the code is sent by REAL email only (Brevo SMTP, see
+  // backend/EMAIL.md). It is NEVER returned in an API response, and
+  // never shown on screen. If sending fails, the exception propagates
+  // (503 via the filter) — the OTP row is already saved, so the user
+  // retries with POST /auth/resend-code; register-email for an
+  // UNVERIFIED address re-issues the code instead of 400ing, so a
+  // retry after a failed first send works.
+  //
+  // R35 follow-up D9: resends are rate-limited — at most one code per
+  // email per 60 s (D-67 rate-limit resend). The check lives in
+  // issueEmailCode so it covers every re-issue path (resend-code AND
+  // the register-email re-issue branch); a first-ever issue has no
+  // prior code and is never throttled.
+  private static readonly RESEND_COOLDOWN_MS = 60 * 1000;
+  private async assertResendCooldown(email: string, purpose = 'activation') {
+    const latest = await this.otps.findOne({
+      where: { email, purpose }, order: { createdAt: 'DESC' },
+    });
+    if (
+      latest &&
+      Date.now() - latest.createdAt.getTime() <
+        AuthService.RESEND_COOLDOWN_MS
+    ) {
+      throw new HttpException(
+        'Please wait a minute before requesting a new code',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private async issueEmailCode(email: string, purpose = 'activation', fullName = '') {
+    await this.assertResendCooldown(email, purpose);
     const code = this.makeCode();
     await this.otps.save(this.otps.create({
       email, purpose, codeHash: await bcrypt.hash(code, 10),
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     }));
-    // DEV ONLY: no email provider is connected yet — the code is returned
-    // so the flow can be tested (the app shows it on screen, marked as a
-    // demo). Production must send it by email and never return it.
-    return { email, purpose, devOnly: true, code, note: 'Email provider not connected — code returned for dev testing only' };
+    await this.mailer.sendActivationCode(email, code, fullName);
+    return { email, purpose, sent: true };
   }
 
   async registerEmail(dto: RegisterEmailDto) {
     const email = dto.email.trim().toLowerCase();
     const existing = await this.users.findOne({ where: { email } });
-    if (existing) throw new BadRequestException('Email already registered');
+    if (existing) {
+      if (existing.emailVerified) throw new BadRequestException('Email already registered');
+      // Unverified account (e.g. the first activation email never
+      // arrived / sending failed): re-issue a fresh code instead of
+      // blocking the user with 'already registered'.
+      const code = await this.issueEmailCode(email, 'activation', existing.fullName);
+      return { ...code, id: existing.id, email: existing.email, fullName: existing.fullName, reissued: true };
+    }
     const u = this.users.create({
       phone: null,
       email,
@@ -215,7 +254,7 @@ export class AuthService {
       }
       throw e;
     }
-    const code = await this.issueEmailCode(email, 'activation');
+    const code = await this.issueEmailCode(email, 'activation', dto.fullName);
     return { ...code, id: u.id, email: u.email, fullName: u.fullName };
   }
 
@@ -223,7 +262,7 @@ export class AuthService {
     const u = await this.users.findOne({ where: { email: email.trim().toLowerCase() } });
     if (!u) throw new BadRequestException('Email not registered');
     if (u.emailVerified) throw new BadRequestException('Email already verified');
-    return this.issueEmailCode(u.email!, 'activation');
+    return this.issueEmailCode(u.email!, 'activation', u.fullName);
   }
 
   async verifyEmail(email: string, code: string) {
@@ -368,7 +407,31 @@ export class AuthService {
 
 @Controller('auth')
 export class AuthController {
-  constructor(private svc: AuthService, @InjectDataSource() private ds: DataSource) {}
+  constructor(
+    private svc: AuthService,
+    @InjectDataSource() private ds: DataSource,
+    private mailer: MailerService,
+  ) {}
+
+  /**
+   * R35 test-only endpoint: retrieve the latest activation code the
+   * file-outbox mailer recorded for an address. The E2E harness used
+   * to read the code from the register response / the on-screen box;
+   * both are gone now, so the harness uses this instead.
+   *
+   * HARD GATE: 404 whenever NODE_ENV === 'production', so the live
+   * app can never expose a code. It also returns 404 when SMTP is
+   * configured (the code then exists only in the real inbox).
+   */
+  @Get('_test/last-code')
+  testLastCode(@Query('email') email: string) {
+    if (process.env.NODE_ENV === 'production') throw new NotFoundException();
+    if (!email) throw new BadRequestException('email is required');
+    const em = email.trim().toLowerCase();
+    const code = this.mailer.lastFileCode(em);
+    if (!code) throw new NotFoundException('No activation email recorded for this address (file outbox only)');
+    return { email: em, code };
+  }
 
   @Post('register')
   register(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterDto) {
@@ -457,6 +520,7 @@ export class AuthController {
 @Module({
   imports: [
     TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier]),
+    MailModule,
     JwtModule.register({
       global: true,
       secret: process.env.JWT_SECRET ?? 'diarb-negm-dev-secret-change-me',
