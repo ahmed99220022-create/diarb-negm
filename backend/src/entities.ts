@@ -1066,7 +1066,10 @@ export class SeekerProfile {
  *  (money received — preparation/delivery starts) or rejects it.
  *  One PENDING receipt per order/booking at a time (enforced in the
  *  service); after a rejection the customer may submit a corrected
- *  receipt, so history rows stay. `kind` + `orderId`/`bookingId` is
+ *  receipt, so history rows stay. Round 35 adds the DB backstop: a
+ *  partial unique index on receiptNumber WHERE status IN
+ *  ('pending','confirmed'), so no two live rows can ever share a
+ *  number even if two submits race past the service check. `kind` + `orderId`/`bookingId` is
  *  the leg identity: in a multi-vendor checkout each leg is its own
  *  order with its own receipt (note 31 — payment is per merchant).
  *  No FK constraints (same convention as the rest of this file's
@@ -1075,6 +1078,23 @@ export class SeekerProfile {
 @Index(['vendorId'])
 @Index(['userId'])
 @Index(['status'])
+// Fix round 35 (R15 duplicate pair) — DB-level race backstop for the
+// R16 service check (assertReceiptNumberFree, commerce.module.ts).
+// One live receipt number evidences exactly ONE payment: a partial
+// unique index on receiptNumber WHERE status IN ('pending','confirmed').
+// A REJECTED row leaves the index (the number was disproven as a
+// payment, so its rightful record may still prove it — same rule the
+// service check enforces). Same @Index({unique, where}) pattern as the
+// Booking double-booking guard and the ViewingRequest guard in this
+// file. WARNING — deploy order: this index can only be built AFTER the
+// live R15 duplicate pair (R15BU-RCPT-7103 pending twice) is cleaned;
+// synchronize would fail the boot while the pair exists (see the
+// pre-boot detector in main.ts, which fails fast with the numbers).
+// Cleanup + live runbook: backend/migrations/r35-receipt-partial-unique-index.sql.
+@Index('IDX_payment_receipts_live_receipt_number', ['receiptNumber'], {
+  unique: true,
+  where: `"status" IN ('pending','confirmed')`,
+})
 export class PaymentReceipt {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'varchar' }) kind!: 'order' | 'booking';

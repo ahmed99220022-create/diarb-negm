@@ -7527,7 +7527,77 @@ if _r28_z_emp_id:
     s, _r28_z_udel = call("DELETE", f"/admin/users/{_r28_z_uid}", admin)
     check("R28 Z1 probe user deleted in cleanup",
           s == 200 and _r28_z_udel.get("deleted") is True, (_r28_z_udel, s))
-# ================= END FIX ROUND 28 — X1 + Z1-server =================
+# ================= FIX ROUND 35 — R15 duplicate receipt pair (DB backstop) =================
+# R15 proved R15BU-RCPT-7103 was accepted for TWO different bookings; R16
+# added the app-level check (assertReceiptNumberFree) but it is
+# check-then-insert with no transaction — a parallel burst reproduces the
+# duplicate in 9/12 rounds on the pre-index code. The partial unique
+# index on payment_receipts(receiptNumber) WHERE status IN
+# ('pending','confirmed') is the backstop: the burst must now yield
+# exactly ONE pending row per number, the loser a clean 409
+# DUPLICATE_RECEIPT_NUMBER (saveReceiptRow maps the index's 23505 to
+# the same 409 the service check returns), and a REJECTED row must not
+# block reuse of the number (the partial WHERE clause excludes it).
+# Dates: +21d from the R16 base, one fresh booking pair per round.
+import concurrent.futures as _r35_futures
+_R35_BASE = (datetime.date.fromisoformat(_R14_BDATE) + datetime.timedelta(days=21)).isoformat()
+_r35_rounds = []
+for _r35_r in range(6):
+    _r35_date = (datetime.date.fromisoformat(_R35_BASE) + datetime.timedelta(days=_r35_r)).isoformat()
+    s, _r35_b1 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _r35_date, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_b1id = _r35_b1.get("id") if s in (200, 201) else None
+    s, _r35_b2 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _r35_date, "startTime": "11:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_b2id = _r35_b2.get("id") if s in (200, 201) else None
+    check(f"R35 burst round {_r35_r}: two field bookings created",
+          _r35_b1id is not None and _r35_b2id is not None, (_r35_b1, _r35_b2))
+    if not (_r35_b1id and _r35_b2id):
+        continue
+    _r35_num = f"R35-BURST-{int(time.time())}-{_r35_r}"
+    def _r35_submit(_bid, _amt):
+        return call("POST", f"/bookings/{_bid}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r35_num, "amount": float(_amt)})
+    with _r35_futures.ThreadPoolExecutor(max_workers=2) as _ex:
+        _f1 = _ex.submit(_r35_submit, _r35_b1id, _r35_b1.get("totalPrice") or 0)
+        _f2 = _ex.submit(_r35_submit, _r35_b2id, _r35_b2.get("totalPrice") or 0)
+        _r35_s1, _r35_s2 = _f1.result(), _f2.result()
+    _r35_statuses = sorted([_r35_s1[0], _r35_s2[0]])
+    _r35_dup = "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r35_s1[1]) or "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r35_s2[1])
+    check(f"R35 burst round {_r35_r}: parallel same-number submits -> exactly one 201 + one 409 DUPLICATE_RECEIPT_NUMBER (index backstop)",
+          (_r35_statuses == [201, 409] or _r35_statuses == [200, 409]) and _r35_dup,
+          (_r35_s1, _r35_s2))
+    s, _r35_pend = call("GET", "/payments/pending-receipts", admin)
+    _r35_rows = [r for r in (_r35_pend if isinstance(_r35_pend, list) else []) if r.get("receiptNumber") == _r35_num]
+    check(f"R35 burst round {_r35_r}: pending-receipts lists the number exactly once",
+          s == 200 and len(_r35_rows) == 1, _r35_rows)
+    _r35_rounds.append({"num": _r35_num, "b1": _r35_b1id, "b2": _r35_b2id,
+                        "winner": _r35_b1id if _r35_s1[0] in (200, 201) else _r35_b2id,
+                        "loser": _r35_b2id if _r35_s1[0] in (200, 201) else _r35_b1id})
+# Rejected-reuse: the round-0 loser takes the number after the vendor
+# rejects the winner's receipt (rejected rows leave the partial index).
+if _r35_rounds:
+    _r35_r0 = _r35_rounds[0]
+    s, _r35_loser = call("GET", f"/bookings/{_r35_r0['loser']}", customer)
+    check("R35 burst loser booking untouched (no receipt, still awaiting)",
+          s == 200 and _r35_loser.get("receiptNumber") is None and _r35_loser.get("receiptStatus") is None
+          and _r35_loser.get("paymentStatus") == "awaiting_payment_confirmation", _r35_loser)
+    s, _r35_rej = call("POST", f"/bookings/{_r35_r0['winner']}/reject-receipt", _r14_field_owner, {"reason": "R35 probe: duplicate-number reuse check"})
+    check("R35 vendor rejects the winner receipt -> rejected + awaiting_payment_confirmation",
+          s in (200, 201) and _r35_rej.get("receiptStatus") == "rejected"
+          and _r35_rej.get("paymentStatus") == "awaiting_payment_confirmation", _r35_rej)
+    s, _r35_lb = call("GET", f"/bookings/{_r35_r0['loser']}", customer)
+    s, _r35_re = call("POST", f"/bookings/{_r35_r0['loser']}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r35_r0["num"], "amount": float(_r35_lb.get("totalPrice") or 0)})
+    check("R35 rejected number is reusable: loser submits it -> pending (partial index excludes rejected rows)",
+          s in (200, 201) and _r35_re.get("receiptStatus") == "pending" and _r35_re.get("receiptNumber") == _r35_r0["num"], _r35_re)
+    s, _r35_pend2 = call("GET", "/payments/pending-receipts", admin)
+    _r35_rows2 = [r for r in (_r35_pend2 if isinstance(_r35_pend2, list) else []) if r.get("receiptNumber") == _r35_r0["num"]]
+    check("R35 after reuse the number is pending exactly once (on the loser booking)",
+          s == 200 and len(_r35_rows2) == 1 and _r35_rows2[0].get("bookingId") == _r35_r0["loser"], _r35_rows2)
+    _r35_date3 = (datetime.date.fromisoformat(_R35_BASE) + datetime.timedelta(days=30)).isoformat()
+    s, _r35_b3 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _r35_date3, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_b3id = _r35_b3.get("id") if s in (200, 201) else None
+    s, _r35_third = call("POST", f"/bookings/{_r35_b3id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r35_r0["num"], "amount": float(_r35_b3.get("totalPrice") or 0)}) if _r35_b3id else (0, {})
+    check("R35 a third booking with the now-pending number -> 409 DUPLICATE_RECEIPT_NUMBER",
+          s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r35_third), _r35_third)
+# ================= END FIX ROUND 35 — R15 duplicate receipt pair =================
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
