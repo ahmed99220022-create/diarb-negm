@@ -1969,7 +1969,7 @@ function browseAsCustomer(page){
   setRole('customer');
   if(page === 'mine'){ view = {page:'mine', cat:null, biz:null, q:''}; }
   else { view = {page:'home', cat:null, biz:null, q:''}; }
-  render(); window.scrollTo(0,0);
+  render(); pushNavState(); window.scrollTo(0,0);
   toast('أنت الآن في وضع التصفح من حساب نشاطك «'+(bizOf(VENDOR_BIZ)?bizOf(VENDOR_BIZ).name:'')+'» — اطلب واحجز من أي قسم آخر بحسابك نفسه، دون أي تقييد.');
 }
 function backToVendorPanel(){
@@ -1982,7 +1982,7 @@ function browseAsCourierCustomer(page){
   setRole('customer');
   if(page === 'mine'){ view = {page:'mine', cat:null, biz:null, q:''}; }
   else { view = {page:'home', cat:null, biz:null, q:''}; }
-  render(); window.scrollTo(0,0);
+  render(); pushNavState(); window.scrollTo(0,0);
   toast('أنت الآن تتصفح من حساب التوصيل الخاص بك — اطلب واحجز من أي قسم آخر بحسابك نفسه، دون أي تقييد.');
 }
 function backToCourierPanel(){
@@ -2094,14 +2094,14 @@ function renderCartBtn(){
   btn.innerHTML = icon('cart') + ' سلة الطلبات <span class="cart-count">'+n+'</span>';
   btn.querySelector('svg').style.cssText='width:19px;height:19px';
 }
-function goHome(){ try{ closeModal(); }catch(e){} try{ var mz = document.getElementById('modalZone'); if(mz) mz.innerHTML = ''; document.body.classList.remove('page-open'); }catch(e){} try{ document.getElementById('splash').classList.add('hide'); }catch(e){} view = {page:'home', cat:null, biz:null, q:''}; render(); window.scrollTo(0,0); }
-function goCat(id){ try{ closeModal(); }catch(e){} view = {page:'cat', cat:(catOf(id) ? catOf(id).id : id), biz:null, q:''}; render(); window.scrollTo(0,0); }
-function goBiz(id){ try{ closeModal(); }catch(e){} view = {page:'biz', biz:id, cat:(bizOf(id)||{}).cat, q:''}; render(); window.scrollTo(0,0); }
+function goHome(){ try{ closeModal(); }catch(e){} try{ var mz = document.getElementById('modalZone'); if(mz) mz.innerHTML = ''; document.body.classList.remove('page-open'); }catch(e){} try{ document.getElementById('splash').classList.add('hide'); }catch(e){} view = {page:'home', cat:null, biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
+function goCat(id){ try{ closeModal(); }catch(e){} view = {page:'cat', cat:(catOf(id) ? catOf(id).id : id), biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
+function goBiz(id){ try{ closeModal(); }catch(e){} view = {page:'biz', biz:id, cat:(bizOf(id)||{}).cat, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
 /* الذهاب إلى شاشة الخريطة — zoneId اختياري: معرّف منطقة لفلترة القائمة عليها، أو 'all'/فارغ لكل المناطق */
-function goMap(zoneId){ try{ closeModal(); }catch(e){} view = {page:'map', cat:null, biz:null, q:''}; if(zoneId) mapZoneFilter = zoneId; render(); window.scrollTo(0,0); }
+function goMap(zoneId){ try{ closeModal(); }catch(e){} view = {page:'map', cat:null, biz:null, q:''}; if(zoneId) mapZoneFilter = zoneId; render(); pushNavState(); window.scrollTo(0,0); }
 /* فتح الخريطة مفلترة على منطقة صاحب نشاط بعينه (من صفحة النشاط) — منطقة غير محددة تعني كل المناطق */
 function goMapZone(zoneId){ goMap(zoneId || 'all'); }
-function goMine(){ try{ closeModal(); }catch(e){} if(role==='vendor'){ browseAsCustomer('mine'); return; } if(role!=='customer'){ if(typeof accountActive==='function' && accountActive()){ view = {page:'mine', cat:null, biz:null, q:''}; render(); window.scrollTo(0,0); } else { toast('سجّل الدخول بحسابك أولًا لعرض «حسابي».', true); } return; } if(!VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){ openRegister('لعرض حسابك وطلباتك سجّل أولًا بالاسم والإيميل وفعّل حسابك بكود التفعيل الذي يصلك على الإيميل.'); return; } view = {page:'mine', cat:null, biz:null, q:''}; mineFilterType = 'all'; mineFilterStatus = 'all'; try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ delete W6_DRAFTS['mine-f-type']; delete W6_DRAFTS['mine-f-status']; } }catch(e){} if(typeof w4ReloadMyOrdersForView === 'function'){ render(); w4ReloadMyOrdersForView(); } else { render(); } window.scrollTo(0,0); }
+function goMine(){ try{ closeModal(); }catch(e){} if(role==='vendor'){ browseAsCustomer('mine'); return; } if(role!=='customer'){ if(typeof accountActive==='function' && accountActive()){ view = {page:'mine', cat:null, biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); } else { toast('سجّل الدخول بحسابك أولًا لعرض «حسابي».', true); } return; } if(!VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){ openRegister('لعرض حسابك وطلباتك سجّل أولًا بالاسم والإيميل وفعّل حسابك بكود التفعيل الذي يصلك على الإيميل.'); return; } view = {page:'mine', cat:null, biz:null, q:''}; mineFilterType = 'all'; mineFilterStatus = 'all'; try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ delete W6_DRAFTS['mine-f-type']; delete W6_DRAFTS['mine-f-status']; } }catch(e){} if(typeof w4ReloadMyOrdersForView === 'function'){ render(); w4ReloadMyOrdersForView(); } else { render(); } pushNavState(); window.scrollTo(0,0); }
 function searchMicBtnHtml(){
   var SR = (typeof window !== 'undefined') ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
   if(!SR) return '<button type="button" class="btn btn-soft search-mic" disabled aria-label="بحث بالصوت" title="البحث الصوتي غير متاح في هذا المتصفح — جرّب متصفح كروم">🎤 صوت</button>';
@@ -2145,10 +2145,35 @@ function doSearch(){
   var inp = document.getElementById('searchInput');
   var q = inp ? inp.value.trim() : '';
   saveRecentSearch(q);
-  view = {page:'search', q:q, cat:null, biz:null}; render();
+  view = {page:'search', q:q, cat:null, biz:null}; render(); pushNavState();
   var anchor = document.getElementById('resultsAnchor'); if(anchor) anchor.scrollIntoView({behavior:'smooth'});
 }
-function quickSearch(q){ saveRecentSearch(q); view = {page:'search', q:q, cat:null, biz:null}; render(); window.scrollTo(0,0); }
+function quickSearch(q){ saveRecentSearch(q); view = {page:'search', q:q, cat:null, biz:null}; render(); pushNavState(); window.scrollTo(0,0); }
+/* D6: history integration — كل تنقّل يدفع حالة للمتصفح، فيرجع زر «رجوع»
+   بين صفحات التطبيق بدل الخروج منه. التبويبات وتبديلات الأدوار/اللوحات
+   ليست تنقّلًا فلا تدفع حالة. عند التحميل يُتجاهل الهاش (لا تغيير في سلوك الفتح). */
+function navHash(){
+  try{
+    if(!view) return '#home';
+    if(view.page==='cat' && view.cat) return '#cat/' + encodeURIComponent(view.cat);
+    if(view.page==='biz' && view.biz) return '#biz/' + encodeURIComponent(view.biz);
+    if(view.page==='search') return '#search?q=' + encodeURIComponent(view.q || '');
+    if(view.page==='map') return '#map';
+    if(view.page==='mine') return '#mine';
+    return '#home';
+  }catch(e){ return '#home'; }
+}
+function pushNavState(){
+  try{ history.pushState({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+}
+window.addEventListener('popstate', function(ev){
+  try{
+    var st = ev.state;
+    if(st && st.view && st.view.page){ view = {page:st.view.page, cat:(st.view.cat || null), biz:(st.view.biz || null), q:(st.view.q || '')}; }
+    else { view = {page:'home', cat:null, biz:null, q:''}; }
+    render();
+  }catch(e){}
+});
 
 /* ================= Shared card builders ================= */
 /* بطاقة قسم ملوّنة: شريط عريض بتدرّج لون القسم نفسه وأيقونة كبيرة بيضاء، ثم الاسم وعدد الأنشطة.
