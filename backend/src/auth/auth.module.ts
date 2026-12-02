@@ -288,6 +288,7 @@ export class AuthService {
       fullName: u.fullName, role: u.role, status: u.status,
       emailVerified: u.emailVerified ?? false,
       mustChangePassword: u.mustChangePassword ?? false,
+      canReview: u.canReview ?? true,
       ...b,
     };
   }
