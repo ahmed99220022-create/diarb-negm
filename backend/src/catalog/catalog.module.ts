@@ -1530,6 +1530,30 @@ export class CatalogService {
         out.vendorImageFixed = (out.vendorImageFixed ?? 0) + 1;
       }
     }
+
+    // Fix round 35 (S1-D7) — the three E2E seed products (seed.ts) were
+    // created without imageUrl even though verified photos exist for
+    // them (grilled-chicken spread = PROD_IMG p1, margherita pizza
+    // photo viewed 2026-12-02, vitamin-C pills = PROD_IMG p15).
+    // Guarded: only empty rows, keyed on (vendor, exact name) so a
+    // vendor's own same-named product is never re-photographed.
+    // Idempotent; also runs on boot via main.ts.
+    const TRIO_IMG_HEAL: [string, string, string][] = [
+      ['مطعم الشيف — ديرب نجم', 'وجبة فراخ مشوية', 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70'],
+      ['مطعم الشيف — ديرب نجم', 'بيتزا خضار كبيرة', 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/13/Margarita_Pizza.jpg/960px-Margarita_Pizza.jpg'],
+      ['صيدلية النور', 'فيتامين سي 1000', 'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70'],
+    ];
+    for (const [vendorName, nameAr, imageUrl] of TRIO_IMG_HEAL) {
+      const v = byName.get(vendorName);
+      if (!v) continue;
+      const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr } });
+      if (!existing) continue;
+      if (!(existing as Product).imageUrl) {
+        (existing as Product).imageUrl = imageUrl;
+        await this.products.save(existing);
+        out.productsPhotoFixed = (out.productsPhotoFixed ?? 0) + 1;
+      }
+    }
     return out;
   }
 
