@@ -144,7 +144,16 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
   it('(a) GET /public-settings with no token -> 200, {newsVisible:false} by default', async () => {
     const { status, body } = await get('/public-settings');
     expect(status).toBe(200);
-    expect(body).toEqual({ newsVisible: false });
+    // R35 (S12-D-01/D-05): the payload also carries the owner-set city
+    // (nulls when unset — the UI falls back to CITY_CONFIG), the ad
+    // packages (spec defaults when unset) and the booking-notice texts.
+    expect(body.newsVisible).toBe(false);
+    expect(body.city).toEqual({ nameAr: null, nameEn: null, slogan: null, governorate: null, coverage: null, mapCenter: null, zoneKeywords: null });
+    expect(body.adPackages).toEqual([
+      { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
+      { id: 'mo', name: 'شهري', days: 30, price: 500 },
+    ]);
+    expect(body.policyTexts).toEqual({ fieldCancel: null, tableCancel: null, orderRefund: null });
   });
 
   it('(b) owner sets news_visible=true -> public read true; set back to false -> public read false', async () => {
@@ -153,12 +162,12 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
       key: 'news_visible', value: { visible: true },
     });
     expect(set1.status).toBe(201);
-    expect((await get('/public-settings')).body).toEqual({ newsVisible: true });
+    expect((await get('/public-settings')).body.newsVisible).toBe(true);
     const set2 = await req('POST', '/admin/config', admin, {
       key: 'news_visible', value: { visible: false },
     });
     expect(set2.status).toBe(201);
-    expect((await get('/public-settings')).body).toEqual({ newsVisible: false });
+    expect((await get('/public-settings')).body.newsVisible).toBe(false);
   });
 
   it('(c) deleteUser cascade covers service bookings', async () => {
