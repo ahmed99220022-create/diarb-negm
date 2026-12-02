@@ -1461,6 +1461,14 @@ export class CatalogService {
           await this.products.save(existing);
           out.productsKindFixed = (out.productsKindFixed ?? 0) + 1;
         }
+        // Fix round 35 (D-S3-07/S5-D11) — backfill imageUrl for seeded
+        // products whose seed gained a photo after they were inserted
+        // (vehicles + shops); a row that already has one is untouched.
+        if (p.imageUrl && !(existing as Product).imageUrl) {
+          (existing as Product).imageUrl = p.imageUrl;
+          await this.products.save(existing);
+          out.productsImageFixed = (out.productsImageFixed ?? 0) + 1;
+        }
         continue;
       }
       await this.products.save(this.products.create({
@@ -1471,6 +1479,29 @@ export class CatalogService {
         imageUrl: p.imageUrl, kind: p.kind ?? 'product',
       }));
       out.productsInserted++;
+    }
+
+    // Fix round 35 (D-S3-05) — backfill unit for the four seeded grocery
+    // products (p7 liter, p8/p9/p10 kilo): rows seeded before the unit
+    // was wired sit at the 'piece' default. Guarded: only 'piece'/
+    // empty rows, keyed on the seed names — a vendor-set unit is never
+    // overwritten. Idempotent; also runs on boot via main.ts.
+    const GROCERY_UNITS: [string, string, string][] = [
+      ['سوبر ماركت النور', 'زيت عباد الشمس 1 لتر', 'liter'],
+      ['سوبر ماركت النور', 'أرز مصري 5 كجم', 'kilo'],
+      ['سوبر ماركت النور', 'سكر أبيض 1 كجم', 'kilo'],
+      ['سوبر ماركت البركة', 'طماطم بلدي (1 كجم)', 'kilo'],
+    ];
+    for (const [vendorName, nameAr, unit] of GROCERY_UNITS) {
+      const v = byName.get(vendorName);
+      if (!v) continue;
+      const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr } });
+      if (!existing) continue;
+      if (((existing as Product).unit || 'piece') === 'piece') {
+        (existing as Product).unit = unit;
+        await this.products.save(existing);
+        out.productsUnitFixed = (out.productsUnitFixed ?? 0) + 1;
+      }
     }
     return out;
   }

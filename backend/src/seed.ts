@@ -367,6 +367,8 @@ export async function seed(ds: DataSource) {
     p17: U + 'photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
     p18: U + 'photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=640&q=70',
   };
+  // D-S3-05: وحدة البيع للبقالة — الكيلو/اللتر بدل «قطعة» الافتراضية.
+  const PROD_SEED_UNITS: Record<string, string> = { p7: 'liter', p8: 'kilo', p9: 'kilo', p10: 'kilo' };
   const PROD_SEED: [string, string, string, number, number | null, string, number, string[]?][] = [
     ['p1', 'b-food1', 'مشويات مشكلة (1 كجم)', 250, 300, 'كباب وكفتة وريش على الفحم مع أرز بسمتي وسلطات.', 12],
     ['p2', 'b-food1', 'كبسة فراخ', 120, null, 'فرخة كاملة على أرز كبسة بالمكسرات.', 20],
@@ -399,7 +401,7 @@ export async function seed(ds: DataSource) {
     const v = bizId === 'b-sports1' ? field : vendorByBiz.get(bizId)!;
     await products.save(products.create({
       vendorId: v.id, categoryId: v.categoryId, nameAr, description,
-      price, oldPrice: oldPrice ?? null, unit: 'piece', stock,
+      price, oldPrice: oldPrice ?? null, unit: PROD_SEED_UNITS[pid] ?? 'piece', stock,
       imageUrl: PROD_IMG[pid], sizes: sizes ?? null,
     }));
   }
