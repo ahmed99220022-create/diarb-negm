@@ -3935,9 +3935,16 @@ check("R14 order in بهنيا charges its per-village row (35) as cash",
 s, _r14_o_t = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "القرى البعيدة"})
 check("R14 tier fallback: a place inside a grouped tier row charges the tier (35)",
       s in (200, 201) and float(_r14_o_t.get("cashOnDeliveryFee")) == 35, _r14_o_t)
-s, _r14_o_d = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "عزبة النور"})
+s, _r14_o_d = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "قرية مجهولة تماما"})
 check("R14 default fallback: an unknown place charges the city default (15)",
       s in (200, 201) and float(_r14_o_d.get("cashOnDeliveryFee")) == 15, _r14_o_d)
+# R35 (S12/F-D6, D-08): a place named as a hamlet belongs to the hamlet
+# tier (zoneId match) — it is not "unknown": the old substring match
+# could never reach the tier row for it, so the old unknown-place
+# example ('عزبة النور') now charges the hamlet tier (45).
+s, _r14_o_h = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "عزبة النور"})
+check("R14 hamlet tier: a place named as a hamlet charges the hamlet tier (45)",
+      s in (200, 201) and float(_r14_o_h.get("cashOnDeliveryFee")) == 45, _r14_o_h)
 
 # --- (3) fee quote before paying ---
 s, _r14_q_near = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_nearA_vid, _r14_nearB_vid], "place": "ديرب نجم"})
@@ -5084,7 +5091,10 @@ def _r15_parse_csv(text):
     if header_i is not None:
         for r in rows[header_i + 1:]:
             if not r or not r[0]:
-                continue
+                # R35 (S12-D-08): the details table ends at the blank
+                # line after the TOTAL row — the per-section + summary
+                # blocks that follow are separate tables, not detail rows.
+                break
             if r[0] == "الإجمالي":
                 totals = {"bookings": int(float(r[2])), "orders": int(float(r[3])),
                           "revenue": float(r[4]), "commissions": float(r[5]), "refunds": float(r[6])}
