@@ -520,11 +520,11 @@ export async function seed(ds: DataSource) {
   // Place names match the frontend CITY_CONFIG zone names; the 'ديرب نجم'
   // row covers orders that send the city name itself as the place.
   const fees = ds.getRepository(DeliveryFee);
-  await fees.save(fees.create({ placeName: 'داخل مدينة ديرب نجم', placeType: 'center', fee: 15 }));
-  await fees.save(fees.create({ placeName: 'ديرب نجم', placeType: 'center', fee: 15 }));
-  await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'village', fee: 25 }));
-  await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', fee: 45 }));
+  await fees.save(fees.create({ placeName: 'داخل مدينة ديرب نجم', placeType: 'center', zoneId: 'z-city', fee: 15 }));
+  await fees.save(fees.create({ placeName: 'ديرب نجم', placeType: 'center', zoneId: 'z-city', fee: 15 }));
+  await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'near', zoneId: 'z-near', fee: 25 }));
+  await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'far', zoneId: 'z-far', fee: 35 }));
+  await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', zoneId: 'z-hamlet', fee: 45 }));
   // Fix round 14 (note 10) — the per-village table: one row per village
   // named in the tier groups above, so an order for exactly that village
   // hits its own row (exact match beats the grouped tier row). The owner

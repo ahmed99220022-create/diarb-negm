@@ -1345,6 +1345,27 @@ function splashBootUI(state, msg){
    الجلسة بالتوكن المحفوظ إن وُجد. عند أي فشل: لا بيانات إطلاقًا — رسالة على
    شاشة البداية مع زر إعادة المحاولة. */
 var __bootAttempts = 0;
+/* R35 (S12-D-01/D-05): apply the public settings the server returns on
+   boot — news visibility (R11) + the owner-set city values + the
+   owner-set ad packages. Only non-empty city strings override the
+   CITY_CONFIG defaults (an absent key means "never set", never blank).
+   Loyalty and the global commission % are deliberately NOT here — they
+   are owner-only and arrive via w4SyncConfig (/admin/config). */
+function applyPublicSettings(ps){
+  if(!ps || typeof ps !== 'object') return;
+  try{
+    if(!S.settings) S.settings = {};
+    if(typeof ps.newsVisible === 'boolean') S.settings.newsVisible = !!ps.newsVisible;
+    if(ps.city && typeof ps.city === 'object'){
+      var c = {};
+      ['nameAr','nameEn','slogan','governorate','coverage'].forEach(function(k){
+        if(typeof ps.city[k] === 'string' && ps.city[k].trim()) c[k] = ps.city[k];
+      });
+      if(Object.keys(c).length) S.settings.city = Object.assign({}, S.settings.city || {}, c);
+    }
+    if(Array.isArray(ps.adPackages) && ps.adPackages.length) S.settings.adPackages = ps.adPackages;
+  }catch(e){}
+}
 function bootFromApi(){
   splashBootUI('loading');
   __bootAttempts++;
@@ -1352,7 +1373,7 @@ function bootFromApi(){
     return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; })]);
   }).then(function(res){
     buildServerState(res[0], res[1], res[2], res[3], res[4]);
-    try{ var __ps = res[5]; if(__ps && typeof __ps.newsVisible === 'boolean'){ if(!S.settings) S.settings = {}; S.settings.newsVisible = !!__ps.newsVisible; } }catch(e){}
+    try{ applyPublicSettings(res[5]); }catch(e){}
     window.__bootDone = true;
     var restore = getToken() ? apiGet('/auth/me').then(function(me){
       applyMe(me);
@@ -18942,18 +18963,41 @@ function w4SyncConfig(){
     (Array.isArray(list) ? list : []).forEach(function(c){ if(c && c.key) W4.config[c.key] = c.value; });
     W4.configLoaded = true;
     try{
-      var loy = W4.config.loyalty;
-      if(loy && loy.visible === false){
-        if(!S.settings) S.settings = {};
-        S.settings.loyalty = {visible:false, audience:'none', audienceIds:[], earnPer100:0, redeemRate:0, redeemMin:0};
+      if(!S.settings) S.settings = {};
+      /* R35 (S12-D-01): the city values the owner saved come back into
+         S.settings.city, so citySettings()/applyCitySettings() render
+         them after reload — guests get the same values via
+         public-settings on boot. */
+      var __cityKeys = ['nameAr','nameEn','slogan','governorate','coverage'];
+      var __city = {};
+      __cityKeys.forEach(function(k){
+        var __v = W4.config['city.'+k];
+        var __s = (__v && typeof __v === 'object') ? __v[k] : __v;
+        if(typeof __s === 'string' && __s.trim()) __city[k] = __s;
+      });
+      if(Object.keys(__city).length) S.settings.city = Object.assign({}, S.settings.city || {}, __city);
+      /* R35 (S12-D-03): the global commission % survives reload. */
+      var __gc = W4.config.commission_global;
+      if(__gc && typeof __gc.percent === 'number' && __gc.percent >= 0 && __gc.percent <= 100) S.settings.commissionRate = __gc.percent;
+      /* R35 (S12-D-05): the owner-set ad packages survive reload. */
+      var __ap = W4.config.ad_packages;
+      if(__ap && Array.isArray(__ap.packages) && __ap.packages.length) S.settings.adPackages = __ap.packages;
+      /* R35 (S12-D-04): the FULL loyalty control — visible/audience/
+         earn/redeem — not just the hidden state. Values are kept while
+         hidden (hiding never destroys the config); accrual is gated on
+         visibility separately, so nothing accrues silently. */
+      var __loy = W4.config.loyalty;
+      if(__loy && typeof __loy === 'object'){
+        var __L = loyaltySettings();
+        if(typeof __loy.visible === 'boolean') __L.visible = !!__loy.visible;
+        if(__loy.audience === 'all' || __loy.audience === 'specific' || __loy.audience === 'none') __L.audience = __loy.audience;
+        if(Array.isArray(__loy.audienceIds)) __L.audienceIds = __loy.audienceIds;
+        ['earnPer100','redeemRate','redeemMin'].forEach(function(f){ if(typeof __loy[f] === 'number' && __loy[f] >= 0) __L[f] = __loy[f]; });
+        if(!__L.visible) __L.audience = 'none';
       }
-    }catch(e){}
-    try{
       var nv = W4.config.news_visible;
-      if(nv && typeof nv.visible === 'boolean'){
-        if(!S.settings) S.settings = {};
-        S.settings.newsVisible = !!nv.visible;
-      }
+      if(nv && typeof nv.visible === 'boolean') S.settings.newsVisible = !!nv.visible;
+      try{ applyCitySettings(); }catch(e2){}
     }catch(e){}
     return W4.config;
   }).catch(function(e){ w4LogErr('config', e); return {}; });

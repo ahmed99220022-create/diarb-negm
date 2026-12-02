@@ -680,6 +680,14 @@ export class DeliveryFee {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() placeName!: string; // village / hamlet / center name
   @Column({ type: 'varchar' }) placeType!: string; // village | hamlet | center
+  /** R35 (S12/F-D6, D-08) — explicit zone link (z-city / z-near /
+   *  z-far / z-hamlet), derived from placeType on create/update.
+   *  Tier matching reads this, not display-name substrings, so
+   *  renaming a tier row no longer breaks fee resolution. Per-village
+   *  rows keep NULL (the exact place-name match handles them). Added
+   *  by synchronize (NULL for all pre-existing rows — resolved at read
+   *  time from placeType/keywords, see zoneIdOfRow). */
+  @Column({ type: 'varchar', nullable: true }) zoneId?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) fee!: number;
   @Column({ default: true }) isActive!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

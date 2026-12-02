@@ -55,21 +55,27 @@ function hourNum(t: string | null | undefined): number | null {
   return h + (Number.isNaN(m) ? 0 : m) / 60;
 }
 /** Fix round 14 (B4 — note 12): split a delivery-fee zone label
- *  (the CITY_CONFIG zone names) into the individual place names it
- *  covers — e.g. 'القرى البعيدة (بهنيا — المناحريت — طحا المرج —
- *  العصايد)' -> the four villages; 'صفط زريق والقرى القريبة' ->
- *  'صفط زريق'; 'داخل مدينة ديرب نجم' / 'ديرب نجم' -> the city.
- *  A generic label ('عزبة / تجمع سكني بعيد') yields no name — it is
- *  a place TYPE, not a village name. */
-export function parseZonePlaceNames(placeName: string): string[] {
+ *  into the individual place names it covers — e.g. 'القرى البعيدة
+ *  (بهنيا — المناحريت — طحا المرج — العصايد)' -> the four villages;
+ *  'صفط زريق والقرى القريبة' -> 'صفط زريق'; 'داخل مدينة ديرب نجم' /
+ *  'ديرب نجم' -> the city.
+ *  R35 (S12/F-D9): the city name comes from config (`cityName`),
+ *  not a hardcoded string — a renamed city still parses. The
+ *  'والقرى' split is generic: '<first place> والقرى القريبة' yields
+ *  the first place, whatever its name is. A generic label ('عزبة /
+ *  تجمع سكني بعيد') yields no name — it is a place TYPE, not a
+ *  village name. */
+export function parseZonePlaceNames(placeName: string, cityName = 'ديرب نجم'): string[] {
   const name = String(placeName ?? '').trim();
   if (!name) return [];
   const paren = name.match(/\(([^)]+)\)/);
   if (paren) {
     return paren[1].split(/[—،,]/).map((s) => s.trim()).filter(Boolean);
   }
-  if (name.startsWith('صفط زريق')) return ['صفط زريق'];
-  if (name === 'ديرب نجم' || name.startsWith('داخل مدينة ')) return ['ديرب نجم'];
+  const nearMatch = name.match(/^(.+?)\s+والقرى\s+القريبة/);
+  if (nearMatch) return [nearMatch[1].trim()];
+  const city = String(cityName ?? '').trim();
+  if (city && (name === city || name.startsWith('داخل مدينة '))) return [city];
   return [];
 }
 
@@ -888,7 +894,8 @@ export class OpsService {
       if (n && n !== cityName && !villages.includes(n)) villages.push(n);
     };
     for (const f of fees) {
-      for (const name of parseZonePlaceNames(f.placeName)) {
+      // R35 (S12/F-D9): the parser takes the config city name.
+      for (const name of parseZonePlaceNames(f.placeName, cityName)) {
         if (name === cityName) continue;
         push(name);
       }
@@ -1696,6 +1703,37 @@ export class PublicSettingsController {
             && typeof p.price === 'number' && (p.price as number) >= 0,
         ).map((p) => ({ id: p.id as string, name: p.name as string, days: p.days as number, price: p.price as number }))
       : [];
+    // R35 (S12/F-D8): the map centre + zone keywords the UI consumes
+    // on boot (validated shapes only; invalid/missing => null, and
+    // the frontend keeps its compiled defaults).
+    const mapCenterRaw = byKey.get('city.mapCenter') as { lat?: unknown; lng?: unknown } | undefined;
+    const mapCenter =
+      typeof mapCenterRaw?.lat === 'number' && Number.isFinite(mapCenterRaw.lat)
+      && typeof mapCenterRaw?.lng === 'number' && Number.isFinite(mapCenterRaw.lng)
+        ? { lat: mapCenterRaw.lat, lng: mapCenterRaw.lng }
+        : null;
+    const kwRaw = byKey.get('city.zoneKeywords') as Record<string, unknown> | undefined;
+    let zoneKeywords: Record<string, string[]> | null = null;
+    if (kwRaw && typeof kwRaw === 'object') {
+      const out: Record<string, string[]> = {};
+      let ok = true;
+      for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet']) {
+        const list = kwRaw[z];
+        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string')) { ok = false; break; }
+        out[z] = (list as string[]).map((s) => s.trim()).filter(Boolean);
+      }
+      if (ok) zoneKeywords = out;
+    }
+    // R35 (S12/T-D3): the three booking-notice policy texts — public
+    // (they are shown on booking screens), so guests get them on boot.
+    const ptRaw = byKey.get('policy_texts') as Record<string, unknown> | undefined;
+    const policyTexts = ptRaw && typeof ptRaw === 'object'
+      ? {
+          fieldCancel: typeof ptRaw.fieldCancel === 'string' ? ptRaw.fieldCancel : null,
+          tableCancel: typeof ptRaw.tableCancel === 'string' ? ptRaw.tableCancel : null,
+          orderRefund: typeof ptRaw.orderRefund === 'string' ? ptRaw.orderRefund : null,
+        }
+      : { fieldCancel: null, tableCancel: null, orderRefund: null };
     return {
       newsVisible: news?.visible === true,
       city: {
@@ -1704,8 +1742,11 @@ export class PublicSettingsController {
         slogan: cityStr('city.slogan', 'slogan'),
         governorate: cityStr('city.governorate', 'governorate'),
         coverage: cityStr('city.coverage', 'coverage'),
+        mapCenter,
+        zoneKeywords,
       },
       adPackages: pkgs.length ? pkgs : DEFAULT_AD_PACKAGES,
+      policyTexts,
     };
   }
 }

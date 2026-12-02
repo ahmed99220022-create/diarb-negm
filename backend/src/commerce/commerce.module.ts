@@ -33,8 +33,9 @@ import {
 } from '../entities';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
+  DEFAULT_REFUND_BANDS,
 } from '../refund-rules';
-import type { RefundComputation, RefundRuleKey } from '../refund-rules';
+import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -43,6 +44,7 @@ import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
+  AREA_ZONE_KEYWORDS, areaZoneId, zoneIdFromPlaceType,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
 
@@ -768,7 +770,8 @@ export class CommerceService {
     });
     const vById = new Map(vendors.map((v) => [v.id, v]));
     const points = active.map((s) => this.vendorPoint(vById.get(s.vendorId)!));
-    if (allMerchantsNear(points)) return;
+    // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
+    if (allMerchantsNear(points, await this.zoneKeywords())) return;
     for (const s of active) {
       const v = vById.get(s.vendorId)!;
       const leg = await this.deliveryFeeForPlace(v.area ?? v.city ?? s.place ?? o.place);
@@ -807,7 +810,8 @@ export class CommerceService {
           const groupOrders = await this.orders.find({ where: groupIds.map((id) => ({ id })) });
           const groupVendors = await this.vendors.find({ where: groupOrders.map((g) => ({ id: g.vendorId })) });
           const points = [...groupVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
-          if (allMerchantsNear(points)) {
+          // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
+          if (allMerchantsNear(points, await this.zoneKeywords())) {
             d.groupOrderIds = [...new Set([...groupIds, o.id])];
             await this.deliveries.save(d);
             // Fix round 15 follow-up (B-R12): the joiner stores no fee
@@ -877,26 +881,61 @@ export class CommerceService {
    *  1. `village`: an exact active row for that village (the admin-set
    *     per-village table — `GET /delivery-fees` lists it, the owner
    *     sets it via `POST /admin/delivery-fees`).
-   *  2. `tier`: the place name appears inside a grouped tier row
-   *     (e.g. 'بهنيا' inside 'القرى البعيدة (بهنيا — المناحريت — …)'),
-   *     i.e. one of Ahmed's fixed tiers — city 15 / near villages 25 /
-   *     far villages 35 / hamlet 45 EGP.
+   *  2. `tier`: the place's zone (from the server-owned zone keywords)
+   *     matches a tier row's explicit zone link (`zoneId`, R35 F-D6) —
+   *     one of Ahmed's fixed tiers — city 15 / near villages 25 /
+   *     far villages 35 / hamlet 45 EGP. A legacy substring match
+   *     stays as a last resort for rows whose zone cannot be derived.
    *  3. `default`: the `default_delivery_fee` config (city rate, 15).
    *  A village with its own row always beats its tier group. */
+  /** R35 (S12/F-D8) — the one server-owned zone-keyword table
+   *  (app_config `city.zoneKeywords`); absent/invalid => the compiled
+   *  table (same keywords as the UI default). One indexed read per
+   *  quote/fee resolution — no caching, so an owner edit applies
+   *  immediately. */
+  private async zoneKeywords(): Promise<Record<string, string[]>> {
+    const row = await this.config.findOne({ where: { key: 'city.zoneKeywords' } });
+    const v = row?.value as Record<string, unknown> | null;
+    if (v && typeof v === 'object') {
+      const out: Record<string, string[]> = {};
+      let ok = true;
+      for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet']) {
+        const list = v[z];
+        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string')) { ok = false; break; }
+        out[z] = (list as string[]).map((s) => s.trim()).filter(Boolean);
+      }
+      if (ok) return out;
+    }
+    return AREA_ZONE_KEYWORDS;
+  }
+
+  /** R35 (S12/F-D6) — a fee row's effective zone link: the stored
+   *  zoneId, else derived from its placeType, else keyword-derived
+   *  from its own place name (legacy tier rows whose type is the
+   *  generic 'village'). */
+  private zoneIdOfRow(r: DeliveryFee, keywords: Record<string, string[]>): string | null {
+    return r.zoneId ?? zoneIdFromPlaceType(r.placeType) ?? areaZoneId(r.placeName, keywords);
+  }
+
   private async deliveryFeeForPlace(place?: string): Promise<{
     fee: number; source: 'village' | 'tier' | 'default'; matchedPlace: string | null;
   }> {
     const def = async () => {
       const cfg = await this.config.findOne({ where: { key: 'default_delivery_fee' } });
-      return Number((cfg?.value as { fee?: number })?.fee ?? 10);
+      // R35 (S12/D-70): the default is the city rate 15, not 10.
+      return Number((cfg?.value as { fee?: number })?.fee ?? 15);
     };
     if (place) {
       const exact = await this.fees.findOne({ where: { placeName: place, isActive: true } });
       if (exact) return { fee: Number(exact.fee), source: 'village', matchedPlace: exact.placeName };
       const rows = await this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
       const p = place.trim();
-      const tier = rows.find((r) => r.placeName.includes(p) || p.includes(r.placeName));
+      const keywords = await this.zoneKeywords();
+      const zone = areaZoneId(p, keywords);
+      const tier = zone ? rows.find((r) => this.zoneIdOfRow(r, keywords) === zone) : undefined;
       if (tier) return { fee: Number(tier.fee), source: 'tier', matchedPlace: tier.placeName };
+      const legacy = rows.find((r) => r.placeName.includes(p) || p.includes(r.placeName));
+      if (legacy) return { fee: Number(legacy.fee), source: 'tier', matchedPlace: legacy.placeName };
     }
     return { fee: await def(), source: 'default', matchedPlace: null };
   }
@@ -968,7 +1007,8 @@ export class CommerceService {
       });
     }
     const points = vendors.map((v) => this.vendorPoint(v));
-    const singleTrip = allMerchantsNear(points);
+    // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
+    const singleTrip = allMerchantsNear(points, await this.zoneKeywords());
     const totalFee = singleTrip ? customerFee.fee : legs.reduce((s, l) => s + l.fee, 0);
     return {
       place: place ?? null,
@@ -1106,7 +1146,8 @@ export class CommerceService {
           where: [...new Set(activeSibs.map((s) => s.vendorId))].map((id) => ({ id })),
         });
         const points = [...sibVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
-        if (!allMerchantsNear(points)) {
+        // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
+        if (!allMerchantsNear(points, await this.zoneKeywords())) {
           groupLegFee = (await this.deliveryFeeForPlace(
             vendor.area ?? vendor.city ?? dto.place ?? address?.area,
           )).fee;
@@ -2228,7 +2269,25 @@ export class CommerceService {
       paidAmount: Number(b.totalPrice),
       resourceType: r?.type ?? (b.productId ? 'service' : null),
       appointmentAt,
-    });
+    }, await this.refundBands());
+  }
+
+  /** R35 (S12/T-D3, D-08) — the owner-set refund bands (app_config
+   *  `refund_policy` {bands}); absent/invalid => the spec defaults. */
+  private async refundBands(): Promise<RefundBands> {
+    const row = await this.config.findOne({ where: { key: 'refund_policy' } });
+    const b = (row?.value as { bands?: unknown } | null)?.bands as Record<string, unknown> | undefined;
+    if (!b || typeof b !== 'object') return DEFAULT_REFUND_BANDS;
+    const num = (k: string, fb: number): number => {
+      const v = b[k];
+      return typeof v === 'number' && Number.isFinite(v) ? v : fb;
+    };
+    return {
+      fieldFullHours: num('fieldFullHours', 48),
+      fieldHalfHours: num('fieldHalfHours', 24),
+      fieldHalfPercent: num('fieldHalfPercent', 50),
+      generalFullHours: num('generalFullHours', 24),
+    };
   }
 
   /** Per-business wallet balance for a customer (EGP, derived = sum of
@@ -2484,9 +2543,20 @@ export class CommerceService {
   /** The published refund policy (rules + the corrected vendor-refused
    *  wording). Any signed-in user may read it — it is shown before
    *  payment. */
-  refundPolicy() {
+  /** R35 (S12/T-D3, D-08) — the published refund policy: the canonical
+   *  texts, with the owner's stored overrides merged in (app_config
+   *  `refund_policy` {texts}), plus the live bands. Any signed-in user
+   *  may read it — it is shown before payment. */
+  async refundPolicy() {
+    const row = await this.config.findOne({ where: { key: 'refund_policy' } });
+    const texts = (row?.value as { texts?: Record<string, unknown> } | null)?.texts;
+    const policy = REFUND_POLICY.map((s) => {
+      const t = texts?.[s.scope];
+      return typeof t === 'string' && t.trim() ? { ...s, ruleAr: t } : s;
+    });
     return {
-      policy: REFUND_POLICY,
+      policy,
+      bands: await this.refundBands(),
       noTopUp: true,
       noteAr: 'المحفظة للاستردادات فقط — لا يوجد شحن رصيد: الرصيد يزيد فقط باسترداد معتمد، وينقص فقط بالصرف في طلب تالٍ من نفس النشاط أو بالاسترداد النقدي المعتمد من الإدارة.',
     };

@@ -24,6 +24,7 @@ import {
   RefundRequest, WalletLedgerEntry,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
+import { zoneIdFromPlaceType } from '../delivery-math';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -441,9 +442,13 @@ export class AdminService {
         // No business in this section yet: the owner creates one for
         // him (approved, with real subscription terms — the same call
         // the owner panel's «إضافة نشاط» flow uses).
+        // R35 (S12/F-D9): the city comes from the owner-set config,
+        // not a hardcoded string — a renamed/cloned city flows through.
+        const cityRow = await this.config.findOne({ where: { key: 'city.nameAr' } });
+        const cityName = (cityRow?.value as { nameAr?: unknown } | null)?.nameAr;
         const created = await this.catalog.createVendorByOwner(admin, {
           ownerId: u.id, nameAr: u.fullName, categoryId,
-          phone: u.phone ?? undefined, city: 'ديرب نجم',
+          phone: u.phone ?? undefined, city: typeof cityName === 'string' && cityName.trim() ? cityName : 'ديرب نجم',
         });
         vendorIds.push(created.id);
       }
@@ -1090,16 +1095,26 @@ export class AdminService {
     const existing = await this.fees.findOne({ where: { placeName: dto.placeName } });
     if (existing) {
       existing.fee = dto.fee;
-      if (dto.placeType !== undefined) existing.placeType = dto.placeType;
+      if (dto.placeType !== undefined) {
+        existing.placeType = dto.placeType;
+        // R35 (S12/F-D6): keep the explicit zone link in step with the type.
+        existing.zoneId = zoneIdFromPlaceType(dto.placeType);
+      }
       if (dto.isActive !== undefined) existing.isActive = dto.isActive;
       return this.fees.save(existing);
     }
-    return this.fees.save(this.fees.create(dto));
+    const row = this.fees.create(dto);
+    // R35 (S12/F-D6): explicit zone link from the admin-chosen type.
+    row.zoneId = zoneIdFromPlaceType(dto.placeType);
+    return this.fees.save(row);
   }
   async updateFee(id: string, dto: Partial<DeliveryFeeDto>) {
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('Delivery fee not found');
-    Object.assign(f, dto); return this.fees.save(f);
+    Object.assign(f, dto);
+    // R35 (S12/F-D6): a type change re-derives the explicit zone link.
+    if (dto.placeType !== undefined) f.zoneId = zoneIdFromPlaceType(dto.placeType);
+    return this.fees.save(f);
   }
   async deleteFee(id: string) {
     const f = await this.fees.findOne({ where: { id } });
@@ -1154,6 +1169,51 @@ export class AdminService {
       }
       if (o.audienceIds !== undefined && (!Array.isArray(o.audienceIds) || (o.audienceIds as unknown[]).some((x) => typeof x !== 'string'))) {
         bad('audienceIds must be an array of strings');
+      }
+    } else if (key === 'city.mapCenter') {
+      // R35 (S12/F-D8): the map centre the admin sets in the panel.
+      const o = asObj(value, 'expected {lat, lng}');
+      if (!numIn(o.lat, -90, 90) || !numIn(o.lng, -180, 180)) bad('lat must be -90..90 and lng -180..180');
+    } else if (key === 'city.zoneKeywords') {
+      // R35 (S12/F-D8): the one server-owned zone-keyword table.
+      const o = asObj(value, 'expected {z-city: [...], z-near: [...], z-far: [...], z-hamlet: [...]}');
+      for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet'] as const) {
+        const list = o[z];
+        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string' || !x.trim())) bad(`${z} must be an array of non-empty strings`);
+      }
+    } else if (key === 'refund_policy') {
+      // R35 (S12/T-D3, D-08): owner-editable refund bands + canonical texts.
+      const o = asObj(value, 'expected {bands, texts}');
+      if (o.bands !== undefined) {
+        const b = asObj(o.bands, 'bands must be an object');
+        for (const f of ['fieldFullHours', 'fieldHalfHours', 'generalFullHours'] as const) {
+          if (b[f] !== undefined && (!Number.isInteger(b[f]) || (b[f] as number) < 0 || (b[f] as number) > 720)) bad(`${f} must be an integer 0..720`);
+        }
+        if (b.fieldHalfPercent !== undefined && !numIn(b.fieldHalfPercent, 0, 100)) bad('fieldHalfPercent must be 0..100');
+      }
+      if (o.texts !== undefined) {
+        const t = asObj(o.texts, 'texts must be an object');
+        for (const k of Object.keys(t)) {
+          if (typeof t[k] !== 'string' || !(t[k] as string).trim()) bad(`texts.${k} must be a non-empty string`);
+        }
+      }
+    } else if (key === 'policy_texts') {
+      // R35 (S12/T-D3): the three booking-notice policy texts (were local-only).
+      const o = asObj(value, 'expected {fieldCancel, tableCancel, orderRefund}');
+      for (const f of ['fieldCancel', 'tableCancel', 'orderRefund'] as const) {
+        if (o[f] !== undefined && (typeof o[f] !== 'string' || !(o[f] as string).trim())) bad(`${f} must be a non-empty string`);
+      }
+    } else if (key === 'owner_payment_details') {
+      // R35 (S12/T-D6, D-61): Ahmed's receiving details for
+      // subscription/commission payments (bank/wallet/InstaPay).
+      const o = asObj(value, 'expected {bankAccount?, wallets?, instapay?}');
+      if (o.bankAccount !== undefined && typeof o.bankAccount !== 'string') bad('bankAccount must be a string');
+      if (o.instapay !== undefined && typeof o.instapay !== 'string') bad('instapay must be a string');
+      if (o.wallets !== undefined) {
+        const w = asObj(o.wallets, 'wallets must be an object');
+        for (const f of ['vodafone', 'etisalat', 'orange'] as const) {
+          if (w[f] !== undefined && typeof w[f] !== 'string') bad(`wallets.${f} must be a string`);
+        }
       }
     }
   }
