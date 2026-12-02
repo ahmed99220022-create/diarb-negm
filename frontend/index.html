@@ -10164,10 +10164,10 @@ function asstAnswer(q){
   }
   /* Cheapest mobile shop */
   if(Q.indexOf('موبايل')>-1 || Q.indexOf('هاتف')>-1){
-    var phones = S.products.filter(function(p){ return p.cmp==='smartx5'; }).slice().sort(function(a,b2){ return a.price-b2.price; });
+    var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !b.active || !prodVisible(p)) return false; var nm = normAr(p.name || ''); return nm.indexOf('هاتف')>-1 || nm.indexOf('موبايل')>-1 || p.cmp==='smartx5'; }).slice().sort(function(a,b2){ return a.price-b2.price; });
     if(!phones.length) return asstNoResult();
     var best = phones[0]; var bb = bizOf(best.biz);
-    return 'أرخص نتيجة على المنصة: <b>'+esc(best.name)+'</b> بسعر <b>'+egp(best.price)+'</b> في محل «'+esc(bb?bb.name:'')+'».<br /><button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+best.id+'\')">قارن السعر في كل المحلات</button> <button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
+    return 'أرخص موبايل على المنصة من بين '+phones.length+' هاتفًا معروضًا: <b>'+esc(best.name)+'</b> بسعر <b>'+egp(best.price)+'</b> في محل «'+esc(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+best.id+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
   }
   /* Home service provider */
   var svcHit = null;
