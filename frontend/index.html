@@ -25668,8 +25668,10 @@ w6AskDeleteVendor = function(id){
     w9Tombstone('vendor', id);
     /* حذف فوري من المرآة المحلية + عرض الآن — لا انتظار لرحلة الخادم؛
        طلب الحذف يعمل في الخلفية، وإن فشل يُعاد الصف مع رسالة خطأ */
-    /* إبطال المستحقات فورًا: حذف النشاط يغيّر إجماليات المستحق، فلا تبقى قيمة ما قبل الحذف */
-    try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
+    /* R30 (T2): لا إبطال للمستحقات هنا — جلبها قبل اكتمال الحذف يقرأ
+       إجماليات ما قبل الحذف من الخادم ويثبّتها في W11.dues، فتبقى بطاقتا
+       لوحة المعلومات على القيم القديمة حتى إعادة تحميل الصفحة. الإبطال
+       وإعادة الجلب بعد نجاح الحذف فقط (في .then أدناه). */
     var snapBiz = (S.businesses || []).slice();
     var snapSub = (S.subs && S.subs[id] !== undefined) ? S.subs[id] : undefined;
     var snapProducts = Array.isArray(S.products) ? S.products.slice() : null;
@@ -25701,6 +25703,11 @@ w6AskDeleteVendor = function(id){
       try{ if(Array.isArray(S.products)) S.products = S.products.filter(function(p){ return !p || p.biz !== id; }); }catch(e){}
       try{ saveState(); }catch(e){}
       toast('تم حذف النشاط نهائيًا.');
+      /* R30 (T2): الحذف اكتمل على الخادم — أبطل المستحقات وأعد جلبها الآن
+         حتى تعرض بطاقتا لوحة المعلومات الإجماليات الجديدة بلا إعادة تحميل.
+         w4RefreshAll أدناه لا يجلب W11.dues، فبدون هذا يبقى عدّادا
+         «المستحق غير المسدد» و«اشتراكات تحتاج متابعة» على قيم ما قبل الحذف. */
+      try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
       var jobs = [];
       try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
       try{ if(typeof w4RefreshAll === 'function') jobs.push(w4RefreshAll()); }catch(e){}
@@ -25943,6 +25950,10 @@ w7AskDeleteUser = function(userId){
       try{ if(res && res.counts && typeof w17CountsSummary === 'function') w17Counts = w17CountsSummary(res.counts); }catch(e){}
       toast('تم حذف الحساب «' + (u ? (u.fullName || '') : userId) + '» نهائيًا.' + (w17Counts ? ' ' + w17Counts : ''));
       try{ if(typeof w8Invalidate === 'function') w8Invalidate('subscribers'); }catch(e){}
+      /* R30 (T2): حذف الحساب يشطب أنشطته واشتراكاتها معه — أبطل المستحقات
+         وأعد جلبها حتى تعرض بطاقتا لوحة المعلومات الإجماليات الجديدة بلا
+         إعادة تحميل (w7AfterDeleteRefresh لا يجلب W11.dues). */
+      try{ if(typeof W11 !== 'undefined' && W11){ W11.dues = null; if(typeof w11LoadDues === 'function') w11LoadDues(); } }catch(e){}
       /* الرسم مرة واحدة بعد إعادة جلب الدليل — لا قبلها */
       w7AfterDeleteRefresh();
     }).catch(function(e){
