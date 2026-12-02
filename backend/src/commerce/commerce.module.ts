@@ -30,6 +30,7 @@ import {
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest,
+  ServiceRequest, ServiceRequestQuote,
 } from '../entities';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
@@ -468,6 +469,11 @@ export class CreateServiceBookingDto {
   @IsString() timeSlot!: string; // morning | afternoon | evening | HH:MM
   @IsString() paymentMethod!: PaymentMethod;
   @IsOptional() @IsString() notes?: string;
+  /** R35 (D-46): choosing a vendor quote — the booking is priced at
+   *  the QUOTED price (not the catalog price) and the request is
+   *  confirmed with this booking. The quote's product must match
+   *  productId. */
+  @IsOptional() @IsString() quoteId?: string;
 }
 /** Day-part labels for service bookings (the frontend's createSvcBooking
  *  offers morning/afternoon/evening slots). HH:MM passes through. */
@@ -608,6 +614,10 @@ export class CommerceService {
     @InjectRepository(HallPricing) private hallPricing: Repository<HallPricing>,
     @InjectRepository(ViewingHours) private viewingHours: Repository<ViewingHours>,
     @InjectRepository(ViewingRequest) private viewingRequests: Repository<ViewingRequest>,
+    // Fix round 35 (D-46) — vendor quotes on service requests: choosing
+    // a quote books at the quoted price and confirms the request.
+    @InjectRepository(ServiceRequest) private svcRequests: Repository<ServiceRequest>,
+    @InjectRepository(ServiceRequestQuote) private svcQuotes: Repository<ServiceRequestQuote>,
     @InjectDataSource() private ds: DataSource,
     // Single availability truth lives in PeopleService (D5).
     private people: PeopleService,
@@ -3761,6 +3771,29 @@ export class CommerceService {
     if (!product || product.vendorId !== vendor.id) {
       throw new BadRequestException('Product not found for this vendor');
     }
+    // R35 (D-46): choosing a vendor quote — validate the quote and
+    // price the booking at the QUOTED price, not the catalog price.
+    // The request must still be quotable and belong to the chooser.
+    let quote: ServiceRequestQuote | null = null;
+    let quoteRequest: ServiceRequest | null = null;
+    let quotedPrice: number | null = null;
+    if (dto.quoteId) {
+      quote = await this.svcQuotes.findOne({ where: { id: dto.quoteId } });
+      if (!quote) throw new NotFoundException('Quote not found');
+      if (quote.vendorId !== vendor.id || quote.productId !== product.id) {
+        throw new BadRequestException('Quote does not match this vendor and product');
+      }
+      if (quote.status !== 'open') throw new BadRequestException('Quote is no longer open');
+      quoteRequest = await this.svcRequests.findOne({ where: { id: quote.requestId } });
+      if (!quoteRequest) throw new NotFoundException('Service request not found');
+      if (quoteRequest.userId !== user.id) {
+        throw new ForbiddenException('Only the request owner can choose a quote');
+      }
+      if (!['open', 'accepted', 'assigned'].includes(quoteRequest.status)) {
+        throw new BadRequestException(`Cannot choose a quote on a ${quoteRequest.status} request`);
+      }
+      quotedPrice = Number(quote.price);
+    }
     assertSupportedMethod(dto.paymentMethod);
     if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
       throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
@@ -3780,7 +3813,7 @@ export class CommerceService {
       bookingNumber: orderNumber('BK'),
       userId: user.id, resourceId: null, vendorId: vendor.id,
       productId: product.id, date: dto.date, startTime, endTime,
-      hoursCount: 1, totalPrice: Number(product.price), depositPaid: 0,
+      hoursCount: 1, totalPrice: quotedPrice ?? Number(product.price), depositPaid: 0,
       status: 'awaiting_payment_confirmation',
       paymentMethod: dto.paymentMethod,
       paymentStatus: 'awaiting_payment_confirmation',
@@ -3792,11 +3825,22 @@ export class CommerceService {
     const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, merchantName: vendor.nameAr, vendorId: vendor.id };
     await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
     await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
+    // R35 (D-46): a chosen quote closes the loop — the quote is spent
+    // and the request is confirmed with this booking (the customer no
+    // longer PATCHes it from the client).
+    if (quote && quoteRequest) {
+      quote.status = 'chosen';
+      await this.svcQuotes.save(quote);
+      quoteRequest.status = 'confirmed';
+      quoteRequest.bookingId = created.id;
+      await this.svcRequests.save(quoteRequest);
+    }
     return {
       ...this.presentBooking(created, null, product),
-      unitPrice: Number(product.price),
+      unitPrice: quotedPrice ?? Number(product.price),
       vendorName: vendor.nameAr,
       timeSlot: dto.timeSlot,
+      quoteId: quote?.id ?? null,
     };
   }
 
@@ -4937,6 +4981,7 @@ export class WalletController {
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
     PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest,
+    ServiceRequest, ServiceRequestQuote,
   ])],
   providers: [CommerceService],
   controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, WalletController],

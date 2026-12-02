@@ -2895,8 +2895,8 @@ if s == 200 and isinstance(_allprods, list):
           len(_hsvprods) == 9 and len(_hsv2prods) == 12
           and all(p.get("kind") == "service" for p in _hsvprods + _hsv2prods),
           f"hsv1={len(_hsvprods)} hsv2={len(_hsv2prods)}")
-    check("R12 total service-kind products is 25 (21 home + 4 car maintenance)",
-          len(_svc_total) == 25, len(_svc_total))
+    check("R12 total service-kind products is 29 (21 home + 4 car maintenance + 4 mobile repair, R35 D-27)",
+          len(_svc_total) == 29, len(_svc_total))
 else:
     check("R12 محمود السباك is kind='service'", False, f"status={s}")
 
@@ -7528,6 +7528,251 @@ if _r28_z_emp_id:
     check("R28 Z1 probe user deleted in cleanup",
           s == 200 and _r28_z_udel.get("deleted") is True, (_r28_z_udel, s))
 # ================= END FIX ROUND 28 — X1 + Z1-server =================
+
+# ================= FIX ROUND 35 — F-Jobs (S4-D01..D06, D08, D11, D12, D14 + cars D-S3-03, D10) =================
+_r35_area = f"قرية اختبار R35-{int(time.time())}"
+_r35_job_title = f"وظيفة اختبار R35-{int(time.time())}"
+s, _r35_job = call("POST", "/jobs", vendor, {"vendorId": rest["id"], "title": _r35_job_title,
+    "location": _r35_area, "salaryText": "4500 جنيه", "specialization": "صيانة",
+    "description": "وظيفة تجريبية للجولة 35."})
+check("R35 D01 vendor posts a job (server, survives reload)",
+      s in (200, 201) and _r35_job.get("title") == _r35_job_title, _r35_job)
+_r35_jid = _r35_job.get("id") if isinstance(_r35_job, dict) else None
+s, _r35_q = call("GET", f"/jobs?q={urllib.parse.quote(_r35_area)}")
+check("R35 D05 area search finds the job by location (q covers location)",
+      s == 200 and any(j.get("id") == _r35_jid for j in _r35_q), f"count={len(_r35_q) if isinstance(_r35_q, list) else _r35_q}")
+_r35_cvdata = "data:application/pdf;base64,JVBERi0xLjQK"  # tiny fake PDF data URL
+s, _r35_app = call("POST", f"/jobs/{_r35_jid}/apply", customer, {"name": "متقدم تجريبي R35",
+    "phone": "01000000003", "cv": "cv-r35-test.pdf", "cvData": _r35_cvdata, "summary": "خبرة سنتان في الصيانة."})
+check("R35 D03 application stores the CV FILE (data URL) + filename + summary (D-55)",
+      s in (200, 201) and _r35_app.get("cv") == "cv-r35-test.pdf"
+      and _r35_app.get("cvData") == _r35_cvdata
+      and _r35_app.get("summary") == "خبرة سنتان في الصيانة."
+      and _r35_app.get("status") == "review", _r35_app)
+_r35_aid = _r35_app.get("id") if isinstance(_r35_app, dict) else None
+s, _r35_vapps = call("GET", "/jobs/applications", vendor)
+check("R35 D06 vendor lists real applications (GET /jobs/applications)",
+      s == 200 and any(a.get("id") == _r35_aid for a in _r35_vapps), f"count={len(_r35_vapps) if isinstance(_r35_vapps, list) else _r35_vapps}")
+check("R35 D55 vendor can open the CV file from the application (cvData returned)",
+      s == 200 and any(a.get("id") == _r35_aid and (a.get("cvData") or "").startswith("data:application/pdf") for a in _r35_vapps), _r35_vapps)
+s, _r35_cust_set = call("PATCH", f"/jobs/applications/{_r35_aid}", customer, {"status": "accepted"})
+check("R35 D02 applicant cannot set his own application status (403)",
+      s == 403, f"got {s}")
+s, _r35_set = call("PATCH", f"/jobs/applications/{_r35_aid}", vendor, {"status": "accepted"})
+check("R35 D02 vendor sets application status -> accepted",
+      s == 200 and _r35_set.get("status") == "accepted", _r35_set)
+s, _r35_mine = call("GET", "/jobs/applications/mine", customer)
+check("R35 D02 applicant sees the accepted status from /mine (any device)",
+      s == 200 and any(a.get("id") == _r35_aid and a.get("status") == "accepted" for a in _r35_mine), _r35_mine)
+s, _r35_edit = call("PATCH", f"/jobs/{_r35_jid}", vendor, {"title": _r35_job_title + " — معدلة",
+    "salaryText": "5000 جنيه"})
+check("R35 D04 vendor edits his job (PATCH /jobs/:id)",
+      s == 200 and _r35_edit.get("title") == _r35_job_title + " — معدلة"
+      and _r35_edit.get("salaryText") == "5000 جنيه", _r35_edit)
+s, _r35_cust_edit = call("PATCH", f"/jobs/{_r35_jid}", customer, {"title": "ممنوعة"})
+check("R35 D04 customer cannot edit a vendor's job (403)", s == 403, f"got {s}")
+s, _r35_del_blocked = call("DELETE", f"/jobs/{_r35_jid}", vendor)
+check("R35 D04 delete blocked while applications exist (409)",
+      s == 409, f"got {s}")
+s, _r35_wd = call("DELETE", f"/jobs/applications/{_r35_aid}", customer)
+check("R35 D04 applicant withdraws, freeing the job", s == 200 and _r35_wd.get("deleted") is True, _r35_wd)
+s, _r35_del = call("DELETE", f"/jobs/{_r35_jid}", vendor)
+check("R35 D04 vendor deletes his job (DELETE /jobs/:id)",
+      s == 200 and _r35_del.get("deleted") is True, _r35_del)
+s, _r35_gone = call("GET", f"/jobs/{_r35_jid}")
+check("R35 D04 deleted job is gone (404)", s == 404, f"got {s}")
+
+# --- R35 D08/D14: a vendor-added kind='service' product is bookable and generates offers ---
+# NOTE: POST /vendors/:id/products + PATCH /products/:id are owner-only
+# (createProduct/updateProduct have NO admin bypass — the vendor owner
+# adds his own products); posting as admin is a 403 by design.
+hsv_owner = login("01000000011", "vendor123")
+_hsv_cat = _hsv1.get("categoryId")
+s, _r35_svc_prod = call("POST", f"/vendors/{_hsv1['id']}/products", hsv_owner, {
+    "nameAr": "صيانة تكييف — اختبار R35", "description": "خدمة صيانة تكييف للاختبار.",
+    "categoryId": _hsv_cat, "price": 50, "stock": 99, "kind": "service"})
+check("R35 D08/D14 vendor-added product stored with kind='service'",
+      s in (200, 201) and _r35_svc_prod.get("kind") == "service", _r35_svc_prod)
+_r35_spid = _r35_svc_prod.get("id") if isinstance(_r35_svc_prod, dict) else None
+s, _r35_req = call("POST", "/service-requests", customer, {"type": "تكييف",
+    "area": "ديرب نجم", "date": _R8D3, "timeHour": 10, "description": "تكييف لا يبرد."})
+_r35_offers = _r35_req.get("offers", []) if isinstance(_r35_req, dict) else []
+check("R35 D14 the new service product generates a home-service offer",
+      s in (200, 201) and any(o.get("productId") == _r35_spid for o in _r35_offers), _r35_offers)
+_r35_reqid = _r35_req.get("id") if isinstance(_r35_req, dict) else None
+s, _r35_kind_flip = call("PATCH", f"/products/{_r35_spid}", hsv_owner, {"kind": "product"})
+check("R35 D08 product kind is editable (PATCH /products/:id carries kind)",
+      s == 200 and _r35_kind_flip.get("kind") == "product", _r35_kind_flip)
+# --- R35 D12: vendor sees the request, accepts it; customer cancels his own open request ---
+s, _r35_vreq = call("GET", "/service-requests/vendor", hsv_owner)
+check("R35 D12 vendor sees the matching open request (GET /service-requests/vendor)",
+      s == 200 and any(r.get("id") == _r35_reqid for r in _r35_vreq), f"count={len(_r35_vreq) if isinstance(_r35_vreq, list) else _r35_vreq}")
+s, _r35_acc = call("PATCH", f"/service-requests/{_r35_reqid}", hsv_owner, {"status": "accepted"})
+check("R35 D12 vendor accepts the request", s == 200 and _r35_acc.get("status") == "accepted", _r35_acc)
+s, _r35_req2 = call("POST", "/service-requests", customer, {"type": "كهرباء",
+    "area": "ديرب نجم", "date": _R8D3, "timeHour": 11, "description": "فيشة تالفة."})
+_r35_req2id = _r35_req2.get("id") if isinstance(_r35_req2, dict) else None
+s, _r35_cx = call("PATCH", f"/service-requests/{_r35_req2id}", customer, {"status": "cancelled"})
+check("R35 D12 customer cancels his own open request",
+      s == 200 and _r35_cx.get("status") == "cancelled", _r35_cx)
+
+# --- R35 D11: customer cancel of a service booking reaches the server, with the real refund rule ---
+s, _r35_bk_far = call("POST", "/bookings/service", customer, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash"})
+assert s in (200, 201), f"R35 far service booking -> {s} {_r35_bk_far}"
+s, _r35_mp = call("POST", f"/bookings/{_r35_bk_far['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+assert s in (200, 201) and _r35_mp.get("paymentStatus") == "paid", f"R35 mark-paid -> {s} {_r35_mp}"
+s, _r35_cx_far = call("POST", f"/bookings/{_r35_bk_far['id']}/cancel", customer, {})
+check("R35 D11 customer cancels a >24h service booking on the server (full refund)",
+      s in (200, 201) and _r35_cx_far.get("status") == "cancelled"
+      and float(_r35_cx_far.get("refund", {}).get("amount") or 0) == 200
+      and _r35_cx_far.get("refund", {}).get("rule") == "booking_full_24h"
+      and _r35_cx_far.get("refund", {}).get("refundRequestId"), _r35_cx_far.get("refund"))
+s, _r35_bk_v = call("GET", "/bookings", hsv_owner)
+check("R35 D11 vendor sees the cancelled service booking (no longer live)",
+      s == 200 and any(b.get("id") == _r35_bk_far["id"] and b.get("status") == "cancelled" for b in _r35_bk_v), len(_r35_bk_v) if isinstance(_r35_bk_v, list) else _r35_bk_v)
+_r35_tomorrow = (_cairo_today() + datetime.timedelta(days=1)).isoformat()
+s, _r35_bk_near = call("POST", "/bookings/service", customer, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_tomorrow,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash"})
+assert s in (200, 201), f"R35 near service booking -> {s} {_r35_bk_near}"
+s, _r35_mp2 = call("POST", f"/bookings/{_r35_bk_near['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+assert s in (200, 201) and _r35_mp2.get("paymentStatus") == "paid", f"R35 mark-paid 2 -> {s} {_r35_mp2}"
+s, _r35_cx_near = call("POST", f"/bookings/{_r35_bk_near['id']}/cancel", customer, {})
+check("R35 D11 customer cancels a ≤24h service booking on the server (ZERO refund)",
+      s in (200, 201) and _r35_cx_near.get("status") == "cancelled"
+      and float(_r35_cx_near.get("refund", {}).get("amount") or 0) == 0
+      and _r35_cx_near.get("refund", {}).get("rule") == "booking_none_24h", _r35_cx_near.get("refund"))
+
+# --- R35 D-44: news is published on the server, not local-only ---
+_r35_news_title = f"خبر اختبار R35-{int(time.time())}"
+s, _r35_news = call("POST", "/news", admin, {"title": _r35_news_title, "body": "تفاصيل خبر اختبار.", "source": "إدارة المنصة — اختبار", "cat": "أخبار المدينة"})
+check("R35 D44 owner publishes news on the server (POST /news)",
+      s in (200, 201) and _r35_news.get("title") == _r35_news_title and _r35_news.get("source"), _r35_news)
+_r35_nid = _r35_news.get("id") if isinstance(_r35_news, dict) else None
+s, _r35_news_pub = call("GET", "/news")
+check("R35 D44 published news is visible publicly (GET /news, any device)",
+      s == 200 and any(n.get("id") == _r35_nid for n in _r35_news_pub), f"count={len(_r35_news_pub) if isinstance(_r35_news_pub, list) else _r35_news_pub}")
+s, _r35_news_403 = call("POST", "/news", customer, {"title": "خبر ممنوع", "body": "x", "source": "x"})
+check("R35 D44 a customer cannot publish news (403)", s == 403, f"got {s}")
+s, _r35_news_upd = call("PATCH", f"/news/{_r35_nid}", admin, {"title": _r35_news_title + " — معدل"})
+check("R35 D44 owner edits news (PATCH /news/:id)",
+      s == 200 and _r35_news_upd.get("title") == _r35_news_title + " — معدل", _r35_news_upd)
+s, _r35_news_del = call("DELETE", f"/news/{_r35_nid}", admin)
+check("R35 D44 owner deletes news (DELETE /news/:id)", s == 200 and _r35_news_del.get("deleted") is True, _r35_news_del)
+s, _r35_news_pub2 = call("GET", "/news")
+check("R35 D44 deleted news is gone from the public list",
+      s == 200 and not any(n.get("id") == _r35_nid for n in _r35_news_pub2), _r35_news_pub2)
+
+# --- R35 D-46: vendor quotes on a service request; customer chooses one at the quoted price ---
+s, _r35_qreq = call("POST", "/service-requests", customer, {"type": "سباكة",
+    "area": "ديرب نجم", "date": _R8D3, "timeHour": 12, "description": "تسريب تحت الحوض — اختبار R35."})
+_r35_qreqid = _r35_qreq.get("id") if isinstance(_r35_qreq, dict) else None
+assert _r35_qreqid, f"R35 quote request -> {_r35_qreq}"
+s, _r35_quote = call("POST", f"/service-requests/{_r35_qreqid}/quotes", hsv_owner, {
+    "productId": _svc_prod["id"], "price": 180, "note": "يشمل التركيب."})
+check("R35 D46 matching vendor submits a price quote (POST /service-requests/:id/quotes)",
+      s in (200, 201) and float(_r35_quote.get("price") or 0) == 180 and _r35_quote.get("status") == "open", _r35_quote)
+_r35_qid = _r35_quote.get("id") if isinstance(_r35_quote, dict) else None
+s, _r35_quote_403 = call("POST", f"/service-requests/{_r35_qreqid}/quotes", vendor, {
+    "productId": _svc_prod["id"], "price": 100})
+check("R35 D46 a non-matching vendor cannot quote on the request (403)", s == 403, f"got {s}")
+s, _r35_quote_dup = call("POST", f"/service-requests/{_r35_qreqid}/quotes", hsv_owner, {
+    "productId": _svc_prod["id"], "price": 190})
+check("R35 D46 a second open quote from the same vendor is refused (409)", s == 409, f"got {s}")
+s, _r35_mine_q = call("GET", "/service-requests/mine", customer)
+check("R35 D46 customer sees the vendor quote on his request (GET /service-requests/mine)",
+      s == 200 and any(r.get("id") == _r35_qreqid and any(q.get("id") == _r35_qid and float(q.get("price") or 0) == 180 for q in r.get("quotes", [])) for r in _r35_mine_q), _r35_mine_q)
+s, _r35_qbk = call("POST", "/bookings/service", customer, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash", "quoteId": _r35_qid})
+check("R35 D46 choosing the quote books at the QUOTED price (180, not catalog 200)",
+      s in (200, 201) and float(_r35_qbk.get("totalPrice") or 0) == 180 and _r35_qbk.get("quoteId") == _r35_qid, _r35_qbk)
+_r35_qbkid = _r35_qbk.get("id") if isinstance(_r35_qbk, dict) else None
+s, _r35_mine_q2 = call("GET", "/service-requests/mine", customer)
+check("R35 D46 the request is confirmed with the booking and the quote is chosen",
+      s == 200 and any(r.get("id") == _r35_qreqid and r.get("status") == "confirmed" and r.get("bookingId") == _r35_qbkid and any(q.get("id") == _r35_qid and q.get("status") == "chosen" for q in r.get("quotes", [])) for r in _r35_mine_q2), _r35_mine_q2)
+s, _r35_quote_late = call("POST", f"/service-requests/{_r35_qreqid}/quotes", hsv_owner, {
+    "productId": _svc_prod["id"], "price": 150})
+check("R35 D46 no quotes on a confirmed request (400)", s == 400, f"got {s}")
+
+# --- R35 D-27: mobile repair is bookable ---
+_mob2 = _v8("عالم الموبايلات")
+_mob2_prods = _prods(_mob2) if _mob2 else []
+check("R35 D27 b-mob2 has kind='service' repair products (seeded)",
+      _mob2 is not None and any(p.get("kind") == "service" for p in _mob2_prods), [p.get("nameAr") for p in _mob2_prods])
+_r35_mob_svc = next((p for p in _mob2_prods if p.get("kind") == "service"), None)
+s, _r35_mob_bk = (call("POST", "/bookings/service", customer, {
+    "vendorId": _mob2["id"], "productId": _r35_mob_svc["id"], "date": _R8D3,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash"}) if _r35_mob_svc else (0, None))
+check("R35 D27 a mobile-repair service books like any service (POST /bookings/service)",
+      s in (200, 201) and _r35_mob_bk and _r35_mob_bk.get("productId") == _r35_mob_svc["id"], _r35_mob_bk)
+
+# --- R35 frontend static checks: the new wirings exist in the shipped file ---
+_r35_fe_path = os.environ.get("R35_FE_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "index.html")
+with open(_r35_fe_path, encoding="utf-8") as _r35_f:
+    _r35_fe = _r35_f.read()
+def _r35_has(needle, fn_name=None):
+    if fn_name:
+        _i = _r35_fe.find("function " + fn_name)
+        _j = _r35_fe.find("\nfunction ", _i + 1)
+        return _i >= 0 and needle in _r35_fe[_i:_j]
+    return needle in _r35_fe
+check("R35 FE employerAddJob posts to the server via dnCreatePost (D01)",
+      _r35_has("dnCreatePost('/jobs'", "employerAddJob"))
+check("R35 FE vendor applications load from the server (D06)",
+      _r35_has("apiGet('/jobs/applications')", "w8LoadVendorApplications"))
+check("R35 FE setAppStatus patches the server (D02)",
+      _r35_has("apiPatch('/jobs/applications/'", "setAppStatus"))
+check("R35 FE job edit/delete hit the server (D04)",
+      _r35_has("apiPatch('/jobs/' + id", "saveJobEdit") and _r35_has("apiDelete('/jobs/' + id", "doDeleteJob"))
+check("R35 FE product form carries a kind selector (D08/D14)",
+      _r35_has("id=\"pf-kind\"") and _r35_has("kind: (document.getElementById('pf-kind')"))
+check("R35 FE service cancel posts to the server with the general refund rule (D11)",
+      _r35_has("apiPost('/bookings/'+sv.serverId+'/cancel'", "cancelSvc") and _r35_has("refundForSvc", "askCancelSvc"))
+check("R35 FE shared 'svcreq' vendor inbox tab + accept/assign (D12)",
+      _r35_has("apiGet('/service-requests/vendor')", "w3FetchVendorSvcReqs")
+      and _r35_has("apiPatch('/service-requests/'+id", "w8VendorSvcReqSetStatus")
+      and _r35_has("function vendorSvcReqTab")
+      and _r35_has("vendorTab==='svcreq'", "renderVendor")
+      and _r35_has("vendorSvcReqTab", "renderVendor"))
+check("R35 FE the inbox lives in the shared tab, NOT in vendorSvcTab (D12 placement)",
+      not _r35_has("W8_VENDOR_SVC_REQS", "vendorSvcTab")
+      and not _r35_has("طلبات الخدمات المنزلية الواردة", "vendorSvcTab")
+      and _r35_has("w8SubmitSvcQuote", "vendorSvcReqTab"))
+check("R35 FE customer cancels his open service request (D12)",
+      _r35_has("w3CancelSvcRequest", "homesvcExtraHTML"))
+check("R35 FE car service products get a booking button + picker (D-S3-03)",
+      _r35_has("openCarSvcBooking", "w8RequestService") and _r35_has("function openCarSvcBooking"))
+check("R35 FE edu subtype/stage read from course tokens, not hardcoded empty (D10)",
+      _r35_has("w8EduTokens(p)", "eduExtraHTML") and _r35_has("stage:tk.stage"))
+check("R35 FE CV file is read as a data URL and sent (D-55), no filename-only field",
+      _r35_has("readAsDataURL", "w8ReadCvFile") and _r35_has("cvData", "submitApplication")
+      and _r35_has("w8OpenCv", "vendorJobsTab") and not _r35_has("id=\"ap-cvname\""))
+check("R35 FE vendor quotes a price on a request; customer chooses a quote (D-46)",
+      _r35_has("dnCreatePost('/service-requests/' + reqId + '/quotes'", "w8SubmitSvcQuote")
+      and _r35_has("function chooseQuote") and _r35_has("quoteId", "w8ConfirmServiceBooking")
+      and _r35_has("chooseQuote", "homesvcExtraHTML")
+      and not _r35_has("matchAr(pName, type)", "submitSvcRequest"))
+check("R35 FE news syncs from the server; save/delete are server-first (D-44)",
+      _r35_has("apiGet('/news')", "w4SyncNews") and _r35_has("dnCreatePost('/news'", "saveNews")
+      and _r35_has("apiDelete('/news/'", "deleteNews") and _r35_has("w4SyncNews", "w3RefreshAll"))
+check("R35 FE mobile-repair services get a booking picker (D-27)",
+      _r35_has("openMobSvcBooking", "w8RequestService") and _r35_has("function openMobSvcBooking"))
+# --- R35 dnCreatePost (adopted from W-Create r35-create): every create this round touches goes through it ---
+check("R35 FE dnCreatePost helper exists (60 s, retries 0) + refresh gates",
+      _r35_has("function dnCreatePost(path, body){") and "timeoutMs: 60000, retries: 0" in _r35_fe
+      and _r35_has("__dnMutCount", "w3RefreshAll") and _r35_has("__dnMutCount", "w3RefreshSoon"))
+check("R35 FE this round's creates use dnCreatePost (not apiPost defaults)",
+      _r35_has("dnCreatePost('/jobs/' + jobId + '/apply'", "submitApplication")
+      and _r35_has("dnCreatePost('/service-requests'", "submitSvcRequest")
+      and _r35_has("dnCreatePost('/bookings/service'", "w8ConfirmServiceBooking")
+      # saveProduct / finishOnboarding have shadowed copies, so the whole-file
+      # needle (unique in the file) is the check, not the first-definition slice
+      and _r35_has("dnCreatePost('/vendors/' + bizId + '/products'")
+      and _r35_has("dnCreatePost('/vendors/' + b.id + '/products'"))
+# ================= END FIX ROUND 35 — F-Jobs =================
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

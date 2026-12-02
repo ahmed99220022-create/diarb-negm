@@ -165,8 +165,21 @@ export const HOME_SERVICE_PRODUCTS_R8: R8Product[] = [
   { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'مشتل الوادي — صيانة حدائق', price: 350, description: 'خدمة منزلية — حدائق — الوصول: اليوم.', stock: 99, kind: 'service' },
 ];
 
+/** R35 (D-27) — MOBILE_REPAIR (frontend): b-mob2 "عالم الموبايلات
+ *  والصيانة" advertises screen / battery repair but had NO
+ *  kind='service' product, so repair could never be booked
+ *  (w8IsServiceProduct is false without kind:'service') and the page
+ *  only sold products. Mirror MAINT_PRODUCTS_R8 (cars): four bookable
+ *  repair services with prices, seeded on fresh DBs. */
+export const MOBILE_REPAIR_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'تغيير شاشة الموبايل', price: 1200, description: 'تغيير شاشة موبايل مكسورة أو تالفة — قطع أصلية مع ضمان.', stock: 99, kind: 'service' },
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'تغيير بطارية الموبايل', price: 600, description: 'استبدال بطارية ضعيفة أو منتفخة بأخرى جديدة أصلية.', stock: 99, kind: 'service' },
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'إصلاح منفذ الشحن', price: 350, description: 'إصلاح أو تغيير منفذ الشحن عند توقف الشحن أو ضعف الاتصال.', stock: 99, kind: 'service' },
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'صيانة برمجية للموبايل', price: 250, description: 'إصلاح مشاكل النظام والتطبيقات وتسريع الجهاز وإعادة ضبطه.', stock: 99, kind: 'service' },
+];
+
 /** All round-8 products in one list (8 drugs + 10 shop + 5 vehicles +
- *  4 maintenance + 6 courses + 21 home services = 54). */
+ *  4 maintenance + 6 courses + 21 home services + 4 mobile repair = 58). */
 export const ALL_R8_PRODUCTS: R8Product[] = [
   ...DRUGS_R8,
   ...SHOP_PRODUCTS_R8,
@@ -174,4 +187,5 @@ export const ALL_R8_PRODUCTS: R8Product[] = [
   ...MAINT_PRODUCTS_R8,
   ...COURSE_PRODUCTS_R8,
   ...HOME_SERVICE_PRODUCTS_R8,
+  ...MOBILE_REPAIR_PRODUCTS_R8,
 ];

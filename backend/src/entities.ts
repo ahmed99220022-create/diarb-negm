@@ -1023,7 +1023,13 @@ export class Job {
 }
 
 /** One application to a job. The (jobId, userId) unique index IS the
- *  duplicate guard: a second application by the same user is a 409. */
+ *  duplicate guard: a second application by the same user is a 409.
+ *  R35 (S4-D02/D03): `status` is the vendor-set review state the
+ *  applicant follows from «طلباتي» ('review' | 'accepted' |
+ *  'rejected'); `cvFileName` is the name of the CV file the applicant
+ *  named (no file upload exists yet — the file itself is NOT stored,
+ *  only its name) and `summary` is the experience summary text, both
+ *  visible to the employer. */
 @Entity('job_applications')
 @Index(['jobId', 'userId'], { unique: true })
 @Index(['userId'])
@@ -1034,6 +1040,15 @@ export class JobApplication {
   @Column() name!: string;
   @Column() phone!: string;
   @Column({ nullable: true }) notes?: string;
+  @Column({ type: 'varchar', default: 'review' }) status!: 'review' | 'accepted' | 'rejected';
+  @Column({ nullable: true }) cvFileName?: string;
+  /** R35 (S4-D03/D-55): the CV FILE itself as a data URL (text column
+   *  — a varchar(255) cannot hold it, same lesson as the cash-proof
+   *  fix). The frontend reads the attached file with FileReader and
+   *  sends the data URL (capped at 2 MB client-side); the employer
+   *  opens it from the vendor inbox. No filename-only path survives. */
+  @Column({ type: 'text', nullable: true }) cvData?: string;
+  @Column({ nullable: true }) summary?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -1342,6 +1357,52 @@ export class ServiceRequest {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** R35 (D-46): a vendor's price quote on ONE home-service (or
+ *  transport — the flow is request-scoped, category-agnostic) request.
+ *  The vendor names one of his own kind='service' products + his price
+ *  for THIS job (it may differ from the catalog price) + an optional
+ *  note. The customer chooses a quote, which creates the service
+ *  booking at the quoted price (POST /bookings/service {quoteId}).
+ *  Catalog offers (offersFor) still exist alongside quotes; the
+ *  frontend no longer fabricates offers by local name-matching. */
+@Entity('service_request_quotes')
+@Index(['requestId'])
+@Index(['vendorId'])
+@Index(['requestId', 'vendorId', 'status'])
+export class ServiceRequestQuote {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() requestId!: string;
+  @Column() vendorId!: string;
+  /** One of the vendor's own kind='service' products — the bookable
+   *  service the quote is for. */
+  @Column() productId!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
+  @Column({ nullable: true }) note?: string;
+  @Column({ type: 'varchar', default: 'open' }) status!: 'open' | 'chosen' | 'withdrawn';
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** R35 (D-44): an owner-published news item. Published ONLY by the
+ *  owner (admin role, server-enforced); read publicly by everyone.
+ *  `date` is the Cairo calendar day shown on the card (YYYY-MM-DD);
+ *  ordering is by createdAt. No demo rows are seeded — an empty news
+ *  list is honest; the owner publishes real news. */
+@Entity('news_items')
+@Index(['createdAt'])
+export class NewsItem {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() title!: string;
+  @Column({ type: 'text' }) body!: string;
+  /** The source is mandatory (audit rule: no news without a trusted
+   *  source) and shown on every card. */
+  @Column() source!: string;
+  @Column({ nullable: true }) cat?: string;
+  @Column({ type: 'date' }) date!: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** One wallet movement. Signed amounts; the per-business balance is
  *  the SUM of rows for (userId, vendorId). balanceAfter is the running
  *  per-business balance after this row (audit convenience — the sum
@@ -1399,4 +1460,5 @@ export const ALL_ENTITIES = [
   PaymentReceipt,
   RefundRequest, WalletLedgerEntry,
   HallPricing, ViewingHours, ViewingRequest, ServiceRequest,
+  ServiceRequestQuote, NewsItem,
 ];
