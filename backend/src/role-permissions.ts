@@ -31,6 +31,75 @@ function emptyPermsRow(): { r: number; w: number; a: number; d: number; m: numbe
   return { r: 0, w: 0, a: 0, d: 0, m: 0 };
 }
 
+/** R35 (D-65) — the WHITELIST of permission codes a custom role may hold.
+ *  A code is grantable iff it is `<domain>.<action>` with a KNOWN domain
+ *  and a KNOWN action, or one of the explicit full codes below. The old
+ *  normalize() accepted ANY string, so a crafted request could put
+ *  `admin.users`, `admin.config`, `admin.roles`, `admin.audit`,
+ *  `admin.delivery_fees` — or the `*` wildcard — into a staff role and
+ *  hand a receptionist owner powers. Those are now rejected:
+ *    - '*' (the admin wildcard) — no dot, never grantable.
+ *    - admin.* — 'users'/'config'/'roles'/'audit'/'delivery_fees' are
+ *      not actions, and no admin.* code is in the full-code list, so
+ *      every admin.* code is rejected. `admin.reports` is the ONE
+ *      exception (full-code list): the seeded accountant role holds it
+ *      (it reads the dues summary) and it confers no write power.
+ *  The domain set is every domain the codebase actually uses (all
+ *  @RequirePermissions codes + BASE_ROLE_PERMISSIONS) PLUS the role
+ *  editor's five legacy local domains (cats, merchants, subs, payments,
+ *  marketing): the shipped editor sends those keys, and the server has
+ *  always stored them as inert codes no guard matches (a pre-existing
+ *  editor-mapping gap, NOT changed here — translating them to real
+ *  server codes would silently grant powers the owner never
+ *  effectively granted). They stay inert; they just must not 400 the
+ *  owner's every editor save.
+ *  The action set is every action a guard or the editor's r/w/a/d/m
+ *  expansion actually produces (view/create/update/approve/delete/
+ *  manage/cancel/accept/assign/update_status/apply); the odd-suffix codes
+ *  (confirm_payment, cash_proof, update_own, assign, execute) live in
+ *  the explicit full-code list so e.g. 'tickets.confirm_payment'
+ *  cannot be invented. */
+const GRANTABLE_DOMAINS: ReadonlySet<string> = new Set([
+  'addresses', 'ads', 'badges', 'bookings', 'categories', 'couriers',
+  'deliveries', 'departments', 'employees', 'hall-pricing', 'jobs',
+  'myorders', 'notifications', 'ops', 'orders', 'products', 'refunds',
+  'resources', 'seekers', 'service_requests', 'subscriptions', 'tasks',
+  'tickets', 'vendor_team', 'vendors', 'viewing', 'wallet',
+  // Legacy role-editor local domains (see header comment — inert codes).
+  'cats', 'merchants', 'subs', 'payments', 'marketing',
+]);
+const GRANTABLE_ACTIONS: ReadonlySet<string> = new Set([
+  'view', 'create', 'update', 'approve', 'delete', 'manage',
+  'cancel', 'accept', 'assign', 'update_status', 'apply',
+]);
+const GRANTABLE_FULL_CODES: ReadonlySet<string> = new Set([
+  'admin.reports',
+  'tickets.assign',
+  'vendors.update_own',
+  'orders.confirm_payment', 'bookings.confirm_payment',
+  'refunds.cash_proof', 'refunds.execute',
+]);
+
+/** Is this code grantable to a custom role? (Exported for tests.) */
+export function isGrantablePermission(code: string): boolean {
+  if (typeof code !== 'string' || !code || code === '*') return false;
+  if (GRANTABLE_FULL_CODES.has(code)) return true;
+  const i = code.lastIndexOf('.');
+  if (i <= 0) return false;
+  return GRANTABLE_DOMAINS.has(code.slice(0, i))
+    && GRANTABLE_ACTIONS.has(code.slice(i + 1));
+}
+
+/** Reject any code no custom role may hold (see above).
+ *  Throws Error — the caller (AdminService) converts it to 400. */
+export function assertGrantablePermissions(codes: string[]): void {
+  for (const c of codes) {
+    if (!isGrantablePermission(c)) {
+      throw new Error(`permission is not grantable to a custom role: ${c}`);
+    }
+  }
+}
+
 export function rolePermissionsFromMap(map: unknown): string[] {
   if (map == null) return [];
   if (Array.isArray(map)) return normalizeRolePermissions(map);
@@ -54,7 +123,9 @@ export function rolePermissionsFromMap(map: unknown): string[] {
       for (const action of actions) out.add(`${domain}.${action}`);
     }
   }
-  return [...out].sort();
+  const codes = [...out].sort();
+  assertGrantablePermissions(codes);
+  return codes;
 }
 
 export function rolePermissionsToMap(codes: string[]): RolePermsMap {
@@ -87,7 +158,9 @@ export function normalizeRolePermissions(input: unknown): string[] {
         throw new Error('permissions must be non-empty permission codes');
       }
     }
-    return [...new Set((input as string[]).map((c) => c.trim()))].sort();
+    const codes = [...new Set((input as string[]).map((c) => c.trim()))].sort();
+    assertGrantablePermissions(codes);
+    return codes;
   }
   if (typeof input === 'object') return rolePermissionsFromMap(input);
   throw new Error('permissions must be an array of codes or a {domain: {r,w,a,d,m}} map');

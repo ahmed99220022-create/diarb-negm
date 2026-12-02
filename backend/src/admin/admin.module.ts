@@ -342,6 +342,10 @@ export class AdminService {
     return this.roles.findOne({ where: { name: identifier } });
   }
   async assignRole(userId: string, dto: AssignRoleDto, admin: AuthedUser) {
+    // R35 (D-66) — assigning/revoking a staff role is Ahmed-alone:
+    // a custom role holding admin.*-adjacent powers must never be
+    // handed out by anyone but the DB-role owner.
+    await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new NotFoundException('User not found');
     let role: RoleEntity | null = null;
@@ -1086,7 +1090,10 @@ export class AdminService {
    *  — creating a row for a village that already has one UPDATES its fee
    *  instead of exploding on the unique index (the owner edits one
    *  village's price by posting the same name again). */
-  async createFee(dto: DeliveryFeeDto) {
+  async createFee(dto: DeliveryFeeDto, admin: AuthedUser) {
+    // R35 (D-65) — fee rows are money config: Ahmed-alone, like every
+    // other admin.* setter (the route guard alone is not the check).
+    await this.assertOwner(admin);
     const existing = await this.fees.findOne({ where: { placeName: dto.placeName } });
     if (existing) {
       existing.fee = dto.fee;
@@ -1096,12 +1103,16 @@ export class AdminService {
     }
     return this.fees.save(this.fees.create(dto));
   }
-  async updateFee(id: string, dto: Partial<DeliveryFeeDto>) {
+  async updateFee(id: string, dto: Partial<DeliveryFeeDto>, admin: AuthedUser) {
+    // R35 (D-65) — see createFee.
+    await this.assertOwner(admin);
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('Delivery fee not found');
     Object.assign(f, dto); return this.fees.save(f);
   }
-  async deleteFee(id: string) {
+  async deleteFee(id: string, admin: AuthedUser) {
+    // R35 (D-65) — see createFee.
+    await this.assertOwner(admin);
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('Delivery fee not found');
     await this.fees.remove(f); return { deleted: true };
@@ -1109,7 +1120,11 @@ export class AdminService {
 
   // ---- app config (owner-changeable settings) ----
   listConfig() { return this.config.find(); }
-  async setConfig(dto: ConfigDto) {
+  async setConfig(dto: ConfigDto, admin: AuthedUser) {
+    // R35 (D-65) — app config is an admin.* setter: the route's
+    // `admin.config` guard alone is not the check; only the DB-role
+    // owner may write it (same hardening as deleteUser, R17).
+    await this.assertOwner(admin);
     const existing = await this.config.findOne({ where: { key: dto.key } });
     if (existing) { existing.value = dto.value; return this.config.save(existing); }
     return this.config.save(this.config.create(dto));
@@ -1165,6 +1180,8 @@ export class AdminService {
     return `Diarb-Temp-${String(Math.floor(1000 + Math.random() * 9000))}`;
   }
   async resetUserPassword(id: string, admin: AuthedUser) {
+    // R35 (D-66) — resetting ANY user's password is Ahmed-alone.
+    await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     const tempPassword = this.makeTempPassword();
@@ -1816,16 +1833,16 @@ export class AdminController {
   // delivery fees
   @RequirePermissions('admin.delivery_fees') @Get('delivery-fees') fees() { return this.svc.listFees(); }
   @RequirePermissions('admin.delivery_fees') @Post('delivery-fees')
-  createFee(@Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeDto) { return this.svc.createFee(dto); }
+  createFee(@Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeDto, @CurrentUser() u: AuthedUser) { return this.svc.createFee(dto, u); }
   @RequirePermissions('admin.delivery_fees') @Patch('delivery-fees/:id')
-  updateFee(@Param('id') id: string, @Body() dto: Partial<DeliveryFeeDto>) { return this.svc.updateFee(id, dto); }
+  updateFee(@Param('id') id: string, @Body() dto: Partial<DeliveryFeeDto>, @CurrentUser() u: AuthedUser) { return this.svc.updateFee(id, dto, u); }
   @RequirePermissions('admin.delivery_fees') @Delete('delivery-fees/:id')
-  deleteFee(@Param('id') id: string) { return this.svc.deleteFee(id); }
+  deleteFee(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteFee(id, u); }
 
   // config
   @RequirePermissions('admin.config') @Get('config') config() { return this.svc.listConfig(); }
   @RequirePermissions('admin.config') @Post('config')
-  setConfig(@Body(new ValidationPipe({ whitelist: true })) dto: ConfigDto) { return this.svc.setConfig(dto); }
+  setConfig(@Body(new ValidationPipe({ whitelist: true })) dto: ConfigDto, @CurrentUser() u: AuthedUser) { return this.svc.setConfig(dto, u); }
 
   // audit
   @RequirePermissions('admin.audit') @Get('audit-log') audit() { return this.svc.listAudit(); }

@@ -527,14 +527,10 @@
         </div>
       </div>
     </header>
-    <!-- شريط أوضاع العرض: خارج الترويسة الثابتة، يتحرك مع الصفحة ولا يحجز مساحة دائمة -->
-    <div class="rolebar">
-      <div class="wrap rolebar-in">
-        <span class="rolebar-label">أوضاع العرض (حسابات):</span>
-        <div class="role-switch" id="roleSwitch"></div>
-        <span class="role-who" id="roleWho"></span>
-      </div>
-    </div>
+    <!-- R35 (D-63) — the demo role bar is REMOVED from the production UI:
+         it let any guest switch to the owner/vendor/courier panels with
+         no auth check. Panel switching now goes only through the signed-in
+         session (w15OpenPanel / the W5 setRole guard / render() gating). -->
 
     <main class="wrap" id="app" aria-live="polite"></main>
 
@@ -1554,9 +1550,30 @@ function actorLabel(){
   if(!e) return 'أحمد — مالك المنصة';
   return e.name + ' — بصفة «' + empDisplayRole(e) + '»';
 }
+/* R35 (D-63/D-64) — canNow() DENIES BY DEFAULT. The old first line
+   (`if(!actingAs) return true`) meant "no impersonation = full owner
+   powers", which was true for a guest, for a directly-logged-in
+   employee whose session was restored from a token (actingAs is only
+   set by the live empLogin/impersonation flows, not by boot), and for
+   any caller that reached an admin action without a session at all.
+   Now the answer comes from the SESSION, in order:
+     1. actingAs set (owner impersonating an employee, or a direct
+        employee login) → that employee's LOCAL role permissions.
+     2. a direct employee session restored without actingAs
+        (S.meEmployee set) → the SERVER permissions (serverCan).
+     3. a real owner session (S.isOwner, no employee record) → true.
+     4. anything else (guest / customer / vendor / courier, or no
+        session yet) → false. The backend enforces every action
+        server-side anyway; this is the UI's defense-in-depth. */
 function canNow(domain, action){
-  if(!actingAs) return true; /* وضع المالك: تحكم كامل */
-  return can(actingRole(), domain, action);
+  try{
+    if(typeof actingAs !== 'undefined' && actingAs) return can(actingRole(), domain, action);
+    if(typeof S !== 'undefined' && S){
+      if(S.meEmployee) return serverCan(domain, action);
+      if(S.isOwner) return true;
+    }
+  }catch(e){}
+  return false;
 }
 /* نص زر الخروج في نوافذ الرفض: للمالك في وضع «تصرّف كموظف» هو «عودة لوضع المالك»،
    أما الموظف المسجّل بنفسه فهو «تسجيل خروج الموظف» — والفعل واحد (exitActAs)
@@ -1577,7 +1594,14 @@ function guardPerm(domain, action, label){
   return true;
 }
 function guardOwnerOnly(label){
-  if(!actingAs) return false;
+  /* R35 (D-64) — owner-only means a REAL owner session: not acting as
+     an employee, S.isOwner true, and no employee record on the session.
+     The old `if(!actingAs) return false` let any direct employee
+     session (actingAs null, e.g. restored from a token) straight
+     through to owner-only actions. */
+  var isOwnerSession = false;
+  try{ isOwnerSession = !actingAs && !!(typeof S !== 'undefined' && S && S.isOwner) && !(typeof S !== 'undefined' && S && S.meEmployee); }catch(e){}
+  if(isOwnerSession) return false;
   toast(label + ' — متاح لمالك المنصة فقط', true);
   addLog('مُنع إجراء (' + label + ') — متاح لمالك المنصة فقط، والفاعل موظف.');
   saveState();
@@ -1955,12 +1979,6 @@ var mapCatFilter = 'all';  /* فلتر القسم المعروض في القائ
 var vendorTab = 'products';
 var adminTab = 'dash';
 var editingProd = null;
-var ROLES = [
-  {id:'customer', label:'وضع التصفح', who:'وضع التصفح'},
-  {id:'vendor',   label:'وضع النشاط التجاري', who:'حساب نشاط — مطعم دار الضيافة'},
-  {id:'courier',  label:'وضع التوصيل', who:'حساب توصيل — ' + COURIER_NAME},
-  {id:'admin',    label:'وضع المالك', who:'أحمد — مالك المنصة'}
-];
 function enterApp(){ document.getElementById('splash').classList.add('hide'); window.scrollTo(0,0); }
 function setRole(r){
   try{ closeModal(); }catch(e){}
@@ -1968,17 +1986,42 @@ function setRole(r){
   role = r; view = {page:'home', cat:null, biz:null, q:''};
   renderRoleBar(); render(); window.scrollTo(0,0);
 }
+/* R35 (D-63) — the demo role bar is gone from the production UI (see the
+   header note): renderRoleBar() is now a safe no-op kept only so its
+   many call sites (startActAs/exitActAs/init/W9) keep working. Panel
+   switching goes through the signed-in session only (w15OpenPanel /
+   the W5 setRole guard / the render() dispatch gate). */
+/* R35 (D-63) — the render() dispatch gate consults the SIGNED-IN
+   session, not the freely-set local `role` var. These two predicates
+   mirror the W5 setRole guard exactly (same session facts: server
+   role, owned businesses, courier record, local grants). */
+function sessionOwnsVendor(){
+  try{
+    if(typeof accountActive==='function' && !accountActive()) return false;
+    if(typeof S!=='undefined' && S){
+      if(S.meRole==='vendor') return true;
+      if(S.meVendorIds && S.meVendorIds.length) return true;
+      if(S.currentCustomerId && (S.businesses||[]).some(function(bx){ return bx.ownerId===S.currentCustomerId; })) return true;
+    }
+    var cu = (typeof currentCustomer==='function') ? currentCustomer() : null;
+    if(cu && (cu.onboardedBiz || cu.sellerGrant)) return true;
+  }catch(e){}
+  return false;
+}
+function sessionIsCourier(){
+  try{
+    if(typeof accountActive==='function' && !accountActive()) return false;
+    if(typeof S!=='undefined' && S){
+      if(S.meRole==='courier') return true;
+      if(S.meCourier) return true;
+    }
+    var cu = (typeof currentCustomer==='function') ? currentCustomer() : null;
+    if(cu && (cu.courierId || cu.courierGrant)) return true;
+  }catch(e){}
+  return false;
+}
 function renderRoleBar(){
-  var sw = document.getElementById('roleSwitch'); var html = '';
-  ROLES.forEach(function(r){
-    html += '<button class="role-btn'+(role===r.id?' active':'')+'" onclick="setRole(\''+r.id+'\')">'+esc(r.label)+'</button>';
-  });
-  sw.innerHTML = html;
-  var who = ROLES.filter(function(r){return r.id===role;})[0];
-  var whoTxt = who.who;
-  if(role==='admin' && typeof actingAs!=='undefined' && actingAs){ whoTxt = 'وضع «تصرّف كموظف» — ' + actorLabel(); }
-  document.getElementById('roleWho').innerHTML = 'أنت الآن: <b>'+esc(whoTxt)+'</b>';
-  renderCartBtn();
+  try{ renderCartBtn(); }catch(e){}
 }
 /* ================= Sounds (Ahmed 2026-11-25 20:11) =================
    Web Audio API, fully generated — no external audio files. A light short
@@ -4347,59 +4390,6 @@ function vendorPay(){
 
 <script>
 /* ================= Courier panel ================= */
-function renderCourier(){
-  var me = courierById(COURIER_ID) || S.couriers[0];
-  var approved = S.couriers.filter(function(c){ return c.status==='approved'; });
-  /* QA-fix C06/M15: the pool shows unassigned tasks (not declined by me) + my own tasks */
-  var visible = S.tasks.filter(function(t){
-    if(t.courier===COURIER_ID) return true;
-    if(t.courier) return false;
-    if((t.declinedBy||[]).indexOf(COURIER_ID)>-1) return false;
-    return ['pending','accepted','picked','onway'].indexOf(t.status)>-1;
-  });
-  var active = visible.filter(function(t){return ['pending','accepted','picked','onway'].indexOf(t.status)>-1;});
-  var done = S.tasks.filter(function(t){return t.status==='delivered' && t.courier===COURIER_ID;});
-  var rejected = S.tasks.filter(function(t){ return (t.declinedBy||[]).indexOf(COURIER_ID)>-1; });
-  var earnedToday = done.reduce(function(a,t){return a+t.fee;},0);
-  var othersCount = S.tasks.filter(function(t){ return t.courier && t.courier!==COURIER_ID && ['pending','accepted','picked','onway'].indexOf(t.status)>-1; }).length;
-  var h = '<div class="panel-head"><h1>مهام التوصيل</h1></div>'
-    + '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">حساب التوصيل الحالي</h3>'
-    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800;flex:1 1 210px;min-width:0;display:block">مسؤول التوصيل <select id="courier-switch" onchange="switchCourier(this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface);width:100%;max-width:100%">'
-    + approved.map(function(c){ return '<option value="'+c.id+'"'+(COURIER_ID===c.id?' selected':'')+'>'+esc(c.name)+' — '+esc(zoneName(c.zone))+'</option>'; }).join('')
-    + '</select></label>'
-    + '<button class="btn '+(me.available===false?'btn-danger':'btn-green')+' btn-sm" onclick="toggleCourierAvail()">'+(me.available===false?'أنا مشغول الآن — اضغط لتصبح متاحًا':'أنا متاح — اضغط لتصبح مشغولًا')+'</button>'
-    + '<span class="small muted">منطقة تغطيتك: <b>'+esc(zoneName(me.zone))+'</b> — وسيلة النقل: <b>'+esc(me.vehicle||'—')+'</b> — أجرك حسب منطقة كل مشوار (من رسوم التوصيل المعتمدة).</span></div>'
-    + '<p class="small muted" style="margin:8px 0 0">مجمّع مهام موحّد من كل الأقسام (مطاعم، صيدليات، متاجر، سوبر ماركت): المهام غير المسندة تظهر لكل المتاحين، وأول من يقبل يأخذها — ولا يمكنك قبول مهمة جديدة أثناء مهمة نشطة.</p></section>'
-    + '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span><b>الانضمام لفريق التوصيل يتم بطلب فقط:</b> أي مستخدم يرسل طلب «عايز أوصّل طلبات» من صفحة «حسابي — الانضمام للمنصة»، ومالك المنصة وحده هو من يعتمد الطلب يدويًا من لوحة التحكم؛ وبعد الاعتماد يُكمل صاحب الحساب بيانات التوصيل الخاصة به فتظهر له المهام. لا توجد أي طريقة أخرى للانضمام أو لتفعيل التوصيل ذاتيًا.</span></div>'
-    + '<p class="muted" style="margin-top:0">مسؤول التوصيل: <b>'+esc(me.name)+'</b> — '+esc(cityCoverage())+'. اقبل المهام وحدّث حالتها خطوة بخطوة حتى التسليم.</p>'
-    + '<div class="grid stat-grid" style="margin-bottom:18px">'
-    + statCard('bike','مهام نشطة', active.length, 'بانتظار القبول أو قيد التنفيذ')
-    + statCard('wallet','مستحقات اليوم', egp(earnedToday), 'من '+done.length+' توصيلة مكتملة')
-    + statCard('check','توصيلات مكتملة', done.length, 'في سجلك')
-    + statCard('x','مهام مرفوضة', rejected.length, 'رفضتها من القائمة')
-    + '</div>'
-    + (othersCount ? '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span>توجد '+othersCount+' مهمة نشطة مسندة لمسؤولي توصيل آخرين من الإدارة — لا تظهر في قائمتك. المهام غير المسندة تظهر لك هنا ويمكنك قبولها بنفسك.</span></div>' : '');
-  h += '<div class="sec-head" style="margin-top:6px"><h2>مهام التوصيل</h2><span class="line"></span></div>';
-  if(!active.length) h += '<div class="empty">لا توجد مهام نشطة الآن.</div>';
-  h += '<div class="grid" style="gap:10px">';
-  active.forEach(function(t){
-    h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('truck')+'</span>'
-      + '<div class="grow"><b class="t">استلام من: '+esc(t.from)+'</b> '+taskPill(t.status)+' '+(t.courier===COURIER_ID ? '<span class="pill pill-new">مسندة إليك</span>' : '<span class="pill pill-conf">متاحة — غير مسندة بعد</span>')+'<br />'
-      + '<span>'+icon('pin')+' التسليم إلى: '+esc(t.to)+'</span><br />'
-      + '<span class="muted small">قيمة الطلب: </span><b class="price">'+egp(t.value)+'</b><span class="muted small"> — أجر التوصيل (حسب منطقة المشوار): </span><b>'+egp(t.fee)+'</b><span class="muted small"> — الوقت المتوقع: ~'+(t.etaMin||30)+' دقيقة</span>'
-      + progressSteps(t.status)
-      + '</div><div class="row-actions">'+taskActions(t)+'</div></div>';
-  });
-  h += '</div>';
-  h += '<div class="sec-head"><h2>سجل التوصيلات</h2><span class="line"></span></div>';
-  if(!done.length && !rejected.length) h += '<div class="empty">السجل فارغ.</div>';
-  h += '<div class="grid" style="gap:10px">';
-  done.concat(rejected).forEach(function(t){
-    h += '<div class="card row-card"><div class="grow"><b>'+esc(t.from)+'</b> ← '+esc(t.to)+'<br /><span class="muted small">قيمة الطلب '+egp(t.value)+' — أجر التوصيل '+egp(t.fee)+'</span>'+(t.proof? '<br /><span class="small">إثبات التسليم: '+esc(t.proof)+'</span>' : '')+'</div>'+taskPill(t.status)+'</div>';
-  });
-  h += '</div>';
-  return h;
-}
 function progressSteps(st){
   var steps = [['accepted','القبول'],['picked','الاستلام'],['onway','في الطريق'],['delivered','التسليم']];
   var order = {pending:0, accepted:1, picked:2, onway:3, delivered:4};
@@ -5427,6 +5417,39 @@ function openPayment(ctx){
    receipt. The platform never receives or holds the money. ---- */
 /* شاشة الدفع المباشر لصاحب النشاط: تعرض طرق الدفع المسجلة لدى هذا صاحب النشاط فقط، وتُظهر رقم الطريقة المختارة فقط لينسخه المستخدم ويحوّل من تطبيقه. */
 function openDirectPayment(ctx){
+  /* R35 (item 1) — the public vendor list no longer carries payment
+     VALUES, only method names: when the mirror lacks the value for a
+     listed method (or the method list itself is stale-empty), fetch
+     the authorized detail from the server and merge it into the mirror
+     before rendering. GET /vendors/:id/payment-methods returns full
+     values only to the vendor's owner, an admin, or a customer with a
+     live order/booking with that vendor — everyone else gets names
+     only, so the merge is a no-op for them and showDirectDetail falls
+     back to its honest notice (see below). The W3 server flow normally
+     reaches here only as a fallback (the order itself already carries
+     vendorPaymentDetail), so this is usually a no-op; any fetch failure
+     still renders the modal rather than blocking payment. */
+  var needFetch = false;
+  try{
+    if(typeof apiGet === 'function' && typeof w3IsAuthed === 'function' && w3IsAuthed()){
+      var ms = vendorDirectMethods(ctx.biz);
+      if(!ms.length) needFetch = true;
+      ms.forEach(function(m){ if(!vendorPayDetailFor(ctx.biz, m).value) needFetch = true; });
+    }
+  }catch(e){ needFetch = false; }
+  if(!needFetch) return openDirectPaymentRender(ctx);
+  apiGet('/vendors/' + encodeURIComponent(ctx.biz) + '/payment-methods').then(function(r){
+    try{
+      var biz = bizOf(ctx.biz);
+      if(biz){
+        if(r && r.paymentDetails && typeof r.paymentDetails === 'object') biz.paymentDetails = Object.assign({}, biz.paymentDetails || {}, r.paymentDetails);
+        if(r && Array.isArray(r.paymentMethods)) biz.paymentMethods = r.paymentMethods;
+      }
+    }catch(e){}
+    openDirectPaymentRender(ctx);
+  }).catch(function(){ openDirectPaymentRender(ctx); });
+}
+function openDirectPaymentRender(ctx){
   var biz = bizOf(ctx.biz);
   var methods = vendorDirectMethods(ctx.biz);
   var isPrepaid = !!ctx.prepaid;
@@ -5473,6 +5496,16 @@ function showDirectDetail(){
     return;
   }
   var d = vendorPayDetailFor(ctx.biz, method);
+  if(!d.value){
+    /* R35 (item 1) — the value is not in the mirror and the authorized
+       fetch (see openDirectPayment) did not return it: never show a
+       blank number. The order itself already carries the chosen
+       method's detail, so the customer finds it on the order detail
+       in «طلباتي» — say so plainly instead of a dead payment sheet. */
+    box.innerHTML = '<div class="notice notice-gold">'+icon('info')+'<span><b>بيانات الدفع لهذه الطريقة غير متوفرة هنا.</b> رقم التحويل الخاص بطلبك موجود في تفاصيل الطلب نفسه — افتح «طلباتي» ثم الطلب «'+esc(ctx?ctx.label:'')+'» وستجد بيانات التحويل هناك، ثم أكمل التحويل من تطبيقك وارجع هنا لإرسال رقم الإيصال.</span></div>';
+    if(btn){ btn.textContent = 'أرسل رقم الإيصال — '+egp(ctx.amount); btn.disabled = true; }
+    return;
+  }
   box.innerHTML = '<section class="card" style="padding:12px 16px;border-inline-start:5px solid var(--green-700)"><b>حوّل إلى: '+esc(d.label)+'</b><br />'
     + '<span dir="ltr" style="font-size:1.35rem;font-weight:900;letter-spacing:.04em">'+esc(d.value)+'</span> '
     + '<button class="btn btn-ghost btn-sm" onclick="copyDirectDetail()">نسخ الرقم</button>'
@@ -7238,9 +7271,19 @@ function render(){
     return;
   }
   try{
-  if(role==='customer') app.innerHTML = renderCustomer();
-  else if(role==='vendor') app.innerHTML = renderVendor();
-  else if(role==='courier') app.innerHTML = renderCourier();
+  /* R35 (D-63) — the panel dispatch follows the SIGNED-IN session, not
+     the freely-set local `role` var: a guest (or any direct `role =`
+     assignment bypassing the W5 setRole guard) falls back to the
+     customer view instead of opening the owner/vendor/courier panel.
+     The owner panel stays open to the owner, to a directly-logged-in
+     employee, and to the owner impersonating an employee (actingAs). */
+  var effRole = role;
+  if(effRole==='admin' && !(typeof S!=='undefined' && S && S.isOwner) && !(typeof EMP_SESSION!=='undefined' && EMP_SESSION) && !actingAs) effRole='customer';
+  if(effRole==='vendor' && !sessionOwnsVendor()) effRole='customer';
+  if(effRole==='courier' && !sessionIsCourier()) effRole='customer';
+  if(effRole==='customer') app.innerHTML = renderCustomer();
+  else if(effRole==='vendor') app.innerHTML = renderVendor();
+  else if(effRole==='courier') app.innerHTML = renderCourier();
   else app.innerHTML = renderAdmin();
   }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>تعذّر عرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
   try{ window.scrollTo(0, _sy); }catch(e){}
@@ -10663,13 +10706,28 @@ function vendorPayDetails(bizId){
   return b.paymentDetails;
 }
 function vendorDirectMethods(bizId){
-  var d = vendorPayDetails(bizId), out = [];
-  if(d.bankAccount) out.push('bank');
-  if(d.wallets && d.wallets.vodafone) out.push('vodafone');
-  if(d.wallets && d.wallets.etisalat) out.push('etisalat');
-  if(d.wallets && d.wallets.orange) out.push('orange');
-  if(d.instapay) out.push('instapay');
-  return out;
+  var b = bizOf(bizId);
+  /* R35 (item 1) — the public vendor list now carries method NAMES only
+     (paymentDetails values are owner/admin/live-customer only), so the
+     method list is read from the server `paymentMethods` names first;
+     the values path below stays as the fallback for the vendor's own
+     panel (whose mirror holds his full details) and legacy local rows. */
+  if(b && Array.isArray(b.paymentMethods) && b.paymentMethods.length){
+    var map = {vodafone_cash:'vodafone', etisalat_cash:'etisalat', orange_cash:'orange', instapay:'instapay', bank_transfer:'bank'};
+    var out = [];
+    b.paymentMethods.forEach(function(m){
+      var id = map[m] || m;
+      if(id && id !== 'cash_on_delivery' && out.indexOf(id) === -1) out.push(id);
+    });
+    if(out.length) return out;
+  }
+  var d = vendorPayDetails(bizId), out2 = [];
+  if(d.bankAccount) out2.push('bank');
+  if(d.wallets && d.wallets.vodafone) out2.push('vodafone');
+  if(d.wallets && d.wallets.etisalat) out2.push('etisalat');
+  if(d.wallets && d.wallets.orange) out2.push('orange');
+  if(d.instapay) out2.push('instapay');
+  return out2;
 }
 /* R18 (إصلاح 6): اكتمال إعداد النشاط يُقاس بطريقة دفع أدخلها صاحب النشاط
    نفسه في ورقة الإعداد — لا بمجرد وجود طريقة: الخادم ينسخ رقم موبايل
@@ -10777,7 +10835,7 @@ function adminTabVisible(tab){
   var d = ADMIN_TAB_DOMAINS[tab];
   if(d === undefined) return true;
   if(d === null) return true;
-  if(d === '__owner__') return actingAs === null;
+  if(d === '__owner__') return (actingAs === null && !!(typeof S !== 'undefined' && S && S.isOwner) && !(typeof S !== 'undefined' && S && S.meEmployee));
   if(tab === 'stats' && w18HasReportsPerm()) return true;
   return canNow(d, 'r');
 }
@@ -11126,13 +11184,6 @@ function vendorAssignCourierRx(rid){
   t.courier = c.id; t.status = 'pending';
   saveState(); render();
   toast('أُسندت مهمة الروشتة إلى '+c.name+' — ستتحول الحالة عند قبوله أونلاين.');
-}
-function switchCourier(cid){
-  if(!courierById(cid)){ toast('تعذّر العثور على هذا مسؤول التوصيل.', true); return; }
-  COURIER_ID = cid;
-  var me = courierById(cid);
-  toast('تم التبديل إلى حساب مسؤول التوصيل '+me.name+' — ستظهر مهامه ومجمّع المهام الخاص به.');
-  saveState(); render();
 }
 function toggleCourierAvail(){
   var me = courierById(COURIER_ID); if(!me) return;
@@ -13386,7 +13437,6 @@ __bridge('submitRx',function(){return submitRx;},function(v){submitRx=v;});
 __bridge('submitSvcRequest',function(){return submitSvcRequest;},function(v){submitSvcRequest=v;});
 __bridge('submitVendorDoc',function(){return submitVendorDoc;},function(v){submitVendorDoc=v;});
 __bridge('suspendBiz',function(){return suspendBiz;},function(v){suspendBiz=v;});
-__bridge('switchCourier',function(){return switchCourier;},function(v){switchCourier=v;});
 __bridge('switchVendorBiz',function(){return switchVendorBiz;},function(v){switchVendorBiz=v;});
 __bridge('tableDepositScreen',function(){return tableDepositScreen;},function(v){tableDepositScreen=v;});
 __bridge('toggleBanner',function(){return toggleBanner;},function(v){toggleBanner=v;});
@@ -18306,7 +18356,6 @@ function w3CourierRefreshIfStale(){
     w3RefreshAll().then(function(){ try{ if(role==='courier') render(); }catch(e){} });
   }
 }
-var __w3orig_renderCourier = renderCourier;
 renderCourier = function(){
   w3CourierRefreshIfStale();
   if(!w3IsAuthed()){

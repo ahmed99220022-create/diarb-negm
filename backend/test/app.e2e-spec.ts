@@ -304,9 +304,12 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     return body;
   }
 
-  it('(a) GET /vendors/:id/payment-methods returns the FULL registered details', async () => {
+  // R35 (item 1): full payment values go only to the vendor OWNER, an
+  // admin, or a customer with a live order/booking with the vendor —
+  // a stranger gets method NAMES only.
+  it('(a) GET /vendors/:id/payment-methods returns the FULL registered details to the owner, names only to a stranger', async () => {
     const { vendor } = await seededRestaurant();
-    const token = await customerToken();
+    const token = await vendorToken();
     const { status, body } = await req('GET', `/vendors/${vendor.id}/payment-methods`, token);
     expect(status).toBe(200);
     expect(body.paymentMethods).toContain('instapay');
@@ -323,6 +326,15 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const alias = await req('GET', `/vendors/${vendor.id}/payment-details`, token);
     expect(alias.status).toBe(200);
     expect(alias.body.paymentDetails?.wallets?.vodafone).toBe('01001234567');
+    // A fresh customer with no live order/booking with this vendor:
+    // method names only, no values anywhere in the body.
+    const stranger = await freshCustomer();
+    const pub = await req('GET', `/vendors/${vendor.id}/payment-methods`, stranger.token);
+    expect(pub.status).toBe(200);
+    expect(pub.body.paymentMethods).toContain('instapay');
+    expect(pub.body.paymentDetails).toEqual({});
+    expect(pub.body.details).toEqual([]);
+    expect(JSON.stringify(pub.body)).not.toContain('01001234567');
   });
 
   it('(b) order receipt: submit -> vendor sees name+phone+amount+receipt -> confirm -> paid + delivery in pool', async () => {
