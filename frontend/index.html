@@ -2255,6 +2255,8 @@ function lineUnit(c){ var p = prodOf(c.pid); return (p? p.price:0) + (c.extrasTo
 function addToCart(pid, extras, extrasTotal, note, size){
   var _pp = prodOf(pid);
   if(_pp && (_pp.reviewStatus==='pending' || _pp.reviewStatus==='rejected')){ toast('هذا المنتج قيد مراجعة الإدارة — مش متاح للطلب دلوقتي.', true); return; }
+  var _szBb = _pp ? bizOf(_pp.biz) : null;
+  if(_szBb && _szBb.cat==='fashion' && w8SizeOptions(_pp) && !(size||'')){ toast('اختر المقاس أولًا.', true); return; }
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:(extras||[]), extrasTotal:(extrasTotal||0), note:(note||''), size:(size||'')}); }catch(e){}
     try{ renderCartBtn(); }catch(e){}
@@ -15662,6 +15664,7 @@ saveProduct = function(ev){
      فقط (400)؛ أما «قيد الانتظار» (active=false وstatus=pending) فيقبل الخادم
      منتجاته، فلا يُحظر هنا إلا الموقوف فعليًا. */
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending')){ toast('نشاطك موقوف حاليًا — لا يمكنك إضافة منتجات أو تعديلها حتى يعيد مالك المنصة تفعيله.', true); return; }
+  if(b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); return; }
   var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: (img && img.indexOf('data:') !== 0) ? img : '', sizes: sizesArr, unit: unitVal};
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;
   if(editingProd){
