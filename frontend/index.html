@@ -8211,6 +8211,8 @@ function listingCard(l, showReport){
 }
 function listingsExtraHTML(kind){
   var isEst = kind==='estate';
+  /* R35 (D-01): رسم النشر يُجلب علنًا؛ إن لم يصل بعد، يُجلب الآن ويُعاد الرسم. */
+  if(isEst && !S.estateListingFee){ try{ apiGet('/ads/estate-listing-fee').then(function(r){ S.estateListingFee = r || {fee: 0, payee: null}; render(); }).catch(function(){}); }catch(e){} }
   var pub = S.listings.filter(function(l){ return l.kind===kind && l.status==='approved'; });
   var mine = S.listings.filter(function(l){ return l.kind===kind && l.mine; });
   var types = isEst ? ['شقة للبيع','شقة للإيجار','أرض للبيع','محل للإيجار','مكتب إداري'] : ['أثاث مستعمل','أجهزة مستعملة','أدوات منزلية','مستلزمات أطفال','أخرى'];
@@ -8219,6 +8221,7 @@ function listingsExtraHTML(kind){
   else { h += '<div class="grid biz-grid">'; pub.forEach(function(l){ h += listingCard(l, true); }); h += '</div>'; }
   h += '<div class="sec-head"><h2>انشر إعلانك</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">إعلانك الجديد <b>لا يظهر للعموم فورًا</b> — يدخل «قيد المراجعة» أولًا ولا يُنشر إلا بعد اعتماد الإدارة من قسم «مراجعة الإعلانات»، ويمكن رفضه مع ذكر السبب.</p>'
+    + (isEst ? estateFeeNoticeHTML() : '')
     + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر هنا لأصحاب الأنشطة المسجلة والمعتمدة فقط</b> — الإعلان يُنشر باسم نشاط معتمَد على المنصة باسم حسابك. إن لم يكن لديك نشاط معتمَد، سجّل نشاطك أولًا من «أنا صاحب نشاط» في حسابك، وسيُرفض النشر هنا حتى اعتماده.</span></div>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="lst-title-'+kind+'">عنوان الإعلان *</label><input id="lst-title-'+kind+'" placeholder="مثال: '+(isEst?'شقة 100م قريبة من الجامعة':'ثلاجة مستعملة بحالة جيدة')+'" /></div>'
@@ -8234,9 +8237,10 @@ function listingsExtraHTML(kind){
   else{
     h += '<div class="grid" style="gap:10px">';
     mine.forEach(function(l){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title)+'</b> '+listingStatusPill(l)+'<br /><span class="small muted">المعلن: '+esc(adPublicOwnerName(l.owner))+' (أنت) — '+esc(l.type)+' — '+esc(l.areaName)+' — </span><b class="price">'+egp(l.price)+'</b>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title)+'</b> '+listingStatusPill(l)+estatePayPill(l)+'<br /><span class="small muted">المعلن: '+esc(adPublicOwnerName(l.owner))+' (أنت) — '+esc(l.type)+' — '+esc(l.areaName)+' — </span><b class="price">'+egp(l.price)+'</b>'
         + (l.status==='rejected' ? '<br /><span class="small">سبب الرفض من الإدارة: <b>'+esc(l.rejectReason||'—')+'</b></span>' : '')
         + (l.status==='pending' ? '<br /><span class="small muted">إعلانك قيد مراجعة الإدارة — سيظهر للعموم فور اعتماده، وسيصلك إشعار بالنتيجة.</span>' : '')
+        + estateReceiptFormHTML(l)
         + '</div></div>';
     });
     h += '</div>';
@@ -15315,9 +15319,104 @@ function listingCard(l, showReport){
     + (showReport ? '<button class="btn btn-danger btn-sm" style="flex:0 1 auto" onclick="reportListing(\''+l.id+'\')">'+(l.kind==='estate'?'الإبلاغ عن إعلان وهمي':'إبلاغ عن إعلان مخالف')+'</button>' : '')
     + '</div></div></article>';
 }
+/* ---------- R35 (D-01): رسم نشر الإعلان العقاري — الدفع قبل النشر ---------- */
+/* رسم النشر يُدفع للمنصة (للمالك) بإحدى الطرق الأربع المباشرة، ثم يُرسل رقم
+   الإيصال؛ الإعلان لا يُنشر قبل دفع الرسم وتأكيد المالك استلامه واعتماده.
+   طلبات المعاينة مجانية كما هي — لا رسم عليها أبدًا. */
+function estateFeeInfo(){
+  return (typeof S !== 'undefined' && S.estateListingFee) || {fee: 0, payee: null};
+}
+function estatePayState(l){
+  var srv = null;
+  try{ (W4.ads || []).forEach(function(a){ if(a && a.id === l.serverAdId) srv = a; }); }catch(e){}
+  var fee = (srv && srv.listingFee != null) ? Number(srv.listingFee) : (l.listingFee != null ? Number(l.listingFee) : null);
+  var ps = (srv && srv.paymentStatus) || l.paymentStatus || 'unpaid';
+  var rn = (srv && srv.receiptNumber) || l.receiptNumber || '';
+  var rm = (srv && srv.receiptMethod) || l.receiptMethod || '';
+  return {fee: fee, paymentStatus: ps, receiptNumber: rn, receiptMethod: rm};
+}
+function estatePayPill(l){
+  if(!l || l.kind !== 'estate') return '';
+  var st = estatePayState(l);
+  if(st.fee == null || !(st.fee > 0)) return '';
+  if(st.paymentStatus === 'paid') return ' <span class="pill pill-paid">رسم النشر: مدفوع</span>';
+  if(st.paymentStatus === 'receipt_submitted') return ' <span class="pill pill-conf">إيصال رسم النشر قيد المراجعة</span>';
+  return ' <span class="pill pill-late">بانتظار دفع رسم النشر (' + egp(st.fee) + ')</span>';
+}
+function estatePayeeHTML(){
+  /* بيانات دفع المنصة المسجلة فقط — لا يُخترع رقم أبدًا (D-48). */
+  var payee = estateFeeInfo().payee;
+  if(!payee) return '<p class="small muted">بيانات الدفع تحددها إدارة المنصة — ستظهر هنا بعد إعدادها.</p>';
+  var rows = [];
+  if(payee.bankAccount) rows.push(['حساب بنكي', payee.bankAccount]);
+  if(payee.wallets && payee.wallets.vodafone) rows.push(['Vodafone Cash', payee.wallets.vodafone]);
+  if(payee.wallets && payee.wallets.etisalat) rows.push(['Etisalat Cash', payee.wallets.etisalat]);
+  if(payee.wallets && payee.wallets.orange) rows.push(['Orange Cash', payee.wallets.orange]);
+  if(payee.instapay) rows.push(['InstaPay', payee.instapay]);
+  if(!rows.length) return '<p class="small muted">بيانات الدفع تحددها إدارة المنصة — ستظهر هنا بعد إعدادها.</p>';
+  return '<p class="small" style="margin:6px 0 0">حوّل رسم النشر إلى بيانات المنصة (' + rows.map(function(r){ return esc(r[0]) + ': <b dir="ltr">' + esc(r[1]) + '</b>'; }).join(' — ') + ') ثم أرسل رقم الإيصال من «إعلاناتي في هذا القسم».</p>';
+}
+function estateFeeNoticeHTML(){
+  var fee = estateFeeInfo().fee || 0;
+  if(!(fee > 0)) return '<div class="notice notice-gold" style="margin-top:10px">' + icon('info') + '<span>نشر الإعلان العقاري <b>مجاني حاليًا</b> — لم تحدد الإدارة رسم نشر بعد. طلبات المعاينة مجانية دائمًا.</span></div>';
+  return '<div class="notice notice-gold" style="margin-top:10px">' + icon('info') + '<span><b>رسم نشر الإعلان العقاري: ' + egp(fee) + '</b> — يُدفع قبل النشر بإحدى الطرق الأربع المباشرة (محفظة، إنستاباي، حساب بنكي) إلى بيانات المنصة، وبعد التحويل أرسل رقم الإيصال من «إعلاناتي في هذا القسم». الإعلان لا يظهر للعموم قبل دفع الرسم وتأكيد الإدارة استلامه واعتماده. طلبات المعاينة مجانية دائمًا.</span>' + estatePayeeHTML() + '</div>';
+}
+function estateReceiptFormHTML(l){
+  if(!l || l.kind !== 'estate' || !l.serverAdId) return '';
+  var st = estatePayState(l);
+  if(st.fee == null || !(st.fee > 0)) return '';
+  if(st.paymentStatus === 'paid') return '<br /><span class="small">رسم النشر مدفوع (' + egp(st.fee) + ') — بانتظار اعتماد الإدارة للنشر.</span>';
+  if(st.paymentStatus === 'receipt_submitted') return '<br /><span class="small">أرسلت إيصال رسم النشر (رقم ' + esc(st.receiptNumber) + ') — قيد مراجعة الإدارة.</span>';
+  return '<br /><span class="small">رسم النشر: <b>' + egp(st.fee) + '</b> — حوّل المبلغ ثم أرسل رقم الإيصال:</span>'
+    + '<div class="form-grid" style="margin-top:6px">'
+    + '<div class="field"><label for="est-pay-method-' + l.id + '">طريقة الدفع</label><select id="est-pay-method-' + l.id + '"><option value="vodafone_cash">Vodafone Cash</option><option value="etisalat_cash">Etisalat Cash</option><option value="orange_cash">Orange Cash</option><option value="instapay">InstaPay</option><option value="bank_transfer">حساب بنكي</option></select></div>'
+    + '<div class="field"><label for="est-pay-receipt-' + l.id + '">رقم الإيصال / العملية *</label><input id="est-pay-receipt-' + l.id + '" placeholder="رقم إيصال التحويل" /></div>'
+    + '</div><div class="form-actions"><button class="btn btn-gold btn-sm" onclick="submitEstateReceipt(\'' + l.id + '\',\'' + l.serverAdId + '\')">إرسال إيصال رسم النشر</button></div>';
+}
+function submitEstateReceipt(localId, serverAdId){
+  var l = null;
+  (S.listings || []).forEach(function(x){ if(x.id === localId) l = x; });
+  if(!l){ toast('تعذّر العثور على الإعلان.', true); return; }
+  var st = estatePayState(l);
+  var methodEl = document.getElementById('est-pay-method-' + localId);
+  var rnEl = document.getElementById('est-pay-receipt-' + localId);
+  var method = methodEl ? methodEl.value : 'vodafone_cash';
+  var rn = rnEl ? rnEl.value.trim() : '';
+  if(!rn){ toast('أدخل رقم إيصال التحويل.', true); return; }
+  apiPost('/ads/' + serverAdId + '/receipt', {method: method, receiptNumber: rn, amount: st.fee}).then(function(ad){
+    (S.listings || []).forEach(function(x){ if(x.id === localId){ x.paymentStatus = ad.paymentStatus; x.receiptNumber = ad.receiptNumber; x.receiptMethod = ad.receiptMethod; } });
+    saveState();
+    if(typeof w4SyncAds === 'function') w4SyncAds().then(function(){ render(); }); else render();
+    toast('تم إرسال إيصال رسم النشر — قيد مراجعة الإدارة.');
+  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال الإيصال — حاول مرة أخرى.'), true); });
+}
+function w6ConfirmEstateReceipt(serverAdId){
+  if(typeof guardPerm === 'function' && guardPerm('ads', 'a', 'تأكيد استلام رسم النشر')) return;
+  apiPost('/ads/' + serverAdId + '/confirm-receipt', {}).then(function(){
+    toast('تم تأكيد استلام رسم النشر — يمكن الآن اعتماد الإعلان ونشره.');
+    if(typeof w4SyncAds === 'function') w4SyncAds().then(function(){ render(); }); else render();
+  }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر تأكيد الإيصال.'), true); });
+}
+function w6OpenRejectEstateReceipt(serverAdId){
+  if(typeof guardPerm === 'function' && guardPerm('ads', 'a', 'رفض إيصال رسم النشر')) return;
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض إيصال رسم النشر</h3>'
+    + '<div class="field"><label for="w6-rej-est-reason">سبب الرفض (يصل إلى المعلن) *</label><textarea id="w6-rej-est-reason" rows="3" placeholder="مثال: رقم الإيصال غير صحيح / لم يصل التحويل…"></textarea></div>'
+    + '<div class="form-actions"><button class="btn btn-danger" onclick="w6ConfirmRejectEstateReceipt(\'' + serverAdId + '\')">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+}
+function w6ConfirmRejectEstateReceipt(serverAdId){
+  var reason = ((document.getElementById('w6-rej-est-reason') || {}).value || '').trim();
+  if(!reason){ toast('اكتب سبب الرفض أولًا — يصل السبب إلى المعلن.', true); return; }
+  apiPost('/ads/' + serverAdId + '/reject-receipt', {reason: reason}).then(function(){
+    closeModal();
+    toast('تم رفض الإيصال وأُشعر المعلن بالسبب — يمكنه إرسال إيصال صحيح.');
+    if(typeof w4SyncAds === 'function') w4SyncAds().then(function(){ render(); }); else render();
+  }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+}
 var W8_LISTING_GATE = '';
 function listingsExtraHTML(kind){
   var isEst = kind==='estate';
+  /* R35 (D-01): رسم النشر يُجلب علنًا؛ إن لم يصل بعد، يُجلب الآن ويُعاد الرسم. */
+  if(isEst && !S.estateListingFee){ try{ apiGet('/ads/estate-listing-fee').then(function(r){ S.estateListingFee = r || {fee: 0, payee: null}; render(); }).catch(function(){}); }catch(e){} }
   var pub = S.listings.filter(function(l){ return l.kind===kind && l.status==='approved'; });
   var mine = S.listings.filter(function(l){ return l.kind===kind && l.mine; });
   var types = isEst ? ['شقة للبيع','شقة للإيجار','أرض للبيع','محل للإيجار','مكتب إداري'] : (S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES);
@@ -15326,6 +15425,7 @@ function listingsExtraHTML(kind){
   else { h += '<div class="grid biz-grid">'; pub.forEach(function(l){ h += listingCard(l, true); }); h += '</div>'; }
   h += '<div class="sec-head"><h2>انشر إعلانك</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">إعلانك الجديد <b>لا يظهر للعموم فورًا</b> — يدخل «قيد المراجعة» أولًا ولا يُنشر إلا بعد اعتماد الإدارة. '+(isEst?'القسم ده مفيهوش حجز: حط السعر والوصف والمميزات ورقم التواصل، والاتفاق والدفع بيتم مباشرة بينك وبين المهتم.':'')+'</p>'
+    + (isEst ? estateFeeNoticeHTML() : '')
     + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر هنا لأصحاب الأنشطة المسجلة والمعتمدة فقط</b> — الإعلان يُنشر باسم نشاط معتمَد على المنصة باسم حسابك. إن لم يكن لديك نشاط معتمَد، سجّل نشاطك أولًا من «أنا صاحب نشاط» في حسابك، وسيُرفض النشر هنا حتى اعتماده.</span></div>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="lst-title-'+kind+'">عنوان الإعلان *</label><input id="lst-title-'+kind+'" placeholder="مثال: '+(isEst?'شقة 100م قريبة من الجامعة':'ثلاجة مستعملة بحالة جيدة')+'" /></div>'
@@ -15343,9 +15443,10 @@ function listingsExtraHTML(kind){
   else{
     h += '<div class="grid" style="gap:10px">';
     mine.forEach(function(l){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title)+'</b> '+listingStatusPill(l)+'<br /><span class="small muted">المعلن: '+esc(adPublicOwnerName(l.owner))+' (أنت) — '+esc(l.type)+' — '+esc(l.areaName)+' — </span><b class="price">'+egp(l.price)+'</b>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title)+'</b> '+listingStatusPill(l)+estatePayPill(l)+'<br /><span class="small muted">المعلن: '+esc(adPublicOwnerName(l.owner))+' (أنت) — '+esc(l.type)+' — '+esc(l.areaName)+' — </span><b class="price">'+egp(l.price)+'</b>'
         + (l.status==='rejected' ? '<br /><span class="small">سبب الرفض من الإدارة: <b>'+esc(l.rejectReason||'—')+'</b></span>' : '')
         + (l.status==='pending' ? '<br /><span class="small muted">إعلانك قيد مراجعة الإدارة — سيظهر للعموم فور اعتماده، وسيصلك إشعار بالنتيجة.</span>' : '')
+        + estateReceiptFormHTML(l)
         + '</div></div>';
     });
     h += '</div>';
@@ -15381,12 +15482,13 @@ function submitListing(kind){
     if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }
     apiPost('/ads', adBody).then(function(ad){
       W8_LISTING_GATE = '';
-      var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
+      /* R35 (D-01): حالة رسم النشر تأتي من الخادم مع الإعلان المنشأ. */
+      var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', listingFee: (ad && ad.listingFee != null) ? Number(ad.listingFee) : null, paymentStatus: (ad && ad.paymentStatus) || 'unpaid', receiptNumber: '', receiptMethod: '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
       S.listings.unshift(l);
       addLog('نشر مستخدم إعلانًا جديدًا ('+(kind==='estate'?'عقارات':'مبوبة')+'): «'+title+'» — أُرسل إلى المنصة وبانتظار مراجعة الإدارة.');
       ownerInbox('إعلان جديد بانتظار مراجعتك: «'+title+'» ('+(kind==='estate'?'عقارات':'مبوبة')+' — '+egp(price)+') من «'+l.owner+'» — مش هيظهر للناس غير بعد اعتمادك.', 'adsreview', 'مراجعة الإعلان واعتماده');
       saveState(); render();
-      toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.');
+      toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.' + ((kind==='estate' && l.listingFee != null && l.listingFee > 0) ? ' رسم النشر ' + egp(l.listingFee) + ': حوّل المبلغ وأرسل رقم الإيصال من «إعلاناتي في هذا القسم».' : ''));
     }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
     return;
   }
@@ -19235,6 +19337,9 @@ function w4MapAd(a){
     isFree: fl.isFree, sponsored: fl.sponsored,
     pkgId: pkgId, days: days, price: Number(a.price || 0),
     paidAmount: a.paidAmount == null ? null : Number(a.paidAmount), paidAt: a.paidAt || null,
+    /* R35 (D-01) — رسم نشر الإعلان العقاري وحالته (تُمرَّر لشاشة المراجعة و«إعلاناتي»). */
+    listingFee: a.listingFee == null ? null : Number(a.listingFee), paymentStatus: a.paymentStatus || 'unpaid',
+    receiptNumber: a.receiptNumber || '', receiptMethod: a.receiptMethod || '', receiptStatus: a.receiptStatus || null,
     status: W4_AD_STATUS_LOCAL[a.status] || a.status,
     startDate: a.startsAt ? w3FmtCairoDate(a.startsAt) : '', endDate: a.endsAt ? w3FmtCairoDate(a.endsAt) : '',
     created: a.createdAt ? w3FmtCairoDate(a.createdAt) : '',
@@ -19255,7 +19360,10 @@ function srvAdToPublic(a){
     status: 'active', price: Number(a.price || 0), pkg: a.package || '', pkgId: a.package === 'weekly' ? 'wk' : 'mo',
     days: a.package === 'monthly' ? 30 : 7, impressions: a.impressions || 0, clicks: a.clicks || 0,
     startDate: a.startsAt ? w3FmtCairoDate(a.startsAt) : '', endDate: a.endsAt ? w3FmtCairoDate(a.endsAt) : '',
-    rejectReason: '', lastImpAt: '', paidAmount: a.paidAmount == null ? null : Number(a.paidAmount)
+    rejectReason: '', lastImpAt: '', paidAmount: a.paidAmount == null ? null : Number(a.paidAmount),
+    /* R35 (D-01) — رسم نشر الإعلان العقاري وحالته. */
+    listingFee: a.listingFee == null ? null : Number(a.listingFee), paymentStatus: a.paymentStatus || 'unpaid',
+    receiptNumber: a.receiptNumber || '', receiptMethod: a.receiptMethod || '', receiptStatus: a.receiptStatus || null
   };
 }
 function w4SyncAds(){
@@ -19264,6 +19372,9 @@ function w4SyncAds(){
   try{
     apiGet('/ads/types').then(function(r){ var arr = Array.isArray(r) ? r : ((r && (r.types || r.data)) || []); if(arr && arr.length) S.adTypes = arr; }).catch(function(){});
     apiGet('/ads/areas').then(function(r){ var arr2 = Array.isArray(r) ? r : ((r && r.areas) || []); if(arr2 && arr2.length) S.adAreas = arr2; }).catch(function(){});
+    /* R35 (D-01) — رسم نشر الإعلان العقاري + بيانات دفع المنصة: عامة
+       (قائمة أسعار)، تُقرأ قبل تسجيل الدخول ليظهر الرسم في نموذج العقارات. */
+    apiGet('/ads/estate-listing-fee').then(function(r){ if(r) S.estateListingFee = r; }).catch(function(){});
   }catch(e){}
   if(!w4IsAuthed()) return Promise.resolve();
   return apiGet('/ads').then(function(list){
@@ -20305,6 +20416,8 @@ adminSettings = function(){
   var cGov = (cfg['city.governorate'] && cfg['city.governorate'].governorate) || cfg['city.governorate'] || city.governorate || '';
   var cCov = (cfg['city.coverage'] && cfg['city.coverage'].coverage) || cfg['city.coverage'] || city.coverage || '';
   var defFee = (cfg['default_delivery_fee'] && cfg['default_delivery_fee'].fee != null) ? cfg['default_delivery_fee'].fee : 15;
+  /* R35 (D-01) — رسم نشر الإعلان العقاري (0 = مجاني، كما هو اليوم). */
+  var estateFee = (cfg['estate_listing_fee'] && cfg['estate_listing_fee'].amount != null) ? Number(cfg['estate_listing_fee'].amount) : 0;
   h += '<section class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">إعدادات المدينة والرسوم — محفوظة على المنصة</h3>'
     + '<p class="small muted" style="margin:0 0 12px">هذه القيم إعدادات في المنصة (وليست مكتوبة في الكود) — تغييرها هنا ينسخ لمدينة جديدة بتغيير الإعدادات فقط.</p>'
     + '<div class="form-grid">'
@@ -20314,6 +20427,7 @@ adminSettings = function(){
     + '<div class="field"><label for="w4-city-gov">المحافظة — المنصة</label><input id="w4-city-gov" value="' + esc(typeof cGov === 'string' ? cGov : '') + '" /></div>'
     + '<div class="field" style="grid-column:1/-1"><label for="w4-city-coverage">نطاق التغطية — المنصة</label><input id="w4-city-coverage" value="' + esc(typeof cCov === 'string' ? cCov : '') + '" /></div>'
     + '<div class="field"><label for="w4-def-fee">رسوم التوصيل الافتراضية (ج.م)</label><input id="w4-def-fee" type="number" min="0" step="1" value="' + defFee + '" /></div>'
+    + '<div class="field"><label for="w4-estate-fee">رسم نشر الإعلان العقاري (ج.م) — 0 = مجاني</label><input id="w4-estate-fee" type="number" min="0" step="1" value="' + estateFee + '" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="w4SaveConfig()">حفظ إعدادات المنصة</button></div></section>';
   h += '<section class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">رسوم التوصيل لكل مكان — من المنصة</h3>'
     + '<p class="small muted" style="margin:0 0 12px">رسوم ثابتة لكل مكان (مدينة/قرية/عزبة) يحددها مالك المنصة — تُحسب منها رسوم أي طلب.</p>';
@@ -20334,6 +20448,7 @@ function w4SaveConfig(){
   if(guardOwnerOnly('تعديل إعدادات المدينة')) return;
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   var defFee = parseFloat(v('w4-def-fee'));
+  var estateFee = parseFloat(v('w4-estate-fee'));
   var jobs = [];
   jobs.push(apiPost('/admin/config', {key: 'city.nameAr', value: {nameAr: v('w4-city-name')}}));
   jobs.push(apiPost('/admin/config', {key: 'city.nameEn', value: {nameEn: v('w4-city-name-en')}}));
@@ -20341,6 +20456,7 @@ function w4SaveConfig(){
   jobs.push(apiPost('/admin/config', {key: 'city.governorate', value: {governorate: v('w4-city-gov')}}));
   jobs.push(apiPost('/admin/config', {key: 'city.coverage', value: {coverage: v('w4-city-coverage')}}));
   if(!isNaN(defFee) && defFee >= 0) jobs.push(apiPost('/admin/config', {key: 'default_delivery_fee', value: {fee: defFee}}));
+  if(!isNaN(estateFee) && estateFee >= 0) jobs.push(apiPost('/admin/config', {key: 'estate_listing_fee', value: {amount: estateFee}}));
   Promise.all(jobs).then(function(){
     toast('تم حفظ إعدادات المدينة والرسوم على المنصة.');
     w4SyncConfig().then(function(){ render(); });
@@ -23917,7 +24033,11 @@ if(__w6orig_adminAdsReview){
         title: pub.title || '', price: Number(pub.price || 0), hidePrice: !(Number(pub.price || 0) > 0),
         areaName: (pub.zone ? w6ZoneLabel(pub.zone) : 'الكل'), desc: (pub.text || ''), features: '', contact: '',
         owner: adPublicOwnerName(b ? b.name : (a.ownerName || 'اسم المعلن غير مسجل')), status: stMap[a.status] || 'pending',
-        mine: false, color: '#8a3c20', rejectReason: (a.status === 'rejected' && a.reviewNote) ? a.reviewNote : '', time: pub.startDate || ''
+        mine: false, color: '#8a3c20', rejectReason: (a.status === 'rejected' && a.reviewNote) ? a.reviewNote : '', time: pub.startDate || '',
+        /* R35 (D-01) — رسم نشر الإعلان العقاري وحالته (من w4MapAd / srvAdToPublic). */
+        listingFee: (a.listingFee != null ? Number(a.listingFee) : (pub.listingFee != null ? Number(pub.listingFee) : null)),
+        paymentStatus: a.paymentStatus || pub.paymentStatus || 'unpaid',
+        receiptNumber: a.receiptNumber || pub.receiptNumber || '', receiptMethod: a.receiptMethod || pub.receiptMethod || ''
       });
     });
     var owner = (typeof w4IsOwner === 'function') ? w4IsOwner() : false;
@@ -23928,11 +24048,20 @@ if(__w6orig_adminAdsReview){
     else{
       h += '<div class="grid" style="gap:10px">';
       pending.forEach(function(l){
-        h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(l.title) + '</b> <span class="pill pill-new">' + (l.kind === 'estate' ? 'عقارات' : 'مبوبة') + ' — ' + esc(l.type) + '</span><br />'
+        /* R35 (D-01): إعلان عقاري برسم نشر غير مدفوع لا يُعتمد — الزر معطّل
+           والخادم يرفض الاعتماد أيضًا؛ وإيصال مرسل يُراجَع من هنا. */
+        var feeDue = (l.kind === 'estate' && l.listingFee != null && Number(l.listingFee) > 0);
+        var feeGate = feeDue && l.paymentStatus !== 'paid';
+        var feeLine = feeDue ? '<br /><span class="small">رسم النشر: <b>' + egp(Number(l.listingFee)) + '</b> — ' + (l.paymentStatus === 'paid' ? 'مدفوع ✓' : (l.paymentStatus === 'receipt_submitted' ? 'إيصال رقم ' + esc(l.receiptNumber || '') + ' (' + esc(l.receiptMethod || '') + ') قيد المراجعة' : 'لم يُدفع بعد — لا يمكن الاعتماد قبل دفعه وتأكيد استلامه')) + '</span>' : '';
+        var srvActions = feeGate
+          ? '<button class="btn btn-green btn-sm" disabled title="لا يمكن الاعتماد قبل دفع رسم النشر وتأكيد استلامه">اعتماد ونشر (بانتظار رسم النشر)</button>'
+          : '<button class="btn btn-green btn-sm" onclick="w6ReviewSrvAd(\'' + l.serverAdId + '\',\'approved\')">اعتماد ونشر</button>';
+        if(feeDue && l.paymentStatus === 'receipt_submitted') srvActions += '<button class="btn btn-gold btn-sm" onclick="w6ConfirmEstateReceipt(\'' + l.serverAdId + '\')">تأكيد استلام رسم النشر</button><button class="btn btn-danger btn-sm" onclick="w6OpenRejectEstateReceipt(\'' + l.serverAdId + '\')">رفض الإيصال</button>';
+        h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(l.title) + '</b> <span class="pill pill-new">' + (l.kind === 'estate' ? 'عقارات' : 'مبوبة') + ' — ' + esc(l.type) + '</span>' + estatePayPill(l) + '<br />'
           + '<span class="small muted">المعلن: ' + esc(adPublicOwnerName(l.owner)) + ' — ' + esc(l.areaName) + (l.contact ? ' — التواصل: ' + esc(l.contact) : '') + (l.time ? ' — ' + esc(l.time) : '') + '</span><br />'
-          + '<span>' + esc(l.desc || '') + '</span>' + (l.hidePrice ? '' : '<br /><span class="muted small">السعر: </span><b class="price">' + egp(l.price) + '</b>') + (l.size ? ' <span class="small muted">— المساحة: ' + l.size + ' م²</span>' : '') + '</div>'
+          + '<span>' + esc(l.desc || '') + '</span>' + (l.hidePrice ? '' : '<br /><span class="muted small">السعر: </span><b class="price">' + egp(l.price) + '</b>') + (l.size ? ' <span class="small muted">— المساحة: ' + l.size + ' م²</span>' : '') + feeLine + '</div>'
           + '<div class="row-actions">'
-          + (l.serverAdId ? '<button class="btn btn-green btn-sm" onclick="w6ReviewSrvAd(\'' + l.serverAdId + '\',\'approved\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="w6OpenRejectSrvAd(\'' + l.serverAdId + '\')">رفض مع سبب</button>' : '<button class="btn btn-green btn-sm" onclick="approveListing(\'' + l.id + '\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectListing(\'' + l.id + '\')">رفض مع سبب</button>')
+          + (l.serverAdId ? srvActions + '<button class="btn btn-danger btn-sm" onclick="w6OpenRejectSrvAd(\'' + l.serverAdId + '\')">رفض مع سبب</button>' : '<button class="btn btn-green btn-sm" onclick="approveListing(\'' + l.id + '\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectListing(\'' + l.id + '\')">رفض مع سبب</button>')
           + (owner ? (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
           + '</div></div>';
       });
@@ -23940,7 +24069,7 @@ if(__w6orig_adminAdsReview){
     }
     h += '<div class="sec-head"><h2>كل الإعلانات</h2><span class="demo-badge">حظر إعلان أو معلن</span><span class="line"></span><p>' + items.length + '</p></div><div class="grid" style="gap:10px">';
     items.forEach(function(l){
-      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(l.title) + '</b> ' + listingStatusPill(l) + '<br /><span class="small muted">' + (l.kind === 'estate' ? 'عقارات' : 'مبوبة') + ' — ' + esc(l.type) + ' — المعلن: ' + esc(adPublicOwnerName(l.owner)) + ' — </span>' + (l.hidePrice ? '' : '<b class="price">' + egp(l.price) + '</b>')
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(l.title) + '</b> ' + listingStatusPill(l) + estatePayPill(l) + '<br /><span class="small muted">' + (l.kind === 'estate' ? 'عقارات' : 'مبوبة') + ' — ' + esc(l.type) + ' — المعلن: ' + esc(adPublicOwnerName(l.owner)) + ' — </span>' + (l.hidePrice ? '' : '<b class="price">' + egp(l.price) + '</b>')
         + (l.status === 'rejected' ? '<br /><span class="small">سبب الرفض: ' + esc(l.rejectReason || '—') + '</span>' : '')
         + '</div><div class="row-actions">'
         + (!l.fromServerAd ? (l.status !== 'banned' ? '<button class="btn btn-danger btn-sm" onclick="banListing(\'' + l.id + '\',false)">حظر هذا الإعلان</button><button class="btn btn-danger btn-sm" onclick="banListing(\'' + l.id + '\',true)">حظر المعلن وكل إعلاناته</button>' : '<button class="btn btn-green btn-sm" onclick="unbanListing(\'' + l.id + '\')">رفع الحظر</button>') : '')

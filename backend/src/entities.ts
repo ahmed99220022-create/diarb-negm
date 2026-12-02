@@ -55,6 +55,21 @@ export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelle
 export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
 export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped';
 export type AdPackage = 'weekly' | 'monthly';
+/** R35 (D-01) — real-estate PAID LISTING fee: the payment state of an
+ *  ad campaign's listing fee. 'unpaid' = fee due and not yet evidenced;
+ *  'receipt_submitted' = the poster sent a transfer receipt, waiting
+ *  for the owner to confirm; 'paid' = the owner confirmed receipt.
+ *  Non-estate ads and fee-free estate listings carry 'unpaid' with
+ *  listingFee null/0 — no fee is due, so nothing is gated on it. */
+export type AdPaymentStatus = 'unpaid' | 'receipt_submitted' | 'paid';
+/** R35 (D-01) — the «النوع» values the estate form offers. An ad is an
+ *  estate listing iff its targetSectionId is the real-estate category
+ *  OR its adType is one of these (the frontend estate form only
+ *  offers these five; the classified form's AD_TYPES has none of
+ *  them, so the two signals never collide). */
+export const ESTATE_AD_TYPES: string[] = [
+  'شقة للبيع', 'شقة للإيجار', 'أرض للبيع', 'محل للإيجار', 'مكتب إداري',
+];
 /** Fix round 14 (B4 — notes 36 + 12): the ONE ads section (merged
  *  «الإعلانات المبوبة», fix round 15 R-18 — it replaced the two legacy
  *  activities «إعلانات أهالي ديرب» + «سوق ديرب المستعمل») carries a
@@ -902,6 +917,26 @@ export class AdCampaign {
   @Column({ type: 'varchar', nullable: true }) area?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
   @Column({ type: 'varchar', default: 'pending' }) status!: AdStatus;
+  /** R35 (D-01) — PAID LISTING fee for real-estate listings (the brief's
+   *  "real estate has payment but NO booking": the payment is a fee to
+   *  publish the listing, owner-settable via AppConfig key
+   *  `estate_listing_fee`, snapshot at creation so a later config
+   *  change never reprices a submitted listing. Null = not an estate
+   *  listing; 0 = estate listing with no fee set (free, as today).
+   *  The listing stays unpublished until the fee is paid AND the owner
+   *  approves it — reviewAd refuses to approve while listingFee > 0
+   *  and paymentStatus !== 'paid'. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) listingFee?: number | null;
+  @Column({ type: 'varchar', default: 'unpaid' }) paymentStatus!: AdPaymentStatus;
+  /** R35 (D-01) — the listing-fee receipt, mirroring the order/booking
+   *  receipt pattern (receiptNumber + method + amount on the record,
+   *  plus a PaymentReceipt row with kind='ad'). */
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  @Column({ type: 'varchar', nullable: true }) receiptMethod?: string | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
+  @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
+  @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
   /** Payment recorded at creation (Ahmed 2026-11-26: the customer pays
    *  while creating the ad; the ad appears ONLY after owner approval).
    *  No gateway is connected — this is the manual/direct payment record
@@ -1077,9 +1112,13 @@ export class SeekerProfile {
 @Index(['status'])
 export class PaymentReceipt {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @Column({ type: 'varchar' }) kind!: 'order' | 'booking';
+  /** R35 (D-01): 'ad' = a real-estate listing-fee receipt (adId set,
+   *  orderId/bookingId null). Same global receipt-number uniqueness
+   *  rule as orders/bookings: one number evidences exactly one payment. */
+  @Column({ type: 'varchar' }) kind!: 'order' | 'booking' | 'ad';
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) adId?: string | null;
   @Column() userId!: string;
   @Column() vendorId!: string;
   @Column({ type: 'varchar' }) method!: PaymentMethod;
