@@ -12179,7 +12179,7 @@ function renderJoinTab(){
       ? '<p class="small" style="margin:0 0 10px"><b>طلب نشاط إضافي:</b> لديك نشاط يعمل بالفعل — هذا طلب لنشاط إضافي باسمك نفسه، ويُعتمد من مالك المنصة مثله مثل الأول. اختر أقسام النشاط الجديد (واحدًا أو أكثر — أو «الكل») وسيصل المالك طلب مستقل لكل قسم.</p>'
       : '<p class="small muted" style="margin:0 0 10px">أرسل رسالتك لمالك المنصة: اكتب اسم نشاطك، واختر قسمه من الاختيارات، وحط رقم موبايلك للتواصل معك. وبعد التعاقد معك يفتح لك بنفسه صلاحية النشر على القسم الذي يحدده لك، فتكمل إعداد نشاطك (بيانات النشاط والمنتجات وطرق الدفع) وتنشر منتجاتك في قسمك. لا يوجد أي تحويل تلقائي ولا زر يفعّل البيع ذاتيًا.</p>')
       + '<div class="form-grid"><div class="field"><label for="jrs-biz">اسم نشاطك التجاري *</label><input id="jrs-biz" placeholder="مثال: مطعم الأصالة" value="'+esc(JRS.biz||'')+'" oninput="JRS.biz=this.value; jrSaveDraft()" /></div>'
-      + '<div class="field"><label for="jrs-cat">أقسام نشاطك *</label><select id="jrs-cat" multiple size="6" onchange="w15AllToggle(this)"><option value="all"'+((jrSelCats.length && jrSelCats.length>=jrAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(jrSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div></div>'
+      + '<div class="field"><label for="jrs-cat">أقسام نشاطك *</label><select id="jrs-cat" multiple size="6" onmousedown="return w15CatMouseDown(event, this)" onchange="w15AllToggle(this)"><option value="all"'+((jrSelCats.length && jrSelCats.length>=jrAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(jrSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-phone">رقم الموبايل للتواصل *</label><input id="jrs-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(JRS.phone || cu.phone || '')+'" oninput="JRS.phone=this.value; jrSaveDraft()" /></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-detail">رسالتك لمالك المنصة (اختياري)</label><textarea id="jrs-detail" rows="2" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة" oninput="JRS.detail=this.value; jrSaveDraft()">'+esc(JRS.detail||'')+'</textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'sell\')">إرسال طلب الإعلان لمالك المنصة</button></div>';
@@ -13063,7 +13063,7 @@ function openAdvertise(){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>' + (w15HasBiz ? 'إضافة نشاط ثانٍ — أريد الإعلان عن نشاط آخر' : 'أنا صاحب نشاط — أريد الإعلان عن منتجاتي') + '</h3>'
     + (w15HasBiz ? '<p class="small" style="margin-top:0">لديك نشاط يعمل بالفعل — هذا طلب لنشاط إضافي باسمك نفسه، ويُعتمد من مالك المنصة مثله مثل الأول.</p>' : '<p class="small muted" style="margin-top:0">أرسل رسالتك لمالك المنصة باسم نشاطك وقسمه. بعد التعاقد معك يفتح لك المالك بنفسه <b>صلاحية النشر على القسم الذي يحدده لك</b>، فتنشر منتجاتك في قسمك.</p>')
     + '<div class="field"><label for="adv-biz">اسم نشاطك التجاري *</label><input id="adv-biz" placeholder="مثال: مطعم الأصالة" value="'+esc(ADV.biz||'')+'" oninput="ADV.biz=this.value; advSaveDraft()" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="adv-cat">أقسام نشاطك * (اختر واحدًا أو أكثر — أو «الكل»)</label><select id="adv-cat" multiple size="6" onchange="w15AllToggle(this)"><option value="all"'+((advSelCats.length && advSelCats.length>=advAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(advSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field" style="margin-top:10px"><label for="adv-cat">أقسام نشاطك * (اختر واحدًا أو أكثر — أو «الكل»)</label><select id="adv-cat" multiple size="6" onmousedown="return w15CatMouseDown(event, this)" onchange="w15AllToggle(this)"><option value="all"'+((advSelCats.length && advSelCats.length>=advAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(advSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-phone">رقم الموبايل للتواصل *</label><input id="adv-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(ADV.phone || (cu ? (cu.phone||'') : ''))+'" oninput="ADV.phone=this.value; advSaveDraft()" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-msg">رسالتك لمالك المنصة</label><textarea id="adv-msg" rows="3" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم" oninput="ADV.msg=this.value; advSaveDraft()">'+esc(ADV.msg||'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitAdvertise()">إرسال الرسالة لمالك المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
@@ -27374,6 +27374,64 @@ function w15SelectedCats(sel){
   }
   return vals.filter(function(v){ return !!v; });
 }
+/* R31 (U2): مزامنة أقسام القائمة مع كائن الحالة والمسودة — كانت ذيل
+   w15AllToggle؛ فُصلت لتُستدعى أيضًا من تبديل النقرة (w15CatMouseDown)
+   دون إطلاق حدث change. */
+function w15SyncCatDraft(sel){
+  try{ if(sel.id === 'jrs-cat' && typeof JRS !== 'undefined'){ var sc = w15SelectedCats(sel); JRS.cat = sc.length ? sc[0] : ''; JRS.cats = sc.slice(); if(typeof jrSaveDraft === 'function') jrSaveDraft(); } }catch(e){}
+  /* R29 (S1): أقسام نافذة الإعلان تُحفظ في مسودتها عند كل تغيير. */
+  try{ if(sel.id === 'adv-cat' && typeof ADV !== 'undefined'){ ADV.cats = w15SelectedCats(sel).slice(); if(typeof advSaveDraft === 'function') advSaveDraft(); } }catch(e){}
+}
+/* R31 (U2): تبديل حقيقي بالنقرة العادية لقوائم الأقسام متعددة الاختيار.
+   السبب الجذري: في Chromium النقرة العادية على <select multiple> تختار
+   الخيار المنقور وتُلغي غيره — والنقرة على خيار مختار أصلًا تُبقيه مختارًا
+   (إلغاؤه يتطلب Ctrl+نقرة)؛ و w15AllToggle (onchange) يدير «الكل» فقط ولا
+   يقلب الاختيار أبدًا. لذلك تُعتَرض mousedown ويُقلَب الاختيار يدويًا:
+   نقرة على قسم مختار تُلغيه، ونقرة على قسم غير مختار تختاره، مع مزامنة
+   خيار «الكل» (اختياره يختار الكل عدا المملوك، وإلغاء أي قسم يُسقطه)
+   وحفظ المسودة فورًا — فالقسم المُلغى لا يعود من المسودة بعد إعادة التحميل.
+   تُستدعى من adv-cat و jrs-cat معًا (نفس القائمة ونفس المعالج)؛ النقرة
+   على شريط التمرير أو خارج الخيارات تُترك للسلوك الأصلي، واختيار لوحة
+   المفاتيح ما زال يمر عبر onchange/w15AllToggle. */
+function w15CatMouseDown(ev, sel){
+  if(!sel || !sel.options || !ev) return true;
+  var opt = null;
+  try{
+    var t = ev.target || null;
+    if(t && t.tagName === 'OPTION') opt = t;
+    else if(typeof document !== 'undefined' && document.elementFromPoint){
+      var el = document.elementFromPoint(ev.clientX, ev.clientY);
+      if(el && el.tagName === 'OPTION') opt = el;
+    }
+  }catch(e){}
+  if(!opt) return true;
+  var belongs = false, i;
+  for(i = 0; i < sel.options.length; i++){ if(sel.options[i] === opt){ belongs = true; break; } }
+  if(!belongs) return true;
+  if(typeof ev.preventDefault === 'function') ev.preventDefault();
+  var owned = (typeof w15OwnedCats === 'function') ? w15OwnedCats() : [];
+  var allOpt = null;
+  for(i = 0; i < sel.options.length; i++){ if(sel.options[i].value === 'all') allOpt = sel.options[i]; }
+  var turningOn = !opt.selected;
+  if(opt.value === 'all'){
+    for(i = 0; i < sel.options.length; i++){
+      sel.options[i].selected = turningOn && (sel.options[i].value === 'all' || owned.indexOf(sel.options[i].value) === -1);
+    }
+  } else {
+    opt.selected = turningOn;
+    if(allOpt){
+      var allNow = true;
+      for(i = 0; i < sel.options.length; i++){
+        if(sel.options[i].value !== 'all' && owned.indexOf(sel.options[i].value) === -1 && !sel.options[i].selected){ allNow = false; break; }
+      }
+      allOpt.selected = allNow;
+    }
+  }
+  if(allOpt) sel.setAttribute('data-w15-all', allOpt.selected ? '1' : '0');
+  w15SyncCatDraft(sel);
+  try{ sel.focus(); }catch(e){}
+  return false;
+}
 /* P10: سلوك خيار «الكل» — اختياره يختار كل الأقسام، وإلغاء أي قسم
    بعده يلغي علامة «الكل» */
 function w15AllToggle(sel){
@@ -27395,9 +27453,7 @@ function w15AllToggle(sel){
       sel.setAttribute('data-w15-all', '0');
     }
   }
-  try{ if(sel.id === 'jrs-cat' && typeof JRS !== 'undefined'){ var sc = w15SelectedCats(sel); JRS.cat = sc.length ? sc[0] : ''; JRS.cats = sc.slice(); if(typeof jrSaveDraft === 'function') jrSaveDraft(); } }catch(e){}
-  /* R29 (S1): أقسام نافذة الإعلان تُحفظ في مسودتها عند كل تغيير. */
-  try{ if(sel.id === 'adv-cat' && typeof ADV !== 'undefined'){ ADV.cats = w15SelectedCats(sel).slice(); if(typeof advSaveDraft === 'function') advSaveDraft(); } }catch(e){}
+  w15SyncCatDraft(sel);
 }
 /* P10-1: صفوف «منح الصلاحيات» مبنية من مستخدمي الخادم (W4.users):
    الاسم والهاتف والإيميل من سجل المستخدم نفسه، والمنح تُستنتج من مرآة
@@ -27635,6 +27691,7 @@ try{
     __bridge('w15SwitchVendorBiz',function(){return w15SwitchVendorBiz;},function(v){w15SwitchVendorBiz=v;});
     __bridge('w15SelectedCats',function(){return w15SelectedCats;},function(v){w15SelectedCats=v;});
     __bridge('w15AllToggle',function(){return w15AllToggle;},function(v){w15AllToggle=v;});
+    __bridge('w15CatMouseDown',function(){return w15CatMouseDown;},function(v){w15CatMouseDown=v;});
     __bridge('w16RefreshJoinState',function(){return w16RefreshJoinState;},function(v){w16RefreshJoinState=v;});
     __bridge('w16LoadDashViewings',function(){return w16LoadDashViewings;},function(v){w16LoadDashViewings=v;});
     __bridge('w17PlanCategory',function(){return w17PlanCategory;},function(v){w17PlanCategory=v;});
