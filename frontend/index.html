@@ -22841,8 +22841,16 @@ function mineUnifiedHTML(){
   window.__w5RetryApi = w5RetryApi;
   try{
     var __w5orig_api = api;
-    api = function(path, method, body){
-      return __w5orig_api(path, method, body).then(function(res){
+    /* R33 (U1b): مرّر opts (الوسيط الرابع) — النسخة القديمة هنا كانت
+       تُسقطه، فلم تصل خيارات كل استدعاء إلى apiAttempt أبدًا: جلب
+       المستحقات بمهلة 60 ث وبلا إعادة (w11LoadDues) وحذف R22 بمهلة
+       120 ث وبلا إعادة (apiDelete) كانا يعملان فعليًا بالافتراضي
+       (15 ث + محاولتان) رغم تمرير الخيارات صراحةً — وهو ما أبقى سلوك
+       الإجهاض-وإعادة حيًا رغم الخيارات. أُثبت حيًا بمسبار محلي: جلب
+       متوقف 20 ث أُجهض عند 15 ث وأُعيد بعد 800 مللي ثانية بدل أن ينجح
+       عند 20 ث. (w6 أدناه يمرّر arguments كاملةً فلا يحتاج إصلاحًا.) */
+    api = function(path, method, body, opts){
+      return __w5orig_api(path, method, body, opts).then(function(res){
         __w5ApiWasUpFlag = true;
         w5HideApiBanner();
         return res;
@@ -26803,12 +26811,24 @@ function w11LoadDues(){
     W11._duesReloadQueued = true;
     return (W11._duesPromise || Promise.resolve(null));
   }
+  /* R33 (U1b): a fresh fetch supersedes any retry pending from an
+     earlier failed generation — clear it so the chains never stack. */
+  try{ if(W11._duesRetryTimer){ clearTimeout(W11._duesRetryTimer); W11._duesRetryTimer = null; } }catch(e){}
   W11.duesLoading = true;
   var gen = (W11._duesGen = (W11._duesGen || 0) + 1);
   /* R22 W3: نقطة التقارير بدل نقطة الاشتراكات — نفس الملخص بالضبط، لكن
      بصلاحية admin.reports فيحملها المحاسب أيضًا؛ نقطة الاشتراكات القديمة
-     تتطلب subscriptions.manage فيبقى 403 للمحاسب. */
-  W11._duesPromise = apiGet('/admin/reports/dues').then(function(d){
+     تتطلب subscriptions.manage فيبقى 403 للمحاسب.
+     R33 (U1b): جلبٌ بمهلة 60 ث ومحاولة واحدة — قراءة المستحقات هي
+     الأثقل في دفعة ما بعد الطفرة (~7 طلبات GET دفعة واحدة حيًا، كل
+     منها 1.4–2.7 ث عبر المجمّع)، فمهلة 15 ث الافتراضية + محاولتين
+     كانتا تُجهضان قراءة ~16 ث وتعيدانها فتصير ~48 ث إجهاضًا وإعادة،
+     ثم يُبتلع الفشل في .catch أدناه. apiGet يمرّر الخيارات إلى
+     apiAttempt (timeoutMs/retries تُقرآن قبل الطلب الأول)؛ وبـ
+     retries: 0 لا تُطلق إعادة apiAttempt أبدًا، فلا يهم أن مسار
+     إعادتها الداخلي يعيد قراءة الخيارات الافتراضية. إعادة المحاولة
+     هنا يملكها منطق إعادة المحاولة أدناه لا apiAttempt. */
+  W11._duesPromise = apiGet('/admin/reports/dues', {timeoutMs: 60000, retries: 0}).then(function(d){
     W11.duesLoading = false;
     if(W11._duesReloadQueued){
       /* طُلب إبطال أثناء هذا الجلب — رده قد يكون من قبل الطفرة، فلا
@@ -26817,16 +26837,53 @@ function w11LoadDues(){
       return w11LoadDues();
     }
     if(gen !== W11._duesGen) return d;
+    /* R33 (U1b): النجاح يصفّر عدّاد الفشل المتتالي ويلغي أي إعادة
+       محاولة معلّقة. */
+    W11._duesFailCount = 0;
+    try{ if(W11._duesRetryTimer){ clearTimeout(W11._duesRetryTimer); W11._duesRetryTimer = null; } }catch(e){}
     W11.dues = d || null;
     try{
       if(typeof adminTab !== 'undefined' && adminTab === 'dash' && !(typeof userIsInteracting === 'function' && userIsInteracting())) render();
     }catch(e){}
     return d;
-  }).catch(function(){
+  }).catch(function(err){
     if(gen === W11._duesGen) W11.duesLoading = false;
     if(W11._duesReloadQueued){
       W11._duesReloadQueued = false;
       return w11LoadDues();
+    }
+    if(gen !== W11._duesGen) return null;
+    /* R33 (U1b): إعادة محاولة عند الفشل بدل ابتلاعه — الفشل القديم
+       كان يُعيد null ويُبقي W11.dues فارغًا، فلا تعافي إلا مع الاستطلاع
+       أو التحديث اليدوي التالي. إعادة المحاولة في الخلفية (لا تُسلسَل
+       في الوعد المُعاد): مسارات الطفرة المنتظِرة (R31) ترسم فورًا على
+       تنبيه التحميل، ثم يصل الجلب الناجح ويُثبَّت ويُعاد الرسم عبر
+       مسار .then العادي؛ تسلسلها في الوعد كان سيُعلّق الرسم حتى
+       ~6 دقائق (6 × 60 ث + التراجع) عند تعطل الخادم المستمر.
+       سلسلة إعادة واحدة لكل جيل: جلبٌ واحد يجري في كل مرة (duesLoading)
+       فـ .catch واحد لكل جيل، والمؤقّت الواحد المخزّن في
+       _duesRetryTimer يُمسح عند بدء أي جلب جديد، فلا تتكدّس سلاسل.
+       حتى 5 محاولات إعادة (1 + 5 = 6 جلبات كحد أقصى) بتراجع
+       1/2/4/8/16 ث، ثم التوقف — الاستطلاع والتحديث اليدوي والإبطال
+       التالي يعيدون المحاولة بعدها. لا إعادة لأخطاء 4xx (401/403:
+       جلسة منتهية لن تُصلحها إعادة المحاولة)؛ الشبكة و5xx فقط. */
+    var retryable = !err || !err.status || err.status >= 500;
+    if(retryable){
+      /* غير القابلة لإعادة المحاولة (4xx) لا تستهلك الميزانية — عدّاد
+         الفشل يحسب الفشل المتتالي القابل لإعادة المحاولة فقط. */
+      var fails = (W11._duesFailCount || 0) + 1;
+      W11._duesFailCount = fails;
+      if(fails <= 5 && !W11._duesRetryTimer){
+        var delay = [1000, 2000, 4000, 8000, 16000][fails - 1] || 16000;
+        W11._duesRetryTimer = setTimeout(function(){
+          W11._duesRetryTimer = null;
+          try{
+            /* أعد فقط إن بقيت المستحقات مفقودة ولا جلب جارٍ — نجاحٌ أو
+               جلبٌ جديد أثناء الانتظار يُلغي هذه السلسلة. */
+            if(!W11.dues && !W11.duesLoading && typeof w11LoadDues === 'function') w11LoadDues();
+          }catch(e){}
+        }, delay);
+      }
     }
     return null;
   });

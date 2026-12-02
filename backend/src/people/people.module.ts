@@ -1407,8 +1407,49 @@ export class PeopleService {
    *  Boot (main.ts) still runs the full heals unconditionally, and
    *  every mutation that creates terms/payments (approve, setVendor
    *  Terms, markCashPaid, delete cascade) maintains the data, so a
-   *  steady-state read does no heal work at all. */
+   *  steady-state read does no heal work at all.
+   *  Round 33 (U1b) — single-flight: the probe above is one cheap
+   *  round trip, but when it fires, EVERY concurrent read ran the
+   *  full heal chain (~13 round trips each) — the post-mutation burst
+   *  (dues + subscribers + join-requests firing at once) ran up to
+   *  ~7 duplicate chains against a 10-connection pool, amplifying
+   *  the burst that already makes the dues read the slowest. One
+   *  shared promise now covers the probe + heal as ONE unit: a caller
+   *  arriving while a unit is in flight awaits it instead of probing
+   *  again. Covering the probe too (not just the heal) closes the
+   *  probe-then-claim race of a probe-per-read design, where a caller
+   *  whose probe returned "need heal" just before another caller's
+   *  heal cleared the slot would start a duplicate full chain.
+   *  The shared promise never rejects to callers (caught + logged
+   *  inside) — heals are idempotent and the next read re-probes, so
+   *  a failed heal must never fail the read itself. It clears on
+   *  settle so a later genuine need re-runs. PeopleService is a
+   *  default singleton @Injectable, so this field is shared across
+   *  concurrent requests in the one backend process. Boot heals
+   *  (main.ts) call the heal functions directly and are unaffected;
+   *  the heal logic, probe predicates and dues math are untouched. */
+  private healInFlight: Promise<void> | null = null;
+
   private async runSubscriptionHealsIfNeeded(): Promise<void> {
+    if (this.healInFlight) {
+      await this.healInFlight;
+      return;
+    }
+    const p = this.runSubscriptionHealsOnce().catch((e: unknown) => {
+      console.warn(
+        '[subscription-heals] heal run failed, continuing to read:',
+        e instanceof Error ? e.message : String(e),
+      );
+    });
+    this.healInFlight = p;
+    try {
+      await p;
+    } finally {
+      if (this.healInFlight === p) this.healInFlight = null;
+    }
+  }
+
+  private async runSubscriptionHealsOnce(): Promise<void> {
     const rows: any[] = await this.subs.query(
       `SELECT
         (SELECT string_agg(DISTINCT c.slug, ',') FROM vendors v LEFT JOIN categories c ON c.id::text = v."categoryId" WHERE v.status = 'approved'
