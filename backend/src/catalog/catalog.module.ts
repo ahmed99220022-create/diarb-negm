@@ -8,6 +8,7 @@ import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, Res, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, CanActivate, ExecutionContext,
+  InternalServerErrorException,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -17,9 +18,7 @@ import {
   Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
   paymentDetailForMethod,
-  BookableResource, AdCampaign, VendorTeamMember, Order, OrderItem,
-  OrderStatusHistory, Booking, Delivery, VendorVerification,
-  VerificationDocument, VendorViolation, PaymentConfirmation, RefundRequest,
+  BookableResource, Order, RefundRequest,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import type { PaymentDetails } from '../entities';
@@ -993,41 +992,64 @@ export class CatalogService {
           `Cannot delete this business «${nameAr}»: it has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
         );
       }
-      const resources = await tx.find(BookableResource, { where: { vendorId: id } });
-      const resIds = resources.map((r) => r.id);
-      if (resIds.length) await tx.delete(Booking, { resourceId: In(resIds) });
-      // Fix round 8 — service bookings have no resource: delete them by
-      // the booking's own vendorId, or they would orphan on vendor delete.
-      await tx.delete(Booking, { vendorId: id });
-      const orders = await tx.find(Order, { where: { vendorId: id } });
-      const orderIds = orders.map((o) => o.id);
-      if (orderIds.length) {
-        await tx.delete(OrderItem, { orderId: In(orderIds) });
-        await tx.delete(OrderStatusHistory, { orderId: In(orderIds) });
-        await tx.delete(Delivery, { orderId: In(orderIds) });
-        await tx.delete(PaymentConfirmation, { orderId: In(orderIds) });
-        await tx.delete(Order, { vendorId: id });
+      // Round 33 (U1) — the cascade below used to be ~20 sequential
+      // statements (two finds + one DELETE per table ≈ 31 SQL for the
+      // whole request, measured with DB_LOGGING=true). Locally that is
+      // 27 ms, but live each Supabase-pooler round trip costs ~0.2-1 s,
+      // so the DELETE request alone took ~6-11 s live — and the frontend
+      // can only start its (already-wired) dues refresh after the DELETE
+      // resolves, so the dashboard could not show fresh totals any
+      // sooner. The whole cascade now runs as ONE multi-statement query
+      // in the same transaction: same guards above, same statement order
+      // (children before parents), same tables, the order-scoped deletes
+      // use a subquery instead of a pre-fetched id list. The casts are
+      // per-column, not uniform: the FK columns are a mix — resourceId
+      // (bookings), orderId (deliveries, payment_confirmations) are
+      // varchar holding UUID strings, so their subqueries cast id::text
+      // (Postgres has no varchar = uuid operator); orderId on
+      // order_items and order_status_history is a real uuid column, so
+      // those subqueries use the bare id (id::text there fails the other
+      // way: uuid = text). pg rejects parameters in multi-statement
+      // queries, so the id is embedded as
+      // a literal — but it is v.id READ BACK from the vendors table (a
+      // uuid column), asserted to UUID shape first; the raw URL param
+      // never reaches the SQL. Verified: TypeORM accepts unparameterised
+      // multi-statement queries, inside a transaction too.
+      const vid = v.id;
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vid)) {
+        throw new InternalServerErrorException('Vendor id is not a UUID');
       }
-      await tx.delete(Product, { vendorId: id });
-      await tx.delete(BookableResource, { vendorId: id });
-      // Fix round 6, I1(b) — the ledger rows go with the business too:
-      // the old cascade deleted Subscription rows but left
-      // SubscriptionPayment rows behind (verified locally: deleting a
-      // vendor after a cash-paid mark left 1 orphan payment row, and 5
-      // accumulated across E2E fixture deletions). DELETE
-      // /admin/users/:id already deleted both; now both paths agree.
-      await tx.delete(SubscriptionPayment, { vendorId: id });
-      await tx.delete(Subscription, { vendorId: id });
-      await tx.delete(AdCampaign, { vendorId: id });
-      await tx.delete(VendorTeamMember, { vendorId: id });
-      await tx.delete(VendorVerification, { vendorId: id });
-      await tx.delete(VerificationDocument, { vendorId: id });
-      await tx.delete(VendorViolation, { vendorId: id });
-      await tx.delete(Vendor, { id });
-      // Fix round 14, B6 (note 39) — the join-approval notifications
-      // that pointed at this vendor must not survive it: the owner's
-      // bell would otherwise open an empty page («الفيندور غير موجود»).
-      await tx.query("DELETE FROM notifications WHERE data ->> 'vendorId' = $1", [id]);
+      await tx.query(
+        `DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = '${vid}');` +
+        // Fix round 8 — service bookings have no resource: delete them by
+        // the booking's own vendorId, or they would orphan on vendor delete.
+        `DELETE FROM bookings WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = '${vid}');` +
+        `DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = '${vid}');` +
+        `DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = '${vid}');` +
+        `DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = '${vid}');` +
+        `DELETE FROM orders WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM products WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM bookable_resources WHERE "vendorId" = '${vid}';` +
+        // Fix round 6, I1(b) — the ledger rows go with the business too:
+        // the old cascade deleted Subscription rows but left
+        // SubscriptionPayment rows behind (verified locally: deleting a
+        // vendor after a cash-paid mark left 1 orphan payment row, and 5
+        // accumulated across E2E fixture deletions). DELETE
+        // /admin/users/:id already deleted both; now both paths agree.
+        `DELETE FROM subscription_payments WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM subscriptions WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM ad_campaigns WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM vendor_team_members WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM vendor_verifications WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM verification_documents WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM vendor_violations WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM vendors WHERE id = '${vid}';` +
+        // Fix round 14, B6 (note 39) — the join-approval notifications
+        // that pointed at this vendor must not survive it: the owner's
+        // bell would otherwise open an empty page («الفيندور غير موجود»).
+        `DELETE FROM notifications WHERE data ->> 'vendorId' = '${vid}';`,
+      );
     });
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.deleted', resourceType: 'vendor',

@@ -828,6 +828,37 @@ check("R32 U1 dues back to baseline AND fast after delete (<2s)", s == 200 and _
 s, _u1b_cu = call("DELETE", f"/admin/users/{_s2_uid_u1b}", admin)
 check("R32 U1 second-cycle fixture user deleted", s == 200 and _u1b_cu.get("deleted") is True, _u1b_cu)
 
+# R33 U1 — the DIRECT owner create (POST /vendors/owner, the R32 live-test
+# path) never refreshed the dashboard dues: the frontend's addMerchant
+# rendered immediately without ever fetching W11.dues, and neither the
+# ~20 s poll (w4RefreshAll) nor «تحديث الآن» fetched it either, so the
+# totals stayed stale until a full reload — while the server already had
+# the fresh totals (subscribers showed them). The backend side is pinned
+# here: a direct create must create its terms synchronously (sports tier
+# 600) so the very next dues read is fresh AND fast (no heal chain), and
+# the batched vendor-delete cascade (one multi-statement query instead
+# of ~31 sequential round trips) must delete fast and leave no orphan
+# subscription rows behind. The frontend refresh itself is covered by
+# the R33 UI probe (probe-r33-u1.mjs), not by this API suite.
+_s2_sports = next((c for c in cats if c.get("slug") == "sports"), None)
+_s2_tok_u1c, _s2_uid_u1c = _s2_user("u1c")
+_t33 = time.time(); s, _u1c_dues0 = call("GET", "/admin/reports/dues", admin); _u1c_t0 = time.time() - _t33
+_u1c_owed0 = float(_u1c_dues0.get("totalOwed") or 0)
+_u1c_over0 = int(_u1c_dues0.get("overdueCount") or 0)
+_t33 = time.time(); s, _u1c_v = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار U1c", "categoryId": _s2_sports["id"], "phone": "01090000033", "area": "وسط البلد", "city": "ديرب نجم", "description": "قياس ر33", "hours": "", "paymentDetails": {}, "ownerId": _s2_uid_u1c}); _u1c_tc = time.time() - _t33
+_u1c_vid = (_u1c_v.get("vendor") or _u1c_v).get("id")
+check("R33 U1 direct owner create (sports, tier 600) approved+owed", s in (200, 201) and _u1c_vid and (_u1c_v.get("vendor") or _u1c_v).get("status") == "approved", _u1c_v)
+_t33 = time.time(); s, _u1c_dues1 = call("GET", "/admin/reports/dues", admin); _u1c_t1 = time.time() - _t33
+check("R33 U1 dues fresh AND fast right after direct create (<2s, +600/+1)", s == 200 and _u1c_t1 < 2 and float(_u1c_dues1.get("totalOwed") or 0) == _u1c_owed0 + 600 and int(_u1c_dues1.get("overdueCount") or 0) == _u1c_over0 + 1, f"{_u1c_t1:.2f}s owed={_u1c_dues1.get('totalOwed')}")
+_t33 = time.time(); s, _u1c_del = call("DELETE", f"/vendors/{_u1c_vid}", admin); _u1c_td = time.time() - _t33
+check("R33 U1 batched vendor delete is fast (<2s)", s == 200 and _u1c_del.get("deleted") is True and _u1c_td < 2, f"{_u1c_td:.2f}s {_u1c_del}")
+_t33 = time.time(); s, _u1c_dues2 = call("GET", "/admin/reports/dues", admin); _u1c_t2 = time.time() - _t33
+check("R33 U1 dues back to baseline AND fast after delete (<2s)", s == 200 and _u1c_t2 < 2 and float(_u1c_dues2.get("totalOwed") or 0) == _u1c_owed0 and int(_u1c_dues2.get("overdueCount") or 0) == _u1c_over0, f"{_u1c_t2:.2f}s owed={_u1c_dues2.get('totalOwed')}")
+s, _u1c_subs = call("GET", "/subscriptions/admin/subscribers", admin)
+check("R33 U1 no orphan subscriber row survives the batched delete", s == 200 and not any((r.get("vendorId") == _u1c_vid) for r in (_u1c_subs.get("subscribers") or [])), f"rows={len(_u1c_subs.get('subscribers') or [])}")
+s, _u1c_cu = call("DELETE", f"/admin/users/{_s2_uid_u1c}", admin)
+check("R33 U1 fixture user deleted", s == 200 and _u1c_cu.get("deleted") is True, _u1c_cu)
+
 # D-ADDR — saved addresses persist server-side (GET after the run's earlier POST)
 s, addrs = call("GET", "/addresses", customer)
 check("D-ADDR saved address persists across reads", s == 200 and any(a["id"] == addr["id"] and a.get("isDefault") is True for a in addrs), f"count={len(addrs)}")
