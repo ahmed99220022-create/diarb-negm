@@ -1191,6 +1191,46 @@ export class AdminService {
   // by Cairo calendar day ({today, week, all} x {orders, bookings,
   // sections {fields, tables, svc, med, rx}, refunds}) so the
   // accountant's stats tab stops hard-coding '…' for today/week.
+  /** R35 (D-3) — the ONE definition of «money already refunded»,
+   *  used by BOTH admin reports (bookingsCounts rows/windows and
+   *  revenueReport byVendor rows): a non-cancelled order whose
+   *  paymentStatus is 'refunded' contributes its refundAmount (falling
+   *  back to the order total). Anything else contributes 0. The same
+   *  function — not two copies of the rule — so the two reports can
+   *  never drift apart again. */
+  private refundedOrderAmount(o: { paymentStatus?: string | null; refundAmount?: number | null; total?: number | null }): number {
+    if (o.paymentStatus !== 'refunded') return 0;
+    return Number(o.refundAmount ?? o.total ?? 0);
+  }
+  /** R35 (D-3) — the ONE definition of «money still owed on refunds»,
+   *  used by BOTH admin reports: the wallet-ledger remaining of every
+   *  approved / cash_pending_admin refund request (0 when the request
+   *  has no ledger rows yet — NOT the request amount, or the dues
+   *  would double-count; a settled request contributes 0 by
+   *  construction). Returns one row per request so each report can
+   *  apply its own vendor/category/date gating (request creation day).
+   *  Same number GET /refunds exposes as remainingBalance. */
+  private async loadRefundOwedRows(): Promise<{ vendorId: string; createdDay: string | null; remaining: number }[]> {
+    const refundRows = await this.ds.getRepository(RefundRequest).find({
+      where: [{ status: 'approved' }, { status: 'cash_pending_admin' }],
+    });
+    if (!refundRows.length) return [];
+    const refundIds = refundRows.map((r) => r.id);
+    const remainingById = new Map<string, number>();
+    const ledger = await this.ds.getRepository(WalletLedgerEntry).find({
+      where: refundIds.map((id) => ({ refundRequestId: id })),
+    });
+    for (const e of ledger) {
+      if (!e.refundRequestId) continue;
+      remainingById.set(e.refundRequestId, (remainingById.get(e.refundRequestId) ?? 0) + Number(e.amount ?? 0));
+    }
+    return refundRows.map((r) => ({
+      vendorId: r.vendorId,
+      createdDay: r.createdAt ? dayStr(r.createdAt) : null,
+      remaining: Math.max(0, remainingById.get(r.id) ?? 0),
+    }));
+  }
+
   async bookingsCounts(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
     const all = await this.bookings.find();
     const resources = await this.resources.find();
@@ -1265,7 +1305,7 @@ export class AdminService {
       if (allowedVendorIds.size && !allowedVendorIds.has(vendorId)) return false;
       return true;
     };
-    type Row = { vendorId: string; vendorName: string; ownerName: string | null; category: string; categoryName: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number };
+    type Row = { vendorId: string; vendorName: string; ownerName: string | null; category: string; categoryName: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number; refundsOwed: number };
     const rows = new Map<string, Row>();
     const ensure = (vendorId: string, category: string): Row => {
       const key = `${vendorId}::${category}`;
@@ -1276,7 +1316,7 @@ export class AdminService {
           vendorId, vendorName: v?.nameAr ?? '—',
           ownerName: v ? (userById.get(v.ownerId)?.fullName ?? null) : null,
           category, categoryName: catName.get(category) ?? category,
-          bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0,
+          bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0,
         };
         rows.set(key, row);
       }
@@ -1296,6 +1336,18 @@ export class AdminService {
     }
     const allOrders = await this.orders.find();
     for (const o of allOrders) {
+      // R35 (D-3) — a refunded order is CANCELLED by refundOrder, so
+      // the cancelled skip below must NOT hide its refund: refunds =
+      // money already refunded (paymentStatus='refunded'), counted
+      // here BEFORE the skip; revenue/orders/commission stay after
+      // it (a cancelled order is not revenue).
+      if (!inRange(o.createdAt ? dayStr(o.createdAt) : null)) continue;
+      if (!matchVendor(o.vendorId)) continue;
+      const v = venById.get(o.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      const row = ensure(o.vendorId, category);
+      row.refunds += this.refundedOrderAmount(o);
       if (o.status === 'cancelled') continue;
       // Fix round 15, R-17 — the order's Cairo calendar day, NOT the UTC
       // date: createdAt is now a true instant (timestamptz), but
@@ -1303,16 +1355,24 @@ export class AdminService {
       // (23:00 UTC the day before) would land on the wrong day. dayStr()
       // derives the day in the app timezone (Africa/Cairo, pinned in
       // main.ts) — the same rule the booking `date` field already uses.
-      if (!inRange(o.createdAt ? dayStr(o.createdAt) : null)) continue;
-      if (!matchVendor(o.vendorId)) continue;
-      const v = venById.get(o.vendorId);
-      const category = v?.categoryId ?? 'unknown';
-      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
-      const row = ensure(o.vendorId, category);
       row.orders += 1;
       row.revenue += Number(o.total ?? 0);
       row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
-      if (o.paymentStatus === 'refunded') row.refunds += Number(o.refundAmount ?? o.total ?? 0);
+    }
+    // R35 (D-3) — the SECOND refund number, on the same rows: money
+    // STILL OWED on approved / cash-pending refund requests (wallet-
+    // ledger remaining). Same vendor/category/date gating as the rows
+    // above (request creation day); see loadRefundOwedRows. The two
+    // numbers are different facts and now carry different names in
+    // BOTH reports: `refunds` = already refunded, `refundsOwed` =
+    // still owed. Neither report may reuse one name for the other.
+    for (const rr of await this.loadRefundOwedRows()) {
+      if (!inRange(rr.createdDay)) continue;
+      if (!matchVendor(rr.vendorId)) continue;
+      const v = venById.get(rr.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      ensure(rr.vendorId, category).refundsOwed += rr.remaining;
     }
     // Fix round 14, B6 (notes 41 + 46) — with NO date filter, a merchant
     // matching the filters appears even with zero bookings/orders (a zero
@@ -1333,8 +1393,8 @@ export class AdminService {
     const totals = rowsArr.reduce((t, r) => ({
       bookings: t.bookings + r.bookings, orders: t.orders + r.orders,
       revenue: t.revenue + r.revenue, commissions: t.commissions + r.commissions,
-      refunds: t.refunds + r.refunds,
-    }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0 });
+      refunds: t.refunds + r.refunds, refundsOwed: t.refundsOwed + r.refundsOwed,
+    }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0 });
     // Fix round 23 (X2) — windowed aggregates over the SAME filtered
     // rows as `rows` above (same vendor/category/date gating, same
     // cancelled-exclusion, same Cairo-day rule via dayStr): `all` =
@@ -1399,13 +1459,19 @@ export class AdminService {
       });
     }
     for (const o of allOrders) {
-      if (o.status === 'cancelled') continue;
       const day = o.createdAt ? dayStr(o.createdAt) : null;
       if (!inRange(day)) continue;
       if (!matchVendor(o.vendorId)) continue;
       const v = venById.get(o.vendorId);
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      // R35 (D-3) — same rule as bookingsCounts: a refunded order is
+      // cancelled (no revenue) but its refund still counts, in its
+      // creation window.
+      if (o.status === 'cancelled') {
+        if (o.paymentStatus === 'refunded') bucket(day, (w) => { w.refunds += Number(o.refundAmount ?? o.total ?? 0); });
+        continue;
+      }
       bucket(day, (w) => {
         w.orders += 1;
         if (pharmCatId && category === pharmCatId) w.sections.rx += 1;
@@ -1414,7 +1480,7 @@ export class AdminService {
     }
     return {
       total, bySection, byType, ordersTotal, windows,
-      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
+      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
       rows: rowsArr, totals,
       filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
     };
@@ -1442,12 +1508,21 @@ export class AdminService {
    *    ALL non-cancelled rows in range); the two fields are kept so the
    *    frontend's «طلباته» column keeps its meaning.
    *  - commissions = all-non-cancelled-order total x vendor commission %
-   *    (0 at launch — the platform takes subscriptions, not commission).
-   *  - refunds = still-owed balance of approved / cash_pending_admin
-   *    refund requests for the vendor (wallet-ledger remaining, the
-   *    same number the frontend's refundsBiz() sums from GET /refunds).
-   *  - netDue = revenue − refunds (settlements stay local-only — the
-   *    frontend subtracts its settledBiz where it has it).
+   *    (10% on online-buy sections, owner-adjustable per vendor;
+   *    booking-only sections carry 0% — commission never accrues on
+   *    bookings).
+   *  - R35 (D-3) — ONE refund definition across BOTH reports:
+   *    `refunds` = money ALREADY refunded (refundedOrderAmount: a
+   *    refunded order's refundAmount ?? total — the same number
+   *    bookingsCounts reports). Money STILL OWED on approved /
+   *    cash-pending refund requests lives under its own name,
+   *    `refundsOwed` (wallet-ledger remaining, shared loader
+   *    loadRefundOwedRows with bookingsCounts).
+   *  - netDue = revenue − refundsOwed (the vendor's net after the
+   *    refunds he still owes his customers).
+   *  - `totals` = the exact sum of the byVendor rows, so Σ byVendor
+   *    === totals by construction; `acc` (today/week/all) stays
+   *    PAID-ONLY and is the revenue-cards question, not the row sum.
    *  - With no date filter every matching vendor gets a row (even a
    *    zero row); with a date range only vendors with in-range
    *    activity appear (same rule as bookingsCounts).
@@ -1509,7 +1584,7 @@ export class AdminService {
       vendorId: string; vendorName: string; category: string; categoryName: string;
       revenue: number; orders: number; bookings: number;
       ordersAll: number; bookingsAll: number;
-      commissions: number; refunds: number; netDue: number;
+      commissions: number; refunds: number; refundsOwed: number; netDue: number;
     };
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
     const byVendor = new Map<string, VendorRow>();
@@ -1523,7 +1598,7 @@ export class AdminService {
           category, categoryName: catName.get(category) ?? category,
           revenue: 0, orders: 0, bookings: 0,
           ordersAll: 0, bookingsAll: 0,
-          commissions: 0, refunds: 0, netDue: 0,
+          commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0,
         };
         byVendor.set(vendorId, row);
       }
@@ -1571,13 +1646,16 @@ export class AdminService {
     // «طلباته» count the old local table showed).
     const allOrders = await this.orders.find();
     for (const o of allOrders) {
-      if (o.status === 'cancelled') continue;
       if (!inRange(o.createdAt ? dayStr(o.createdAt) : null)) continue;
       if (!matchVendor(o.vendorId)) continue;
       const v = venById.get(o.vendorId);
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       const row = ensureVendor(o.vendorId);
+      // R35 (D-3) — same rule as bookingsCounts: a refunded order is
+      // cancelled (no revenue) but its refund still counts.
+      row.refunds += this.refundedOrderAmount(o);
+      if (o.status === 'cancelled') continue;
       row.revenue += Number(o.total ?? 0);
       row.orders += 1;
       row.ordersAll += 1;
@@ -1597,35 +1675,22 @@ export class AdminService {
       row.bookings += 1;
       row.bookingsAll += 1;
     }
-    // refunds: still-owed balance of approved / cash_pending_admin
-    // requests (wallet-ledger remaining — the same number presentRefund
-    // exposes as remainingBalance for GET /refunds). Clipped by
-    // request creation day when a date range is given.
-    const refundRows = await this.ds.getRepository(RefundRequest).find({
-      where: [{ status: 'approved' }, { status: 'cash_pending_admin' }],
-    });
-    const refundIds = refundRows.map((r) => r.id);
-    const remainingById = new Map<string, number>();
-    if (refundIds.length) {
-      const ledger = await this.ds.getRepository(WalletLedgerEntry).find({
-        where: refundIds.map((id) => ({ refundRequestId: id })),
-      });
-      for (const e of ledger) {
-        if (!e.refundRequestId) continue;
-        remainingById.set(e.refundRequestId, (remainingById.get(e.refundRequestId) ?? 0) + Number(e.amount ?? 0));
-      }
-    }
-    for (const r of refundRows) {
-      if (!matchVendor(r.vendorId)) continue;
-      const v = venById.get(r.vendorId);
+    // R35 (D-3) — `refundsOwed`: money STILL OWED on approved /
+    // cash_pending_admin refund requests (wallet-ledger remaining —
+    // the same number presentRefund exposes as remainingBalance).
+    // One shared loader with bookingsCounts (loadRefundOwedRows), so
+    // the two reports can never disagree on this number either.
+    // Clipped by request creation day when a date range is given.
+    // NOTE: this used to be the `refunds` column of this report — the
+    // name now belongs to money already refunded (same as
+    // bookingsCounts); still-owed lives under its own name.
+    for (const rr of await this.loadRefundOwedRows()) {
+      if (!matchVendor(rr.vendorId)) continue;
+      const v = venById.get(rr.vendorId);
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
-      if (!inRange(r.createdAt ? dayStr(r.createdAt) : null)) continue;
-      const row = ensureVendor(r.vendorId);
-      // Same number presentRefund exposes as remainingBalance: the
-      // wallet-ledger sum for the request (0 when no ledger rows yet —
-      // NOT the request amount, or the dues would double-count).
-      row.refunds += Math.max(0, remainingById.get(r.id) ?? 0);
+      if (!inRange(rr.createdDay)) continue;
+      ensureVendor(rr.vendorId).refundsOwed += rr.remaining;
     }
     // With no date filter every matching vendor gets a row (even zero)
     // — the stats table lists all activities, like bookingsCounts.
@@ -1638,10 +1703,22 @@ export class AdminService {
       });
       for (const v of candidates) ensureVendor(v.id);
     }
-    for (const row of byVendor.values()) row.netDue = row.revenue - row.refunds;
+    for (const row of byVendor.values()) row.netDue = row.revenue - row.refundsOwed;
     const byVendorArr = [...byVendor.values()].sort((a, b) =>
       (a.vendorName + a.categoryName).localeCompare(b.vendorName + b.categoryName, 'ar'));
-    return { ...acc, byVendor: byVendorArr };
+    // R35 (D-3) — `totals` is the exact sum of the byVendor rows
+    // (all non-cancelled rows in range, same rule as bookingsCounts),
+    // so Σ byVendor === totals by construction. The `acc` cards stay
+    // PAID-ONLY (paymentStatus='paid') — they are the revenue cards,
+    // a different question from the per-vendor table, and keep their
+    // own name; they never pretended to sum the rows.
+    const totals = byVendorArr.reduce((t, r) => ({
+      revenue: t.revenue + r.revenue, orders: t.orders + r.orders,
+      bookings: t.bookings + r.bookings, commissions: t.commissions + r.commissions,
+      refunds: t.refunds + r.refunds, refundsOwed: t.refundsOwed + r.refundsOwed,
+      netDue: t.netDue + r.netDue,
+    }), { revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 });
+    return { ...acc, byVendor: byVendorArr, totals };
   }
 
   /** Fix round 22 (W3) — count-only dashboard counters for roles that

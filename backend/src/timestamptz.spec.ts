@@ -42,10 +42,13 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // 42 @CreateDateColumn + 28 @UpdateDateColumn + 12 explicit
     // `timestamp` columns + 13 bare @Column() Date columns + the
     // pre-existing Courier.lastLocationAt = 96, + 2 for the R15
-    // follow-up ServiceRequest.createdAt/updatedAt = 98. If this
-    // number moves, an instant column was added or removed — update
-    // the count here deliberately, never by weakening the rule above.
-    expect(timestamptz).toBe(98);
+    // follow-up ServiceRequest.createdAt/updatedAt = 98, + 4 for R35:
+    // SubscriptionPaymentReceipt.createdAt/updatedAt/confirmedAt (D-1
+    // receipt flow) and Subscription.lastReminderAt (D-2 sweep) = 102.
+    // If this number moves, an instant column was added or removed —
+    // update the count here deliberately, never by weakening the rule
+    // above.
+    expect(timestamptz).toBe(102);
     await ds.destroy().catch(() => undefined);
   });
 });

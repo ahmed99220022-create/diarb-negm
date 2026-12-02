@@ -793,17 +793,20 @@ function w3FmtCairoDate(iso){
 }
 /* الحالة الافتراضية: كل البيانات التجريبية عند أول فتح — الأقسام والأنشطة والمنتجات والطلبات والحجوزات والاشتراكات والإعدادات. تُحفظ بعدها في localStorage. */
 /* بيانات الدفع الافتراضية لكل نشاط (تعريف مبكر: يُستدعى من defaultState عند أول تحميل قبل تعريف باقي الدوال). */
+/* R35 (sections item 8 / D-48) — payment details are ONLY ever explicitly
+   registered. The old fallback derived a Vodafone wallet + a bank
+   account + an InstaPay handle from the business PHONE number — a phone
+   is not proof of a wallet, and phone+'000000' is a fabricated bank
+   account a customer could transfer to. The per-business returns below
+   are the local demo fixtures (explicitly registered demo details);
+   every other business gets {} (cash-on-delivery only) until real
+   details are registered from its panel. */
 function defaultPaymentDetails(bizId, phone){
-  /* Seed payment details per business (demo data). Directory listings
-     (government, news, classifieds) have NO digital payment methods. */
-  var base = String(phone || '').replace(/[^0-9]/g, '');
   if(bizId === 'b-food1') return {bankAccount:'0101234567890123', wallets:{vodafone:'01001234567', etisalat:'01101234567', orange:'01201234567'}, instapay:'01001234567'};
   if(bizId === 'b-pha2') return {instapay:'01023456789'};
   if(bizId === 'b-food2') return {wallets:{orange:'01234567890'}};
   if(bizId === 'b-mob2') return {bankAccount:'0109876543210987'};
-  if(bizId === 'b-gov1' || bizId === 'b-gov2' || bizId === 'b-nws1' || bizId === 'b-nws2') return {};
-  if(!base) return {};
-  return {bankAccount: base.length >= 11 ? base + '000000' : '0100000000000000', wallets:{vodafone: base}, instapay: base};
+  return {};
 }
 /* ============================================================
    إعدادات المدينة — CITY_CONFIG (كتلة واحدة لكل ما يخص المدينة)
@@ -885,8 +888,7 @@ function defaultState(){
       {id:'c3', name:'كابتن عمر فتحي', phone:'0100 000 2003', status:'approved', available:true, zone:'z-far', vehicle:'سيارة'}
     ],
     zones: CITY_CONFIG.zones.map(function(z){ return {id:z.id, name:z.name, fee:z.fee, etaMin:z.etaMin}; }),
-    wallet: { real:0, promo:60, points:340, txns:[
-      {type:'رصيد ترويجي', kind:'promo', amount:60, note:'عرض ترحيبي تجريبي — لا يُستبدل نقدًا', time: nowStr()},
+    wallet: { real:0, promo:0, points:340, txns:[
       {type:'نقاط', kind:'points', amount:340, note:'نقاط ولاء تجريبية من مشتريات سابقة', time: nowStr()}
     ]},
     /* ---- QA-fix: address book, favourites, recent searches, current customer ---- */
@@ -971,7 +973,7 @@ function defaultState(){
     {id:'pay-seed1', txn:'TXN-7003', refType:'booking', refId:'bk-seed1', refIds:['bk-seed1'], label:'حجز ملعب النجوم الخماسي — BK-1000', biz:'b-sports1', amount:400, method:'vodafone', status:'success', time: nowStr(), customer:'مستخدم آخر', mine:false},
     {id:'pay-seed2', txn:'TXN-7002', refType:'order', refId:'o4', refIds:['o4'], label:'طلب مطعم دار الضيافة (منى حسن)', biz:'b-food1', amount:250, method:'instapay', status:'success', time: nowStr(), customer:'منى حسن (تجريبي)', mine:false},
     {id:'pay-seed3', txn:'TXN-7001', refType:'order', refId:'o2', refIds:['o2'], label:'طلب مطعم دار الضيافة (سارة عبد الله)', biz:'b-food1', amount:145, method:'instapay', status:'success', time: nowStr(), customer:'سارة عبد الله (تجريبي)', mine:false},
-    {id:'pay-seed4', txn:'TXN-7000', refType:'order', refId:'o3', refIds:['o3'], label:'طلب مطعم دار الضيافة (خالد إبراهيم)', biz:'b-food1', amount:420, method:'visa', status:'pending', time: nowStr(), customer:'خالد إبراهيم (تجريبي)', mine:false}
+    {id:'pay-seed4', txn:'TXN-7000', refType:'order', refId:'o3', refIds:['o3'], label:'طلب مطعم دار الضيافة (خالد إبراهيم)', biz:'b-food1', amount:420, method:'instapay', status:'pending', time: nowStr(), customer:'خالد إبراهيم (تجريبي)', mine:false}
   );
   st.businesses.forEach(function(b){
     st.subs[b.id] = {status: SUB_STATUS_SEED[b.id] || 'paid', graceExtra: 0, reminders: 0, lastReminder: ''};
@@ -1104,7 +1106,7 @@ function shellState(){
   st.meEmployee = null; st.meVendorId = null; st.meVendorIds = []; st.meCourier = null; st.scopeVendorId = null;
   st.adCampaignsAdmin = [];
   st.slugToLocal = {}; st.catUuid = {}; st.catByUuid = {};
-  if(st.settings){ if(st.settings.commissionRate===undefined) st.settings.commissionRate = 10; if(!st.settings.eventDeposit) st.settings.eventDeposit = 3000; }
+  if(st.settings){ /* R35 (Ordering D5): no hardcoded 10 — the global rate comes from the server (w4SyncConfig). */ if(!st.settings.eventDeposit) st.settings.eventDeposit = 3000; }
   return st;
 }
 function hourOf(hhmm, fallback){
@@ -1873,7 +1875,6 @@ function trackSteps(st){
   });
   return h + '</div>';
 }
-function payLabel(pay){ return pay==='demo' ? 'دفع — محاكاة داخل النموذج فقط' : 'الدفع عند الاستلام'; }
 function taskPill(st){
   var m = {pending:['pill-conf','بانتظار القبول'],accepted:['pill-new','مقبولة'],picked:['pill-prep','تم الاستلام'],onway:['pill-prep','في الطريق'],delivered:['pill-done','تم التسليم'],rejected:['pill-late','مرفوضة']};
   var x = m[st] || ['pill','—']; return '<span class="pill '+x[0]+'">'+x[1]+'</span>';
@@ -2810,7 +2811,7 @@ function placeOrder(){
     }).join(' + ');
     var total = groups[bizId].reduce(function(a,g){ return a + lineUnit(g.c)*g.c.qty; },0);
     /* QA-fix C09/M16: NO stock deduction at creation — stock is deducted on payment
-       (applyPaid) or on vendor acceptance of a COD order, and restored on rejection.
+       (server receipt confirmation) or on vendor acceptance of a COD order, and restored on rejection.
        Delivery fee is charged PER vendor (each vendor needs its own courier). */
     var stockLines = groups[bizId].map(function(g){ return {pid:g.p.id, qty:g.c.qty}; });
     S.seq.ord++;
@@ -3007,7 +3008,7 @@ function tableDepositScreen(bizId){
     + '<div class="kv"><span>المطعم</span><b>'+esc(b.name)+'</b></div>'
     + '<div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+fmtHour(time)+' — '+guests+' أشخاص</b></div>'
     + '<div class="kv"><span>قيمة العربون المطلوب</span><b class="price" style="font-size:1.15rem">'+egp(dep)+'</b></div>'
-    + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span><b>شروط العربون — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />'+esc(S.policies.tableCancel)+'<br />قيمة العربون الحالية ('+egp(dep)+') يحددها المالك من إعدادات المنصة وتنعكس هنا فورًا. الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</span></div>'
+    + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span><b>شروط العربون — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />'+esc(S.policies.tableCancel)+'<br />قيمة العربون الحالية ('+egp(dep)+') يحددها المالك من إعدادات المنصة وتنعكس هنا فورًا. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني فقط (لا نقدي).</span></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="confirmTableBooking(\''+bizId+'\',\''+date+'\','+time+','+guests+')">تأكيد والدفع المباشر لصاحب النشاط — عربون '+egp(dep)+'</button><button class="btn btn-ghost" onclick="openTableBooking(\''+bizId+'\')">رجوع</button></div>';
   openModal(h);
 }
@@ -4543,7 +4544,7 @@ function adminSettings(){
     + '<div class="field"><label for="set-deposit">عربون حجز طاولة المطعم الافتراضي (ج.م)</label><input id="set-deposit" type="number" min="0" step="5" value="'+s.tableDeposit+'" /></div>'
     + '<div class="field"><label style="display:flex;gap:8px;align-items:flex-start"><input id="set-news" type="checkbox" style="margin-top:4px" '+(s.newsVisible?'checked':'')+' /><span>إظهار قسم «الأخبار والفعاليات المحلية» للمستخدمين — مخفي افتراضيًا، ويتحكم فيه مالك المنصة فقط (النشر يبقى للإدارة فقط وبمصدر إلزامي).</span></label></div>'
     + '</div>'
-    + '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>شروط العربون الثابتة المعلنة للمستخدم قبل الدفع: يُخصم من الفاتورة عند الحضور، يُسترد عند الإلغاء قبل 24 ساعة، ولا يُسترد عند عدم الحضور. الدفع <b>مباشر لصاحب النشاط</b> ببيانات دفعه المسجلة — بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</span></div>'
+    + '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>شروط العربون الثابتة المعلنة للمستخدم قبل الدفع: يُخصم من الفاتورة عند الحضور، يُسترد عند الإلغاء قبل 24 ساعة، ولا يُسترد عند عدم الحضور. الدفع <b>مباشر لصاحب النشاط</b> ببيانات دفعه المسجلة — بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني فقط (لا نقدي).</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveSettings()">حفظ إعدادات المنصة</button></div></section>';
   h += '<section class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">إعدادات المدينة <span class="demo-badge">تنعكس فورًا في كل الواجهات</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">كل ما يخص المدينة في مكان واحد — هذه القيم هي ما يُنسخ لمدينة جديدة (انظر كتلة CITY_CONFIG أعلى الكود). تغيير الاسم أو الشعار يحدّث العنوان وشاشة البداية والترويسة والتذييل والصفحة الرئيسية فورًا؛ وتغيير رسوم منطقة يحدّث سعر التوصيل منها في السلة والمهام.</p>'
@@ -5209,7 +5210,6 @@ function adminSubs(){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> — <span class="muted">'+esc(catOf(b.cat).name)+'</span> '+subPill(s.status)+'<br />'
       + '<span class="small muted">الاشتراك: '+egp(tier)+'/شهر — تنبيهات مرسلة: '+(s.reminders||0)+(s.lastReminder?' (آخرها '+esc(s.lastReminder)+')':'')+' — سماح إضافي: '+(s.graceExtra||0)+' يوم — الحساب: '+(b.active?'مفعّل':'معطّل')+'</span></div>'
       + '<div class="row-actions">'
-      + (tier>0 && s.status!=='paid' ? '<button class="btn btn-soft btn-sm" onclick="sendReminder(\''+b.id+'\')">'+icon('bell')+' إرسال تنبيه دفع</button>' : '')
       + (tier>0 && s.status!=='paid' ? '<button class="btn btn-gold btn-sm" onclick="confirmCash(\''+b.id+'\')">تأكيد دفع كاش</button>' : '')
       + (s.status!=='suspended' && tier>0 ? '<button class="btn btn-danger btn-sm" onclick="suspendBiz(\''+b.id+'\')">تعطيل مؤقت</button>' : '')
       + (s.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="unsuspendBiz(\''+b.id+'\')">إلغاء التعطيل</button>' : '')
@@ -5227,16 +5227,6 @@ function saveTiers(){
   addLog('حدّث المالك شرائح الاشتراك الشهرية حسب الفئة.');
   saveState(); render();
   toast('تم حفظ شرائح الاشتراك — انعكست على حسابات أصحاب الأنشطة فورًا.');
-}
-function sendReminder(id){
-  if(guardPerm('subs','w','إرسال تنبيهات دفع الاشتراكات')) return;
-  var b = bizOf(id); var s = S.subs[id];
-  /* QA-fix C11: a reminder must NEVER flip a paid subscription to 'late' */
-  if(s.status==='paid'){ toast('اشتراك «'+b.name+'» مدفوع بالفعل — لا حاجة لإرسال تنبيه، ولم تتغيّر حالته.', true); return; }
-  s.reminders = (s.reminders||0)+1; s.lastReminder = nowStr();
-  addLog('أرسل المالك تنبيه دفع (رقم '+s.reminders+') إلى «'+b.name+'» — اشتراك '+egp(S.tiers[b.cat])+'.');
-  saveState(); render();
-  toast('تم إرسال تنبيه الدفع إلى «'+b.name+'» وسُجّل في سجل العمليات.');
 }
 function confirmCash(id){
   if(guardPerm('subs','a','اعتماد مدفوعات الاشتراكات (تأكيد الدفع الكاش)')) return;
@@ -5377,8 +5367,10 @@ var PAY_METHODS = [
   {id:'orange',     name:'Orange Cash',    desc:'محفظة أورانج كاش'},
   {id:'instapay',   name:'InstaPay',       desc:'تحويل فوري عبر إنستاباي'},
   {id:'bank',       name:'تحويل بنكي',     desc:'حوّل إلى رقم الحساب البنكي لصاحب النشاط'},
-  {id:'visa',       name:'Visa',           desc:'بطاقة Visa — لا تُدخِل بيانات بطاقة حقيقية هنا'},
-  {id:'mastercard', name:'Mastercard',     desc:'بطاقة Mastercard — لا تُدخِل بيانات بطاقة حقيقية هنا'},
+  /* R35 (S8-D-7 / S13-D1) — Visa/Mastercard REMOVED: there is no card
+     gateway anywhere (Ahmed 2026-11-28: the four methods only — cash,
+     wallet, InstaPay, bank account). methodLabel below still resolves
+     old stored values by id. */
   {id:'cod',        name:'الدفع عند الاستلام', desc:'يُحصَّل نقدًا من المستخدم عند تسليم الطلب'},
   {id:'cash_site',  name:'نقدي في الموقع', desc:'يُدفع نقدًا داخل النشاط عند الحضور'}
 ];
@@ -5395,166 +5387,59 @@ function notify(to, text, biz, userId){
   S.notifications.unshift({id:'n'+Date.now()+Math.floor(Math.random()*999), to:to, biz:biz||null, userId:userId||null, text:text, time: nowStr()});
   if(S.notifications.length>40) S.notifications.length = 40;
 }
-function successPaymentFor(refId){
-  for(var i=0;i<S.payments.length;i++){ var p=S.payments[i]; if(p.status==='success' && p.refIds && p.refIds.indexOf(refId)>-1) return p; }
-  return null;
-}
 var PAYCTX = null;
-/* بوابة الدفع: توجّه كل طلب دفع — الاشتراك (للمالك) يذهب لشاشة المحاكاة، وكل ما عداه (طلب/حجز/دواء) يذهب للدفع المباشر لصاحب النشاط. وتمنع الدفع المكرر. */
+/* بوابة الدفع: توجّه كل طلب دفع — الاشتراك (للمالك) يذهب لنافذة إيصال الاشتراك الخادمية (openSubPayment)، وكل ما عداه (طلب/حجز/دواء) يذهب لنافذة الإيصال الخادمية (w3ShowPayDetail → w3SubmitReceipt). لا مسار محلي بعد اليوم. وتمنع الدفع المكرر. */
 function openPayment(ctx){
   /* defence in depth: accept a singular refId from any caller and normalise it */
   if(!ctx.refIds && ctx.refId) ctx.refIds = [ctx.refId];
   if(!ctx.refIds) ctx.refIds = [];
-  /* Subscription money goes to the PLATFORM — it keeps
-     the old demo-simulation screen. Every other flow is direct-to-vendor. */
+  /* Subscription money goes to the PLATFORM — the real server receipt
+     flow (openSubPayment: transfer to the owner's registered details
+     + receipt number + owner confirmation). Every other flow is
+     direct-to-vendor. */
   if(ctx.refType === 'sub'){ openSubPayment(ctx); return; }
-  for(var i=0;i<ctx.refIds.length;i++){
-    if(successPaymentFor(ctx.refIds[i])){
+  /* R35 (D-74) — the old openDirectPayment modal was a local-only
+     simulation: it wrote a local S.payments row and flipped the local
+     order to «awaiting confirmation» with NO server record, so the
+     vendor could never confirm it server-side while the customer
+     believed he had paid; and payAttempt/applyPaid could flip an
+     order to «paid» with one click and no money moving. ALL of that
+     is deleted. The ONLY payment path for an order/booking is the
+     server receipt modal: w3ShowPayDetail → w3SubmitReceipt →
+     POST /orders|/bookings/:id/receipt, then the vendor confirms
+     receipt on the server. */
+  var mir = null;
+  try{ mir = (typeof w3FindMirror === 'function') ? w3FindMirror(ctx.refType, ctx.refIds[0]) : null; }catch(e){ mir = null; }
+  if(mir && mir.serverId){
+    if(mir.paid || mir.paymentStatus === 'paid'){
       toast('تم دفع هذا الطلب بالفعل — لا يمكن دفع ثمنه مرة أخرى.', true);
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم الدفع بالفعل</h3><div class="notice notice-green">'+icon('check')+'<span><b>تم دفع هذا الطلب بالفعل</b> — توجد عملية دفع ناجحة مسجلة له، ومنعًا للدفع المكرر لا يمكن إنشاء عملية ثانية. راجع الإيصال في «مدفوعاتي» أو في سجل العمليات المالية.</span></div><div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
       return;
     }
-    if(awaitingPaymentFor(ctx.refIds[i])){
-      toast('يوجد تحويل بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل — تابع حالته من «طلباتي».', true);
-      return;
-    }
-  }
-  openDirectPayment(ctx);
-}
-/* ---- Direct-to-vendor payment (Ahmed 2026-11-25 20:07): the customer picks
-   a method the vendor actually registered, sees ONLY that method's details,
-   transfers from his own app, and the order waits for the vendor to confirm
-   receipt. The platform never receives or holds the money. ---- */
-/* شاشة الدفع المباشر لصاحب النشاط: تعرض طرق الدفع المسجلة لدى هذا صاحب النشاط فقط، وتُظهر رقم الطريقة المختارة فقط لينسخه المستخدم ويحوّل من تطبيقه. */
-function openDirectPayment(ctx){
-  var biz = bizOf(ctx.biz);
-  var methods = vendorDirectMethods(ctx.biz);
-  var isPrepaid = !!ctx.prepaid;
-  var codAllowed = (!isPrepaid && ctx.refType === 'order');
-  if(isPrepaid && !methods.length){
-    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>لا يمكن إتمام الدفع المسبق الآن</h3>'
-      + '<div class="notice notice-red">'+icon('x')+'<span><b>«'+esc(biz?biz.name:'هذا النشاط')+'» لم يسجّل أي بيانات دفع رقمية بعد</b> (لا محفظة ولا إنستا باي ولا حساب بنكي) — والدفع هنا مسبق إلزامي ومباشر لصاحب النشاط، فلا يمكن تأكيد الحجز/الطلب قبل أن يضيف صاحب النشاط طريقة دفع من لوحته (تبويب «بيانات الدفع الخاصة بي»). أُشعر النشاط بذلك، أو اختر نشاطًا آخر.</span></div>'
-      + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق — يبقى الحجز بانتظار الدفع دون حجب الفترة</button></div>');
+    w3ShowPayDetail(ctx.refType, mir.id);
     return;
   }
-  PAYCTX = ctx;
-  window.__afterPay = null;
-  var opts = methods.map(function(m, i){
-    var d = DIRECT_METHODS.filter(function(x){ return x.id===m; })[0] || {name:m, desc:''};
-    return '<label class="pay-card"><input type="radio" name="pay-method" value="'+m+'"'+(i===0?' checked':'')+' onchange="showDirectDetail()" /><span>'+esc(d.name)+'<small>'+esc(d.desc)+'</small></span></label>';
-  }).join('');
-  if(codAllowed){
-    opts += '<label class="pay-card"><input type="radio" name="pay-method" value="cod" onchange="showDirectDetail()" /><span>الدفع عند الاستلام<small>يُحصَّل نقدًا من المستخدم عند تسليم الطلب</small></span></label>'
-      + '<label class="pay-card"><input type="radio" name="pay-method" value="cash_site" onchange="showDirectDetail()" /><span>نقدي في الموقع<small>يُدفع نقدًا داخل النشاط عند الحضور</small></span></label>';
-  }
-  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>الدفع المباشر لصاحب النشاط — اختر طريقة الدفع</h3>'
-    + '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>أموالك تذهب مباشرة إلى «'+esc(biz?biz.name:'')+'» — المنصة لا تستلم الأموال ولا تحتفظ بها؛ إيراد المنصة الاشتراك الشهري فقط.</b> حوّل المبلغ من تطبيقك الخاص إلى بيانات صاحب النشاط بالأسفل، ثم اكتب رقم الإيصال واضغط «أرسل رقم الإيصال» — ويبقى طلبك «بانتظار تأكيد استلام الدفع» حتى يؤكد صاحب النشاط الاستلام من لوحته فيُؤكد طلبك.</span></div>'
-    + '<div class="kv"><span>المطلوب دفعه</span><b class="price" style="font-size:1.2rem">'+egp(ctx.amount)+'</b></div>'
-    + ((ctx.codFee>0) ? '<div class="kv"><span>أجرة التوصيل — كاش لمسؤول التوصيل عند التسليم (لا تحوّلها أونلاين)</span><b class="price">'+egp(ctx.codFee)+'</b></div><div class="notice notice-gold" style="margin-top:8px">'+icon('info')+'<span>حوّل <b>'+egp(ctx.amount)+'</b> فقط لصاحب النشاط. وعند التسليم ادفع لمسؤول التوصيل أجرة التوصيل <b>'+egp(ctx.codFee)+'</b> كاش.</span></div>' : '')
-    + '<div class="kv"><span>مقابل</span><b>'+esc(ctx.label)+'</b></div>'
-    + '<div class="kv"><span>صاحب النشاط المستلم</span><b>'+esc(biz?biz.name:'')+'</b></div>'
-    + '<div class="field" style="margin-top:12px"><label>طريقة الدفع — الطرق المسجلة لدى هذا صاحب النشاط فقط'+(isPrepaid ? ' (دفع مسبق إلزامي: إلكتروني فقط)' : '')+'</label><div class="pay-grid">'+opts+'</div></div>'
-    + '<div id="direct-detail" style="margin-top:12px"></div>'
-    + '<div class="form-actions" style="margin-top:16px"><button class="btn btn-green" id="direct-confirm-btn" disabled onclick="submitDirectTransfer()">أرسل رقم الإيصال — '+egp(ctx.amount)+'</button></div>'
-    + '<p class="small muted" style="margin:12px 0 4px">الدفع يكون مباشرة لصاحب النشاط بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي. صورة التحويل أو رقم العملية ليست إثباتًا نهائيًا للدفع دون تحقق موثوق — التأكيد النهائي هو تأكيد صاحب النشاط نفسه لاستلام المبلغ.</p>';
-  openModal(h);
-  showDirectDetail();
+  /* No server record for this order/booking (a local-only record from
+     before the platform migration, or demo data): there is NO real
+     payment path for it — a payment recorded here would exist nowhere.
+     Say so instead of opening any payment form. */
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>لا يمكن الدفع لهذا الطلب</h3>'
+    + '<div class="notice notice-gold">'+icon('info')+'<span>هذا الطلب/الحجز <b>غير مسجَّل على المنصة</b> (سجل محلي قديم أو تجريبي) — لا توجد طريقة دفع حقيقية له، وأي مبلغ يُسجَّل هنا لن يصل إلى صاحب النشاط ولن يُؤكَّد. إن كان هذا طلبًا حقيقيًا، أعد إنشاءه من المتجر/الحجز عبر المنصة ليُسجَّل عليها وتظهر لك بيانات الدفع الحقيقية.</span></div>'
+    + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
-function showDirectDetail(){
-  var box = document.getElementById('direct-detail'); if(!box) return;
-  var sel = document.querySelector('input[name="pay-method"]:checked');
-  var method = sel ? sel.value : null;
-  var btn = document.getElementById('direct-confirm-btn');
-  var ctx = PAYCTX;
-  if(!method){ box.innerHTML = ''; return; }
-  if(method==='cod' || method==='cash_site'){
-    box.innerHTML = '<div class="notice notice-gold">'+icon('info')+'<span>سيُحصَّل المبلغ <b>'+egp(ctx?ctx.amount:0)+'</b> نقدًا '+(method==='cod' ? 'منك عند تسليم الطلب' : 'داخل النشاط عند الحضور')+' — ولن يُحتسب الطلب مدفوعًا قبل التحصيل.</span></div>';
-    if(btn){ btn.textContent = 'تأكيد الطلب — '+(method==='cod' ? 'الدفع عند الاستلام' : 'نقدي في الموقع'); btn.disabled = false; }
-    return;
-  }
-  var d = vendorPayDetailFor(ctx.biz, method);
-  box.innerHTML = '<section class="card" style="padding:12px 16px;border-inline-start:5px solid var(--green-700)"><b>حوّل إلى: '+esc(d.label)+'</b><br />'
-    + '<span dir="ltr" style="font-size:1.35rem;font-weight:900;letter-spacing:.04em">'+esc(d.value)+'</span> '
-    + '<button class="btn btn-ghost btn-sm" onclick="copyDirectDetail()">نسخ الرقم</button>'
-    + '<p class="small muted" style="margin:8px 0 0">حوّل <b>'+egp(ctx.amount)+'</b> من تطبيقك الخاص ('+esc(methodLabel(method))+') إلى هذا الرقم، ثم اكتب رقم الإيصال الذي ظهر لك في تطبيق الدفع واضغط «أرسل رقم الإيصال». هذه البيانات تظهر لك أنت فقط في سياق الدفع لطلبك، ولا تظهر للعامة.</p>'
-    + '<div class="field" style="margin-top:10px"><label for="direct-receipt-no">رقم الإيصال *</label><input id="direct-receipt-no" dir="ltr" placeholder="مثال: 1234567890" oninput="var b=document.getElementById(\'direct-confirm-btn\'); if(b) b.disabled=!w3ValidReceiptNo(this.value);" /></div></section>';
-  if(btn){ btn.textContent = 'أرسل رقم الإيصال — '+egp(ctx.amount); btn.disabled = true; }
-}
-function copyDirectDetail(){
-  var sel = document.querySelector('input[name="pay-method"]:checked');
-  var method = sel ? sel.value : null;
-  if(!method || !PAYCTX) return;
-  var d = vendorPayDetailFor(PAYCTX.biz, method);
-  function done(){ toast('تم نسخ '+d.label+' — الصقه في تطبيق الدفع الخاص بك.'); }
-  try{
-    if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(d.value).then(done, function(){ toast(d.label+': '+d.value, false); }); }
-    else toast(d.label+': '+d.value, false);
-  }catch(e){ toast(d.label+': '+d.value, false); }
-}
-/* نسخ أي نص قصير (رقم عملية أو رقم دفع) إلى حافظة الجهاز — زر حقيقي يعمل */
-function copyText(t){
-  function done(){ toast('تم النسخ: '+t); }
-  try{
-    if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(t).then(done, function(){ toast(t, false); }); }
-    else toast(t, false);
-  }catch(e){ toast(t, false); }
-}
-/* تأكيد التحويل: بعد أن يحوّل المستخدم من تطبيقه، يسجّل النظام العملية بحالة «بانتظار تأكيد استلام الدفع» ويُشعر صاحب النشاط ليؤكد الاستلام. */
-function submitDirectTransfer(){
-  var ctx = PAYCTX; if(!ctx) return;
-  var sel = document.querySelector('input[name="pay-method"]:checked');
-  var method = sel ? sel.value : null;
-  if(!method){ toast('اختر طريقة الدفع أولًا.', true); return; }
-  if(method==='cod' || method==='cash_site'){ recordCodOrder(ctx, method); return; }
-  if(ctx.prepaid && vendorDirectMethods(ctx.biz).indexOf(method)<0){ toast('طريقة الدفع المختارة غير مسجلة لدى هذا النشاط.', true); return; }
-  if(successPaymentFor(ctx.refIds[0])){ toast('تم دفع هذا الطلب بالفعل.', true); return; }
-  if(awaitingPaymentFor(ctx.refIds[0])){ toast('يوجد تحويل بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل.', true); return; }
-  var _rcptEl = document.getElementById('direct-receipt-no');
-  var _receiptNumber = _rcptEl ? w3ValidReceiptNo(_rcptEl.value) : null;
-  if(!_receiptNumber){ toast('اكتب رقم الإيصال الذي ظهر لك في تطبيق الدفع أولًا.', true); return; }
-  S.seq.txn++;
-  var pay = {id:'pay'+Date.now(), txn:'TXN-'+S.seq.txn, refType:ctx.refType, refId:ctx.refIds[0], refIds:ctx.refIds.slice(), label:ctx.label, biz:ctx.biz, amount:ctx.amount, method:method, status:'awaiting_confirmation', time: nowStr(), ts: new Date().toISOString(), customer:ctx.customer||'مستخدم', mine:!!ctx.mine, receiptNumber:_receiptNumber, fee:(ctx.fee||0)};
-  if(ctx.onSuccess) pay.onSuccess = ctx.onSuccess; /* in-memory only: fires when the vendor confirms receipt */
-  S.payments.unshift(pay);
-  markAwaiting(ctx, method);
-  addLog('حوّل المستخدم '+egp(ctx.amount)+' مباشرة إلى «'+(bizOf(ctx.biz)?bizOf(ctx.biz).name:'')+'» عبر '+methodLabel(method)+' ('+pay.txn+') — إيصال رقم '+_receiptNumber+' — الطلب «'+ctx.label+'» بانتظار تأكيد صاحب النشاط لاستلام الدفع.');
-  notify('vendor', 'حوّل المستخدم «'+(ctx.customer||'مستخدم')+'» '+egp(ctx.amount)+' إلى بيانات دفعك عبر '+methodLabel(method)+' ('+pay.txn+') — إيصال رقم '+_receiptNumber+' — «'+ctx.label+'» بانتظار تأكيدك لاستلام الدفع من لوحتك.', ctx.biz);
-  if(ctx.mine) notify('customer', 'سُجّل تحويلك '+egp(ctx.amount)+' إلى «'+(bizOf(ctx.biz)?bizOf(ctx.biz).name:'')+'» ('+pay.txn+') — بانتظار تأكيد صاحب النشاط لاستلام الدفع، وسيُؤكد طلبك فور تأكيده.');
-  saveState(); render();
-  showTransferAwaiting(pay);
-}
-function markAwaiting(ctx, method){
-  function mark(list){ (list||[]).forEach(function(ent){ if(ent){ ent.payMethod = method; ent.paid = false; ent.status = 'awaiting_payment_confirmation'; } }); }
-  if(ctx.refType==='order') mark(ctx.refIds.map(function(id){ return S.orders.filter(function(o){return o.id===id;})[0]; }));
-  else if(ctx.refType==='rx' && S.rxOrders) mark(ctx.refIds.map(function(id){ return S.rxOrders.filter(function(r){return r.id===id;})[0]; }));
-  else if(ctx.refType==='booking') mark(ctx.refIds.map(function(id){ return S.bookings.filter(function(b){return b.id===id;})[0]; }));
-  else if(ctx.refType==='table') mark(ctx.refIds.map(function(id){ return S.tableBookings.filter(function(t){return t.id===id;})[0]; }));
-  else if(ctx.refType==='med' && S.medAppts) mark(ctx.refIds.map(function(id){ return S.medAppts.filter(function(a){return a.id===id;})[0]; }));
-  else if(ctx.refType==='svc' && S.svcBookings) mark(ctx.refIds.map(function(id){ return S.svcBookings.filter(function(s){return s.id===id;})[0]; }));
-}
-function showTransferAwaiting(pay){
-  window.__afterPay = null;
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تسجيل تحويلك — بانتظار تأكيد صاحب النشاط</h3>'
-    + '<div class="notice notice-gold">'+icon('clock')+'<span>سُجّل تحويلك <b>'+esc(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' إلى «'+esc(bizOf(pay.biz)?bizOf(pay.biz).name:'')+'»'+(pay.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(pay.receiptNumber)+'</b>' : '')+'. طلبك الآن <b>«بانتظار تأكيد استلام الدفع»</b> — سيؤكد صاحب النشاط الاستلام من لوحته '+(pay.refType==='med' ? 'فيُؤكَّد موعدك' : (pay.refType==='booking' ? 'فيُؤكَّد حجزك' : 'فيُؤكد طلبك ويبدأ التجهيز/التوصيل'))+'، وسيصلك إشعار فور تأكيده.</span></div>'
-    + '<p class="small muted" style="margin:10px 0 0">تابع حالة طلبك من «طلباتي وحجوزاتي» في «حسابي» — وستتغير حالته إلى «مؤكد» فور تأكيد صاحب النشاط. إن أفاد صاحب النشاط بأنه لم يصله المبلغ، ستعود حالة الطلب إلى «بانتظار الدفع» لتتحقق من بيانات التحويل وتعيد المحاولة.</p>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض طلباتي وحجوزاتي</button><button class="btn btn-ghost" onclick="copyText(\''+pay.txn+'\')">نسخ رقم العملية</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
-}
-/* تأكيد صاحب النشاط لاستلام الدفع: يحوّل العملية إلى «ناجحة» ويؤكد الطلب/الحجز ويبدأ التجهيز والتوصيل، ويُشعر المستخدم. */
+/* R35 (D-74) — the local-only fallback. The W3 wrapper above routes
+   every server-backed order/booking to POST /orders|/bookings/:id/
+   confirm-receipt; this function now runs ONLY for a record with no
+   server entry (a local-only record from before the platform
+   migration, or demo data). There is NO local confirm any more: no
+   one-click path may flip an order to «paid» without a server receipt
+   confirmation (the old applyPaid call is deleted with it). The vendor
+   checks the transfer in his own wallet/bank app — the money itself
+   never passed through the platform. */
 function confirmPaymentReceived(refType, refId){
   var pay = awaitingPaymentFor(refId);
   if(!pay){ toast('لا توجد عملية تحويل بانتظار التأكيد لهذا الطلب — قد يكون صاحب النشاط أكّدها بالفعل.', true); return; }
-  /* R15 (R-30): المسار المحلي أيضًا بلا تأكيد بلا إيصال — سجل التحويل
-     المحلي يحمل receiptNumber منذ R14 P1.7. */
-  if(!pay.receiptNumber){ toast('لا يوجد رقم إيصال مرسَل لهذا التحويل بعد — لا يمكن تأكيد استلام دفع لم يصل إيصاله.', true); return; }
-  if(pay.biz!==VENDOR_BIZ){ toast('هذا الطلب يخص نشاطًا آخر («'+(bizOf(pay.biz)?bizOf(pay.biz).name:'')+'») — بدّل حساب صاحب النشاط إلى ذلك النشاط أولًا لتأكيد استلام دفعه.', true); return; }
-  pay.status = 'success';
-  var ctx = {refType:pay.refType, refIds:pay.refIds, biz:pay.biz, amount:pay.amount, label:pay.label, mine:pay.mine, customer:pay.customer};
-  applyPaid(ctx, pay.method, pay);
-  if(pay.mine) notify('customer', 'أكّد «'+(bizOf(pay.biz)?bizOf(pay.biz).name:'')+'» استلام دفعه '+egp(pay.amount)+' ('+pay.txn+') — طلبك «'+pay.label+'» مؤكد الآن وبدأ التجهيز.'+(pay.fee? ' — وتذكير: رسوم التوصيل '+egp(pay.fee)+' تُدفع نقدًا لمسؤول التوصيل عند الاستلام.' : ''));
-  addLog('أكّد صاحب النشاط «'+(bizOf(pay.biz)?bizOf(pay.biz).name:'')+'» استلام تحويل المستخدم '+egp(pay.amount)+' ('+pay.txn+') — الطلب «'+pay.label+'» أصبح مؤكدًا.');
-  saveState(); render(); playSuccess();
-  toast('تم تأكيد استلام الدفع — ' + (pay.refType==='med' ? 'الموعد مؤكد الآن.' : (pay.refType==='booking' ? 'الحجز مؤكد الآن.' : 'الطلب مؤكد الآن وبدأ التجهيز/التوصيل.')));
-  if(pay.onSuccess){ var _f = pay.onSuccess; pay.onSuccess = null; try{ _f(); }catch(e){} }
+  toast('هذا السجل غير مسجَّل على المنصة (سجل محلي قديم) — لا يمكن تأكيد استلام دفعه من هنا. تحقّق من وصول التحويل في تطبيق محفظتك/بنكك مباشرة؛ السجل المحلي وحده لا يؤكد أي دفع حقيقي.', true);
 }
 function markPaymentNotReceived(refType, refId){
   var pay = awaitingPaymentFor(refId);
@@ -5576,121 +5461,111 @@ function markPaymentNotReceived(refType, refId){
   /* R15 (W8.3): صف الإيصال المرفوض يختفي فورًا من «تحويلات بانتظار تأكيدي» — إعادة جلب قسرية. */
   if(typeof w8LoadPendingReceipts === 'function') w8LoadPendingReceipts(true).then(function(){ try{ render(); }catch(e){} });
 }
-function openSubPayment(ctx){
+/* R35 (D-1/D-60, S13-D1/D2) — the subscription payment modal is the REAL
+   server flow now: the vendor transfers to Ahmed's REGISTERED payment
+   details (fetched live from GET /subscriptions/owner-payment-details),
+   then submits the receipt number; the owner confirms it before ANY
+   money is recorded. Four methods only (cash/wallet/instapay/
+   bank_transfer) — no Visa/Mastercard, no demo simulation buttons, no
+   local paid flip. A vendor with no server vendor row cannot submit —
+   he coordinates with the owner instead. */
+var SUB_PAY_METHODS = [
+  {id:'cash', name:'نقدي', desc:'ادفع نقدًا للمالك مباشرة — يُنسَّق مع الإدارة'},
+  {id:'wallet', name:'محفظة إلكترونية', desc:'حوّل من محفظتك إلى محفظة المالك المسجلة'},
+  {id:'instapay', name:'إنستاباي', desc:'حوّل عبر إنستاباي إلى حساب المالك'},
+  {id:'bank_transfer', name:'تحويل بنكي', desc:'حوّل إلى الحساب البنكي للمالك'}
+];
+function subPayMethodLabel(id){ for(var i=0;i<SUB_PAY_METHODS.length;i++) if(SUB_PAY_METHODS[i].id===id) return SUB_PAY_METHODS[i].name; return id||'—'; }
+/* undefined = still loading; null = load failed; object = the details. */
+var SUB_PAY_DETAILS = undefined;
+function subPayDetailsHTML(method){
+  var d = SUB_PAY_DETAILS;
+  if(d === undefined) return '<div class="notice">'+icon('info')+'<span>جارٍ تحميل بيانات دفع المالك…</span></div>';
+  if(!d) return '<div class="notice notice-gold">'+icon('info')+'<span>تعذّر تحميل بيانات دفع المالك — نسّق الدفع مع الإدارة مباشرة.</span></div>';
+  if(!d.configured) return '<div class="notice notice-gold">'+icon('info')+'<span>مالك المنصة لم يسجّل بيانات دفعه بعد — نسّق الدفع مع الإدارة مباشرة قبل إرسال الإيصال.</span></div>';
+  if(method==='cash') return '<div class="notice">'+icon('info')+'<span>الدفع النقدي يكون للمالك مباشرة — سلّمه المبلغ وسيُسجّل هو الدفعة، أو أرسل الإيصال هنا بلا رقم عملية.</span></div>';
+  if(method==='wallet'){
+    var w = d.wallets || {};
+    var rows = [];
+    if(w.vodafone) rows.push('<div class="kv"><span>فودافون كاش</span><b dir="ltr">'+esc(w.vodafone)+'</b></div>');
+    if(w.etisalat) rows.push('<div class="kv"><span>اتصالات كاش</span><b dir="ltr">'+esc(w.etisalat)+'</b></div>');
+    if(w.orange) rows.push('<div class="kv"><span>أورانج كاش</span><b dir="ltr">'+esc(w.orange)+'</b></div>');
+    if(!rows.length) return '<div class="notice notice-gold">'+icon('info')+'<span>المالك لم يسجّل رقم محفظة — اختر طريقة أخرى أو نسّق مع الإدارة.</span></div>';
+    return '<div class="notice">'+icon('info')+'<span>حوّل من محفظتك إلى <b>أحد</b> الأرقام التالية، ثم أدخل رقم العملية:</span></div>' + rows.join('');
+  }
+  if(method==='instapay'){
+    if(!d.instapay) return '<div class="notice notice-gold">'+icon('info')+'<span>المالك لم يسجّل حساب إنستاباي — اختر طريقة أخرى أو نسّق مع الإدارة.</span></div>';
+    return '<div class="kv"><span>إنستاباي</span><b dir="ltr">'+esc(d.instapay)+'</b></div>';
+  }
+  if(!d.bankAccount) return '<div class="notice notice-gold">'+icon('info')+'<span>المالك لم يسجّل حسابًا بنكيًا — اختر طريقة أخرى أو نسّق مع الإدارة.</span></div>';
+  return '<div class="kv"><span>الحساب البنكي</span><b dir="ltr">'+esc(d.bankAccount)+'</b></div>' + (d.bankName ? '<div class="kv"><span>البنك</span><b>'+esc(d.bankName)+'</b></div>' : '');
+}
+function subPayMethodChanged(){
+  var sel = document.querySelector('input[name="sub-pay-method"]:checked');
+  var method = sel ? sel.value : 'cash';
+  var box = document.getElementById('sub-pay-details');
+  if(box) box.innerHTML = subPayDetailsHTML(method);
+  var rc = document.getElementById('sub-receipt-field');
+  if(rc) rc.style.display = (method === 'cash') ? 'none' : '';
+}
+async function openSubPayment(ctx){
   PAYCTX = ctx;
   window.__afterPay = ctx.onSuccess || null;
-  /* Subscription money goes to the PLATFORM — the old
-     demo-simulation screen stays for this flow only. */
-  var payMethods = PAY_METHODS.filter(function(m){ return !(ctx.prepaid && (m.id==='cod' || m.id==='cash_site')); });
-  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إتمام دفع الاشتراك — اختر طريقة الدفع</h3>'
-    + '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span><b>الدفع لمالك المنصة يكون بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</b> لن تُخصم أي أموال من أي وسيلة داخل التطبيق — حوّل من تطبيقك إلى بيانات الدفع المسجلة، وإثبات الدفع هو الإيصال الإلكتروني الذي يصدره النظام برقم عملية خاص به. لا يُطلب منك أبدًا إدخال رقم عملية أو صورة تحويل كإثبات دفع.</span></div>'
+  SUB_PAY_DETAILS = undefined;
+  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>دفع الاشتراك — اختر طريقة الدفع</h3>'
+    + '<div class="notice" style="margin-bottom:12px">'+icon('info')+'<span><b>الدفع لمالك المنصة بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</b> حوّل من تطبيقك إلى بيانات الدفع المسجلة أدناه، ثم أدخل رقم العملية — ولا يُسجَّل أي مبلغ قبل أن يؤكد المالك استلامه.</span></div>'
     + '<div class="kv"><span>المطلوب دفعه</span><b class="price" style="font-size:1.2rem">'+egp(ctx.amount)+'</b></div>'
-    + ((ctx.codFee>0) ? '<div class="kv"><span>أجرة التوصيل — كاش لمسؤول التوصيل عند التسليم (لا تحوّلها أونلاين)</span><b class="price">'+egp(ctx.codFee)+'</b></div><div class="notice notice-gold" style="margin-top:8px">'+icon('info')+'<span>حوّل <b>'+egp(ctx.amount)+'</b> فقط لصاحب النشاط. وعند التسليم ادفع لمسؤول التوصيل أجرة التوصيل <b>'+egp(ctx.codFee)+'</b> كاش.</span></div>' : '')
     + '<div class="kv"><span>مقابل</span><b>'+esc(ctx.label)+'</b></div>'
-    + '<div class="field" style="margin-top:12px"><label>طريقة الدفع'+(ctx.prepaid ? ' — دفع مسبق إلزامي: إلكتروني فقط (بلا دفع عند الاستلام وبلا نقدي في الموقع)' : ' (الطرق المتاحة في السوق المصري)')+'</label><div class="pay-grid">'
-    + payMethods.map(function(m, i){
-        return '<label class="pay-card"><input type="radio" name="pay-method" value="'+m.id+'"'+(i===0?' checked':'')+' /><span>'+esc(m.name)+'<small>'+esc(m.desc)+'</small></span></label>';
+    + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label><div class="pay-grid">'
+    + SUB_PAY_METHODS.map(function(m, i){
+        return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="'+m.id+'"'+(i===0?' checked':'')+' onclick="subPayMethodChanged()" /><span>'+esc(m.name)+'<small>'+esc(m.desc)+'</small></span></label>';
       }).join('')
     + '</div></div>'
-    + '<div class="form-actions" style="margin-top:16px"><button class="btn btn-green" onclick="payAttempt(\'success\')">تأكيد دفع الاشتراك — '+egp(ctx.amount)+'</button></div>'
-    + '<p class="small muted" style="margin:12px 0 4px">أزرار محاكاة للاختبار (تُنشئ عمليات بحالات حقيقية داخل السجل المالي):</p>'
-    + '<div class="form-actions" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="payAttempt(\'pending\')">محاكاة عملية معلّقة</button><button class="btn btn-danger btn-sm" onclick="payAttempt(\'failed\')">محاكاة فشل الدفع</button></div>';
+    + '<div id="sub-pay-details" style="margin-top:10px"></div>'
+    + '<div class="field" id="sub-receipt-field" style="display:none;margin-top:12px"><label>رقم العملية / الإيصال (إلزامي للتحويل)</label><input id="sub-receipt-number" type="text" maxlength="64" placeholder="مثال: TXN-123456" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
+    + '<div class="form-actions" style="margin-top:16px"><button id="sub-receipt-submit" class="btn btn-green" onclick="submitSubReceipt()">إرسال إيصال الدفع — '+egp(ctx.amount)+'</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
+    + '<p class="small muted" style="margin:12px 0 4px">بعد الإرسال يبقى إيصالك «بانتظار تأكيد المالك» — ولن يتغير اشتراكك إلى «مدفوع» إلا بعد تأكيده.</p>';
   openModal(h);
+  subPayMethodChanged();
+  try {
+    SUB_PAY_DETAILS = await apiGet('/subscriptions/owner-payment-details');
+  } catch(e){
+    SUB_PAY_DETAILS = null;
+  }
+  subPayMethodChanged();
+}
+async function submitSubReceipt(){
+  var ctx = PAYCTX; if(!ctx) return;
+  var sel = document.querySelector('input[name="sub-pay-method"]:checked');
+  var method = sel ? sel.value : 'cash';
+  var receiptEl = document.getElementById('sub-receipt-number');
+  var receipt = receiptEl ? receiptEl.value.trim() : '';
+  if(method !== 'cash' && !receipt){ toast('أدخل رقم العملية / الإيصال للتحويل.', true); return; }
+  var b = bizOf(ctx.biz);
+  if(!b || !b.uuid){ toast('تعذّر تحديد نشاطك على المنصة — نسّق الدفع مع الإدارة مباشرة.', true); return; }
+  var btn = document.getElementById('sub-receipt-submit');
+  if(btn) btn.disabled = true;
+  try {
+    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: ctx.amount, receiptNumber: receipt || undefined});
+    closeModal();
+    addLog('أرسل «'+b.name+'» إيصال دفع اشتراك ('+egp(ctx.amount)+' عبر '+subPayMethodLabel(method)+') — بانتظار تأكيد المالك.');
+    toast('تم إرسال الإيصال — بانتظار تأكيد مالك المنصة، وسيُفعَّل اشتراكك فور تأكيده.');
+    if(typeof render === 'function') render();
+  } catch(e){
+    if(btn) btn.disabled = false;
+    /* 409 = an identical receipt is already pending (or the month is
+       already paid): the money is on file either way — do not leave
+       the vendor staring at an error for a receipt already submitted. */
+    if(e && e.status === 409){
+      closeModal();
+      toast('يوجد إيصال دفع بانتظار تأكيد المالك بالفعل — سيُفعَّل اشتراكك فور تأكيده.');
+      if(typeof render === 'function') render();
+      return;
+    }
+    toast('تعذّر إرسال الإيصال: ' + (e && e.message ? e.message : 'خطأ غير معروف'), true);
+  }
 }
 function runAfterPay(){ var f = window.__afterPay; window.__afterPay = null; if(f) f(); }
-/* تطبيق الدفع الناجح: يعلّم الطلب/الحجز «مدفوع» و«مؤكد»، يخصم المخزون، ينشئ مهمة مسؤول التوصيل، ويضيف نقاط الولاء (إن كانت مفعّلة). */
-function applyPaid(ctx, method, pay){
-  /* COD / cash-at-site never counts as paid (defence in depth for C13) */
-  if(method==='cod' || method==='cash_site'){
-    var markCod = function(list){ (list||[]).forEach(function(ent){ if(ent){ ent.payMethod = method; ent.paid = false; } }); };
-    if(ctx.refType==='order') markCod(ctx.refIds.map(function(id){ return S.orders.filter(function(o){return o.id===id;})[0]; }));
-    addLog('سُجّل «'+ctx.label+'» للدفع عند الاستلام ('+methodLabel(method)+') — لم يُحتسب مدفوعًا بعد.');
-    return;
-  }
-  function mark(list){ (list||[]).forEach(function(ent){ if(ent){ ent.paid = true; ent.payMethod = method; if(ent.status==='pending_payment' || ent.status==='awaiting_payment_confirmation') ent.status = 'confirmed'; } }); }
-  if(ctx.refType==='order'){
-    var ords = ctx.refIds.map(function(id){ return S.orders.filter(function(o){return o.id===id;})[0]; });
-    mark(ords);
-    ords.forEach(function(o){ if(o){ deductStock(o); createTaskForOrder(o); } });
-  }
-  else if(ctx.refType==='rx' && S.rxOrders){
-    mark(ctx.refIds.map(function(id){ return S.rxOrders.filter(function(r){return r.id===id;})[0]; }));
-    ctx.refIds.forEach(function(id){ var r = S.rxOrders.filter(function(x){return x.id===id;})[0]; if(r){ r.status = 'received'; createTaskForRx(r); } });
-  }
-  else if(ctx.refType==='booking') mark(ctx.refIds.map(function(id){ return S.bookings.filter(function(b){return b.id===id;})[0]; }));
-  else if(ctx.refType==='table') mark(ctx.refIds.map(function(id){ return S.tableBookings.filter(function(t){return t.id===id;})[0]; }));
-  else if(ctx.refType==='med' && S.medAppts) mark(ctx.refIds.map(function(id){ return S.medAppts.filter(function(a){return a.id===id;})[0]; }));
-  else if(ctx.refType==='svc' && S.svcBookings) mark(ctx.refIds.map(function(id){ return S.svcBookings.filter(function(s){return s.id===id;})[0]; }));
-  else if(ctx.refType==='sub'){
-    var b = bizOf(ctx.biz); var sub = S.subs[ctx.biz];
-    if(sub){ sub.status='paid'; sub.graceExtra=0; }
-    if(b) b.active = true;
-    addLog('سدّد «'+(b?b.name:'')+'» اشتراكه ('+egp(ctx.amount)+') عبر '+methodLabel(method)+' — العملية '+pay.txn+' — أُعيد تفعيل الحساب.');
-    return;
-  }
-  addLog('أكّد صاحب النشاط «'+(bizOf(ctx.biz)?bizOf(ctx.biz).name:'')+'» استلام تحويل المستخدم '+egp(ctx.amount)+' ('+pay.txn+') — '+ctx.label+' — مؤكد الآن، وبدأ التجهيز/التوصيل.');
-  if(ctx.biz) notify('vendor', 'أكّدتَ استلام دفع «'+ctx.label+'» بمبلغ '+egp(ctx.amount)+' عبر '+methodLabel(method)+' — العملية '+pay.txn+' — الطلب مؤكد الآن وبدأ التجهيز.', ctx.biz);
-  /* Phase 5: loyalty points on any paid completion by the customer (10 points per 100 EGP) */
-  if(ctx.mine && S.wallet){
-    var pts = Math.floor(ctx.amount/100)*(loyaltySettings().earnPer100||10);
-    if(pts>0){
-      S.wallet.points += pts;
-      S.wallet.txns.unshift({type:'نقاط مكتسبة', kind:'points', amount:pts, biz:ctx.biz||'', note:'نقاط ولاء عن عملية مدفوعة ('+pay.txn+') — '+(loyaltySettings().earnPer100||10)+' نقاط لكل 100 ج.م', time: nowStr()});
-    }
-  }
-}
-function payAttempt(outcome){
-  var ctx = PAYCTX; if(!ctx) return;
-  var sel = document.querySelector('input[name="pay-method"]:checked');
-  var method = sel ? sel.value : 'vodafone';
-  /* QA-fix C13: hard guard — COD / cash-at-site can never settle a prepaid flow */
-  if(ctx.prepaid && (method==='cod' || method==='cash_site')){ toast('هذا التدفق يتطلب دفعًا مسبقًا إلكترونيًا — «الدفع عند الاستلام» و«نقدي في الموقع» غير متاحين هنا.', true); return; }
-  /* COD for product orders: recorded as collection-on-delivery, NOT as paid */
-  if((method==='cod' || method==='cash_site') && ctx.refType==='order' && outcome==='success'){ recordCodOrder(ctx, method); return; }
-  S.seq.txn++;
-  var pay = {id:'pay'+Date.now(), txn:'TXN-'+S.seq.txn, refType:ctx.refType, refId:ctx.refIds[0], refIds:ctx.refIds.slice(), label:ctx.label, biz:ctx.biz, amount:ctx.amount, method:method, status:outcome, time: nowStr(), ts: new Date().toISOString(), customer:ctx.customer||'مستخدم', mine:!!ctx.mine};
-  S.payments.unshift(pay);
-  if(outcome==='success'){ applyPaid(ctx, method, pay); if(ctx.mine) notify('customer', 'تم دفع «'+ctx.label+'» بمبلغ '+egp(ctx.amount)+' بنجاح — رقم العملية '+pay.txn+'. الإيصال متاح في «مدفوعاتي».'); saveState(); render(); playSuccess(); showPayReceipt(pay); }
-  else if(outcome==='pending'){ addLog('عملية دفع معلّقة '+pay.txn+' — '+ctx.label+' — '+egp(ctx.amount)+' عبر '+methodLabel(method)+'.'); saveState(); render(); showPayPending(pay); }
-  else { addLog('عملية دفع فاشلة '+pay.txn+' — '+ctx.label+' — '+egp(ctx.amount)+' عبر '+methodLabel(method)+'.'); saveState(); render(); showPayFailed(pay); }
-}
-function receiptHTML(pay){
-  var b = pay.biz ? bizOf(pay.biz) : null;
-  return '<div class="receipt"><h4>إيصال إلكتروني — '+esc(pay.txn)+'</h4>'
-    + '<div class="kv"><span>رقم العملية</span><b>'+esc(pay.txn)+'</b></div>'
-    + '<div class="kv"><span>الطلب / الحجز المرتبط</span><b>'+esc(pay.label)+'</b></div>'
-    + (b ? '<div class="kv"><span>النشاط</span><b>'+esc(b.name)+'</b></div>' : '')
-    + '<div class="kv"><span>طريقة الدفع</span><b>'+esc(methodLabel(pay.method))+'</b></div>'
-    + '<div class="kv"><span>المبلغ</span><b class="price">'+egp(pay.amount)+'</b></div>'
-    + '<div class="kv"><span>التاريخ والوقت</span><b>'+esc(pay.time)+'</b></div>'
-    + '<div class="kv"><span>حالة العملية</span><b>'+payStatusPill(pay.status)+'</b></div>'
-    + '<p class="small muted" style="margin:8px 0 0">يظهر هذا الإيصال للمستخدم في «مدفوعاتي»، وللنشاط في «مدفوعات نشاطي»، وللإدارة في «سجل العمليات المالية» — بنفس رقم العملية.</p>'+nextStepLine(pay.refType)+'</div>';
-}
-function showPayReceipt(pay){
-  openModal('<button class="x" onclick="closeModal();runAfterPay()" aria-label="إغلاق">✕</button><h3>تم الدفع بنجاح</h3>' + receiptHTML(pay)
-    + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();runAfterPay()">إغلاق</button>'
-    + (pay.mine ? '<button class="btn btn-ghost" onclick="closeModal();window.__afterPay=null;mineTab=\'payments\';goMine()">عرض في مدفوعاتي</button>' : '')
-    + '</div>');
-}
-function showPayPending(pay){
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>العملية معلّقة</h3>'
-    + '<div class="notice notice-gold">'+icon('clock')+'<span>عملية الدفع <b>'+esc(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' أصبحت <b>معلّقة</b> بانتظار تأكيد المزوّد — لم يُحتسب الدفع بعد، ويمكنك إتمامه الآن بمحاكاة تأكيد المزوّد أو لاحقًا من «مدفوعاتي».</span></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="completePending(\''+pay.id+'\',true)">محاكاة تأكيد المزوّد — إتمام الدفع</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق — أكمل لاحقًا</button></div>');
-}
-function showPayFailed(pay){
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>فشلت عملية الدفع (محاكاة)</h3>'
-    + '<div class="notice notice-red">'+icon('x')+'<span>فشلت العملية <b>'+esc(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' — سُجّلت في السجل المالي بحالة «فاشلة» ولم يُحتسب أي دفع. يمكنك إعادة المحاولة فورًا بطريقة أخرى.</span></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="openPayment(PAYCTX)">إعادة محاولة الدفع</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق — ادفع لاحقًا من طلباتي</button></div>');
-}
-function completePending(payId, fromModal){
-  var pay = null; S.payments.forEach(function(p){ if(p.id===payId) pay=p; });
-  if(!pay || pay.status!=='pending') return;
-  pay.status = 'success';
-  applyPaid({refType:pay.refType, refIds:pay.refIds, biz:pay.biz, amount:pay.amount, label:pay.label, mine:pay.mine}, pay.method, pay);
-  saveState(); render();
-  if(fromModal) showPayReceipt(pay);
-  else toast('اكتملت العملية '+pay.txn+' — أصبحت «ناجحة» وسُجّل الدفع.');
-}
 function retryPayment(payId){
   var pay = null; S.payments.forEach(function(p){ if(p.id===payId) pay=p; });
   if(!pay) return;
@@ -5746,7 +5621,6 @@ function receiptRow(p, actions){
     + '<span class="muted small">المبلغ: </span><b class="price">'+egp(p.amount)+'</b>' + (p.status==='awaiting_confirmation' ? '<br /><span class="small">بانتظار تأكيد صاحب النشاط لاستلام هذا التحويل — يُؤكد الطلب فور تأكيده من لوحته.</span>' : '') + (p.receiptNumber ? '<br /><span class="small">رقم الإيصال: <b dir="ltr">'+esc(p.receiptNumber)+'</b></span>' : '') + '</div>';
   if(actions){
     var btns = '';
-    if(p.status==='pending') btns += '<button class="btn btn-green btn-sm" onclick="completePending(\''+p.id+'\',false)">إتمام الدفع (محاكاة تأكيد المزوّد)</button>';
     /* R14: زر إدخال رقم الإيصال لصفوف الحجوزات بانتظار الدفع — فقط إن حُلّ الصف إلى مرآة خادمية بانتظار الدفع (لا زر ميت أبدًا) */
     if(p.status==='awaiting_confirmation' && (p.refType==='booking'||p.refType==='table'||p.refType==='med')){
       var _mir = null;
@@ -5830,7 +5704,10 @@ function renderWalletTab(){
   }
   h += '<div class="grid wallet-grid">'
     + '<div class="card wallet-card"><span class="muted small">رصيدك الكلي المسترد</span><span class="amt price">'+egp(w.totalBalance||0)+'</span><span class="small muted">مجموع المستردات المعتمدة التي لم تُصرف بعد</span></div>'
-    + '<div class="card wallet-card"><span class="muted small">رصيد ترويجي</span><span class="amt" style="color:var(--warn)">'+egp(S.wallet?S.wallet.promo:0)+'</span><span class="small muted">من العروض — لا يُستبدل نقدًا ولا يتحول للرصيد الحقيقي</span></div>'
+    /* R35 (S8-D-5 / refunds D8) — the «رصيد ترويجي» card is REMOVED:
+       the wallet shows ONLY real refund money (Ahmed 2026-11-29).
+       The local seed's 60 EGP promo balance is gone too; no fake
+       balance is displayed anywhere on this screen anymore. */
     + (loyaltyVisibleForCustomer() ? '<div class="card wallet-card"><span class="muted small">نقاط الولاء</span><span class="amt" style="color:var(--info)">'+fmt(S.wallet?S.wallet.points:0)+' نقطة</span><span class="small muted">القاعدة: 100 نقطة = '+loyaltySettings().redeemRate+' ج.م خصمًا عند الاستبدال</span></div>' : '')
     + '</div>';
   /* التفصيل لكل نشاط (ملاحظة 5): من أي نشاط، وبكام — رصيد النشاط (أ) لا يُصرف عند (ب). */
@@ -5875,6 +5752,7 @@ function w8RefundRowHTML(r, who){
     + (r.reason ? '<br /><span class="small muted">سبب المستخدم: '+esc(r.reason)+'</span>' : '')
     + (r.status==='rejected' ? '<br /><span class="small">سبب الرفض من الإدارة: <b>'+esc(r.rejectReason||'—')+'</b></span>' : '')
     + (r.proofImageUrl ? '<br /><span class="small">إثبات الدفع النقدي: <a href="'+esc(r.proofImageUrl)+'" target="_blank" rel="noopener">عرض الصورة</a>'+(r.proofNote ? ' — '+esc(r.proofNote) : '')+'</span>' : '')
+    + (r.cashHold ? '<br /><span class="small"><b>المبلغ محجوز للدفع النقدي</b> — لا يمكن صرفه في طلب آخر حتى تُرفق الإثبات أو تلغي الحجز.</span>' : '')
     + '</div>';
   var acts = '';
   if(who==='owner'){
@@ -5882,7 +5760,17 @@ function w8RefundRowHTML(r, who){
     else if(r.status==='cash_pending_admin') acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveCashRefund(\''+r.id+'\')">اعتماد الإثبات النقدي</button></div>';
   }
   if(who==='vendor'){
-    if(r.status==='approved' && Number(r.amount)>0) acts = '<div class="row-actions"><button class="btn btn-gold btn-sm" onclick="openCashProofModal(\''+r.id+'\')">أرفقت إثبات الدفع النقدي</button></div>';
+    /* R35 (D-04 / item 6) — cash first needs a HOLD: while the credit
+       is unheld the customer can spend it on a new order, and a later
+       cash handover would be paid twice. Hold BEFORE handing the cash
+       over, then hand it over, then attach the photo proof. */
+    if(r.status==='approved' && Number(r.amount)>0){
+      acts = '<div class="row-actions">'
+        + (r.cashHold
+          ? '<button class="btn btn-ghost btn-sm" onclick="w8ReleaseRefundCashHold(\''+r.id+'\')">إلغاء حجز المبلغ</button>'
+          : '<button class="btn btn-gold btn-sm" onclick="w8HoldRefundCash(\''+r.id+'\')">احجز المبلغ للدفع النقدي</button>')
+        + '<button class="btn btn-gold btn-sm" onclick="openCashProofModal(\''+r.id+'\')">أرفقت إثبات الدفع النقدي</button></div>';
+    }
     else if(r.status==='cash_pending_admin') acts = '<div class="row-actions"><span class="small muted">الإثبات مرفق — بانتظار موافقة الإدارة.</span></div>';
   }
   return h + acts + '</div>';
@@ -6069,15 +5957,24 @@ function settledBiz(biz){
 function vendorDue(biz){ return payGrossBiz(biz) - refundsBiz(biz) - settledBiz(biz); }
 var STL = {biz:null};
 function adminFinance(){
+  /* R35 (sections 23 / D-53) — the commission bucket reads the REAL
+     accrued figure from the revenue report (W4.reportsRevenue.totals.
+     commissions = Σ per-vendor accrued, same definition as the
+     subscribers/dues commission-owed figures). Trigger the reports
+     sync when it has not run yet; «…» until it lands — never a
+     hardcoded 0. */
+  if(typeof W4 !== 'undefined' && W4 && !W4.reportsLoaded && !W4._reportsSyncing){ W4._reportsSyncing = true; try{ w4SyncReports().then(function(){ W4._reportsSyncing = false; try{ render(); }catch(e){} }); }catch(e){ W4._reportsSyncing = false; } }
+  var _rev = (typeof W4 !== 'undefined' && W4 && W4.reportsRevenue) ? W4.reportsRevenue : null;
+  var commAccrued = (_rev && _rev.totals && _rev.totals.commissions !== undefined && _rev.totals.commissions !== null) ? Number(_rev.totals.commissions) : null;
   var custGross = S.payments.filter(function(p){ return p.refType!=='sub' && (p.status==='success' || p.status==='refunded'); }).reduce(function(a,p){ return a+p.amount; },0);
   var custRefunded = (W4.refundsSrv||[]).filter(function(r){ return r.status==='approved' || r.status==='cash_pending_admin'; }).reduce(function(a,r){ return a+Number(r.remainingBalance!=null?r.remainingBalance:r.amount||0); },0);
   var totalDue = S.businesses.reduce(function(a,b){ return a + Math.max(0, vendorDue(b.id)); },0);
   var subIncome = S.payments.filter(function(p){ return p.refType==='sub' && p.status==='success'; }).reduce(function(a,p){ return a+p.amount; },0);
-  var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span><b>فصل محاسبي كامل:</b> أموال المستخدمين منفصلة عن مستحقات أصحاب الأنشطة، وعمولات المنصة <b>0 ج.م</b> — الاشتراك فقط عند الإطلاق، ولا تُحسب أي عمولة فعلية. كل الأرقام أدناه محسوبة فعليًا من سجل العمليات.</span></div>'
+  var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span><b>فصل محاسبي كامل:</b> أموال المستخدمين منفصلة عن مستحقات أصحاب الأنشطة، وعمولات المنصة <b>محسوبة فعليًا</b> من الطلبات الأونلاين بنسبة كل نشاط (10% افتراضيًا) — تُدفع للمالك وتُسجَّل من لوحة المشتركين. كل الأرقام أدناه محسوبة فعليًا من سجل العمليات.</span></div>'
     + '<div class="grid bucket-grid">'
     + '<div class="card bucket"><h4>أموال المستخدمين (محتجزة بالمنصة)</h4><span class="amt">'+egp(custGross - custRefunded)+'</span><div class="small muted">إجمالي ما دفعه المستخدمين: '+egp(custGross)+'<br />منها مُسترد للمستخدمين: '+egp(custRefunded)+'</div></div>'
     + '<div class="card bucket"><h4>مستحقات أصحاب الأنشطة (صافي غير مُسوّى)</h4><span class="amt">'+egp(totalDue)+'</span><div class="small muted">مبيعات أصحاب الأنشطة − الاستردادات المعتمدة − التسويات المدفوعة</div></div>'
-    + '<div class="card bucket"><h4>عمولات المنصة</h4><span class="amt">'+egp(0)+'</span><div class="small muted"><span class="pill pill-off">ستُفعَّل لاحقًا — الاشتراك فقط عند الإطلاق</span><br />لا تُحسب أي عمولة فعلية في هذه المرحلة.</div></div>'
+    + '<div class="card bucket"><h4>عمولات المنصة</h4><span class="amt">'+(commAccrued===null?'…':egp(commAccrued))+'</span><div class="small muted">'+(commAccrued===null?'جارٍ تحميل تقرير الإيرادات…':'متراكمة من الطلبات الأونلاين بنسبة كل نشاط — المدفوع منها يُسجَّل من لوحة المشتركين.')+'</div></div>'
     + '<div class="card bucket"><h4>إيرادات اشتراكات المنصة</h4><span class="amt">'+egp(subIncome)+'</span><div class="small muted">اشتراكات شهرية مدفوعة فعليًا من أصحاب الأنشطة (عمليات «اشتراك» ناجحة)</div></div>'
     + '</div>';
   h += '<div class="sec-head"><h2>سجل العمليات المالية</h2><span class="line"></span><p>'+S.payments.length+' عملية</p></div>';
@@ -6517,12 +6414,23 @@ function vendorPaymentsTab(b){
       + notifs.map(function(n){ return '<div class="notif-item">'+icon('bell')+'<span>'+esc(n.text)+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
       + '</div>';
   }
+  /* R35 (sections 23 / D-53) — the REAL accrued commission, from the
+     vendor's own subscription view (stored in S.subs at login; lazily
+     re-fetched here when missing). Never a hardcoded 0 again. */
+  var _vsub = S.subs[b.id] || {};
+  var commOwed = (_vsub.commissionOwed !== undefined && _vsub.commissionOwed !== null) ? Number(_vsub.commissionOwed) : null;
+  var commAcc = (_vsub.commissionAccrued !== undefined && _vsub.commissionAccrued !== null) ? Number(_vsub.commissionAccrued) : null;
+  var commPaid = (_vsub.commissionPaid !== undefined && _vsub.commissionPaid !== null) ? Number(_vsub.commissionPaid) : null;
+  if(commOwed === null && typeof w8LoadVendorSubComm === 'function') w8LoadVendorSubComm(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
+  var commLine = (commOwed === null)
+    ? 'عمولة المنصة: <b>…</b> (جارٍ تحميلها من المنصة…)'
+    : ('عمولة المنصة المستحقة عليك: <b>'+egp(commOwed)+'</b> (متراكمة '+egp(commAcc)+' بنسبة '+bizCommRate(b)+'% على الشراء الأونلاين — دفعت منها '+egp(commPaid)+') — تُنسَّق مع مالك المنصة.');
   h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 8px">مدفوعاتك المباشرة من المستخدمين</h3>'
     + '<div class="kv"><span>إجمالي المبيعات المدفوعة (طلبات وحجوزات)</span><b>'+egp(payGrossBiz(b.id))+'</b></div>'
     + '<div class="kv"><span>المبالغ المستردة المعتمدة — المتبقي منها (يُخصم منك)</span><b>− '+egp(refundsBiz(b.id))+'</b></div>'
     + '<div class="kv"><span>تسويات مدفوعة لك سابقًا</span><b>− '+egp(settledBiz(b.id))+'</b></div>'
     + '<div class="kv" style="font-size:1.08rem"><span>صافي المستحق الحالي</span><b class="price">'+egp(vendorDue(b.id))+'</b></div>'
-    + '<p class="small muted" style="margin:8px 0 0">أموال المستخدمين تصل إليك <b>مباشرة</b> ببيانات دفعك المسجلة — لا تمر بالمنصة ولا تحتفظ بها؛ الأرقام أعلاه محاسبية للمبيعات والمستردات فقط، وليست مبالغ محتجزة لدى المنصة. عمولة المنصة: <b>0 ج.م</b> — ستُفعَّل لاحقًا؛ نموذج الإطلاق اشتراك شهري فقط.</p></section>';
+    + '<p class="small muted" style="margin:8px 0 0">أموال المستخدمين تصل إليك <b>مباشرة</b> ببيانات دفعك المسجلة — لا تمر بالمنصة ولا تحتفظ بها؛ الأرقام أعلاه محاسبية للمبيعات والمستردات فقط، وليست مبالغ محتجزة لدى المنصة. '+commLine+'</p></section>';
   h += '<div class="sec-head" style="margin-top:6px"><h2>مدفوعات نشاطي</h2><span class="line"></span><p>'+pays.length+' عملية</p></div>';
   if(!pays.length && _srvPays) h += '<div class="empty">لا توجد عمليات دفع مرتبطة بنشاطك بعد.</div>';
   else if(!pays.length) h += '<div class="empty">جارٍ تحميل مدفوعات نشاطك من المنصة…</div>';
@@ -6613,9 +6521,27 @@ function openCashProofModal(refundId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إثبات الدفع النقدي — '+esc(r.requestNumber||'')+'</h3>'
     + '<p style="margin-top:0">المبلغ: <b class="price">'+egp(r.amount||0)+'</b> — المستخدم: '+esc(r.customerName||'')+'</p>'
     + '<div class="notice notice-gold">'+icon('info')+'<span>سلّم المبلغ نقدًا للمستخدم أولًا، ثم ارفع صورة تثبت ذلك (المستخدم وهو يستلم الفلوس، أو إيصال الدفع). <b>لا يكتمل الاسترداد ولا يُصفَّر الرصيد إلا بعد موافقة الإدارة على هذا الإثبات.</b></span></div>'
+    + (r.cashHold ? '<div class="notice">'+icon('check')+'<span>المبلغ <b>محجوز</b> للدفع النقدي — لن يُصرف في طلب آخر أثناء تسليمه.</span></div>' : '<div class="notice notice-red">'+icon('x')+'<span><b>المبلغ غير محجوز بعد</b> — قد يصرفه المستخدم في طلب آخر قبل أن تسلّمه. أغلق هذه النافذة واضغط «احجز المبلغ للدفع النقدي» من صف الاسترداد أولًا، ثم سلّم النقد وارفَع الإثبات.</span></div>')
     + imgUploadHTML('rf-proof', '')
     + '<div class="field" style="margin-top:10px"><label for="rf-proof-note">ملاحظة (اختياري)</label><input id="rf-proof-note" placeholder="مثال: سُلّم المبلغ نقدًا عند الاستلام" /></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitCashProof(\''+refundId+'\')">أرسل الإثبات إلى الإدارة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+/* R35 (D-04 / item 6) — vendor holds an approved refund for a cash
+   payout (blocks wallet spending until the photo proof is approved),
+   or releases the hold. */
+function w8HoldRefundCash(refundId){
+  apiPost('/refunds/'+refundId+'/cash-hold', {}).then(function(){
+    toast('تم حجز المبلغ للدفع النقدي — لن يُصرف في طلب آخر. سلّم النقد الآن ثم أرفق صورة الإثبات.');
+    W4.vendorRefundsAt = 0;
+    w8LoadVendorRefunds(VENDOR_BIZ, true).then(function(){ try{ render(); }catch(e){} });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حجز المبلغ — حاول مجددًا.', true); });
+}
+function w8ReleaseRefundCashHold(refundId){
+  apiPost('/refunds/'+refundId+'/cash-hold/release', {}).then(function(){
+    toast('تم إلغاء حجز المبلغ — عاد رصيد الاسترداد قابلًا للصرف في الطلبات.');
+    W4.vendorRefundsAt = 0;
+    w8LoadVendorRefunds(VENDOR_BIZ, true).then(function(){ try{ render(); }catch(e){} });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الحجز — حاول مجددًا.', true); });
 }
 function submitCashProof(refundId){
   var img = imgVal('rf-proof', '');
@@ -7529,17 +7455,6 @@ function medConflict(doctorId, date, from, to){
   return null;
 }
 function svcTypeLabel(t){ return {lab:'معمل / أشعة', edu:'تعليم', maint:'صيانة سيارات', event:'مناسبات', homesvc:'خدمة منزلية'}[t] || 'خدمة'; }
-function createSvcBooking(type, biz, title, date, time, price, note){
-  S.seq.sv++;
-  var sv = {id:'sv'+Date.now(), no:'SV-'+S.seq.sv, type:type, biz:biz, title:title, date:date, time:time, price:price, note:note||'', status:'pending_payment', paid:false, payMethod:null, mine:true, created: nowStr(), ts: new Date().toISOString(), refund:0};
-  pushHistory(sv, sv.status, 'أُنشئ الحجز — بانتظار الدفع المسبق');
-  S.svcBookings.unshift(sv);
-  addLog('حجز خدمة جديد '+sv.no+' — '+title+' — '+egp(price)+' — بانتظار الدفع.');
-  notify('vendor', 'حجز خدمة جديد من «'+((S.account&&S.account.name)||'مستخدم')+'» '+sv.no+': '+title+' — '+date+' '+fmtHour(time)+'.', biz);
-  saveState(); render();
-  openPayment({refType:'svc', refIds:[sv.id], amount:price, prepaid:true, label:title+' — '+sv.no, biz:biz, mine:true, customer:((S.account&&S.account.name)||'أنت'), onSuccess:function(){ showSvcReceipt(sv); }});
-  return sv;
-}
 /* R8/B4: حجز خدمة عبر الخادم — POST /bookings/service بمنتج حقيقي لبائع حقيقي،
    والسعر من منتج الخادم، والدفع المسبق بنفس تدفق receipt بعد الإنشاء */
 function w8OpenServiceBooking(opts){
@@ -7552,7 +7467,7 @@ function w8OpenServiceBooking(opts){
       + '<div class="kv"><span>الجهة</span><b>'+esc(b.name)+'</b></div>'
       + '<div class="kv"><span>الموعد</span><b>'+esc(opts.date)+' — '+fmtHour(opts.timeHour)+'</b></div>'
       + '<div class="kv"><span>السعر (من المنصة)</span><b class="price" style="font-size:1.15rem">'+egp(opts.price)+'</b></div>'
-      + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا</b>: الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع: نقدي، محفظة، إنستا باي، حساب بنكي — ويُؤكَّد الحجز فور تأكيد صاحب النشاط استلام الدفع.</span></div>'
+      + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا</b>: الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستا باي، حساب بنكي — الدفع المسبق إلكتروني فقط (لا نقدي هنا) — ويُؤكَّد الحجز فور تأكيد صاحب النشاط استلام الدفع.</span></div>'
       + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label>'+w3MethodOptionsHTML(methods, 'w8svc-method', true)+'</div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="w8ConfirmServiceBooking()">تأكيد الحجز — '+egp(opts.price)+'</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>';
     openModal(h);
@@ -7575,7 +7490,7 @@ function w8ConfirmServiceBooking(){
     else {
       var code = (bk && (bk.bookingNumber||bk.code)) || '';
       var amt = (bk && bk.totalPrice!=null) ? Number(bk.totalPrice) : (o.price||0);
-      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تأكيد الحجز بنجاح</h3>'
+      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم إنشاء الحجز — بانتظار الدفع</h3>'
         + '<div class="receipt"><h4>إيصال حجز خدمة'+(code ? ' — '+esc(code) : '')+'</h4>'
         + '<div class="kv"><span>الخدمة</span><b>'+esc(o.title||'')+'</b></div>'
         + '<div class="kv"><span>الموعد</span><b>'+esc(o.date||'')+' — '+fmtHour(o.timeHour)+'</b></div>'
@@ -8181,7 +8096,7 @@ function openEduBooking(pid){
     + '<p class="muted small" style="margin-top:0">'+esc(b?b.name:'')+' — السعر <b class="price">'+egp(p.price)+'</b></p>'
     + '<div class="form-grid"><div class="field"><label for="edu-date">اليوم</label><input id="edu-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(1)+'" /></div>'
     + '<div class="field"><label for="edu-time">الوقت</label><select id="edu-time">'+times+'</select></div></div>'
-    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا</b> — الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع: نقدي، محفظة، إنستا باي، حساب بنكي، ويُؤكَّد الحجز فور تأكيد صاحب النشاط استلام الدفع.</span></div>'
+    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا</b> — الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستا باي، حساب بنكي — الدفع المسبق إلكتروني فقط (لا نقدي هنا)، ويُؤكَّد الحجز فور تأكيد صاحب النشاط استلام الدفع.</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="confirmEduBooking(\''+p.id+'\')">متابعة لتأكيد الحجز والدفع</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function confirmEduBooking(pid){
@@ -8672,17 +8587,6 @@ function paintRevStars(){
   var z = document.getElementById('rev-stars'); if(!z) return;
   var btns = z.querySelectorAll('button');
   btns.forEach(function(btn, i){ btn.className = (i < REVSTARS) ? 'on' : ''; });
-}
-function bookEvent(bizId){
-  if(guardCustomerAction('حجز مناسبة')) return;
-  var pol = EVENT_POLICIES[bizId]; var b = bizOf(bizId);
-  if(!b){ toast('تعذّر العثور على هذا النشاط — حدّث الصفحة وحاول مجددًا.', true); return; }
-  var dateEl = el('evt-date-'+bizId), timeEl = el('evt-time-'+bizId);
-  if(!dateEl || !timeEl){ toast('نموذج حجز المناسبة غير مفتوح حاليًا — افتح صفحة النشاط أولًا.', true); return; }
-  var date = dateEl.value;
-  var time = parseInt(timeEl.value,10);
-  if(!pol || !date){ toast('اختر تاريخ المناسبة أولًا.', true); return; }
-  createSvcBooking('event', bizId, 'حجز مناسبة — '+b.name+' (عربون من إجمالي '+egp(pol.price)+')', date, time, pol.deposit, 'سياسة العربون: '+pol.terms);
 }
 function submitReview(bizId){
   var b = bizOf(bizId); if(!b) return;
@@ -10649,13 +10553,6 @@ function asstAnswer(q){
 }
 /* ================= Phase 8 helpers (Ahmed 2026-11-25 20:07-20:16) ================= */
 /* ---- Direct-to-vendor payment details (backend field: paymentDetails) ---- */
-var DIRECT_METHODS = [
-  {id:'bank', name:'تحويل بنكي', desc:'حوّل إلى رقم الحساب البنكي لصاحب النشاط'},
-  {id:'vodafone', name:'فودافون كاش', desc:'حوّل إلى رقم محفظة فودافون كاش'},
-  {id:'etisalat', name:'اتصالات كاش', desc:'حوّل إلى رقم محفظة اتصالات كاش'},
-  {id:'orange', name:'أورنج كاش', desc:'حوّل إلى رقم محفظة أورنج كاش'},
-  {id:'instapay', name:'إنستا باي', desc:'حوّل إلى رقم إنستا باي لصاحب النشاط'}
-];
 function vendorPayDetails(bizId){
   var b = bizOf(bizId);
   if(!b) return {};
@@ -10699,15 +10596,6 @@ function w18OnboardingDone(biz){
   var d = biz.paymentDetails || {};
   var w = d.wallets || {};
   return !!(biz.desc && biz.hours && (d.bankAccount || d.instapay || w.vodafone || w.etisalat || w.orange));
-}
-function vendorPayDetailFor(bizId, method){
-  var d = vendorPayDetails(bizId);
-  if(method === 'bank') return {label:'رقم الحساب البنكي', value: d.bankAccount || ''};
-  if(method === 'vodafone') return {label:'رقم محفظة فودافون كاش', value: (d.wallets && d.wallets.vodafone) || ''};
-  if(method === 'etisalat') return {label:'رقم محفظة اتصالات كاش', value: (d.wallets && d.wallets.etisalat) || ''};
-  if(method === 'orange') return {label:'رقم محفظة أورنج كاش', value: (d.wallets && d.wallets.orange) || ''};
-  if(method === 'instapay') return {label:'رقم إنستا باي', value: d.instapay || ''};
-  return {label:'', value:''};
 }
 function awaitingPaymentFor(refId){
   var p = null;
@@ -11184,30 +11072,6 @@ function doRejectCourier(cid){
   addLog('رفضت الإدارة تسجيل مسؤول التوصيل «'+c.name+'».');
   saveState(); closeModal(); render();
   toast('تم رفض التسجيل وإزالته من قائمة فريق التوصيل.');
-}
-/* ---- COD order recording ---- */
-function recordCodOrder(ctx, method){
-  /* COD / cash-on-delivery for product orders: recorded as collection-on-delivery,
-     NEVER as paid. Stock is deducted on vendor acceptance (COD) and a delivery
-     task is created so the courier collects the cash. */
-  var m = method || 'cod';
-  var ids = (ctx && ctx.refIds) ? ctx.refIds : ((ctx && ctx.id) ? [ctx.id] : []);
-  var total = 0, first = null;
-  ids.forEach(function(id){
-    var o = null; S.orders.forEach(function(x){ if(x.id===id) o=x; });
-    if(!o) return;
-    o.payMethod = m; o.paid = false;
-    if(o.status==='received' || o.status==='pending_payment') o.status = 'confirmed';
-    if(!o.stockDeducted) deductStock(o);
-    createTaskForOrder(o);
-    total += (o.total||0) + (o.fee||0);
-    /* R14/F7: طلب COD كامل — البضاعة + الأجرة كلاهما كاش عند التسليم. لا تغيير في الحساب، فقط في الرسالة. */
-    if(!first) first = o;
-    addLog('سُجّل طلب '+(o.no||'')+' — الدفع عند الاستلام ('+egp((o.total||0)+(o.fee||0))+') — وستُسلَّم بإثبات وصول لمسؤول التوصيل عند التسليم.');
-    notify('vendor', 'طلب جديد بالدفع عند الاستلام من «'+(o.customer||'مستخدم')+'» '+(o.no||'')+' — '+egp((o.total||0)+(o.fee||0))+'.', o.biz);
-  });
-  saveState(); closeModal(); render(); playSuccess();
-  toast('تم تسجيل طلبك — الدفع عند الاستلام نقدًا عند التسليم ('+egp(total)+'، منها أجرة التوصيل لمسؤول التوصيل).');
 }
 /* ---- pharmacy ---- */
 function confirmMedOrder(mid){
@@ -13197,7 +13061,6 @@ __bridge('clearCoupon',function(){return clearCoupon;},function(v){clearCoupon=v
 __bridge('clearEmployeeForm',function(){return clearEmployeeForm;},function(v){clearEmployeeForm=v;});
 __bridge('clearImg',function(){return clearImg;},function(v){clearImg=v;});
 __bridge('closeModal',function(){return closeModal;},function(v){closeModal=v;});
-__bridge('completePending',function(){return completePending;},function(v){completePending=v;});
 __bridge('confirmBooking',function(){return confirmBooking;},function(v){confirmBooking=v;});
 __bridge('confirmCash',function(){return confirmCash;},function(v){confirmCash=v;});
 __bridge('confirmEduBooking',function(){return confirmEduBooking;},function(v){confirmEduBooking=v;});
@@ -13209,8 +13072,6 @@ __bridge('confirmRejectRefund',function(){return confirmRejectRefund;},function(
 __bridge('confirmTableBooking',function(){return confirmTableBooking;},function(v){confirmTableBooking=v;});
 __bridge('convertOrderToTask',function(){return convertOrderToTask;},function(v){convertOrderToTask=v;});
 __bridge('convertTicketToTask',function(){return convertTicketToTask;},function(v){convertTicketToTask=v;});
-__bridge('copyDirectDetail',function(){return copyDirectDetail;},function(v){copyDirectDetail=v;});
-__bridge('copyText',function(){return copyText;},function(v){copyText=v;});
 __bridge('createCoupon',function(){return createCoupon;},function(v){createCoupon=v;});
 __bridge('createRole',function(){return createRole;},function(v){createRole=v;});
 __bridge('createSettlement',function(){return createSettlement;},function(v){createSettlement=v;});
@@ -13298,7 +13159,6 @@ __bridge('ownerSetCourierStatus',function(){return ownerSetCourierStatus;},funct
 __bridge('ownerToggleBiz',function(){return ownerToggleBiz;},function(v){ownerToggleBiz=v;});
 __bridge('ownerToggleCustomer',function(){return ownerToggleCustomer;},function(v){ownerToggleCustomer=v;});
 __bridge('paintRevStars',function(){return paintRevStars;},function(v){paintRevStars=v;});
-__bridge('payAttempt',function(){return payAttempt;},function(v){payAttempt=v;});
 __bridge('payBookingNow',function(){return payBookingNow;},function(v){payBookingNow=v;});
 __bridge('payMedNow',function(){return payMedNow;},function(v){payMedNow=v;});
 __bridge('payOrderNow',function(){return payOrderNow;},function(v){payOrderNow=v;});
@@ -13346,7 +13206,6 @@ __bridge('saveSettings',function(){return saveSettings;},function(v){saveSetting
 __bridge('saveTiers',function(){return saveTiers;},function(v){saveTiers=v;});
 __bridge('saveVendorPayDetails',function(){return saveVendorPayDetails;},function(v){saveVendorPayDetails=v;});
 __bridge('saveZoneFee',function(){return saveZoneFee;},function(v){saveZoneFee=v;});
-__bridge('sendReminder',function(){return sendReminder;},function(v){sendReminder=v;});
 __bridge('setAppStatus',function(){return setAppStatus;},function(v){setAppStatus=v;});
 __bridge('setCurrentCustomer',function(){return setCurrentCustomer;},function(v){setCurrentCustomer=v;});
 __bridge('setDefaultAddress',function(){return setDefaultAddress;},function(v){setDefaultAddress=v;});
@@ -13365,7 +13224,6 @@ __bridge('setTask',function(){return setTask;},function(v){setTask=v;});
 __bridge('setTeamPerm',function(){return setTeamPerm;},function(v){setTeamPerm=v;});
 __bridge('setTicketStatus',function(){return setTicketStatus;},function(v){setTicketStatus=v;});
 __bridge('setVendorVis',function(){return setVendorVis;},function(v){setVendorVis=v;});
-__bridge('showDirectDetail',function(){return showDirectDetail;},function(v){showDirectDetail=v;});
 __bridge('staffLogin',function(){return staffLogin;},function(v){staffLogin=v;});
 __bridge('staffLogout',function(){return staffLogout;},function(v){staffLogout=v;});
 __bridge('startActAs',function(){return startActAs;},function(v){startActAs=v;});
@@ -13375,7 +13233,6 @@ __bridge('submitAdRequest',function(){return submitAdRequest;},function(v){submi
 __bridge('submitApplication',function(){return submitApplication;},function(v){submitApplication=v;});
 __bridge('submitComplaint',function(){return submitComplaint;},function(v){submitComplaint=v;});
 __bridge('submitContentReport',function(){return submitContentReport;},function(v){submitContentReport=v;});
-__bridge('submitDirectTransfer',function(){return submitDirectTransfer;},function(v){submitDirectTransfer=v;});
 __bridge('submitJoinRequest',function(){return submitJoinRequest;},function(v){submitJoinRequest=v;});
 __bridge('submitListing',function(){return submitListing;},function(v){submitListing=v;});
 __bridge('submitListingReport',function(){return submitListingReport;},function(v){submitListingReport=v;});
@@ -13468,7 +13325,7 @@ var FREE_START_CATS = ['homesvc'];
 var JOBTAB = 'offers';
 function p12settings(){
   if(!S.settings) S.settings = {};
-  if(S.settings.commissionRate===undefined || S.settings.commissionRate===null) S.settings.commissionRate = 10;
+  /* R35 (Ordering D5): no hardcoded 10 — the global rate comes from the server (w4SyncConfig); null until it loads. */
   if(!S.settings.ownerEmail) S.settings.ownerEmail = 'ahmed99220022@gmail.com';
   if(!S.settings.eventDeposit) S.settings.eventDeposit = 3000;
   if(!Array.isArray(S.tracking)) S.tracking = [];
@@ -13491,7 +13348,18 @@ function bizSubAmountText(b){
 function bizCommRate(b){
   var s = (S.subs && b) ? S.subs[b.id] : null;
   if(s && s.comm!==undefined && s.comm!==null && s.comm!=='') return Number(s.comm)||0;
-  return Number(S.settings && S.settings.commissionRate) || 0;
+  var g = globalCommRate();
+  return g === null ? 0 : g;
+}
+/* R35 (Ordering D5 / C-D2) — the global commission rate comes from the
+   SERVER (AppConfig global_commission_rate, loaded by w4SyncConfig into
+   S.settings.commissionRate). The old hardcoded 10 fallback is gone:
+   null means "the server has not answered yet" (screens show «…»),
+   and a server 0 is a real 0 (explicit no-commission), never a missing
+   value. */
+function globalCommRate(){
+  var v = S.settings ? S.settings.commissionRate : null;
+  return (v !== undefined && v !== null && !isNaN(Number(v))) ? Number(v) : null;
 }
 /* R29 (S2): مبلغ الاشتراك المعتمد لبطاقة الرئيسية — المصدر الأول كائن النشاط
    نفسه (bizSubAmountText: مبلغ الخادم المعتمد، والصفر صفر)، ثم طلب الانضمام
@@ -13761,13 +13629,13 @@ function renderHome(){
          يرى بطاقة الإعداد (وزر البدء) لا بطاقة «يعمل على المنصة» — محفظة
          فودافون المنسوخة تلقائيًا من رقم الموبايل لا تعني اكتمال الإعداد. */
       if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved' && !w18HomeOnbDone){
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+homeApprovedSubText(myBizHome, cuHome)+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+homeApprovedSubText(myBizHome, cuHome)+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (globalCommRate()===null?'…':globalCommRate()))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
       } else if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved'){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">نشاطك التجاري يعمل على المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">«'+esc(myBizHome.name)+'» — اشتراكك المعتمد من مالك المنصة: '+bizSubAmountText(myBizHome)+'/شهر، وعمولة الشراء الأونلاين: '+bizCommRate(myBizHome)+'%.</p><button class="btn btn-green" onclick="w15OpenPanel(\'vendor\')">فتح إدارة نشاطي</button></section>';
       } else if(myBizHome){
         h += '<section class="card" style="margin-top:16px;padding:18px;border:2px solid #c0392b"><b style="font-size:1.08rem">نشاطك موقوف — تواصل مع الإدارة</b><p style="margin:6px 0 0;color:var(--ink-2)">نشاطك «'+esc(myBizHome.name)+'» موقوف حاليًا ولا يظهر للعملاء ولا يستقبل طلبات. تواصل مع إدارة المنصة لمعرفة السبب وإعادة التفعيل.</p></section>';
       } else if(cuHome && cuHome.sellerGrant){
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+homeApprovedSubText(null, cuHome)+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+homeApprovedSubText(null, cuHome)+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (globalCommRate()===null?'…':globalCommRate()))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
       } else if(cuHome && myPendingBiz){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">طلب الإعلان عن نشاطك قيد مراجعة مالك المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">المالك وصلته رسالتك — هو وحده من يعتمد الطلب ويحدد قيمة اشتراكك ونسبة عمولتك، وستظهر النتيجة في «حسابي — الانضمام للمنصة».</p><button class="btn btn-gold" onclick="startOnboarding()">تعديل بيانات النشاط — العنوان والهاتف</button></section>';
       } else {
@@ -14255,13 +14123,13 @@ function adminJoinRequests(){
       + '<span class="small">'+(r.type==='sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات')+(r.phone ? ' — الهاتف: '+esc(r.phone) : '')+'</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>'+esc(r.bizName)+'</b></span><br />' : '')
       + (r.type==='sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>'+esc(catOf(r.cat).name)+'</b></span><br />' : '')
-      + (r.type==='sell' && r.status!=='pending' ? '<span class="small">المعتمد له من المالك: اشتراك <b>'+egp(r.subAmount!==undefined ? r.subAmount : defSub)+'/شهر</b> — عمولة شراء أونلاين <b>'+(r.commRate!==undefined ? r.commRate : (S.settings.commissionRate||10))+'%</b>'+(r.cat && catOf(r.cat) ? ' — قسم النشر: <b>'+esc(catOf(r.cat).name)+'</b>' : '')+'</span><br />' : '')
+      + (r.type==='sell' && r.status!=='pending' ? '<span class="small">المعتمد له من المالك: اشتراك <b>'+egp(r.subAmount!==undefined ? r.subAmount : defSub)+'/شهر</b> — عمولة شراء أونلاين <b>'+(r.commRate!==undefined ? r.commRate : (globalCommRate()===null?'…':globalCommRate()))+'%</b>'+(r.cat && catOf(r.cat) ? ' — قسم النشر: <b>'+esc(catOf(r.cat).name)+'</b>' : '')+'</span><br />' : '')
       + (r.detail ? '<span class="small muted">'+esc(r.detail)+'</span><br />' : '')
       + '<span class="small muted">'+esc(r.time||'')+'</span></div>'
       + (r.status==='pending' ? '<div class="row-actions">'
         + (r.type==='sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-'+r.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((r.cat||'food')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>'
           + '<label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-'+r.id+'" type="number" min="0" step="10" value="'+defSub+'" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-          + '<label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-'+r.id+'" type="number" min="0" max="100" step="0.5" value="'+(S.settings.commissionRate||10)+'" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>' : '')
+          + '<label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-'+r.id+'" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>' : '')
         + '<button class="btn btn-green btn-sm" onclick="approveJoinRequest(\''+r.id+'\')">'+(r.type==='sell' ? 'قبول واعتماد الاشتراك والعمولة وفتح النشر' : 'قبول ومنح الإمكانية')+'</button><button class="btn btn-danger btn-sm" onclick="rejectJoinRequest(\''+r.id+'\')\">رفض</button></div>' : '')
       + '</div>';
   });
@@ -14592,10 +14460,18 @@ function saveCommSettings(){
   if(guardOwnerOnly('تعديل نسبة العمولة العامة')) return;
   var v = parseFloat((document.getElementById('cm-default')||{}).value);
   if(isNaN(v) || v<0 || v>100){ toast('أدخل نسبة صحيحة من 0 إلى 100.', true); return; }
-  S.settings.commissionRate = v;
-  addLog('حدّد المالك نسبة عمولة الشراء الأونلاين العامة: '+v+'% — تُطبق على الأقسام الشرائية لأي نشاط من غير نسبة خاصة معتمدة له، والحجوزات بالاشتراك فقط بلا عمولة.');
-  saveState(); render();
-  toast('تم حفظ النسبة العامة '+v+'% — وكل نشاط له نسبته الخاصة المعتمدة منك عند قبول طلبه.');
+  /* R35 (Ordering D5 / C-D2) — the global rate is persisted SERVER-side
+     (AppConfig global_commission_rate via POST /admin/config). The old
+     local-only save never reached the server, so the backend kept
+     charging its own rate while the panel showed the edited one. */
+  apiPost('/admin/config', {key:'global_commission_rate', value:{percent: v}}).then(function(){
+    S.settings.commissionRate = v;
+    addLog('حدّد المالك نسبة عمولة الشراء الأونلاين العامة: '+v+'% — تُطبق على الأقسام الشرائية لأي نشاط من غير نسبة خاصة معتمدة له، والحجوزات بالاشتراك فقط بلا عمولة.');
+    saveState(); render();
+    toast('تم حفظ النسبة العامة '+v+'% — وكل نشاط له نسبته الخاصة المعتمدة منك عند قبول طلبه.');
+  }).catch(function(e){
+    toast('تعذّر حفظ النسبة العامة: ' + (e && e.message ? e.message : 'خطأ غير معروف'), true);
+  });
 }
 function saveBizTerms(bizId){
   if(guardOwnerOnly('اعتماد اشتراك وعمولة نشاط')) return;
@@ -14616,9 +14492,9 @@ function adminComm(){
   var totalComm = paidOrders.reduce(function(a,o){ return a + commForOrder(o); }, 0);
   var h = '<section class="card form-card" style="max-width:820px">'
     + '<h3 style="margin:0 0 6px">العمولات — صلاحية مالك المنصة فقط</h3>'
-    + '<div class="notice notice-gold">'+icon('info')+'<span><b>القاعدة اللي اعتمدتها:</b> الشراء الأونلاين عليه عمولة، والحجز الأونلاين بالاشتراك الشهري فقط بلا عمولة. النسبة العامة الأساسية <b>'+(S.settings.commissionRate||10)+'%</b>، ولكل نشاط نسبته واشتراكه المعتمدان منك شخصيًا عند قبول طلبه (من «طلبات الانضمام» أو «منح الصلاحيات») — وحتى لو النسبة صفر، مفيش اعتماد غير منك.</span></div>'
+    + '<div class="notice notice-gold">'+icon('info')+'<span><b>القاعدة اللي اعتمدتها:</b> الشراء الأونلاين عليه عمولة، والحجز الأونلاين بالاشتراك الشهري فقط بلا عمولة. النسبة العامة الأساسية <b>'+(globalCommRate()===null?'…':globalCommRate())+'%</b>، ولكل نشاط نسبته واشتراكه المعتمدان منك شخصيًا عند قبول طلبه (من «طلبات الانضمام» أو «منح الصلاحيات») — وحتى لو النسبة صفر، مفيش اعتماد غير منك.</span></div>'
     + '<div class="form-grid" style="margin-top:14px">'
-    + '<div class="field"><label for="cm-default">النسبة العامة لعمولة الشراء الأونلاين (%)</label><input id="cm-default" type="number" min="0" max="100" step="0.5" value="'+(S.settings.commissionRate||10)+'" /></div>'
+    + '<div class="field"><label for="cm-default">النسبة العامة لعمولة الشراء الأونلاين (%)</label><input id="cm-default" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveCommSettings()">حفظ النسبة العامة</button></div>'
     + '<div class="kv" style="margin-top:12px"><span>إجمالي عمولات الشراء من الطلبات المدفوعة حتى الآن</span><b class="price">'+egp(Math.round(totalComm*100)/100)+'</b></div>'
     + '</section>';
@@ -14658,6 +14534,11 @@ function adminSubs(){
     + '<div class="form-grid">'
     + S.cats.map(function(c){ return '<div class="field"><label for="tier-'+c.id+'">'+esc(c.name)+'</label><input id="tier-'+c.id+'" type="number" min="0" step="10" value="'+S.tiers[c.id]+'" /></div>'; }).join('')
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveTiers()">حفظ الشرائح</button></div></section>';
+  /* R35 (D-1) — subscription payment receipts awaiting the owner's
+     confirmation + the owner's own payment details (where merchants
+     pay him). Both sections are lazy-loaded server data. */
+  h += w4PendingSubReceiptsHTML();
+  h += w4OwnerPayDetailsHTML();
   h += '<div class="sec-head" style="margin-top:8px"><h2>حالة سداد أصحاب الأنشطة</h2><span class="line"></span><p>الاستحقاق: '+nextDueStr()+'</p></div>';
   h += '<div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
@@ -14665,8 +14546,8 @@ function adminSubs(){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> — <span class="muted">'+esc(catOf(b.cat).name)+'</span> '+subPill(s.status)+'<br />'
       + '<span class="small muted">الاشتراك المعتمد من المالك: '+egp(amt)+'/شهر — عمولة الشراء: '+bizCommRate(b)+'% — تنبيهات مرسلة: '+(s.reminders||0)+(s.lastReminder?' (آخرها '+esc(s.lastReminder)+')':'')+' — سماح إضافي: '+(s.graceExtra||0)+' يوم — الحساب: '+(b.active?'مفعّل':'معطّل')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span></div>'
       + '<div class="row-actions">'
-      + (amt>0 && s.status!=='paid' ? '<button class="btn btn-soft btn-sm" onclick="sendReminder(\''+b.id+'\')">'+icon('bell')+' إرسال تنبيه دفع</button>' : '')
       + (amt>0 && s.status!=='paid' ? '<button class="btn btn-gold btn-sm" onclick="confirmCash(\''+b.id+'\')\">تأكيد دفع كاش</button>' : '')
+      + (amt>0 && s.status!=='paid' && s.serverSub && s.serverSub.id ? '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تسجيل دفعة مستلمة <select id="w4-rec-method-'+b.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 6px;background:var(--surface)"><option value="cash">نقدي</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank_transfer">تحويل بنكي</option></select><button class="btn btn-green btn-sm" onclick="w4SubRecordPayment(\''+s.serverSub.id+'\',\''+b.id+'\')">تسجيل</button></label>' : '')
       + (s.status!=='suspended' && amt>0 ? '<button class="btn btn-danger btn-sm" onclick="suspendBiz(\''+b.id+'\')\">تعطيل مؤقت</button>' : '')
       + (s.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="unsuspendBiz(\''+b.id+'\')\">إلغاء التعطيل</button>' : '')
       + '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="grace-'+b.id+'" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="extendGrace(\''+b.id+'\')\">تمديد</button></label>'
@@ -15185,7 +15066,7 @@ function confirmEventBooking(bizId, date, period){
     var code = (bk && (bk.bookingNumber||bk.code)) || '';
     var amt = (bk && bk.totalPrice!=null) ? Number(bk.totalPrice) : q.price;
     if(mirror && typeof w3PayDetailHTML==='function') openModal(w3PayDetailHTML(mirror, 'تم إنشاء حجز المناسبة — بيانات الدفع'));
-    else openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تأكيد الحجز بنجاح</h3><div class="receipt"><h4>حجز مناسبة'+(code ? ' — '+esc(code) : '')+'</h4><div class="kv"><span>القاعة</span><b>'+esc(b.name)+'</b></div><div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+(period==='night' ? 'فرح ليلي' : 'حفلة نهارية')+'</b></div><div class="kv"><span>المبلغ (من المنصة)</span><b class="price">'+egp(amt)+'</b></div></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض حجوزاتي</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
+    else openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم إنشاء حجز المناسبة — بانتظار الدفع</h3><div class="receipt"><h4>حجز مناسبة'+(code ? ' — '+esc(code) : '')+'</h4><div class="kv"><span>القاعة</span><b>'+esc(b.name)+'</b></div><div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+(period==='night' ? 'فرح ليلي' : 'حفلة نهارية')+'</b></div><div class="kv"><span>المبلغ (من المنصة)</span><b class="price">'+egp(amt)+'</b></div><div class="kv"><span>حالة الدفع</span><b>بانتظار الدفع — أكمل التحويل من «حجوزاتي» وأرسل رقم الإيصال</b></div></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض حجوزاتي</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
     toast('تم إنشاء حجز المناسبة'+(code ? ' '+code : '')+' — أكمل الدفع المباشر لصاحب النشاط من «حجوزاتي».');
   }).catch(function(e){
     if(e && e.status===409){
@@ -15740,6 +15621,13 @@ function syncMyVendorState(){
       cu.subAmount = parseFloat(sub.amountMonthly) || 0;
       var bb2 = bizOf(appr.id); if(bb2) bb2.subscriptionAmount = parseFloat(sub.amountMonthly) || 0;
     }
+    /* R35 (settings C-D1 / sections 23) — accrued commission owed, for
+       the vendor payments tab (the real figure, never a hardcoded 0). */
+    if(sub.commissionOwed !== undefined && sub.commissionOwed !== null){
+      S.subs[appr.id].commissionOwed = Number(sub.commissionOwed) || 0;
+      S.subs[appr.id].commissionAccrued = Number(sub.commissionAccrued) || 0;
+      S.subs[appr.id].commissionPaid = Number(sub.commissionPaid) || 0;
+    }
   }).catch(function(){});
 }
 /* ---------- ١) إرسال طلب الانضمام (بيع) إلى الخادم ---------- */
@@ -15880,13 +15768,13 @@ adminJoinRequests = function(){
     /* القيم التي كتبها المالك ولم يعتمد بعد تُستعاد كما هي بعد أي إعادة رسم */
     var jrSaved = JR_FORM[r.id] || null;
     var jrSubVal = (jrSaved && jrSaved.sub !== undefined) ? jrSaved.sub : defSub;
-    var jrCommVal = (jrSaved && jrSaved.comm !== undefined) ? jrSaved.comm : (S.settings.commissionRate || 10);
+    var jrCommVal = (jrSaved && jrSaved.comm !== undefined) ? jrSaved.comm : (globalCommRate()===null?'':globalCommRate());
     var jrCatVal = (jrSaved && jrSaved.cat) ? jrSaved.cat : (r.cat || '');
     h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.bizName || r.name) + '</b> ' + joinStatusPill(r.status) + '<br />'
       + '<span class="small">' + (r.type === 'sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات') + (r.phone ? ' — الهاتف: ' + esc(r.phone) : '') + '</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>' + esc(r.bizName) + '</b></span><br />' : '')
       + (r.type === 'sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>' + esc(catOf(r.cat).name) + '</b></span><br />' : '')
-      + (r.type === 'sell' && r.status !== 'pending' ? '<span class="small">المعتمد له من المالك: اشتراك <b>' + egp(r.subAmount !== undefined && r.subAmount !== null ? r.subAmount : defSub) + '/شهر</b> — عمولة شراء أونلاين <b>' + (r.commRate !== undefined && r.commRate !== null ? r.commRate : (S.settings.commissionRate || 10)) + '%</b>' + (r.cat && catOf(r.cat) ? ' — قسم النشر: <b>' + esc(catOf(r.cat).name) + '</b>' : '') + '</span><br />' : '')
+      + (r.type === 'sell' && r.status !== 'pending' ? '<span class="small">المعتمد له من المالك: اشتراك <b>' + egp(r.subAmount !== undefined && r.subAmount !== null ? r.subAmount : defSub) + '/شهر</b> — عمولة شراء أونلاين <b>' + (r.commRate !== undefined && r.commRate !== null ? r.commRate : (globalCommRate()===null?'…':globalCommRate())) + '%</b>' + (r.cat && catOf(r.cat) ? ' — قسم النشر: <b>' + esc(catOf(r.cat).name) + '</b>' : '') + '</span><br />' : '')
       + (r.detail ? '<span class="small muted">' + esc(r.detail) + '</span><br />' : '')
       + '<span class="small muted">' + esc(r.time || '') + '</span></div>'
       + (r.status === 'pending' ? '<div class="row-actions">'
@@ -16059,6 +15947,8 @@ saveBizTerms = function(bizId){
   var cv = parseFloat((document.getElementById('cm-rate-' + bizId) || {}).value);
   if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
   if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  /* R35 (S8-D-8) — same booking-only guard as w4SubSaveComm. */
+  if(cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
   apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv}).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
     if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, graceExtra:0, reminders:0, lastReminder:''};
@@ -18955,6 +18845,16 @@ function w4SyncConfig(){
         S.settings.newsVisible = !!nv.visible;
       }
     }catch(e){}
+    try{
+      /* R35 (Ordering D5 / C-D2) — the global commission rate, from the
+         server (AppConfig global_commission_rate {percent}). This is
+         the value every «||10» fallback below used to hardcode. */
+      var gcr = W4.config.global_commission_rate;
+      if(gcr && gcr.percent !== undefined && gcr.percent !== null && !isNaN(Number(gcr.percent))){
+        if(!S.settings) S.settings = {};
+        S.settings.commissionRate = Number(gcr.percent);
+      }
+    }catch(e){}
     return W4.config;
   }).catch(function(e){ w4LogErr('config', e); return {}; });
 }
@@ -20050,8 +19950,17 @@ function w4SubRow(b){
     h += '<button class="btn btn-gold btn-sm" onclick="w4SubCashPaid(\'' + sub.id + '\')">تأكيد دفع كاش</button>';
     h += '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="w4-grace-' + sub.id + '" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="w4SubExtendGrace(\'' + sub.id + '\')">تمديد</button></label>';
     if(sub.status !== 'suspended') h += '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + b.id + '\')">تعطيل مؤقت</button>';
-    h += '<label class="small" style="font-weight:800">عمولة (%) <input id="w4-sub-comm-' + b.id + '" type="number" min="0" max="100" step="0.5" value="' + comm + '" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-      + '<button class="btn btn-gold btn-sm" data-enter-action onclick="w4SubSaveComm(\'' + b.id + '\')">حفظ العمولة</button>';
+    /* R35 (S8-D-8) — commission accrues ONLY on online product orders:
+       booking-only sections get no commission input at all (the server
+       400s a % above 0 there too); the note says why. Order-selling
+       sections (local cats): food, fashion, mobiles, pharmacy,
+       grocery, shops. */
+    if(['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) > -1){
+      h += '<label class="small" style="font-weight:800">عمولة (%) <input id="w4-sub-comm-' + b.id + '" type="number" min="0" max="100" step="0.5" value="' + comm + '" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+        + '<button class="btn btn-gold btn-sm" data-enter-action onclick="w4SubSaveComm(\'' + b.id + '\')">حفظ العمولة</button>';
+    } else {
+      h += '<span class="small muted">هذا القسم حجوزات/دليل فقط — لا عمولة عليه (العمولة على الشراء الأونلاين فقط)</span>';
+    }
     h += '<label class="small" style="font-weight:800">اشتراك (ج.م/شهر) <input id="w4-sub-amt-' + b.id + '" type="number" min="0" step="10" value="' + (amt === null ? '' : amt) + '" style="width:95px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
       + '<button class="btn btn-gold btn-sm" data-enter-action onclick="w14SaveVendorSub(\'' + b.id + '\')">حفظ الاشتراك</button>';
     /* تعليم عمولة مدفوعة نقدًا (أو محفظة/إنستاباي/تحويل بنكي) — المبلغ الافتراضي = عمولة هذا الشهر */
@@ -20176,6 +20085,131 @@ function w4SubCashPaid(subId){
     return Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]);
   }).then(function(){ render(); }).catch(function(e){ w4Err(e); });
 }
+/* ================= R35 (D-1) — owner: pending subscription receipts
+   + owner payment details + record-payment ================= */
+/* Pending receipts queue: undefined = not loaded yet, null = load
+   failed, [] = loaded and empty. */
+var W4_PENDING_SUB_RECEIPTS = undefined;
+function w4LoadPendingSubReceipts(){
+  return apiGet('/subscriptions/receipts/pending').then(function(r){
+    W4_PENDING_SUB_RECEIPTS = Array.isArray(r) ? r : [];
+  }).catch(function(){
+    W4_PENDING_SUB_RECEIPTS = null;
+  });
+}
+function w4PendingSubReceiptsHTML(){
+  if(W4_PENDING_SUB_RECEIPTS === undefined){
+    if(!W4._pendingSubReceiptsSyncing){
+      W4._pendingSubReceiptsSyncing = true;
+      w4LoadPendingSubReceipts().then(function(){ W4._pendingSubReceiptsSyncing = false; try{ render(); }catch(e){} });
+    }
+    return '<div class="empty">جارٍ تحميل إيصالات دفع الاشتراك من المنصة…</div>';
+  }
+  if(W4_PENDING_SUB_RECEIPTS === null){
+    return '<div class="empty">تعذّر تحميل إيصالات دفع الاشتراك — أعد فتح التبويب.</div>';
+  }
+  var h = '<div class="sec-head" style="margin-top:8px"><h2>إيصالات دفع اشتراك بانتظار تأكيدك</h2><span class="line"></span><p>' + W4_PENDING_SUB_RECEIPTS.length + ' إيصال</p></div>';
+  if(!W4_PENDING_SUB_RECEIPTS.length){
+    return h + '<div class="empty">لا توجد إيصالات دفع اشتراك بانتظار تأكيدك حاليًا.</div>';
+  }
+  h += '<div class="grid" style="gap:10px">';
+  W4_PENDING_SUB_RECEIPTS.forEach(function(r){
+    var meth = (typeof subPayMethodLabel === 'function') ? subPayMethodLabel(r.method) : r.method;
+    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.vendorName || 'نشاط') + ' — ' + egp(Number(r.amount) || 0) + '</b> — <span class="small muted">' + esc(meth) + '</span><br />'
+      + '<span class="small muted">رقم الإيصال: <b dir="ltr">' + esc(r.receiptNumber || '—') + '</b>'
+      + (r.ownerName ? ' — صاحب النشاط: <b>' + esc(r.ownerName) + '</b>' : '')
+      + (r.ownerPhone ? ' — <span dir="ltr">' + esc(r.ownerPhone) + '</span>' : '')
+      + ' — أُرسل: ' + esc(r.createdAt ? String(r.createdAt).slice(0, 10) : '—') + '</span></div>'
+      + '<div class="row-actions">'
+      + '<button class="btn btn-green btn-sm" onclick="w4ConfirmSubReceipt(\'' + r.id + '\')">تأكيد الاستلام — يُسجَّل الدفع</button>'
+      + '<button class="btn btn-ghost btn-sm" onclick="w4RejectSubReceipt(\'' + r.id + '\')">رفض</button>'
+      + '</div></div>';
+  });
+  return h + '</div>';
+}
+function w4ConfirmSubReceipt(receiptId){
+  if(guardOwnerOnly('تأكيد إيصال دفع اشتراك')) return;
+  apiPost('/subscriptions/receipts/' + receiptId + '/confirm', {}).then(function(){
+    toast('تم تأكيد الإيصال — سُجّل الدفع ونُشّط الاشتراك.');
+    W4_PENDING_SUB_RECEIPTS = undefined;
+    var p = refreshServerVendors();
+    var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
+    return Promise.all([Promise.resolve(p).catch(function(){}), Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]);
+  }).then(function(){ render(); }).catch(function(e){ w4Err(e); });
+}
+function w4RejectSubReceipt(receiptId){
+  if(guardOwnerOnly('رفض إيصال دفع اشتراك')) return;
+  apiPost('/subscriptions/receipts/' + receiptId + '/reject', {}).then(function(){
+    toast('تم رفض الإيصال — أُبلغ صاحب النشاط ويمكنه إعادة الإرسال بإيصال صحيح.');
+    W4_PENDING_SUB_RECEIPTS = undefined;
+    try{ render(); }catch(e){}
+  }).catch(function(e){ w4Err(e); });
+}
+/* Owner payment details (bank / wallets / InstaPay) that merchants
+   see when they pay their subscription. undefined = loading,
+   null = failed, object = loaded. */
+var W4_OWNER_PAY_DETAILS = undefined;
+function w4LoadOwnerPayDetails(){
+  return apiGet('/subscriptions/owner-payment-details').then(function(d){
+    W4_OWNER_PAY_DETAILS = d || {};
+  }).catch(function(){
+    W4_OWNER_PAY_DETAILS = null;
+  });
+}
+function w4OwnerPayDetailsHTML(){
+  if(W4_OWNER_PAY_DETAILS === undefined){
+    if(!W4._ownerPayDetailsSyncing){
+      W4._ownerPayDetailsSyncing = true;
+      w4LoadOwnerPayDetails().then(function(){ W4._ownerPayDetailsSyncing = false; try{ render(); }catch(e){} });
+    }
+    return '<div class="empty">جارٍ تحميل بيانات دفعك…</div>';
+  }
+  var d = W4_OWNER_PAY_DETAILS || {};
+  var w = d.wallets || {};
+  var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">بيانات دفعك — يحوّل إليها التجار اشتراكاتهم</h3>'
+    + '<p class="small muted" style="margin:0 0 12px">هذه الأرقام تظهر للتجار عند دفع الاشتراك — سجّل أرقامك الحقيقية فقط. لا تسجّل رقمًا لا تملكه.</p>'
+    + '<div class="form-grid">'
+    + '<div class="field"><label for="opd-bank">الحساب البنكي</label><input id="opd-bank" value="' + esc(d.bankAccount || '') + '" /></div>'
+    + '<div class="field"><label for="opd-bank-name">البنك</label><input id="opd-bank-name" value="' + esc(d.bankName || '') + '" /></div>'
+    + '<div class="field"><label for="opd-instapay">إنستاباي</label><input id="opd-instapay" value="' + esc(d.instapay || '') + '" /></div>'
+    + '<div class="field"><label for="opd-w-vodafone">فودافون كاش</label><input id="opd-w-vodafone" value="' + esc(w.vodafone || '') + '" /></div>'
+    + '<div class="field"><label for="opd-w-etisalat">اتصالات كاش</label><input id="opd-w-etisalat" value="' + esc(w.etisalat || '') + '" /></div>'
+    + '<div class="field"><label for="opd-w-orange">أورنج كاش</label><input id="opd-w-orange" value="' + esc(w.orange || '') + '" /></div>'
+    + '</div><div class="form-actions"><button class="btn btn-green" onclick="w4SaveOwnerPayDetails()">حفظ بيانات الدفع</button></div>'
+    + (d.configured ? '' : '<p class="small muted" style="margin:8px 0 0">لم تسجّل بيانات دفع بعد — التجار يرون «بيانات الدفع غير مسجلة بعد» ويُنسَّق الدفع معك مباشرة.</p>')
+    + '</section>';
+  return h;
+}
+function w4SaveOwnerPayDetails(){
+  if(guardOwnerOnly('حفظ بيانات الدفع')) return;
+  var v = function(id){ return ((document.getElementById(id) || {}).value || '').trim(); };
+  apiPatch('/subscriptions/owner-payment-details', {
+    bankAccount: v('opd-bank'), bankName: v('opd-bank-name'), instapay: v('opd-instapay'),
+    wallets: { vodafone: v('opd-w-vodafone'), etisalat: v('opd-w-etisalat'), orange: v('opd-w-orange') },
+  }).then(function(d){
+    W4_OWNER_PAY_DETAILS = d || {};
+    /* The vendor modal caches its own copy — drop it so the next
+       payment shows the new details. */
+    try{ if(typeof SUB_PAY_DETAILS !== 'undefined') SUB_PAY_DETAILS = undefined; }catch(e){}
+    toast('تم حفظ بيانات دفعك — ستظهر للتجار عند دفع الاشتراك.');
+    render();
+  }).catch(function(e){ w4Err(e); });
+}
+/* R35 (D-1) — the owner records a subscription payment he received
+   (any of the four methods) for a vendor whose receipt never came
+   through the queue. Amount is always the plan price (server-side). */
+function w4SubRecordPayment(subId, bizId){
+  if(guardOwnerOnly('تسجيل دفعة اشتراك')) return;
+  var method = (document.getElementById('w4-rec-method-' + bizId) || {}).value || 'cash';
+  apiPost('/subscriptions/' + subId + '/record-payment', {method: method}).then(function(){
+    toast('تم تسجيل الدفعة — الاشتراك نشط.');
+    return refreshServerVendors();
+  }).then(function(){
+    var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
+    return Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]);
+  }).then(function(){ render(); }).catch(function(e){ w4Err(e); });
+}
+
 function w4SubCommissionCash(vendorId){
   if(guardOwnerOnly('تعليم عمولة مدفوعة')) return;
   var amount = parseFloat((document.getElementById('w4-comm-amt-' + vendorId) || {}).value);
@@ -20252,6 +20286,10 @@ function w4SubSaveComm(bizId){
   if(guardOwnerOnly('اعتماد عمولة نشاط')) return;
   var cv = parseFloat((document.getElementById('w4-sub-comm-' + bizId) || {}).value);
   if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  /* R35 (S8-D-8) — defence in depth: the input is hidden for
+     booking-only sections, but a stale DOM could still submit one. */
+  var _b = bizOf(bizId);
+  if(_b && cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(_b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
   apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv}).then(function(){
     try{ var b = bizOf(bizId); if(b) b.commissionPercent = cv; }catch(e){}
     toast('تم اعتماد عمولة ' + cv + '% — القرار لك وحدك ولو صفرًا.');
@@ -20275,6 +20313,8 @@ saveBizTerms = function(bizId){
   var cv = parseFloat((document.getElementById('cm-rate-' + bizId) || {}).value);
   if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
   if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  /* R35 (S8-D-8) — same booking-only guard as w4SubSaveComm. */
+  if(cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
   apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv}).then(function(){
     try{
       b.commissionPercent = cv;
@@ -23205,7 +23245,7 @@ function mineUnifiedHTML(){
    'w3VendorAssign','w3AdminAssign','w3SubmitBooking','w3SubmitCheckout','w3SubmitCourierRegister','w3SaveFee','w3AddFee',
    'w4SubCashPaid','w4SubCommissionCash','w4SubSuspend','w4SubReactivate','w4SubCreate','w4SubSaveComm','w4SubExtendGrace','w4CreatePlan',
    'approveAd','confirmRejectAd','stopAd','resumeAd','saveProduct','submitJoinRequest','submitAdvertise',
-   'confirmBooking','confirmTableBooking','confirmMedAppt','saveFieldSettings','submitDirectTransfer','payAttempt'
+   'confirmBooking','confirmTableBooking','confirmMedAppt','saveFieldSettings'
   ].forEach(w6BusyWrap);
 
   /* ---------- إعادة تعيين كلمة مرور مستخدم (مالك المنصة فقط) ---------- */
@@ -25636,7 +25676,7 @@ if(__w9orig_tableDepositScreen){
           + '<div class="kv"><span>المطعم</span><b>' + esc(b.name) + '</b></div>'
           + '<div class="kv"><span>الموعد</span><b>' + esc(date) + ' — ' + fmtHour(time) + ' — ' + guests + ' أشخاص</b></div>'
           + '<div class="kv"><span>العربون المطلوب الآن (من المنصة — يُخصم من إجمالي الحجز)</span><b class="price" style="font-size:1.15rem">' + egp(price) + '</b></div>'
-          + '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span><b>شروط الحجز — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />' + esc(S.policies.tableCancel) + '<br />مبلغ التأكيد هو العربون المحدد من المنصة (' + egp(price) + ') ويُخصم من إجمالي الحجز. الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع: نقدي، محفظة، إنستا باي، حساب بنكي.</span></div>'
+          + '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span><b>شروط الحجز — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />' + esc(S.policies.tableCancel) + '<br />مبلغ التأكيد هو العربون المحدد من المنصة (' + egp(price) + ') ويُخصم من إجمالي الحجز. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستا باي، حساب بنكي — العربون إلكتروني فقط (لا نقدي).</span></div>'
           + '<div class="form-actions"><button class="btn btn-gold" onclick="confirmTableBooking(\'' + bizId + '\',\'' + date + '\',' + time + ',' + guests + ')">تأكيد ودفع العربون المباشر لصاحب النشاط — ' + egp(price) + '</button><button class="btn btn-ghost" onclick="openTableBooking(\'' + bizId + '\')">رجوع</button></div>';
         openModal(h);
       });
@@ -28159,6 +28199,21 @@ function w8LoadVendorPayments(vendorId, force){
     W8_VENDOR_PAYMENTS_AT[vendorId] = Date.now();
     return W8_VENDOR_PAYMENTS[vendorId];
   }).catch(function(){ return W8_VENDOR_PAYMENTS[vendorId] || []; });
+}
+/* R35 (sections 23) — the vendor's own subscription view, for the real
+   accrued-commission figure on his payments tab. Cached in S.subs. */
+function w8LoadVendorSubComm(bizId){
+  var id = (bizOf(bizId) || {}).uuid || bizId;
+  return apiGet('/subscriptions/vendor/' + id).then(function(sub){
+    if(!sub) return null;
+    if(!S.subs[bizId]) S.subs[bizId] = {};
+    if(sub.commissionOwed !== undefined && sub.commissionOwed !== null){
+      S.subs[bizId].commissionOwed = Number(sub.commissionOwed) || 0;
+      S.subs[bizId].commissionAccrued = Number(sub.commissionAccrued) || 0;
+      S.subs[bizId].commissionPaid = Number(sub.commissionPaid) || 0;
+    }
+    return sub;
+  }).catch(function(){ return null; });
 }
 /* صف الخادم (B-02: kind/code/title/amount/method/vendorId/date/paidAt/
    receiptNumber/customerName) → صف محلي يقرؤه receiptRow. */

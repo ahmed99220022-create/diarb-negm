@@ -27,8 +27,12 @@ export type UserStatus = 'active' | 'blocked' | 'suspended';
 export type PaymentMethod =
   | 'vodafone_cash' | 'etisalat_cash' | 'orange_cash'
   | 'instapay' | 'bank_transfer'
-  | 'visa' | 'mastercard'
   | 'cash_on_delivery' | 'cash_on_site';
+// R35 (D-7) — 'visa' | 'mastercard' REMOVED from this type: the four
+// real methods are cash, wallet, InstaPay, bank account — no card, no
+// gateway, in either direction. The live checkout already rejected
+// cards (400 UNSUPPORTED_PAYMENT_METHOD); the type itself no longer
+// admits them, so no path can offer them.
 /** The FOUR real payment methods (Ahmed 2026-11-28, both directions):
  *  cash, wallet (Vodafone/Etisalat/Orange Cash), InstaPay, bank account.
  *  Customer -> merchant (to the merchant's registered details) AND
@@ -600,7 +604,11 @@ export class Delivery {
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;
   @Column({ nullable: true }) pickupAddress?: string;
   @Column({ nullable: true }) deliveryAddress?: string;
-  @Column({ nullable: true }) proofImageUrl?: string;
+  /** R35 (sections item 10 / D-13) — text, not varchar(255): the
+   *  courier photographs the delivery and the frontend sends a base64
+   *  data URL (typically 60–200 KB); varchar(255) rejected it and the
+   *  proof could never be saved. No new file-storage infra in R35. */
+  @Column({ type: 'text', nullable: true }) proofImageUrl?: string;
   @Column({ type: 'timestamptz', nullable: true }) deliveredAt?: Date;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -631,6 +639,11 @@ export class Subscription {
   @Column({ nullable: true }) paymentMethod?: string;
   @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date;
   @Column({ type: 'date', nullable: true }) graceUntil?: string | null;
+  /** R35 (D-2) — last time the due-sweep sent this vendor a payment
+   *  reminder (null = never). The sweep reminds at most once per day
+   *  per vendor, so the owner-load sweep can run on every dues read
+   *  without spamming the vendor. */
+  @Column({ type: 'timestamptz', nullable: true }) lastReminderAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -666,6 +679,45 @@ export class SubscriptionPayment {
   /** 'live' = recorded at payment time; 'backfill' = reconstructed from audit log / subscription rows. */
   @Column({ type: 'varchar', default: 'live' }) source!: 'live' | 'backfill';
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** R35 (D-1) — a merchant's subscription-payment receipt, pending the
+ *  owner's confirmation. The merchant pays OUTSIDE the app (transfer
+ *  from his own wallet/InstaPay/bank app to Ahmed's registered details,
+ *  or cash handed to Ahmed) and submits {method, receiptNumber, amount}
+ *  as the evidence; NOTHING is written to the money ledger until the
+ *  owner confirms it — the confirm step is the only writer, exactly
+ *  like the customer receipt flow (PaymentReceipt). One pending receipt
+ *  per vendor at a time (a second submit while one is pending -> 409);
+ *  a confirmed receipt for a month already paid in the ledger -> 409,
+ *  so a subscription month can never be paid twice. Cash has no
+ *  receipt number (receiptNumber null); non-cash methods require one.
+ *  Lives in its own table — NOT payment_receipts (that table and its
+ *  duplicate-receipt guard/index belong to W-R15; this table never
+ *  shares a receipt number with it). */
+@Entity('subscription_payment_receipts')
+@Index(['vendorId'])
+@Index(['subscriptionId'])
+@Index(['status'])
+export class SubscriptionPaymentReceipt {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar', nullable: true }) subscriptionId?: string | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** cash | wallet | instapay | bank_transfer — the four real methods. */
+  @Column({ type: 'varchar' }) method!: string;
+  /** Transfer receipt / transaction number. Null for cash. */
+  // Explicit varchar: `string | null` without a type makes
+  // reflect-metadata report Object and TypeORM refuses to boot
+  // (DataTypeNotSupportedError — caught by the timestamptz spec).
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
+  @Column() submittedBy!: string;
+  @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;
+  @Column({ type: 'varchar', nullable: true }) confirmedBy?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) confirmedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 @Entity('delivery_fees')
@@ -1221,10 +1273,22 @@ export class RefundRequest {
   @Column({ type: 'varchar', default: 'pending' }) status!:
     | 'pending' | 'approved' | 'rejected'
     | 'cash_pending_admin' | 'settled_cash' | 'settled_wallet';
+  /** R35 (refunds D7 / D-04) — cash-hold: the vendor reserves this
+   *  approved refund for a cash payout BEFORE handing the cash over.
+   *  While held, applyWalletCreditTx skips it, so the customer cannot
+   *  spend the same money on a later order between the handover and
+   *  the photo proof — the double-payment window. Set by the vendor
+   *  (POST /refunds/:id/cash-hold), cleared by the vendor or the
+   *  owner (…/cash-hold/release). Never set on a settled request. */
+  @Column({ type: 'boolean', default: false }) cashHold!: boolean;
   /** Cash-payout proof (note 6): the business photographs the customer
    *  receiving the cash, or the payment receipt. Required before the
-   *  owner can approve a cash payout. */
-  @Column({ type: 'varchar', nullable: true }) proofImageUrl?: string | null;
+   *  owner can approve a cash payout. R35 (sections item 10 / D-13) —
+   *  text, not varchar(255): the frontend sends a base64 data URL
+   *  (typically 60–200 KB) and Postgres rejected anything over 255
+   *  chars, so the proof submit failed and the refund could never
+   *  reach cash_pending_admin. No new file-storage infra in R35. */
+  @Column({ type: 'text', nullable: true }) proofImageUrl?: string | null;
   @Column({ type: 'varchar', nullable: true }) proofNote?: string | null;
   @Column({ type: 'varchar', nullable: true }) reviewedBy?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date | null;
@@ -1382,14 +1446,18 @@ export class WalletLedgerEntry {
   @Column({ type: 'decimal', precision: 10, scale: 2 }) balanceAfter!: number;
   // Fix round 14 (B1 cross-worker unblock — same Object-design-type
   // boot failure as RefundRequest.reason above: explicit type).
-  @Column({ type: 'varchar', nullable: true }) note?: string | null;
+  // R35 (sections item 10 / D-13) — text, not varchar(255): the
+  // cash-payout note used to embed the full proof data URL (60–200 KB)
+  // and Postgres rejected it. The note now stores the request number
+  // only; the photo itself lives on the refund request row.
+  @Column({ type: 'text', nullable: true }) note?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
-  SubscriptionPlan, Subscription, SubscriptionPayment, DeliveryFee, Notification, RoleEntity,
+  SubscriptionPlan, Subscription, SubscriptionPayment, SubscriptionPaymentReceipt, DeliveryFee, Notification, RoleEntity,
   AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,

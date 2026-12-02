@@ -147,6 +147,15 @@
 | `POST /subscriptions/vendor/:vendorId` | `subscriptions.manage` | `{planId}` — إنشاء اشتراك شهري |
 | `GET /subscriptions/due/list` | `subscriptions.manage` | اشتراكات تنتهي خلال 7 أيام (للتذكير قبل التعطيل) |
 | `POST /subscriptions/:id/mark-cash-paid` | `subscriptions.manage` | admin يسجّل دفعًا نقديًا (النقدي إحدى الطرق الأربع المعتمدة) |
+| `POST /subscriptions/:id/record-payment` | `subscriptions.manage` | **R35 (D-1):** المالك يسجّل دفعة اشتراك استلمها بنفسه بأي طريقة من الأربع `{method}` — المبلغ دائمًا سعر الخطة (من الخادم، لا يُكتب)؛ الشهر الحالي مدفوع → **409** |
+| `GET /subscriptions/owner-payment-details` | `subscriptions.view` | **R35 (D-1):** بيانات دفع المالك المسجلة (حساب بنكي + بنك + إنستاباي + محافظ فودافون/اتصالات/أورانج) — يراها أي تاجر ليدفع اشتراكه؛ `{..., configured}` فارغة حتى يسجّلها المالك من لوحته |
+| `PATCH /subscriptions/owner-payment-details` | `subscriptions.manage` | **R35 (D-1):** `{bankAccount?, bankName?, instapay?, wallets?: {vodafone?, etisalat?, orange?}}` — القيم الفارغة تُحذف (لا تُخترع بيانات من الهاتف أبدًا) |
+| `POST /subscriptions/vendor/:vendorId/submit-receipt` | `subscriptions.view` | **R35 (D-1):** التاجر يرسل إيصال دفع اشتراك `{method, amount, receiptNumber?}` — يُنشئ صفًا `pending` فقط، **لا دفتر ولا دفع قبل تأكيد المالك**؛ المبلغ يجب أن يساوي سعر الخطة؛ رقم الإيصال إلزامي إلا للنقدي؛ إيصال معلَّق موجود أو شهر مدفوع → **409** |
+| `GET /subscriptions/receipts/pending` | `subscriptions.manage` | **R35 (D-1):** قائمة الإيصالات المعلَّقة مع اسم النشاط وصاحبه وهاتفه |
+| `POST /subscriptions/receipts/:id/confirm` | `subscriptions.manage` | **R35 (D-1):** تأكيد المالك — **الكتابة الوحيدة للمال**: دفتر + اشتراك مدفوع + إعادة تفعيل؛ شهر مدفوع → **409** |
+| `POST /subscriptions/receipts/:id/reject` | `subscriptions.manage` | **R35 (D-1):** `{reason?}` — رفض بلا حركة مال؛ يُبلَّغ التاجر ويمكنه إعادة الإرسال بإيصال صحيح |
+| `GET /subscriptions/vendor/:vendorId/commission-owed` | `subscriptions.manage` | **R35 (C-D1):** العمولة المستحقة على التاجر `{commissionPercent, commissionAccrued, commissionPaid, commissionOwed}` — المتراكمة = Σ الطلبات غير الملغاة × النسبة، والمستحقة = المتراكمة − المدفوعة؛ نفس الصف الذي تقرؤه قوائم المشتركين/المستحقات |
+| `POST /subscriptions/admin/due-sweep` | `subscriptions.manage` | **R35 (D-2):** `{vendorId?, force?}` — تشغيل يدوي لمسح الاستحقاق (تذكير يومي + تعطيل مؤقت بعد 7 أيام سماح)؛ المسح يعمل أيضًا عند كل قراءة مالك للمستحقات/المشتركين/قائمة الاستحقاق (بحد أقصى مرة/ساعة لكل عملية خادم) — لا مجدول تلقائي بعد (بلا اعتماد scheduler) |
 | `POST /subscriptions/:id/extend-grace` | `subscriptions.manage` | `{days}` — تمديد فترة السماح |
 | `POST /subscriptions/vendor/:vendorId/suspend` | `subscriptions.manage` | تعطيل مؤقت (وليس حذفًا) |
 
@@ -158,9 +167,9 @@
 | `POST /admin/users/:id/assign-role` | `admin.roles` | `{customRoleId?, scopeVendorId?}` — إسناد/إلغاء دور موظف |
 | `GET /admin/users` `PATCH /admin/users/:id/status` | `admin.users` | `{status: active\|blocked\|suspended}` — **جولة 10 (D-08):** `GET /admin/users` يشمل الحسابات المعلّقة (غير المفعّلة) افتراضيًا؛ كل صف يحمل `activationStatus: pending\|active` (`pending` = له إيميل ولم يكمل التفعيل)؛ والمرشحات `?status=` و`?pending=true\|false` |
 | `GET/POST/PATCH/DELETE /admin/delivery-fees` | `admin.delivery_fees` | رسوم ثابتة حسب المكان `{placeName, placeType: village\|hamlet\|center, fee}` |
-| `GET /admin/config` `POST /admin/config` | `admin.config` | إعدادات عامة `{key, value, description?}` — منها `default_delivery_fee` و`table_deposit` و`payment_methods` و`loyalty.visible=false` |
+| `GET /admin/config` `POST /admin/config` | `admin.config` | إعدادات عامة `{key, value, description?}` — منها `default_delivery_fee` و`table_deposit` و`payment_methods` و`loyalty.visible=false`؛ **R35:** `global_commission_rate` `{percent}` (العمولة الافتراضية لأنشطة الشراء الأونلاين، 10%) و`owner_payment_details` (بيانات دفع المالك — تُقرأ فقط، تُدار من `PATCH /subscriptions/owner-payment-details`) |
 | `GET /admin/audit-log` | `admin.audit` | قراءة فقط (لا تعديل ولا حذف) |
-| `GET /admin/reports/bookings-counts` | `admin.reports` | `{total, bySection: {...}, byType: {...}, ordersTotal}` — **قاعدة عد واحدة**: `total` = مجموع الأقسام؛ الحجوزات الملغاة مستبعدة؛ `ordersTotal` = الطلبات غير الملغاة فقط (R28 X1: كان يعدّ الملغاة أيضًا فخالف إجمالي جدول التفاصيل `totals.orders`)؛ `byType` يفصل (field/table/doctor/...) حتى تطابق بطاقة لوحة المعلومات (ملاعب+طاولات) مع إجمالي التقرير من نفس الأرقام |
+| `GET /admin/reports/bookings-counts` | `admin.reports` | `{total, bySection: {...}, byType: {...}, ordersTotal}` — **قاعدة عد واحدة**: `total` = مجموع الأقسام؛ الحجوزات الملغاة مستبعدة؛ `ordersTotal` = الطلبات غير الملغاة فقط (R28 X1: كان يعدّ الملغاة أيضًا فخالف إجمالي جدول التفاصيل `totals.orders`)؛ `byType` يفصل (field/table/doctor/...) حتى تطابق بطاقة لوحة المعلومات (ملاعب+طاولات) مع إجمالي التقرير من نفس الأرقام؛ **R35 (D-3):** `refunds` = المال **المسترد فعلًا** و`refundsOwed` = المال **ما زال مستحقًا** (متبقي دفتر المحفظة) — نفس التعريف في `revenueReport`، و`totals` تحمل الاثنين |
 | `GET /notifications` `POST /notifications/:id/read` | `notifications.view` | إشعارات المستخدم الحالي (آخر 50) |
 
 ## 11. التوسعة الجديدة (برومبت الصديق — 2026-11-25)
@@ -730,10 +739,12 @@
 | `GET /refunds?status=&vendorId=` | `refunds.view` | المالك: الكل؛ التاجر: طلبات أنشطته فقط |
 | `GET /refunds/:id` | `refunds.view` | العميل صاحب الطلب / التاجر صاحب النشاط / المالك |
 | `POST /refunds` | `refunds.create` | `{orderId?, bookingId?, reason?, defective?}` — واحد فقط من الاثنين؛ طلب مكرر حي → 409؛ طلب ملغي مدفوع بلا طلب (حالة ملاحظة 18 الحية DN-MX22B4JM-BM0R) يُنشأ هنا؛ طلب نشط مدفوع يُلغى أولًا بنفس المحرك |
-| `POST /refunds/:id/approve` | `refunds.execute` | اعتماد الإدارة **إلزامي** (قرار ملاحظة 6) — الاعتماد يضيف الرصيد للمحفظة فورًا؛ إعادة الاعتماد تعيد نفس الطلب بلا رصيد ثانٍ |
+| `POST /refunds/:id/approve` | `refunds.execute` | اعتماد الإدارة **إلزامي** (قرار ملاحظة 6) — الاعتماد يضيف الرصيد للمحفظة فورًا؛ إعادة الاعتماد تعيد نفس الطلب بلا رصيد ثانٍ؛ **R35 (D-5):** الاعتماد داخل معاملة بتحديث مشروط بالحالة (`pending` فقط) — اعتمادان متزامنان لا يضاعفان الرصيد |
 | `POST /refunds/:id/reject` | `refunds.execute` | `{reason?}` — رفض مع سبب يراه العميل |
-| `POST /refunds/:id/cash-proof` | `refunds.cash_proof` | `{proofImageUrl, proofNote?}` — النشاط يرفق صورة (العميل يستلم النقد أو إيصال الدفع)؛ يتطلب طلبًا معتمدًا |
-| `POST /refunds/:id/approve-cash` | `refunds.execute` | اعتماد الإدارة للإثبات النقدي — الخصم النقدي يُصفّر الرصيد؛ **بلا خصم مزدوج**: الاسترداد يُخصم مرة واحدة فقط (صرف في طلب تالٍ **أو** دفع نقدي) |
+| `POST /refunds/:id/cash-proof` | `refunds.cash_proof` | `{proofImageUrl, proofNote?}` — النشاط يرفق صورة (العميل يستلم النقد أو إيصال الدفع)؛ يتطلب طلبًا معتمدًا؛ **R35 (D-4):** `proofImageUrl` إلزامي غير فارغ (الخادم يرفض الفارغ)؛ العمود `text` (يقبل data URL) |
+| `POST /refunds/:id/cash-hold` | `refunds.cash_proof` | **R35 (D-04 / item 6):** التاجر يحجز مبلغ استرداد معتمد للدفع النقدي — يمنع صرفه في طلب لاحق حتى يُرفق الإثبات أو يُلغى الحجز؛ مكرر → نفس الصف (بلا خطأ) |
+| `POST /refunds/:id/cash-hold/release` | `refunds.cash_proof` | **R35 (D-04 / item 6):** إلغاء الحجز — يعود رصيد الاسترداد قابلًا للصرف في الطلبات |
+| `POST /refunds/:id/approve-cash` | `refunds.execute` | اعتماد الإدارة للإثبات النقدي — الخصم النقدي يُصفّر الرصيد؛ **بلا خصم مزدوج**: الاسترداد يُخصم مرة واحدة فقط (صرف في طلب تالٍ **أو** دفع نقدي)؛ **R35 (D-5):** داخل معاملة بتحديث مشروط بالحالة (`cash_pending_admin` فقط) |
 - حالة الطلب: `pending → approved → (settled_wallet | cash_pending_admin → settled_cash)` أو `pending → rejected`. الطلب بمبلغ 0 (مثل إلغاء قبل أقل من 24 ساعة) يُنشأ `rejected` وسبب الرفض هو نص القاعدة نفسه — فالنتيجة **ظاهرة** بدل أن تختفي.
 
 **4 — الخصم التلقائي من تسوية النشاط (ملاحظة 5):**
@@ -885,10 +896,10 @@
 **3 — تعديل باقة الاشتراك (ملاحظة 40):** `PATCH /subscriptions/plans/:id` (جديدة، `subscriptions.manage`، مالك فقط) — جسم جزئي `{ nameAr?, categoryId?, priceMonthly?, features? }`؛ سعر سالب أو غير رقمي → **400**؛ خطة غير موجودة → **404**؛ وتُسجَّل في التدقيق `plan.price_updated` مع `priceMonthlyBefore/After` واسم الخطة. **أثر السعر فوري:** كل ملخصات الاشتراك تشتق `amountMonthly` حيًا من `priceMonthly` (`buildSubscriptionSummary`)، فتعديل الباقة يعيد تسعير كل اشتراك عليها فورًا بلا لمس كل تاجر.
 
 **4 — فلاتر التقارير (ملاحظتا 41 + 46):** `GET /admin/reports/bookings-counts?category=&vendorId=&ownerId=&from=&to=` — الحقول القديمة (`total`, `bySection`, `byType`, `ordersTotal`) بلا تغيير (حقيقة المنصة كلها، غير مفلترة بفئة/تاجر/تاريخ)؛ `ordersTotal` يستبعد الملغاة منذ R28 (X1) ليتطابق مع `totals.orders`، ويضاف `rows` + `totals` + `filters`:
-- الصف: `{ vendorId, vendorName, ownerName, category, categoryName, bookings, orders, revenue, commissions, refunds }` — صف واحد لكل (تاجر، نشاط).
+- الصف: `{ vendorId, vendorName, ownerName, category, categoryName, bookings, orders, revenue, commissions, refunds, refundsOwed }` — صف واحد لكل (تاجر، نشاط).
 - الأبعاد مستقلة: التاجر صاحب نشاطين يظهر صفَّين (نفس `vendorName`/`ownerName`، `categoryName` مختلف) — لأن كل نشاط صف تاجر مستقل. `vendorId` يقبل id صف التاجر **أو** id المستخدم المالك (فيطابق نشاطَيه معًا)؛ و`ownerId` نفس الفلتر بـ id المستخدم.
 - التاريخ `from`/`to` (YYYY-MM-DD، شامل الطرفين): يطبَّق على **تاريخ الحجز** للحجوزات وعلى **تاريخ الإنشاء** للطلبات. الحجوزات/الطلبات الملغاة مستثناة من الصفوف.
-- `revenue` = مجاميع الحجوزات + الطلبات غير الملغاة؛ `commissions` = مبلغ الطلب × نسبة عمولة التاجر؛ `refunds` = المبالغ المستردة (`refundAmount`).
+- `revenue` = مجاميع الحجوزات + الطلبات غير الملغاة؛ `commissions` = مبلغ الطلب × نسبة عمولة التاجر؛ `refunds` = المبالغ المستردة فعلًا (`refundAmount`)؛ **R35 (D-3):** `refundsOwed` = المال ما زال مستحقًا على استردادات معتمدة/بانتظار الإدارة (متبقي دفتر المحفظة) — نفس التعريف في `GET /admin/reports/revenue` (صفوف `byVendor` تحمل `refunds` + `refundsOwed` + `netDue = revenue − refundsOwed`، و`totals` = مجموع الصفوف بالضبط)؛ بطاقات `acc` في تقرير الإيراد تبقى مدفوعة فقط.
 - بلا فلتر تاريخ: التاجر المطابق يظهر ولو بصفر نشاط (صف صفري لكل نشاط) — ففلتر «تاجر بنشاطين» يعيد صفَّين لا صفرًا. **مع** فلتر تاريخ: الصفوف من النشاط الفعلي داخل المدة فقط (صف صفري لتاجر بلا نشاط في المدة مضلِّل).
 
 **5 — الموظف يبقى ويُبحث (ملاحظتا 44 + 47):**

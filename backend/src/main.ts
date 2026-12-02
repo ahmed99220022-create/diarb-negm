@@ -307,16 +307,16 @@ async function bootstrap() {
     console.error('[ad-ledger-heal] heal failed:', (e as Error).message);
   }
 
-  // Round-10 heals (fix round 10, 2026-11-29): doctor slots 30 -> 60
+  // Round-10 heal (fix round 10, 2026-11-29): doctor slots 30 -> 60
   // min (D-DOC-1: the UI books doctor hours, the seed wrote 30-min
-  // slots) and the phone-derived Vodafone Cash default for vendors
-  // whose paymentDetails store is empty (W20-B3). Both idempotent
-  // (later runs change 0). A failure here must never fail the boot.
+  // slots). Idempotent (later runs change 0). A failure here must
+  // never fail the boot. (The phone-derived Vodafone Cash default
+  // that used to run beside it was REMOVED in R35, D-48 — see
+  // catalog.module.ts — a phone number is not proof of a wallet.)
   try {
     const catalog = app.get(CatalogService);
     const doc = await catalog.healDoctorSlotMinutes();
-    const pd = await catalog.healVendorPaymentDetails();
-    console.log('[round10-heals]', JSON.stringify({ ...doc, ...pd }));
+    console.log('[round10-heals]', JSON.stringify({ ...doc }));
   } catch (e) {
     console.error('[round10-heals] heal failed:', (e as Error).message);
   }

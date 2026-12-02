@@ -22,7 +22,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean, IsNotEmpty } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, BookableResource, Booking,
@@ -540,7 +540,12 @@ export class RejectRefundDto {
   @IsOptional() @IsString() reason?: string;
 }
 export class CashProofDto {
-  @IsString() proofImageUrl!: string;
+  // R35 (refunds D4) — the photo is REQUIRED: an empty proof used to
+  // pass validation, move the request to cash_pending_admin, and let
+  // approveCashPayout zero the wallet with zero evidence on file.
+  // The service also rejects blank strings (defence in depth — the
+  // DTO is the gate, the service is the guarantee).
+  @IsString() @IsNotEmpty() proofImageUrl!: string;
   @IsOptional() @IsString() proofNote?: string;
 }
 
@@ -888,7 +893,11 @@ export class CommerceService {
   }> {
     const def = async () => {
       const cfg = await this.config.findOne({ where: { key: 'default_delivery_fee' } });
-      return Number((cfg?.value as { fee?: number })?.fee ?? 10);
+      // R35 (D-11) — the code fallback MUST equal the seeded city rate
+      // (15): a missing config row used to undercharge unknown places
+      // at 10. This is the ONE shared fallback — every fee quote
+      // (orders, courier legs) funnels through deliveryFeeForPlace.
+      return Number((cfg?.value as { fee?: number })?.fee ?? 15);
     };
     if (place) {
       const exact = await this.fees.findOne({ where: { placeName: place, isActive: true } });
@@ -2233,16 +2242,17 @@ export class CommerceService {
 
   /** Per-business wallet balance for a customer (EGP, derived = sum of
    *  ledger rows). Never negative — debits are always capped by the
-   *  balance at write time. */
-  private async walletBalance(userId: string, vendorId: string): Promise<number> {
-    const rows = await this.ledger.find({ where: { userId, vendorId } });
+   *  balance at write time. `em` reads inside a running transaction
+   *  (R35 atomicity — approve/approve-cash). */
+  private async walletBalance(userId: string, vendorId: string, em?: EntityManager): Promise<number> {
+    const rows = await (em ? em.getRepository(WalletLedgerEntry) : this.ledger).find({ where: { userId, vendorId } });
     const sum = rows.reduce((s, e) => s + Number(e.amount), 0);
     return Math.max(0, round2(sum));
   }
 
   /** Money still owed on one approved request (credit minus its debits). */
-  private async remainingForRequest(requestId: string): Promise<number> {
-    const rows = await this.ledger.find({ where: { refundRequestId: requestId } });
+  private async remainingForRequest(requestId: string, em?: EntityManager): Promise<number> {
+    const rows = await (em ? em.getRepository(WalletLedgerEntry) : this.ledger).find({ where: { refundRequestId: requestId } });
     return Math.max(0, round2(rows.reduce((s, e) => s + Number(e.amount), 0)));
   }
 
@@ -2289,40 +2299,65 @@ export class CommerceService {
     orderId?: string; bookingId?: string; comp: RefundComputation;
     reason?: string; actorId: string; forceStatus?: 'approved';
   }): Promise<{ request: RefundRequest; created: boolean }> {
-    const existing = await this.refunds.findOne({
-      where: input.kind === 'order' ? { orderId: input.orderId } : { bookingId: input.bookingId },
-      order: { createdAt: 'DESC' },
-    });
-    if (existing && ['pending', 'approved', 'cash_pending_admin', 'rejected'].includes(existing.status)) {
-      return { request: existing, created: false };
-    }
-    const status = input.forceStatus ?? (
-      input.comp.amount > 0 || input.comp.rule === 'defective_replacement' ? 'pending' : 'rejected'
-    );
-    const request = await this.refunds.save(this.refunds.create({
-      requestNumber: orderNumber('RF'),
-      userId: input.userId, vendorId: input.vendorId, kind: input.kind,
-      // Fix round 26 (W2): snapshot the vendor name at creation —
-      // presentRefund reads this first (live join is the fallback).
-      vendorName: await this.merchantNameOf(input.vendorId),
-      orderId: input.orderId ?? null, bookingId: input.bookingId ?? null,
-      amount: round2(input.comp.amount),
-      deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
-      rule: input.comp.rule, ruleLabelAr: input.comp.ruleLabelAr,
-      reason: input.reason ?? null,
-      status,
-      rejectReason: status === 'rejected' ? input.comp.ruleLabelAr : null,
-      reviewedBy: input.forceStatus ? input.actorId : null,
-      reviewedAt: input.forceStatus ? new Date() : null,
-    }));
-    await this.audit.save(this.audit.create({
-      actorId: input.actorId, action: 'refund.request_created', resourceType: 'refund_request',
-      resourceId: request.id, details: {
-        requestNumber: request.requestNumber, kind: input.kind,
+    // R35 (refunds D5) — the find-then-insert dedup was not atomic:
+    // two concurrent creates for the same order could both pass the
+    // check and insert two live requests. The whole dedup now runs in
+    // ONE transaction that first takes a write lock on the parent
+    // order/booking row, serialising concurrent creates for the same
+    // order/booking (different orders still run in parallel). The
+    // notifications go out AFTER the commit, as before.
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    let request: RefundRequest;
+    try {
+      if (input.orderId) {
+        await qr.manager.findOne(Order, { where: { id: input.orderId }, lock: { mode: 'pessimistic_write' } });
+      } else if (input.bookingId) {
+        await qr.manager.findOne(Booking, { where: { id: input.bookingId }, lock: { mode: 'pessimistic_write' } });
+      }
+      const existing = await qr.manager.findOne(RefundRequest, {
+        where: input.kind === 'order' ? { orderId: input.orderId } : { bookingId: input.bookingId },
+        order: { createdAt: 'DESC' },
+      });
+      if (existing && ['pending', 'approved', 'cash_pending_admin', 'rejected'].includes(existing.status)) {
+        await qr.rollbackTransaction();
+        return { request: existing, created: false };
+      }
+      const status = input.forceStatus ?? (
+        input.comp.amount > 0 || input.comp.rule === 'defective_replacement' ? 'pending' : 'rejected'
+      );
+      request = await qr.manager.save(RefundRequest, qr.manager.create(RefundRequest, {
+        requestNumber: orderNumber('RF'),
+        userId: input.userId, vendorId: input.vendorId, kind: input.kind,
+        // Fix round 26 (W2): snapshot the vendor name at creation —
+        // presentRefund reads this first (live join is the fallback).
+        vendorName: await this.merchantNameOf(input.vendorId),
         orderId: input.orderId ?? null, bookingId: input.bookingId ?? null,
-        amount: Number(request.amount), rule: input.comp.rule, status,
-      },
-    }));
+        amount: round2(input.comp.amount),
+        deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
+        rule: input.comp.rule, ruleLabelAr: input.comp.ruleLabelAr,
+        reason: input.reason ?? null,
+        status,
+        rejectReason: status === 'rejected' ? input.comp.ruleLabelAr : null,
+        reviewedBy: input.forceStatus ? input.actorId : null,
+        reviewedAt: input.forceStatus ? new Date() : null,
+      }));
+      await qr.manager.save(AuditLog, qr.manager.create(AuditLog, {
+        actorId: input.actorId, action: 'refund.request_created', resourceType: 'refund_request',
+        resourceId: request.id, details: {
+          requestNumber: request.requestNumber, kind: input.kind,
+          orderId: input.orderId ?? null, bookingId: input.bookingId ?? null,
+          amount: Number(request.amount), rule: input.comp.rule, status,
+        },
+      }));
+      await qr.commitTransaction();
+    } catch (e) {
+      if (qr.isTransactionActive) await qr.rollbackTransaction().catch(() => undefined);
+      throw e;
+    } finally {
+      await qr.release();
+    }
     const v = await this.vendors.findOne({ where: { id: input.vendorId } });
     if (v) {
       const _r15cn = await this.customerNameOf(input.userId);
@@ -2344,10 +2379,17 @@ export class CommerceService {
    *  a pending request (one credit) or create an already-approved one
    *  (one credit). A 0-amount approval (defective replacement) writes
    *  no ledger row: no money moves. */
-  private async creditWalletForApproved(r: RefundRequest, admin: AuthedUser) {
+  private async creditWalletForApproved(r: RefundRequest, admin: AuthedUser, em?: EntityManager) {
+    // R35 (refunds D5) — when `em` is given, every write lands in
+    // that transaction (approveRefund's claim + credit commit or roll
+    // back together); without it the old repo behaviour is kept for
+    // the direct-admin-refund callers.
+    const ledger = em ? em.getRepository(WalletLedgerEntry) : this.ledger;
+    const orders = em ? em.getRepository(Order) : this.orders;
+    const bookings = em ? em.getRepository(Booking) : this.bookings;
     if (Number(r.amount) > 0) {
-      const balance = await this.walletBalance(r.userId, r.vendorId);
-      await this.ledger.save(this.ledger.create({
+      const balance = await this.walletBalance(r.userId, r.vendorId, em);
+      await ledger.save(ledger.create({
         userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
         // Fix round 21 (Z4): snapshot the vendor name — the history
         // must keep it after the business is deleted.
@@ -2361,20 +2403,20 @@ export class CommerceService {
       }));
     }
     if (r.kind === 'order' && r.orderId) {
-      const o = await this.orders.findOne({ where: { id: r.orderId } });
+      const o = await orders.findOne({ where: { id: r.orderId } });
       if (o && o.paymentStatus !== 'refunded') {
         o.paymentStatus = 'refunded';
         o.refundAmount = round2(Number(r.amount));
         o.refundReason = r.reason ?? r.ruleLabelAr ?? undefined;
         o.refundedAt = new Date();
-        await this.orders.save(o);
+        await orders.save(o);
       }
     }
     if (r.kind === 'booking' && r.bookingId) {
-      const b = await this.bookings.findOne({ where: { id: r.bookingId } });
+      const b = await bookings.findOne({ where: { id: r.bookingId } });
       if (b && b.paymentStatus !== 'refunded') {
         b.paymentStatus = 'refunded';
-        await this.bookings.save(b);
+        await bookings.save(b);
       }
     }
   }
@@ -2385,7 +2427,10 @@ export class CommerceService {
    *  APPROVED requests first, so each request settles in order; a
    *  request whose remaining hits 0 becomes 'settled_wallet'. Only
    *  'approved' requests are consumable — a request awaiting cash-proof
-   *  approval is not spent (its money is on its way out as cash).
+   *  approval is not spent (its money is on its way out as cash), and
+   *  neither is one HELD for cash payout (R35 D7: cashHold) — spending
+   *  it here between the handover and the photo proof would pay the
+   *  vendor twice.
    *  Returns the applied amount (0 when there is no balance). */
   private async applyWalletCreditTx(
     tx: EntityManager, userId: string, vendorId: string, orderId: string, total: number,
@@ -2393,8 +2438,13 @@ export class CommerceService {
     const entries = await tx.find(WalletLedgerEntry, { where: { userId, vendorId } });
     const balance = round2(entries.reduce((s, e) => s + Number(e.amount), 0));
     if (balance <= 0 || round2(total) <= 0) return 0;
+    // R35 (refunds D7 / D-04) — a request HELD for cash payout is NOT
+    // spent here: its money is on its way out as cash, and spending it
+    // on a later order between the handover and the photo proof would
+    // pay the vendor twice. Only approved + unheld requests are
+    // consumable (cash_pending_admin was already excluded the same way).
     const requests = await tx.find(RefundRequest, {
-      where: { userId, vendorId, status: 'approved' }, order: { createdAt: 'ASC' },
+      where: { userId, vendorId, status: 'approved', cashHold: false }, order: { createdAt: 'ASC' },
     });
     // Plan the FIFO consumption in memory first (no partial writes).
     const plan: { r: RefundRequest; take: number }[] = [];
@@ -2729,24 +2779,44 @@ export class CommerceService {
    *  approval is REQUIRED). The credit lands in the customer's
    *  refunds-only wallet immediately and the business's next
    *  settlement shows it as a pending deduction. Idempotent: an
-   *  already-approved request returns as-is (no second credit). */
+   *  already-approved request returns as-is (no second credit).
+   *  R35 (refunds D5) — atomic: the status flip and the wallet credit
+   *  commit or roll back together. The claim is a conditional UPDATE
+   *  (… WHERE status='pending'): two concurrent approves of the same
+   *  request cannot both claim it, so the wallet is credited exactly
+   *  once — the old sequential save() pair could double-credit. */
   async approveRefund(id: string, admin: AuthedUser) {
-    const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
-    if (['approved', 'settled_cash', 'settled_wallet'].includes(r.status)) {
-      return this.presentRefund(r);
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    let r: RefundRequest;
+    try {
+      const claimed = await qr.manager.createQueryBuilder()
+        .update(RefundRequest)
+        .set({ status: 'approved', reviewedBy: admin.id, reviewedAt: new Date() })
+        .where('id = :id AND status = :st', { id, st: 'pending' })
+        .execute();
+      if ((claimed.affected ?? 0) === 0) {
+        const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
+        await qr.rollbackTransaction();
+        if (!cur) throw new NotFoundException('Refund request not found');
+        if (['approved', 'settled_cash', 'settled_wallet'].includes(cur.status)) {
+          return this.presentRefund(cur);
+        }
+        if (cur.status === 'cash_pending_admin') {
+          throw new BadRequestException('Cash proof is pending — use approve-cash');
+        }
+        throw new BadRequestException('Refund request was rejected');
+      }
+      r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
+      await this.creditWalletForApproved(r, admin, qr.manager);
+      await qr.commitTransaction();
+    } catch (e) {
+      if (qr.isTransactionActive) await qr.rollbackTransaction().catch(() => undefined);
+      throw e;
+    } finally {
+      await qr.release();
     }
-    if (r.status === 'cash_pending_admin') {
-      throw new BadRequestException('Cash proof is pending — use approve-cash');
-    }
-    if (r.status === 'rejected') {
-      throw new BadRequestException('Refund request was rejected');
-    }
-    r.status = 'approved';
-    r.reviewedBy = admin.id;
-    r.reviewedAt = new Date();
-    await this.refunds.save(r);
-    await this.creditWalletForApproved(r, admin);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.approved', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
@@ -2803,6 +2873,13 @@ export class CommerceService {
     if (r.status !== 'approved') {
       throw new BadRequestException(`Refund request is ${r.status} — cash proof needs an approved request`);
     }
+    // R35 (refunds D4) — defence in depth behind the DTO's
+    // @IsNotEmpty(): a blank proof must never reach the ledger —
+    // the old code stored whatever arrived and approveCashPayout
+    // then zeroed the wallet with zero evidence on file.
+    if (typeof dto.proofImageUrl !== 'string' || !dto.proofImageUrl.trim()) {
+      throw new BadRequestException('proofImageUrl is required — attach the cash-payout photo');
+    }
     if (Number(r.amount) <= 0) {
       throw new BadRequestException('This request has no money amount to pay in cash');
     }
@@ -2824,39 +2901,121 @@ export class CommerceService {
     return this.presentRefund(r);
   }
 
+  /** R35 (refunds D7 / D-04) — the vendor RESERVES an approved refund
+   *  for cash payout BEFORE handing the cash over. While held,
+   *  applyWalletCreditTx skips the request, so the customer cannot
+   *  spend the same money on a later order between the handover and
+   *  the photo proof — the double-payment window the audit found.
+   *  Intended vendor flow: hold → hand the cash over → submit the
+   *  photo proof → owner approves. The hold changes no money: it only
+   *  marks the request unspendable until the proof lands (or the hold
+   *  is released). */
+  async holdRefundForCash(id: string, user: AuthedUser) {
+    const r = await this.refunds.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Refund request not found');
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the business can hold a refund for cash payout');
+    }
+    if (r.status !== 'approved') {
+      throw new BadRequestException(`Refund request is ${r.status} — only an approved request can be held for cash payout`);
+    }
+    if (r.cashHold) return this.presentRefund(r);
+    r.cashHold = true;
+    await this.refunds.save(r);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'refund.cash_hold_set', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
+    }));
+    const _r15mn6 = await this.merchantNameOf(r.vendorId);
+    await this.notify(r.userId, 'refund', 'سيتم دفع الاسترداد نقدًا',
+      `النشاط «${_r15mn6 ?? ''}» حجز الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه للدفع النقدي — لن يُخصم من فاتورتك التالية`, { refundRequestId: r.id, merchantName: _r15mn6, vendorId: r.vendorId });
+    return this.presentRefund(r);
+  }
+
+  /** Release a cash hold (vendor or owner): the approved balance
+   *  becomes spendable on the customer's next order from this
+   *  business again. Only an approved + held request can be
+   *  released — a request already in cash_pending_admin is past the
+   *  point where a hold matters. */
+  async releaseRefundCashHold(id: string, user: AuthedUser) {
+    const r = await this.refunds.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Refund request not found');
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the business can release a cash hold');
+    }
+    if (r.status !== 'approved') {
+      throw new BadRequestException(`Refund request is ${r.status} — only an approved request can have its hold released`);
+    }
+    if (!r.cashHold) return this.presentRefund(r);
+    r.cashHold = false;
+    await this.refunds.save(r);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'refund.cash_hold_released', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
+    }));
+    const _r15mn7 = await this.merchantNameOf(r.vendorId);
+    await this.notify(r.userId, 'refund', 'أُلغي حجز الدفع النقدي',
+      `أُلغي حجز الدفع النقدي للاسترداد ${r.requestNumber} من «${_r15mn7 ?? 'النشاط'}» — رصيدك متاح للخصم من فاتورتك التالية كالمعتاد`, { refundRequestId: r.id, merchantName: _r15mn7, vendorId: r.vendorId });
+    return this.presentRefund(r);
+  }
+
   /** Admin approves the cash proof (note 6 decision: «موافقة الادارة
    *  افضل»). The wallet debit zeroes the balance for this request —
    *  the business is NOT deducted a second time: the cash payment IS
    *  the deduction (either wallet-spend on a later order OR cash
-   *  payout, never both). */
+   *  payout, never both).
+   *  R35 (refunds D5) — atomic like approveRefund: the status flip
+   *  and the cash_payout debit commit or roll back together, claimed
+   *  by a conditional UPDATE (… WHERE status='cash_pending_admin'),
+   *  so two concurrent approvals cannot write two debits. R35
+   *  (sections item 10) — the ledger note stores the request number
+   *  only, never the proof data URL (the old note embedded the full
+   *  60–200 KB base64 URL and Postgres rejected it). */
   async approveCashPayout(id: string, admin: AuthedUser) {
-    const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
-    if (r.status === 'settled_cash') return this.presentRefund(r);
-    if (r.status !== 'cash_pending_admin') {
-      throw new BadRequestException(`Refund request is ${r.status} — no cash proof pending`);
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    let r: RefundRequest;
+    let remaining = 0;
+    try {
+      const claimed = await qr.manager.createQueryBuilder()
+        .update(RefundRequest)
+        .set({ status: 'settled_cash', settledAt: new Date(), reviewedBy: admin.id, reviewedAt: new Date() })
+        .where('id = :id AND status = :st', { id, st: 'cash_pending_admin' })
+        .execute();
+      if ((claimed.affected ?? 0) === 0) {
+        const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
+        await qr.rollbackTransaction();
+        if (!cur) throw new NotFoundException('Refund request not found');
+        if (cur.status === 'settled_cash') return this.presentRefund(cur);
+        throw new BadRequestException(`Refund request is ${cur.status} — no cash proof pending`);
+      }
+      r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
+      remaining = await this.remainingForRequest(r.id, qr.manager);
+      if (remaining <= 0) {
+        throw new BadRequestException('Nothing left to pay out on this request');
+      }
+      const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
+      await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
+        userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
+        // Fix round 21 (Z4): snapshot the vendor name — the history
+        // must keep it after the business is deleted.
+        vendorName: await this.merchantNameOf(r.vendorId),
+        // Fix round 25 (Z4): snapshot the request number too.
+        requestNumber: r.requestNumber,
+        kind: 'cash_payout', amount: -remaining,
+        balanceAfter: round2(balance - remaining),
+        note: `استرداد نقدي ${r.requestNumber} — بإثبات صورة مرفقة`,
+      }));
+      await qr.commitTransaction();
+    } catch (e) {
+      if (qr.isTransactionActive) await qr.rollbackTransaction().catch(() => undefined);
+      throw e;
+    } finally {
+      await qr.release();
     }
-    const remaining = await this.remainingForRequest(r.id);
-    if (remaining <= 0) {
-      throw new BadRequestException('Nothing left to pay out on this request');
-    }
-    const balance = await this.walletBalance(r.userId, r.vendorId);
-    await this.ledger.save(this.ledger.create({
-      userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
-      // Fix round 21 (Z4): snapshot the vendor name — the history
-      // must keep it after the business is deleted.
-      vendorName: await this.merchantNameOf(r.vendorId),
-      // Fix round 25 (Z4): snapshot the request number too.
-      requestNumber: r.requestNumber,
-      kind: 'cash_payout', amount: -remaining,
-      balanceAfter: round2(balance - remaining),
-      note: `استرداد نقدي ${r.requestNumber} — بإثبات ${r.proofImageUrl ?? ''}`,
-    }));
-    r.status = 'settled_cash';
-    r.settledAt = new Date();
-    r.reviewedBy = admin.id;
-    r.reviewedAt = new Date();
-    await this.refunds.save(r);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.cash_payout_approved', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: remaining },
@@ -4913,6 +5072,16 @@ export class RefundsController {
   @Post(':id/cash-proof') cashProof(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: CashProofDto) {
     return this.svc.submitCashProof(id, u, dto);
+  }
+  // R35 (refunds D7 / D-04) — vendor reserves an approved refund for
+  // cash payout BEFORE handing the cash over; release undoes it.
+  @RequirePermissions('refunds.cash_proof')
+  @Post(':id/cash-hold') holdCash(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.holdRefundForCash(id, u);
+  }
+  @RequirePermissions('refunds.cash_proof')
+  @Post(':id/cash-hold/release') releaseCashHold(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.releaseRefundCashHold(id, u);
   }
   @RequirePermissions('refunds.execute')
   @Post(':id/approve-cash') approveCash(@Param('id') id: string, @CurrentUser() u: AuthedUser) {

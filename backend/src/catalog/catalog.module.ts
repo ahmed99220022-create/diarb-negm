@@ -27,6 +27,7 @@ import type { AuthedUser } from '../common';
 import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
+import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 
@@ -370,12 +371,14 @@ export class CatalogService {
 
   // vendors
   async createVendor(ownerId: string, dto: VendorDto) {
-    // Fix round 10 (W20-B3): no details passed -> Vodafone Cash =
-    // the vendor's own business phone (same derivation the seed and
-    // the boot heal use), never an invented number.
+    // R35 (sections item 8 / D-48): no details passed -> {} (offer
+    // ONLY explicitly registered details). A phone number is not
+    // proof of a Vodafone Cash wallet — the old phone-derived
+    // {wallets:{vodafone: phone}} let customers transfer to a wallet
+    // that may not exist.
     const paymentDetails = hasPaymentDetail(dto.paymentDetails)
       ? dto.paymentDetails!
-      : CatalogService.defaultPaymentDetailsFromPhone(dto.phone);
+      : {};
     // Fix round 22 (W1 / B1): one vendor per merchant per category per NAME.
     // finishOnboarding's else branch used to POST /vendors on every
     // sheet finish while onboardedBiz was empty, minting a duplicate
@@ -440,10 +443,11 @@ export class CatalogService {
     const { ownerId: _oid, amountMonthly, commissionPercent, ...business } = dto as OwnerVendorDto & { ownerId: string };
     const saved = await this.vendors.save(this.vendors.create({
       ...business, ownerId: dto.ownerId, status: 'approved' as Vendor['status'],
-      // Fix round 10 (W20-B3): same phone-derived default as createVendor.
+      // R35 (sections item 8 / D-48): no details passed -> {} — offer
+      // ONLY explicitly registered details (see createVendor above).
       paymentDetails: hasPaymentDetail(dto.paymentDetails)
         ? dto.paymentDetails!
-        : CatalogService.defaultPaymentDetailsFromPhone(dto.phone),
+        : {},
     }));
     if (owner.role === 'customer' && !owner.customRoleId) {
       owner.role = 'vendor';
@@ -453,6 +457,9 @@ export class CatalogService {
       await this.setVendorTerms(saved.id, { amountMonthly, commissionPercent }, admin);
     } else {
       await this.people.ensureTermsForVendor(saved.id);
+      // R35 (Ordering D5) — owner-created with no terms typed: same
+      // server-side commission default as the approve path.
+      await this.applyCommissionDefault(saved);
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.owner_created', resourceType: 'vendor',
@@ -831,6 +838,11 @@ export class CatalogService {
       terms = { subscription: t.subscription, plan: t.plan };
     } else {
       await this.people.ensureTermsForVendor(id);
+      // R35 (Ordering D5) — approved with NO terms typed at all: the
+      // subscription terms above are the category tier, and the
+      // commission needs its server-side default too (same rule as
+      // setVendorTerms' first-assignment branch).
+      await this.applyCommissionDefault(v);
       const sub = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'DESC' } });
       terms = {
         subscription: sub ?? null,
@@ -882,6 +894,34 @@ export class CatalogService {
     return enrichVendor(this.subs, this.plans, (await this.vendors.findOne({ where: { id } }))!, false, await this.summaryFor(id), this.users);
   }
 
+  /** R35 (Ordering D5 / settings C-D2 / sections 21) — the server-side
+   *  commission DEFAULT, applied ONCE when a vendor is approved (or
+   *  owner-created) without an explicit %: a buy-online vendor gets
+   *  the persisted global rate (PeopleService.globalCommissionRate,
+   *  10 unless the owner changed it via POST /admin/config); a
+   *  booking-only vendor gets an explicit 0 (commission can never
+   *  accrue there — the D-8 gate). The stored % is then the truth
+   *  everywhere (reports, owed, frontend). Callers: setVendorTerms
+   *  (first assignment only), approveVendorJoin and
+   *  createVendorByOwner (their no-terms branches). NEVER called from
+   *  the batch/boot heals — vendors approved before R35 keep their
+   *  stored 0 (indistinguishable from an owner-set 0). */
+  async applyCommissionDefault(v: Vendor): Promise<number> {
+    const cat = await this.cats.findOne({ where: { id: v.categoryId } });
+    const percent = isOrderCategorySlug((cat as any)?.slug)
+      ? await this.people.globalCommissionRate()
+      : 0;
+    // R35 fix — partial update ONLY, never a full-entity save: callers
+    // may pass a stale instance (approveVendorJoin passes the `v`
+    // fetched BEFORE setVendorStatus flipped it to 'approved'), and
+    // saving that whole row would overwrite the status flip back to
+    // 'pending'. The in-memory field is updated too so callers reading
+    // `v` afterwards see the new %.
+    await this.vendors.update(v.id, { commissionPercent: percent });
+    v.commissionPercent = percent;
+    return percent;
+  }
+
   /** Owner sets subscription + commission for a vendor (step 2 of approval).
    *  Commission is owner-only (even 0% goes through the owner). A planId
    *  subscribes the vendor to that plan; an amountMonthly finds or creates
@@ -909,6 +949,12 @@ export class CatalogService {
     opts?: { skipEnrich?: boolean; useVendorCreatedAtForNewSub?: boolean }) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // R35 (Ordering D5) — first-assignment marker for the commission
+    // default below: a vendor WITH a subscription row is getting a
+    // terms EDIT (an omitted % must leave his stored % alone); a
+    // vendor WITHOUT one is getting his FIRST terms (an omitted %
+    // means "apply the server-side default").
+    const hadSubscription = !!(await this.subs.findOne({ where: { vendorId: id } }));
     // Fix round 15 (R-31a): honour the owner's publishing-section
     // choice — applied BEFORE any plan resolution, because the plan
     // is chosen for the vendor's CURRENT section. Unknown category:
@@ -929,7 +975,36 @@ export class CatalogService {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
         throw new BadRequestException('Commission percent must be 0–100');
       }
+      // R35 (D-8) — commission accrues ONLY from product orders
+      // (admin.module bookingsCounts / revenueReport read orders only;
+      // bookings never contribute). A commission % above 0 on a
+      // booking-only section would be a dead term: the vendor is told
+      // «عمولة 10%» while no commission row can ever accrue. The
+      // order-selling sections are the six whose vendors sell products
+      // online (restaurants, fashion, mobiles, pharmacies,
+      // supermarkets, shops); every other section is booking / listing
+      // / directory only. Setting 0 anywhere is always allowed (it is
+      // the explicit «no commission» the owner approves).
+      if (dto.commissionPercent > 0) {
+        const cat = await this.cats.findOne({ where: { id: v.categoryId } });
+        if (!cat || !isOrderCategorySlug(cat.slug)) {
+          throw new BadRequestException(
+            `Commission only applies to online product sales — the «${cat?.nameAr ?? v.categoryId}» section takes bookings/listings, not orders, so a commission % above 0 can never accrue here`,
+          );
+        }
+      }
       v.commissionPercent = dto.commissionPercent;
+    } else if (!hadSubscription) {
+      // R35 (Ordering D5 / C-D2 / sections 21) — FIRST terms assignment
+      // with no % typed: apply the server-side default instead of
+      // leaving the column default (0). A buy-online vendor gets the
+      // persisted global rate (10 unless the owner changed it); a
+      // booking-only vendor gets an explicit 0 (commission can never
+      // accrue there). The `hadSubscription` guard is what makes this
+      // a FIRST-assignment default only: a later terms EDIT that omits
+      // the % must never overwrite the vendor's stored % (an explicit
+      // owner-set 0 included).
+      await this.applyCommissionDefault(v);
     }
     await this.vendors.save(v);
     let sub: Subscription | null = null;
@@ -1539,33 +1614,16 @@ export class CatalogService {
    *  all (no bank account, no wallet, no InstaPay) AND the vendor has
    *  a valid Egyptian mobile on file. Nothing is invented: a vendor
    *  with no phone keeps empty details, and a vendor with ANY stored
-   *  detail is never overwritten. Idempotent; also runs on boot. */
-  async healVendorPaymentDetails() {
-    const vendors = await this.vendors.find();
-    let filled = 0;
-    for (const v of vendors) {
-      const pd = (v.paymentDetails ?? {}) as { bankAccount?: string; wallets?: Record<string, string>; instapay?: string };
-      const hasAny = !!pd.bankAccount || !!pd.instapay
-        || !!pd.wallets?.vodafone || !!pd.wallets?.etisalat || !!pd.wallets?.orange;
-      if (hasAny) continue;
-      const digits = String(v.phone ?? '').replace(/[^0-9]/g, '');
-      if (!/^01[0-9]{9}$/.test(digits)) continue;
-      v.paymentDetails = { wallets: { vodafone: digits } };
-      await this.vendors.save(v);
-      filled++;
-    }
-    return { paymentDetailsFilled: filled, checked: vendors.length };
-  }
-
-  /** The same phone-derived default, for vendors created AFTER the
-   *  heal ran (join request / owner-create with no paymentDetails
-   *  passed): {wallets:{vodafone: phone}} when the phone is a valid
-   *  Egyptian mobile, else {} — never an invented number. */
-  static defaultPaymentDetailsFromPhone(phone?: string | null): Record<string, unknown> {
-    const digits = String(phone ?? '').replace(/[^0-9]/g, '');
-    if (!/^01[0-9]{9}$/.test(digits)) return {};
-    return { wallets: { vodafone: digits } };
-  }
+   *  detail is never overwritten. Idempotent; also runs on boot.
+   *  R35 (sections item 8 / D-48) — REMOVED, do not restore: a phone
+   *  number is NOT proof of a Vodafone Cash wallet, and writing
+   *  {wallets:{vodafone: <phone>}} into the DB let customers transfer
+   *  to a wallet that may not exist. Only explicitly registered
+   *  details are ever offered now (see createVendor / owner-create,
+   *  which store {} when nothing was passed). Pre-existing rows
+   *  written by this heal keep their values — the heal cannot tell a
+   *  healed row from one the vendor registered himself — so the
+   *  vendor/owner should correct them in the panel if they are wrong. */
 }
 
 @Controller('categories')
