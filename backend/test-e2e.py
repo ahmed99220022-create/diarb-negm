@@ -26,7 +26,7 @@ EMP_PHONE = "0100000" + str(random.randint(1000, 9999))
 IDEM = f"idem-{int(time.time())}"
 REF = f"ref-{int(time.time())}"
 
-BASE = "http://localhost:3000"
+BASE = os.environ.get("E2E_BASE", "http://localhost:3000")
 results = []
 
 def call(method, path, token=None, body=None):
@@ -1372,7 +1372,7 @@ check("F17 ordering-test courier cleaned up", s == 200 and b.get("deleted") is T
 import subprocess
 def psql(q):
     env = {"PGPASSWORD": "diarbnegm_dev", "PATH": "/usr/bin:/bin:/usr/local/bin"}
-    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", "diarbnegm",
+    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", os.environ.get("E2E_DB", "diarbnegm"),
                         "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
@@ -2895,8 +2895,8 @@ if s == 200 and isinstance(_allprods, list):
           len(_hsvprods) == 9 and len(_hsv2prods) == 12
           and all(p.get("kind") == "service" for p in _hsvprods + _hsv2prods),
           f"hsv1={len(_hsvprods)} hsv2={len(_hsv2prods)}")
-    check("R12 total service-kind products is 25 (21 home + 4 car maintenance)",
-          len(_svc_total) == 25, len(_svc_total))
+    check("R12 total service-kind products is 26 (21 home + 4 car maintenance + 1 mobiles repair)",
+          len(_svc_total) == 26, len(_svc_total))
 else:
     check("R12 محمود السباك is kind='service'", False, f"status={s}")
 
@@ -3737,8 +3737,14 @@ check("R14 a new consultation resets the follow-up allowance (charges 150 again)
 s, _r14fu1b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "followup"})
 check("R14 follow-up after the new consultation is ordinal 1 again (free)",
       s in (200, 201) and float(_r14fu1b.get("totalPrice")) == 0 and _r14fu1b.get("followUpOrdinal") == 1, _r14fu1b)
-s, _r14fu_other = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "followup"})
-check("R14 follow-ups are counted per patient name (another patient starts at ordinal 1)",
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "followup"})
+check("R35/D1 follow-up with NO prior consultation rejected 409 followup_requires_consultation",
+      s == 409 and _b.get("reason") == "followup_requires_consultation", _b)
+s, _r14pat2new = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "new"})
+check("R35/D1 PAT2 new consultation after the rejected follow-up (150)",
+      s in (200, 201) and float(_r14pat2new.get("totalPrice")) == 150, _r14pat2new)
+s, _r14fu_other = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW2_S, "startTime": "13:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "followup"})
+check("R14 follow-ups are counted per patient name (another patient starts at ordinal 1 after her own consultation)",
       s in (200, 201) and _r14fu_other.get("followUpOrdinal") == 1 and float(_r14fu_other.get("totalPrice")) == 0, _r14fu_other)
 s, _r14fu1g = call("GET", f"/bookings/{_r14fu1['id']}", customer)
 check("R14 GET /bookings/:id carries visitReason + patientName + followUpOrdinal",
@@ -7528,6 +7534,214 @@ if _r28_z_emp_id:
     check("R28 Z1 probe user deleted in cleanup",
           s == 200 and _r28_z_udel.get("deleted") is True, (_r28_z_udel, s))
 # ================= END FIX ROUND 28 — X1 + Z1-server =================
+
+# ================= FIX ROUND 35 — F-PHARMACY =================
+# Rx pricing/image/status (D-RX-1/2/5, ordering D3, items 1/5/39/51),
+# doctor follow-up gates + hours + disabled slots (D1/D2/D3/D5/D6/D8/D9),
+# add-doctor from the UI (item 35), mobiles repair booking (D-27).
+_R35_BASE = _cairo_today() + _dt.timedelta(days=45)
+_R35_DAY = _R35_BASE
+while _js_weekday(_R35_DAY) == 5:  # never a Friday (doctors don't work Fridays)
+    _R35_DAY += _dt.timedelta(days=1)
+_R35_DAY_S = _R35_DAY.isoformat()
+_R35_PAT = "مريض إعادات خمسة أحمد"
+_R35_PAT2 = "مريض فجر اختبار أحمد"
+_R35_PAT3 = "مريض تسعة اختبار أحمد"
+_R35_PAT4 = "مريض إلغاء اختبار أحمد"
+doctor = login("01000000005", "vendor123")
+clinic = next(v for v in vendors if "أحمد — أطفال" in v["nameAr"])
+
+# --- Rx order: created with a real prescription image (D-13) ---
+_R35_IMG = "data:image/jpeg;base64," + "A" * 200
+s, _r35rx = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة — باراسيتامول 500", "rxImageDataUrl": _R35_IMG})
+check("R35 Rx order created with total 0 + image stored",
+      s in (200, 201) and float(_r35rx.get("total") or 0) == 0 and _r35rx.get("rxImageDataUrl") == _R35_IMG, _r35rx)
+_r35rxid = _r35rx.get("id")
+s, _b = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة", "rxImageDataUrl": "not-an-image"})
+check("R35 Rx order with a non-image data URL rejected 400", s == 400, _b)
+_R35_IMG_BIG = "data:image/jpeg;base64," + "A" * 50000
+s, _r35rxbig = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة — صورة كبيرة", "rxImageDataUrl": _R35_IMG_BIG})
+check("R35 a realistic large Rx image (~50KB) is accepted and round-trips",
+      s in (200, 201) and _r35rxbig.get("rxImageDataUrl") == _R35_IMG_BIG, _r35rxbig)
+# --- Rx pricing (item 1 / D-RX-1): pharmacist prices, re-prices, total survives ---
+s, _b = call("POST", f"/orders/{_r35rxid}/price", customer, {"price": 120})
+check("R35 customer cannot price an Rx order (403)", s == 403, _b)
+s, _b = call("POST", f"/orders/{_r35rxid}/price", vendor, {"price": 0})
+check("R35 zero price rejected 400", s == 400, _b)
+s, _r35priced = call("POST", f"/orders/{_r35rxid}/price", vendor, {"price": 120, "itemsText": "باراسيتامول 500 — علبة"})
+check("R35 pharmacist prices the Rx order (total 120)",
+      s in (200, 201) and float(_r35priced.get("total") or 0) == 120, _r35priced)
+s, _r35repriced = call("POST", f"/orders/{_r35rxid}/price", vendor, {"price": 135, "itemsText": "باراسيتامول 500 — علبة + فيتامين د"})
+check("R35 pharmacist can re-price while awaiting payment (total 135)",
+      s in (200, 201) and float(_r35repriced.get("total") or 0) == 135, _r35repriced)
+s, _r35got = call("GET", f"/orders/{_r35rxid}", vendor)
+check("R35 priced total survives a re-read (135) + image still present",
+      s == 200 and float(_r35got.get("total") or 0) == 135 and _r35got.get("rxImageDataUrl") == _R35_IMG, _r35got)
+# --- Rx pay flow: method -> receipt -> confirm -> vendor status steps (D-RX-2) ---
+s, _b = call("POST", f"/orders/{_r35rxid}/payment-method", vendor, {"paymentMethod": "instapay"})
+check("R35 vendor cannot set the customer's payment method (403)", s == 403, _b)
+s, _r35pm = call("POST", f"/orders/{_r35rxid}/payment-method", customer, {"paymentMethod": "instapay"})
+check("R35 customer sets instapay on the priced Rx order",
+      s in (200, 201) and _r35pm.get("paymentMethod") == "instapay", _r35pm)
+s, _g = call("GET", f"/orders/{_r35rxid}", customer)
+_r35due = float(_g.get("onlinePayableTotal") if _g.get("onlinePayableTotal") is not None else _g.get("total") or 0)
+s, _b = call("POST", f"/orders/{_r35rxid}/receipt", customer, {"method": "instapay", "receiptNumber": _r15_receipt(), "amount": _r35due})
+check("R35 Rx receipt submitted for the priced total", s in (200, 201), _b)
+s, _r35cf = call("POST", f"/orders/{_r35rxid}/confirm-receipt", vendor, {})
+check("R35 vendor confirms receipt — Rx order confirmed + paid",
+      s in (200, 201) and _r35cf.get("status") == "confirmed" and _r35cf.get("paymentStatus") == "paid", _r35cf)
+s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "preparing"})
+check("R35 vendor moves the paid Rx order to preparing", s == 200 and _r35st.get("status") == "preparing", _r35st)
+s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "on_way"})
+check("R35 vendor moves the Rx order to on_way", s == 200 and _r35st.get("status") == "on_way", _r35st)
+s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "delivered"})
+check("R35 vendor delivers the Rx order", s == 200 and _r35st.get("status") == "delivered", _r35st)
+# --- D-RX-5: cancelling a paid Rx order creates a refund request ---
+s, _r35rx2 = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة — فيتامين د", "rxImageDataUrl": _R35_IMG})
+_r35rx2id = _r35rx2.get("id")
+call("POST", f"/orders/{_r35rx2id}/price", vendor, {"price": 90})
+call("POST", f"/orders/{_r35rx2id}/payment-method", customer, {"paymentMethod": "instapay"})
+s, _g2 = call("GET", f"/orders/{_r35rx2id}", customer)
+_due2 = float(_g2.get("onlinePayableTotal") if _g2.get("onlinePayableTotal") is not None else _g2.get("total") or 0)
+call("POST", f"/orders/{_r35rx2id}/receipt", customer, {"method": "instapay", "receiptNumber": _r15_receipt(), "amount": _due2})
+call("POST", f"/orders/{_r35rx2id}/confirm-receipt", vendor, {})
+s, _r35cx = call("POST", f"/orders/{_r35rx2id}/cancel", customer, {"reason": "لم أعد أحتاجه"})
+check("R35 paid Rx order cancels", s in (200, 201) and _r35cx.get("status") == "cancelled", _r35cx)
+s, _r35refs = call("GET", "/refunds/mine", customer)
+_r35rr = next((r for r in (_r35refs if isinstance(_r35refs, list) else []) if r.get("orderId") == _r35rx2id), None)
+check("R35 cancelling a paid Rx order creates a refund request (D-RX-5)",
+      s == 200 and _r35rr is not None and _r35rr.get("status") == "pending" and float(_r35rr.get("amount") or 0) == 90, _r35rr)
+# --- drug images (item 51) ---
+s, _r35drugs = call("GET", "/drugs?q=باراسيتامول")
+_r35drug = next((d for d in (_r35drugs if isinstance(_r35drugs, list) else []) if "باراسيتامول" in str(d.get("name", ""))), None)
+check("R35 /drugs returns an imageUrl for drug results (item 51)",
+      s == 200 and _r35drug is not None and str(_r35drug.get("imageUrl") or "").startswith("http"), _r35drug)
+# --- mobiles repair service product + booking (D-27) ---
+s, _r35vendors = call("GET", "/vendors")
+_mob2 = next((v for v in _r35vendors if "الصيانة" in v["nameAr"]), None)
+s, _r35mprods = call("GET", f"/vendors/{_mob2['id']}/products")
+_r35svc = next((p for p in (_r35mprods if isinstance(_r35mprods, list) else []) if p.get("kind") == "service"), None)
+check("R35 mobiles repair service product seeded (kind=service, D-27)",
+      s == 200 and _r35svc is not None and "صيانة" in _r35svc.get("nameAr", ""), _r35svc)
+s, _r35svcbook = call("POST", "/bookings/service", customer, {"vendorId": _mob2["id"], "productId": _r35svc["id"], "date": _R35_DAY_S, "timeSlot": "10:00", "paymentMethod": "vodafone_cash"})
+check("R35 mobile repair service books with a time slot (D-27)",
+      s in (200, 201) and _r35svcbook.get("productId") == _r35svc["id"], _r35svcbook)
+# --- free service booking auto-confirms (D2, service half) ---
+s, _r35freeprod = call("POST", f"/vendors/{_mob2['id']}/products", vendor, {"nameAr": "فحص مجاني — تشخيص فقط R35", "description": "فحص وتشخيص مجاني", "categoryId": _mob2["categoryId"], "price": 0, "stock": 99, "kind": "service"})
+check("R35 free service product created (price 0, kind=service)",
+      s in (200, 201) and _r35freeprod.get("id"), _r35freeprod)
+s, _r35freebook = call("POST", "/bookings/service", customer, {"vendorId": _mob2["id"], "productId": _r35freeprod["id"], "date": _R35_DAY_S, "timeSlot": "11:00", "paymentMethod": "vodafone_cash"})
+check("R35/D2 free service booking auto-confirms (confirmed + paid, no receipt)",
+      s in (200, 201) and _r35freebook.get("status") == "confirmed" and _r35freebook.get("paymentStatus") == "paid" and float(_r35freebook.get("totalPrice") or 0) == 0, _r35freebook)
+# --- R35 doctor profile + D5 create-side validation ---
+s, _r35doc = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة اختبار R35",
+    "pricePerUnit": 150, "workingHours": {"from": "09:00", "to": "17:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R35 doctor profile created", s in (200, 201) and _r35doc.get("id"), _r35doc)
+_r35docid = _r35doc.get("id")
+s, _b = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة بلا ساعات R35",
+    "pricePerUnit": 150, "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R35/D5 doctor without workingHours rejected 400", s == 400, _b)
+s, _b = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة ساعات خاطئة R35",
+    "pricePerUnit": 150, "workingHours": {"from": "25:00", "to": "26:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R35/D5 doctor with malformed workingHours rejected 400", s == 400, _b)
+s, _r35docnp = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة ساعات غير مبطنة R35",
+    "pricePerUnit": 150, "workingHours": {"from": "9:00", "to": "17:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R35/D5 non-padded hours accepted on create", s in (200, 201) and _r35docnp.get("id"), _r35docnp)
+s, _r35docnp_get = call("GET", f"/resources/{_r35docnp['id']}")
+check("R35/D5 non-padded hours stored normalized (09:00)",
+      s == 200 and (_r35docnp_get.get("workingHours") or {}).get("from") == "09:00", _r35docnp_get)
+# --- D5 booking-side: outside hours + non-padded start ---
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "03:00", "paymentMethod": "instapay", "patientName": _R35_PAT2, "visitReason": "new"})
+check("R35/D5 booking at 03:00 (outside working hours) rejected 400", s == 400, _b)
+s, _r35b9 = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "9:00", "paymentMethod": "instapay", "patientName": _R35_PAT3, "visitReason": "new"})
+check("R35/D5 non-padded startTime accepted + normalized to 09:00",
+      s in (200, 201) and _r35b9.get("startTime") == "09:00", _r35b9)
+# --- D1: follow-up needs a prior consultation ---
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
+check("R35/D1 follow-up with no prior consultation rejected 409 followup_requires_consultation",
+      s == 409 and _b.get("reason") == "followup_requires_consultation", _b)
+s, _r35fu0 = call("GET", f"/resources/{_r35docid}/followups?patientName=" + urllib.parse.quote(_R35_PAT))
+check("R35/D1 followups endpoint flags requiresConsultation before any consultation",
+      s == 200 and (_r35fu0.get("patient") or {}).get("requiresConsultation") is True, _r35fu0)
+s, _r35new = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "new"})
+check("R35 new consultation (150)", s in (200, 201) and float(_r35new.get("totalPrice")) == 150, _r35new)
+# --- D2: free 1st follow-up auto-confirms; 2nd charges; 3rd exhausts (D9 reason) ---
+s, _r35fu1 = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "11:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
+check("R35/D2 free 1st follow-up auto-confirmed (confirmed + paid, total 0)",
+      s in (200, 201) and float(_r35fu1.get("totalPrice")) == 0 and _r35fu1.get("followUpOrdinal") == 1
+      and _r35fu1.get("status") == "confirmed" and _r35fu1.get("paymentStatus") == "paid", _r35fu1)
+s, _r35fu2 = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "12:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
+check("R35 2nd follow-up charges 60 (ordinal 2)",
+      s in (200, 201) and float(_r35fu2.get("totalPrice")) == 60 and _r35fu2.get("followUpOrdinal") == 2, _r35fu2)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "13:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
+check("R35/D9 exhausted follow-ups carry reason followups_exhausted (409)",
+      s == 409 and _b.get("reason") == "followups_exhausted", _b)
+# --- D6: per-slot disable ---
+s, _r35ds = call("PATCH", f"/resources/{_r35docid}", admin, {"disabledSlots": [14]})
+check("R35/D6 doctor disables the 14:00 slot",
+      s == 200 and 14 in (_r35ds.get("disabledSlots") or []), _r35ds)
+s, _r35av = call("GET", f"/resources/{_r35docid}/availability?date={_R35_DAY_S}")
+check("R35/D6 availability lists the disabled slot",
+      s == 200 and "14:00" in (_r35av.get("disabledStartTimes") or []), _r35av)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "14:00", "paymentMethod": "instapay", "patientName": _R35_PAT2, "visitReason": "new"})
+check("R35/D6 booking the disabled 14:00 slot rejected 400 doctor_slot_disabled",
+      s == 400 and _b.get("reason") == "doctor_slot_disabled", _b)
+# --- D8: count/price consistency on PATCH ---
+s, _b = call("PATCH", f"/resources/{_r35docid}", admin, {"followUpCount": 5})
+check("R35/D8 count-only PATCH past the priced ordinals rejected 400", s == 400, _b)
+s, _b = call("PATCH", f"/resources/{_r35docid}", admin, {"followUpCount": 2, "followUpPrices": [0]})
+check("R35/D8 prices shorter than the count rejected 400", s == 400, _b)
+s, _r35ok = call("PATCH", f"/resources/{_r35docid}", admin, {"followUpCount": 2, "followUpPrices": [0, 60]})
+check("R35/D8 fully-priced PATCH still accepted", s == 200 and _r35ok.get("followUpCount") == 2, _r35ok)
+# --- D3: doctor cancels a paid booking from his panel ---
+s, _r35cxbook = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R35_PAT4, "visitReason": "new"})
+check("R35 cancel-test consultation booked (150)", s in (200, 201) and float(_r35cxbook.get("totalPrice")) == 150, _r35cxbook)
+_r35cxid = _r35cxbook.get("id")
+s, _b = call("POST", f"/bookings/{_r35cxid}/receipt", customer, {"method": "instapay", "receiptNumber": _r15_receipt(), "amount": 150})
+check("R35 cancel-test receipt submitted", s in (200, 201), _b)
+s, _b = call("POST", f"/bookings/{_r35cxid}/confirm-receipt", doctor, {})
+check("R35 doctor confirms receipt — booking confirmed + paid",
+      s in (200, 201) and _b.get("status") == "confirmed" and _b.get("paymentStatus") == "paid", _b)
+s, _r35cxed = call("POST", f"/bookings/{_r35cxid}/cancel", doctor, {})
+check("R35/D3 doctor cancels from his panel (server-side)",
+      s in (200, 201) and _r35cxed.get("status") == "cancelled", _r35cxed)
+s, _r35crefs = call("GET", "/refunds/mine", customer)
+_r35crr = next((r for r in (_r35crefs if isinstance(_r35crefs, list) else []) if r.get("bookingId") == _r35cxid), None)
+check("R35/D3 doctor cancel creates a full refund request (150, >24h rule)",
+      s == 200 and _r35crr is not None and _r35crr.get("status") == "pending" and float(_r35crr.get("amount") or 0) == 150, _r35crr)
+s, _r35rebook = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R35_PAT4, "visitReason": "new"})
+check("R35/D3 cancelled slot is free again (rebook 15:00 succeeds)",
+      s in (200, 201) and _r35rebook.get("id"), _r35rebook)
+# --- D5 booking-side, legacy no-hours doctor (hours nulled directly — the API
+#     can no longer create one, so the legacy row is simulated in the DB) ---
+psql("UPDATE bookable_resources SET \"workingHours\" = NULL WHERE id = '" + _r35docid + "'")
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R35_PAT2, "visitReason": "new"})
+check("R35/D5 booking a doctor with no working hours rejected 400", s == 400, _b)
+# --- item 35 (D-54): a vendor adds a doctor from the API ---
+s, _r35add = call("POST", f"/resources/vendor/{clinic['id']}", doctor, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة اختبار إضافة R35",
+    "pricePerUnit": 200, "workingHours": {"from": "10:00", "to": "18:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 1, "followUpPrices": [30],
+})
+check("R35/item 35 a vendor can add a doctor from the API (doctor-resource creation)",
+      s in (200, 201) and _r35add.get("id") and _r35add.get("type") == "doctor", _r35add)
+# ================= END FIX ROUND 35 — F-PHARMACY =================
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
