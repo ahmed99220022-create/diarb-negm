@@ -42,9 +42,28 @@ import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import {
-  NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
+  NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm, areaZoneId,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
+
+/** R35 (D-56/D3) — ONE full-address rendering for every vendor/courier
+ *  view: street + building/floor/apartment + area + city + governorate,
+ *  in that order, skipping blanks. Null when the record carries nothing
+ *  at all. Used for the stored deliveryAddress, the order presentation
+ *  and the enriched delivery — so vendor and courier always see the
+ *  same complete address, never just a zone/tier name. */
+export function formatAddressAr(a: Address | null | undefined): string | null {
+  if (!a) return null;
+  const parts: string[] = [];
+  if (a.street?.trim()) parts.push(a.street.trim());
+  if (a.building?.trim()) parts.push(`عمارة ${a.building.trim()}`);
+  if (a.floor?.trim()) parts.push(`الدور ${a.floor.trim()}`);
+  if (a.apartment?.trim()) parts.push(`شقة ${a.apartment.trim()}`);
+  if (a.area?.trim()) parts.push(a.area.trim());
+  if (a.city?.trim()) parts.push(a.city.trim());
+  if (a.governorate?.trim()) parts.push(a.governorate.trim());
+  return parts.length ? parts.join('، ') : null;
+}
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -648,14 +667,23 @@ export class CommerceService {
     // every delivery listing (pool, courier's own tasks, vendor's list,
     // owner's list — all go through enrichDelivery) carries his name.
     const orderUser = o ? await this.users.findOne({ where: { id: o.userId } }) : null;
+    // R35 (D-56/D3): the courier sees the FULL delivery address (not
+    // just street+area) and a phone to call at delivery — read from the
+    // order's address record when it still exists (so even jobs created
+    // before this fix read full), else the stored string/phone.
+    const addr = o?.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
+    const fullDeliveryAddress = formatAddressAr(addr) ?? d.deliveryAddress ?? null;
     return {
       ...d,
+      deliveryAddress: fullDeliveryAddress,
+      deliveryPhone: d.deliveryPhone ?? addr?.phone ?? orderUser?.phone ?? null,
       orderNumber: o?.orderNumber ?? null,
       vendorName: v?.nameAr ?? null,
       vendorId: o?.vendorId ?? null,
       total: o ? Number(o.total) : null,
       paymentMethod: o?.paymentMethod ?? null,
       customerName: orderUser?.fullName ?? null,
+      customerPhone: orderUser?.phone ?? null,
       customerId: o?.userId ?? null,
       courierName: cu?.fullName ?? null,
       groupOrderIds: groupIds,
@@ -792,7 +820,12 @@ export class CommerceService {
   private async createDeliveryForOrder(o: Order, vendor: Vendor): Promise<Delivery> {
     await this.repriceGroupLegs(o);
     const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
-    const deliveryAddress = addr ? `${addr.street}, ${addr.area ?? ''}` : undefined;
+    // R35 (D-56/D3): the job stores the FULL formatted address (street +
+    // building/floor/apartment + area + city + governorate), not
+    // street+area only — and the delivery contact phone with it.
+    const deliveryAddress = formatAddressAr(addr) ?? (addr ? `${addr.street}, ${addr.area ?? ''}` : undefined);
+    const deliveryPhone = addr?.phone
+      ?? (await this.users.findOne({ where: { id: o.userId } }))?.phone ?? undefined;
     if (o.deliveryGroupId) {
       const siblings = await this.orders.find({
         where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
@@ -826,7 +859,7 @@ export class CommerceService {
       orderId: o.id, status: 'pending',
       fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
       groupOrderIds: [o.id],
-      pickupAddress: vendor.nameAr, deliveryAddress,
+      pickupAddress: vendor.nameAr, deliveryAddress, deliveryPhone,
     }));
     // Fix round 16 (R-33): a new delivery task notified nobody — the
     // owner only learned of it from the pool. Named notification to the
@@ -888,7 +921,10 @@ export class CommerceService {
   }> {
     const def = async () => {
       const cfg = await this.config.findOne({ where: { key: 'default_delivery_fee' } });
-      return Number((cfg?.value as { fee?: number })?.fee ?? 10);
+      // R35 (D-56/D-70): the fallback is the CITY rate, 15 — never 10,
+      // which matches no published tier (15/25/35/45). A missing config
+      // row must not invent a fee tier of its own.
+      return Number((cfg?.value as { fee?: number })?.fee ?? 15);
     };
     if (place) {
       const exact = await this.fees.findOne({ where: { placeName: place, isActive: true } });
@@ -1015,11 +1051,24 @@ export class CommerceService {
    *  + الرقم) طلب الأوردر ده بقيمة كذا ودفع بإيصال رقم كذا») — passed
    *  in by the read paths that load the customer (get/list bulk-load
    *  once); confirmation responses that do not load it carry null. */
-  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null) {
+  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null, address?: Address | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
+    // R35 (D-56/D3): the vendor sees the FULL chosen address — the
+    // structured record plus its one-line rendering — and the delivery
+    // contact phone, not the opaque addressId / tier name alone.
+    const fullAddress = formatAddressAr(address ?? null);
     return {
       ...o,
+      address: address ? {
+        id: address.id, label: address.label, governorate: address.governorate ?? null,
+        city: address.city ?? null, area: address.area ?? null, street: address.street,
+        building: address.building ?? null, floor: address.floor ?? null,
+        apartment: address.apartment ?? null, phone: address.phone ?? null,
+        isDefault: address.isDefault, fullText: fullAddress,
+      } : null,
+      deliveryAddress: fullAddress ?? (o.place || null),
+      deliveryPhone: address?.phone ?? customer?.phone ?? null,
       subtotal: Number(o.subtotal),
       deliveryFee: Number(o.deliveryFee),
       cashOnDeliveryFee: fee,
@@ -1040,17 +1089,22 @@ export class CommerceService {
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
    *  list, so the merchant's order list carries every customer's name
-   *  + phone without an N+1. */
+   *  + phone without an N+1. R35 (D-56/D3): one address query too, so
+   *  every order also carries its full chosen address. */
   private async presentOrders(list: Order[]) {
     if (!list.length) return [];
     const uids = [...new Set(list.map((o) => o.userId))];
     const users = await this.users.find({ where: uids.map((id) => ({ id })) });
     const byId = new Map(users.map((u) => [u.id, u]));
-    return list.map((o) => this.presentOrder(o, byId.get(o.userId) ?? null));
+    const aIds = [...new Set(list.map((o) => o.addressId).filter((x): x is string => !!x))];
+    const addrs = aIds.length ? await this.addresses.find({ where: aIds.map((id) => ({ id })) }) : [];
+    const aById = new Map(addrs.map((a) => [a.id, a]));
+    return list.map((o) => this.presentOrder(o, byId.get(o.userId) ?? null, o.addressId ? aById.get(o.addressId) ?? null : null));
   }
   private async presentOrderLoaded(o: Order) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
-    return this.presentOrder(o, customer ?? null);
+    const address = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
+    return this.presentOrder(o, customer ?? null, address);
   }
 
   // ---------------- ORDERS ----------------
@@ -1081,8 +1135,33 @@ export class CommerceService {
       address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
       if (!address) throw new NotFoundException('Address not found');
     }
+    // R35 (D-56/D1): a delivery order with NO address at all used to be
+    // created (and even spawned a delivery job with an undefined
+    // address). Pickup needs none; delivery needs an addressId or a
+    // place. Placed AFTER the payment-method checks above, so an
+    // unsupported-method order still fails as UNSUPPORTED_PAYMENT_METHOD.
+    const isDelivery = dto.deliveryType !== 'pickup';
+    if (isDelivery && !address && !(dto.place?.trim())) {
+      throw new BadRequestException('A delivery address is required — choose an address from your address book');
+    }
+    // R35 (D-56/D4): the fee follows the CHOSEN ADDRESS, never an
+    // independent place picker. When an address is present the place is
+    // derived from it; a client-supplied place that maps to a different
+    // delivery zone than the address is rejected outright (e.g. an
+    // address in صفط زريق with place بهنيا). A place the zone lookup
+    // cannot map (unknown village) does not trip the check — the
+    // address still wins and the fee falls back to the city rate (D-70).
+    let effectivePlace = dto.place?.trim() || address?.area || undefined;
+    if (address?.area && dto.place?.trim()) {
+      const zAddr = areaZoneId(address.area);
+      const zPlace = areaZoneId(dto.place);
+      if (zAddr && zPlace && zAddr !== zPlace) {
+        throw new BadRequestException('The delivery place does not match the chosen address');
+      }
+      effectivePlace = address.area;
+    }
     const deliveryFee = dto.deliveryType === 'pickup' ? 0
-      : await this.deliveryFeeFor(dto.place ?? address?.area);
+      : await this.deliveryFeeFor(effectivePlace);
     // Fix round 14 (note 27): a LATER order joining a group that is
     // already FAR pays its own merchant-area leg fee from creation (the
     // quote the customer saw).
@@ -1108,7 +1187,7 @@ export class CommerceService {
         const points = [...sibVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
         if (!allMerchantsNear(points)) {
           groupLegFee = (await this.deliveryFeeForPlace(
-            vendor.area ?? vendor.city ?? dto.place ?? address?.area,
+            vendor.area ?? vendor.city ?? effectivePlace,
           )).fee;
         } else {
           groupLegFee = 0;
@@ -1154,7 +1233,7 @@ export class CommerceService {
         cashOnDeliveryFee: finalDeliveryFee,
         total: subtotal,
         deliveryGroupId: dto.deliveryGroupId?.trim() ? dto.deliveryGroupId.trim() : null,
-        notes: dto.notes, place: dto.place ?? address?.area,
+        notes: dto.notes, place: effectivePlace,
         items,
       });
       await tx.save(o);
@@ -1371,7 +1450,7 @@ export class CommerceService {
     await this.createDeliveryForOrder(o, v);
     await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط «${v.nameAr}» أكد استلام دفعة الطلب ${o.orderNumber}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrder(fresh ?? o);
+    return this.presentOrderLoaded(fresh ?? o);
   }
 
   async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean } = {}) {
@@ -1454,7 +1533,7 @@ export class CommerceService {
       if (!existing) await this.createDeliveryForOrder(o, v);
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrder(fresh ?? o);
+    return this.presentOrderLoaded(fresh ?? o);
   }
 
   async cancelOrder(orderId: string, user: AuthedUser, reason?: string) {
@@ -1595,7 +1674,7 @@ export class CommerceService {
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return {
-      ...this.presentOrder(fresh ?? o),
+      ...(await this.presentOrderLoaded(fresh ?? o)),
       refund: {
         amount: comp.amount, rule: comp.rule, ruleLabelAr: comp.ruleLabelAr,
         deliveryFeeIncluded: comp.deliveryFeeIncluded,
@@ -1767,7 +1846,7 @@ export class CommerceService {
     }
     const _r15mn = await this.merchantNameOf(o.vendorId);
     await this.notify(o.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للطلب ${o.orderNumber} من «${_r15mn ?? 'النشاط'}» — راجعه في «محفظتي»`, { orderId: o.id, merchantName: _r15mn, vendorId: o.vendorId });
-    return this.presentOrder(o);
+    return this.presentOrderLoaded(o);
   }
 
   // ---------------- PAYMENT RECEIPTS (fix round 14, notes 1 + 21 + 31) ----------------

@@ -600,6 +600,12 @@ export class Delivery {
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;
   @Column({ nullable: true }) pickupAddress?: string;
   @Column({ nullable: true }) deliveryAddress?: string;
+  /** R35 (D-56/D3) — delivery contact phone from the chosen address
+   *  (addr.phone, else the customer's account phone), stored with the
+   *  job so the courier can reach the customer without a second lookup.
+   *  The stored deliveryAddress is the FULL formatted address (see
+   *  formatAddressAr in commerce.module.ts). */
+  @Column({ nullable: true }) deliveryPhone?: string;
   @Column({ nullable: true }) proofImageUrl?: string;
   @Column({ type: 'timestamptz', nullable: true }) deliveredAt?: Date;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

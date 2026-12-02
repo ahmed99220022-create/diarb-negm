@@ -9,26 +9,49 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, LessThan } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty } from 'class-validator';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
   Notification, Vendor, Category,
-  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, AppConfig,
 } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
+/** R35 (D-56/D9) — an address MUST carry a non-empty street and a
+ *  delivery contact phone: the spec requires a phone to reach the
+ *  customer at delivery, and a street-less address can never be
+ *  delivered or priced. Empty strings are rejected, not just missing
+ *  values. */
 export class AddressDto {
   @IsOptional() @IsString() label?: string;
   @IsOptional() @IsString() governorate?: string;
   @IsOptional() @IsString() city?: string;
   @IsOptional() @IsString() area?: string;
-  @IsString() street!: string;
+  @IsString() @IsNotEmpty() street!: string;
   @IsOptional() @IsString() building?: string;
   @IsOptional() @IsString() floor?: string;
   @IsOptional() @IsString() apartment?: string;
-  @IsOptional() @IsString() phone?: string;
+  @IsString() @IsNotEmpty() phone!: string;
+  @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+/** R35 (D-56/D9) — PATCH /addresses/:id. Every field optional (a patch
+ *  touches only what it sends), but any street/phone it DOES send must
+ *  be non-empty, and — with the whitelisting ValidationPipe on the
+ *  controller — anything not declared here (userId, id, timestamps)
+ *  is stripped before the service ever sees it, so an address can no
+ *  longer be reassigned to another user. */
+export class UpdateAddressDto {
+  @IsOptional() @IsString() @IsNotEmpty() label?: string;
+  @IsOptional() @IsString() @IsNotEmpty() governorate?: string;
+  @IsOptional() @IsString() @IsNotEmpty() city?: string;
+  @IsOptional() @IsString() @IsNotEmpty() area?: string;
+  @IsOptional() @IsString() @IsNotEmpty() street?: string;
+  @IsOptional() @IsString() @IsNotEmpty() building?: string;
+  @IsOptional() @IsString() @IsNotEmpty() floor?: string;
+  @IsOptional() @IsString() @IsNotEmpty() apartment?: string;
+  @IsOptional() @IsString() @IsNotEmpty() phone?: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
 }
 /** Fix round 14 (note 10) — delivery vehicles. Tuk-tuk joins motorcycle /
@@ -156,7 +179,26 @@ export class PeopleService {
     @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
     @InjectRepository(WalletLedgerEntry) private walletLedger: Repository<WalletLedgerEntry>,
     @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
+    @InjectRepository(AppConfig) private config: Repository<AppConfig>,
   ) {}
+
+  /** R35 (D-56/D8) — the backend read of the city.* settings keys: the
+   *  city name / governorate an address is stored with come from the
+   *  owner's city settings (POST /admin/config city.nameAr /
+   *  city.governorate) when the client sends none, so an admin city
+   *  edit flows into new addresses server-side instead of living only
+   *  in one browser's local state. Falls back to the CITY_CONFIG
+   *  defaults when no key is set yet. */
+  private async configuredCityName(): Promise<string> {
+    const cfg = await this.config.findOne({ where: { key: 'city.nameAr' } });
+    const v = (cfg?.value as { nameAr?: string } | null)?.nameAr?.trim();
+    return v || 'ديرب نجم';
+  }
+  private async configuredGovernorate(): Promise<string> {
+    const cfg = await this.config.findOne({ where: { key: 'city.governorate' } });
+    const v = (cfg?.value as { governorate?: string } | null)?.governorate?.trim();
+    return v || 'الشرقية';
+  }
 
   /** D5 — ONE server-side availability truth. A courier is effectively
    *  available iff he has no active delivery (accepted/picked_up/on_way)
@@ -201,21 +243,40 @@ export class PeopleService {
     return this.addresses.find({ where: { userId }, order: { isDefault: 'DESC', createdAt: 'DESC' } });
   }
   async createAddress(userId: string, dto: AddressDto) {
-    if (dto.isDefault) {
+    const count = await this.addresses.count({ where: { userId } });
+    // R35 (D-56/D10): the FIRST address is always the default — an
+    // explicit isDefault:false on it used to leave the customer with
+    // no default at all. A later address is default only when asked.
+    const isDefault = count === 0 ? true : !!dto.isDefault;
+    if (isDefault) {
       await this.addresses.update({ userId, isDefault: true }, { isDefault: false });
     }
-    const count = await this.addresses.count({ where: { userId } });
+    // R35 (D-56/D8): city/governorate default from the owner's city
+    // settings when the client sends none (see configuredCityName).
+    const city = dto.city?.trim() ? dto.city.trim() : await this.configuredCityName();
+    const governorate = dto.governorate?.trim() ? dto.governorate.trim() : await this.configuredGovernorate();
     return this.addresses.save(this.addresses.create({
-      ...dto, userId, isDefault: dto.isDefault ?? count === 0,
+      ...dto, userId, city, governorate, isDefault,
     }));
   }
-  async updateAddress(userId: string, id: string, dto: Partial<AddressDto>) {
+  /** R35 (D-56/D9+D10) — only the whitelisted address fields are ever
+   *  assigned (userId/id/timestamps can no longer be smuggled in even
+   *  if a caller bypasses the controller pipe), and unsetting the SOLE
+   *  default is refused — set another address default first. */
+  async updateAddress(userId: string, id: string, dto: UpdateAddressDto) {
     const a = await this.addresses.findOne({ where: { id, userId } });
     if (!a) throw new NotFoundException('Address not found');
-    if (dto.isDefault) {
+    const patch: UpdateAddressDto = {};
+    (['label', 'governorate', 'city', 'area', 'street', 'building', 'floor', 'apartment', 'phone', 'isDefault'] as const)
+      .forEach((k) => { if ((dto as Record<string, unknown>)[k] !== undefined) (patch as Record<string, unknown>)[k] = (dto as Record<string, unknown>)[k]; });
+    if (patch.isDefault === false && a.isDefault) {
+      const defaults = await this.addresses.count({ where: { userId, isDefault: true } });
+      if (defaults <= 1) throw new BadRequestException('Cannot unset the only default address — set another address as default first');
+    }
+    if (patch.isDefault) {
       await this.addresses.update({ userId, isDefault: true }, { isDefault: false });
     }
-    Object.assign(a, dto); return this.addresses.save(a);
+    Object.assign(a, patch); return this.addresses.save(a);
   }
   async deleteAddress(user: AuthedUser, id: string) {
     // Fix round 10 — the owner (platform owner, DB role admin) may
@@ -229,7 +290,21 @@ export class PeopleService {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
       if (!dbUser || dbUser.role !== 'admin') throw new NotFoundException('Address not found');
     }
-    await this.addresses.remove(a); return { deleted: true };
+    await this.addresses.remove(a);
+    // R35 (D-56/D10): deleting the default promotes the OLDEST
+    // remaining address of the same owner, so exactly one default
+    // always survives (promotion is by the address owner's id, not
+    // the caller's — the owner may delete someone else's address).
+    if (a.isDefault) {
+      const next = await this.addresses.find({
+        where: { userId: a.userId }, order: { createdAt: 'ASC' }, take: 1,
+      });
+      if (next.length && !next[0].isDefault) {
+        next[0].isDefault = true;
+        await this.addresses.save(next[0]);
+      }
+    }
+    return { deleted: true };
   }
 
   // ---- couriers ----
@@ -1958,7 +2033,7 @@ export class AddressesController {
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: AddressDto) {
     return this.svc.createAddress(u.id, dto);
   }
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<AddressDto>) {
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true, transform: true })) dto: UpdateAddressDto) {
     return this.svc.updateAddress(u.id, id, dto);
   }
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
@@ -2185,7 +2260,7 @@ export class NotificationsController {
   imports: [TypeOrmModule.forFeature([
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
     Notification, Vendor, AuditLog, User, Category,
-    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, AppConfig,
   ])],
   providers: [PeopleService],
   controllers: [AddressesController, CouriersController, SubscriptionsController, JoinRequestsController, NotificationsController],

@@ -2615,11 +2615,11 @@ function openCart(){
     var _coAddr = selectedCheckoutAddress() || defaultAddress();
     var _coBiz = {}; S.cart.forEach(function(c){ var p = prodOf(c.pid); if(p) _coBiz[p.biz] = true; });
     var _coIds = Object.keys(_coBiz);
-    if(_coIds.length && _coAddr && w3IsAuthed()) w3FetchFeeQuote(_coIds, zoneName(_coAddr.zone) || 'ديرب نجم');
+    if(_coIds.length && _coAddr && w3IsAuthed()) w3FetchFeeQuote(_coIds, zoneName(_coAddr.zone) || cityName(), w3ServerAddrId(_coAddr));
   }catch(e){}
   openModal(h);
 }
-function zoneFee(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].fee; return 0; }
+function zoneFee(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].fee; /* R35 (D-56/D-70): unknown zone -> city rate 15, never 0 — 0 is not a fee and hides the charge. */ return 15; }
 function zoneName(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].name; return '—'; }
 /* R14: تسمية منطقة الإعلان للعرض — القيمة الفارغة تعني «الكل»،
    واسم المكان النصي يُعرض كما هو، ومعرّف نطاق الرسوم يُترجم عبر zoneName. */
@@ -2766,7 +2766,7 @@ function cartFeeUpdate(){
     var _cfAddr = selectedCheckoutAddress() || defaultAddress();
     var _cfBiz = {}; S.cart.forEach(function(c){ var p = prodOf(c.pid); if(p) _cfBiz[p.biz] = true; });
     var _cfIds = Object.keys(_cfBiz);
-    if(_cfIds.length && _cfAddr && w3IsAuthed()){ window.__w3feeQuote = null; window.__w3feeFailed = false; w3FetchFeeQuote(_cfIds, zoneName(_cfAddr.zone) || 'ديرب نجم'); }
+    if(_cfIds.length && _cfAddr && w3IsAuthed()){ window.__w3feeQuote = null; window.__w3feeFailed = false; w3FetchFeeQuote(_cfIds, zoneName(_cfAddr.zone) || cityName(), w3ServerAddrId(_cfAddr)); }
   }catch(e){}
   var fee = window.__w3feeQuote ? window.__w3feeQuote.totalFee : (window.__w3feeFailed ? cartFeeTotal() : null);
   var disc = couponDiscount();
@@ -2794,7 +2794,8 @@ function placeOrder(){
   /* QA-fix C05/M01: the delivery address comes from the address book; the fee is
      derived from that address's zone — the customer never picks a zone manually */
   var addr = selectedCheckoutAddress() || defaultAddress();
-  if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا ليتم التوصيل إليك.', true); openAddressForm(); return; }
+  /* R35 (D-56/D11): the address form returns to the cart afterwards. */
+  if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا ليتم التوصيل إليك.', true); window.__w3afterAddressSave = function(){ try{ openCart(); }catch(e){} }; openAddressForm(); return; }
   var fee = zoneFee(addr.zone);
   var address = addressText(addr);
   var groups = {};
@@ -8093,7 +8094,9 @@ function orderMed(mid){
   if(!m){ toast('تعذّر العثور على هذا الدواء — حدّث الصفحة وحاول مجددًا.', true); return; }
   if(!m.avail || !m.biz){ toast('«'+m.name+'» غير متوفر حاليًا في صيدلية مسجلة — جرّب أحد البدائل أو ارفع روشتة.', true); return; }
   var addr = defaultAddress();
-  if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا ليتم التوصيل إليك.', true); openAddressForm(); return; }
+  /* R35 (D-56/D11): the address form returns to this medicine modal
+     afterwards — saving an address must not abandon the order. */
+  if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا ليتم التوصيل إليك.', true); window.__w3afterAddressSave = (function(mid){ return function(){ try{ orderMed(mid); }catch(e){} }; })(m.id); openAddressForm(); return; }
   if(typeof w3LoadFees==='function' && !(typeof W3!=='undefined' && W3 && W3.feesLoaded)) w3LoadFees();
   w3VendorMethods(m.biz).then(function(methods){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد طلب الدواء — دفع مسبق</h3>'
@@ -8124,10 +8127,12 @@ function submitRx(){
   if(!fname){ toast('اختر صورة الروشتة من جهازك أو اكتب اسم ملفها أولًا.', true); return; }
   var addr = (addrEl && addrEl.value) ? addressById(addrEl.value) : defaultAddress();
   if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا ليتم التوصيل إليك.', true); openAddressForm(); return; }
-  var place = zoneName(addr.zone) || 'ديرب نجم';
+  var place = zoneName(addr.zone) || cityName();
   w3EnsureServerAddress(addr).then(function(serverAddrId){
-    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : '')};
-    if(serverAddrId) body.addressId = serverAddrId;
+    /* R35 (D-56/D1): no server address, no order — a failed address
+       sync used to post the Rx anyway with no address at all. */
+    if(!serverAddrId) throw new Error('تعذّر حفظ عنوان التوصيل على المنصة — أعد المحاولة.');
+    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId};
     return apiPost('/orders', body);
   }).then(function(o){
     var r = w3MirrorRxOrder(o);
@@ -10901,10 +10906,25 @@ function restoreStock(o){
 /* ---- addresses ---- */
 function addressById(id){ var a=null; (S.addresses||[]).forEach(function(x){ if(x.id===id) a=x; }); return a; }
 function defaultAddress(){ var d=null; (S.addresses||[]).forEach(function(a){ if(a.isDefault) d=a; }); return d || (S.addresses||[])[0] || null; }
-function addressText(a){ return a ? ((a.label?a.label+' — ':'')+a.text+' ('+zoneName(a.zone)+') — هاتف: '+a.phone) : ''; }
+/* R35 (D-56/D2): one composed address line from the STRUCTURED fields
+   (street + building/floor/apartment + district + city + governorate),
+   falling back to the legacy free-text field for old local rows. */
+function composeAddressText(a){
+  if(!a) return '';
+  var parts = [];
+  if(a.street) parts.push(a.street);
+  if(a.building) parts.push('عمارة '+a.building);
+  if(a.floor) parts.push('الدور '+a.floor);
+  if(a.apt) parts.push('شقة '+a.apt);
+  if(a.district) parts.push(a.district);
+  if(a.city) parts.push(a.city);
+  if(a.gov) parts.push(a.gov);
+  return parts.length ? parts.join('، ') : (a.text || '');
+}
+function addressText(a){ return a ? ((a.label?a.label+' — ':'')+composeAddressText(a)+' ('+zoneName(a.zone)+') — هاتف: '+a.phone) : ''; }
 function addressOptionsHTML(){
   if(!(S.addresses||[]).length) return '<option value="">لا توجد عناوين محفوظة — أضف عنوانًا أولًا</option>';
-  return S.addresses.map(function(a){ return '<option value="'+a.id+'"'+(a.isDefault?' selected':'')+'>'+esc((a.label?a.label+' — ':'')+a.text+' — '+zoneName(a.zone)+' — رسوم '+egp(zoneFee(a.zone)))+(a.isDefault?' (افتراضي)':'')+'</option>'; }).join('');
+  return S.addresses.map(function(a){ return '<option value="'+a.id+'"'+(a.isDefault?' selected':'')+'>'+esc((a.label?a.label+' — ':'')+composeAddressText(a)+' — '+zoneName(a.zone)+' — رسوم '+egp(zoneFee(a.zone)))+(a.isDefault?' (افتراضي)':'')+'</option>'; }).join('');
 }
 function selectedCheckoutAddress(){
   var s = el('co-addr'); if(s && s.value) return addressById(s.value);
@@ -10944,11 +10964,24 @@ function cartFeeTotal(){
 }
 function openAddressForm(editId){
   var a = editId ? addressById(editId) : null;
+  /* R35 (D-56/D2): the form collects the STRUCTURED address the spec
+     requires — governorate / city / district (village or neighbourhood)
+     / street / building / floor / apartment — plus label + phone.
+     The old form had one free-text box and dropped everything else.
+     Label is a free text with the usual choices as suggestions, so a
+     custom label («بيت أهلي») is possible too. Typing a district
+     auto-picks its fee zone (keyword lookup, same as the server). */
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+(a?'تعديل عنوان':'إضافة عنوان جديد')+'</h3>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="af-label">العلامة</label><select id="af-label"><option value="البيت"'+(a&&a.label==='البيت'?' selected':'')+'>البيت</option><option value="الشغل"'+(a&&a.label==='الشغل'?' selected':'')+'>الشغل</option><option value="أخرى"'+(a&&a.label==='أخرى'?' selected':'')+'>أخرى</option></select></div>'
+    + '<div class="field"><label for="af-label">العلامة</label><input id="af-label" list="af-label-list" placeholder="البيت" value="'+(a?esc(a.label||'البيت'):'البيت')+'" /><datalist id="af-label-list"><option value="البيت"></option><option value="الشغل"></option><option value="أخرى"></option></datalist></div>'
     + '<div class="field"><label for="af-zone">المنطقة (رسوم التوصيل ثابتة حسب المنطقة)</label><select id="af-zone">'+S.zones.map(function(z){ return '<option value="'+z.id+'"'+(a&&a.zone===z.id?' selected':'')+'>'+esc(z.name)+' — رسوم '+egp(z.fee)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field" style="grid-column:1/-1"><label for="af-text">العنوان التفصيلي *</label><input id="af-text" placeholder="مثال: شارع النصر، بجوار مسجد النور، ديرب نجم" value="'+(a?esc(a.text):'')+'" /></div>'
+    + '<div class="field"><label for="af-gov">المحافظة</label><input id="af-gov" value="'+esc(a&&a.gov?a.gov:cityGov())+'" /></div>'
+    + '<div class="field"><label for="af-city">المدينة</label><input id="af-city" value="'+esc(a&&a.city?a.city:cityName())+'" /></div>'
+    + '<div class="field"><label for="af-district">الحي / القرية *</label><input id="af-district" placeholder="مثال: وسط البلد أو صفط زريق" value="'+(a?esc(a.district||''):'')+'" onchange="var z=null;try{z=bizZoneId({area:this.value});}catch(e){} if(z){var s=document.getElementById(\'af-zone\'); if(s) s.value=z;}" /></div>'
+    + '<div class="field"><label for="af-street">الشارع *</label><input id="af-street" placeholder="مثال: شارع النصر" value="'+(a?esc(a.street||a.text||''):'')+'" /></div>'
+    + '<div class="field"><label for="af-building">رقم العقار</label><input id="af-building" placeholder="مثال: 12" value="'+(a?esc(a.building||''):'')+'" /></div>'
+    + '<div class="field"><label for="af-floor">الدور</label><input id="af-floor" placeholder="مثال: 2" value="'+(a?esc(a.floor||''):'')+'" /></div>'
+    + '<div class="field"><label for="af-apt">الشقة</label><input id="af-apt" placeholder="مثال: 5" value="'+(a?esc(a.apt||''):'')+'" /></div>'
     + '<div class="field"><label for="af-phone">هاتف التواصل *</label><input id="af-phone" placeholder="01xxxxxxxxx" value="'+(a?esc(a.phone):'')+'" /></div>'
     + '<div class="field"><label for="af-def"><input type="checkbox" id="af-def"'+((a&&a.isDefault)||(!a&&!(S.addresses||[]).length)?' checked':'')+' /> جعله العنوان الافتراضي</label></div>'
     + '</div>'
@@ -10958,10 +10991,28 @@ function openAddressForm(editId){
    بعد كل تسجيل دخول تُجلب العناوين من GET /addresses (مع isDefault)، وكل حفظ/
    حذف/تعيين افتراضي يمر بالخادم أولًا (POST/PATCH/DELETE) قبل لمس القائمة
    المحلية — فتبقى العناوين بين الجلسات والأجهزة بدل أن تتبخر. */
+/* R35 (D-56/D2+D5): server -> local keeps EVERY structured field the
+   backend already stores (governorate/city/district/street/building/
+   floor/apartment) — the old shape dropped them all on round-trip — and
+   the zone is found by KEYWORD lookup (bizZoneId, same table as the
+   backend areaZoneId), not exact name equality: a district name like
+   «صفط زريق» maps to z-near instead of falling back to z-city (15 EGP
+   instead of the correct 25). Exact zone-name match still wins first. */
 function srvAddressToLocal(a){
   var zone = 'z-city';
-  (S.zones || []).forEach(function(z){ if(z.name === a.area) zone = z.id; });
-  return {id: a.id, serverId: a.id, label: a.label || 'البيت', text: a.street || '', zone: zone, phone: a.phone || '', isDefault: !!a.isDefault};
+  var area = a.area || '';
+  (S.zones || []).forEach(function(z){ if(z.name === area) zone = z.id; });
+  if(zone === 'z-city' && area){
+    try{ var zid = (typeof bizZoneId === 'function') ? bizZoneId({area: area}) : null; if(zid) zone = zid; }catch(e){}
+  }
+  var street = a.street || '';
+  var district = area;
+  var local = {id: a.id, serverId: a.id, label: a.label || 'البيت',
+    gov: a.governorate || '', city: a.city || '', district: district,
+    street: street, building: a.building || '', floor: a.floor || '', apt: a.apartment || '',
+    text: street, zone: zone, phone: a.phone || '', isDefault: !!a.isDefault};
+  local.text = composeAddressText(local) || street;
+  return local;
 }
 function loadServerAddresses(){
   if(!(typeof getToken === 'function' && getToken())) return Promise.resolve();
@@ -10973,37 +11024,64 @@ function loadServerAddresses(){
     if(S.addresses.length && !S.addresses.some(function(x){ return x.isDefault; })) S.addresses[0].isDefault = true;
   }).catch(function(){});
 }
+/* R35 (D-56/D11): after an address is saved from checkout, go back to
+   the checkout that opened the form (cart, or the medicine modal) —
+   the old code just closed the modal and the customer had to redo the
+   whole checkout. The opener sets window.__w3afterAddressSave before
+   calling openAddressForm(); it runs once, then clears itself. */
+function w3AfterAddressSaved(){
+  if(typeof window.__w3afterAddressSave === 'function'){
+    var cb = window.__w3afterAddressSave; window.__w3afterAddressSave = null;
+    try{ cb(); }catch(e){}
+  }
+}
 function saveAddressForm(editId){
-  var textEl = el('af-text'), phoneEl = el('af-phone');
-  if(!textEl || !phoneEl){ toast('تعذّر فتح نموذج العنوان — أعد فتح النموذج وحاول مجددًا.', true); return; }
-  var text = textEl.value.trim();
+  var streetEl = el('af-street'), phoneEl = el('af-phone'), districtEl = el('af-district');
+  if(!streetEl || !phoneEl){ toast('تعذّر فتح نموذج العنوان — أعد فتح النموذج وحاول مجددًا.', true); return; }
+  var street = streetEl.value.trim();
+  var district = districtEl ? districtEl.value.trim() : '';
   var phone = phoneEl.value.replace(/[\s-]/g,'');
-  if(!text){ toast('اكتب العنوان التفصيلي أولًا (الشارع والعلامة المميزة).', true); return; }
+  if(!street){ toast('اكتب اسم الشارع أولًا.', true); return; }
+  if(!district){ toast('اكتب الحي أو القرية أولًا — منها تُحسب رسوم التوصيل.', true); return; }
   if(!phone){ toast('رقم الهاتف مطلوب.', true); return; }
   if(!/^01[0-9]{9}$/.test(phone)){ toast('أدخل رقم هاتف مصري صحيح من 11 رقمًا يبدأ بـ 01 للتواصل عند التوصيل.', true); return; }
-  var label = el('af-label').value, zone = el('af-zone').value, isDef = el('af-def').checked;
+  var label = (el('af-label') ? el('af-label').value.trim() : '') || 'البيت';
+  var zone = el('af-zone').value, isDef = el('af-def').checked;
+  var gov = el('af-gov') ? el('af-gov').value.trim() : '';
+  var city = el('af-city') ? el('af-city').value.trim() : '';
+  var building = el('af-building') ? el('af-building').value.trim() : '';
+  var floor = el('af-floor') ? el('af-floor').value.trim() : '';
+  var apt = el('af-apt') ? el('af-apt').value.trim() : '';
   /* جلسة خادم: الحفظ على الخادم أولًا ثم إعادة تحميل القائمة منه */
   if(typeof getToken === 'function' && getToken()){
-    var body = {label: label, city: 'ديرب نجم', area: (typeof zoneName === 'function' ? zoneName(zone) : '') || 'ديرب نجم', street: text, phone: phone, isDefault: isDef};
+    /* R35 (D-56/D2+D8): structured body — district is the fee place
+       (a village name hits its own per-village row); the city name
+       comes from the form / city settings, never a hardcoded literal. */
+    var body = {label: label, governorate: gov || cityGov(), city: city || cityName(), area: district || ((typeof zoneName === 'function' ? zoneName(zone) : '') || cityName()), street: street, building: building || undefined, floor: floor || undefined, apartment: apt || undefined, phone: phone, isDefault: isDef};
     var exA = editId ? addressById(editId) : null;
     var req = (exA && exA.serverId) ? apiPatch('/addresses/' + exA.serverId, body) : apiPost('/addresses', body);
     req.then(function(){ return loadServerAddresses(); }).then(function(){
       closeModal(); render();
       toast('تم حفظ العنوان — سيظهر لصاحب النشاط ومسؤول التوصيل عند التوصيل.');
+      w3AfterAddressSaved();
     }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ العنوان على المنصة — حاول مرة أخرى.'), true); });
     return;
   }
   if(isDef) (S.addresses||[]).forEach(function(a){ a.isDefault=false; });
   if(editId){
     var a = addressById(editId); if(!a){ toast('تعذّر العثور على هذا العنوان.', true); return; }
-    a.text=text; a.phone=phone; a.label=label; a.zone=zone; a.isDefault=isDef;
+    a.gov=gov; a.city=city; a.district=district; a.street=street; a.building=building; a.floor=floor; a.apt=apt;
+    a.text=composeAddressText(a); a.phone=phone; a.label=label; a.zone=zone; a.isDefault=isDef;
   } else {
     S.addresses = S.addresses||[];
-    S.addresses.push({id:'ad'+Date.now(), label:label, text:text, zone:zone, phone:phone, isDefault:isDef});
+    var na = {id:'ad'+Date.now(), label:label, gov:gov, city:city, district:district, street:street, building:building, floor:floor, apt:apt, text:'', zone:zone, phone:phone, isDefault:isDef};
+    na.text = composeAddressText(na);
+    S.addresses.push(na);
   }
   if(!(S.addresses||[]).some(function(a){ return a.isDefault; }) && S.addresses.length) S.addresses[0].isDefault = true;
   saveState(); closeModal(); render();
   toast('تم حفظ العنوان — سيظهر لصاحب النشاط ومسؤول التوصيل عند التوصيل.');
+  w3AfterAddressSaved();
 }
 function deleteAddress(id){
   if(!(S.addresses||[]).length){ toast('لا توجد عناوين لحذفها.', true); return; }
@@ -11054,7 +11132,7 @@ function renderAddressesTab(){
   if(!(S.addresses||[]).length) return h + emptyState('لا توجد عناوين محفوظة بعد — أضف عنوانك الأول ليتم التوصيل إليك.','إضافة عنوان جديد','openAddressForm()');
   S.addresses.forEach(function(a){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.label||'عنوان')+'</b> '+(a.isDefault?'<span class="pill pill-paid">افتراضي</span>':'')+'<br />'
-      + '<span class="small muted">'+esc(a.text)+' — '+esc(zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(zoneFee(a.zone))+'</b> — هاتف التواصل: <b>'+esc(a.phone)+'</b></span></div>'
+      + '<span class="small muted">'+esc(composeAddressText(a))+' — '+esc(zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(zoneFee(a.zone))+'</b> — هاتف التواصل: <b>'+esc(a.phone)+'</b></span></div>'
       + '<div class="row-actions">'
       + (a.isDefault ? '' : '<button class="btn btn-gold btn-sm" onclick="setDefaultAddress(\''+a.id+'\')">تعيين افتراضيًا</button>')
       + '<button class="btn btn-soft btn-sm" onclick="openAddressForm(\''+a.id+'\')">تعديل</button>'
@@ -11219,10 +11297,12 @@ function confirmMedOrder(mid){
   var fee = w8FeeForZone(addr.zone); if(fee==null) fee = 0;
   var method = w3PickedMethod('med-method');
   if(!method){ toast('اختر طريقة الدفع أولًا.', true); return; }
-  var place = zoneName(addr.zone) || 'ديرب نجم';
+  var place = zoneName(addr.zone) || cityName();
   w3EnsureServerAddress(addr).then(function(serverAddrId){
-    var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name};
-    if(serverAddrId) body.addressId = serverAddrId;
+    /* R35 (D-56/D1): no server address, no order — a failed address
+       sync used to post the medicine order anyway with no address. */
+    if(!serverAddrId) throw new Error('تعذّر حفظ عنوان التوصيل على المنصة — أعد المحاولة.');
+    var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name, addressId:serverAddrId};
     return apiPost('/orders', body);
   }).then(function(o){
     var r = w3MirrorRxOrder(o);
@@ -16468,7 +16548,10 @@ function w3FallbackFeeForType(placeType){
   if(placeType==='center') return 15;
   if(placeType==='hamlet') return 45;
   if(placeType==='far') return 35;
-  return 25; /* village / near / unknown -> 25 */
+  if(placeType==='near') return 25;
+  /* R35 (D-56/D-70): village / unknown -> city rate 15, never 25 — an
+     unmapped place charges the city rate, like the server default. */
+  return 15;
 }
 /* R14/F7: fee for one named place. Exact server row wins; otherwise the
    fallback tier for its type. Never returns null when fees are loaded. */
@@ -16576,10 +16659,22 @@ function w3FeeBreakdownHTML(){
    the rest 0 — keyed ONLY on the server's singleTrip, never on the local
    zone breakdown. Stored on window.__w3feeQuote; the modal and the cart
    re-render when it lands. */
-function w3FetchFeeQuote(bizIds, placeName){
+/* R35 (D-56/D5): the server id of a local address, if it was ever synced. */
+function w3ServerAddrId(addr){
+  if(!addr) return undefined;
+  if(addr.serverId) return addr.serverId;
+  try{ if(typeof W3!=='undefined' && W3 && W3.addrMap && W3.addrMap[addr.id]) return W3.addrMap[addr.id]; }catch(e){}
+  return undefined;
+}
+function w3FetchFeeQuote(bizIds, placeName, addressId){
   if(!bizIds || !bizIds.length) return;
   window.__w3feeFailed = false;
-  apiPost('/delivery-fees/calculate', {vendorIds:bizIds, place:placeName}).then(function(q){
+  /* R35 (D-56/D5): the chosen address id rides with the quote, so the
+     server can price from the address record itself instead of the
+     place string alone. */
+  var qBody = {vendorIds:bizIds, place:placeName};
+  if(addressId) qBody.addressId = addressId;
+  apiPost('/delivery-fees/calculate', qBody).then(function(q){
     if(!q || !Array.isArray(q.legs)) return;
     var legs = q.legs.map(function(l){ return {vendorId:l.vendorId, vendorName:l.vendorName, fee:Number(l.fee||0), reason:(l.reason || (q.singleTrip ? 'single-trip' : 'separate-leg'))}; });
     if(q.singleTrip && legs.length){ legs[0].fee = Number(q.totalFee||0); for(var i=1;i<legs.length;i++){ legs[i].fee = 0; } }
@@ -16610,7 +16705,17 @@ function w3FeeLegFor(bid){
   if(local && local.legs){ var g = null; local.legs.forEach(function(l){ if(l.vendorId===bid) g=l; }); if(g) return g; }
   return null;
 }
+/* R35 (D-56/D6): زر التأكيد لا يعمل إلا بعد وصول عرض رسوم المنصة أو
+   ظهور الاحتياطي المحلي الموسوم عند فشل الطلب — لا تأكيد أبدًا ورسوم
+   التوصيل ما زالت «…». */
+function w3RefreshConfirmBtn(){
+  var b = document.getElementById('w3-confirm-btn'); if(!b) return;
+  var ready = !!(window.__w3feeQuote || window.__w3feeFailed);
+  b.disabled = !ready;
+  if(ready) b.removeAttribute('title'); else b.title = 'جارٍ تحميل رسوم التوصيل من المنصة…';
+}
 function w3RenderFeeLines(){
+  try{ w3RefreshConfirmBtn(); }catch(e){}
   document.querySelectorAll('.w3-fee-line').forEach(function(el){
     var bid = el.getAttribute('data-biz'); if(!bid) return;
     var leg = w3FeeLegFor(bid); if(leg) el.textContent = egp(leg.fee);
@@ -16700,7 +16805,8 @@ function w8FeeForZone(zoneId){
     /* R14/F7: قرية بلا صف في جدول الخادم — الشريحة الاحتياطية حسب نوع المنطقة (15/25/35/45)، لا null. */
     var z = null; (S.zones||[]).forEach(function(x){ if(x.id===zoneId) z=x; });
     if(z) return w3FallbackFeeForType({ 'z-city':'center', 'z-near':'near', 'z-far':'far', 'z-hamlet':'hamlet' }[zoneId] || 'near');
-    return 25;
+    /* R35 (D-56/D-70): unknown zone id -> city rate 15, never 25. */
+    return 15;
   }
   return null;
 }
@@ -16781,7 +16887,7 @@ function w3MirrorOrder(o){
     cashOnDeliveryFee:(o.cashOnDeliveryFee!=null ? Number(o.cashOnDeliveryFee) : Number(o.deliveryFee||0)),
     onlineTotal:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : (o.onlineTotal!=null ? Number(o.onlineTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0))))),
     subtotal:((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0)), status:W3_ORDER_STATUS[o.status]||o.status, flow:'v2',
-    address:o.place||'', addressId:o.addressId||'', zone:w3ZoneIdForPlace(o.place),
+    address:(o.deliveryAddress || (o.address && o.address.fullText) || o.place || ''), addressObj:(o.address || null), deliveryPhone:(o.deliveryPhone || o.customerPhone || null), addressId:o.addressId||'', zone:w3ZoneIdForPlace(o.place),
     payment:null, paid:o.paymentStatus==='paid', paymentStatus:o.paymentStatus||null,
     payMethod:W3_LOCAL_METHOD[o.paymentMethod]||o.paymentMethod,
     userId:o.userId||'',
@@ -16811,7 +16917,7 @@ function w3MirrorRxOrder(o){
     payMethod:W3_LOCAL_METHOD[o.paymentMethod]||o.paymentMethod||null, fee:Number(o.deliveryFee||0),
     cashOnDeliveryFee:(o.cashOnDeliveryFee!=null ? Number(o.cashOnDeliveryFee) : Number(o.deliveryFee||0)),
     onlineTotal:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : (o.onlineTotal!=null ? Number(o.onlineTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0))))),
-    address:o.place||'', addressId:o.addressId||'', zone:w3ZoneIdForPlace(o.place),
+    address:(o.deliveryAddress || (o.address && o.address.fullText) || o.place || ''), addressObj:(o.address || null), deliveryPhone:(o.deliveryPhone || o.customerPhone || null), addressId:o.addressId||'', zone:w3ZoneIdForPlace(o.place),
     mine:o.userId===w3MeId(), userId:o.userId||'',
     customerName:(o.customerName||null), customerPhone:(o.customerPhone||null),
     receiptNumber:(o.receiptNumber||null),
@@ -17001,9 +17107,17 @@ function w3Init(){
 function w3EnsureServerAddress(addr){
   if(!addr) return Promise.resolve(null);
   if(W3.addrMap[addr.id]) return Promise.resolve(W3.addrMap[addr.id]);
-  var street = [addr.street, addr.building?('عمارة '+addr.building):'', addr.floor?('الدور '+addr.floor):'', addr.apt?('شقة '+addr.apt):''].filter(Boolean).join('، ');
-  var body = {label: addr.label||'البيت', city:'ديرب نجم', area: addr.district||zoneName(addr.zone)||'ديرب نجم',
-    street: street||addr.text||'شارع غير محدد', phone: addr.phone||''};
+  /* R35 (D-56/D2+D5+D8): the server copy carries the STRUCTURED address
+     (district = the fee place, e.g. «صفط زريق» hits its own 25 EGP row;
+     building/floor/apartment as their own fields, not folded into one
+     free-text street) and the city from the address / city settings —
+     never a hardcoded literal. */
+  var body = {label: addr.label||'البيت',
+    governorate: addr.gov || cityGov(), city: addr.city || cityName(),
+    area: addr.district || zoneName(addr.zone) || cityName(),
+    street: addr.street || addr.text || 'شارع غير محدد',
+    building: addr.building || undefined, floor: addr.floor || undefined,
+    apartment: addr.apt || undefined, phone: addr.phone||''};
   return apiPost('/addresses', body).then(function(a){
     if(a && a.id) W3.addrMap[addr.id]=a.id;
     return a?a.id:null;
@@ -17444,26 +17558,28 @@ placeOrder = function(){
   if(!S.cart.length) return;
   if(guardCustomerAction('إتمام الطلب')) return;
   var addr = selectedCheckoutAddress() || defaultAddress();
-  if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا ليتم التوصيل إليك.', true); openAddressForm(); return; }
+  /* R35 (D-56/D11): the address form returns to the cart afterwards —
+     saving an address must not abandon the checkout. */
+  if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا ليتم التوصيل إليك.', true); window.__w3afterAddressSave = function(){ try{ openCart(); }catch(e){} }; openAddressForm(); return; }
   var groups = {};
   S.cart.forEach(function(c){ var p = prodOf(c.pid); if(!p) return; (groups[p.biz] = groups[p.biz] || []).push({p:p, c:c}); });
   var bizIds = Object.keys(groups);
   if(!bizIds.length) return;
   if(!w3IsAuthed()){ toast('سجّل دخولك أولًا لإتمام الطلب.', true); return; }
-  var placeName = zoneName(addr.zone) || 'ديرب نجم';
+  var placeName = zoneName(addr.zone) || cityName();
   var feeNow = W3.feesLoaded ? w3FeeForPlace(placeName) : null;
   if(feeNow===null) feeNow = zoneFee(addr.zone);
   /* R14/F7: اطلب عرض سعر التوصيل من الخادم (BD-4) قبل رسم التفصيل؛
      عند غيابه يُستخدم الاحتياطي المحلي من w3DeliveryBreakdown. */
   window.__w3feeQuote = null;
-  try{ w3FetchFeeQuote(bizIds, placeName); }catch(e){}
+  try{ w3FetchFeeQuote(bizIds, placeName, w3ServerAddrId(addr)); }catch(e){}
   /* طرق دفع كل نشاط + رسوم الأماكن — ثم نافذة تأكيد واحدة */
   Promise.all(bizIds.map(function(bid){ return w3VendorMethods(bid); })).then(function(methodsList){
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد طلبك — الدفع مباشر لصاحب النشاط</h3>'
       + '<div class="notice notice-gold">'+icon('info')+'<span>ستدفع <b>مباشرة لكل صاحب نشاط</b> ببيانات دفعه الخاصة — اختر طريقة الدفع لكل نشاط، وستظهر لك بيانات التحويل الخاصة بها فقط بعد التأكيد.</span></div>'
-      + '<div class="field" style="margin-top:12px"><label for="w3-place" id="w3-place-label">مكان التوصيل — رسوم التوصيل ثابتة من المنصة (' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')</label><select id="w3-place" onchange="w3CheckoutFeeUpdate()">'
+      + '<div class="field" style="margin-top:12px"><label for="w3-place" id="w3-place-label">مكان التوصيل — من عنوانك المختار (رسوم التوصيل ثابتة من المنصة — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')</label><select id="w3-place" disabled title="مكان التوصيل من عنوانك المختار — لا يمكن تغييره لأنه يحدد رسوم التوصيل">'
       + (W3.feesLoaded ? w3PlaceOptionsHTML(placeName) : '<option value="'+esc(placeName)+'" selected>'+esc(placeName)+' — '+egp(feeNow)+'</option>')
-      + '</select></div>'
+      + '</select><p class="small muted" style="margin:4px 0 0">مكان التوصيل هو مكان عنوانك المختار أعلاه — لا يمكن تغييره هنا، لأن رسوم التوصيل تُحسب منه. لتغيير المكان، غيّر عنوان التوصيل.</p></div>'
       + '<div class="kv"><span>عنوان التوصيل</span><b>'+esc(addressText(addr))+'</b></div>'
       + (S.cartCoupon ? '<div class="notice notice-gold">'+icon('info')+'<span>الكوبون «'+esc(S.cartCoupon)+'» غير مدعوم في الطلبات عبر المنصة — سيُحتسب السعر كاملًا دون خصم.</span></div>' : '');
     bizIds.forEach(function(bid, i){
@@ -17484,7 +17600,7 @@ placeOrder = function(){
       + '<div class="kv"><span>إجمالي ما تحوّله لأصحاب الأنشطة (أونلاين)</span><b class="price" id="w3-grand-online">'+egp(cartSubtotal())+'</b></div>'
       + '<div class="kv"><span>إجمالي أجرة التوصيل — كاش لمسؤول التوصيل عند التسليم</span><b class="price" id="w3-grand-cod">'+w3GrandCodText()+'</b></div>'
       + '<p class="small muted" style="margin:6px 0 0">تدفع أونلاين فلوس كل صاحب نشاط لوحده، وتدفع أجرة التوصيل كاش لمسؤول التوصيل لما يوصّل لك الطلب.</p></section>'
-      + '<div class="form-actions"><button class="btn btn-green" onclick="w3SubmitCheckout()">تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
+      + '<div class="form-actions"><button class="btn btn-green" id="w3-confirm-btn" onclick="w3SubmitCheckout()"'+((window.__w3feeQuote || window.__w3feeFailed) ? '' : ' disabled title="جارٍ تحميل رسوم التوصيل من المنصة…"')+'>تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
     window.__w3checkout = {groups:groups, bizIds:bizIds, addr:addr};
     openModal(h);
   }).catch(function(e){
@@ -17511,8 +17627,13 @@ function w3SubmitCheckout(){
   /* R14/F7 (تكييف E): معرّف مجموعة توصيل واحد لكل عملية شراء — الطلبات التي تشاركه تُعد شراءً واحدًا ويشارك القريبون منها مشوارًا ومسؤول توصيل واحدًا على الخادم. */
   var groupId = 'dg-' + Date.now() + '-' + Math.floor(Math.random()*100000);
   if(!ctx){ closeModal(); return; }
-  var placeSel = document.getElementById('w3-place');
-  var place = placeSel ? placeSel.value : 'ديرب نجم';
+  /* R35 (D-56/D6): لا تأكيد قبل وصول عرض رسوم المنصة أو ظهور
+     الاحتياطي المحلي الموسوم عند فشل الطلب — الزر نفسه معطّل حتى
+     ذلك الحين، وهذا حارس ثانٍ لمن وصل هنا بأي طريق آخر. */
+  if(!window.__w3feeQuote && !window.__w3feeFailed){ toast('جارٍ تحميل رسوم التوصيل من المنصة — انتظر لحظة وحاول مجددًا.', true); return; }
+  /* R35 (D-56/D4): مكان التوصيل مشتق من العنوان المختار نفسه، لا من
+     قائمة الأماكن (المقفلة الآن) — والخادم يفرض الشيء نفسه. */
+  var place = zoneName(ctx.addr.zone) || cityName();
   var failed = [];
   var done = [];
   var chain = w3EnsureServerAddress(ctx.addr);
@@ -17531,10 +17652,13 @@ function w3SubmitCheckout(){
         if(g.c.size) notesParts.push(g.p.name+': المقاس '+g.c.size);
       });
       return chain.then(function(serverAddrId){
+        /* R35 (D-56/D1): إن تعذّر تثبيت العنوان على المنصة فلا طلب
+           بلا عنوان — يسجَّل فشل هذا النشاط بدل إرسال طلب بلا
+           addressId يرفضه الخادم أو يصل بلا عنوان توصيل. */
+        if(!serverAddrId){ failed.push({biz:bid, err:'تعذّر حفظ عنوان التوصيل على المنصة — أعد المحاولة.'}); return; }
         /* R14/F7: لا تُرسل رسوم توصيل محسوبة محليًا — الخادم يحسبها من place + vendorId
            (BD-4) ويعيدها في الرد (deliveryFee + cashOnDeliveryFee). */
-        var body = {vendorId:bid, items:items, deliveryType:'delivery', paymentMethod:method, place:place, notes:notesParts.join(' | ')||undefined, deliveryGroupId:groupId};
-        if(serverAddrId) body.addressId = serverAddrId;
+        var body = {vendorId:bid, items:items, deliveryType:'delivery', paymentMethod:method, place:place, notes:notesParts.join(' | ')||undefined, deliveryGroupId:groupId, addressId:serverAddrId};
         return apiPost('/orders', body).then(function(o){
           /* R15 (R-14): مسح فوري بمجرّد نجاح الإنشاء — بمعرّف النشاط من
              الرد الخام نفسه، لا من المرآة؛ وبمعرّفات المنتجات من سياق
@@ -18363,6 +18487,9 @@ renderCourier = function(){
       + '<div class="grow"><b class="t">توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+' '+(mineTask ? '<span class="pill pill-new">مسندة إليك</span>' : '<span class="pill pill-conf">متاحة — غير مسندة بعد</span>')+'<br />'
       + '<span>استلام من: '+esc(d.vendorName||d.pickupAddress||'')+'</span><br />'
       + '<span>'+icon('pin')+' التسليم إلى: '+esc(d.deliveryAddress||'—')+'</span><br />'
+      /* R35 (D-56/D3): delivery contact phone — the courier can reach
+         the customer at delivery (address phone, else account phone). */
+      + ((d.deliveryPhone || d.customerPhone) ? '<span>هاتف التواصل عند التوصيل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b></span><br />' : '')
       + '<span class="muted small">الطلب: </span><b>'+esc(d.orderNumber||'')+'</b><span class="muted small"> — قيمة الطلب: </span><b class="price">'+egp(Number(d.total||0))+'</b><span class="muted small"> — أجر التوصيل (كاش عند التسليم): </span><b>'+egp(Number(d.fee||0))+'</b>'
       + '</div><div class="row-actions">'+w3CourierTaskActions(d, mineTask)+'</div></div>';
   });
@@ -18371,7 +18498,7 @@ renderCourier = function(){
   if(!done.length) h += '<div class="empty">السجل فارغ.</div>';
   h += '<div class="grid" style="gap:10px">';
   done.forEach(function(d){
-    h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(Number(d.total||0))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span></div></div>';
+    h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(Number(d.total||0))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span></div></div>';
   });
   h += '</div>';
   return h;
@@ -18654,7 +18781,7 @@ adminDelivery = function(){
     h += '<div class="grid" style="gap:10px">';
     unassigned.forEach(function(d){
       var _dc = w4DeliveryCustomerName(d);
-      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b> '+w3DeliveryPill(d.status)+'<br /><span>العميل: <b>'+esc(_dc)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+'</span><br /><span class="small muted">أجر التوصيل '+egp(Number(d.fee||0))+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b> '+w3DeliveryPill(d.status)+'<br /><span>العميل: <b>'+esc(_dc)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="small muted">أجر التوصيل '+egp(Number(d.fee||0))+'</span></div>'
         + '<div class="row-actions"><span id="w3-asg-wrap-'+d.id+'"><button class="btn btn-green btn-sm" onclick="w3LoadFreeCouriersAdmin(\''+d.id+'\')">عرض المتاحين وإسناد</button></span></div></div>';
     });
     h += '</div>';
@@ -18704,7 +18831,7 @@ adminDelivery = function(){
   if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
   (W4.ownerDeliveries||[]).forEach(function(d){
     var _dc2 = w4DeliveryCustomerName(d);
-    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';
+    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';
   });
   return h + '</div>';
 };
