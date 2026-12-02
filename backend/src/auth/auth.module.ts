@@ -6,17 +6,17 @@
 import {
   Module, Injectable, Controller, Post, Get, Body, BadRequestException,
   UnauthorizedException, ForbiddenException, NotFoundException,
+  HttpException,
   UseGuards, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, IsNull } from 'typeorm';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import { IsString, IsOptional, IsIn, MinLength, IsEmail, IsBoolean } from 'class-validator';
-import { User, OtpCode, Employee, Vendor, Courier } from '../entities';
-import type { Role } from '../entities';
+import { IsString, IsOptional, MinLength, IsEmail, IsBoolean } from 'class-validator';
+import { User, OtpCode, Employee, Vendor, Courier, Notification } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions } from '../rbac';
@@ -40,11 +40,22 @@ export interface SessionBinding {
   courier: { id: string; status: string; availability: string } | null;
 }
 
+/** R35 (D-69): four-part name — ≥4 non-empty whitespace-separated
+ *  parts. Mirrors the browser rule (frontend isFourPartName, enforced
+ *  in sendRegCode). The server is the authority: a name with fewer
+ *  parts is rejected here, never only in the browser. */
+function isFourPartName(name: string): boolean {
+  return typeof name === 'string' && name.trim().split(/\s+/).filter(Boolean).length >= 4;
+}
+
+/** R35 (S7-D1): the phone path offers NO role choice — every new
+ *  account is a customer; vendor/courier grants go through Ahmed
+ *  alone (owner panel). A `role` key in the body is dropped by the
+ *  whitelist ValidationPipe, and register() forces 'customer'. */
 export class RegisterDto {
   @IsString() phone!: string;
   @IsString() @MinLength(6) password!: string;
   @IsString() fullName!: string;
-  @IsOptional() @IsIn(['customer', 'vendor', 'courier']) role?: Role;
   @IsOptional() @IsString() city?: string;
 }
 export class LoginDto {
@@ -61,6 +72,10 @@ export class RegisterEmailDto {
 }
 export class VerifyEmailDto {
   @IsEmail() email!: string;
+  @IsString() code!: string;
+}
+export class VerifyPhoneDto {
+  @IsString() phone!: string;
   @IsString() code!: string;
 }
 export class ResendCodeDto {
@@ -142,15 +157,67 @@ export class AuthService {
   }
   private makeCode() { return String(Math.floor(100000 + Math.random() * 900000)); }
 
+  /** R35 (S11-D-11) — login attempt limiting. Failed logins are counted
+   *  per identifier (phone / email / employee id) in a 15-minute window;
+   *  5 failures lock that identifier out for the rest of the window
+   *  (429). Process-local (single-instance backend); a successful login
+   *  clears the count. OTP codes carry their own persistent counter on
+   *  the OtpCode row (see assertOtpAttempts) — that one survives
+   *  restarts. */
+  private loginFailures = new Map<string, { count: number; firstAt: number }>();
+  private static readonly LOGIN_MAX_ATTEMPTS = 5;
+  private static readonly LOGIN_WINDOW_MS = 15 * 60 * 1000;
+  private checkLoginAttempts(key: string) {
+    const rec = this.loginFailures.get(key);
+    if (!rec) return;
+    if (Date.now() - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
+      this.loginFailures.delete(key);
+      return;
+    }
+    if (rec.count >= AuthService.LOGIN_MAX_ATTEMPTS) {
+      throw new HttpException('Too many login attempts — try again in 15 minutes', 429);
+    }
+  }
+  private recordLoginFailure(key: string) {
+    const now = Date.now();
+    const rec = this.loginFailures.get(key);
+    if (!rec || now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
+      this.loginFailures.set(key, { count: 1, firstAt: now });
+    } else {
+      rec.count += 1;
+    }
+  }
+  private clearLoginFailures(key: string) { this.loginFailures.delete(key); }
+
+  /** R35 (S11-D-11 / D-67) — OTP attempt limiting. A code that already
+   *  collected 5 wrong guesses is dead: the caller must request a new
+   *  one. Applied to every verify path (verifyOtp, verifyPhoneOtp,
+   *  verifyEmail). */
+  private assertOtpAttempts(otp: OtpCode) {
+    if (otp.attempts >= 5) {
+      throw new BadRequestException('Too many wrong attempts — request a new code');
+    }
+  }
+
   async register(dto: RegisterDto) {
+    // R35 (D-69): four-part name, enforced server-side.
+    if (!isFourPartName(dto.fullName)) {
+      throw new BadRequestException('Full name must have four parts');
+    }
     const existing = await this.users.findOne({ where: { phone: dto.phone } });
     if (existing) throw new BadRequestException('Phone already registered');
     const u = this.users.create({
       phone: dto.phone,
       passwordHash: await bcrypt.hash(dto.password, 10),
       fullName: dto.fullName,
-      role: dto.role ?? 'customer',
+      // R35 (S7-D1): role is ALWAYS customer here — the caller cannot
+      // self-select vendor/courier; grants go through Ahmed alone.
+      role: 'customer',
       city: dto.city,
+      // R35 (S11-D-01): a phone account starts UNVERIFIED, exactly like
+      // the email path — no token is issued until the 6-digit phone
+      // activation code is verified (POST /auth/verify-phone).
+      phoneVerified: false,
     });
     // Fix round 10 — the pre-check above cannot stop a race: two
     // parallel registers for one phone both pass it, and the UNIQUE
@@ -164,21 +231,35 @@ export class AuthService {
       }
       throw e;
     }
-    return { id: u.id, phone: u.phone, fullName: u.fullName, role: u.role, token: await this.token(u), ...(await this.sessionBinding(u.id)) };
+    const code = await this.issuePhoneCode(dto.phone, 'activation');
+    return { id: u.id, fullName: u.fullName, role: u.role, ...code };
   }
 
   async login(dto: LoginDto) {
+    const key = `phone:${dto.phone}`;
+    this.checkLoginAttempts(key);
     const u = await this.users.findOne({ where: { phone: dto.phone } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
+      this.recordLoginFailure(key);
       throw new UnauthorizedException('Invalid phone or password');
     }
+    // R35 (S11-D-01): mirror loginEmail — a phone login is rejected
+    // until the account is activated (phone code, or an email
+    // verification on the same account).
+    if (!u.phoneVerified && !u.emailVerified) {
+      throw new UnauthorizedException('Account not activated — enter the 6-digit code sent to your phone');
+    }
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    this.clearLoginFailures(key);
     return this.authPayload(u);
   }
 
   // ---- email signup + activation (the app's registration form) ----
   private async issueEmailCode(email: string, purpose = 'activation') {
     const code = this.makeCode();
+    // R35 (D8): issuing a new code invalidates every prior UNUSED code
+    // for this email+purpose — only the newest code can ever verify.
+    await this.otps.update({ email, purpose, usedAt: IsNull() }, { usedAt: new Date() });
     await this.otps.save(this.otps.create({
       email, purpose, codeHash: await bcrypt.hash(code, 10),
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
@@ -190,6 +271,10 @@ export class AuthService {
   }
 
   async registerEmail(dto: RegisterEmailDto) {
+    // R35 (D-69): four-part name, enforced server-side.
+    if (!isFourPartName(dto.fullName)) {
+      throw new BadRequestException('Full name must have four parts');
+    }
     const email = dto.email.trim().toLowerCase();
     const existing = await this.users.findOne({ where: { email } });
     if (existing) throw new BadRequestException('Email already registered');
@@ -219,10 +304,23 @@ export class AuthService {
     return { ...code, id: u.id, email: u.email, fullName: u.fullName };
   }
 
+  /** R35 (D-67): resend cooldown — a fresh activation code may be
+   *  requested at most once per 60 seconds per contact. Stops
+   *  code-request floods (email/SMS spam + brute-force aid). */
+  private async assertResendCooldown(where: { email?: string; phone?: string }) {
+    const last = await this.otps.findOne({
+      where: { ...where, purpose: 'activation' }, order: { createdAt: 'DESC' },
+    });
+    if (last && Date.now() - last.createdAt.getTime() < 60 * 1000) {
+      throw new HttpException('Wait a minute before requesting a new code', 429);
+    }
+  }
+
   async resendEmailCode(email: string) {
     const u = await this.users.findOne({ where: { email: email.trim().toLowerCase() } });
     if (!u) throw new BadRequestException('Email not registered');
     if (u.emailVerified) throw new BadRequestException('Email already verified');
+    await this.assertResendCooldown({ email: u.email! });
     return this.issueEmailCode(u.email!, 'activation');
   }
 
@@ -234,11 +332,18 @@ export class AuthService {
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
       throw new BadRequestException('Activation code invalid or expired');
     }
+    // R35 (D-67): 5 wrong guesses kill the code — request a new one.
+    this.assertOtpAttempts(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
       otp.attempts += 1; await this.otps.save(otp);
       throw new BadRequestException('Wrong activation code');
     }
-    otp.usedAt = new Date(); await this.otps.save(otp);
+    // R35 (D8): claim the code ATOMICALLY — two parallel verifies for
+    // the same code: only the first UPDATE (usedAt IS NULL) wins.
+    const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
+    if ((claimed.affected ?? 0) !== 1) {
+      throw new BadRequestException('Activation code invalid or expired');
+    }
     const u = await this.users.findOne({ where: { email: em } });
     if (!u) throw new BadRequestException('Email not registered');
     u.emailVerified = true;
@@ -248,19 +353,23 @@ export class AuthService {
 
   async loginEmail(dto: LoginEmailDto) {
     const ident = dto.email.trim();
+    const key = `email:${ident.toLowerCase()}`;
+    this.checkLoginAttempts(key);
     // Username alias (Ahmed 2026-11-27): `admin` logs in as the owner
-    // account (email ahmed99220022@gmail.com, role admin). Anything else is
-    // resolved as an email address, as before.
+    // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
+    // resolves ONLY that account — never an arbitrary admin-role user.
     const u = ident.toLowerCase() === 'admin'
-      ? await this.users.findOne({ where: { role: 'admin' } })
+      ? await this.users.findOne({ where: { email: 'ahmed99220022@gmail.com' } })
       : await this.users.findOne({ where: { email: ident.toLowerCase() } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
+      this.recordLoginFailure(key);
       throw new UnauthorizedException('Invalid email or password');
     }
     if (!u.emailVerified) {
       throw new UnauthorizedException('Account not activated — enter the 6-digit code sent to your email');
     }
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    this.clearLoginFailures(key);
     return this.authPayload(u);
   }
 
@@ -294,14 +403,21 @@ export class AuthService {
 
   /** Employee login by employee-record id (the app's name-select screen). */
   async employeeLogin(dto: EmployeeLoginDto) {
+    const key = `emp:${dto.employeeId}`;
+    this.checkLoginAttempts(key);
     const e = await this.employees.findOne({ where: { id: dto.employeeId } });
-    if (!e) throw new UnauthorizedException('Invalid employee or password');
+    if (!e) {
+      this.recordLoginFailure(key);
+      throw new UnauthorizedException('Invalid employee or password');
+    }
     if (e.accountStatus !== 'active') throw new UnauthorizedException('Employee account is ' + e.accountStatus);
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
+      this.recordLoginFailure(key);
       throw new UnauthorizedException('Invalid employee or password');
     }
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    this.clearLoginFailures(key);
     const payload = await this.authPayload(u);
     return { ...payload, employeeId: e.id, jobTitle: e.jobTitle };
   }
@@ -339,8 +455,16 @@ export class AuthService {
       .map((e) => ({ id: e.id, fullName: uById.get(e.userId)! }));
   }
 
-  async requestOtp(phone: string, purpose = 'login') {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+  /** Issue a 6-digit phone code (hashed, 10-min expiry). Shared by the
+   *  login-OTP request and the R35 phone-activation flow (register).
+   *  DEV ONLY: no SMS provider is connected yet — the code is returned
+   *  so the flow can be tested. Production must send it by SMS and
+   *  never return it. */
+  private async issuePhoneCode(phone: string, purpose = 'login') {
+    const code = this.makeCode();
+    // R35 (D8): issuing a new code invalidates every prior UNUSED code
+    // for this phone+purpose — only the newest code can ever verify.
+    await this.otps.update({ phone, purpose, usedAt: IsNull() }, { usedAt: new Date() });
     await this.otps.save(this.otps.create({
       phone, purpose, codeHash: await bcrypt.hash(code, 10),
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
@@ -350,6 +474,49 @@ export class AuthService {
     return { phone, purpose, devOnly: true, code, note: 'SMS provider not connected — code returned for dev testing only' };
   }
 
+  async requestOtp(phone: string, purpose = 'login') {
+    return this.issuePhoneCode(phone, purpose);
+  }
+
+  /** R35 (S11-D-01) — verify the phone activation code issued at
+   *  register() and activate the account. Mirrors verifyEmail, on the
+   *  phone path. Returns the first real token for the account. */
+  async verifyPhoneOtp(phone: string, code: string) {
+    const otp = await this.otps.findOne({
+      where: { phone, purpose: 'activation' }, order: { createdAt: 'DESC' },
+    });
+    if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
+      throw new BadRequestException('Activation code invalid or expired');
+    }
+    this.assertOtpAttempts(otp);
+    if (!(await bcrypt.compare(code, otp.codeHash))) {
+      otp.attempts += 1; await this.otps.save(otp);
+      throw new BadRequestException('Wrong activation code');
+    }
+    // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
+    const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
+    if ((claimed.affected ?? 0) !== 1) {
+      throw new BadRequestException('Activation code invalid or expired');
+    }
+    const u = await this.users.findOne({ where: { phone } });
+    if (!u) throw new BadRequestException('Phone not registered');
+    u.phoneVerified = true;
+    await this.users.save(u);
+    return this.authPayload(u);
+  }
+
+  /** R35 (S11-D-01) — re-issue the phone activation code. Without this
+   *  a user who closed the page before verifying could never activate
+   *  (register() is the only other issuer, and it 400s on a known
+   *  phone). Mirrors resendEmailCode. */
+  async resendPhoneCode(phone: string) {
+    const u = await this.users.findOne({ where: { phone } });
+    if (!u) throw new BadRequestException('Phone not registered');
+    if (u.phoneVerified || u.emailVerified) throw new BadRequestException('Account already verified');
+    await this.assertResendCooldown({ phone });
+    return this.issuePhoneCode(phone, 'activation');
+  }
+
   async verifyOtp(phone: string, code: string, purpose = 'login') {
     const otp = await this.otps.findOne({
       where: { phone, purpose }, order: { createdAt: 'DESC' },
@@ -357,11 +524,16 @@ export class AuthService {
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
       throw new BadRequestException('OTP invalid or expired');
     }
+    this.assertOtpAttempts(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
       otp.attempts += 1; await this.otps.save(otp);
       throw new BadRequestException('Wrong OTP code');
     }
-    otp.usedAt = new Date(); await this.otps.save(otp);
+    // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
+    const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
+    if ((claimed.affected ?? 0) !== 1) {
+      throw new BadRequestException('OTP invalid or expired');
+    }
     return { phone, verified: true };
   }
 }
@@ -370,9 +542,30 @@ export class AuthService {
 export class AuthController {
   constructor(private svc: AuthService, @InjectDataSource() private ds: DataSource) {}
 
+  /** R35 (S11-D-06) — owner notification on every new registration
+   *  (standing order: owner notified of everything). Best-effort:
+   *  a notification failure must never break the registration itself.
+   *  Kept in the controller (not in registerEmail/register internals)
+   *  so the R35 W-Email work on the code-issuing path is untouched. */
+  private async notifyAdminsRegistration(fullName: string, contact: string) {
+    try {
+      const admins = await this.ds.getRepository(User).find({ where: { role: 'admin', status: 'active' } });
+      const notifications = this.ds.getRepository(Notification);
+      for (const a of admins) {
+        await notifications.save(notifications.create({
+          userId: a.id, type: 'registration', titleAr: 'تسجيل جديد',
+          bodyAr: `مستخدم جديد سجّل في المنصة: «${fullName}» (${contact})`,
+          data: { customerName: fullName },
+        }));
+      }
+    } catch { /* best effort — never block registration */ }
+  }
+
   @Post('register')
-  register(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterDto) {
-    return this.svc.register(dto);
+  async register(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterDto) {
+    const r = await this.svc.register(dto);
+    await this.notifyAdminsRegistration(dto.fullName, dto.phone);
+    return r;
   }
 
   @Post('login')
@@ -391,9 +584,25 @@ export class AuthController {
     return this.svc.verifyOtp(b.phone, b.code);
   }
 
+  /** R35 (S11-D-01) — phone activation: verify the 6-digit code issued
+   *  at POST /auth/register; activates the account and returns its
+   *  first token. */
+  @Post('verify-phone')
+  verifyPhone(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyPhoneDto) {
+    return this.svc.verifyPhoneOtp(dto.phone, dto.code);
+  }
+
+  @Post('resend-phone-code')
+  resendPhoneCode(@Body('phone') phone: string) {
+    if (!phone) throw new BadRequestException('phone is required');
+    return this.svc.resendPhoneCode(phone);
+  }
+
   @Post('register-email')
-  registerEmail(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterEmailDto) {
-    return this.svc.registerEmail(dto);
+  async registerEmail(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterEmailDto) {
+    const r = await this.svc.registerEmail(dto);
+    await this.notifyAdminsRegistration(dto.fullName, dto.email);
+    return r;
   }
 
   @Post('verify-email')
@@ -457,10 +666,24 @@ export class AuthController {
 @Module({
   imports: [
     TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier]),
-    JwtModule.register({
+    JwtModule.registerAsync({
       global: true,
-      secret: process.env.JWT_SECRET ?? 'diarb-negm-dev-secret-change-me',
-      signOptions: { expiresIn: '30d' },
+      useFactory: () => {
+        // R35 (D-41): NO hard-coded JWT secret. JWT_SECRET when set;
+        // local dev without it gets a random per-boot secret (tokens do
+        // not survive a restart — fine for dev); any other boot without
+        // JWT_SECRET fails loudly instead of signing with a published
+        // literal.
+        const secret = process.env.JWT_SECRET;
+        if (secret) return { secret, signOptions: { expiresIn: '30d' } };
+        const isLocalDev = process.env.NODE_ENV === 'development'
+          || process.env.NODE_ENV === 'test' || process.env.LOCAL_DEV === 'true';
+        if (!isLocalDev) {
+          throw new Error('JWT_SECRET is not set — refusing to sign tokens with a fallback secret');
+        }
+        console.warn('[auth] JWT_SECRET not set — using a random per-boot secret (local dev only)');
+        return { secret: crypto.randomBytes(32).toString('hex'), signOptions: { expiresIn: '30d' } };
+      },
     }),
   ],
   providers: [AuthService],

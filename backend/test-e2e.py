@@ -103,18 +103,24 @@ def login(phone, pw):
     assert s in (200, 201), f"login {phone} -> {s} {b}"
     return b["token"]
 
-# Owner password comes from the OWNER_PASSWORD env var when the backend was
-# started with it (Ahmed 2026-11-27); otherwise the local-dev fallback.
-admin = login("01000000000", os.environ.get("OWNER_PASSWORD") or "admin123")
-vendor = login("01000000001", "vendor123")
+# R35 (D-40): seed passwords come ONLY from env vars — the backend no
+# longer creates accounts with published literals. The harness MUST
+# export OWNER_PASSWORD and SEED_DEFAULT_PASSWORD (the same values the
+# backend was started with); fail fast instead of guessing.
+OWNER_PW = os.environ.get("OWNER_PASSWORD")
+SEED_PW = os.environ.get("SEED_DEFAULT_PASSWORD")
+assert OWNER_PW, "OWNER_PASSWORD env var is required (R35 D-40)"
+assert SEED_PW, "SEED_DEFAULT_PASSWORD env var is required (R35 D-40)"
+admin = login("01000000000", OWNER_PW)
+vendor = login("01000000001", SEED_PW)
 try:
-    staff = login("01000000002", "staff123")
+    staff = login("01000000002", SEED_PW)
 except AssertionError:
     # E2E is not idempotent: a previous full run reset this seed user's
     # password to staff456 (reset-password check, line ~388). Accept it.
     staff = login("01000000002", "staff456")
-customer = login("01000000003", "cust123")
-courier = login("01000000004", "cour123")
+customer = login("01000000003", SEED_PW)
+courier = login("01000000004", SEED_PW)
 
 # --- health & public catalog ---
 s, b = call("GET", "/health")
@@ -254,7 +260,7 @@ expect403("staff (limited role) cannot create product", "POST", f"/vendors/{rest
 expect403("staff (limited role) cannot confirm payment", "POST", f"/orders/{oid}/confirm-payment", staff)
 expect403("staff cannot read admin roles", "GET", "/admin/roles", staff)
 expect403("customer cannot assign delivery", "POST", f"/deliveries/{delivery['id']}/assign", customer, {"courierId": "x"})
-expect403("vendor cannot read another vendor's order", "GET", f"/orders/{oid}", login("01000000005", "vendor123"))
+expect403("vendor cannot read another vendor's order", "GET", f"/orders/{oid}", login("01000000005", SEED_PW))
 
 # --- RBAC: allowed for limited staff ---
 s, b = call("GET", "/orders", staff)
@@ -506,7 +512,7 @@ check("employee logs in with new password", s in (200, 201) and b.get("token"), 
 # ===== WIRING (2026-11-27): email auth + activation, vendor terms, GPS gate,
 # paid ads, employee temp passwords, owner notifications =====
 # email register -> login blocked until activation -> verify -> login works
-s, reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي", "email": MAIL, "password": "secret123"})
+s, reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي اختبار عام", "email": MAIL, "password": "secret123"})
 check("email register returns activation code, no token", s in (200, 201) and reg.get("code") and not reg.get("token"), reg)
 s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret123"})
 check("email login rejected before activation", s == 401, b)
@@ -563,12 +569,12 @@ check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") 
 # R22 W5 (P22-2-backend): pending vendor may PATCH his own profile
 W5_MAIL = f"w5pending{int(time.time())}@example.com"
 W5_OTHER_MAIL = f"w5other{int(time.time())}@example.com"
-s, w5reg = call("POST", "/auth/register-email", body={"fullName": "بائع معلّق W5", "email": W5_MAIL, "password": "TestPass2026!"})
+s, w5reg = call("POST", "/auth/register-email", body={"fullName": "بائع معلّق اختبار W5", "email": W5_MAIL, "password": "TestPass2026!"})
 check("R22 W5: pending-vendor test user registered", s in (200, 201) and w5reg.get("code"), w5reg)
 s, w5ver = call("POST", "/auth/verify-email", body={"email": W5_MAIL, "code": w5reg["code"]})
 check("R22 W5: pending-vendor test user verified", s in (200, 201) and w5ver.get("token"), w5ver)
 w5_tok = w5ver["token"]
-s, w5oreg = call("POST", "/auth/register-email", body={"fullName": "عميل آخر W5", "email": W5_OTHER_MAIL, "password": "TestPass2026!"})
+s, w5oreg = call("POST", "/auth/register-email", body={"fullName": "عميل آخر اختبار W5", "email": W5_OTHER_MAIL, "password": "TestPass2026!"})
 check("R22 W5: non-owner test user registered", s in (200, 201) and w5oreg.get("code"), w5oreg)
 s, w5over = call("POST", "/auth/verify-email", body={"email": W5_OTHER_MAIL, "code": w5oreg["code"]})
 check("R22 W5: non-owner test user verified", s in (200, 201) and w5over.get("token"), w5over)
@@ -613,7 +619,7 @@ check("approval promotes join owner to vendor role", s == 200 and me2.get("role"
 # promotion itself is proven by the role check above. Probe the promotion
 # audit with a fresh user created in this run instead.
 PROMO_MAIL = f"promo{int(time.time())}@example.com"
-s, preg = call("POST", "/auth/register-email", body={"fullName": "مستخدم ترقية", "email": PROMO_MAIL, "password": "secret123"})
+s, preg = call("POST", "/auth/register-email", body={"fullName": "مستخدم ترقية اختبار عام", "email": PROMO_MAIL, "password": "secret123"})
 check("promotion probe: fresh user registered", s in (200, 201) and preg.get("code"), preg)
 s, pver = call("POST", "/auth/verify-email", body={"email": PROMO_MAIL, "code": preg["code"]})
 check("promotion probe: fresh user verified", s in (200, 201) and pver.get("token"), pver)
@@ -706,7 +712,7 @@ check("D1 vendor subscription carries amountMonthly 500", s == 200 and float(vs.
 # overlap timing) is frontend-only — neither is server-observable.
 def _s2_user(tag):
     mail = f"s2{tag}{int(time.time())}@example.com"
-    s, reg = call("POST", "/auth/register-email", body={"fullName": f"بائع اختبار S2-{tag}", "email": mail, "password": "TestPass2026!"})
+    s, reg = call("POST", "/auth/register-email", body={"fullName": f"بائع اختبار عام S2-{tag}", "email": mail, "password": "TestPass2026!"})
     assert s in (200, 201) and reg.get("code"), (s, reg)
     s, ver = call("POST", "/auth/verify-email", body={"email": mail, "code": reg["code"]})
     assert s in (200, 201) and ver.get("token"), (s, ver)
@@ -971,6 +977,14 @@ s, rp = call("POST", f"/admin/users/{mail_uid}/reset-password", admin)
 check("D8b owner resets a customer's password, temp returned once", s in (200, 201) and (rp.get("tempPassword") or "").startswith("Diarb-Temp-"), rp)
 s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": rp["tempPassword"]})
 check("D8b temp password logs the user in", s in (200, 201) and b.get("token") and b.get("mustChangePassword") is True, f"got {s}")
+# D8b (R35 D-68): the owner's reset set mustChangePassword on the mail user,
+# so the pre-reset mail_token is now refused by the guard. Change to a fresh
+# password and re-login so later mail_token service calls work.
+s, _d8b_chg = call("POST", "/auth/change-password", b.get("token"), {"currentPassword": rp["tempPassword"], "newPassword": "secret456"})
+check("D8b temp password changed after reset", s in (200, 201), _d8b_chg)
+s, _d8b_login = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret456"})
+check("D8b re-login after password change", s in (200, 201) and _d8b_login.get("token"), _d8b_login)
+mail_token = _d8b_login.get("token")
 expect403("D8b customer cannot reset another user's password", "POST", f"/admin/users/{mail_uid}/reset-password", customer)
 
 # D8c — cash in both directions
@@ -1250,7 +1264,14 @@ check("F3 impersonated bell carries no action metadata", s == 200 and not any((n
 check("F3 owner bell DOES carry action metadata", len(admin_notes) > 0 and any((n.get("data") or {}).get("actionKind") for n in admin_notes), f"admin notes={len(admin_notes)}")
 s, cust_notes = call("GET", "/notifications", customer)
 own_approval = [n for n in cust_notes if (n.get("data") or {}).get("vendorId") == jv_id]
-check("F3 vendor's own approval notification has no approve/reject actions", s == 200 and own_approval and not any((n.get("data") or {}).get("actionKind") for n in own_approval), own_approval[:1])
+# F3 (R35 item-29): the old "no actionKind at all" proxy predates the
+# actionKind taxonomy. Review/view kinds (order_review, booking_review,
+# receipt_review, delivery_review, viewing_review) are deep-links to the
+# vendor's own item, not decisions — the vendor gets them. What the vendor
+# must NEVER get on his own items are the OWNER-only approval kinds.
+APPROVAL_KINDS = {"vendor_approval", "courier_approval", "ad_review", "refund_review", "ticket_review"}
+check("F3 vendor's own approval notification has no approve/reject actions", s == 200 and own_approval and not any((n.get("data") or {}).get("actionKind") in APPROVAL_KINDS for n in own_approval), own_approval[:1])
+check("F3 (R35 item-29) vendor's own order notification carries the view-only order_review deep-link", s == 200 and any((n.get("data") or {}).get("actionKind") == "order_review" for n in own_approval), own_approval[:1])
 
 # F6 — owner hard-deletes: order, booking, user
 s, jvp_now = call("GET", f"/products/{jvp['id']}")
@@ -1283,7 +1304,7 @@ s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DAT
 check("F6 deleted booking frees its slot", s == 200 and "16:00" not in (fav.get("bookedStartTimes") or []), fav.get("bookedStartTimes"))
 # user delete: fresh account, then owner deletes it; owner account itself is protected
 DEL_MAIL = f"deluser{int(time.time())}@example.com"
-s, dreg = call("POST", "/auth/register-email", body={"fullName": "مستخدم حذف", "email": DEL_MAIL, "password": "secret123"})
+s, dreg = call("POST", "/auth/register-email", body={"fullName": "مستخدم حذف اختبار عام", "email": DEL_MAIL, "password": "secret123"})
 check("F6 delete-test user registered", s in (200, 201) and dreg.get("code"), dreg)
 s, dver = call("POST", "/auth/verify-email", body={"email": DEL_MAIL, "code": dreg["code"]})
 check("F6 delete-test user verified", s in (200, 201) and dver.get("token"), dver)
@@ -1297,7 +1318,7 @@ s, b = call("DELETE", f"/admin/users/{admin_id}", admin)
 check("F6 owner account itself cannot be deleted (403)", s == 403, f"got {s}: {str(b)[:120]}")
 # user delete cascades to a business he owns
 DEL_MAIL2 = f"delbiz{int(time.time())}@example.com"
-s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نشاط حذف", "email": DEL_MAIL2, "password": "secret123"})
+s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نشاط حذف عام", "email": DEL_MAIL2, "password": "secret123"})
 s, dver2 = call("POST", "/auth/verify-email", body={"email": DEL_MAIL2, "code": dreg2["code"]})
 biz_token = dver2["token"]
 biz_uid = dver2["id"]
@@ -1371,8 +1392,14 @@ check("F17 ordering-test courier cleaned up", s == 200 and b.get("deleted") is T
 # ================= FIX ROUND 4 (G1/G7/G2/G10/F17) =================
 import subprocess
 def psql(q):
+    # R35: the database is NOT always "diarbnegm" — probe harnesses run the
+    # backend against a per-worker DB (DB_NAME env). The helper must talk
+    # to the SAME database the API uses, or bulk SQL lands in an empty DB
+    # ("relation orders does not exist", run 5). Default keeps the old
+    # shared-harness behaviour.
+    db = os.environ.get("DB_NAME", "diarbnegm")
     env = {"PGPASSWORD": "diarbnegm_dev", "PATH": "/usr/bin:/bin:/usr/local/bin"}
-    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", "diarbnegm",
+    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", db,
                         "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
@@ -1429,10 +1456,23 @@ def w2_call_long(method, path, token=None, body=None, timeout=60):
         except Exception:
             return e.code, {}
 
+# R35 (D-69): the server now requires a four-part full name on
+# register/register-email. Test names below are short by design, so
+# the helpers pad them to four parts ("عام") — the original words stay
+# a prefix, so every substring check still passes. Defined here, before
+# its first use (w2_mk_email_user below; _mk_email_user further down) —
+# it MUST stay above both (a def placed after the first call crashes).
+def _pad_name(n):
+    parts = n.split()
+    while len(parts) < 4:
+        parts.append("عام")
+    return " ".join(parts)
+
 def w2_mk_email_user(prefix, full_name):
     """Register + verify an email user; returns (token, user_id). Same
     flow as the F6 block (register-email returns the dev verification
     code in the body)."""
+    full_name = _pad_name(full_name)
     email = f"{prefix}{int(time.time())}@example.com"
     s, reg = call("POST", "/auth/register-email",
                   body={"fullName": full_name, "email": email, "password": "secret123"})
@@ -1520,7 +1560,7 @@ _w2_thread.join(timeout=130)
 check("W2 second delete while one is in flight gets 409 DELETE_IN_PROGRESS with the in-flight name",
       s == 409 and _w2_second.get("code") == "DELETE_IN_PROGRESS"
       and _w2_second.get("inFlightUserId") == _w2_heavy_uid
-      and _w2_second.get("inFlightName") == "تاجر ثقيل W2",
+      and _w2_second.get("inFlightName") == _pad_name("تاجر ثقيل W2"),
       f"elapsed={_w2_second_elapsed:.2f}s {str(_w2_second)[:220]}")
 check("W2 concurrent attempt is refused fast (registry check, not a second cascade)",
       _w2_second_elapsed < 1, f"elapsed={_w2_second_elapsed:.2f}s")
@@ -1684,7 +1724,7 @@ expect403("G1 plain customer cannot list join-requests", "GET", "/join-requests"
 
 # --- G7: courier join request reaches the owner, approval, task accept ---
 _G7_MAIL = f"g7courier{int(time.time())}@example.com"
-s, _greg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار G7", "email": _G7_MAIL, "password": "secret123"})
+s, _greg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام G7", "email": _G7_MAIL, "password": "secret123"})
 check("G7 courier user registered", s in (200, 201) and _greg.get("code"), _greg)
 s, _gver = call("POST", "/auth/verify-email", body={"email": _G7_MAIL, "code": _greg["code"]})
 _g7_token = _gver.get("token")
@@ -1722,7 +1762,7 @@ for _st in ("picked_up", "on_way", "delivered"):
 check("G7 courier delivers the task", s == 200 and _b.get("status") == "delivered", _b)
 # Rejected couriers can register again; a pending duplicate still 400s.
 _G7B_MAIL = f"g7courierb{int(time.time())}@example.com"
-s, _greg2 = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار G7ب", "email": _G7B_MAIL, "password": "secret123"})
+s, _greg2 = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام G7ب", "email": _G7B_MAIL, "password": "secret123"})
 s, _gver2 = call("POST", "/auth/verify-email", body={"email": _G7B_MAIL, "code": _greg2["code"]})
 _g7b_token = _gver2.get("token")
 s, _rj = call("POST", "/couriers/register", _g7b_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
@@ -1829,7 +1869,9 @@ for _vid in (_g4_vid_a, _g4_vid_b, _g4_vid_c, _g4_vid_d, _g4_vid_e):
 check("G1 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # ================= FIX ROUND 5 (H6/H1/H9/H7 + G7/F17 re-verify) =================
+# (R35 D-69 _pad_name lives above w2_mk_email_user — see the note there.)
 def _mk_email_user(prefix, full_name):
+    full_name = _pad_name(full_name)
     em = f"{prefix}{int(time.time())}{random.randint(100, 999)}@example.com"
     s, reg = call("POST", "/auth/register-email", body={"fullName": full_name, "email": em, "password": "secret123"})
     assert s in (200, 201) and reg.get("code"), f"register {em} -> {s} {reg}"
@@ -1951,13 +1993,17 @@ s, _b = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف
 check("H9 second assign of the same user is 409 with a clear message",
       s == 409 and "already" in str(_b.get("message", "")).lower(), _b)
 _h9_phone = "0107777" + str(random.randint(1000, 9999))
-s, _h9preg = call("POST", "/auth/register", body={"fullName": "موظف اختبار H9ب", "phone": _h9_phone, "password": "secret123"})
+s, _h9preg = call("POST", "/auth/register", body={"fullName": "موظف اختبار عام H9ب", "phone": _h9_phone, "password": "secret123"})
 check("H9 phone-path user registered", s in (200, 201), _h9preg)
+# R35 (S11-D-01): phone register returns an activation code and NO token
+# — verify the code before the first login.
+s, _h9pver = call("POST", "/auth/verify-phone", body={"phone": _h9_phone, "code": _h9preg.get("code")})
+check("H9 phone-path activation code verifies and returns a token", s in (200, 201) and _h9pver.get("token"), _h9pver)
 s, _h9plog = call("POST", "/auth/login", body={"phone": _h9_phone, "password": "secret123"})
 _h9p_tok = _h9plog.get("token")
 s, _h9pme = call("GET", "/auth/me", _h9p_tok)
 _h9p_uid = _h9pme.get("id")
-s, _h9e2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9ب", "phone": _h9_phone, "jobTitle": "كاشير"})
+s, _h9e2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار عام H9ب", "phone": _h9_phone, "jobTitle": "كاشير"})
 check("H9 assign EXISTING user as employee by phone -> links his account, no new user, no temp password",
       s in (200, 201) and (_h9e2.get("employee") or {}).get("userId") == _h9p_uid and _h9e2.get("tempPassword") is None and _h9e2.get("existingUser") is True, _h9e2)
 
@@ -1980,7 +2026,7 @@ check("H7 doctor booking: 60-min slot, endTime = start + 60m (R10 D-DOC-1)",
 
 # --- G7/F17 re-verify: courier join-request path + fresh-location ordering ---
 _h5c_mail = f"h5courier{int(time.time())}{random.randint(100, 999)}@example.com"
-s, _h5creg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار H5", "email": _h5c_mail, "password": "secret123"})
+s, _h5creg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام H5", "email": _h5c_mail, "password": "secret123"})
 s, _h5cver = call("POST", "/auth/verify-email", body={"email": _h5c_mail, "code": _h5creg["code"]})
 _h5c_tok = _h5cver["token"]
 s, _h5jr = call("POST", "/couriers/join-request", _h5c_tok, {"detail": "معايا موتوسيكل — H5", "gpsAcknowledged": True})
@@ -2158,7 +2204,7 @@ check("I4 non-UUID bookingId is a clear 400 (not a 500)", s == 400, _tk4)
 s, _tk5 = call("POST", "/tickets", _r6tk_tok, {"type": "other", "description": "بلا موضوع"})
 check("I4 ticket without subject/title is a clear 400",
       s == 400 and "subject" in str(_tk5.get("message", "")).lower(), _tk5)
-field_owner = login("01000000006", "vendor123")
+field_owner = login("01000000006", SEED_PW)
 s, _tk6 = call("POST", "/tickets", field_owner, {"type": "booking_issue", "subject": "حجز في ملعبي فيه مشكلة", "description": "تفاصيل", "bookingCode": _bk6.get("bookingNumber")})
 check("I4 field owner opens a ticket about a booking at HIS field by BK- code -> 201",
       s in (200, 201) and _tk6.get("bookingId") == _bk6_id, _tk6)
@@ -2272,7 +2318,7 @@ check("N8 receipt read: paymentStatus reads paid after the payment step",
       s == 200 and _bk7r.get("paymentStatus") == "paid", _bk7r)
 check("R15 N8 mark-paid saved the receipt number as the pending receipt",
       s == 200 and _bk7r.get("receiptNumber") == _r7_rn and _bk7r.get("receiptStatus") == "pending", _bk7r)
-_field_owner = login("01000000006", "vendor123")
+_field_owner = login("01000000006", SEED_PW)
 s, _cf7 = call("POST", f"/bookings/{_bk7_id}/confirm-payment", _field_owner)
 check("N8 vendor confirms receipt -> booking confirmed, still paid",
       s in (200, 201) and _cf7.get("status") == "confirmed" and _cf7.get("paymentStatus") == "paid", _cf7)
@@ -2524,7 +2570,7 @@ check("R8c no trial wording in any vendor ownerName",
 # register-email pattern as the promotion probe), keeping this check
 # re-runnable against a dirty DB.
 R8_MAIL = f"r8book{int(time.time())}@example.com"
-s, _r8reg = call("POST", "/auth/register-email", body={"fullName": "عميل الجولة 8", "email": R8_MAIL, "password": "secret123"})
+s, _r8reg = call("POST", "/auth/register-email", body={"fullName": "عميل الجولة رقم 8", "email": R8_MAIL, "password": "secret123"})
 assert s in (200, 201) and _r8reg.get("code"), f"R8 register -> {s} {_r8reg}"
 s, _r8ver = call("POST", "/auth/verify-email", body={"email": R8_MAIL, "code": _r8reg["code"]})
 assert s in (200, 201) and _r8ver.get("token"), f"R8 verify -> {s} {_r8ver}"
@@ -2622,7 +2668,7 @@ check("R8 service booking vendor confirm (admin) -> confirmed + paid",
 s, _sbk = call("GET", "/bookings", r8_token)
 check("R8 service booking visible in the customer's حجوزاتي (GET /bookings)",
       s == 200 and any(b.get("id") == _svc1["id"] for b in _sbk), len(_sbk) if s == 200 else _sbk)
-hsv_owner = login("01000000011", "vendor123")
+hsv_owner = login("01000000011", SEED_PW)
 s, _sbkv = call("GET", "/bookings", hsv_owner)
 check("R8 service booking visible in the vendor's bookings list (vendorId path)",
       s == 200 and any(b.get("id") == _svc1["id"] for b in _sbkv), len(_sbkv) if s == 200 else _sbkv)
@@ -2701,14 +2747,14 @@ check("R9 scratch service booking created", s in (200, 201) and _r9bk.get("id"),
 s, _r9bkv = call("GET", "/bookings", hsv_owner)
 _r9bkrow = next((b for b in _r9bkv if b.get("id") == _r9bk["id"]), None) if s == 200 else None
 check("R9 vendor bookings list carries the customer name",
-      s == 200 and _r9bkrow and _r9bkrow.get("customerName") == "زبون اختبار R9", _r9bkrow)
+      s == 200 and _r9bkrow and _r9bkrow.get("customerName") == _pad_name("زبون اختبار R9"), _r9bkrow)
 s, _r9bkg = call("GET", f"/bookings/{_r9bk['id']}", admin)
 check("R9 single booking read carries the customer name",
-      s == 200 and _r9bkg.get("customerName") == "زبون اختبار R9", _r9bkg)
+      s == 200 and _r9bkg.get("customerName") == _pad_name("زبون اختبار R9"), _r9bkg)
 s, _r9mo = call("GET", "/my-orders", _r9_tok)
 _r9morow = next((b for b in _r9mo if b.get("id") == _r9bk["id"]), None) if s == 200 else None
 check("R9 /my-orders booking row carries the customer name",
-      s == 200 and _r9morow and _r9morow.get("customerName") == "زبون اختبار R9", _r9morow)
+      s == 200 and _r9morow and _r9morow.get("customerName") == _pad_name("زبون اختبار R9"), _r9morow)
 
 # Tickets confirmation — a customer's own tickets are returned by GET /tickets, so the frontend
 # can surface a studio-inspection request the moment it is created (it lands as a ticket).
@@ -2787,7 +2833,7 @@ if _r10sk_id:
 from concurrent.futures import ThreadPoolExecutor
 _r10race_mail = f"r10race{int(time.time())}@example.com"
 def _r10reg():
-    return call("POST", "/auth/register-email", body={"fullName": "سباق R10", "email": _r10race_mail, "password": "secret123"})
+    return call("POST", "/auth/register-email", body={"fullName": "سباق اختبار عام R10", "email": _r10race_mail, "password": "secret123"})
 with ThreadPoolExecutor(max_workers=2) as _ex:
     _r10r1, _r10r2 = list(_ex.map(lambda _: _r10reg(), range(2)))
 _r10codes = sorted([_r10r1[0], _r10r2[0]])
@@ -2924,7 +2970,7 @@ def _r14no():
 # The field vendor «ملعب النجوم الخماسي» is owned by 01000000006 (seed),
 # NOT by the restaurant owner 01000000001 — the booking-receipt confirm
 # below must use the field owner's token (a restaurant-owner token 403s).
-_r14_field_owner = login("01000000006", "vendor123")
+_r14_field_owner = login("01000000006", SEED_PW)
 
 s, _r14pm = call("GET", f"/vendors/{rest['id']}/payment-methods", customer)
 _r14pd = _r14pm.get("paymentDetails", {}) if s == 200 else {}
@@ -3499,11 +3545,11 @@ check("B6 ticket created", s in (200, 201) and _b6tk.get("id"), _b6tk)
 _b6_tid = _b6tk.get("id")
 s, _b6td = call("GET", f"/tickets/{_b6_tid}", admin)
 check("B6 ticket detail opens with sender name + subject (not an empty page)",
-      s == 200 and _b6td.get("senderName") == "عميل تذكرة B6" and _b6td.get("subject") == "تذكرة اختبار B6 — استفسار" and isinstance(_b6td.get("replies"), list), _b6td)
+      s == 200 and _b6td.get("senderName") == _pad_name("عميل تذكرة B6") and _b6td.get("subject") == "تذكرة اختبار B6 — استفسار" and isinstance(_b6td.get("replies"), list), _b6td)
 s, _b6notes = call("GET", "/notifications", admin)
 _b6tn = next((n for n in _b6notes if (n.get("data") or {}).get("ticketId") == _b6_tid), None) if s == 200 else None
 check("B6 ticket notification carries sender name + subject",
-      _b6tn is not None and (_b6tn.get("data") or {}).get("senderName") == "عميل تذكرة B6" and "عميل تذكرة B6" in (_b6tn.get("bodyAr") or "") and (_b6tn.get("data") or {}).get("subject") == "تذكرة اختبار B6 — استفسار", _b6tn)
+      _b6tn is not None and (_b6tn.get("data") or {}).get("senderName") == _pad_name("عميل تذكرة B6") and "عميل تذكرة B6" in (_b6tn.get("bodyAr") or "") and (_b6tn.get("data") or {}).get("subject") == "تذكرة اختبار B6 — استفسار", _b6tn)
 
 # B6-2 approval persistence + vendor-not-found (notes 39, 40)
 _b6_bad_uuid = "00000000-0000-0000-0000-000000000000"
@@ -4189,7 +4235,7 @@ check("R15 R-30 vendor cannot confirm a COD order as paid -> 400", s == 400, _r1
 
 # --- R-30: vendor confirmation without a receipt is rejected (bookings) + mark-paid wiring ---
 _r15_bdate = (_cairo_today() + datetime.timedelta(days=_OFF + 40)).isoformat()
-_r15_fowner = login("01000000006", "vendor123")
+_r15_fowner = login("01000000006", SEED_PW)
 s, _r15_bk = call("POST", "/bookings", _r15_tok, {"resourceId": field_res["id"], "date": _r15_bdate, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
 _r15_bkid = _r15_bk.get("id") if s in (200, 201) else None
 _r15_bt = float(_r15_bk.get("totalPrice") or 0)
@@ -4315,7 +4361,7 @@ if _r15_oid:
     s, _r15_vnotes = call("GET", "/notifications", vendor)
     _r15_on = next((n for n in _r15_vnotes if n.get("type") == "order" and (n.get("data") or {}).get("orderId") == _r15_oid), None)
     check("B03 order notification names the customer (body + data) and the merchant",
-          _r15_on is not None and (_r15_on.get("data") or {}).get("customerName") == "عميل اختبار R15"
+          _r15_on is not None and (_r15_on.get("data") or {}).get("customerName") == _pad_name("عميل اختبار R15")
           and "عميل اختبار R15" in (_r15_on.get("bodyAr") or "")
           and (_r15_on.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_on)
     s, _r15_conf = pay_order(_r15_order, vendor, _r15_cust_tok)
@@ -4342,7 +4388,7 @@ if _r15_oid:
             s, _r15_conotes = call("GET", "/notifications", _r15_cour_tok)
             _r15_dn = next((n for n in _r15_conotes if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r15_job["id"]), None)
             check("B03 delivery notification names the customer and the merchant (body + data)",
-                  _r15_dn is not None and (_r15_dn.get("data") or {}).get("customerName") == "عميل اختبار R15"
+                  _r15_dn is not None and (_r15_dn.get("data") or {}).get("customerName") == _pad_name("عميل اختبار R15")
                   and "عميل اختبار R15" in (_r15_dn.get("bodyAr") or "")
                   and (_r15_dn.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_dn)
             s, _r15_acc = call("POST", f"/deliveries/{_r15_job['id']}/accept", _r15_cour_tok)
@@ -4383,7 +4429,7 @@ check("R15 ticket created for the ops-center check", s in (200, 201) and _r15_tk
 s, _r15_ops = call("GET", "/ops/center", admin)
 _r15_tkt = next((t for t in _r15_ops.get("openIssues", {}).get("tickets", []) if t.get("id") == _r15_tk.get("id")), None) if s == 200 else None
 check("B01 ops center ticket row carries the customer name",
-      s == 200 and _r15_tkt is not None and _r15_tkt.get("customerName") == "عميل اختبار R15", _r15_tkt)
+      s == 200 and _r15_tkt is not None and _r15_tkt.get("customerName") == _pad_name("عميل اختبار R15"), _r15_tkt)
 _r15_busy = _r15_ops.get("courierStatus", {}).get("busyCouriers", []) if s == 200 else []
 check("B01 ops center busy-courier rows carry the courier name",
       s == 200 and len(_r15_busy) >= 1 and all(b.get("courierName") for b in _r15_busy), _r15_busy)
@@ -4448,6 +4494,11 @@ check("R15 R-10 user details carry the assigned custom role (name + permissions)
       s == 200 and _r15_det_role.get("name") == "role-content"
       and "ads.manage" in (_r15_det_role.get("permissions") or []), _r15_det_role)
 s, _r15_c_login = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": _r15_c_temp})
+# R35 (S11-D-03): a temp-password token is refused service server-side
+# now — the forced change happens first, then a fresh login.
+s, _r15_c_chg = call("POST", "/auth/change-password", _r15_c_login.get("token"), {"currentPassword": _r15_c_temp, "newPassword": "ContentPass123"})
+assert s in (200, 201), f"R15 content employee forced change -> {s} {_r15_c_chg}"
+s, _r15_c_login = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": "ContentPass123"})
 _r15_c_tok = _r15_c_login.get("token") if s in (200, 201) else None
 s, _r15_c_perms = call("GET", "/auth/permissions", _r15_c_tok)
 check("R15 R-10 fresh login as the content employee carries the ROLE permissions (ads.manage, no subscriptions.manage)",
@@ -4460,6 +4511,11 @@ s, _r15_asg2 = call("POST", f"/admin/users/{_r15_a_uid}/assign-role", admin, {"c
 check("R15 R-10 assign-role by NAME 'role-accountant' returns 200",
       s in (200, 201) and _r15_asg2.get("customRoleName") == "role-accountant", _r15_asg2)
 s, _r15_a_login = call("POST", "/auth/login", body={"phone": _r15_a_phone, "password": _r15_a_temp})
+# R35 (S11-D-03): same forced change first (the W3 report reads below
+# use this token, and a temp-password token is refused service now).
+s, _r15_a_chg = call("POST", "/auth/change-password", _r15_a_login.get("token"), {"currentPassword": _r15_a_temp, "newPassword": "AccountPass123"})
+assert s in (200, 201), f"R15 accountant forced change -> {s} {_r15_a_chg}"
+s, _r15_a_login = call("POST", "/auth/login", body={"phone": _r15_a_phone, "password": "AccountPass123"})
 _r15_a_tok = _r15_a_login.get("token") if s in (200, 201) else None
 s, _r15_a_perms = call("GET", "/auth/permissions", _r15_a_tok)
 check("R15 R-10 accountant login carries DIFFERENT permissions (subs.view + admin.reports, no ads.manage)",
@@ -4964,7 +5020,7 @@ check("R15 R-10 garbage non-UUID identifier is a clean 404, never a 500",
 s, _r15_revoke = call("POST", f"/admin/users/{_r15_c_uid}/assign-role", admin, {"customRoleId": None})
 check("R15 R-10 revoke (customRoleId null) clears the role",
       s in (200, 201) and _r15_revoke.get("customRoleId") is None, _r15_revoke)
-s, _r15_c_login2 = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": _r15_c_temp})
+s, _r15_c_login2 = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": "ContentPass123"})
 _r15_c_tok2 = _r15_c_login2.get("token") if s in (200, 201) else None
 s, _r15_c_perms2 = call("GET", "/auth/permissions", _r15_c_tok2)
 check("R15 R-10 after revoke the fresh login is back to plain customer permissions",
@@ -5287,7 +5343,7 @@ _f15_fash = next(v for v in _f15_vendors if "الأميرة" in v["nameAr"])
 _f15_hsv1 = next(v for v in _f15_vendors if "أبو يوسف" in v["nameAr"])
 _f15_hsv2 = next(v for v in _f15_vendors if "اللمسة للنظافة" in v["nameAr"])
 _f15_evt1 = next(v for v in _f15_vendors if "ليالينا" in v["nameAr"])
-_f15_hsv_owner = login("01000000011", "vendor123")
+_f15_hsv_owner = login("01000000011", SEED_PW)
 _f15_svc_date = (_cairo_today() + datetime.timedelta(days=50)).isoformat()
 _f15_view_date = _cairo_today() + datetime.timedelta(days=45)
 _f15_view_day = (_f15_view_date.weekday() + 1) % 7  # JS getUTCDay: Sunday=0
@@ -5665,7 +5721,7 @@ check("R16 R-18 merged ads vendor exists once, description has no old name",
 # --- server-only user: registered + activated via the API only, so the
 # frontend's local S.customers mirror never sees him (the N49 case) ---
 _R16_MAIL = f"r16suspend{int(time.time())}@example.com"
-s, _r16_reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم إيقاف اختبار", "email": _R16_MAIL, "password": "secret123"})
+s, _r16_reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم إيقاف اختبار عام", "email": _R16_MAIL, "password": "secret123"})
 check("R16 suspend fixture: server-only user registered", s in (200, 201) and _r16_reg.get("code"), _r16_reg)
 s, _r16_ver = call("POST", "/auth/verify-email", body={"email": _R16_MAIL, "code": _r16_reg.get("code")})
 check("R16 suspend fixture: server-only user activated", s in (200, 201) and _r16_ver.get("token"), _r16_ver)
@@ -5865,7 +5921,7 @@ check("F16 far-group orders: far anchor repriced to its own leg 35 at creation, 
 # receipts notified the vendor owner only); (4) refund notifications
 # already carry customerName — verified here, not regressed.
 _r16_cust_tok, _r16_cust_uid, _ = _mk_email_user("r16cust", "عميل اختبار R16")
-_r16_name = "عميل اختبار R16"
+_r16_name = _pad_name("عميل اختبار R16")
 s, _r16_addr = call("POST", "/addresses", _r16_cust_tok, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 2", "phone": "01000000003", "isDefault": True})
 check("R16 named customer address created", s in (200, 201) and _r16_addr.get("id"), _r16_addr)
 s, _r16_order = call("POST", "/orders", _r16_cust_tok, {
@@ -5943,7 +5999,7 @@ if _r16_creg.get("id"):
     s, _r16_anotes5 = call("GET", "/notifications", admin)
     _r16_cn = next((n for n in _r16_anotes5 if n.get("type") == "courier" and (n.get("data") or {}).get("courierId") == _r16_creg["id"]), None)
     check("R16 courier-join notification data carries the applicant name + userId (body too)",
-          _r16_cn is not None and (_r16_cn.get("data") or {}).get("customerName") == "مندوب اختبار R16"
+          _r16_cn is not None and (_r16_cn.get("data") or {}).get("customerName") == _pad_name("مندوب اختبار R16")
           and (_r16_cn.get("data") or {}).get("userId") == _r16_cour_uid
           and "مندوب اختبار R16" in (_r16_cn.get("bodyAr") or ""), _r16_cn)
 _r16_cour2_tok, _r16_cour2_uid, _ = _mk_email_user("r16cour2", "مندوب طلب انضمام R16")
@@ -5953,7 +6009,7 @@ if _r16_cjr.get("id"):
     s, _r16_anotes6 = call("GET", "/notifications", admin)
     _r16_cn2 = next((n for n in _r16_anotes6 if n.get("type") == "courier" and (n.get("data") or {}).get("courierId") == _r16_cjr["id"]), None)
     check("R16 join-request notification data carries the applicant name + userId (body too)",
-          _r16_cn2 is not None and (_r16_cn2.get("data") or {}).get("customerName") == "مندوب طلب انضمام R16"
+          _r16_cn2 is not None and (_r16_cn2.get("data") or {}).get("customerName") == _pad_name("مندوب طلب انضمام R16")
           and (_r16_cn2.get("data") or {}).get("userId") == _r16_cour2_uid
           and "مندوب طلب انضمام R16" in (_r16_cn2.get("bodyAr") or ""), _r16_cn2)
 # Refund: cancelling the paid R16 order must create a refund request whose
@@ -5986,7 +6042,7 @@ s, _r17_login = call("POST", "/auth/login-email", body={"email": _r17_mail, "pas
 check("R17 deleted user can no longer log in", s == 401, f"got {s}")
 s, _r17_audit = call("GET", "/admin/audit-log", admin)
 _r17_arow = next((a for a in (_r17_audit if isinstance(_r17_audit, list) else []) if a.get("action") == "user.deleted" and a.get("resourceId") == _r17_uid), None) if s == 200 else None
-check("R17 user.deleted audit row carries id + email + name", _r17_arow is not None and (_r17_arow.get("details") or {}).get("email") == _r17_mail and _r17_arow.get("resourceName") == "مستخدم حذف R17", _r17_arow)
+check("R17 user.deleted audit row carries id + email + name", _r17_arow is not None and (_r17_arow.get("details") or {}).get("email") == _r17_mail and _r17_arow.get("resourceName") == _pad_name("مستخدم حذف R17"), _r17_arow)
 
 # --- R17 user delete: a suspended account deletes fine (live r16-courier1 case) ---
 _r17s_tok, _r17s_uid, _r17s_mail = _mk_email_user("r17susp", "مستخدم موقوف R17")
@@ -6158,7 +6214,7 @@ _r18c_id = _r18c_reg["id"]
 s, _r18c_notes = call("GET", "/notifications?limit=100", admin)
 _r18c_row = next((n for n in _r18c_notes if (n.get("data") or {}).get("courierId") == _r18c_id and (n.get("data") or {}).get("actionKind") == "courier_approval"), None)
 check("R18 B-01 regression: courier-join notification still carries customerName",
-      s == 200 and _r18c_row is not None and (_r18c_row.get("data") or {}).get("customerName") == "مندوب اختبار R18", _r18c_row)
+      s == 200 and _r18c_row is not None and (_r18c_row.get("data") or {}).get("customerName") == _pad_name("مندوب اختبار R18"), _r18c_row)
 
 # B-02: vendor payments endpoint. Dedicated vendor with exact-price products.
 _r18v_tok, _r18v_uid, _r18v_mail = _mk_email_user("r18vend", "صاحب نشاط R18")
@@ -6541,6 +6597,12 @@ s, _r19_acc_asg = call("POST", f"/admin/users/{_r19_acc_uid}/assign-role", admin
 assert s in (200, 201), f"r19 accountant assign-role -> {s} {_r19_acc_asg}"
 s, _r19_acc_login = call("POST", "/auth/login", body={"phone": _r19_acc_phone, "password": _r19_acc.get("tempPassword")})
 assert s in (200, 201) and _r19_acc_login.get("token"), f"r19 accountant login -> {s} {_r19_acc_login}"
+# R35 (S11-D-03): temp-password tokens are refused service server-side —
+# change first, then re-login for the report reads below.
+s, _r19_acc_chg = call("POST", "/auth/change-password", _r19_acc_login.get("token"), {"currentPassword": _r19_acc.get("tempPassword"), "newPassword": "AccPass123"})
+assert s in (200, 201), f"r19 accountant forced change -> {s} {_r19_acc_chg}"
+s, _r19_acc_login = call("POST", "/auth/login", body={"phone": _r19_acc_phone, "password": "AccPass123"})
+assert s in (200, 201) and _r19_acc_login.get("token"), f"r19 accountant re-login -> {s} {_r19_acc_login}"
 _r19_acc_tok = _r19_acc_login["token"]
 s, _r19_bc = call("GET", "/admin/reports/bookings-counts", _r19_acc_tok)
 check("R19 X8 accountant reads bookings-counts -> 200 with real data",

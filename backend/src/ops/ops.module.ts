@@ -1294,6 +1294,11 @@ export class OpsService {
         employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle },
       }));
       await this.log(user.id, 'employee.created', 'employee', e.id, { userId: dto.userId, jobTitle: dto.jobTitle });
+      // R35 (S11-D-06) — employee creation was audit-only; the owner
+      // is now notified too.
+      await this.notifyAdmins('employee', 'موظف جديد',
+        `موظف جديد: «${u.fullName}» — ${dto.jobTitle}`,
+        { employeeId: e.id, userId: dto.userId, customerName: u.fullName });
       return e;
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -1462,6 +1467,9 @@ export class OpsService {
           employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle, existingUser: true },
         }));
         await this.log(user.id, 'employee.created', 'employee', e.id, { userId: target.id, jobTitle: dto.jobTitle, existingUser: true });
+        await this.notifyAdmins('employee', 'موظف جديد',
+          `موظف جديد: «${target.fullName}» — ${dto.jobTitle}`,
+          { employeeId: e.id, userId: target.id, customerName: target.fullName });
         return { employee: e, userId: target.id, tempPassword: null, existingUser: true };
       } catch (e) {
         if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -1475,6 +1483,11 @@ export class OpsService {
       phone, email: dto.email?.trim().toLowerCase() ?? null,
       passwordHash: await bcrypt.hash(tempPassword, 10),
       fullName: dto.fullName, role: 'customer', mustChangePassword: true,
+      // R35 (S11-D-01): owner-created employee accounts are owner-vouched
+      // — the owner created them in person and hands over the temp
+      // password, so they count as activated (they must still change
+      // the temp password on first use; the guard enforces that).
+      phoneVerified: true,
     }));
     const e = await this.employees.save(this.employees.create({
       userId: u.id, jobTitle: dto.jobTitle, departmentId: dto.departmentId,
@@ -1484,6 +1497,9 @@ export class OpsService {
       employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle },
     }));
     await this.log(user.id, 'employee.created', 'employee', e.id, { userId: u.id, jobTitle: dto.jobTitle });
+    await this.notifyAdmins('employee', 'موظف جديد',
+      `موظف جديد: «${u.fullName}» — ${dto.jobTitle}`,
+      { employeeId: e.id, userId: u.id, customerName: u.fullName });
     return { employee: e, tempPassword };
   }
   /** Owner re-issues a temporary password any time (old one stops working).
@@ -1645,12 +1661,13 @@ export class OpsCenterController {
 }
 
 // ---------------- Public settings ----------------
-// Fix round 11 — GET /public-settings: the ONE settings read the
-// frontend needs on every boot (news section visibility), BEFORE any
-// login. Deliberately NO guards and NO token: guests must be able to
-// call it. The response is minimal by design — a single boolean read
-// from the AppConfig row `news_visible` ({visible: boolean}); absent
-// key => false. Nothing else from app_config (or anywhere else) is
+// Fix round 11 — GET /public-settings: the settings reads the
+// frontend needs on every boot (news section visibility, vendor tab
+// visibility), BEFORE any login. Deliberately NO guards and NO token:
+// guests must be able to call it. The response is minimal by design —
+// two AppConfig reads (news_visible {visible: boolean}, absent key =>
+// false; vendor_visibility, absent key => null, frontend keeps its
+// defaults). Nothing else from app_config (or anywhere else) is
 // exposed here, so no owner setting can leak through this route.
 // Writes stay owner-only: POST /admin/config (admin.config).
 @Controller('public-settings')
@@ -1661,7 +1678,12 @@ export class PublicSettingsController {
   async get() {
     const row = await this.config.findOne({ where: { key: 'news_visible' } });
     const value = row?.value as { visible?: unknown } | null | undefined;
-    return { newsVisible: value?.visible === true };
+    // R35 (S7-D6): vendor tab visibility rides the same public boot
+    // read — the vendor panel needs it before any owner sync runs.
+    // A UI-visibility choice, not a secret.
+    const visRow = await this.config.findOne({ where: { key: 'vendor_visibility' } });
+    const vis = visRow?.value as Record<string, boolean> | null | undefined;
+    return { newsVisible: value?.visible === true, vendorVisibility: vis ?? null };
   }
 }
 

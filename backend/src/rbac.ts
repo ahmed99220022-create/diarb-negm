@@ -140,6 +140,11 @@ export async function effectivePermissions(
   // until he logged in again (found by E2E 2026-11-27).
   const dbUser = await ds.getRepository(User).findOne({ where: { id: user.id } });
   if (!dbUser) return { permissions: [], scopeVendorId: null };
+  // R35 (D-68): a suspended (or otherwise non-active) account holds NO
+  // permissions — the guard already rejects the request, but the
+  // permission list itself must never grant anything to a suspended
+  // user either (defence in depth; the frontend hides on this list).
+  if (dbUser.status !== 'active') return { permissions: [], scopeVendorId: null };
   if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null };
   if (dbUser.customRoleId) {
     let r = await ds.getRepository(RoleEntity).findOne({ where: { id: dbUser.customRoleId } });

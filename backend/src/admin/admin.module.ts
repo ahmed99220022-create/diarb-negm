@@ -558,7 +558,10 @@ export class AdminService {
    *  ?pending=true|false (activation only). Default (no query): ALL
    *  users, pending included, newest first — so the owner can always
    *  find and delete a pending account from the panel. */
-  async listUsers(opts: { status?: string; pending?: string } = {}) {
+  async listUsers(admin: AuthedUser, opts: { status?: string; pending?: string } = {}) {
+    // R35 (S7-D8): the member directory is OWNER-ONLY — a staff account
+    // holding 'admin.users' must not browse the full member list.
+    await this.assertOwner(admin);
     const list = await this.users.find({ order: { createdAt: 'DESC' } });
     const withStatus = list.map(({ passwordHash: _h, ...rest }) => ({
       ...rest,
@@ -577,7 +580,9 @@ export class AdminService {
    *  often the only number Ahmed knows for a merchant. Returns the same
    *  safe user rows as listUsers, plus the custom-role name. Minimum 2
    *  characters. */
-  async searchUsers(q: string) {
+  async searchUsers(admin: AuthedUser, q: string) {
+    // R35 (S7-D8): owner-only, like listUsers.
+    await this.assertOwner(admin);
     const term = (q ?? '').trim();
     if (term.length < 2) return [];
     const like = `%${term}%`;
@@ -605,7 +610,9 @@ export class AdminService {
    *  + commission) + courier record + activity (orders, bookings, tickets,
    *  ads). Payment details are reduced to method NAMES only — the owner
    *  already sees full details via GET /vendors/:id when he needs them. */
-  async userDetails(id: string) {
+  async userDetails(admin: AuthedUser, id: string) {
+    // R35 (S7-D8): owner-only, like listUsers.
+    await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     const { passwordHash: _h, ...user } = u;
@@ -800,9 +807,10 @@ export class AdminService {
    *  refunds, past bookings) goes with the business, because the
    *  business itself ceases to exist and keeping those rows would orphan
    *  them (the same rule as DELETE /vendors/:id, round 2 R11). Company
-   *  tasks CREATED by the user keep a dangling createdById — the task
-   *  list renders raw rows and resolves no creator name, so no list
-   *  breaks; deleting them would remove another assignee's work. */
+   *  tasks CREATED by the user are KEPT (deleting them would remove
+   *  another assignee's work) but their createdById is NULLED (R35,
+   *  S11-D-14 — the column is nullable since R35, so no creator id
+   *  dangles at a deleted user). */
   async deleteUser(id: string, admin: AuthedUser) {
     await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id } });
@@ -1058,6 +1066,12 @@ export class AdminService {
         await tx.getRepository(CompanyTask).createQueryBuilder()
           .update().set({ assigneeId: () => 'NULL' })
           .where('assigneeId = :id', { id }).execute();
+        // R35 (S11-D-14) — tasks he CREATED are kept (another assignee's
+        // work) but the creator link is nulled so it never dangles at a
+        // deleted user id. createdById is nullable since R35.
+        bump('companyTasksCreatorNulled', (await tx.getRepository(CompanyTask).createQueryBuilder()
+          .update().set({ createdById: () => 'NULL' })
+          .where('createdById = :id', { id }).execute()).affected ?? 0);
         bump('addresses', (await tx.getRepository(Address).delete({ userId: id })).affected);
         bump('notifications', (await tx.getRepository(Notification).delete({ userId: id })).affected);
         if (email) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ email })).affected);
@@ -1165,6 +1179,11 @@ export class AdminService {
     return `Diarb-Temp-${String(Math.floor(1000 + Math.random() * 9000))}`;
   }
   async resetUserPassword(id: string, admin: AuthedUser) {
+    // R35 (D-66): resetting ANY user's password is Ahmed-alone, like
+    // grant/revoke — the "Owner-only" comment always said so, but the
+    // check was missing; a staff account with 'admin.users' could reset
+    // any password (including the owner's) and take the account.
+    await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     const tempPassword = this.makeTempPassword();
@@ -1770,8 +1789,8 @@ export class AdminController {
   }
 
   // users
-  @RequirePermissions('admin.users') @Get('users') users(@Query('status') status?: string, @Query('pending') pending?: string) {
-    return this.svc.listUsers({ status, pending });
+  @RequirePermissions('admin.users') @Get('users') users(@CurrentUser() u: AuthedUser, @Query('status') status?: string, @Query('pending') pending?: string) {
+    return this.svc.listUsers(u, { status, pending });
   }
   /** Fix round 15 follow-up (B15-2) — grant/revoke a sell or deliver
    *  capability for one user (ADMIN spec P10-2, option (a)). Owner-only
@@ -1785,11 +1804,11 @@ export class AdminController {
   revokeUser(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: GrantDto, @CurrentUser() u: AuthedUser) {
     return this.svc.revokeUser(id, dto, u);
   }
-  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@Query('q') q?: string) {
-    return this.svc.searchUsers(q ?? '');
+  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@CurrentUser() u: AuthedUser, @Query('q') q?: string) {
+    return this.svc.searchUsers(u, q ?? '');
   }
-  @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string) {
-    return this.svc.userDetails(id);
+  @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.userDetails(u, id);
   }
   /** Fix round 16 (grants suspend) — suspend / re-activate a user
    *  account: PATCH /admin/users/:id/status {status: 'suspended' |

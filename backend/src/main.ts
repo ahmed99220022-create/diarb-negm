@@ -130,6 +130,36 @@ async function bootstrap() {
   // In production, restrict `origin` to the app/admin domains.
   app.enableCors({ origin: true, credentials: true });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  // R35 (D-67): brute-force flood guard on the auth surface — 300
+  // requests/min per IP on the UNAUTHENTICATED brute-forceable paths
+  // only (register/login/verify/resend/otp). The per-identifier caps
+  // inside AuthService (5 login failures / 15 min, 5 OTP guesses per
+  // code) are the precise gates; this is the coarse flood guard.
+  // Process-local; a single-instance backend.
+  // History: first cut was 120/min across ALL of /auth/* — the local
+  // E2E suite tripped it (run 4: register-email 429 mid-suite), and a
+  // blanket 120/min would false-positive any NAT/CGNAT crowd live.
+  // Scoped + raised 2026-12-02; /auth/me, /auth/permissions,
+  // change-password and impersonate (all token-gated) are not counted.
+  const AUTH_SENSITIVE = new Set([
+    '/register', '/register-email', '/login', '/login-email',
+    '/employee-login', '/verify-phone', '/verify-email',
+    '/otp/request', '/otp/verify', '/resend-phone-code', '/resend-code',
+  ]);
+  const authHits = new Map<string, number[]>();
+  app.use('/auth', (req: any, res: any, next: () => void) => {
+    if (!AUTH_SENSITIVE.has(req.path)) return next();
+    const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    const now = Date.now();
+    const hits = (authHits.get(ip) ?? []).filter((t) => now - t < 60 * 1000);
+    if (hits.length >= 300) {
+      res.status(429).json({ statusCode: 429, message: 'Too many requests — try again in a minute' });
+      return;
+    }
+    hits.push(now);
+    authHits.set(ip, hits);
+    next();
+  });
   // Fix round 8, D5 — log every 5xx with method + URL + stack (the
   // intermittent «تعذّر الاتصال بالخادم» left no trace before this).
   app.useGlobalFilters(new LoggingExceptionFilter());
@@ -151,7 +181,11 @@ async function bootstrap() {
       const result = await seed(ds);
       console.log('[seed]', JSON.stringify(result));
     } catch (e) {
+      // R35 (D-40): a seed failure is FATAL — booting without the seed
+      // (e.g. passwords unconfigured outside local dev) would leave an
+      // empty or half-seeded database behind a live API.
       console.error('[seed] failed:', (e as Error).message);
+      throw e;
     }
   }
 

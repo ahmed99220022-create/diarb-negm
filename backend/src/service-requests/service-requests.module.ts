@@ -25,7 +25,7 @@ import { Repository, DataSource, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn } from 'class-validator';
 import {
   ServiceRequest, SERVICE_REQUEST_TYPES,
-  SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category,
+  SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category, Notification,
 } from '../entities';
 import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -59,8 +59,23 @@ export class ServiceRequestsService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Product) private products: Repository<Product>,
     @InjectRepository(Category) private categories: Repository<Category>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectDataSource() private ds: DataSource,
   ) {}
+
+  /** R35 (S11-D-05 / S4-D-13) — service requests had ZERO notify calls.
+   *  The owner (all active admins) and every type-matching home-services
+   *  vendor owner are now notified on creation. */
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      if (skip.includes(a.id)) continue;
+      await this.notify(a.id, type, titleAr, bodyAr, data);
+    }
+  }
 
   /** Offers for one service type, matched BY SERVICE TYPE (R-29):
    *  a priced service product (kind='service') of an APPROVED
@@ -143,6 +158,35 @@ export class ServiceRequestsService {
       }
     }
     if (!saved) throw new BadRequestException('Could not create the service request — please retry');
+    const customer = await this.users.findOne({ where: { id: user.id } });
+    const reqData = {
+      serviceRequestId: saved.id, requestNumber: saved.requestNumber,
+      customerId: user.id, customerName: customer?.fullName ?? null,
+      type: saved.type, area: saved.area,
+    };
+    await this.notifyAdmins('service_request', 'طلب خدمة منزلية جديد',
+      `طلب خدمة جديد (${saved.type}) من «${customer?.fullName ?? 'عميل'}» — ${saved.area} — ${saved.requestNumber}`,
+      reqData);
+    // Type-matching vendors: same match as offersFor/listVendor — an
+    // approved home-services vendor whose service products name the type.
+    try {
+      const homeServices = await this.categories.findOne({ where: { slug: 'home-services' } });
+      if (homeServices) {
+        const vs = await this.vendors.find({ where: { categoryId: homeServices.id, status: 'approved' } });
+        if (vs.length) {
+          const serviceProducts = await this.products.find({ where: { kind: 'service' } });
+          const notified = new Set<string>();
+          for (const v of vs) {
+            if (!this.vendorServiceTypes(v, serviceProducts).includes(saved.type)) continue;
+            if (notified.has(v.ownerId)) continue;
+            notified.add(v.ownerId);
+            await this.notify(v.ownerId, 'service_request', 'طلب خدمة جديد في تخصصك',
+              `طلب خدمة جديد (${saved.type}) من «${customer?.fullName ?? 'عميل'}» — ${saved.area} — ${saved.requestNumber}`,
+              reqData);
+          }
+        }
+      }
+    } catch { /* best effort — the request itself is already saved */ }
     return this.present(saved);
   }
 
@@ -270,7 +314,7 @@ export class ServiceRequestsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([ServiceRequest, User, Vendor, Product, Category])],
+  imports: [TypeOrmModule.forFeature([ServiceRequest, User, Vendor, Product, Category, Notification])],
   providers: [ServiceRequestsService],
   controllers: [ServiceRequestsController],
   exports: [ServiceRequestsService],
