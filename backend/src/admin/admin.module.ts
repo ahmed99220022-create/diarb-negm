@@ -761,6 +761,30 @@ export class AdminService {
     return { id: u.id, fullName: u.fullName, phone: u.phone, status: u.status, previousStatus: from };
   }
 
+  /** R35 F-Ads — owner toggle for one user's right to post ads:
+   *  PATCH /admin/users/:id/can-ads {canAds: boolean}. Owner-only
+   *  (DB role, like setUserStatus), 403 for the owner account itself or
+   *  the signed-in account, audit-logged. Mirrors F-Reviews'
+   *  setUserCanReview exactly (same guards, same audit shape).
+   *  POST /ads reads this flag server-side on every create. */
+  async setUserCanAds(id: string, canAds: boolean, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (typeof canAds !== 'boolean')
+      throw new BadRequestException('canAds must be a boolean');
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new ForbiddenException('The owner account always keeps ads permission');
+    if (u.id === admin.id) throw new ForbiddenException('You cannot change your own ads permission');
+    const from = u.canAds ?? true;
+    u.canAds = canAds; await this.users.save(u);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: `user.canAds.${canAds ? 'allow' : 'deny'}`,
+      resourceType: 'user', resourceId: id,
+      resourceName: u.fullName, details: { from, to: canAds },
+    }));
+    return { id: u.id, fullName: u.fullName, canAds: u.canAds };
+  }
+
   /** Owner hard-delete of a USER account (fix round 3, 2026-11-28, F6).
    *  Fix round 14, B6 (note 45) — refuses 403 for the owner admin account
    *  itself and for the currently signed-in account (the owner cannot
@@ -1801,6 +1825,11 @@ export class AdminController {
   @RequirePermissions('admin.users') @Patch('users/:id/status')
   setUserStatus(@Param('id') id: string, @Body('status') status: User['status'], @CurrentUser() u: AuthedUser) {
     return this.svc.setUserStatus(id, status, u);
+  }
+  /** R35 F-Ads — owner toggle for ads permission (see service). */
+  @RequirePermissions('admin.users') @Patch('users/:id/can-ads')
+  setUserCanAds(@Param('id') id: string, @Body('canAds') canAds: boolean, @CurrentUser() u: AuthedUser) {
+    return this.svc.setUserCanAds(id, canAds, u);
   }
   @RequirePermissions('admin.users') @Post('users/:id/reset-password')
   resetUserPassword(@Param('id') id: string, @CurrentUser() u: AuthedUser) {

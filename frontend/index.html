@@ -1060,6 +1060,7 @@ function api(path, method, body, opts){ return apiAttempt(path, method, body, 0,
 function apiGet(path, opts){ return api(path, 'GET', undefined, opts); }
 function apiPost(path, body, opts){ return api(path, 'POST', body || {}, opts); }
 function apiPatch(path, body, opts){ return api(path, 'PATCH', body || {}, opts); }
+function apiPut(path, body, opts){ return api(path, 'PUT', body || {}, opts); }
 /* R22 (W2): a DELETE is never retried blindly and gets 120 s — long
    enough for the slowest legitimate cascade (measured 25 s pre-fix,
    well under 1 s post-fix) with headroom. The server-side registry
@@ -1257,6 +1258,10 @@ function upsertSessionCustomer(u){
   if(u.fullName) rec.name = u.fullName;
   if(u.email) rec.email = u.email;
   if(u.phone) rec.phone = u.phone;
+  /* R35 F-Ads: the server's per-user ads/reviews flags are the truth
+     for this session's own gates (submitListing checks cu.canAds). */
+  if(typeof u.canAds === 'boolean') rec.canAds = u.canAds;
+  if(typeof u.canReview === 'boolean') rec.canReview = u.canReview;
   rec.isOwner = (u.role === 'admin');
   return rec;
 }
@@ -1349,10 +1354,11 @@ function bootFromApi(){
   splashBootUI('loading');
   __bootAttempts++;
   return apiGet('/health').then(function(){
-    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; })]);
+    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/news').catch(function(){ return null; }), apiGet('/public-settings').catch(function(){ return null; })]);
   }).then(function(res){
     buildServerState(res[0], res[1], res[2], res[3], res[4]);
-    try{ var __ps = res[5]; if(__ps && typeof __ps.newsVisible === 'boolean'){ if(!S.settings) S.settings = {}; S.settings.newsVisible = !!__ps.newsVisible; } }catch(e){}
+    try{ if(Array.isArray(res[5])) S.newsItems = res[5].map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date:(n.createdAt||'').slice(0,10)}; }); }catch(e){}
+    try{ var __ps = res[6]; if(__ps && typeof __ps.newsVisible === 'boolean'){ if(!S.settings) S.settings = {}; S.settings.newsVisible = !!__ps.newsVisible; } }catch(e){}
     window.__bootDone = true;
     var restore = getToken() ? apiGet('/auth/me').then(function(me){
       applyMe(me);
@@ -4240,7 +4246,7 @@ function vendorAdsTab(b){
   /* إعلانات النشاط نفسه من قائمة نطاق المستخدم (GET /ads) لا من القائمة العامة */
   var mine = (S.adCampaignsAdmin||[]).filter(function(a){ return a.biz===b.id; });
   if(!mine.length) mine = (S.adCampaigns||[]).filter(function(a){ return a.biz===b.id; });
-  var h = '<div class="notice notice-gold">'+icon('tag')+'<span><b>الإعلان المدفوع اختياري — يظهر موسومًا «إعلان»/«ممول» ولا يختلط بنتائج البحث أو قوائم الأنشطة.</b> اختر باقة وحدّد القسم والمنطقة المستهدفين، وأرسل طلبك للمراجعة. السعر أدناه هو سعر الباقة المعتمد من الإدارة — والدفع يُنسَّق مع الإدارة بعد الاعتماد بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</span></div>';
+  var h = '<div class="notice notice-gold">'+icon('tag')+'<span><b>الإعلان المدفوع اختياري — يظهر موسومًا «إعلان»/«ممول» ولا يختلط بنتائج البحث أو قوائم الأنشطة.</b> اختر باقة وحدّد القسم والمنطقة المستهدفين، وأرسل طلبك للمراجعة. السعر أدناه هو سعر الباقة المعتمد من الإدارة — الدفع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع وأدخل رقم الإيصال أدناه — لا يُعتمد الإعلان ولا يظهر قبل الدفع.</span></div>';
   h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">طلب إعلان جديد</h3>'
     + '<p class="small muted" style="margin:0 0 12px">الباقة تحدد المدة والسعر معًا (من جدول باقات الإدارة). الصورة: اكتب اسم ملف فقط (مثال: ad-banner-1.jpg) — لا يوجد رفع صور بعد.</p>'
     + '<div class="form-grid">'
@@ -4256,6 +4262,10 @@ function vendorAdsTab(b){
     + '</select></div>'
     + '<div class="field" style="grid-column:1/-1"><label for="ar-text">نص الإعلان</label><textarea id="ar-text" rows="2" placeholder="سطر أو سطران يصفان العرض…"></textarea></div>'
     + '<div class="field"><label for="ar-img">اسم صورة الإعلان</label><input id="ar-img" placeholder="مثال: ad-banner-1.jpg" /></div>'
+    + '<div class="field"><label for="ar-type">النوع *</label><select id="ar-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ar-area">المنطقة المستهدفة</label><select id="ar-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ar-method">طريقة الدفع *</label><select id="ar-method">'+adPayMethodOpts()+'</select></div>'
+    + '<div class="field"><label for="ar-receipt">رقم إيصال الدفع *</label><input id="ar-receipt" placeholder="مثال: 123456" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="submitAdRequest()">إرسال الإعلان للمراجعة</button></div></section>';
   h += '<div class="sec-head"><h2>إعلاناتي</h2><span class="line"></span><p>'+mine.length+'</p></div>';
   if(!mine.length) h += '<div class="empty">لم تطلب أي إعلان بعد — طلبك الأول يظهر هنا بانتظار مراجعة الإدارة.</div>';
@@ -7186,14 +7196,31 @@ function saveCustomerPerms(cuId){
   var newReason = rsEl.value.trim();
   if(['active','suspended','banned'].indexOf(newStatus)<0){ toast('حالة الحساب غير صالحة.', true); return; }
   if(newStatus!=='active' && !newReason){ toast('اكتب سبب الإيقاف/الحظر — يظهر السبب للمستخدم.', true); return; }
+  /* R35 F-Ads: the ads toggle is SERVER-backed (User.canAds +
+     PATCH /admin/users/:id/can-ads, owner-only, audit-logged) — a
+     local flip alone never reached any other device. Real (UUID)
+     users go through the server; demo-local rows (cu1..cu4) keep the
+     old local-only save. On server failure NOTHING mutates (M21). */
+  var isSrvUser = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cuId);
+  var applyLocalRest = function(){
+    cu.canReview = revEl.checked;
+    cu.status = newStatus;
+    cu.reason = (newStatus==='active') ? '' : newReason;
+    addLog('حدّث المالك صلاحيات المستخدم '+cu.name+': إعلانات '+(cu.canAds?'مسموحة':'ممنوعة')+'، تقييمات '+(cu.canReview?'مسموحة':'ممنوعة')+'، الحالة: '+({active:'نشط',suspended:'موقوف مؤقتًا',banned:'محظور'})[cu.status]+(cu.reason?' — السبب: '+cu.reason:'')+'.');
+    saveState(); render();
+    try{ w14AfterMutation('users'); }catch(e){}
+    toast('حُفظت صلاحيات '+cu.name+' — تسري فورًا في واجهة المستخدم.');
+  };
+  if(isSrvUser && typeof getToken === 'function' && getToken() && typeof apiPatch === 'function'){
+    apiPatch('/admin/users/' + cuId + '/can-ads', {canAds: adsEl.checked}).then(function(res){
+      cu.canAds = (res && typeof res.canAds === 'boolean') ? res.canAds : adsEl.checked;
+      try{ if(typeof W4 !== 'undefined' && W4.users && W4.users[cuId]) W4.users[cuId].canAds = cu.canAds; }catch(e){}
+      applyLocalRest();
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ منع/سماح الإعلانات على المنصة — لم يتغير شيء.'), true); });
+    return;
+  }
   cu.canAds = adsEl.checked;
-  cu.canReview = revEl.checked;
-  cu.status = newStatus;
-  cu.reason = (newStatus==='active') ? '' : newReason;
-  addLog('حدّث المالك صلاحيات المستخدم '+cu.name+': إعلانات '+(cu.canAds?'مسموحة':'ممنوعة')+'، تقييمات '+(cu.canReview?'مسموحة':'ممنوعة')+'، الحالة: '+({active:'نشط',suspended:'موقوف مؤقتًا',banned:'محظور'})[cu.status]+(cu.reason?' — السبب: '+cu.reason:'')+'.');
-  saveState(); render();
-  try{ w14AfterMutation('users'); }catch(e){}
-  toast('حُفظت صلاحيات '+cu.name+' — تسري فورًا في واجهة المستخدم.');
+  applyLocalRest();
 }
 
 /* ================= Reset & main render ================= */
@@ -7309,12 +7336,9 @@ function LISTINGS_SEED(){ return [
   {id:'lst7', kind:'classified', type:'مستلزمات أطفال', title:'عجلة أطفال + كرسي سيارة', price:1800, size:null, areaName:'صفط زريق', desc:'عجلة أطفال وكرسي سيارة بحالة ممتازة — البيع معًا أو منفصلين.', contact:'0100 000 4007', status:'approved', owner:'معلنة تجريبية (سارة عبد الله)', mine:false, color:'#9a4a6a', rejectReason:'', time: nowStr()},
   {id:'lst8', kind:'classified', type:'أدوات منزلية', title:'مكتب خشبي + مكتبة صغيرة', price:2200, size:null, areaName:'وسط البلد', desc:'مكتب دراسة خشب طبيعي مع مكتبة، مناسب لطلاب الثانوية.', contact:'0100 000 4008', status:'approved', owner:'معلن تجريبي (خالد إبراهيم)', mine:false, color:'#6a5a20', rejectReason:'', time: nowStr()}
 ];}
-function NEWS_SEED(){ return [
-  {id:'nw1', title:'انطلاق مبادرة تشجير شوارع ديرب نجم', body:'بدأت مبادرة أهلية لتشجير الشوارع الرئيسية بمدينة ديرب نجم بمشاركة شباب المدينة، وتستهدف زراعة 200 شجرة ظل خلال الشهر الجاري. (خبر تجريبي للعرض داخل النموذج)', source:'مبادرة أهالي ديرب نجم (مصدر تجريبي معتمد إداريًا)', cat:'مبادرات خيرية', date:dateISO(0)},
-  {id:'nw2', title:'دورة كرة قدم رمضانية بملاعب ديرب نجم', body:'تُفتح باب التسجيل في الدورة الرياضية السنوية للفرق الأهلية بقرى المركز، وتقام المباريات مساءً على الملاعب الخماسية. (خبر تجريبي للعرض داخل النموذج)', source:'اللجنة المنظمة للدورة (مصدر تجريبي معتمد إداريًا)', cat:'أنشطة رياضية', date:dateISO(-1)},
-  {id:'nw3', title:'قافلة طبية مجانية بقرية صفط زريق', body:'تنظم الوحدة الصحية بصفط زريق قافلة كشف مجاني في تخصصات الباطنة والأطفال يوم الجمعة القادم بمقر الوحدة. (خبر تجريبي للعرض داخل النموذج)', source:'إدارة الوحدة الصحية بصفط زريق (مصدر تجريبي معتمد إداريًا)', cat:'فعاليات', date:dateISO(-2)},
-  {id:'nw4', title:'سوق اليوم الواحد للمنتجات المحلية بكفر الجنيدي', body:'يُقام سوق لعرض المنتجات المحلية والحرف اليدوية لأهالي قرية كفر الجنيدي يوم السبت بساحة القرية. (خبر تجريبي للعرض داخل النموذج)', source:'جمعية تنمية المجتمع بكفر الجنيدي (مصدر تجريبي معتمد إداريًا)', cat:'مناسبات عامة', date:dateISO(-3)}
-];}
+/* R35 F-Ads (D1/D12): news is real server data now (GET /news, loaded
+   at boot) — the 4 demo items are GONE. An empty section shows the
+   real empty state instead of demo content presented as news. */
 /* ---- Phase 5 state migration (runs after the original loadState) ---- */
 function migratePhase6(){
   if(!S.seq) S.seq = {bk:1001, tb:501, ord:900, txn:7004, rf:301, stl:101};
@@ -7364,7 +7388,7 @@ function migratePhase6(){
   if(!window.__API_BOOT && !S.jobsList) S.jobsList = JOBS_SEED();
   if(!S.applications) S.applications = [];
   if(!S.listings) S.listings = LISTINGS_SEED();
-  if(!S.newsItems) S.newsItems = NEWS_SEED();
+  if(!S.newsItems) S.newsItems = []; /* R35: real news only, from GET /news at boot */
   if(!S.reviews) S.reviews = [];
   if(!S.reports) S.reports = [];
   if(!S.complaints) S.complaints = [];
@@ -7785,6 +7809,9 @@ function matchAr(hay, q){
   });
 }
 function renderSearchPage(){
+  /* R35 F-Ads (D10): merge server listings first, so a listing
+     posted from another device is searchable here too. */
+  try{ if(typeof w6MergeServerListings === 'function') w6MergeServerListings(); }catch(e){}
   var q = (view.q||'').trim();
   var h = '<span id="resultsAnchor"></span><nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>البحث الذكي</span></nav>';
   h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:640px;margin-bottom:8px" onsubmit="doSearch();return false" role="search">'
@@ -7804,7 +7831,9 @@ function renderSearchPage(){
   var vehSeen = {}; vehRes.forEach(function(v){ vehSeen[v.title] = 1; });
   (S.listings||[]).filter(function(l){ return l.kind==='cars' && l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q)); }).forEach(function(l){ if(!vehSeen[l.title]){ vehSeen[l.title] = 1; vehRes.push({title:l.title, kind:'سيارات وخدمات', price:l.price}); } });
   var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:'', price:p.price}; });
-  var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length;
+  var newsRes = (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); });
+  var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.text,q) || matchAr(a.type,q)); });
+  var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;
   h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة</p></div>';
   if(!total){ h += '<div class="empty"><b>لا توجد نتيجة مطابقة</b> لكلمة «'+esc(q)+'». جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h; }
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
@@ -7827,6 +7856,16 @@ function renderSearchPage(){
   if(vehRes.length){
     h += '<h3 style="margin:20px 0 10px">سيارات ومركبات</h3><div class="grid" style="gap:10px">';
     vehRes.forEach(function(v){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.title)+'</b> — '+esc(v.kind)+'<br /><span class="small muted">السعر: </span><b class="price">'+egp(v.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="goCat(\'cars\')">عرض التفاصيل</button></div></div>'; });
+    h += '</div>';
+  }
+  if(newsRes.length){
+    h += '<h3 style="margin:20px 0 10px">أخبار وفعاليات</h3><div class="grid" style="gap:10px">';
+    newsRes.forEach(function(n){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(n.title)+'</b> — '+esc(n.cat||'')+'<br /><span class="small muted">المصدر: '+esc(n.source||'')+' — '+esc(n.date||'')+'</span><br /><span>'+esc((n.body||'').slice(0,160))+'</span></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="goCat(\'news\')">عرض الخبر</button></div></div>'; });
+    h += '</div>';
+  }
+  if(adRes.length){
+    h += '<h3 style="margin:20px 0 10px">إعلانات ممولة</h3><div class="grid" style="gap:10px">';
+    adRes.forEach(function(a){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.title)+'</b> <span class="pill" style="background:#f3e5b8;color:#8a6d1f">ممول</span><br /><span class="small muted">'+esc(a.text||'')+'</span></div></div>'; });
     h += '</div>';
   }
   if(tchRes.length){
@@ -8274,6 +8313,16 @@ function submitListingReport(id){
   var reason = document.getElementById('rep-reason').value.trim();
   if(!reason){ toast('اكتب سبب البلاغ أولًا.', true); return; }
   var l = null; S.listings.forEach(function(x){ if(x.id===id) l=x; });
+  /* R35 F-Ads (D-75): reports are SERVER data — the owner must see
+     them from any device. Guests are asked to sign in; no local fake
+     report is ever stored for a server ad. */
+  if(guardCustomerAction('الإبلاغ عن إعلان')) return;
+  if(l && l.serverAdId && typeof apiPost === 'function'){
+    apiPost('/reports', {kind:'ad', targetId:l.serverAdId, targetLabel:'إعلان: '+(l?l.title:id), reason:reason})
+      .then(function(){ addLog('بلاغ جديد عن إعلان «'+(l?l.title:id)+'» — السبب: '+reason); closeModal(); toast('تم تسجيل بلاغك — يظهر الآن في قسم «البلاغات» بلوحة الإدارة للمراجعة واتخاذ إجراء.'); })
+      .catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال البلاغ.'), true); });
+    return;
+  }
   S.seq.rep = (S.seq.rep||95)+1;
   S.reports.unshift({id:'rep'+Date.now(), no:'RP-'+S.seq.rep, kind:'ad', targetId:id, targetLabel:'إعلان: '+(l?l.title:id), reason:reason, status:'new', time: nowStr(), by:((S.account&&S.account.name)||'أنت')});
   addLog('بلاغ جديد عن إعلان «'+(l?l.title:id)+'» — السبب: '+reason);
@@ -8525,6 +8574,7 @@ function newsExtraHTML(){
 /* ---------- 10. Government directory ---------- */
 function govExtraHTML(){
   var h = '<div class="notice notice-gold" style="margin:14px 0">'+icon('landmark')+'<span>بيانات الجهات من سجلات المنصة — الجهات الحكومية المسجلة تظهر كبطاقات أنشطة في هذا القسم بتفاصيلها المسجلة على المنصة، والخدمات الحكومية الفعلية تتم عبر الجهات الرسمية وقنواتها.</span></div>';
+  if(typeof w4IsOwner === 'function' && w4IsOwner()) h += '<div class="notice" style="margin:14px 0"><span class="small">لإضافة جهة حكومية جديدة للدليل: من لوحة الإدارة — إضافة نشاط — بقسم «الخدمات الحكومية والمجتمعية».</span></div>';
   h += '<div class="sec-head"><h2>أرقام طوارئ عامة</h2><span class="line"></span></div>'
     + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('tel')+'</span><div class="grow"><b class="t">أرقام طوارئ عامة</b><br /><span class="small muted">الشرطة 122 — الإسعاف 123 — المطافئ 180 — طوارئ الكهرباء 121</span></div></div>';
   return h;
@@ -8710,6 +8760,16 @@ function submitContentReport(bizId){
   var reason = document.getElementById('rep2-reason').value.trim();
   if(!reason){ toast('اكتب سبب البلاغ أولًا.', true); return; }
   var b = bizOf(bizId);
+  /* R35 F-Ads (D-75): see submitListingReport — server first, no
+     local fake report; guests are asked to sign in. */
+  if(guardCustomerAction('الإبلاغ عن محتوى')) return;
+  var srvBiz = (b && b.vendorId) || (typeof W4 !== 'undefined' && W4 && W4.vendors && W4.vendors[bizId] && W4.vendors[bizId].id) || null;
+  if(srvBiz && typeof apiPost === 'function'){
+    apiPost('/reports', {kind:'content', targetId:srvBiz, targetLabel:'نشاط: '+(b?b.name:bizId), reason:reason})
+      .then(function(){ addLog('بلاغ محتوى مخالف جديد عن نشاط «'+(b?b.name:bizId)+'» — السبب: '+reason); closeModal(); toast('تم تسجيل بلاغك — يظهر الآن في قسم «البلاغات» بلوحة الإدارة للمراجعة واتخاذ إجراء.'); })
+      .catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال البلاغ.'), true); });
+    return;
+  }
   S.seq.rep = (S.seq.rep||95)+1;
   S.reports.unshift({id:'rep'+Date.now(), no:'RP-'+S.seq.rep, kind:'content', targetId:bizId, targetLabel:'نشاط: '+(b?b.name:bizId), reason:reason, status:'new', time: nowStr(), by:((S.account&&S.account.name)||'أنت')});
   addLog('بلاغ محتوى مخالف جديد عن نشاط «'+(b?b.name:bizId)+'» — السبب: '+reason);
@@ -9321,6 +9381,19 @@ function confirmRejectListing(id){
   if(!reason){ toast('اكتب سبب الرفض أولًا — يصل السبب إلى المعلن.', true); return; }
   var l = null; S.listings.forEach(function(x){ if(x.id===id) l=x; });
   if(!l) return;
+  /* R35 F-Ads (D-75): a server ad is rejected on the server
+     (POST /ads/:id/review) so the rejection survives reload and
+     reaches every device; local-only listings keep the local path. */
+  if(l.serverAdId && typeof apiPost === 'function'){
+    apiPost('/ads/' + l.serverAdId + '/review', {status:'rejected', note:reason}).then(function(){
+      l.status = 'rejected'; l.rejectReason = reason;
+      notify('customer', 'رُفض إعلانك «'+l.title+'» — سبب الرفض: '+reason+'. عدّل الإعلان وأعد نشره من صفحة القسم.', null, l.userId || null);
+      addLog('رفض المالك الإعلان «'+l.title+'» — السبب: '+reason);
+      closeModal(); render();
+      toast('تم رفض الإعلان وأُشعر المعلن بالسبب.');
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر رفض الإعلان.'), true); });
+    return;
+  }
   l.status = 'rejected'; l.rejectReason = reason;
   notify('customer', 'رُفض إعلانك «'+l.title+'» — سبب الرفض: '+reason+'. عدّل الإعلان وأعد نشره من صفحة القسم.', null, l.userId || null);
   addLog('رفض المالك الإعلان «'+l.title+'» — السبب: '+reason);
@@ -9331,6 +9404,16 @@ function banListing(id, banOwner){
   if(guardPerm('ads','d','حظر الإعلانات')) return;
   var l = null; S.listings.forEach(function(x){ if(x.id===id) l=x; });
   if(!l) return;
+  /* R35 F-Ads (D-75): a server ad is banned on the server (review
+     status 'banned'); banOwner also bans the advertiser's other ads. */
+  if(l.serverAdId && typeof apiPost === 'function'){
+    apiPost('/ads/' + l.serverAdId + '/review', {status:'banned', banOwner:!!banOwner}).then(function(){
+      if(banOwner){ S.listings.forEach(function(x){ if(x.owner===l.owner) x.status = 'banned'; }); addLog('حظر المالك المعلن «'+l.owner+'» وكل إعلاناته.'); toast('تم حظر المعلن «'+l.owner+'» وكل إعلاناته.'); }
+      else{ l.status = 'banned'; addLog('حظر المالك الإعلان «'+l.title+'».'); toast('تم حظر الإعلان «'+l.title+'» — لن يظهر للعموم.'); }
+      render();
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حظر الإعلان.'), true); });
+    return;
+  }
   if(banOwner){
     S.listings.forEach(function(x){ if(x.owner===l.owner) x.status = 'banned'; });
     addLog('حظر المالك المعلن «'+l.owner+'» وكل إعلاناته.');
@@ -9346,6 +9429,17 @@ function unbanListing(id){
   if(guardPerm('ads','w','رفع حظر الإعلانات')) return;
   var l = null; S.listings.forEach(function(x){ if(x.id===id) l=x; });
   if(!l) return;
+  /* R35 F-Ads (D-75): unban is a server approval (review 'approved');
+     the D-05 payment gate applies — an unpaid legacy ad 400s with a
+     clear message instead of silently going live. */
+  if(l.serverAdId && typeof apiPost === 'function'){
+    apiPost('/ads/' + l.serverAdId + '/review', {status:'approved'}).then(function(){
+      l.status = 'approved';
+      addLog('رفع المالك الحظر عن الإعلان «'+l.title+'» وأعاد نشره.');
+      render(); toast('رُفع الحظر وعاد الإعلان «'+l.title+'» منشورًا.');
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر رفع الحظر — ربما لم يُدفع الإعلان عند إنشائه.'), true); });
+    return;
+  }
   l.status = 'approved';
   addLog('رفع المالك الحظر عن الإعلان «'+l.title+'» وأعاد نشره.');
   saveState(); render();
@@ -9358,6 +9452,9 @@ function unbanListing(id){
 
 /* ---- مساعدات ---- */
 function adPackages(){
+  /* R35 F-Ads (D9): the server package store (GET /ads/packages) is
+     the truth once synced; the local defaults are only a fallback. */
+  if(S.serverAdPackages && S.serverAdPackages.length) return S.serverAdPackages;
   if(S.settings && S.settings.adPackages && S.settings.adPackages.length) return S.settings.adPackages;
   return [{id:'wk', name:'أسبوعي', days:7, price:150}, {id:'mo', name:'شهري', days:30, price:500}];
 }
@@ -9532,10 +9629,52 @@ function saveAdPackages(){
     next.push({id:p.id, name:p.name, days:days, price:price});
   });
   if(!ok || !next.length){ toast('أدخل مدة (يوم واحد على الأقل) وسعرًا (صفر أو أكثر) صحيحين لكل باقة.', true); return; }
+  /* R35 F-Ads (D9): persist on the server (PUT /ads/packages) — the
+     old local-only save was lost on every reload. */
+  if(typeof getToken === 'function' && getToken()){
+    apiPut('/ads/packages', {packages: next}).then(function(r){
+      S.serverAdPackages = (r && r.packages) || next; S.settings.adPackages = next;
+      addLog('حدّث مالك المنصة باقات الإعلانات المدفوعة: '+next.map(function(p){ return p.name+' '+p.days+' أيام — '+egp(p.price); }).join('؛ ')+'. (يسري على الطلبات الجديدة فقط).');
+      render(); toast('تم حفظ باقات الإعلانات — تسري على الطلبات الجديدة.');
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حفظ الباقات على المنصة.'), true); });
+    return;
+  }
   S.settings.adPackages = next;
   addLog('حدّث مالك المنصة باقات الإعلانات المدفوعة: '+next.map(function(p){ return p.name+' '+p.days+' أيام — '+egp(p.price); }).join('؛ ')+'. (يسري على الطلبات الجديدة فقط).');
   saveState(); render();
   toast('تم حفظ باقات الإعلانات — تسري على الطلبات الجديدة.');
+}
+/* R35 F-Ads (R35-SCOPE): one idempotency key per ad submission —
+   a retry/double-click re-sends the same key and the server returns
+   the original campaign instead of a duplicate. */
+function newAdIdemKey(){ return 'adk-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8); }
+function adSubmitLock(){ if(window.__adSubmitting) return true; window.__adSubmitting = true; return false; }
+function adSubmitUnlock(){ window.__adSubmitting = false; }
+/* R35 F-Ads (D-05, BINDING): every ad is PAID while creating — no free
+   ads. Shared payment fields: package (duration + ad price), one of the
+   four real methods, and the receipt number. The transfer destination is
+   the platform owner's registered details (owner payee config D-61 lands
+   separately); the receipt is the verifiable evidence, same standard as
+   order receipts. */
+function adPayMethodOpts(){ return '<option value="">— اختر طريقة الدفع —</option><option value="cash">نقدي</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank">حساب بنكي</option>'; }
+function adPkgOpts(sel){ return adPackages().map(function(p){ return '<option value="'+p.id+'"'+(p.id===sel?' selected':'')+'>'+esc(p.name)+' — '+p.days+' أيام — '+egp(p.price)+'</option>'; }).join(''); }
+function adPkgServerId(id){ return id==='mo' ? 'monthly' : 'weekly'; }
+function adPayFieldsHTML(pfx){
+  return '<div class="field"><label for="'+pfx+'-pkg">الباقة — مدة الإعلان وسعره *</label><select id="'+pfx+'-pkg">'+adPkgOpts('wk')+'</select></div>'
+    + '<div class="field"><label for="'+pfx+'-method">طريقة الدفع *</label><select id="'+pfx+'-method">'+adPayMethodOpts()+'</select></div>'
+    + '<div class="field"><label for="'+pfx+'-receipt">رقم إيصال الدفع *</label><input id="'+pfx+'-receipt" placeholder="مثال: 123456" /></div>';
+}
+var AD_PAY_NOTE = 'الإعلان مدفوع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع (نقدي / محفظة / إنستاباي / حساب بنكي) إلى بيانات مالك المنصة، وأدخل رقم الإيصال — بلا إيصال لا يُرسل الإعلان، ولا يظهر للعموم إلا بعد اعتماد الإدارة.';
+function adPayRead(pfx){
+  var pkg = adPkgById(((document.getElementById(pfx+'-pkg')||{}).value||''));
+  if(!pkg){ toast('اختر باقة الإعلان (المدة + السعر) أولًا.', true); return null; }
+  var method = ((document.getElementById(pfx+'-method')||{}).value||'').trim();
+  var receipt = ((document.getElementById(pfx+'-receipt')||{}).value||'').trim();
+  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); return null; }
+  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); return null; }
+  var start = (typeof w4Today==='function') ? w4Today() : new Date().toISOString().slice(0, 10);
+  var end = (typeof w4AddDays==='function') ? w4AddDays(start, pkg.days) : start;
+  return {pkg: pkg, method: method, receipt: receipt, startsAt: start, endsAt: end};
 }
 
 /* رفض حملة مع سبب (يصل لصاحب النشاط) — نفس نمط openRejectListing */
@@ -9546,6 +9685,8 @@ function openRejectAd(id){
     + '<div class="form-actions"><button class="btn btn-danger" onclick="confirmRejectAd(\''+id+'\')">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function adminReports(){
+  /* R35 F-Ads (D-75): the owner's reports tab reads the server list. */
+  if(typeof w4SyncUserReports === 'function') w4SyncUserReports().then(function(){ try{ render(); }catch(e){} });
   var h = '<p class="muted" style="margin-top:0">بلاغات المستخدمين عن إعلانات وهمية أو مخالفة وعن محتوى مخالف في صفحات الأنشطة. راجع كل بلاغ واتخذ إجراءً: حظر الإعلان، تعطيل النشاط المخالف، أو تجاهل البلاغ.</p>';
   if(!S.reports.length) h += '<div class="empty">لا توجد بلاغات مسجلة بعد.</div>';
   else{
@@ -9596,6 +9737,30 @@ function actionReport(id, action){
   if(action==='dismiss' && guardPerm('ads','w','مراجعة البلاغات وتجاهلها')) return;
   var r = null; S.reports.forEach(function(x){ if(x.id===id) r=x; });
   if(!r) return;
+  /* R35 F-Ads (D-75): server reports are decided on the server
+     (POST /reports/:id/action) — the ban/disable hits the real ad or
+     vendor. Local 'rep…' demo rows keep the local path. */
+  var isSrvReport = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  if(isSrvReport && typeof apiPost === 'function'){
+    apiPost('/reports/' + id + '/action', {action:action}).then(function(res){
+      if(action==='dismiss'){ r.status = 'dismissed'; addLog('راجع المالك البلاغ '+r.no+' وقرر تجاهله.'); }
+      else if(action==='ban'){
+        var l2 = null; S.listings.forEach(function(x){ if(x.serverAdId===r.targetId || x.id===r.targetId) l2=x; });
+        if(l2) l2.status = 'banned';
+        r.status = 'actioned'; r.actionTaken = 'ban';
+        addLog('اعتمد المالك البلاغ '+r.no+' وحظر الإعلان «'+(l2?l2.title:r.targetLabel)+'».');
+        try{ if(typeof w4SyncAds === 'function') w4SyncAds(); }catch(e){}
+      }else if(action==='disable'){
+        var b2 = bizOf(r.targetId);
+        if(b2) b2.active = false;
+        r.status = 'actioned'; r.actionTaken = 'disable';
+        addLog('اعتمد المالك البلاغ '+r.no+' وعطّل النشاط «'+(b2?b2.name:r.targetLabel)+'».');
+      }
+      saveState(); render();
+      toast('تمت مراجعة البلاغ '+r.no+' واتخاذ الإجراء.');
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اتخاذ الإجراء على البلاغ.'), true); });
+    return;
+  }
   if(action==='dismiss'){ r.status = 'dismissed'; addLog('راجع المالك البلاغ '+r.no+' وقرر تجاهله.'); }
   else if(action==='ban'){
     var l = null; S.listings.forEach(function(x){ if(x.id===r.targetId) l=x; });
@@ -9639,6 +9804,14 @@ function saveNews(){
   var body = document.getElementById('nw-body').value.trim();
   if(!title || !body){ toast('أدخل عنوان الخبر ونصه.', true); return; }
   if(!source){ toast('مصدر الخبر إلزامي — لا تُنشر أخبار دون مصدر موثوق.', true); return; }
+  /* R35 F-Ads (D1): publish on the server so it survives reload and
+     reaches every user/device — the old in-memory save is gone. */
+  if(typeof getToken === 'function' && getToken()){
+    var body = {title:title, body:body, source:source, cat:cat};
+    var req = editingNews ? apiPatch('/news/' + editingNews, body) : apiPost('/news', body);
+    req.then(function(){ var t = title; editingNews = null; return w4SyncNews().then(function(){ addLog('نشر المالك خبرًا: «'+t+'» — المصدر: '+source+'.'); render(); toast('نُشر الخبر «'+t+'» — يظهر الآن في قسم الأخبار والفعاليات مع مصدره.'); }); }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر نشر الخبر على المنصة.'), true); });
+    return;
+  }
   if(editingNews){
     var n = S.newsItems.filter(function(x){ return x.id===editingNews; })[0];
     if(n){ n.title=title; n.cat=cat; n.source=source; n.body=body; }
@@ -9655,11 +9828,36 @@ function saveNews(){
 function deleteNews(id){
   if(guardPerm('cats','d','حذف الأخبار')) return;
   var n = S.newsItems.filter(function(x){ return x.id===id; })[0];
+  /* R35 F-Ads (D1): delete on the server, then re-read — the local
+     mirror alone is not the source of truth any more. */
+  if(typeof getToken === 'function' && getToken()){
+    apiDelete('/news/' + id).then(function(){ if(typeof w4SyncNews === 'function') return w4SyncNews(); }).then(function(){ addLog('حذف المالك الخبر «'+(n?n.title:id)+'».'); if(editingNews===id) editingNews = null; render(); toast('حُذف الخبر نهائيًا.'); }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حذف الخبر من المنصة.'), true); });
+    return;
+  }
   S.newsItems = S.newsItems.filter(function(x){ return x.id!==id; });
   if(editingNews===id) editingNews = null;
   addLog('حذف المالك الخبر «'+(n?n.title:id)+'».');
   saveState(); render();
   toast('حُذف الخبر نهائيًا.');
+}
+/* R35 F-Ads (D1): news list from the server (the single source). */
+function w4SyncNews(){
+  return apiGet('/news').then(function(list){
+    if(Array.isArray(list)) S.newsItems = list.map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date:(n.createdAt||'').slice(0,10)}; });
+    return S.newsItems;
+  }).catch(function(){ return S.newsItems; });
+}
+/* R35 F-Ads (D-75): owner reports live on the server (GET /reports);
+   the local S.reports list is only a fallback for demo rows. */
+var _userReportsSyncing = false;
+function w4SyncUserReports(){
+  if(!S.account || !S.account.isOwner || _userReportsSyncing) return Promise.resolve(S.reports);
+  _userReportsSyncing = true;
+  return apiGet('/reports').then(function(list){
+    _userReportsSyncing = false;
+    if(Array.isArray(list)) S.reports = list.map(function(r){ return {id:r.id, no:r.no, kind:r.kind, targetId:r.targetId, targetLabel:r.targetLabel, reason:r.reason, status:r.status, time:r.time||'', by:r.by||r.reporterName||'', actionTaken:r.actionTaken||null}; });
+    return S.reports;
+  }).catch(function(){ _userReportsSyncing = false; return S.reports; });
 }
 /* ================= تذاكر الدعم (امتداد للشكاوى — S.complaints) =================
    التذكرة = شكوى + (نوع مشكلة، طلب/حجز مرتبط، أولوية، موظف مسند، ملاحظات داخلية،
@@ -12308,7 +12506,7 @@ function adminJoinRequests(){
       + (r.detail ? '<span class="small muted">'+esc(r.detail)+'</span><br />' : '')
       + '<span class="small muted">'+esc(r.time||'')+'</span></div>'
       + (r.status==='pending' ? '<div class="row-actions">'
-        + (r.type==='sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-'+r.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((r.cat||'food')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>' : '')
+        + (r.type==='sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-'+r.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((r.cat||'')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>' : '')
         + '<button class="btn btn-green btn-sm" onclick="approveJoinRequest(\''+r.id+'\')">'+(r.type==='sell' ? 'قبول وفتح صلاحية النشر' : 'قبول ومنح الإمكانية')+'</button><button class="btn btn-danger btn-sm" onclick="rejectJoinRequest(\''+r.id+'\')">رفض</button></div>' : '')
       + '</div>';
   });
@@ -12323,7 +12521,12 @@ function approveJoinRequest(id){
   var grantCatName = '';
   if(r.type==='sell'){
     var sel = document.getElementById('jr-cat-'+id);
-    var catId = (sel && sel.value) ? sel.value : (r.cat || 'food');
+    var catIds = [];
+    if(sel){ for(var i = 0; i < sel.selectedOptions.length; i++){ if(sel.selectedOptions[i].value) catIds.push(sel.selectedOptions[i].value); } }
+    if(!catIds.length && r.cat) catIds = [r.cat];
+    if(catIds.indexOf('all') > -1) catIds = (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return c.id; });
+    if(!catIds.length){ toast('اختر قسم النشر عند القبول أولًا (أو «الكل»).', true); return; }
+    var catId = catIds[0]; /* R35 F-Ads (N46): multi-select, NO 'food' default — a missing choice stops approval */
     r.cat = catId;
     grantCatName = catOf(catId) ? catOf(catId).name : catId;
     if(cu){ cu.sellerGrant = true; cu.sellerCat = catId; }
@@ -14259,7 +14462,7 @@ function adminJoinRequests(){
       + (r.detail ? '<span class="small muted">'+esc(r.detail)+'</span><br />' : '')
       + '<span class="small muted">'+esc(r.time||'')+'</span></div>'
       + (r.status==='pending' ? '<div class="row-actions">'
-        + (r.type==='sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-'+r.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((r.cat||'food')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>'
+        + (r.type==='sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-'+r.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((r.cat||'')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>'
           + '<label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-'+r.id+'" type="number" min="0" step="10" value="'+defSub+'" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
           + '<label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-'+r.id+'" type="number" min="0" max="100" step="0.5" value="'+(S.settings.commissionRate||10)+'" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>' : '')
         + '<button class="btn btn-green btn-sm" onclick="approveJoinRequest(\''+r.id+'\')">'+(r.type==='sell' ? 'قبول واعتماد الاشتراك والعمولة وفتح النشر' : 'قبول ومنح الإمكانية')+'</button><button class="btn btn-danger btn-sm" onclick="rejectJoinRequest(\''+r.id+'\')\">رفض</button></div>' : '')
@@ -14275,16 +14478,21 @@ function approveJoinRequest(id){
   var grantCatName = '';
   if(r.type==='sell'){
     var sel = document.getElementById('jr-cat-'+id);
-    var catId = (sel && sel.value) ? sel.value : (r.cat || 'food');
+    var catIds = [];
+    if(sel){ for(var i = 0; i < sel.selectedOptions.length; i++){ if(sel.selectedOptions[i].value) catIds.push(sel.selectedOptions[i].value); } }
+    if(!catIds.length && r.cat) catIds = [r.cat];
+    if(catIds.indexOf('all') > -1) catIds = (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return c.id; });
+    if(!catIds.length){ toast('اختر قسم النشر عند القبول أولًا (أو «الكل»).', true); return; }
+    var catId = catIds[0]; /* R35 F-Ads (N46): multi-select, NO 'food' default — a missing choice stops approval */
     var subEl = document.getElementById('jr-sub-'+id);
     var commEl = document.getElementById('jr-comm-'+id);
     var subAmt = subEl ? parseFloat(subEl.value) : NaN;
     var commRate = commEl ? parseFloat(commEl.value) : NaN;
     if(isNaN(subAmt) || subAmt<0){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
     if(isNaN(commRate) || commRate<0 || commRate>100){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
-    r.cat = catId; r.subAmount = subAmt; r.commRate = commRate;
-    grantCatName = catOf(catId) ? catOf(catId).name : catId;
-    if(cu){ cu.sellerGrant = true; cu.sellerCat = catId; cu.subAmount = subAmt; cu.commRate = commRate; }
+    r.cat = catId; r.cats = catIds; r.subAmount = subAmt; r.commRate = commRate;
+    grantCatName = catIds.map(function(cc){ return catOf(cc) ? catOf(cc).name : cc; }).join('، ');
+    if(cu){ cu.sellerGrant = true; cu.sellerCat = catId; cu.sellerCats = catIds; cu.subAmount = subAmt; cu.commRate = commRate; }
     addLog('اعتمد المالك طلب «'+r.name+'» وحدّد له بنفسه: اشتراك شهري '+egp(subAmt)+' وعمولة شراء أونلاين '+commRate+'% وفتح له النشر في قسم «'+grantCatName+'» — لا اعتماد تلقائي لأي مبلغ أو نسبة ولو صفر.');
     /* إنشاء سجل النشاط التجاري الحقيقي من بيانات الطلب فور الاعتماد — بدونه لا يظهر
        اسم النشاط في قسمه ولا في البحث ولا في الرئيسية، وتضيع منتجات التاجر على نشاط
@@ -14775,13 +14983,16 @@ function openCustomerAd(){
   if(!accountActive()){ openRegister('سجّل وفعّل حسابك أولًا عشان تعمل إعلان ممول.'); return; }
   var pkgs = adPackages();
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إعلان ممول جديد</h3>'
-    + '<div class="notice notice-gold" style="margin-bottom:10px">'+icon('info')+'<span><b>الإعلان الممول مرتبط بنشاط معتمَد باسم حسابك</b> — إن لم يكن لديك نشاط معتمَد، انضم أولًا من «أنا صاحب نشاط» في حسابك. الدفع يُنسَّق مع الإدارة بعد الاعتماد، ولا يُخصم أي مبلغ الآن.</span></div>'
+    + '<div class="notice notice-gold" style="margin-bottom:10px">'+icon('info')+'<span><b>الإعلان الممول مرتبط بنشاط معتمَد باسم حسابك</b> — إن لم يكن لديك نشاط معتمَد، انضم أولًا من «أنا صاحب نشاط» في حسابك. الدفع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع وأدخل رقم الإيصال أدناه — لا يُعتمد الإعلان ولا يظهر قبل الدفع.</span></div>'
     + '<p class="small muted" style="margin-top:0">إعلانك بيروح لمالك المنصة الأول للمراجعة، ومش بيظهر للناس غير بعد موافقته. كل مدة لها سعرها من الباقات دي:</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="ca-title">عنوان الإعلان *</label><input id="ca-title" placeholder="مثال: افتتاح محل جديد في وسط البلد" /></div>'
     + '<div class="field"><label for="ca-pkg">الباقة (المدة + السعر)</label><select id="ca-pkg">'+pkgs.map(function(p){ return '<option value="'+p.id+'">'+esc(p.name)+' — '+p.days+' أيام — '+egp(p.price)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-cat">القسم اللي يظهر فيه الإعلان</label><select id="ca-cat">'+S.cats.filter(function(c){return c.id!=='news';}).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-zone">المنطقة المستهدفة</label><select id="ca-zone">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method">'+adPayMethodOpts()+'</select></div>'
+    + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" placeholder="مثال: 123456" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCustomerAd()">إنشاء الإعلان وإرساله للمراجعة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
@@ -14848,6 +15059,11 @@ function adsHomeHTML(){
   return h;
 }
 function adsCatHTML(catId){
+  /* R35 F-Ads (N36): the ONE merged ads section lives in
+     listingsExtraHTML (built from GET /ads/unified) — the separate
+     sponsored slot must not double-render the same ads inside the
+     classified/estate/cars sections. Other sections keep their slot. */
+  if(catId==='classified' || catId==='estate' || catId==='cars') return '';
   var live = activeAds().filter(function(a){ return a.cat===catId; });
   if(!live.length) return '';
   var changed = false;
@@ -15305,10 +15521,20 @@ function w3MirrorViewing(v, bizObj, fromVendor){
 }
 /* ---------- العقارات والمبوبة: مميزات + رقم تواصل مُتتبَّع ---------- */
 function listingCard(l, showReport){
+  /* R35 F-Ads (D-S3-04): a listing photo, when the seller supplied
+     one (same file-picker mechanism as product images — a real
+     uploaded image; no photo = the colour band as before, never a
+     fake/stock image). (D15) a sponsored campaign shows a «ممول»
+     badge and never a sale price. (S3-02 decision, Ahmed 2026-12-02
+     «حل كل مشاكلك بنفسك»: estate payment is direct buyer↔seller —
+     spec §8 defines no platform payment — stated on the card.) */
+  var __img = (l.img && (String(l.img).indexOf('http') === 0 || String(l.img).indexOf('data:') === 0 || String(l.img).indexOf('/') === 0)) ? '<img src="'+esc(l.img)+'" alt="'+esc(l.title)+'" style="width:100%;height:180px;object-fit:cover;display:block" onerror="this.remove()" />' : '';
   return '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,'+l.color+','+shade(l.color)+')">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
-    + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span><span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
+    + __img
+    + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span>'+(l.isSponsored ? '<span class="pill" style="background:#f3e5b8;color:#8a6d1f">ممول</span>' : '')+'<span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
     + '<p>'+esc(l.desc)+'</p>'
     + (l.features ? '<div class="biz-meta"><span><b>المميزات:</b> '+esc(l.features)+'</span></div>' : '')
+    + (l.kind==='estate' ? '<div class="biz-meta"><span class="small muted">الاتفاق والدفع مباشرة بينك وبين المعلن — بلا وسيط وبلا حجز عبر المنصة.</span></div>' : '')
     + '<div class="biz-meta"><span>المعلن: '+esc(adPublicOwnerName(l.owner))+'</span></div>'
     + '<div class="biz-foot">'+(l.hidePrice ? '' : '<span class="price" style="align-self:center;font-size:1.15rem">'+egp(l.price)+'</span>')
     + '<button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="trackContact(\'lst\',\''+l.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>'
@@ -15316,26 +15542,37 @@ function listingCard(l, showReport){
     + '</div></div></article>';
 }
 var W8_LISTING_GATE = '';
+/* R35 F-Ads (D10): classifieds type/area filter state. */
+var __lstFilter = {type:'', area:''};
+function lstSetFilter(kind, field, val){ __lstFilter[field] = val || ''; render(); }
 function listingsExtraHTML(kind){
   var isEst = kind==='estate';
   var pub = S.listings.filter(function(l){ return l.kind===kind && l.status==='approved'; });
+  if(__lstFilter.type) pub = pub.filter(function(l){ return l.type === __lstFilter.type; });
+  if(__lstFilter.area) pub = pub.filter(function(l){ return l.areaName === __lstFilter.area; });
   var mine = S.listings.filter(function(l){ return l.kind===kind && l.mine; });
-  var types = isEst ? ['شقة للبيع','شقة للإيجار','أرض للبيع','محل للإيجار','مكتب إداري'] : (S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES);
-  var h = '<div class="sec-head"><h2>'+(isEst?'إعلانات العقارات المنشورة':'الإعلانات المبوبة المنشورة')+'</h2><span class="demo-badge">إعلانات معتمدة من الإدارة</span><span class="line"></span><p>'+pub.length+' إعلان</p></div>';
+  var types = (S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES); /* R35 F-Ads (D5/N36): estate uses the same full 26-type list — one merged section, not 5 types */
+  var h = '<div class="sec-head"><h2>'+(isEst?'إعلانات العقارات المنشورة':'الإعلانات المبوبة المنشورة')+'</h2><span class="demo-badge">إعلانات معتمدة من الإدارة</span><span class="line"></span><p>'+pub.length+' إعلان</p></div>'
+    + '<div class="card form-card" style="margin-bottom:12px"><div class="form-grid">'
+    + '<div class="field"><label for="lst-filter-type-'+kind+'">فلترة حسب النوع</label><select id="lst-filter-type-'+kind+'" onchange="lstSetFilter(\''+kind+'\',\'type\',this.value)"><option value="">كل الأنواع</option>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option'+(__lstFilter.type===t?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="lst-filter-area-'+kind+'">فلترة حسب المنطقة</label><select id="lst-filter-area-'+kind+'" onchange="lstSetFilter(\''+kind+'\',\'area\',this.value)"><option value="">كل المناطق</option>'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(__lstFilter.area===a?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
+    + '</div></div>';
   if(!pub.length) h += '<div class="empty">لا توجد إعلانات منشورة بعد في هذا القسم.</div>';
   else { h += '<div class="grid biz-grid">'; pub.forEach(function(l){ h += listingCard(l, true); }); h += '</div>'; }
   h += '<div class="sec-head"><h2>انشر إعلانك</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">إعلانك الجديد <b>لا يظهر للعموم فورًا</b> — يدخل «قيد المراجعة» أولًا ولا يُنشر إلا بعد اعتماد الإدارة. '+(isEst?'القسم ده مفيهوش حجز: حط السعر والوصف والمميزات ورقم التواصل، والاتفاق والدفع بيتم مباشرة بينك وبين المهتم.':'')+'</p>'
-    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر هنا لأصحاب الأنشطة المسجلة والمعتمدة فقط</b> — الإعلان يُنشر باسم نشاط معتمَد على المنصة باسم حسابك. إن لم يكن لديك نشاط معتمَد، سجّل نشاطك أولًا من «أنا صاحب نشاط» في حسابك، وسيُرفض النشر هنا حتى اعتماده.</span></div>'
+    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر ولا يظهر للعموم إلا بعد اعتمادها. إن كان لديك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. '+AD_PAY_NOTE+'</span></div>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="lst-title-'+kind+'">عنوان الإعلان *</label><input id="lst-title-'+kind+'" placeholder="مثال: '+(isEst?'شقة 100م قريبة من الجامعة':'ثلاجة مستعملة بحالة جيدة')+'" /></div>'
     + '<div class="field"><label for="lst-type-'+kind+'">النوع</label><select id="lst-type-'+kind+'">'+types.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="lst-price-'+kind+'">السعر (ج.م) *</label><input id="lst-price-'+kind+'" type="number" min="1" placeholder="1000" /></div>'
     + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')
-    + (isEst ? '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>' : '<div class="field"><label for="lst-area-'+kind+'">المنطقة المستهدفة</label><select id="lst-area-'+kind+'">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>')
+    + '<div class="field"><label for="lst-area-'+kind+'">المنطقة المستهدفة</label><select id="lst-area-'+kind+'">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="lst-feat-'+kind+'">المميزات</label><input id="lst-feat-'+kind+'" placeholder="مثال: تشطيب سوبر لوكس، أسانسير، قريبة من الخدمات" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="lst-desc-'+kind+'">الوصف</label><textarea id="lst-desc-'+kind+'" rows="2" placeholder="تفاصيل الإعلان…"></textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label>صورة الإعلان (اختياري — نفس آلية صور المنتجات: ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('lst-'+kind, '') : '')+'</div>'
+    + '<div class="form-grid" style="margin-top:10px">'+adPayFieldsHTML('lst-'+kind)+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitListing(\''+kind+'\')">'+icon('plus')+' إرسال الإعلان للمراجعة</button></div></section>'
     + (W8_LISTING_GATE ? '<div class="notice notice-red" style="margin-top:10px">'+icon('x')+'<span>'+esc(W8_LISTING_GATE)+'</span></div>' : '');
   h += '<div class="sec-head"><h2>إعلاناتي في هذا القسم</h2><span class="line"></span><p>'+mine.length+' إعلان</p></div>';
@@ -15368,26 +15605,42 @@ function submitListing(kind){
   var featEl = document.getElementById('lst-feat-'+kind);
   var features = featEl ? featEl.value.trim() : '';
   if(!title || !(price>0) || !contact){ toast('أكمل عنوان الإعلان والسعر ورقم التواصل.', true); return; }
-  /* الإعلان المجاني يمر عبر الخادم مثل المدفوع تمامًا: يُرسل POST /ads بنشاط
-     المستخدم من /auth/me — والحفظ المحلي وحده لا يكفي ولا يُنشئ إعلانًا */
+  /* الإعلان يمر عبر الخادم: يُرسل POST /ads — والحفظ المحلي وحده لا يكفي
+     ولا يُنشئ إعلانًا. R35 F-Ads (D-05): الإعلان مدفوع عند الإنشاء — باقة
+     + طريقة دفع + رقم إيصال؛ بلا إيصال لا يُرسل. */
   var srvAuthed = (typeof getToken === 'function' && getToken() && typeof accountActive === 'function' && accountActive());
   if(srvAuthed){
+    /* R35 F-Ads (D2-D6, D-S3-04, D-05, R35-SCOPE): the listing goes
+       through the server with the REAL item price, description,
+       seller contact, size, features and photo — and PAID while
+       creating (package price + receipt; no free ads, D-05).
+       Posting is open to any registered resident: without an
+       approved business it is filed under the shared merged-ads
+       activity on the server (no vendorId sent); with one, under
+       his own business. Double-submit lock + idempotency key stop
+       a slow-network retry creating a duplicate. */
+    if(typeof adSubmitLock === 'function' && adSubmitLock()){ toast('جارٍ إرسال إعلانك — انتظر لحظة.', true); return; }
+    var pay = (typeof adPayRead === 'function') ? adPayRead('lst-'+kind) : null;
+    if(!pay){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); return; }
     var myBiz = null;
     if(S.meVendorId) myBiz = bizOf(S.meVendorId);
     if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
-    if(!myBiz){ W8_LISTING_GATE = 'نشر الإعلان يحتاج نشاطًا مسجلًا ومعتمدًا على المنصة باسم حسابك — سجّل نشاطك أولًا من «أنا صاحب نشاط» في حسابك، وبعد اعتماده ارجع وانشر إعلانك.'; toast(W8_LISTING_GATE, true); render(); return; }
     var secUuid = (S.catUuid && S.catUuid[kind]) || '';
-    var adBody = {vendorId: myBiz.id, package: 'weekly', titleAr: title, price: 0, paidAmount: 0, targetSectionId: secUuid || undefined, adType: type, description: (desc || '')};
+    var adBody = {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
+    if(myBiz) adBody.vendorId = myBiz.id;
+    if(size && size > 0) adBody.sizeSqm = size;
     if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }
+    try{ var __li = (typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : ''; if(__li) adBody.imageUrl = __li; }catch(e){}
     apiPost('/ads', adBody).then(function(ad){
+      if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
       W8_LISTING_GATE = '';
-      var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
+      var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, img: (adBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
       S.listings.unshift(l);
       addLog('نشر مستخدم إعلانًا جديدًا ('+(kind==='estate'?'عقارات':'مبوبة')+'): «'+title+'» — أُرسل إلى المنصة وبانتظار مراجعة الإدارة.');
       ownerInbox('إعلان جديد بانتظار مراجعتك: «'+title+'» ('+(kind==='estate'?'عقارات':'مبوبة')+' — '+egp(price)+') من «'+l.owner+'» — مش هيظهر للناس غير بعد اعتمادك.', 'adsreview', 'مراجعة الإعلان واعتماده');
       saveState(); render();
       toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
     return;
   }
   var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
@@ -15425,13 +15678,17 @@ function carsExtraHTML(){
   }
   h += '<div class="sec-head"><h2>عندك عربية للبيع؟ أضفها هنا</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">حط السعر والوصف والمميزات ورقم التواصل — إعلانك يروح للإدارة الأول ومش بيظهر غير بعد اعتمادها.</p>'
-    + '<div class="notice notice-gold">'+icon('info')+'<span><b>إعلان السيارة يُنشر عبر نشاطك المعتمَد</b> — إن لم يكن لديك نشاط معتمَد باسم حسابك، سجّل نشاطك أولًا من «أنا صاحب نشاط» في حسابك.</span></div>'
+    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر؛ إن كان لديك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. '+AD_PAY_NOTE+'</span></div>'
     + '<div class="form-grid">';
     + '<div class="field"><label for="car-title">العنوان *</label><input id="car-title" placeholder="مثال: هيونداي إلنترا 2018" /></div>'
+    + '<div class="field"><label for="car-type">النوع *</label><select id="car-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option'+(t==='سيارات ومركبات'?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="car-area">المنطقة المستهدفة</label><select id="car-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="car-price">السعر (ج.م) *</label><input id="car-price" type="number" min="1" placeholder="500000" /></div>'
     + '<div class="field"><label for="car-feat">المميزات</label><input id="car-feat" placeholder="مثال: أوتوماتيك، تكييف، فحص كامل" /></div>'
     + '<div class="field"><label for="car-contact">رقم التواصل *</label><input id="car-contact" placeholder="01xxxxxxxxx" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="car-desc">الوصف</label><textarea id="car-desc" rows="2" placeholder="حالة العربية، العداد، الأوراق…"></textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label>صورة السيارة (اختياري — نفس آلية صور المنتجات: ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('car', '') : '')+'</div>'
+    + '<div class="form-grid" style="margin-top:10px">'+adPayFieldsHTML('car')+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCarListing()">إرسال إعلان السيارة للمراجعة</button></div></section>'
      + (W8_LISTING_GATE ? '<div class="notice notice-red" style="margin-top:10px">'+icon('x')+'<span>'+esc(W8_LISTING_GATE)+'</span></div>' : '');
   var myCars = S.listings.filter(function(l){ return l.kind==='cars' && l.mine; });
@@ -15453,25 +15710,36 @@ function submitCarListing(){
   if(guardCustomerAction('نشر إعلان سيارة')) return;
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   var title = v('car-title'), price = parseFloat(v('car-price')), feat = v('car-feat'), contact = v('car-contact'), desc = v('car-desc');
+  var carType = v('car-type') || 'سيارات ومركبات', carArea = v('car-area') || 'الكل';
   if(!title || !(price>0) || !contact){ toast('أكمل العنوان والسعر ورقم التواصل.', true); return; }
   /* R10/B8: إعلان السيارة يمر عبر الخادم مثل إعلانات العقارات/المبوبة
      تمامًا (submitListing) — الحفظ المحلي وحده لا يُنشئ إعلانًا. */
   var srvAuthed = (typeof getToken === 'function' && getToken() && typeof accountActive === 'function' && accountActive());
   if(!srvAuthed){ toast('سجّل حسابك وفعّله أولًا لنشر إعلان سيارة.', true); return; }
+  /* R35 F-Ads (D2-D6, D-S3-04, D-05, R35-SCOPE): same as submitListing —
+     resident posting, real item price/description/contact/features/
+     photo to the server, PAID while creating (package + receipt),
+     double-submit lock + idempotency key. */
+  if(typeof adSubmitLock === 'function' && adSubmitLock()){ toast('جارٍ إرسال إعلانك — انتظر لحظة.', true); return; }
+  var carPay = (typeof adPayRead === 'function') ? adPayRead('car') : null;
+  if(!carPay){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); return; }
   var myBiz = null;
   if(S.meVendorId) myBiz = bizOf(S.meVendorId);
   if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
-  if(!myBiz){ W8_LISTING_GATE = 'نشر إعلان سيارة يحتاج نشاطًا مسجلًا ومعتمدًا على المنصة باسم حسابك — سجّل نشاطك أولًا من «أنا صاحب نشاط» في حسابك، وبعد اعتماده ارجع وانشر إعلانك.'; toast(W8_LISTING_GATE, true); render(); return; }
   var secUuid = (S.catUuid && S.catUuid['cars']) || '';
-  apiPost('/ads', {vendorId: myBiz.id, package: 'weekly', titleAr: title, price: 0, paidAmount: 0, targetSectionId: secUuid || undefined}).then(function(ad){
+  var carBody = {package: adPkgServerId(carPay.pkg.id), titleAr: title, price: carPay.pkg.price, paidAmount: carPay.pkg.price, receiptNumber: carPay.receipt, paymentMethod: carPay.method, startsAt: carPay.startsAt, endsAt: carPay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
+  if(myBiz) carBody.vendorId = myBiz.id;
+  try{ var __ci = (typeof imgVal === 'function') ? imgVal('car', '') : ''; if(__ci) carBody.imageUrl = __ci; }catch(e){}
+  apiPost('/ads', carBody).then(function(ad){
+    if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
     W8_LISTING_GATE = '';
-    var l = {id:'lst'+Date.now(), kind:'cars', type:'سيارة للبيع', title:title, price:price, size:null, areaName:'ديرب نجم', desc:desc||'—', features:feat, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color:'#4a5a6a', rejectReason:'', time: nowStr()};
+    var l = {id:'lst'+Date.now(), kind:'cars', type:carType, title:title, price:price, size:null, areaName:(carArea||'الكل'), desc:desc||'—', features:feat, contact:contact, img: (carBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color:'#4a5a6a', rejectReason:'', time: nowStr()};
     S.listings.unshift(l);
     addLog('أضاف مستخدم إعلان سيارة «'+title+'» — أُرسل إلى المنصة وبانتظار مراجعة الإدارة.');
     ownerInbox('إعلان سيارة جديد بانتظار مراجعتك: «'+title+'» — '+egp(price)+' — مش هيظهر غير بعد اعتمادك.', 'adsreview', 'مراجعة إعلان السيارة واعتماده');
     saveState(); render();
     toast('تم إرسال إعلان سيارتك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.');
-  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
 }
 /* ---------- ربط الأزرار الجديدة + التهيئة ---------- */
 __bridge('trackContact',function(){return trackContact;},function(v){trackContact=v;});
@@ -15864,7 +16132,11 @@ function jrFormInput(id){
   var s = document.getElementById('jr-sub-' + id);
   var c = document.getElementById('jr-comm-' + id);
   var k = document.getElementById('jr-cat-' + id);
-  JR_FORM[id] = {sub: s ? s.value : undefined, comm: c ? c.value : undefined, cat: k ? k.value : undefined};
+  /* R35 F-Ads (N46): the publish-section selector is multi-select —
+     collect ALL chosen sections (incl. «الكل») as an array. */
+  var cats = [];
+  if(k){ for(var i = 0; i < k.selectedOptions.length; i++){ if(k.selectedOptions[i].value) cats.push(k.selectedOptions[i].value); } }
+  JR_FORM[id] = {sub: s ? s.value : undefined, comm: c ? c.value : undefined, cat: cats.length ? cats : (k ? k.value : undefined), cats: cats};
 }
 adminJoinRequests = function(){
   if(guardOwnerOnly('اعتماد طلبات الانضمام')) return '<div class="empty">هذا القسم خاص بمالك المنصة فقط.</div>';
@@ -15881,7 +16153,7 @@ adminJoinRequests = function(){
     var jrSaved = JR_FORM[r.id] || null;
     var jrSubVal = (jrSaved && jrSaved.sub !== undefined) ? jrSaved.sub : defSub;
     var jrCommVal = (jrSaved && jrSaved.comm !== undefined) ? jrSaved.comm : (S.settings.commissionRate || 10);
-    var jrCatVal = (jrSaved && jrSaved.cat) ? jrSaved.cat : (r.cat || '');
+    var jrCatVal = (jrSaved && jrSaved.cats) ? jrSaved.cats : ((jrSaved && jrSaved.cat) ? (Array.isArray(jrSaved.cat) ? jrSaved.cat : [jrSaved.cat]) : (r.cat ? [r.cat] : [])); /* R35 F-Ads (N46): array of sections, never a single 'food' default */
     h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.bizName || r.name) + '</b> ' + joinStatusPill(r.status) + '<br />'
       + '<span class="small">' + (r.type === 'sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات') + (r.phone ? ' — الهاتف: ' + esc(r.phone) : '') + '</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>' + esc(r.bizName) + '</b></span><br />' : '')
@@ -15890,7 +16162,7 @@ adminJoinRequests = function(){
       + (r.detail ? '<span class="small muted">' + esc(r.detail) + '</span><br />' : '')
       + '<span class="small muted">' + esc(r.time || '') + '</span></div>'
       + (r.status === 'pending' ? '<div class="row-actions">'
-        + (r.type === 'sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">' + '<option value=""' + (jrCatVal === '' ? ' selected' : '') + '>— اختر قسم النشر —</option>' + (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return '<option value="' + c.id + '"' + (jrCatVal === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></label>'
+        + (r.type === 'sell' ? '<label class="small" style="font-weight:800">أقسام النشر عند القبول (اختر واحدًا أو أكثر — أو «الكل») <select multiple size="6" id="jr-cat-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">' + '<option value="all"' + (jrCatVal.indexOf('all') > -1 ? ' selected' : '') + '>الكل — كل الأقسام</option>' + (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return '<option value="' + c.id + '"' + (jrCatVal.indexOf(c.id) > -1 ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></label>'
           + '<label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-' + r.id + '" type="number" min="0" step="10" value="' + jrSubVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
           + '<label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-' + r.id + '" type="number" min="0" max="100" step="0.5" value="' + jrCommVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>' : '')
         + '<button class="btn btn-green btn-sm" data-enter-action onclick="approveJoinRequest(\'' + r.id + '\')">' + (r.type === 'sell' ? 'قبول واعتماد الاشتراك والعمولة وفتح النشر' : 'قبول ومنح الإمكانية') + '</button><button class="btn btn-danger btn-sm" onclick="rejectJoinRequest(\'' + r.id + '\')">رفض</button></div>' : '')
@@ -15909,15 +16181,20 @@ approveJoinRequest = function(id){
   var subEl = document.getElementById('jr-sub-' + id);
   var commEl = document.getElementById('jr-comm-' + id);
   var catEl = document.getElementById('jr-cat-' + id);
-  /* P31: قسم النشر الذي اختاره المالك عند القبول — القائمة الحية أولًا ثم
-     القيمة المحفوظة في JR_FORM، ولا افتراضي أبدًا: بلا اختيار يتوقف الاعتماد */
-  var chosenCat = (catEl && catEl.value) ? catEl.value : ((typeof JR_FORM !== 'undefined' && JR_FORM[id] && JR_FORM[id].cat) ? JR_FORM[id].cat : '');
-  if(!chosenCat){ toast('اختر قسم النشر عند القبول أولًا.', true); return; }
+  /* R35 F-Ads (N46): multi-select — collect ALL chosen sections; «الكل»
+     expands to every section except news. P31 rule kept: no default
+     ever — with no choice the approval stops. */
+  var chosenCats = [];
+  if(catEl){ for(var ci = 0; ci < catEl.selectedOptions.length; ci++){ var cv = catEl.selectedOptions[ci].value; if(cv) chosenCats.push(cv); } }
+  if(!chosenCats.length && typeof JR_FORM !== 'undefined' && JR_FORM[id]){ var jc = JR_FORM[id].cats || JR_FORM[id].cat; if(Array.isArray(jc)) chosenCats = jc.slice(); else if(jc) chosenCats = [jc]; }
+  if(chosenCats.indexOf('all') > -1){ chosenCats = (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return c.id; }); }
+  if(!chosenCats.length){ toast('اختر قسم النشر عند القبول أولًا (أو «الكل» لكل الأقسام).', true); return; }
+  var chosenCat = chosenCats[0];
   var subAmt = subEl ? parseFloat(subEl.value) : NaN;
   var commRate = commEl ? parseFloat(commEl.value) : NaN;
   if(isNaN(subAmt) || subAmt < 0){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
   if(isNaN(commRate) || commRate < 0 || commRate > 100){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
-  var grantCatName = (catOf(chosenCat) ? catOf(chosenCat).name : chosenCat);
+  var grantCatName = chosenCats.map(function(cc){ return catOf(cc) ? catOf(cc).name : cc; }).join('، '); /* R35 F-Ads (N46): all granted sections */
   /* R30 (T3): اسم قسم النشر المعتمد يُقرأ في رسالة نجاح خطوة التحقق
      اللاحقة أيضًا — يُعلن هنا (نطاق الدالة كلها) بدل إعلانه داخل رد POST
      وحده، حيث كان الوصول إليه من خطوة التحقق يرمي ReferenceError ويحوّل
@@ -15933,7 +16210,7 @@ approveJoinRequest = function(id){
   var ownerId = r.ownerId || r.userId || '';
   var plan = null;
   try{ if(typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(chosenCat); }catch(e){}
-  var approveBody = {ownerId: ownerId, amountMonthly: subAmt, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat};
+  var approveBody = {ownerId: ownerId, amountMonthly: subAmt, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat, categoryIds: chosenCats.map(function(cc){ return (S.catUuid && S.catUuid[cc]) || cc; })};
   if(r.planId) approveBody.planId = r.planId;
   else if(plan && plan.id) approveBody.planId = plan.id;
   var w14DoApprove = function(){
@@ -19233,6 +19510,11 @@ function w4MapAd(a){
   return {
     id: a.id, title: a.titleAr || '', text: (a.description || ''), img: a.imageUrl || '', type: (a.adType || ''),
     isFree: fl.isFree, sponsored: fl.sponsored,
+    /* R35 F-Ads (D2-D5/D15): the listing's own fields — never dropped. */
+    kind: a.kind || 'campaign', itemPrice: a.itemPrice == null ? null : Number(a.itemPrice),
+    description: a.description || '', contactPhone: a.contactPhone || '', sizeSqm: a.sizeSqm || null,
+    features: a.features || '', receiptNumber: a.receiptNumber || '', paymentMethod: a.paymentMethod || '',
+    paymentStatus: a.paymentStatus || 'unpaid', createdById: a.createdById || '',
     pkgId: pkgId, days: days, price: Number(a.price || 0),
     paidAmount: a.paidAmount == null ? null : Number(a.paidAmount), paidAt: a.paidAt || null,
     status: W4_AD_STATUS_LOCAL[a.status] || a.status,
@@ -19252,6 +19534,12 @@ function srvAdToPublic(a){
     id: a.id, biz: a.vendorId, cat: w4UuidToLocal(a.targetSectionId),
     title: a.titleAr || '', text: (a.description || ''), img: a.imageUrl || '', zone: (a.area || a.targetZone || ''), type: (a.adType || ''),
     isFree: fl.isFree, sponsored: fl.sponsored,
+    /* R35 F-Ads (D2-D5/D15): listing fields + kind — the public list
+       must carry the item price/description/contact/size/features,
+       and must know a sponsored campaign from a market listing. */
+    kind: a.kind || 'campaign', itemPrice: a.itemPrice == null ? null : Number(a.itemPrice),
+    description: a.description || '', contactPhone: a.contactPhone || '', sizeSqm: a.sizeSqm || null,
+    features: a.features || '', receiptNumber: a.receiptNumber || '', paymentStatus: a.paymentStatus || 'unpaid',
     status: 'active', price: Number(a.price || 0), pkg: a.package || '', pkgId: a.package === 'weekly' ? 'wk' : 'mo',
     days: a.package === 'monthly' ? 30 : 7, impressions: a.impressions || 0, clicks: a.clicks || 0,
     startDate: a.startsAt ? w3FmtCairoDate(a.startsAt) : '', endDate: a.endsAt ? w3FmtCairoDate(a.endsAt) : '',
@@ -19265,6 +19553,8 @@ function w4SyncAds(){
     apiGet('/ads/types').then(function(r){ var arr = Array.isArray(r) ? r : ((r && (r.types || r.data)) || []); if(arr && arr.length) S.adTypes = arr; }).catch(function(){});
     apiGet('/ads/areas').then(function(r){ var arr2 = Array.isArray(r) ? r : ((r && r.areas) || []); if(arr2 && arr2.length) S.adAreas = arr2; }).catch(function(){});
   }catch(e){}
+  /* R35 F-Ads (D9): package prices from the server store. */
+  try{ apiGet('/ads/packages').then(function(r){ if(r && r.packages && r.packages.length){ S.serverAdPackages = r.packages; if(S.settings) S.settings.adPackages = r.packages; } }).catch(function(){}); }catch(e){}
   if(!w4IsAuthed()) return Promise.resolve();
   return apiGet('/ads').then(function(list){
     W4.ads = Array.isArray(list) ? list : [];
@@ -19275,11 +19565,19 @@ function w4SyncAds(){
     try{ S.adCampaignsAdmin = W4.ads.map(function(a){ return w4MapAd(a); }).filter(Boolean); }catch(e){}
     return W4.ads;
   }).catch(function(e){ w4LogErr('ads', e); return []; }).then(function(){
-    /* القائمة العامة تُبنى من GET /ads/active فقط: إعلانات الجميع المعتمدة */
-    return apiGet('/ads/active').then(function(list){
-      try{ S.adCampaigns = (Array.isArray(list) ? list : []).map(function(a){ return srvAdToPublic(a); }).filter(Boolean); }catch(e){}
+    /* R35 F-Ads (D14/N36): the public list is built from GET
+       /ads/unified — THE single merged source — not from /ads/active.
+       Falls back to /ads/active only if unified fails. */
+    return apiGet('/ads/unified').then(function(r){
+      var list = (r && Array.isArray(r.ads)) ? r.ads : (Array.isArray(r) ? r : []);
+      try{ S.adCampaigns = list.map(function(a){ return srvAdToPublic(a); }).filter(Boolean); }catch(e){}
       return list;
-    }).catch(function(){ return null; });
+    }).catch(function(){
+      return apiGet('/ads/active').then(function(list){
+        try{ S.adCampaigns = (Array.isArray(list) ? list : []).map(function(a){ return srvAdToPublic(a); }).filter(Boolean); }catch(e){}
+        return list;
+      }).catch(function(){ return null; });
+    });
   }).then(function(){
     if(!w4IsOwner()) return null;
     return apiGet('/ads/report').then(function(r){ W4.adReport = r || null; return r; }).catch(function(){ return null; });
@@ -21406,6 +21704,20 @@ submitAdRequest = function(){
   var catEl = document.getElementById('ar-cat');
   var zoneEl = document.getElementById('ar-zone');
   var imgEl = document.getElementById('ar-img');
+  /* R35 F-Ads (D1/D7/D-05): the W8 override used to post paidAmount with
+     NO payment step and toast «تم دفع…» for money never received. The
+     ad is now paid while creating: method + receipt number are
+     mandatory, the toast no longer claims a payment happened, and the
+     server rejects any paid claim without a receipt. */
+  var typeEl = document.getElementById('ar-type');
+  var areaEl = document.getElementById('ar-area');
+  var methodEl = document.getElementById('ar-method');
+  var receiptEl = document.getElementById('ar-receipt');
+  var method = methodEl ? methodEl.value.trim() : '';
+  var receipt = receiptEl ? receiptEl.value.trim() : '';
+  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); return; }
+  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); return; }
+  if(typeof adSubmitLock === 'function' && adSubmitLock()){ toast('جارٍ إرسال إعلانك — انتظر لحظة.', true); return; }
   var catLocal = catEl ? catEl.value : b.cat;
   var body = {
     vendorId: b.id,
@@ -21413,40 +21725,39 @@ submitAdRequest = function(){
     titleAr: title,
     price: pkg.price,
     paidAmount: pkg.price,
+    receiptNumber: receipt,
+    paymentMethod: method,
     startsAt: w4Today(),
-    endsAt: w4AddDays(w4Today(), pkg.days)
+    endsAt: w4AddDays(w4Today(), pkg.days),
+    idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)
   };
   var catUuid = w4LocalToUuid(catLocal);
   if(catUuid) body.targetSectionId = catUuid;
   if(zoneEl && zoneEl.value) body.targetZone = zoneEl.value;
+  if(typeEl && typeEl.value) body.adType = typeEl.value;
+  if(areaEl && areaEl.value && areaEl.value !== 'الكل') body.area = areaEl.value;
   if(imgEl && imgEl.value.trim()) body.imageUrl = imgEl.value.trim();
   apiPost('/ads', body).then(function(){
-    toast('تم دفع ' + egp(pkg.price) + ' وإرسال الإعلان للمراجعة — لن يظهر قبل اعتماد المالك.');
+    if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
+    toast('أُرسل الإعلان للمراجعة مع إيصال الدفع «'+receipt+'» — لن يظهر قبل اعتماد المالك.');
     w8RefreshAndRender('ads');
-  }).catch(function(e){ w4Err(e); });
+  }).catch(function(e){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); w4Err(e); });
 };
 vendorRenewAd = function(id){
+  /* R35 F-Ads (D-05/D1): a renewal is a NEW payment — the old
+     campaign's receipt must never be reused (that would fabricate a
+     payment). Prefill the vendor ad form with the old title/package/
+     targeting and let the vendor pay again with a NEW receipt. */
   var old = null; (S.adCampaignsAdmin || []).forEach(function(x){ if(x.id === id) old = x; });
   if(!old) (S.adCampaigns || []).forEach(function(x){ if(x.id === id) old = x; });
   if(!old){ toast('تعذّر العثور على الإعلان.', true); return; }
-  var pkg = adPkgById(old.pkgId) || {id: 'mo', days: 30, price: 500};
-  var body = {
-    vendorId: old.biz,
-    package: pkg.id === 'wk' ? 'weekly' : 'monthly',
-    titleAr: old.title,
-    price: pkg.price,
-    paidAmount: pkg.price,
-    startsAt: w4Today(),
-    endsAt: w4AddDays(w4Today(), pkg.days)
-  };
-  var catUuid = w4LocalToUuid(old.cat);
-  if(catUuid) body.targetSectionId = catUuid;
-  if(old.zone) body.targetZone = old.zone;
-  if(old.img) body.imageUrl = old.img;
-  apiPost('/ads', body).then(function(){
-    toast('تم دفع ' + egp(pkg.price) + ' وإرسال طلب التجديد للمراجعة — النسخة الجديدة بانتظار اعتماد الإدارة.');
-    w8RefreshAndRender('ads');
-  }).catch(function(e){ w4Err(e); });
+  try{ vendorTab = 'ads'; render(); }catch(e){}
+  var set = function(elId, v){ var el = document.getElementById(elId); if(el && v !== undefined && v !== null && v !== '') el.value = v; };
+  set('ar-title', old.title); set('ar-pkg', old.pkgId); set('ar-text', old.text); set('ar-img', old.img);
+  try{ var cEl = document.getElementById('ar-cat'); if(cEl && old.cat) cEl.value = old.cat; }catch(e){}
+  try{ var zEl = document.getElementById('ar-zone'); if(zEl && old.zone) zEl.value = old.zone; }catch(e){}
+  try{ var rEl = document.getElementById('ar-receipt'); if(rEl) rEl.value = ''; }catch(e){}
+  toast('عُبّئ نموذج الإعلان من «'+old.title+'» — أدخل طريقة الدفع ورقم إيصال الدفع الجديد ثم أرسل الطلب؛ التجديد دفعة جديدة.');
 };
 submitCustomerAd = function(){
   var cu = null;
@@ -21470,25 +21781,41 @@ submitCustomerAd = function(){
     bizId = (cu && cu.onboardedBiz) || '';
   }
   if(!bizId){ toast('الإعلان الممول مرتبط بنشاط معتمَد — انضم كصاحب نشاط أولًا من «أنا صاحب نشاط» ثم أنشئ إعلانك من لوحة نشاطك.', true); return; }
+  /* R35 F-Ads (D2/D-05): the customer ad used to post paidAmount: 0
+     and promise payment AFTER approval — the exact inversion of
+     «pays while creating», and reviewAd never checked payment. Now
+     the customer pays while creating (method + receipt mandatory)
+     and the server gates approval on payment. */
+  var method = ((document.getElementById('ca-method') || {}).value || '').trim();
+  var receipt = ((document.getElementById('ca-receipt') || {}).value || '').trim();
+  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); return; }
+  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); return; }
+  if(typeof adSubmitLock === 'function' && adSubmitLock()){ toast('جارٍ إرسال إعلانك — انتظر لحظة.', true); return; }
   var catLocal = ((document.getElementById('ca-cat') || {}).value || 'classified');
+  var typeVal = ((document.getElementById('ca-type') || {}).value || '').trim();
   var body = {
     vendorId: bizId,
     package: pkg.id === 'wk' ? 'weekly' : 'monthly',
     titleAr: title,
     price: pkg.price,
-    paidAmount: 0,
+    paidAmount: pkg.price,
+    receiptNumber: receipt,
+    paymentMethod: method,
     startsAt: w4Today(),
-    endsAt: w4AddDays(w4Today(), pkg.days)
+    endsAt: w4AddDays(w4Today(), pkg.days),
+    idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)
   };
   var catUuid = w4LocalToUuid(catLocal);
   if(catUuid) body.targetSectionId = catUuid;
   var zoneEl = document.getElementById('ca-zone');
   if(zoneEl && zoneEl.value && zoneEl.value !== 'الكل'){ body.targetZone = zoneEl.value; body.area = zoneEl.value; }
+  if(typeVal) body.adType = typeVal;
   apiPost('/ads', body).then(function(){
+    if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
     closeModal();
-    toast('أُرسل إعلانك «'+title+'» للمراجعة — غير مدفوع (بانتظار تنسيق الدفع مع الإدارة بعد الاعتماد)، ولن يظهر قبل اعتماد المالك.');
+    toast('أُرسل إعلانك «'+title+'» للمراجعة مع إيصال الدفع «'+receipt+'» — لن يظهر قبل اعتماد المالك.');
     w8RefreshAndRender('ads');
-  }).catch(function(e){ w4Err(e); });
+  }).catch(function(e){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); w4Err(e); });
 };
 adminAds = function(){
   /* إدارة الحملات من قائمة نطاق المستخدم (GET /ads) لا من القائمة العامة */
@@ -23588,12 +23915,20 @@ function w6AdToListing(a){
   var b = null;
   try{ b = bizOf(a.biz); }catch(e){}
   var owner = b ? b.name : (a.ownerName || '');
+  /* R35 F-Ads (D2-D5, D15): a LISTING shows its own item price /
+     description / seller contact / size / features, all from the
+     server. A sponsored CAMPAIGN has no item price — its package
+     price is NEVER shown as a sale price (hidePrice + ممول badge). */
+  var isListing = (a.kind === 'listing');
+  var itemPrice = isListing ? Number(a.itemPrice || 0) : 0;
   return {
     id: 'srvad-' + a.id, serverAdId: a.id, fromServerAd: true,
     kind: a.cat || 'classified', type: (a.type || (a.isFree ? 'إعلان مجاني' : 'إعلان ممول')),
-    title: (a.title || ''), price: Number(a.price || 0), hidePrice: !(Number(a.price || 0) > 0),
-    size: null, areaName: (a.zone ? w6ZoneLabel(a.zone) : 'الكل'), desc: (a.text || a.description || ''), features: '',
-    contact: b ? (b.phone || '') : '', owner: adPublicOwnerName(owner || 'اسم المعلن غير مسجل'),
+    title: (a.title || ''), price: itemPrice, hidePrice: !isListing || !(itemPrice > 0),
+    isSponsored: !isListing,
+    size: (a.sizeSqm != null ? a.sizeSqm : null), areaName: (a.zone ? w6ZoneLabel(a.zone) : 'الكل'), desc: (a.description || a.text || ''), features: (a.features || ''),
+    contact: (a.contactPhone || (b ? (b.phone || '') : '')), owner: adPublicOwnerName(owner || 'اسم المعلن غير مسجل'),
+    img: (a.img || ''),
     status: 'approved', mine: false, userId: '',
     color: (a.cat === 'estate') ? '#5d6d1e' : '#8a3c20', rejectReason: '', time: a.startDate || ''
   };
@@ -23850,6 +24185,10 @@ function w6DeleteLocalListing(id){
   if(typeof w4IsOwner === 'function' && !w4IsOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
   var l = null;
   (S.listings || []).forEach(function(x){ if(x.id === id) l = x; });
+  /* R35 F-Ads (D-75): a server ad is deleted on the server
+     (DELETE /ads/:id via w6AskDeleteAd) — the old local-only delete
+     left the ad visible to every other device. */
+  if(l && l.serverAdId && typeof w6AskDeleteAd === 'function'){ w6AskDeleteAd(l.serverAdId); return; }
   w6ConfirmDo('حذف الإعلان نهائيًا', 'سيُحذف الإعلان «<b>' + esc(l ? l.title : id) + '</b>» نهائيًا. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'listing', id: id, name: l ? (l.title || '') : '', run: function(){
     S.listings = (S.listings || []).filter(function(x){ return x.id !== id; });
     try{ saveState(); }catch(e){}
@@ -23914,8 +24253,12 @@ if(__w6orig_adminAdsReview){
       items.push({
         id: 'srvad-' + a.id, serverAdId: a.id, fromServerAd: true,
         kind: pub.cat || 'classified', type: (pub.type || a.adType || a.type || 'إعلان'),
-        title: pub.title || '', price: Number(pub.price || 0), hidePrice: !(Number(pub.price || 0) > 0),
-        areaName: (pub.zone ? w6ZoneLabel(pub.zone) : 'الكل'), desc: (pub.text || ''), features: '', contact: '',
+        /* R35 F-Ads (D2-D5): the approving owner sees the real item
+           price / description / seller contact / size / features. */
+        title: pub.title || '', price: Number(pub.itemPrice || 0), hidePrice: (pub.kind !== 'listing') || !(Number(pub.itemPrice || 0) > 0),
+        isSponsored: pub.kind !== 'listing',
+        areaName: (pub.zone ? w6ZoneLabel(pub.zone) : 'الكل'), desc: (pub.description || pub.text || ''), features: (pub.features || ''), contact: (pub.contactPhone || ''),
+        size: (pub.sizeSqm != null ? pub.sizeSqm : null), img: (pub.img || ''),
         owner: adPublicOwnerName(b ? b.name : (a.ownerName || 'اسم المعلن غير مسجل')), status: stMap[a.status] || 'pending',
         mine: false, color: '#8a3c20', rejectReason: (a.status === 'rejected' && a.reviewNote) ? a.reviewNote : '', time: pub.startDate || ''
       });

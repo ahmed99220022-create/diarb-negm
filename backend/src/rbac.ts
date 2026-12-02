@@ -42,6 +42,11 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'badges.view',
     'tickets.create', 'tickets.view',
     'ads.view', 'myorders.view',
+    // R35 F-Ads (D6): ordinary residents may post classifieds
+    // (kind 'listing') — the owner-approval gate still applies, and
+    // a sponsored campaign still requires owning the vendor (checked
+    // in createAd); the permission alone buys no campaign.
+    'ads.create',
     // Fix round 14 (B4): hall pricing quote + viewing requests —
     // any signed-in user may ask a hall's price and request a viewing.
     'hall-pricing.view', 'viewing.create', 'viewing.view',

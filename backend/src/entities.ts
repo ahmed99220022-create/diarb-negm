@@ -53,7 +53,7 @@ export type TicketStatus = 'new' | 'under_review' | 'in_progress' | 'waiting_cus
 export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
 export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelled';
 export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
-export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped';
+export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped' | 'banned';
 export type AdPackage = 'weekly' | 'monthly';
 /** Fix round 14 (B4 — notes 36 + 12): the ONE ads section (merged
  *  «الإعلانات المبوبة», fix round 15 R-18 — it replaced the two legacy
@@ -143,6 +143,12 @@ export class User {
   /** True while a temporary password (employee temp password or an admin
    *  reset) is in force — the user MUST change it on next login. */
   @Column({ default: false }) mustChangePassword!: boolean;
+  /** R35 F-Ads — owner toggle for one user's right to post classified/
+   *  estate/car ads (PATCH /admin/users/:id/can-ads). Mirrors
+   *  F-Reviews' User.canReview pattern exactly. Default true; the
+   *  owner account can never be switched off. POST /ads enforces it
+   *  server-side on every create. */
+  @Column({ default: true }) canAds!: boolean;
   /** Custom staff role (e.g. vendor receptionist with limited permissions).
    *  When set, the user's effective permissions come from this role instead
    *  of the base role — Ahmed manages these roles from the admin panel. */
@@ -878,10 +884,60 @@ export class CompanyTask {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** R35 F-Ads (D1/D12) — local news item, published by the owner only.
+ *  Before R35 there was NO news entity/endpoint: the frontend kept
+ *  published news in memory only and re-seeded 4 demo items on every
+ *  boot, so owner-published news vanished on reload and never reached
+ *  another user. Rows here are real published news (source mandatory,
+ *  enforced in the service); the demo seed is gone from the frontend. */
+/** R35 F-Ads (D-75) — user report (بلاغ) about an ad or about a
+ *  vendor's content. Before R35 there was NO backend reports endpoint
+ *  at all: the frontend kept reports in S.reports (local only), so a
+ *  report filed on one device never reached the owner on any other
+ *  device, and owner actions (ban / disable / dismiss) never touched
+ *  the server. Rows here are real reports; the owner acts on them
+ *  from the admin panel (POST /reports/:id/action) and the action
+ *  hits the server object (ad banned / vendor suspended). */
+@Entity('user_reports')
+@Index(['status'])
+@Index(['createdAt'])
+export class Report {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Display number, e.g. RP-101 (display only, not a key). */
+  @Column({ type: 'varchar' }) no!: string;
+  @Column({ type: 'varchar' }) kind!: 'ad' | 'content';
+  /** Ad id (kind 'ad') or vendor id (kind 'content'). */
+  @Column({ type: 'varchar' }) targetId!: string;
+  @Column({ type: 'varchar', nullable: true }) targetLabel?: string | null;
+  @Column({ type: 'text' }) reason!: string;
+  @Column({ type: 'varchar' }) reporterId!: string;
+  @Column({ type: 'varchar' }) reporterName!: string;
+  @Column({ type: 'varchar', default: 'new' }) status!: 'new' | 'actioned' | 'dismissed';
+  @Column({ type: 'varchar', nullable: true }) actionTaken?: 'ban' | 'disable' | 'dismiss' | null;
+  @Column({ type: 'varchar', nullable: true }) actionBy?: string | null;
+  @Column({ type: 'text', nullable: true }) actionNote?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+@Entity('news_items')
+@Index(['createdAt'])
+export class NewsItem {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() title!: string;
+  @Column({ type: 'text' }) body!: string;
+  @Column() source!: string;
+  @Column({ type: 'varchar', nullable: true }) cat?: string | null;
+  @Column({ nullable: true }) publishedBy?: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** Ad / sponsorship campaign (friend prompt §14). Revenue is tracked
  *  separately from subscriptions; commissions stay disabled. */
 @Entity('ad_campaigns')
 @Index(['vendorId'])
+@Index(['idempotencyKey'], { unique: true })
 export class AdCampaign {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -901,6 +957,42 @@ export class AdCampaign {
    *  Null = the ad targets everywhere (same as 'الكل'). */
   @Column({ type: 'varchar', nullable: true }) area?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
+  /** R35 F-Ads (D2-D5, D15) — the LISTING's own fields, distinct from
+   *  the campaign package `price` above. A classified/estate/car
+   *  listing is a free ad (package price 0) whose ITEM price lives in
+   *  `itemPrice`; before R35 the frontend sent price: 0 and no
+   *  description/contact/size at all, so buyers and the approving
+   *  owner saw no price, no description, the vendor's phone instead
+   *  of the seller's, and size null. Since R35 (D-05) a listing pays
+   *  the package price while creating like every other ad — there
+   *  are no free ads. `kind` separates a market listing from a
+   *  sponsored campaign, so a paid campaign's package price can never
+   *  render as an item's sale price (D15). */
+  @Column({ type: 'varchar', default: 'campaign' }) kind!: 'campaign' | 'listing';
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true }) itemPrice?: number | null;
+  @Column({ type: 'text', nullable: true }) description?: string | null;
+  @Column({ type: 'varchar', nullable: true }) contactPhone?: string | null;
+  @Column({ type: 'int', nullable: true }) sizeSqm?: number | null;
+  @Column({ type: 'text', nullable: true }) features?: string | null;
+  /** Who submitted the ad (user id). Needed for resident listings:
+   *  a listing is filed under the shared merged-ads activity (owned
+   *  by the admin), so vendor ownership alone cannot show a resident
+   *  his own listing in GET /ads. */
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  /** R35 F-Ads (D8) — payment evidence for a paid campaign. A
+   *  paidAmount > 0 is accepted ONLY with a receipt number + method
+   *  (the direct-transfer receipt, same standard as orders); the
+   *  ledger row is written only for such receipt-backed payments, so
+   *  an unverified self-asserted paid claim can never inflate
+   *  revenue. Owner approval remains the only gate to visibility. */
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  @Column({ type: 'varchar', nullable: true }) paymentMethod?: string | null;
+  @Column({ type: 'varchar', default: 'unpaid' }) paymentStatus!: 'unpaid' | 'receipt_submitted' | 'verified';
+  /** R35 F-Ads (R35-SCOPE) — idempotency key for POST /ads. A retry
+   *  or double-click re-sending the same key returns the original
+   *  campaign instead of creating a duplicate campaign + duplicate
+   *  ledger row. Unique (nulls exempt in Postgres). */
+  @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: AdStatus;
   /** Payment recorded at creation (Ahmed 2026-11-26: the customer pays
    *  while creating the ad; the ad appears ONLY after owner approval).
@@ -1393,7 +1485,7 @@ export const ALL_ENTITIES = [
   AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
-  VendorTeamMember, CompanyTask, AdCampaign, AdPayment,
+  VendorTeamMember, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,
   Department, Employee, EmployeeActivity, PaymentConfirmation,
   Job, JobApplication, SeekerProfile,
   PaymentReceipt,

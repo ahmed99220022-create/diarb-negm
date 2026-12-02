@@ -6,14 +6,14 @@
 // and/or service-level scope checks); sensitive ops write audit_log rows.
 // Points & rewards stay HIDDEN — no loyalty endpoints exist anywhere.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body,
+  Module, Injectable, Controller, Get, Post, Patch, Put, Delete, Param, Body,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, Query,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsIn, IsDateString } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, Min } from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import {
   Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
@@ -21,7 +21,7 @@ import {
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Product,
-  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES,
+  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, NewsItem,
 } from '../entities';
 import type { BadgeStatus, TicketStatus, TicketPriority } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
@@ -128,7 +128,10 @@ export class CreateTaskDto {
   @IsOptional() @IsDateString() dueDate?: string;
 }
 export class CreateAdDto {
-  @IsString() vendorId!: string;
+  /** Optional for a resident listing (kind 'listing'): the server
+   *  files it under the shared merged-ads activity. Required for a
+   *  sponsored campaign. */
+  @IsOptional() @IsString() vendorId?: string;
   @IsString() @IsIn(['weekly', 'monthly']) package!: 'weekly' | 'monthly';
   @IsString() titleAr!: string;
   @IsOptional() @IsString() imageUrl?: string;
@@ -140,6 +143,10 @@ export class CreateAdDto {
   /** Fix round 14 (B4 — note 12): target area — one of GET /ads/areas
    *  ('الكل' or a village/city name). */
   @IsOptional() @IsString() area?: string;
+  /** R35 F-Ads (D9): the package price the client sends is NOT
+   *  trusted — the server re-prices from its own package store and
+   *  rejects a mismatch (400). Kept in the DTO so older callers'
+   *  payloads still validate; the value is checked, never used. */
   @IsNumber() price!: number;
   /** Amount the customer paid while creating the ad (the app's ad packages
    *  are 150 EGP weekly / 500 EGP monthly). Recorded with the payment time;
@@ -147,6 +154,41 @@ export class CreateAdDto {
   @IsOptional() @IsNumber() paidAmount?: number;
   @IsOptional() @IsDateString() startsAt?: string;
   @IsOptional() @IsDateString() endsAt?: string;
+  /** R35 F-Ads (D2-D5, D15): 'listing' = a market listing (free,
+   *  item price in itemPrice); 'campaign' = a sponsored campaign. */
+  @IsOptional() @IsIn(['campaign', 'listing']) kind?: 'campaign' | 'listing';
+  @IsOptional() @IsNumber() itemPrice?: number;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() contactPhone?: string;
+  @IsOptional() @IsInt() @Min(1) sizeSqm?: number;
+  @IsOptional() @IsString() features?: string;
+  /** R35 F-Ads (D8): receipt evidence for a paid campaign — a
+   *  paidAmount > 0 without receiptNumber + paymentMethod is 400. */
+  @IsOptional() @IsString() receiptNumber?: string;
+  @IsOptional() @IsString() paymentMethod?: string;
+  /** R35 F-Ads (R35-SCOPE): idempotency key — re-sending the same
+   *  key returns the original campaign instead of a duplicate. */
+  @IsOptional() @IsString() idempotencyKey?: string;
+}
+export class NewsDto {
+  @IsString() title!: string;
+  @IsString() body!: string;
+  @IsString() source!: string;
+  @IsOptional() @IsString() cat?: string;
+}
+/** R35 F-Ads (suite fix): PATCH /news/:id is a PARTIAL update — the
+ *  E2E (and any editor) may send only the changed field. The create
+ *  DTO above still requires title/body/source; the update DTO makes
+ *  every field optional and updateNews merges only what is present
+ *  (source stays mandatory at CREATE, never re-demanded on edit). */
+export class UpdateNewsDto {
+  @IsOptional() @IsString() title?: string;
+  @IsOptional() @IsString() body?: string;
+  @IsOptional() @IsString() source?: string;
+  @IsOptional() @IsString() cat?: string;
+}
+export class AdPackagesDto {
+  @IsArray() packages!: { id: string; name: string; days: number; price: number }[];
 }
 export class DepartmentDto {
   @IsString() nameAr!: string;
@@ -221,6 +263,8 @@ export class OpsService {
     // target-area list (derived from the delivery-fee zones).
     @InjectRepository(ViewingRequest) private viewingRequests: Repository<ViewingRequest>,
     @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
+    @InjectRepository(NewsItem) private news: Repository<NewsItem>,
+    @InjectRepository(AppConfig) private appConfig: Repository<AppConfig>,
     @InjectDataSource() private ds: DataSource,
   ) {}
 
@@ -766,8 +810,90 @@ export class OpsService {
   }
 
   // ---------------- ADS & SPONSORSHIP (§14) ----------------
+  /** R35 F-Ads (D9): the server's ad-package store — AppConfig key
+   *  'ad_packages'. Defaults are weekly 150 / monthly 500 EGP. The
+   *  owner edits them from the admin panel (PUT /ads/packages); the
+   *  frontend reads them from GET /ads/packages on every sync, so an
+   *  edit survives reloads and constrains every new request.
+   *  NOTE (coordination): F-Settings (r35-fix-settings) also touches
+   *  package edits server-side only insofar as this store — this is
+   *  the single store; keep changes here minimal and shared. */
+  static readonly DEFAULT_AD_PACKAGES = [
+    { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
+    { id: 'mo', name: 'شهري', days: 30, price: 500 },
+  ];
+  async adPackages() {
+    const row = await this.appConfig.findOne({ where: { key: 'ad_packages' } });
+    const v = row?.value as { packages?: unknown } | null | undefined;
+    const pkgs = Array.isArray((v as any)?.packages) ? (v as any).packages : null;
+    if (pkgs && pkgs.length === 2 && pkgs.every((x: any) => x && typeof x.id === 'string' && Number(x.days) >= 1 && Number(x.price) >= 0)) {
+      return { packages: pkgs.map((x: any) => ({ id: String(x.id), name: String(x.name ?? x.id), days: Number(x.days), price: Number(x.price) })) };
+    }
+    return { packages: OpsService.DEFAULT_AD_PACKAGES.map((x) => ({ ...x })) };
+  }
+  private async adPackage(pkg: 'weekly' | 'monthly'): Promise<{ price: number; days: number }> {
+    const { packages } = await this.adPackages();
+    const id = pkg === 'weekly' ? 'wk' : 'mo';
+    const found = packages.find((x) => x.id === id);
+    if (found) return { price: Number(found.price), days: Number(found.days) };
+    return pkg === 'weekly' ? { price: 150, days: 7 } : { price: 500, days: 30 };
+  }
+  private async adPackagePrice(pkg: 'weekly' | 'monthly'): Promise<number> {
+    return (await this.adPackage(pkg)).price;
+  }
+  /** R35 F-Ads (D-05/D3): every ad carries a duration — a date-less
+   *  ad would live forever. Defaults: starts today, ends after the
+   *  package's days. */
+  private adDates(pkgDays: number, startsAt?: string | null, endsAt?: string | null): { startsAt: string; endsAt: string } {
+    const start = startsAt ?? dayStr(new Date())!;
+    const d = new Date(`${start}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + pkgDays);
+    return { startsAt: start, endsAt: endsAt ?? dayStr(d)! };
+  }
+  async saveAdPackages(pkgs: { id: string; name: string; days: number; price: number }[]) {
+    if (!Array.isArray(pkgs) || pkgs.length !== 2) {
+      throw new BadRequestException('packages must be exactly the two packages (wk + mo)');
+    }
+    const ids = new Set(pkgs.map((x) => x.id));
+    if (!ids.has('wk') || !ids.has('mo')) throw new BadRequestException('packages must contain wk and mo');
+    for (const x of pkgs) {
+      if (!x || !Number.isInteger(Number(x.days)) || Number(x.days) < 1 || Number(x.price) < 0 || Number.isNaN(Number(x.price))) {
+        throw new BadRequestException('each package needs days >= 1 and price >= 0');
+      }
+    }
+    // R35 F-Ads: the name is display-only — default it when a caller
+    // sends only id/days/price.
+    const clean = pkgs.map((x) => ({ id: x.id, name: (typeof x.name === 'string' && x.name.trim()) ? x.name.trim() : (x.id === 'wk' ? 'أسبوعي' : 'شهري'), days: Number(x.days), price: Number(x.price) }));
+    const row = await this.appConfig.findOne({ where: { key: 'ad_packages' } });
+    if (row) { row.value = { packages: clean }; await this.appConfig.save(row); }
+    else await this.appConfig.save(this.appConfig.create({ key: 'ad_packages', value: { packages: clean } }));
+    return { packages: clean };
+  }
+
   async createAd(user: AuthedUser, dto: CreateAdDto) {
-    const _r15adv = await this.vendorOrAdmin(dto.vendorId, user);
+    // R35 F-Ads (canAds): the owner's per-user ads toggle is enforced
+    // HERE, server-side, on every create — the frontend's local
+    // `cu.canAds` mirror alone could never stop another device.
+    const caller = await this.users.findOne({ where: { id: user.id } });
+    if (caller && caller.canAds === false) {
+      throw new ForbiddenException('ads are disabled for your account by the owner');
+    }
+    // R35 F-Ads (R35-SCOPE): idempotency — a retry/double-click with
+    // the same key returns the original campaign, never a duplicate
+    // campaign or a duplicate ledger row.
+    if (dto.idempotencyKey) {
+      const prior = await this.ads.findOne({ where: { idempotencyKey: dto.idempotencyKey } });
+      if (prior) {
+        if (prior.createdById && prior.createdById !== user.id && user.role !== 'admin') throw new ForbiddenException('Idempotency key belongs to another user');
+        return prior;
+      }
+    }
+    // R35 F-Ads: a malformed vendorId (not a UUID) must be a 400,
+    // never a Postgres uuid-syntax 500 from vendorOrAdmin's findOne.
+    if (dto.vendorId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.vendorId)) {
+      throw new BadRequestException('vendorId is not a valid id');
+    }
+    const kind: 'campaign' | 'listing' = dto.kind ?? 'campaign';
     // Fix round 14 (B4 — notes 36 + 12): the «النوع» must be one of
     // AD_TYPES (GET /ads/types) and the target area one of GET
     // /ads/areas. Both are optional (older callers send neither) but
@@ -781,32 +907,112 @@ export class OpsService {
         throw new BadRequestException(`area must be one of: ${areas.join('، ')}`);
       }
     }
+    // R35 F-Ads (D-05, BINDING): ALL ads are PAID while creating —
+    // including community/classified listings. There are NO free ads.
+    // Every ad carries a duration (package days) and a price (the
+    // package price); the item's sale price is separate (itemPrice).
+    // This overrides the old activeAds comment ("approval is the ONLY
+    // gate — payment is never a filter"): the spec wins.
+    const pkg = await this.adPackage(dto.package);
+    const serverPrice = pkg.price;
+    const paid = dto.paidAmount != null ? Number(dto.paidAmount) : 0;
+    let vendorId = dto.vendorId;
+    let itemPrice: number | null = null;
+    if (kind === 'listing') {
+      // R35 F-Ads (D2/D6 + D-05): a resident listing needs NO
+      // approved business of its own — it is filed under the shared
+      // merged-ads activity. But it is NOT free: it pays the package
+      // price while creating, like every other ad (D-05). The item's
+      // own price is mandatory and lives in itemPrice, never in
+      // `price` (the package price).
+      if (dto.itemPrice == null || Number(dto.itemPrice) <= 0) {
+        throw new BadRequestException('itemPrice is required for a listing (the item sale price)');
+      }
+      itemPrice = Number(dto.itemPrice);
+      if (!vendorId) {
+        const merged = await this.vendors.findOne({ where: { nameAr: 'الإعلانات المبوبة' } });
+        if (!merged) throw new BadRequestException('merged ads activity is missing');
+        vendorId = merged.id;
+      } else {
+        const v = await this.vendors.findOne({ where: { id: vendorId } });
+        if (!v) throw new NotFoundException('Vendor not found');
+        // A listing may be filed under the shared activity by any
+        // signed-in user, or under the caller's OWN vendor; never
+        // under someone else's business.
+        if (v.nameAr !== 'الإعلانات المبوبة' && v.ownerId !== user.id && user.role !== 'admin') {
+          throw new ForbiddenException('Not your vendor');
+        }
+      }
+    } else {
+      // Sponsored campaign: the caller must own the vendor (or be
+      // the owner), and the package price is enforced server-side.
+      if (!vendorId) throw new BadRequestException('vendorId is required for a sponsored campaign');
+      await this.vendorOrAdmin(vendorId, user);
+    }
+    // D-05, enforced for BOTH kinds: the ad price IS the package
+    // price (no free ads), the customer pays it while creating, and
+    // the payment is receipt-backed — a claim without a receipt
+    // number + method is rejected, so no unverified payment may
+    // reach the ledger. Owner approval is still required before the
+    // ad appears publicly (reviewAd gates on payment too).
+    if (Number(dto.price) !== serverPrice) {
+      throw new BadRequestException(`price must be the package price (${serverPrice} EGP)`);
+    }
+    if (paid !== serverPrice) {
+      throw new BadRequestException(`paidAmount must equal the package price (${serverPrice} EGP) — every ad is paid while creating (D-05)`);
+    }
+    if (!dto.receiptNumber?.trim() || !dto.paymentMethod?.trim()) {
+      throw new BadRequestException('a paid ad needs a receipt number and a payment method');
+    }
+    {
+      const allowed = ['cash', 'wallet', 'instapay', 'bank', 'bank_transfer', 'vodafone_cash', 'etisalat_cash', 'orange_cash', 'cash_on_site'];
+      if (!allowed.includes(dto.paymentMethod!.trim())) throw new BadRequestException('paymentMethod must be one of the four real methods (cash / wallet / instapay / bank)');
+    }
+    const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null);
     const ad = await this.ads.save(this.ads.create({
-      vendorId: dto.vendorId, package: dto.package, titleAr: dto.titleAr,
+      vendorId: vendorId!, package: dto.package, titleAr: dto.titleAr,
       imageUrl: dto.imageUrl, targetSectionId: dto.targetSectionId,
-      targetZone: dto.targetZone, price: dto.price,
+      targetZone: dto.targetZone, price: serverPrice,
       adType: dto.adType ?? null, area: dto.area ?? null,
-      startsAt: dto.startsAt ?? null, endsAt: dto.endsAt ?? null, status: 'pending',
+      startsAt: dates.startsAt, endsAt: dates.endsAt, status: 'pending',
+      kind, itemPrice,
+      description: dto.description?.trim() || null,
+      contactPhone: dto.contactPhone?.trim() || null,
+      sizeSqm: dto.sizeSqm != null ? Number(dto.sizeSqm) : null,
+      features: dto.features?.trim() || null,
+      createdById: user.id,
+      receiptNumber: dto.receiptNumber?.trim() || null,
+      paymentMethod: dto.paymentMethod?.trim() || null,
+      paymentStatus: paid > 0 ? 'receipt_submitted' : 'unpaid',
+      idempotencyKey: dto.idempotencyKey?.trim() || null,
       // Paid at creation (the customer pays while creating the ad).
       paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,
-    }));
+    })).catch(async (e: any) => {
+      // Unique-key race: two concurrent posts with the same key —
+      // return the winner instead of a 500.
+      if (dto.idempotencyKey && (e?.code === '23505' || /duplicate key/i.test(String(e?.message ?? '')))) {
+        const prior = await this.ads.findOne({ where: { idempotencyKey: dto.idempotencyKey } });
+        if (prior) return prior;
+      }
+      throw e;
+    });
     // Fix round 7, N7 — the payment is REAL money received at creation,
-    // so it goes to the ads ledger (ad_payments) at once. Fix round 9:
-    // the ledger row lives only while the campaign lives — deleting the
-    // campaign (DELETE /ads/:id) reverses the payment and removes the
-    // ledger row with it (round 7's "survives deletion" policy was
-    // reversed by the round-8 live re-check).
-    if (dto.paidAmount != null && Number(dto.paidAmount) > 0) {
+    // so it goes to the ads ledger (ad_payments) at once — R35 F-Ads
+    // (D8): ONLY when receipt-backed (paidAmount > 0 + receiptNumber).
+    // An unverified claim never reaches the ledger (createAd already
+    // 400s on paid-without-receipt above).
+    if (paid > 0 && dto.receiptNumber?.trim()) {
       await this.adPayments.save(this.adPayments.create({
-        adId: ad.id, vendorId: dto.vendorId,
-        amount: Number(dto.paidAmount), paidAt: new Date(), source: 'live',
+        adId: ad.id, vendorId: vendorId!,
+        amount: paid, paidAt: new Date(), source: 'live',
       }));
     }
     // Owner must act: a new ad lands in his bell with an action.
     // Fix round 15 (B-03): the notification names the submitter and
     // the business in the body AND in `data` (same pattern as B6).
     const _r15submitter = await this.users.findOne({ where: { id: user.id } });
-    await this.notifyAdmins('ad', 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv.nameAr}»: «${dto.titleAr}» — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv.nameAr, vendorId: dto.vendorId });
+    const _r15adv = await this.vendors.findOne({ where: { id: vendorId } });
+    await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} ج.م` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId! });
     return ad;
   }
   async listAds(user: AuthedUser) {
@@ -815,24 +1021,65 @@ export class OpsService {
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     const ids = mine.map((v) => v.id);
-    return ids.length ? this.ads.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'DESC' } }) : [];
+    const where: Record<string, unknown>[] = ids.map((id) => ({ vendorId: id }));
+    // R35 F-Ads (D6): a resident's own listings are filed under the
+    // shared merged-ads activity, so vendor ownership alone would
+    // hide them from him — include ads he submitted himself.
+    where.push({ createdById: user.id });
+    return this.ads.find({ where, order: { createdAt: 'DESC' } });
   }
-  /** Public active ads — only approved campaigns inside their date
-   *  window are served. The response marks each ad `sponsored`
-   *  (paid campaign) or `isFree` (no payment) so the frontend never
-   *  labels a free ad «ممول». Owner APPROVAL is the ONLY gate —
-   *  payment is never a filter, so an approved FREE ad (price 0, no
-   *  paidAmount) is served exactly like a paid one. The date
-   *  comparison is type-safe: Postgres `date` columns can arrive as
-   *  JS Date objects, and `Date <= 'YYYY-MM-DD'` coerces to NaN
-   *  (always false) — which used to hide every approved ad that had
-   *  dates set. Dates are normalised to 'YYYY-MM-DD' strings before
+
+  // ---------------- NEWS (§18) — R35 F-Ads (D1) ----------------
+  /** Public list of published news (newest first). The section itself
+   *  stays hidden unless the owner toggled news_visible — that gate
+   *  lives in GET /public-settings and the frontend. */
+  async listNews() {
+    return this.news.find({ order: { createdAt: 'DESC' } });
+  }
+  async createNews(user: AuthedUser, dto: NewsDto) {
+    if (!dto.title?.trim() || !dto.body?.trim()) throw new BadRequestException('title and body are required');
+    if (!dto.source?.trim()) throw new BadRequestException('source is mandatory — no news without a trusted source');
+    return this.news.save(this.news.create({
+      title: dto.title.trim(), body: dto.body.trim(), source: dto.source.trim(),
+      cat: dto.cat?.trim() || undefined, publishedBy: user.id,
+    }));
+  }
+  async updateNews(id: string, dto: UpdateNewsDto) {
+    const n = await this.news.findOne({ where: { id } });
+    if (!n) throw new NotFoundException('News not found');
+    if (dto.title?.trim()) n.title = dto.title.trim();
+    if (dto.body?.trim()) n.body = dto.body.trim();
+    if (dto.source?.trim()) n.source = dto.source.trim();
+    if (dto.cat !== undefined) n.cat = dto.cat?.trim() || undefined;
+    return this.news.save(n);
+  }
+  async deleteNews(id: string) {
+    const n = await this.news.findOne({ where: { id } });
+    if (!n) throw new NotFoundException('News not found');
+    await this.news.remove(n);
+    return { deleted: true, id };
+  }
+  /** Public active ads — only approved, PAID campaigns inside
+   *  their date window are served. R35 F-Ads (D-05, BINDING): the old
+   *  comment ("owner APPROVAL is the ONLY gate — payment is never a
+   *  filter, so an approved FREE ad is served exactly like a paid
+   *  one") is OVERRIDDEN by the spec — every ad is paid while
+   *  creating, and an unpaid ad never serves, approved or not. The
+   *  response marks each ad `sponsored` (paid campaign) or `isFree`
+   *  so the frontend never labels a free ad «ممول» (legacy rows
+   *  only — no free ads are created any more). The date comparison
+   *  is type-safe: Postgres `date` columns can arrive as JS Date
+   *  objects, and `Date <= 'YYYY-MM-DD'` coerces to NaN (always
+   *  false) — which used to hide every approved ad that had dates
+   *  set. Dates are normalised to 'YYYY-MM-DD' strings before
    *  comparing. */
   async activeAds(sectionId?: string, zone?: string, type?: string, area?: string) {
     const today = dayStr(new Date())!;
     const toDay = (v: unknown): string | null => dayStr(v as Date | string | null);
     const all = await this.ads.find({ where: { status: 'approved' } });
-    return all.filter((a) => {
+    // D-05: unpaid ads never serve (legacy pre-R35 free rows included).
+    const paidOnly = all.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0 && a.paymentStatus !== 'unpaid');
+    return paidOnly.filter((a) => {
       const start = toDay(a.startsAt);
       const end = toDay(a.endsAt);
       return (
@@ -920,11 +1167,39 @@ export class OpsService {
       ads,
     };
   }
-  async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped', note?: string) {
+  async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped' | 'banned', note?: string, banOwner = false) {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
+    // R35 F-Ads (D-05/D2): payment is enforced BEFORE approval —
+    // an unpaid ad (or one with no receipt) can never be approved
+    // into public visibility, even a legacy pre-R35 row.
+    if (status === 'approved') {
+      if (a.paidAmount == null || Number(a.paidAmount) <= 0 || !a.receiptNumber || a.paymentStatus === 'unpaid') {
+        throw new BadRequestException('this ad cannot be approved: it was not paid while creating (receipt required, D-05)');
+      }
+      // D3 backstop: an approved ad without dates would live forever.
+      if (!a.startsAt || !a.endsAt) {
+        const pkg = await this.adPackage(a.package);
+        const d = this.adDates(pkg.days, a.startsAt ?? null, a.endsAt ?? null);
+        a.startsAt = d.startsAt; a.endsAt = d.endsAt;
+      }
+    }
     a.status = status; a.reviewedBy = user.id; a.reviewNote = note ?? undefined;
     await this.ads.save(a);
+    // R35 F-Ads (D-75): banning the ADVERTISER bans all of his ads —
+    // same createdById first (resident listings), else same vendorId.
+    let bannedSiblingIds: string[] = [];
+    if (status === 'banned' && banOwner) {
+      const sibs = await this.ads.find({ where: {} });
+      for (const sib of sibs) {
+        if (sib.id === id || sib.status === 'banned' || sib.status === 'rejected') continue;
+        const sameOwner = (a.createdById && sib.createdById === a.createdById) || (!a.createdById && sib.vendorId === a.vendorId);
+        if (!sameOwner) continue;
+        sib.status = 'banned'; sib.reviewedBy = user.id; sib.reviewNote = note ?? 'banned with the advertiser';
+        await this.ads.save(sib);
+        bannedSiblingIds.push(sib.id);
+      }
+    }
     await this.log(user.id, `ad.${status}`, 'ad_campaign', id, { vendorId: a.vendorId, price: Number(a.price) });
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
     if (v) {
@@ -937,7 +1212,7 @@ export class OpsService {
         // Fix round 15 (B-03): it also carries the merchant name.
         { adId: id, merchantName: v.nameAr, vendorId: a.vendorId });
     }
-    return a;
+    return { ...a, bannedSiblingIds };
   }
   async getAd(id: string) {
     const a = await this.ads.findOne({ where: { id } });
@@ -1692,19 +1967,42 @@ export class AdsController {
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Get('report') report() { return this.svc.adReport(); }
+  /** R35 F-Ads (D9): the server package store — public read, owner
+   *  write. The frontend syncs prices from here on every boot. */
+  @Get('packages') packages() { return this.svc.adPackages(); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
+  @Put('packages') savePackages(@Body(new ValidationPipe({ whitelist: true })) dto: AdPackagesDto) {
+    return this.svc.saveAdPackages(dto.packages);
+  }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
   @Get(':id') get(@Param('id') id: string) { return this.svc.getAd(id); }
   @Post(':id/impression') impression(@Param('id') id: string) { return this.svc.bumpAd(id, 'impressions'); }
   @Post(':id/click') click(@Param('id') id: string) { return this.svc.bumpAd(id, 'clicks'); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Post(':id/review') review(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected' | 'stopped'; note?: string }) {
-    return this.svc.reviewAd(id, u, b.status, b.note);
+  @Post(':id/review') review(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected' | 'stopped' | 'banned'; note?: string; banOwner?: boolean }) {
+    return this.svc.reviewAd(id, u, b.status, b.note, !!b.banOwner);
   }
   /** Owner-only hard delete of an ad campaign. */
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteAd(id, u);
   }
+}
+
+@Controller('news')
+export class NewsController {
+  constructor(private svc: OpsService) {}
+  @Get() list() { return this.svc.listNews(); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
+  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: NewsDto) {
+    return this.svc.createNews(u, dto);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
+  @Patch(':id') update(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateNewsDto) {
+    return this.svc.updateNews(id, dto);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
+  @Delete(':id') remove(@Param('id') id: string) { return this.svc.deleteNews(id); }
 }
 
 @Controller('my-orders')
@@ -1757,12 +2055,12 @@ export class OpsAdminController {
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
     VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
     EmployeeActivity, Subscription, Notification, AdPayment, Product,
-    AppConfig, ViewingRequest, DeliveryFee,
+    AppConfig, ViewingRequest, DeliveryFee, NewsItem,
   ])],
   providers: [OpsService],
   controllers: [
     BadgesController, TicketsController, VendorTeamController,
-    TasksController, OpsCenterController, AdsController,
+    TasksController, OpsCenterController, AdsController, NewsController,
     MyOrdersController, OpsAdminController, PublicSettingsController,
   ],
   exports: [OpsService],
