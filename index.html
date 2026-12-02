@@ -11952,9 +11952,123 @@ function clearImg(key){
 /* ================= صفحة «الانضمام للمنصة» في حسابي ================= */
 /* مسودة نموذج الانضمام: تُحفظ عند كل إدخال وتُعاد عند أي إعادة رسم (مزامنة خلفية)
    حتى لا يمسح النموذج نفسه ولا يرفض طلبًا مملوءًا */
-var JRS = {biz:'', phone:'', detail:'', cat:''};
+var JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:''};
+/* R29 (S1): مسودة نموذج الانضمام — JRS كانت في الذاكرة فقط فتضيع عند إعادة
+   التحميل، بينما مسودة ورقة الإعداد (OB_DRAFT_KEY) تنجو لأنها في localStorage.
+   نفس الآلية هنا: مفتاح لكل حساب على حدة لا يبدأ بـ 'diarbNegm' فينجو من
+   تنظيف الإقلاع W5؛ تُحفظ عند كل إدخال وعند مغادرة الصفحة، وتُستعاد عند فتح
+   النموذج من جديد؛ وتُمسح من التخزين عند نجاح الإرسال فقط (JRS في الذاكرة
+   تبقى كما هي أثناء الجلسة). الأقسام المختارة تُحفظ كقائمة كاملة لا أولها
+   فقط؛ ونبذة التوصيل (jrd-detail) لها حقل deliver لأنها بلا معالج إدخال
+   أصلًا. لا تُحفظ هنا أي أسرار — الحقول هي نفسها التي يرسلها الطلب. */
+var JR_DRAFT_KEY = 'diarb-join-draft-';
+function jrDraftKey(){
+  try{
+    var cid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
+    return cid ? (JR_DRAFT_KEY + cid) : '';
+  }catch(e){ return ''; }
+}
+function jrSaveDraft(){
+  var key = jrDraftKey(); if(!key) return;
+  try{
+    var snap = {biz: JRS.biz || '', phone: JRS.phone || '', detail: JRS.detail || '', cat: JRS.cat || '', cats: (JRS.cats || []).slice(), deliver: JRS.deliver || ''};
+    localStorage.setItem(key, JSON.stringify(snap));
+  }catch(e){}
+}
+function jrLoadDraft(){
+  var key = jrDraftKey(); if(!key) return null;
+  try{
+    var raw = localStorage.getItem(key); if(!raw) return null;
+    var dd = JSON.parse(raw);
+    if(!dd || typeof dd !== 'object') return null;
+    return dd;
+  }catch(e){ return null; }
+}
+function jrClearDraft(){
+  var key = jrDraftKey(); if(!key) return;
+  try{ localStorage.removeItem(key); }catch(e){}
+}
+function jrApplyDraft(){
+  var draft = jrLoadDraft(); if(!draft) return;
+  try{
+    if(!JRS.biz && draft.biz) JRS.biz = draft.biz;
+    if(!JRS.phone && draft.phone) JRS.phone = draft.phone;
+    if(!JRS.detail && draft.detail) JRS.detail = draft.detail;
+    if(!JRS.cat && draft.cat) JRS.cat = draft.cat;
+    if((!JRS.cats || !JRS.cats.length) && Array.isArray(draft.cats) && draft.cats.length) JRS.cats = draft.cats.slice();
+    if(!JRS.deliver && draft.deliver) JRS.deliver = draft.deliver;
+  }catch(e){}
+}
+function jrSnapshotDraft(){
+  try{
+    var bizEl = document.getElementById('jrs-biz'); if(bizEl) JRS.biz = bizEl.value;
+    var phEl = document.getElementById('jrs-phone'); if(phEl) JRS.phone = phEl.value;
+    var ta = document.getElementById('jrs-detail'); if(ta) JRS.detail = ta.value;
+    var catEl = document.getElementById('jrs-cat'); if(catEl){ var sc = w15SelectedCats(catEl); JRS.cats = sc.slice(); JRS.cat = sc.length ? sc[0] : ''; }
+    var td = document.getElementById('jrd-detail'); if(td) JRS.deliver = td.value;
+    jrSaveDraft();
+  }catch(e){}
+}
+/* R29 (S1): مسودة نافذة «أنا صاحب نشاط» (openAdvertise) — نفس آلية JRS
+   وبنفس نمط المفتاح، لأنها حوار طلب انضمام أيضًا وتسبق الورقة. */
+var ADV = {biz:'', phone:'', msg:'', cats:[]};
+var ADV_DRAFT_KEY = 'diarb-adv-draft-';
+function advDraftKey(){
+  try{
+    var cid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
+    return cid ? (ADV_DRAFT_KEY + cid) : '';
+  }catch(e){ return ''; }
+}
+function advSaveDraft(){
+  var key = advDraftKey(); if(!key) return;
+  try{
+    var snap = {biz: ADV.biz || '', phone: ADV.phone || '', msg: ADV.msg || '', cats: (ADV.cats || []).slice()};
+    localStorage.setItem(key, JSON.stringify(snap));
+  }catch(e){}
+}
+function advLoadDraft(){
+  var key = advDraftKey(); if(!key) return null;
+  try{
+    var raw = localStorage.getItem(key); if(!raw) return null;
+    var dd = JSON.parse(raw);
+    if(!dd || typeof dd !== 'object') return null;
+    return dd;
+  }catch(e){ return null; }
+}
+function advClearDraft(){
+  var key = advDraftKey(); if(!key) return;
+  try{ localStorage.removeItem(key); }catch(e){}
+}
+function advApplyDraft(){
+  var draft = advLoadDraft(); if(!draft) return;
+  try{
+    if(!ADV.biz && draft.biz) ADV.biz = draft.biz;
+    if(!ADV.phone && draft.phone) ADV.phone = draft.phone;
+    if(!ADV.msg && draft.msg) ADV.msg = draft.msg;
+    if((!ADV.cats || !ADV.cats.length) && Array.isArray(draft.cats) && draft.cats.length) ADV.cats = draft.cats.slice();
+  }catch(e){}
+}
+function advSnapshotDraft(){
+  try{
+    var bizEl = document.getElementById('adv-biz'); if(bizEl) ADV.biz = bizEl.value;
+    var phEl = document.getElementById('adv-phone'); if(phEl) ADV.phone = phEl.value;
+    var ta = document.getElementById('adv-msg'); if(ta) ADV.msg = ta.value;
+    var catEl = document.getElementById('adv-cat'); if(catEl) ADV.cats = w15SelectedCats(catEl).slice();
+    advSaveDraft();
+  }catch(e){}
+}
+try{
+  if(!window.__jrDraftUnloadHooked){
+    window.__jrDraftUnloadHooked = true;
+    window.addEventListener('beforeunload', function(){ try{ jrSnapshotDraft(); }catch(e){} try{ advSnapshotDraft(); }catch(e){} });
+  }
+}catch(e){}
 function renderJoinTab(){
   var cu = currentCustomer() || {name:'', phone:'', email:''};
+  /* R29 (S1): استعادة مسودة الانضمام المحفوظة قبل بناء النموذج. */
+  try{ jrApplyDraft(); }catch(e){}
+  var jrSelCats = (JRS.cats && JRS.cats.length) ? JRS.cats.slice() : (JRS.cat ? [JRS.cat] : []);
+  var jrAllCount = (S.cats||[]).filter(function(c){ return c.id!=='news'; }).length;
   /* P6c: re-fetch server state on every visit (throttled inside) — an approval
      granted in another session must show without a reload. */
   try{ if(typeof w16RefreshJoinState === 'function') w16RefreshJoinState(); }catch(e){}
@@ -12016,10 +12130,10 @@ function renderJoinTab(){
     h += (w15OwnBiz.length
       ? '<p class="small" style="margin:0 0 10px"><b>طلب نشاط إضافي:</b> لديك نشاط يعمل بالفعل — هذا طلب لنشاط إضافي باسمك نفسه، ويُعتمد من مالك المنصة مثله مثل الأول. اختر أقسام النشاط الجديد (واحدًا أو أكثر — أو «الكل») وسيصل المالك طلب مستقل لكل قسم.</p>'
       : '<p class="small muted" style="margin:0 0 10px">أرسل رسالتك لمالك المنصة: اكتب اسم نشاطك، واختر قسمه من الاختيارات، وحط رقم موبايلك للتواصل معك. وبعد التعاقد معك يفتح لك بنفسه صلاحية النشر على القسم الذي يحدده لك، فتكمل إعداد نشاطك (بيانات النشاط والمنتجات وطرق الدفع) وتنشر منتجاتك في قسمك. لا يوجد أي تحويل تلقائي ولا زر يفعّل البيع ذاتيًا.</p>')
-      + '<div class="form-grid"><div class="field"><label for="jrs-biz">اسم نشاطك التجاري *</label><input id="jrs-biz" placeholder="مثال: مطعم الأصالة" value="'+esc(JRS.biz||'')+'" oninput="JRS.biz=this.value" /></div>'
-      + '<div class="field"><label for="jrs-cat">أقسام نشاطك *</label><select id="jrs-cat" multiple size="6" onchange="w15AllToggle(this)"><option value="all">الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(JRS.cat===c.id?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div></div>'
-      + '<div class="field" style="margin-top:10px"><label for="jrs-phone">رقم الموبايل للتواصل *</label><input id="jrs-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(JRS.phone || cu.phone || '')+'" oninput="JRS.phone=this.value" /></div>'
-      + '<div class="field" style="margin-top:10px"><label for="jrs-detail">رسالتك لمالك المنصة (اختياري)</label><textarea id="jrs-detail" rows="2" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة" oninput="JRS.detail=this.value">'+esc(JRS.detail||'')+'</textarea></div>'
+      + '<div class="form-grid"><div class="field"><label for="jrs-biz">اسم نشاطك التجاري *</label><input id="jrs-biz" placeholder="مثال: مطعم الأصالة" value="'+esc(JRS.biz||'')+'" oninput="JRS.biz=this.value; jrSaveDraft()" /></div>'
+      + '<div class="field"><label for="jrs-cat">أقسام نشاطك *</label><select id="jrs-cat" multiple size="6" onchange="w15AllToggle(this)"><option value="all"'+((jrSelCats.length && jrSelCats.length>=jrAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(jrSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div></div>'
+      + '<div class="field" style="margin-top:10px"><label for="jrs-phone">رقم الموبايل للتواصل *</label><input id="jrs-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(JRS.phone || cu.phone || '')+'" oninput="JRS.phone=this.value; jrSaveDraft()" /></div>'
+      + '<div class="field" style="margin-top:10px"><label for="jrs-detail">رسالتك لمالك المنصة (اختياري)</label><textarea id="jrs-detail" rows="2" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة" oninput="JRS.detail=this.value; jrSaveDraft()">'+esc(JRS.detail||'')+'</textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'sell\')">إرسال طلب الإعلان لمالك المنصة</button></div>';
   }
   h += '</section>';
@@ -12035,7 +12149,7 @@ function renderJoinTab(){
     h += '<p class="small" style="margin:0">طلبك مُرسل وحالته: '+joinStatusPill('pending')+'<br /><span class="muted">المراجعة والقرار يدويًا من مالك المنصة فقط — لن يتغير حسابك تلقائيًا، وستظهر هنا نتيجة القرار.</span></p>';
   } else {
     h += '<p class="small muted" style="margin:0 0 10px">أرسل طلبك لمالك المنصة، وبعد موافقته اليدوية تُكمل بيانات التوصيل الخاصة بك فتظهر لك المهام. لا يوجد أي تحويل تلقائي ولا تفعيل ذاتي. <b>تنبيه مهم:</b> يجب أن يبقى الموقع (GPS) شغّالًا معك طوال فترة عملك، عشان لما ييجي طلب أونلاين يبان عند صاحب النشاط مين أقرب واحد ليه — وستؤكد هذا التنبيه بنفسك عند إكمال بيانات التوصيل.</p>'
-      + '<div class="field"><label for="jrd-detail">نبذة (اختياري)</label><textarea id="jrd-detail" rows="2" placeholder="مثال: معايا موتوسيكل وساكن في وسط البلد"></textarea></div>'
+      + '<div class="field"><label for="jrd-detail">نبذة (اختياري)</label><textarea id="jrd-detail" rows="2" placeholder="مثال: معايا موتوسيكل وساكن في وسط البلد" oninput="JRS.deliver=this.value; jrSaveDraft()">'+esc(JRS.deliver||'')+'</textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'deliver\')">إرسال طلب الانضمام</button></div>';
   }
   h += '</section>';
@@ -12084,6 +12198,8 @@ function submitJoinRequest(type){
        (POST /couriers/join-request) حتى لو وصل هذا المسار الأصلي
        بدل غلاف W11. إقرار الموقع إلزامي في الجسم (الخادم يرفض بدونه). */
     apiPost('/couriers/join-request', {gpsAcknowledged:true, detail:detail||undefined}).then(function(){
+      /* R29 (S1): نجح إرسال طلب التوصيل — تُمسح نبذته من المسودة فقط. */
+      JRS.deliver = ''; try{ jrSaveDraft(); }catch(e){}
       joinStore().unshift({id:'jr'+Date.now(), userId:cu.id, name:cu.name, phone:cu.phone||'', type:type, detail:detail, status:'pending', time:nowStr(), serverJoinSent:true});
       addLog('أرسل «'+cu.name+'» طلب انضمام (توصيل طلبات) إلى المنصة — بانتظار قرار مالك المنصة اليدوي.');
       saveState(); w3RefreshAll().then(function(){ render(); });
@@ -12093,6 +12209,8 @@ function submitJoinRequest(type){
   }
   joinStore().unshift(req);
   addLog('أرسل «'+cu.name+'» طلب انضمام ('+(type==='sell' ? 'بيع على المنصة' : 'توصيل طلبات')+')'+(req.bizName ? ' — النشاط: «'+req.bizName+'»' : '')+(req.cat && catOf(req.cat) ? ' — القسم: «'+catOf(req.cat).name+'»' : '')+(req.phone ? ' — الموبايل: '+req.phone : '')+' — بانتظار قرار مالك المنصة اليدوي.');
+  /* R29 (S1): نجح الإرسال — تُمسح مسودة الانضمام من التخزين. */
+  try{ jrClearDraft(); }catch(e){}
   saveState(); render();
   toast('تم إرسال طلبك — المراجعة والقرار لمالك المنصة يدويًا، ولن يتغير حسابك تلقائيًا.');
 }
@@ -12885,6 +13003,10 @@ function verifyRegCode(){
 function openAdvertise(){
   if(!accountActive()){ openRegister('سجّل وفعّل حسابك أولًا، ثم أرسل طلب الإعلان عن نشاطك لمالك المنصة.'); return; }
   var cu = currentCustomer();
+  /* R29 (S1): استعادة مسودة نافذة الإعلان المحفوظة قبل بنائها. */
+  try{ advApplyDraft(); }catch(e){}
+  var advSelCats = (ADV.cats && ADV.cats.length) ? ADV.cats.slice() : [];
+  var advAllCount = (S.cats||[]).filter(function(c){ return c.id!=='news'; }).length;
   /* P10: من يملك نشاطًا يعمل يستطيع طلب نشاط إضافي — لا إغلاق بالرسالة القديمة */
   var w15HasBiz = !!cu && (((S.businesses || []).some(function(b){ return b.ownerId === cu.id; })) || !!(cu.onboardedBiz && bizOf(cu.onboardedBiz)));
   if(cu && cu.sellerGrant && !w15HasBiz){ startOnboarding(); return; }
@@ -12892,10 +13014,10 @@ function openAdvertise(){
   if(pend && !w15HasBiz){ toast('طلبك مُرسل بالفعل وقيد مراجعة مالك المنصة — ستظهر النتيجة في حسابك.'); return; }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>' + (w15HasBiz ? 'إضافة نشاط ثانٍ — أريد الإعلان عن نشاط آخر' : 'أنا صاحب نشاط — أريد الإعلان عن منتجاتي') + '</h3>'
     + (w15HasBiz ? '<p class="small" style="margin-top:0">لديك نشاط يعمل بالفعل — هذا طلب لنشاط إضافي باسمك نفسه، ويُعتمد من مالك المنصة مثله مثل الأول.</p>' : '<p class="small muted" style="margin-top:0">أرسل رسالتك لمالك المنصة باسم نشاطك وقسمه. بعد التعاقد معك يفتح لك المالك بنفسه <b>صلاحية النشر على القسم الذي يحدده لك</b>، فتنشر منتجاتك في قسمك.</p>')
-    + '<div class="field"><label for="adv-biz">اسم نشاطك التجاري *</label><input id="adv-biz" placeholder="مثال: مطعم الأصالة" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="adv-cat">أقسام نشاطك * (اختر واحدًا أو أكثر — أو «الكل»)</label><select id="adv-cat" multiple size="6" onchange="w15AllToggle(this)"><option value="all">الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field" style="margin-top:10px"><label for="adv-phone">رقم الموبايل للتواصل *</label><input id="adv-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(cu ? (cu.phone||'') : '')+'" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="adv-msg">رسالتك لمالك المنصة</label><textarea id="adv-msg" rows="3" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم"></textarea></div>'
+    + '<div class="field"><label for="adv-biz">اسم نشاطك التجاري *</label><input id="adv-biz" placeholder="مثال: مطعم الأصالة" value="'+esc(ADV.biz||'')+'" oninput="ADV.biz=this.value; advSaveDraft()" /></div>'
+    + '<div class="field" style="margin-top:10px"><label for="adv-cat">أقسام نشاطك * (اختر واحدًا أو أكثر — أو «الكل»)</label><select id="adv-cat" multiple size="6" onchange="w15AllToggle(this)"><option value="all"'+((advSelCats.length && advSelCats.length>=advAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(advSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field" style="margin-top:10px"><label for="adv-phone">رقم الموبايل للتواصل *</label><input id="adv-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(ADV.phone || (cu ? (cu.phone||'') : ''))+'" oninput="ADV.phone=this.value; advSaveDraft()" /></div>'
+    + '<div class="field" style="margin-top:10px"><label for="adv-msg">رسالتك لمالك المنصة</label><textarea id="adv-msg" rows="3" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم" oninput="ADV.msg=this.value; advSaveDraft()">'+esc(ADV.msg||'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitAdvertise()">إرسال الرسالة لمالك المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function submitAdvertise(){
@@ -13294,6 +13416,27 @@ function bizCommRate(b){
   if(s && s.comm!==undefined && s.comm!==null && s.comm!=='') return Number(s.comm)||0;
   return Number(S.settings && S.settings.commissionRate) || 0;
 }
+/* R29 (S2): مبلغ الاشتراك المعتمد لبطاقة الرئيسية — المصدر الأول كائن النشاط
+   نفسه (bizSubAmountText: مبلغ الخادم المعتمد، والصفر صفر)، ثم طلب الانضمام
+   المعتمد لصاحب الحساب، ثم حقل الجلسة؛ والمبلغ غير المحمّل بعد يُعرض «…»
+   أثناء التحميل. لا تُستخدم قيمة الفئة الافتراضية (S.tiers) أبدًا كمبلغ
+   اشتراك — هي ما جعلت بطاقة نشاط معتمد بصفر تعرض «300 ج.م/شهر»: حقل
+   الجلسة cu.subAmount لا يُملأ إلا من GET /subscriptions/vendor/:id
+   المتأخر، فكان الاحتياطي للفئة هو ما يظهر. */
+function homeApprovedSubText(biz, cu){
+  if(biz){
+    var t = bizSubAmountText(biz);
+    if(t !== '…') return t;
+  }
+  var appr = null;
+  try{
+    var reqs = (typeof myJoinRequests === 'function') ? myJoinRequests() : [];
+    reqs.forEach(function(r){ if(!appr && r && r.type === 'sell' && r.status === 'approved') appr = r; });
+  }catch(e){}
+  if(appr && appr.subAmount !== undefined && appr.subAmount !== null) return egp(appr.subAmount);
+  if(cu && cu.subAmount !== undefined && cu.subAmount !== null) return egp(cu.subAmount);
+  return '…';
+}
 function commForOrder(o){
   var b = bizOf(o.biz); if(!b) return 0;
   if(BUY_CATS.indexOf(b.cat)===-1) return 0;
@@ -13541,13 +13684,13 @@ function renderHome(){
          يرى بطاقة الإعداد (وزر البدء) لا بطاقة «يعمل على المنصة» — محفظة
          فودافون المنسوخة تلقائيًا من رقم الموبايل لا تعني اكتمال الإعداد. */
       if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved' && !w18HomeOnbDone){
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+egp((cuHome.subAmount!==undefined && cuHome.subAmount!==null) ? cuHome.subAmount : (S.tiers[cuHome.sellerCat]||0))+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+homeApprovedSubText(myBizHome, cuHome)+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
       } else if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved'){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">نشاطك التجاري يعمل على المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">«'+esc(myBizHome.name)+'» — اشتراكك المعتمد من مالك المنصة: '+bizSubAmountText(myBizHome)+'/شهر، وعمولة الشراء الأونلاين: '+bizCommRate(myBizHome)+'%.</p><button class="btn btn-green" onclick="w15OpenPanel(\'vendor\')">فتح إدارة نشاطي</button></section>';
       } else if(myBizHome){
         h += '<section class="card" style="margin-top:16px;padding:18px;border:2px solid #c0392b"><b style="font-size:1.08rem">نشاطك موقوف — تواصل مع الإدارة</b><p style="margin:6px 0 0;color:var(--ink-2)">نشاطك «'+esc(myBizHome.name)+'» موقوف حاليًا ولا يظهر للعملاء ولا يستقبل طلبات. تواصل مع إدارة المنصة لمعرفة السبب وإعادة التفعيل.</p></section>';
       } else if(cuHome && cuHome.sellerGrant){
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+egp((cuHome.subAmount!==undefined && cuHome.subAmount!==null) ? cuHome.subAmount : (S.tiers[cuHome.sellerCat]||0))+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+homeApprovedSubText(null, cuHome)+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (S.settings.commissionRate||10))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
       } else if(cuHome && myPendingBiz){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">طلب الإعلان عن نشاطك قيد مراجعة مالك المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">المالك وصلته رسالتك — هو وحده من يعتمد الطلب ويحدد قيمة اشتراكك ونسبة عمولتك، وستظهر النتيجة في «حسابي — الانضمام للمنصة».</p><button class="btn btn-gold" onclick="startOnboarding()">تعديل بيانات النشاط — العنوان والهاتف</button></section>';
       } else {
@@ -15561,6 +15704,8 @@ submitJoinRequest = function(type){
   });
   chain.then(function(){
     if(!createdCats.length){ toast('تعذّر إرسال الطلب — حاول مرة أخرى.', true); return; }
+    /* R29 (S1): نجح إرسال الطلب — تُمسح مسودة الانضمام من التخزين. */
+    try{ jrClearDraft(); }catch(e){}
     cu.phone = phone;
     var catNames = createdCats.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ');
     var blockedNote = blockedCats.length ? ' (لم يُرسَل طلب لأقسام لديك فيها طلب معلّق بالفعل: ' + blockedCats.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ') + ')' : '';
@@ -15613,6 +15758,8 @@ submitAdvertise = function(){
   });
   chain.then(function(){
     if(!createdCats.length){ toast('تعذّر إرسال الرسالة — حاول مرة أخرى.', true); return; }
+    /* R29 (S1): نجح إرسال الرسالة — تُمسح مسودة نافذة الإعلان. */
+    try{ advClearDraft(); }catch(e){}
     cu.phone = phone;
     var catNames = createdCats.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ');
     addLog('أرسل «' + cu.name + '» رسالة لمالك المنصة: صاحب نشاط «' + bizName + '» — أقسام «' + catNames + '» — يريد الإعلان ونشر منتجاته في قسمه، بانتظار التعاقد وقرار المالك.');
@@ -25505,6 +25652,18 @@ w6AskDeleteVendor = function(id){
   var b = null;
   try{ b = bizOf(id); }catch(e){}
   if(!b){ toast('لم يعد هذا النشاط موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  /* R29 (S3): طابور حذف الأنشطة — مرآة طابور حذف الحسابات (W2): حذف نشاط
+     جارٍ يمنع فتح حوار حذف ثانٍ؛ يُحجز الثاني في الطابور ويُفتح حواره
+     تلقائيًا فور اكتمال الأول، بدل حذفين متزامنين يتصارعان على القوائم.
+     الثاني لم يُحذف متفائلًا بعد — فيبقى في المرآة حتى يفتح حواره. */
+  if(window.__w6deletingVendor){
+    try{
+      window.__w6deleteVendorQueue = window.__w6deleteVendorQueue || [];
+      window.__w6deleteVendorQueue.push(id);
+      toast('حذف نشاط آخر جارٍ — سيُفتح حذف «' + (b.name || id) + '» فور اكتماله.');
+    }catch(e){ toast('حذف نشاط آخر جارٍ — انتظر اكتماله قبل حذف نشاط آخر.', true); }
+    return;
+  }
   w6ConfirmDo('حذف النشاط نهائيًا', 'سيُحذف النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'vendor', id: id, name: b ? (b.name || '') : '', run: function(){
     w9Tombstone('vendor', id);
     /* حذف فوري من المرآة المحلية + عرض الآن — لا انتظار لرحلة الخادم؛
@@ -25529,7 +25688,13 @@ w6AskDeleteVendor = function(id){
     try{ saveState(); }catch(e){}
     closeModal();
     try{ render(); }catch(e){}
+    /* R29 (S3): علّم الحذف الجاري قبل رحلة الخادم — أي حذف نشاط ثانٍ
+       أثناءها يدخل الطابور بدل فتح حواره فورًا. */
+    try{ window.__w6deletingVendor = id; }catch(e){}
     apiDelete('/vendors/' + id).then(function(){
+      /* R29 (S3): اكتمل الحذف — يُفتح أول حذف محجوز في الطابور. */
+      try{ window.__w6deletingVendor = null; }catch(e){}
+      try{ if(window.__w6deleteVendorQueue && window.__w6deleteVendorQueue.length){ var _nx = window.__w6deleteVendorQueue.shift(); setTimeout(function(){ w6AskDeleteVendor(_nx); }, 400); } }catch(e){}
       /* R23 (X5): إبطال مرآة المنتجات عند نجاح الحذف — منتجات النشاط
          المحذوف تختفي من «الأكثر طلبًا» فورًا بلا إعادة تحميل؛ التقليم
          المتفائل وحده لا يكفي إن أعادت مزامنة لاحقة دمجها مجددًا. */
@@ -25541,6 +25706,10 @@ w6AskDeleteVendor = function(id){
       try{ if(typeof w4RefreshAll === 'function') jobs.push(w4RefreshAll()); }catch(e){}
       Promise.all(jobs.map(function(p){ return Promise.resolve(p).catch(function(){}); })).then(function(){ render(); });
     }).catch(function(e){
+      /* R29 (S3): رُفض الحذف أو فشل — يُفتح أول حذف محجوز في الطابور
+         أيضًا، قبل استرداد اللقطة حتى يرى صاحبه حواره فورًا. */
+      try{ window.__w6deletingVendor = null; }catch(e){}
+      try{ if(window.__w6deleteVendorQueue && window.__w6deleteVendorQueue.length){ var _nx = window.__w6deleteVendorQueue.shift(); setTimeout(function(){ w6AskDeleteVendor(_nx); }, 400); } }catch(e){}
       /* R27 (F2): the delete was refused — clear the tombstone set at run
          start, or the confirm-time guard reports the business as gone for
          the rest of the tab session and the retry after cancelling the
@@ -27143,7 +27312,9 @@ function w15AllToggle(sel){
       sel.setAttribute('data-w15-all', '0');
     }
   }
-  try{ if(sel.id === 'jrs-cat' && typeof JRS !== 'undefined'){ var sc = w15SelectedCats(sel); JRS.cat = sc.length ? sc[0] : ''; } }catch(e){}
+  try{ if(sel.id === 'jrs-cat' && typeof JRS !== 'undefined'){ var sc = w15SelectedCats(sel); JRS.cat = sc.length ? sc[0] : ''; JRS.cats = sc.slice(); if(typeof jrSaveDraft === 'function') jrSaveDraft(); } }catch(e){}
+  /* R29 (S1): أقسام نافذة الإعلان تُحفظ في مسودتها عند كل تغيير. */
+  try{ if(sel.id === 'adv-cat' && typeof ADV !== 'undefined'){ ADV.cats = w15SelectedCats(sel).slice(); if(typeof advSaveDraft === 'function') advSaveDraft(); } }catch(e){}
 }
 /* P10-1: صفوف «منح الصلاحيات» مبنية من مستخدمي الخادم (W4.users):
    الاسم والهاتف والإيميل من سجل المستخدم نفسه، والمنح تُستنتج من مرآة
