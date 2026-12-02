@@ -42,10 +42,12 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // 42 @CreateDateColumn + 28 @UpdateDateColumn + 12 explicit
     // `timestamp` columns + 13 bare @Column() Date columns + the
     // pre-existing Courier.lastLocationAt = 96, + 2 for the R15
-    // follow-up ServiceRequest.createdAt/updatedAt = 98. If this
-    // number moves, an instant column was added or removed — update
-    // the count here deliberately, never by weakening the rule above.
-    expect(timestamptz).toBe(98);
+    // follow-up ServiceRequest.createdAt/updatedAt = 98, + 3 for the
+    // R35 PlanPriceHistory (validFrom, validTo, createdAt) = 101. If
+    // this number moves, an instant column was added or removed —
+    // update the count here deliberately, never by weakening the rule
+    // above.
+    expect(timestamptz).toBe(101);
     await ds.destroy().catch(() => undefined);
   });
 });

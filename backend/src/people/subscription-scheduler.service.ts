@@ -1,0 +1,183 @@
+// R35 (P1-4/P1-5/S-D7/D-19) — the daily subscription job. There was
+// NO scheduler at all before this round (no @Cron, no ScheduleModule,
+// no setInterval anywhere in backend/src): a vendor with standing
+// 'owed' kept status='approved' forever and kept taking orders, and
+// no 1-week reminder was ever sent. This service is the one job that
+// hosts all of it, on a plain setInterval — deliberately NO new
+// @nestjs/schedule dependency (one less install through the proxy,
+// and the job must also be triggerable on demand for tests and for
+// the owner panel button).
+//
+// What one run does, in order:
+//   1. Expires graces whose graceUntil passed (S-D7) — back to
+//      'active', so the standing reads 'owed' again.
+//   2. Suspends past-due vendors whose grace expired (P1-4, spec:
+//      due on the 1st, 1-week reminders, then temporary suspension —
+//      see shouldSuspendVendor in subscription-math.ts).
+//   3. Sends real due reminders (P1-5) — one Notification row per
+//      vendor per day, via PeopleService.sendDueReminder.
+//   4. Runs every registered daily task (D-19 hook): other modules
+//      register their own daily work here — F-Booking registers the
+//      24h unpaid-booking expiry — so there is exactly ONE daily
+//      timer in the app instead of one per module.
+//
+// The job is idempotent (suspend + reminder both dedupe) and never
+// throws to its caller: a failed step is collected in the report.
+// It does NOT run automatically at import time — main.ts starts it
+// after listen (boot run + every 24h), and the owner can trigger it
+// from POST /subscriptions/admin/run-daily-job.
+import { Injectable, Inject, forwardRef } from '@nestjs/common';
+import { PeopleService } from './people.module';
+import { shouldSuspendVendor } from './subscription-math';
+import { dayStr } from '../common';
+
+export type DailyTask = () => Promise<unknown>;
+export type DailyJobReport = {
+  date: string;
+  startedAt: string;
+  finishedAt: string;
+  graceExpired: { vendorId: string; businessName: string }[];
+  suspended: { vendorId: string; businessName: string; reason: string }[];
+  remindersSent: number;
+  remindersSkipped: number;
+  tasks: Record<string, { ok: boolean; result?: unknown; error?: string }>;
+  errors: string[];
+};
+
+@Injectable()
+export class SubscriptionSchedulerService {
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private currentRun: Promise<DailyJobReport> | null = null;
+  private tasks = new Map<string, DailyTask>();
+  private lastRun: DailyJobReport | null = null;
+
+  // The scheduler lives in its own file but PeopleService lives in
+  // people.module.ts, which imports this file — a plain constructor
+  // injection would read an undefined (circular) PeopleService at
+  // module-eval time, so the reference is resolved lazily.
+  constructor(@Inject(forwardRef(() => PeopleService)) private people: PeopleService) {}
+
+  /** D-19 hook: another module registers its daily work (e.g. the
+   *  24h unpaid-booking expiry) so it rides this job's timer. */
+  registerDailyTask(name: string, fn: DailyTask) {
+    this.tasks.set(name, fn);
+  }
+  unregisterDailyTask(name: string) {
+    this.tasks.delete(name);
+  }
+  getLastRun(): DailyJobReport | null {
+    return this.lastRun;
+  }
+
+  /** Start the daily timer + one immediate run. Safe to call twice.
+   *  Never throws (a failed boot run is logged, not fatal). */
+  start() {
+    if (this.timer) return;
+    this.runDailyJob().catch((e: unknown) => {
+      console.error('[daily-job] boot run failed:', e instanceof Error ? e.message : String(e));
+    });
+    this.timer = setInterval(() => {
+      this.runDailyJob().catch((e: unknown) => {
+        console.error('[daily-job] run failed:', e instanceof Error ? e.message : String(e));
+      });
+    }, 24 * 60 * 60 * 1000);
+    // Don't keep the process alive for the timer alone in tests.
+    if (typeof (this.timer as any)?.unref === 'function') (this.timer as any).unref();
+  }
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  /** One full daily run. Concurrent callers share the in-flight run. */
+  async runDailyJob(now = new Date()): Promise<DailyJobReport> {
+    if (this.currentRun) return this.currentRun;
+    const startedAt = new Date().toISOString();
+    const today = dayStr(now)!;
+    const dayOfMonth = now.getDate();
+    const dueSoonUntil = dayStr(new Date(now.getTime() + 7 * 86400000))!;
+    const report: DailyJobReport = {
+      date: today, startedAt, finishedAt: startedAt,
+      graceExpired: [], suspended: [], remindersSent: 0, remindersSkipped: 0,
+      tasks: {}, errors: [],
+    };
+    const run = (async () => {
+      try {
+        const snapshot = await this.people.schedulerSnapshot();
+        const suspendedNow = new Set<string>();
+        for (const { vendor, summary, subscription } of snapshot) {
+          try {
+            if (!subscription) continue;
+            if (vendor.status === 'pending' || vendor.status === 'rejected') continue;
+            // A business the owner switched OFF himself is never
+            // touched by the payment job (same rule as markCashPaid).
+            if (vendor.status === 'suspended' && vendor.manuallySuspended) continue;
+            const owedMonths = Number(summary?.owedMonths ?? 0);
+            // (1) Expire graces whose time is up.
+            let graceActive = subscription.status === 'grace'
+              && !!subscription.graceUntil
+              && String(subscription.graceUntil) >= today;
+            if (subscription.status === 'grace' && !graceActive) {
+              const expired = await this.people.expireGrace(subscription.id, today);
+              if (expired) {
+                graceActive = false;
+                report.graceExpired.push({ vendorId: vendor.id, businessName: vendor.nameAr });
+              }
+            }
+            // (2) Suspend past-due vendors whose grace expired.
+            if (vendor.status === 'approved' && !vendor.manuallySuspended
+              && shouldSuspendVendor({ owedMonths, dayOfMonth, graceActive })) {
+              const reason = `owed ${owedMonths} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`;
+              await this.people.suspendVendorInternal(vendor.id, reason, null);
+              suspendedNow.add(vendor.id);
+              report.suspended.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
+            }
+            // (3) Remind vendors who owe or whose period ends within
+            // 7 days — unless they were just suspended above (they
+            // already got the suspension notice).
+            if (!suspendedNow.has(vendor.id) && vendor.status !== 'suspended') {
+              const endsAt = (summary?.endsAt as string | null) ?? null;
+              const dueSoon = !!endsAt && endsAt <= dueSoonUntil;
+              if (owedMonths > 0 || dueSoon) {
+                const r = await this.people.sendDueReminder(vendor.id);
+                if (r.sent) report.remindersSent++;
+                else report.remindersSkipped++;
+              }
+            }
+          } catch (e: unknown) {
+            report.errors.push(`vendor ${vendor.id}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      } catch (e: unknown) {
+        report.errors.push(`snapshot: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      // (4) Registered daily tasks (D-19 hook — e.g. booking expiry).
+      for (const [name, fn] of this.tasks) {
+        try {
+          const result = await fn();
+          report.tasks[name] = { ok: true, result: result ?? null };
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          report.tasks[name] = { ok: false, error: msg };
+          report.errors.push(`task ${name}: ${msg}`);
+        }
+      }
+      report.finishedAt = new Date().toISOString();
+      this.lastRun = report;
+      if (report.suspended.length || report.graceExpired.length || report.remindersSent) {
+        console.log('[daily-job]', JSON.stringify({
+          date: report.date, suspended: report.suspended.length,
+          graceExpired: report.graceExpired.length, remindersSent: report.remindersSent,
+          errors: report.errors.length,
+        }));
+      }
+      return report;
+    })();
+    this.currentRun = run;
+    try {
+      return await run;
+    } finally {
+      if (this.currentRun === run) this.currentRun = null;
+    }
+  }
+}

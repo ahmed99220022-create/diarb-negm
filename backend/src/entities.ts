@@ -668,6 +668,25 @@ export class SubscriptionPayment {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** R35 (D-17) — plan price history. A plan-price edit must NOT
+ *  reprice past unpaid months: updatePlan closes the open row
+ *  (validTo = now) and opens a new one (validFrom = now) instead of
+ *  silently mutating priceMonthly. buildSubscriptionSummary prices
+ *  each unpaid month from the row in effect during that month; a plan
+ *  with no history rows (legacy / seed plan) falls back to its
+ *  current price, so legacy dues are unchanged. */
+@Entity('plan_price_history')
+@Index(['planId'])
+@Index(['validFrom'])
+export class PlanPriceHistory {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() planId!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) priceMonthly!: number;
+  @Column({ type: 'timestamptz' }) validFrom!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) validTo?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 @Entity('delivery_fees')
 @Index(['placeName'], { unique: true })
 export class DeliveryFee {
@@ -1389,7 +1408,7 @@ export class WalletLedgerEntry {
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
-  SubscriptionPlan, Subscription, SubscriptionPayment, DeliveryFee, Notification, RoleEntity,
+  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, DeliveryFee, Notification, RoleEntity,
   AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,

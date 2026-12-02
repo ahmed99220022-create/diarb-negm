@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 import { Client } from 'pg';
 import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments } from './seed';
 import { PeopleService } from './people/people.module';
+import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
@@ -336,5 +337,18 @@ async function bootstrap() {
 
   await app.listen(port);
   console.log(`Diarb Negm API listening on http://localhost:${port}`);
+
+  // R35 (P1-4/P1-5/S-D7/D-19) — the daily subscription job: grace
+  // expiry, past-due suspension, due reminders, and any registered
+  // daily tasks (e.g. the 24h unpaid-booking expiry). One boot run +
+  // every 24h; a failure here must never fail the boot (the service
+  // logs and the owner can trigger it from the panel instead).
+  try {
+    const sched = app.get(SubscriptionSchedulerService);
+    sched.start();
+    console.log('[daily-job] subscription scheduler started (boot run + 24h interval)');
+  } catch (e) {
+    console.error('[daily-job] scheduler failed to start:', (e as Error).message);
+  }
 }
 bootstrap();

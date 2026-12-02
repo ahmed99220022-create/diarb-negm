@@ -509,11 +509,45 @@ export async function seed(ds: DataSource) {
     coverageAreas: ['ديرب نجم', 'قرية بهنيا', 'عزبة النور'], status: 'approved', availability: 'available',
   }));
 
-  // Subscription plans (tiers by category)
+  // Subscription plans (R35 S-D9/D-36) — seeded FROM the tier table,
+  // never hardcoded: one «باقة <category>» plan per tier>0 category
+  // at the tier's own amount, features {category, size:'standard',
+  // defaultTier:true}. The old rows («باقة مطعم» 300 / «باقة محل» 200
+  // / «باقة عيادة» 250) matched NO tier (restaurants 500 / shops 300
+  // / doctors 400) and could be picked up by a category-only match
+  // with the wrong amount. The same list is stored as the
+  // AppConfig `subscription_tiers` row below (the panel-editable
+  // tier table) so seed and tiers can never disagree again.
+  const SEED_SUBSCRIPTION_TIERS: { category: string; size: string; amount: number }[] = [
+    { category: 'sports', size: 'standard', amount: 600 },
+    { category: 'restaurants', size: 'standard', amount: 500 },
+    { category: 'fashion', size: 'standard', amount: 300 },
+    { category: 'mobiles', size: 'standard', amount: 350 },
+    { category: 'doctors', size: 'standard', amount: 400 },
+    { category: 'pharmacies', size: 'standard', amount: 350 },
+    { category: 'supermarkets', size: 'standard', amount: 300 },
+    { category: 'real-estate', size: 'standard', amount: 450 },
+    { category: 'cars', size: 'standard', amount: 400 },
+    { category: 'jobs', size: 'standard', amount: 200 },
+    { category: 'education', size: 'standard', amount: 300 },
+    { category: 'home-services', size: 'standard', amount: 250 },
+    { category: 'events', size: 'standard', amount: 500 },
+    { category: 'transport', size: 'standard', amount: 300 },
+    { category: 'shops', size: 'standard', amount: 300 },
+    { category: 'government', size: 'standard', amount: 0 },
+    { category: 'classifieds', size: 'standard', amount: 100 },
+    { category: 'news', size: 'standard', amount: 0 },
+  ];
   const plans = ds.getRepository(SubscriptionPlan);
-  await plans.save(plans.create({ nameAr: 'باقة مطعم', priceMonthly: 300, features: { category: 'restaurants' } }));
-  await plans.save(plans.create({ nameAr: 'باقة محل', priceMonthly: 200, features: { category: 'shops' } }));
-  await plans.save(plans.create({ nameAr: 'باقة عيادة', priceMonthly: 250, features: { category: 'doctors' } }));
+  for (const t of SEED_SUBSCRIPTION_TIERS) {
+    if (t.amount <= 0) continue;
+    const cat = catBySlug.get(t.category);
+    await plans.save(plans.create({
+      nameAr: cat ? `باقة ${cat.nameAr}` : `باقة ${t.category}`,
+      priceMonthly: t.amount,
+      features: { category: t.category, size: t.size, defaultTier: true },
+    }));
+  }
 
   // Fixed delivery fees per place (admin-configurable) — Ahmed's schedule:
   // city 15 / near villages 25 / far villages 35 / hamlet 45 EGP.
@@ -541,6 +575,10 @@ export async function seed(ds: DataSource) {
   await cfg.save(cfg.create({ key: 'default_delivery_fee', value: { fee: 15 }, description: 'Default delivery fee when place has no fixed fee (city rate)' }));
   await cfg.save(cfg.create({ key: 'table_deposit', value: { amount: 50 }, description: 'Default restaurant table deposit (EGP)' }));
   await cfg.save(cfg.create({ key: 'payment_methods', value: { methods: ['cash', 'wallet', 'instapay', 'bank_transfer'], note: 'The four real payment methods, both directions (customer->merchant and merchant->owner): cash, wallet, InstaPay, bank account. No gateway, no other method.' }, description: 'Payment methods (owner setting)' }));
+  // R35 (P1-6/D-36) — the subscription tier table itself: the same
+  // list the seed plans above were built from. Owner-editable from
+  // the panel (GET/PATCH /subscriptions/tiers); 0 = no subscription.
+  await cfg.save(cfg.create({ key: 'subscription_tiers', value: SEED_SUBSCRIPTION_TIERS, description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.' }));
   // Points & rewards (Ahmed 2026-11-25 20:16): HIDDEN entirely — no loyalty
   // endpoints exist in this API at all. Owner-only flag; Ahmed can later
   // choose whom to show it to and what rewards exist.

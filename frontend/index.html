@@ -5218,25 +5218,111 @@ function adminSubs(){
   });
   return h + '</div>';
 }
+/* R35 (P1-6) — شرائح الاشتراك من الخادم: جدول الشرائح يعيش في
+   قاعدة البيانات (AppConfig `subscription_tiers`) ويُعدَّل من هنا.
+   S.tiers مرآة محلية للعرض فقط — تُملأ من الخادم عند المزامنة. */
+function w4SyncTiers(){
+  if(!w4IsOwner()) return Promise.resolve();
+  return apiGet('/subscriptions/tiers').then(function(list){
+    W4.tiersData = Array.isArray(list) ? list : [];
+    (W4.tiersData || []).forEach(function(t){
+      try{
+        var local = (typeof slugToLocal === 'function') ? slugToLocal(t.category) : t.category;
+        if(!t.size || t.size === 'standard') S.tiers[local] = Number(t.amount) || 0;
+      }catch(e){}
+    });
+    return W4.tiersData;
+  }).catch(function(e){ w4LogErr('tiers', e); return []; });
+}
+function w6TiersPayload(){
+  var tiers = [];
+  (S.cats || []).forEach(function(c){
+    var el = document.getElementById('tier-' + c.id);
+    var v = el ? parseFloat(el.value) : NaN;
+    if(!isNaN(v) && v >= 0) tiers.push({category: (typeof localToSlug === 'function' ? localToSlug(c.id) : c.id), size: 'standard', amount: v});
+  });
+  (W4.tiersData || []).forEach(function(t){
+    if(t.size && t.size !== 'standard') tiers.push({category: t.category, size: t.size, amount: Number(t.amount) || 0});
+  });
+  return tiers;
+}
+function w6TierVariantsHTML(){
+  var vars = (W4.tiersData || []).filter(function(t){ return t.size && t.size !== 'standard'; });
+  var h = '<div style="margin-top:12px"><h4 style="margin:0 0 6px">شرائح حسب الحجم (اختياري)</h4>'
+    + '<p class="small muted" style="margin:0 0 8px">شريحة إضافية لفئة وحجم معيّن — مثلًا مطعم كبير بسعر مختلف عن المطعم القياسي. الحجم الافتراضي للأنشطة هو «قياسي» (standard).</p>';
+  if(!vars.length) h += '<p class="small muted">لا توجد شرائح حسب الحجم بعد.</p>';
+  else{
+    h += '<div class="grid" style="gap:6px">' + vars.map(function(t){
+      var catName = t.category;
+      try{ var c = catOf((typeof slugToLocal === 'function') ? slugToLocal(t.category) : t.category); if(c) catName = c.name; }catch(e){}
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(catName) + ' — ' + esc(t.size) + '</b><br /><span class="small muted">' + egp(Number(t.amount) || 0) + '/شهر</span></div>'
+        + '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w6TierVariantDel(\'' + esc(t.category) + '\',\'' + esc(t.size) + '\')">حذف الشريحة</button></div></div>';
+    }).join('') + '</div>';
+  }
+  h += '<div class="form-grid" style="margin-top:10px">'
+    + '<div class="field"><label for="w6-var-cat">الفئة</label><select id="w6-var-cat">' + (S.cats || []).map(function(c){ return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="w6-var-size">الحجم (مثال: كبير)</label><input id="w6-var-size" placeholder="كبير" /></div>'
+    + '<div class="field"><label for="w6-var-amount">المبلغ (ج.م / شهر)</label><input id="w6-var-amount" type="number" min="0" step="10" value="0" /></div>'
+    + '</div><div class="form-actions"><button class="btn btn-green" onclick="w6TierVariantAdd()">إضافة شريحة حسب الحجم</button></div></div>';
+  return h;
+}
+function w6TierVariantAdd(){
+  if(guardPerm('subs','w','تعديل شرائح الاشتراكات')) return;
+  var localCat = (document.getElementById('w6-var-cat') || {}).value || '';
+  var size = ((document.getElementById('w6-var-size') || {}).value || '').trim();
+  var amount = parseFloat((document.getElementById('w6-var-amount') || {}).value);
+  if(!localCat || !size || isNaN(amount) || amount < 0){ toast('أدخل الفئة والحجم والمبلغ صحيحًا.', true); return; }
+  var slug = (typeof localToSlug === 'function') ? localToSlug(localCat) : localCat;
+  var tiers = w6TiersPayload().filter(function(t){ return !(t.category === slug && t.size === size); });
+  tiers.push({category: slug, size: size, amount: amount});
+  apiPatch('/subscriptions/tiers', {tiers: tiers}).then(function(){
+    toast('تمت إضافة شريحة «' + size + '» — تُطبَّق على الأنشطة الجديدة من هذه الفئة والحجم.');
+    return w4SyncTiers();
+  }).then(function(){ render(); }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+}
+function w6TierVariantDel(category, size){
+  if(guardPerm('subs','w','تعديل شرائح الاشتراكات')) return;
+  var tiers = w6TiersPayload().filter(function(t){ return !(t.category === category && t.size === size); });
+  apiPatch('/subscriptions/tiers', {tiers: tiers}).then(function(){
+    toast('تم حذف الشريحة.');
+    return w4SyncTiers();
+  }).then(function(){ render(); }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+}
 function saveTiers(){
   if(guardPerm('subs','w','تعديل شرائح الاشتراكات')) return;
-  S.cats.forEach(function(c){
-    var v = parseFloat(document.getElementById('tier-'+c.id).value);
-    if(!isNaN(v) && v>=0) S.tiers[c.id] = v;
-  });
-  addLog('حدّث المالك شرائح الاشتراك الشهرية حسب الفئة.');
-  saveState(); render();
-  toast('تم حفظ شرائح الاشتراك — انعكست على حسابات أصحاب الأنشطة فورًا.');
+  /* R35 (P1-6): الشرائح تُحفظ على الخادم (جدول الشرائح في قاعدة
+     البيانات) — الحفظ المحلي وحده كان يجعل تعديل السعر بلا أثر على
+     أي نشاط جديد (الخادم كان يقرأ خريطته الثابتة). */
+  var tiers = w6TiersPayload();
+  apiPatch('/subscriptions/tiers', {tiers: tiers}).then(function(){
+    tiers.forEach(function(t){
+      try{ if(t.size === 'standard'){ var local = (typeof slugToLocal === 'function') ? slugToLocal(t.category) : t.category; S.tiers[local] = Number(t.amount) || 0; } }catch(e){}
+    });
+    addLog('حدّث المالك شرائح الاشتراك الشهرية حسب الفئة.');
+    toast('تم حفظ شرائح الاشتراك على المنصة — تُطبَّق على الأنشطة الجديدة فورًا.');
+    render();
+  }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
 }
 function sendReminder(id){
   if(guardPerm('subs','w','إرسال تنبيهات دفع الاشتراكات')) return;
-  var b = bizOf(id); var s = S.subs[id];
-  /* QA-fix C11: a reminder must NEVER flip a paid subscription to 'late' */
-  if(s.status==='paid'){ toast('اشتراك «'+b.name+'» مدفوع بالفعل — لا حاجة لإرسال تنبيه، ولم تتغيّر حالته.', true); return; }
-  s.reminders = (s.reminders||0)+1; s.lastReminder = nowStr();
-  addLog('أرسل المالك تنبيه دفع (رقم '+s.reminders+') إلى «'+b.name+'» — اشتراك '+egp(S.tiers[b.cat])+'.');
-  saveState(); render();
-  toast('تم إرسال تنبيه الدفع إلى «'+b.name+'» وسُجّل في سجل العمليات.');
+  var b = bizOf(id);
+  /* R35 (P1-5): the old body only bumped a LOCAL counter and never
+     reached the vendor — no Notification row was ever created. The
+     reminder is now a real server notification to the vendor
+     (POST /subscriptions/vendor/:id/send-reminder, forced: it sends
+     even when the daily job already reminded today). The server
+     answers {sent:false, reason:'no_subscription'|'not_due'} when
+     there is nothing to remind about. */
+  var bizId = (b && b.uuid) ? b.uuid : id;
+  apiPost('/subscriptions/vendor/' + bizId + '/send-reminder', {}).then(function(res){
+    if(res && res.sent){
+      addLog('أرسل المالك تنبيه دفع إلى «' + (b ? b.name : bizId) + '» — مستحق ' + egp(Number(res.owedAmount || 0)) + ' عن ' + (res.owedMonths || 0) + ' شهر.');
+      toast('تم إرسال تنبيه الدفع إلى «' + (b ? b.name : bizId) + '» — سيصله في الإشعارات.');
+    } else {
+      toast('لا يوجد اشتراك مستحق يستدعي تنبيهًا لهذا النشاط.', true);
+    }
+    render();
+  }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
 }
 function confirmCash(id){
   if(guardPerm('subs','a','اعتماد مدفوعات الاشتراكات (تأكيد الدفع الكاش)')) return;
@@ -14654,10 +14740,12 @@ function adminComm(){
 function adminSubs(){
   var h = '<div class="notice notice-gold" style="margin-bottom:16px">'+icon('info')+'<span><b>نظام الإيراد:</b> الحجوزات بالاشتراك الشهري، والشراء الأونلاين بالعمولة المعتمدة لكل نشاط. مبلغ اشتراك كل نشاط هو اللي اعتمدته انت له عند قبول طلبه (يظهر في سطره وتقدر تعدّله من «العمولات والمتابعة» أو «منح الصلاحيات») — وشرائح الأقسام أدناه هي القيم الافتراضية للطلبات الجديدة بس. الاشتراك يُستحق أول كل شهر، ويمكن الدفع إلكترونيًا أو كاش تؤكده هنا، ويمكنك تمديد السماح لأي نشاط.</span></div>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك الافتراضية حسب الفئة (ج.م / شهر)</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">قيم افتراضية تُقترح عند اعتماد طلب جديد — القرار النهائي للمبلغ بيبقى لك في شاشة الاعتماد نفسها.</p>'
+    + '<p class="small muted" style="margin:0 0 12px">قيم افتراضية تُقترح عند اعتماد طلب جديد — القرار النهائي للمبلغ بيبقى لك في شاشة الاعتماد نفسها. الشرائح محفوظة على المنصة وتُطبَّق على كل نشاط جديد.</p>'
     + '<div class="form-grid">'
     + S.cats.map(function(c){ return '<div class="field"><label for="tier-'+c.id+'">'+esc(c.name)+'</label><input id="tier-'+c.id+'" type="number" min="0" step="10" value="'+S.tiers[c.id]+'" /></div>'; }).join('')
-    + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveTiers()">حفظ الشرائح</button></div></section>';
+    + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveTiers()">حفظ الشرائح</button></div>'
+    + ((typeof w6TierVariantsHTML === 'function') ? w6TierVariantsHTML() : '')
+    + '</section>';
   h += '<div class="sec-head" style="margin-top:8px"><h2>حالة سداد أصحاب الأنشطة</h2><span class="line"></span><p>الاستحقاق: '+nextDueStr()+'</p></div>';
   h += '<div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
@@ -18837,7 +18925,7 @@ try{ if(typeof accountActive==='function' && accountActive()) w3Init(); else w3L
      المنصة (actionKind: ticket_review) ليظهر في الجرس بزر إجراء.
    ============================================================ */
 var W4 = {
-  plans: [], plansById: {}, subsByVendor: {}, subsLoaded: false, subsAt: 0, subsLoadFailed: false,
+  plans: [], plansById: {}, tiersData: [], subsByVendor: {}, subsLoaded: false, subsAt: 0, subsLoadFailed: false,
   dueList: [], employees: [], roles: [], departments: [], departmentsLoaded: false,
   audit: null, reports: null, reportsLoaded: false, notifs: null, unreadCount: 0,
   ads: [], adReport: null, tickets: [], ticketKpis: null, ticketNotes: {},
@@ -18909,9 +18997,15 @@ function w4PlanForCategory(localCat){
 function w4PlanById(id){ return (W4.plansById || {})[id] || null; }
 function w4SubStatusAr(st){
   if(st === 'active') return 'نشط';
+  if(st === 'paid') return 'مدفوع';
+  if(st === 'owed') return 'مستحق';
   if(st === 'grace') return 'في فترة السماح';
   if(st === 'past_due') return 'متأخر';
   if(st === 'suspended') return 'موقوف مؤقتًا';
+  /* R35 (B-D7): 'none' used to render as the raw English word. The
+     ledger standings 'paid'/'owed' got the same treatment — they are
+     the same one-line map, fixed together. */
+  if(st === 'none') return 'لا يوجد اشتراك';
   return st || '—';
 }
 function w4LocalSubStatus(st){
@@ -19562,6 +19656,7 @@ function w4RefreshAll(){
   jobs.push(w4SyncConfig());
   jobs.push(w4SyncDeliveryFees());
   jobs.push(w4SyncPlans());
+  jobs.push(w4SyncTiers());
   jobs.push(w4SyncDue());
   jobs.push(w4SyncEmployees());
   jobs.push(w4SyncDepartments());
@@ -20121,6 +20216,10 @@ adminSubs = function(){
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="w4CreatePlan()">إنشاء الباقة</button></div></section>';
   /* قائمة المستحق خلال أسبوع (التذكيرات) */
   h += '<div class="sec-head"><h2>اشتراكات مستحقة خلال 7 أيام — قائمة التذكير</h2><span class="line"></span><p>' + (W4.dueList || []).length + '</p></div>';
+  /* R35 (P1-4/P1-5/S-D7): تشغيل المهمة اليومية يدويًا — نفس المهمة
+     التي تعمل تلقائيًا كل يوم عند تشغيل الخادم. */
+  h += '<div class="form-actions" style="margin:0 0 10px"><button class="btn btn-green btn-sm" onclick="w4RunDailyJob()">تشغيل مهمة الاشتراكات اليومية الآن</button>'
+    + '<span class="small muted">تُنفَّذ تلقائيًا كل يوم: إيقاف المتأخرين + انتهاء فترات السماح + تذكيرات الدفع.</span></div>';
   if(!(W4.dueList || []).length) h += '<div class="empty">لا توجد اشتراكات تنتهي خلال الأيام السبعة القادمة.</div>';
   else{
     h += '<div class="grid" style="gap:10px">';
@@ -20129,8 +20228,13 @@ adminSubs = function(){
       try{ b = bizOf(s.vendorId); }catch(e){}
       var plan = w4PlanById(s.planId);
       var daysLeft = Math.max(0, Math.round((new Date(s.endsAt + 'T12:00:00').getTime() - Date.now()) / 86400000));
-      h += '<div class="card row-card"><div class="grow"><b class="t">' + (b ? esc(b.name) : ('نشاط غير معروف — ' + esc(String(s.vendorId || '')))) + '</b> <span class="pill pill-grace">ينتهي خلال ' + daysLeft + ' يوم</span><br />'
-        + '<span class="small muted">ينتهي: ' + w4ShortDate(s.endsAt) + ' — الحالة: ' + esc(w4SubStatusAr(s.status)) + ' — ' + egp(plan ? plan.priceMonthly : 0) + '/شهر</span></div>'
+      /* R35 (S-D10): قائمة المستحق مُثراة من الخادم (اسم النشاط +
+         اسم الباقة + المبلغ الشهري) — القراءة المحلية احتياطي فقط. */
+      var dueName = s.businessName || (b ? b.name : null) || ('نشاط غير معروف — ' + String(s.vendorId || ''));
+      var duePlan = s.planName || (plan ? plan.nameAr : null);
+      var dueAmt = (s.amountMonthly !== undefined && s.amountMonthly !== null) ? Number(s.amountMonthly) : (plan ? plan.priceMonthly : 0);
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(dueName) + '</b> <span class="pill pill-grace">ينتهي خلال ' + daysLeft + ' يوم</span><br />'
+        + '<span class="small muted">ينتهي: ' + w4ShortDate(s.endsAt) + ' — الحالة: ' + esc(w4SubStatusAr(s.status)) + ' — ' + (duePlan ? esc(duePlan) + ' — ' : '') + egp(dueAmt) + '/شهر' + (s.ownerName ? ' — صاحب الاشتراك: ' + esc(s.ownerName) : '') + '</span></div>'
         + '<div class="row-actions">' + (!b ? '<button class="btn btn-ghost btn-sm" onclick="w14ManualRefresh()">تحديث القائمة</button>' : '') + '<button class="btn btn-gold btn-sm" onclick="w4SubCashPaid(\'' + s.id + '\')">تأكيد دفع كاش</button></div></div>';
     });
     h += '</div>';
@@ -20164,10 +20268,15 @@ function w4CreatePlan(){
     w4SyncPlans().then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 }
-function w4SubCashPaid(subId){
+function w4SubCashPaid(subId, months){
   if(guardOwnerOnly('تأكيد دفع كاش')) return;
-  apiPost('/subscriptions/' + subId + '/mark-cash-paid', {}).then(function(){
-    toast('تم تأكيد الدفع النقدي — الاشتراك نشط.');
+  /* R35 (S-D6): months = عدد الأشهر المُسدَّدة دفعة واحدة (الافتراضي
+     شهر واحد) — الخادم يسدّد أقدم الشهور المستحقة أولًا، ويرفض
+     تكرار تسديد الشهر نفسه (409). */
+  var body = {};
+  if(months && !isNaN(months) && Number(months) >= 1) body.months = Math.min(24, Math.floor(Number(months)));
+  apiPost('/subscriptions/' + subId + '/mark-cash-paid', body).then(function(res){
+    toast('تم تأكيد الدفع النقدي' + ((res && res.settled && res.settled.length > 1) ? ' — ' + res.settled.length + ' شهر (' + res.settled.map(function(x){ return x.month; }).join('، ') + ')' : '') + ' — الاشتراك نشط.');
     /* إعادة تحميل حالة النشاط من الخادم فورًا حتى يزول حظر الطلب في الحال */
     return refreshServerVendors();
   }).then(function(){
@@ -20236,6 +20345,19 @@ function w4SubSuspend(vendorId){
     var forced = (typeof w11SyncVendorSubs === 'function') ? w11SyncVendorSubs(true) : null;
     return Promise.all([Promise.resolve(w31dp).catch(function(){}), Promise.resolve(forced).then(function(){ return w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); }); })]).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
+}
+/* R35 (P1-4/P1-5/S-D7): تشغيل مهمة الاشتراكات اليومية يدويًا من
+   اللوحة — نفس المهمة التي تعمل تلقائيًا كل يوم عند تشغيل الخادم. */
+function w4RunDailyJob(){
+  if(guardOwnerOnly('تشغيل المهمة اليومية')) return;
+  apiPost('/subscriptions/admin/run-daily-job', {}).then(function(res){
+    var n = (res && res.suspended ? res.suspended.length : 0);
+    var g = (res && res.graceExpired ? res.graceExpired.length : 0);
+    var r = (res && typeof res.remindersSent === 'number') ? res.remindersSent : 0;
+    toast('المهمة اليومية اكتملت — إيقاف ' + n + ' نشاطًا، انتهاء ' + g + ' فترة سماح، إرسال ' + r + ' تذكيرًا.');
+    var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
+    return Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncDue(), w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); })]);
+  }).then(function(){ render(); }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
 }
 function w4SubCreate(vendorId){
   if(guardOwnerOnly('إنشاء اشتراك')) return;
@@ -23258,7 +23380,7 @@ function mineUnifiedHTML(){
    ============================================================ */
 var W6 = {
   panelQ: '', hlText: '', lastInteract: 0, pendingRefresh: false, pendingW3: false,
-  subsData: null, subsLoaded: false, subsLoading: false, subsQ: '', subsFrom: '', subsTo: '', subsOpen: {},
+  subsData: null, subsLoaded: false, subsLoading: false, subsLoadFailed: false, subsQ: '', subsFrom: '', subsTo: '', subsOpen: {},
   resList: null, resLoading: false
 };
 window.W6 = W6;
@@ -24111,6 +24233,7 @@ function w6SubPattern(it){
 function w6LoadSubscribers(){
   if(W6.subsLoading) return;
   W6.subsLoading = true;
+  W6.subsLoadFailed = false;
   var qs = [];
   if(W6.subsFrom) qs.push('from=' + encodeURIComponent(W6.subsFrom));
   if(W6.subsTo) qs.push('to=' + encodeURIComponent(W6.subsTo));
@@ -24118,16 +24241,28 @@ function w6LoadSubscribers(){
   apiGet('/subscriptions/admin/subscribers' + (qs.length ? '?' + qs.join('&') : '')).then(function(res){
     W6.subsLoading = false;
     W6.subsLoaded = true;
+    W6.subsLoadFailed = false;
     W6.subsData = res || [];
     W6.subsAt = Date.now();
     if(adminTab === 'subscribers'){ try{ render(); }catch(e){} }
   }).catch(function(e){
     W6.subsLoading = false;
     W6.subsLoaded = true;
+    /* R35 (B-D12): a load failure used to be indistinguishable from
+       "no subscribers" (subsData = [] + subsLoaded = true painted the
+       empty state). The flag below renders a distinct error + retry
+       instead — see adminSubscribers. */
+    W6.subsLoadFailed = true;
     W6.subsData = [];
     if(typeof w4Err === 'function') w4Err(e);
     if(adminTab === 'subscribers'){ try{ render(); }catch(e){} }
   });
+}
+function w6SubsRetry(){
+  W6.subsLoaded = false;
+  W6.subsData = null;
+  W6.subsLoadFailed = false;
+  w6LoadSubscribers();
 }
 function w6SubsApply(){
   W6.subsQ = ((document.getElementById('w6-sub-q') || {}).value || '').trim();
@@ -24153,10 +24288,15 @@ function adminSubscribers(){
   if(!W6.subsLoaded && !W6.subsLoading) w6LoadSubscribers();
   var h = '<p class="muted" style="margin-top:0">كل مشترك بتفاصيله من المنصة: نشاطه وقسمه ومبلغه الشهري وحالته ونمط اشتراكه وما دفعه طوال اشتراكه وعمولاته وما عليه من مستحقات — مع إجمالي مجمّع أسفل القائمة. البحث حر وبالتاريخ وبالاسم والنشاط.</p>'
     + '<section class="card form-card" style="margin-bottom:16px"><div class="form-grid">'
-    + '<div class="field"><label for="w6-sub-q">بحث حر — اسم المشترك أو النشاط</label><input id="w6-sub-q" placeholder="مثال: اسم نشاط أو صاحب نشاط…" value="' + esc(W6.subsQ) + '" /></div>'
+    + '<div class="field"><label for="w6-sub-q">بحث حر — اسم المشترك أو النشاط أو البريد أو الهاتف</label><input id="w6-sub-q" placeholder="مثال: اسم نشاط أو صاحب نشاط أو بريد…" value="' + esc(W6.subsQ) + '" /></div>'
     + '<div class="field"><label for="w6-sub-from">من تاريخ</label><input id="w6-sub-from" type="date" value="' + esc(W6.subsFrom) + '" /></div>'
     + '<div class="field"><label for="w6-sub-to">إلى تاريخ</label><input id="w6-sub-to" type="date" value="' + esc(W6.subsTo) + '" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w6SubsApply()">بحث</button><button class="btn btn-ghost" onclick="w6SubsReset()">إعادة تعيين</button></div></section>';
+  /* R35 (B-D12): فشل التحميل حالة مميزة عن «لا يوجد مشتركون» — زر
+     إعادة المحاولة بدل قائمة فارغة مضللة. */
+  if(W6.subsLoadFailed){
+    return h + '<div class="empty">تعذّر تحميل المشتركين من المنصة — تحقق من الاتصال ثم أعد المحاولة. <button class="btn btn-gold btn-sm" onclick="w6SubsRetry()">إعادة المحاولة</button></div>';
+  }
   if(!W6.subsLoaded){
     return h + '<div class="empty">جارٍ تحميل المشتركين من المنصة…</div>';
   }
@@ -24619,6 +24759,22 @@ if(__w7orig_w6SubPattern){
     return __w7orig_w6SubPattern(it);
   };
 }
+/* R35 (B-D1): غلافات إجراءات الاشتراك داخل تبويب المشتركين.
+   w6SubCashPaidMonths يقرأ عدد الأشهر من حقل الصف ويمرره إلى
+   w4SubCashPaid، ثم يُبطل كاش المشتركين لإعادة الجلب (w4SubCashPaid
+   نفسه لا يُبطل هذا التبويب). w4SubExtendGrace / w4SubSuspend
+   يُبطلان التبويب بأنفسهما. */
+function w6SubCashPaidMonths(subId){
+  var m = parseInt((document.getElementById('w6-cash-months-' + subId) || {}).value, 10);
+  if(typeof w4SubCashPaid === 'function') w4SubCashPaid(subId, isNaN(m) ? 1 : m);
+  setTimeout(function(){
+    try{ W6.subsLoaded = false; W6.subsData = null; if(typeof w6LoadSubscribers === 'function') w6LoadSubscribers(); }catch(e){}
+  }, 900);
+}
+function w6SubGoJoinRequests(){
+  try{ adminTab = 'joinreq'; }catch(e){}
+  try{ render(); }catch(e){}
+}
 adminSubscribers = function(){
   /* R8/D1: إن مرّ أكثر من 15 ثانية على آخر تحميل، أبطل الكاش وأعد الجلب */
   if(W6.subsLoaded && W6.subsAt && Date.now() - W6.subsAt > 15000){ W6.subsLoaded = false; W6.subsData = null; }
@@ -24626,13 +24782,18 @@ adminSubscribers = function(){
   var viewMode = W6.subsView || 'separate';
   var h = '<p class="muted" style="margin-top:0">كل مشترك بتفاصيله من المنصة: اسم صاحب الاشتراك ونشاطه وقسمه ومبلغه الشهري وحالته ونمط اشتراكه وتاريخ بدايته وما دفعه طوال اشتراكه وما عليه من مستحقات — مع إجمالي مجمّع أسفل القائمة. البحث حر وبالتاريخ وبالاسم والنشاط.</p>'
     + '<section class="card form-card" style="margin-bottom:16px"><div class="form-grid">'
-    + '<div class="field"><label for="w6-sub-q">بحث حر — اسم المشترك أو النشاط</label><input id="w6-sub-q" placeholder="مثال: اسم نشاط أو صاحب نشاط…" value="' + esc(W6.subsQ) + '" /></div>'
+    + '<div class="field"><label for="w6-sub-q">بحث حر — اسم المشترك أو النشاط أو البريد أو الهاتف</label><input id="w6-sub-q" placeholder="مثال: اسم نشاط أو صاحب نشاط أو بريد…" value="' + esc(W6.subsQ) + '" /></div>'
     + '<div class="field"><label for="w6-sub-from">من تاريخ</label><input id="w6-sub-from" type="date" value="' + esc(W6.subsFrom) + '" /></div>'
     + '<div class="field"><label for="w6-sub-to">إلى تاريخ</label><input id="w6-sub-to" type="date" value="' + esc(W6.subsTo) + '" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w6SubsApply()">بحث</button><button class="btn btn-ghost" onclick="w6SubsReset()">إعادة تعيين</button></div></section>'
     + '<div class="form-actions" style="margin:0 0 14px"><span class="small" style="font-weight:800">طريقة العرض:</span>'
     + '<button class="btn ' + (viewMode === 'separate' ? 'btn-green' : 'btn-ghost') + ' btn-sm" onclick="w7SetSubsView(\'separate\')">عرض منفصل</button>'
     + '<button class="btn ' + (viewMode === 'aggregate' ? 'btn-green' : 'btn-ghost') + ' btn-sm" onclick="w7SetSubsView(\'aggregate\')">عرض مجمع</button></div>';
+  /* R35 (B-D12): فشل التحميل حالة مميزة عن «لا يوجد مشتركون» — زر
+     إعادة المحاولة بدل قائمة فارغة مضللة. */
+  if(W6.subsLoadFailed){
+    return h + '<div class="empty">تعذّر تحميل المشتركين من المنصة — تحقق من الاتصال ثم أعد المحاولة. <button class="btn btn-gold btn-sm" onclick="w6SubsRetry()">إعادة المحاولة</button></div>';
+  }
   if(!W6.subsLoaded){
     return h + '<div class="empty">جارٍ تحميل المشتركين من المنصة…</div>';
   }
@@ -24643,30 +24804,44 @@ adminSubscribers = function(){
     var subsQlc = String(W6.subsQ).toLowerCase();
     items = items.filter(function(it){
       var hay = '';
-      try{ hay = [w6SubName(it), w7SubBizName(it), w7SubOwnerName(it), w6SubCat(it)].join(' '); }catch(e){}
+      /* R35 (B-D4): البريد والهاتف في نص البحث — بدونهما كان البحث
+         بالبريد يعطي قائمة فارغة بينما إجماليات الخادم تظهر تطابقًا. */
+      try{ hay = [w6SubName(it), w7SubBizName(it), w7SubOwnerName(it), w6SubCat(it), w6SubField(it, ['ownerEmail'], ''), w6SubField(it, ['ownerPhone'], '')].join(' '); }catch(e){}
       return hay.toLowerCase().indexOf(subsQlc) > -1;
     });
   }
   var totals = (W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals) ? W6.subsData.totals : null;
-  var sumMonthly = 0, sumPaidPeriod = 0, sumLifetime = 0, sumArrears = 0;
+  /* R35 (B-D3/B-D8): مفاتيح الإجماليات كما يرسلها الخادم فعلًا
+     (totalPaidInRange / totalOwed / totalMonthly / totalPaidLifetime /
+     totalCommissionInRange) — المفاتيح القديمة لم تكن موجودة في رد
+     الخادم فكان التذييل يقع على مجموع الصفوف المحلية ويختلف عن
+     إجماليات الخادم تحت الفلترة. الخادم نفسه يحسب الإجمالي الشهري
+     من نفس مجموعة الصفوف المعروضة. */
+  var sumMonthly = 0, sumPaidPeriod = 0, sumLifetime = 0, sumArrears = 0, sumCommPeriod = 0;
   items.forEach(function(it){
     sumMonthly += Number(w6SubField(it, ['monthlyAmount', 'amountMonthly', 'amount'], 0)) || 0;
-    var pp = Number(w6SubField(it, ['paidInPeriod', 'totalPaidInPeriod'], NaN));
+    var pp = Number(w6SubField(it, ['totalPaidInRange', 'paidInPeriod', 'totalPaidInPeriod'], NaN));
     if(!isNaN(pp)) sumPaidPeriod += pp;
     else w6SubPayments(it).forEach(function(p){ sumPaidPeriod += Number(p.amount || 0) || 0; });
     var lt = Number(w6SubField(it, ['totalPaidLifetime', 'totalPaid', 'totalPaidAllTime', 'paidTotal'], NaN));
     if(!isNaN(lt)) sumLifetime += lt;
     sumArrears += Number(w6SubField(it, ['arrearsAmount', 'dueAmount', 'owedAmount'], 0)) || 0;
+    sumCommPeriod += Number(w6SubField(it, ['totalCommissionInRange', 'totalCommissionPeriod'], 0)) || 0;
   });
   var tCount = totals ? Number(w6SubField(totals, ['count', 'totalSubscribers'], items.length)) : items.length;
   var tMonthly = totals ? Number(w6SubField(totals, ['monthlyTotal', 'totalMonthly'], sumMonthly)) : sumMonthly;
-  var tPaid = totals ? Number(w6SubField(totals, ['paidInPeriod', 'totalPaidInPeriod', 'totalPaid'], sumPaidPeriod)) : sumPaidPeriod;
-  var tArrears = totals ? Number(w6SubField(totals, ['arrearsTotal', 'totalArrears', 'arrearsAmount'], sumArrears)) : sumArrears;
+  var tPaid = totals ? Number(w6SubField(totals, ['totalPaidInRange', 'paidInPeriod', 'totalPaidInPeriod', 'totalPaid'], sumPaidPeriod)) : sumPaidPeriod;
+  var tArrears = totals ? Number(w6SubField(totals, ['totalOwed', 'arrearsTotal', 'totalArrears', 'arrearsAmount'], sumArrears)) : sumArrears;
   var tLifetime = sumLifetime;
   if(totals){
     var tv = w6SubField(totals, ['totalPaidLifetime', 'lifetimePaid', 'totalLifetimePaid'], null);
     if(tv !== null) tLifetime = Number(tv) || 0;
   }
+  /* R35 (B-D2/B-D10): عمولات الفترة من الخادم، وعدد الأصحاب
+     المميزين وعدد الأنشطة — من نفس مجموعة الصفوف المعروضة. */
+  var tComm = totals ? Number(w6SubField(totals, ['totalCommissionInRange', 'commissionInRange', 'totalCommission'], sumCommPeriod)) : sumCommPeriod;
+  var tOwners = totals ? Number(w6SubField(totals, ['ownerCount', 'ownersCount'], null)) : null;
+  var tActivities = totals ? Number(w6SubField(totals, ['activityCount', 'activitiesCount'], null)) : null;
   if(viewMode === 'aggregate'){
     /* العرض المجمّع: بطاقات ملخص فقط */
     h += '<div class="grid stat-grid" style="margin-bottom:16px">'
@@ -24675,6 +24850,8 @@ adminSubscribers = function(){
       + statCard('check', 'المدفوع في الفترة', egp(tPaid), 'مجموع دفعات الفترة المحددة من المنصة')
       + statCard('wallet', 'المدفوع طوال الاشتراك', egp(tLifetime), 'إجمالي ما دفعه كل المشتركين منذ بدايتهم')
       + statCard('bell', 'المستحَق', egp(tArrears), 'مبالغ لم تُسدَّد بعد على كل المشتركين')
+      + statCard('wallet', 'إجمالي العمولات (الفترة)', egp(tComm), 'عمولات الأنشطة في الفترة المحددة')
+      + statCard('users', 'أصحاب الاشتراكات', fmt(tOwners !== null ? tOwners : tCount), 'أصحاب مميزون — ' + fmt(tActivities !== null ? tActivities : items.length) + ' نشاط')
       + '</div>';
   } else if(!items.length){
     return h + '<div class="empty">لا يوجد مشتركون مطابقون لعوامل البحث الحالية.</div>';
@@ -24685,12 +24862,24 @@ adminSubscribers = function(){
       var key = String(it.vendorId || it.id || idx);
       var monthly = Number(w6SubField(it, ['monthlyAmount', 'amountMonthly', 'amount'], 0)) || 0;
       var lifetime = w6SubField(it, ['totalPaidLifetime', 'totalPaid', 'totalPaidAllTime', 'paidTotal'], null);
-      var totalComm = w6SubField(it, ['totalCommissions', 'commissionsTotal', 'totalCommission'], null);
+      var totalComm = w6SubField(it, ['totalCommissionLifetime', 'totalCommissions', 'commissionsTotal', 'totalCommission'], null);
       var arrMonths = w6SubField(it, ['arrearsMonths', 'dueMonths', 'owedMonths'], null);
       var arrAmount = w6SubField(it, ['arrearsAmount', 'dueAmount', 'owedAmount'], null);
       var started = w6SubField(it, ['startsAt', 'startedAt', 'startDate', 'createdAt'], '');
       var ownerName = w7SubOwnerName(it);
       var pays = w6SubPayments(it);
+      /* R35 (B-D9/B-D10): الحقول التي يرسلها الخادم لكل صف — الباقة،
+         نهاية الاشتراك، آخر دفع وطريقته، الخصومات المعلّقة، بريد
+         الصاحب وهاتفه، وعدد أنشطة الصاحب. */
+      var planName = w6SubField(it, ['planName'], '');
+      var endsAt = w6SubField(it, ['endsAt'], '');
+      var lastPaidAt = w6SubField(it, ['lastPaidAt'], '');
+      var lastMethod = w6SubField(it, ['lastPaymentMethod'], '');
+      var pendDeduct = Number(w6SubField(it, ['pendingRefundDeductions'], 0)) || 0;
+      var ownerEmail = w6SubField(it, ['ownerEmail'], '');
+      var ownerPhone = w6SubField(it, ['ownerPhone'], '');
+      var actCount = Number(w6SubField(it, ['ownerActivityCount'], 0)) || 0;
+      var methodAr = {cash: 'نقدي', wallet: 'محفظة', instapay: 'إنستا باي', bank_transfer: 'حساب بنكي', bank: 'حساب بنكي'}[lastMethod] || lastMethod || '';
       /* R-17 (P17-D1b): the account to delete is the vendor's OWNER, not the
          vendor. The row carries only the owner's name (w7SubOwnerName), so
          the id comes from the vendor object (bizOf().ownerId — the same
@@ -24706,6 +24895,7 @@ adminSubscribers = function(){
       var w17CanDeleteUser = !!(w17OwnerId && !w17IsSelfOrOwner && typeof w7EffectiveOwner === 'function' && w7EffectiveOwner());
       h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w7SubBizName(it)) + '</b> <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
         + '<span class="small muted">' + (ownerName ? 'صاحب الاشتراك: <b>' + esc(ownerName) + '</b> — ' : '') + 'النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
+        + '<span class="small muted">الباقة: ' + esc(planName || '—') + ' — ينتهي: ' + esc(endsAt ? w4ShortDate(endsAt) : '—') + ' — آخر دفع: ' + esc(lastPaidAt ? w4ShortDate(lastPaidAt) : '—') + (methodAr ? ' (' + esc(methodAr) + ')' : '') + (pendDeduct ? ' — خصومات معلّقة: ' + egp(pendDeduct) : '') + (ownerEmail ? ' — البريد: ' + esc(ownerEmail) : '') + (ownerPhone ? ' — الهاتف: ' + esc(ownerPhone) : '') + (actCount > 1 ? ' — أنشطة هذا الصاحب: ' + actCount : '') + '</span>'
         + '<div class="kv"><span>المبلغ الشهري</span><b class="price">' + egp(monthly) + '</b></div>'
         + '<div class="kv"><span>إجمالي المدفوع طوال الاشتراك</span><b>' + (lifetime === null ? '—' : egp(Number(lifetime) || 0)) + '</b></div>'
         + '<div class="kv"><span>إجمالي العمولات</span><b>' + (totalComm === null ? '—' : egp(Number(totalComm) || 0)) + '</b></div>'
@@ -24716,14 +24906,24 @@ adminSubscribers = function(){
               return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
             }).join('') : '<p class="small muted" style="margin:4px 0 0">لا توجد دفعات مسجلة في الفترة المحددة.</p>')
           + '</div>' : '')
-        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>' + (w17CanDeleteUser ? '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteUser(\'' + esc(w17OwnerId) + '\')">حذف حساب صاحب الاشتراك</button>' : '') + '</div></div>';
+        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>'
+        /* R35 (B-D1): إجراءات الاشتراك داخل تبويب المشتركين نفسه —
+           نفس دوال تبويب الاشتراكات (w4SubCashPaid / w4SubExtendGrace /
+           w4SubSuspend). زر الاعتماد للصفوف المعلّقة احتياطي فقط —
+           الصفوف المعلّقة مستبعَدة من القائمة أصلًا (D-15) ويُعتمد
+           الطلب من تبويب طلبات الانضمام. */
+        + (it.subscriptionId ? '<button class="btn btn-gold btn-sm" onclick="w6SubCashPaidMonths(\'' + esc(it.subscriptionId) + '\')">تأكيد دفع كاش</button><input id="w6-cash-months-' + esc(it.subscriptionId) + '" type="number" min="1" max="24" value="1" title="عدد الأشهر المُسدَّدة" style="width:56px" />' : '')
+        + (it.subscriptionId ? '<input id="w4-grace-' + esc(it.subscriptionId) + '" type="number" min="1" max="60" value="7" title="أيام فترة السماح" style="width:56px" /><button class="btn btn-soft btn-sm" onclick="w4SubExtendGrace(\'' + esc(it.subscriptionId) + '\')">تمديد سماح</button>' : '')
+        + (it.vendorId ? '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + esc(it.vendorId) + '\')">إيقاف مؤقت</button>' : '')
+        + ((it.vendorStatus === 'pending') ? '<button class="btn btn-green btn-sm" onclick="w6SubGoJoinRequests()">اعتماد الطلب</button>' : '')
+        + (w17CanDeleteUser ? '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteUser(\'' + esc(w17OwnerId) + '\')">حذف حساب صاحب الاشتراك</button>' : '') + '</div></div>';
     });
     h += '</div>';
   }
   /* صف الإجماليات أسفل القائمة — يبقى في العرضين */
   h += '<section class="card" style="margin-top:14px;padding:14px 18px"><h3 style="margin:0 0 8px">إجماليات المشتركين</h3>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>العدد</th><th>الإجمالي الشهري</th><th>المدفوع في الفترة</th><th>المدفوع طوال الاشتراك</th><th>المستحَق</th></tr></thead><tbody><tr>'
-    + '<td><b>' + fmt(tCount) + '</b></td><td><b>' + egp(tMonthly) + '</b></td><td><b>' + egp(tPaid) + '</b></td><td><b>' + egp(tLifetime) + '</b></td><td><b>' + egp(tArrears) + '</b></td>'
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>العدد</th><th>أصحاب مميزون</th><th>الإجمالي الشهري</th><th>المدفوع في الفترة</th><th>المدفوع طوال الاشتراك</th><th>إجمالي العمولات (الفترة)</th><th>المستحَق</th></tr></thead><tbody><tr>'
+    + '<td><b>' + fmt(tCount) + '</b></td><td><b>' + fmt(tOwners !== null ? tOwners : tCount) + '</b></td><td><b>' + egp(tMonthly) + '</b></td><td><b>' + egp(tPaid) + '</b></td><td><b>' + egp(tLifetime) + '</b></td><td><b>' + egp(tComm) + '</b></td><td><b>' + egp(tArrears) + '</b></td>'
     + '</tr></tbody></table></div></section>';
   return h;
 };
