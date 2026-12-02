@@ -773,6 +773,28 @@ check("S2-D PATCH terms 0 returns subscriptionAmount 0", s == 200 and float((_s2
 _s2_d = _s2_reads(_s2_vd["id"], _s2_uid_d, _s2_tok_d)
 check("S2-D all banner reads serve 0 after terms 0", all(x is not None and float(x) == 0 for x in _s2_d), _s2_d)
 
+# R31 U1 — GET /admin/reports/dues (the dashboard cards' + banner's single
+# source) moves by exactly the approved amount on approve and back on
+# delete. The frontend refresh itself is browser-verified by
+# probe-r31-u1.mjs (v1/v2/v3); this pins the server totals it reads.
+_s2_tok_u1, _s2_uid_u1 = _s2_user("u1")
+s, _u1_dues0 = call("GET", "/admin/reports/dues", admin)
+check("R31 U1 dues endpoint reads", s == 200 and _u1_dues0.get("totalOwed") is not None and _u1_dues0.get("overdueCount") is not None, _u1_dues0)
+_u1_owed0 = float(_u1_dues0.get("totalOwed") or 0)
+_u1_over0 = int(_u1_dues0.get("overdueCount") or 0)
+s, _u1_v = call("POST", "/vendors", _s2_tok_u1, {"nameAr": "مطعم اختبار U1", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
+check("R31 U1 pending vendor created", s in (200, 201) and _u1_v.get("status") == "pending", _u1_v)
+s, _u1_ap = call("POST", f"/vendors/{_u1_v['id']}/approve", admin, {"ownerId": _s2_uid_u1, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _s2_rest["id"]})
+check("R31 U1 vendor approved @500", s in (200, 201), _u1_ap)
+s, _u1_dues1 = call("GET", "/admin/reports/dues", admin)
+check("R31 U1 dues +500 / overdue +1 after approve", s == 200 and float(_u1_dues1.get("totalOwed") or 0) == _u1_owed0 + 500 and int(_u1_dues1.get("overdueCount") or 0) == _u1_over0 + 1, _u1_dues1)
+s, _u1_del = call("DELETE", f"/vendors/{_u1_v['id']}", admin)
+check("R31 U1 vendor deleted", s == 200 and _u1_del.get("deleted") is True, _u1_del)
+s, _u1_dues2 = call("GET", "/admin/reports/dues", admin)
+check("R31 U1 dues back to pre-approve after delete", s == 200 and float(_u1_dues2.get("totalOwed") or 0) == _u1_owed0 and int(_u1_dues2.get("overdueCount") or 0) == _u1_over0, _u1_dues2)
+s, _u1_cu = call("DELETE", f"/admin/users/{_s2_uid_u1}", admin)
+check("R31 U1 fixture user deleted", s == 200 and _u1_cu.get("deleted") is True, _u1_cu)
+
 # D-ADDR — saved addresses persist server-side (GET after the run's earlier POST)
 s, addrs = call("GET", "/addresses", customer)
 check("D-ADDR saved address persists across reads", s == 200 and any(a["id"] == addr["id"] and a.get("isDefault") is True for a in addrs), f"count={len(addrs)}")
