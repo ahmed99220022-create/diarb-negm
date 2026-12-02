@@ -15683,7 +15683,7 @@ function refreshServerJoinRequests(rerender){
     res.forEach(function(list){ (list || []).forEach(function(v){ byId[v.id] = v; }); });
     var all = Object.keys(byId).map(function(k){ return byId[k]; });
     mergeServerJoinRequests(all);
-    all.forEach(upsertBizFromServer);
+    all.forEach(function(v){ if(v && v.id && !w9IsDeleted('vendor', v.id)) upsertBizFromServer(v); });
     syncMyVendorState();
     /* R22 (W1/F2): the merchant's own products must survive the
        reload re-sync — GET /products is approved-only, so after the
@@ -15937,7 +15937,7 @@ approveJoinRequest = function(id){
   if(r.planId) approveBody.planId = r.planId;
   else if(plan && plan.id) approveBody.planId = plan.id;
   var w14DoApprove = function(){
-  apiPost('/vendors/' + vendorId + '/approve', approveBody).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(res){
+  apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0}).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
     /* R30 (T3): رد الخادم نفسه هو إثبات الاعتماد — حالته approved تعني
        أن الاعتماد ثبت حتى لو فشلت إعادة القراءة اللاحقة. */
@@ -19868,7 +19868,7 @@ function w4BellVendorApprove(vendorId, notifId){
   try{ if(b && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(b.cat); }catch(e){}
   var approveBody = {ownerId: b ? (b.ownerId || b.userId || '') : '', amountMonthly: sv, commissionPercent: cv};
   if(plan && plan.id) approveBody.planId = plan.id;
-  apiPost('/vendors/' + vendorId + '/approve', approveBody).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(){
+  apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0}).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(){
     return apiGet('/vendors/' + vendorId);
   }).then(function(vv){
     if(vv && vv.status === 'approved'){
@@ -26731,7 +26731,7 @@ function w11SyncVendorSubs(force){
         try{
           var before = bizOf(v.id);
           var had = before && W11_SUB_FIELDS.some(function(k){ return before[k] !== undefined; });
-          upsertBizFromServer(v);
+          if(!w9IsDeleted('vendor', v.id)) upsertBizFromServer(v);
           var after = bizOf(v.id);
           var hasNow = after && W11_SUB_FIELDS.some(function(k){ return after[k] !== undefined; });
           if(hasNow && !had) changed = true;
