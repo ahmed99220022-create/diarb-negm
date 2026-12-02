@@ -15,6 +15,14 @@
 // name/description names the requested type. The vendor NAME is
 // never part of the match — that name match is what returned
 // carpentry + plumbing offers for an electricity request.
+// R35 (D-22): the same module now serves §14 transport requests —
+// a transport request is the same row with a transport type
+// ('توصيل طلبات' / 'نقل بضائع' / 'نقل أثاث') plus pickup +
+// destination, matched against transport vendors. Which CATEGORY
+// the vendors come from is type-driven: transport-only types match
+// transport vendors only, 'نقل أثاث' matches home-services +
+// transport, every other type matches home-services only — so a
+// «توصيل طلبات» request never reaches a home-services vendor.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException, ValidationPipe,
@@ -24,7 +32,7 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn } from 'class-validator';
 import {
-  ServiceRequest, SERVICE_REQUEST_TYPES,
+  ServiceRequest, SERVICE_REQUEST_TYPES, TRANSPORT_REQUEST_TYPES,
   SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category,
 } from '../entities';
 import type { ServiceRequestStatus } from '../entities';
@@ -33,7 +41,8 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
 export class CreateServiceRequestDto {
-  /** One of SERVICE_REQUEST_TYPES (the frontend's SVC_TYPES list). */
+  /** One of SERVICE_REQUEST_TYPES (the frontend's SVC_TYPES list, or
+   *  the transport form's TRN_TYPES list). */
   @IsString() @IsIn(SERVICE_REQUEST_TYPES) type!: string;
   @IsString() area!: string;
   /** Cairo calendar day, YYYY-MM-DD. */
@@ -41,6 +50,15 @@ export class CreateServiceRequestDto {
   /** Preferred hour of day, 0–23 (the frontend's `timeHour`). */
   @IsNumber() timeHour!: number;
   @IsOptional() @IsString() description?: string;
+  /** §14 transport (R35 D-22): pickup + destination. Optional on the
+   *  wire — the transport form requires them, the home-service form
+   *  never sends them. */
+  @IsOptional() @IsString() pickup?: string;
+  @IsOptional() @IsString() destination?: string;
+  /** Targeted request (R35 D-22): the id of the ONE approved vendor
+   *  this request is addressed to (set by the vendor-page form).
+   *  Absent = broadcast to every vendor matching the type. */
+  @IsOptional() @IsString() vendorId?: string;
 }
 export class UpdateServiceRequestDto {
   @IsString() @IsIn(['open', 'accepted', 'assigned', 'confirmed', 'done', 'cancelled']) status!: ServiceRequestStatus;
@@ -62,16 +80,48 @@ export class ServiceRequestsService {
     @InjectDataSource() private ds: DataSource,
   ) {}
 
-  /** Offers for one service type, matched BY SERVICE TYPE (R-29):
-   *  a priced service product (kind='service') of an APPROVED
-   *  home-services vendor whose name or description names the type.
-   *  The vendor name is never consulted. Cheapest first. */
-  async offersFor(type: string) {
-    const homeServices = await this.categories.findOne({ where: { slug: 'home-services' } });
-    if (!homeServices) return [];
-    const vendors = await this.vendors.find({
-      where: { categoryId: homeServices.id, status: 'approved' },
+  /** Category slugs whose vendors may offer a request of this type
+   *  (R35 D-22). Transport-only types reach transport vendors only;
+   *  'نقل أثاث' is shared with home-services (it already lived in
+   *  SVC_TYPES there); every other type stays home-services only. */
+  private categorySlugsForType(type: string): string[] {
+    if (type === 'نقل أثاث') return ['home-services', 'transport'];
+    if (TRANSPORT_REQUEST_TYPES.includes(type)) return ['transport'];
+    return ['home-services'];
+  }
+
+  /** The caller's APPROVED vendors that can serve service requests:
+   *  home-services + transport (R35 D-22 — was home-services only,
+   *  so a «نقل أثاث» request never reached b-trn2). The type-text
+   *  match in vendorServiceTypes is still the real gate — a vendor
+   *  whose text names no type sees no requests. */
+  private async myServiceVendors(userId: string): Promise<Vendor[]> {
+    const cats = await this.categories.find({
+      where: [{ slug: 'home-services' }, { slug: 'transport' }],
     });
+    const catIds = new Set(cats.map((c) => c.id));
+    const mine = await this.vendors.find({
+      where: { ownerId: userId, status: 'approved' },
+    });
+    return mine.filter((v) => catIds.has(v.categoryId));
+  }
+
+  /** Offers for one service type, matched BY SERVICE TYPE (R-29):
+   *  a priced service product (kind='service') of an APPROVED vendor
+   *  in the type's category (see categorySlugsForType) whose name or
+   *  description names the type. The vendor name is never consulted.
+   *  Cheapest first. When vendorId is given (targeted request) only
+   *  that vendor's offers are returned. */
+  async offersFor(type: string, vendorId?: string | null) {
+    const cats = await this.categories.find({
+      where: this.categorySlugsForType(type).map((slug) => ({ slug })),
+    });
+    if (!cats.length) return [];
+    const catIds = new Set(cats.map((c) => c.id));
+    let vendors = await this.vendors.find({ where: { status: 'approved' } });
+    vendors = vendors.filter(
+      (v) => catIds.has(v.categoryId) && (!vendorId || v.id === vendorId),
+    );
     if (!vendors.length) return [];
     const vById = new Map(vendors.map((v) => [v.id, v]));
     const products = await this.products.find({ where: { kind: 'service' } });
@@ -109,7 +159,7 @@ export class ServiceRequestsService {
       ...r,
       no: r.requestNumber,
       customerName: customer?.fullName ?? null,
-      offers: await this.offersFor(r.type),
+      offers: await this.offersFor(r.type, r.vendorId ?? null),
     };
   }
   private async presentMany(rows: ServiceRequest[]) {
@@ -126,6 +176,23 @@ export class ServiceRequestsService {
     if (!Number.isInteger(dto.timeHour) || dto.timeHour < 0 || dto.timeHour > 23) {
       throw new BadRequestException('timeHour must be an integer hour 0–23');
     }
+    // Targeted request (R35 D-22): the vendor must exist, be approved,
+    // and belong to a service-request category (home-services or
+    // transport) — a request addressed to a restaurant or a pending
+    // vendor is a 400, never a silent broadcast.
+    let target: Vendor | null = null;
+    if (dto.vendorId) {
+      target = await this.vendors.findOne({ where: { id: dto.vendorId } });
+      if (!target || target.status !== 'approved') {
+        throw new BadRequestException('vendorId must be an approved vendor');
+      }
+      const cats = await this.categories.find({
+        where: [{ slug: 'home-services' }, { slug: 'transport' }],
+      });
+      if (!cats.some((c) => c.id === target!.categoryId)) {
+        throw new BadRequestException('vendorId must be a home-services or transport vendor');
+      }
+    }
     // The request number is random (collision-safe via the unique
     // index + one retry); the frontend keys its local mirror on `no`.
     let saved: ServiceRequest | null = null;
@@ -135,6 +202,9 @@ export class ServiceRequestsService {
           requestNumber: requestNumber(), userId: user.id,
           type: dto.type, area: dto.area.trim(), date: dto.date,
           timeHour: dto.timeHour, description: dto.description?.trim() ?? '',
+          pickup: dto.pickup?.trim() || undefined,
+          destination: dto.destination?.trim() || undefined,
+          vendorId: target ? target.id : undefined,
           status: 'open',
         }));
       } catch (e) {
@@ -168,30 +238,30 @@ export class ServiceRequestsService {
   }
 
   /** The caller's matching requests: only requests whose type is one
-   *  of the service types his APPROVED home-services vendors offer.
-   *  The owner sees everything here too (he owns the queue). */
+   *  of the service types his APPROVED home-services or transport
+   *  vendors offer (R35 D-22 — was home-services only), plus any
+   *  request targeted at one of his vendors (targeted requests are
+   *  his even when the type text would not otherwise match). The
+   *  owner sees everything here too (he owns the queue). */
   async listVendor(user: AuthedUser) {
     const db = await this.users.findOne({ where: { id: user.id } });
     if (!db) throw new NotFoundException('User not found');
     if (db.role === 'admin') return this.listAll(user, 'all');
-    const mine = await this.vendors.find({
-      where: { ownerId: user.id, status: 'approved' },
-    });
+    const mine = await this.myServiceVendors(user.id);
     if (!mine.length) return [];
-    const homeServices = await this.categories.findOne({ where: { slug: 'home-services' } });
-    const mineHome = homeServices
-      ? mine.filter((v) => v.categoryId === homeServices.id) : [];
-    if (!mineHome.length) return [];
+    const myIds = new Set(mine.map((v) => v.id));
     const serviceProducts = await this.products.find({ where: { kind: 'service' } });
     const types = new Set<string>();
-    for (const v of mineHome) {
+    for (const v of mine) {
       for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
     }
-    if (!types.size) return [];
-    const rows = await this.requests.find({
-      where: [...types].map((type) => ({ type, status: 'open' as ServiceRequestStatus })),
+    const open = await this.requests.find({
+      where: { status: 'open' },
       order: { createdAt: 'DESC' },
     });
+    const rows = open.filter(
+      (r) => (r.vendorId && myIds.has(r.vendorId)) || (!r.vendorId && types.has(r.type)),
+    );
     return this.presentMany(rows);
   }
 
@@ -210,29 +280,42 @@ export class ServiceRequestsService {
     // cancels his own or confirms it (offer chosen, bookingId
     // attached); a matching vendor accepts/assigns it. A vendor
     // confirming or a customer accepting someone else's request is a
-    // 403, never a silent no-op.
+    // 403, never a silent no-op. REJECT (R35 D-22): a vendor may
+    // cancel — i.e. decline — ONLY a request targeted at him
+    // (r.vendorId is one of his vendors). A broadcast request has no
+    // per-vendor reject: one vendor cancelling it would close the job
+    // for every other matching vendor, so a vendor who will not take
+    // a broadcast job simply does not accept it.
     if (!isOwner) {
       if (isMine) {
         if (!['cancelled', 'confirmed'].includes(dto.status)) {
           throw new ForbiddenException('The customer may only cancel or confirm his own request');
         }
       } else {
-        if (!['accepted', 'assigned'].includes(dto.status)) {
-          throw new ForbiddenException('Only a matching vendor accepts a service request');
-        }
-        const mine = await this.vendors.find({
-          where: { ownerId: user.id, status: 'approved' },
-        });
-        const homeServices = await this.categories.findOne({ where: { slug: 'home-services' } });
-        const mineHome = homeServices
-          ? mine.filter((v) => v.categoryId === homeServices.id) : [];
-        const serviceProducts = await this.products.find({ where: { kind: 'service' } });
-        const types = new Set<string>();
-        for (const v of mineHome) {
-          for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
-        }
-        if (!types.has(r.type)) {
-          throw new ForbiddenException('This request is not for one of your service types');
+        const mine = await this.myServiceVendors(user.id);
+        const myIds = new Set(mine.map((v) => v.id));
+        if (r.vendorId) {
+          // Targeted request: ONLY its vendor may touch it — a
+          // vendor who merely matches the type text may not accept
+          // a job addressed to someone else.
+          if (!myIds.has(r.vendorId)) {
+            throw new ForbiddenException('This request is addressed to another vendor');
+          }
+          if (!['accepted', 'assigned', 'cancelled'].includes(dto.status)) {
+            throw new ForbiddenException('The targeted vendor may only accept, assign or decline the request');
+          }
+        } else {
+          if (!['accepted', 'assigned'].includes(dto.status)) {
+            throw new ForbiddenException('Only a matching vendor accepts a service request');
+          }
+          const serviceProducts = await this.products.find({ where: { kind: 'service' } });
+          const types = new Set<string>();
+          for (const v of mine) {
+            for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
+          }
+          if (!types.has(r.type)) {
+            throw new ForbiddenException('This request is not for one of your service types');
+          }
         }
       }
     }

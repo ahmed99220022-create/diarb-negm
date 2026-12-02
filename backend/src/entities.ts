@@ -1300,7 +1300,12 @@ export class ViewingRequest {
 export const SERVICE_REQUEST_TYPES: string[] = [
   'سباكة', 'كهرباء', 'نجارة', 'دهانات', 'تكييف',
   'صيانة أجهزة', 'تنظيف', 'مكافحة حشرات', 'نقل أثاث', 'حدائق',
+  'توصيل طلبات', 'نقل بضائع',
 ];
+/** §14 transport request types (R35 D-22): 'توصيل طلبات' and 'نقل
+ *  بضائع' match transport vendors ONLY; 'نقل أثاث' is shared with
+ *  home-services (it already lived in SVC_TYPES there). */
+export const TRANSPORT_REQUEST_TYPES: string[] = ['توصيل طلبات', 'نقل بضائع', 'نقل أثاث'];
 export type ServiceRequestStatus =
   | 'open' | 'accepted' | 'assigned' | 'confirmed' | 'done' | 'cancelled';
 /** Legal status moves. The customer may cancel his own open request
@@ -1335,6 +1340,17 @@ export class ServiceRequest {
   /** Preferred hour of day (0–23), the frontend's `timeHour`. */
   @Column({ type: 'int' }) timeHour!: number;
   @Column({ nullable: true }) description?: string;
+  /** §14 transport (R35 D-22): pickup + destination. Null for
+   *  home-service requests — the transport form sends them, the
+   *  home-service form never does. */
+  @Column({ nullable: true }) pickup?: string;
+  @Column({ nullable: true }) destination?: string;
+  /** Targeted request (R35 D-22): only this vendor's owner sees it in
+   *  his inbox and only he may accept/reject it. Null = broadcast to
+   *  every vendor matching the type. A broadcast request has no
+   *  per-vendor reject — a vendor simply does not accept it, so the
+   *  job stays open for the other matching vendors. */
+  @Column({ nullable: true }) vendorId?: string;
   @Column({ type: 'varchar', default: 'open' }) status!: ServiceRequestStatus;
   /** Booking created when an offer was chosen (may be null until then). */
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;

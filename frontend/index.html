@@ -3451,6 +3451,7 @@ function renderVendor(){
     if(!w15MyBiz.length && ownBizId && bizOf(ownBizId)) w15MyBiz = [bizOf(ownBizId)];
   }catch(e){}
   if(typeof w3FetchVendorViewings === 'function') w3FetchVendorViewings(VENDOR_BIZ);
+  if(typeof w3FetchVendorSvcReqs === 'function') w3FetchVendorSvcReqs();
   var b = bizOf(VENDOR_BIZ);
   /* نشاط بلا سجل اشتراك محلي بعد (قيد الاعتماد مثلًا): حالة تحميل محايدة —
      لا «مدفوع» افتراضية أبدًا حتى تصل حالة الدفتر من الخادم */
@@ -3502,6 +3503,7 @@ function renderVendor(){
     + ((b.cat==='pharmacy' && vendorVis('rx')) ? '<button class="tab-btn'+(vendorTab==='rx'?' active':'')+'" onclick="vendorTab=\'rx\';render()">طلبات الأدوية والروشتات ('+S.rxOrders.filter(function(x){return x.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + (((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) ? '<button class="tab-btn'+(vendorTab==='jobs'?' active':'')+'" onclick="vendorTab=\'jobs\';render()">وظائفي والتقديمات ('+S.jobsList.filter(function(j){ return j.biz===VENDOR_BIZ; }).length+')</button>' : '')
     + ((['edu','events','cars','doctors'].indexOf(b.cat)>-1 && vendorVis('svc')) ? '<button class="tab-btn'+(vendorTab==='svc'?' active':'')+'" onclick="vendorTab=\'svc\';render()">حجوزات الخدمات الواردة ('+S.svcBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length+')</button>' : '')
+    + (((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) ? '<button class="tab-btn'+(vendorTab==='svcreq'?' active':'')+'" onclick="vendorTab=\'svcreq\';w3FetchVendorSvcReqs();render()">طلبات واردة ('+((typeof W8_VENDOR_SVC_REQS!=='undefined' && W8_VENDOR_SVC_REQS ? W8_VENDOR_SVC_REQS : []).filter(function(x){return x.status==='open';}).length)+')</button>' : '')
     + (vendorVis('sub') ? '<button class="tab-btn'+(vendorTab==='sub'?' active':'')+'" onclick="vendorTab=\'sub\';render()">الاشتراك الشهري</button>' : '')
     + (vendorVis('paydetails') ? '<button class="tab-btn'+(vendorTab==='paydetails'?' active':'')+'" onclick="vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
     + (vendorVis('ads') ? '<button class="tab-btn'+(vendorTab==='ads'?' active':'')+'" onclick="vendorTab=\'ads\';render()">الإعلانات المدفوعة ('+((S.adCampaignsAdmin||[]).filter(function(a){return a.biz===VENDOR_BIZ;}).length)+')</button>' : '')
@@ -3521,6 +3523,7 @@ function renderVendor(){
   if(b.cat==='pharmacy' && vendorVis('rx')) _vtAllowed.push('rx');
   if((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) _vtAllowed.push('jobs');
   if(['edu','events','cars','doctors'].indexOf(b.cat)>-1 && vendorVis('svc')) _vtAllowed.push('svc');
+  if((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) _vtAllowed.push('svcreq');
   if(vendorVis('paydetails')) _vtAllowed.push('paydetails');
   if(vendorVis('ads')) _vtAllowed.push('ads');
   if(vendorVis('team') && !vendorStaff) _vtAllowed.push('team');
@@ -3533,6 +3536,7 @@ function renderVendor(){
   else if(vendorTab==='rx' && typeof vendorRxTab==='function') h += vendorRxTab(b);
   else if(vendorTab==='jobs' && typeof vendorJobsTab==='function') h += vendorJobsTab(b);
   else if(vendorTab==='svc' && typeof vendorSvcTab==='function') h += vendorSvcTab(b);
+  else if(vendorTab==='svcreq' && typeof vendorSvcReqTab==='function') h += vendorSvcReqTab(b);
   else if(vendorTab==='paydetails' && typeof vendorPayDetailsTab==='function') h += vendorPayDetailsTab(b);
   else if(vendorTab==='ads') h += vendorAdsTab(b);
   else if(vendorTab==='team' && typeof vendorTeamTab==='function') h += vendorTeamTab(b);
@@ -7278,6 +7282,9 @@ try{
 /* R8/B4: أسعار الصيانة المحلية حُذفت — من منتجات الخادم لبائع الصيانة */
 /* R8/B4: الدليل الحكومي المحلي حُذف — الجهات من بائعي الخادم بفئة gov */
 var SVC_TYPES = ['سباكة','كهرباء','نجارة','دهانات','تكييف','صيانة أجهزة','تنظيف','مكافحة حشرات','نقل أثاث','حدائق'];
+/* R35 D-22 (§14): أنواع طلبات النقل — «نقل أثاث» مشترك مع الخدمات
+   المنزلية، و«توصيل طلبات» و«نقل بضائع» يصلان إلى بائعي النقل فقط. */
+var TRN_TYPES = ['توصيل طلبات','نقل بضائع','نقل أثاث'];
 /* R8/B4: مقدمو الخدمات المنزلية المختلقون حُذفوا — العروض من بائعي ومنتجات الخادم */
 var EVENT_POLICIES = {
   'b-evt1':{price:null, deposit:null, capacity:'', terms:'', priceMatrix:null, nightFrom:18, viewingHours:null, resourceId:null},
@@ -7850,7 +7857,7 @@ function catExtraHTML(c){
   if(c.id==='news') return newsExtraHTML();
   if(c.id==='gov') return govExtraHTML();
   if(c.id==='grocery' || c.id==='supermarkets' || c.id==='mobiles'){ w8EnsureFees(); return w3DeliveryFeesTableHTML(); }
-  if(c.id==='transport'){ w8EnsureFees(); return w3DeliveryFeesTableHTML(); }
+  if(c.id==='transport'){ w8EnsureFees(); return transportExtraHTML() + w3DeliveryFeesTableHTML(); }
   return '';
 }
 /* ---------- 1. Health: doctors directory + appointment booking ---------- */
@@ -8428,6 +8435,92 @@ function homesvcExtraHTML(){
   }
   return h;
 }
+/* ---------- 6b. Transport (§14 — R35 D-22) ---------- */
+/* طلب نقل/توصيل: نفس مسار طلبات الخدمات المنزلية (service-requests)
+   لكن بأنواع النقل وبائعي النقل فقط، مع مكان الاستلام والتوصيل.
+   الطلب من صفحة بائع نقل يُوجَّه إليه وحده (W8_TRN_VENDOR)؛ ومن
+   القسم العام يُبَثّ لكل بائع نقل يقدّم النوع. العروض أسعار خدمة
+   البائع المسعّرة، واختيار عرض ينشئ حجز خدمة مدفوعًا مسبقًا. */
+function transportExtraHTML(){
+  var times = ''; for(var hr=8; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
+  var h = '<div class="sec-head"><h2>اطلب توصيلًا أو احجز مندوب نقل</h2><span class="line"></span></div>'
+    + ((typeof W8_TRN_VENDOR!=='undefined' && W8_TRN_VENDOR && bizOf(W8_TRN_VENDOR)) ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>طلبك موجّه إلى «<b>'+esc(bizOf(W8_TRN_VENDOR).name)+'</b>» — ستظهر عروضه فقط عند الإرسال.</span></div>' : '')
+    + '<section class="card form-card"><div class="form-grid">'
+    + '<div class="field"><label for="trn-type">نوع النقل</label><select id="trn-type">'+TRN_TYPES.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="trn-pickup">مكان الاستلام (من)</label><input id="trn-pickup" placeholder="مثال: شارع النصر، ديرب نجم" /></div>'
+    + '<div class="field"><label for="trn-dest">مكان التوصيل (إلى)</label><input id="trn-dest" placeholder="مثال: قرية صفط زريق" /></div>'
+    + '<div class="field"><label for="trn-date">التاريخ</label><input id="trn-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(0)+'" /></div>'
+    + '<div class="field"><label for="trn-time">الوقت المناسب</label><select id="trn-time">'+times+'</select></div>'
+    + '</div><div class="field" style="margin-top:10px"><label for="trn-desc">ما الذي يتم نقله؟ *</label><textarea id="trn-desc" rows="2" placeholder="مثال: غرفة نوم كاملة — سرير ودولاب وطاولة…"></textarea></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="submitTransportRequest()">إرسال طلب النقل واستقبال العروض</button></div></section>';
+  var mine = S.svcRequests.filter(function(r){ return r.mine && TRN_TYPES.indexOf(r.type)>-1; });
+  h += '<div class="sec-head"><h2>طلباتي للنقل والتوصيل</h2><span class="line"></span><p>'+mine.length+' طلب</p></div>';
+  if(!mine.length) h += '<div class="empty">لا توجد طلبات نقل بعد — أرسل طلبك من النموذج بالأعلى وستصلك عروض أسعار من شركات النقل المعتمدة.</div>';
+  else{
+    h += '<div class="grid" style="gap:12px">';
+    mine.forEach(function(r){
+      h += '<section class="card" style="padding:15px 17px"><b>'+esc(r.type)+'</b> — من '+esc(r.pickup||r.area)+' إلى '+esc(r.destination||'—')+' — '+esc(r.date)+' '+fmtHour(r.time)+' '
+        + (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : '<span class="pill pill-conf">بانتظار اختيار عرض</span>')
+        + '<br /><span class="small muted">المنقول: '+esc(r.desc)+'</span>';
+      if(r.status!=='confirmed'){
+        if(!(r.offers||[]).length) h += '<div class="empty" style="margin-top:10px">لا يوجد مقدّم نقل معتمد لهذا النوع حاليًا.</div>';
+        h += '<div class="grid" style="gap:8px;margin-top:10px">';
+        (r.offers||[]).forEach(function(of, i){
+          h += '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">'+esc(of.name)+'</b></div><b class="price">'+egp(of.price)+'</b><div class="row-actions"><button class="btn btn-gold btn-sm" onclick="chooseOffer(\''+r.id+'\','+i+')">اختيار هذا العرض</button></div></div>';
+        });
+        h += '</div>';
+      }else{
+        h += '<br /><span class="small">العرض المختار: <b>'+esc(r.chosen.name)+'</b> — '+egp(r.chosen.price)+' — رقم الحجز: <b>'+esc(r.bookingNo||'')+'</b> (يظهر في «حجوزاتي»)</span>';
+      }
+      h += '</section>';
+    });
+    h += '</div>';
+  }
+  return h;
+}
+var W8_TRN_VENDOR = '';
+function submitTransportRequest(){
+  if(guardCustomerAction('طلب نقل أو توصيل')) return;
+  var type = document.getElementById('trn-type').value;
+  var pickup = document.getElementById('trn-pickup').value.trim();
+  var dest = document.getElementById('trn-dest').value.trim();
+  var dateEl = document.getElementById('trn-date');
+  var date = dateEl && dateEl.value ? dateEl.value : dateISO(0);
+  var time = parseInt(document.getElementById('trn-time').value,10);
+  var desc = document.getElementById('trn-desc').value.trim();
+  if(!pickup || !dest || !desc){ toast('أدخل مكان الاستلام ومكان التوصيل وما الذي يتم نقله.', true); return; }
+  var vendors = (S.businesses||[]).filter(function(b){ return b.cat==='transport' && b.active && (!W8_TRN_VENDOR || b.id===W8_TRN_VENDOR); });
+  var offers = [];
+  vendors.forEach(function(b){
+    (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p); }).forEach(function(p){
+      var pName = p.name || '', pDesc = p.desc || '';
+      var matchesType = matchAr(pName, type) || matchAr(pDesc, type);
+      var matchesOther = false;
+      (TRN_TYPES || []).forEach(function(t2){ if(t2 !== type && (matchAr(pName, t2) || matchAr(pDesc, t2))) matchesOther = true; });
+      if(matchesType && !matchesOther) offers.push({name:b.name+' — '+p.name, price:p.price, vendorId:b.id, productId:p.id});
+    });
+  });
+  /* الطلب الموجّه يُرسَل بمعرّف الخادم UUID للبائع فقط — قبل المزامنة
+     مع الخادم لا يوجد UUID فيُرسَل الطلب بثًا بلا توجيه. */
+  var targetUuid = (W8_TRN_VENDOR && bizOf(W8_TRN_VENDOR) && bizOf(W8_TRN_VENDOR).uuid) || undefined;
+  var body = {type:type, area:pickup, date:date, timeHour:time, description:desc, pickup:pickup, destination:dest};
+  if(targetUuid) body.vendorId = targetUuid;
+  apiPost('/service-requests', body).then(function(srv){
+    var r = w3SvcRequestFromServer(srv, offers);
+    S.svcRequests.unshift(r);
+    saveState();
+    w3SyncSvcRequests().then(function(){ render(); });
+    if(offers.length) toast('تم إرسال طلب النقل '+r.no+' — وصلك '+offers.length+' عروض أسعار، اختر أحدها لتأكيد الحجز.');
+    else toast('تم إرسال طلب النقل '+r.no+' — لا يوجد مقدّم نقل معتمد لهذا النوع حاليًا، وسيظهر لك أي عرض جديد هنا.');
+  }).catch(function(e){
+    var r = {id:'svr'+Date.now(), no:'SR-'+(S.seq.svr+1), type:type, area:pickup, date:date, time:time, desc:desc, pickup:pickup, destination:dest, vendorId:targetUuid||null, offers:offers, status:'open', chosen:null, bookingNo:'', mine:true, pendingSync:true};
+    S.seq.svr++;
+    pushHistory(r, r.status, 'أُرسل طلب النقل — بانتظار اختيار عرض سعر');
+    S.svcRequests.unshift(r);
+    saveState(); render();
+    toast('حُفظ طلب النقل على جهازك فقط — لم يصل إلى المنصة بعد لأن خدمة الطلبات غير مفعّلة من المنصة؛ سيُرسَل تلقائيًا عند تفعيلها.', true);
+  });
+}
 var W8_HS_VENDOR = '';
 function submitSvcRequest(){
   if(guardCustomerAction('طلب خدمة منزلية')) return;
@@ -8476,7 +8569,7 @@ function submitSvcRequest(){
    as the fallback until the server returns offers (BD-NEW-1). */
 function w3SvcRequestFromServer(s, localOffers){
   if(!s) return null;
-  return {id:'srv-'+s.id, serverId:s.id, no:(s.no||s.requestNumber||''), type:(s.type||''), area:(s.area||''), date:(s.date||''), time:(s.timeHour!=null ? Number(s.timeHour) : 0), desc:(s.description||''), offers:(s.offers&&s.offers.length ? s.offers : (localOffers||[])), status:(s.status||'open'), chosen:null, bookingNo:'', mine:true, pendingSync:false};
+  return {id:'srv-'+s.id, serverId:s.id, no:(s.no||s.requestNumber||''), type:(s.type||''), area:(s.area||''), date:(s.date||''), time:(s.timeHour!=null ? Number(s.timeHour) : 0), desc:(s.description||''), pickup:(s.pickup||''), destination:(s.destination||''), vendorId:(s.vendorId||null), offers:(s.offers&&s.offers.length ? s.offers : (localOffers||[])), status:(s.status||'open'), chosen:null, bookingNo:'', mine:true, pendingSync:false};
 }
 /* R15: render home-service requests from the server (GET /service-requests/mine).
    Server rows replace same-number local rows; local rows still marked
@@ -8492,7 +8585,7 @@ function w3SyncSvcRequests(){
     rows.forEach(function(s){ var m = w3SvcRequestFromServer(s, null); if(m) merged.push(m); });
     kept.forEach(function(r){
       /* أعد إرسال الطلبات المعلّقة مرة واحدة لكل إقلاع/مزامنة. */
-      if(!r._syncTried){ r._syncTried = true; apiPost('/service-requests', {type:r.type, area:r.area, date:r.date, timeHour:r.time, description:r.desc}).then(function(srv){ var m = w3SvcRequestFromServer(srv, r.offers||[]); if(m){ var i = S.svcRequests.indexOf(r); if(i>-1) S.svcRequests[i] = m; saveState(); render(); } }).catch(function(){}); }
+      if(!r._syncTried){ r._syncTried = true; apiPost('/service-requests', {type:r.type, area:r.area, date:r.date, timeHour:r.time, description:r.desc, pickup:r.pickup||undefined, destination:r.destination||undefined, vendorId:r.vendorId||undefined}).then(function(srv){ var m = w3SvcRequestFromServer(srv, r.offers||[]); if(m){ var i = S.svcRequests.indexOf(r); if(i>-1) S.svcRequests[i] = m; saveState(); render(); } }).catch(function(){}); }
       merged.push(r);
     });
     S.svcRequests = merged;
@@ -8504,7 +8597,8 @@ function chooseOffer(reqId, idx){
   var r = null; S.svcRequests.forEach(function(x){ if(x.id===reqId) r=x; });
   if(!r || r.status==='confirmed') return;
   var of = (r.offers||[])[idx]; if(!of || !of.vendorId || !of.productId) return;
-  w8OpenServiceBooking({vendorId:of.vendorId, productId:of.productId, title:'خدمة منزلية — '+r.type+' ('+of.name+')', price:of.price, date:r.date, timeHour:r.time, note:'الموقع: '+r.area+' — المشكلة: '+r.desc, onDone:function(bk){
+  var isTrn = (typeof TRN_TYPES!=='undefined' && TRN_TYPES.indexOf(r.type)>-1);
+  w8OpenServiceBooking({vendorId:of.vendorId, productId:of.productId, title:(isTrn ? 'طلب نقل — ' : 'خدمة منزلية — ')+r.type+' ('+of.name+')', price:of.price, date:r.date, timeHour:r.time, note:(isTrn ? ('من: '+(r.pickup||r.area)+' — إلى: '+(r.destination||'')+' — المنقول: '+r.desc) : ('الموقع: '+r.area+' — المشكلة: '+r.desc)), onDone:function(bk){
     r.status = 'confirmed'; r.chosen = of; r.bookingNo = (bk && (bk.code || bk.id)) || '';
     if(r.serverId){ apiPatch('/service-requests/'+r.serverId, {status:'confirmed', bookingId:(bk&&bk.id)||undefined}).catch(function(){}); }
     saveState(); try{ render(); }catch(e){}
@@ -8569,6 +8663,9 @@ function bizExtraHTML(b){
   }
   if(b.cat==='homesvc' && b.active){
     h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green" onclick="W8_HS_VENDOR=\''+b.id+'\';goCat(\'homesvc\')">اطلب خدمة منزلية من هذا المقدّم</button></div>';
+  }
+  if(b.cat==='transport' && b.active){
+    h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green" onclick="W8_TRN_VENDOR=\''+b.id+'\';goCat(\'transport\')">اطلب توصيل / احجز مندوب من هذا النشاط</button></div>';
   }
   if(b.cat==='edu' && b.active){
     h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green" onclick="EDUF.biz=\''+b.id+'\';goCat(\'edu\')">احجز حصة / دورة لدى هذا المركز</button></div>';
@@ -9259,6 +9356,46 @@ function vendorSvcTab(b){
       + '</div></div>';
   });
   return h + '</div>';
+}
+/* R35 D-22: طلبات الخدمة/النقل الواردة — تُقرأ من الخادم
+   (GET /service-requests/vendor): الطلبات الموجّهة إلى هذا النشاط
+   مباشرة + طلبات النوع الذي يقدّمه. القبول (accepted) يثبّت الطلب
+   عند هذا البائع؛ الرفض (cancelled) متاح فقط للطلب الموجّه إليه —
+   طلب البثّ بلا رفض فردي حتى لا يغلقه بائع على غيره. عرض السعر هو
+   خدمة البائع المسعّرة (تبويب المنتجات) — بلا سعر مسعّر لا يظهر عرض. */
+var W8_VENDOR_SVC_REQS = null;
+function w3FetchVendorSvcReqs(){
+  if(!w3IsAuthed()) return Promise.resolve();
+  return apiGet('/service-requests/vendor').then(function(list){ W8_VENDOR_SVC_REQS = Array.isArray(list) ? list : []; }).catch(function(){ W8_VENDOR_SVC_REQS = []; });
+}
+function vendorSvcReqTab(b){
+  var h = '<p class="muted" style="margin-top:0">طلبات الخدمة والنقل الواردة لنشاطك — الطلبات الموجّهة إليك مباشرة وطلبات النوع الذي تقدّمه. اقبل الطلب لبدء التنفيذ، أو ارفض الطلب الموجّه إليك فقط.</p>';
+  if(!W8_VENDOR_SVC_REQS){ w3FetchVendorSvcReqs().then(function(){ try{ render(); }catch(e){} }); return h + '<div class="empty">جارٍ تحميل الطلبات الواردة…</div>'; }
+  var list = W8_VENDOR_SVC_REQS;
+  if(!list.length) return h + emptyState('لا توجد طلبات واردة بعد — ستظهر هنا فور إرسال مستخدم طلب نقل أو خدمة من نوع تقدّمه.','عرض منتجاتي','vendorTab=\'products\';render()');
+  h += '<div class="grid" style="gap:10px">';
+  list.forEach(function(r){
+    var isTrn = (typeof TRN_TYPES!=='undefined' && TRN_TYPES.indexOf(r.type)>-1);
+    var targeted = !!(r.vendorId && b && (r.vendorId===b.id || r.vendorId===b.uuid));
+    var myOffer = null;
+    (r.offers||[]).forEach(function(o){ if(b && (o.vendorId===b.id || o.vendorId===b.uuid)) myOffer = o; });
+    var hr = (r.timeHour!=null ? Number(r.timeHour) : (r.time!=null ? Number(r.time) : 0));
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+esc(r.no||'')+'</b> '
+      + (r.status==='open' ? '<span class="pill pill-new">مفتوح</span>' : (r.status==='accepted' ? '<span class="pill pill-conf">مقبول</span>' : (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : '<span class="pill">'+esc(r.status)+'</span>')))
+      + (targeted ? ' <span class="pill pill-paid">موجّه إليك</span>' : '')
+      + '<br /><span class="small muted">'+esc(r.customerName||'مستخدم')+' — '+esc(r.area||'')+' — '+esc(r.date||'')+' '+fmtHour(hr)+'</span>'
+      + (isTrn && (r.pickup || r.destination) ? '<br /><span class="small">من: <b>'+esc(r.pickup||'')+'</b> — إلى: <b>'+esc(r.destination||'')+'</b></span>' : '')
+      + (r.description ? '<br /><span class="small muted">'+esc(r.description)+'</span>' : '')
+      + (myOffer ? '<br /><span class="small">عرضك: <b>'+esc(myOffer.name)+'</b> — '+egp(myOffer.price)+'</span>' : '<br /><span class="small muted">لا يوجد عرض سعر مسعّر من نشاطك لهذا النوع بعد — أضف خدمة مسعّرة من تبويب المنتجات.</span>')
+      + '</div><div class="row-actions">'
+      + (r.status==='open' ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'accepted\')">قبول الطلب</button>' : '')
+      + ((r.status==='open' && targeted) ? '<button class="btn btn-danger btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'cancelled\')">رفض الطلب</button>' : '')
+      + '</div></div>';
+  });
+  return h + '</div>';
+}
+function w8VendorSvcReqSetStatus(id, st){
+  apiPatch('/service-requests/'+id, {status:st}).then(function(){ return w3FetchVendorSvcReqs(); }).then(function(){ try{ render(); }catch(e){} toast(st==='accepted' ? 'تم قبول الطلب — تواصل مع صاحب الطلب لتنفيذ النقل.' : 'تم رفض الطلب وإبلاغ صاحبه.'); }).catch(function(e){ toast((e&&e.message)||'تعذّر تحديث الطلب.', true); });
 }
 /* ================= Phase 5: admin tabs ================= */
 function adminAdsReview(){
@@ -10783,7 +10920,7 @@ function adminTabVisible(tab){
 }
 function vendorVis(k){
   if(!S.settings) S.settings = {};
-  if(!S.settings.vendorVisibility) S.settings.vendorVisibility = {products:true, orders:true, bookings:true, payments:true, field:true, hall:true, doctor:true, rx:true, jobs:true, svc:true, sub:true, paydetails:true, team:true, ads:true};
+  if(!S.settings.vendorVisibility) S.settings.vendorVisibility = {products:true, orders:true, bookings:true, payments:true, field:true, hall:true, doctor:true, rx:true, jobs:true, svc:true, svcreq:true, sub:true, paydetails:true, team:true, ads:true};
   return S.settings.vendorVisibility[k] !== false;
 }
 function setVendorVis(key, on){
@@ -10806,7 +10943,7 @@ function migratePhase8(){
   });
   if(!S.settings) S.settings = {};
   if(S.settings.sounds === undefined) S.settings.sounds = true;
-  if(!S.settings.vendorVisibility) S.settings.vendorVisibility = {products:true, orders:true, bookings:true, payments:true, field:true, doctor:true, rx:true, jobs:true, svc:true, sub:true, paydetails:true, team:true};
+  if(!S.settings.vendorVisibility) S.settings.vendorVisibility = {products:true, orders:true, bookings:true, payments:true, field:true, doctor:true, rx:true, jobs:true, svc:true, svcreq:true, sub:true, paydetails:true, team:true};
   if(!S.settings.vendorVisibility.paydetails) S.settings.vendorVisibility.paydetails = true;
   if(!S.settings.vendorVisibility.ads) S.settings.vendorVisibility.ads = true;
   if(!S.settings.vendorVisibility.team) S.settings.vendorVisibility.team = true;
