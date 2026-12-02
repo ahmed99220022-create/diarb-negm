@@ -2,7 +2,7 @@
 // Pure functions — no Nest, no DB, no HTTP.
 import {
   computeBookingRefund, computeOrderRefund, hoursUntil, round2,
-  REFUND_POLICY,
+  REFUND_POLICY, parseHallDepositBands,
 } from './refund-rules';
 
 const now = new Date('2026-11-29T12:00:00Z');
@@ -57,6 +57,35 @@ describe('refund rules — fields (48h / 50% bands, note 15)', () => {
     const r = computeBookingRefund({ paidAmount: 300, resourceType: 'field', appointmentAt: at(2), now });
     expect(r.amount).toBe(0);
     expect(r.rule).toBe('field_none_24h');
+  });
+});
+
+describe('refund rules — hall deposit bands (D-18)', () => {
+  const appt = new Date('2026-12-20T12:00:00Z');
+  it('hall deposit: cancel >7d before = deposit full + balance full', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, depositAmount: 3000, resourceType: 'hall', appointmentAt: appt, now: new Date('2026-12-10T12:00:00Z'), depositBands: { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 } });
+    expect(r.amount).toBe(10000);
+  });
+  it('hall deposit: cancel 5d before = deposit 50% + balance full (balance is >24h)', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, depositAmount: 3000, resourceType: 'hall', appointmentAt: appt, now: new Date('2026-12-15T12:00:00Z'), depositBands: { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 } });
+    expect(r.amount).toBe(1500 + 7000);
+  });
+  it('hall deposit: cancel 12h before = deposit 0 + balance 0', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, depositAmount: 3000, resourceType: 'hall', appointmentAt: appt, now: new Date('2026-12-20T00:00:00Z'), depositBands: { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 } });
+    expect(r.amount).toBe(0);
+  });
+  it('hall without deposit bands uses the general 24h rule for the whole amount', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, resourceType: 'hall', appointmentAt: appt, now: new Date('2026-12-15T12:00:00Z') });
+    expect(r.amount).toBe(10000);
+  });
+  it('parseHallDepositBands reads the seed policy text (7d full / 3d half)', () => {
+    expect(parseHallDepositBands('عربون حجز القاعة 3000 جنيه من إجمالي 10000 جنيه — يُخصم من إجمالي الحجز؛ يُسترد كاملًا عند الإلغاء قبل 7 أيام، ويُسترد 50% عند الإلغاء قبل 3 أيام، ولا يُسترد عند الإلغاء بعد ذلك.'))
+      .toEqual({ fullBeforeHours: 168, halfBeforeHours: 72 });
+  });
+  it('parseHallDepositBands falls back to 7d/3d on missing or unparseable text', () => {
+    expect(parseHallDepositBands(null)).toEqual({ fullBeforeHours: 168, halfBeforeHours: 72 });
+    expect(parseHallDepositBands('لا يوجد استرداد')).toEqual({ fullBeforeHours: 168, halfBeforeHours: 72 });
+    expect(parseHallDepositBands('قبل 3 أيام، قبل 7 أيام')).toEqual({ fullBeforeHours: 168, halfBeforeHours: 72 });
   });
 });
 

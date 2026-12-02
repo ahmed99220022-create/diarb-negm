@@ -36,7 +36,7 @@ export type PaymentMethod =
  *  there is no gateway — see DIRECT_PAYMENT_METHODS. */
 export type OrderStatus =
   | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
-  | 'on_way' | 'delivered' | 'cancelled';
+  | 'with_courier' | 'on_way' | 'delivered' | 'cancelled';
 export type PaymentStatus =
   | 'awaiting_payment_confirmation' | 'receipt_submitted' | 'paid' | 'pending_cod' | 'refunded';
 export type BookingStatus =
@@ -384,6 +384,9 @@ export class OrderItem {
   @Column({ type: 'decimal', precision: 10, scale: 2 }) priceSnapshot!: number;
   @Column() quantity!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) total!: number;
+  /** R35 fix (S1-D3) — chosen size for sized (fashion) products;
+   *  null when the product has no sizes. Swapped by the exchange flow. */
+  @Column({ type: 'varchar', nullable: true }) size?: string | null;
 }
 
 @Entity('order_status_history')
@@ -440,6 +443,12 @@ export class BookableResource {
   /** Hour (0–23) from which the night rate applies. Default 18. */
   @Column({ type: 'int', nullable: true }) nightFromHour?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositAmount!: number;
+  /** R35 fix (Fields D4) — hours the owner closed, as "HH:MM" strings
+   *  (e.g. ["13:00","14:00"]). createBooking rejects any booking
+   *  touching one; availability() publishes them as
+   *  disabledStartTimes. Set from the vendor panel (PATCH
+   *  /resources/:id) — never by customers. */
+  @Column({ type: 'jsonb', nullable: true }) disabledSlots?: string[] | null;
   @Column({ nullable: true }) depositRefundPolicy?: string;
   /** Doctor/field working hours: { from: "09:00", to: "17:00", slotMinutes: 30 } */
   @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string; slotMinutes: number } | null;

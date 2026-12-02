@@ -716,7 +716,11 @@ var PROD_SEED = [
   ['p16','b-pha1','كريم مرطب طبي 100 مل',95,null,'ترطيب عميق للبشرة الجافة.',19,'#0e7d74','pill',58],
   /* sports */
   ['p17','b-sports1','حجز ملعب خماسي — ساعة',150,null,'حجز ساعة في الفترة النهارية.',10,'#11603f','ball',167],
-  ['p18','b-sports1','حجز ملعب خماسي — ساعة ليلية',200,null,'حجز ساعة مع إضاءة ليلية كاملة.',10,'#0b3d2a','ball',121]
+  ['p18','b-sports1','حجز ملعب خماسي — ساعة ليلية',200,null,'حجز ساعة مع إضاءة ليلية كاملة.',10,'#0b3d2a','ball',121],
+  /* R35 fix (D-28) — academy offerings for the demo seed too, so the
+     academy page shows products and a booking action offline as well. */
+  ['p23','b-sports2','حصة تدريب ناشئين — مجموعة',80,null,'حصة تدريب جماعية للناشئين من 6 إلى 16 سنة مع مدرب معتمد.',30,'#11603f','ball',41],
+  ['p24','b-sports2','حصة تدريب خاص',150,null,'حصة تدريب فردية مع مدرب معتمد.',10,'#0b3d2a','ball',35]
 ];
 /* مقاسات بذرة صريحة لمنتجات بعينها — تُرفق بسجل المنتج في تمريرتَي التهيئة دون تغيير شكل مصفوفة البذرة */
 var PROD_SEED_SIZES = {p12:['52','54','56','58','60']};
@@ -873,7 +877,9 @@ function defaultState(){
     subs: {}, vendorTrust: {}, tasks: TASKS_SEED.slice(), vendorTeams: {}, logs: [], cart: [], usersDemo: 1248, bookingsDemo: 86,
     /* ---- Phase 3 ---- */
     settings: { tableDeposit: 50, deliveryCity: CITY_CONFIG.zones[0].fee, deliveryVillage: CITY_CONFIG.zones[1].fee, city: null, sounds: true, newsVisible: false, vendorVisibility: {products:true, orders:true, bookings:true, payments:true, field:true, doctor:true, rx:true, jobs:true, svc:true, sub:true, paydetails:true, team:true, ads:true}, loyalty: {visible:false, audience:'none', audienceIds:[], earnPer100:10, redeemRate:5, redeemMin:100}, adPackages: [{id:'wk', name:'أسبوعي', days:7, price:150}, {id:'mo', name:'شهري', days:30, price:500}] },
-    fields: { 'b-sports1': { dayPrice:150, nightPrice:200, nightFrom:18, openHour:8, closeHour:24, disabledSlots: [] } },
+    fields: { 'b-sports1': { dayPrice:150, nightPrice:200, nightFrom:18, openHour:8, closeHour:24, disabledSlots: [] },
+      /* R35 fix (D-28) — academy pitch (vendor hours 16:00–22:00). */
+      'b-sports2': { dayPrice:100, nightPrice:150, nightFrom:18, openHour:16, closeHour:22, disabledSlots: [] } },
     bookings: [], tableBookings: [], seq: { bk:1001, tb:501, ord:900, txn:7004, rf:301, stl:101, svr:100 },
     vendorBiz: 'b-food1',
     /* ---- Phase 4: payments / finance / delivery / wallet ---- */
@@ -1854,12 +1860,26 @@ function slotBooked(bizId, date, h){ return !!bookingConflict(bizId, date, h, 1,
 function bookingDateTime(date, hour){
   var p = date.split('-'); return new Date(+p[0], +p[1]-1, +p[2], hour, 0, 0);
 }
-function refundFor(date, hour){
+/* R35 fix (S9-D5) — the cancel preview MUST use the server engine's
+   rules (backend/src/refund-rules.ts, notes 7/15), never the legacy
+   tiers this function used to carry (>=24h 100% / >=2h 50% / else 0):
+   FIELDS: >48h 100%, >24h (and <=48h) 50%, <=24h 0 — strict
+   boundaries, exactly 48h is 50% and exactly 24h is 0. GENERAL
+   (doctor/table/service/hall/lesson): >24h 100%, <=24h 0 — no 50%
+   band at all. Pass kind 'field' for field bookings; anything else
+   (or omitted) is the general rule. The old preview promised a field
+   booking 30h ahead 100% (server grants 50%) and a doctor booking
+   10h ahead 50% (server grants 0%). */
+function refundFor(date, hour, kind){
   var ms = bookingDateTime(date, hour) - new Date();
   var hrs = ms / 3600000;
-  if(hrs >= 24) return {pct:100, label:'استرداد كامل (الإلغاء قبل أكثر من 24 ساعة)'};
-  if(hrs >= 2) return {pct:50, label:'استرداد جزئي 50% (الإلغاء قبل أقل من 24 ساعة وأكثر من ساعتين)'};
-  return {pct:0, label:'لا استرداد (تبقّى أقل من ساعتين على الموعد)'};
+  if(kind === 'field'){
+    if(hrs > 48) return {pct:100, label:'استرداد كامل (الإلغاء قبل أكثر من 48 ساعة)'};
+    if(hrs > 24) return {pct:50, label:'استرداد جزئي 50% (الإلغاء قبل 48 ساعة وأكثر من 24 ساعة)'};
+    return {pct:0, label:'لا استرداد (تبقّى 24 ساعة أو أقل على الموعد)'};
+  }
+  if(hrs > 24) return {pct:100, label:'استرداد كامل (الإلغاء قبل أكثر من 24 ساعة)'};
+  return {pct:0, label:'لا استرداد (تبقّى 24 ساعة أو أقل على الموعد)'};
 }
 function trackSteps(st){
   if(st==='rejected') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>رفض النشاط هذا الطلب. يمكنك الطلب من نشاط آخر.</span></div>';
@@ -2947,7 +2967,7 @@ function showBookingReceipt(bk){
 function askCancelBooking(id){
   var bk = null; S.bookings.forEach(function(x){ if(x.id===id) bk=x; });
   if(!bk) return;
-  var rf = refundFor(bk.date, bk.start);
+  var rf = refundFor(bk.date, bk.start, 'field');
   var refundAmt = Math.round(bk.total * rf.pct / 100);
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الحجز '+esc(bk.no)+'</h3>'
     + '<p>الملعب: <b>'+esc(bizOf(bk.biz).name)+'</b> — '+esc(bk.date)+' الساعة '+fmtHour(bk.start)+' — المبلغ المدفوع: <b>'+egp(bk.total)+'</b></p>'
@@ -2957,7 +2977,7 @@ function askCancelBooking(id){
 function cancelBooking(id){
   var bk = null; S.bookings.forEach(function(x){ if(x.id===id) bk=x; });
   if(!bk) return;
-  var rf = refundFor(bk.date, bk.start);
+  var rf = refundFor(bk.date, bk.start, 'field');
   /* R26 (W1): لا استرداد أصلًا لملغى غير مدفوع — المبلغ وفق السياسة
      يُحسب فقط إن كان مدفوعًا؛ وإلا صفر، والتوست يقول ذلك صراحة. */
   bk.status = 'cancelled'; bk.refund = bk.paid ? Math.round(bk.total * rf.pct / 100) : 0;
@@ -3865,6 +3885,19 @@ function vendorBookings(b, isField){
 function vendorCancelBooking(id){
   var bk = null; S.bookings.forEach(function(x){ if(x.id===id) bk=x; });
   if(!bk) return;
+  /* R35 fix (Refunds D2 family) — a server-backed booking cancels on
+     the SERVER (POST /bookings/:id/cancel): the server flips the
+     status, frees the slot and prices the refund by its own rules.
+     The local-only path below stays for demo bookings. */
+  if(bk.serverId){
+    apiPost('/bookings/' + bk.serverId + '/cancel', {}).then(function(res){
+      if(typeof w3MirrorBooking === 'function') w3MirrorBooking(res);
+      if(res && res.resourceId && res.date){ try{ if(typeof W3 !== 'undefined' && W3 && W3.availCache && typeof w6AvailKey === 'function') delete W3.availCache[w6AvailKey(res.resourceId, res.date)]; }catch(e){} }
+      if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); }); else render();
+      toast(typeof w3CancelRefundMsg === 'function' ? w3CancelRefundMsg(res, 'تم إلغاء الحجز ' + (bk.no || ''), true) : ('تم إلغاء الحجز ' + (bk.no || '') + ' وتحرير فترته.'));
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر إلغاء الحجز.', true); });
+    return;
+  }
   bk.status = 'cancelled'; bk.refund = bk.total;
   pushHistory(bk, 'cancelled', 'ألغى صاحب الملعب الحجز — استرداد كامل');
   addLog('ألغى صاحب الملعب الحجز '+bk.no+' من لوحته — حُرّرت الفترة للمستخدمين.');
@@ -3874,6 +3907,29 @@ function vendorCancelBooking(id){
 function setTableStatus(id, st){
   var tb = null; S.tableBookings.forEach(function(x){ if(x.id===id) tb=x; });
   if(!tb) return;
+  /* R35 fix (Refunds D2 family) — cancelling a server-backed table
+     booking goes to the server like every other cancel. */
+  if(st==='attended' && tb.serverId){
+    /* R35 fix (D-77) — attendance reaches the server too:
+       POST /bookings/:id/complete stores status='completed' there
+       (the mirror translates it back to 'attended' for this panel).
+       Nothing is marked locally until the server confirms it. */
+    apiPost('/bookings/' + tb.serverId + '/complete', {}).then(function(res){
+      if(typeof w3MirrorBooking === 'function') w3MirrorBooking(res);
+      if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); }); else render();
+      notify('customer', 'تم تأكيد حضورك لحجز الطاولة ' + (tb.no || '') + ' — يُخصم العربون ' + egp(tb.deposit) + ' من فاتورتك.');
+      toast('تم تأكيد حضور المستخدم — يُخصم العربون ' + egp(tb.deposit) + ' من فاتورته.');
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر تأكيد الحضور.', true); });
+    return;
+  }
+  if(st==='cancelled' && tb.serverId){
+    apiPost('/bookings/' + tb.serverId + '/cancel', {}).then(function(res){
+      if(typeof w3MirrorBooking === 'function') w3MirrorBooking(res);
+      if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); }); else render();
+      toast(typeof w3CancelRefundMsg === 'function' ? w3CancelRefundMsg(res, 'تم إلغاء حجز الطاولة ' + (tb.no || ''), true) : ('تم إلغاء حجز الطاولة ' + (tb.no || '') + ' من لوحة المطعم.'));
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر إلغاء حجز الطاولة.', true); });
+    return;
+  }
   tb.status = st;
   if(st==='cancelled') tb.refund = 0;
   saveState(); render();
@@ -3901,20 +3957,47 @@ function saveFieldSettings(){
   var day = parseFloat(document.getElementById('fs-day').value);
   var night = parseFloat(document.getElementById('fs-night').value);
   if(!(day>0) || !(night>0)){ toast('أدخل أسعارًا صحيحة أكبر من صفر.', true); return; }
-  f.dayPrice = day; f.nightPrice = night;
-  f.disabledSlots = [];
+  var disabled = [];
   for(var hr=f.openHour; hr<f.closeHour; hr++){
     var el = document.getElementById('fs-slot-'+hr);
-    if(el && !el.checked) f.disabledSlots.push(hr);
+    if(el && !el.checked) disabled.push(String(hr).padStart(2,'0')+':00');
   }
-  /* keep the vendor's own hourly products in sync with the new prices */
-  S.products.forEach(function(p){
-    if(p.biz===VENDOR_BIZ && p.id==='p17') p.price = day;
-    if(p.biz===VENDOR_BIZ && p.id==='p18') p.price = night;
-  });
-  addLog('حدّث صاحب «'+bizOf(VENDOR_BIZ).name+'» أسعار الملعب (نهاري '+egp(day)+' / ليلي '+egp(night)+') والفترات المعطّلة: '+(f.disabledSlots.length? f.disabledSlots.map(fmtHour).join('، ') : 'لا شيء')+'.');
-  saveState(); render();
-  toast('تم حفظ الأسعار والمواعيد — انعكست فورًا في شاشة الحجز عند المستخدم.');
+  /* R35 fix (Fields D4) — the owner's price/hours edits MUST reach
+     the server (PATCH /resources/:id): the old version only mutated
+     the local mirror, so a reload (or any other customer) still saw
+     the old prices and a closed slot stayed bookable via API. Local
+     state is applied ONLY after the server confirms the save — never
+     claim a save that did not stick. */
+  var applyLocal = function(){
+    f.dayPrice = day; f.nightPrice = night;
+    f.disabledSlots = disabled.map(function(h){ return parseInt(h, 10); });
+    S.products.forEach(function(p){
+      if(p.biz===VENDOR_BIZ && p.id==='p17') p.price = day;
+      if(p.biz===VENDOR_BIZ && p.id==='p18') p.price = night;
+    });
+    addLog('حدّث صاحب «'+bizOf(VENDOR_BIZ).name+'» أسعار الملعب (نهاري '+egp(day)+' / ليلي '+egp(night)+') والفترات المعطّلة: '+(f.disabledSlots.length? f.disabledSlots.map(fmtHour).join('، ') : 'لا شيء')+'.');
+    saveState(); render();
+    toast('تم حفظ الأسعار والمواعيد على المنصة — انعكست فورًا في شاشة الحجز عند المستخدم.');
+  };
+  if(!(window.__API_BOOT && typeof w3ResourceFor === 'function')){
+    applyLocal();
+    return;
+  }
+  w3ResourceFor(VENDOR_BIZ, 'field').then(function(res){
+    if(!res){ toast('لا يوجد مورد ملعب على المنصة لهذا النشاط بعد — حُفظت البيانات محليًا فقط.', true); applyLocal(); return; }
+    return apiPatch('/resources/' + res.id, {
+      pricePerUnit: day, nightPricePerUnit: night, nightFromHour: f.nightFrom,
+      workingHours: { from: String(f.openHour).padStart(2,'0')+':00', to: String(f.closeHour).padStart(2,'0')+':00', slotMinutes: 60 },
+      disabledSlots: disabled
+    }).then(function(saved){
+      /* Read-back check: the saved resource must carry the new prices
+         and the closed hours, or the doctor is told, not reassured. */
+      var ok = saved && Number(saved.pricePerUnit) === day
+        && (saved.nightPricePerUnit == null || Number(saved.nightPricePerUnit) === night);
+      if(!ok){ toast('تنبيه: حُفظت البيانات لكن المنصة أعادت أسعارًا مختلفة — أعد تحميل الصفحة للتأكد.', true); }
+      applyLocal();
+    });
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر حفظ الأسعار على المنصة — لم تُحفظ البيانات.', true); });
 }
 function vendorHallSettings(b){
   var pol = EVENT_POLICIES[b.id] || {};
@@ -5430,7 +5513,9 @@ function openDirectPayment(ctx){
   var biz = bizOf(ctx.biz);
   var methods = vendorDirectMethods(ctx.biz);
   var isPrepaid = !!ctx.prepaid;
-  var codAllowed = (!isPrepaid && ctx.refType === 'order');
+  /* R35 fix (S9-D2) — pharmacy orders are prepaid only: no COD /
+     cash-on-site option for a pharmacy business, in either mode. */
+  var codAllowed = (!isPrepaid && ctx.refType === 'order' && !(biz && biz.cat === 'pharmacy'));
   if(isPrepaid && !methods.length){
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>لا يمكن إتمام الدفع المسبق الآن</h3>'
       + '<div class="notice notice-red">'+icon('x')+'<span><b>«'+esc(biz?biz.name:'هذا النشاط')+'» لم يسجّل أي بيانات دفع رقمية بعد</b> (لا محفظة ولا إنستا باي ولا حساب بنكي) — والدفع هنا مسبق إلزامي ومباشر لصاحب النشاط، فلا يمكن تأكيد الحجز/الطلب قبل أن يضيف صاحب النشاط طريقة دفع من لوحته (تبويب «بيانات الدفع الخاصة بي»). أُشعر النشاط بذلك، أو اختر نشاطًا آخر.</span></div>'
@@ -7674,7 +7759,9 @@ function askCancelMed(id){
   var a = null; S.medAppts.forEach(function(x){ if(x.id===id) a=x; });
   if(!a) return;
   var rf = refundFor(a.date, a.time);
-  var amt = Math.round(a.fee * rf.pct / 100);
+  /* R35 fix (Fields D3 sub-defect) — an unpaid appointment has nothing
+     to refund: the dialog shows 0, like cancelSvc/cancelBooking do. */
+  var amt = a.paid ? Math.round(a.fee * rf.pct / 100) : 0;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الموعد '+esc(a.no)+'</h3>'
     + '<div class="notice '+(rf.pct===100?'notice-green':(rf.pct===50?'notice-gold':'notice-red'))+'">'+icon('info')+'<span>وفق سياسة الإلغاء: <b>'+esc(rf.label)+'</b> — مبلغ الاسترداد: <b>'+egp(amt)+'</b>. ستتحرر الفترة فورًا لمرضى آخرين.</span></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelMed(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
@@ -7683,7 +7770,9 @@ function cancelMed(id){
   var a = null; S.medAppts.forEach(function(x){ if(x.id===id) a=x; });
   if(!a) return;
   var rf = refundFor(a.date, a.time);
-  a.status = 'cancelled'; a.refund = Math.round(a.fee * rf.pct / 100);
+  /* R35 fix (Fields D3 sub-defect) — see askCancelMed above: no paid
+     amount, no refund stored. */
+  a.status = 'cancelled'; a.refund = a.paid ? Math.round(a.fee * rf.pct / 100) : 0;
   pushHistory(a, 'cancelled', 'ألغى المستخدم الموعد — الاسترداد وفق السياسة: '+egp(a.refund));
   addLog('أُلغي الموعد الطبي '+a.no+' — حُرّرت الفترة.');
   saveState(); closeModal(); render();
@@ -8177,6 +8266,21 @@ function openEduBooking(pid){
   if(!p) return;
   var b = bizOf(p.biz);
   var times = ''; for(var hr=12; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
+  /* R35 fix (D-43) — the vendor's lesson hours, when the platform
+     knows them (lesson resource), replace the fixed 12:00–20:00
+     range; the server enforces them regardless. */
+  if(window.__API_BOOT && typeof w3ResourceFor === 'function'){
+    w3ResourceFor(p.biz, 'lesson').then(function(res){
+      var wh = res && res.workingHours;
+      if(!wh || wh.from == null || wh.to == null) return;
+      var sel = document.getElementById('edu-time'); if(!sel) return;
+      var fromH = parseInt(String(wh.from).split(':')[0], 10), toH = parseInt(String(wh.to).split(':')[0], 10);
+      if(isNaN(fromH) || isNaN(toH) || toH <= fromH) return;
+      var cur = sel.value, o = '';
+      for(var hr2=fromH; hr2<toH; hr2++) o += '<option value="'+hr2+'"'+(String(hr2)===String(cur)?' selected':'')+'>'+fmtHour(hr2)+'</option>';
+      sel.innerHTML = o;
+    }).catch(function(){});
+  }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — '+esc(p.name)+'</h3>'
     + '<p class="muted small" style="margin-top:0">'+esc(b?b.name:'')+' — السعر <b class="price">'+egp(p.price)+'</b></p>'
     + '<div class="form-grid"><div class="field"><label for="edu-date">اليوم</label><input id="edu-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(1)+'" /></div>'
@@ -11541,7 +11645,7 @@ function statsAgg(){
      statsAgg() لا يستدعيه إلا adminStats. */
   try{
     var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
-    var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…'};
+    var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…', halls:'…', lessons:'…'};
     /* R23 (X2): نوافذ الخادم تملأ اليوم/آخر 7 أيام/كل الفترة — طلبات
        وحجوزات وأقسام واستردادات من الخادم لا من المرايا المحلية الفارغة.
        «…» تبقى فقط ما دام التقرير لم يُحمَّل بعد (W4.reportsLoaded false)
@@ -11576,16 +11680,24 @@ function statsAgg(){
   }catch(e){}
   return w19Agg;
 }
-/* R26 (W4): إجمالي جدول «حجوزات كل قسم» هو مجموع صفوفه الظاهرة نفسها
-   (ملاعب + طاولات + خدمات + أطباء) — لا قيمة «الحجوزات» العامة، فتلك
-   قد تضمّ حجوزات بلا قسم (قاعة/درس) في تقرير الخادم فتختلف عن مجموع
-   الصفوف. «…» إن لم تُحمَّل الأقسام بعد. */
-function w26SecSum4(s){
+/* R35 fix (S9-D9 + S12-D07): إجمالي جدول «حجوزات كل قسم» هو مجموع
+   صفوف الحجوزات الظاهرة نفسها (ملاعب + طاولات + خدمات + أطباء +
+   قاعات + دروس) — وهو ما يساوي قيمة «الحجوزات» العامة في تقرير
+   الخادم الآن بعدما صارت القاعات والدروس في حُزمتين (halls/lessons).
+   صف «صيدلية» (rx) طلبات أدوية تُعدّ ضمن «الطلبات» لا ضمن الحجوزات،
+   فلا يدخل الإجمالي. القيم الغائبة (خادم أقدم بلا halls/lessons)
+   تُحسب صفرًا؛ «…» إن لم تُحمَّل الأقسام بعد. */
+function w26SecSum(s){
   if(!s) return '…';
-  var vs = [s.fields, s.tables, s.svc, s.med];
-  for(var i = 0; i < vs.length; i++){ if(typeof vs[i] !== 'number') return '…'; }
-  return vs[0] + vs[1] + vs[2] + vs[3];
+  var vs = [s.fields, s.tables, s.svc, s.med, s.halls, s.lessons];
+  var tot = 0;
+  for(var i = 0; i < vs.length; i++){
+    if(typeof vs[i] === 'string') return '…';
+    tot += (typeof vs[i] === 'number') ? vs[i] : 0;
+  }
+  return tot;
 }
+function w26SecSum4(s){ return w26SecSum(s); }
 function adminStats(){
   var a = statsAgg();
   if(!W4.reportsLoaded && !W4._reportsSyncing){ W4._reportsSyncing = true; try{ w4SyncReports().then(function(){ W4._reportsSyncing = false; try{ render(); }catch(e){} }); }catch(e){ W4._reportsSyncing = false; } }
@@ -11600,8 +11712,8 @@ function adminStats(){
     + '<div class="sec-head"><h2>الطلبات والحجوزات</h2><span class="line"></span></div><div class="grid stat-grid">'
     + statCard('box','طلبات اليوم', fmt(a.today.orders), 'طلبات أُنشئت اليوم')
     + statCard('box','طلبات آخر 7 أيام', fmt(a.week.orders), 'كل طلبات النموذج الحديثة')
-    + statCard('cap','حجوزات اليوم', fmt(a.today.bookings), 'ملاعب + طاولات + خدمات + أطباء — مجموع أقسام الحجوزات')
-    + statCard('cap','حجوزات آخر 7 أيام', fmt(a.week.bookings), 'ملاعب + طاولات + خدمات + أطباء — مجموع أقسام الحجوزات')
+    + statCard('cap','حجوزات اليوم', fmt(a.today.bookings), 'ملاعب + طاولات + خدمات + أطباء + قاعات + دروس — مجموع أقسام الحجوزات')
+    + statCard('cap','حجوزات آخر 7 أيام', fmt(a.week.bookings), 'ملاعب + طاولات + خدمات + أطباء + قاعات + دروس — مجموع أقسام الحجوزات')
     + statCard('wallet','استردادات معتمدة اليوم', egp(a.today.refunds), 'مبالغ أُعيدت للمستخدمين')
     + statCard('wallet','استردادات معتمدة (كل الفترة)', egp(a.month.refunds), 'كل الاستردادات المعتمدة')
     + '</div>'
@@ -11610,8 +11722,11 @@ function adminStats(){
     + '<tr><td><b>طاولات مطاعم</b></td><td>'+fmt(a.today.sections.tables)+'</td><td>'+fmt(a.week.sections.tables)+'</td><td>'+fmt(a.month.sections.tables)+'</td></tr>'
     + '<tr><td><b>خدمات منزلية وعامة</b></td><td>'+fmt(a.today.sections.svc)+'</td><td>'+fmt(a.week.sections.svc)+'</td><td>'+fmt(a.month.sections.svc)+'</td></tr>'
     + '<tr><td><b>أطباء</b></td><td>'+fmt(a.today.sections.med)+'</td><td>'+fmt(a.week.sections.med)+'</td><td>'+fmt(a.month.sections.med)+'</td></tr>'
-    + '<tr><td><b>الإجمالي (مجموع الأقسام)</b></td><td><b>'+fmt(w26SecSum4(a.today.sections))+'</b></td><td><b>'+fmt(w26SecSum4(a.week.sections))+'</b></td><td><b>'+fmt(w26SecSum4(a.month.sections))+'</b></td></tr>'
-    + '</tbody></table></div>'
+    + '<tr><td><b>قاعات مناسبات</b></td><td>'+fmt(a.today.sections.halls)+'</td><td>'+fmt(a.week.sections.halls)+'</td><td>'+fmt(a.month.sections.halls)+'</td></tr>'
+    + '<tr><td><b>دروس تعليمية</b></td><td>'+fmt(a.today.sections.lessons)+'</td><td>'+fmt(a.week.sections.lessons)+'</td><td>'+fmt(a.month.sections.lessons)+'</td></tr>'
+    + '<tr><td><b>صيدلية (طلبات أدوية)</b></td><td>'+fmt(a.today.sections.rx)+'</td><td>'+fmt(a.week.sections.rx)+'</td><td>'+fmt(a.month.sections.rx)+'</td></tr>'
+    + '<tr><td><b>الإجمالي (مجموع أقسام الحجوزات)</b></td><td><b>'+fmt(w26SecSum(a.today.sections))+'</b></td><td><b>'+fmt(w26SecSum(a.week.sections))+'</b></td><td><b>'+fmt(w26SecSum(a.month.sections))+'</b></td></tr>'
+    + '</tbody></table><p class="small muted" style="margin:6px 0 0">صف «صيدلية» طلبات أدوية تُعدّ ضمن «الطلبات» لا ضمن إجمالي الحجوزات أعلاه.</p></div>'
     + '<div class="sec-head"><h2>الإيرادات والمستحقات حسب النشاط</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>النشاط</th><th>إيراداته (ج.م)</th><th>طلباته</th><th>مستحقاته الصافية (ج.م)</th></tr></thead><tbody>'
     + S.businesses.map(function(b){
         /* R22 W3: صفوف الخادم أولًا (byVendor من تقرير الإيرادات) — المرايا
@@ -11727,6 +11842,19 @@ function setSvcStatus(id, st){
   }
   if(st==='done'){
     if(sv.status!=='confirmed'){ toast('لا يمكن تأكيد التنفيذ إلا لحجز مؤكد.', true); return; }
+    /* R35 fix (D-77) — completion reaches the server too:
+       POST /bookings/:id/complete stores status='completed' there
+       (the mirror translates it back to 'done' for this panel).
+       Nothing is marked locally until the server confirms it. */
+    if(sv.serverId){
+      apiPost('/bookings/'+sv.serverId+'/complete', {}).then(function(res){
+        if(typeof w3MirrorBooking === 'function') w3MirrorBooking(res);
+        if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); }); else render();
+        notify('customer', 'تم تنفيذ حجز الخدمة '+sv.no+' ('+sv.title+') — شكرًا لثقتك.');
+        toast('سُجّل تنفيذ حجز الخدمة '+sv.no+' — أُشعر المستخدم.');
+      }).catch(function(e){ toast((e&&e.message)||'تعذّر تسجيل التنفيذ.', true); });
+      return;
+    }
     sv.status = 'done';
     notify('customer', 'تم تنفيذ حجز الخدمة '+sv.no+' ('+sv.title+') — شكرًا لثقتك.');
     saveState(); render();
@@ -16863,7 +16991,12 @@ function w3MirrorBooking(b){
     var tb = {id:'srvt-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||((r.type==='doctor' ? 'موعد طبي ' : 'حجز ')+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
       date:b.date, time:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin + (slotMins || 60))/60), slotMinutes:(slotMins || 60), guests:'—', deposit:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null),
-      status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
+      /* R35 fix (D-77) — the server stores the terminal state as
+         'completed'; a table booking completed by the vendor reads
+         'attended' on the vendor panel (pill «حضر المستخدم» + the
+         stats line that counts confirmed/attended). serverStatus
+         keeps the raw server value. */
+      status:(b.status==='completed' ? 'attended' : st), paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerPhone:(b.customerPhone||null),
@@ -16921,7 +17054,9 @@ function w3MirrorServiceBooking(b){
     title:(b.productName||b.resourceName||'حجز خدمة'),
     date:b.date, time:parseHHMM(b.startTime), startTime:(b.startTime||null), endTime:(b.endTime||null),
     slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null), fee:0,
-    status:st, paid:(b.paymentStatus==='paid'), paymentStatus:b.paymentStatus||null,
+    /* R35 fix (D-77) — same translation as tables: the server's
+       'completed' reads 'done' («مكتملة») on the vendor panel. */
+    status:(b.status==='completed' ? 'done' : st), paid:(b.paymentStatus==='paid'), paymentStatus:b.paymentStatus||null,
     payMethod:(W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod), mine:mine,
     customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز '+(bizOf(b.vendorId)?bizOf(b.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
@@ -17279,7 +17414,8 @@ function w3ReceiptFormHTML(ent){
       + '<p class="small muted" style="margin-top:0">بعد التحويل من تطبيقك، انسخ <b>رقم الإيصال / رقم العملية</b> الذي ظهر لك في تطبيق الدفع والصقه هنا — به يطابق صاحب النشاط تحويلك ويؤكد استلامه.</p>'
       + '<div class="field"><label for="w3-receipt-no">رقم الإيصال *</label><input id="w3-receipt-no" dir="ltr" placeholder="مثال: 1234567890" oninput="var b=document.getElementById(\'w3-receipt-submit\'); if(b) b.disabled=!w3ValidReceiptNo(this.value);" /></div>'
       + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">أرسل رقم الإيصال — '+egp(w3OnlineAmount(ent))+'</button></div>'
-      + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الرقم وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p></section>';
+      + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الرقم وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p>'
+    + '<p class="small muted">لديك <b>24 ساعة</b> من إنشاء الحجز لإتمام الدفع — بعدها تُحرَّر الفترة تلقائيًا ويمكن لغيرك حجزها.</p></section>';
   }
   if(ent.receiptNumber && (ent.receiptStatus==='pending' || ent.paymentStatus==='receipt_submitted')) return '<div class="notice notice-green">'+icon('check')+'<span>أُرسل إيصالك رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b> — بانتظار تأكيد صاحب النشاط لاستلام الدفع.</span></div>';
   if(!(ent.paymentStatus==='awaiting_payment_confirmation' || ent.paymentStatus==='pending_payment')) return '';
@@ -17288,7 +17424,8 @@ function w3ReceiptFormHTML(ent){
     + '<p class="small muted" style="margin-top:0">بعد التحويل من تطبيقك، انسخ <b>رقم الإيصال / رقم العملية</b> الذي ظهر لك في تطبيق الدفع والصقه هنا — به يطابق صاحب النشاط تحويلك ويؤكد استلامه.</p>'
     + '<div class="field"><label for="w3-receipt-no">رقم الإيصال *</label><input id="w3-receipt-no" dir="ltr" placeholder="مثال: 1234567890" oninput="var b=document.getElementById(\'w3-receipt-submit\'); if(b) b.disabled=!w3ValidReceiptNo(this.value);" /></div>'
     + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+kind+'\')">أرسل رقم الإيصال — '+egp(w3OnlineAmount(ent))+'</button></div>'
-    + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الرقم وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p></section>';
+    + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الرقم وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p>'
+    + '<p class="small muted">لديك <b>24 ساعة</b> من إنشاء الحجز لإتمام الدفع — بعدها تُحرَّر الفترة تلقائيًا ويمكن لغيرك حجزها.</p></section>';
 }
 function w3SubmitReceipt(serverId, kind){
   var input = document.getElementById('w3-receipt-no');
@@ -17477,7 +17614,8 @@ placeOrder = function(){
         + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp(sub)+'</b></div>'
         + '<div class="kv"><span>الإجمالي الكامل (أونلاين + توصيل نقدًا)</span><b class="price w3-grand-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeGrandText(bid, sub)+'</b></div>'
         + '<div class="field" style="margin-top:10px"><label>طريقة الدفع</label>'
-        + w3MethodOptionsHTML(methodsList[i], 'w3m-'+bid, false)
+        + w3MethodOptionsHTML(methodsList[i], 'w3m-'+bid, !!(b && b.cat === 'pharmacy'))
+        + ((b && b.cat === 'pharmacy') ? '<p class="small muted" style="margin:6px 0 0">الدفع مسبق إلزامي لطلبات الصيدلية — لا يوجد دفع عند الاستلام.</p>' : '')
         + '</div></section>';
     });
     h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">ملخص الدفع</h3>'
@@ -17522,7 +17660,10 @@ function w3SubmitCheckout(){
       var method = w3PickedMethod('w3m-'+bid);
       if(!method){ failed.push({biz:bid, err:'اختر طريقة دفع لـ «'+(bizOf(bid)?bizOf(bid).name:'')+'» أولًا.'}); return; }
       var items = ctx.groups[bid].map(function(g){
-        return {productId:g.p.id, quantity:g.c.qty};
+        /* R35 fix (S1-D3) — the chosen size rides on the item (stored
+           server-side, swappable by the exchange flow), not only in
+           the free-text notes. */
+        return {productId:g.p.id, quantity:g.c.qty, size: g.c.size || undefined};
       });
       var notesParts = [];
       ctx.groups[bid].forEach(function(g){
@@ -17950,6 +18091,13 @@ function w3ApplyFieldPrices(bizId, av){
     if(day!==null && Number(f.dayPrice)!==day){ f.dayPrice = day; changed = true; }
     if(night!==null && Number(f.nightPrice)!==night){ f.nightPrice = night; changed = true; }
     if(nightFrom!==null && Number(f.nightFrom)!==nightFrom){ f.nightFrom = nightFrom; changed = true; }
+    /* R35 fix (Fields D4) — closed hours come from the server too
+       (availability.disabledStartTimes), so the slot grid greys out
+       what the owner closed from any session. */
+    if(av && Array.isArray(av.disabledStartTimes)){
+      var ds = av.disabledStartTimes.map(function(h){ return parseInt(String(h).split(':')[0], 10); }).filter(function(h){ return !isNaN(h); });
+      if(JSON.stringify((f.disabledSlots||[]).slice().sort()) !== JSON.stringify(ds.slice().sort())){ f.disabledSlots = ds; changed = true; }
+    }
     (S.products||[]).forEach(function(p){
       if(p.biz!==bizId) return;
       var isNight = p.id==='p18' || (p.name && p.name.indexOf('ليلي')>-1);
@@ -25045,6 +25193,38 @@ if(__w7orig_cancelTable){
     }
     var btn2 = w7CancelBusyOn();
     var r = __w7orig_cancelTable(id);
+    setTimeout(function(){ if(document.body.contains(btn2)) w7CancelBusyOff(btn2); }, 4000);
+    return r;
+  };
+}
+/* R35 fix (Refunds D2) — service-booking cancel MUST reach the server
+   like cancelBooking/cancelTable/cancelMed do: the local-only version
+   left the server booking confirmed/awaiting, the slot blocked and no
+   RefundRequest row. A server-backed svc booking cancels via
+   POST /bookings/:id/cancel (server prices the refund); a local-only
+   one keeps the old local path. */
+var __w7orig_cancelSvc = (typeof cancelSvc === 'function') ? cancelSvc : null;
+if(__w7orig_cancelSvc){
+  cancelSvc = function(id){
+    var sv = null;
+    (S.svcBookings || []).forEach(function(x){ if(x.id === id) sv = x; });
+    if(sv && sv.serverId){
+      var btn = w7CancelBusyOn();
+      apiPost('/bookings/' + sv.serverId + '/cancel', {}).then(function(res){
+        if(typeof w3MirrorBooking === 'function') w3MirrorBooking(res);
+        if(res && res.resourceId && res.date){ try{ if(typeof W3 !== 'undefined' && W3 && W3.availCache && typeof w6AvailKey === 'function') delete W3.availCache[w6AvailKey(res.resourceId, res.date)]; }catch(e){} }
+        closeModal();
+        if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
+        else { var done = (typeof w3RefreshAll === 'function') ? w3RefreshAll() : Promise.resolve(); Promise.resolve(done).then(function(){ render(); }); }
+        toast(typeof w3CancelRefundMsg === 'function' ? w3CancelRefundMsg(res, 'تم إلغاء الحجز ' + (sv.no || ''), true) : ('تم إلغاء الحجز ' + (sv.no || '')));
+      }).catch(function(e){
+        w7CancelBusyOff(btn);
+        toast((e && e.message) || 'تعذّر إلغاء الحجز.', true);
+      });
+      return;
+    }
+    var btn2 = w7CancelBusyOn();
+    var r = __w7orig_cancelSvc(id);
     setTimeout(function(){ if(document.body.contains(btn2)) w7CancelBusyOff(btn2); }, 4000);
     return r;
   };

@@ -139,10 +139,41 @@ export interface ComputeBookingRefundInput {
   resourceType?: string | null;
   appointmentAt: string | Date | null | undefined;
   now?: Date;
+  /** R35 (D-18, hall deposit bands) — when a hall booking was paid in
+   *  parts, the DEPOSIT portion refunds on the hall's displayed
+   *  deposit bands (full before `fullBeforeHours`, half before
+   *  `halfBeforeHours`, none after) while any BALANCE paid follows
+   *  the general 24h rule. `depositAmount` is the deposit part of
+   *  `paidAmount`. CommerceService fills these from the booking's
+   *  `depositPaid` + `parseHallDepositBands(resource.depositRefundPolicy)`
+   *  (bookingRefundComputation); without them a hall uses the general
+   *  rule for the whole amount, as before. */
+  depositAmount?: number;
+  depositBands?: { fullBeforeHours: number; halfBeforeHours: number };
 }
 
-export function computeBookingRefund(input: ComputeBookingRefundInput): RefundComputation {
-  const paid = round2(input.paidAmount);
+/** R35 (D-18) — read a hall's displayed deposit bands out of its
+ *  `depositRefundPolicy` text («يُسترد كاملًا عند الإلغاء قبل 7 أيام،
+ *  ويُسترد 50% عند الإلغاء قبل 3 أيام» → {168, 72}). The first
+ *  «قبل N أيام» is the full-refund boundary, the second the half
+ *  boundary. Anything unparseable (or a half boundary that is not
+ *  below the full one) falls back to the seed's 7d/3d bands — the
+ *  bands the hall page has always displayed. */
+export function parseHallDepositBands(policy?: string | null): { fullBeforeHours: number; halfBeforeHours: number } {
+  const fallback = { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 };
+  if (!policy) return fallback;
+  const days: number[] = [];
+  const re = /قبل\s+(\d+)\s*أيام/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(policy)) !== null) days.push(Number(m[1]));
+  if (days.length < 2) return fallback;
+  const full = days[0] * 24;
+  const half = days[1] * 24;
+  if (!(full > 0 && half > 0 && half < full)) return fallback;
+  return { fullBeforeHours: full, halfBeforeHours: half };
+}
+
+export function computeBookingRefund(input: ComputeBookingRefundInput): RefundComputation {  const paid = round2(input.paidAmount);
   const hours = hoursUntil(input.appointmentAt, input.now);
   const h = hours ?? 0;
   if (input.resourceType === 'field') {
@@ -153,6 +184,24 @@ export function computeBookingRefund(input: ComputeBookingRefundInput): RefundCo
       return { amount: round2(paid * 0.5), rule: 'field_half_48_24h', ruleLabelAr: REFUND_RULE_LABELS.field_half_48_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
     return { amount: 0, rule: 'field_none_24h', ruleLabelAr: REFUND_RULE_LABELS.field_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+  }
+  if (input.resourceType === 'hall' && input.depositBands && (input.depositAmount ?? 0) > 0) {
+    // D-18: deposit portion on the hall's displayed bands; the
+    // balance (paid - deposit) on the general 24h rule.
+    const dep = round2(Math.min(input.depositAmount!, paid));
+    const bal = round2(paid - dep);
+    const bands = input.depositBands;
+    const depAmt = h > bands.fullBeforeHours ? dep
+      : h > bands.halfBeforeHours ? round2(dep * 0.5) : 0;
+    const balAmt = h > 24 ? bal : 0;
+    const amt = round2(depAmt + balAmt);
+    if (amt >= paid) {
+      return { amount: amt, rule: 'booking_full_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+    }
+    if (amt <= 0) {
+      return { amount: 0, rule: 'booking_none_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+    }
+    return { amount: amt, rule: 'field_half_48_24h', ruleLabelAr: 'استرداد جزئي وفق سياسة عربون القاعة', deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }
   if (h > 24) {
     return { amount: paid, rule: 'booking_full_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };

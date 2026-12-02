@@ -394,6 +394,10 @@ export async function seed(ds: DataSource) {
     ['p16', 'b-pha1', 'كريم مرطب طبي 100 مل', 95, null, 'ترطيب عميق للبشرة الجافة.', 19],
     ['p17', 'b-sports1', 'حجز ملعب خماسي — ساعة', 150, null, 'حجز ساعة في الفترة النهارية.', 10],
     ['p18', 'b-sports1', 'حجز ملعب خماسي — ساعة ليلية', 200, null, 'حجز ساعة مع إضاءة ليلية كاملة.', 10],
+    // R35 fix (D-28) — academy offerings so the academy page has
+    // something to show and book (training sessions).
+    ['p23', 'b-sports2', 'حصة تدريب ناشئين — مجموعة', 80, null, 'حصة تدريب جماعية للناشئين من 6 إلى 16 سنة مع مدرب معتمد.', 30],
+    ['p24', 'b-sports2', 'حصة تدريب خاص', 150, null, 'حصة تدريب فردية مع مدرب معتمد.', 10],
   ];
   for (const [pid, bizId, nameAr, price, oldPrice, description, stock, sizes] of PROD_SEED) {
     const v = bizId === 'b-sports1' ? field : vendorByBiz.get(bizId)!;
@@ -465,6 +469,28 @@ export async function seed(ds: DataSource) {
       followUpCount: 2, followUpPrices: [0, 50],
     }));
   }
+  // R35 fix (D-28) — the sports academy (b-sports2) had no bookable
+  // resource and no products, so its page dead-ended (empty product
+  // list, no booking action). It gets a field-resource-style booking
+  // like the main field: academy pitch, vendor hours 16:00–22:00
+  // (vendor hours '4 عصرًا — 10 مساءً'), day 100 / night 150.
+  const academyVendor = vendorByBiz.get('b-sports2')!;
+  await resources.save(resources.create({
+    vendorId: academyVendor.id, categoryId: academyVendor.categoryId, type: 'field',
+    nameAr: 'ملعب أكاديمية المستقبل', pricePerUnit: 100,
+    nightPricePerUnit: 150, nightFromHour: 18,
+    workingHours: { from: '16:00', to: '22:00', slotMinutes: 60 },
+  }));
+  // R35 fix (D-43) — lesson-hours source for the tutor centre
+  // (b-edu1, vendor hours '12 ظهرًا — 9 مساءً'): lesson bookings
+  // enforce these hours when the resource exists.
+  const eduVendor = vendorByBiz.get('b-edu1')!;
+  await resources.save(resources.create({
+    vendorId: eduVendor.id, categoryId: eduVendor.categoryId, type: 'lesson',
+    nameAr: 'حصص مركز التفوق التعليمي', pricePerUnit: 0,
+    workingHours: { from: '12:00', to: '21:00', slotMinutes: 60 },
+  }));
+
   // Events hall: fix round 8 — the total is 10000, the deposit stays
   // 3000 (30%). The old seed set pricePerUnit=3000 AND depositAmount=
   // 3000, i.e. deposit = total, contradicting «يُخصم من إجمالي الحجز».
