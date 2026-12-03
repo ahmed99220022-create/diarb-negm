@@ -34,6 +34,7 @@ import type { AuthedUser } from '../common';
 import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
+import { seedTermsStartsAt } from '../people/subscription-math';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
@@ -910,7 +911,8 @@ export class CatalogService {
         await this.subs.save(sub);
       }
       // G1 — an approved vendor without ANY subscription terms gets his
-      // category-tier terms now (startsAt = vendor creation date), so
+      // category-tier terms now (startsAt = vendor creation date — R44:
+      // a seed vendor's startsAt is clamped to 2026-12-01 instead, so
       // the join-requests list and business management never show a
       // 0/null amount for an approved business. Owner-set terms
       // (setVendorTerms, step 2) update this row in place afterwards.
@@ -1296,7 +1298,17 @@ export class CatalogService {
         if (opts?.useVendorCreatedAtForNewSub) {
           const start = new Date(v.createdAt);
           startsAt = dayStr(start)!;
-          const rolled = new Date(start); rolled.setMonth(rolled.getMonth() + 1);
+          // R44 — a fixture-owned vendor created in the November seed
+          // window never owes the phantom November month, even when
+          // the approve path dates his first terms from creation:
+          // clamp his startsAt to 2026-12-01. A self-registered
+          // vendor (real owner phone) keeps his real creation date.
+          const owner = await this.users.findOne({ where: { id: v.ownerId } }).catch(() => null);
+          startsAt = seedTermsStartsAt(v.createdAt, (owner as any)?.phone ?? null);
+          // The period rolls forward from the EFFECTIVE startsAt (so
+          // a clamped seed vendor's endsAt rolls from 2026-12-01,
+          // not from the November creation date).
+          const rolled = new Date(startsAt + 'T00:00:00'); rolled.setMonth(rolled.getMonth() + 1);
           const today = new Date();
           let guard = 0;
           while (rolled < today && guard++ < 120) rolled.setMonth(rolled.getMonth() + 1);

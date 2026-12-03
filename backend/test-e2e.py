@@ -3182,6 +3182,34 @@ s, _r14pool = call("GET", "/deliveries/pool", admin)
 check("R14 receipt-confirmed order is in the courier pool",
       s == 200 and any(d.get("orderId") == _r14oid for d in _r14pool), f"pool={len(_r14pool)}")
 
+# R44 (phone-lines): an EMAIL-ONLY requester (users.phone NULL — the
+# registerEmail shape) places an order with an address phone. The
+# vendor's order view/list must still carry a requester phone — the
+# address phone — so the «هاتف صاحب الطلب» card line renders. Live
+# case: DN-MX26V1VD-OKN8, customer «ششش ششش» (aaa@aaa.com, phone
+# NULL), address phone 01000400025.
+_r44_tok, _r44_uid, _r44_mail = _mk_email_user("r44phone", "عميل بريدي R44")
+s, _r44me = call("GET", "/auth/me", _r44_tok)
+check("R44 email-only customer has no account phone",
+      s == 200 and _r44me.get("phone") is None, _r44me)
+s, _r44addr = call("POST", "/addresses", _r44_tok, {"label": "البيت", "street": "شارع النصر", "area": "داخل مدينة ديرب نجم", "city": "ديرب نجم", "phone": "01000400025", "isDefault": True})
+check("R44 email-only customer: address with phone 01000400025 created",
+      s in (200, 201) and _r44addr.get("phone") == "01000400025", _r44addr)
+_r44aid = _r44addr.get("id") if s in (200, 201) else None
+s, _r44o = call("POST", "/orders", _r44_tok, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "addressId": _r44aid})
+_r44oid = _r44o.get("id") if s in (200, 201) else None
+check("R44 email-only customer: order placed on the address",
+      s in (200, 201) and _r44oid, _r44o)
+s, _r44view = call("GET", f"/orders/{_r44oid}", vendor)
+check("R44 vendor order view: customerPhone falls back to the address phone 01000400025 (email-only requester)",
+      s == 200 and _r44view.get("customerPhone") == "01000400025"
+      and _r44view.get("deliveryPhone") == "01000400025"
+      and "01000400025" in str(_r44view.get("deliveryAddress") or ""), _r44view)
+s, _r44list = call("GET", "/orders", vendor)
+_r44row = next((r for r in (_r44list if isinstance(_r44list, list) else []) if r.get("id") == _r44oid), None)
+check("R44 vendor order list: same fallback customerPhone on the list row",
+      _r44row is not None and _r44row.get("customerPhone") == "01000400025", _r44row)
+
 s, _r14cod = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
 _r14cod_id = _r14cod.get("id") if s in (200, 201) else None
 s, _r14codr = call("POST", f"/orders/{_r14cod_id}/receipt", customer, {"method": "cash_on_delivery", "receiptNumber": _r14no(), "amount": float(_r14cod.get("total") or 0)})

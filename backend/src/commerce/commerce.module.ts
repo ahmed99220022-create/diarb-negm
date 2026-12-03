@@ -1416,7 +1416,21 @@ export class CommerceService {
    *  `customerPhone`: the merchant's view of the order («العميل (الاسم
    *  + الرقم) طلب الأوردر ده بقيمة كذا ودفع بإيصال رقم كذا») — passed
    *  in by the read paths that load the customer (get/list bulk-load
-   *  once); confirmation responses that do not load it carry null. */
+   *  once); confirmation responses that do not load it carry null.
+   *  R44 (phone-lines): `customerPhone` falls back to the chosen
+   *  address's phone when the account has none. Email-only accounts
+   *  carry phone NULL by construction (`registerEmail` creates
+   *  phone:null, auth.module.ts; User.phone is nullable,
+   *  entities.ts) — the live order DN-MX26V1VD-OKN8's customer
+   *  («ششش ششش», aaa@aaa.com) is one, so the vendor card's
+   *  «هاتف صاحب الطلب» line vanished even though the order's own
+   *  address carries the requester's delivery-contact phone
+   *  (01000400025) — the vendor was even told to «اطلب منه» the
+   *  receipt number with no number to call. The address phone IS
+   *  the requester's contact phone for this order, so it is the
+   *  correct fallback; the account phone still wins when present
+   *  (the R38/R42 fixture shape: account 01000000005, address
+   *  01000000999 — unchanged). */
   private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null, address?: Address | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
@@ -1464,7 +1478,10 @@ export class CommerceService {
         ? `ادفع للمندوب ${fee} جنيه عند الاستلام`
         : null,
       customerName: customer?.fullName ?? null,
-      customerPhone: customer?.phone ?? null,
+      // R44 (phone-lines): email-only requesters have no account phone
+      // — fall back to the order's own delivery-contact phone so the
+      // vendor card always shows a «هاتف صاحب الطلب» line.
+      customerPhone: customer?.phone ?? address?.phone ?? null,
     };
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
