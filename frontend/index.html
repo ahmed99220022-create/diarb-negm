@@ -16050,6 +16050,39 @@ function empLogin(){
   /* دخول الموظف على الخادم: التحقق وكلمة المرور المؤقتة عند الخادم، والتوكن يُحفظ للجلسة */
   apiPost('/auth/employee-login', {employeeId:id, password:pass}).then(function(res){
     if(res && res.token) setToken(res.token);
+    /* R42 (owner-signin) — the picked row may belong to the OWNER
+       himself: the R36 re-check registered an employees row on the
+       owner's phone, listPublicEmployees lists it with no role filter
+       (auth.module.ts:523-531), and employeeLogin (:469-487)
+       authenticates it against the OWNER user's hash and returns
+       role 'admin' with employee:null (sessionBinding's owner-first
+       rule, R36 decision 10). That is an OWNER login, not an employee
+       login. The code below used to flag EVERY team login as an
+       employee session (EMP_SESSION, actingAs, S.isOwner=false), so the
+       first panel sync ran w25RevalidateImpersonation, GET /auth/me
+       returned role admin + employee null, and w25 dropped the session
+       as 'owner-employee' → empLogout → visitor home (live v146
+       2026-12-03 21:30). Role 'admin' therefore takes the owner path:
+       applyMe() (S.isOwner=true, S.meEmployee=null), no EMP_SESSION,
+       no actingAs — the same landing as the main owner login. A forced
+       temp password keeps applyMe's own forced modal (R40 pattern:
+       __r40AfterChangePanel lands on the owner panel after the change);
+       the employee change modal (openEmpChangePass, EMP_TEMP_PASS) is
+       never used for the owner. */
+    if(res && res.role === 'admin'){
+      S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
+      applyMe(res);
+      addLog('سجّل مالك المنصة الدخول من شاشة «دخول فريق المنصة» — سجل الموظف مرتبط بحسابه هو، فدخل بصفته مالكًا بصلاحياته الكاملة.');
+      if(res.mustChangePassword){
+        window.__r40AfterChangePanel = true;
+        return;
+      }
+      fetchServerPerms();
+      closeModal();
+      w15OpenPanel('admin');
+      toast('أهلًا بعودتك، '+(S.account && S.account.name ? S.account.name : 'أحمد — مالك المنصة')+'.');
+      return;
+    }
     EMP_TEMP_PASS = pass;
     /* R36 (frontend-guards2, Decision 10 follow-up) — an employee login
        in a page that previously held an owner session must not inherit
@@ -21761,7 +21794,33 @@ function w25RevalidateImpersonation(){
          issues but an older session can still hold. Report truthfully. */
       var ownerAsEmp = !!(me && me.role === 'admin');
       var gone = !emp || emp.id !== targetId;
-      w25DropImpersonation(ownerAsEmp ? 'owner-employee' : (gone ? 'record-deleted' : 'terminated'));
+      if(ownerAsEmp){
+        /* R42 (owner-signin) — defence in depth for the empLogin fix
+           above: a session whose token user IS the owner (role admin)
+           is an owner session, whatever actingAs / EMP_SESSION say —
+           e.g. a session created before the fix, or any path that
+           still flags the owner-linked row as an employee session.
+           Dropping it to visitor home (the old 'owner-employee' path)
+           is wrong; restore the owner session instead: clear the
+           employee-session flags, re-assert the owner flags, re-sync
+           the server perms and re-render. No logout, no toast — the
+           owner simply lands on his panel. This branch can never fire
+           for a real impersonation: the W9 server act-as flow swaps
+           the token to the EMPLOYEE's own token, so /auth/me there
+           returns the employee user (never role admin); and
+           impersonateEmployee 403s an owner-linked row (R37), so no
+           owner-token impersonation session can exist. */
+        actingAs = null;
+        window.__actingAsSanctioned = null;
+        try{ if(typeof EMP_SESSION !== 'undefined') EMP_SESSION = false; }catch(e){}
+        try{ if(typeof W9 !== 'undefined' && W9) W9.impersonating = false; }catch(e){}
+        try{ if(typeof S !== 'undefined' && S){ S.isOwner = true; S.meRole = 'admin'; S.meEmployee = null; } }catch(e){}
+        try{ addLog('أُعيدت جلسة مالك المنصة إلى وضع المالك — سجل الموظف المرتبط بحسابه لا يحوّلها إلى جلسة موظف.'); }catch(e){}
+        try{ if(typeof fetchServerPerms === 'function') fetchServerPerms(); }catch(e){}
+        try{ if(typeof render === 'function') render(); }catch(e){}
+        return [];
+      }
+      w25DropImpersonation(gone ? 'record-deleted' : 'terminated');
       return [];
     }
     try{ if(typeof S !== 'undefined' && S && S.meEmployee && emp.accountStatus) S.meEmployee.accountStatus = emp.accountStatus; }catch(e){}
