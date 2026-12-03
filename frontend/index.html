@@ -27379,7 +27379,8 @@ if(__w6orig_adminAdsReview){
     });
     var owner = (typeof w4IsOwner === 'function') ? w4IsOwner() : false;
     var pending = items.filter(function(l){ return l.status === 'pending'; });
-    var h = '<p class="muted" style="margin-top:0">كل إعلان ينشره مستخدم (عقارات أو مبوبة) ينتظر هنا ولا يظهر للعموم قبل اعتمادك. القائمة مبنية من المنصة مدموجة مع القوائم المحلية بلا تكرار — الاعتماد ينشر الإعلان فورًا ويُشعر المستخدم، والرفض يتطلب سببًا يصل للمستخدم.</p>';
+    var h = '<p class="muted" style="margin-top:0">كل إعلان ينشره مستخدم (عقارات أو مبوبة) ينتظر هنا ولا يظهر للعموم قبل اعتمادك. القائمة مبنية من المنصة مدموجة مع القوائم المحلية بلا تكرار — الاعتماد ينشر الإعلان فورًا ويُشعر المستخدم، والرفض يتطلب سببًا يصل للمستخدم.</p>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-ads-q">بحث داخل الإعلانات</label><input id="w45-ads-q" placeholder="ابحث بعنوان الإعلان أو اسم المعلن…" oninput="w45FilterCards(this)" /></div></section>';
     h += '<div class="sec-head" style="margin-top:4px"><h2>إعلانات قيد المراجعة</h2><span class="line"></span><p>' + pending.length + '</p></div>';
     if(!pending.length) h += '<div class="empty">لا توجد إعلانات بانتظار المراجعة.</div>';
     else{
@@ -27399,7 +27400,7 @@ if(__w6orig_adminAdsReview){
           + '<span>' + esc(l.desc || '') + '</span>' + (l.hidePrice ? '' : '<br /><span class="muted small">السعر: </span><b class="price">' + egp(l.price) + '</b>') + (l.size ? ' <span class="small muted">— المساحة: ' + l.size + ' م²</span>' : '') + feeLine + '</div>'
           + '<div class="row-actions">'
           + (l.serverAdId ? srvActions + '<button class="btn btn-danger btn-sm" onclick="w6OpenRejectSrvAd(\'' + l.serverAdId + '\')">رفض مع سبب</button>' : '<button class="btn btn-green btn-sm" onclick="approveListing(\'' + l.id + '\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectListing(\'' + l.id + '\')">رفض مع سبب</button>')
-          + (owner ? (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
+           + (owner ? '<button class="btn btn-gold btn-sm" onclick="w45EditAd(\'' + l.id + '\')">تعديل</button>' + (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
           + '</div></div>';
       });
       h += '</div>';
@@ -27410,9 +27411,10 @@ if(__w6orig_adminAdsReview){
         + (l.status === 'rejected' ? '<br /><span class="small">سبب الرفض: ' + esc(l.rejectReason || '—') + '</span>' : '')
         + '</div><div class="row-actions">'
         + (!l.fromServerAd ? (l.status !== 'banned' ? '<button class="btn btn-danger btn-sm" onclick="banListing(\'' + l.id + '\',false)">حظر هذا الإعلان</button><button class="btn btn-danger btn-sm" onclick="banListing(\'' + l.id + '\',true)">حظر المعلن وكل إعلاناته</button>' : '<button class="btn btn-green btn-sm" onclick="unbanListing(\'' + l.id + '\')">رفع الحظر</button>') : '')
-        + (owner ? (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
+         + (owner ? '<button class="btn btn-gold btn-sm" onclick="w45EditAd(\'' + l.id + '\')">تعديل</button>' + (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
         + '</div></div>';
     });
+    try{ window.__w45adsItems = items; }catch(e){}
     return h + '</div>';
   };
 }
@@ -32221,24 +32223,30 @@ function w45AskDeleteProduct(pid){
 }
 
 /* --- classified ads: edit + delete (DELETE /ads/:id exists; PATCH added R45) --- */
+function w45FindListing(lid){
+  var l = null;
+  (S.listings || []).forEach(function(x){ if(x.id === lid || x.serverAdId === lid) l = x; });
+  if(!l && typeof window !== 'undefined' && window.__w45adsItems){
+    window.__w45adsItems.forEach(function(x){ if(x.id === lid || x.serverAdId === lid) l = x; });
+  }
+  return l;
+}
 function w45EditAd(lid){
   if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل الإعلانات')) return;
-  var l = null;
-  (S.listings || []).forEach(function(x){ if(x.id === lid) l = x; });
+  var l = w45FindListing(lid);
   if(!l){ toast('الإعلان غير موجود.', true); return; }
   var hasServer = !!(l.serverAdId && typeof apiPatch === 'function');
   openModal('<div class="modal-head"><h3>تعديل الإعلان «' + esc(l.title || '') + '»</h3></div>'
     + '<div class="field"><label>عنوان الإعلان</label><input id="w45-ad-title" value="' + esc(l.title || '') + '" /></div>'
     + '<div class="field"><label>الوصف</label><textarea id="w45-ad-desc" rows="2">' + esc(l.desc || '') + '</textarea></div>'
     + '<div class="field"><label>سعر السلعة (ج.م)</label><input id="w45-ad-price" type="number" min="0" step="0.01" value="' + (l.price != null ? l.price : '') + '" /></div>'
-    + '<div class="field"><label>المنطقة</label><input id="w45-ad-area" value="' + esc(l.area || '') + '" /></div>'
-    + '<div class="field"><label>هاتف التواصل</label><input id="w45-ad-phone" value="' + esc(l.phone || '') + '" dir="ltr" /></div>'
+    + '<div class="field"><label>المنطقة</label><input id="w45-ad-area" value="' + esc(l.area || l.areaName || '') + '" /></div>'
+    + '<div class="field"><label>هاتف التواصل</label><input id="w45-ad-phone" value="' + esc(l.phone || l.contact || '') + '" dir="ltr" /></div>'
     + (hasServer ? '' : '<p class="muted small">هذا الإعلان محلي فقط (بلا سجل على المنصة) — التعديل يُحفظ محليًا.</p>')
     + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveAd(\'' + lid + '\')">حفظ</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function w45SaveAd(lid){
-  var l = null;
-  (S.listings || []).forEach(function(x){ if(x.id === lid) l = x; });
+  var l = w45FindListing(lid);
   if(!l) return;
   var gv = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   var title = gv('w45-ad-title');
@@ -32247,7 +32255,7 @@ function w45SaveAd(lid){
   var payload = {titleAr: title, description: gv('w45-ad-desc'), area: gv('w45-ad-area'), contactPhone: gv('w45-ad-phone')};
   if(priceRaw !== '') payload.itemPrice = parseFloat(priceRaw) || 0;
   var applyLocal = function(){
-    l.title = title; l.desc = payload.description; l.area = payload.area; l.phone = payload.contactPhone;
+    l.title = title; l.desc = payload.description; l.area = payload.area; l.areaName = payload.area; l.phone = payload.contactPhone; l.contact = payload.contactPhone;
     if(payload.itemPrice != null) l.price = payload.itemPrice;
     try{ saveState(); }catch(e){}
     closeModal(); toast('تم حفظ تعديل الإعلان.'); render();
@@ -32260,8 +32268,7 @@ function w45SaveAd(lid){
 }
 function w45AskDeleteAd(lid){
   if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('حذف الإعلانات')) return;
-  var l = null;
-  (S.listings || []).forEach(function(x){ if(x.id === lid) l = x; });
+  var l = w45FindListing(lid);
   var nm = l ? (l.title || lid) : lid;
   var doDelete = function(){
     if(l && l.serverAdId && typeof apiDelete === 'function' && typeof getToken === 'function' && getToken()){
