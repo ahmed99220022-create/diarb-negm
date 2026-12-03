@@ -44,10 +44,12 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // pre-existing Courier.lastLocationAt = 96, + 2 for the R15
 // follow-up ServiceRequest.createdAt/updatedAt = 98, + 4 for the
     // R35 F-LocalOnly Banner + Settlement createdAt/updatedAt = 102,
-    // + 2 for the R35 Review.createdAt/updatedAt = 104. If this
-    // number moves, an instant column was added or removed — update
-    // the count here deliberately, never by weakening the rule above.
-    expect(timestamptz).toBe(104);
+    // + 2 for the R35 Review.createdAt/updatedAt = 104, + 3 for the
+    // R35 PlanPriceHistory (validFrom, validTo, createdAt) = 107. If
+    // this number moves, an instant column was added or removed —
+    // update the count here deliberately, never by weakening the rule
+    // above.
+    expect(timestamptz).toBe(107);
     await ds.destroy().catch(() => undefined);
   });
 });

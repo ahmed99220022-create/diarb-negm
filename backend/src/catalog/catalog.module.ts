@@ -830,7 +830,7 @@ export class CatalogService {
       if (willCreateSub) {
         const cat = changedCat ?? await this.cats.findOne({ where: { id: v.categoryId } });
         const slug = (cat as any)?.slug as string | undefined;
-        g1WouldCreate = slug ? (PeopleService.CATEGORY_TIERS[slug] ?? 0) > 0 : false;
+        g1WouldCreate = slug ? (await this.people.getTierAmount(slug)) > 0 : false;
       }
       const t = await this.setVendorTerms(id, {
         commissionPercent: dto.commissionPercent,

@@ -119,3 +119,15 @@ export function dayEnd(s: string): Date {
   const [y, m, d] = s.split('-').map(Number);
   return new Date(y, m - 1, d, 23, 59, 59, 999);
 }
+
+/** R35 (D-06/D-16) — calendar-month billing: ONE definition of the
+ *  subscription period end, shared by every endsAt assignment (terms
+ *  creation, createSubscription, reactivateVendor, markCashPaid) and by
+ *  the daily scheduler. Dues are calendar-month based (due on the 1st),
+ *  so a period ALWAYS ends on the last day of its calendar month —
+ *  never on an anniversary date (the old `setMonth(+1)` rolled an
+ *  31-Jan start to 3-Mar and made endsAt disagree with the dues math).
+ *  The implementations live in ./calendar (dependency-free, so the
+ *  pure subscription math can import them under jest); re-exported
+ *  here so existing callers keep importing from '../common'. */
+export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey } from './calendar';
