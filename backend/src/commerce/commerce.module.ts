@@ -101,6 +101,21 @@ function hourNum(t: string | null | undefined): number | null {
   if (Number.isNaN(h)) return null;
   return h + (Number.isNaN(m) ? 0 : m) / 60;
 }
+/** R35-HALLS (D-10): "HH:MM" -> minutes since midnight, WITHOUT the
+ *  midnight wrap addMinutes() applies. String-comparing "00:30" <
+ *  "22:00" let a slot starting after closing pass; numeric minutes
+ *  cannot wrap. Use the UNWRAPPED end (start + duration) for range
+ *  checks, never the wrapped endTime string. */
+function toMinutes(t: string): number {
+  const [h, m] = String(t).split(':').map(Number);
+  return (Number.isNaN(h) ? 0 : h) * 60 + (Number.isNaN(m) ? 0 : m);
+}
+/** R35-HALLS: does [startA, endA) overlap [startB, endB)? All inputs
+ *  are minutes-since-midnight (unwrapped ends, so a slot ending past
+ *  midnight still overlaps correctly). */
+function intervalsOverlap(startA: number, endA: number, startB: number, endB: number): boolean {
+  return startA < endB && startB < endA;
+}
 
 // ---------------------------------------------------------------------------
 // Fix round 14 — doctors (Ahmed notes 19/20/37): consultation price,
@@ -598,6 +613,10 @@ export class CreateViewingRequestDto {
   @IsString() date!: string; // YYYY-MM-DD
   @IsString() startTime!: string; // "HH:MM"
   @IsOptional() @IsString() notes?: string;
+  /** R35-HALLS (D-42): 'viewing' (inside the vendor's viewing hours)
+   *  or 'meeting' (the hall-owner meeting appointment — same slot
+   *  mechanics + overlap guard, no viewing-hours window). */
+  @IsOptional() @IsIn(['viewing', 'meeting']) purpose?: 'viewing' | 'meeting';
 }
 export class ViewingRequestStatusDto {
   @IsString() @IsIn(['confirmed', 'cancelled', 'rejected']) status!: ViewingStatus;
@@ -2118,6 +2137,55 @@ export class CommerceService {
   /** Customer submits his payment receipt for a booking. Bookings are
    *  prepaid-only, so the amount must equal totalPrice exactly and the
    *  method must match the booking's method. */
+  /** R35-HALLS (D-02 staged deposit): the amount a hall booking
+   *  currently accepts as a receipt. Stage 1 = the deposit
+   *  (depositAmount, while depositPaid < depositAmount); stage 2 =
+   *  the remaining balance (totalPrice - paidAmount). A hall with no
+   *  deposit configured (depositAmount <= 0) takes the full total in
+   *  one receipt, like every other booking. Non-hall bookings always
+   *  expect the full total. Null when nothing is due anymore (fully
+   *  paid). `r` is the booking's resource (null for service bookings
+   *  — those are never halls). At the deposit stage the FULL total is
+   *  also accepted (alsoAccepts): a customer may pay everything up
+   *  front instead of the deposit — the legacy full-pay path (R15
+   *  pay_booking) stays valid; the confirm tail settles depositPaid +
+   *  paidAmount either way. */
+  private stagedReceiptExpectation(bk: Booking, r: BookableResource | null): { expected: number; stage: 'deposit' | 'balance' | 'full'; alsoAccepts?: number } | null {
+    const total = Number(bk.totalPrice);
+    const paid = Number(bk.paidAmount ?? 0);
+    if (paid >= total - 0.005) return null;
+    if (r?.type !== 'hall') return { expected: total, stage: 'full' };
+    const deposit = Number(r.depositAmount ?? 0);
+    const depositPaid = Number(bk.depositPaid ?? 0);
+    if (deposit > 0 && depositPaid < deposit - 0.005) {
+      return { expected: deposit, stage: 'deposit', alsoAccepts: total };
+    }
+    return { expected: round2(total - paid), stage: 'balance' };
+  }
+
+  /** R35-HALLS (D-02): the shared tail of a vendor-confirmed booking
+   *  receipt — moves the money the receipt evidences. paidAmount
+   *  grows by the confirmed receipt; for halls the deposit portion
+   *  lands in depositPaid; the booking CONFIRMS on the deposit
+   *  receipt (status='confirmed'); paymentStatus is 'partially_paid'
+   *  until the cumulative money reaches the total. Used by
+   *  confirmBookingReceipt and its confirmBookingPayment alias. */
+  private stageConfirmedReceipt(b: Booking, r: BookableResource | null) {
+    const receipt = Number(b.receiptAmount ?? 0);
+    b.paidAmount = round2(Number(b.paidAmount ?? 0) + receipt);
+    if (r?.type === 'hall') {
+      const deposit = Number(r.depositAmount ?? 0);
+      if (deposit > 0 && Number(b.depositPaid ?? 0) < deposit) {
+        b.depositPaid = Math.min(deposit, round2(Number(b.depositPaid ?? 0) + receipt));
+      }
+    }
+    b.status = 'confirmed';
+    b.paymentStatus = Number(b.paidAmount) >= Number(b.totalPrice) - 0.005 ? 'paid' : 'partially_paid';
+    b.receiptStatus = 'confirmed';
+    b.receiptConfirmedAt = new Date();
+    if (!b.paidAt) b.paidAt = new Date();
+  }
+
   async submitBookingReceipt(bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
     const input = this.validateReceiptInput(b);
     assertSupportedMethod(input.method);
@@ -2129,9 +2197,24 @@ export class CommerceService {
     if (input.method !== bk.paymentMethod) {
       throw new BadRequestException(`Receipt method must match the booking payment method (${bk.paymentMethod})`);
     }
-    const expected = Number(bk.totalPrice);
-    if (Math.abs(input.amount - expected) > 0.005) {
-      throw new BadRequestException(`Receipt amount must equal the booking total (${expected} EGP)`);
+    // R35-HALLS (D-02): a hall booking accepts the DEPOSIT receipt
+    // first (amount == depositAmount), then the BALANCE receipt
+    // (amount == totalPrice - paidAmount). At the deposit stage the
+    // FULL total is also accepted (a customer may pay everything up
+    // front). Anything else keeps the exact-amount rule.
+    const bkResource = bk.resourceId ? await this.resources.findOne({ where: { id: bk.resourceId } }) : null;
+    const staged = this.stagedReceiptExpectation(bk, bkResource);
+    if (!staged) throw new BadRequestException('Booking is already paid in full');
+    const expected = staged.expected;
+    const alsoOk = staged.alsoAccepts != null && Math.abs(input.amount - staged.alsoAccepts) <= 0.005;
+    if (Math.abs(input.amount - expected) > 0.005 && !alsoOk) {
+      throw new BadRequestException(
+        staged.stage === 'deposit'
+          ? `Deposit receipt amount must equal the hall deposit (${expected} EGP) or the full booking total (${staged.alsoAccepts} EGP)`
+          : staged.stage === 'balance'
+            ? `Balance receipt amount must equal the remaining balance (${expected} EGP)`
+            : `Receipt amount must equal the booking total (${expected} EGP)`,
+      );
     }
     const pending = await this.receipts.findOne({ where: { kind: 'booking', bookingId, status: 'pending' } });
     if (pending) {
@@ -2294,10 +2377,10 @@ export class CommerceService {
     if (b.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this booking');
     }
-    b.status = 'confirmed'; b.paymentStatus = 'paid';
-    b.receiptStatus = 'confirmed';
-    b.receiptConfirmedAt = new Date();
-    if (!b.paidAt) b.paidAt = new Date();
+    // R35-HALLS (D-02): staged deposit — the confirmed receipt moves
+    // paidAmount/depositPaid and the booking confirms on the deposit.
+    const crResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    this.stageConfirmedReceipt(b, crResource);
     await this.bookings.save(b);
     await this.receipts.update(
       { kind: 'booking', bookingId: b.id, status: 'pending' },
@@ -2419,22 +2502,32 @@ export class CommerceService {
   }
 
   /** Server-side refund computation for a booking (general 24h rule;
-   *  fields get the 48h/50% bands). Unpaid bookings refund 0
-   *  ('not_paid') — the engine itself only prices paid ones. */
+   *  fields get the 48h/50% bands). R35-HALLS (D-02/D-18): what was
+   *  actually PAID prices the refund — the staged paidAmount when
+   *  present (deposit + balance confirmed so far), else the legacy
+   *  paymentStatus='paid' => full total. A hall refund prices the
+   *  deposit portion by the 7d/3d bands and any balance by the
+   *  general 24h rule. Unpaid bookings refund 0 ('not_paid'). */
   private async bookingRefundComputation(b: Booking): Promise<RefundComputation> {
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const appointmentAt = `${b.date}T${b.startTime}:00`;
-    if (b.paymentStatus !== 'paid') {
+    const paidAmount = Number(b.paidAmount ?? 0) > 0
+      ? Number(b.paidAmount)
+      : (b.paymentStatus === 'paid' ? Number(b.totalPrice) : 0);
+    if (paidAmount <= 0) {
       return {
         amount: 0, rule: 'not_paid',
         ruleLabelAr: 'لم يتم دفع أي مبلغ — لا يوجد ما يُسترد',
         deliveryFeeIncluded: false, hoursUntilAppointment: hoursUntil(appointmentAt),
       };
     }
+    const isHall = r?.type === 'hall';
+    const depositPaid = isHall ? Number(b.depositPaid ?? 0) : 0;
     return computeBookingRefund({
-      paidAmount: Number(b.totalPrice),
+      paidAmount,
       resourceType: r?.type ?? (b.productId ? 'service' : null),
       appointmentAt,
+      hallDeposit: isHall ? { depositPaid, balancePaid: Math.max(0, round2(paidAmount - depositPaid)) } : null,
     }, await this.refundBands());
   }
 
@@ -2453,8 +2546,7 @@ export class CommerceService {
       fieldHalfHours: num('fieldHalfHours', 24),
       fieldHalfPercent: num('fieldHalfPercent', 50),
       generalFullHours: num('generalFullHours', 24),
-    };
-  }
+    };  }
 
   /** Per-business wallet balance for a customer (EGP, derived = sum of
    *  ledger rows). Never negative — debits are always capped by the
@@ -3377,12 +3469,13 @@ export class CommerceService {
   }
 
   // ---------------- HALL PRICING (fix round 14, B4 — note 22) ----------------
-  /** The activity OWNER sets his own prices (never the admin): the
-   *  caller must own the vendor that owns the hall resource, or be
-   *  the owner (admin). The resource must be a hall. */
+  /** R35-HALLS (D-03): the activity OWNER sets his own prices (never
+   *  the admin). The caller must own the vendor that owns the hall
+   *  resource. The old admin early-return is REMOVED: the sole-owner
+   *  rule does not extend to overwriting a vendor's own prices. The
+   *  resource must be a hall. */
   private async assertHallOwner(user: AuthedUser, r: BookableResource) {
     if (r.type !== 'hall') throw new BadRequestException('Hall pricing applies to hall resources only');
-    if (user.role === 'admin') return;
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || v.ownerId !== user.id) {
       throw new ForbiddenException('Only the hall owner sets his prices');
@@ -3578,14 +3671,29 @@ export class CommerceService {
     ));
   }
   /** A viewing request at a time slot — a second customer CANNOT take
-   *  the same slot (note 25): the check runs inside a transaction and
-   *  the DB partial unique index on (vendorId, date, startTime) for
-   *  pending/confirmed rows is the backstop (23505 -> 409), the same
-   *  pattern as doctor/field double-booking. When the owner set
-   *  viewing hours, the slot must fall inside them. */
+   *  the same slot (note 25). R35-HALLS: the guard is now an OVERLAP
+   *  check on [startTime, endTime) (D-06: the old exact-startTime
+   *  check let an off-grid 17:30 request through against a 17:00–
+   *  18:00 booking), plus SLOT-GRID alignment when viewing hours are
+   *  set (start must be fromTime + k × slotMinutes). Viewing hours
+   *  UNSET means NO viewing at all (D-20 — the old code allowed any
+   *  slot when no hours row existed). Range checks compare minutes-
+   *  since-midnight numerically (D-10: the wrapped "00:30" endTime
+   *  string used to pass "22:00"). The vendor-status check matches
+   *  createBooking (D-11: suspended/pending vendors take no viewing
+   *  requests). D-42: purpose='meeting' reuses these slot mechanics
+   *  for the hall-owner meeting appointment — same overlap guard, but
+   *  no viewing-hours window (the owner agrees the time directly).
+   *  The DB partial unique index on (vendorId, date, startTime) for
+   *  pending/confirmed rows stays the backstop (23505 -> 409). */
   async createViewingRequest(user: AuthedUser, dto: CreateViewingRequestDto) {
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // R35-HALLS (D-11): same vendor-status gate as createBooking —
+    // a suspended or not-yet-approved vendor takes no viewing
+    // requests (and no meeting appointments) either.
+    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (v.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
     let resource: BookableResource | null = null;
     if (dto.resourceId) {
       resource = await this.resources.findOne({ where: { id: dto.resourceId } });
@@ -3599,38 +3707,72 @@ export class CommerceService {
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
       throw new BadRequestException('startTime is required as HH:MM');
     }
+    const purpose = dto.purpose ?? 'viewing';
     const hours = await this.viewingHours.findOne({ where: { vendorId: v.id } });
     const slotMinutes = hours?.slotMinutes ?? 60;
     const endTime = addMinutes(dto.startTime, slotMinutes);
-    if (hours) {
+    // R35-HALLS (D-10): unwrapped end for every range comparison —
+    // addMinutes wraps past midnight ("23:30"+60 -> "00:30"), so the
+    // stored endTime string must never be compared as a string.
+    const startMin = toMinutes(dto.startTime);
+    const endMin = startMin + slotMinutes;
+    if (purpose === 'viewing') {
+      // R35-HALLS (D-20): no viewing hours set = NO viewing. The
+      // frontend already shows "no hours = no slots"; the backend
+      // used to accept any slot in that case.
+      if (!hours) {
+        throw new BadRequestException('Viewing hours are not set for this activity — no viewing slots are available');
+      }
       if (!hours.days.includes(weekdayOf(dto.date))) {
         throw new BadRequestException(`No viewing on ${WEEKDAY_AR[weekdayOf(dto.date)]} — viewing days are ${hours.days.map((d) => WEEKDAY_AR[d]).join('، ')}`);
       }
-      if (dto.startTime < hours.fromTime || endTime > hours.toTime) {
+      if (startMin < toMinutes(hours.fromTime) || endMin > toMinutes(hours.toTime)) {
         throw new BadRequestException(`Viewing hours are ${hours.fromTime}–${hours.toTime}`);
+      }
+      // R35-HALLS (D-06): grid alignment — a viewing starts on the
+      // vendor's slot grid (fromTime + k x slotMinutes), so two
+      // requests can never half-overlap by construction.
+      if ((startMin - toMinutes(hours.fromTime)) % slotMinutes !== 0) {
+        throw new BadRequestException(`Viewing slots start every ${slotMinutes} minutes from ${hours.fromTime}`);
       }
     }
     try {
       const created = await this.ds.transaction(async (tx) => {
-        const clash = await tx.findOne(ViewingRequest, {
+        // R35-HALLS (D-06): overlap guard on [start, end) against
+        // every pending/confirmed request for this vendor + date
+        // (viewings AND meetings share the owner's time). Each stored
+        // row's length comes from its own start/end (wrap-aware), so
+        // a row written under an older slot length still guards.
+        const existing = await tx.find(ViewingRequest, {
           where: [
-            { vendorId: v.id, date: dto.date, startTime: dto.startTime, status: 'pending' },
-            { vendorId: v.id, date: dto.date, startTime: dto.startTime, status: 'confirmed' },
+            { vendorId: v.id, date: dto.date, status: 'pending' },
+            { vendorId: v.id, date: dto.date, status: 'confirmed' },
           ],
         });
-        if (clash) throw new ConflictException('This viewing slot is already booked');
+        for (const row of existing) {
+          const rowStart = toMinutes(row.startTime);
+          let rowLen = (toMinutes(row.endTime) - rowStart + 1440) % 1440;
+          if (rowLen === 0) rowLen = slotMinutes;
+          if (intervalsOverlap(startMin, endMin, rowStart, rowStart + rowLen)) {
+            throw new ConflictException('This viewing slot is already booked');
+          }
+        }
         const vr = tx.create(ViewingRequest, {
           requestNumber: orderNumber('VW'),
           userId: user.id, vendorId: v.id, resourceId: resource?.id ?? null,
           date: dto.date, startTime: dto.startTime, endTime,
           status: 'pending', notes: dto.notes ?? undefined,
+          purpose,
         });
         await tx.save(vr);
         return vr;
       });
       const _r15vcn = await this.customerNameOf(user.id);
-      await this.notify(v.ownerId, 'viewing', 'طلب معاينة جديد',
-        `طلب معاينة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`,
+      const _r35vTitle = purpose === 'meeting' ? 'طلب موعد مقابلة جديد' : 'طلب معاينة جديد';
+      const _r35vBody = purpose === 'meeting'
+        ? `طلب موعد مقابلة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`
+        : `طلب معاينة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`;
+      await this.notify(v.ownerId, 'viewing', _r35vTitle, _r35vBody,
         { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, merchantName: v.nameAr, vendorId: v.id });
       return this.presentViewingRequest(created, v.nameAr, resource?.nameAr ?? null);
     } catch (e) {
@@ -3750,6 +3892,12 @@ export class CommerceService {
       customerPhone: customerPhone ?? null,
       cashOnDeliveryFee: 0,
       onlinePayableTotal: Number(b.totalPrice),
+      // R35-HALLS (D-02): the hall deposit terms ride on every
+      // booking read, so the UI prices the staged receipts without a
+      // second call — depositAmount (the resource's), depositPaid and
+      // paidAmount (already on the row via ...b), balanceDue.
+      depositAmount: r ? Number(r.depositAmount ?? 0) : null,
+      balanceDue: Math.max(0, round2(Number(b.totalPrice) - Number(b.paidAmount ?? 0))),
     };
   }
   private async presentBookings(list: Booking[]) {
@@ -3841,12 +3989,19 @@ export class CommerceService {
       }
     }
 
-    const hours = dto.hoursCount ?? 1;
+    // R35-HALLS (D-04): a hall is sold per day/night PERIOD, not per
+    // hour — the matrix price is ONE period price, so hoursCount is
+    // forced to 1 for halls (a client-sent 3 used to charge 3x the
+    // quoted period price).
+    const hours = r.type === 'hall' ? 1 : (dto.hoursCount ?? 1);
     const slotMins = r.workingHours?.slotMinutes ?? 60;
     const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
     const endTime = addMinutes(dto.startTime, durationMins);
     if (r.workingHours) {
-      if (dto.startTime < r.workingHours.from || endTime > r.workingHours.to) {
+      // R35-HALLS (D-10): numeric minutes with the UNWRAPPED end —
+      // the old string compare let a wrapped "00:30" endTime pass a
+      // "22:00" close.
+      if (toMinutes(dto.startTime) < toMinutes(r.workingHours.from) || toMinutes(dto.startTime) + durationMins > toMinutes(r.workingHours.to)) {
         throw new BadRequestException(`Outside working hours ${r.workingHours.from}–${r.workingHours.to}`);
       }
     }
@@ -3906,6 +4061,26 @@ export class CommerceService {
 
     try {
       const created = await this.ds.transaction(async (tx) => {
+        // R35-HALLS (D-03): a hall is sold per day/night period. Two
+        // bookings on the same date in the SAME period (day or night,
+        // split at the resource's nightFromHour) conflict even at
+        // different startTimes — the exact-startTime check below and
+        // the DB partial unique index cannot see that. Hall-only and
+        // deliberately separate from the core clash check below
+        // (F-Booking owns that core); this block only adds the hall
+        // period rule, in the same transaction.
+        if (r.type === 'hall') {
+          const period = timeOfDayFor(dto.startTime, r.nightFromHour);
+          const sameDay = await tx.find(Booking, {
+            where: [
+              { resourceId: r.id, date: dto.date, status: 'confirmed' },
+              { resourceId: r.id, date: dto.date, status: 'awaiting_payment_confirmation' },
+            ],
+          });
+          if (sameDay.some((b) => timeOfDayFor(b.startTime, r.nightFromHour) === period)) {
+            throw new ConflictException('This hall period is already booked for this date');
+          }
+        }
         const clash = await tx.findOne(Booking, {
           where: [
             { resourceId: r.id, date: dto.date, startTime: dto.startTime, status: 'confirmed' },
@@ -4284,20 +4459,36 @@ export class CommerceService {
     const vendorId = await this.vendorIdForBooking(bk);
     if (bk.paymentStatus === 'paid') return this.presentBookingLoaded(bk);
     if (bk.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
-    if (bk.status !== 'awaiting_payment_confirmation') {
+    // R35-HALLS (D-02): staged deposit — the declared amount is the
+    // DEPOSIT (or the remaining balance), not the full total; and a
+    // hall booking already CONFIRMED on its deposit still accepts a
+    // mark-paid declaration for the balance (the receipt endpoint is
+    // the canonical path; this legacy endpoint must not 400 it as
+    // "already confirmed"). Non-staged bookings keep the old gate.
+    const mpResource = bk.resourceId ? await this.resources.findOne({ where: { id: bk.resourceId } }) : null;
+    const mpStaged = this.stagedReceiptExpectation(bk, mpResource);
+    if (!mpStaged) return this.presentBookingLoaded(bk);
+    if (bk.status !== 'awaiting_payment_confirmation' && !(bk.status === 'confirmed' && mpStaged.stage !== 'full')) {
       throw new BadRequestException(`Booking is ${bk.status}`);
     }
     const receiptNumber = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
     if (!receiptNumber || receiptNumber.length > 64) {
       throw new BadRequestException('receiptNumber is required (max 64 characters) — submit your transfer receipt number');
     }
+    const mpExpected = mpStaged.expected;
+    let declaredAmount = mpExpected;
     if (b?.amount !== undefined && b?.amount !== null) {
+      const mpAlsoOk = typeof b.amount === 'number' && mpStaged.alsoAccepts != null && Math.abs(b.amount - mpStaged.alsoAccepts) <= 0.005;
       if (typeof b.amount !== 'number' || !Number.isFinite(b.amount)
-        || Math.abs(b.amount - Number(bk.totalPrice)) > 0.005) {
-        throw new BadRequestException(`Receipt amount must equal the booking total (${Number(bk.totalPrice)} EGP)`);
+        || (Math.abs(b.amount - mpExpected) > 0.005 && !mpAlsoOk)) {
+        throw new BadRequestException(`Receipt amount must equal the amount due now (${mpExpected} EGP)`);
       }
+      declaredAmount = b.amount;
     }
-    bk.paymentStatus = 'paid';
+    // A deposit/balance declaration is a receipt submission, not a
+    // full payment: only the single-stage ('full') declaration keeps
+    // the old 'paid' status (D-39 owns changing that globally).
+    bk.paymentStatus = mpStaged.stage === 'full' ? 'paid' : 'receipt_submitted';
     // Fix round 8 (D3/N8) — stamp WHEN the customer declared the transfer
     // and keep the method snapshot (paymentMethod, chosen at booking):
     // GET /payments/mine reads paidAt as the payment date. The audit row
@@ -4313,30 +4504,30 @@ export class CommerceService {
       await this.assertReceiptNumberFree('booking', bk.id, receiptNumber);
       await this.saveReceiptRow(this.receipts.create({
         kind: 'booking', bookingId: bk.id, userId: bk.userId, vendorId: vendorId ?? '',
-        method: bk.paymentMethod, receiptNumber, amount: Number(bk.totalPrice), status: 'pending',
+        method: bk.paymentMethod, receiptNumber, amount: declaredAmount, status: 'pending',
       }));
       bk.receiptNumber = receiptNumber;
       bk.receiptMethod = bk.paymentMethod;
-      bk.receiptAmount = Number(bk.totalPrice);
+      bk.receiptAmount = declaredAmount;
       bk.receiptStatus = 'pending';
       bk.receiptSubmittedAt = new Date();
     }
     await this.bookings.save(bk);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.payment_marked_paid', resourceType: 'booking',
-      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, amount: Number(bk.totalPrice), paymentMethod: bk.paymentMethod, receiptNumber: bk.receiptNumber ?? receiptNumber },
+      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, amount: declaredAmount, paymentMethod: bk.paymentMethod, receiptNumber: bk.receiptNumber ?? receiptNumber },
     }));
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (v) {
       const _r15bcn = await this.customerNameOf(bk.userId);
       await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
-        `أكّد العميل «${_r15bcn ?? 'عميل'}» تحويل ${Number(bk.totalPrice)} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
+        `أكّد العميل «${_r15bcn ?? 'عميل'}» تحويل ${declaredAmount} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
         { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id });
       // Fix round 16 (R-33): mark-paid is a receipt declaration too —
       // the owner never saw it. Same named notification to the admins.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
-        `العميل «${_r15bcn ?? 'عميل'}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${Number(bk.totalPrice)} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
-        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: Number(bk.totalPrice) }, [v.ownerId]);
+        `العميل «${_r15bcn ?? 'عميل'}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${declaredAmount} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: declaredAmount }, [v.ownerId]);
     }
     return this.presentBookingLoaded(bk);
   }
@@ -4365,22 +4556,22 @@ export class CommerceService {
     if (b.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this booking — the customer must submit a payment receipt first (POST /bookings/:id/receipt)');
     }
-    b.status = 'confirmed'; b.paymentStatus = 'paid';
-    // Fix round 8 (D3/N8) — a vendor-confirmed receipt is also a payment
-    // date (a booking confirmed before any mark-paid still needs one).
-    if (!b.paidAt) b.paidAt = new Date();
+    // R35-HALLS (D-02): same staged-deposit tail as confirm-receipt
+    // (this endpoint is its alias) — a deposit confirmation confirms
+    // the booking with paymentStatus 'partially_paid'. The helper
+    // already flipped receiptStatus to 'confirmed', so the receipts
+    // table is updated unconditionally below (the gate above proved
+    // a pending receipt existed).
+    const cbResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    this.stageConfirmedReceipt(b, cbResource);
     // Fix round 14 — a direct confirm also confirms a pending receipt
     // (same rule as confirmPayment: the receipt path is canonical,
     // this endpoint is its alias with the same receipt requirement —
     // fix round 15, R-30).
-    if (b.receiptStatus === 'pending') {
-      b.receiptStatus = 'confirmed';
-      b.receiptConfirmedAt = new Date();
-      await this.receipts.update(
-        { kind: 'booking', bookingId: b.id, status: 'pending' },
-        { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
-      );
-    }
+    await this.receipts.update(
+      { kind: 'booking', bookingId: b.id, status: 'pending' },
+      { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
+    );
     await this.bookings.save(b);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.payment_confirmed', resourceType: 'booking',

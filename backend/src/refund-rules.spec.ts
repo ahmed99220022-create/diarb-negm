@@ -60,6 +60,67 @@ describe('refund rules — fields (48h / 50% bands, note 15)', () => {
   });
 });
 
+describe('refund rules — halls (deposit 7d/3d bands + balance 24h rule, R35 D-18)', () => {
+  // Deposit 3000 of a 10000 total; balance paid 7000 (paidAmount 10000).
+  const hallDep = { depositPaid: 3000, balancePaid: 7000 };
+  it('hall cancel >7d = deposit full + balance full (10000)', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, resourceType: 'hall', appointmentAt: at(8 * 24 + 1), now, hallDeposit: hallDep });
+    expect(r.amount).toBe(10000);
+    expect(r.rule).toBe('hall_full_7d');
+  });
+  it('hall cancel at exactly 7d = deposit 50% + balance full (8500)', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, resourceType: 'hall', appointmentAt: at(7 * 24), now, hallDeposit: hallDep });
+    expect(r.amount).toBe(8500);
+    expect(r.rule).toBe('hall_deposit_half_3d');
+  });
+  it('hall cancel 3–7d = deposit 50% + balance full (8500)', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, resourceType: 'hall', appointmentAt: at(5 * 24), now, hallDeposit: hallDep });
+    expect(r.amount).toBe(8500);
+    expect(r.rule).toBe('hall_deposit_half_3d');
+  });
+  it('hall cancel at exactly 3d = deposit 0 + balance full (7000)', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, resourceType: 'hall', appointmentAt: at(3 * 24), now, hallDeposit: hallDep });
+    expect(r.amount).toBe(7000);
+    expect(r.rule).toBe('hall_balance_only');
+  });
+  it('hall cancel 24h–3d = deposit 0 + balance full (7000)', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, resourceType: 'hall', appointmentAt: at(2 * 24), now, hallDeposit: hallDep });
+    expect(r.amount).toBe(7000);
+    expect(r.rule).toBe('hall_balance_only');
+  });
+  it('hall cancel <24h = nothing (0)', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, resourceType: 'hall', appointmentAt: at(5), now, hallDeposit: hallDep });
+    expect(r.amount).toBe(0);
+    expect(r.rule).toBe('hall_none');
+  });
+  it('hall deposit-only (no balance paid yet), cancel >7d = deposit full (3000)', () => {
+    const r = computeBookingRefund({ paidAmount: 3000, resourceType: 'hall', appointmentAt: at(8 * 24), now, hallDeposit: { depositPaid: 3000, balancePaid: 0 } });
+    expect(r.amount).toBe(3000);
+    expect(r.rule).toBe('hall_full_7d');
+  });
+  it('hall deposit-only, cancel 3–7d = deposit 50% (1500)', () => {
+    const r = computeBookingRefund({ paidAmount: 3000, resourceType: 'hall', appointmentAt: at(5 * 24), now, hallDeposit: { depositPaid: 3000, balancePaid: 0 } });
+    expect(r.amount).toBe(1500);
+    expect(r.rule).toBe('hall_deposit_half_3d');
+  });
+  it('hall deposit-only, cancel <3d = deposit 0', () => {
+    const r = computeBookingRefund({ paidAmount: 3000, resourceType: 'hall', appointmentAt: at(2 * 24), now, hallDeposit: { depositPaid: 3000, balancePaid: 0 } });
+    expect(r.amount).toBe(0);
+    expect(r.rule).toBe('hall_balance_only');
+  });
+  it('hall without a deposit split (legacy row) falls back to the general 24h rule', () => {
+    const r = computeBookingRefund({ paidAmount: 10000, resourceType: 'hall', appointmentAt: at(8 * 24), now });
+    expect(r.amount).toBe(10000);
+    expect(r.rule).toBe('booking_full_24h');
+  });
+  it('policy text carries the hall deposit bands', () => {
+    const hall = REFUND_POLICY.find((p) => p.scope === 'bookings_hall');
+    expect(hall).toBeTruthy();
+    expect(hall!.ruleAr).toContain('7 أيام');
+    expect(hall!.ruleAr).toContain('50%');
+  });
+});
+
 describe('refund rules — product orders', () => {
   it('paid order still preparing, legacy shape (fee was inside the online total) = full refund including delivery fee', () => {
     const r = computeOrderRefund({ paid: true, paidAmount: 312, deliveryFeePaidOnline: 15, orderStatus: 'preparing' });

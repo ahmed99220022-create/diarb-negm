@@ -1891,22 +1891,24 @@ function hallPriceFor(matrix, dateStr, period){ // matrix = flat server view (GE
   var price = th ? Math.round(base * (1 + pct / 100)) : base;
   return {price: price, base: base, thursdayExtra: th ? (price - base) : 0, season: season, thursday: th, thursdayPremiumPercent: pct};
 }
+/* R35-HALLS (D2): القاعدة الصحيحة لكل خلية على حدة — سعر الخميس لخلية
+   (فصل+فترة) = سعر الخلية نفسها × (1 + نسبة الزيادة)، فيتجاوز سعر الخلية
+   نفسها في أي يوم آخر بالضرورة. لا يُقارَن أرخص خميس بأغلى سعر في كل
+   المصفوفة (القاعدة السابقة كانت تجعل المصفوفة غير قابلة للحفظ إطلاقًا
+   مع انتشار واقعي للأسعار: نهار شتوي 8000 وليلي صيفي 15000 مع 20%). */
 function hallThursdayOk(matrix){
   if(!matrix) return false;
   var pct = Number(matrix.thursdayPremiumPercent != null ? matrix.thursdayPremiumPercent : 20);
   if(!(pct > 0)) return false;
-  var seasons = ['winter','spring','summer','autumn'], maxOther = 0, minEff = Infinity, ok = true;
+  var seasons = ['winter','spring','summer','autumn'], ok = true;
   seasons.forEach(function(s){
     ['day','night'].forEach(function(p){
       var cell = matrix[s + (p === 'day' ? 'DayPrice' : 'NightPrice')];
       var v = (cell != null) ? Number(cell) : Number(p === 'day' ? matrix.dayPrice : matrix.nightPrice);
       if(!(v > 0)) { ok = false; return; }
-      if(v > maxOther) maxOther = v;
-      if(v < minEff) minEff = v;
     });
   });
-  if(!ok) return false;
-  return (minEff * (1 + pct / 100)) > maxOther;
+  return ok;
 }
 function hallFallbackMatrix(pol){ // قبل وصول مصفوفة الخادم: أسعار المورد نفسه (نهاري/ليلي) + نسبة خميس 20% — نفس منطق الخادم عند غياب التخصيص
   if(!pol) return null;
@@ -3609,8 +3611,12 @@ function renderVendor(){
   var myOrders = S.orders.filter(function(o){return o.biz===VENDOR_BIZ;});
   var newCount = myOrders.filter(function(o){return o.status==='new' || o.status==='received';}).length;
   var isField = !!S.fields[VENDOR_BIZ];
+  /* R35-HALLS (S5-D4): قاعة المناسبات — حجوزاتها مرايا في S.bookings
+     (hall:true)، لا في S.tableBookings. نفس كشف vendorHallSettings. */
+  var isHall = !!((S.hallsRes||[]).some(function(x){ return x.biz===VENDOR_BIZ; }) || ((EVENT_POLICIES[VENDOR_BIZ]||{}).resourceId));
   var myBkCount = isField ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length
-                          : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length;
+                          : (isHall ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.hall===true && x.status!=='cancelled';}).length
+                          : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length);
   var h = '<div class="panel-head"><h1>إدارة نشاطي</h1></div>'
     + '<p class="muted" style="margin-top:0">نشاطك: <b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+esc(b.area)+'. كل تعديلاتك هنا تنعكس فورًا في واجهة التصفح وتُحفظ على المنصة.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'
@@ -3645,7 +3651,7 @@ function renderVendor(){
   h += '<div class="tabs">'
     + (vendorVis('products') ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + (vendorVis('orders') ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
-    + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'" onclick="vendorTab=\'bookings\';render()">'+(isField?'حجوزات الملعب':'حجوزات الطاولات')+' ('+myBkCount+')</button>' : '')
+    + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'" onclick="vendorTab=\'bookings\';render()">'+(isField?'حجوزات الملعب':(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')
     + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'" onclick="vendorTab=\'payments\';render()">مدفوعات نشاطي والتسويات</button>' : '')
     + ((isField && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'" onclick="vendorTab=\'field\';render()">أسعار ومواعيد الملعب</button>' : '')
     + (((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) ? '<button class="tab-btn'+(vendorTab==='hall'?' active':'')+'" onclick="vendorTab=\'hall\';render()">'+(b.cat==='estate' ? 'ساعات المعاينة' : 'أسعار القاعة وساعات المعاينة')+'</button>' : '')
@@ -4003,6 +4009,30 @@ function vendorBookings(b, isField){
     });
     return h + '</div>';
   }
+  /* R35-HALLS (S5-D4): حجوزات القاعة — مرايا hall:true في S.bookings.
+     بطاقة على طراز الملعب: العربون والباقي سطران، زر التأكيد هو المسار
+     الكنسي نفسه (POST /bookings/:id/confirm-receipt عبر
+     confirmPaymentReceived)، والإلغاء عبر الخادم (يسمح لصاحب القاعة). */
+  var isHall = !!((S.hallsRes||[]).some(function(x){ return x.biz===b.id; }) || ((EVENT_POLICIES[b.id]||{}).resourceId));
+  if(isHall){
+    var hlist = S.bookings.filter(function(x){return x.biz===b.id && x.hall===true;});
+    var nf = ((EVENT_POLICIES[b.id]||{}).nightFrom != null ? Number(EVENT_POLICIES[b.id].nightFrom) : 18);
+    h += '<p class="muted" style="margin-top:0">حجوزات قاعتك: العربون يُدفع الآن والباقي لاحقًا — أكّد استلام كل دفعة من زر التأكيد، أو ألغِ الحجز عند الحاجة (يُحسب الاسترداد حسب سياسة العربون المعروضة للعميل).</p>';
+    if(!hlist.length) return h + '<div class="empty">لا توجد حجوزات قاعة بعد.</div>';
+    h += '<div class="grid" style="gap:10px">';
+    hlist.forEach(function(bk){
+      var isNight = (parseInt(String(bk.startTime||'0').split(':')[0],10) || 0) >= nf;
+      var bal = (bk.balanceDue != null ? Number(bk.balanceDue) : Math.max(0, (Number(bk.total)||0) - (Number(bk.paidAmount)||0)));
+      h += '<div class="card row-card"><div class="grow"><b class="t">حجز قاعة — '+esc(bk.no)+'</b> — '+esc(bk.customer)+' '
+        + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (bk.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : (bk.paymentStatus==='partially_paid' ? '<span class="pill pill-conf">مؤكد — العربون مدفوع، الباقي بانتظار الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>'))))+'<br />'
+        + '<span>'+esc(bk.date)+' — '+(isNight ? 'فرح ليلي' : 'حفلة نهارية')+' ('+fmtHour(bk.time)+') — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
+        + '<br /><span class="small muted">العربون: '+egp(bk.deposit||0)+' — المدفوع منه: '+egp(bk.depositPaid||0)+' — المتبقي من الإجمالي: '+egp(bal)+'</span>'
+        + '<br /><span class="small muted">الدفع: '+(bk.paid ? 'مدفوع بالكامل — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفعة الحالية من صاحب النشاط' : (bk.paymentStatus==='partially_paid' ? 'العربون مدفوع — الباقي '+egp(bal)+' بانتظار تحويل العميل' : 'غير مدفوع بعد')))+'</span></div>'
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (bk.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تأكيد استلام الدفع — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + '</div>';
+    });
+    return h + '</div>';
+  }
   var tlist = S.tableBookings.filter(function(x){return x.biz===b.id;});
   h += '<p class="muted" style="margin-top:0">حجوزات طاولات مطعمك مع العربون المدفوع. أكّد الحضور عند وصول المستخدم (يُخصم العربون من فاتورته)، أو ألغِ الحجز عند الحاجة.</p>';
   if(!tlist.length) return h + '<div class="empty">لا توجد حجوزات طاولات بعد.</div>';
@@ -4022,6 +4052,19 @@ function vendorCancelBooking(id){
   bk.status = 'cancelled'; bk.refund = bk.total;
   pushHistory(bk, 'cancelled', 'ألغى صاحب الملعب الحجز — استرداد كامل');
   addLog('ألغى صاحب الملعب الحجز '+bk.no+' من لوحته — حُرّرت الفترة للمستخدمين.');
+  saveState(); render();
+  toast('تم إلغاء الحجز '+bk.no+' وتحرير فترته — يمكن لمستخدم آخر حجزها الآن.');
+}
+/* R35-HALLS (S5-D4): إلغاء حجز قاعة من لوحة صاحبها — مرآة الخادم تُلغى
+   عبر الخادم (يسمح لصاحب القاعة؛ يُحسب الاسترداد حسب سياسة العربون)،
+   والمحلية فقط تُسجَّل محليًا مثل الملعب. */
+function vendorCancelHallBooking(id){
+  var bk = null; S.bookings.forEach(function(x){ if(x.id===id) bk=x; });
+  if(!bk) return;
+  if(bk.serverId && typeof cancelBooking === 'function'){ cancelBooking(id); return; }
+  bk.status = 'cancelled'; bk.refund = bk.total;
+  pushHistory(bk, 'cancelled', 'ألغى صاحب القاعة الحجز — استرداد حسب سياسة العربون');
+  addLog('ألغى صاحب القاعة الحجز '+bk.no+' من لوحته — حُرّرت الفترة للمستخدمين.');
   saveState(); render();
   toast('تم إلغاء الحجز '+bk.no+' وتحرير فترته — يمكن لمستخدم آخر حجزها الآن.');
 }
@@ -4107,8 +4150,9 @@ function vendorHallSettings(b){
     });
     h += '<div class="field"><label for="hp-thu">زيادة يوم الخميس (%) — تُضاف كنسبة على السعر *</label><input id="hp-thu" type="number" min="1" max="200" step="1" value="'+(mx.thursdayPremiumPercent == null ? 20 : mx.thursdayPremiumPercent)+'" /></div>'
       + '<div class="field"><label for="hp-nightfrom">الليل يبدأ من الساعة</label><select id="hp-nightfrom">'+[16,17,18,19,20].map(function(x){ return '<option value="'+x+'"'+((pol.nightFrom||18)===x?' selected':'')+'>'+fmtHour(x)+'</option>'; }).join('')+'</select></div>'
+      + '<div class="field"><label for="hp-deposit">العربون (جدية التعاقد) المطلوب الآن عند الحجز (ج.م) *</label><input id="hp-deposit" type="number" min="1" step="5" value="'+(pol.deposit != null ? pol.deposit : '')+'" /></div>'
       + '</div>'
-      + '<p class="small muted" id="hp-thu-note" style="margin:10px 0 0">بعد الحفظ: أرخص سعر خميس (نهار أو ليل، أي فصل) يجب أن يكون أعلى من أغلى سعر في أي يوم آخر — وإلا لن يُقبل الحفظ.</p>'
+      + '<p class="small muted" id="hp-thu-note" style="margin:10px 0 0">سعر الخميس لكل فصل وفترة = سعر تلك الخلية + النسبة التي تحددها — الخميس أعلى دائمًا من نفس الخلية في أي يوم آخر. العربون يُدفع الآن ويُخصم من إجمالي الحجز، والباقي يُدفع لاحقًا بنفس طريقة الدفع.</p>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="saveHallPrices()">حفظ أسعار القاعة على المنصة</button></div>';
   }
   h += '</section>';
@@ -4148,19 +4192,29 @@ function saveHallPrices(){
   if(isNaN(pct)) pct = 20;
   if(!(pct >= 1 && pct <= 200)){ toast('زيادة يوم الخميس يجب أن تكون نسبة بين 1 و200.', true); return; }
   body.thursdayPremiumPercent = pct;
-  if(!hallThursdayOk(body)){ toast('زيادة الخميس غير كافية: أرخص سعر خميس يجب أن يكون أعلى من أغلى سعر في أي يوم آخر — ارفع نسبة زيادة الخميس.', true); return; }
+  if(!hallThursdayOk(body)){ toast('راجع الأسعار: كل خلية سعر يجب أن تكون أكبر من صفر، ونسبة زيادة الخميس أكبر من صفر.', true); return; }
   var nightFrom = parseInt(numVal('hp-nightfrom'), 10);
   if(isNaN(nightFrom)) nightFrom = 18;
+  var deposit = parseFloat(numVal('hp-deposit'));
+  if(!(deposit > 0)){ toast('أدخل مبلغ العربون (جدية التعاقد) المطلوب الآن عند الحجز — أكبر من صفر.', true); return; }
+  var cheapest = Infinity;
+  ['winter','spring','summer','autumn'].forEach(function(s){
+    ['DayPrice','NightPrice'].forEach(function(k){
+      var v = body[s + k]; if(v == null) v = (k === 'DayPrice' ? dayPrice : nightPrice);
+      if(Number(v) > 0 && Number(v) < cheapest) cheapest = Number(v);
+    });
+  });
+  if(deposit > cheapest){ toast('العربون لا يمكن أن يتجاوز أرخص سعر حفلة في القاعة ('+egp(cheapest)+') — أدخل مبلغًا أصغر.', true); return; }
   apiPatch('/resources/' + pol.resourceId + '/hall-pricing', body).then(function(){
-    return apiPatch('/resources/' + pol.resourceId, {nightFromHour: nightFrom});
+    return apiPatch('/resources/' + pol.resourceId, {nightFromHour: nightFrom, depositAmount: deposit});
   }).then(function(){
     EVENT_POLICIES[b.id] = EVENT_POLICIES[b.id] || {};
     var saved = {}; for(var k in body) saved[k] = body[k];
-    saved.customized = true; saved.nightFromHour = nightFrom;
-    EVENT_POLICIES[b.id].priceMatrix = saved; EVENT_POLICIES[b.id].nightFrom = nightFrom;
+    saved.customized = true; saved.nightFromHour = nightFrom; saved.depositAmount = deposit;
+    EVENT_POLICIES[b.id].priceMatrix = saved; EVENT_POLICIES[b.id].nightFrom = nightFrom; EVENT_POLICIES[b.id].deposit = deposit;
     if(typeof W3 !== 'undefined' && W3.availCache){ Object.keys(W3.availCache).forEach(function(k2){ if(k2.indexOf(String(pol.resourceId) + '|') === 0) delete W3.availCache[k2]; }); }
     if(typeof W3 !== 'undefined' && W3.priceCache) delete W3.priceCache[pol.resourceId];
-    addLog('حدّث صاحب «'+b.name+'» أسعار القاعة (أساسي نهاري '+egp(dayPrice)+' / ليلي '+egp(nightPrice)+' + زيادة خميس '+pct+'%).');
+    addLog('حدّث صاحب «'+b.name+'» أسعار القاعة (أساسي نهاري '+egp(dayPrice)+' / ليلي '+egp(nightPrice)+' + زيادة خميس '+pct+'% + عربون '+egp(deposit)+').');
     render();
     toast('تم حفظ أسعار القاعة — تظهر الآن للعملاء كما حددتها.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ الأسعار على المنصة.', true); });
@@ -4825,7 +4879,7 @@ function adminDash(){
     + statCard('users','مستخدمون مسجلون', (usersCount === '…' ? '…' : fmt(usersCount)), 'إجمالي الحسابات المسجلة على المنصة')
     + statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' مفعّل حاليًا' : 'جارٍ تحميل الأنشطة من المنصة…'))
     + statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), (typeof W4 !== 'undefined' && W4 && W4.reports) ? 'حسب تقرير الطلبات والحجوزات من المنصة' : (w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…'))
-    + statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : fmt(dashBookings)), 'إجمالي الحجوزات غير الملغاة (ملاعب + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
+    + statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : fmt(dashBookings)), 'إجمالي الحجوزات غير الملغاة (ملاعب + قاعات + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
     + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? egp(Number(W11.dues.totalPaidInPeriod) || 0) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? egp(Number(W6.subsData.totals.totalPaidInRange) || 0) : '…'), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? egp(Number(W11.dues.totalOwed) || 0) : '…')) : '')
     + (canNow('subs','r') ? statCard('bell','اشتراكات تحتاج متابعة', overdue, 'متأخر أو موقوف مؤقتًا') : '')
     + '</div>';
@@ -8151,6 +8205,17 @@ function w8ConfirmServiceBooking(){
     toast('تم إنشاء الحجز'+(bk && (bk.bookingNumber||bk.code) ? ' '+(bk.bookingNumber||bk.code) : '')+' — أكمل الدفع المباشر لصاحب النشاط من «حجوزاتي».');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إنشاء الحجز.', true); });
 }
+/* R35-HALLS (S5-D5): حجز خدمة مناسبات من بطاقة الخدمة — يقرأ التاريخ
+   والوقت من منتقي قسم الخدمات ثم يفتح تدفق حجز الخدمة الكنسي. */
+function w8BookEventService(bizId, productId){
+  var p = null; (S.products||[]).forEach(function(x){ if(x.id===productId) p=x; });
+  if(!p){ toast('تعذّر العثور على هذه الخدمة — حدّث الصفحة وحاول مجددًا.', true); return; }
+  var dateEl = document.getElementById('evt-svc-date-'+bizId);
+  var timeEl = document.getElementById('evt-svc-time-'+bizId);
+  var date = dateEl ? dateEl.value : '', timeHour = timeEl ? parseInt(timeEl.value,10) : 12;
+  if(!date){ toast('اختر تاريخ الخدمة أولًا.', true); return; }
+  w8OpenServiceBooking({vendorId:bizId, productId:p.id, title:p.name, price:Number(p.price)||0, date:date, timeHour:timeHour, note:''});
+}
 /* C3: الخدمة الحقيقية وحدها قابلة للحجز كصيانة — علم الخادم kind:
    'service' خدمة، 'product' منتج مادي (بطارية…) يبقى للشراء فقط. */
 function w8IsServiceProduct(p){
@@ -9262,7 +9327,10 @@ function bizExtraHTML(b){
   var h = '';
   /* 7. Events booking with per-business deposit policy */
   var pol = EVENT_POLICIES[b.id];
-  if(b.cat==='events' && pol && b.active){
+  /* R35-HALLS (item 30): صندوق حجز القاعة يظهر فقط لنشاطٍ لديه مورد قاعة
+     فعلًا (pol.resourceId) — نشاط مناسبات بلا قاعة (مثل استوديو التصوير)
+     كان يرى «صاحب القاعة لم يحدد أسعاره بعد» وزرًا معطّلًا. */
+  if(b.cat==='events' && pol && b.active && pol.resourceId){
     var hallMx0 = (typeof hallMatrixFor === 'function') ? hallMatrixFor(pol) : pol.priceMatrix;
     var hasPrice = !!hallMx0;
     if(pol.resourceId && !pol.priceMatrix && !pol.__hpFetch){
@@ -9277,6 +9345,25 @@ function bizExtraHTML(b){
       + '<div class="form-grid"><div class="field"><label for="evt-date-'+b.id+'">تاريخ المناسبة</label><input id="evt-date-'+b.id+'" type="date" min="'+dateISO(0)+'" max="'+dateISO(180)+'" value="'+dateISO(7)+'" onchange="hallQuote(\''+b.id+'\')" /></div>'
       + '<div class="field"><label for="evt-period-'+b.id+'">الوقت</label><select id="evt-period-'+b.id+'" onchange="hallQuote(\''+b.id+'\')"><option value="day">حفلة نهارية</option><option id="evt-period-night-'+b.id+'" value="night">فرح ليلي</option></select></div><p id="evt-night-note-'+b.id+'" class="small muted" style="margin:4px 0 0"></p></div>'
       + '<div class="form-actions"><button class="btn btn-gold" id="evt-book-'+b.id+'" '+(hasPrice?'':'disabled')+' onclick="bookEvent(\''+b.id+'\')">تأكيد الحجز والدفع المباشر لصاحب النشاط</button></div></section>';
+  }
+  /* R35-HALLS (S5-D5, D-21): خدمات المناسبات الفرعية (§13) — نشاط
+     مناسبات بلا قاعة يعرض خدماته الحقيقية kind='service' مع حجزها عبر
+     تدفق حجز الخدمة الكنسي (POST /bookings/service). */
+  if(b.cat==='events' && b.active && !(pol && pol.resourceId)){
+    var svcProds = (S.products||[]).filter(function(p){ return p.biz===b.id && w8IsServiceProduct(p) && (typeof prodVisible !== 'function' || prodVisible(p)); });
+    if(svcProds.length){
+      h += '<div class="sec-head"><h2>خدمات المناسبات — احجز خدمة</h2><span class="line"></span></div>'
+        + '<section class="card form-card">'
+        + '<p class="small muted" style="margin:0 0 10px">خدمات هذا النشاط للمناسبات — اختر التاريخ والوقت ثم الخدمة؛ الحجز مدفوع مسبقًا مباشرة لصاحب النشاط.</p>'
+        + '<div class="form-grid"><div class="field"><label for="evt-svc-date-'+b.id+'">تاريخ الخدمة</label><input id="evt-svc-date-'+b.id+'" type="date" min="'+dateISO(0)+'" max="'+dateISO(180)+'" value="'+dateISO(7)+'" /></div>'
+        + '<div class="field"><label for="evt-svc-time-'+b.id+'">وقت الخدمة</label><select id="evt-svc-time-'+b.id+'">'+[9,10,11,12,13,14,15,16,17,18,19,20].map(function(x){ return '<option value="'+x+'"'+(x===12?' selected':'')+'>'+fmtHour(x)+'</option>'; }).join('')+'</select></div></div>'
+        + '<div class="grid" style="gap:10px;margin-top:12px">';
+      svcProds.forEach(function(p){
+        h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.name)+'</b><br /><span class="small muted">'+esc(p.desc||'')+'</span><br /><span>السعر: </span><b class="price">'+egp(p.price)+'</b></div>'
+          + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w8BookEventService(\''+b.id+'\',\''+p.id+'\')">احجز هذه الخدمة</button></div></div>';
+      });
+      h += '</div></section>';
+    }
   }
   if((b.cat==='events' || b.cat==='estate') && b.active){
     h += '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 6px">طلب موعد معاينة</h3>'
@@ -9348,6 +9435,30 @@ function hallServerQuote(bizId, date, period){
     return q;
   }).catch(function(){ return null; });
 }
+/* R35-HALLS (D7): booked hall periods from the server availability —
+   window.__hallBooked was READ by hallQuote but NEVER assigned anywhere
+   (dead check; S5-D9). Each booked start time maps to its period by the
+   server rule (start hour < nightFromHour → day, else night), so a booking
+   made at 12:00 still blocks the whole day period. Cached per date so the
+   quote and the booked check always read the same fetch. */
+function hallBookedPeriods(bizId, date){
+  var pol = EVENT_POLICIES[bizId];
+  if(!pol || !pol.resourceId || !date) return Promise.resolve([]);
+  var key = bizId + '|' + date;
+  if(window.__hallBooked && window.__hallBooked[key]) return Promise.resolve(window.__hallBooked[key]);
+  return apiGet('/resources/' + encodeURIComponent(pol.resourceId) + '/availability?date=' + encodeURIComponent(date)).then(function(av){
+    var nf = (pol.nightFrom != null ? Number(pol.nightFrom) : 18);
+    var periods = [];
+    ((av && av.bookedStartTimes) || []).forEach(function(t){
+      var h = parseInt(String(t).split(':')[0], 10);
+      var p = (isNaN(h) ? 'day' : (h < nf ? 'day' : 'night'));
+      if(periods.indexOf(p) === -1) periods.push(p);
+    });
+    if(!window.__hallBooked) window.__hallBooked = {};
+    window.__hallBooked[key] = periods;
+    return periods;
+  }).catch(function(){ return []; });
+}
 function hallQuote(bizId){
   var b = bizOf(bizId); if(!b) return;
   var pol = EVENT_POLICIES[bizId]; if(!pol) return;
@@ -9358,7 +9469,10 @@ function hallQuote(bizId){
   if(!date){ box.innerHTML = '<p class="small muted">اختر تاريخ المناسبة أولًا لعرض السعر.</p>'; if(btn) btn.disabled = true; return; }
   if(!pol.resourceId){ box.innerHTML = '<div class="notice notice-gold">'+icon('info')+'<span>صاحب القاعة لم يحدد أسعاره بعد — لا يمكن إتمام الحجز حتى يحددها.</span></div>'; if(btn) btn.disabled = true; return; }
   box.innerHTML = '<p class="small muted">جارٍ قراءة السعر من المنصة…</p>'; if(btn) btn.disabled = true;
-  hallServerQuote(bizId, date, period).then(function(q){
+  /* R35-HALLS (D7): quote + booked periods are fetched TOGETHER so the
+     "period already booked" check can never race the quote render. */
+  Promise.all([hallServerQuote(bizId, date, period), hallBookedPeriods(bizId, date)]).then(function(res){
+    var q = res[0], bookedPeriods = res[1] || [];
     /* R15 R-02: if the server cannot price the NIGHT period for this hall,
        the night option is disabled with an explanation — never offered
        silently broken. (For ليالينا the server DOES price the night: it
@@ -9379,7 +9493,7 @@ function hallQuote(bizId){
       }).catch(function(){});
     }
     if(!q){ box.innerHTML = '<div class="notice notice-red">'+icon('info')+'<span>تعذّرت قراءة سعر هذه الفترة من المنصة — أعد المحاولة بعد لحظات.</span></div>'; if(btn) btn.disabled = true; return; }
-    if(pol.priceMatrix && pol.priceMatrix.customized && !hallThursdayOk(hallMatrixFor(pol))){ box.innerHTML = '<div class="notice notice-red">'+icon('info')+'<span>أسعار هذه القاعة غير مكتملة (سعر الخميس يجب أن يكون أعلى من أي يوم آخر) — لا يمكن الحجز الآن.</span></div>'; if(btn) btn.disabled = true; return; }
+    if(pol.priceMatrix && pol.priceMatrix.customized && !hallThursdayOk(hallMatrixFor(pol))){ box.innerHTML = '<div class="notice notice-red">'+icon('info')+'<span>أسعار هذه القاعة غير مكتملة — لا يمكن الحجز الآن.</span></div>'; if(btn) btn.disabled = true; return; }
     window.__hallQuote = {bizId: bizId, date: date, period: period, quote: q};
     var dep = (q.depositAmount != null ? Math.min(q.depositAmount, q.price) : (pol.deposit == null ? null : Math.min(Number(pol.deposit), q.price)));
   box.innerHTML = '<div class="kv"><span>الفصل</span><b>'+esc(q.seasonAr || hallSeasonLabel(q.season))+'</b></div>'
@@ -9388,10 +9502,9 @@ function hallQuote(bizId){
     + (q.isThursday ? '<div class="kv"><span>منها زيادة الخميس</span><b class="price">+ '+egp(q.thursdayExtra)+'</b></div>' : '')
     + (dep != null ? '<div class="kv"><span>العربون المطلوب الآن</span><b class="price" style="font-size:1.12rem">'+egp(dep)+'</b></div><p class="small muted" style="margin:4px 0 0">العربون يُخصم من إجمالي الحجز ('+egp(q.price)+') — المتبقي عند إتمام الحجز: '+egp(Math.max(0, q.price - dep))+'.</p>' : '<p class="small muted" style="margin:4px 0 0">العربون يحدده صاحب القاعة عند تأكيد الحجز.</p>');
   if(btn){ btn.disabled = false; btn.textContent = 'تأكيد الحجز والدفع المباشر لصاحب النشاط' + (dep != null ? ' — عربون ' + egp(dep) : ''); }
-  if(pol.resourceId && window.__hallBooked && window.__hallBooked[bizId+'|'+date]){
-    var booked = window.__hallBooked[bizId+'|'+date];
-    if(booked.indexOf(period) > -1){ box.innerHTML += '<div class="notice notice-red" style="margin-top:10px">'+icon('info')+'<span>هذه الفترة محجوزة بالفعل في هذا التاريخ — اختر فترة أخرى أو تاريخًا آخر.</span></div>'; if(btn) btn.disabled = true; }
-  }
+  /* R35-HALLS (D7): bookedPeriods came from the same fetch as the quote
+     above — never from the old dead window.__hallBooked read. */
+  if(bookedPeriods.indexOf(period) > -1){ box.innerHTML += '<div class="notice notice-red" style="margin-top:10px">'+icon('info')+'<span>هذه الفترة محجوزة بالفعل في هذا التاريخ — اختر فترة أخرى أو تاريخًا آخر.</span></div>'; if(btn) btn.disabled = true; }
   });
 }
 function paintRevStars(){
@@ -11639,11 +11752,14 @@ function awaitingPaymentFor(refId){
   return p;
 }
 /* ---- Per-section booking counters (Work 2) ---- */
-/* عدّادات الحجوزات لكل قسم: ملاعب، طاولات، خدمات، أطباء، صيدلية — كل قسم يُعدّ وحده باستبعاد الملغاة؛ لكن إجمالي الحجوزات يشمل الحجوزات فقط (ملاعب + طاولات + خدمات + أطباء) دون طلبات الصيدلية (rx)، فطلبات الصيدلية تُعدّ ضمن «الطلبات» لا ضمن الحجوزات — مطابقةً لتقرير الحجوزات من الخادم. */
+/* عدّادات الحجوزات لكل قسم: ملاعب، قاعات، طاولات، خدمات، أطباء، صيدلية — كل قسم يُعدّ وحده باستبعاد الملغاة؛ لكن إجمالي الحجوزات يشمل الحجوزات فقط (ملاعب + قاعات + طاولات + خدمات + أطباء) دون طلبات الصيدلية (rx)، فطلبات الصيدلية تُعدّ ضمن «الطلبات» لا ضمن الحجوزات — مطابقةً لتقرير الحجوزات من الخادم. */
 function bookingSections(){
   function live(list){ return (list || []).filter(function(x){ return x.status !== 'cancelled' && x.status !== 'ملغاة'; }); }
   return {
-    fields: live(S.bookings).length,
+    /* R35-HALLS (D5): مرايا القاعة (hall:true) تعيش في S.bookings لكنها
+       قسم مستقل — لا تُعدّ ضمن «ملاعب». */
+    fields: live(S.bookings).filter(function(x){ return !x.hall; }).length,
+    halls: live(S.bookings).filter(function(x){ return !!x.hall; }).length,
     tables: live(S.tableBookings).length,
     svc: live(S.svcBookings).length,
     med: live(S.medAppts).length,
@@ -11654,7 +11770,7 @@ function bookingSections(){
 }
 function bookingSectionsTotal(){
   var s = bookingSections();
-  return s.fields + s.tables + s.svc + s.med;
+  return s.fields + s.halls + s.tables + s.svc + s.med;
 }
 /* ---- Loyalty visibility (hidden by default; owner-only control) ---- */
 /* إعدادات النقاط والمكافآت: هل البرنامج ظاهر؟ ولمن؟ وكم نقطة عن كل 100 ج.م؟ وقيمة الاستبدال والحد الأدنى — يتحكم فيها المالك فقط. */
@@ -12537,8 +12653,8 @@ function statsAgg(){
      5-vs-4 gap). Local mirrors carry status via W3_ORDER_STATUS, which maps
      server 'cancelled' to 'cancelled'. */
   function orderNotCancelled(o){ return o.status!=='cancelled' && o.status!=='ملغاة' && o.status!=='rejected'; }
-  function secsFor(pred){ return {fields: secCount(S.bookings, pred), tables: secCount(S.tableBookings, pred), svc: secCount(S.svcBookings, pred), med: secCount(S.medAppts, pred), rx: secCount(S.rxOrders, pred)}; }
-  function secsTotal(s){ return s.fields+s.tables+s.svc+s.med; }
+  function secsFor(pred){ return {fields: secCount(S.bookings.filter(function(x){ return !x.hall; }), pred), halls: secCount(S.bookings.filter(function(x){ return !!x.hall; }), pred), tables: secCount(S.tableBookings, pred), svc: secCount(S.svcBookings, pred), med: secCount(S.medAppts, pred), rx: secCount(S.rxOrders, pred)}; }
+  function secsTotal(s){ return s.fields+s.halls+s.tables+s.svc+s.med; }
   var secsToday = secsFor(isToday), secsWeek = secsFor(isWeek), secsMonth = bookingSections();
   var w19Agg = {
     today: { revenue: sumAmt(paidOk, isToday), orders: count(S.orders, function(o){ return orderNotCancelled(o) && isToday(o); }), bookings: secsTotal(secsToday), sections: secsToday, refunds: sumAmt(apprRefunds, isToday) },
@@ -12560,7 +12676,7 @@ function statsAgg(){
      statsAgg() لا يستدعيه إلا adminStats. */
   try{
     var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
-    var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…'};
+    var w19Blank = {fields:'…', halls:'…', tables:'…', svc:'…', med:'…', rx:'…'};
     /* R23 (X2): نوافذ الخادم تملأ اليوم/آخر 7 أيام/كل الفترة — طلبات
        وحجوزات وأقسام واستردادات من الخادم لا من المرايا المحلية الفارغة.
        «…» تبقى فقط ما دام التقرير لم يُحمَّل بعد (W4.reportsLoaded false)
@@ -12596,14 +12712,14 @@ function statsAgg(){
   return w19Agg;
 }
 /* R26 (W4): إجمالي جدول «حجوزات كل قسم» هو مجموع صفوفه الظاهرة نفسها
-   (ملاعب + طاولات + خدمات + أطباء) — لا قيمة «الحجوزات» العامة، فتلك
-   قد تضمّ حجوزات بلا قسم (قاعة/درس) في تقرير الخادم فتختلف عن مجموع
-   الصفوف. «…» إن لم تُحمَّل الأقسام بعد. */
+   (ملاعب + قاعات + طاولات + خدمات + أطباء) — لا قيمة «الحجوزات» العامة،
+   فتلك قد تضمّ حجوزات بلا قسم (درس) في تقرير الخادم فتختلف عن مجموع
+   الصفوف. «…» إن لم تُحمَّل الأقسام بعد. R35-HALLS: أُضيفت القاعات. */
 function w26SecSum4(s){
   if(!s) return '…';
-  var vs = [s.fields, s.tables, s.svc, s.med];
+  var vs = [s.fields, s.halls, s.tables, s.svc, s.med];
   for(var i = 0; i < vs.length; i++){ if(typeof vs[i] !== 'number') return '…'; }
-  return vs[0] + vs[1] + vs[2] + vs[3];
+  return vs[0] + vs[1] + vs[2] + vs[3] + vs[4];
 }
 function adminStats(){
   var a = statsAgg();
@@ -12619,13 +12735,14 @@ function adminStats(){
     + '<div class="sec-head"><h2>الطلبات والحجوزات</h2><span class="line"></span></div><div class="grid stat-grid">'
     + statCard('box','طلبات اليوم', fmt(a.today.orders), 'طلبات أُنشئت اليوم')
     + statCard('box','طلبات آخر 7 أيام', fmt(a.week.orders), 'كل طلبات النموذج الحديثة')
-    + statCard('cap','حجوزات اليوم', fmt(a.today.bookings), 'ملاعب + طاولات + خدمات + أطباء — مجموع أقسام الحجوزات')
-    + statCard('cap','حجوزات آخر 7 أيام', fmt(a.week.bookings), 'ملاعب + طاولات + خدمات + أطباء — مجموع أقسام الحجوزات')
+    + statCard('cap','حجوزات اليوم', fmt(a.today.bookings), 'ملاعب + قاعات + طاولات + خدمات + أطباء — مجموع أقسام الحجوزات')
+    + statCard('cap','حجوزات آخر 7 أيام', fmt(a.week.bookings), 'ملاعب + قاعات + طاولات + خدمات + أطباء — مجموع أقسام الحجوزات')
     + statCard('wallet','استردادات معتمدة اليوم', egp(a.today.refunds), 'مبالغ أُعيدت للمستخدمين')
     + statCard('wallet','استردادات معتمدة (كل الفترة)', egp(a.month.refunds), 'كل الاستردادات المعتمدة')
     + '</div>'
     + '<div class="sec-head"><h2>حجوزات كل قسم على حدة (غير ملغاة)</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>القسم</th><th>اليوم</th><th>آخر 7 أيام</th><th>كل الفترة</th></tr></thead><tbody>'
     + '<tr><td><b>ملاعب</b></td><td>'+fmt(a.today.sections.fields)+'</td><td>'+fmt(a.week.sections.fields)+'</td><td>'+fmt(a.month.sections.fields)+'</td></tr>'
+    + '<tr><td><b>قاعات مناسبات</b></td><td>'+fmt(a.today.sections.halls)+'</td><td>'+fmt(a.week.sections.halls)+'</td><td>'+fmt(a.month.sections.halls)+'</td></tr>'
     + '<tr><td><b>طاولات مطاعم</b></td><td>'+fmt(a.today.sections.tables)+'</td><td>'+fmt(a.week.sections.tables)+'</td><td>'+fmt(a.month.sections.tables)+'</td></tr>'
     + '<tr><td><b>خدمات منزلية وعامة</b></td><td>'+fmt(a.today.sections.svc)+'</td><td>'+fmt(a.week.sections.svc)+'</td><td>'+fmt(a.month.sections.svc)+'</td></tr>'
     + '<tr><td><b>أطباء</b></td><td>'+fmt(a.today.sections.med)+'</td><td>'+fmt(a.week.sections.med)+'</td><td>'+fmt(a.month.sections.med)+'</td></tr>'
@@ -12644,7 +12761,7 @@ function adminStats(){
         return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
       }).join('')
     + '</tbody></table></div>'
-    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات يوم القاهرة الحالي، وأعمدة «آخر 7 أيام» من آخر 7 أيام تقويمية بتوقيت القاهرة بما فيها اليوم الحالي (حسب يوم إنشاء السجل)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الطلبات والحجوزات الملغاة من كل العدّادات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الأربعة</b> (ملاعب + طاولات + خدمات + أطباء)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
+    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات يوم القاهرة الحالي، وأعمدة «آخر 7 أيام» من آخر 7 أيام تقويمية بتوقيت القاهرة بما فيها اليوم الحالي (حسب يوم إنشاء السجل)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الطلبات والحجوزات الملغاة من كل العدّادات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الخمسة</b> (ملاعب + قاعات + طاولات + خدمات + أطباء)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
   return h;
 }
 function exportStatsCSV(){
@@ -16304,6 +16421,10 @@ function confirmEventBooking(bizId, date, period){
   var method = (typeof w3PickedMethod === 'function') ? w3PickedMethod('w3bk-method') : null;
   if(!method){ toast('اختر طريقة الدفع أولًا.', true); return; }
   var startTime = hallStartTimeFor(pol, period);
+  var mslot = String(mtime).padStart(2,'0') + ':00';
+  /* R35-HALLS (S5-D8, D-42): المقابلة خانة زمنية حقيقية — فحص مسبق قبل
+     إنشاء الحجز؛ والخادم يبقى الحارس (409 عند التعارض المتزامن). */
+  var proceed = function(){
   closeModal();
   /* R15 R-24: re-fetch the server quote for this exact date/period before
      posting — never trust a cached or locally computed price at confirm time. */
@@ -16321,6 +16442,16 @@ function confirmEventBooking(bizId, date, period){
     if(mirror && typeof w3PayDetailHTML==='function') openModal(w3PayDetailHTML(mirror, 'تم إنشاء حجز المناسبة — بيانات الدفع'));
     else openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تأكيد الحجز بنجاح</h3><div class="receipt"><h4>حجز مناسبة'+(code ? ' — '+esc(code) : '')+'</h4><div class="kv"><span>القاعة</span><b>'+esc(b.name)+'</b></div><div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+(period==='night' ? 'فرح ليلي' : 'حفلة نهارية')+'</b></div><div class="kv"><span>المبلغ (من المنصة)</span><b class="price">'+egp(amt)+'</b></div></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض حجوزاتي</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
     toast('تم إنشاء حجز المناسبة'+(code ? ' '+code : '')+' — أكمل الدفع المباشر لصاحب النشاط من «حجوزاتي».');
+    /* R35-HALLS (S5-D8, D-42): المقابلة تُسجَّل خانة زمنية حقيقية عبر
+       طلبات المعاينة (purpose='meeting') — نفس آلية التعارض. عند 409
+       (سبقك إليها أحد) يبقى حجز المناسبة قائمًا. */
+    apiPost('/viewing-requests', {vendorId: bizId, resourceId: pol.resourceId, date: mdate, startTime: mslot, notes: 'موعد مقابلة صاحب القاعة — حجز ' + (code||'') + ' — نوع المناسبة: ' + occ, purpose: 'meeting'}).then(function(v){
+      try{ if(typeof w3MirrorViewing==='function') w3MirrorViewing(v, b); }catch(e){}
+      toast('تم حجز موعد المقابلة مع صاحب القاعة: '+mdate+' — '+fmtHour(mtime)+'.');
+    }).catch(function(me){
+      if(me && me.status===409) toast('وقت المقابلة أصبح محجوزًا — حجز المناسبة قائم، ويمكنك اختيار وقت مقابلة آخر من صفحة النشاط.', true);
+      else toast('حجز المناسبة قائم، لكن تعذّر حجز موعد المقابلة — جرّب وقتًا آخر من صفحة النشاط.', true);
+    });
   }).catch(function(e){
     if(e && e.status===409){
       toast('هذه الفترة محجوزة بالفعل في هذا التاريخ — اختر فترة أخرى أو تاريخًا آخر.', true);
@@ -16332,6 +16463,13 @@ function confirmEventBooking(bizId, date, period){
     toast((e&&e.message)||'تعذّر إنشاء الحجز.', true);
   });
   });
+  };
+  if(typeof w8BookedViewingSet === 'function'){
+    w8BookedViewingSet(bizId, mdate).then(function(set){
+      if(set && set[mslot]){ toast('وقت المقابلة '+fmtHour(mtime)+' في '+mdate+' محجوز بالفعل — اختر وقتًا آخر للمقابلة قبل تأكيد الحجز.', true); return; }
+      proceed();
+    }).catch(function(){ proceed(); });
+  } else proceed();
 }
 function w8RequestViewing(bizId){
   if(guardCustomerAction('طلب موعد معاينة')) return;
@@ -18206,15 +18344,20 @@ function w3MirrorBooking(b){
     S.medAppts.unshift(a); return a;
   }
   if(r.type==='hall'){
-    /* R15 (R-23): حجز قاعة — كان يسقط من كل الفروع فيعيد null فتعلق
-       نافذة الإيصال على التحميل إلى الأبد. يُبنى كحجز ملعب لكن ببيانات
-       القاعة: الإجمالي الكامل هو المستحق الأونلاين (الخادم يشترط مبلغ
-       الإيصال = totalPrice تمامًا)، والعربون معلومة فقط لا رسم توصيل. */
+    /* R35-HALLS (D1, D-02): حجز قاعة — دفع على مرحلتين: العربون الآن
+       والباقي لاحقًا. المستحق الأونلاين هو مبلغ المرحلة الحالية: العربون
+       كاملًا ما دام لم يُدفع بعد، وإلا الباقي (totalPrice − paidAmount).
+       الخادم يشترط مبلغ الإيصال = مبلغ المرحلة تمامًا. */
+    var depAmt = (b.depositAmount != null ? Number(b.depositAmount) : null);
+    var paidAmt = (b.paidAmount != null ? Number(b.paidAmount) : 0);
+    var depPaidAmt = (b.depositPaid != null ? Number(b.depositPaid) : 0);
+    var balDueAmt = (b.balanceDue != null ? Number(b.balanceDue) : Math.max(0, Number(b.totalPrice) - paidAmt));
+    var dueOnlineAmt = (depAmt != null && depPaidAmt < depAmt) ? depAmt : balDueAmt;
     var hal = {id:'srvh-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId, hall:true,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||'')||('حجز '+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
       date:b.date, startTime:(b.startTime||null), endTime:(b.endTime||null), time:startMin/60,
-      total:Number(b.totalPrice), deposit:(b.depositAmount!=null ? Number(b.depositAmount) : null),
-      fee:0, amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null),
+      total:Number(b.totalPrice), deposit:depAmt, depositPaid:depPaidAmt, paidAmount:paidAmt, balanceDue:balDueAmt,
+      fee:0, amountDueOnline:dueOnlineAmt,
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,

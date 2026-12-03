@@ -2960,8 +2960,8 @@ if s == 200 and isinstance(_allprods, list):
           len(_hsvprods) == 9 and len(_hsv2prods) == 12
           and all(p.get("kind") == "service" for p in _hsvprods + _hsv2prods),
           f"hsv1={len(_hsvprods)} hsv2={len(_hsv2prods)}")
-    check("R12 total service-kind products is 28 (21 home + 4 car maintenance + 3 transport R35 D-22)",
-          len(_svc_total) == 28, len(_svc_total))
+    check("R12 total service-kind products is 31 (21 home + 4 car maintenance + 3 transport R35 D-22 + 3 events photography)",
+          len(_svc_total) == 31, len(_svc_total))          len(_svc_total) == 28, len(_svc_total))
 else:
     check("R12 محمود السباك is kind='service'", False, f"status={s}")
 
@@ -3557,6 +3557,233 @@ if _hall and _hall_vendor:
         s, _old = call("GET", f"/ads/{ad_id}", admin)
         check("R14 pre-merge ad record still reachable (no data loss)",
               s == 200 and _old.get("id") == ad_id, _old)
+# ================= ROUND 35 — HALLS (R35-HALLS, fix worker F-Halls) =================
+# Staged hall deposit (D-02), hall period double-booking (D-03), hoursCount
+# forced to 1 (D-04), halls reports bucket (D-05), viewing overlap + grid
+# (D-06), viewing hours unset = no viewing (D-08), admin matrix override
+# removed (D-03), midnight-wrap (D-10), vendor-status gate (D-11), hall
+# deposit-band refunds (D-18), meeting appointments via viewing slots
+# (D-42), §13 service products (D-21). Dates are per-run (random offset)
+# so a re-run never collides with the prior run's bookings.
+_R35_OFF = random.randint(100, 150)
+_R35_BASE = _cairo_today() + datetime.timedelta(days=_R35_OFF)
+_R35_WED = _next_wd(_R35_BASE, 2)
+_R35_THU = _next_wd(_R35_BASE, 3)
+_R35_FRI = _next_wd(_R35_BASE, 4)
+_R35_WTHU = _next_wd(_dec1 + datetime.timedelta(days=14), 3)   # winter Thursday, ~2w after R14's
+_R35_WTHU2 = _next_wd(_dec1 + datetime.timedelta(days=21), 3)  # second winter Thursday
+_R35_WTHU3 = _next_wd(_dec1 + datetime.timedelta(days=28), 3)  # third winter Thursday (full-pay path)
+_R35_D5 = _cairo_today() + datetime.timedelta(days=5)
+_evt2_vendor = next((v for v in vendors if "استوديو" in v["nameAr"]), None)
+if _hall and _hall_vendor and _evt2_vendor:
+    _r35_hv = _hall_vendor["id"]
+    # Setup: owner re-asserts the R14 matrix + viewing hours (idempotent).
+    s, _r35_hp = call("PATCH", f"/resources/{_hid}/hall-pricing", hsv_owner,
+                      {"dayPrice": 8000, "nightPrice": 12000, "winterDayPrice": 7000, "winterNightPrice": 10000,
+                       "summerDayPrice": 9000, "summerNightPrice": 15000, "thursdayPremiumPercent": 25})
+    check("R35 owner re-sets hall matrix (same R14 values)",
+          s in (200, 201) and _r35_hp.get("customized") is True, _r35_hp)
+    s, _r35_vh = call("PATCH", f"/vendors/{_r35_hv}/viewing-hours", hsv_owner,
+                      {"fromTime": "10:00", "toTime": "18:00", "slotMinutes": 60, "days": [5, 6]})
+    check("R35 owner re-sets viewing hours Fri+Sat 10:00-18:00",
+          s in (200, 201) and _r35_vh.get("fromTime") == "10:00", _r35_vh)
+    # --- D9: admin (and customer) can no longer overwrite the matrix ---
+    s, _r35_hp_admin = call("PATCH", f"/resources/{_hid}/hall-pricing", admin, {"dayPrice": 1, "nightPrice": 2})
+    check("R35 admin cannot set hall prices -> 403 (D-03)", s == 403, _r35_hp_admin)
+    # --- D3: hall double-booking is per PERIOD, not per startTime ---
+    s, _r35_b1 = call("POST", "/bookings", customer,
+                      {"resourceId": _hid, "date": _R35_WED.isoformat(), "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 hall day booking 10:00 -> 201",
+          s in (200, 201) and _r35_b1.get("id"), _r35_b1)
+    s, _r35_b2 = call("POST", "/bookings", vendor,
+                      {"resourceId": _hid, "date": _R35_WED.isoformat(), "startTime": "11:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 second day booking same date 11:00 -> 409 (same period)",
+          s == 409, _r35_b2)
+    s, _r35_b3 = call("POST", "/bookings", vendor,
+                      {"resourceId": _hid, "date": _R35_WED.isoformat(), "startTime": "19:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 night booking same date 19:00 -> 201 (other period)",
+          s in (200, 201) and _r35_b3.get("id"), _r35_b3)
+    # --- D4: hoursCount is forced to 1 for halls (quote == charge) ---
+    s, _r35_q = call("GET", f"/resources/{_hid}/hall-price?date={_R35_THU.isoformat()}&timeOfDay=day")
+    _r35_qprice = float(_r35_q.get("price")) if s == 200 else None
+    s, _r35_b4 = call("POST", "/bookings", customer,
+                      {"resourceId": _hid, "date": _R35_THU.isoformat(), "startTime": "12:00", "hoursCount": 3, "paymentMethod": "vodafone_cash"})
+    check("R35 hall booking hoursCount=3 charges ONE period price (== quote) and stores hoursCount 1",
+          s in (200, 201) and _r35_qprice is not None and float(_r35_b4.get("totalPrice")) == _r35_qprice and _r35_b4.get("hoursCount") == 1, _r35_b4)
+    # --- D10: hall booking whose end wraps past midnight -> 400 ---
+    s, _r35_b5 = call("POST", "/bookings", customer,
+                      {"resourceId": _hid, "date": _R35_WED.isoformat(), "startTime": "23:30", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 hall booking 23:30 (end wraps past midnight) -> 400 outside hours",
+          s == 400, _r35_b5)
+    # --- D1: staged deposit — deposit receipt, confirm, balance receipt, confirm ---
+    s, _r35_qn = call("GET", f"/resources/{_hid}/hall-price?date={_R35_WTHU.isoformat()}&timeOfDay=night")
+    _r35_night_total = float(_r35_qn.get("price")) if s == 200 else 12500
+    s, _r35_dep = call("GET", f"/resources/{_hid}/hall-pricing")
+    _r35_deposit = float(_r35_dep.get("depositAmount")) if s == 200 else 3000
+    _r35_balance = round(_r35_night_total - _r35_deposit, 2)
+    s, _r35_bk = call("POST", "/bookings", customer,
+                      {"resourceId": _hid, "date": _R35_WTHU.isoformat(), "startTime": "19:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 hall booking winter Thu night total == quoted period price",
+          s in (200, 201) and float(_r35_bk.get("totalPrice")) == _r35_night_total, _r35_bk)
+    _r35_bid = _r35_bk.get("id") if s in (200, 201) else None
+    if _r35_bid:
+        s, _r35_wrong = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                             {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_deposit + 100})
+        check("R35 receipt of an amount that is neither deposit nor total is rejected",
+              s == 400, _r35_wrong)
+        s, _r35_rdep = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                            {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_deposit})
+        check("R35 deposit receipt accepted (receipt_submitted)",
+              s in (200, 201) and _r35_rdep.get("paymentStatus") == "receipt_submitted", _r35_rdep)
+        s, _r35_rbal_early = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                                  {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_balance})
+        check("R35 balance receipt while the deposit receipt is pending is rejected",
+              s in (400, 409), _r35_rbal_early)
+        s, _r35_cdep = call("POST", f"/bookings/{_r35_bid}/confirm-receipt", hsv_owner, {})
+        check("R35 vendor confirms deposit -> confirmed + partially_paid, depositPaid + balanceDue tracked",
+              s in (200, 201) and _r35_cdep.get("status") == "confirmed" and _r35_cdep.get("paymentStatus") == "partially_paid"
+              and float(_r35_cdep.get("depositPaid", 0)) == _r35_deposit and float(_r35_cdep.get("paidAmount", 0)) == _r35_deposit
+              and float(_r35_cdep.get("balanceDue", -1)) == _r35_balance, _r35_cdep)
+        s, _r35_rbal = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                            {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_balance})
+        check("R35 balance receipt accepted after deposit confirmed",
+              s in (200, 201), _r35_rbal)
+        s, _r35_cbal = call("POST", f"/bookings/{_r35_bid}/confirm-receipt", hsv_owner, {})
+        check("R35 vendor confirms balance -> paid in full, balanceDue 0",
+              s in (200, 201) and _r35_cbal.get("paymentStatus") == "paid"
+              and float(_r35_cbal.get("paidAmount", 0)) == _r35_night_total and float(_r35_cbal.get("balanceDue", -1)) == 0, _r35_cbal)
+        s, _r35_rextra = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                              {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": 100})
+        check("R35 receipt after full payment -> 400 already paid", s == 400, _r35_rextra)
+    # --- D1 full-pay alternative: the whole total up front at the deposit stage ---
+    s, _r35_bkfp = call("POST", "/bookings", customer,
+                        {"resourceId": _hid, "date": _R35_WTHU3.isoformat(), "startTime": "19:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_bidfp = _r35_bkfp.get("id") if s in (200, 201) else None
+    if _r35_bidfp:
+        _r35_totfp = float(_r35_bkfp.get("totalPrice"))
+        s, _r35_rfp = call("POST", f"/bookings/{_r35_bidfp}/receipt", customer,
+                           {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_totfp})
+        check("R35 full-total receipt at the deposit stage is accepted (pay-everything-up-front)",
+              s in (200, 201), _r35_rfp)
+        s, _r35_cfp = call("POST", f"/bookings/{_r35_bidfp}/confirm-receipt", hsv_owner, {})
+        check("R35 full-pay confirm -> paid in full, depositPaid == deposit, balanceDue 0",
+              s in (200, 201) and _r35_cfp.get("paymentStatus") == "paid"
+              and float(_r35_cfp.get("depositPaid", -1)) == _r35_deposit
+              and float(_r35_cfp.get("paidAmount", 0)) == _r35_totfp
+              and float(_r35_cfp.get("balanceDue", -1)) == 0, _r35_cfp)
+    # --- D1 via mark-paid: deposit declaration, then balance on the confirmed booking ---
+    s, _r35_bk2 = call("POST", "/bookings", customer,
+                       {"resourceId": _hid, "date": _R35_WTHU2.isoformat(), "startTime": "12:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_bid2 = _r35_bk2.get("id") if s in (200, 201) else None
+    if _r35_bid2:
+        _r35_tot2 = float(_r35_bk2.get("totalPrice"))
+        s, _r35_mp = call("POST", f"/bookings/{_r35_bid2}/mark-paid", customer,
+                          {"receiptNumber": _r15_receipt(), "amount": _r35_deposit})
+        check("R35 mark-paid deposit -> receipt_submitted with the deposit as receiptAmount",
+              s in (200, 201) and _r35_mp.get("paymentStatus") == "receipt_submitted"
+              and float(_r35_mp.get("receiptAmount", 0)) == _r35_deposit, _r35_mp)
+        s, _r35_cf2 = call("POST", f"/bookings/{_r35_bid2}/confirm-payment", hsv_owner, {})
+        check("R35 confirm-payment alias confirms the deposit -> partially_paid",
+              s in (200, 201) and _r35_cf2.get("paymentStatus") == "partially_paid"
+              and float(_r35_cf2.get("depositPaid", 0)) == _r35_deposit, _r35_cf2)
+        s, _r35_mp2 = call("POST", f"/bookings/{_r35_bid2}/mark-paid", customer,
+                           {"receiptNumber": _r15_receipt(), "amount": round(_r35_tot2 - _r35_deposit, 2)})
+        check("R35 mark-paid balance on the confirmed booking is accepted",
+              s in (200, 201) and _r35_mp2.get("paymentStatus") == "receipt_submitted", _r35_mp2)
+        s, _r35_cf3 = call("POST", f"/bookings/{_r35_bid2}/confirm-receipt", hsv_owner, {})
+        check("R35 balance confirmed -> paid in full",
+              s in (200, 201) and _r35_cf3.get("paymentStatus") == "paid"
+              and float(_r35_cf3.get("paidAmount", 0)) == _r35_tot2, _r35_cf3)
+    # --- S5-D3/D-18: hall deposit-band refunds ---
+    s, _r35_bk3 = call("POST", "/bookings", customer,
+                       {"resourceId": _hid, "date": _R35_WTHU.isoformat(), "startTime": "12:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_bid3 = _r35_bk3.get("id") if s in (200, 201) else None
+    if _r35_bid3:
+        call("POST", f"/bookings/{_r35_bid3}/receipt", customer,
+             {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_deposit})
+        call("POST", f"/bookings/{_r35_bid3}/confirm-receipt", hsv_owner, {})
+        s, _r35_cx3 = call("POST", f"/bookings/{_r35_bid3}/cancel", customer)
+        _r35_rf3 = _r35_cx3.get("refund") or {}
+        check("R35 deposit-only cancel >7d out -> full deposit refund (hall_full_7d)",
+              s in (200, 201) and float(_r35_rf3.get("amount", -1)) == _r35_deposit and _r35_rf3.get("rule") == "hall_full_7d", _r35_rf3)
+    s, _r35_bk4 = call("POST", "/bookings", customer,
+                       {"resourceId": _hid, "date": _R35_D5.isoformat(), "startTime": "12:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_bid4 = _r35_bk4.get("id") if s in (200, 201) else None
+    if _r35_bid4:
+        _r35_tot4 = float(_r35_bk4.get("totalPrice"))
+        call("POST", f"/bookings/{_r35_bid4}/receipt", customer,
+             {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_deposit})
+        call("POST", f"/bookings/{_r35_bid4}/confirm-receipt", hsv_owner, {})
+        call("POST", f"/bookings/{_r35_bid4}/receipt", customer,
+             {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": round(_r35_tot4 - _r35_deposit, 2)})
+        call("POST", f"/bookings/{_r35_bid4}/confirm-receipt", hsv_owner, {})
+        s, _r35_cx4 = call("POST", f"/bookings/{_r35_bid4}/cancel", customer)
+        _r35_rf4 = _r35_cx4.get("refund") or {}
+        check("R35 fully-paid cancel 5d out -> deposit 50% + balance full (hall_deposit_half_3d)",
+              s in (200, 201) and float(_r35_rf4.get("amount", -1)) == round(0.5 * _r35_deposit + (_r35_tot4 - _r35_deposit), 2)
+              and _r35_rf4.get("rule") == "hall_deposit_half_3d", _r35_rf4)
+    # --- D5: halls section bucket in the reports windows ---
+    s, _r35_rep = call("GET", "/admin/reports/bookings-counts", admin)
+    _r35_secs = ((_r35_rep.get("windows") or {}).get("all") or {}).get("sections") or {}
+    check("R35 bookings-counts windows carry a halls bucket (>= 1 hall booking)",
+          s == 200 and isinstance(_r35_secs.get("halls"), int) and _r35_secs.get("halls", 0) >= 1, _r35_secs)
+    # --- D6/D8/D10/D11/D-42: viewing requests ---
+    s, _r35_vr_unset = call("POST", "/viewing-requests", customer,
+                            {"vendorId": _evt2_vendor["id"], "date": _R35_FRI.isoformat(), "startTime": "12:00"})
+    check("R35 viewing request, hours unset -> 400 (D-20)", s == 400, _r35_vr_unset)
+    s, _r35_vr1 = call("POST", "/viewing-requests", customer,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "17:00"})
+    check("R35 viewing Fri 17:00 -> 201", s in (200, 201) and str(_r35_vr1.get("requestNumber", "")).startswith("VW-"), _r35_vr1)
+    s, _r35_vr2 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "17:30"})
+    check("R35 viewing Fri 17:30 off-grid overlapping -> 400", s == 400, _r35_vr2)
+    s, _r35_vr3 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "17:00"})
+    check("R35 viewing Fri 17:00 exact duplicate -> 409", s == 409, _r35_vr3)
+    s, _r35_mt1 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "17:00", "purpose": "meeting", "notes": "موعد مقابلة صاحب القاعة"})
+    check("R35 meeting 17:00 overlapping the viewing -> 409 (D-42)", s == 409, _r35_mt1)
+    s, _r35_mt2 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "18:00", "purpose": "meeting", "notes": "موعد مقابلة صاحب القاعة"})
+    check("R35 meeting 18:00 (after the viewing ends) -> 201 with purpose meeting",
+          s in (200, 201) and _r35_mt2.get("purpose") == "meeting", _r35_mt2)
+    s, _r35_mt3 = call("POST", "/viewing-requests", customer,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "18:30", "purpose": "meeting", "notes": "موعد مقابلة"})
+    check("R35 meeting 18:30 overlapping the 18:00 meeting -> 409", s == 409, _r35_mt3)
+    s, _r35_vr4 = call("POST", "/viewing-requests", customer,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "21:30"})
+    check("R35 viewing 21:30 (ends past close) -> 400", s == 400, _r35_vr4)
+    # D11: a pending (not yet approved) vendor takes no viewing requests.
+    _r35_pend_tok, _r35_pend_uid, _r35_pend_mail = _mk_email_user("r35pend", "صاحب نشاط اختبار R35")
+    s, _r35_pend_v = call("POST", "/vendors", _r35_pend_tok,
+                          {"nameAr": "نشاط اختبار R35 — قيد الاعتماد", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+    if s in (200, 201) and _r35_pend_v.get("id"):
+        s, _r35_vr_pend = call("POST", "/viewing-requests", customer,
+                               {"vendorId": _r35_pend_v["id"], "date": _R35_FRI.isoformat(), "startTime": "12:00"})
+        check("R35 viewing request to a pending vendor -> 400 (D-11)", s == 400, _r35_vr_pend)
+        call("PATCH", f"/vendors/{_r35_pend_v['id']}/active", admin, {"active": False})
+    # --- D-21: §13 service products on the photo studio + service booking ---
+    s, _r35_evt2_prods = call("GET", f"/vendors/{_evt2_vendor['id']}/products")
+    _r35_svcs = [p for p in (_r35_evt2_prods if isinstance(_r35_evt2_prods, list) else []) if p.get("kind") == "service"]
+    check("R35 photo studio carries kind='service' products (D-21)",
+          s == 200 and len(_r35_svcs) >= 3, [p.get("nameAr") for p in _r35_svcs])
+    if _r35_svcs:
+        _r35_svc = _r35_svcs[0]
+        s, _r35_sbk = call("POST", "/bookings/service", customer,
+                           {"vendorId": _evt2_vendor["id"], "productId": _r35_svc["id"], "date": _R35_WED.isoformat(),
+                            "timeSlot": "12:00", "paymentMethod": "vodafone_cash", "notes": "حجز خدمة تصوير — R35"})
+        check("R35 service booking on the studio product -> 201, priced from the product",
+              s in (200, 201) and float(_r35_sbk.get("totalPrice", -1)) == float(_r35_svc.get("price")), _r35_sbk)
+        if s in (200, 201) and _r35_sbk.get("id"):
+            s, _r35_sbk_cx = call("POST", f"/bookings/{_r35_sbk['id']}/cancel", customer)
+            check("R35 service booking cancelled (fixture tidy)", s in (200, 201), _r35_sbk_cx)
+    # --- cleanup: cancel my hall bookings + viewing requests ---
+    for _r35_b, _r35_tok in ((_r35_b1, customer), (_r35_b3, vendor), (_r35_b4, customer), (_r35_bk, customer), (_r35_bkfp, customer), (_r35_bk2, customer)):
+        if isinstance(_r35_b, dict) and _r35_b.get("id"):
+            call("POST", f"/bookings/{_r35_b['id']}/cancel", _r35_tok)
+    for _r35_v, _r35_tok in ((_r35_vr1, customer), (_r35_mt2, vendor)):
+        if isinstance(_r35_v, dict) and _r35_v.get("id"):
+            call("PATCH", f"/viewing-requests/{_r35_v['id']}/status", _r35_tok, {"status": "cancelled"})
 # --- ROUND 14 B6: ADMIN BACKEND (notes 39-49) ---
 _b6_today = _cairo_today().isoformat()
 

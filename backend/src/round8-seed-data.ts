@@ -179,7 +179,23 @@ export const TRANSPORT_PRODUCTS_R8: R8Product[] = [
 
 /** All round-8 products in one list (8 drugs + 10 shop + 5 vehicles +
  *  4 maintenance + 6 courses + 21 home services + 3 transport = 57). */
-export const ALL_R8_PRODUCTS: R8Product[] = [
+/** R35-HALLS (D-21, §13 sub-services): the events sub-services as
+ *  priced kind='service' products on the only non-hall events vendor
+ *  (b-evt2, استوديو النجم للتصوير) — photography is that studio's
+ *  real business, so these three packages are its own services, not
+ *  invented catalogue rows. They are bookable through the existing
+ *  POST /bookings/service endpoint (createServiceBooking) via the new
+ *  services entry point on the vendor page; DJ / organiser / décor /
+ *  dress-rental vendors do not exist yet, so no products are seeded
+ *  for them — that is next-round scope, not this minimal path. */
+export const EVENTS_SVC_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-evt2', vendorName: 'استوديو النجم للتصوير', nameAr: 'تصوير فرح كامل — صور + فيديو', price: 5000, description: 'تغطية كاملة للفرح: تصوير فوتوغرافي + فيديو احترافي + ألبوم.', stock: 99, kind: 'service' },
+  { bizId: 'b-evt2', vendorName: 'استوديو النجم للتصوير', nameAr: 'تصوير خطوبة', price: 2500, description: 'جلسة تصوير خطوبة كاملة داخل الاستوديو أو في القاعة.', stock: 99, kind: 'service' },
+  { bizId: 'b-evt2', vendorName: 'استوديو النجم للتصوير', nameAr: 'فيديو احترافي للمناسبة', price: 3000, description: 'فيلم قصير احترافي للمناسبة بمونتاج كامل.', stock: 99, kind: 'service' },
+];
+
+/** All round-8 products in one list (8 drugs + 10 shop + 5 vehicles +
+ *  4 maintenance + 6 courses + 21 home services + 3 transport + 3 events services = 60). */export const ALL_R8_PRODUCTS: R8Product[] = [
   ...DRUGS_R8,
   ...SHOP_PRODUCTS_R8,
   ...VEHICLE_PRODUCTS_R8,
@@ -187,4 +203,4 @@ export const ALL_R8_PRODUCTS: R8Product[] = [
   ...COURSE_PRODUCTS_R8,
   ...HOME_SERVICE_PRODUCTS_R8,
   ...TRANSPORT_PRODUCTS_R8,
-];
+  ...EVENTS_SVC_PRODUCTS_R8,];
