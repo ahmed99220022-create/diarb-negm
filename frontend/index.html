@@ -1264,6 +1264,10 @@ function upsertSessionCustomer(u){
   if(u.email) rec.email = u.email;
   if(u.phone) rec.phone = u.phone;
   rec.isOwner = (u.role === 'admin');
+  /* R35 (D-23): canReview من الخادم (GET /auth/me) — لا القيمة المحلية
+     الافتراضية true؛ به يعرف «حسابي» وصفحة النشاط أن المنع يسري فعلًا. */
+  if(u.canReview !== undefined) rec.canReview = !!u.canReview;
+  if(S.account && S.account.customerId === u.id && u.canReview !== undefined) S.account.canReview = !!u.canReview;
   return rec;
 }
 function applyMe(me){
@@ -1281,7 +1285,7 @@ function applyMe(me){
   S.meRole = me.role || null;
   S.isOwner = (me.role === 'admin');
   S.currentCustomerId = me.id;
-  S.account = {status: 'active', name: me.fullName || '', email: me.email || '', code: '', customerId: me.id};
+  S.account = {status: 'active', name: me.fullName || '', email: me.email || '', code: '', customerId: me.id, canReview: (me.canReview !== false)};
   upsertSessionCustomer(me);
   /* حقول الجلسة الجديدة التي يعيدها الخادم في كل رد مصادقة: سجل الموظف المرتبط
      بالحساب (أو null)، ونشاط صاحب النشاط وأنشطته، وسجل مسؤول التوصيل، والصلاحيات
@@ -7338,8 +7342,16 @@ function deleteDept(deptId){
 }
 function saveCustomerPerms(cuId){
   if(guardPerm('merchants','a','حظر/إيقاف المستخدمين وتعديل صلاحياتهم')) return;
-  var cu = null; S.customers.forEach(function(x){ if(x.id===cuId) cu=x; });
+  /* R35 (D-23): المستخدم من دليل الخادم W4.users أولًا (مثل
+     ownerToggleCustomer) — مرآة S.customers المحلية تحمل المالك فقط في
+     وضع الخادم، فالبحث فيها وحدها كان يفشل لكل مستخدم خادم آخر بـ
+     «تعذّر العثور على هذا الحساب». */
+  var cu = null;
+  try{ if(typeof W4 !== 'undefined' && W4 && W4.users && W4.users[cuId]) cu = W4.users[cuId]; }catch(e){}
+  if(!cu) S.customers.forEach(function(x){ if(x.id===cuId) cu=x; });
   if(!cu){ toast('تعذّر العثور على هذا المستخدم — حدّث الصفحة وحاول مجددًا.', true); return; }
+  var cuName = cu.fullName || cu.name || '';
+  var cuStatus = cu.status || 'active';
   /* QA-fix M21: validate BEFORE mutating — a failed save must not change anything */
   var adsEl = el('cu-ads-'+cuId), revEl = el('cu-rev-'+cuId), stEl = el('cu-st-'+cuId), rsEl = el('cu-rs-'+cuId);
   if(!adsEl || !revEl || !stEl || !rsEl){ toast('تعذّر قراءة نموذج الصلاحيات — حدّث الصفحة وحاول مجددًا.', true); return; }
@@ -7347,14 +7359,43 @@ function saveCustomerPerms(cuId){
   var newReason = rsEl.value.trim();
   if(['active','suspended','banned'].indexOf(newStatus)<0){ toast('حالة الحساب غير صالحة.', true); return; }
   if(newStatus!=='active' && !newReason){ toast('اكتب سبب الإيقاف/الحظر — يظهر السبب للمستخدم.', true); return; }
-  cu.canAds = adsEl.checked;
-  cu.canReview = revEl.checked;
-  cu.status = newStatus;
-  cu.reason = (newStatus==='active') ? '' : newReason;
-  addLog('حدّث المالك صلاحيات المستخدم '+cu.name+': إعلانات '+(cu.canAds?'مسموحة':'ممنوعة')+'، تقييمات '+(cu.canReview?'مسموحة':'ممنوعة')+'، الحالة: '+({active:'نشط',suspended:'موقوف مؤقتًا',banned:'محظور'})[cu.status]+(cu.reason?' — السبب: '+cu.reason:'')+'.');
-  saveState(); render();
-  try{ w14AfterMutation('users'); }catch(e){}
-  toast('حُفظت صلاحيات '+cu.name+' — تسري فورًا في واجهة المستخدم.');
+  var newCanReview = revEl.checked;
+  var newCanAds = adsEl.checked;
+  var done = function(){
+    addLog('حدّث المالك صلاحيات المستخدم '+cuName+': إعلانات '+(newCanAds?'مسموحة':'ممنوعة')+'، تقييمات '+(newCanReview?'مسموحة':'ممنوعة')+'، الحالة: '+({active:'نشط',suspended:'موقوف مؤقتًا',banned:'محظور'})[newStatus]+(newStatus!=='active'&&newReason?' — السبب: '+newReason:'')+'.');
+    saveState();
+    try{ if(typeof w4SyncUsers === 'function') w4SyncUsers().then(function(){ try{ render(); }catch(e){} }); else render(); }catch(e){ render(); }
+    try{ w14AfterMutation('users'); }catch(e){}
+    toast('حُفظت صلاحيات '+cuName+' — تسري فورًا.');
+  };
+  var fail = function(e){
+    /* قد يكون حفظ التقييمات قد نجح ثم فشل حفظ الحالة (أو العكس) —
+       الرسالة صادقة: حدّث الصفحة لترى ما تم حفظه فعلًا على الخادم. */
+    toast((e && e.message) || 'تعذّر حفظ بعض الصلاحيات على الخادم — حدّث الصفحة لترى ما تم حفظه فعلًا.', true);
+    try{ if(typeof w4SyncUsers === 'function') w4SyncUsers().then(function(){ try{ render(); }catch(e){} }); }catch(err){}
+  };
+  /* R35 (D-23): التقييمات تُحفظ على الخادم PATCH /admin/users/:id/can-review
+     حتى يسري المنع على كل الأجهزة والمتصفحات. الحالة عبر نقطة النهاية
+     الموجودة PATCH /admin/users/:id/status — فقط active/suspended؛
+     'banned' بلا معنى على الخادم (UserStatus: active|blocked|suspended)
+     فيبقى محليًا كما كان. canAds ما زال محليًا فقط: لا عمود له على
+     الخادم، وهو من عمل فريق الإعلانات (D-05/D-47). */
+  apiPatch('/admin/users/' + encodeURIComponent(cuId) + '/can-review', {canReview: newCanReview}).then(function(){
+    cu.canReview = newCanReview;
+    try{ if(W4.users && W4.users[cuId]) W4.users[cuId].canReview = newCanReview; }catch(e){}
+    S.customers.forEach(function(x){ if(x.id===cuId) x.canReview = newCanReview; });
+    cu.canAds = newCanAds;
+    if(newStatus !== cuStatus && (newStatus === 'active' || newStatus === 'suspended')){
+      return apiPatch('/admin/users/' + encodeURIComponent(cuId) + '/status', {status: newStatus}).then(function(){
+        cu.status = newStatus;
+        cu.reason = (newStatus==='active') ? '' : newReason;
+        try{ if(W4.users && W4.users[cuId]){ W4.users[cuId].status = newStatus; W4.users[cuId].reason = cu.reason; } }catch(e){}
+        S.customers.forEach(function(x){ if(x.id===cuId){ x.status = newStatus; x.reason = cu.reason; } });
+      });
+    }
+    cu.status = newStatus;
+    cu.reason = (newStatus==='active') ? '' : newReason;
+  }).then(done).catch(fail);
 }
 
 /* ================= Reset & main render ================= */
@@ -8104,7 +8145,6 @@ function doctorsExtraHTML(){
   h += '<div class="grid" style="gap:12px">';
   S.doctors.forEach(function(d){
     var b = bizOf(d.biz);
-    var revs = S.reviews.filter(function(r){ return r.biz===d.biz; });
     h += '<section class="card" style="padding:16px 18px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline"><b style="font-size:1.15rem">'+esc(d.name)+'</b><span class="pill pill-new">'+esc(d.spec)+'</span><span style="flex:1"></span>'+(b?w8RatingStarsHTML(b):'')+'</div>'
       + '<div class="biz-meta" style="margin-top:4px"><span>'+icon('pin')+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span>'+'<span>'+icon('clock')+'أيام العمل: '+esc(docDaysLabel(d))+'</span>'+'<span>'+icon('tel')+esc(b?b.phone:'')+'</span></div>'
       + (d.quals ? '<p class="small" style="margin:6px 0 0;color:var(--ink-2)"><b>المؤهلات:</b> '+esc(d.quals)+'</p>' : '')
@@ -8700,6 +8740,40 @@ function hasCompletedWith(bizId){
     || done(S.svcBookings, function(s){ return s.paid && s.status==='confirmed'; });
 }
 var REVSTARS = 5;
+/* R35 (D-23): التقييمات بيانات خادم — تُقرأ من GET /reviews?vendorId=
+   بدل S.reviews المحلي الذي لا يراه غير صاحبه ويختفي على جهاز آخر.
+   التخزين المؤقت S.bizReviews[bizId] = {reviews, ratingAvg, ratingCount}.
+   تُحمَّل عند فتح صفحة النشاط (نمط hall-pricing نفسه: جلب عند الحاجة
+   وإعادة رسم عند الوصول)؛ والمتوسط/العدد المعروضان يُحدَّثان من الرد. */
+function loadBizReviews(bizId){
+  if(!bizId) return;
+  if(!S.bizReviews) S.bizReviews = {};
+  var c = S.bizReviews[bizId];
+  /* جلب جديد إن لم يوجد إدخال، أو إن مرّت 60 ثانية على آخر قراءة
+     (تقييمات الآخرين تظهر دون إعادة تحميل الصفحة)، أو إن علّق إدخال
+     قديم في حالة تحميل (مثلًا أُغلقت الصفحة أثناء الجلب وحُفظت
+     الحالة) — أقدم من 30 ثانية يُعامل كعالق. */
+  if(c && c.__loading && (Date.now() - (c.__at || 0) < 30000)) return;
+  if(c && !c.__loading && (Date.now() - (c.__at || 0) < 60000)) return;
+  var keep = (c && Array.isArray(c.reviews)) ? c.reviews : [];
+  S.bizReviews[bizId] = {reviews: keep, ratingAvg: (c && c.ratingAvg != null) ? c.ratingAvg : null, ratingCount: (c && c.ratingCount != null) ? c.ratingCount : null, __loading: true, __at: Date.now()};
+  apiGet('/reviews?vendorId=' + encodeURIComponent(bizId)).then(function(res){
+    var b = bizOf(bizId);
+    var list = (res && Array.isArray(res.reviews)) ? res.reviews : [];
+    S.bizReviews[bizId] = {
+      reviews: list.map(function(r){ return {id: r.id, biz: bizId, stars: r.stars, comment: r.comment || '', customer: r.customerName || 'مستخدم', time: (r.createdAt || '').slice(0, 10)}; }),
+      ratingAvg: (res && res.ratingAvg != null) ? Number(res.ratingAvg) : null,
+      ratingCount: (res && res.ratingCount != null) ? Number(res.ratingCount) : null,
+      __loading: false, __at: Date.now()
+    };
+    if(b && S.bizReviews[bizId].ratingAvg != null){ b.rating = S.bizReviews[bizId].ratingAvg; b.ratingCount = S.bizReviews[bizId].ratingCount; }
+    if(view.page === 'biz' && view.biz === bizId){ try{ render(); }catch(e){} }
+  }).catch(function(){
+    /* فشل القراءة: امسح الإدخال حتى تعيد المحاولة عند الرسم التالي،
+       ولا تعرض «لا توجد تقييمات» كاذبة */
+    try{ delete S.bizReviews[bizId]; }catch(e){}
+  });
+}
 function bizExtraHTML(b){
   if(role!=='customer') return '';
   var h = '';
@@ -8734,13 +8808,18 @@ function bizExtraHTML(b){
   if(b.cat==='edu' && b.active){
     h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green" onclick="EDUF.biz=\''+b.id+'\';goCat(\'edu\')">احجز حصة / دورة لدى هذا المركز</button></div>';
   }
-  /* 13. Reviews & trust */
-  var revs = S.reviews.filter(function(r){ return r.biz===b.id; });
+  /* 13. Reviews & trust — R35 (D-23): من الخادم (S.bizReviews)، لا من
+     S.reviews المحلي؛ الخادم هو مصدر الحقيقة الوحيد للتقييمات. */
+  var revCache = (S.bizReviews && S.bizReviews[b.id]) || null;
+  var revs = revCache ? revCache.reviews : [];
+  if(!revCache || (Date.now() - (revCache.__at || 0) > 60000)) loadBizReviews(b.id);
   var cu = currentCustomer();
   var canRev = cu ? cu.canReview : true;
   var eligible = hasCompletedWith(b.id);
   h += '<div class="sec-head"><h2>تقييمات المستخدمين</h2><span class="line"></span><p>'+((b.ratingCount>0) ? ('المتوسط الحالي: ★ '+Number(b.rating||0).toFixed(2)+' من '+b.ratingCount+' تقييم') : 'لا توجد تقييمات بعد')+'</p></div>';
-  if(revs.length){
+  if(!revCache){
+    h += '<div class="empty">جارٍ تحميل التقييمات…</div>';
+  } else if(revs.length){
     h += '<div class="grid" style="gap:9px">';
     revs.forEach(function(r){
       h += '<div class="card" style="padding:12px 15px"><span class="stars">'+'★'.repeat(r.stars)+'☆'.repeat(5-r.stars)+'</span> <b>'+esc(r.customer)+'</b> <span class="small muted">'+esc(r.time)+'</span><p style="margin:4px 0 0;color:var(--ink-2)">'+esc(r.comment||'—')+'</p></div>';
@@ -8850,15 +8929,27 @@ function submitReview(bizId){
   var cu = currentCustomer();
   if(cu && !cu.canReview){ toast('كتابة التقييمات ممنوعة لحسابك بقرار من الإدارة.', true); return; }
   if(!hasCompletedWith(bizId)){ toast('التقييم متاح فقط بعد عملية مكتملة مع هذا النشاط.', true); return; }
-  var comment = document.getElementById('rev-comment').value.trim();
+  var commentEl = document.getElementById('rev-comment');
+  var comment = commentEl ? commentEl.value.trim() : '';
   var stars = Math.min(5, Math.max(1, REVSTARS||5));
-  S.reviews.unshift({id:'rev'+Date.now(), biz:bizId, stars:stars, comment:comment, customer:((S.account && S.account.name) || 'مستخدم'), time: nowStr()});
-  var cnt = b.ratingCount||20;
-  b.rating = Math.round((((b.rating*cnt) + stars) / (cnt+1)) * 100) / 100;
-  b.ratingCount = cnt + 1;
-  addLog('تقييم جديد '+stars+' نجوم لنشاط «'+b.name+'» من مستخدم لديه عملية مكتملة — المتوسط الجديد '+b.rating.toFixed(2)+'.');
-  saveState(); render();
-  toast('شكرًا! نُشر تقييمك وأصبح متوسط «'+b.name+'» هو '+b.rating.toFixed(2)+' نجوم.');
+  /* R35 (D-23): النشر على الخادم POST /reviews — الخادم وحده يتحقق من
+     العملية المكتملة ومن canReview، ويعيد المتوسط الجديد المحسوب من
+     جدول التقييمات (لا متوسط محسوب في المتصفح). النشر الثاني من نفس
+     المستخدم لنفس النشاط يحدّث تقييمه بدل تكراره. */
+  apiPost('/reviews', {vendorId: bizId, stars: stars, comment: comment}).then(function(res){
+    var avg = (res && res.ratingAvg != null) ? Number(res.ratingAvg) : null;
+    var cnt = (res && res.ratingCount != null) ? Number(res.ratingCount) : null;
+    if(avg != null){ b.rating = avg; b.ratingCount = cnt; }
+    addLog('تقييم جديد '+stars+' نجوم لنشاط «'+b.name+'» من مستخدم لديه عملية مكتملة — المتوسط الجديد '+(avg != null ? avg.toFixed(2) : '…')+'.');
+    if(S.bizReviews){ try{ delete S.bizReviews[bizId]; }catch(e){} }
+    toast('شكرًا! نُشر تقييمك'+(avg != null ? ' وأصبح متوسط «'+b.name+'» هو '+avg.toFixed(2)+' نجوم.' : '.'));
+    try{ render(); }catch(e){}
+  }).catch(function(e){
+    var code = (e && e.data && e.data.code) || '';
+    if(code === 'NO_COMPLETED_TRANSACTION') toast('التقييم متاح فقط بعد عملية مكتملة مع هذا النشاط — أتمم طلبًا (تم التسليم) أو حجزًا مدفوعًا ومؤكدًا أولًا، ثم عُد للتقييم.', true);
+    else if(code === 'REVIEWS_DISABLED') toast('كتابة التقييمات ممنوعة لحسابك بقرار من الإدارة.', true);
+    else toast((e && e.message) || 'تعذّر نشر التقييم — حاول مرة أخرى.', true);
+  });
 }
 function openReportContent(bizId){
   var b = bizOf(bizId);
@@ -14250,7 +14341,7 @@ function verifyRegCode(){
     S.meRole = (res && res.role) || 'customer';
     S.isOwner = S.meRole === 'admin';
     S.currentCustomerId = (res && res.id) || '';
-    S.account = {status:'active', name:(res && res.fullName) || a.name, email:(res && res.email) || a.email, code:'', customerId:(res && res.id) || ''};
+    S.account = {status:'active', name:(res && res.fullName) || a.name, email:(res && res.email) || a.email, code:'', customerId:(res && res.id) || '', canReview: ((res && res.canReview) !== false)};
     upsertSessionCustomer(res);
     if(res && res.employee) S.meEmployee = res.employee;
     if(res && res.vendorId !== undefined) S.meVendorId = res.vendorId || null;

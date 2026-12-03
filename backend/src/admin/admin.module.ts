@@ -761,6 +761,32 @@ export class AdminService {
     return { id: u.id, fullName: u.fullName, phone: u.phone, status: u.status, previousStatus: from };
   }
 
+  /** R35 (D-23) — owner toggle for one user's right to write reviews:
+   *  PATCH /admin/users/:id/can-review {canReview: boolean}. Owner-only
+   *  (DB role, like setUserStatus), 403 for the owner account itself or
+   *  the signed-in account, audit-logged. The frontend's
+   *  `saveCustomerPerms` must call this instead of flipping its local
+   *  S.customers mirror (which cannot see server-only users and never
+   *  reached any other browser). POST /reviews reads this flag
+   *  server-side on every submit. */
+  async setUserCanReview(id: string, canReview: boolean, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (typeof canReview !== 'boolean')
+      throw new BadRequestException('canReview must be a boolean');
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new ForbiddenException('The owner account always keeps review permission');
+    if (u.id === admin.id) throw new ForbiddenException('You cannot change your own review permission');
+    const from = u.canReview ?? true;
+    u.canReview = canReview; await this.users.save(u);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: `user.canReview.${canReview ? 'allow' : 'deny'}`,
+      resourceType: 'user', resourceId: id,
+      resourceName: u.fullName, details: { from, to: canReview },
+    }));
+    return { id: u.id, fullName: u.fullName, canReview: u.canReview };
+  }
+
   /** Owner hard-delete of a USER account (fix round 3, 2026-11-28, F6).
    *  Fix round 14, B6 (note 45) — refuses 403 for the owner admin account
    *  itself and for the currently signed-in account (the owner cannot
@@ -1801,6 +1827,11 @@ export class AdminController {
   @RequirePermissions('admin.users') @Patch('users/:id/status')
   setUserStatus(@Param('id') id: string, @Body('status') status: User['status'], @CurrentUser() u: AuthedUser) {
     return this.svc.setUserStatus(id, status, u);
+  }
+  /** R35 (D-23) — owner toggle for review permission (see service). */
+  @RequirePermissions('admin.users') @Patch('users/:id/can-review')
+  setUserCanReview(@Param('id') id: string, @Body('canReview') canReview: boolean, @CurrentUser() u: AuthedUser) {
+    return this.svc.setUserCanReview(id, canReview, u);
   }
   @RequirePermissions('admin.users') @Post('users/:id/reset-password')
   resetUserPassword(@Param('id') id: string, @CurrentUser() u: AuthedUser) {

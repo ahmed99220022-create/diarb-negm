@@ -137,6 +137,12 @@ export class User {
   @Column() fullName!: string;
   @Column({ type: 'varchar', default: 'customer' }) role!: Role;
   @Column({ type: 'varchar', default: 'active' }) status!: UserStatus;
+  /** R35 (D-23) — owner toggle: may this user write reviews/ratings?
+   *  Default true. The owner flips it from the admin panel («الأدوار
+   *  والصلاحيات»); POST /reviews enforces it SERVER-side — the old
+   *  browser-only `canReview` flag could not affect what anyone else
+   *  saw, because reviews never left localStorage. */
+  @Column({ default: true }) canReview!: boolean;
   /** True once the user completed the 6-digit email activation code flow
    *  (POST /auth/verify-email). Email login is rejected until then. */
   @Column({ default: false }) emailVerified!: boolean;
@@ -739,6 +745,27 @@ export class AppConfig {
 // vendor team, internal company tasks, ads, employees/departments.
 // Points & rewards stay HIDDEN (Ahmed 2026-11-25 20:16) — no loyalty entities.
 // ---------------------------------------------------------------------------
+
+/** R35 (D-23) — a customer rating of one business. ONE review per
+ *  (customer, vendor): a second submit UPDATES the row instead of
+ *  duplicating it (least-disruptive rule; the vendor's ratingAvg /
+ *  ratingCount are recomputed from this table, never from the
+ *  browser). A row may exist ONLY after a real completed transaction
+ *  with the vendor AND while the customer's canReview flag is true —
+ *  both checks are enforced server-side in ReviewsService. */
+@Entity('reviews')
+@Index(['vendorId'])
+@Index(['userId', 'vendorId'], { unique: true })
+export class Review {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  /** 1..5 stars. */
+  @Column({ type: 'int' }) stars!: number;
+  @Column({ nullable: true }) comment?: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
 
 /** Trusted-merchant verification per vendor.
  *  RULE (friend prompt §12, enforced in code): a badge is NEVER granted for
@@ -1463,4 +1490,5 @@ export const ALL_ENTITIES = [
   RefundRequest, WalletLedgerEntry,
   HallPricing, ViewingHours, ViewingRequest, ServiceRequest,
   Banner, Settlement,
+  Review,
 ];

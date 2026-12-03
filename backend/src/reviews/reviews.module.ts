@@ -1,0 +1,184 @@
+// Reviews / ratings (R35, D-23): the frontend used to keep reviews in
+// browser localStorage only (submitReview did S.reviews.unshift +
+// saveState, zero API calls) — no other user ever saw them, they
+// vanished on another device / cleared storage, and the owner's
+// canReview toggle could not affect what anyone else saw.
+//
+// Now reviews are server data: a Review row per (customer, vendor),
+// POST /reviews + GET /reviews?vendorId=…. Both spec gates are
+// enforced SERVER-side, never just in the browser:
+//   1. completed transaction — a delivered order, or a paid + confirmed
+//      (or completed) booking with this vendor (resource bookings count
+//      through their bookable resource's vendorId);
+//   2. owner control — User.canReview must be true (the owner flips it
+//      from the admin panel; PATCH /admin/users/:id/can-review).
+// One review per customer per vendor: a second submit UPDATES the row
+// instead of duplicating it, and the vendor's ratingAvg / ratingCount
+// are recomputed from the reviews table on every write.
+import {
+  Module, Injectable, Controller, Get, Post, Body, Query,
+  UseGuards, HttpCode, NotFoundException, ForbiddenException,
+  BadRequestException, ValidationPipe,
+} from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository, In } from 'typeorm';
+import { IsString, IsOptional, IsInt, Min, Max, MaxLength } from 'class-validator';
+import { Review, User, Vendor, Order, Booking, BookableResource } from '../entities';
+import { JwtAuthGuard, CurrentUser } from '../common';
+import type { AuthedUser } from '../common';
+
+export class CreateReviewDto {
+  @IsString() vendorId!: string;
+  @IsInt() @Min(1) @Max(5) stars!: number;
+  @IsOptional() @IsString() @MaxLength(1000) comment?: string;
+}
+
+function presentReview(r: Review, customerName: string) {
+  return {
+    id: r.id, vendorId: r.vendorId, stars: r.stars,
+    comment: r.comment ?? null, customerName,
+    createdAt: r.createdAt, updatedAt: r.updatedAt,
+  };
+}
+
+@Injectable()
+export class ReviewsService {
+  constructor(
+    @InjectRepository(Review) private reviews: Repository<Review>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(Vendor) private vendors: Repository<Vendor>,
+    @InjectRepository(Order) private orders: Repository<Order>,
+    @InjectRepository(Booking) private bookings: Repository<Booking>,
+  ) {}
+
+  /** Completed-transaction gate (mirrors the frontend's hasCompletedWith,
+   *  server-side): a delivered order, or a paid + confirmed/completed
+   *  booking. Service bookings carry vendorId directly; resource
+   *  bookings (field / table / doctor / hall / lesson) resolve the
+   *  vendor through their bookable resource. */
+  async hasCompletedTransaction(userId: string, vendorId: string): Promise<boolean> {
+    const deliveredOrder = await this.orders.findOne({
+      where: { userId, vendorId, status: 'delivered' },
+    });
+    if (deliveredOrder) return true;
+    const paidBooking = await this.bookings.createQueryBuilder('b')
+      // NOTE: bookings.resourceId is varchar while resources.id is uuid —
+      // the join must compare as text or Postgres fails with
+      // "operator does not exist: uuid = character varying".
+      .leftJoin(BookableResource, 'r', 'r.id::text = b.resourceId')
+      .where('b.userId = :userId', { userId })
+      .andWhere('b.paymentStatus = :paid', { paid: 'paid' })
+      .andWhere('b.status IN (:...st)', { st: ['confirmed', 'completed'] })
+      .andWhere('(b.vendorId = :vendorId OR r.vendorId = :vendorId)', { vendorId })
+      .select('b.id')
+      .getOne();
+    return !!paidBooking;
+  }
+
+  /** Recompute the vendor's displayed rating from the reviews table
+   *  (the single source of truth — never a browser-computed average). */
+  async recomputeVendorRating(vendorId: string) {
+    const row = await this.reviews.createQueryBuilder('r')
+      .select('COUNT(*)', 'count')
+      .addSelect('COALESCE(AVG(r.stars), 0)', 'avg')
+      .where('r.vendorId = :vendorId', { vendorId })
+      .getRawOne<{ count: string; avg: string }>();
+    const count = Number(row?.count ?? 0);
+    const avg = Math.round((Number(row?.avg ?? 0)) * 100) / 100;
+    await this.vendors.update({ id: vendorId }, { ratingCount: count, ratingAvg: avg });
+    return { ratingAvg: avg, ratingCount: count };
+  }
+
+  async listReviews(vendorId: string) {
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const rows = await this.reviews.find({
+      where: { vendorId }, order: { createdAt: 'DESC' },
+    });
+    const names = new Map<string, string>();
+    if (rows.length) {
+      const users = await this.users.findBy({ id: In(rows.map((r) => r.userId)) });
+      users.forEach((u) => names.set(u.id, u.fullName));
+    }
+    return {
+      vendorId,
+      ratingAvg: Number(vendor.ratingAvg) || 0,
+      ratingCount: vendor.ratingCount || 0,
+      reviews: rows.map((r) => presentReview(r, names.get(r.userId) ?? 'مستخدم')),
+    };
+  }
+
+  async submitReview(userId: string, dto: CreateReviewDto) {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) throw new ForbiddenException('User not found');
+    if (user.canReview === false) {
+      throw new ForbiddenException({
+        code: 'REVIEWS_DISABLED',
+        message: 'Reviews are disabled for your account by the platform owner',
+      });
+    }
+    const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!(await this.hasCompletedTransaction(userId, dto.vendorId))) {
+      throw new ForbiddenException({
+        code: 'NO_COMPLETED_TRANSACTION',
+        message: 'Review requires a completed transaction with this business',
+      });
+    }
+    const comment = (dto.comment ?? '').trim() || undefined;
+    const existing = await this.reviews.findOne({ where: { userId, vendorId: dto.vendorId } });
+    let review: Review;
+    let created = false;
+    if (existing) {
+      existing.stars = dto.stars;
+      existing.comment = comment;
+      review = await this.reviews.save(existing);
+    } else {
+      review = await this.reviews.save(this.reviews.create({
+        userId, vendorId: dto.vendorId, stars: dto.stars, comment,
+      }));
+      created = true;
+    }
+    const rating = await this.recomputeVendorRating(dto.vendorId);
+    return {
+      created,
+      review: presentReview(review, user.fullName),
+      ...rating,
+    };
+  }
+}
+
+@Controller('reviews')
+export class ReviewsController {
+  constructor(private svc: ReviewsService) {}
+
+  /** Public read — guests see the same reviews as everyone else.
+   *  400 without vendorId, 404 for an unknown vendor. */
+  @Get()
+  list(@Query('vendorId') vendorId?: string) {
+    if (!vendorId || typeof vendorId !== 'string')
+      throw new BadRequestException('vendorId query parameter is required');
+    return this.svc.listReviews(vendorId);
+  }
+
+  /** One review per customer per vendor (update, not duplicate).
+   *  200 on create and on update (the body carries `created`). */
+  @UseGuards(JwtAuthGuard)
+  @Post()
+  @HttpCode(200)
+  submit(
+    @Body(new ValidationPipe({ whitelist: true, transform: true })) dto: CreateReviewDto,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.submitReview(u.id, dto);
+  }
+}
+
+@Module({
+  imports: [TypeOrmModule.forFeature([Review, User, Vendor, Order, Booking, BookableResource])],
+  controllers: [ReviewsController],
+  providers: [ReviewsService],
+  exports: [ReviewsService],
+})
+export class ReviewsModule {}
