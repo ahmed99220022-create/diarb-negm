@@ -2962,7 +2962,9 @@ else:
     check("R12 محمود السباك is kind='service'", False, f"status={s}")
 
 # addresses DELETE as owner (shops dead button)
-s, _r10addr = call("POST", "/addresses", customer, {"label": "بيت R10", "street": "شارع اختبار 1", "area": "وسط البلد", "city": "ديرب نجم"})
+# R35 (D-56/D9): addresses require a delivery phone now — the fixture
+# carries one (the check itself is the owner DELETE, unchanged).
+s, _r10addr = call("POST", "/addresses", customer, {"label": "بيت R10", "street": "شارع اختبار 1", "area": "وسط البلد", "city": "ديرب نجم", "phone": "01000000003"})
 _r10addr_id = _r10addr.get("id") if s in (200, 201) else None
 if _r10addr_id:
     s, _r10adeld = call("DELETE", f"/addresses/{_r10addr_id}", admin)
