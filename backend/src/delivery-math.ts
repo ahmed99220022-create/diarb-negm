@@ -88,11 +88,19 @@ export function areaZoneId(area?: string | null, keywords: Record<string, string
 /** R35 (fees D4/F-D6): the zone whose keyword the NORMALISED BASE area
  *  IS (exact equality), or null. Fee-tier matching uses this stricter
  *  rule, not the looser areaZoneId above: a compound name such as
- *  «عزبة النور» is a specific hamlet, not the hamlet tier itself — it
+ *  «كفر بهنيا» is a specific village, not the far tier itself — it
  *  prices from its own fee row, else the default (R14 pin: unknown
  *  place → city default 15). Only a place that IS the zone's namesake
  *  («بهنيا», «صفط زريق», «ديرب نجم») takes the tier price. The zone
  *  itself (areaZoneId, for nearness grouping) is unchanged.
+ *  R36 (REPORT-3X D-V3-2/D-V3-3, decision 1): ONE exception — a
+ *  compound name whose FIRST word IS the hamlet keyword («عزبة
+ *  النور», «عزبه …») IS a hamlet by definition (the word «عزبة»
+ *  itself designates a hamlet, unlike «كفر بهنيا» where the keyword
+ *  is a qualifier of a distinct village), so it takes the hamlet
+ *  tier (45 per the published fee schedule and the S12/D-08 pin),
+ *  not the city default. Hamlet-only on purpose: no other zone's
+ *  keyword is a place-type designator.
  *  R35 (S12/F-D8): `keywords` defaults to the compiled table. */
 export function namesakeZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
   const base = normalizeArea(area);
@@ -100,6 +108,10 @@ export function namesakeZoneId(area?: string | null, keywords: Record<string, st
   for (const zoneId of Object.keys(keywords)) {
     if (keywords[zoneId].includes(base)) return zoneId;
   }
+  // R36 (decision 1): «عزبة X» — first word is the hamlet keyword.
+  const hamletKeywords = keywords['z-hamlet'] ?? [];
+  const firstWord = base.split(/\s+/)[0];
+  if (firstWord && hamletKeywords.includes(firstWord)) return 'z-hamlet';
   return null;
 }
 

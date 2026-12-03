@@ -125,8 +125,13 @@ describe('delivery-math (round 16, R-12 zone alignment)', () => {
     expect(namesakeZoneId('صفط زريق')).toBe('z-near');
     expect(namesakeZoneId('ديرب نجم')).toBe('z-city');
     expect(namesakeZoneId('وسط البلد')).toBe('z-city');
-    // A compound name is a specific place, not the tier itself.
-    expect(namesakeZoneId('عزبة النور')).toBeNull();
+    // A compound name is a specific place, not the tier itself —
+    // EXCEPT a hamlet: «عزبة X» IS a hamlet by definition (R36,
+    // decision 1 — published fee schedule: hamlets pay 45; S12/D-08
+    // pin is authoritative, the old null pin here was the stale side).
+    expect(namesakeZoneId('عزبة النور')).toBe('z-hamlet');
+    expect(namesakeZoneId('عزبة النور، ديرب نجم')).toBe('z-hamlet');
+    expect(namesakeZoneId('عزبه السلام')).toBe('z-hamlet');
     expect(namesakeZoneId('كفر بهنيا')).toBeNull();
     expect(namesakeZoneId('القرى البعيدة')).toBeNull();
     expect(namesakeZoneId(null)).toBeNull();

@@ -371,6 +371,31 @@ function validateDoctorSettings(
   // API.md §13.33); the lowercase one is then ignored, never stored.
   const raw = (input ?? {}) as Record<string, unknown>;
   const merged: Partial<DoctorSettings> = { ...(input as Partial<DoctorSettings>) };
+  // R36 (decision 13 — HONOR the nested shape): the read path returns
+  // a nested `doctorSettings` object (presentResource), so a client
+  // round-tripping a read resource sends exactly that shape — and it
+  // used to be silently dropped (200, stored []), the same silent-drop
+  // class R-07 fixed for the lowercase aliases. Unwrap its recognised
+  // fields into the flat merge BEFORE any coercion/validation, so a
+  // nested invalid value is a 400 exactly like a flat one. Flat
+  // top-level keys win on conflict (they are the documented write
+  // shape); the nested object is the convenience alias. A non-object
+  // `doctorSettings` is a 400, never silently dropped. `hasAny` below
+  // sees the unwrapped fields, so a nested body on a non-doctor
+  // resource still 400s. (`consultationPrice` is NOT unwrapped here —
+  // it is the price, handled by the resource path; see updateResource.)
+  const nested = raw.doctorSettings;
+  if (nested !== undefined) {
+    if (nested === null || typeof nested !== 'object' || Array.isArray(nested)) {
+      throw new BadRequestException('doctorSettings must be an object');
+    }
+    const nestedRec = nested as Record<string, unknown>;
+    for (const k of ['workingDays', 'daysOff', 'followUpCount', 'followupCount', 'followUpPrices', 'followupPrices', 'disabledSlots', 'workingHours'] as const) {
+      if (nestedRec[k] !== undefined && (merged as Record<string, unknown>)[k] === undefined) {
+        (merged as Record<string, unknown>)[k] = nestedRec[k];
+      }
+    }
+  }
   if (merged.followUpCount === undefined && raw.followupCount !== undefined) {
     merged.followUpCount = coerceFollowUpCount(raw.followupCount);
   } else if (merged.followUpCount !== undefined) {
@@ -384,7 +409,12 @@ function validateDoctorSettings(
   const hasAny = merged.workingDays !== undefined || merged.daysOff !== undefined
     || merged.followUpCount !== undefined || merged.followUpPrices !== undefined
     || (isDoctor && merged.disabledSlots !== undefined)
-    || raw.followupCount !== undefined || raw.followupPrices !== undefined;
+    || raw.followupCount !== undefined || raw.followupPrices !== undefined
+    // R36 (decision 13): a nested doctorSettings body on a non-doctor
+    // resource is doctor settings too — it must 400 here, not fall
+    // through silently (a nested-only disabledSlots would otherwise
+    // miss the isDoctor-gated check above).
+    || raw.doctorSettings !== undefined;
   if (!isDoctor && hasAny) {
     throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices, disabledSlots) apply only to doctor resources');
   }
@@ -725,6 +755,11 @@ export class CreateResourceDto {
    *  before the canonical path can report them. */
   @IsOptional() followupCount?: number | string | null;
   @IsOptional() followupPrices?: number[] | string | null;
+  /** R36 (decision 13) — the nested read shape (`presentResource`
+   *  returns `doctorSettings: {...}`). Declared so the whitelisting
+   *  ValidationPipe on create does not strip it before
+   *  validateDoctorSettings unwraps it into the flat fields. */
+  @IsOptional() doctorSettings?: Record<string, unknown>;
 }
 
 /** Fix round 14 (notes 4–7/15/18) — refund request DTOs. A request
@@ -1186,11 +1221,12 @@ export class CommerceService {
    *     (namesakeZoneId: the normalised base area equals a zone
    *     keyword, from the server-owned `city.zoneKeywords` table —
    *     R35 S12/F-D8 — so an owner keyword edit applies here too).
-   *     A compound name such as «عزبة النور» is a specific
-   *     hamlet, not the hamlet tier itself: it prices from its own
-   *     row, else the default (R35: R14 pin «unknown place → 15»
-   *     preserved; the hamlet-tier-via-compound-name question is a
-   *     pricing-policy decision, not something to invent here).
+   *     R36 (decision 1): the hamlet exception — a compound name
+   *     whose first word IS the hamlet keyword («عزبة النور») is a
+   *     hamlet by definition and takes the hamlet tier (45); a
+   *     compound name of any other zone («كفر بهنيا») still prices
+   *     from its own row, else the default (R14 pin «unknown
+   *     place → 15» preserved).
    *     Matching on the zone link means renaming a tier in admin
    *     cannot break tier matching.
    *  5. `default`: the `default_delivery_fee` config (city rate, 15).   *  A village with its own row always beats its tier group. */
@@ -3880,7 +3916,7 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
-    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number };
+    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, doctorSettings: _nestedSettings, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number; doctorSettings?: Record<string, unknown> };
     // dayPricePerUnit is an alias for pricePerUnit (the day rate) — the
     // resource stores ONE day price, never two.
     const pricePerUnit = dayPricePerUnit ?? dto.pricePerUnit;
@@ -3920,9 +3956,23 @@ export class CommerceService {
     // stripped from `rest` here (they are merged by
     // validateDoctorSettings below); leaving them in would attach a
     // non-column property to the entity.
-    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, ...rest } = dto as Partial<CreateResourceDto> & { dayPricePerUnit?: number | null; followupCount?: unknown; followupPrices?: unknown };
+    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, doctorSettings: _nestedSettings, ...rest } = dto as Partial<CreateResourceDto> & { dayPricePerUnit?: number | null; followupCount?: unknown; followupPrices?: unknown; doctorSettings?: Record<string, unknown> };
     if (dayPricePerUnit !== undefined && dayPricePerUnit !== null) {
       (rest as Partial<CreateResourceDto>).pricePerUnit = dayPricePerUnit;
+    }
+    // R36 (decision 13): nested `doctorSettings.consultationPrice` is
+    // the read shape's price — honor it as a pricePerUnit alias when
+    // no flat price is sent (a full round-trip already carries flat
+    // pricePerUnit, which wins). A present-but-invalid nested price
+    // is a 400, never silently dropped.
+    const nestedPrice = _nestedSettings?.consultationPrice;
+    if (nestedPrice !== undefined) {
+      if (typeof nestedPrice !== 'number' || !Number.isFinite(nestedPrice) || nestedPrice < 0) {
+        throw new BadRequestException('doctorSettings.consultationPrice must be a price >= 0');
+      }
+      if (dto.pricePerUnit === undefined && dayPricePerUnit === undefined) {
+        (rest as Partial<CreateResourceDto>).pricePerUnit = nestedPrice;
+      }
     }
     // R35 fix (Fields D4) — disabledSlots are validated + normalised
     // here (HH:MM, deduped, at most 24), never stored raw: a bad
@@ -5970,6 +6020,14 @@ export class CommerceService {
    *  R35 courier fix (S10-D2): a courier who declined this job can
    *  never be re-offered it. */
   async assign(deliveryId: string, user: AuthedUser, courierId: string) {
+    // R36 (REPORT-3X D-V3-1, decision 7): a null / missing / non-UUID
+    // courierId must 400, never reach TypeORM as a where-condition
+    // value and 500 ("Null value encountered in property
+    // 'Courier.id'"). A well-formed but unknown UUID still takes the
+    // existing 'Courier not available' 400 below.
+    if (typeof courierId !== 'string' || !UUID_RE.test(courierId)) {
+      throw new BadRequestException('courierId must be a courier id (UUID)');
+    }
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d0) throw new NotFoundException('Delivery not found');
     const o = await this.orders.findOne({ where: { id: d0.orderId } });
@@ -6391,7 +6449,7 @@ export class ResourcesController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Patch(':id') update(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null; followupCount?: number | string | null; followupPrices?: number[] | string | null }) {
+    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null; followupCount?: number | string | null; followupPrices?: number[] | string | null; doctorSettings?: Record<string, unknown> }) {
     return this.svc.updateResource(id, u, dto);
   }
 }
