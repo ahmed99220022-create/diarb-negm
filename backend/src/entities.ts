@@ -226,6 +226,12 @@ export class Vendor {
   /** Owner-set commission % on online-buy sections (Ahmed 2026-11-26:
    *  fixed at 10%, adjustable any time, owner-only). 0 = no commission. */
   @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  /** R35 (S12-D-03) — true once the owner has explicitly set this vendor's
+   *  commission via setVendorTerms (any value incl. 0%). Distinguishes an
+   *  owner-approved 0% from "no per-vendor rate set" (the column default
+   *  is 0), so the global commission rate applies only to the latter.
+   *  Added by synchronize (default false for all pre-existing rows). */
+  @Column({ default: false }) commissionExplicit!: boolean;
   /** Real coordinates, collected later at REAL vendor registration.
    *  Ahmed 2026-11-25 21:50 («مش هادخل بطاقات خالص»): Google Maps is
    *  REJECTED entirely — no Maps key field/setting anywhere in this backend
@@ -710,15 +716,17 @@ export class DeliveryFee {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() placeName!: string; // village / hamlet / center name
   @Column({ type: 'varchar' }) placeType!: string; // village | hamlet | center
+  /** R35 (S12/F-D6, D-08/D-35) — explicit zone link (z-city /
+   *  z-near / z-far / z-hamlet), derived from placeType on
+   *  create/update. Tier matching reads this, not display-name
+   *  substrings, so renaming a tier row no longer breaks fee
+   *  resolution. Per-village rows keep NULL (the exact place-name
+   *  match handles them). Added by synchronize (NULL for all
+   *  pre-existing rows — resolved at read time from
+   *  placeType/keywords, see zoneIdOfRow). */
+  @Column({ type: 'varchar', nullable: true }) zoneId?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) fee!: number;
   @Column({ default: true }) isActive!: boolean;
-  /** R35 (settings F-D6 / D-08/D-35): explicit link to the delivery
-   *  zone this row is the tier for (e.g. 'z-far'). Tier/group rows
-   *  carry it; per-village rows leave it null (they match exactly by
-   *  placeName). Fee resolution matches on zoneId, never on
-   *  display-name substrings — renaming a tier in admin must not
-   *  silently break tier matching. */
-  @Column({ type: 'varchar', nullable: true }) zoneId?: string | null;
   /** R35 (settings F-D7): expected delivery time in minutes for this
    *  place — owner-editable in the server fee table (the admin city
    *  form has no ETA input). Null = fall back to the zone ETA. */

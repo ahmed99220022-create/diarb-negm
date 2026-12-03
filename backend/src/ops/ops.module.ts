@@ -53,8 +53,7 @@ function hourNum(t: string | null | undefined): number | null {
   const [h, m] = String(t).split(':').map(Number);
   if (Number.isNaN(h)) return null;
   return h + (Number.isNaN(m) ? 0 : m) / 60;
-}
-// ---------------- DTOs ----------------
+}// ---------------- DTOs ----------------
 export class CreateDocDto {
   @IsString() docType!: string;
   @IsOptional() @IsString() fileUrl?: string;
@@ -202,6 +201,9 @@ export class OpsService {
     // target-area list (derived from the delivery-fee zones).
     @InjectRepository(ViewingRequest) private viewingRequests: Repository<ViewingRequest>,
     @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
+    // R35 (S12-D-09): the city name for the ad-areas list comes from the
+    // owner-set app_config (city.nameAr), not a hardcoded string.
+    @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectDataSource() private ds: DataSource,
   ) {}
 
@@ -855,19 +857,21 @@ export class OpsService {
    *  without a code change. */
   async adAreas() {
     const fees = await this.fees.find({ where: { isActive: true }, order: { createdAt: 'ASC' } });
-    const city = 'ديرب نجم';
+    // R35 (S12-D-09): the city name is the owner-set config value, not a
+    // hardcoded string — a renamed/cloned city flows through here.
+    const cityRow = await this.config.findOne({ where: { key: 'city.nameAr' } });
+    const city = (cityRow?.value as { nameAr?: unknown } | null)?.nameAr;
+    const cityName = typeof city === 'string' && city.trim() ? city : 'ديرب نجم';
     const villages: string[] = [];
     const push = (name: string) => {
       const n = name.trim();
-      if (n && n !== city && !villages.includes(n)) villages.push(n);
+      if (n && n !== cityName && !villages.includes(n)) villages.push(n);
     };
-    for (const f of fees) {
-      // R35 (F-D6): tier/group rows carry zoneId — they are not places
+    for (const f of fees) {      // R35 (F-D6): tier/group rows carry zoneId — they are not places
       // and never enter the area list. Per-village rows (zoneId null)
       // ARE the village names; no string-parsing of tier labels.
       if (f.zoneId) continue;
-      push(f.placeName);
-    }
+      push(f.placeName);    }
     // Bare vendor area names (a vendor registers his own place): only
     // a bare place name counts — street/mall/road/«يغطي»/neighbourhood
     // labels are NOT village names and are skipped.
@@ -879,7 +883,7 @@ export class OpsService {
       if (area.length > 30) continue;
       push(area);
     }
-    return { areas: ['الكل', city, ...villages], city, villages };
+    return { areas: ['الكل', cityName, ...villages], city: cityName, villages };
   }
   /** THE single ads source (note 36, merged in fix round 15, R-18):
    *  the classifieds section is ONE activity — «الإعلانات المبوبة» —
@@ -1628,22 +1632,94 @@ export class OpsCenterController {
 
 // ---------------- Public settings ----------------
 // Fix round 11 — GET /public-settings: the ONE settings read the
-// frontend needs on every boot (news section visibility), BEFORE any
-// login. Deliberately NO guards and NO token: guests must be able to
-// call it. The response is minimal by design — a single boolean read
-// from the AppConfig row `news_visible` ({visible: boolean}); absent
-// key => false. Nothing else from app_config (or anywhere else) is
-// exposed here, so no owner setting can leak through this route.
+// frontend needs on every boot, BEFORE any login. Deliberately NO
+// guards and NO token: guests must be able to call it.
+// R35 (S12-D-01/D-05/D-09): besides the news flag it now also exposes
+// the owner-set city values (city.* keys) and the owner-set ad
+// packages (ad_packages key) — both are public-facing by nature (the
+// city name/slogan is rendered to every visitor; package prices are
+// shown in the public ad form), so guests must receive them on boot.
+// What is deliberately NOT exposed here: loyalty (owner-only control,
+// hidden from users by design — read via /admin/config only) and the
+// global commission % (owner-only — read via /admin/config only).
 // Writes stay owner-only: POST /admin/config (admin.config).
+/** R35 (S12-D-05) — the spec default ad packages (weekly 150 EGP /
+ *  monthly 500 EGP), used when the owner has not set packages yet.
+ *  THE store F-Ads's D9 enforcement reads is the app_config key
+ *  `ad_packages` ({packages: [{id, name, days, price}]}), written by
+ *  the owner via POST /admin/config and read here + via /admin/config. */
+export const DEFAULT_AD_PACKAGES = [
+  { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
+  { id: 'mo', name: 'شهري', days: 30, price: 500 },
+];
 @Controller('public-settings')
 export class PublicSettingsController {
   constructor(@InjectRepository(AppConfig) private config: Repository<AppConfig>) {}
 
   @Get()
   async get() {
-    const row = await this.config.findOne({ where: { key: 'news_visible' } });
-    const value = row?.value as { visible?: unknown } | null | undefined;
-    return { newsVisible: value?.visible === true };
+    const rows = await this.config.find();
+    const byKey = new Map<string, unknown>(rows.map((r) => [r.key, r.value]));
+    const news = byKey.get('news_visible') as { visible?: unknown } | undefined;
+    const cityStr = (key: string, field: string): string | null => {
+      const v = byKey.get(key) as Record<string, unknown> | undefined;
+      const s = v?.[field];
+      return typeof s === 'string' && s.trim() ? s : null;
+    };
+    const pkgsRaw = byKey.get('ad_packages') as { packages?: unknown } | undefined;
+    const pkgs = Array.isArray(pkgsRaw?.packages)
+      ? (pkgsRaw.packages as Array<Record<string, unknown>>).filter(
+          (p) =>
+            p && typeof p.id === 'string' && typeof p.name === 'string'
+            && Number.isInteger(p.days) && (p.days as number) >= 1
+            && typeof p.price === 'number' && (p.price as number) >= 0,
+        ).map((p) => ({ id: p.id as string, name: p.name as string, days: p.days as number, price: p.price as number }))
+      : [];
+    // R35 (S12/F-D8): the map centre + zone keywords the UI consumes
+    // on boot (validated shapes only; invalid/missing => null, and
+    // the frontend keeps its compiled defaults).
+    const mapCenterRaw = byKey.get('city.mapCenter') as { lat?: unknown; lng?: unknown } | undefined;
+    const mapCenter =
+      typeof mapCenterRaw?.lat === 'number' && Number.isFinite(mapCenterRaw.lat)
+      && typeof mapCenterRaw?.lng === 'number' && Number.isFinite(mapCenterRaw.lng)
+        ? { lat: mapCenterRaw.lat, lng: mapCenterRaw.lng }
+        : null;
+    const kwRaw = byKey.get('city.zoneKeywords') as Record<string, unknown> | undefined;
+    let zoneKeywords: Record<string, string[]> | null = null;
+    if (kwRaw && typeof kwRaw === 'object') {
+      const out: Record<string, string[]> = {};
+      let ok = true;
+      for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet']) {
+        const list = kwRaw[z];
+        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string')) { ok = false; break; }
+        out[z] = (list as string[]).map((s) => s.trim()).filter(Boolean);
+      }
+      if (ok) zoneKeywords = out;
+    }
+    // R35 (S12/T-D3): the three booking-notice policy texts — public
+    // (they are shown on booking screens), so guests get them on boot.
+    const ptRaw = byKey.get('policy_texts') as Record<string, unknown> | undefined;
+    const policyTexts = ptRaw && typeof ptRaw === 'object'
+      ? {
+          fieldCancel: typeof ptRaw.fieldCancel === 'string' ? ptRaw.fieldCancel : null,
+          tableCancel: typeof ptRaw.tableCancel === 'string' ? ptRaw.tableCancel : null,
+          orderRefund: typeof ptRaw.orderRefund === 'string' ? ptRaw.orderRefund : null,
+        }
+      : { fieldCancel: null, tableCancel: null, orderRefund: null };
+    return {
+      newsVisible: news?.visible === true,
+      city: {
+        nameAr: cityStr('city.nameAr', 'nameAr'),
+        nameEn: cityStr('city.nameEn', 'nameEn'),
+        slogan: cityStr('city.slogan', 'slogan'),
+        governorate: cityStr('city.governorate', 'governorate'),
+        coverage: cityStr('city.coverage', 'coverage'),
+        mapCenter,
+        zoneKeywords,
+      },
+      adPackages: pkgs.length ? pkgs : DEFAULT_AD_PACKAGES,
+      policyTexts,
+    };
   }
 }
 

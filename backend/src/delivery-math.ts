@@ -63,14 +63,17 @@ export function normalizeArea(area?: string | null): string {
  *  e.g. «بهنيا» in «بهنيا، ديرب نجم»), and among the keywords in one
  *  text take the LONGEST match. The old order-first scan let the city
  *  keyword «ديرب نجم» (a mere qualifier suffix) outrank the village
- *  «بهنيا» and mis-zone far-village addresses as city. */
-export function areaZoneId(area?: string | null): string | null {
+ *  «بهنيا» and mis-zone far-village addresses as city.
+ *  R35 (S12/F-D8): `keywords` defaults to the compiled table; callers
+ *  pass the server-owned `city.zoneKeywords` so an owner keyword edit
+ *  changes server and UI together. */
+export function areaZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
   if (!area) return null;
   const bestIn = (text: string): string | null => {
     let bestZone: string | null = null;
     let bestLen = -1;
-    for (const zoneId of Object.keys(AREA_ZONE_KEYWORDS)) {
-      for (const keyword of AREA_ZONE_KEYWORDS[zoneId]) {
+    for (const zoneId of Object.keys(keywords)) {
+      for (const keyword of keywords[zoneId]) {
         if (text.includes(keyword) && keyword.length > bestLen) {
           bestZone = zoneId;
           bestLen = keyword.length;
@@ -89,14 +92,29 @@ export function areaZoneId(area?: string | null): string | null {
  *  prices from its own fee row, else the default (R14 pin: unknown
  *  place → city default 15). Only a place that IS the zone's namesake
  *  («بهنيا», «صفط زريق», «ديرب نجم») takes the tier price. The zone
- *  itself (areaZoneId, for nearness grouping) is unchanged. */
-export function namesakeZoneId(area?: string | null): string | null {
+ *  itself (areaZoneId, for nearness grouping) is unchanged.
+ *  R35 (S12/F-D8): `keywords` defaults to the compiled table. */
+export function namesakeZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
   const base = normalizeArea(area);
   if (!base) return null;
-  for (const zoneId of Object.keys(AREA_ZONE_KEYWORDS)) {
-    if (AREA_ZONE_KEYWORDS[zoneId].includes(base)) return zoneId;
+  for (const zoneId of Object.keys(keywords)) {
+    if (keywords[zoneId].includes(base)) return zoneId;
   }
   return null;
+}
+
+/** R35 (S12/F-D6, D-08) — the explicit zone link for a delivery-fee
+ *  row: the admin's place-type choice maps to a zone id. Per-village
+ *  rows ('village') carry no link — the exact place-name match handles
+ *  them; only the grouped tier rows need a zone. */
+export function zoneIdFromPlaceType(placeType?: string | null): string | null {
+  switch ((placeType ?? '').trim()) {
+    case 'center': return 'z-city';
+    case 'near': return 'z-near';
+    case 'far': return 'z-far';
+    case 'hamlet': return 'z-hamlet';
+    default: return null;
+  }
 }
 
 function hasCoords(p: MerchantPoint): p is MerchantPoint & { lat: number; lng: number } {
@@ -120,12 +138,12 @@ export function haversineKm(
  *  Coordinates win when both merchants have them; otherwise the
  *  registered area name decides — same delivery zone (keyword), else
  *  the same normalised base area; no data at all means far. */
-export function merchantsAreNear(a: MerchantPoint, b: MerchantPoint): boolean {
+export function merchantsAreNear(a: MerchantPoint, b: MerchantPoint, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): boolean {
   if (hasCoords(a) && hasCoords(b)) {
     return haversineKm(a.lat, a.lng, b.lat, b.lng) < NEAR_MERCHANT_KM;
   }
-  const zoneA = areaZoneId(a.area);
-  const zoneB = areaZoneId(b.area);
+  const zoneA = areaZoneId(a.area, keywords);
+  const zoneB = areaZoneId(b.area, keywords);
   if (zoneA && zoneB) return zoneA === zoneB;
   const baseA = normalizeArea(a.area);
   const baseB = normalizeArea(b.area);
@@ -135,10 +153,10 @@ export function merchantsAreNear(a: MerchantPoint, b: MerchantPoint): boolean {
 
 /** True when every pair in the list is near (a one-trip group). A list
  *  of 0–1 merchants is trivially one trip. */
-export function allMerchantsNear(points: MerchantPoint[]): boolean {
+export function allMerchantsNear(points: MerchantPoint[], keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): boolean {
   for (let i = 0; i < points.length; i++) {
     for (let j = i + 1; j < points.length; j++) {
-      if (!merchantsAreNear(points[i], points[j])) return false;
+      if (!merchantsAreNear(points[i], points[j], keywords)) return false;
     }
   }
   return true;

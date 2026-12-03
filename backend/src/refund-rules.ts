@@ -141,20 +141,38 @@ export interface ComputeBookingRefundInput {
   now?: Date;
 }
 
-export function computeBookingRefund(input: ComputeBookingRefundInput): RefundComputation {
+/** R35 (S12/T-D3, D-08) — the owner-editable refund bands. Stored in
+ *  app_config `refund_policy` ({bands}) and loaded by CommerceService;
+ *  the defaults below are the spec/note-7+15 values (fields >48h 100%,
+ *  24–48h 50%, ≤24h 0; everything else >24h 100%, ≤24h 0). The pure
+ *  computation keeps working with no argument (unit tests, defaults). */
+export interface RefundBands {
+  fieldFullHours: number;
+  fieldHalfHours: number;
+  fieldHalfPercent: number;
+  generalFullHours: number;
+}
+export const DEFAULT_REFUND_BANDS: RefundBands = {
+  fieldFullHours: 48,
+  fieldHalfHours: 24,
+  fieldHalfPercent: 50,
+  generalFullHours: 24,
+};
+
+export function computeBookingRefund(input: ComputeBookingRefundInput, bands: RefundBands = DEFAULT_REFUND_BANDS): RefundComputation {
   const paid = round2(input.paidAmount);
   const hours = hoursUntil(input.appointmentAt, input.now);
   const h = hours ?? 0;
   if (input.resourceType === 'field') {
-    if (h > 48) {
+    if (h > bands.fieldFullHours) {
       return { amount: paid, rule: 'field_full_48h', ruleLabelAr: REFUND_RULE_LABELS.field_full_48h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
-    if (h > 24) {
-      return { amount: round2(paid * 0.5), rule: 'field_half_48_24h', ruleLabelAr: REFUND_RULE_LABELS.field_half_48_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+    if (h > bands.fieldHalfHours) {
+      return { amount: round2(paid * bands.fieldHalfPercent / 100), rule: 'field_half_48_24h', ruleLabelAr: REFUND_RULE_LABELS.field_half_48_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
     return { amount: 0, rule: 'field_none_24h', ruleLabelAr: REFUND_RULE_LABELS.field_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }
-  if (h > 24) {
+  if (h > bands.generalFullHours) {
     return { amount: paid, rule: 'booking_full_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }
   return { amount: 0, rule: 'booking_none_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
