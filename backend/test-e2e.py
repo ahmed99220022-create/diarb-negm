@@ -988,7 +988,7 @@ check("R35 booking/order creates hardened (S1 D5)",
       and _r35_fe.count("dnCreatePost('/orders'") == 3,
       "booking/order counts off")
 check("R35 service-request / jobs creates hardened (S4 scope)",
-      _r35_fe.count("dnCreatePost('/service-requests'") == 2
+      _r35_fe.count("dnCreatePost('/service-requests'") == 3
       and _r35_fe.count("dnCreatePost('/jobs/'") == 1
       and _r35_fe.count("dnCreatePost('/jobs/seekers'") == 1,
       "svc/jobs counts off")
@@ -9321,20 +9321,25 @@ if _r35_hall_id:
             check(f"R35 D-73/D-18 hall cancel {_r35_hdays}d out with depositPaid=3000 refunds {_r35_hbwant} (deposit {'50%' if _r35_hexp == 'half' else '0'} + balance full)",
                   s in (200, 201) and abs(float(_r35_hbref.get("amount") or 0) - _r35_hbwant) < 0.01, _r35_hbcx)
 
-# --- S9-D12: cancel after a mere declaration creates a NOT-PAID (zero) refund, not a paid one ---
+# --- S9-D12 (R36 Decision 6): a receipt-submitted booking HAS been paid
+#      by receipt — cancelling it refunds the FULL receipt amount under
+#      the normal bands (field >48h => field_full_48h), never 0. The old
+#      pin (refund 0 / not_paid) contradicted Decision 6; the code was
+#      right, the test was stale. A never-paid booking still refunds 0. ---
 s, _r35_dbk = call("POST", "/bookings", customer, {
     "resourceId": field_res["id"], "date": _r35_date2, "startTime": "10:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
 })
 _r35_dbk_id = _r35_dbk.get("id") if s in (200, 201) else None
+_r35_dbk_tot = float(_r35_dbk.get("totalPrice") or 0) if _r35_dbk_id else 0
 if _r35_dbk_id:
     s, _r35_dmp = call("POST", f"/bookings/{_r35_dbk_id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
     check("R35 S9-D12 declaration leaves receipt_submitted (not paid)",
           s in (200, 201) and _r35_dmp.get("paymentStatus") == "receipt_submitted", _r35_dmp)
     s, _r35_dcx = call("POST", f"/bookings/{_r35_dbk_id}/cancel", customer)
     _r35_dref = (_r35_dcx or {}).get("refund") or {}
-    check("R35 S9-D12 cancelling an unconfirmed booking refunds 0 under rule not_paid",
-          s in (200, 201) and float(_r35_dref.get("amount") or 0) == 0 and _r35_dref.get("rule") == "not_paid", _r35_dcx)
+    check("R35 S9-D12 cancelling a receipt-submitted booking refunds the FULL receipt amount under rule field_full_48h (R36 Decision 6)",
+          s in (200, 201) and abs(float(_r35_dref.get("amount") or 0) - _r35_dbk_tot) < 0.01 and _r35_dref.get("rule") == "field_full_48h", _r35_dcx)
 
 # --- S9-D9 + S12-D07: windows sections complete (halls/lessons/rx) and sum == bookings ---
 s, _r35_bc = call("GET", "/admin/reports/bookings-counts", admin)
