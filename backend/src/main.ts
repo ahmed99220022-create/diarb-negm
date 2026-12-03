@@ -7,6 +7,7 @@ import { Client } from 'pg';
 import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments } from './seed';
 import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
+import { CommerceService } from './commerce/commerce.module';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
@@ -433,6 +434,11 @@ async function bootstrap() {
   // logs and the owner can trigger it from the panel instead).
   try {
     const sched = app.get(SubscriptionSchedulerService);
+    // MERGE (D-S8): the 24h unpaid-booking expiry rides the ONE daily
+    // job — no second scheduler. Registered BEFORE start() so the boot
+    // run already includes it. Idempotent; safe to run daily.
+    const commerce = app.get(CommerceService);
+    sched.registerDailyTask('expire-stale-bookings', () => commerce.expireStaleAwaitingBookings());
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + 24h interval)');
   } catch (e) {
