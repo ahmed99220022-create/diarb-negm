@@ -3599,6 +3599,37 @@ function renderVendor(){
   var srvSession = (typeof accountActive === 'function' && accountActive());
   var ownBizId = '';
   if(srvSession){
+    /* R45 (الافتراضي قبل المزامنة): لا يُحسم النشاط المعروض قبل وصول أول
+       مزامنة طلبات — w44PickDefaultVendorBiz يقرأ S.orders، وفي أول رسم
+       بعد الدخول تكون S.orders ما زالت فارغة (أُفرغت في submitLogin
+       والمزامنة w3RefreshAll التي أطلقتها applyMe لم تصل بعد)، فيسقط
+       الاختيار على الذاكرة القديمة (قاعدة 3) أو أول القائمة (قاعدة 4)،
+       ويبقى VENDOR_BIZ على الافتراضي البذري b-food1 (مطعم دار الضيافة،
+       :785) — وهذا بالضبط ما سجّله فحص v149 المباشر: اللوحة «افتراضيًا»
+       على دار الضيافة مع «0 طلبات»، ثم تصحح نفسها إلى مطعم الشيف بعد
+       وصول المزامنة (محليًا خلال ~ثانية؛ ومباشرًا قد تطول ثوانٍ).
+       أثناء انتظار أول مزامنة تُعرض حالة تحميل بدل نشاط قد يكون خاطئًا،
+       ويعيد الرسم بعد المزامنة (w3Init ← w3RefreshAll().then(render))
+       الاختيار ببيانات حقيقية. الضمانات: (أ) التبديل الصريح داخل الجلسة
+       (__w15VendorBiz) لا يُحجب أبدًا — اختيار المستخدم يظهر فورًا؛
+       (ب) إن لم تكن مزامنة جارية أصلًا (فشلت أو لم تبدأ) يُستخدم الاختيار
+       الحالي دون انتظار؛ (ج) حدّ أقصى 15 ثانية ثم يُستخدم الاختيار الحالي
+       حتى لو تأخرت المزامنة، ويصححه الرسم التالي بعد وصولها. (سابقة
+       الشكل: N6 في inProgressCardHTML لا تعرض صفوف طلبات قبل أول
+       GET /orders ‏(W3.lastSync) — هنا نفس المبدأ على الاختيار نفسه.) */
+    if(!window.__w15VendorBiz){
+      var w45SyncDone = (typeof W3 !== 'undefined' && W3 && W3.lastSync > 0);
+      var w45SyncFlying = (typeof W3 !== 'undefined' && W3 && !!W3._refreshing);
+      if(!w45SyncDone && w45SyncFlying){
+        var w45Now = Date.now();
+        if(!window.__w45VendorWaitSince) window.__w45VendorWaitSince = w45Now;
+        if(w45Now - window.__w45VendorWaitSince <= 15000){
+          return '<div class="panel-head"><h1>إدارة نشاطي</h1></div><div class="empty">جارٍ تحميل طلباتك لتحديد النشاط المعروض…</div>';
+        }
+      } else {
+        window.__w45VendorWaitSince = 0;
+      }
+    }
     /* R44: الافتراضي ليس أول القائمة بل اختيار w44PickDefaultVendorBiz
        (طلبات قابلة للتنفيذ أولًا، ثم آخر نشاط مستخدم، ثم أول القائمة) */
     var w44OwnBizList = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId; });
@@ -16276,11 +16307,18 @@ function doLogout(){
     if(typeof W3 !== 'undefined' && W3){
       W3.srvOrders = []; W3.srvBookings = []; W3.srvCouriers = []; W3.freeCouriers = [];
       W3.myCourier = null; W3.pool = []; W3.myDeliveries = []; W3.vendorDeliveries = []; W3.myOrderDeliveries = [];
+      /* R45: الخروج يُصفّر علامة اكتمال المزامنة أيضًا (كما يفعل W4.lastSync
+         أعلاه) — وإلا بقي W3.lastSync > 0 من الجلسة السابقة فلا تنتظر بوابة
+         R45 في renderVendor أول مزامنة للدخول التالي على نفس الصفحة،
+         ويعود الاختيار الأول إلى S.orders الفارغة */
+      W3.lastSync = 0; W3._refreshing = false;
       if(typeof w3GeoWatchStop === 'function') w3GeoWatchStop();
     }
   }catch(e){}
   S.meEmployee = null; S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
   try{ window.__w15VendorBiz = ''; }catch(e){}
+  /* R45: تصفير عدّاد انتظار بوابة الاختيار مع تبديل الجلسة */
+  try{ window.__w45VendorWaitSince = 0; }catch(e){}
   clearToken();
   S.serverPerms = null; S.meRole = null; S.isOwner = false;
   try{ VENDOR_AS_CUSTOMER = false; }catch(e){}
