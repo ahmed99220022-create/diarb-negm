@@ -15947,6 +15947,23 @@ function empLogin(){
   apiPost('/auth/employee-login', {employeeId:id, password:pass}).then(function(res){
     if(res && res.token) setToken(res.token);
     EMP_TEMP_PASS = pass;
+    /* R36 (frontend-guards2, Decision 10 follow-up) — an employee login
+       in a page that previously held an owner session must not inherit
+       any owner state: boot restore (GET /auth/me → applyMe) or a
+       previous login may have left S.isOwner=true — and owner server
+       perms / vendor / courier / scope fields — in memory, and direct
+       readers like w4IsOwner() read S.isOwner as-is. Clear every
+       owner-session flag the way doLogout()/empLogout() do, then
+       rebuild the session from the employee-login response below
+       (res.vendorId / res.permissions re-apply where present, and
+       fetchServerPerms() re-syncs the rest). This does NOT touch the
+       deliberate act-as flow (startActAs keeps S.isOwner=true while
+       actingAs is set — a separate path); here EMP_SESSION/actingAs
+       are set below, so the owner-first guards keep treating this as
+       an employee session. */
+    S.isOwner = false;
+    S.serverPerms = null;
+    S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
     var empId = (res && res.employeeId) || id;
     var empName = (res && res.fullName) || selName || '';
     if(!Array.isArray(S.employees)) S.employees = [];
@@ -27198,7 +27215,12 @@ function w6SearchAll(q, from, to){
     if(to && d > to) return false;
     return true;
   }
-  var ownerSession = !!(typeof S !== 'undefined' && S && S.isOwner && !actingAs && !S.meEmployee);
+  /* R36 (frontend-guards2, Decision 10 follow-up) — same owner-first
+     rule as guardOwnerOnly / adminTabVisible('__owner__'): a deliberate
+     act-as session (actingAs / EMP_SESSION) is not the owner, but an
+     owner session is never demoted by a stray employees row (S.meEmployee
+     alone must not hide owner-only search results). */
+  var ownerSession = (function(){ try{ if(typeof actingAs !== 'undefined' && actingAs) return false; if(typeof EMP_SESSION !== 'undefined' && EMP_SESSION) return false; return !!(typeof S !== 'undefined' && S && S.isOwner); }catch(e){ return false; } })();
   function tabOk(tab){ return ownerSession || (typeof adminTabVisible === 'function' ? adminTabVisible(tab) : true); }
   /* D-05: section names (+ aliases) are searchable — a match jumps
      straight to the section. */
