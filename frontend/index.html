@@ -3559,6 +3559,39 @@ function w3FetchVendorViewings(bizId){
     try{ if(typeof render === 'function') render(); }catch(e){}
   }).catch(function(){ /* List stays as-is on failure; the next open retries. */ });
 }
+/* R44 (النشاط الافتراضي): اختيار النشاط المعروض في «إدارة نشاطي».
+   القاعدة القديمة كانت أول نشاط في قائمة الخادم (createdAt DESC — الأحدث
+   إنشاءً) بلا أي اعتبار للطلبات، فكان صاحب أنشطة عدة يهبط على نشاط بلا
+   طلبات ويرى «الطلبات (0)» بينما نشاط آخر له طلبات حيّة (مباشر: صيدلية
+   النور أولًا، ومطعم الشيف صاحب الطلب الوحيد ثانيًا).
+   الأولوية الآن: (1) تبديل الجلسة الصريح (__w15VendorBiz) — يُحسم في
+   renderVendor كما كان؛ (2) النشاط صاحب أكبر عدد من الطلبات القابلة
+   للتنفيذ (غير المنتهية: جديد/مستلم/بانتظار تأكيد الدفع/مؤكد/قيد
+   التحضير/خرج للتوصيل/في الطريق) — و«بانتظار تأكيد الدفع» داخلٌ حتمًا
+   لأنه حالة الطلب حديث الإنشاء؛ وحالة الإيقاف (موقوف) لا تستبعد نشاطًا
+   لأن الطلبات تظل واردة عليه؛ والتعادل يُحسم بأحدث طلب قابل للتنفيذ
+   ثم بترتيب القائمة؛ (3) آخر نشاط استخدمه صاحب الحساب (محفوظ لكل
+   حساب في localStorage) إن لم يكن لأي نشاط طلب قابل للتنفيذ؛ (4) أول
+   نشاط في القائمة (السلوك القديم كملاذ أخير). */
+var W44_ACTIONABLE_ORDER = {new:1, received:1, awaiting_payment_confirmation:1, confirmed:1, preparing:1, with_courier:1, on_way:1};
+function w44VendorLastBizKey(){ try{ return 'dn-vendor-biz:' + (S.currentCustomerId || ''); }catch(e){ return ''; } }
+function w44ReadVendorLastBiz(){ try{ var k = w44VendorLastBizKey(); return k ? (localStorage.getItem(k) || '') : ''; }catch(e){ return ''; } }
+function w44SaveVendorLastBiz(id){ try{ var k = w44VendorLastBizKey(); if(k && id) localStorage.setItem(k, id); }catch(e){} }
+function w44PickDefaultVendorBiz(myBiz){
+  if(!myBiz || !myBiz.length) return null;
+  var best = null, bestCount = 0, bestTs = '';
+  myBiz.forEach(function(b){
+    var actionable = (S.orders || []).filter(function(o){ return o.biz === b.id && W44_ACTIONABLE_ORDER[o.status]; });
+    var n = actionable.length;
+    var ts = '';
+    actionable.forEach(function(o){ var t = o.ts || o.time || ''; if(t > ts) ts = t; });
+    if(n > bestCount || (n > 0 && n === bestCount && ts > bestTs)){ best = b; bestCount = n; bestTs = ts; }
+  });
+  if(best) return best;
+  var last = w44ReadVendorLastBiz();
+  if(last){ var lb = null; myBiz.forEach(function(b){ if(b.id === last) lb = b; }); if(lb) return lb; }
+  return myBiz[0];
+}
 function renderVendor(){
   /* حساب حقيقي (جلسة خادم): نشاط صاحب النشاط يُشتق حصرًا من ملكية الحساب
      الحالي (ownerId) أو من vendorId القادم من الخادم في /auth/me — لا مبدّل
@@ -3566,7 +3599,10 @@ function renderVendor(){
   var srvSession = (typeof accountActive === 'function' && accountActive());
   var ownBizId = '';
   if(srvSession){
-    var ownBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId; })[0] || null;
+    /* R44: الافتراضي ليس أول القائمة بل اختيار w44PickDefaultVendorBiz
+       (طلبات قابلة للتنفيذ أولًا، ثم آخر نشاط مستخدم، ثم أول القائمة) */
+    var w44OwnBizList = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId; });
+    var ownBiz = w44PickDefaultVendorBiz(w44OwnBizList);
     if(!ownBiz && S.meVendorId) ownBiz = bizOf(S.meVendorId);
     if(!ownBiz && S.meVendorIds && S.meVendorIds.length) ownBiz = bizOf(S.meVendorIds[0]);
     if(!ownBiz) return '<div class="panel-head"><h1>إدارة نشاطي</h1></div><div class="empty">لا يوجد نشاط تجاري مسجل لهذا الحساب بعد — ستظهر لوحة نشاطك هنا فور اعتماد مالك المنصة لطلب انضمامك.</div>';
@@ -30957,6 +30993,9 @@ function w15SwitchVendorBiz(id){
   var target = null; mine.forEach(function(b){ if(b.id === id) target = b; });
   if(!target){ toast('هذا النشاط ليس من أنشطتك.', true); try{ render(); }catch(e){} return; }
   window.__w15VendorBiz = id;
+  /* R44: حفظ آخر نشاط عرضه صاحب الحساب — يُستخدم كافتراضي عند غياب
+     طلبات قابلة للتنفيذ في كل أنشطته (انظر w44PickDefaultVendorBiz) */
+  try{ w44SaveVendorLastBiz(id); }catch(e){}
   try{ VENDOR_BIZ = id; }catch(e){}
   try{ vendorTab = 'products'; editingProd = null; }catch(e){}
   /* The single-activity fields stay as the PRIMARY activity for the rest of
