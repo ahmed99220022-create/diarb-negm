@@ -1686,13 +1686,25 @@ function empDisplayRole(e){
   }catch(_){}
   return 'موظف المنصة';
 }
-/* سطر هوية الجلسة في رأس اللوحة: الموظف باسمه ومسماه الوظيفي، والمالك بتحكمه الكامل */
+/* سطر هوية الجلسة في رأس اللوحة: الموظف باسمه ومسماه الوظيفي، والمالك بتحكمه الكامل
+   R36-FB (D-V2-3): سجل الموظف من الخادم (S.meEmployee) بلا اسم — الخادم
+   يعيد {id, jobTitle, ...} فقط — فكان الاسم يسقط على S.account.name،
+   وهو اسم الجلسة السابقة (المالك «أحمد») بعد تبديل مالك←موظف في نفس
+   الصفحة، لأن empLogin() لا يحدّث S.account أبدًا. الاسم الصحيح موجود
+   في سجل الموظفين المحلي (S.employees[].name — من res.fullName في
+   رد employee-login أو من قائمة الأسماء)؛ يُفضَّل قبل S.account. */
 function panelWhoLine(){
   var emp = null;
   try{ if(typeof S !== 'undefined' && S && S.meEmployee) emp = S.meEmployee; }catch(_){}
   if(!emp){ try{ emp = actingEmployee(); }catch(_){} }
   if(emp){
-    var nm = emp.fullName || emp.name || (typeof S !== 'undefined' && S && S.account && S.account.name) || 'موظف';
+    /* R36-FB (D-V2-3): الاسم من سجل الموظفين المحلي أولًا — S.meEmployee
+       بلا اسم، وS.account.name قد يكون اسم جلسة سابقة (المالك) بعد
+       تبديل في نفس الصفحة. actingEmployee() يقرأ S.employees حسب
+       actingAs، وهو مضبوط في empLogin() وstartActAs() معًا. */
+    var aeName = '';
+    try{ var _ae = actingEmployee(); if(_ae && _ae.name) aeName = _ae.name; }catch(_){}
+    var nm = emp.fullName || emp.name || aeName || (typeof S !== 'undefined' && S && S.account && S.account.name) || 'موظف';
     return esc(nm) + ' — ' + esc(empDisplayRole(emp));
   }
   return 'أحمد — مالك المنصة — تحكم كامل';
@@ -21371,10 +21383,15 @@ function w4DeptName(deptId){
    number, or {planId, amount}; an amount pin returns the same-category
    plan at exactly that price (the owner's explicit amount); a planId
    pin returns that plan outright; (2) otherwise the tier plan — the
-   first match with priceMonthly > 0 (the seeded tier plan); (3) only
-   when no priced plan matches, the first match (e.g. a category whose
-   only plan is a 0-plan). With exactly one plan per category (the
-   seed) the pick is unchanged. */
+   match flagged features.defaultTier (the seed and tierPlanFor set it;
+   off-tier plans created by planForCategoryAmount never carry it);
+   if several carry the flag (tier amount changed since), the one priced
+   at the DB tier amount (S.tiers mirror of GET /subscriptions/tiers);
+   (3) otherwise the first match with priceMonthly > 0 (the seeded tier
+   plan when no off-tier plans exist); (4) only when no priced plan
+   matches, the first match (e.g. a category whose only plan is a
+   0-plan). With exactly one plan per category (the seed) the pick is
+   unchanged. */
 function w4PlanForCategory(localCat, pin){
   var plans = (W4.plans || []);
   var pinId = null, pinAmt = null;
@@ -21395,12 +21412,40 @@ function w4PlanForCategory(localCat, pin){
   }
   var slug = null;
   try{ if(typeof localToSlug === 'function') slug = localToSlug(localCat); }catch(e){}
+  /* R36-FB (item 4): the DB tier amount for this category — S.tiers is
+     the local mirror of GET /subscriptions/tiers (w4LoadTiers), seeded
+     from CATS_SEED at boot — used only as a tiebreak between several
+     defaultTier-flagged plans below. */
+  var w4TierAmt = null;
+  try{
+    if(typeof S !== 'undefined' && S && S.tiers && typeof S.tiers[localCat] === 'number' && isFinite(S.tiers[localCat])) w4TierAmt = S.tiers[localCat];
+    else if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.tiersData)){
+      W4.tiersData.forEach(function(t){ if(t && t.category === slug && typeof t.amount === 'number') w4TierAmt = t.amount; });
+    }
+  }catch(e){}
   var i, p, pc;
   function w4PickPlan(matches){
     var j, q;
     if(!matches.length) return null;
     if(pinAmt !== null){
       for(j = 0; j < matches.length; j++){ q = matches[j]; if(Number(q.priceMonthly) === pinAmt) return q; }
+    }
+    /* R36-FB (item 4): prefer the TRUE tier plan — flagged
+       features.defaultTier (the seed and tierPlanFor set it; off-tier
+       plans created by planForCategoryAmount never carry it, and the
+       plans endpoint returns the full plan rows including features, so
+       the flag is visible here). Without this, the first price>0 in
+       API order won — once off-tier plans existed (e.g. a 400 plan
+       minted by a custom-amount approval) the bell modal pre-filled
+       400 for a 500-tier restaurant. If several carry the flag (the
+       tier amount changed since the old plan was minted), prefer the
+       one priced at the DB tier amount. */
+    var flagged = [];
+    for(j = 0; j < matches.length; j++){ q = matches[j]; if(q.features && q.features.defaultTier === true) flagged.push(q); }
+    if(flagged.length === 1) return flagged[0];
+    if(flagged.length > 1){
+      if(w4TierAmt !== null){ for(j = 0; j < flagged.length; j++){ if(Number(flagged[j].priceMonthly) === w4TierAmt) return flagged[j]; } }
+      return flagged[0];
     }
     for(j = 0; j < matches.length; j++){ q = matches[j]; if(Number(q.priceMonthly) > 0) return q; }
     return matches[0];
