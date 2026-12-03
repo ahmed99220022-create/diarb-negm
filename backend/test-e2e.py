@@ -2471,8 +2471,8 @@ s, _re7 = call("POST", f"/subscriptions/vendor/{_r7_vid}/reactivate", admin)
 check("N2 reactivate endpoint clears the payment suspension", s in (200, 201) and _re7.get("vendor", {}).get("status") == "approved", _re7)
 s, _det7c = call("GET", f"/admin/users/{_r7_uid}/details", admin)
 _det7c_sub = next((v.get("subscription") for v in (_det7c.get("vendors") or []) if v.get("id") == _r7_vid), None) if s == 200 else None
-check("N2 directory detail after reactivate: ledger owed, row active",
-      s == 200 and _det7c_sub and _det7c_sub.get("status") == "owed" and _det7c_sub.get("subscriptionRowStatus") == "active", _det7c_sub)
+check("N2 directory detail after reactivate: ledger grace, row grace (R43: reactivation grants 7-day grace)",
+      s == 200 and _det7c_sub and _det7c_sub.get("status") == "grace" and _det7c_sub.get("subscriptionRowStatus") == "grace", _det7c_sub)
 
 # --- N1: the plain vendor list never leaks the raw row status as the standing ---
 s, _vl_plain = call("GET", "/vendors", admin)
@@ -2480,10 +2480,10 @@ check("N1 plain GET /vendors carries the ledger standing (never the raw 'active'
       s == 200 and all(v.get("subscriptionStatus") != "active" for v in _vl_plain)
       and all(v.get("subscriptionStatus") in ("paid", "owed", "grace", "suspended", "none", None) for v in _vl_plain), len(_vl_plain) if s == 200 else _vl_plain)
 _v7plain = next((v for v in _vl_plain if v.get("id") == _r7_vid), None) if s == 200 else None
-check("N1 plain list and withSubs list agree for the same vendor (owed, amount 500)",
-      s == 200 and _v7plain and _v7plain.get("subscriptionStatus") == "owed"
+check("N1 plain list and withSubs list agree for the same vendor (grace, amount 500)",
+      s == 200 and _v7plain and _v7plain.get("subscriptionStatus") == "grace"
       and float(_v7plain.get("subscriptionAmount") or 0) == 500
-      and _v7plain.get("subscriptionStanding") == "owed", _v7plain)
+      and _v7plain.get("subscriptionStanding") == "grace", _v7plain)
 
 # --- ROUND 6 cleanup (test fixtures only; seeded demo data untouched) ---
 for _vid in (_r6_vid2, _r6t_vid, _r7_vid):
