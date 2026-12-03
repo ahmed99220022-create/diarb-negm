@@ -1701,11 +1701,13 @@ function panelWhoLine(){
     /* R36-FB (D-V2-3): الاسم من سجل الموظفين المحلي أولًا — S.meEmployee
        بلا اسم، وS.account.name قد يكون اسم جلسة سابقة (المالك) بعد
        تبديل في نفس الصفحة. actingEmployee() يقرأ S.employees حسب
-       actingAs، وهو مضبوط في empLogin() وstartActAs() معًا. */
+       actingAs، وهو مضبوط في empLogin() وstartActAs() معًا.
+       R36-FB3 (D-RV2-1): بمجرد تعيين S.meEmployee لا يكون S.account
+       مصدر اسم أبدًا — إن تعذّر الاسم يُعرض المسمى وحده، لا اسم المالك. */
     var aeName = '';
     try{ var _ae = actingEmployee(); if(_ae && _ae.name) aeName = _ae.name; }catch(_){}
-    var nm = emp.fullName || emp.name || aeName || (typeof S !== 'undefined' && S && S.account && S.account.name) || 'موظف';
-    return esc(nm) + ' — ' + esc(empDisplayRole(emp));
+    var nm = emp.fullName || emp.name || aeName || '';
+    return nm ? esc(nm) + ' — ' + esc(empDisplayRole(emp)) : esc(empDisplayRole(emp));
   }
   return 'أحمد — مالك المنصة — تحكم كامل';
 }
