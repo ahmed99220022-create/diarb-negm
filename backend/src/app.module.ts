@@ -10,9 +10,12 @@ import { CommerceModule } from './commerce/commerce.module';
 import { PeopleModule } from './people/people.module';
 import { AdminModule } from './admin/admin.module';
 import { OpsModule } from './ops/ops.module';
+import { ReportsModule } from './reports/reports.module';
 import { JobsModule } from './jobs/jobs.module';
 import { ServiceRequestsModule } from './service-requests/service-requests.module';
-
+import { BannersModule } from './banners/banners.module';
+import { SettlementsModule } from './settlements/settlements.module';
+import { ReviewsModule } from './reviews/reviews.module';
 @Controller()
 export class HealthController {
   @Get('health')
@@ -90,9 +93,12 @@ export class HealthController {
     PeopleModule,
     AdminModule,
     OpsModule,
+    ReportsModule,
     JobsModule,
     ServiceRequestsModule,
-  ],
+    BannersModule,
+    SettlementsModule,
+    ReviewsModule,  ],
   controllers: [HealthController],
 })
 export class AppModule {}

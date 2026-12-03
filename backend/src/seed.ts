@@ -1,18 +1,22 @@
 // Seed data — DEMO ONLY, clearly labelled. Runs on first boot when the
 // users table is empty (see main.ts), or via `npm run seed`.
-// Demo accounts (phone / password):
-//   admin    01000000000 / (OWNER_PASSWORD env var when set, else admin123)
-//            username `admin` also works as the login identifier for this
-//            account; email ahmed99220022@gmail.com (email login works too)
-//   vendor   01000000001 / vendor123  (restaurant owner, approved, has payment details)
-//   staff    01000000002 / staff123   (vendor staff, LIMITED role: orders.view only)
-//   customer 01000000003 / cust123
-//   courier  01000000004 / cour123    (approved + available)
-//   demo owners 01000000010/11/12 / vendor123 (own the demo catalog businesses)
+// R35 (D-40): NO hard-coded seed passwords anywhere. The owner password
+// comes from OWNER_PASSWORD; every other seed account from
+// SEED_DEFAULT_PASSWORD. In local dev (NODE_ENV development/test or
+// LOCAL_DEV=true) with either var unset, random passwords are generated
+// and returned in the seed result — main.ts logs [seed] once at boot,
+// so they are visible in the boot log and nowhere else. Outside local
+// dev with either var unset, seed() THROWS and the boot fails loudly
+// rather than creating accounts with known passwords.
+// Demo accounts (phone): admin 01000000000 (email ahmed99220022@gmail.com,
+// username `admin` also works as the login identifier), vendor 01000000001,
+// staff 01000000002, customer 01000000003, courier 01000000004,
+// demo owners 01000000010/11/12.
 // Delivery fees follow Ahmed's fixed schedule (city 15 / near villages 25 /
 // far villages 35 / hamlet 45 EGP) — see CITY_CONFIG in the frontend.
 import { DataSource, In } from 'typeorm';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import {
   User, Category, Vendor, Product, BookableResource, Courier,
   SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, Job, ALL_ENTITIES,
@@ -160,21 +164,47 @@ export async function seed(ds: DataSource) {
     users.save(users.create({
       phone, passwordHash: await hash(password), fullName, role, city: 'ديرب نجم',
       email: email ?? null, emailVerified: !!email,
+      // R35 (S11-D-01): seeded fixture accounts are pre-verified by
+      // construction (owner-seeded) — new phone registrations still
+      // start unverified until POST /auth/verify-phone.
+      phoneVerified: true,
     }));
 
-  // Owner password: OWNER_PASSWORD env var when set (production/deployment),
-  // else the local-dev fallback admin123. Never commit a real password here.
-  const admin = await mkUser('01000000000', process.env.OWNER_PASSWORD || 'admin123', 'أحمد — مالك المنصة', 'admin', 'ahmed99220022@gmail.com');
-  const vendorOwner = await mkUser('01000000001', 'vendor123', 'صاحب مطعم الشيف', 'vendor');
-  const staffUser = await mkUser('01000000002', 'staff123', 'موظف استقبال المطعم', 'vendor');
-  const customer = await mkUser('01000000003', 'cust123', 'مستخدم', 'customer');
-  const courierUser = await mkUser('01000000004', 'cour123', 'مسؤول توصيل', 'courier');
-  const doctorOwner = await mkUser('01000000005', 'vendor123', 'د. أحمد — عيادة', 'vendor');
-  const fieldOwner = await mkUser('01000000006', 'vendor123', 'صاحب ملعب النجوم', 'vendor');
+  // R35 (D-40): seed passwords come ONLY from env vars, or are
+  // generated randomly in local dev. Never a published literal.
+  const isLocalDev = process.env.NODE_ENV === 'development'
+    || process.env.NODE_ENV === 'test' || process.env.LOCAL_DEV === 'true';
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  const defaultPassword = process.env.SEED_DEFAULT_PASSWORD;
+  let generatedPasswords: { owner: string; default: string } | undefined;
+  if (!ownerPassword || !defaultPassword) {
+    if (!isLocalDev) {
+      throw new Error(
+        'Seed passwords not configured: set OWNER_PASSWORD and SEED_DEFAULT_PASSWORD '
+        + 'before booting with an empty users table (non-dev boot refuses to create accounts with known passwords)',
+      );
+    }
+    generatedPasswords = {
+      owner: crypto.randomBytes(12).toString('base64url'),
+      default: crypto.randomBytes(12).toString('base64url'),
+    };
+  }
+  const ownerPw = ownerPassword ?? generatedPasswords!.owner;
+  const seedPw = defaultPassword ?? generatedPasswords!.default;
+
+  // Owner password: OWNER_PASSWORD env var when set, else (local dev
+  // only) a random per-boot password reported in the [seed] log.
+  const admin = await mkUser('01000000000', ownerPw, 'أحمد — مالك المنصة', 'admin', 'ahmed99220022@gmail.com');
+  const vendorOwner = await mkUser('01000000001', seedPw, 'صاحب مطعم الشيف', 'vendor');
+  const staffUser = await mkUser('01000000002', seedPw, 'موظف استقبال المطعم', 'vendor');
+  const customer = await mkUser('01000000003', seedPw, 'مستخدم', 'customer');
+  const courierUser = await mkUser('01000000004', seedPw, 'مسؤول توصيل', 'courier');
+  const doctorOwner = await mkUser('01000000005', seedPw, 'د. أحمد — عيادة', 'vendor');
+  const fieldOwner = await mkUser('01000000006', seedPw, 'صاحب ملعب النجوم', 'vendor');
   // Extra demo owners for the catalog businesses below.
-  const owner2 = await mkUser('01000000010', 'vendor123', 'صاحب نشاط 2', 'vendor');
-  const owner3 = await mkUser('01000000011', 'vendor123', 'صاحب نشاط 3', 'vendor');
-  const owner4 = await mkUser('01000000012', 'vendor123', 'صاحب نشاط 4', 'vendor');
+  const owner2 = await mkUser('01000000010', seedPw, 'صاحب نشاط 2', 'vendor');
+  const owner3 = await mkUser('01000000011', seedPw, 'صاحب نشاط 3', 'vendor');
+  const owner4 = await mkUser('01000000012', seedPw, 'صاحب نشاط 4', 'vendor');
 
   // Roles table (single source of truth). Base roles mirror BASE_ROLE_PERMISSIONS;
   // staff role is LIMITED: view orders only — no payment confirmation, no revenue.
@@ -248,14 +278,14 @@ export async function seed(ds: DataSource) {
     ['b-doc2', 'مركز النور الطبي', 'doctors', 'وسط البلد', 4.5, '0100 000 0502', '9 صباحًا — 11 مساءً', 'عيادات باطنة وأسنان وجلدية ومعمل تحاليل في مكان واحد.'],
     ['b-pha1', 'صيدلية الشفاء', 'pharmacy', 'شارع الجمهورية', 4.8, '0100 000 0601', '24 ساعة', 'توصيل للمنازل داخل ديرب نجم، وقياس ضغط وسكر مجانًا.'],
     ['b-pha2', 'صيدلية الحياة', 'pharmacy', 'صفط زريق', 4.6, '0100 000 0602', '8 صباحًا — 2 صباحًا', 'أدوية ومستحضرات تجميل ومنتجات أطفال.'],
-    ['b-gro1', 'سوبر ماركت الخير', 'grocery', 'وسط البلد — شارع النصر', 4.7, '0100 000 0701', '7 صباحًا — 1 صباحًا', 'بقالة وخضروات ولحوم مجمدة، وتوصيل مجاني داخل المدينة للطلبات فوق 200 ج.'],
+    ['b-gro1', 'سوبر ماركت الخير', 'grocery', 'وسط البلد — شارع النصر', 4.7, '0100 000 0701', '7 صباحًا — 1 صباحًا', 'بقالة وخضروات ولحوم مجمدة.'],
     ['b-gro2', 'خضار وفاكهة البلد', 'grocery', 'سوق ديرب نجم', 4.5, '0100 000 0702', '6 صباحًا — 10 مساءً', 'خضروات وفاكهة طازجة يوميًا من المزارع المحلية.'],
     ['b-gro3', 'مخبز التنور البلدي', 'grocery', 'المناحريت', 4.8, '0100 000 0703', '5 صباحًا — 9 مساءً', 'عيش بلدي وفينو ومخبوزات بالسمن البلدي.'],
     ['b-est1', 'مكتب النجم للعقارات', 'estate', 'شارع الجمهورية', 4.4, '0100 000 0801', '10 صباحًا — 9 مساءً', 'شقق وأراضٍ ومحلات للبيع والإيجار في ديرب نجم وقراها.'],
     ['b-est2', 'عقارات المستقبل', 'estate', 'طحا المرج', 4.2, '0100 000 0802', '10 صباحًا — 9 مساءً', 'تسويق عقاري وتشطيبات، مع معاينة مجانية.'],
     ['b-car1', 'معرض النور للسيارات', 'cars', 'طريق ديرب — الزقازيق', 4.5, '0100 000 0901', '10 صباحًا — 10 مساءً', 'سيارات جديدة ومستعملة مع إمكانية التقسيط عبر البنوك.'],
     ['b-car2', 'مركز الأمان لصيانة السيارات', 'cars', 'العصايد', 4.6, '0100 000 0902', '9 صباحًا — 9 مساءً', 'ميكانيكا وكهرباء وعفشة، وكشف كمبيوتر.'],
-    ['b-job1', 'شركة النخبة للتوظيف', 'jobs', 'برج الأطباء — الدور الثالث', 4.1, '0100 000 1001', '9 صباحًا — 5 مساءً', 'فرص عمل داخل الشرقية والقاهرة للمؤهلات المختلفة.'],
+    ['b-job1', 'شركة النخبة للتوظيف', 'jobs', 'برج الأطباء — الدور الثالث', 4.1, '0100 000 1001', '9 صباحًا — 5 مساءً', 'فرص عمل داخل ديرب نجم وقراها للمؤهلات المختلفة.'],
     ['b-job2', 'بوابة وظائف ديرب', 'jobs', 'أونلاين', 4.0, '0100 000 1002', 'على مدار الساعة', 'إعلانات وظائف محلية محدثة من أصحاب الأعمال في المدينة والقرى.'],
     ['b-edu1', 'مركز التفوق التعليمي', 'edu', 'شارع النصر', 4.7, '0100 000 1101', '12 ظهرًا — 9 مساءً', 'دروس تقوية لجميع المراحل، ومجموعات صغيرة.'],
     ['b-edu2', 'حضانة براعم المستقبل', 'edu', 'كفر الجنيدي', 4.8, '0100 000 1102', '7 صباحًا — 3 عصرًا', 'حضانة مرخصة بمنهج منتسوري وحديقة ألعاب آمنة.'],
@@ -269,6 +299,12 @@ export async function seed(ds: DataSource) {
     ['b-shp2', 'العطور الملكية', 'shops', 'مول ديرب — الدور الأرضي', 4.7, '0100 000 1502', '10 صباحًا — 10 مساءً', 'عطور شرقية وفرنسية وتركيب عطور حسب الطلب.'],
     ['b-gov1', 'مكتب بريد ديرب نجم', 'gov', 'وسط البلد', 4.0, '—', '8 صباحًا — 3 عصرًا', 'خدمات بريدية وحوالات وصرف معاشات. إدخال إرشادي ضمن الدليل المجتمعي.'],
     ['b-gov2', 'الوحدة الصحية بصفط زريق', 'gov', 'صفط زريق', 4.1, '—', '8 صباحًا — 2 ظهرًا', 'رعاية أولية وتطعيمات ومتابعة حمل. إدخال إرشادي ضمن الدليل المجتمعي.'],
+    ['b-gov3', 'مستشفى ديرب نجم المركزي', 'gov', 'وسط البلد — شارع المستشفى', 4.0, '055 377 2000', '24 ساعة — طوارئ', 'مستشفى عام: طوارئ واستقبال وعيادات خارجية. إدخال إرشادي ضمن الدليل المجتمعي.'],
+    ['b-gov4', 'مجلس مدينة ديرب نجم', 'gov', 'وسط البلد', 4.0, '—', '8 صباحًا — 2 ظهرًا', 'خدمات مجلس المدينة والتراخيص والنظافة. إدخال إرشادي ضمن الدليل المجتمعي.'],
+    ['b-gov5', 'السجل المدني بديرب نجم', 'gov', 'وسط البلد', 4.0, '—', '8 صباحًا — 2 ظهرًا', 'بطاقات رقم قومي وشهادات ميلاد ووفاة وقيد عائلي. إدخال إرشادي ضمن الدليل المجتمعي.'],
+    ['b-gov6', 'مكتب تموين ديرب نجم', 'gov', 'وسط البلد', 4.0, '—', '8 صباحًا — 2 ظهرًا', 'بطاقات التموين وإضافة المواليد وخدمات الدعم. إدخال إرشادي ضمن الدليل المجتمعي.'],
+    ['b-gov7', 'الإدارة التعليمية بديرب نجم', 'gov', 'وسط البلد', 4.0, '—', '8 صباحًا — 2 ظهرًا', 'شؤون المدارس والطلاب والمعلمين بالمركز. إدخال إرشادي ضمن الدليل المجتمعي.'],
+    ['b-gov8', 'ماكينة صراف آلي — البنك الأهلي المصري', 'gov', 'وسط البلد — شارع الجمهورية', 4.0, '—', '24 ساعة', 'صراف آلي للسحب والإيداع. إدخال إرشادي ضمن الدليل المجتمعي.'],
     ['b-cls1', 'الإعلانات المبوبة', 'classified', 'أونلاين', 4.2, '0100 000 1701', 'على مدار الساعة', MERGED_ADS_DESCRIPTION],
     ['b-nws1', 'أخبار ديرب نجم', 'news', 'أونلاين', 4.3, '—', 'على مدار الساعة', 'أخبار المدينة والقرى التابعة من مصادر معتمدة إداريًا قبل النشر.'],
     ['b-nws2', 'فعاليات ومناسبات الشرقية', 'news', 'أونلاين', 4.2, '—', 'على مدار الساعة', 'فعاليات رياضية وثقافية ومبادرات مجتمعية في ديرب نجم والشرقية.'],
@@ -284,7 +320,13 @@ export async function seed(ds: DataSource) {
       status: 'approved', description, hours,
       phone: cleanPhone === '—' ? undefined : cleanPhone,
       ratingAvg: rating, ratingCount: 0,
-      paymentDetails: cleanPhone === '—' ? {} : { wallets: { vodafone: cleanPhone } },
+      // R35 (sections item 8 / D-48) — NO payment details here: a
+      // phone number is not proof of a Vodafone Cash wallet, so the
+      // old phone-derived {wallets:{vodafone: phone}} is gone. These
+      // demo vendors offer cash-on-delivery only until real details
+      // are registered; the four E2E fixtures below keep their
+      // explicit details.
+      paymentDetails: {},
     }));
     vendorByBiz.set(bizId, v);
   }
@@ -328,14 +370,17 @@ export async function seed(ds: DataSource) {
   const p1 = await products.save(products.create({
     vendorId: restaurant.id, categoryId: restaurant.categoryId, nameAr: 'وجبة فراخ مشوية',
     description: 'فراخ مشوية + أرز + سلطة', price: 120, unit: 'piece', stock: 50,
+    imageUrl: 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70',
   }));
   const p2 = await products.save(products.create({
     vendorId: restaurant.id, categoryId: restaurant.categoryId, nameAr: 'بيتزا خضار كبيرة',
     price: 150, unit: 'piece', stock: 30,
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/13/Margarita_Pizza.jpg/960px-Margarita_Pizza.jpg',
   }));
   await products.save(products.create({
     vendorId: pharmacy.id, categoryId: pharmacy.categoryId, nameAr: 'فيتامين سي 1000',
     price: 85, unit: 'piece', stock: 100,
+    imageUrl: 'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70',
   }));
 
   // Products — the app's PROD_SEED (frontend), with the verified photo URLs.
@@ -367,6 +412,23 @@ export async function seed(ds: DataSource) {
     p17: U + 'photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
     p18: U + 'photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=640&q=70',
   };
+  // D9: صور الأنشطة — كل نشاط له صورة مطابقة من صوره الموثقة (صورة منتج
+  // من نفس النشاط حيث أمكن؛ مول ديرب والعطور ومعرض السيارات بصور موثقة
+  // جديدة من نفس البحث). تُطبَّق على البائعين المنشأين أعلاه.
+  const VENDOR_IMG: Record<string, string> = {
+    'b-food1': PROD_IMG['p1'], 'b-gro1': PROD_IMG['p7'], 'b-gro2': PROD_IMG['p10'],
+    'b-fash1': PROD_IMG['p12'], 'b-mob1': PROD_IMG['p21'], 'b-mob2': PROD_IMG['p22'],
+    'b-pha1': PROD_IMG['p15'], 'b-sports1': PROD_IMG['p17'],
+    'b-shp1': 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1',
+    'b-shp2': 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg',
+    'b-car1': 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg',
+  };
+  for (const [bizId, imageUrl] of Object.entries(VENDOR_IMG)) {
+    const v = vendorByBiz.get(bizId);
+    if (v) { v.imageUrl = imageUrl; await vendors.save(v); }
+  }
+  // D-S3-05: وحدة البيع للبقالة — الكيلو/اللتر بدل «قطعة» الافتراضية.
+  const PROD_SEED_UNITS: Record<string, string> = { p7: 'liter', p8: 'kilo', p9: 'kilo', p10: 'kilo' };
   const PROD_SEED: [string, string, string, number, number | null, string, number, string[]?][] = [
     ['p1', 'b-food1', 'مشويات مشكلة (1 كجم)', 250, 300, 'كباب وكفتة وريش على الفحم مع أرز بسمتي وسلطات.', 12],
     ['p2', 'b-food1', 'كبسة فراخ', 120, null, 'فرخة كاملة على أرز كبسة بالمكسرات.', 20],
@@ -394,12 +456,16 @@ export async function seed(ds: DataSource) {
     ['p16', 'b-pha1', 'كريم مرطب طبي 100 مل', 95, null, 'ترطيب عميق للبشرة الجافة.', 19],
     ['p17', 'b-sports1', 'حجز ملعب خماسي — ساعة', 150, null, 'حجز ساعة في الفترة النهارية.', 10],
     ['p18', 'b-sports1', 'حجز ملعب خماسي — ساعة ليلية', 200, null, 'حجز ساعة مع إضاءة ليلية كاملة.', 10],
+    // R35 fix (D-28) — academy offerings so the academy page has
+    // something to show and book (training sessions).
+    ['p23', 'b-sports2', 'حصة تدريب ناشئين — مجموعة', 80, null, 'حصة تدريب جماعية للناشئين من 6 إلى 16 سنة مع مدرب معتمد.', 30],
+    ['p24', 'b-sports2', 'حصة تدريب خاص', 150, null, 'حصة تدريب فردية مع مدرب معتمد.', 10],
   ];
   for (const [pid, bizId, nameAr, price, oldPrice, description, stock, sizes] of PROD_SEED) {
     const v = bizId === 'b-sports1' ? field : vendorByBiz.get(bizId)!;
     await products.save(products.create({
       vendorId: v.id, categoryId: v.categoryId, nameAr, description,
-      price, oldPrice: oldPrice ?? null, unit: 'piece', stock,
+      price, oldPrice: oldPrice ?? null, unit: PROD_SEED_UNITS[pid] ?? 'piece', stock,
       imageUrl: PROD_IMG[pid], sizes: sizes ?? null,
     }));
   }
@@ -465,6 +531,28 @@ export async function seed(ds: DataSource) {
       followUpCount: 2, followUpPrices: [0, 50],
     }));
   }
+  // R35 fix (D-28) — the sports academy (b-sports2) had no bookable
+  // resource and no products, so its page dead-ended (empty product
+  // list, no booking action). It gets a field-resource-style booking
+  // like the main field: academy pitch, vendor hours 16:00–22:00
+  // (vendor hours '4 عصرًا — 10 مساءً'), day 100 / night 150.
+  const academyVendor = vendorByBiz.get('b-sports2')!;
+  await resources.save(resources.create({
+    vendorId: academyVendor.id, categoryId: academyVendor.categoryId, type: 'field',
+    nameAr: 'ملعب أكاديمية المستقبل', pricePerUnit: 100,
+    nightPricePerUnit: 150, nightFromHour: 18,
+    workingHours: { from: '16:00', to: '22:00', slotMinutes: 60 },
+  }));
+  // R35 fix (D-43) — lesson-hours source for the tutor centre
+  // (b-edu1, vendor hours '12 ظهرًا — 9 مساءً'): lesson bookings
+  // enforce these hours when the resource exists.
+  const eduVendor = vendorByBiz.get('b-edu1')!;
+  await resources.save(resources.create({
+    vendorId: eduVendor.id, categoryId: eduVendor.categoryId, type: 'lesson',
+    nameAr: 'حصص مركز التفوق التعليمي', pricePerUnit: 0,
+    workingHours: { from: '12:00', to: '21:00', slotMinutes: 60 },
+  }));
+
   // Events hall: fix round 8 — the total is 10000, the deposit stays
   // 3000 (30%). The old seed set pricePerUnit=3000 AND depositAmount=
   // 3000, i.e. deposit = total, contradicting «يُخصم من إجمالي الحجز».
@@ -509,39 +597,95 @@ export async function seed(ds: DataSource) {
     coverageAreas: ['ديرب نجم', 'قرية بهنيا', 'عزبة النور'], status: 'approved', availability: 'available',
   }));
 
-  // Subscription plans (tiers by category)
+  // Subscription plans (R35 S-D9/D-36) — seeded FROM the tier table,
+  // never hardcoded: one «باقة <category>» plan per tier>0 category
+  // at the tier's own amount, features {category, size:'standard',
+  // defaultTier:true}. The old rows («باقة مطعم» 300 / «باقة محل» 200
+  // / «باقة عيادة» 250) matched NO tier (restaurants 500 / shops 300
+  // / doctors 400) and could be picked up by a category-only match
+  // with the wrong amount. The same list is stored as the
+  // AppConfig `subscription_tiers` row below (the panel-editable
+  // tier table) so seed and tiers can never disagree again.
+  const SEED_SUBSCRIPTION_TIERS: { category: string; size: string; amount: number }[] = [
+    { category: 'sports', size: 'standard', amount: 600 },
+    { category: 'restaurants', size: 'standard', amount: 500 },
+    { category: 'fashion', size: 'standard', amount: 300 },
+    { category: 'mobiles', size: 'standard', amount: 350 },
+    { category: 'doctors', size: 'standard', amount: 400 },
+    { category: 'pharmacies', size: 'standard', amount: 350 },
+    { category: 'supermarkets', size: 'standard', amount: 300 },
+    { category: 'real-estate', size: 'standard', amount: 450 },
+    { category: 'cars', size: 'standard', amount: 400 },
+    { category: 'jobs', size: 'standard', amount: 200 },
+    { category: 'education', size: 'standard', amount: 300 },
+    { category: 'home-services', size: 'standard', amount: 250 },
+    { category: 'events', size: 'standard', amount: 500 },
+    { category: 'transport', size: 'standard', amount: 300 },
+    { category: 'shops', size: 'standard', amount: 300 },
+    { category: 'government', size: 'standard', amount: 0 },
+    { category: 'classifieds', size: 'standard', amount: 100 },
+    { category: 'news', size: 'standard', amount: 0 },
+  ];
   const plans = ds.getRepository(SubscriptionPlan);
-  await plans.save(plans.create({ nameAr: 'باقة مطعم', priceMonthly: 300, features: { category: 'restaurants' } }));
-  await plans.save(plans.create({ nameAr: 'باقة محل', priceMonthly: 200, features: { category: 'shops' } }));
-  await plans.save(plans.create({ nameAr: 'باقة عيادة', priceMonthly: 250, features: { category: 'doctors' } }));
+  for (const t of SEED_SUBSCRIPTION_TIERS) {
+    if (t.amount <= 0) continue;
+    const cat = catBySlug.get(t.category);
+    await plans.save(plans.create({
+      nameAr: cat ? `باقة ${cat.nameAr}` : `باقة ${t.category}`,
+      priceMonthly: t.amount,
+      features: { category: t.category, size: t.size, defaultTier: true },
+    }));
+  }
 
   // Fixed delivery fees per place (admin-configurable) — Ahmed's schedule:
   // city 15 / near villages 25 / far villages 35 / hamlet 45 EGP.
   // Place names match the frontend CITY_CONFIG zone names; the 'ديرب نجم'
   // row covers orders that send the city name itself as the place.
-  const fees = ds.getRepository(DeliveryFee);
-  await fees.save(fees.create({ placeName: 'داخل مدينة ديرب نجم', placeType: 'center', fee: 15 }));
-  await fees.save(fees.create({ placeName: 'ديرب نجم', placeType: 'center', fee: 15 }));
-  await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'village', fee: 25 }));
-  await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', fee: 45 }));
-  // Fix round 14 (note 10) — the per-village table: one row per village
+  const fees = ds.getRepository(DeliveryFee);  await fees.save(fees.create({ placeName: 'داخل مدينة ديرب نجم', placeType: 'center', fee: 15, zoneId: 'z-city', etaMin: 30 }));
+  await fees.save(fees.create({ placeName: 'ديرب نجم', placeType: 'center', fee: 15, zoneId: 'z-city', etaMin: 30 }));
+  await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'near', fee: 25, zoneId: 'z-near', etaMin: 45 }));
+  await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'far', fee: 35, zoneId: 'z-far', etaMin: 60 }));
+  await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', fee: 45, zoneId: 'z-hamlet', etaMin: 75 }));  // Fix round 14 (note 10) — the per-village table: one row per village
   // named in the tier groups above, so an order for exactly that village
   // hits its own row (exact match beats the grouped tier row). The owner
   // changes any village's price with POST /admin/delivery-fees (upsert
   // by place name); the tiers stay the fallback for villages with no row.
-  await fees.save(fees.create({ placeName: 'صفط زريق', placeType: 'village', fee: 25 }));
-  await fees.save(fees.create({ placeName: 'بهنيا', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'المناحريت', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'طحا المرج', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'العصايد', placeType: 'village', fee: 35 }));
+  // R35 (F-D6): village rows carry NO zoneId — only tier rows do, so
+  // zone resolution can only ever land on a tier row, never on a
+  // village row by accident.
+  await fees.save(fees.create({ placeName: 'صفط زريق', placeType: 'village', fee: 25, etaMin: 45 }));
+  await fees.save(fees.create({ placeName: 'بهنيا', placeType: 'village', fee: 35, etaMin: 60 }));
+  await fees.save(fees.create({ placeName: 'المناحريت', placeType: 'village', fee: 35, etaMin: 60 }));
+  await fees.save(fees.create({ placeName: 'طحا المرج', placeType: 'village', fee: 35, etaMin: 60 }));
+  await fees.save(fees.create({ placeName: 'العصايد', placeType: 'village', fee: 35, etaMin: 60 }));
 
   // App config
   const cfg = ds.getRepository(AppConfig);
   await cfg.save(cfg.create({ key: 'default_delivery_fee', value: { fee: 15 }, description: 'Default delivery fee when place has no fixed fee (city rate)' }));
   await cfg.save(cfg.create({ key: 'table_deposit', value: { amount: 50 }, description: 'Default restaurant table deposit (EGP)' }));
   await cfg.save(cfg.create({ key: 'payment_methods', value: { methods: ['cash', 'wallet', 'instapay', 'bank_transfer'], note: 'The four real payment methods, both directions (customer->merchant and merchant->owner): cash, wallet, InstaPay, bank account. No gateway, no other method.' }, description: 'Payment methods (owner setting)' }));
-  // Points & rewards (Ahmed 2026-11-25 20:16): HIDDEN entirely — no loyalty
+  // R35 (P1-6/D-36) — the subscription tier table itself: the same
+  // list the seed plans above were built from. Owner-editable from
+  // the panel (GET/PATCH /subscriptions/tiers); 0 = no subscription.
+  await cfg.save(cfg.create({ key: 'subscription_tiers', value: SEED_SUBSCRIPTION_TIERS, description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.' }));
+  // R35 (D-1) — Ahmed's registered payment details: where merchants pay
+  // their subscription / commission TO (bank account, wallets, InstaPay).
+  // Seeded EMPTY on purpose — Ahmed fills in his real details from the
+  // owner panel (PATCH /subscriptions/owner-payment-details); no value
+  // is ever invented here. Until he does, merchants see «not
+  // configured» and coordinate with him. Upsert: re-seeding must not
+  // duplicate the row or wipe details he already saved.
+  if (!await cfg.findOne({ where: { key: 'owner_payment_details' } })) {
+    await cfg.save(cfg.create({ key: 'owner_payment_details', value: {}, description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay). Empty until the owner fills it in.' }));
+  }
+  // R35 (Ordering D5 / settings C-D2 / sections 21) — the persisted
+  // global commission rate: the server-side default % for a buy-online
+  // vendor approved without an explicit % (10 = Ahmed's fixed rate,
+  // 2026-11-26). Upsert: re-seeding never overwrites a rate the owner
+  // already changed via POST /admin/config.
+  if (!await cfg.findOne({ where: { key: 'global_commission_rate' } })) {
+    await cfg.save(cfg.create({ key: 'global_commission_rate', value: { percent: 10 }, description: 'Global commission % default for buy-online vendors approved without an explicit % (owner-editable via POST /admin/config).' }));
+  }  // Points & rewards (Ahmed 2026-11-25 20:16): HIDDEN entirely — no loyalty
   // endpoints exist in this API at all. Owner-only flag; Ahmed can later
   // choose whom to show it to and what rewards exist.
   await cfg.save(cfg.create({ key: 'loyalty', value: { visible: false, note: 'Points & rewards hidden by owner decision 2026-11-25' }, description: 'Loyalty visibility — owner control only' }));
@@ -560,6 +704,11 @@ export async function seed(ds: DataSource) {
     restaurantId: restaurant.id, pharmacyId: pharmacy.id,
     productIds: [p1.id, p2.id],
     demoVendors: BIZ_SEED.length + 4, demoProducts: PROD_SEED.length + 3,
+    // R35 (D-40): only present when passwords were generated (local
+    // dev, env vars unset) — main.ts logs [seed] once at boot, so the
+    // generated passwords are visible in the boot log and nowhere else.
+    // Never present when the env vars are set (never log a secret).
+    ...(generatedPasswords ? { generatedPasswords } : {}),
   };
 }
 
@@ -567,15 +716,15 @@ export async function seed(ds: DataSource) {
  *  is set, (re)apply it — bcrypt-hashed — to the EXISTING owner account
  *  (email ahmed99220022@gmail.com, role admin) on every boot, WITHOUT a DB
  *  reset. seed() above only runs on an empty users table, so it cannot do
- *  this by itself. When the env var is absent this is a no-op (the local-dev
- *  fallback admin123 from seed() stays in force). The plaintext value is
- *  never stored anywhere — only its bcrypt hash reaches the database. */
+ *  this by itself. When the env var is absent this is a no-op. R35 (D-69):
+ *  the owner is resolved by email ONLY — never an arbitrary admin-role
+ *  user. The plaintext value is never stored anywhere — only its bcrypt
+ *  hash reaches the database. */
 export async function applyOwnerPassword(ds: DataSource) {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) return { applied: false, reason: 'OWNER_PASSWORD not set' };
   const users = ds.getRepository(User);
-  const owner = await users.findOne({ where: { email: 'ahmed99220022@gmail.com' } })
-    ?? await users.findOne({ where: { role: 'admin' } });
+  const owner = await users.findOne({ where: { email: 'ahmed99220022@gmail.com' } });
   if (!owner) return { applied: false, reason: 'owner account not found' };
   owner.passwordHash = await bcrypt.hash(pw, 10);
   owner.mustChangePassword = false;

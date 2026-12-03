@@ -9,26 +9,51 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, LessThan } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty } from 'class-validator';
 import {
-  Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
-  Notification, Vendor, Category,
-  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+  Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
+  SubscriptionPaymentReceipt, AppConfig,
+  Notification, Vendor, Category, Order,  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
 } from '../entities';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
+import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
-
+import { unpaidMonths, priceAtMonth, pickSettlementMonths } from './subscription-math';
+import { SubscriptionSchedulerService } from './subscription-scheduler.service';
+import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate } from '../commission';
+/** R35 (D-56/D9) — an address MUST carry a non-empty street and a
+ *  delivery contact phone: the spec requires a phone to reach the
+ *  customer at delivery, and a street-less address can never be
+ *  delivered or priced. Empty strings are rejected, not just missing
+ *  values. */
 export class AddressDto {
   @IsOptional() @IsString() label?: string;
   @IsOptional() @IsString() governorate?: string;
   @IsOptional() @IsString() city?: string;
   @IsOptional() @IsString() area?: string;
-  @IsString() street!: string;
+  @IsString() @IsNotEmpty() street!: string;
   @IsOptional() @IsString() building?: string;
   @IsOptional() @IsString() floor?: string;
   @IsOptional() @IsString() apartment?: string;
-  @IsOptional() @IsString() phone?: string;
+  @IsString() @IsNotEmpty() phone!: string;
+  @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+/** R35 (D-56/D9) — PATCH /addresses/:id. Every field optional (a patch
+ *  touches only what it sends), but any street/phone it DOES send must
+ *  be non-empty, and — with the whitelisting ValidationPipe on the
+ *  controller — anything not declared here (userId, id, timestamps)
+ *  is stripped before the service ever sees it, so an address can no
+ *  longer be reassigned to another user. */
+export class UpdateAddressDto {
+  @IsOptional() @IsString() @IsNotEmpty() label?: string;
+  @IsOptional() @IsString() @IsNotEmpty() governorate?: string;
+  @IsOptional() @IsString() @IsNotEmpty() city?: string;
+  @IsOptional() @IsString() @IsNotEmpty() area?: string;
+  @IsOptional() @IsString() @IsNotEmpty() street?: string;
+  @IsOptional() @IsString() @IsNotEmpty() building?: string;
+  @IsOptional() @IsString() @IsNotEmpty() floor?: string;
+  @IsOptional() @IsString() @IsNotEmpty() apartment?: string;
+  @IsOptional() @IsString() @IsNotEmpty() phone?: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
 }
 /** Fix round 14 (note 10) — delivery vehicles. Tuk-tuk joins motorcycle /
@@ -123,6 +148,41 @@ export class PlanDto {
   @IsOptional() features?: Record<string, unknown>;
 }
 
+/** R35 (D-1) — the FOUR real subscription-payment methods, both
+ *  directions (merchant -> Ahmed, same as customer -> merchant).
+ *  Anything else is rejected with 400. */
+export const SUBSCRIPTION_PAYMENT_METHODS = ['cash', 'wallet', 'instapay', 'bank_transfer'] as const;
+
+/** R35 (D-1) — a merchant submits the evidence of a subscription
+ *  payment he made OUTSIDE the app: the method he used, the amount
+ *  (must equal the plan price exactly) and, for non-cash methods, the
+ *  transfer receipt number. Cash has no receipt number. */
+export class SubmitSubscriptionReceiptDto {
+  @IsString() method!: string;
+  @IsNumber() amount!: number;
+  @IsOptional() @IsString() receiptNumber?: string;
+}
+
+/** R35 (D-1) — the owner records a subscription payment directly
+ *  (he received it: cash in hand, or a transfer he verified himself).
+ *  Mirrors markCommissionCashPaid. */
+export class RecordSubscriptionPaymentDto {
+  @IsOptional() @IsString() method?: string;
+  @IsOptional() @IsString() receiptNumber?: string;
+}
+
+/** R35 (D-1) — Ahmed's registered payment details, shown to a merchant
+ *  so he can pay his subscription to the right place. Same shape as a
+ *  vendor's PaymentDetails (bank + 3 wallets + InstaPay); blanks are
+ *  dropped on save, never stored. Seeded empty — Ahmed fills it in
+ *  from the owner panel; no value is ever invented. */
+export class OwnerPaymentDetailsDto {
+  @IsOptional() @IsString() bankAccount?: string;
+  @IsOptional() @IsString() bankName?: string;
+  @IsOptional() @IsString() instapay?: string;
+  @IsOptional() wallets?: { vodafone?: string; etisalat?: string; orange?: string };
+}
+
 /** Fix round 6, I8 — preloaded inputs for buildSubscriptionSummary:
  *  one bulk query per table for a whole vendor list, instead of ~5
  *  queries per vendor. */
@@ -138,7 +198,17 @@ export type SubscriptionContext = {
    *  separate obligation line (business → customer), shown so the
    *  merchant settlement reflects approved refunds. */
   pendingRefundsByVendor: Map<string, { count: number; total: number }>;
-};
+  /** R35 (D-17) — plan price-history rows by plan id, so each unpaid
+   *  month is priced from the price in effect during that month. */
+  priceHistoryByPlan: Map<string, PlanPriceHistory[]>;
+  /** R35 (settings C-D1) — accrued commission per vendor (EGP): Σ
+   *  non-cancelled order totals × the vendor's STORED commission % —
+   *  the SAME definition the admin reports use (admin.module
+   *  bookingsCounts / revenueReport), so the subscribers/dues figures
+   *  and the reports can never disagree. Commission PAID is already
+   *  in paymentsByVendor (ledger kind='commission'); owed = accrued
+   *  − paid, computed in buildSubscriptionSummary. */
+  commissionAccruedByVendor: Map<string, number>;};
 
 @Injectable()
 export class PeopleService {
@@ -148,6 +218,8 @@ export class PeopleService {
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
     @InjectRepository(SubscriptionPayment) private payments: Repository<SubscriptionPayment>,
+    @InjectRepository(SubscriptionPaymentReceipt) private subReceipts: Repository<SubscriptionPaymentReceipt>,
+    @InjectRepository(AppConfig) private appConfig: Repository<AppConfig>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
@@ -156,7 +228,27 @@ export class PeopleService {
     @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
     @InjectRepository(WalletLedgerEntry) private walletLedger: Repository<WalletLedgerEntry>,
     @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
+    @InjectRepository(AppConfig) private config: Repository<AppConfig>,
+    @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
   ) {}
+
+  /** R35 (D-56/D8) — the backend read of the city.* settings keys: the
+   *  city name / governorate an address is stored with come from the
+   *  owner's city settings (POST /admin/config city.nameAr /
+   *  city.governorate) when the client sends none, so an admin city
+   *  edit flows into new addresses server-side instead of living only
+   *  in one browser's local state. Falls back to the CITY_CONFIG
+   *  defaults when no key is set yet. */
+  private async configuredCityName(): Promise<string> {
+    const cfg = await this.config.findOne({ where: { key: 'city.nameAr' } });
+    const v = (cfg?.value as { nameAr?: string } | null)?.nameAr?.trim();
+    return v || 'ديرب نجم';
+  }
+  private async configuredGovernorate(): Promise<string> {
+    const cfg = await this.config.findOne({ where: { key: 'city.governorate' } });
+    const v = (cfg?.value as { governorate?: string } | null)?.governorate?.trim();
+    return v || 'الشرقية';
+  }
 
   /** D5 — ONE server-side availability truth. A courier is effectively
    *  available iff he has no active delivery (accepted/picked_up/on_way)
@@ -201,21 +293,40 @@ export class PeopleService {
     return this.addresses.find({ where: { userId }, order: { isDefault: 'DESC', createdAt: 'DESC' } });
   }
   async createAddress(userId: string, dto: AddressDto) {
-    if (dto.isDefault) {
+    const count = await this.addresses.count({ where: { userId } });
+    // R35 (D-56/D10): the FIRST address is always the default — an
+    // explicit isDefault:false on it used to leave the customer with
+    // no default at all. A later address is default only when asked.
+    const isDefault = count === 0 ? true : !!dto.isDefault;
+    if (isDefault) {
       await this.addresses.update({ userId, isDefault: true }, { isDefault: false });
     }
-    const count = await this.addresses.count({ where: { userId } });
+    // R35 (D-56/D8): city/governorate default from the owner's city
+    // settings when the client sends none (see configuredCityName).
+    const city = dto.city?.trim() ? dto.city.trim() : await this.configuredCityName();
+    const governorate = dto.governorate?.trim() ? dto.governorate.trim() : await this.configuredGovernorate();
     return this.addresses.save(this.addresses.create({
-      ...dto, userId, isDefault: dto.isDefault ?? count === 0,
+      ...dto, userId, city, governorate, isDefault,
     }));
   }
-  async updateAddress(userId: string, id: string, dto: Partial<AddressDto>) {
+  /** R35 (D-56/D9+D10) — only the whitelisted address fields are ever
+   *  assigned (userId/id/timestamps can no longer be smuggled in even
+   *  if a caller bypasses the controller pipe), and unsetting the SOLE
+   *  default is refused — set another address default first. */
+  async updateAddress(userId: string, id: string, dto: UpdateAddressDto) {
     const a = await this.addresses.findOne({ where: { id, userId } });
     if (!a) throw new NotFoundException('Address not found');
-    if (dto.isDefault) {
+    const patch: UpdateAddressDto = {};
+    (['label', 'governorate', 'city', 'area', 'street', 'building', 'floor', 'apartment', 'phone', 'isDefault'] as const)
+      .forEach((k) => { if ((dto as Record<string, unknown>)[k] !== undefined) (patch as Record<string, unknown>)[k] = (dto as Record<string, unknown>)[k]; });
+    if (patch.isDefault === false && a.isDefault) {
+      const defaults = await this.addresses.count({ where: { userId, isDefault: true } });
+      if (defaults <= 1) throw new BadRequestException('Cannot unset the only default address — set another address as default first');
+    }
+    if (patch.isDefault) {
       await this.addresses.update({ userId, isDefault: true }, { isDefault: false });
     }
-    Object.assign(a, dto); return this.addresses.save(a);
+    Object.assign(a, patch); return this.addresses.save(a);
   }
   async deleteAddress(user: AuthedUser, id: string) {
     // Fix round 10 — the owner (platform owner, DB role admin) may
@@ -229,7 +340,21 @@ export class PeopleService {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
       if (!dbUser || dbUser.role !== 'admin') throw new NotFoundException('Address not found');
     }
-    await this.addresses.remove(a); return { deleted: true };
+    await this.addresses.remove(a);
+    // R35 (D-56/D10): deleting the default promotes the OLDEST
+    // remaining address of the same owner, so exactly one default
+    // always survives (promotion is by the address owner's id, not
+    // the caller's — the owner may delete someone else's address).
+    if (a.isDefault) {
+      const next = await this.addresses.find({
+        where: { userId: a.userId }, order: { createdAt: 'ASC' }, take: 1,
+      });
+      if (next.length && !next[0].isDefault) {
+        next[0].isDefault = true;
+        await this.addresses.save(next[0]);
+      }
+    }
+    return { deleted: true };
   }
 
   // ---- couriers ----
@@ -566,40 +691,146 @@ export class PeopleService {
   }
 
   // ---- subscriptions ----
-  /** Category default monthly subscription (fix round 4, G1 — ONE truth).
-   *  The SAME schedule the app's frontend has always used as the category
+  /** R35 (P1-6, D-06) — subscription tiers live in the DB now
+   *  (AppConfig key `subscription_tiers`), editable from the owner
+   *  panel (GET/PATCH /subscriptions/tiers). This constant is ONLY the
+   *  seed used to populate that row on first read — it is NEVER read
+   *  as truth afterwards, so an owner price change can no longer be
+   *  silently bypassed for the next new vendor (the old static map
+   *  was the single source and `tierPlanFor` matched on it).
+   *  Shape: one row per (category slug, size); `size` is the D-06
+   *  size dimension — optional, default 'standard' (vendors carry no
+   *  size; a size variant is an owner-created tier for a category).
+   *  Amounts are the values the app has always used as the category
    *  default (CATS_SEED `tier`): sports 600, restaurants 500, doctors
-   *  400, mobiles/pharmacy 350, fashion/grocery/edu/transport/shops 300,
-   *  estate 450, cars 400, jobs 200, home-services 250, events 500,
-   *  classifieds 100, government/news 0 (informational sections — no
-   *  subscription). This is ONLY the default used to materialise terms
-   *  for an approved vendor that has none; owner-set terms (PATCH
-   *  /vendors/:id/terms) always win and are never overwritten. */
-  static readonly CATEGORY_TIERS: Record<string, number> = {
-    sports: 600, restaurants: 500, fashion: 300, mobiles: 350, doctors: 400,
-    pharmacies: 350, supermarkets: 300, 'real-estate': 450, cars: 400,
-    jobs: 200, education: 300, 'home-services': 250, events: 500,
-    transport: 300, shops: 300, government: 0, classifieds: 100, news: 0,
-  };
+   *  400, mobiles/pharmacy 350, fashion/grocery/edu/transport/shops
+   *  300, estate 450, cars 400, jobs 200, home-services 250, events
+   *  500, classifieds 100, government/news 0 (informational sections
+   *  — no subscription). Owner-set terms (PATCH /vendors/:id/terms)
+   *  always win and are never overwritten. */
+  static readonly SUBSCRIPTION_TIERS_KEY = 'subscription_tiers';
+  static readonly DEFAULT_TIER_SIZE = 'standard';
+  /** R35 — the DB tier rows (AppConfig `subscription_tiers` value). */
+  static readonly DEFAULT_SUBSCRIPTION_TIERS: { category: string; size: string; amount: number }[] = [
+    { category: 'sports', size: 'standard', amount: 600 },
+    { category: 'restaurants', size: 'standard', amount: 500 },
+    { category: 'fashion', size: 'standard', amount: 300 },
+    { category: 'mobiles', size: 'standard', amount: 350 },
+    { category: 'doctors', size: 'standard', amount: 400 },
+    { category: 'pharmacies', size: 'standard', amount: 350 },
+    { category: 'supermarkets', size: 'standard', amount: 300 },
+    { category: 'real-estate', size: 'standard', amount: 450 },
+    { category: 'cars', size: 'standard', amount: 400 },
+    { category: 'jobs', size: 'standard', amount: 200 },
+    { category: 'education', size: 'standard', amount: 300 },
+    { category: 'home-services', size: 'standard', amount: 250 },
+    { category: 'events', size: 'standard', amount: 500 },
+    { category: 'transport', size: 'standard', amount: 300 },
+    { category: 'shops', size: 'standard', amount: 300 },
+    { category: 'government', size: 'standard', amount: 0 },
+    { category: 'classifieds', size: 'standard', amount: 100 },
+    { category: 'news', size: 'standard', amount: 0 },
+  ];
+  /** In-process tier cache (5 min TTL, invalidated on PATCH): the
+   *  tiers are read on the subscribers hot path (heal probe), so a
+   *  short cache keeps that read at one round trip. */
+  private tiersCache: { at: number; tiers: { category: string; size: string; amount: number }[] } | null = null;
+
+  /** R35 (P1-6) — the tier table from the DB, seeded from
+   *  DEFAULT_SUBSCRIPTION_TIERS on first read. Never falls back to
+   *  the constant except to seed the row. */
+  async getCategoryTiers(): Promise<{ category: string; size: string; amount: number }[]> {
+    if (this.tiersCache && Date.now() - this.tiersCache.at < 5 * 60 * 1000) return this.tiersCache.tiers;
+    const row = await this.config.findOne({ where: { key: PeopleService.SUBSCRIPTION_TIERS_KEY } }).catch(() => null);
+    let tiers: { category: string; size: string; amount: number }[] | null = null;
+    if (row && Array.isArray(row.value)) {
+      tiers = (row.value as any[])
+        .filter((t) => t && typeof t.category === 'string' && Number.isFinite(Number(t.amount)))
+        .map((t) => ({ category: String(t.category), size: String(t.size || PeopleService.DEFAULT_TIER_SIZE), amount: Number(t.amount) }));
+    }
+    if (!tiers) {
+      tiers = PeopleService.DEFAULT_SUBSCRIPTION_TIERS.map((t) => ({ ...t }));
+      await this.config.save(this.config.create({
+        key: PeopleService.SUBSCRIPTION_TIERS_KEY,
+        value: tiers,
+        description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.',
+      })).catch(() => null);
+    }
+    this.tiersCache = { at: Date.now(), tiers };
+    return tiers;
+  }
+  /** R35 (P1-6) — owner replaces the tier table (validated by the
+   *  controller + setCategoryTiers below). Existing subscriptions
+   *  keep their plans; only NEW vendors resolve against the new
+   *  table, and price history (D-17) protects past unpaid months. */
+  async setCategoryTiers(tiers: { category: string; size?: string; amount: number }[], admin: AuthedUser) {
+    const cats = await this.vendors.manager.getRepository(Category).find().catch(() => []);
+    const knownSlugs = new Set((cats as any[]).map((c: any) => c.slug));
+    const clean: { category: string; size: string; amount: number }[] = [];
+    const seen = new Set<string>();
+    for (const t of tiers ?? []) {
+      const category = String((t as any)?.category ?? '').trim();
+      const size = String((t as any)?.size ?? PeopleService.DEFAULT_TIER_SIZE).trim().slice(0, 40) || PeopleService.DEFAULT_TIER_SIZE;
+      const amount = Number((t as any)?.amount);
+      if (!category || !Number.isFinite(amount) || amount < 0) {
+        throw new BadRequestException('Each tier needs a category slug and a non-negative amount');
+      }
+      if (knownSlugs.size && !knownSlugs.has(category)) {
+        throw new BadRequestException(`Unknown category slug: ${category}`);
+      }
+      const key = category + '|' + size;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      clean.push({ category, size, amount });
+    }
+    const existing = await this.config.findOne({ where: { key: PeopleService.SUBSCRIPTION_TIERS_KEY } }).catch(() => null);
+    if (existing) {
+      existing.value = clean;
+      await this.config.save(existing);
+    } else {
+      await this.config.save(this.config.create({
+        key: PeopleService.SUBSCRIPTION_TIERS_KEY, value: clean,
+        description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.',
+      }));
+    }
+    this.tiersCache = { at: Date.now(), tiers: clean };
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'subscription.tiers_updated', resourceType: 'subscription_tier',
+      details: { tiers: clean },
+    }));
+    return clean;
+  }
+  /** R35 (P1-6) — the monthly amount for a category (+ size). Exact
+   *  size match first, then the category's 'standard' tier, else 0
+   *  (no subscription). */
+  async getTierAmount(categorySlug: string, size: string = PeopleService.DEFAULT_TIER_SIZE): Promise<number> {
+    const tiers = await this.getCategoryTiers();
+    const exact = tiers.find((t) => t.category === categorySlug && t.size === size);
+    if (exact) return exact.amount;
+    const std = tiers.find((t) => t.category === categorySlug && t.size === PeopleService.DEFAULT_TIER_SIZE);
+    return std ? std.amount : 0;
+  }
   /** The plan row for a category tier: the plan whose features.category
-   *  is the category slug AND whose priceMonthly is the tier amount.
-   *  (The seed's old plans — e.g. «باقة مطعم» 300 — carry the same
-   *  category with a DIFFERENT price and must NOT be reused: matching
-   *  on category alone would attach the wrong amount.) Created on
-   *  demand when missing. */
-  private async tierPlanFor(slug: string, tier: number, preloaded?: SubscriptionPlan[]): Promise<SubscriptionPlan> {
+   *  is the category slug AND whose features.size is the size (missing
+   *  size on legacy rows counts as 'standard') AND whose priceMonthly
+   *  is the tier amount from the DB tier table. (The seed's old plans
+   *  — e.g. «باقة مطعم» 300 — carry the same category with a DIFFERENT
+   *  price and must NOT be reused: matching on category alone would
+   *  attach the wrong amount.) Created on demand when missing. */
+  private async tierPlanFor(slug: string, size: string = PeopleService.DEFAULT_TIER_SIZE, preloaded?: SubscriptionPlan[]): Promise<SubscriptionPlan> {
     // Fix round 6, I8 — the batch caller passes the plans table ONCE;
     // the single-vendor path still loads it (one small query).
+    const tier = await this.getTierAmount(slug, size);
     const plans = preloaded ?? await this.plans.find();
     const hit = plans.find((p) => {
       const f: any = (p.features ?? {}) as any;
-      return f?.category === slug && Number(p.priceMonthly) === tier;
+      return f?.category === slug && (f?.size ?? PeopleService.DEFAULT_TIER_SIZE) === size && Number(p.priceMonthly) === tier;
     });
     if (hit) return hit;
     const cat = await this.vendors.manager.getRepository(Category).findOne({ where: { slug } }).catch(() => null);
     const nameAr = cat ? `باقة ${cat.nameAr}` : `باقة ${slug}`;
     const created = await this.plans.save(this.plans.create({
-      nameAr, priceMonthly: tier, features: { category: slug, defaultTier: true },
+      nameAr, priceMonthly: tier, features: { category: slug, size, defaultTier: true },
     }));
     // The batch reuses this list for the next vendor — keep it current.
     if (preloaded) preloaded.push(created);
@@ -619,7 +850,17 @@ export class PeopleService {
    *  those rows); (3) otherwise CREATE a plan scoped to this category
    *  (same price, `categoryId` + `features.category` both set) —
    *  deliberately never reusing another category's plan as a
-   *  fallback, because that reuse IS the bug. */
+   *  fallback, because that reuse IS the bug.
+   *  R36 (Decision 12) — the created plan's NAME must not collide
+   *  with the category's tier plan: an owner-set amount of 0 (S2-B's
+   *  atomic approve 0, no planId) used to create a second
+   *  «باقة <category>» at 0 next to the seeded tier plan at 300 —
+   *  same name, same category, different price — and every
+   *  name/category lookup (incl. V1's price-history probe, which
+   *  PATCHed the wrong plan) could then pick the wrong one. A
+   *  created plan whose price differs from the category tier is
+   *  therefore named «باقة <category> — <amount> جنيه»; only a
+   *  recreation at exactly the tier amount keeps the plain tier name. */
   async planForCategoryAmount(categoryId: string, amount: number): Promise<SubscriptionPlan> {
     const catRepo = this.vendors.manager.getRepository(Category);
     const cat = await catRepo.findOne({ where: { id: categoryId } }).catch(() => null);
@@ -631,7 +872,10 @@ export class PeopleService {
       const byFeature = plans.find((p) => (p.features as any)?.category === slug);
       if (byFeature) return byFeature;
     }
-    const nameAr = cat ? `باقة ${cat.nameAr}` : `باقة ${amount} جنيه`;
+    const tier = slug ? await this.getTierAmount(slug) : null;
+    const nameAr = cat
+      ? (tier !== null && Number(amount) === Number(tier) ? `باقة ${cat.nameAr}` : `باقة ${cat.nameAr} — ${Number(amount)} جنيه`)
+      : `باقة ${amount} جنيه`;
     return this.plans.save(this.plans.create({
       nameAr, priceMonthly: amount, categoryId,
       features: slug ? { category: slug } : {},
@@ -650,6 +894,8 @@ export class PeopleService {
    *  too. Idempotent: a second run corrects 0. Owner-only
    *  (`subscriptions.manage`); one audit row summarises the run. */
   async healPlanBindings(admin: AuthedUser) {
+    // R35 (D-65) — see markCashPaid: rewrites subscription bindings.
+    await this.assertOwner(admin);
     const catRepo = this.vendors.manager.getRepository(Category);
     const cats = await catRepo.find();
     const catById = new Map(cats.map((c: any) => [c.id, c]));
@@ -722,18 +968,19 @@ export class PeopleService {
       ? await this.vendors.manager.getRepository(Category).findOne({ where: { id: v.categoryId } }).catch(() => null)
       : null;
     const slug = (cat as any)?.slug as string | undefined;
-    const tier = slug ? (PeopleService.CATEGORY_TIERS[slug] ?? 0) : 0;
+    const tier = slug ? await this.getTierAmount(slug) : 0;
     if (!tier || tier <= 0) return { created: false, reason: 'tier 0 (no subscription)' };
-    const plan = await this.tierPlanFor(slug!, tier);
+    const plan = await this.tierPlanFor(slug!);
     const start = new Date(v.createdAt);
     const startsAt = dayStr(start)!;
-    const ends = new Date(start); ends.setMonth(ends.getMonth() + 1);
-    const today = new Date();
-    let guard = 0;
-    while (ends < today && guard++ < 120) ends.setMonth(ends.getMonth() + 1);
+    // R35 (D-06/D-16, D-07): endsAt is the last day of the CURRENT
+    // calendar month — the old anniversary roll-forward (setMonth+1
+    // until future) is gone. startsAt stays the vendor's creation
+    // date and is NEVER moved (D-07: live dues baseline untouched).
+    const endsAt = endOfCalendarMonth(new Date());
     await this.subs.save(this.subs.create({
       vendorId, planId: plan.id,
-      startsAt, endsAt: dayStr(ends)!,
+      startsAt, endsAt,
       status: 'active',
     }));
     return { created: true, vendorId, planId: plan.id, amountMonthly: tier, startsAt };
@@ -760,21 +1007,19 @@ export class PeopleService {
     const catById = new Map<string, any>(cats.map((c: any) => [c.id, c]));
     const plans = await this.plans.find();
     const today = new Date();
+    const endsAt = endOfCalendarMonth(today);
     let created = 0;
     for (const v of vendors) {
       if (hasSub.has(v.id)) continue;
       const slug = (catById.get(v.categoryId) as any)?.slug as string | undefined;
-      const tier = slug ? (PeopleService.CATEGORY_TIERS[slug] ?? 0) : 0;
+      const tier = slug ? await this.getTierAmount(slug) : 0;
       if (!tier || tier <= 0) continue;
-      const plan = await this.tierPlanFor(slug!, tier, plans);
+      const plan = await this.tierPlanFor(slug!, PeopleService.DEFAULT_TIER_SIZE, plans);
       const start = new Date(v.createdAt);
       const startsAt = dayStr(start)!;
-      const ends = new Date(start); ends.setMonth(ends.getMonth() + 1);
-      let guard = 0;
-      while (ends < today && guard++ < 120) ends.setMonth(ends.getMonth() + 1);
       await this.subs.save(this.subs.create({
         vendorId: v.id, planId: plan.id,
-        startsAt, endsAt: dayStr(ends)!,
+        startsAt, endsAt,
         status: 'active',
       }));
       created++;
@@ -842,22 +1087,64 @@ export class PeopleService {
     return out;
   }
   listPlans() { return this.plans.find({ where: { isActive: true } }); }
-  createPlan(dto: PlanDto) { return this.plans.save(this.plans.create(dto)); }
+  // R35 (D-65) — plan creation is a money setter (a plan price re-prices
+  // every subscription on it): Ahmed-alone, like the sibling deletePlan.
+  async createPlan(dto: PlanDto, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    return this.plans.save(this.plans.create(dto));
+  }
+
+  /** R35 (D-17) — ensure a plan has at least one price-history row
+   *  (seeded from its current price at its creation time), so
+   *  priceAtMonth can price past months for legacy plans. */
+  private async ensurePlanPriceHistory(plan: SubscriptionPlan) {
+    const count = await this.priceHistory.count({ where: { planId: plan.id } });
+    if (count > 0) return;
+    await this.priceHistory.save(this.priceHistory.create({
+      planId: plan.id, priceMonthly: Number(plan.priceMonthly),
+      validFrom: plan.createdAt ?? new Date(), validTo: null,
+    }));
+  }
+  /** R35 (D-17) — price in effect during month `yyyyMm` for a plan,
+   *  from preloaded history rows (falls back to the current price
+   *  when the plan has no history — legacy / seed plans). */
+  private priceAtMonthFor(planId: string, yyyyMm: string, currentPrice: number, historyByPlan: Map<string, PlanPriceHistory[]>): number {
+    return priceAtMonth(historyByPlan.get(planId) ?? [], currentPrice, yyyyMm);
+  }
 
   /** Fix round 14, B6 (note 40) — the owner edits a subscription package's
    *  value (price and/or name) after it was created; the change is
-   *  audit-logged. The price is re-read live from the plan everywhere
-   *  (subscription summaries derive amountMonthly from priceMonthly),
-   *  so editing a plan re-prices every existing subscription on it
-   *  immediately — the owner sees the new amount in the subscribers
-   *  list without touching each vendor. */
+   *  audit-logged. R35 (D-17): a price change NO LONGER re-prices past
+   *  unpaid months — the old price is closed in the price history and
+   *  the new price opens a row from now, so arrears accrued before the
+   *  change keep the old amount. Only the current and future months
+   *  read the new price. */
   async updatePlan(id: string, dto: Partial<PlanDto>, admin: AuthedUser) {
+    // R35 (D-65) — see createPlan: a plan price re-prices every
+    // subscription on it, so the edit is Ahmed-alone.
+    await this.assertOwner(admin);
     const plan = await this.plans.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('Plan not found');
     if (dto.priceMonthly !== undefined && (typeof dto.priceMonthly !== 'number' || !Number.isFinite(dto.priceMonthly) || dto.priceMonthly < 0)) {
       throw new BadRequestException('priceMonthly must be a non-negative number');
     }
     const before = Number(plan.priceMonthly);
+    // R35 (D-17): the history work runs BEFORE the plan row is
+    // mutated — ensurePlanPriceHistory seeds the first row from the
+    // plan's CURRENT (old) price, so the old price stays attached to
+    // the months it was in effect. (Seeding after the save would
+    // record the NEW price as the original one and reprice the past.)
+    if (dto.priceMonthly !== undefined && Number(dto.priceMonthly) !== before) {
+      await this.ensurePlanPriceHistory(plan);
+      const now = new Date();
+      await this.priceHistory.createQueryBuilder()
+        .update(PlanPriceHistory).set({ validTo: now })
+        .where('"planId" = :planId', { planId: plan.id })
+        .andWhere('"validTo" IS NULL').execute();
+      await this.priceHistory.save(this.priceHistory.create({
+        planId: plan.id, priceMonthly: Number(dto.priceMonthly), validFrom: now, validTo: null,
+      }));
+    }
     if (dto.nameAr !== undefined) plan.nameAr = dto.nameAr;
     if (dto.categoryId !== undefined) plan.categoryId = dto.categoryId;
     if (dto.priceMonthly !== undefined) plan.priceMonthly = dto.priceMonthly;
@@ -922,13 +1209,32 @@ export class PeopleService {
       planName: plan?.nameAr ?? null,
     };
   }
+  /** R35 (D-62) — who may read a vendor's subscription standing: the
+   *  platform owner (DB role), the vendor's own owner, or a staff user
+   *  scoped to that vendor (scopeVendorId). `subscriptions.view` alone
+   *  cannot be the check — EVERY vendor holds it for his own standing,
+   *  so it used to open every other vendor's standing too. A missing
+   *  caller means an internal/service-to-service call, which is trusted. */
+  private async assertSubscriptionReader(vendorId: string, caller?: AuthedUser) {
+    if (!caller) return;
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId === caller.id) return;
+    const me = await this.users.findOne({ where: { id: caller.id } });
+    if (!me) throw new ForbiddenException('Not your subscription');
+    if (me.role === 'admin') return;
+    if (me.scopeVendorId && me.scopeVendorId === vendorId) return;
+    throw new ForbiddenException('Not your subscription');
+  }
+
   /** Single-vendor subscription view (fix round 4, G1): the raw
    *  subscription row PLUS the ledger-derived fields from
    *  subscriptionSummary — the same function the subscribers list,
    *  the dues alert and the join requests read. (Kept separate from
    *  vendorSubscription because the summary itself reads the raw row;
    *  merging them would recurse.) */
-  async vendorSubscriptionView(vendorId: string) {
+  async vendorSubscriptionView(vendorId: string, caller?: AuthedUser) {
+    await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     const raw = await this.vendorSubscription(vendorId);
@@ -939,6 +1245,9 @@ export class PeopleService {
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
         totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
         owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
+        // R35 (settings C-D1) — no subscription, no orders: nothing accrued.
+        commissionPercent: Number(v.commissionPercent ?? 0),
+        commissionAccrued: 0, commissionPaid: 0, commissionOwed: 0,
       };
     }
     const s = await this.subscriptionSummary(v, null, null);
@@ -959,6 +1268,12 @@ export class PeopleService {
       owedMonths: s.owedMonths, owedAmount: s.owedAmount,
       pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount,
       lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
+      // R35 (settings C-D1) — accrued commission owed, same row as the
+      // subscribers list (the vendor's own payments tab reads these).
+      commissionPercent: s.commissionPercent,
+      commissionAccrued: s.commissionAccrued,
+      commissionPaid: s.commissionPaid,
+      commissionOwed: s.commissionOwed,
     };
   }
 
@@ -975,14 +1290,29 @@ export class PeopleService {
    *  vendorSubscriptionView (same fields, same 'none' shape for a
    *  vendor with no subscription) so the panel can swap the loop for
    *  this call with no other change. Capped at 100 ids per call. */
-  async vendorSubscriptionViews(vendorIds: string[]) {
+  async vendorSubscriptionViews(vendorIds: string[], caller?: AuthedUser) {
     const ids = [...new Set((vendorIds ?? []).map((s) => String(s).trim()).filter(Boolean))].slice(0, 100);
     if (!ids.length) return [];
+    // R35 (D-62) — the batch is filtered to the vendors the caller may
+    // read (owner / own / scoped); any other id is silently dropped,
+    // never leaked. Admins and internal callers see the whole batch.
+    let allowed = ids;
+    if (caller) {
+      const me = await this.users.findOne({ where: { id: caller.id } });
+      if (!me || me.role !== 'admin') {
+        const found = await this.vendors.find({ where: ids.map((id) => ({ id })) });
+        const ok = new Set(found
+          .filter((v) => v.ownerId === caller.id || (me?.scopeVendorId && me.scopeVendorId === v.id))
+          .map((v) => v.id));
+        allowed = ids.filter((id) => ok.has(id));
+        if (!allowed.length) return [];
+      }
+    }
     const [vendors, summaries] = await Promise.all([
-      this.vendors.find({ where: ids.map((id) => ({ id })) }),
-      this.subscriptionSummariesFor(ids),
+      this.vendors.find({ where: allowed.map((id) => ({ id })) }),
+      this.subscriptionSummariesFor(allowed),
     ]);
-    const subs = await this.subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } });
+    const subs = await this.subs.find({ where: allowed.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } });
     const latestByVendor = new Map<string, Subscription>();
     for (const s of subs) latestByVendor.set(s.vendorId, s);
     const planIds = [...new Set(subs.map((s) => s.planId))];
@@ -1030,13 +1360,18 @@ export class PeopleService {
   }
   /** Write one ledger row. Amounts are never invented: callers pass the
    *  real amount (plan price for a subscription month, the recorded
-   *  amount for a commission). Rows with amount <= 0 are skipped. */
+   *  amount for a commission). Rows with amount <= 0 are skipped.
+   *  R35: `period` overrides the paidAt-derived month — a payment
+   *  settling an OLD month (arrears) or a FUTURE month (prepay) must
+   *  carry THAT month's bounds, or the month would be credited to
+   *  the wrong period and the arrears would never clear. */
   private async recordPayment(p: {
     vendorId: string; subscriptionId?: string | null; kind: 'subscription' | 'commission';
     amount: number; method?: string | null; paidAt: Date; source?: 'live' | 'backfill';
+    period?: { first: string; last: string } | null;
   }) {
     if (!p.amount || Number(p.amount) <= 0) return null;
-    const b = p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null;
+    const b = p.period ?? (p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null);
     return this.payments.save(this.payments.create({
       vendorId: p.vendorId, subscriptionId: p.subscriptionId ?? null,
       kind: p.kind, amount: Number(p.amount), method: p.method ?? null,
@@ -1182,12 +1517,13 @@ export class PeopleService {
     const plansById = new Map<string, SubscriptionPlan>();
     const paymentsByVendor = new Map<string, SubscriptionPayment[]>();
     const pendingRefundsByVendor = new Map<string, { count: number; total: number }>();
-    if (!vendors.length) return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor };
+    const priceHistoryByPlan = new Map<string, PlanPriceHistory[]>();
+    const commissionAccruedByVendor = new Map<string, number>();
+    if (!vendors.length) return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };
     const vendorIds = [...new Set(vendors.map((v) => v.id))];
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
-    const [users, cats, subs, plans, payments, refundReqs, walletEntries] = await Promise.all([
-      ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
+    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, accruedRows] = await Promise.all([      ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
       catIds.length
         ? this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
         : Promise.resolve([] as Category[]),
@@ -1200,10 +1536,28 @@ export class PeopleService {
       // contributes 0 by construction.
       this.refunds.find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
       this.walletLedger.find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
-    ]);
+      // R35 (D-17): plan price history, so unpaid months are priced
+      // from the price in effect when they accrued.
+      this.priceHistory.find(),
+      // R35 (settings C-D1) — accrued commission, ONE aggregate query
+      // for the whole list (see the SubscriptionContext comment).
+      this.vendors.manager.getRepository(Order).createQueryBuilder('o')
+        // R35 fix: Order.vendorId is varchar while Vendor.id is uuid —
+        // Postgres refuses `uuid = varchar`, so compare as text.
+        .innerJoin(Vendor, 'v', 'v.id::text = o.vendorId')
+        .select('o.vendorId', 'vendorId')
+        .addSelect('SUM(o.total * v.commissionPercent / 100)', 'accrued')
+        .where('o.vendorId IN (:...ids)', { ids: vendorIds })
+        .andWhere("o.status <> 'cancelled'")
+        .groupBy('o.vendorId')
+        .getRawMany(),    ]);
     users.forEach((u) => owners.set(u.id, u));
     (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
     plans.forEach((p) => plansById.set(p.id, p));
+    for (const h of priceHist) {
+      const arr = priceHistoryByPlan.get(h.planId) ?? [];
+      arr.push(h); priceHistoryByPlan.set(h.planId, arr);
+    }
     for (const s of subs) {
       const arr = subsByVendor.get(s.vendorId) ?? [];
       arr.push(s); subsByVendor.set(s.vendorId, arr);
@@ -1224,8 +1578,10 @@ export class PeopleService {
       agg.total = Math.round((agg.total + remaining) * 100) / 100;
       pendingRefundsByVendor.set(r.vendorId, agg);
     }
-    return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor };
-  }
+    for (const row of accruedRows as { vendorId: string; accrued: string }[]) {
+      commissionAccruedByVendor.set(row.vendorId, Math.round(Number(row.accrued ?? 0) * 100) / 100);
+    }
+    return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };  }
   /** Pure per-vendor computation — the SAME math every surface reads
    *  (subscribers list, dues alert, single-vendor view, join requests,
    *  vendor objects). Inputs come from loadSubscriptionContext; this
@@ -1246,7 +1602,15 @@ export class PeopleService {
     const allPayments = ctx.paymentsByVendor.get(v.id) ?? [];
     const subPayments = allPayments.filter((p) => p.kind === 'subscription');
     const commPayments = allPayments.filter((p) => p.kind === 'commission');
-    const paidMonths = [...new Set(subPayments.map((p) => this.monthOf(new Date(p.paidAt))))].sort();
+    // R35: a payment covers the month in its periodStart (set by
+    // recordPayment at payment time); paidAt is only the fallback for
+    // legacy rows. Paying December in January must mark December
+    // paid, not January.
+    const paidMonths = [...new Set(subPayments.map((p) => {
+      const ps: any = (p as any).periodStart;
+      const key = ps ? dayStr(ps)?.slice(0, 7) : null;
+      return key ?? this.monthOf(new Date(p.paidAt));
+    }))].sort();
     // First month of the obligation: earliest subscription start (or first payment month).
     let firstMonth: string | null = null;
     if (subs.length && subs[0].startsAt) {
@@ -1254,17 +1618,15 @@ export class PeopleService {
       firstMonth = dayStr(s0)?.slice(0, 7) ?? null;
     }
     if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth)) firstMonth = paidMonths[0];
-    // Months in [firstMonth .. current] with no subscription payment.
-    let owedMonths = 0;
-    if (firstMonth) {
-      let [y, m] = firstMonth.split('-').map(Number);
-      const [cy, cm] = curMonth.split('-').map(Number);
-      while (y < cy || (y === cy && m <= cm)) {
-        const mm = y + '-' + String(m).padStart(2, '0');
-        if (!paidMonths.includes(mm)) owedMonths++;
-        m++; if (m > 12) { m = 1; y++; }
-      }
-    }
+    // R35 (D-17): months in [firstMonth .. current] with no
+    // subscription payment, each priced from the plan price in effect
+    // DURING that month — a later plan-price edit can never reprice
+    // an already-accrued unpaid month.
+    const unpaid = unpaidMonths(firstMonth, paidMonths, curMonth);
+    const owedMonths = unpaid.length;
+    const owedAmount = sub && latestPlan
+      ? unpaid.reduce((sum, mm) => sum + this.priceAtMonthFor(latestPlan.id, mm, Number(latestPlan.priceMonthly), ctx.priceHistoryByPlan), 0)
+      : 0;
     let pattern: 'continuous' | 'stopped' | 'intermittent' | 'none';
     let patternLabel: string;
     if (!paidMonths.length) { pattern = 'none'; patternLabel = 'لم يدفع أي اشتراك بعد'; }
@@ -1311,9 +1673,14 @@ export class PeopleService {
     // the old 'paid' here is what made one card say «الحالة: مدفوع»
     // while its pattern badge said «لم يدفع بعد».
     let status: 'paid' | 'owed' | 'grace' | 'suspended' | 'none';
+    // R35 (S-D7): grace is only live while graceUntil is today or
+    // later — an expired grace is 'owed', never 'grace' (the daily
+    // job also flips the stored row; this read-side rule is the
+    // backstop so a missed job run can never hide arrears).
+    const graceActive = sub?.status === 'grace' && !!sub?.graceUntil && String(sub.graceUntil) >= dayStr(now)!;
     if (v.status === 'suspended' || sub?.status === 'suspended') status = 'suspended';
     else if (!sub) status = 'none';
-    else if (sub?.status === 'grace') status = 'grace';
+    else if (graceActive) status = 'grace';
     else if (owedMonths > 0) status = 'owed';
     else if (amountMonthly != null && !paidMonths.includes(curMonth)) status = 'owed';
     else status = 'paid';
@@ -1324,7 +1691,7 @@ export class PeopleService {
       // subscribers tab reads; amountMonthly/categoryName stay for
       // backwards compatibility.
       category: catName, amount: amountMonthly,
-      ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
+      ownerId: v.ownerId, ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
       vendorStatus: v.status,
       subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
       amountMonthly, status,
@@ -1343,12 +1710,24 @@ export class PeopleService {
       lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
       pattern, patternLabel, paidMonths,
       totalPaidLifetime, totalCommissionLifetime,
+      // R35 (settings C-D1) — accrued commission owed, on every row so
+      // the subscribers/dues views show it without a second call:
+      // accrued (Σ non-cancelled orders × the vendor's STORED %,
+      // loadSubscriptionContext) minus commission actually paid
+      // (ledger kind='commission' = totalCommissionLifetime above).
+      // Floored at 0 — an overpaid vendor owes nothing; the surplus
+      // is not a credit. The stored % itself rides along so the views
+      // never fall back to a hardcoded 10%.
+      commissionPercent: Number(v.commissionPercent ?? 0),
+      commissionAccrued: ctx.commissionAccruedByVendor.get(v.id) ?? 0,
+      commissionPaid: totalCommissionLifetime,
+      commissionOwed: Math.max(0, Math.round(((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime) * 100) / 100),
       paidThisMonth: subPayments
         .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
         .reduce((a, p) => a + Number(p.amount), 0),
       totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
       totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
-      owedMonths, owedAmount: owedMonths * (amountMonthly ?? 0),
+      owedMonths, owedAmount,
       // Fix round 14 (note 5 — auto-deduct): approved refunds this
       // business still owes its customers (remaining EGP + count).
       // A separate obligation line — owedAmount (subscription to the
@@ -1389,11 +1768,11 @@ export class PeopleService {
    *    status / terms paths already create terms synchronously, and
    *    boot heals the seed — so this is normally false). The probe
    *    returns the DISTINCT category slugs of such vendors and the
-   *    check runs against CATEGORY_TIERS in code: tier-0 categories
+   *    check runs against the DB tier table in code: tier-0 categories
    *    (government, news) NEVER get terms by design, so a bare
    *    "approved vendor without a row" EXISTS would fire on every
-   *    read forever for their seed vendors; and the TS map stays the
-   *    single source of truth for which slugs carry a tier;
+   *    read forever for their seed vendors; and the DB tier table
+   *    stays the single source of truth for which slugs carry a tier;
    *  - backfill: a cash-paid audit line, or a subscription row with
    *    paidAt, that has NO ledger row for the same vendor + kind +
    *    Cairo calendar day (the backfill dedup key — dayStr runs in
@@ -1477,10 +1856,23 @@ export class PeopleService {
     );
     const r = rows?.[0] ?? {};
     const missingTermSlugs = String(r.missingTermSlugs ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    const needTerms = missingTermSlugs.some((s) => (PeopleService.CATEGORY_TIERS[s] ?? 0) > 0);
+    // R35 (P1-6): the tier truth is the DB table, not the old static
+    // map — a tier-0 slug never gets terms by design.
+    const tiers = await this.getCategoryTiers();
+    const tierBySlug = new Map(tiers.filter((t) => t.size === PeopleService.DEFAULT_TIER_SIZE).map((t) => [t.category, t.amount]));
+    const needTerms = missingTermSlugs.some((s) => (tierBySlug.get(s) ?? 0) > 0);
     if (needTerms) await this.ensureSubscriptionTerms();
     if (r.needBackfill) await this.backfillSubscriptionPayments();
     if (r.needCleanup) await this.cleanupOrphanSubscriptions();
+  }
+  /** R35 (B-D6, D-15) — the subscribers list is subscribers ONLY:
+   *  pending / rejected vendors and vendors with no subscription
+   *  terms (tier-0, never get terms) are excluded. Suspended vendors
+   *  ARE subscribers in arrears and stay, with their status shown.
+   *  Shared by listSubscribers and duesSummary so the two surfaces
+   *  can never disagree about who counts. */
+  private subscriberRows(rows: any[]) {
+    return rows.filter((r) => r.subscriptionId && r.status !== 'none' && r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected');
   }
   async listSubscribers(opts: { from?: string; to?: string; q?: string }) {
     // G1 — heal before reading: materialise missing tier terms, then
@@ -1493,6 +1885,11 @@ export class PeopleService {
     // Round 8c — lazy user-names heal (boot runs it too): owner names
     // render in this tab, so no «تجريبي» may survive in a fullName.
     await this.cleanTrialUserNames();
+    // R35 (D-2) — the due-sweep rides the owner-load cycle: reminders
+    // + auto-suspension are evaluated on this read (throttled to one
+    // full sweep per hour per process; best-effort, never blocks the
+    // read itself).
+    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
     const from = opts.from && !isNaN(Date.parse(opts.from)) ? dayStart(opts.from) : null;
     const to = opts.to && !isNaN(Date.parse(opts.to)) ? dayEnd(opts.to) : null;
     const q = (opts.q || '').trim().toLowerCase();
@@ -1500,29 +1897,70 @@ export class PeopleService {
     // Fix round 6, I8 — ONE batched summary load for the whole list
     // (was one subscriptionSummary call = ~5 queries PER vendor).
     const allRows = await this.subscriptionSummariesBatch(vendors, from, to);
-    const rows: any[] = [];
-    for (const row of allRows) {
+    // R35 (B-D6/D-15): non-subscribers are not subscribers.
+    let rows = this.subscriberRows(allRows);
+    // R35 (B-D5, D-08): from/to filter the ROWS by subscription start
+    // (startsAt in [from,to]) — they used to scope only the payment
+    // sums, so the date filter changed nothing in the list itself.
+    const fromDate = opts.from && !isNaN(Date.parse(opts.from)) ? String(opts.from).slice(0, 10) : null;
+    const toDate = opts.to && !isNaN(Date.parse(opts.to)) ? String(opts.to).slice(0, 10) : null;
+    if (fromDate || toDate) {
+      rows = rows.filter((r) => {
+        if (!r.startsAt) return false;
+        const s = String(r.startsAt).slice(0, 10);
+        if (fromDate && s < fromDate) return false;
+        if (toDate && s > toDate) return false;
+        return true;
+      });
+    }
+    const filtered: any[] = [];
+    for (const row of rows) {
       if (q) {
         const hay = [row.businessName, row.ownerName, row.ownerEmail, row.categoryName].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(q)) continue;
       }
-      rows.push(row);
+      filtered.push(row);
     }
+    rows = filtered;
+    // R35 (B-D10, D-08): the list counts DISTINCT owners; the
+    // activity (vendor-row) count rides alongside, and each owner
+    // gets a combined dues subtotal (owners[]).
+    const ownerIds = [...new Set(rows.map((r) => r.ownerId).filter(Boolean))];
+    const activitiesByOwner = new Map<string, number>();
+    for (const r of rows) activitiesByOwner.set(r.ownerId, (activitiesByOwner.get(r.ownerId) ?? 0) + 1);
+    for (const r of rows) r.ownerActivityCount = activitiesByOwner.get(r.ownerId) ?? 1;
+    const owners = ownerIds.map((ownerId) => {
+      const mine = rows.filter((r) => r.ownerId === ownerId);
+      return {
+        ownerId,
+        ownerName: mine[0]?.ownerName ?? null,
+        ownerEmail: mine[0]?.ownerEmail ?? null,
+        activities: mine.length,
+        totalMonthly: mine.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
+        totalPaidLifetime: mine.reduce((a, r) => a + Number(r.totalPaidLifetime ?? 0), 0),
+        owedAmount: mine.reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      };
+    });
     const totals = {
-      count: rows.length,
-      // Fix round 5, H1 — totalMonthly counts vendors whose TERMS are
-      // live (raw row status active/grace), not vendors in 'paid'
-      // standing: `subscriptionStatus` is now the ledger standing, so
-      // the terms filter must read `subscriptionRowStatus`.
-      totalMonthly: rows.filter((r) => r.amountMonthly && (r.subscriptionRowStatus === 'active' || r.subscriptionRowStatus === 'grace'))
-        .reduce((a, r) => a + Number(r.amountMonthly), 0),
+      // R35 (B-D10): `count` is DISTINCT owners now (was vendor rows).
+      count: ownerIds.length,
+      activityCount: rows.length,
+      ownerCount: ownerIds.length,
+      // R35 (B-D8): totalMonthly sums the DISPLAYED rows — the old
+      // active/grace-only filter made the footer disagree with the
+      // sum of the rows shown above it.
+      totalMonthly: rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
       totalPaidInRange: rows.reduce((a, r) => a + r.totalPaidInRange, 0),
       totalCommissionInRange: rows.reduce((a, r) => a + r.totalCommissionInRange, 0),
       totalPaidLifetime: rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
       totalPaidThisMonth: rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
       totalOwed: rows.reduce((a, r) => a + r.owedAmount, 0),
+      // R35 (settings C-D1) — accrued commission still owed, summed
+      // over the same rows (subscription owed is totalOwed above;
+      // this is the separate commission line).
+      totalCommissionOwed: rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
     };
-    return { subscribers: rows, totals, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
+    return { subscribers: rows, totals, owners, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
   }
   /** Dashboard dues alert (fix round 4, G1/F10): the SAME summary
    *  rows as listSubscribers, aggregated. totalOwed is the sum of
@@ -1538,9 +1976,19 @@ export class PeopleService {
     // on EVERY dues read, which cost ~15 s live per read and ~15-30 s
     // under the post-mutation burst.
     await this.runSubscriptionHealsIfNeeded();
+    // R35 (D-2) — the due-sweep rides the owner-load cycle (see
+    // runDueSubscriptionSweep): reminders + auto-suspension, throttled
+    // to one full sweep per hour per process, best-effort.
+    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     // Fix round 6, I8 — batched (was ~5 queries per vendor).
-    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
+    const allRows = await this.subscriptionSummariesBatch(vendors, null, null);
+    // R35 (B-D6/D-15): the dues money math covers subscribers only —
+    // the same set the subscribers tab lists — so the two surfaces
+    // can never disagree. The no-subscription count is still read
+    // from the unfiltered set (it is a coverage signal, not money).
+    const noSubscriptionCount = allRows.filter((r) => r.status === 'none').length;
+    const rows = this.subscriberRows(allRows);
     // Fix round 5, H1 — totalPaidThisMonth is the LEDGER sum of
     // subscription payments actually received this month (per-row
     // paidThisMonth), NOT the old estimate (amountMonthly for every
@@ -1557,15 +2005,22 @@ export class PeopleService {
         amount: r.amountMonthly, status: r.status, pattern: r.pattern,
         owedMonths: r.owedMonths, owedAmount: r.owedAmount,
         totalPaidLifetime: r.totalPaidLifetime, startsAt: r.startsAt,
+        // R35 (settings C-D1) — commission still owed, beside the
+        // subscription debt (a separate line, never mixed into it).
+        commissionOwed: r.commissionOwed ?? 0,
       }));
     return {
       totalOwed: rows.reduce((a, r) => a + Number(r.owedAmount), 0),
+      // R35 (settings C-D1) — platform-wide accrued commission still
+      // owed (Σ per-vendor commissionOwed).
+      totalCommissionOwed: rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
       overdueCount: overdue.length,
       overdue,
-      noSubscriptionCount: rows.filter((r) => r.status === 'none').length,
-      totalMonthly: rows.filter((r) => r.amountMonthly && (r.subscriptionRowStatus === 'active' || r.subscriptionRowStatus === 'grace'))
-        .reduce((a, r) => a + Number(r.amountMonthly), 0),
-      totalPaidLifetime: rows.reduce((a, r) => a + Number(r.totalPaidLifetime), 0),
+      noSubscriptionCount,
+      // R35 (B-D8): totalMonthly sums the included rows — the same
+      // rows the subscribers footer sums — not an active/grace subset.
+      totalMonthly: rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
+      totalPaidLifetime: rows.reduce((a, r) => a + Number(r.totalPaidLifetime ?? 0), 0),
       totalPaidThisMonth,
       subscriptionRevenueThisMonth: totalPaidThisMonth,
       // Fix round 5 — `totalPaidInPeriod`: the dashboard revenue card's
@@ -1576,6 +2031,7 @@ export class PeopleService {
       // so the card never has to fall back to subscribers totals.
       totalPaidInPeriod: totalPaidThisMonth,
       count: rows.length,
+      ownerCount: new Set(rows.map((r) => r.ownerId).filter(Boolean)).size,
       allSettled: overdue.length === 0,
     };
   }
@@ -1592,6 +2048,40 @@ export class PeopleService {
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
     vendors.forEach((v, i) => { out[v.id] = rows[i]; });
     return out;
+  }
+  /** R35 (Ordering D5 / settings C-D2 / sections 21) — the persisted
+   *  global commission rate: AppConfig key `global_commission_rate`
+   *  ({ percent }), seeded at 10, editable by the owner via
+   *  POST /admin/config. This is the server-side DEFAULT applied to a
+   *  buy-online vendor when the owner approves him without typing a
+   *  % (CatalogService.applyCommissionDefault) — it is NOT resolved at
+   *  accrual time: the vendor's STORED commissionPercent is the truth
+   *  everywhere (reports, owed, frontend), so changing the global
+   *  rate affects future approvals only, never a vendor whose % the
+   *  owner already set (including an explicit 0). */
+  async globalCommissionRate(): Promise<number> {
+    const row = await this.appConfig.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } });
+    return parseGlobalCommissionRate(row?.value);
+  }
+  /** R35 (settings C-D1) — the accrued-commission-owed figure for ONE
+   *  vendor, in the ONE place F-Subs' subscribers/dues views call:
+   *  accrued (Σ non-cancelled orders × the vendor's stored %) minus
+   *  commission actually paid (ledger kind='commission'). Computed
+   *  from the SAME buildSubscriptionSummary row the list endpoints
+   *  return, so the single-vendor figure and the lists can never
+   *  disagree. */
+  async commissionOwedFor(vendorId: string) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const ctx = await this.loadSubscriptionContext([v]);
+    const row = this.buildSubscriptionSummary(v, ctx, null, null);
+    return {
+      vendorId: v.id, businessName: v.nameAr,
+      commissionPercent: Number(v.commissionPercent ?? 0),
+      commissionAccrued: row.commissionAccrued,
+      commissionPaid: row.commissionPaid,
+      commissionOwed: row.commissionOwed,
+    };
   }
   /** Unified join requests (fix round 4, G7): vendor requests AND
    *  courier requests in ONE owner list. The old owner join-requests
@@ -1678,12 +2168,46 @@ export class PeopleService {
     return false;
   }
 
+  /** R35 (S-D10) — the due list returns enriched rows, not raw
+   *  Subscription rows: vendor/business + owner names, plan name and
+   *  monthly amount, so the panel never has to resolve them (and
+   *  never shows a bare id). Raw fields are kept (spread) for
+   *  back-compat with the existing due-list render. */
   async listDue(days = 7) {
+    // R35 (D-2) — the due list is one of the owner-load reads the
+    // sweep rides on (throttled; best-effort, never blocks the read).
+    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
     const until = dayStr(new Date(Date.now() + days * 86400000));
-    return this.subs.createQueryBuilder('s')
+    const rows = await this.subs.createQueryBuilder('s')
       .where('s.endsAt <= :until', { until })
       .andWhere('s.status IN (:...st)', { st: ['active', 'grace'] })
       .orderBy('s.endsAt', 'ASC').getMany();
+    if (!rows.length) return rows;
+    const vendorIds = [...new Set(rows.map((s) => s.vendorId))];
+    const planIds = [...new Set(rows.map((s) => s.planId))];
+    const [vendors, plans] = await Promise.all([
+      this.vendors.find({ where: vendorIds.map((id) => ({ id })) }),
+      this.plans.find({ where: planIds.map((id) => ({ id })) }),
+    ]);
+    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    const planById = new Map(plans.map((p) => [p.id, p]));
+    const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
+    const owners = ownerIds.length ? await this.users.find({ where: ownerIds.map((id) => ({ id })) }) : [];
+    const ownerById = new Map(owners.map((u) => [u.id, u]));
+    return rows.map((s) => {
+      const v = vendorById.get(s.vendorId);
+      const plan = planById.get(s.planId);
+      const owner = v ? ownerById.get(v.ownerId) : null;
+      return {
+        ...s,
+        businessName: v?.nameAr ?? null,
+        vendorName: v?.nameAr ?? null,
+        ownerName: owner?.fullName ?? null,
+        ownerEmail: owner?.email ?? null,
+        planName: plan?.nameAr ?? null,
+        amountMonthly: plan ? Number(plan.priceMonthly) : null,
+      };
+    });
   }
   /** Create (or re-point) a vendor's subscription. F2 — ONE current
    *  subscription row per vendor: if the vendor already has one, its
@@ -1693,27 +2217,40 @@ export class PeopleService {
    *  with two plan prices, and every view picked "latest by createdAt"
    *  — a tie away from picking a different row. startsAt (the FIRST
    *  subscription date) is preserved on the existing row. */
-  async createSubscription(vendorId: string, planId: string) {
+  async createSubscription(vendorId: string, planId: string, admin: AuthedUser) {
+    // R35 (D-65) — creating a subscription row is a money setter:
+    // Ahmed-alone (route guard alone is not the check).
+    await this.assertOwner(admin);
     const plan = await this.plans.findOne({ where: { id: planId } });
     if (!plan) throw new NotFoundException('Plan not found');
     const existing = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
     const now = new Date();
-    const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
+    // R35 (D-06/D-16): endsAt is the last day of the CURRENT calendar
+    // month — never an anniversary date.
+    const endsAt = endOfCalendarMonth(now);
     if (existing) {
       existing.planId = planId;
       existing.status = 'active';
       existing.graceUntil = null;
       if (existing.endsAt < dayStr(now)!) {
-        existing.endsAt = dayStr(ends)!;
+        existing.endsAt = endsAt;
       }
       return this.subs.save(existing);
     }
-    return this.subs.save(this.subs.create({
+    const saved = await this.subs.save(this.subs.create({
       vendorId, planId,
       startsAt: dayStr(now)!,
-      endsAt: dayStr(ends)!,
+      endsAt,
       status: 'active',
     }));
+    // R35 (S11-D-06) — a brand-new subscription is owner-notified (the
+    // update-in-place path above is a terms change on an existing row,
+    // already visible to the owner who made it).
+    const v0 = await this.vendors.findOne({ where: { id: vendorId } });
+    await this.notifyAdmins('subscription', 'اشتراك جديد',
+      `اشتراك جديد لنشاط «${v0?.nameAr ?? vendorId}» — خطة ${plan.nameAr ?? planId}`,
+      { subscriptionId: saved.id, vendorId, merchantName: v0?.nameAr ?? null });
+    return saved;
   }
   /** Admin marks a subscription paid in CASH — one of the four real
    *  payment methods (cash, wallet, InstaPay, bank account). Cash is a
@@ -1721,18 +2258,158 @@ export class PeopleService {
    *  re-activates the vendor (D3 fix, 2026-11-28) — a suspended vendor
    *  used to stay suspended here because only the subscription row was
    *  cleared while vendors.status stayed 'suspended', so ordering stayed
-   *  blocked with no way to clear it. */
-  async markCashPaid(id: string, admin: AuthedUser) {
+   *  blocked with no way to clear it.
+   *  R35 (S-D6) — the old version paid exactly ONE month (the current
+   *  one, at the current price), was repeatable with no guard (a
+   *  double-tap recorded the same month twice), and never advanced
+   *  endsAt. Now: `months` (default 1, max 24) settles the EARLIEST
+   *  unpaid months first (oldest arrears first, then prepay into
+   *  future months); `periods` (explicit ['YYYY-MM', ...]) settles
+   *  exactly those months and 409s when one is already paid; each
+   *  settled month is priced from the plan price in effect DURING
+   *  that month (D-17); `amount`, when given, must equal the settled
+   *  months' total exactly (a partial month is not a thing — the
+   *  caller passes `months` instead); endsAt advances to the end of
+   *  the last settled month (never earlier than the end of the
+   *  current calendar month, D-06/D-16). */
+  async markCashPaid(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string } = {}) {
+    // R35 (D-65) — marking a subscription paid is a money setter:
+    // only the DB-role owner (Ahmed-alone; route guard alone is not
+    // the check).
+    await this.assertOwner(admin);
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
-    s.status = 'active'; s.paymentMethod = 'cash'; s.paidAt = new Date();
+    const method = opts.method ?? 'cash';
+    if (!['cash', 'wallet', 'instapay', 'bank_transfer'].includes(method)) {
+      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+    }
+    const v = await this.vendors.findOne({ where: { id: s.vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const plan = await this.plans.findOne({ where: { id: s.planId } });
+    const planPrice = Number(plan?.priceMonthly ?? 0);
+    const now = new Date();
+    const curMonth = monthKey(now);
+    // Ledger truth for this vendor: which months are already paid
+    // (periodStart month first — a payment settling an old month
+    // credits THAT month — paidAt only as a legacy fallback).
+    const summary = await this.subscriptionSummary(v, null, null);
+    const paidMonths: string[] = (summary as any).paidMonths ?? [];
+    const paidSet = new Set(paidMonths);
+    const firstMonth: string | null = summary.startsAt ? String(summary.startsAt).slice(0, 7) : (paidMonths[0] ?? null);
+    const history = plan ? await this.priceHistory.find({ where: { planId: plan.id } }) : [];
+    const historyByPlan = new Map<string, PlanPriceHistory[]>(plan ? [[plan.id, history]] : []);
+    const priceFor = (mm: string) => plan
+      ? this.priceAtMonthFor(plan.id, mm, planPrice, historyByPlan)
+      : 0;
+    let toSettle: string[];
+    if (opts.periods && opts.periods.length) {
+      toSettle = [...new Set(opts.periods.map((p) => String(p).trim()))];
+      for (const mm of toSettle) {
+        if (!/^\d{4}-\d{2}$/.test(mm)) throw new BadRequestException(`Bad period: ${mm} (expected YYYY-MM)`);
+        if (firstMonth && mm < firstMonth) throw new BadRequestException(`Period ${mm} predates the subscription (starts ${firstMonth})`);
+        if (mm > shiftMonthKey(curMonth, 11)) throw new BadRequestException(`Period ${mm} is too far in the future`);
+      }
+      const alreadyPaid = toSettle.filter((mm) => paidSet.has(mm));
+      if (alreadyPaid.length) {
+        throw new ConflictException(`Month(s) already paid: ${alreadyPaid.join(', ')} — nothing was recorded`);
+      }
+      toSettle.sort();
+    } else {
+      const count = opts.months ?? 1;
+      if (!Number.isInteger(count) || count < 1 || count > 24) {
+        throw new BadRequestException('months must be an integer between 1 and 24');
+      }
+      toSettle = pickSettlementMonths({ firstMonth, paidMonths, count, currentMonth: curMonth });
+    }
+    const settled = toSettle.map((mm) => ({ month: mm, amount: priceFor(mm) }));
+    const totalAmount = settled.reduce((a, r) => a + r.amount, 0);
+    if (opts.amount !== undefined && Math.abs(Number(opts.amount) - totalAmount) > 0.009) {
+      throw new BadRequestException(
+        `amount ${opts.amount} does not match the settled months' total ${totalAmount} ` +
+        `(${settled.map((r) => `${r.month}: ${r.amount}`).join(', ')}). Pass months instead of a custom amount, or the exact total.`,
+      );
+    }
+    // Race guard: a ledger row for the month may have landed after the
+    // summary was read — never record the same vendor+month twice.
+    const existingRows = await this.payments.find({ where: { vendorId: s.vendorId, kind: 'subscription' } });
+    const paidPeriods = new Set(existingRows.map((p) => (p.periodStart ? dayStr(p.periodStart)?.slice(0, 7) : null)).filter(Boolean));
+    const fresh: { month: string; amount: number }[] = [];
+    for (const r of settled) {
+      if (paidPeriods.has(r.month)) continue;
+      fresh.push(r);
+    }
+    const paidAt = new Date();
+    for (const r of fresh) {
+      const b = monthBoundsOf(r.month);
+      await this.recordPayment({
+        vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
+        amount: r.amount, method, paidAt, period: b,
+      });
+    }
+    const freshTotal = fresh.reduce((a, r) => a + r.amount, 0);
+    s.status = 'active'; s.paymentMethod = method; s.paidAt = paidAt;
+    s.graceUntil = null;
+    // R35 (D-06/D-16): endsAt advances to the end of the last settled
+    // month, never earlier than the end of the current calendar month.
+    const lastSettled = fresh.length ? fresh[fresh.length - 1].month : null;
+    const endsCandidates = [s.endsAt, endOfCalendarMonth(now)];
+    if (lastSettled) endsCandidates.push(monthBoundsOf(lastSettled).last);
+    s.endsAt = endsCandidates.sort().reverse()[0];
+    await this.subs.save(s);    // Clear the vendor-side suspension too — ordering is gated on
+    // vendors.status, so leaving it 'suspended' kept the store blocked.
+    // Fix round 6, I2 — EXCEPT when the owner switched the business off
+    // himself (manuallySuspended): a payment records the money, but it
+    // must NOT flip the activation toggle back on. The owner turns it
+    // back on with PATCH /vendors/:id/active {active:true}.
+    if (v.status === 'suspended' && !v.manuallySuspended) {
+      v.status = 'approved';
+      await this.vendors.save(v);
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'subscription.cash_paid', resourceType: 'subscription',
+      resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), totalAmount: freshTotal, method },
+    }));
+    // R35 (S11-D-06) — subscription payments were audit-only; the owner
+    // is now notified too (standing order: owner notified of everything).
+    await this.notifyAdmins('subscription', 'تم دفع اشتراك نقدًا',
+      `تم دفع اشتراك نشاط «${v?.nameAr ?? s.vendorId}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
+      { subscriptionId: s.id, vendorId: s.vendorId, merchantName: v?.nameAr ?? null, amount: Number(plan?.priceMonthly ?? 0) });
+    // R35 (N-D3): the VENDOR OWNER is told his cash payment was
+    // recorded — mirroring the commission notice in
+    // markCommissionCashPaid below.
+    if (v) {
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفع الاشتراك نقدًا',
+        bodyAr: `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
+        data: { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0) },
+      }));
+    }
+    return { ...s, settled: fresh, totalAmount: freshTotal };
+  }
+
+  /** R35 (D-1) — ONE place that turns a subscription payment into
+   *  money on the books: marks the subscription row paid, writes the
+   *  ledger row (amount = the plan price), clears a payment suspension
+   *  (unless the owner toggled the business off himself), writes the
+   *  audit line and notifies the vendor. Used by
+   *  recordSubscriptionPayment (owner records any of the four methods)
+   *  and confirmSubscriptionReceipt (owner confirms a merchant's
+   *  submitted receipt). The caller passes the audit action so the
+   *  R18 backfill keeps reading 'subscription.cash_paid' for cash.
+   *  NOTE (merge): markCashPaid does NOT delegate here — it keeps the
+   *  multi-month settlement (explicit periods/months, price-history
+   *  pricing, race guard) that this single-month helper cannot do. */
+  private async finalizeSubscriptionPayment(s: Subscription, opts: {
+    method: string; admin: AuthedUser; auditAction: string; auditDetails?: Record<string, unknown>;
+  }) {
+    s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = new Date();
     s.graceUntil = null;
     await this.subs.save(s);
     // R18: write the payment to the ledger (amount = the plan price).
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     await this.recordPayment({
       vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
-      amount: Number(plan?.priceMonthly ?? 0), method: 'cash', paidAt: new Date(s.paidAt),
+      amount: Number(plan?.priceMonthly ?? 0), method: opts.method, paidAt: new Date(s.paidAt),
     });
     // Clear the vendor-side suspension too — ordering is gated on
     // vendors.status, so leaving it 'suspended' kept the store blocked.
@@ -1746,18 +2423,58 @@ export class PeopleService {
       await this.vendors.save(v);
     }
     await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'subscription.cash_paid', resourceType: 'subscription',
-      resourceId: id, details: { vendorId: s.vendorId },
+      actorId: opts.admin.id, action: opts.auditAction, resourceType: 'subscription',
+      resourceId: s.id, details: { vendorId: s.vendorId, method: opts.method, ...(opts.auditDetails ?? {}) },
     }));
+    if (v) {
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفعة اشتراكك',
+        bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك مفعّل.`,
+        data: { vendorId: v.id, subscriptionId: s.id, method: opts.method },
+      }));
+    }
     return s;
   }
-  /** Merchant -> Ahmed COMMISSION paid in CASH (D8c). There is no
+
+  /** R35 (D-1) — the owner records a subscription payment himself in
+   *  ANY of the four methods (he received it: cash in hand, or a wallet
+   *  / InstaPay / bank transfer he verified). Mirrors
+   *  markCommissionCashPaid: same allow-list, same ledger + audit +
+   *  vendor notification. Amount is always the plan price — never a
+   *  typed amount — so the ledger can never disagree with the plan. */
+  async recordSubscriptionPayment(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
+    const method = dto?.method ?? 'cash';
+    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
+      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+    }
+    const s = await this.subs.findOne({ where: { id } });
+    if (!s) throw new NotFoundException('Subscription not found');
+    const plan = await this.plans.findOne({ where: { id: s.planId } });
+    const amountMonthly = Number(plan?.priceMonthly ?? 0);
+    if (!amountMonthly || amountMonthly <= 0) {
+      throw new BadRequestException('This subscription has no monthly amount to record a payment for');
+    }
+    // A month already paid in the ledger cannot be paid twice — the
+    // confirm path checks the same condition (see below).
+    const paidMonths = new Set((await this.payments.find({
+      where: { vendorId: s.vendorId },
+    })).filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
+    if (paidMonths.has(this.monthOf(new Date()))) {
+      throw new ConflictException('This month is already paid for this vendor');
+    }
+    return this.finalizeSubscriptionPayment(s, {
+      method, admin, auditAction: 'subscription.paid',
+      auditDetails: { receiptNumber: dto?.receiptNumber ?? null },
+    });
+  }  /** Merchant -> Ahmed COMMISSION paid in CASH (D8c). There is no
    *  gateway and no separate commission ledger table — the payment is
    *  recorded as an audit entry (the owner's record of receipt) plus a
    *  notification to the vendor. Method is always cash; wallet/InstaPay/
    *  bank transfers are recorded the same way by the owner with the
    *  matching method name. */
   async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
+    // R35 (D-65) — see markCashPaid.
+    await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (!amount || amount <= 0) throw new BadRequestException('Amount must be > 0');
@@ -1781,7 +2498,179 @@ export class PeopleService {
       bodyAr: `سجّل المالك استلام عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
       data: { vendorId, amount, method },
     }));
+    // R35 (S11-D-06) — commission payments were audit + vendor-notice
+    // only; the owner (who records the receipt) gets the bell record too.
+    await this.notifyAdmins('subscription', 'تم دفع عمولة نقدًا',
+      `تم دفع عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
+      { vendorId, merchantName: v.nameAr, amount, method });
     return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent) };
+  }
+  // ---- R35 (D-1) — subscription payment: merchant -> Ahmed, real path ----
+  /** Ahmed's registered payment details (AppConfig key
+   *  `owner_payment_details`): the bank account / wallets / InstaPay a
+   *  merchant pays his subscription TO. Only filled fields are
+   *  returned; an empty object means Ahmed has not registered his
+   *  details yet and the merchant must coordinate with him. */
+  async getOwnerPaymentDetails() {
+    const row = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
+    const v = (row?.value ?? {}) as Record<string, any>;
+    const wallets: Record<string, string> = {};
+    for (const k of ['vodafone', 'etisalat', 'orange']) {
+      const n = String(v?.wallets?.[k] ?? '').trim();
+      if (n) wallets[k] = n;
+    }
+    return {
+      bankAccount: String(v?.bankAccount ?? '').trim() || null,
+      bankName: String(v?.bankName ?? '').trim() || null,
+      instapay: String(v?.instapay ?? '').trim() || null,
+      wallets,
+      configured: !!(String(v?.bankAccount ?? '').trim() || String(v?.instapay ?? '').trim() || Object.keys(wallets).length),
+    };
+  }
+  /** Owner-only: register / replace Ahmed's payment details. Blanks
+   *  are dropped (never stored); unknown keys are ignored. */
+  async setOwnerPaymentDetails(admin: AuthedUser, dto: OwnerPaymentDetailsDto) {
+    await this.assertOwner(admin);
+    const clean = (x: unknown) => { const s = String(x ?? '').trim(); return s || undefined; };
+    const wallets: Record<string, string> = {};
+    for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
+      const n = clean((dto?.wallets as any)?.[k]);
+      if (n) wallets[k] = n;
+    }
+    const value: Record<string, unknown> = {};
+    const bankAccount = clean(dto?.bankAccount);
+    const bankName = clean(dto?.bankName);
+    const instapay = clean(dto?.instapay);
+    if (bankAccount) value.bankAccount = bankAccount;
+    if (bankName) value.bankName = bankName;
+    if (instapay) value.instapay = instapay;
+    if (Object.keys(wallets).length) value.wallets = wallets;
+    const existing = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
+    if (existing) { existing.value = value; await this.appConfig.save(existing); }
+    else await this.appConfig.save(this.appConfig.create({
+      key: 'owner_payment_details', value,
+      description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay)',
+    }));
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'owner_payment_details.updated', resourceType: 'app_config',
+      resourceId: 'owner_payment_details', details: { configured: Object.keys(value).length > 0 },
+    }));
+    return this.getOwnerPaymentDetails();
+  }
+  /** R35 (D-1) — the merchant submits the evidence of a subscription
+   *  payment he made outside the app. NOTHING is written to the money
+   *  ledger here: the row stays 'pending' until the owner confirms it
+   *  (confirmSubscriptionReceipt is the only writer). Amount must equal
+   *  the plan price exactly (±0.005); a non-cash method needs a receipt
+   *  number; one pending receipt per vendor at a time. */
+  async submitSubscriptionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (user.role !== 'admin' && v.ownerId !== user.id) {
+      throw new ForbiddenException('Not your vendor');
+    }
+    const method = String(dto?.method ?? '');
+    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
+      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+    }
+    const s = await this.vendorSubscription(vendorId);
+    if (!s) throw new BadRequestException('This vendor has no subscription to pay for');
+    const amountMonthly = Number((s as any).amountMonthly ?? 0);
+    if (!amountMonthly || amountMonthly <= 0) {
+      throw new BadRequestException('This subscription has no monthly amount to pay');
+    }
+    const amount = Number(dto?.amount);
+    if (!Number.isFinite(amount) || Math.abs(amount - amountMonthly) > 0.005) {
+      throw new BadRequestException(`Amount must equal the monthly subscription (${amountMonthly})`);
+    }
+    const receiptNumber = String(dto?.receiptNumber ?? '').trim();
+    if (method !== 'cash' && !receiptNumber) {
+      throw new BadRequestException('A receipt number is required for wallet / InstaPay / bank transfer');
+    }
+    const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending' } });
+    if (pending) throw new ConflictException('A subscription payment receipt is already pending confirmation for this vendor');
+    const paidMonths = new Set((await this.payments.find({ where: { vendorId } }))
+      .filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
+    if (paidMonths.has(this.monthOf(new Date()))) {
+      throw new ConflictException('This month is already paid for this vendor');
+    }
+    const saved = await this.subReceipts.save(this.subReceipts.create({
+      vendorId, subscriptionId: (s as any).id ?? null, amount: amountMonthly, method,
+      receiptNumber: receiptNumber || null, status: 'pending', submittedBy: user.id,
+    }));
+    // Notify the owner (every active admin) — he must confirm it.
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      await this.notifications.save(this.notifications.create({
+        userId: a.id, type: 'subscription', titleAr: 'إيصال اشتراك جديد بانتظار تأكيدك',
+        bodyAr: `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+        data: { vendorId, subscriptionReceiptId: saved.id, amount: amountMonthly, method, receiptNumber: receiptNumber || null },
+      }));
+    }
+    return { ...saved, vendorName: v.nameAr };
+  }
+  /** Owner-only: pending subscription receipts, newest first, with the
+   *  vendor + owner names the owner needs to act. */
+  async listPendingSubscriptionReceipts() {
+    const rows = await this.subReceipts.find({ where: { status: 'pending' }, order: { createdAt: 'DESC' } });
+    if (!rows.length) return [];
+    const vendors = await this.vendors.find({ where: rows.map((r) => ({ id: r.vendorId })) });
+    const venById = new Map(vendors.map((x) => [x.id, x]));
+    const users = await this.users.find();
+    const userById = new Map(users.map((u) => [u.id, u]));
+    return rows.map((r) => ({
+      ...r,
+      vendorName: venById.get(r.vendorId)?.nameAr ?? null,
+      ownerName: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.fullName ?? null,
+      ownerPhone: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.phone ?? null,
+    }));
+  }
+  /** Owner-only: confirm a pending receipt — THIS is the only step
+   *  that writes money: the ledger row + paid subscription + vendor
+   *  reactivation, all via finalizeSubscriptionPayment. Refuses when
+   *  the month is already paid (double-submit / double-confirm). */
+  async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
+    const r = await this.subReceipts.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Subscription receipt not found');
+    if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
+    const paidMonths = new Set((await this.payments.find({ where: { vendorId: r.vendorId } }))
+      .filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
+    if (paidMonths.has(this.monthOf(new Date()))) {
+      throw new ConflictException('This month is already paid for this vendor');
+    }
+    const s = r.subscriptionId
+      ? await this.subs.findOne({ where: { id: r.subscriptionId } })
+      : await this.vendorSubscription(r.vendorId).then((x: any) => (x ? this.subs.findOne({ where: { id: x.id } }) : null));
+    if (!s) throw new NotFoundException('Subscription not found');
+    r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
+    await this.subReceipts.save(r);
+    await this.finalizeSubscriptionPayment(s, {
+      method: r.method, admin, auditAction: 'subscription.receipt_confirmed',
+      auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null },
+    });
+    return { ...r };
+  }
+  /** Owner-only: reject a pending receipt (money never moved — no
+   *  ledger write, no status change). The vendor is told why. */
+  async rejectSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
+    const r = await this.subReceipts.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Subscription receipt not found');
+    if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
+    r.status = 'rejected'; r.rejectReason = String(reason ?? '').trim() || null;
+    await this.subReceipts.save(r);
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (v) {
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'subscription', titleAr: 'إيصال اشتراكك لم يُعتمد',
+        bodyAr: `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
+        data: { vendorId: v.id, subscriptionReceiptId: r.id },
+      }));
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'subscription.receipt_rejected', resourceType: 'subscription_payment_receipt',
+      resourceId: r.id, details: { vendorId: r.vendorId, reason: r.rejectReason },
+    }));
+    return { ...r };
   }
   /** Single owner endpoint that FULLY re-activates a vendor (D3):
    *  clears the vendor suspension AND the subscription suspension AND
@@ -1789,6 +2678,8 @@ export class PeopleService {
    *  subscription period already ended, it restarts from today (+1 month).
    *  Idempotent — calling it on an already-active vendor is a no-op. */
   async reactivateVendor(vendorId: string, admin: AuthedUser) {
+    // R35 (D-65) — see markCashPaid.
+    await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Fix round 6, I2 — a business the owner switched OFF with the
@@ -1807,12 +2698,11 @@ export class PeopleService {
       }
       s.graceUntil = null;
       if (s.endsAt < today) {
-        const now = new Date();
-        const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
-        // F2 — startsAt is the FIRST subscription date and is NEVER
-        // moved by a reactivation (the old code set startsAt = today
-        // here, erasing the vendor's real start date).
-        s.endsAt = dayStr(ends)!;
+        // R35 (D-06/D-16): endsAt is the last day of the CURRENT
+        // calendar month. F2 — startsAt is the FIRST subscription
+        // date and is NEVER moved by a reactivation (the old code set
+        // startsAt = today here, erasing the vendor's real start date).
+        s.endsAt = endOfCalendarMonth(new Date());
       }
       await this.subs.save(s);
     }
@@ -1833,8 +2723,13 @@ export class PeopleService {
    *  was already suspended is re-activated by the extension — grace means
    *  the store keeps operating (D3: ordering must not stay blocked). */
   async extendGrace(id: string, admin: AuthedUser, days: number) {
+    // R35 (D-65) — see markCashPaid.
+    await this.assertOwner(admin);
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
+    if (!Number.isInteger(days) || days < 1 || days > 60) {
+      throw new BadRequestException('days must be an integer between 1 and 60');
+    }
     const base = s.graceUntil ? new Date(s.graceUntil) : new Date(s.endsAt);
     base.setDate(base.getDate() + days);
     s.graceUntil = dayStr(base);
@@ -1852,6 +2747,14 @@ export class PeopleService {
       actorId: admin.id, action: 'subscription.grace_extended', resourceType: 'subscription',
       resourceId: id, details: { days, graceUntil: s.graceUntil },
     }));
+    // R35 (N-D3): the VENDOR OWNER is told his payment deadline moved.
+    if (v) {
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'subscription', titleAr: 'تم تمديد مهلة السداد',
+        bodyAr: `مدّد المالك مهلة سداد اشتراك نشاط «${v.nameAr}» ${days} يوم — حتى ${s.graceUntil}`,
+        data: { subscriptionId: s.id, vendorId: s.vendorId, days, graceUntil: s.graceUntil },
+      }));
+    }
     return s;
   }
   /** Admin suspends a vendor for non-payment (temporary, not delete).
@@ -1859,15 +2762,256 @@ export class PeopleService {
    *  toggle-off: manuallySuspended is cleared so a later payment
    *  (mark-cash-paid / grace / reactivate) can bring the store back. */
   async suspendVendor(vendorId: string, admin: AuthedUser) {
-    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    // R35 (D-65) — manual suspension is a money setter: only the
+    // DB-role owner. (The daily job calls suspendVendorInternal
+    // directly with actorId null and bypasses this check.)
+    await this.assertOwner(admin);
+    return this.suspendVendorInternal(vendorId, 'manual', admin.id);
+  }
+  /** R35 (P1-4) — the shared suspension writer: manual (owner button)
+   *  and automatic (daily job) suspensions go through the same path
+   *  so they can never diverge. `actorId` is null for the system job.
+   *  The vendor AND every active admin are notified. */
+  async suspendVendorInternal(vendorId: string, reason: string, actorId?: string | null) {    const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     v.status = 'suspended'; v.manuallySuspended = false; await this.vendors.save(v);
     const s = await this.vendorSubscription(vendorId);
     if (s) { s.status = 'suspended'; await this.subs.save(s); }
     await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'vendor.suspended', resourceType: 'vendor', resourceId: vendorId,
+      actorId: actorId ?? undefined, action: 'vendor.suspended', resourceType: 'vendor', resourceId: vendorId,
+      details: { reason },
     }));
-    return v;
+    await this.notifications.save(this.notifications.create({
+      userId: v.ownerId, type: 'subscription_suspended', titleAr: 'تم تعليق نشاطك مؤقتًا',
+      bodyAr: `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) ليعود النشاط للعمل فورًا.`,
+      data: { vendorId, reason },
+    }));
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      if (actorId && a.id === actorId) continue;
+      await this.notifications.save(this.notifications.create({
+        userId: a.id, type: 'subscription_suspended', titleAr: 'تم تعليق نشاط بسبب تأخر السداد',
+        bodyAr: `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري (${reason}).`,
+        data: { vendorId, reason },
+      }));
+    }    return v;
+  }
+  /** R35 (P1-5) — ONE real due reminder: a Notification row to the
+   *  vendor's owner (type 'subscription_due_reminder'), deduped to
+   *  one per vendor per Cairo day unless `force` is set. The daily
+   *  job calls this for every vendor due within 7 days (or already
+   *  owed); the owner-load / manual due-sweep calls the same method
+   *  with no force, so the two paths share one dedup (R36 D-2);
+   *  the owner panel's «إرسال تنبيه دفع» button calls the same
+   *  method with force=true. The old frontend sendReminder() only
+   *  bumped a local counter and never reached the vendor. */
+  async sendDueReminder(vendorId: string, opts: { force?: boolean; actorId?: string | null } = {}) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const sub = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    if (!sub) return { sent: false, reason: 'no_subscription', vendorId };
+    const summary = await this.subscriptionSummary(v, null, null);
+    const today = dayStr(new Date())!;
+    const endsAt = (summary as any).endsAt as string | null;
+    const dueWithin7 = !!endsAt && endsAt <= dayStr(new Date(Date.now() + 7 * 86400000))!;
+    const owedMonths = Number((summary as any).owedMonths ?? 0);
+    const owedAmount = Number((summary as any).owedAmount ?? 0);
+    if (!opts.force && owedMonths <= 0 && !dueWithin7) {
+      return { sent: false, reason: 'not_due', vendorId, owedMonths, owedAmount };
+    }
+    if (!opts.force) {
+      const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+      const recent = await this.notifications.createQueryBuilder('n')
+        .where('n."userId" = :userId', { userId: v.ownerId })
+        .andWhere('n.type = :type', { type: 'subscription_due_reminder' })
+        .andWhere('n."createdAt" >= :since', { since: startOfDay })
+        .getMany();
+      if (recent.some((n) => (n.data as any)?.vendorId === vendorId)) {
+        return { sent: false, reason: 'already_sent_today', vendorId, owedMonths, owedAmount };
+      }
+    }
+    const graceUntil = (sub as any).graceUntil as string | null;
+    const body = owedMonths > 0
+      ? `اشتراك نشاط «${v.nameAr}» مستحق: ${owedAmount} جنيه عن ${owedMonths} شهر${graceUntil ? ` — فترة السماح تنتهي ${graceUntil}` : ''} — سدّد (نقدي أو محفظة أو إنستاباي أو حساب بنكي) قبل التعليق المؤقت.`
+      : `اشتراك نشاط «${v.nameAr}» ينتهي ${endsAt} — ${Number((summary as any).amountMonthly ?? 0)} جنيه شهريًا — جدّد قبل انتهاء الفترة.`;
+    await this.notifications.save(this.notifications.create({
+      userId: v.ownerId, type: 'subscription_due_reminder', titleAr: 'تذكير بدفع الاشتراك الشهري',
+      bodyAr: body,
+      data: { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt },
+    }));
+    // R36 (D-2) — keep Subscription.lastReminderAt truthful: it is
+    // the last time ANY due reminder went out for this vendor (daily
+    // job or sweep — both go through here now). It is a record, not
+    // a second dedup marker; the already-sent-today check above is
+    // the only dedup.
+    sub.lastReminderAt = new Date();
+    await this.subs.save(sub);
+    await this.audit.save(this.audit.create({
+      actorId: opts.actorId ?? undefined, action: 'subscription.reminder_sent', resourceType: 'subscription',
+      resourceId: sub.id, details: { vendorId, owedMonths, owedAmount, via: opts.actorId ? 'manual' : 'daily_job' },
+    }));
+    return { sent: true, vendorId, owedMonths, owedAmount, endsAt };
+  }
+  /** R35 (S-D7) — expire one grace row whose graceUntil has passed:
+   *  back to 'active' with no grace date, audit-logged. Returns true
+   *  only when it actually expired (idempotent). The summary's
+   *  standing already treats expired grace as 'owed' — this is the
+   *  write side the daily job runs. */
+  async expireGrace(subscriptionId: string, today: string): Promise<boolean> {
+    const s = await this.subs.findOne({ where: { id: subscriptionId } });
+    if (!s || s.status !== 'grace' || !s.graceUntil || String(s.graceUntil) >= today) return false;
+    s.status = 'active';
+    s.graceUntil = null;
+    await this.subs.save(s);
+    await this.audit.save(this.audit.create({
+      action: 'subscription.grace_expired', resourceType: 'subscription',
+      resourceId: subscriptionId, details: { vendorId: s.vendorId },
+    }));
+    return true;
+  }
+  /** R35 (P1-4/P1-5/S-D7) — one snapshot for the daily job: every
+   *  vendor with his ledger summary + latest raw subscription row
+   *  (the summary alone carries no graceUntil). */
+  async schedulerSnapshot() {
+    const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
+    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
+    const subs = await this.subs.find({ order: { createdAt: 'ASC' } });
+    const latestSub = new Map<string, Subscription>();
+    for (const s of subs) latestSub.set(s.vendorId, s);
+    return vendors.map((v, i) => ({
+      vendor: v, summary: rows[i] as any, subscription: latestSub.get(v.id) ?? null,
+    }));
+  }
+
+  // ---- R35 (D-2) — subscription reminders + auto-suspension ----
+  /** In-process throttle for the owner-load sweep: at most one
+   *  full sweep per hour per process (manual / single-vendor calls
+   *  bypass it). The per-vendor once-a-day reminder dedupe below is
+   *  the real guard; the throttle only keeps the owner poll cycle
+   *  from re-running the sweep queries on every dues read. */
+  private lastDueSweepAt = 0;
+  /** R35 (D-2) — the «week of reminders, then temporary suspension»
+   *  rule, run on the existing owner-load cycle (duesSummary /
+   *  listSubscribers / listDue — the reads the owner panel already
+   *  polls) plus a manual POST /subscriptions/admin/due-sweep.
+   *  There is NO cron/scheduler in this backend (@nestjs/schedule is
+   *  not installed and no setInterval exists anywhere in src/) — the
+   *  sweep-on-owner-load is the smallest safe mechanism, and it is
+   *  what the task asked for when a real cron cannot be done safely
+   *  in this round; a true time-based job remains open (see report).
+   *  Rules, from the ONE subscription truth (buildSubscriptionSummary):
+   *  - REMIND: a vendor who owes subscription money (owedAmount > 0)
+   *    gets a notification to his owner, at most once per day per
+   *    vendor — via sendDueReminder (type 'subscription_due_reminder'
+   *    + its already-sent-today check), the SAME mechanism the daily
+   *    job uses (R36 D-2 / Decision 5: one mechanism, one dedup —
+   *    the sweep must never write its own reminder type/marker).
+   *  - SUSPEND (temporary, never delete): the OLDEST unpaid month
+   *    ended more than 7 days ago, the owner has not extended grace
+   *    past today, the vendor has NOT paid in the last 7 days, and
+   *    the vendor is not already suspended and was not toggled off by
+   *    the owner himself. The suspension is the same payment
+   *    suspension as suspendVendor (manuallySuspended stays false, so
+   *    a later payment re-activates the store).
+   *  A zero-amount subscription (owner approved 0) never reminds
+   *  and never suspends. A vendor with no subscription row is
+   *  untouched. `vendorId` limits the sweep to one vendor (the
+   *  vendor panel's manual «أرسل تنبيه» button). */
+  async runDueSubscriptionSweep(opts: { vendorId?: string; force?: boolean } = {}) {
+    const nowMs = Date.now();
+    const single = !!opts.vendorId;
+    if (!opts.force && !single && nowMs - this.lastDueSweepAt < 3600_000) {
+      return { skipped: true, reason: 'throttled (full sweep runs at most once per hour; use force=true or a single vendorId)', reminded: 0, suspended: 0 };
+    }
+    this.lastDueSweepAt = nowMs;
+    const today = dayStr(new Date())!;
+    const vendors = single
+      ? await this.vendors.find({ where: { id: opts.vendorId } })
+      : await this.vendors.find();
+    if (!vendors.length) return { skipped: false, reminded: 0, suspended: 0, remindedVendors: [], suspendedVendors: [] };
+    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
+    const summaryById = new Map(rows.map((r) => [r.vendorId, r]));
+    const subs = await this.subs.find({ where: vendors.map((v) => ({ vendorId: v.id })), order: { createdAt: 'ASC' } });
+    const latestSub = new Map<string, Subscription>();
+    for (const s of subs) latestSub.set(s.vendorId, s);
+    const ownerAdmin = await this.users.findOne({ where: { role: 'admin' } });
+    let reminded = 0; let suspended = 0;
+    const remindedVendors: string[] = []; const suspendedVendors: string[] = [];
+    const lastDayOfMonth = (ym: string) => {
+      const [y, m] = ym.split('-').map(Number);
+      return dayStr(new Date(y, m, 0))!;
+    };
+    const addDays = (day: string, n: number) => {
+      const d = new Date(day + 'T00:00:00');
+      d.setDate(d.getDate() + n);
+      return dayStr(d)!;
+    };
+    for (const v of vendors) {
+      const s = summaryById.get(v.id);
+      const sub = latestSub.get(v.id);
+      if (!s || !sub) continue;
+      const owedAmount = Number(s.owedAmount ?? 0);
+      if (owedAmount <= 0) continue;
+      // Oldest unpaid month in [firstMonth .. current month].
+      const paid = new Set<string>((s.paidMonths ?? []) as string[]);
+      const firstMonth = (s.startsAt ?? '').slice(0, 7) || null;
+      let oldestUnpaid: string | null = null;
+      if (firstMonth) {
+        let [y, m] = firstMonth.split('-').map(Number);
+        const [cy, cm] = today.slice(0, 7).split('-').map(Number);
+        while (y < cy || (y === cy && m <= cm)) {
+          const mm = y + '-' + String(m).padStart(2, '0');
+          if (!paid.has(mm)) { oldestUnpaid = mm; break; }
+          m++; if (m > 12) { m = 1; y++; }
+        }
+      }
+      // --- REMIND (at most once per day) ---
+      // R36 (D-2 / Decision 5) — ONE shared mechanism: the sweep
+      // reminds ONLY through sendDueReminder (type
+      // 'subscription_due_reminder' + its already-sent-today check),
+      // never its own 'subscription'-type write with a separate
+      // lastReminderAt marker. The daily job and this sweep therefore
+      // share one dedup and can never both remind the same vendor on
+      // the same day. `force` on the sweep bypasses ONLY the hourly
+      // throttle above — it is deliberately NOT passed through, so
+      // even a manual force sweep never sends a second reminder for
+      // a vendor the daily job already reminded today (the explicit
+      // per-vendor «إرسال تنبيه» button calls sendDueReminder with
+      // force=true directly instead).
+      const r = await this.sendDueReminder(v.id);
+      if (r.sent) { reminded++; remindedVendors.push(v.id); }
+      // --- SUSPEND (oldest unpaid month ended > 7 days ago) ---
+      const graceRunning = !!(sub.graceUntil && sub.graceUntil >= today);
+      const pastGraceWeek = !!oldestUnpaid && addDays(lastDayOfMonth(oldestUnpaid), 7) < today;
+      // R35 — a payment in the last 7 days buys a fresh week: the
+      // ledger attributes every payment to its CURRENT month (paidAt),
+      // so a vendor behind on OLD months can never clear them by
+      // paying (each payment covers the current month only) — without
+      // this guard the sweep would re-suspend him the hour after he
+      // paid. Paying vendors therefore stay active while they keep
+      // paying; the old months stay visible as owed debt for the owner
+      // (a payment-month-attribution fix — letting a payment cover the
+      // oldest unpaid month — is a separate, larger change).
+      const lastPaidDay = s.lastPaidAt ? dayStr(new Date(s.lastPaidAt)) : null;
+      const paidRecently = !!lastPaidDay && (new Date(today + 'T00:00:00').getTime() - new Date(lastPaidDay + 'T00:00:00').getTime()) <= 7 * 86400000;
+      if (pastGraceWeek && !graceRunning && !paidRecently && v.status !== 'suspended' && sub.status !== 'suspended') {
+        v.status = 'suspended'; v.manuallySuspended = false;
+        await this.vendors.save(v);
+        sub.status = 'suspended';
+        await this.subs.save(sub);
+        await this.audit.save(this.audit.create({
+          actorId: ownerAdmin?.id ?? v.ownerId, action: 'vendor.suspended', resourceType: 'vendor',
+          resourceId: v.id, details: { vendorId: v.id, source: 'due-sweep', oldestUnpaidMonth: oldestUnpaid, owedAmount },
+        }));
+        await this.notifications.save(this.notifications.create({
+          userId: v.ownerId, type: 'subscription', titleAr: 'تم تعطيل نشاطك مؤقتًا لعدم دفع الاشتراك',
+          bodyAr: `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه — ادفع الاشتراك بأي من الطرق الأربع ليُعاد تفعيل حسابك فورًا.`,
+          data: { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid },
+        }));
+        suspended++; suspendedVendors.push(v.id);
+      }
+    }
+    return { skipped: false, reminded, suspended, remindedVendors, suspendedVendors };
   }
 
   // ---- notifications ----
@@ -1881,7 +3025,22 @@ export class PeopleService {
    *  the approve/reject actions) is present ONLY when the effective
    *  identity is the owner: a vendor's own approval notification and
    *  any employee's notifications carry no actions, even if an old
-   *  stored row still has an actionKind in its data. */
+   *  stored row still has an actionKind in its data. R35 (item 29):
+   *  exception — the recipient's OWN action kinds (viewing / receipt /
+   *  order / booking / delivery review) survive the strip; they act on
+   *  the recipient's own records, not on owner powers. */
+  /** R35 (S11-D-06) — owner notifications for subscription money
+   *  events. Same notify/notifyAdmins pattern as commerce/ops. */
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      if (skip.includes(a.id)) continue;
+      await this.notify(a.id, type, titleAr, bodyAr, data);
+    }
+  }
   /** Fix round 14, B6 (note 39) — delete every notification whose target
    *  no longer exists (vendor approval for a deleted vendor, ticket for a
    *  deleted ticket). A notification that opens an empty page is worse
@@ -1934,8 +3093,17 @@ export class PeopleService {
       order: { createdAt: 'DESC' }, take: limit,
     });
     if (isOwner) return rows;
+    // R35 (item 29): the recipient's OWN actions survive the strip —
+    // viewing, receipts, orders, bookings and deliveries are the
+    // recipient's own records (a vendor confirms his receipts and
+    // viewings and opens his orders; the bell button acts on his own
+    // data). Owner-only powers (vendor/courier approvals, refunds,
+    // tickets, ads) are still stripped for non-owners.
+    const OWN_ACTION_KINDS = ['viewing_review', 'receipt_review', 'order_review', 'booking_review', 'delivery_review'];
     return rows.map((n) => {
-      const { actionKind: _ak, actions: _ac, ...rest } = (n.data ?? {}) as Record<string, unknown>;
+      const d = (n.data ?? {}) as Record<string, unknown>;
+      if (OWN_ACTION_KINDS.includes(d.actionKind as string)) return n;
+      const { actionKind: _ak, actions: _ac, ...rest } = d;
       return { ...n, data: rest };
     });
   }
@@ -1946,6 +3114,12 @@ export class PeopleService {
     const n = await this.notifications.findOne({ where: { id, userId } });
     if (!n) throw new NotFoundException('Notification not found');
     n.isRead = true; return this.notifications.save(n);
+  }
+  /** R35 (S11-D-09) — the bell's "mark all as read" button called POST
+   *  /notifications/read-all, which did not exist (404). It does now. */
+  async markAllRead(userId: string) {
+    const r = await this.notifications.update({ userId, isRead: false }, { isRead: true });
+    return { updated: r.affected ?? 0 };
   }
 }
 
@@ -1958,7 +3132,7 @@ export class AddressesController {
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: AddressDto) {
     return this.svc.createAddress(u.id, dto);
   }
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<AddressDto>) {
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true, transform: true })) dto: UpdateAddressDto) {
     return this.svc.updateAddress(u.id, id, dto);
   }
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
@@ -2054,11 +3228,11 @@ export class CouriersController {
 @Controller('subscriptions')
 @UseGuards(JwtAuthGuard)
 export class SubscriptionsController {
-  constructor(private svc: PeopleService) {}
+  constructor(private svc: PeopleService, private scheduler: SubscriptionSchedulerService) {}
   @Get('plans') plans() { return this.svc.listPlans(); }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('plans') createPlan(@Body(new ValidationPipe({ whitelist: true })) dto: PlanDto) {
-    return this.svc.createPlan(dto);
+  @Post('plans') createPlan(@Body(new ValidationPipe({ whitelist: true })) dto: PlanDto, @CurrentUser() u: AuthedUser) {
+    return this.svc.createPlan(dto, u);
   }
   /** Fix round 14, B6 (note 40) — edit a subscription package's values. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
@@ -2072,26 +3246,62 @@ export class SubscriptionsController {
   @Delete('plans/:id') deletePlan(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deletePlan(id, u);
   }
+  /** R35 (P1-6, D-06) — the tier table: monthly amount per category
+   *  (+ optional size variant, default 'standard'). Owner-only.
+   *  GET returns [{category, size, amount}]; PATCH replaces the whole
+   *  table (validated in the service: known slugs, non-negative
+   *  amounts, deduped by category+size). */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('tiers') tiers() { return this.svc.getCategoryTiers(); }
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Patch('tiers') updateTiers(@Body() b: { tiers?: { category: string; size?: string; amount: number }[] }, @CurrentUser() u: AuthedUser) {
+    return this.svc.setCategoryTiers(b?.tiers ?? [], u);
+  }
+  /** R35 (P1-4/P1-5) — run the daily subscription job on demand
+   *  (owner panel button + verifiers): grace expiry, past-due
+   *  suspension, due reminders, registered daily tasks. Returns the
+   *  run report. The job also runs on a 24h timer from boot. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('admin/run-daily-job') runDailyJob() { return this.scheduler.runDailyJob(); }
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('admin/daily-job') dailyJob() { return { lastRun: this.scheduler.getLastRun() }; }
+  /** R35 (P1-5) — send one due reminder to a vendor NOW (owner
+   *  panel button; same method the daily job calls, forced). */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/send-reminder') sendReminder(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.sendDueReminder(id, { force: true, actorId: u.id });
+  }
   /** Fix round 10 (board D-01) — ONE call for the whole owner panel
    *  instead of 42 parallel per-vendor calls (see
    *  vendorSubscriptionViews): GET /subscriptions/batch?vendorIds=id1,id2,...
    *  Returns the same per-vendor view objects as
    *  GET /subscriptions/vendor/:vendorId, in the order found. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('batch') batch(@Query('vendorIds') vendorIds?: string) {
+  @Get('batch') batch(@Query('vendorIds') vendorIds?: string, @CurrentUser() u?: AuthedUser) {
     const ids = (vendorIds ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    return this.svc.vendorSubscriptionViews(ids);
+    return this.svc.vendorSubscriptionViews(ids, u);
   }
   // Fix round 10 — this route used to carry NO PermissionsGuard, so
   // ANY signed-in user could read ANY vendor's subscription standing
   // (the @RequirePermissions metadata was inert without the guard).
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('vendor/:vendorId') vendorSub(@Param('vendorId') id: string) {
-    return this.svc.vendorSubscriptionView(id);
+  @Get('vendor/:vendorId') vendorSub(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.vendorSubscriptionView(id, u);
+  }
+  /** R35 (settings C-D1) — accrued commission owed for ONE vendor
+   *  (accrued − paid). Owner-only (subscriptions.manage): vendors
+   *  hold subscriptions.view for their own vendor/:id view, so .view
+   *  here would leak every vendor's commission debt. The same
+   *  figures already ride on every buildSubscriptionSummary row
+   *  (subscribers list, dues summary); this is the single-vendor
+   *  call F-Subs' views use. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('vendor/:vendorId/commission-owed') commissionOwed(@Param('vendorId') id: string) {
+    return this.svc.commissionOwedFor(id);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId') createSub(@Param('vendorId') id: string, @Body('planId') planId: string) {
-    return this.svc.createSubscription(id, planId);
+  @Post('vendor/:vendorId') createSub(@Param('vendorId') id: string, @Body('planId') planId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.createSubscription(id, planId, u);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('due/list') due() { return this.svc.listDue(7); }
@@ -2117,8 +3327,77 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('admin/dues') dues() { return this.svc.duesSummary(); }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post(':id/mark-cash-paid') cashPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.markCashPaid(id, u);
+  @Post(':id/mark-cash-paid') cashPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: { months?: number; periods?: string[]; amount?: number; method?: string }) {
+    return this.svc.markCashPaid(id, u, {
+      months: b?.months !== undefined ? Number(b.months) : undefined,
+      periods: b?.periods,
+      amount: b?.amount !== undefined ? Number(b.amount) : undefined,
+      method: b?.method,
+    });
+  }
+  /** R35 (D-1) — the owner records a subscription payment in ANY of
+   *  the four methods (cash / wallet / InstaPay / bank transfer).
+   *  Body: { method?, receiptNumber? } — amount is always the plan
+   *  price. Mirrors the commission endpoint below. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post(':id/record-payment') recordPayment(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: RecordSubscriptionPaymentDto,
+  ) {
+    return this.svc.recordSubscriptionPayment(id, u, dto ?? {});
+  }
+  /** R35 (D-1) — Ahmed's registered payment details (bank / wallets /
+   *  InstaPay) a merchant pays his subscription TO. Any signed-in
+   *  vendor can read them (subscriptions.view); only the owner can
+   *  change them. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
+  @Get('owner-payment-details') ownerPaymentDetails() {
+    return this.svc.getOwnerPaymentDetails();
+  }
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Patch('owner-payment-details') setOwnerPaymentDetails(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: OwnerPaymentDetailsDto,
+  ) {
+    return this.svc.setOwnerPaymentDetails(u, dto ?? {});
+  }
+  /** R35 (D-1) — the merchant submits his subscription-payment receipt
+   *  (method + amount + receipt number). Creates a PENDING row only —
+   *  no ledger write until the owner confirms it. */
+  @Post('vendor/:vendorId/submit-receipt') submitReceipt(
+    @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: SubmitSubscriptionReceiptDto,
+  ) {
+    return this.svc.submitSubscriptionReceipt(u, vendorId, dto);
+  }
+  /** R35 (D-1) — owner-only queue of pending subscription receipts. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('receipts/pending') pendingReceipts() {
+    return this.svc.listPendingSubscriptionReceipts();
+  }
+  /** R35 (D-1) — owner confirms a pending receipt: the ledger row +
+   *  paid subscription + reactivation happen here, and only here. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('receipts/:id/confirm') confirmReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.confirmSubscriptionReceipt(u, id);
+  }
+  /** R35 (D-1) — owner rejects a pending receipt (no money moves). */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('receipts/:id/reject') rejectReceipt(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('reason') reason?: string,
+  ) {
+    return this.svc.rejectSubscriptionReceipt(u, id, reason);
+  }
+  /** R35 (D-2) — manual trigger for the due-sweep (reminders +
+   *  auto-suspension). Body: { vendorId? (one vendor only), force?
+   *  (bypass the once-per-hour throttle) }. The sweep also runs on
+   *  every owner dues/subscribers/due-list read. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('admin/due-sweep') dueSweep(
+    @CurrentUser() u: AuthedUser, @Body() b: { vendorId?: string; force?: boolean },
+  ) {
+    return this.svc.runDueSubscriptionSweep({ vendorId: b?.vendorId, force: !!b?.force });
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post(':id/extend-grace') extend(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('days') days: number) {
@@ -2172,6 +3451,11 @@ export class NotificationsController {
     return this.svc.listNotifications(u, { limit, before });
   }
   @Get('unread-count') unread(@CurrentUser() u: AuthedUser) { return this.svc.unreadCount(u.id); }
+  /** R35 (S11-D-09) — POST /notifications/read-all (registered before
+   *  ':id/read' so the literal route can never be read as an id). */
+  @Post('read-all') readAll(@CurrentUser() u: AuthedUser) {
+    return this.svc.markAllRead(u.id);
+  }
   /** Fix round 14, B6 (note 39) — manual trigger for the orphan sweep
    *  (the owner's bell also sweeps lazily on every list). Owner-only
    *  inside the service; the controller guard is notifications.view. */
@@ -2183,12 +3467,12 @@ export class NotificationsController {
 
 @Module({
   imports: [TypeOrmModule.forFeature([
-    Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment,
-    Notification, Vendor, AuditLog, User, Category,
-    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+    Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
+    SubscriptionPaymentReceipt, AppConfig,
+    Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
   ])],
-  providers: [PeopleService],
+  providers: [PeopleService, SubscriptionSchedulerService],
   controllers: [AddressesController, CouriersController, SubscriptionsController, JoinRequestsController, NotificationsController],
-  exports: [PeopleService],
+  exports: [PeopleService, SubscriptionSchedulerService],
 })
 export class PeopleModule {}

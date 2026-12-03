@@ -24,6 +24,7 @@ import {
   RefundRequest, WalletLedgerEntry,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
+import { zoneIdFromPlaceType } from '../delivery-math';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -63,6 +64,10 @@ export class DeliveryFeeDto {
   @IsString() placeType!: string;
   @IsNumber() fee!: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
+  /** R35 (F-D6): explicit zone link for tier rows (e.g. 'z-far'). */
+  @IsOptional() @IsString() zoneId?: string | null;
+  /** R35 (F-D7): expected delivery time in minutes for this place. */
+  @IsOptional() @IsNumber() etaMin?: number | null;
 }
 export class ConfigDto {
   @IsString() key!: string;
@@ -342,6 +347,10 @@ export class AdminService {
     return this.roles.findOne({ where: { name: identifier } });
   }
   async assignRole(userId: string, dto: AssignRoleDto, admin: AuthedUser) {
+    // R35 (D-66) — assigning/revoking a staff role is Ahmed-alone:
+    // a custom role holding admin.*-adjacent powers must never be
+    // handed out by anyone but the DB-role owner.
+    await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new NotFoundException('User not found');
     let role: RoleEntity | null = null;
@@ -441,9 +450,13 @@ export class AdminService {
         // No business in this section yet: the owner creates one for
         // him (approved, with real subscription terms — the same call
         // the owner panel's «إضافة نشاط» flow uses).
+        // R35 (S12/F-D9): the city comes from the owner-set config,
+        // not a hardcoded string — a renamed/cloned city flows through.
+        const cityRow = await this.config.findOne({ where: { key: 'city.nameAr' } });
+        const cityName = (cityRow?.value as { nameAr?: unknown } | null)?.nameAr;
         const created = await this.catalog.createVendorByOwner(admin, {
           ownerId: u.id, nameAr: u.fullName, categoryId,
-          phone: u.phone ?? undefined, city: 'ديرب نجم',
+          phone: u.phone ?? undefined, city: typeof cityName === 'string' && cityName.trim() ? cityName : 'ديرب نجم',
         });
         vendorIds.push(created.id);
       }
@@ -558,7 +571,10 @@ export class AdminService {
    *  ?pending=true|false (activation only). Default (no query): ALL
    *  users, pending included, newest first — so the owner can always
    *  find and delete a pending account from the panel. */
-  async listUsers(opts: { status?: string; pending?: string } = {}) {
+  async listUsers(admin: AuthedUser, opts: { status?: string; pending?: string } = {}) {
+    // R35 (S7-D8): the member directory is OWNER-ONLY — a staff account
+    // holding 'admin.users' must not browse the full member list.
+    await this.assertOwner(admin);
     const list = await this.users.find({ order: { createdAt: 'DESC' } });
     const withStatus = list.map(({ passwordHash: _h, ...rest }) => ({
       ...rest,
@@ -577,7 +593,9 @@ export class AdminService {
    *  often the only number Ahmed knows for a merchant. Returns the same
    *  safe user rows as listUsers, plus the custom-role name. Minimum 2
    *  characters. */
-  async searchUsers(q: string) {
+  async searchUsers(admin: AuthedUser, q: string) {
+    // R35 (S7-D8): owner-only, like listUsers.
+    await this.assertOwner(admin);
     const term = (q ?? '').trim();
     if (term.length < 2) return [];
     const like = `%${term}%`;
@@ -605,7 +623,9 @@ export class AdminService {
    *  + commission) + courier record + activity (orders, bookings, tickets,
    *  ads). Payment details are reduced to method NAMES only — the owner
    *  already sees full details via GET /vendors/:id when he needs them. */
-  async userDetails(id: string) {
+  async userDetails(admin: AuthedUser, id: string) {
+    // R35 (S7-D8): owner-only, like listUsers.
+    await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     const { passwordHash: _h, ...user } = u;
@@ -760,6 +780,53 @@ export class AdminService {
     }));
     return { id: u.id, fullName: u.fullName, phone: u.phone, status: u.status, previousStatus: from };
   }
+  /** R35 (D-23) — owner toggle for one user's right to write reviews:
+   *  PATCH /admin/users/:id/can-review {canReview: boolean}. Owner-only
+   *  (DB role, like setUserStatus), 403 for the owner account itself or
+   *  the signed-in account, audit-logged. The frontend's
+   *  `saveCustomerPerms` must call this instead of flipping its local
+   *  S.customers mirror (which cannot see server-only users and never
+   *  reached any other browser). POST /reviews reads this flag
+   *  server-side on every submit. */
+  async setUserCanReview(id: string, canReview: boolean, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (typeof canReview !== 'boolean')
+      throw new BadRequestException('canReview must be a boolean');
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new ForbiddenException('The owner account always keeps review permission');
+    if (u.id === admin.id) throw new ForbiddenException('You cannot change your own review permission');
+    const from = u.canReview ?? true;
+    u.canReview = canReview; await this.users.save(u);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: `user.canReview.${canReview ? 'allow' : 'deny'}`,
+      resourceType: 'user', resourceId: id,
+      resourceName: u.fullName, details: { from, to: canReview },
+    }));
+    return { id: u.id, fullName: u.fullName, canReview: u.canReview };
+  }
+  /** R35 F-Ads — owner toggle for one user's right to post ads:
+   *  PATCH /admin/users/:id/can-ads {canAds: boolean}. Owner-only
+   *  (DB role, like setUserStatus), 403 for the owner account itself or
+   *  the signed-in account, audit-logged. Mirrors F-Reviews'
+   *  setUserCanReview exactly (same guards, same audit shape).
+   *  POST /ads reads this flag server-side on every create. */
+  async setUserCanAds(id: string, canAds: boolean, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (typeof canAds !== 'boolean')
+      throw new BadRequestException('canAds must be a boolean');
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new ForbiddenException('The owner account always keeps ads permission');
+    if (u.id === admin.id) throw new ForbiddenException('You cannot change your own ads permission');
+    const from = u.canAds ?? true;
+    u.canAds = canAds; await this.users.save(u);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: `user.canAds.${canAds ? 'allow' : 'deny'}`,
+      resourceType: 'user', resourceId: id,
+      resourceName: u.fullName, details: { from, to: canAds },
+    }));
+    return { id: u.id, fullName: u.fullName, canAds: u.canAds };  }
 
   /** Owner hard-delete of a USER account (fix round 3, 2026-11-28, F6).
    *  Fix round 14, B6 (note 45) — refuses 403 for the owner admin account
@@ -800,9 +867,10 @@ export class AdminService {
    *  refunds, past bookings) goes with the business, because the
    *  business itself ceases to exist and keeping those rows would orphan
    *  them (the same rule as DELETE /vendors/:id, round 2 R11). Company
-   *  tasks CREATED by the user keep a dangling createdById — the task
-   *  list renders raw rows and resolves no creator name, so no list
-   *  breaks; deleting them would remove another assignee's work. */
+   *  tasks CREATED by the user are KEPT (deleting them would remove
+   *  another assignee's work) but their createdById is NULLED (R35,
+   *  S11-D-14 — the column is nullable since R35, so no creator id
+   *  dangles at a deleted user). */
   async deleteUser(id: string, admin: AuthedUser) {
     await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id } });
@@ -1058,6 +1126,12 @@ export class AdminService {
         await tx.getRepository(CompanyTask).createQueryBuilder()
           .update().set({ assigneeId: () => 'NULL' })
           .where('assigneeId = :id', { id }).execute();
+        // R35 (S11-D-14) — tasks he CREATED are kept (another assignee's
+        // work) but the creator link is nulled so it never dangles at a
+        // deleted user id. createdById is nullable since R35.
+        bump('companyTasksCreatorNulled', (await tx.getRepository(CompanyTask).createQueryBuilder()
+          .update().set({ createdById: () => 'NULL' })
+          .where('createdById = :id', { id }).execute()).affected ?? 0);
         bump('addresses', (await tx.getRepository(Address).delete({ userId: id })).affected);
         bump('notifications', (await tx.getRepository(Notification).delete({ userId: id })).affected);
         if (email) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ email })).affected);
@@ -1086,22 +1160,41 @@ export class AdminService {
    *  — creating a row for a village that already has one UPDATES its fee
    *  instead of exploding on the unique index (the owner edits one
    *  village's price by posting the same name again). */
-  async createFee(dto: DeliveryFeeDto) {
+  async createFee(dto: DeliveryFeeDto, admin: AuthedUser) {
+    // R35 (D-65) — fee rows are money config: Ahmed-alone, like every
+    // other admin.* setter (the route guard alone is not the check).
+    await this.assertOwner(admin);
     const existing = await this.fees.findOne({ where: { placeName: dto.placeName } });
     if (existing) {
       existing.fee = dto.fee;
-      if (dto.placeType !== undefined) existing.placeType = dto.placeType;
+      if (dto.placeType !== undefined) {
+        existing.placeType = dto.placeType;
+        // R35 (S12/F-D6): keep the explicit zone link in step with the type.
+        existing.zoneId = zoneIdFromPlaceType(dto.placeType);
+      }
       if (dto.isActive !== undefined) existing.isActive = dto.isActive;
+      if (dto.zoneId !== undefined) existing.zoneId = dto.zoneId;
+      if (dto.etaMin !== undefined) existing.etaMin = dto.etaMin;
       return this.fees.save(existing);
     }
-    return this.fees.save(this.fees.create(dto));
+    const row = this.fees.create(dto);
+    // R35 (S12/F-D6): explicit zone link from the admin-chosen type.
+    row.zoneId = zoneIdFromPlaceType(dto.placeType);
+    return this.fees.save(row);
   }
-  async updateFee(id: string, dto: Partial<DeliveryFeeDto>) {
+  async updateFee(id: string, dto: Partial<DeliveryFeeDto>, admin: AuthedUser) {
+    // R35 (D-65) — see createFee.
+    await this.assertOwner(admin);
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('Delivery fee not found');
-    Object.assign(f, dto); return this.fees.save(f);
+    Object.assign(f, dto);
+    // R35 (S12/F-D6): a type change re-derives the explicit zone link.
+    if (dto.placeType !== undefined) f.zoneId = zoneIdFromPlaceType(dto.placeType);
+    return this.fees.save(f);
   }
-  async deleteFee(id: string) {
+  async deleteFee(id: string, admin: AuthedUser) {
+    // R35 (D-65) — see createFee.
+    await this.assertOwner(admin);
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('Delivery fee not found');
     await this.fees.remove(f); return { deleted: true };
@@ -1109,10 +1202,130 @@ export class AdminService {
 
   // ---- app config (owner-changeable settings) ----
   listConfig() { return this.config.find(); }
-  async setConfig(dto: ConfigDto) {
-    const existing = await this.config.findOne({ where: { key: dto.key } });
+  async setConfig(dto: ConfigDto, admin: AuthedUser) {
+    // R35 (D-65) — app config is an admin.* setter: the route's
+    // `admin.config` guard alone is not the check; only the DB-role
+    // owner may write it (same hardening as deleteUser, R17).
+    await this.assertOwner(admin);
+    this.validateConfigValue(dto.key, dto.value);    const existing = await this.config.findOne({ where: { key: dto.key } });
     if (existing) { existing.value = dto.value; return this.config.save(existing); }
     return this.config.save(this.config.create(dto));
+  }
+
+  /** R35 (S12-D-03/D-04/D-05) — shape validation for the structured
+   *  owner settings that the frontend round-trips through /admin/config.
+   *  A corrupt value here would break every boot (public-settings) or
+   *  every report (global commission), so bad shapes are rejected 400
+   *  instead of stored. Unknown keys keep the old behaviour (any
+   *  object value) — city.*, table_deposit, news_visible,
+   *  default_delivery_fee are unaffected. */
+  private validateConfigValue(key: string, value: unknown): void {
+    const bad = (msg: string): never => { throw new BadRequestException(`Invalid config ${key}: ${msg}`); };
+    const asObj = (v: unknown, what: string): Record<string, unknown> => {
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) bad(what);
+      return v as Record<string, unknown>;
+    };
+    const numIn = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+    if (key === 'commission_global' || key === 'global_commission_rate') {
+      const o = asObj(value, 'expected {percent: 0..100}');
+      if (!numIn(o.percent, 0, 100)) bad('expected {percent: 0..100}');
+    } else if (key === 'ad_packages') {
+      const o = asObj(value, 'expected {packages: [...]} with at least one package');
+      if (!Array.isArray(o.packages) || !o.packages.length) bad('expected {packages: [...]} with at least one package');
+      const ids = new Set<string>();
+      for (const p of o.packages as unknown[]) {
+        const pkg = asObj(p, 'each package must be an object');
+        if (typeof pkg.id !== 'string' || !pkg.id.trim() || typeof pkg.name !== 'string' || !pkg.name.trim()) bad('each package needs a non-empty id and name');
+        if (!Number.isInteger(pkg.days) || (pkg.days as number) < 1) bad('each package needs days >= 1');
+        if (!numIn(pkg.price, 0, 1e9)) bad('each package needs price >= 0');
+        if (ids.has(pkg.id as string)) bad('duplicate package id ' + String(pkg.id));
+        ids.add(pkg.id as string);
+      }
+    } else if (key === 'loyalty') {
+      const o = asObj(value, 'expected an object');
+      if (o.visible !== undefined && typeof o.visible !== 'boolean') bad('visible must be a boolean');
+      if (o.audience !== undefined && !['all', 'specific', 'none'].includes(String(o.audience))) bad('audience must be all | specific | none');
+      for (const f of ['earnPer100', 'redeemRate', 'redeemMin'] as const) {
+        if (o[f] !== undefined && !numIn(o[f], 0, 1e9)) bad(`${f} must be a number >= 0`);
+      }
+      if (o.audienceIds !== undefined && (!Array.isArray(o.audienceIds) || (o.audienceIds as unknown[]).some((x) => typeof x !== 'string'))) {
+        bad('audienceIds must be an array of strings');
+      }
+    } else if (key === 'city.mapCenter') {
+      // R35 (S12/F-D8): the map centre the admin sets in the panel.
+      const o = asObj(value, 'expected {lat, lng}');
+      if (!numIn(o.lat, -90, 90) || !numIn(o.lng, -180, 180)) bad('lat must be -90..90 and lng -180..180');
+    } else if (key === 'city.zoneKeywords') {
+      // R35 (S12/F-D8): the one server-owned zone-keyword table.
+      const o = asObj(value, 'expected {z-city: [...], z-near: [...], z-far: [...], z-hamlet: [...]}');
+      for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet'] as const) {
+        const list = o[z];
+        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string' || !x.trim())) bad(`${z} must be an array of non-empty strings`);
+      }
+    } else if (key === 'refund_policy') {
+      // R35 (S12/T-D3, D-08): owner-editable refund bands + canonical texts.
+      const o = asObj(value, 'expected {bands, texts}');
+      if (o.bands !== undefined) {
+        const b = asObj(o.bands, 'bands must be an object');
+        for (const f of ['fieldFullHours', 'fieldHalfHours', 'generalFullHours'] as const) {
+          if (b[f] !== undefined && (!Number.isInteger(b[f]) || (b[f] as number) < 0 || (b[f] as number) > 720)) bad(`${f} must be an integer 0..720`);
+        }
+        if (b.fieldHalfPercent !== undefined && !numIn(b.fieldHalfPercent, 0, 100)) bad('fieldHalfPercent must be 0..100');
+      }
+      if (o.texts !== undefined) {
+        const t = asObj(o.texts, 'texts must be an object');
+        for (const k of Object.keys(t)) {
+          if (typeof t[k] !== 'string' || !(t[k] as string).trim()) bad(`texts.${k} must be a non-empty string`);
+        }
+      }
+    } else if (key === 'policy_texts') {
+      // R35 (S12/T-D3): the three booking-notice policy texts (were local-only).
+      const o = asObj(value, 'expected {fieldCancel, tableCancel, orderRefund}');
+      for (const f of ['fieldCancel', 'tableCancel', 'orderRefund'] as const) {
+        if (o[f] !== undefined && (typeof o[f] !== 'string' || !(o[f] as string).trim())) bad(`${f} must be a non-empty string`);
+      }
+    } else if (key === 'owner_payment_details') {
+      // R35 (S12/T-D6, D-61): Ahmed's receiving details for
+      // subscription/commission payments (bank/wallet/InstaPay).
+      const o = asObj(value, 'expected {bankAccount?, wallets?, instapay?}');
+      if (o.bankAccount !== undefined && typeof o.bankAccount !== 'string') bad('bankAccount must be a string');
+      if (o.instapay !== undefined && typeof o.instapay !== 'string') bad('instapay must be a string');
+      if (o.wallets !== undefined) {
+        const w = asObj(o.wallets, 'wallets must be an object');
+        for (const f of ['vodafone', 'etisalat', 'orange'] as const) {
+          if (w[f] !== undefined && typeof w[f] !== 'string') bad(`wallets.${f} must be a string`);
+        }
+      }
+    }
+  }
+
+  /** R35 (S12-D-03) — the owner-set global commission % (app_config
+   *  `global_commission_rate`, {percent}); absent/invalid => the 10% the
+   *  panel has always displayed as the default. MERGE (R35): the two
+   *  R35 branches wrote this rate under two keys — F-Settings'
+   *  `commission_global` and F-Money's seeded `global_commission_rate`
+   *  (commission.ts GLOBAL_COMMISSION_RATE_KEY, the one the approval
+   *  flow and the seed use). ONE canonical key now:
+   *  `global_commission_rate`; the old key is read only as a legacy
+   *  fallback so a row written under it during testing still counts. */
+  async globalCommissionPercent(): Promise<number> {
+    const row = await this.config.findOne({ where: { key: 'global_commission_rate' } })
+      ?? await this.config.findOne({ where: { key: 'commission_global' } });
+    const p = (row?.value as { percent?: unknown } | null)?.percent;
+    return typeof p === 'number' && p >= 0 && p <= 100 ? p : 10;
+  }
+
+  /** R35 (S12-D-03) — COMPOSITION RULE (stated): the owner's explicit
+   *  per-vendor rate wins (any value incl. 0%, once set via
+   *  setVendorTerms — see `commissionExplicit`); a vendor with no
+   *  explicit rate falls back to the global %. Legacy rows: a
+   *  commissionPercent > 0 also counts as explicit, because the
+   *  seed/column default is 0, so a nonzero rate could only have come
+   *  from an explicit owner terms-set. No vendor => global %. */
+  effectiveCommissionPercent(v: Vendor | null | undefined, globalPct: number): number {
+    if (!v) return globalPct;
+    if ((v as Vendor).commissionExplicit || Number(v.commissionPercent) > 0) return Number(v.commissionPercent) || 0;
+    return globalPct;
   }
 
   // ---- audit log (read-only, never editable) ----
@@ -1165,6 +1378,10 @@ export class AdminService {
     return `Diarb-Temp-${String(Math.floor(1000 + Math.random() * 9000))}`;
   }
   async resetUserPassword(id: string, admin: AuthedUser) {
+    // R35 (D-66): resetting ANY user's password is Ahmed-alone, like
+    // grant/revoke — the "Owner-only" comment always said so, but the
+    // check was missing; a staff account with 'admin.users' could reset
+    // any password (including the owner's) and take the account.    await this.assertOwner(admin);
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     const tempPassword = this.makeTempPassword();
@@ -1189,8 +1406,48 @@ export class AdminService {
   // and the report total can both be derived from the same numbers.
   // Fix round 23 (X2) — `windows` adds the same filtered rows bucketed
   // by Cairo calendar day ({today, week, all} x {orders, bookings,
-  // sections {fields, tables, svc, med, rx}, refunds}) so the
+  // sections {fields, tables, svc, med, rx, halls, lessons}, refunds}) so the
   // accountant's stats tab stops hard-coding '…' for today/week.
+  /** R35 (D-3) — the ONE definition of «money already refunded»,
+   *  used by BOTH admin reports (bookingsCounts rows/windows and
+   *  revenueReport byVendor rows): a non-cancelled order whose
+   *  paymentStatus is 'refunded' contributes its refundAmount (falling
+   *  back to the order total). Anything else contributes 0. The same
+   *  function — not two copies of the rule — so the two reports can
+   *  never drift apart again. */
+  private refundedOrderAmount(o: { paymentStatus?: string | null; refundAmount?: number | null; total?: number | null }): number {
+    if (o.paymentStatus !== 'refunded') return 0;
+    return Number(o.refundAmount ?? o.total ?? 0);
+  }
+  /** R35 (D-3) — the ONE definition of «money still owed on refunds»,
+   *  used by BOTH admin reports: the wallet-ledger remaining of every
+   *  approved / cash_pending_admin refund request (0 when the request
+   *  has no ledger rows yet — NOT the request amount, or the dues
+   *  would double-count; a settled request contributes 0 by
+   *  construction). Returns one row per request so each report can
+   *  apply its own vendor/category/date gating (request creation day).
+   *  Same number GET /refunds exposes as remainingBalance. */
+  private async loadRefundOwedRows(): Promise<{ vendorId: string; createdDay: string | null; remaining: number }[]> {
+    const refundRows = await this.ds.getRepository(RefundRequest).find({
+      where: [{ status: 'approved' }, { status: 'cash_pending_admin' }],
+    });
+    if (!refundRows.length) return [];
+    const refundIds = refundRows.map((r) => r.id);
+    const remainingById = new Map<string, number>();
+    const ledger = await this.ds.getRepository(WalletLedgerEntry).find({
+      where: refundIds.map((id) => ({ refundRequestId: id })),
+    });
+    for (const e of ledger) {
+      if (!e.refundRequestId) continue;
+      remainingById.set(e.refundRequestId, (remainingById.get(e.refundRequestId) ?? 0) + Number(e.amount ?? 0));
+    }
+    return refundRows.map((r) => ({
+      vendorId: r.vendorId,
+      createdDay: r.createdAt ? dayStr(r.createdAt) : null,
+      remaining: Math.max(0, remainingById.get(r.id) ?? 0),
+    }));
+  }
+
   async bookingsCounts(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
     const all = await this.bookings.find();
     const resources = await this.resources.find();
@@ -1254,6 +1511,9 @@ export class AdminService {
     const users = await this.users.find();
     const venById = new Map(vendors.map((v) => [v.id, v]));
     const userById = new Map(users.map((u) => [u.id, u]));
+    // R35 (S12-D-03): commissions below use the effective rate —
+    // explicit per-vendor % wins, otherwise the global %.
+    const globalPct = await this.globalCommissionPercent();
     const allowedVendorIds = new Set<string>();
     if (opts.vendorId) {
       if (venById.has(opts.vendorId)) allowedVendorIds.add(opts.vendorId);
@@ -1265,7 +1525,7 @@ export class AdminService {
       if (allowedVendorIds.size && !allowedVendorIds.has(vendorId)) return false;
       return true;
     };
-    type Row = { vendorId: string; vendorName: string; ownerName: string | null; category: string; categoryName: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number };
+    type Row = { vendorId: string; vendorName: string; ownerName: string | null; category: string; categoryName: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number; refundsOwed: number };
     const rows = new Map<string, Row>();
     const ensure = (vendorId: string, category: string): Row => {
       const key = `${vendorId}::${category}`;
@@ -1276,7 +1536,7 @@ export class AdminService {
           vendorId, vendorName: v?.nameAr ?? '—',
           ownerName: v ? (userById.get(v.ownerId)?.fullName ?? null) : null,
           category, categoryName: catName.get(category) ?? category,
-          bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0,
+          bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0,
         };
         rows.set(key, row);
       }
@@ -1296,6 +1556,18 @@ export class AdminService {
     }
     const allOrders = await this.orders.find();
     for (const o of allOrders) {
+      // R35 (D-3) — a refunded order is CANCELLED by refundOrder, so
+      // the cancelled skip below must NOT hide its refund: refunds =
+      // money already refunded (paymentStatus='refunded'), counted
+      // here BEFORE the skip; revenue/orders/commission stay after
+      // it (a cancelled order is not revenue).
+      if (!inRange(o.createdAt ? dayStr(o.createdAt) : null)) continue;
+      if (!matchVendor(o.vendorId)) continue;
+      const v = venById.get(o.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      const row = ensure(o.vendorId, category);
+      row.refunds += this.refundedOrderAmount(o);
       if (o.status === 'cancelled') continue;
       // Fix round 15, R-17 — the order's Cairo calendar day, NOT the UTC
       // date: createdAt is now a true instant (timestamptz), but
@@ -1303,16 +1575,24 @@ export class AdminService {
       // (23:00 UTC the day before) would land on the wrong day. dayStr()
       // derives the day in the app timezone (Africa/Cairo, pinned in
       // main.ts) — the same rule the booking `date` field already uses.
-      if (!inRange(o.createdAt ? dayStr(o.createdAt) : null)) continue;
-      if (!matchVendor(o.vendorId)) continue;
-      const v = venById.get(o.vendorId);
-      const category = v?.categoryId ?? 'unknown';
-      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
-      const row = ensure(o.vendorId, category);
       row.orders += 1;
       row.revenue += Number(o.total ?? 0);
-      row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
-      if (o.paymentStatus === 'refunded') row.refunds += Number(o.refundAmount ?? o.total ?? 0);
+      row.commissions += Number(o.total ?? 0) * this.effectiveCommissionPercent(v, globalPct) / 100;
+    }
+    // R35 (D-3) — the SECOND refund number, on the same rows: money
+    // STILL OWED on approved / cash-pending refund requests (wallet-
+    // ledger remaining). Same vendor/category/date gating as the rows
+    // above (request creation day); see loadRefundOwedRows. The two
+    // numbers are different facts and now carry different names in
+    // BOTH reports: `refunds` = already refunded, `refundsOwed` =
+    // still owed. Neither report may reuse one name for the other.
+    for (const rr of await this.loadRefundOwedRows()) {
+      if (!inRange(rr.createdDay)) continue;
+      if (!matchVendor(rr.vendorId)) continue;
+      const v = venById.get(rr.vendorId);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      ensure(rr.vendorId, category).refundsOwed += rr.remaining;
     }
     // Fix round 14, B6 (notes 41 + 46) — with NO date filter, a merchant
     // matching the filters appears even with zero bookings/orders (a zero
@@ -1333,8 +1613,8 @@ export class AdminService {
     const totals = rowsArr.reduce((t, r) => ({
       bookings: t.bookings + r.bookings, orders: t.orders + r.orders,
       revenue: t.revenue + r.revenue, commissions: t.commissions + r.commissions,
-      refunds: t.refunds + r.refunds,
-    }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0 });
+      refunds: t.refunds + r.refunds, refundsOwed: t.refundsOwed + r.refundsOwed,
+    }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0 });
     // Fix round 23 (X2) — windowed aggregates over the SAME filtered
     // rows as `rows` above (same vendor/category/date gating, same
     // cancelled-exclusion, same Cairo-day rule via dayStr): `all` =
@@ -1358,16 +1638,16 @@ export class AdminService {
     // windows.today for bookings — the filtered set is «slots today»,
     // the today bucket is «made today» — and the E2E pins both.)
     // Booking sections: resource type field→fields, table→tables,
-    // doctor→med; a resource-less (service) booking→svc. Hall/lesson
-    // and any other resource type count in `bookings` only — no
-    // section bucket exists for them. Order sections: orders from a
-    // pharmacy-category vendor→rx (other orders count in `orders`
+    // Booking sections: resource type field→fields, table→tables,
+    // doctor→med; a resource-less (service) booking→svc; hall→halls,
+    // lesson→lessons (R35-HALLS, D-05 — halls used to count in
+    // `bookings` only, so the per-section table summed below the
+    // "حجوزات اليوم/الأسبوع" cards on the same screen). Order sections: orders from a    // pharmacy-category vendor→rx (other orders count in `orders`
     // only). Refunds = refunded-order amounts (refundAmount ?? total),
     // bucketed by the order's Cairo creation day — the same rule the
     // `rows` refunds use, so windows.all.refunds === totals.refunds.
-    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number }; refunds: number };
-    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0 }, refunds: 0 });
-    const windows = { today: blankWindow(), week: blankWindow(), all: blankWindow() };
+    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number; halls: number; lessons: number }; refunds: number };
+    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0, halls: 0, lessons: 0 }, refunds: 0 });    const windows = { today: blankWindow(), week: blankWindow(), all: blankWindow() };
     const winTodayStr = dayStr(new Date()) ?? '';
     const winWeekStartDay = dayStr(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) ?? '';
     const bucket = (day: string | null | undefined, fn: (w: WindowAgg) => void) => {
@@ -1396,16 +1676,26 @@ export class AdminService {
         else if (r.type === 'field') w.sections.fields += 1;
         else if (r.type === 'table') w.sections.tables += 1;
         else if (r.type === 'doctor') w.sections.med += 1;
-      });
+        // R35 fix (S9-D9 + S12-D07) — hall/lesson bookings finally land
+        // in a section bucket (halls/lessons) instead of counting in
+        // windows.bookings only, so sum(sections) == bookings again.
+        else if (r.type === 'hall') w.sections.halls += 1;
+        else if (r.type === 'lesson') w.sections.lessons += 1;      });
     }
     for (const o of allOrders) {
-      if (o.status === 'cancelled') continue;
       const day = o.createdAt ? dayStr(o.createdAt) : null;
       if (!inRange(day)) continue;
       if (!matchVendor(o.vendorId)) continue;
       const v = venById.get(o.vendorId);
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      // R35 (D-3) — same rule as bookingsCounts: a refunded order is
+      // cancelled (no revenue) but its refund still counts, in its
+      // creation window.
+      if (o.status === 'cancelled') {
+        if (o.paymentStatus === 'refunded') bucket(day, (w) => { w.refunds += Number(o.refundAmount ?? o.total ?? 0); });
+        continue;
+      }
       bucket(day, (w) => {
         w.orders += 1;
         if (pharmCatId && category === pharmCatId) w.sections.rx += 1;
@@ -1413,11 +1703,7 @@ export class AdminService {
       });
     }
     return {
-      total, bySection, byType, ordersTotal, windows,
-      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x vendor commission %; refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',
-      rows: rowsArr, totals,
-      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
-    };
+      total, bySection, byType, ordersTotal, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x effective commission % (explicit per-vendor % wins, else the owner-set global % — R35, S12-D-03); refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: rowsArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
   }
 
   /** Fix round 18 (B-06, A-02) — owner revenue from the SERVER (the
@@ -1441,14 +1727,22 @@ export class AdminService {
    *  - orders / bookings now equal ordersAll / bookingsAll (both count
    *    ALL non-cancelled rows in range); the two fields are kept so the
    *    frontend's «طلباته» column keeps its meaning.
-   *  - commissions = all-non-cancelled-order total x vendor commission %
-   *    (0 at launch — the platform takes subscriptions, not commission).
-   *  - refunds = still-owed balance of approved / cash_pending_admin
-   *    refund requests for the vendor (wallet-ledger remaining, the
-   *    same number the frontend's refundsBiz() sums from GET /refunds).
-   *  - netDue = revenue − refunds (settlements stay local-only — the
-   *    frontend subtracts its settledBiz where it has it).
-   *  - With no date filter every matching vendor gets a row (even a
+   *  - commissions = all-non-cancelled-order total x the EFFECTIVE
+   *    commission % (R35, S12-D-03): the owner's explicit per-vendor %
+   *    wins (any value incl. 0%); a vendor with no explicit rate falls
+   *    back to the owner-set global % (default 10%).
+   *  - R35 (D-3) — ONE refund definition across BOTH reports:
+   *    `refunds` = money ALREADY refunded (refundedOrderAmount: a
+   *    refunded order's refundAmount ?? total — the same number
+   *    bookingsCounts reports). Money STILL OWED on approved /
+   *    cash-pending refund requests lives under its own name,
+   *    `refundsOwed` (wallet-ledger remaining, shared loader
+   *    loadRefundOwedRows with bookingsCounts).
+   *  - netDue = revenue − refundsOwed (the vendor's net after the
+   *    refunds he still owes his customers).
+   *  - `totals` = the exact sum of the byVendor rows, so Σ byVendor
+   *    === totals by construction; `acc` (today/week/all) stays
+   *    PAID-ONLY and is the revenue-cards question, not the row sum.   *  - With no date filter every matching vendor gets a row (even a
    *    zero row); with a date range only vendors with in-range
    *    activity appear (same rule as bookingsCounts).
    *  - Windows are by the payment moment (paidAt, falling back to
@@ -1470,6 +1764,9 @@ export class AdminService {
     const vendors = await this.ds.getRepository(Vendor).find();
     const venById = new Map(vendors.map((v) => [v.id, v]));
     const allowedVendorIds = new Set<string>();
+    // R35 (S12-D-03): commissions below use the effective rate —
+    // explicit per-vendor % wins, otherwise the global %.
+    const globalPct = await this.globalCommissionPercent();
     if (opts.vendorId) {
       if (venById.has(opts.vendorId)) allowedVendorIds.add(opts.vendorId);
       else for (const v of vendors) if (v.ownerId === opts.vendorId) allowedVendorIds.add(v.id);
@@ -1509,7 +1806,7 @@ export class AdminService {
       vendorId: string; vendorName: string; category: string; categoryName: string;
       revenue: number; orders: number; bookings: number;
       ordersAll: number; bookingsAll: number;
-      commissions: number; refunds: number; netDue: number;
+      commissions: number; refunds: number; refundsOwed: number; netDue: number;
     };
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
     const byVendor = new Map<string, VendorRow>();
@@ -1523,7 +1820,7 @@ export class AdminService {
           category, categoryName: catName.get(category) ?? category,
           revenue: 0, orders: 0, bookings: 0,
           ordersAll: 0, bookingsAll: 0,
-          commissions: 0, refunds: 0, netDue: 0,
+          commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0,
         };
         byVendor.set(vendorId, row);
       }
@@ -1571,17 +1868,20 @@ export class AdminService {
     // «طلباته» count the old local table showed).
     const allOrders = await this.orders.find();
     for (const o of allOrders) {
-      if (o.status === 'cancelled') continue;
       if (!inRange(o.createdAt ? dayStr(o.createdAt) : null)) continue;
       if (!matchVendor(o.vendorId)) continue;
       const v = venById.get(o.vendorId);
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       const row = ensureVendor(o.vendorId);
+      // R35 (D-3) — same rule as bookingsCounts: a refunded order is
+      // cancelled (no revenue) but its refund still counts.
+      row.refunds += this.refundedOrderAmount(o);
+      if (o.status === 'cancelled') continue;
       row.revenue += Number(o.total ?? 0);
       row.orders += 1;
       row.ordersAll += 1;
-      row.commissions += Number(o.total ?? 0) * Number(v?.commissionPercent ?? 0) / 100;
+      row.commissions += Number(o.total ?? 0) * this.effectiveCommissionPercent(v, globalPct) / 100;
     }
     const allBookings = await this.bookings.find();
     for (const b of allBookings) {
@@ -1597,35 +1897,22 @@ export class AdminService {
       row.bookings += 1;
       row.bookingsAll += 1;
     }
-    // refunds: still-owed balance of approved / cash_pending_admin
-    // requests (wallet-ledger remaining — the same number presentRefund
-    // exposes as remainingBalance for GET /refunds). Clipped by
-    // request creation day when a date range is given.
-    const refundRows = await this.ds.getRepository(RefundRequest).find({
-      where: [{ status: 'approved' }, { status: 'cash_pending_admin' }],
-    });
-    const refundIds = refundRows.map((r) => r.id);
-    const remainingById = new Map<string, number>();
-    if (refundIds.length) {
-      const ledger = await this.ds.getRepository(WalletLedgerEntry).find({
-        where: refundIds.map((id) => ({ refundRequestId: id })),
-      });
-      for (const e of ledger) {
-        if (!e.refundRequestId) continue;
-        remainingById.set(e.refundRequestId, (remainingById.get(e.refundRequestId) ?? 0) + Number(e.amount ?? 0));
-      }
-    }
-    for (const r of refundRows) {
-      if (!matchVendor(r.vendorId)) continue;
-      const v = venById.get(r.vendorId);
+    // R35 (D-3) — `refundsOwed`: money STILL OWED on approved /
+    // cash_pending_admin refund requests (wallet-ledger remaining —
+    // the same number presentRefund exposes as remainingBalance).
+    // One shared loader with bookingsCounts (loadRefundOwedRows), so
+    // the two reports can never disagree on this number either.
+    // Clipped by request creation day when a date range is given.
+    // NOTE: this used to be the `refunds` column of this report — the
+    // name now belongs to money already refunded (same as
+    // bookingsCounts); still-owed lives under its own name.
+    for (const rr of await this.loadRefundOwedRows()) {
+      if (!matchVendor(rr.vendorId)) continue;
+      const v = venById.get(rr.vendorId);
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
-      if (!inRange(r.createdAt ? dayStr(r.createdAt) : null)) continue;
-      const row = ensureVendor(r.vendorId);
-      // Same number presentRefund exposes as remainingBalance: the
-      // wallet-ledger sum for the request (0 when no ledger rows yet —
-      // NOT the request amount, or the dues would double-count).
-      row.refunds += Math.max(0, remainingById.get(r.id) ?? 0);
+      if (!inRange(rr.createdDay)) continue;
+      ensureVendor(rr.vendorId).refundsOwed += rr.remaining;
     }
     // With no date filter every matching vendor gets a row (even zero)
     // — the stats table lists all activities, like bookingsCounts.
@@ -1638,10 +1925,22 @@ export class AdminService {
       });
       for (const v of candidates) ensureVendor(v.id);
     }
-    for (const row of byVendor.values()) row.netDue = row.revenue - row.refunds;
+    for (const row of byVendor.values()) row.netDue = row.revenue - row.refundsOwed;
     const byVendorArr = [...byVendor.values()].sort((a, b) =>
       (a.vendorName + a.categoryName).localeCompare(b.vendorName + b.categoryName, 'ar'));
-    return { ...acc, byVendor: byVendorArr };
+    // R35 (D-3) — `totals` is the exact sum of the byVendor rows
+    // (all non-cancelled rows in range, same rule as bookingsCounts),
+    // so Σ byVendor === totals by construction. The `acc` cards stay
+    // PAID-ONLY (paymentStatus='paid') — they are the revenue cards,
+    // a different question from the per-vendor table, and keep their
+    // own name; they never pretended to sum the rows.
+    const totals = byVendorArr.reduce((t, r) => ({
+      revenue: t.revenue + r.revenue, orders: t.orders + r.orders,
+      bookings: t.bookings + r.bookings, commissions: t.commissions + r.commissions,
+      refunds: t.refunds + r.refunds, refundsOwed: t.refundsOwed + r.refundsOwed,
+      netDue: t.netDue + r.netDue,
+    }), { revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 });
+    return { ...acc, byVendor: byVendorArr, totals };
   }
 
   /** Fix round 22 (W3) — count-only dashboard counters for roles that
@@ -1718,7 +2017,11 @@ export class AdminService {
    *  aggregation run with from=to=today (Africa/Cairo via `dayStr`),
    *  so there is exactly one today count. The frontend's export button
    *  should download this endpoint instead of building CSV locally.
-   *  Columns match the on-screen details table + TOTAL row. */
+   *  Columns match the on-screen details table + TOTAL row. R35
+   *  (S12-D-08): the same file also carries the per-section table
+   *  (fields/tables/svc/med/rx, today/week/all) and the filtered-set
+   *  revenue/commissions/refunds summary, so the export covers the
+   *  whole reports screen, not just the details table. */
   async bookingsCountsCsv(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}): Promise<string> {
     const rep = await this.bookingsCounts(opts);
     const today = dayStr(new Date()) ?? '';
@@ -1742,6 +2045,34 @@ export class AdminService {
       out.push(line([r.vendorName, r.categoryName, r.bookings, r.orders, r.revenue, r.commissions, r.refunds]));
     }
     out.push(line(['الإجمالي', '', rep.totals.bookings, rep.totals.orders, rep.totals.revenue, rep.totals.commissions, rep.totals.refunds]));
+    out.push('');
+    // R35 (S12-D-08) — the per-section table of the same reports screen
+    // (fields/tables/svc/med + rx) for the same filtered set, from the
+    // same windows aggregation the screen's table reads. Columns match
+    // the on-screen table (اليوم / آخر 7 أيام / كل الفترة); the TOTAL
+    // row sums the five section rows shown here (the screen's total
+    // sums four — pharmacy has no row on screen, D-07, owned by
+    // F-Booking — so the CSV total can exceed the screen total by the
+    // pharmacy row; the rx row itself is labelled).
+    const sec = (w: { sections: { fields: number; tables: number; svc: number; med: number; rx: number } }) => w.sections;
+    out.push(line(['حجوزات كل قسم', 'اليوم', 'آخر 7 أيام', 'كل الفترة']));
+    out.push(line(['ملاعب', sec(rep.windows.today).fields, sec(rep.windows.week).fields, sec(rep.windows.all).fields]));
+    out.push(line(['طاولات مطاعم', sec(rep.windows.today).tables, sec(rep.windows.week).tables, sec(rep.windows.all).tables]));
+    out.push(line(['خدمات منزلية وعامة', sec(rep.windows.today).svc, sec(rep.windows.week).svc, sec(rep.windows.all).svc]));
+    out.push(line(['أطباء', sec(rep.windows.today).med, sec(rep.windows.week).med, sec(rep.windows.all).med]));
+    out.push(line(['صيدلية (طلبات أدوية)', sec(rep.windows.today).rx, sec(rep.windows.week).rx, sec(rep.windows.all).rx]));
+    const secSum = (w: { sections: { fields: number; tables: number; svc: number; med: number; rx: number } }) =>
+      sec(w).fields + sec(w).tables + sec(w).svc + sec(w).med + sec(w).rx;
+    out.push(line(['الإجمالي (مجموع الأقسام الظاهرة)', secSum(rep.windows.today), secSum(rep.windows.week), secSum(rep.windows.all)]));
+    out.push('');
+    // R35 (S12-D-08) — the filtered-set summary behind the screen's
+    // summary cards (same totals object as the details table above).
+    out.push(line(['ملخص المجموعة المفلترة', 'القيمة (ج.م)']));
+    out.push(line(['إجمالي الإيرادات', rep.totals.revenue]));
+    out.push(line(['إجمالي العمولات', rep.totals.commissions]));
+    out.push(line(['إجمالي المستردات', rep.totals.refunds]));
+    out.push(line(['إجمالي الحجوزات', rep.totals.bookings]));
+    out.push(line(['إجمالي الطلبات', rep.totals.orders]));
     // BOM so Excel opens the Arabic text as UTF-8.
     return '\uFEFF' + out.join('\r\n') + '\r\n';
   }
@@ -1770,8 +2101,8 @@ export class AdminController {
   }
 
   // users
-  @RequirePermissions('admin.users') @Get('users') users(@Query('status') status?: string, @Query('pending') pending?: string) {
-    return this.svc.listUsers({ status, pending });
+  @RequirePermissions('admin.users') @Get('users') users(@CurrentUser() u: AuthedUser, @Query('status') status?: string, @Query('pending') pending?: string) {
+    return this.svc.listUsers(u, { status, pending });
   }
   /** Fix round 15 follow-up (B15-2) — grant/revoke a sell or deliver
    *  capability for one user (ADMIN spec P10-2, option (a)). Owner-only
@@ -1785,11 +2116,11 @@ export class AdminController {
   revokeUser(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: GrantDto, @CurrentUser() u: AuthedUser) {
     return this.svc.revokeUser(id, dto, u);
   }
-  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@Query('q') q?: string) {
-    return this.svc.searchUsers(q ?? '');
+  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@CurrentUser() u: AuthedUser, @Query('q') q?: string) {
+    return this.svc.searchUsers(u, q ?? '');
   }
-  @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string) {
-    return this.svc.userDetails(id);
+  @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.userDetails(u, id);
   }
   /** Fix round 16 (grants suspend) — suspend / re-activate a user
    *  account: PATCH /admin/users/:id/status {status: 'suspended' |
@@ -1801,7 +2132,15 @@ export class AdminController {
   @RequirePermissions('admin.users') @Patch('users/:id/status')
   setUserStatus(@Param('id') id: string, @Body('status') status: User['status'], @CurrentUser() u: AuthedUser) {
     return this.svc.setUserStatus(id, status, u);
+  }  /** R35 (D-23) — owner toggle for review permission (see service). */
+  @RequirePermissions('admin.users') @Patch('users/:id/can-review')
+  setUserCanReview(@Param('id') id: string, @Body('canReview') canReview: boolean, @CurrentUser() u: AuthedUser) {
+    return this.svc.setUserCanReview(id, canReview, u);
   }
+  /** R35 F-Ads — owner toggle for ads permission (see service). */
+  @RequirePermissions('admin.users') @Patch('users/:id/can-ads')
+  setUserCanAds(@Param('id') id: string, @Body('canAds') canAds: boolean, @CurrentUser() u: AuthedUser) {
+    return this.svc.setUserCanAds(id, canAds, u);  }
   @RequirePermissions('admin.users') @Post('users/:id/reset-password')
   resetUserPassword(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.resetUserPassword(id, u);
@@ -1816,16 +2155,16 @@ export class AdminController {
   // delivery fees
   @RequirePermissions('admin.delivery_fees') @Get('delivery-fees') fees() { return this.svc.listFees(); }
   @RequirePermissions('admin.delivery_fees') @Post('delivery-fees')
-  createFee(@Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeDto) { return this.svc.createFee(dto); }
+  createFee(@Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeDto, @CurrentUser() u: AuthedUser) { return this.svc.createFee(dto, u); }
   @RequirePermissions('admin.delivery_fees') @Patch('delivery-fees/:id')
-  updateFee(@Param('id') id: string, @Body() dto: Partial<DeliveryFeeDto>) { return this.svc.updateFee(id, dto); }
+  updateFee(@Param('id') id: string, @Body() dto: Partial<DeliveryFeeDto>, @CurrentUser() u: AuthedUser) { return this.svc.updateFee(id, dto, u); }
   @RequirePermissions('admin.delivery_fees') @Delete('delivery-fees/:id')
-  deleteFee(@Param('id') id: string) { return this.svc.deleteFee(id); }
+  deleteFee(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteFee(id, u); }
 
   // config
   @RequirePermissions('admin.config') @Get('config') config() { return this.svc.listConfig(); }
   @RequirePermissions('admin.config') @Post('config')
-  setConfig(@Body(new ValidationPipe({ whitelist: true })) dto: ConfigDto) { return this.svc.setConfig(dto); }
+  setConfig(@Body(new ValidationPipe({ whitelist: true })) dto: ConfigDto, @CurrentUser() u: AuthedUser) { return this.svc.setConfig(dto, u); }
 
   // audit
   @RequirePermissions('admin.audit') @Get('audit-log') audit() { return this.svc.listAudit(); }

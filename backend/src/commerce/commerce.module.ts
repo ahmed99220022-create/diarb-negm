@@ -22,29 +22,52 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean, IsNotEmpty } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, BookableResource, Booking,
   Delivery, Courier, Vendor, Product, Address, DeliveryFee, Notification,
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
-  RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest,
+  RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
+  ServiceRequest, ServiceRequestQuote,
 } from '../entities';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
-} from '../refund-rules';
-import type { RefundComputation, RefundRuleKey } from '../refund-rules';
+  DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
+import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
+  AREA_ZONE_KEYWORDS, areaZoneId, normalizeArea, namesakeZoneId, zoneIdFromPlaceType,
+  FRESH_LOCATION_MINUTES, sortCouriersForVendor,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
+
+/** R35 (D-56/D3) — the address PARTS rendering: street +
+ *  building/floor/apartment + area + city + governorate, in that
+ *  order, skipping blanks. Null when the record carries nothing at
+ *  all. The phone is NOT part of this rendering — the delivery
+ *  contact phone rides on formatDeliveryAddress below, which is the
+ *  ONE rendering every vendor/courier view uses (R36 Decision 9),
+ *  so vendor and courier always see the same complete address. */
+export function formatAddressAr(a: Address | null | undefined): string | null {
+  if (!a) return null;
+  const parts: string[] = [];
+  if (a.street?.trim()) parts.push(a.street.trim());
+  if (a.building?.trim()) parts.push(`عمارة ${a.building.trim()}`);
+  if (a.floor?.trim()) parts.push(`الدور ${a.floor.trim()}`);
+  if (a.apartment?.trim()) parts.push(`شقة ${a.apartment.trim()}`);
+  if (a.area?.trim()) parts.push(a.area.trim());
+  if (a.city?.trim()) parts.push(a.city.trim());
+  if (a.governorate?.trim()) parts.push(a.governorate.trim());
+  return parts.length ? parts.join('، ') : null;
+}
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -74,12 +97,72 @@ function addMinutes(t: string, mins: number) {
   const d = new Date(2000, 0, 1, h, m + mins);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
+/** R35 fix (S1-D2) — "HH:MM" -> minutes since midnight, for interval
+ *  overlap maths (string comparison breaks when an end time wraps past
+ *  midnight, e.g. 22:00 + 2h = "00:00"). */
+function minutesOf(t: string): number {
+  const [h, m] = String(t).split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+function hhmmOf(mins: number): string {
+  const m = ((mins % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+/** R35 fix (Fields D5/D6) — "today" / "now" in the app timezone.
+ *  main.ts pins process.env.TZ = 'Africa/Cairo', so the local date
+ *  parts ARE Cairo's. */
+function cairoTodayStr(): string {
+  const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+}
+function cairoNowMinutes(): number {
+  const n = new Date();
+  return n.getHours() * 60 + n.getMinutes();
+}
+/** R35 fix (Fields D6 / D-19) — an unpaid booking holds its slot for
+ *  24h only. ONE place owns the 24h rule: the clash check and the
+ *  availability list both ignore a stale awaiting booking (the daily
+ *  scheduler, F-Subs, cancels such rows for real; until it runs, the
+ *  slot is already free here). */
+export const BOOKING_HOLD_MS = 24 * 3600 * 1000;
+export function isStaleAwaitingBooking(b: { status: string; createdAt?: Date | string | null }): boolean {
+  if (b.status !== 'awaiting_payment_confirmation') return false;
+  if (!b.createdAt) return false;
+  const t = b.createdAt instanceof Date ? b.createdAt.getTime() : Date.parse(String(b.createdAt));
+  if (Number.isNaN(t)) return false;
+  return Date.now() - t > BOOKING_HOLD_MS;
+}
+/** R35 fix (S9-D3) — the only order statuses PATCH /orders/:id/status
+ *  may set. Anything else (incl. arbitrary strings) is a 400.
+ *  'with_courier' IS a real status (vendor hands the order to the
+ *  courier — frontend button «تسليم الطلب لمسؤول التوصيل», label
+ *  «خرج للتوصيل»); the OrderStatus union in entities.ts carries it
+ *  too. It moves the order forward, so the receipt gate below covers
+ *  it like on_way/delivered. */
+export const ORDER_STATUSES = [
+  'awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way', 'delivered', 'cancelled',
+] as const;
 /** "HH:MM" -> numeric hour (16:30 -> 16.5) for renderers that add hours. */
 function hourNum(t: string | null | undefined): number | null {
   if (!t) return null;
   const [h, m] = String(t).split(':').map(Number);
   if (Number.isNaN(h)) return null;
   return h + (Number.isNaN(m) ? 0 : m) / 60;
+}
+/** R35-HALLS (D-10): "HH:MM" -> minutes since midnight, WITHOUT the
+ *  midnight wrap addMinutes() applies. String-comparing "00:30" <
+ *  "22:00" let a slot starting after closing pass; numeric minutes
+ *  cannot wrap. Use the UNWRAPPED end (start + duration) for range
+ *  checks, never the wrapped endTime string. */
+function toMinutes(t: string): number {
+  const [h, m] = String(t).split(':').map(Number);
+  return (Number.isNaN(h) ? 0 : h) * 60 + (Number.isNaN(m) ? 0 : m);
+}
+/** R35-HALLS: does [startA, endA) overlap [startB, endB)? All inputs
+ *  are minutes-since-midnight (unwrapped ends, so a slot ending past
+ *  midnight still overlaps correctly). */
+function intervalsOverlap(startA: number, endA: number, startB: number, endB: number): boolean {
+  return startA < endB && startB < endA;
 }
 
 // ---------------------------------------------------------------------------
@@ -99,6 +182,34 @@ export function isFourPartName(name: string): boolean {
   return normalizePatientName(name).split(' ').filter(Boolean).length >= 4;
 }
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** R35 (D5) — strict HH:MM (00:00–23:59, two digits). */
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+/** R35 (D5) — normalize a time to padded HH:MM ("9:00" → "09:00");
+ *  anything else (missing, "25:00", "9:5") returns null. Used by
+ *  createBooking so a non-padded start time can never defeat the
+ *  lexicographic working-hours comparison. */
+export function normalizeHHMM(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const m = v.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+/** R35 (D5) — a resource's working-hours window, normalized, or null
+ *  when the resource has none or they are malformed. slotMinutes
+ *  defaults to 60 when absent or out of range. */
+function workingHoursWindow(r: BookableResource): { from: string; to: string; slotMinutes: number } | null {
+  const wh = r.workingHours;
+  if (!wh || typeof wh !== 'object') return null;
+  const from = normalizeHHMM(wh.from);
+  const to = normalizeHHMM(wh.to);
+  if (!from || !to || !(from < to)) return null;
+  const slotMinutes = typeof wh.slotMinutes === 'number' && Number.isFinite(wh.slotMinutes) && wh.slotMinutes >= 5 && wh.slotMinutes <= 240
+    ? Math.round(wh.slotMinutes) : 60;
+  return { from, to, slotMinutes };
+}
 /** Weekday of a YYYY-MM-DD date as JS getUTCDay: 0 = Sunday … 6 =
  *  Saturday. Noon UTC avoids any timezone shifting the day. */
 export function weekdayOf(date: string): number {
@@ -113,6 +224,8 @@ export interface DoctorSettingsResolved {
   daysOff: string[];
   followUpCount: number;
   followUpPrices: number[];
+  /** R35 (D6) — disabled slot start-hours (0–23) for this doctor. */
+  disabledSlots: number[];
   /** Fix round 15 (R-07) — lowercase aliases of the two follow-up
    *  fields. The UI reads/writes `followupCount`/`followupPrices`
    *  (lowercase u); the backend historically used `followUpCount` /
@@ -133,6 +246,15 @@ export function doctorSettingsOf(r: BookableResource): DoctorSettingsResolved {
     daysOff: r.daysOff ?? [],
     followUpCount,
     followUpPrices,
+    // R35 merge: the column holds numbers (doctor hours, D6) or
+    // "HH:MM" strings (field hours, Fields D4) — coerce to hours.
+    disabledSlots: Array.isArray(r.disabledSlots)
+      ? [...new Set(
+          r.disabledSlots
+            .map((x) => (typeof x === 'number' ? x : (/^(\d{1,2}):\d{2}$/.test(String(x)) ? Number(String(x).split(':')[0]) : NaN)))
+            .filter((hh): hh is number => Number.isInteger(hh) && hh >= 0 && hh <= 23),
+        )]
+      : [],
     followupCount: followUpCount,
     followupPrices: [...followUpPrices],
   };
@@ -221,11 +343,22 @@ function coerceFollowUpPrices(v: unknown): number[] | null {
  *  followUpPrices array is padded with 0 / truncated to followUpCount
  *  so every allowed ordinal has exactly one price. */
 function validateDoctorSettings(
-  input: Partial<DoctorSettings> & { followupCount?: unknown; followupPrices?: unknown },
+  // R35 merge: disabledSlots arrives as numbers (doctor hours, D6) or
+  // "HH:MM" strings (field hours, Fields D4) — the column holds both.
+  // Only a doctor's numbers are validated here (see below); a field's
+  // strings are validated by the resource path, never here.
+  input: Omit<Partial<DoctorSettings>, 'disabledSlots'> & { disabledSlots?: Array<string | number> | null; followupCount?: unknown; followupPrices?: unknown },
   isDoctor: boolean,
   /** The resource's stored followUpCount (update path) — a
    *  prices-only PATCH must not silently shrink it. */
   currentCount?: number | null,
+  /** The resource's stored followUpPrices (update path) — a
+   *  count-only PATCH must not silently push the count past the
+   *  priced ordinals (R35 D8). */
+  currentPrices?: number[] | null,
+  /** The resource's stored workingHours (update path) — hours not
+   *  sent in this request fall back to the stored ones (R35 D5). */
+  currentWorkingHours?: { from: string; to: string; slotMinutes: number } | null,
 ): Partial<DoctorSettings> {
   // Fix round 15 (R-07) — accept BOTH casings on write. The UI sends
   // `followupCount` / `followupPrices` (lowercase u); the backend
@@ -238,6 +371,31 @@ function validateDoctorSettings(
   // API.md §13.33); the lowercase one is then ignored, never stored.
   const raw = (input ?? {}) as Record<string, unknown>;
   const merged: Partial<DoctorSettings> = { ...(input as Partial<DoctorSettings>) };
+  // R36 (decision 13 — HONOR the nested shape): the read path returns
+  // a nested `doctorSettings` object (presentResource), so a client
+  // round-tripping a read resource sends exactly that shape — and it
+  // used to be silently dropped (200, stored []), the same silent-drop
+  // class R-07 fixed for the lowercase aliases. Unwrap its recognised
+  // fields into the flat merge BEFORE any coercion/validation, so a
+  // nested invalid value is a 400 exactly like a flat one. Flat
+  // top-level keys win on conflict (they are the documented write
+  // shape); the nested object is the convenience alias. A non-object
+  // `doctorSettings` is a 400, never silently dropped. `hasAny` below
+  // sees the unwrapped fields, so a nested body on a non-doctor
+  // resource still 400s. (`consultationPrice` is NOT unwrapped here —
+  // it is the price, handled by the resource path; see updateResource.)
+  const nested = raw.doctorSettings;
+  if (nested !== undefined) {
+    if (nested === null || typeof nested !== 'object' || Array.isArray(nested)) {
+      throw new BadRequestException('doctorSettings must be an object');
+    }
+    const nestedRec = nested as Record<string, unknown>;
+    for (const k of ['workingDays', 'daysOff', 'followUpCount', 'followupCount', 'followUpPrices', 'followupPrices', 'disabledSlots', 'workingHours'] as const) {
+      if (nestedRec[k] !== undefined && (merged as Record<string, unknown>)[k] === undefined) {
+        (merged as Record<string, unknown>)[k] = nestedRec[k];
+      }
+    }
+  }
   if (merged.followUpCount === undefined && raw.followupCount !== undefined) {
     merged.followUpCount = coerceFollowUpCount(raw.followupCount);
   } else if (merged.followUpCount !== undefined) {
@@ -250,9 +408,15 @@ function validateDoctorSettings(
   }
   const hasAny = merged.workingDays !== undefined || merged.daysOff !== undefined
     || merged.followUpCount !== undefined || merged.followUpPrices !== undefined
-    || raw.followupCount !== undefined || raw.followupPrices !== undefined;
+    || (isDoctor && merged.disabledSlots !== undefined)
+    || raw.followupCount !== undefined || raw.followupPrices !== undefined
+    // R36 (decision 13): a nested doctorSettings body on a non-doctor
+    // resource is doctor settings too — it must 400 here, not fall
+    // through silently (a nested-only disabledSlots would otherwise
+    // miss the isDoctor-gated check above).
+    || raw.doctorSettings !== undefined;
   if (!isDoctor && hasAny) {
-    throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices) apply only to doctor resources');
+    throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices, disabledSlots) apply only to doctor resources');
   }
   const out: Partial<DoctorSettings> = {};
   if (merged.workingDays !== undefined) {
@@ -271,6 +435,39 @@ function validateDoctorSettings(
       out.daysOff = [...new Set(merged.daysOff)].sort();
     } else out.daysOff = null;
   }
+  /* R35 (D5) — doctors must declare working hours, and they must be
+     valid: from/to as HH:MM with from < to, slotMinutes 5–240 (default
+     60). On update, hours not sent in this request fall back to the
+     stored hours — so a legacy doctor without hours cannot be PATCHed
+     at all until he sets them (the panel always sends hours). */
+  if (isDoctor) {
+    const whRaw = (merged as Record<string, unknown>).workingHours;
+    const wh = whRaw !== undefined ? whRaw : currentWorkingHours;
+    if (wh == null || typeof wh !== 'object') {
+      throw new BadRequestException('workingHours are required for doctor resources (from/to as HH:MM)');
+    }
+    const whFrom = normalizeHHMM((wh as Record<string, unknown>).from);
+    const whTo = normalizeHHMM((wh as Record<string, unknown>).to);
+    const slotRaw = (wh as Record<string, unknown>).slotMinutes;
+    if (!whFrom || !whTo || !(whFrom < whTo)) {
+      throw new BadRequestException('workingHours must be {from: "HH:MM", to: "HH:MM"} with from < to');
+    }
+    const slotMinutes = typeof slotRaw === 'number' && Number.isFinite(slotRaw) && slotRaw >= 5 && slotRaw <= 240
+      ? Math.round(slotRaw) : 60;
+    out.workingHours = { from: whFrom, to: whTo, slotMinutes };
+  }
+  // R35 merge: only a doctor's disabledSlots are validated here
+  // (hours 0–23). A field's "HH:MM" strings are validated by the
+  // resource path (updateResource) and must never reach this check —
+  // they are not doctor settings.
+  if (isDoctor && merged.disabledSlots !== undefined) {
+    if (merged.disabledSlots !== null) {
+      if (!Array.isArray(merged.disabledSlots) || merged.disabledSlots.some((h) => !Number.isInteger(h) || h < 0 || h > 23)) {
+        throw new BadRequestException('disabledSlots must be slot start-hours 0–23');
+      }
+      out.disabledSlots = [...new Set(merged.disabledSlots)].sort((a, b) => a - b);
+    } else out.disabledSlots = null;
+  }
   if (merged.followUpCount !== undefined) {
     if (merged.followUpCount !== null) {
       if (!Number.isInteger(merged.followUpCount) || merged.followUpCount < 0 || merged.followUpCount > 10) {
@@ -287,16 +484,25 @@ function validateDoctorSettings(
       out.followUpPrices = [...merged.followUpPrices];
     } else out.followUpPrices = null;
   }
-  // Every allowed ordinal needs exactly one price: pad missing ordinals
-  // with 0 (free) and drop prices past the allowed count. The count is
-  // the one sent in this request, else the stored count, else the
-  // prices' own length — and the count is only WRITTEN when the caller
-  // sent it (a prices-only PATCH never shrinks the stored count).
+  // R35 (D8) — every allowed follow-up needs exactly one price (note 37:
+  // the doctor sets the price of EACH follow-up). A prices list shorter
+  // than the allowed count used to be padded with 0 — silently making
+  // the extra follow-ups FREE. Now it is a 400, on both shapes: prices
+  // sent short in this request, and a count-only PATCH that would push
+  // the count past the stored (or default) priced ordinals. Prices past
+  // the count are still dropped (truncation is harmless).
   if (out.followUpPrices !== null && out.followUpPrices !== undefined) {
     const count = out.followUpCount ?? currentCount ?? out.followUpPrices.length;
     if (typeof count === 'number') {
-      while (out.followUpPrices.length < count) out.followUpPrices.push(0);
+      if (out.followUpPrices.length < count) {
+        throw new BadRequestException(`followUpPrices must price every allowed follow-up (${count} prices for ${count} follow-ups — got ${out.followUpPrices.length})`);
+      }
       out.followUpPrices = out.followUpPrices.slice(0, count);
+    }
+  } else if (out.followUpCount !== undefined && out.followUpCount !== null) {
+    const priced = currentPrices ?? [...DOCTOR_FOLLOW_UP_DEFAULT_PRICES];
+    if (out.followUpCount > priced.length) {
+      throw new BadRequestException(`followUpCount (${out.followUpCount}) exceeds the priced follow-ups (${priced.length}) — set a price for each follow-up`);
     }
   }
   return out;
@@ -401,6 +607,16 @@ export function presentHallPricing(
 export class OrderItemDto {
   @IsString() productId!: string;
   @IsInt() @Min(1) quantity!: number;
+  /** R35 fix (S1-D3) — chosen size for sized products (fashion).
+   *  Validated against the product's sizes list in createOrder and
+   *  stored on the order item, so a size exchange can swap it later. */
+  @IsOptional() @IsString() size?: string;
+}
+/** R35 fix (S1-D3) — size-exchange request: swap ONE order item to a
+ *  different size of the same product (same price, same product). */
+export class ExchangeOrderItemDto {
+  @IsString() itemId!: string;
+  @IsString() size!: string;
 }
 /** Fix round 14 (note 27) — multi-merchant delivery-fee quote, called by
  *  the checkout BEFORE the customer pays: the customer sees the fee per
@@ -422,6 +638,10 @@ export class CreateOrderDto {
   @IsOptional() @IsString() paymentMethod?: PaymentMethod;
   @IsOptional() @IsString() place?: string;
   @IsOptional() @IsString() notes?: string;
+  /** R35 (D-13) — the prescription photo as a resized data URL
+   *  (max 880px JPEG from the client). Stored in the order's
+   *  rxImageDataUrl text column; the pharmacist opens the real image. */
+  @IsOptional() @IsString() rxImageDataUrl?: string;
   /** Fix round 14 (notes 27 + 31): client-generated checkout-group id
    *  (one UUID per multi-merchant checkout). Orders sharing it are one
    *  checkout; near merchants share ONE delivery job and ONE courier. */
@@ -468,6 +688,11 @@ export class CreateServiceBookingDto {
   @IsString() timeSlot!: string; // morning | afternoon | evening | HH:MM
   @IsString() paymentMethod!: PaymentMethod;
   @IsOptional() @IsString() notes?: string;
+  /** R35 (D-46): choosing a vendor quote — the booking is priced at
+   *  the QUOTED price (not the catalog price) and the request is
+   *  confirmed with this booking. The quote's product must match
+   *  productId. */
+  @IsOptional() @IsString() quoteId?: string;
 }
 /** Day-part labels for service bookings (the frontend's createSvcBooking
  *  offers morning/afternoon/evening slots). HH:MM passes through. */
@@ -502,6 +727,12 @@ export class CreateResourceDto {
   @IsOptional() @IsNumber() nightPricePerUnit?: number;
   @IsOptional() @IsNumber() nightFromHour?: number;
   @IsOptional() @IsNumber() depositAmount?: number;
+  /** R35 — disabled slots, TWO shapes by resource type (see the
+   *  BookableResource column): doctor hours as numbers 0–23 (D6),
+   *  field hours as "HH:MM" strings (Fields D4). Declared here so
+   *  the whitelisting ValidationPipe on PATCH /resources/:id does
+   *  not strip it before the service sees it. */
+  @IsOptional() @IsArray() disabledSlots?: Array<string | number> | null;
   @IsOptional() @IsString() depositRefundPolicy?: string;
   @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
   /** Fix round 14 — doctor profile fields (Ahmed notes 19/37): only
@@ -524,6 +755,11 @@ export class CreateResourceDto {
    *  before the canonical path can report them. */
   @IsOptional() followupCount?: number | string | null;
   @IsOptional() followupPrices?: number[] | string | null;
+  /** R36 (decision 13) — the nested read shape (`presentResource`
+   *  returns `doctorSettings: {...}`). Declared so the whitelisting
+   *  ValidationPipe on create does not strip it before
+   *  validateDoctorSettings unwraps it into the flat fields. */
+  @IsOptional() doctorSettings?: Record<string, unknown>;
 }
 
 /** Fix round 14 (notes 4–7/15/18) — refund request DTOs. A request
@@ -540,7 +776,12 @@ export class RejectRefundDto {
   @IsOptional() @IsString() reason?: string;
 }
 export class CashProofDto {
-  @IsString() proofImageUrl!: string;
+  // R35 (refunds D4) — the photo is REQUIRED: an empty proof used to
+  // pass validation, move the request to cash_pending_admin, and let
+  // approveCashPayout zero the wallet with zero evidence on file.
+  // The service also rejects blank strings (defence in depth — the
+  // DTO is the gate, the service is the guarantee).
+  @IsString() @IsNotEmpty() proofImageUrl!: string;
   @IsOptional() @IsString() proofNote?: string;
 }
 
@@ -578,6 +819,10 @@ export class CreateViewingRequestDto {
   @IsString() date!: string; // YYYY-MM-DD
   @IsString() startTime!: string; // "HH:MM"
   @IsOptional() @IsString() notes?: string;
+  /** R35-HALLS (D-42): 'viewing' (inside the vendor's viewing hours)
+   *  or 'meeting' (the hall-owner meeting appointment — same slot
+   *  mechanics + overlap guard, no viewing-hours window). */
+  @IsOptional() @IsIn(['viewing', 'meeting']) purpose?: 'viewing' | 'meeting';
 }
 export class ViewingRequestStatusDto {
   @IsString() @IsIn(['confirmed', 'cancelled', 'rejected']) status!: ViewingStatus;
@@ -608,10 +853,41 @@ export class CommerceService {
     @InjectRepository(HallPricing) private hallPricing: Repository<HallPricing>,
     @InjectRepository(ViewingHours) private viewingHours: Repository<ViewingHours>,
     @InjectRepository(ViewingRequest) private viewingRequests: Repository<ViewingRequest>,
-    @InjectDataSource() private ds: DataSource,
+    // Fix round 35 (D-46) — vendor quotes on service requests: choosing
+    // a quote books at the quoted price and confirms the request.
+    @InjectRepository(ServiceRequest) private svcRequests: Repository<ServiceRequest>,
+    @InjectRepository(ServiceRequestQuote) private svcQuotes: Repository<ServiceRequestQuote>,
+    @InjectRepository(Category) private categories: Repository<Category>,    @InjectDataSource() private ds: DataSource,
     // Single availability truth lives in PeopleService (D5).
     private people: PeopleService,
   ) {}
+
+  /** R35 (D-62) — scoped-employee read check for one vendor's rows.
+   *  The employee's EFFECTIVE permissions (DB-resolved, never the JWT
+   *  claim) must include the view permission AND his scopeVendorId must
+   *  equal the row's vendor. The blanket `user.employeeId` bypass is
+   *  gone: an employeeId in the JWT used to open ANY order/booking
+   *  platform-wide. Admins pass (the DB-role check is the caller's). */
+  private async employeeMayReadVendor(user: AuthedUser, vendorId: string | null, viewPerm: string): Promise<boolean> {
+    if (!vendorId) return false;
+    if (user.role === 'admin') return true;
+    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    return permissions.includes('*')
+      || (permissions.includes(viewPerm) && scopeVendorId === vendorId);
+  }
+  /** R35 (D-62) — vendor ids this caller may read business rows for:
+   *  vendors he owns, plus his scope vendor when his effective
+   *  permissions include the view permission. Role-column free, so a
+   *  courier-role user who owns a business sees that business's rows. */
+  private async readableVendorIds(user: AuthedUser, viewPerm: string): Promise<string[]> {
+    const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    const ids = mine.map((v) => v.id);
+    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    if (scopeVendorId && (permissions.includes('*') || permissions.includes(viewPerm)) && !ids.includes(scopeVendorId)) {
+      ids.push(scopeVendorId);
+    }
+    return ids;
+  }
 
   /** Owner-only hard delete (fix round 3, 2026-11-28, F6): the owner can
    *  delete ANYTHING, even a confirmed order. The DB role is checked
@@ -620,6 +896,22 @@ export class CommerceService {
   private async assertOwner(user: AuthedUser) {
     const u = await this.users.findOne({ where: { id: user.id } });
     if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+  }
+
+  /** R35 courier fix (S9-D8) + R36 (Decision 9) — the ONE full
+   *  delivery address rendering for every vendor/courier view: the
+   *  address parts (formatAddressAr — street + building + floor +
+   *  apartment + area + city + governorate) PLUS the customer phone.
+   *  The courier pool, the enriched delivery and the vendor's order
+   *  read (presentOrder) all use this method, so vendor and courier
+   *  always see the same complete address. The old code stored
+   *  «street, area» only and dropped the rest, so the courier could
+   *  not find the door. */
+  private formatDeliveryAddress(addr: Address | null | undefined): string | undefined {
+    if (!addr) return undefined;
+    const base = formatAddressAr(addr) ?? '';
+    const phone = addr.phone ? ` — هاتف: ${addr.phone}` : '';
+    return base || phone ? `${base}${phone}` : undefined;
   }
 
   /** Attach order/vendor/courier display fields to a delivery — the pool,
@@ -648,9 +940,25 @@ export class CommerceService {
     // every delivery listing (pool, courier's own tasks, vendor's list,
     // owner's list — all go through enrichDelivery) carries his name.
     const orderUser = o ? await this.users.findOne({ where: { id: o.userId } }) : null;
+    // R35 courier fix (S10/S9-D8): the delivery row's stored address
+    // used to be «street, area» only. Resolve the order's chosen
+    // address fresh here so every listing carries the FULL address
+    // (building/floor/apartment/phone) even for jobs created before
+    // the fix, when only the truncated string was stored.
+    const addr = o?.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
+    const fullAddress = this.formatDeliveryAddress(addr) ?? d.deliveryAddress ?? null;
     return {
       ...d,
-      orderNumber: o?.orderNumber ?? null,
+      deliveryAddress: fullAddress,
+      deliveryAddressDetails: addr ? {
+        label: addr.label ?? null, street: addr.street ?? null,
+        building: addr.building ?? null, floor: addr.floor ?? null,
+        apartment: addr.apartment ?? null, area: addr.area ?? null,
+        city: addr.city ?? null, governorate: addr.governorate ?? null,
+        phone: addr.phone ?? null,
+      } : null,
+      customerPhone: orderUser?.phone ?? null,
+      deliveryPhone: d.deliveryPhone ?? addr?.phone ?? orderUser?.phone ?? null,      orderNumber: o?.orderNumber ?? null,
       vendorName: v?.nameAr ?? null,
       vendorId: o?.vendorId ?? null,
       total: o ? Number(o.total) : null,
@@ -658,6 +966,24 @@ export class CommerceService {
       customerName: orderUser?.fullName ?? null,
       customerId: o?.userId ?? null,
       courierName: cu?.fullName ?? null,
+      // R35 (D5): live-location truth on the delivery row — the vendor
+      // sees whether the assigned courier is sharing a live position
+      // (accept deliberately proceeds without one, R15 — but the
+      // vendor must SEE that, not discover it later). Fresh = reported
+      // inside the F17 10-minute window.
+      courierHasLocation: !!(c && c.lat != null && c.lng != null),
+      courierHasFreshLocation: !!(c && c.lat != null && c.lng != null && c.lastLocationAt
+        && new Date(c.lastLocationAt).getTime() >= Date.now() - FRESH_LOCATION_MINUTES * 60 * 1000),
+      // R35 (S5-D6): the courier's ACTUAL live position, for the
+      // customer tracking tab (and the vendor/owner rows) — the free
+      // route: numbers only; the frontend turns them into an official
+      // Google Maps link, no key, no in-app map (D-09 holds the
+      // schematic). Null when the courier shares nothing — never a
+      // fabricated pin. Decimal columns come back as strings from
+      // Postgres, so coerce with Number() (same trap as delivery-math).
+      courierLat: c && c.lat != null ? Number(c.lat) : null,
+      courierLng: c && c.lng != null ? Number(c.lng) : null,
+      courierLastLocationAt: c?.lastLocationAt ?? null,
       groupOrderIds: groupIds,
       groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
       groupVendorNames: [...new Set(groupOrders.map((g) => vById.get(g.vendorId)?.nameAr).filter(Boolean))],
@@ -768,7 +1094,8 @@ export class CommerceService {
     });
     const vById = new Map(vendors.map((v) => [v.id, v]));
     const points = active.map((s) => this.vendorPoint(vById.get(s.vendorId)!));
-    if (allMerchantsNear(points)) return;
+    // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
+    if (allMerchantsNear(points, await this.zoneKeywords())) return;
     for (const s of active) {
       const v = vById.get(s.vendorId)!;
       const leg = await this.deliveryFeeForPlace(v.area ?? v.city ?? s.place ?? o.place);
@@ -792,8 +1119,9 @@ export class CommerceService {
   private async createDeliveryForOrder(o: Order, vendor: Vendor): Promise<Delivery> {
     await this.repriceGroupLegs(o);
     const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
-    const deliveryAddress = addr ? `${addr.street}, ${addr.area ?? ''}` : undefined;
-    if (o.deliveryGroupId) {
+    const deliveryAddress = this.formatDeliveryAddress(addr);
+    const deliveryPhone = addr?.phone
+      ?? (await this.users.findOne({ where: { id: o.userId } }))?.phone ?? undefined;    if (o.deliveryGroupId) {
       const siblings = await this.orders.find({
         where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
       });
@@ -807,7 +1135,8 @@ export class CommerceService {
           const groupOrders = await this.orders.find({ where: groupIds.map((id) => ({ id })) });
           const groupVendors = await this.vendors.find({ where: groupOrders.map((g) => ({ id: g.vendorId })) });
           const points = [...groupVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
-          if (allMerchantsNear(points)) {
+          // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
+          if (allMerchantsNear(points, await this.zoneKeywords())) {
             d.groupOrderIds = [...new Set([...groupIds, o.id])];
             await this.deliveries.save(d);
             // Fix round 15 follow-up (B-R12): the joiner stores no fee
@@ -826,7 +1155,7 @@ export class CommerceService {
       orderId: o.id, status: 'pending',
       fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
       groupOrderIds: [o.id],
-      pickupAddress: vendor.nameAr, deliveryAddress,
+      pickupAddress: vendor.nameAr, deliveryAddress, deliveryPhone,
     }));
     // Fix round 16 (R-33): a new delivery task notified nobody — the
     // owner only learned of it from the pool. Named notification to the
@@ -835,7 +1164,7 @@ export class CommerceService {
     const _r16dcn = await this.customerNameOf(o.userId);
     await this.notifyAdmins('delivery', 'مهمة توصيل جديدة',
       `مهمة توصيل جديدة للطلب ${o.orderNumber} — العميل «${_r16dcn ?? 'عميل'}» من «${vendor.nameAr}»`,
-      { deliveryId: _r16delivery.id, orderId: o.id, customerId: o.userId, customerName: _r16dcn, merchantName: vendor.nameAr, vendorId: vendor.id });
+      { deliveryId: _r16delivery.id, orderId: o.id, customerId: o.userId, customerName: _r16dcn, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'delivery_review' });
     return _r16delivery;
   }
   /** Detach one order from its group job (cancel/delete). The job itself
@@ -877,27 +1206,99 @@ export class CommerceService {
    *  1. `village`: an exact active row for that village (the admin-set
    *     per-village table — `GET /delivery-fees` lists it, the owner
    *     sets it via `POST /admin/delivery-fees`).
-   *  2. `tier`: the place name appears inside a grouped tier row
-   *     (e.g. 'بهنيا' inside 'القرى البعيدة (بهنيا — المناحريت — …)'),
-   *     i.e. one of Ahmed's fixed tiers — city 15 / near villages 25 /
-   *     far villages 35 / hamlet 45 EGP.
-   *  3. `default`: the `default_delivery_fee` config (city rate, 15).
-   *  A village with its own row always beats its tier group. */
+   *  2. `village-base`: the same exact match on the NORMALISED base
+   *     area (the part before a «، …» / « — …» suffix), so a full
+   *     address such as «بهنيا، ديرب نجم» hits the «بهنيا» row instead
+   *     of mis-zoning as city (R35 fees D4).
+   *  3. `tier-label`: the place IS a tier row's group label
+   *     (placeName minus its parenthetical village list, e.g.
+   *     «القرى البعيدة») — exact match on the stripped label, never
+   *     a substring scan.
+   *  4. `tier`: the row whose effective zone link (`zoneIdOfRow`:
+   *     stored zoneId, else derived from its placeType, else
+   *     keyword-derived — R35 settings F-D6/D-35) equals the place's
+   *     zone — but ONLY when the place IS the zone's namesake
+   *     (namesakeZoneId: the normalised base area equals a zone
+   *     keyword, from the server-owned `city.zoneKeywords` table —
+   *     R35 S12/F-D8 — so an owner keyword edit applies here too).
+   *     R36 (decision 1): the hamlet exception — a compound name
+   *     whose first word IS the hamlet keyword («عزبة النور») is a
+   *     hamlet by definition and takes the hamlet tier (45); a
+   *     compound name of any other zone («كفر بهنيا») still prices
+   *     from its own row, else the default (R14 pin «unknown
+   *     place → 15» preserved).
+   *     Matching on the zone link means renaming a tier in admin
+   *     cannot break tier matching.
+   *  5. `default`: the `default_delivery_fee` config (city rate, 15).   *  A village with its own row always beats its tier group. */
+  /** R35 (S12/F-D8) — the one server-owned zone-keyword table
+   *  (app_config `city.zoneKeywords`); absent/invalid => the compiled
+   *  table (same keywords as the UI default). One indexed read per
+   *  quote/fee resolution — no caching, so an owner edit applies
+   *  immediately. */
+  private async zoneKeywords(): Promise<Record<string, string[]>> {
+    const row = await this.config.findOne({ where: { key: 'city.zoneKeywords' } });
+    const v = row?.value as Record<string, unknown> | null;
+    if (v && typeof v === 'object') {
+      const out: Record<string, string[]> = {};
+      let ok = true;
+      for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet']) {
+        const list = v[z];
+        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string')) { ok = false; break; }
+        out[z] = (list as string[]).map((s) => s.trim()).filter(Boolean);
+      }
+      if (ok) return out;
+    }
+    return AREA_ZONE_KEYWORDS;
+  }
+
+  /** R35 (S12/F-D6) — a fee row's effective zone link: the stored
+   *  zoneId, else derived from its placeType, else keyword-derived
+   *  from its own place name (legacy tier rows whose type is the
+   *  generic 'village'). */
+  private zoneIdOfRow(r: DeliveryFee, keywords: Record<string, string[]>): string | null {
+    return r.zoneId ?? zoneIdFromPlaceType(r.placeType) ?? areaZoneId(r.placeName, keywords);
+  }
+
   private async deliveryFeeForPlace(place?: string): Promise<{
     fee: number; source: 'village' | 'tier' | 'default'; matchedPlace: string | null;
   }> {
     const def = async () => {
       const cfg = await this.config.findOne({ where: { key: 'default_delivery_fee' } });
-      return Number((cfg?.value as { fee?: number })?.fee ?? 10);
+      // R35 (D-56/D-70, D-11) — the fallback is the CITY rate, 15 —
+      // never 10, which matches no published tier (15/25/35/45). A
+      // missing config row must not invent a fee tier of its own. This
+      // is the ONE shared fallback — every fee quote (orders, courier
+      // legs) funnels through deliveryFeeForPlace.
+      return Number((cfg?.value as { fee?: number })?.fee ?? 15);
     };
-    if (place) {
-      const exact = await this.fees.findOne({ where: { placeName: place, isActive: true } });
+    if (place) {      const exact = await this.fees.findOne({ where: { placeName: place, isActive: true } });
       if (exact) return { fee: Number(exact.fee), source: 'village', matchedPlace: exact.placeName };
-      const rows = await this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+      const base = normalizeArea(place);
+      if (base && base !== place) {
+        const baseRow = await this.fees.findOne({ where: { placeName: base, isActive: true } });
+        if (baseRow) return { fee: Number(baseRow.fee), source: 'village', matchedPlace: baseRow.placeName };
+      }
+      const rows = await this.fees.find({ where: { isActive: true } });
       const p = place.trim();
-      const tier = rows.find((r) => r.placeName.includes(p) || p.includes(r.placeName));
-      if (tier) return { fee: Number(tier.fee), source: 'tier', matchedPlace: tier.placeName };
-    }
+      const stripLabel = (name: string) => name.replace(/\s*\([^)]*\)\s*/g, '').trim();
+      const labelHit = rows.find((r) => stripLabel(r.placeName) === p || (base && stripLabel(r.placeName) === base));
+      if (labelHit) return { fee: Number(labelHit.fee), source: 'tier', matchedPlace: labelHit.placeName };
+      const keywords = await this.zoneKeywords();
+      const zone = namesakeZoneId(place, keywords);
+      if (zone) {
+        const tier = rows.find((r) => this.zoneIdOfRow(r, keywords) === zone);
+        if (tier) return { fee: Number(tier.fee), source: 'tier', matchedPlace: tier.placeName };
+        // Pre-migration fallback: DBs seeded before R35 carry no
+        // zoneId on any row, so the zone link matches nothing. The
+        // old substring tier scan keeps those DBs pricing correctly
+        // until an admin re-saves the tiers (which stamps zoneId).
+        // It fires ONLY when no row carries a zoneId at all.
+        if (!rows.some((r) => r.zoneId)) {
+          const legacy = rows.slice().sort((a, b) => Number(a.fee) - Number(b.fee))
+            .find((r) => r.placeName.includes(p) || p.includes(r.placeName));
+          if (legacy) return { fee: Number(legacy.fee), source: 'tier', matchedPlace: legacy.placeName };
+        }
+      }    }
     return { fee: await def(), source: 'default', matchedPlace: null };
   }
 
@@ -968,7 +1369,8 @@ export class CommerceService {
       });
     }
     const points = vendors.map((v) => this.vendorPoint(v));
-    const singleTrip = allMerchantsNear(points);
+    // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
+    const singleTrip = allMerchantsNear(points, await this.zoneKeywords());
     const totalFee = singleTrip ? customerFee.fee : legs.reduce((s, l) => s + l.fee, 0);
     return {
       place: place ?? null,
@@ -1015,16 +1417,43 @@ export class CommerceService {
    *  + الرقم) طلب الأوردر ده بقيمة كذا ودفع بإيصال رقم كذا») — passed
    *  in by the read paths that load the customer (get/list bulk-load
    *  once); confirmation responses that do not load it carry null. */
-  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null) {
+  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null, address?: Address | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
+    // R35 (D-56/D3) + R36 (Decision 9): the vendor sees the FULL
+    // chosen address — the structured record plus its one-line
+    // rendering — and the delivery contact phone, not the opaque
+    // addressId / tier name alone. ONE renderer (formatDeliveryAddress,
+    // the same one the courier pool uses) so vendor and courier see
+    // the same complete address, phone included.
+    const fullAddress = this.formatDeliveryAddress(address ?? null) ?? null;
     return {
       ...o,
+      address: address ? {
+        id: address.id, label: address.label, governorate: address.governorate ?? null,
+        city: address.city ?? null, area: address.area ?? null, street: address.street,
+        building: address.building ?? null, floor: address.floor ?? null,
+        apartment: address.apartment ?? null, phone: address.phone ?? null,
+        isDefault: address.isDefault, fullText: fullAddress,
+      } : null,
+      deliveryAddress: fullAddress ?? (o.place || null),
+      deliveryPhone: address?.phone ?? customer?.phone ?? null,
       subtotal: Number(o.subtotal),
       deliveryFee: Number(o.deliveryFee),
       cashOnDeliveryFee: fee,
       total: Number(o.total),
       onlinePayableTotal: Number(o.total),
+      /** R35 courier fix (S9-D8): the vendor's order read used to
+       *  carry only `addressId` — no resolved address at all. The
+       *  full chosen address (building/floor/apartment/phone) now
+       *  rides on the order, so the vendor sees where to send it. */
+      deliveryAddressDetails: address ? {
+        label: address.label ?? null, street: address.street ?? null,
+        building: address.building ?? null, floor: address.floor ?? null,
+        apartment: address.apartment ?? null, area: address.area ?? null,
+        city: address.city ?? null, governorate: address.governorate ?? null,
+        phone: address.phone ?? null,
+      } : null,
       /** Fix round 14 — refunds-only wallet: credit auto-applied from
        *  the customer's refund balance with this business, and what he
        *  still has to transfer online (total − credit). The delivery
@@ -1040,18 +1469,21 @@ export class CommerceService {
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
    *  list, so the merchant's order list carries every customer's name
-   *  + phone without an N+1. */
+   *  + phone without an N+1. R35 (D-56/D3): one address query too, so
+   *  every order also carries its full chosen address. */
   private async presentOrders(list: Order[]) {
     if (!list.length) return [];
     const uids = [...new Set(list.map((o) => o.userId))];
     const users = await this.users.find({ where: uids.map((id) => ({ id })) });
     const byId = new Map(users.map((u) => [u.id, u]));
-    return list.map((o) => this.presentOrder(o, byId.get(o.userId) ?? null));
-  }
+    const aIds = [...new Set(list.map((o) => o.addressId).filter((x): x is string => !!x))];
+    const addrs = aIds.length ? await this.addresses.find({ where: aIds.map((id) => ({ id })) }) : [];
+    const aById = new Map(addrs.map((a) => [a.id, a]));
+    return list.map((o) => this.presentOrder(o, byId.get(o.userId) ?? null, o.addressId ? aById.get(o.addressId) ?? null : null));  }
   private async presentOrderLoaded(o: Order) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
-    return this.presentOrder(o, customer ?? null);
-  }
+    const address = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
+    return this.presentOrder(o, customer ?? null, address);  }
 
   // ---------------- ORDERS ----------------
   async createOrder(user: AuthedUser, dto: CreateOrderDto) {
@@ -1071,18 +1503,70 @@ export class CommerceService {
       throw new BadRequestException('paymentMethod is required for orders with items');
     }
     if (dto.paymentMethod) assertSupportedMethod(dto.paymentMethod);
+    // R35 fix (S9-D2, P0) — pharmacy purchases are PREPAID ONLY (spec:
+    // «الدفع المسبق إلزامي… الشراء من الصيدليات: دفع مسبق كامل قبل
+    // تأكيد الطلب»): a pharmacy-category vendor takes no cash on
+    // delivery / cash on site, for any order. COD stays allowed for
+    // restaurants/shops, where it fits real local practice.
+    if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
+      const cat = vendor.categoryId ? await this.categories.findOne({ where: { id: vendor.categoryId } }) : null;
+      if (cat?.slug === 'pharmacies') {
+        throw new BadRequestException('Pharmacy orders are prepaid only — cash on delivery is not accepted for pharmacies');
+      }
+    }
     const isDirect = !!dto.paymentMethod && DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
     const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod!, vendor.paymentDetails) : null;
     if (isDirect && !detail) {
       throw new BadRequestException('Vendor does not offer this payment method');
+    }
+    // R35 (D-13) — the prescription photo itself (resized data URL from
+    // the client, max 880px JPEG): stored in the order's rxImageDataUrl
+    // text column so the pharmacist opens the real image. Only for Rx
+    // (empty-items) orders; capped at 1 MB — a client sending a raw
+    // multi-MB photo is a 400, not a silent truncation.
+    let rxImageDataUrl: string | null = null;
+    if (dto.rxImageDataUrl !== undefined && dto.rxImageDataUrl !== null && dto.rxImageDataUrl !== '') {
+      if (!isRx) throw new BadRequestException('rxImageDataUrl applies only to prescription (Rx) orders');
+      if (typeof dto.rxImageDataUrl !== 'string' || !dto.rxImageDataUrl.startsWith('data:image/')) {
+        throw new BadRequestException('rxImageDataUrl must be an image data URL (data:image/…)');
+      }
+      if (dto.rxImageDataUrl.length > 1000000) {
+        throw new BadRequestException('Prescription image is too large (max 1 MB after resizing)');
+      }
+      rxImageDataUrl = dto.rxImageDataUrl;
     }
     let address: Address | null = null;
     if (dto.addressId) {
       address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
       if (!address) throw new NotFoundException('Address not found');
     }
+    // R35 (D-56/D1): a delivery order with NO address at all used to be
+    // created (and even spawned a delivery job with an undefined
+    // address). Pickup needs none; delivery needs an addressId or a
+    // place. Placed AFTER the payment-method checks above, so an
+    // unsupported-method order still fails as UNSUPPORTED_PAYMENT_METHOD.
+    const isDelivery = dto.deliveryType !== 'pickup';
+    if (isDelivery && !address && !(dto.place?.trim())) {
+      throw new BadRequestException('A delivery address is required — choose an address from your address book');
+    }
+    // R35 (D-56/D4): the fee follows the CHOSEN ADDRESS, never an
+    // independent place picker. When an address is present the place is
+    // derived from it; a client-supplied place that maps to a different
+    // delivery zone than the address is rejected outright (e.g. an
+    // address in صفط زريق with place بهنيا). A place the zone lookup
+    // cannot map (unknown village) does not trip the check — the
+    // address still wins and the fee falls back to the city rate (D-70).
+    let effectivePlace = dto.place?.trim() || address?.area || undefined;
+    if (address?.area && dto.place?.trim()) {
+      const zAddr = areaZoneId(address.area);
+      const zPlace = areaZoneId(dto.place);
+      if (zAddr && zPlace && zAddr !== zPlace) {
+        throw new BadRequestException('The delivery place does not match the chosen address');
+      }
+      effectivePlace = address.area;
+    }
     const deliveryFee = dto.deliveryType === 'pickup' ? 0
-      : await this.deliveryFeeFor(dto.place ?? address?.area);
+      : await this.deliveryFeeFor(effectivePlace);
     // Fix round 14 (note 27): a LATER order joining a group that is
     // already FAR pays its own merchant-area leg fee from creation (the
     // quote the customer saw).
@@ -1106,9 +1590,10 @@ export class CommerceService {
           where: [...new Set(activeSibs.map((s) => s.vendorId))].map((id) => ({ id })),
         });
         const points = [...sibVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
-        if (!allMerchantsNear(points)) {
+        // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
+        if (!allMerchantsNear(points, await this.zoneKeywords())) {
           groupLegFee = (await this.deliveryFeeForPlace(
-            vendor.area ?? vendor.city ?? dto.place ?? address?.area,
+            vendor.area ?? vendor.city ?? effectivePlace,
           )).fee;
         } else {
           groupLegFee = 0;
@@ -1123,6 +1608,13 @@ export class CommerceService {
       for (const it of dto.items) {
         const p = await tx.findOne(Product, { where: { id: it.productId, vendorId: vendor.id } });
         if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        // R35 fix (S1-D3) — a supplied size must exist on the product.
+        const itemSize = typeof it.size === 'string' ? it.size.trim() : '';
+        if (itemSize && Array.isArray((p as Product & { sizes?: string[] }).sizes)
+          && (p as Product & { sizes?: string[] }).sizes!.length
+          && !(p as Product & { sizes?: string[] }).sizes!.includes(itemSize)) {
+          throw new BadRequestException(`Size ${itemSize} is not available for ${p.nameAr}`);
+        }
         if (p.stock < it.quantity) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
         p.stock -= it.quantity;
         await tx.save(p);
@@ -1131,6 +1623,7 @@ export class CommerceService {
         items.push(tx.create(OrderItem, {
           productId: p.id, nameSnapshot: p.nameAr,
           priceSnapshot: Number(p.price), quantity: it.quantity, total,
+          size: itemSize || null,
         }));
       }
       const o = tx.create(Order, {
@@ -1154,8 +1647,8 @@ export class CommerceService {
         cashOnDeliveryFee: finalDeliveryFee,
         total: subtotal,
         deliveryGroupId: dto.deliveryGroupId?.trim() ? dto.deliveryGroupId.trim() : null,
-        notes: dto.notes, place: dto.place ?? address?.area,
-        items,
+        notes: dto.notes, place: effectivePlace,
+        rxImageDataUrl,        items,
       });
       await tx.save(o);
       await tx.save(tx.create(OrderStatusHistory, {
@@ -1193,10 +1686,10 @@ export class CommerceService {
     }
 
     const _r15cust = await this.customerNameOf(order.userId);
-    await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id });
+    await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' });
     // Fix round 16 (R-33): the owner never saw orders — only the vendor
     // owner was notified. Same named notification to every admin.
-    await this.notifyAdmins('order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه — النشاط: «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id }, [vendor.ownerId]);
+    await this.notifyAdmins('order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه — النشاط: «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' }, [vendor.ownerId]);
     // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
     // == 0) has nothing left to transfer, so there is no receipt the
     // customer could ever submit for it; leaving it in
@@ -1242,6 +1735,30 @@ export class CommerceService {
     await this.notify(target.userId, 'payment', 'تم تأكيد الدفع', `تم تأكيد طلبك ${target.orderNumber} — رصيد الاسترداد غطّى المبلغ كاملًا`, { orderId: target.id });
   }
 
+  /** R35 (D2) — system-side confirmation of a zero-total booking (a
+   *  free follow-up, a free service): nothing is owed, so no transfer
+   *  and no receipt exist to wait for. Mirrors
+   *  autoConfirmZeroAmountOrder (confirmed + paid + paidAt + audit +
+   *  customer notice) without a vendor call and without a delivery
+   *  (bookings have none). */
+  private async autoConfirmZeroAmountBooking(b: Booking, vendor: Vendor, user: AuthedUser) {
+    const target = (await this.bookings.findOne({ where: { id: b.id } })) ?? b;
+    if (target.status !== 'awaiting_payment_confirmation') return target;
+    target.status = 'confirmed';
+    target.paymentStatus = 'paid';
+    if (!target.paidAt) target.paidAt = new Date();
+    await this.bookings.save(target);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'booking.payment_confirmed', resourceType: 'booking',
+      resourceId: target.id, details: {
+        bookingNumber: target.bookingNumber, amount: Number(target.totalPrice),
+        autoConfirmed: true, reason: 'zero_total',
+      },
+    }));
+    await this.notify(target.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${target.bookingNumber} — لا يوجد مبلغ مستحق`, { bookingId: target.id });
+    return target;
+  }
+
   /** Only the vendor detail for the CHOSEN method is ever exposed, and only
    *  to: the ordering customer, the vendor owner, or an admin. */
   async getOrder(id: string, user?: AuthedUser) {
@@ -1252,15 +1769,21 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id }, relations: { items: true, history: true } });
     if (!o) throw new NotFoundException('Order not found');
-    // Employees on duty (JWT carries employeeId) may open ANY order
-    // read-only — the ops center's «فتح الطلب» needs it, and the local
-    // mirrors only hold the signed-in user's own orders (fix round 2,
-    // 2026-11-28). The controller guard still requires 'orders.view'.
-    if (user && user.role !== 'admin' && user.id !== o.userId && !user.employeeId) {
-      const v = await this.vendors.findOne({ where: { id: o.vendorId } });
-      if (!v || v.ownerId !== user.id) throw new ForbiddenException('Not your order');
+    // R35 — the blanket employee bypass is gone: `user.employeeId` in
+    // the JWT used to open ANY order platform-wide. An employee reads
+    // an order only when his effective permissions include orders.view
+    // AND his scopeVendorId is the order's vendor (see
+    // employeeMayReadVendor). The customer / vendor-owner checks are
+    // role-column free (roles are non-exclusive).
+    if (!user) return this.presentOrderLoaded(o); // internal call — trusted
+    if (user.role === 'admin') return this.presentOrderLoaded(o);
+    if (o.userId === user.id) return this.presentOrderLoaded(o);
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (v && v.ownerId === user.id) return this.presentOrderLoaded(o);
+    if (await this.employeeMayReadVendor(user, o.vendorId, 'orders.view')) {
+      return this.presentOrderLoaded(o);
     }
-    return this.presentOrderLoaded(o);
+    throw new ForbiddenException('Not your order');
   }
 
   async listOrders(user: AuthedUser) {
@@ -1268,24 +1791,16 @@ export class CommerceService {
       const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
       return this.presentOrders(all);
     }
-    if (user.role === 'vendor') {
-      const mine = await this.vendors.find({ where: { ownerId: user.id } });
-      const ids = mine.map((v) => v.id);
-      // Fix round 10 — roles are NOT exclusive (see common.ts): a
-      // vendor is also a customer, so his own customer orders ride
-      // along with his businesses' orders. Without this a vendor with
-      // no (or no approved) businesses saw [] here even with his own
-      // orders in the table — and the E2E seed customer, promoted to
-      // vendor by the suite's own join test, lost his order list on
-      // every second run against the same DB.
-      const where: Record<string, unknown>[] = [
-        ...ids.map((id) => ({ vendorId: id })),
-        { userId: user.id },
-      ];
-      const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
-      return this.presentOrders(rows);
-    }
-    const rows = await this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
+    // R35 — role-column free: a courier-role user who owns a business
+    // sees that business's orders (and a scoped employee sees his
+    // scope vendor's). A vendor is also a customer, so his own
+    // customer orders ride along with his businesses' orders.
+    const ids = await this.readableVendorIds(user, 'orders.view');
+    const where: Record<string, unknown>[] = [
+      ...ids.map((id) => ({ vendorId: id })),
+      { userId: user.id },
+    ];
+    const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
     return this.presentOrders(rows);
   }
 
@@ -1312,6 +1827,105 @@ export class CommerceService {
    *  creating a second delivery task. A key already used for a DIFFERENT
    *  order is rejected with 409. The idempotency check runs FIRST, so a
    *  replay of an already-confirmed order still returns it as-is. */
+  /** R35 (D-RX-1) — pharmacist prices a prescription (Rx) order.
+   *  Rx orders are created with empty items + total 0 and wait on the
+   *  pharmacist (see createOrder's isRx branch); before this endpoint
+   *  nothing ever wrote the price back, so the order could never be
+   *  prepaid or delivered and the local price was wiped by the next
+   *  sync. Only the order's vendor (or the owner) may price it, only
+   *  while it is still an unpriced Rx order (empty items, awaiting
+   *  payment confirmation, total 0). The priced total is the online
+   *  payable amount (the delivery fee stays cash on delivery, note 31);
+   *  the customer then pays through the normal receipt flow and the
+   *  order proceeds like any paid order. */
+  async priceOrder(orderId: string, user: AuthedUser, body: { price?: unknown; itemsText?: unknown }) {
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the vendor can price this order');
+    }
+    const price = typeof body?.price === 'number' ? body.price : Number(body?.price);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new BadRequestException('price must be a number greater than 0');
+    }
+    if (price > 1000000) {
+      throw new BadRequestException('price is unreasonably large');
+    }
+    const items = await this.orderItems.find({ where: { orderId: o.id } });
+    if (items.length) {
+      throw new BadRequestException('Only prescription (Rx) orders with no items can be priced this way');
+    }
+    if (o.status !== 'awaiting_payment_confirmation' || o.paymentStatus !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Order is ${o.status} / ${o.paymentStatus} — only an unpriced Rx order awaiting payment can be priced`);
+    }
+    // R35 (item 1) — re-pricing is allowed while the order still awaits
+    // payment (the pharmacist correcting a price before the customer
+    // pays); the history row says so. Once paid/confirmed, the status
+    // gate above already blocks any change.
+    const wasPriced = Number(o.total) > 0;
+    const itemsText = typeof body?.itemsText === 'string' ? body.itemsText.trim().slice(0, 1000) : '';
+    o.subtotal = price;
+    o.total = price;
+    if (itemsText) {
+      o.notes = o.notes ? `${o.notes} — أدوية: ${itemsText}` : `أدوية: ${itemsText}`;
+    }
+    await this.orders.save(o);
+    await this.orders.manager.save(OrderStatusHistory, {
+      orderId: o.id, status: o.status, changedBy: user.id,
+      note: `${wasPriced ? 'Pharmacist re-priced the prescription' : 'Pharmacist priced the prescription'} — ${price} EGP`,
+    });
+    await this.notify(o.userId, 'payment', 'تم تحديد سعر الروشتة', `حدّدت «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${price} جنيه — ادفع مسبقًا ليتم التوصيل`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    const fresh = await this.orders.findOne({ where: { id: o.id } });
+    return this.presentOrder(fresh ?? o);
+  }
+
+  /** R35 (D-RX-1) — the customer chooses the direct-payment method for
+   *  his prescription order. Rx orders are created with NO paymentMethod
+   *  (the pharmacist prices first; the method is the customer's choice
+   *  at pay time), and the receipt flow refuses an order with no method
+   *  — so without this step a priced Rx could never be prepaid. Only
+   *  the ordering customer (or the owner) may set it, only once, only
+   *  while the order still awaits payment, and only to a direct method
+   *  the vendor actually offers (COD / cash-on-site are refused: Rx is
+   *  prepaid-only). The chosen method's vendor payment detail is
+   *  snapshotted, so the pay screen can show exactly where to transfer. */
+  async setOrderPaymentMethod(orderId: string, user: AuthedUser, paymentMethod: unknown) {
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    if (o.userId !== user.id && user.role !== 'admin') {
+      throw new ForbiddenException('Only the customer who placed the order can choose its payment method');
+    }
+    if (o.paymentMethod) {
+      throw new BadRequestException('Payment method is already set for this order');
+    }
+    if (o.status !== 'awaiting_payment_confirmation' || o.paymentStatus !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Order is ${o.status} / ${o.paymentStatus} — the payment method can only be chosen while it awaits payment`);
+    }
+    const items = await this.orderItems.find({ where: { orderId: o.id } });
+    if (items.length) {
+      throw new BadRequestException('Only prescription (Rx) orders with no items take a payment method this way');
+    }
+    if (typeof paymentMethod !== 'string' || !paymentMethod) {
+      throw new BadRequestException('paymentMethod is required');
+    }
+    assertSupportedMethod(paymentMethod as PaymentMethod);
+    if (!DIRECT_PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
+      throw new BadRequestException('Prescription orders are prepaid only — choose a direct payment method');
+    }
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const detail = paymentDetailForMethod(paymentMethod as PaymentMethod, v.paymentDetails);
+    if (!detail) {
+      throw new BadRequestException('Vendor does not offer this payment method');
+    }
+    o.paymentMethod = paymentMethod as PaymentMethod;
+    o.vendorPaymentDetail = detail;
+    await this.orders.save(o);
+    const fresh = await this.orders.findOne({ where: { id: o.id } });
+    return this.presentOrder(fresh ?? o);
+  }
+
   async confirmPayment(orderId: string, user: AuthedUser, idempotencyKey?: string) {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'payment_confirmation', idempotencyKey } });
@@ -1371,7 +1985,7 @@ export class CommerceService {
     await this.createDeliveryForOrder(o, v);
     await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط «${v.nameAr}» أكد استلام دفعة الطلب ${o.orderNumber}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrder(fresh ?? o);
+    return this.presentOrderLoaded(fresh ?? o);
   }
 
   async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean } = {}) {
@@ -1384,29 +1998,38 @@ export class CommerceService {
     if (!status || typeof status !== 'string') {
       throw new BadRequestException('status is required');
     }
-    // Fix round 15 follow-up (PATCH-status bypass) — PATCHing an order
-    // to 'confirmed' used to skip the R-30 receipt gate entirely: no
-    // paymentStatus change, no delivery task. A direct-payment order
-    // (online transfer) that is not paid yet can only be confirmed
-    // through the receipt flow (customer submits the receipt, then the
-    // vendor confirms it via confirm-receipt / confirm-payment).
-    // COD orders (paymentStatus 'pending_cod') have no receipt step,
-    // so confirming them here stays legal, as does confirming an
-    // already-paid order. The OWNER may still force it with an
-    // explicit {force: true} — audit-logged — because the owner can
-    // delete or modify anything from his panel; a vendor's force flag
-    // is ignored (the DB role is checked, not the JWT claim).
-    if (status === 'confirmed'
+    // R35 fix (S9-D3, P0) — the R15 PATCH bypass fix was incomplete:
+    // it gated ONLY 'confirmed', so a vendor could PATCH 'delivered'
+    // (or any arbitrary string — no whitelist at all) on an unpaid
+    // awaiting_payment_confirmation order and the 'delivered' branch
+    // below completed the delivery + freed the courier while the
+    // money was never confirmed. Two gates now, in this order:
+    // (1) WHITELIST — only real OrderStatus values are accepted.
+    // (2) RECEIPT GATE on EVERY transition that moves an order
+    // forward (confirmed / preparing / with_courier / on_way /
+    // delivered): a direct-payment order whose paymentStatus is still
+    // awaiting_payment_confirmation / receipt_submitted cannot move
+    // forward without a vendor-confirmed receipt. COD orders
+    // (paymentStatus 'pending_cod') have no receipt step, so they
+    // stay legal here, as do already-paid orders. The OWNER may
+    // still force it with an explicit {force: true} — audit-logged
+    // — because the owner can delete or modify anything from his
+    // panel; a vendor's force flag is ignored (the DB role is
+    // checked, not the JWT claim).
+    if (!(ORDER_STATUSES as readonly string[]).includes(status)) {
+      throw new BadRequestException(`Unknown order status: ${status}`);
+    }
+    if (['confirmed', 'preparing', 'with_courier', 'on_way', 'delivered'].includes(status)
       && ['awaiting_payment_confirmation', 'receipt_submitted'].includes(o.paymentStatus)) {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
       if (!opts.force || !dbUser || dbUser.role !== 'admin') {
         throw new BadRequestException(
-          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا (an unpaid order cannot be confirmed without a receipt)',
+          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا (an unpaid order cannot move forward without a confirmed payment receipt)',
         );
       }
       await this.audit.save(this.audit.create({
-        actorId: user.id, action: 'order.confirmed_forced', resourceType: 'order',
-        resourceId: o.id, details: { orderNumber: o.orderNumber, paymentStatus: o.paymentStatus },
+        actorId: user.id, action: status === 'confirmed' ? 'order.confirmed_forced' : 'order.status_forced', resourceType: 'order',
+        resourceId: o.id, details: { orderNumber: o.orderNumber, paymentStatus: o.paymentStatus, forcedStatus: status },
       }));
     }
     const statusBefore = o.status;
@@ -1454,7 +2077,64 @@ export class CommerceService {
       if (!existing) await this.createDeliveryForOrder(o, v);
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrder(fresh ?? o);
+    return this.presentOrderLoaded(fresh ?? o);
+  }
+
+  /** R35 fix (S1-D3, P1 — spec §3 «استبدال واسترجاع») — minimal
+   *  size-exchange flow: the customer swaps ONE order item to a
+   *  different size OF THE SAME PRODUCT (same price, same product —
+   *  stock is per-product, so no stock move is needed). Rules:
+   *  caller owns the order (or is the owner/admin); the order must
+   *  still be undispatchable (new / awaiting_payment_confirmation /
+   *  confirmed / preparing — never on_way / with_courier / delivered /
+   *  cancelled);
+   *  the product must actually offer sizes and the new size must be
+   *  one of them and different from the current one. A swap to a
+   *  DIFFERENT product, or to a different price, is NOT covered here
+   *  (price differences need a payment flow) — the customer cancels
+   *  and re-orders for that. The vendor is notified so he packs the
+   *  right size. */
+  async exchangeOrderItem(orderId: string, user: AuthedUser, dto: ExchangeOrderItemDto) {
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const allowed = user.role === 'admin' || user.id === o.userId || (v && v.ownerId === user.id);
+    if (!allowed) throw new ForbiddenException('Cannot exchange items on this order');
+    if (['on_way', 'with_courier', 'delivered', 'cancelled'].includes(o.status)) {
+      throw new BadRequestException(`Cannot exchange sizes on an order that is ${o.status}`);
+    }
+    const item = await this.orderItems.findOne({ where: { id: dto.itemId, orderId: o.id } });
+    if (!item) throw new NotFoundException('Order item not found');
+    const p = await this.products.findOne({ where: { id: item.productId } });
+    if (!p) throw new NotFoundException('Product not found');
+    const sizes = (p as Product & { sizes?: string[] }).sizes ?? [];
+    const newSize = (dto.size ?? '').trim();
+    if (!Array.isArray(sizes) || !sizes.length) {
+      throw new BadRequestException('This product has no sizes to exchange');
+    }
+    if (!newSize || !sizes.includes(newSize)) {
+      throw new BadRequestException(`Size ${newSize || '(empty)'} is not available for ${p.nameAr}`);
+    }
+    if ((item.size ?? null) === newSize) {
+      throw new BadRequestException('The item is already this size');
+    }
+    const oldSize = item.size ?? null;
+    item.size = newSize;
+    await this.orderItems.save(item);
+    await this.orders.manager.save(OrderStatusHistory, {
+      orderId: o.id, status: o.status, changedBy: user.id,
+      note: `استبدال مقاس: «${item.nameSnapshot}» من ${oldSize ?? '—'} إلى ${newSize}`,
+    });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'order.size_exchanged', resourceType: 'order',
+      resourceId: o.id, details: { orderNumber: o.orderNumber, itemId: item.id, productId: item.productId, oldSize, newSize },
+    }));
+    if (v) {
+      await this.notify(v.ownerId, 'order', 'طلب استبدال مقاس',
+        `العميل طلب استبدال مقاس «${item.nameSnapshot}» في الطلب ${o.orderNumber} من ${oldSize ?? '—'} إلى ${newSize}`,
+        { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    }
+    return this.getOrder(o.id, user);
   }
 
   async cancelOrder(orderId: string, user: AuthedUser, reason?: string) {
@@ -1595,7 +2275,7 @@ export class CommerceService {
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return {
-      ...this.presentOrder(fresh ?? o),
+      ...(await this.presentOrderLoaded(fresh ?? o)),
       refund: {
         amount: comp.amount, rule: comp.rule, ruleLabelAr: comp.ruleLabelAr,
         deliveryFeeIncluded: comp.deliveryFeeIncluded,
@@ -1767,7 +2447,7 @@ export class CommerceService {
     }
     const _r15mn = await this.merchantNameOf(o.vendorId);
     await this.notify(o.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للطلب ${o.orderNumber} من «${_r15mn ?? 'النشاط'}» — راجعه في «محفظتي»`, { orderId: o.id, merchantName: _r15mn, vendorId: o.vendorId });
-    return this.presentOrder(o);
+    return this.presentOrderLoaded(o);
   }
 
   // ---------------- PAYMENT RECEIPTS (fix round 14, notes 1 + 21 + 31) ----------------
@@ -1822,11 +2502,14 @@ export class CommerceService {
   // clash (the same-record re-submit is idempotent, see the callers);
   // REJECTED rows do not block — the number was disproven as a payment,
   // so its rightful record may still prove it with a fresh submission.
-  // No DB unique index: the live DB still holds the known R15 duplicate
-  // pair, and TypeORM synchronize would fail to build a unique index
-  // over it (boot risk on deploy). Once that pair is cleaned up, add a
-  // partial unique index on payment_receipts(receiptNumber) WHERE
-  // status IN ('pending','confirmed') as the race backstop.
+  // Round 35 adds the DB backstop for this check: a partial unique
+  // index on payment_receipts(receiptNumber) WHERE status IN
+  // ('pending','confirmed') (PaymentReceipt entity; migration
+  // backend/migrations/r35-receipt-partial-unique-index.sql). This
+  // check-then-insert still races — two parallel submits can both pass
+  // the SELECT before either INSERTs (proven 9/12 burst rounds locally)
+  // — so the index is what makes the rule airtight; saveReceiptRow
+  // below maps the index's 23505 rejection to the same clean 409.
   private async assertReceiptNumberFree(kind: 'order' | 'booking', recordId: string, receiptNumber: string) {
     const rows = await this.receipts.find({ where: { receiptNumber } });
     const clash = rows.find((r) => r.status !== 'rejected'
@@ -1837,6 +2520,31 @@ export class CommerceService {
         error: 'DUPLICATE_RECEIPT_NUMBER',
         message: `Receipt number ${receiptNumber} was already submitted for another ${clash.kind === 'order' ? 'order' : 'booking'} — each transfer receipt number can be used only once`,
       });
+    }
+  }
+
+  // Fix round 35 (R15 duplicate pair) — the DB backstop's API contract.
+  // The partial unique index on payment_receipts(receiptNumber) WHERE
+  // status IN ('pending','confirmed') rejects the loser's INSERT when
+  // two submits race past assertReceiptNumberFree (proven 9/12 burst
+  // rounds locally on the pre-index code). Without this mapping that
+  // rejection surfaces as a bare 500; with it the client gets the same
+  // clean 409 DUPLICATE_RECEIPT_NUMBER the service check returns, and
+  // the loser's booking/order is untouched (the INSERT threw before any
+  // mirror write). 23505 is Postgres "unique_violation".
+  private async saveReceiptRow(row: PaymentReceipt): Promise<PaymentReceipt> {
+    try {
+      return await this.receipts.save(row);
+    } catch (e) {
+      const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
+        ?? (e as { code?: string }).code;
+      if (e instanceof QueryFailedError && code === '23505') {
+        throw new ConflictException({
+          error: 'DUPLICATE_RECEIPT_NUMBER',
+          message: `Receipt number ${row.receiptNumber} was already submitted for another ${row.kind === 'order' ? 'order' : 'booking'} — each transfer receipt number can be used only once`,
+        });
+      }
+      throw e;
     }
   }
 
@@ -1880,7 +2588,7 @@ export class CommerceService {
     // order or booking (pending or confirmed).
     await this.assertReceiptNumberFree('order', o.id, input.receiptNumber);
     const customer = await this.users.findOne({ where: { id: user.id } });
-    await this.receipts.save(this.receipts.create({
+    await this.saveReceiptRow(this.receipts.create({
       kind: 'order', orderId: o.id, userId: user.id, vendorId: o.vendorId,
       method: input.method, receiptNumber: input.receiptNumber, amount: input.amount, status: 'pending',
     }));
@@ -1899,11 +2607,11 @@ export class CommerceService {
     if (v) {
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
         `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع بإيصال رقم ${input.receiptNumber} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id });
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): the owner never saw payment receipts either.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
         `العميل «${customer?.fullName ?? 'عميل'}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه (إيصال رقم ${input.receiptNumber}) — النشاط: «${v.nameAr}»`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, amount: input.amount }, [v.ownerId]);
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, amount: input.amount, actionKind: 'receipt_review' }, [v.ownerId]);
     }
     return this.presentOrderLoaded(o);
   }
@@ -1911,6 +2619,55 @@ export class CommerceService {
   /** Customer submits his payment receipt for a booking. Bookings are
    *  prepaid-only, so the amount must equal totalPrice exactly and the
    *  method must match the booking's method. */
+  /** R35-HALLS (D-02 staged deposit): the amount a hall booking
+   *  currently accepts as a receipt. Stage 1 = the deposit
+   *  (depositAmount, while depositPaid < depositAmount); stage 2 =
+   *  the remaining balance (totalPrice - paidAmount). A hall with no
+   *  deposit configured (depositAmount <= 0) takes the full total in
+   *  one receipt, like every other booking. Non-hall bookings always
+   *  expect the full total. Null when nothing is due anymore (fully
+   *  paid). `r` is the booking's resource (null for service bookings
+   *  — those are never halls). At the deposit stage the FULL total is
+   *  also accepted (alsoAccepts): a customer may pay everything up
+   *  front instead of the deposit — the legacy full-pay path (R15
+   *  pay_booking) stays valid; the confirm tail settles depositPaid +
+   *  paidAmount either way. */
+  private stagedReceiptExpectation(bk: Booking, r: BookableResource | null): { expected: number; stage: 'deposit' | 'balance' | 'full'; alsoAccepts?: number } | null {
+    const total = Number(bk.totalPrice);
+    const paid = Number(bk.paidAmount ?? 0);
+    if (paid >= total - 0.005) return null;
+    if (r?.type !== 'hall') return { expected: total, stage: 'full' };
+    const deposit = Number(r.depositAmount ?? 0);
+    const depositPaid = Number(bk.depositPaid ?? 0);
+    if (deposit > 0 && depositPaid < deposit - 0.005) {
+      return { expected: deposit, stage: 'deposit', alsoAccepts: total };
+    }
+    return { expected: round2(total - paid), stage: 'balance' };
+  }
+
+  /** R35-HALLS (D-02): the shared tail of a vendor-confirmed booking
+   *  receipt — moves the money the receipt evidences. paidAmount
+   *  grows by the confirmed receipt; for halls the deposit portion
+   *  lands in depositPaid; the booking CONFIRMS on the deposit
+   *  receipt (status='confirmed'); paymentStatus is 'partially_paid'
+   *  until the cumulative money reaches the total. Used by
+   *  confirmBookingReceipt and its confirmBookingPayment alias. */
+  private stageConfirmedReceipt(b: Booking, r: BookableResource | null) {
+    const receipt = Number(b.receiptAmount ?? 0);
+    b.paidAmount = round2(Number(b.paidAmount ?? 0) + receipt);
+    if (r?.type === 'hall') {
+      const deposit = Number(r.depositAmount ?? 0);
+      if (deposit > 0 && Number(b.depositPaid ?? 0) < deposit) {
+        b.depositPaid = Math.min(deposit, round2(Number(b.depositPaid ?? 0) + receipt));
+      }
+    }
+    b.status = 'confirmed';
+    b.paymentStatus = Number(b.paidAmount) >= Number(b.totalPrice) - 0.005 ? 'paid' : 'partially_paid';
+    b.receiptStatus = 'confirmed';
+    b.receiptConfirmedAt = new Date();
+    if (!b.paidAt) b.paidAt = new Date();
+  }
+
   async submitBookingReceipt(bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
     const input = this.validateReceiptInput(b);
     assertSupportedMethod(input.method);
@@ -1922,9 +2679,24 @@ export class CommerceService {
     if (input.method !== bk.paymentMethod) {
       throw new BadRequestException(`Receipt method must match the booking payment method (${bk.paymentMethod})`);
     }
-    const expected = Number(bk.totalPrice);
-    if (Math.abs(input.amount - expected) > 0.005) {
-      throw new BadRequestException(`Receipt amount must equal the booking total (${expected} EGP)`);
+    // R35-HALLS (D-02): a hall booking accepts the DEPOSIT receipt
+    // first (amount == depositAmount), then the BALANCE receipt
+    // (amount == totalPrice - paidAmount). At the deposit stage the
+    // FULL total is also accepted (a customer may pay everything up
+    // front). Anything else keeps the exact-amount rule.
+    const bkResource = bk.resourceId ? await this.resources.findOne({ where: { id: bk.resourceId } }) : null;
+    const staged = this.stagedReceiptExpectation(bk, bkResource);
+    if (!staged) throw new BadRequestException('Booking is already paid in full');
+    const expected = staged.expected;
+    const alsoOk = staged.alsoAccepts != null && Math.abs(input.amount - staged.alsoAccepts) <= 0.005;
+    if (Math.abs(input.amount - expected) > 0.005 && !alsoOk) {
+      throw new BadRequestException(
+        staged.stage === 'deposit'
+          ? `Deposit receipt amount must equal the hall deposit (${expected} EGP) or the full booking total (${staged.alsoAccepts} EGP)`
+          : staged.stage === 'balance'
+            ? `Balance receipt amount must equal the remaining balance (${expected} EGP)`
+            : `Receipt amount must equal the booking total (${expected} EGP)`,
+      );
     }
     const pending = await this.receipts.findOne({ where: { kind: 'booking', bookingId, status: 'pending' } });
     if (pending) {
@@ -1937,7 +2709,7 @@ export class CommerceService {
     await this.assertReceiptNumberFree('booking', bk.id, input.receiptNumber);
     const vendorId = await this.vendorIdForBooking(bk);
     const customer = await this.users.findOne({ where: { id: user.id } });
-    await this.receipts.save(this.receipts.create({
+    await this.saveReceiptRow(this.receipts.create({
       kind: 'booking', bookingId: bk.id, userId: user.id, vendorId: vendorId ?? '',
       method: input.method, receiptNumber: input.receiptNumber, amount: input.amount, status: 'pending',
     }));
@@ -1957,11 +2729,11 @@ export class CommerceService {
       if (v) {
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
           `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع بإيصال رقم ${input.receiptNumber} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id });
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, actionKind: 'receipt_review' });
         // Fix round 16 (R-33): the owner never saw booking receipts either.
         await this.notifyAdmins('payment', 'إيصال دفع جديد',
           `العميل «${customer?.fullName ?? 'عميل'}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه (إيصال رقم ${input.receiptNumber}) — النشاط: «${v.nameAr}»`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, amount: input.amount }, [v.ownerId]);
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, amount: input.amount, actionKind: 'receipt_review' }, [v.ownerId]);
       }
     }
     return this.presentBookingLoaded(bk);
@@ -2087,10 +2859,10 @@ export class CommerceService {
     if (b.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this booking');
     }
-    b.status = 'confirmed'; b.paymentStatus = 'paid';
-    b.receiptStatus = 'confirmed';
-    b.receiptConfirmedAt = new Date();
-    if (!b.paidAt) b.paidAt = new Date();
+    // R35-HALLS (D-02): staged deposit — the confirmed receipt moves
+    // paidAmount/depositPaid and the booking confirms on the deposit.
+    const crResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    this.stageConfirmedReceipt(b, crResource);
     await this.bookings.save(b);
     await this.receipts.update(
       { kind: 'booking', bookingId: b.id, status: 'pending' },
@@ -2212,37 +2984,82 @@ export class CommerceService {
   }
 
   /** Server-side refund computation for a booking (general 24h rule;
-   *  fields get the 48h/50% bands). Unpaid bookings refund 0
-   *  ('not_paid') — the engine itself only prices paid ones. */
+   *  fields get the 48h/50% bands). R35-HALLS (D-02/D-18): what was
+   *  actually PAID prices the refund — the staged paidAmount when
+   *  present (deposit + balance confirmed so far), else the legacy
+   *  paymentStatus='paid' => full total. R36 (D4 / Decision 6): a
+   *  receipt-submitted booking HAS been paid by receipt — mark-paid
+   *  (S9-D12) leaves paymentStatus='receipt_submitted' with
+   *  paidAmount still 0, the submitted amount living only in
+   *  receiptAmount — so that status prices the refund from the FULL
+   *  receipt amount, never 0. A hall refund prices the deposit
+   *  portion by the 7d/3d bands and any balance by the general 24h
+   *  rule. Unpaid bookings refund 0 ('not_paid'). */
   private async bookingRefundComputation(b: Booking): Promise<RefundComputation> {
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const appointmentAt = `${b.date}T${b.startTime}:00`;
-    if (b.paymentStatus !== 'paid') {
+    const paidAmount = Number(b.paidAmount ?? 0) > 0
+      ? Number(b.paidAmount)
+      : (b.paymentStatus === 'paid' ? Number(b.totalPrice)
+      : (b.paymentStatus === 'receipt_submitted' ? Number(b.receiptAmount ?? 0) : 0));
+    if (paidAmount <= 0) {
       return {
         amount: 0, rule: 'not_paid',
         ruleLabelAr: 'لم يتم دفع أي مبلغ — لا يوجد ما يُسترد',
         deliveryFeeIncluded: false, hoursUntilAppointment: hoursUntil(appointmentAt),
       };
     }
+    const isHall = r?.type === 'hall';
+    const depositPaid = isHall ? Number(b.depositPaid ?? 0) : 0;
     return computeBookingRefund({
-      paidAmount: Number(b.totalPrice),
+      paidAmount,
       resourceType: r?.type ?? (b.productId ? 'service' : null),
       appointmentAt,
-    });
-  }
+      hallDeposit: isHall ? { depositPaid, balancePaid: Math.max(0, round2(paidAmount - depositPaid)) } : null,
+      // R35 (D-18) — hall deposit bands: only when part of the hall
+      // price was actually paid as a deposit (depositPaid > 0, the
+      // staged state F-Halls' D-02 flow creates). The bands are read
+      // from the hall's displayed depositRefundPolicy (7d full / 3d
+      // half in the seed text); the balance follows the general 24h
+      // rule. depositPaid is 0 until that flow lands, so a
+      // full-price hall booking keeps the general rule — this wiring
+      // changes nothing today, it just makes the engine branch live
+      // the moment a deposit exists.
+      ...(r?.type === 'hall' && Number(b.depositPaid) > 0
+        ? { depositAmount: Number(b.depositPaid), depositBands: parseHallDepositBands(r.depositRefundPolicy) }
+        : {}),
+    }, await this.refundBands());  }
+
+  /** R35 (S12/T-D3, D-08) — the owner-set refund bands (app_config
+   *  `refund_policy` {bands}); absent/invalid => the spec defaults. */
+  private async refundBands(): Promise<RefundBands> {
+    const row = await this.config.findOne({ where: { key: 'refund_policy' } });
+    const b = (row?.value as { bands?: unknown } | null)?.bands as Record<string, unknown> | undefined;
+    if (!b || typeof b !== 'object') return DEFAULT_REFUND_BANDS;
+    const num = (k: string, fb: number): number => {
+      const v = b[k];
+      return typeof v === 'number' && Number.isFinite(v) ? v : fb;
+    };
+    return {
+      fieldFullHours: num('fieldFullHours', 48),
+      fieldHalfHours: num('fieldHalfHours', 24),
+      fieldHalfPercent: num('fieldHalfPercent', 50),
+      generalFullHours: num('generalFullHours', 24),
+    };  }
 
   /** Per-business wallet balance for a customer (EGP, derived = sum of
    *  ledger rows). Never negative — debits are always capped by the
-   *  balance at write time. */
-  private async walletBalance(userId: string, vendorId: string): Promise<number> {
-    const rows = await this.ledger.find({ where: { userId, vendorId } });
+   *  balance at write time. `em` reads inside a running transaction
+   *  (R35 atomicity — approve/approve-cash). */
+  private async walletBalance(userId: string, vendorId: string, em?: EntityManager): Promise<number> {
+    const rows = await (em ? em.getRepository(WalletLedgerEntry) : this.ledger).find({ where: { userId, vendorId } });
     const sum = rows.reduce((s, e) => s + Number(e.amount), 0);
     return Math.max(0, round2(sum));
   }
 
   /** Money still owed on one approved request (credit minus its debits). */
-  private async remainingForRequest(requestId: string): Promise<number> {
-    const rows = await this.ledger.find({ where: { refundRequestId: requestId } });
+  private async remainingForRequest(requestId: string, em?: EntityManager): Promise<number> {
+    const rows = await (em ? em.getRepository(WalletLedgerEntry) : this.ledger).find({ where: { refundRequestId: requestId } });
     return Math.max(0, round2(rows.reduce((s, e) => s + Number(e.amount), 0)));
   }
 
@@ -2289,52 +3106,79 @@ export class CommerceService {
     orderId?: string; bookingId?: string; comp: RefundComputation;
     reason?: string; actorId: string; forceStatus?: 'approved';
   }): Promise<{ request: RefundRequest; created: boolean }> {
-    const existing = await this.refunds.findOne({
-      where: input.kind === 'order' ? { orderId: input.orderId } : { bookingId: input.bookingId },
-      order: { createdAt: 'DESC' },
-    });
-    if (existing && ['pending', 'approved', 'cash_pending_admin', 'rejected'].includes(existing.status)) {
-      return { request: existing, created: false };
-    }
-    const status = input.forceStatus ?? (
-      input.comp.amount > 0 || input.comp.rule === 'defective_replacement' ? 'pending' : 'rejected'
-    );
-    const request = await this.refunds.save(this.refunds.create({
-      requestNumber: orderNumber('RF'),
-      userId: input.userId, vendorId: input.vendorId, kind: input.kind,
-      // Fix round 26 (W2): snapshot the vendor name at creation —
-      // presentRefund reads this first (live join is the fallback).
-      vendorName: await this.merchantNameOf(input.vendorId),
-      orderId: input.orderId ?? null, bookingId: input.bookingId ?? null,
-      amount: round2(input.comp.amount),
-      deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
-      rule: input.comp.rule, ruleLabelAr: input.comp.ruleLabelAr,
-      reason: input.reason ?? null,
-      status,
-      rejectReason: status === 'rejected' ? input.comp.ruleLabelAr : null,
-      reviewedBy: input.forceStatus ? input.actorId : null,
-      reviewedAt: input.forceStatus ? new Date() : null,
-    }));
-    await this.audit.save(this.audit.create({
-      actorId: input.actorId, action: 'refund.request_created', resourceType: 'refund_request',
-      resourceId: request.id, details: {
-        requestNumber: request.requestNumber, kind: input.kind,
+    // R35 (refunds D5) — the find-then-insert dedup was not atomic:
+    // two concurrent creates for the same order could both pass the
+    // check and insert two live requests. The whole dedup now runs in
+    // ONE transaction that first takes a write lock on the parent
+    // order/booking row, serialising concurrent creates for the same
+    // order/booking (different orders still run in parallel). The
+    // notifications go out AFTER the commit, as before.
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    let request: RefundRequest;
+    try {
+      if (input.orderId) {
+        await qr.manager.findOne(Order, { where: { id: input.orderId }, lock: { mode: 'pessimistic_write' } });
+      } else if (input.bookingId) {
+        await qr.manager.findOne(Booking, { where: { id: input.bookingId }, lock: { mode: 'pessimistic_write' } });
+      }
+      const existing = await qr.manager.findOne(RefundRequest, {
+        where: input.kind === 'order' ? { orderId: input.orderId } : { bookingId: input.bookingId },
+        order: { createdAt: 'DESC' },
+      });
+      if (existing && ['pending', 'approved', 'cash_pending_admin', 'rejected'].includes(existing.status)) {
+        await qr.rollbackTransaction();
+        return { request: existing, created: false };
+      }
+      const status = input.forceStatus ?? (
+        input.comp.amount > 0 || input.comp.rule === 'defective_replacement' ? 'pending' : 'rejected'
+      );
+      request = await qr.manager.save(RefundRequest, qr.manager.create(RefundRequest, {
+        requestNumber: orderNumber('RF'),
+        userId: input.userId, vendorId: input.vendorId, kind: input.kind,
+        // Fix round 26 (W2): snapshot the vendor name at creation —
+        // presentRefund reads this first (live join is the fallback).
+        vendorName: await this.merchantNameOf(input.vendorId),
         orderId: input.orderId ?? null, bookingId: input.bookingId ?? null,
-        amount: Number(request.amount), rule: input.comp.rule, status,
-      },
-    }));
+        amount: round2(input.comp.amount),
+        deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
+        rule: input.comp.rule, ruleLabelAr: input.comp.ruleLabelAr,
+        reason: input.reason ?? null,
+        status,
+        rejectReason: status === 'rejected' ? input.comp.ruleLabelAr : null,
+        reviewedBy: input.forceStatus ? input.actorId : null,
+        reviewedAt: input.forceStatus ? new Date() : null,
+      }));
+      await qr.manager.save(AuditLog, qr.manager.create(AuditLog, {
+        actorId: input.actorId, action: 'refund.request_created', resourceType: 'refund_request',
+        resourceId: request.id, details: {
+          requestNumber: request.requestNumber, kind: input.kind,
+          orderId: input.orderId ?? null, bookingId: input.bookingId ?? null,
+          amount: Number(request.amount), rule: input.comp.rule, status,
+        },
+      }));
+      await qr.commitTransaction();
+    } catch (e) {
+      if (qr.isTransactionActive) await qr.rollbackTransaction().catch(() => undefined);
+      throw e;
+    } finally {
+      await qr.release();
+    }
     const v = await this.vendors.findOne({ where: { id: input.vendorId } });
     if (v) {
       const _r15cn = await this.customerNameOf(input.userId);
       await this.notify(v.ownerId, 'refund', 'طلب استرداد جديد',
-        `طلب استرداد من «${_r15cn ?? 'عميل'}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه — بانتظار مراجعة الإدارة`, { refundRequestId: request.id, customerId: input.userId, customerName: _r15cn, merchantName: v.nameAr, vendorId: v.id });
+        `طلب استرداد من «${_r15cn ?? 'عميل'}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه — بانتظار مراجعة الإدارة`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn, merchantName: v.nameAr, vendorId: v.id });
     }
-    const admin = await this.users.findOne({ where: { role: 'admin' } });
-    if (admin) {
-      const _r15cn2 = await this.customerNameOf(input.userId);
-      await this.notify(admin.id, 'refund', 'طلب استرداد بانتظار الاعتماد',
-        `طلب استرداد من «${_r15cn2 ?? 'عميل'}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه (${input.comp.ruleLabelAr}) — النشاط: «${v?.nameAr ?? ''}»`, { refundRequestId: request.id, customerId: input.userId, customerName: _r15cn2, merchantName: v?.nameAr ?? null, vendorId: input.vendorId });
-    }
+    // R35 (S11-D-07) — the old code notified only the FIRST admin row
+    // (findOne) and carried no actionKind, so the bell showed no
+    // approve button though owner approval is required. Now every
+    // active admin is notified, with actionKind 'refund_review' for
+    // the bell's approve/reject buttons.
+    const _r15cn2 = await this.customerNameOf(input.userId);
+    await this.notifyAdmins('refund', 'طلب استرداد بانتظار الاعتماد',
+      `طلب استرداد من «${_r15cn2 ?? 'عميل'}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه (${input.comp.ruleLabelAr}) — النشاط: «${v?.nameAr ?? ''}»`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn2, merchantName: v?.nameAr ?? null, vendorId: input.vendorId }, v ? [v.ownerId] : []);
     return { request, created: true };
   }
 
@@ -2344,10 +3188,17 @@ export class CommerceService {
    *  a pending request (one credit) or create an already-approved one
    *  (one credit). A 0-amount approval (defective replacement) writes
    *  no ledger row: no money moves. */
-  private async creditWalletForApproved(r: RefundRequest, admin: AuthedUser) {
+  private async creditWalletForApproved(r: RefundRequest, admin: AuthedUser, em?: EntityManager) {
+    // R35 (refunds D5) — when `em` is given, every write lands in
+    // that transaction (approveRefund's claim + credit commit or roll
+    // back together); without it the old repo behaviour is kept for
+    // the direct-admin-refund callers.
+    const ledger = em ? em.getRepository(WalletLedgerEntry) : this.ledger;
+    const orders = em ? em.getRepository(Order) : this.orders;
+    const bookings = em ? em.getRepository(Booking) : this.bookings;
     if (Number(r.amount) > 0) {
-      const balance = await this.walletBalance(r.userId, r.vendorId);
-      await this.ledger.save(this.ledger.create({
+      const balance = await this.walletBalance(r.userId, r.vendorId, em);
+      await ledger.save(ledger.create({
         userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
         // Fix round 21 (Z4): snapshot the vendor name — the history
         // must keep it after the business is deleted.
@@ -2361,20 +3212,20 @@ export class CommerceService {
       }));
     }
     if (r.kind === 'order' && r.orderId) {
-      const o = await this.orders.findOne({ where: { id: r.orderId } });
+      const o = await orders.findOne({ where: { id: r.orderId } });
       if (o && o.paymentStatus !== 'refunded') {
         o.paymentStatus = 'refunded';
         o.refundAmount = round2(Number(r.amount));
         o.refundReason = r.reason ?? r.ruleLabelAr ?? undefined;
         o.refundedAt = new Date();
-        await this.orders.save(o);
+        await orders.save(o);
       }
     }
     if (r.kind === 'booking' && r.bookingId) {
-      const b = await this.bookings.findOne({ where: { id: r.bookingId } });
+      const b = await bookings.findOne({ where: { id: r.bookingId } });
       if (b && b.paymentStatus !== 'refunded') {
         b.paymentStatus = 'refunded';
-        await this.bookings.save(b);
+        await bookings.save(b);
       }
     }
   }
@@ -2385,7 +3236,10 @@ export class CommerceService {
    *  APPROVED requests first, so each request settles in order; a
    *  request whose remaining hits 0 becomes 'settled_wallet'. Only
    *  'approved' requests are consumable — a request awaiting cash-proof
-   *  approval is not spent (its money is on its way out as cash).
+   *  approval is not spent (its money is on its way out as cash), and
+   *  neither is one HELD for cash payout (R35 D7: cashHold) — spending
+   *  it here between the handover and the photo proof would pay the
+   *  vendor twice.
    *  Returns the applied amount (0 when there is no balance). */
   private async applyWalletCreditTx(
     tx: EntityManager, userId: string, vendorId: string, orderId: string, total: number,
@@ -2393,8 +3247,13 @@ export class CommerceService {
     const entries = await tx.find(WalletLedgerEntry, { where: { userId, vendorId } });
     const balance = round2(entries.reduce((s, e) => s + Number(e.amount), 0));
     if (balance <= 0 || round2(total) <= 0) return 0;
+    // R35 (refunds D7 / D-04) — a request HELD for cash payout is NOT
+    // spent here: its money is on its way out as cash, and spending it
+    // on a later order between the handover and the photo proof would
+    // pay the vendor twice. Only approved + unheld requests are
+    // consumable (cash_pending_admin was already excluded the same way).
     const requests = await tx.find(RefundRequest, {
-      where: { userId, vendorId, status: 'approved' }, order: { createdAt: 'ASC' },
+      where: { userId, vendorId, status: 'approved', cashHold: false }, order: { createdAt: 'ASC' },
     });
     // Plan the FIFO consumption in memory first (no partial writes).
     const plan: { r: RefundRequest; take: number }[] = [];
@@ -2484,9 +3343,20 @@ export class CommerceService {
   /** The published refund policy (rules + the corrected vendor-refused
    *  wording). Any signed-in user may read it — it is shown before
    *  payment. */
-  refundPolicy() {
+  /** R35 (S12/T-D3, D-08) — the published refund policy: the canonical
+   *  texts, with the owner's stored overrides merged in (app_config
+   *  `refund_policy` {texts}), plus the live bands. Any signed-in user
+   *  may read it — it is shown before payment. */
+  async refundPolicy() {
+    const row = await this.config.findOne({ where: { key: 'refund_policy' } });
+    const texts = (row?.value as { texts?: Record<string, unknown> } | null)?.texts;
+    const policy = REFUND_POLICY.map((s) => {
+      const t = texts?.[s.scope];
+      return typeof t === 'string' && t.trim() ? { ...s, ruleAr: t } : s;
+    });
     return {
-      policy: REFUND_POLICY,
+      policy,
+      bands: await this.refundBands(),
       noTopUp: true,
       noteAr: 'المحفظة للاستردادات فقط — لا يوجد شحن رصيد: الرصيد يزيد فقط باسترداد معتمد، وينقص فقط بالصرف في طلب تالٍ من نفس النشاط أو بالاسترداد النقدي المعتمد من الإدارة.',
     };
@@ -2572,9 +3442,11 @@ export class CommerceService {
       });
       return this.presentRefunds(list);
     }
-    const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (!mine.length) throw new ForbiddenException('Not a vendor');
-    const ids = mine.map((v) => v.id);
+    // R35 — role-column free + scoped: a vendor reads his businesses'
+    // refunds; a scoped employee reads his scope vendor's (an employee
+    // with refunds.view but no vendor and no scope still 403s).
+    const ids = await this.readableVendorIds(user, 'refunds.view');
+    if (!ids.length) throw new ForbiddenException('Not a vendor');
     const list = await this.refunds.find({
       where: ids.map((id) => ({
         vendorId: id,
@@ -2592,6 +3464,10 @@ export class CommerceService {
     if (user.role === 'admin' || r.userId === user.id) return this.presentRefund(r);
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (mine.some((v) => v.id === r.vendorId)) return this.presentRefund(r);
+    // R35 — a scoped employee reads his scope vendor's refund requests.
+    if (await this.employeeMayReadVendor(user, r.vendorId, 'refunds.view')) {
+      return this.presentRefund(r);
+    }
     throw new ForbiddenException('Not your refund request');
   }
 
@@ -2729,24 +3605,44 @@ export class CommerceService {
    *  approval is REQUIRED). The credit lands in the customer's
    *  refunds-only wallet immediately and the business's next
    *  settlement shows it as a pending deduction. Idempotent: an
-   *  already-approved request returns as-is (no second credit). */
+   *  already-approved request returns as-is (no second credit).
+   *  R35 (refunds D5) — atomic: the status flip and the wallet credit
+   *  commit or roll back together. The claim is a conditional UPDATE
+   *  (… WHERE status='pending'): two concurrent approves of the same
+   *  request cannot both claim it, so the wallet is credited exactly
+   *  once — the old sequential save() pair could double-credit. */
   async approveRefund(id: string, admin: AuthedUser) {
-    const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
-    if (['approved', 'settled_cash', 'settled_wallet'].includes(r.status)) {
-      return this.presentRefund(r);
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    let r: RefundRequest;
+    try {
+      const claimed = await qr.manager.createQueryBuilder()
+        .update(RefundRequest)
+        .set({ status: 'approved', reviewedBy: admin.id, reviewedAt: new Date() })
+        .where('id = :id AND status = :st', { id, st: 'pending' })
+        .execute();
+      if ((claimed.affected ?? 0) === 0) {
+        const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
+        await qr.rollbackTransaction();
+        if (!cur) throw new NotFoundException('Refund request not found');
+        if (['approved', 'settled_cash', 'settled_wallet'].includes(cur.status)) {
+          return this.presentRefund(cur);
+        }
+        if (cur.status === 'cash_pending_admin') {
+          throw new BadRequestException('Cash proof is pending — use approve-cash');
+        }
+        throw new BadRequestException('Refund request was rejected');
+      }
+      r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
+      await this.creditWalletForApproved(r, admin, qr.manager);
+      await qr.commitTransaction();
+    } catch (e) {
+      if (qr.isTransactionActive) await qr.rollbackTransaction().catch(() => undefined);
+      throw e;
+    } finally {
+      await qr.release();
     }
-    if (r.status === 'cash_pending_admin') {
-      throw new BadRequestException('Cash proof is pending — use approve-cash');
-    }
-    if (r.status === 'rejected') {
-      throw new BadRequestException('Refund request was rejected');
-    }
-    r.status = 'approved';
-    r.reviewedBy = admin.id;
-    r.reviewedAt = new Date();
-    await this.refunds.save(r);
-    await this.creditWalletForApproved(r, admin);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.approved', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
@@ -2803,6 +3699,13 @@ export class CommerceService {
     if (r.status !== 'approved') {
       throw new BadRequestException(`Refund request is ${r.status} — cash proof needs an approved request`);
     }
+    // R35 (refunds D4) — defence in depth behind the DTO's
+    // @IsNotEmpty(): a blank proof must never reach the ledger —
+    // the old code stored whatever arrived and approveCashPayout
+    // then zeroed the wallet with zero evidence on file.
+    if (typeof dto.proofImageUrl !== 'string' || !dto.proofImageUrl.trim()) {
+      throw new BadRequestException('proofImageUrl is required — attach the cash-payout photo');
+    }
     if (Number(r.amount) <= 0) {
       throw new BadRequestException('This request has no money amount to pay in cash');
     }
@@ -2814,13 +3717,73 @@ export class CommerceService {
       actorId: user.id, action: 'refund.cash_proof_submitted', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, proofImageUrl: dto.proofImageUrl },
     }));
-    const admin = await this.users.findOne({ where: { role: 'admin' } });
-    if (admin) {
-      const _r15cn4 = await this.customerNameOf(r.userId);
-      const _r15mn4 = await this.merchantNameOf(r.vendorId);
-      await this.notify(admin.id, 'refund', 'إثبات استرداد نقدي بانتظار الاعتماد',
-        `النشاط «${_r15mn4 ?? ''}» أرفق إثبات دفع نقدي للاسترداد ${r.requestNumber} للعميل «${_r15cn4 ?? 'عميل'}» بقيمة ${Number(r.amount)} جنيه`, { refundRequestId: r.id, customerId: r.userId, customerName: _r15cn4, merchantName: _r15mn4, vendorId: r.vendorId });
+    // R35 (S11-D-07) — same fix as the refund-request notify above:
+    // every active admin (not just the first admin row), with the
+    // 'refund_review' bell action.
+    const _r15cn4 = await this.customerNameOf(r.userId);
+    const _r15mn4 = await this.merchantNameOf(r.vendorId);
+    await this.notifyAdmins('refund', 'إثبات استرداد نقدي بانتظار الاعتماد',
+      `النشاط «${_r15mn4 ?? ''}» أرفق إثبات دفع نقدي للاسترداد ${r.requestNumber} للعميل «${_r15cn4 ?? 'عميل'}» بقيمة ${Number(r.amount)} جنيه`, { refundRequestId: r.id, actionKind: 'refund_review', customerId: r.userId, customerName: _r15cn4, merchantName: _r15mn4, vendorId: r.vendorId });
+    return this.presentRefund(r);
+  }
+
+  /** R35 (refunds D7 / D-04) — the vendor RESERVES an approved refund
+   *  for cash payout BEFORE handing the cash over. While held,
+   *  applyWalletCreditTx skips the request, so the customer cannot
+   *  spend the same money on a later order between the handover and
+   *  the photo proof — the double-payment window the audit found.
+   *  Intended vendor flow: hold → hand the cash over → submit the
+   *  photo proof → owner approves. The hold changes no money: it only
+   *  marks the request unspendable until the proof lands (or the hold
+   *  is released). */
+  async holdRefundForCash(id: string, user: AuthedUser) {
+    const r = await this.refunds.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Refund request not found');
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the business can hold a refund for cash payout');
     }
+    if (r.status !== 'approved') {
+      throw new BadRequestException(`Refund request is ${r.status} — only an approved request can be held for cash payout`);
+    }
+    if (r.cashHold) return this.presentRefund(r);
+    r.cashHold = true;
+    await this.refunds.save(r);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'refund.cash_hold_set', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
+    }));
+    const _r15mn6 = await this.merchantNameOf(r.vendorId);
+    await this.notify(r.userId, 'refund', 'سيتم دفع الاسترداد نقدًا',
+      `النشاط «${_r15mn6 ?? ''}» حجز الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه للدفع النقدي — لن يُخصم من فاتورتك التالية`, { refundRequestId: r.id, merchantName: _r15mn6, vendorId: r.vendorId });
+    return this.presentRefund(r);
+  }
+
+  /** Release a cash hold (vendor or owner): the approved balance
+   *  becomes spendable on the customer's next order from this
+   *  business again. Only an approved + held request can be
+   *  released — a request already in cash_pending_admin is past the
+   *  point where a hold matters. */
+  async releaseRefundCashHold(id: string, user: AuthedUser) {
+    const r = await this.refunds.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Refund request not found');
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the business can release a cash hold');
+    }
+    if (r.status !== 'approved') {
+      throw new BadRequestException(`Refund request is ${r.status} — only an approved request can have its hold released`);
+    }
+    if (!r.cashHold) return this.presentRefund(r);
+    r.cashHold = false;
+    await this.refunds.save(r);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'refund.cash_hold_released', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
+    }));
+    const _r15mn7 = await this.merchantNameOf(r.vendorId);
+    await this.notify(r.userId, 'refund', 'أُلغي حجز الدفع النقدي',
+      `أُلغي حجز الدفع النقدي للاسترداد ${r.requestNumber} من «${_r15mn7 ?? 'النشاط'}» — رصيدك متاح للخصم من فاتورتك التالية كالمعتاد`, { refundRequestId: r.id, merchantName: _r15mn7, vendorId: r.vendorId });
     return this.presentRefund(r);
   }
 
@@ -2828,35 +3791,57 @@ export class CommerceService {
    *  افضل»). The wallet debit zeroes the balance for this request —
    *  the business is NOT deducted a second time: the cash payment IS
    *  the deduction (either wallet-spend on a later order OR cash
-   *  payout, never both). */
+   *  payout, never both).
+   *  R35 (refunds D5) — atomic like approveRefund: the status flip
+   *  and the cash_payout debit commit or roll back together, claimed
+   *  by a conditional UPDATE (… WHERE status='cash_pending_admin'),
+   *  so two concurrent approvals cannot write two debits. R35
+   *  (sections item 10) — the ledger note stores the request number
+   *  only, never the proof data URL (the old note embedded the full
+   *  60–200 KB base64 URL and Postgres rejected it). */
   async approveCashPayout(id: string, admin: AuthedUser) {
-    const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
-    if (r.status === 'settled_cash') return this.presentRefund(r);
-    if (r.status !== 'cash_pending_admin') {
-      throw new BadRequestException(`Refund request is ${r.status} — no cash proof pending`);
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    let r: RefundRequest;
+    let remaining = 0;
+    try {
+      const claimed = await qr.manager.createQueryBuilder()
+        .update(RefundRequest)
+        .set({ status: 'settled_cash', settledAt: new Date(), reviewedBy: admin.id, reviewedAt: new Date() })
+        .where('id = :id AND status = :st', { id, st: 'cash_pending_admin' })
+        .execute();
+      if ((claimed.affected ?? 0) === 0) {
+        const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
+        await qr.rollbackTransaction();
+        if (!cur) throw new NotFoundException('Refund request not found');
+        if (cur.status === 'settled_cash') return this.presentRefund(cur);
+        throw new BadRequestException(`Refund request is ${cur.status} — no cash proof pending`);
+      }
+      r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
+      remaining = await this.remainingForRequest(r.id, qr.manager);
+      if (remaining <= 0) {
+        throw new BadRequestException('Nothing left to pay out on this request');
+      }
+      const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
+      await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
+        userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
+        // Fix round 21 (Z4): snapshot the vendor name — the history
+        // must keep it after the business is deleted.
+        vendorName: await this.merchantNameOf(r.vendorId),
+        // Fix round 25 (Z4): snapshot the request number too.
+        requestNumber: r.requestNumber,
+        kind: 'cash_payout', amount: -remaining,
+        balanceAfter: round2(balance - remaining),
+        note: `استرداد نقدي ${r.requestNumber} — بإثبات صورة مرفقة`,
+      }));
+      await qr.commitTransaction();
+    } catch (e) {
+      if (qr.isTransactionActive) await qr.rollbackTransaction().catch(() => undefined);
+      throw e;
+    } finally {
+      await qr.release();
     }
-    const remaining = await this.remainingForRequest(r.id);
-    if (remaining <= 0) {
-      throw new BadRequestException('Nothing left to pay out on this request');
-    }
-    const balance = await this.walletBalance(r.userId, r.vendorId);
-    await this.ledger.save(this.ledger.create({
-      userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
-      // Fix round 21 (Z4): snapshot the vendor name — the history
-      // must keep it after the business is deleted.
-      vendorName: await this.merchantNameOf(r.vendorId),
-      // Fix round 25 (Z4): snapshot the request number too.
-      requestNumber: r.requestNumber,
-      kind: 'cash_payout', amount: -remaining,
-      balanceAfter: round2(balance - remaining),
-      note: `استرداد نقدي ${r.requestNumber} — بإثبات ${r.proofImageUrl ?? ''}`,
-    }));
-    r.status = 'settled_cash';
-    r.settledAt = new Date();
-    r.reviewedBy = admin.id;
-    r.reviewedAt = new Date();
-    await this.refunds.save(r);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.cash_payout_approved', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: remaining },
@@ -2931,7 +3916,7 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
-    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number };
+    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, doctorSettings: _nestedSettings, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number; doctorSettings?: Record<string, unknown> };
     // dayPricePerUnit is an alias for pricePerUnit (the day rate) — the
     // resource stores ONE day price, never two.
     const pricePerUnit = dayPricePerUnit ?? dto.pricePerUnit;
@@ -2941,7 +3926,7 @@ export class CommerceService {
     // Fix round 15 (R-07) — validateDoctorSettings merges the
     // lowercase aliases too, and the response is presented (both
     // casings) so the caller can confirm the save landed.
-    const doctor = validateDoctorSettings(dto, dto.type === 'doctor');
+    const doctor = validateDoctorSettings(dto, dto.type === 'doctor', null, null, null);
     const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, ...doctor }));
     return presentResource(saved);
   }
@@ -2971,9 +3956,42 @@ export class CommerceService {
     // stripped from `rest` here (they are merged by
     // validateDoctorSettings below); leaving them in would attach a
     // non-column property to the entity.
-    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, ...rest } = dto as Partial<CreateResourceDto> & { dayPricePerUnit?: number | null; followupCount?: unknown; followupPrices?: unknown };
+    const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, doctorSettings: _nestedSettings, ...rest } = dto as Partial<CreateResourceDto> & { dayPricePerUnit?: number | null; followupCount?: unknown; followupPrices?: unknown; doctorSettings?: Record<string, unknown> };
     if (dayPricePerUnit !== undefined && dayPricePerUnit !== null) {
       (rest as Partial<CreateResourceDto>).pricePerUnit = dayPricePerUnit;
+    }
+    // R36 (decision 13): nested `doctorSettings.consultationPrice` is
+    // the read shape's price — honor it as a pricePerUnit alias when
+    // no flat price is sent (a full round-trip already carries flat
+    // pricePerUnit, which wins). A present-but-invalid nested price
+    // is a 400, never silently dropped.
+    const nestedPrice = _nestedSettings?.consultationPrice;
+    if (nestedPrice !== undefined) {
+      if (typeof nestedPrice !== 'number' || !Number.isFinite(nestedPrice) || nestedPrice < 0) {
+        throw new BadRequestException('doctorSettings.consultationPrice must be a price >= 0');
+      }
+      if (dto.pricePerUnit === undefined && dayPricePerUnit === undefined) {
+        (rest as Partial<CreateResourceDto>).pricePerUnit = nestedPrice;
+      }
+    }
+    // R35 fix (Fields D4) — disabledSlots are validated + normalised
+    // here (HH:MM, deduped, at most 24), never stored raw: a bad
+    // entry is a 400, not a silently unmatchable slot. Doctors are
+    // EXEMPT: the doctor panel sends slot start-HOURS as numbers
+    // (D6, toggleDocSlot/saveDoctorHours) and validateDoctorSettings
+    // below validates those — normalising them as HH:MM would 400
+    // every doctor slot toggle.
+    if (r.type !== 'doctor' && (rest as Partial<CreateResourceDto>).disabledSlots !== undefined) {
+      const raw = (rest as Partial<CreateResourceDto>).disabledSlots;
+      if (!Array.isArray(raw)) throw new BadRequestException('disabledSlots must be an array of HH:MM strings');
+      const norm: string[] = [];
+      for (const x of raw) {
+        const n = normalizeHHMM(x);
+        if (!n) throw new BadRequestException(`disabledSlots entry ${JSON.stringify(x)} is not a valid HH:MM time`);
+        if (!norm.includes(n)) norm.push(n);
+      }
+      if (norm.length > 24) throw new BadRequestException('disabledSlots holds at most 24 hours');
+      (rest as Partial<CreateResourceDto>).disabledSlots = norm;
     }
     // Fix round 14 — doctor profile fields on the doctor's own resource
     // (or the owner's): validated + normalized against the STORED
@@ -2981,7 +3999,7 @@ export class CommerceService {
     // Fix round 15 (R-07) — the response is presented (both casings)
     // so the doctor/owner panel can confirm the save landed instead of
     // silently re-reading 0 / [].
-    const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount);
+    const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount, r.followUpPrices, r.workingHours);
     Object.assign(r, rest, doctor);
     return presentResource(await this.resources.save(r));
   }
@@ -3034,7 +4052,12 @@ export class CommerceService {
         nextFollowUpOrdinal: st.exhausted ? null : st.ordinal,
         nextFollowUpPrice: st.exhausted ? null : st.price,
         exhausted: st.exhausted,
-        messageAr: st.exhausted ? 'الإعادات خلصت ولازم كشف جديد' : null,
+        /* R35 (D1) — no prior consultation: a follow-up is not
+           bookable at all until the patient has a كشف جديد here. */
+        hasPriorConsultation: st.hasPriorConsultation,
+        requiresConsultation: !st.hasPriorConsultation,
+        messageAr: st.exhausted ? 'الإعادات خلصت ولازم كشف جديد'
+          : (!st.hasPriorConsultation ? 'الإعادة تتطلب كشفًا جديدًا أولًا عند هذا الطبيب' : null),
       };
     }
     const followUps = settings.followUpPrices.map((price, i) => ({
@@ -3115,8 +4138,39 @@ export class CommerceService {
       // by design; the widget must not block a day booking on it).
       hasNightRate: r.nightPricePerUnit != null,
       priceByHour,
-      bookedStartTimes: booked.map((b) => b.startTime),
-      doctorSettings,
+      // R35 fix (S1-D2) — bookedStartTimes now expands every live
+      // booking to EVERY hour it covers (a 20:00 2h booking blocks
+      // 20:00 AND 21:00), so a second client never sees an occupied
+      // hour as free. Derived from startTime + endTime (healed to
+      // hoursCount when endTime is missing); end <= start wraps past
+      // midnight and is treated as next-day.
+      bookedStartTimes: (() => {
+        const out: string[] = [];
+        for (const b of booked) {
+          // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold no
+          // longer blocks the hour; the scheduler cancels the row.
+          if (isStaleAwaitingBooking(b)) continue;
+          const sMin = minutesOf(b.startTime);
+          let eMin = b.endTime ? minutesOf(b.endTime) : sMin + (b.hoursCount || 1) * 60;
+          if (eMin <= sMin) eMin += 1440;
+          for (let m = sMin; m < eMin; m += 60) out.push(hhmmOf(m));
+        }
+        return [...new Set(out)].sort();
+      })(),
+      /* R35 (D6) — hours the doctor switched off in his panel: the
+         booking widget must not offer them, and createBooking rejects
+         them server-side too. R35 fix (Fields D4) — hours the owner
+         closed on the resource itself (disabledSlots); the widget
+         greys them out and createBooking rejects them. */
+      disabledStartTimes: [...new Set([
+        // R35 merge: the column holds numbers (doctor hours) or
+        // "HH:MM" strings (field hours) — normalize to "HH:MM".
+        ...(r.disabledSlots ?? []).map((x) => (typeof x === 'number' ? `${String(x).padStart(2, '0')}:00` : String(x))),
+        ...(r.type === 'doctor' && doctorSettings ? doctorSettings.disabledSlots.map((hh) => `${String(hh).padStart(2, '0')}:00`) : []),
+      ])],
+      // R35 fix (Fields D6 / D-19) — an unpaid booking holds its slot
+      // this long (hours) before the hold releases.
+      paymentHoldHours: 24,      doctorSettings,
       dayOff: doctorSettings ? doctorSettings.daysOff.includes(date) : false,
       workingDay: doctorSettings
         ? (doctorSettings.workingDays === null || doctorSettings.workingDays.includes(weekdayOf(date)))
@@ -3141,12 +4195,13 @@ export class CommerceService {
   }
 
   // ---------------- HALL PRICING (fix round 14, B4 — note 22) ----------------
-  /** The activity OWNER sets his own prices (never the admin): the
-   *  caller must own the vendor that owns the hall resource, or be
-   *  the owner (admin). The resource must be a hall. */
+  /** R35-HALLS (D-03): the activity OWNER sets his own prices (never
+   *  the admin). The caller must own the vendor that owns the hall
+   *  resource. The old admin early-return is REMOVED: the sole-owner
+   *  rule does not extend to overwriting a vendor's own prices. The
+   *  resource must be a hall. */
   private async assertHallOwner(user: AuthedUser, r: BookableResource) {
     if (r.type !== 'hall') throw new BadRequestException('Hall pricing applies to hall resources only');
-    if (user.role === 'admin') return;
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || v.ownerId !== user.id) {
       throw new ForbiddenException('Only the hall owner sets his prices');
@@ -3342,14 +4397,29 @@ export class CommerceService {
     ));
   }
   /** A viewing request at a time slot — a second customer CANNOT take
-   *  the same slot (note 25): the check runs inside a transaction and
-   *  the DB partial unique index on (vendorId, date, startTime) for
-   *  pending/confirmed rows is the backstop (23505 -> 409), the same
-   *  pattern as doctor/field double-booking. When the owner set
-   *  viewing hours, the slot must fall inside them. */
+   *  the same slot (note 25). R35-HALLS: the guard is now an OVERLAP
+   *  check on [startTime, endTime) (D-06: the old exact-startTime
+   *  check let an off-grid 17:30 request through against a 17:00–
+   *  18:00 booking), plus SLOT-GRID alignment when viewing hours are
+   *  set (start must be fromTime + k × slotMinutes). Viewing hours
+   *  UNSET means NO viewing at all (D-20 — the old code allowed any
+   *  slot when no hours row existed). Range checks compare minutes-
+   *  since-midnight numerically (D-10: the wrapped "00:30" endTime
+   *  string used to pass "22:00"). The vendor-status check matches
+   *  createBooking (D-11: suspended/pending vendors take no viewing
+   *  requests). D-42: purpose='meeting' reuses these slot mechanics
+   *  for the hall-owner meeting appointment — same overlap guard, but
+   *  no viewing-hours window (the owner agrees the time directly).
+   *  The DB partial unique index on (vendorId, date, startTime) for
+   *  pending/confirmed rows stays the backstop (23505 -> 409). */
   async createViewingRequest(user: AuthedUser, dto: CreateViewingRequestDto) {
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // R35-HALLS (D-11): same vendor-status gate as createBooking —
+    // a suspended or not-yet-approved vendor takes no viewing
+    // requests (and no meeting appointments) either.
+    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (v.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
     let resource: BookableResource | null = null;
     if (dto.resourceId) {
       resource = await this.resources.findOne({ where: { id: dto.resourceId } });
@@ -3363,39 +4433,78 @@ export class CommerceService {
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
       throw new BadRequestException('startTime is required as HH:MM');
     }
+    const purpose = dto.purpose ?? 'viewing';
     const hours = await this.viewingHours.findOne({ where: { vendorId: v.id } });
     const slotMinutes = hours?.slotMinutes ?? 60;
     const endTime = addMinutes(dto.startTime, slotMinutes);
-    if (hours) {
+    // R35-HALLS (D-10): unwrapped end for every range comparison —
+    // addMinutes wraps past midnight ("23:30"+60 -> "00:30"), so the
+    // stored endTime string must never be compared as a string.
+    const startMin = toMinutes(dto.startTime);
+    const endMin = startMin + slotMinutes;
+    if (purpose === 'viewing') {
+      // R35-HALLS (D-20): no viewing hours set = NO viewing. The
+      // frontend already shows "no hours = no slots"; the backend
+      // used to accept any slot in that case.
+      if (!hours) {
+        throw new BadRequestException('Viewing hours are not set for this activity — no viewing slots are available');
+      }
       if (!hours.days.includes(weekdayOf(dto.date))) {
         throw new BadRequestException(`No viewing on ${WEEKDAY_AR[weekdayOf(dto.date)]} — viewing days are ${hours.days.map((d) => WEEKDAY_AR[d]).join('، ')}`);
       }
-      if (dto.startTime < hours.fromTime || endTime > hours.toTime) {
+      if (startMin < toMinutes(hours.fromTime) || endMin > toMinutes(hours.toTime)) {
         throw new BadRequestException(`Viewing hours are ${hours.fromTime}–${hours.toTime}`);
+      }
+      // R35-HALLS (D-06): grid alignment — a viewing starts on the
+      // vendor's slot grid (fromTime + k x slotMinutes), so two
+      // requests can never half-overlap by construction.
+      if ((startMin - toMinutes(hours.fromTime)) % slotMinutes !== 0) {
+        throw new BadRequestException(`Viewing slots start every ${slotMinutes} minutes from ${hours.fromTime}`);
       }
     }
     try {
       const created = await this.ds.transaction(async (tx) => {
-        const clash = await tx.findOne(ViewingRequest, {
+        // R35-HALLS (D-06): overlap guard on [start, end) against
+        // every pending/confirmed request for this vendor + date
+        // (viewings AND meetings share the owner's time). Each stored
+        // row's length comes from its own start/end (wrap-aware), so
+        // a row written under an older slot length still guards.
+        const existing = await tx.find(ViewingRequest, {
           where: [
-            { vendorId: v.id, date: dto.date, startTime: dto.startTime, status: 'pending' },
-            { vendorId: v.id, date: dto.date, startTime: dto.startTime, status: 'confirmed' },
+            { vendorId: v.id, date: dto.date, status: 'pending' },
+            { vendorId: v.id, date: dto.date, status: 'confirmed' },
           ],
         });
-        if (clash) throw new ConflictException('This viewing slot is already booked');
+        for (const row of existing) {
+          const rowStart = toMinutes(row.startTime);
+          let rowLen = (toMinutes(row.endTime) - rowStart + 1440) % 1440;
+          if (rowLen === 0) rowLen = slotMinutes;
+          if (intervalsOverlap(startMin, endMin, rowStart, rowStart + rowLen)) {
+            throw new ConflictException('This viewing slot is already booked');
+          }
+        }
         const vr = tx.create(ViewingRequest, {
           requestNumber: orderNumber('VW'),
           userId: user.id, vendorId: v.id, resourceId: resource?.id ?? null,
           date: dto.date, startTime: dto.startTime, endTime,
           status: 'pending', notes: dto.notes ?? undefined,
+          purpose,
         });
         await tx.save(vr);
         return vr;
       });
       const _r15vcn = await this.customerNameOf(user.id);
-      await this.notify(v.ownerId, 'viewing', 'طلب معاينة جديد',
-        `طلب معاينة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`,
+      const _r35vTitle = purpose === 'meeting' ? 'طلب موعد مقابلة جديد' : 'طلب معاينة جديد';
+      const _r35vBody = purpose === 'meeting'
+        ? `طلب موعد مقابلة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`
+        : `طلب معاينة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`;
+      await this.notify(v.ownerId, 'viewing', _r35vTitle, _r35vBody,
         { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, merchantName: v.nameAr, vendorId: v.id });
+      // R35 (S11-D-08) — the owner heard nothing: only the vendor owner
+      // was notified. The platform owner is notified too (same action).
+      await this.notifyAdmins('viewing', 'طلب معاينة جديد',
+        `طلب معاينة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`,
+        { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, merchantName: v.nameAr, vendorId: v.id }, [v.ownerId]);
       return this.presentViewingRequest(created, v.nameAr, resource?.nameAr ?? null);
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -3514,6 +4623,12 @@ export class CommerceService {
       customerPhone: customerPhone ?? null,
       cashOnDeliveryFee: 0,
       onlinePayableTotal: Number(b.totalPrice),
+      // R35-HALLS (D-02): the hall deposit terms ride on every
+      // booking read, so the UI prices the staged receipts without a
+      // second call — depositAmount (the resource's), depositPaid and
+      // paidAmount (already on the row via ...b), balanceDue.
+      depositAmount: r ? Number(r.depositAmount ?? 0) : null,
+      balanceDue: Math.max(0, round2(Number(b.totalPrice) - Number(b.paidAmount ?? 0))),
     };
   }
   private async presentBookings(list: Booking[]) {
@@ -3548,14 +4663,18 @@ export class CommerceService {
   /** Fix round 14 — follow-up state for one patient at one doctor.
    *  Follow-ups are counted BY THE FOUR-PART NAME (note 19) since the
    *  patient's most recent «كشف جديد» at this doctor — a new
-   *  consultation resets the allowance; with no prior consultation
-   *  all of the patient's follow-ups at this doctor count. Cancelled
-   *  bookings never count (a cancelled follow-up is not a used one).
-   *  Pre-round-14 doctor rows carry visitReason NULL and were all
-   *  consultations (the only kind that existed) — they reset the
-   *  count too. `repo` is the transaction's repository when called
-   *  in-transaction, so two concurrent «إعادة» bookings cannot both
-   *  slip under the limit. */
+   *  consultation resets the allowance. Cancelled bookings never count
+   *  (a cancelled follow-up is not a used one). Pre-round-14 doctor
+   *  rows carry visitReason NULL and were all consultations (the only
+   *  kind that existed) — they reset the count too. `repo` is the
+   *  transaction's repository when called in-transaction, so two
+   *  concurrent «إعادة» bookings cannot both slip under the limit.
+   *  R35 (D1) — an إعادة is a return visit AFTER a كشف (notes 19/20):
+   *  with NO prior live consultation `hasPriorConsultation` is false
+   *  and no follow-up may be booked at all (previously the allowance
+   *  counted from zero and ordinal 1 was allowed). R35 (D8) — an
+   *  ordinal past the priced ordinals has `price: null` + `unpriced:
+   *  true` (never silently 0 = free); the caller rejects it. */
   private async followUpState(
     repo: Repository<Booking>,
     resourceId: string,
@@ -3567,18 +4686,42 @@ export class CommerceService {
     // Latest consultation = first 'new'/NULL row in DESC order; only
     // follow-ups more recent than it (earlier in this list) count.
     const lastNewIdx = live.findIndex((b) => b.visitReason === 'new' || b.visitReason === null);
-    const recent = lastNewIdx === -1 ? live : live.slice(0, lastNewIdx);
+    const hasPriorConsultation = lastNewIdx !== -1;
+    const recent = lastNewIdx === -1 ? [] : live.slice(0, lastNewIdx);
     const used = recent.filter((b) => b.visitReason === 'followup').length;
     const allowed = settings.followUpCount;
     const ordinal = used + 1;
-    const price = settings.followUpPrices[ordinal - 1] ?? 0;
-    return { used, allowed, ordinal, price, exhausted: used >= allowed };
+    const rawPrice = settings.followUpPrices[ordinal - 1];
+    const unpriced = rawPrice === undefined;
+    const price = unpriced ? null : rawPrice;
+    return { used, allowed, ordinal, price, unpriced, hasPriorConsultation, exhausted: used >= allowed };
   }
 
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
     const r = await this.getResource(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('Resource is not active');
-    assertSupportedMethod(dto.paymentMethod);
+    // R35 fix (Fields D5, Doctors D10/D11) — server-side date/time
+    // validation for EVERY booking type (it used to exist only for
+    // doctors, and only partially): date must be YYYY-MM-DD, never in
+    // the past; startTime must be HH:MM (normalised — "9:00" becomes
+    // "09:00" before anything compares it) and never in the past when
+    // the date is today.
+    if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
+      throw new BadRequestException('date is required as YYYY-MM-DD');
+    }
+    // R35 (D5) — normalize the start time first: a non-padded "9:00"
+    // used to defeat the lexicographic working-hours comparison, and
+    // an invalid time reached the clash check / stored row.
+    const startTime = normalizeHHMM(dto.startTime);
+    if (!startTime) throw new BadRequestException('startTime must be HH:MM (00:00–23:59)');
+    dto.startTime = startTime;
+    const todayStr = cairoTodayStr();
+    if (dto.date < todayStr) {
+      throw new BadRequestException('Cannot book a date in the past');
+    }
+    if (dto.date === todayStr && minutesOf(startTime) <= cairoNowMinutes()) {
+      throw new BadRequestException('Cannot book a time that already passed today');
+    }    assertSupportedMethod(dto.paymentMethod);
     if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
       throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
     }
@@ -3589,8 +4732,23 @@ export class CommerceService {
     // booked. Checkout is approved-vendors only.
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
-    const detail = paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
-    if (!detail) throw new BadRequestException('Vendor does not offer this payment method');
+    // R35 (D2) — a FREE follow-up owes nothing, so no vendor payment
+    // detail can be required for it: the detail check is skipped when
+    // the provisional follow-up price is 0. The method itself must
+    // still be a supported one (assertSupportedMethod above); the
+    // in-transaction followUpState stays authoritative for exhaustion
+    // and pricing, and a zero total auto-confirms after creation.
+    let zeroTotalFollowup = false;
+    if (r.type === 'doctor' && dto.visitReason === 'followup') {
+      const _acct = await this.users.findOne({ where: { id: user.id } });
+      const _pname = normalizePatientName(dto.patientName ?? _acct?.fullName ?? '');
+      if (isFourPartName(_pname)) {
+        const _st = await this.followUpState(this.bookings, r.id, _pname, doctorSettingsOf(r));
+        if (!_st.exhausted && _st.hasPriorConsultation && _st.price === 0) zeroTotalFollowup = true;
+      }
+    }
+    const detail = zeroTotalFollowup ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
+    if (!zeroTotalFollowup && !detail) throw new BadRequestException('Vendor does not offer this payment method');
 
     // Fix round 8 — optional productId: the product must belong to the
     // resource's vendor, and when present the price comes from it (the
@@ -3605,13 +4763,55 @@ export class CommerceService {
       }
     }
 
-    const hours = dto.hoursCount ?? 1;
-    const slotMins = r.workingHours?.slotMinutes ?? 60;
-    const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
-    const endTime = addMinutes(dto.startTime, durationMins);
-    if (r.workingHours) {
-      if (dto.startTime < r.workingHours.from || endTime > r.workingHours.to) {
-        throw new BadRequestException(`Outside working hours ${r.workingHours.from}–${r.workingHours.to}`);
+    // R35-HALLS (D-04): a hall is sold per day/night PERIOD, not per
+    // hour — the matrix price is ONE period price, so hoursCount is
+    // forced to 1 for halls (a client-sent 3 used to charge 3x the
+    // quoted period price).
+    const hours = r.type === 'hall' ? 1 : (dto.hoursCount ?? 1);
+    // R35 fix (Fields D5) — hoursCount has a ceiling: the field UI
+    // offers 1–3 hours, and an unbounded count could book a whole day.
+    if (hours < 1) throw new BadRequestException('hoursCount must be at least 1');
+    if (r.type === 'field' && hours > 3) {
+      throw new BadRequestException('Field bookings are at most 3 hours');
+    }
+    const wh = workingHoursWindow(r);
+    const slotMins = r.type === 'doctor' ? (wh?.slotMinutes ?? 60) : (r.workingHours?.slotMinutes ?? 60);    const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
+    const endTime = addMinutes(startTime, durationMins);
+    // R35 (D5) — a doctor with no (or malformed) working hours takes no
+    // bookings at all (the hours check used to be skipped entirely when
+    // null); other resources keep the old leniency (no hours set = no
+    // window check). R35 (D6) — a slot the doctor switched off never
+    // books, whatever the availability widget showed. R35-HALLS (D-10)
+    // — numeric minutes with the UNWRAPPED end: the old string compare
+    // let a wrapped "00:30" endTime pass a "22:00" close.
+    if (r.type === 'doctor') {
+      if (!wh) {
+        throw new BadRequestException('Doctor working hours are not set — the doctor must set his working hours before bookings can be accepted');
+      }
+      if (toMinutes(startTime) < toMinutes(wh.from) || toMinutes(startTime) + durationMins > toMinutes(wh.to)) {
+        throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+      }
+      const _startHour = hourNum(startTime);
+      if (_startHour !== null && doctorSettingsOf(r).disabledSlots.includes(_startHour)) {
+        throw new BadRequestException({
+          statusCode: 400, message: 'هذه الفترة معطّلة من الطبيب — اختر وقتًا آخر',
+          error: 'Bad Request', reason: 'doctor_slot_disabled', startTime,
+        });
+      }
+    } else if (wh) {
+      if (toMinutes(startTime) < toMinutes(wh.from) || toMinutes(startTime) + durationMins > toMinutes(wh.to)) {
+        throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+      }
+    }
+    // R35 fix (Fields D4) — hours the owner closed (disabledSlots on
+    // the resource) cannot be booked, via API or UI. Every requested
+    // hour is checked, not just the start.
+    if (r.disabledSlots?.length) {
+      const nHours = r.type === 'doctor' ? 1 : hours;
+      for (let k = 0; k < nHours; k++) {
+        if (r.disabledSlots.includes(addMinutes(dto.startTime, k * 60))) {
+          throw new BadRequestException('This time slot is closed by the business — choose another time');
+        }
       }
     }
     // Fix round 14 — doctor bookings (Ahmed notes 19/20/37): days off
@@ -3652,31 +4852,104 @@ export class CommerceService {
         });
       }
     }
-    let unitPrice = product ? Number(product.price) : this.unitPriceFor(r, dto.startTime);
-    // Fix round 14 (B4) — a hall WITH an owner-set pricing matrix is
-    // charged from the matrix (season + day/night + Thursday premium),
-    // the same price GET /resources/:id/hall-price quotes. Fix round
-    // 15 (R-24) — a hall WITHOUT a matrix is charged from the SAME
-    // fallback matrix the quote uses (resource rates + default 20%
-    // Thursday premium), never the flat unit price: Thursday night
-    // quoted 12000 must book at 12000, in every season.
-    if (!product && r.type === 'hall') {
-      const matrix = await this.hallPricing.findOne({ where: { resourceId: r.id } });
-      unitPrice = hallPriceFor(matrix ?? hallFallbackPricing(r), dto.date, timeOfDayFor(dto.startTime, r.nightFromHour)).price;
+    // R35 fix (S1-D1, P0 — Ahmed note 16, still open): the charge is
+    // now the PER-HOUR SUM, hour by hour, exactly as the frontend
+    // quote (priceByHour) and the availability table spell it out.
+    // The old code charged unitPriceFor(startTime) x hours, so a
+    // 17:00 2h field booking quoted 150 + 200 = 350 but was charged
+    // 150 x 2 = 300. The SERVER was wrong, not the quote: note 16
+    // says the correct total is 350. Doctor stays 1 unit (follow-up
+    // pricing overrides it in-transaction below); a hall sums the
+    // matrix price per hour (day/night per hour, same as hall-price).
+    const hallMatrix = (!product && r.type === 'hall')
+      ? await this.hallPricing.findOne({ where: { resourceId: r.id } }) : null;
+    const hourPrice = (hh: string): number => {
+      if (product) return Number(product.price);
+      if (r.type === 'hall') {
+        return hallPriceFor(hallMatrix ?? hallFallbackPricing(r), dto.date, timeOfDayFor(hh, r.nightFromHour)).price;
+      }
+      return this.unitPriceFor(r, hh);
+    };
+    let unitPrice = hourPrice(dto.startTime);
+    // R35 fix (Fields D7) — a field-hour product is only a valid price
+    // source when its price IS the slot's day/night rate: a crafted
+    // request used to attach ANY vendor product (e.g. a 10 EGP item)
+    // as the booking price, or the day product (150) to a night slot
+    // (200). The product's price x hours must equal the resource's
+    // per-hour sum for the requested hours — so a day product books
+    // day hours, a night product books night hours, and a straddling
+    // booking (17:00 2h = 350) cannot ride on any single product.
+    if (product && r.type === 'field') {
+      let perHourSum = 0;
+      for (let k = 0; k < hours; k++) perHourSum += this.unitPriceFor(r, addMinutes(dto.startTime, k * 60));
+      if (round2(Number(product.price) * hours) !== round2(perHourSum)) {
+        throw new BadRequestException('The field hour product does not match the day/night rate for the requested hours');
+      }    }
+    let totalPrice: number;
+    if (r.type === 'table') {
+      totalPrice = Number(r.depositAmount);
+    } else if (r.type === 'doctor') {
+      totalPrice = unitPrice;
+    } else {
+      totalPrice = 0;
+      for (let k = 0; k < hours; k++) totalPrice += hourPrice(addMinutes(dto.startTime, k * 60));
+      totalPrice = round2(totalPrice);
     }
-    let totalPrice = r.type === 'table'
-      ? Number(r.depositAmount)
-      : unitPrice * (r.type === 'doctor' ? 1 : hours);
+    // R35 (D-02, staged hall deposit) — the deposit flow belongs to
+    // F-Halls: this branch charges the FULL matrix price, exactly as
+    // before R35, and must NOT assume amount == totalPrice for halls
+    // (the staged deposit + remaining balance land in F-Halls' diff;
+    // the merge reconciles). totalPrice above is the per-hour matrix
+    // sum; depositPaid stays 0 here until that diff lands.
 
     try {
       const created = await this.ds.transaction(async (tx) => {
-        const clash = await tx.findOne(Booking, {
-          where: [
-            { resourceId: r.id, date: dto.date, startTime: dto.startTime, status: 'confirmed' },
-            { resourceId: r.id, date: dto.date, startTime: dto.startTime, status: 'awaiting_payment_confirmation' },
-          ],
-        });
-        if (clash) throw new ConflictException('This time slot is already booked');
+        // R35-HALLS (D-03): a hall is sold per day/night period. Two
+        // bookings on the same date in the SAME period (day or night,
+        // split at the resource's nightFromHour) conflict even at
+        // different startTimes — the exact-startTime check below and
+        // the DB partial unique index cannot see that. Hall-only and
+        // deliberately separate from the core clash check below
+        // (F-Booking owns that core); this block only adds the hall
+        // period rule, in the same transaction.
+        if (r.type === 'hall') {
+          const period = timeOfDayFor(dto.startTime, r.nightFromHour);
+          const sameDay = await tx.find(Booking, {
+            where: [
+              { resourceId: r.id, date: dto.date, status: 'confirmed' },
+              { resourceId: r.id, date: dto.date, status: 'awaiting_payment_confirmation' },
+            ],
+          });
+          if (sameDay.some((b) => timeOfDayFor(b.startTime, r.nightFromHour) === period)) {
+            throw new ConflictException('This hall period is already booked for this date');
+          }
+        }
+        // R35 fix (S1-D2 / S9-D1, P0) — INTERVAL overlap, not
+        // exact-startTime: a 20:00 2h booking blocks 21:00 too. The
+        // advisory lock serialises concurrent creates for the same
+        // resource+date inside the transaction, so two overlapping
+        // creates racing each other cannot both pass the check (the
+        // pre-existing partial unique index on (resourceId, date,
+        // startTime) stays as the same-start backstop; a true DB
+        // exclusion constraint would need a range column + migration,
+        // so the lock + check is the backstop that ships here).
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${r.id}:${dto.date}`]);
+        const live = await tx.find(Booking, {
+          where: { resourceId: r.id, date: dto.date, status: In(['confirmed', 'awaiting_payment_confirmation']) },        });
+        const startMin = minutesOf(dto.startTime);
+        const endMinRaw = startMin + durationMins;
+        const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
+        for (const ex of live) {
+          // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold
+          // does not block the slot.
+          if (isStaleAwaitingBooking(ex)) continue;
+          const exStart = minutesOf(ex.startTime);
+          let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
+          if (exEnd <= exStart) exEnd += 1440;
+          if (startMin < exEnd && exStart < endMin) {
+            throw new ConflictException('This time slot is already booked');
+          }
+        }
         // Fix round 14 — a follow-up booking is priced at THIS
         // ordinal's per-follow-up price (0 when that follow-up is
         // free) and is rejected once the patient used all follow-ups
@@ -3686,11 +4959,27 @@ export class CommerceService {
         // A follow-up is prepaid online exactly like a consultation.
         if (r.type === 'doctor' && visitReason === 'followup' && doctorSettings && patientName) {
           const st = await this.followUpState(tx.getRepository(Booking), r.id, patientName, doctorSettings);
+          // R35 (D1) — no prior consultation: a follow-up is not
+          // bookable at all (notes 19/20: an إعادة follows a كشف).
+          if (!st.hasPriorConsultation) {
+            throw new ConflictException({
+              statusCode: 409, message: 'الإعادة تتطلب كشفًا جديدًا أولًا عند هذا الطبيب',
+              error: 'Conflict', reason: 'followup_requires_consultation',
+            });
+          }
           if (st.exhausted) {
             throw new ConflictException({
               statusCode: 409, message: 'الإعادات خلصت ولازم كشف جديد',
               error: 'Conflict', reason: 'followups_exhausted',
               followUpsUsed: st.used, followUpsAllowed: st.allowed,
+            });
+          }
+          // R35 (D8) — an ordinal past the priced ordinals is never
+          // free by default: the doctor must price each follow-up.
+          if (st.unpriced || st.price === null) {
+            throw new BadRequestException({
+              statusCode: 400, message: 'سعر هذه الإعادة غير محدد من الطبيب — لا يمكن حجزها',
+              error: 'Bad Request', reason: 'followup_price_missing',
             });
           }
           followUpOrdinal = st.ordinal;
@@ -3701,7 +4990,7 @@ export class CommerceService {
           bookingNumber: orderNumber('BK'),
           userId: user.id, resourceId: r.id,
           productId: product?.id ?? null,
-          date: dto.date, startTime: dto.startTime, endTime,
+          date: dto.date, startTime: startTime, endTime,
           hoursCount: hours, totalPrice,
           depositPaid: r.type === 'table' ? Number(r.depositAmount) : 0,
           status: 'awaiting_payment_confirmation',
@@ -3713,6 +5002,15 @@ export class CommerceService {
         await tx.save(b);
         return b;
       });
+      // R35 (D2) — a zero-total booking (a free follow-up) owes nothing:
+      // there is no transfer and no receipt that could ever confirm it,
+      // so it auto-confirms at creation, mirroring
+      // autoConfirmZeroAmountOrder. Without this it sat in
+      // awaiting_payment_confirmation forever with its slot blocked.
+      let presented = created;
+      if (Number(created.totalPrice) === 0) {
+        presented = await this.autoConfirmZeroAmountBooking(created, vendor, user);
+      }
       // D8d: the recorded booking states its exact duration (doctor =
       // slotMinutes; field/table = hours*60) so the label and the record
       // can never disagree silently. H7: the create response carries
@@ -3721,11 +5019,10 @@ export class CommerceService {
       // vendor, not the owner — so 3 bookings created zero bell rows.
       // Both get the named notification (B-03 style: name in body + data).
       const _r16bcn = await this.customerNameOf(user.id);
-      const _r16bkData = { bookingId: created.id, customerId: user.id, customerName: _r16bcn, merchantName: vendor.nameAr, vendorId: vendor.id };
-      await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${created.bookingNumber} — ${r.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16bkData);
-      await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${created.bookingNumber} — ${r.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
-      return { ...this.presentBooking(created, r, product), unitPrice };
-    } catch (e) {
+      const _r16bkData = { bookingId: presented.id, customerId: user.id, customerName: _r16bcn, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
+      await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, _r16bkData);
+      await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
+      return { ...this.presentBooking(presented, r, product), unitPrice };    } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('This time slot is already booked (DB constraint)');
       }
@@ -3749,6 +5046,15 @@ export class CommerceService {
    *  room, is the scarce item. The studio meeting-appointment stays a
    *  ticket (no priced endpoint); the hall already has its priced
    *  resource. */
+  /** R35 fix (D-43) — a service booking is a LESSON when its vendor
+   *  is an education-category vendor. Only lessons get the conflict
+   *  check + hours enforcement in createServiceBooking. */
+  private async isLessonBooking(vendor: Vendor): Promise<boolean> {
+    if (!vendor.categoryId) return false;
+    const cat = await this.categories.findOne({ where: { id: vendor.categoryId } });
+    return cat?.slug === 'education';
+  }
+
   async createServiceBooking(user: AuthedUser, dto: CreateServiceBookingDto) {
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
@@ -3760,6 +5066,29 @@ export class CommerceService {
     const product = await this.products.findOne({ where: { id: dto.productId } });
     if (!product || product.vendorId !== vendor.id) {
       throw new BadRequestException('Product not found for this vendor');
+    }
+    // R35 (D-46): choosing a vendor quote — validate the quote and
+    // price the booking at the QUOTED price, not the catalog price.
+    // The request must still be quotable and belong to the chooser.
+    let quote: ServiceRequestQuote | null = null;
+    let quoteRequest: ServiceRequest | null = null;
+    let quotedPrice: number | null = null;
+    if (dto.quoteId) {
+      quote = await this.svcQuotes.findOne({ where: { id: dto.quoteId } });
+      if (!quote) throw new NotFoundException('Quote not found');
+      if (quote.vendorId !== vendor.id || quote.productId !== product.id) {
+        throw new BadRequestException('Quote does not match this vendor and product');
+      }
+      if (quote.status !== 'open') throw new BadRequestException('Quote is no longer open');
+      quoteRequest = await this.svcRequests.findOne({ where: { id: quote.requestId } });
+      if (!quoteRequest) throw new NotFoundException('Service request not found');
+      if (quoteRequest.userId !== user.id) {
+        throw new ForbiddenException('Only the request owner can choose a quote');
+      }
+      if (!['open', 'accepted', 'assigned'].includes(quoteRequest.status)) {
+        throw new BadRequestException(`Cannot choose a quote on a ${quoteRequest.status} request`);
+      }
+      quotedPrice = Number(quote.price);
     }
     assertSupportedMethod(dto.paymentMethod);
     if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
@@ -3773,30 +5102,87 @@ export class CommerceService {
     if (!startTime) {
       throw new BadRequestException('timeSlot must be morning, afternoon, evening or HH:MM');
     }
-    const detail = paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
-    if (!detail) throw new BadRequestException('Vendor does not offer this payment method');
+    // R35 (D2) — a free service (price 0) owes nothing: no vendor
+    // payment detail can be required for it.
+    const zeroTotalService = Number(product.price) === 0;
+    const detail = zeroTotalService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
+    if (!zeroTotalService && !detail) throw new BadRequestException('Vendor does not offer this payment method');
     const endTime = addMinutes(startTime, 60);
-    const created = await this.bookings.save(this.bookings.create({
+    // R35 fix (Sections item 24 / D-43) — LESSON bookings (education-
+    // category vendors) DO get a conflict check + hours enforcement,
+    // scoped to lessons only: other service bookings sharing this
+    // endpoint (home services, car maintenance) keep the documented
+    // no-conflict behaviour — a service vendor takes several jobs a
+    // day. A teacher cannot be double-booked for the same hour.
+    const isLesson = await this.isLessonBooking(vendor);
+    if (isLesson) {
+      const lessonRes = await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } });
+      if (lessonRes?.workingHours) {
+        if (startTime < lessonRes.workingHours.from || endTime > lessonRes.workingHours.to) {
+          throw new BadRequestException(`Outside lesson hours ${lessonRes.workingHours.from}–${lessonRes.workingHours.to}`);
+        }
+      }
+    }
+    const row = {
       bookingNumber: orderNumber('BK'),
       userId: user.id, resourceId: null, vendorId: vendor.id,
       productId: product.id, date: dto.date, startTime, endTime,
-      hoursCount: 1, totalPrice: Number(product.price), depositPaid: 0,
-      status: 'awaiting_payment_confirmation',
+      hoursCount: 1, totalPrice: quotedPrice ?? Number(product.price), depositPaid: 0,
+      status: 'awaiting_payment_confirmation' as const,
       paymentMethod: dto.paymentMethod,
-      paymentStatus: 'awaiting_payment_confirmation',
+      paymentStatus: 'awaiting_payment_confirmation' as const,
       vendorPaymentDetail: detail,
       notes: dto.notes,
-    }));
-    // Fix round 16 (R-33): service bookings notified nobody either.
+    };
+    let created = isLesson
+      ? await this.ds.transaction(async (tx) => {
+          // Serialise concurrent lesson bookings for this vendor+date.
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${dto.date}`]);
+          const live = await tx.find(Booking, {
+            where: { vendorId: vendor.id, date: dto.date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
+          });
+          const sMin = minutesOf(startTime);
+          const eMin = minutesOf(endTime);
+          for (const ex of live) {
+            if (isStaleAwaitingBooking(ex)) continue;
+            const exS = minutesOf(ex.startTime);
+            let exE = ex.endTime ? minutesOf(ex.endTime) : exS + (ex.hoursCount || 1) * 60;
+            if (exE <= exS) exE += 1440;
+            if (sMin < exE && exS < eMin) {
+              throw new ConflictException('This lesson time is already booked for this teacher');
+            }
+          }
+          const b = tx.create(Booking, row);
+          await tx.save(b);
+          return b;
+        })
+      : await this.bookings.save(this.bookings.create(row));
+    // R35 (D2) — a free service owes nothing: auto-confirm at creation,
+    // mirroring the order path, instead of leaving it awaiting a
+    // receipt that can never exist.
+    if (Number(created.totalPrice) === 0) {
+      created = await this.autoConfirmZeroAmountBooking(created, vendor, user);
+    }    // Fix round 16 (R-33): service bookings notified nobody either.
     const _r16sbcn = await this.customerNameOf(user.id);
-    const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, merchantName: vendor.nameAr, vendorId: vendor.id };
+    const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
     await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
     await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
+    // R35 (D-46): a chosen quote closes the loop — the quote is spent
+    // and the request is confirmed with this booking (the customer no
+    // longer PATCHes it from the client).
+    if (quote && quoteRequest) {
+      quote.status = 'chosen';
+      await this.svcQuotes.save(quote);
+      quoteRequest.status = 'confirmed';
+      quoteRequest.bookingId = created.id;
+      await this.svcRequests.save(quoteRequest);
+    }
     return {
       ...this.presentBooking(created, null, product),
-      unitPrice: Number(product.price),
+      unitPrice: quotedPrice ?? Number(product.price),
       vendorName: vendor.nameAr,
       timeSlot: dto.timeSlot,
+      quoteId: quote?.id ?? null,
     };
   }
 
@@ -3804,24 +5190,24 @@ export class CommerceService {
     if (user.role === 'admin') {
       return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
     }
-    if (user.role === 'vendor') {
-      const mine = await this.vendors.find({ where: { ownerId: user.id } });
-      const vIds = mine.map((v) => v.id);
-      const res = await this.resources.find({ where: vIds.map((id) => ({ vendorId: id })) });
-      const ids = res.map((r) => r.id);
-      // Fix round 8 — service bookings have no resource: the vendor sees
-      // them through the booking's vendorId (his own businesses), not
-      // through a resource id.
-      // Fix round 10 — roles are NOT exclusive: the vendor's OWN
-      // customer bookings ride along too (same reason as listOrders).
-      const where: Record<string, unknown>[] = [
-        ...ids.map((id) => ({ resourceId: id })),
-        ...vIds.map((id) => ({ vendorId: id })),
-        { userId: user.id },
-      ];
-      return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }));
-    }
-    return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } }));
+    // R35 — role-column free: a courier-role user who owns a business
+    // sees that business's bookings (and a scoped employee sees his
+    // scope vendor's). The vendor's OWN customer bookings ride along
+    // too — roles are NOT exclusive.
+    const vIds = await this.readableVendorIds(user, 'bookings.view');
+    const res = vIds.length
+      ? await this.resources.find({ where: vIds.map((id) => ({ vendorId: id })) })
+      : [];
+    const ids = res.map((r) => r.id);
+    // Fix round 8 — service bookings have no resource: the vendor sees
+    // them through the booking's vendorId (his own businesses), not
+    // through a resource id.
+    const where: Record<string, unknown>[] = [
+      ...ids.map((id) => ({ resourceId: id })),
+      ...vIds.map((id) => ({ vendorId: id })),
+      { userId: user.id },
+    ];
+    return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }));
   }
 
   /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
@@ -3833,9 +5219,10 @@ export class CommerceService {
   /** Fix round 8 (D3/N8) — the customer's «مدفوعاتي» tab reads THIS.
    *  Payment operations derived from the customer's own PAID bookings
    *  (amount, method, vendor, date, booking code) + PAID orders. A
-   *  booking counts once its paymentStatus is 'paid' (customer declared
-   *  the transfer via mark-paid, or the vendor confirmed receipt); the
-   *  date is paidAt (stamped by those endpoints), falling back to
+   *  booking counts once its paymentStatus is 'paid' — i.e. the vendor
+   *  confirmed receipt (R35 fix S9-D12: a customer declaration via
+   *  mark-paid now leaves 'receipt_submitted' and is NOT paid); the
+   *  date is paidAt (stamped by the vendor confirm), falling back to
    *  updatedAt for rows paid before round 8 added the column. An order
    *  counts once its paymentStatus is 'paid' (vendor confirm-payment).
    *  Refunded rows are excluded (paymentStatus 'refunded'). Sorted
@@ -3965,10 +5352,12 @@ export class CommerceService {
     return rows;
   }
 
-  /** Single booking read — same scoping as listBookings, plus employees
-   *  on duty (JWT carries employeeId) may open ANY booking read-only,
-   *  mirroring getOrder (fix round 2, 2026-11-28: the ops center's
-   *  «فتح الحجز» failed on the local mirrors). */
+  /** Single booking read — same scoping as listBookings. R35: the
+   *  blanket employee bypass is gone (see getOrder); an employee reads
+   *  a booking only when his effective permissions include
+   *  bookings.view AND his scopeVendorId is the booking's vendor. The
+   *  vendor-owner check is role-column free (roles are non-exclusive):
+   *  a courier-role user who owns the business reads its bookings. */
   async getBooking(id: string, user: AuthedUser) {
     // Fix round 10 (W20-B2): same UUID guard as getOrder — GET
     // /bookings/mine was swallowed by the :id route and 500'd on the
@@ -3976,24 +5365,21 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Booking not found');
-    if (user.role === 'admin' || user.employeeId) return this.presentBookingLoaded(b);
+    if (user.role === 'admin') return this.presentBookingLoaded(b);
     // Fix round 10 — roles are NOT exclusive: the booking's owner may
     // read his own booking whatever his current role is (a customer
     // promoted to vendor must not lose his own bookings — same as
     // getOrder above, which already allowed the owner for every role).
     if (b.userId === user.id) return this.presentBookingLoaded(b);
-    if (user.role === 'vendor') {
-      const mine = await this.vendors.find({ where: { ownerId: user.id } });
-      const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
-      // Fix round 8 — a service booking has no resource: the vendor owns
-      // it through the booking's vendorId.
-      if (res.some((x) => x.id === b.resourceId) || mine.some((v) => v.id === b.vendorId)) {
+    const vendorId = await this.vendorIdForBooking(b);
+    if (vendorId) {
+      const mine = await this.vendors.findOne({ where: { id: vendorId } });
+      if (mine && mine.ownerId === user.id) return this.presentBookingLoaded(b);
+      if (await this.employeeMayReadVendor(user, vendorId, 'bookings.view')) {
         return this.presentBookingLoaded(b);
       }
-      throw new ForbiddenException('Not your booking');
     }
-    if (b.userId !== user.id) throw new ForbiddenException('Not your booking');
-    return this.presentBookingLoaded(b);
+    throw new ForbiddenException('Not your booking');
   }
 
   /** Fix round 8 (service bookings) — the booked vendor of ANY booking:
@@ -4046,27 +5432,55 @@ export class CommerceService {
       throw new ForbiddenException('Only the booking owner can mark it paid');
     }
     const vendorId = await this.vendorIdForBooking(bk);
+    // R35 fix (S9-D12, P2) — the customer DECLARING a transfer is not
+    // payment: 'paid' (and paidAt) now wait for the VENDOR to confirm
+    // the receipt (confirmBookingPayment / confirm-receipt), exactly
+    // like submitBookingReceipt, which already used
+    // paymentStatus='receipt_submitted'. Before this fix a mere
+    // declaration made cancelBooking create a PAID refund request for
+    // money nobody confirmed, and /payments/mine counted it as paid.
+    // Idempotent re-declare of the SAME pending receipt returns the
+    // booking as-is; a DIFFERENT number while one waits is a 409.
     if (bk.paymentStatus === 'paid') return this.presentBookingLoaded(bk);
+    if (bk.paymentStatus === 'receipt_submitted' && bk.receiptStatus === 'pending') {
+      const rn = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
+      if (rn && rn !== bk.receiptNumber) {
+        throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
+      }
+      return this.presentBookingLoaded(bk);
+    }
     if (bk.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
-    if (bk.status !== 'awaiting_payment_confirmation') {
+    // R35-HALLS (D-02): staged deposit — the declared amount is the
+    // DEPOSIT (or the remaining balance), not the full total; and a
+    // hall booking already CONFIRMED on its deposit still accepts a
+    // mark-paid declaration for the balance (the receipt endpoint is
+    // the canonical path; this legacy endpoint must not 400 it as
+    // "already confirmed"). Non-staged bookings keep the old gate.
+    const mpResource = bk.resourceId ? await this.resources.findOne({ where: { id: bk.resourceId } }) : null;
+    const mpStaged = this.stagedReceiptExpectation(bk, mpResource);
+    if (!mpStaged) return this.presentBookingLoaded(bk);
+    if (bk.status !== 'awaiting_payment_confirmation' && !(bk.status === 'confirmed' && mpStaged.stage !== 'full')) {
       throw new BadRequestException(`Booking is ${bk.status}`);
     }
     const receiptNumber = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
     if (!receiptNumber || receiptNumber.length > 64) {
       throw new BadRequestException('receiptNumber is required (max 64 characters) — submit your transfer receipt number');
     }
+    const mpExpected = mpStaged.expected;
+    let declaredAmount = mpExpected;
     if (b?.amount !== undefined && b?.amount !== null) {
+      const mpAlsoOk = typeof b.amount === 'number' && mpStaged.alsoAccepts != null && Math.abs(b.amount - mpStaged.alsoAccepts) <= 0.005;
       if (typeof b.amount !== 'number' || !Number.isFinite(b.amount)
-        || Math.abs(b.amount - Number(bk.totalPrice)) > 0.005) {
-        throw new BadRequestException(`Receipt amount must equal the booking total (${Number(bk.totalPrice)} EGP)`);
+        || (Math.abs(b.amount - mpExpected) > 0.005 && !mpAlsoOk)) {
+        throw new BadRequestException(`Receipt amount must equal the amount due now (${mpExpected} EGP)`);
       }
+      declaredAmount = b.amount;
     }
-    bk.paymentStatus = 'paid';
-    // Fix round 8 (D3/N8) — stamp WHEN the customer declared the transfer
-    // and keep the method snapshot (paymentMethod, chosen at booking):
-    // GET /payments/mine reads paidAt as the payment date. The audit row
-    // already recorded the amount + method; the row now does too.
-    bk.paidAt = new Date();
+    bk.paymentStatus = 'receipt_submitted';
+    // R35 fix (S9-D12) — paidAt is NOT stamped here: it is the
+    // vendor-confirmed payment date (confirmBookingPayment stamps it).
+    // Stamping it on a mere declaration made /payments/mine count
+    // unconfirmed money as paid.
     if (bk.receiptStatus !== 'pending') {
       // No receipt waiting yet: record this declaration's number as
       // the pending evidence for the vendor to confirm (or reject).
@@ -4075,33 +5489,31 @@ export class CommerceService {
       // booking keeps its number: the call is idempotent and the
       // vendor still has exactly one pending receipt to check.)
       await this.assertReceiptNumberFree('booking', bk.id, receiptNumber);
-      await this.receipts.save(this.receipts.create({
+      await this.saveReceiptRow(this.receipts.create({
         kind: 'booking', bookingId: bk.id, userId: bk.userId, vendorId: vendorId ?? '',
-        method: bk.paymentMethod, receiptNumber, amount: Number(bk.totalPrice), status: 'pending',
+        method: bk.paymentMethod, receiptNumber, amount: declaredAmount, status: 'pending',
       }));
       bk.receiptNumber = receiptNumber;
       bk.receiptMethod = bk.paymentMethod;
-      bk.receiptAmount = Number(bk.totalPrice);
+      bk.receiptAmount = declaredAmount;
       bk.receiptStatus = 'pending';
       bk.receiptSubmittedAt = new Date();
     }
     await this.bookings.save(bk);
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'booking.payment_marked_paid', resourceType: 'booking',
-      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, amount: Number(bk.totalPrice), paymentMethod: bk.paymentMethod, receiptNumber: bk.receiptNumber ?? receiptNumber },
-    }));
+      actorId: user.id, action: 'booking.receipt_submitted', resourceType: 'booking',
+      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, amount: Number(bk.totalPrice), paymentMethod: bk.paymentMethod, receiptNumber: bk.receiptNumber ?? receiptNumber },    }));
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (v) {
       const _r15bcn = await this.customerNameOf(bk.userId);
       await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
-        `أكّد العميل «${_r15bcn ?? 'عميل'}» تحويل ${Number(bk.totalPrice)} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
-        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id });
+        `أكّد العميل «${_r15bcn ?? 'عميل'}» تحويل ${declaredAmount} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): mark-paid is a receipt declaration too —
       // the owner never saw it. Same named notification to the admins.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
-        `العميل «${_r15bcn ?? 'عميل'}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${Number(bk.totalPrice)} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
-        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: Number(bk.totalPrice) }, [v.ownerId]);
-    }
+        `العميل «${_r15bcn ?? 'عميل'}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${declaredAmount} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: declaredAmount, actionKind: 'receipt_review' }, [v.ownerId]);    }
     return this.presentBookingLoaded(bk);
   }
 
@@ -4129,22 +5541,22 @@ export class CommerceService {
     if (b.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this booking — the customer must submit a payment receipt first (POST /bookings/:id/receipt)');
     }
-    b.status = 'confirmed'; b.paymentStatus = 'paid';
-    // Fix round 8 (D3/N8) — a vendor-confirmed receipt is also a payment
-    // date (a booking confirmed before any mark-paid still needs one).
-    if (!b.paidAt) b.paidAt = new Date();
+    // R35-HALLS (D-02): same staged-deposit tail as confirm-receipt
+    // (this endpoint is its alias) — a deposit confirmation confirms
+    // the booking with paymentStatus 'partially_paid'. The helper
+    // already flipped receiptStatus to 'confirmed', so the receipts
+    // table is updated unconditionally below (the gate above proved
+    // a pending receipt existed).
+    const cbResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    this.stageConfirmedReceipt(b, cbResource);
     // Fix round 14 — a direct confirm also confirms a pending receipt
     // (same rule as confirmPayment: the receipt path is canonical,
     // this endpoint is its alias with the same receipt requirement —
     // fix round 15, R-30).
-    if (b.receiptStatus === 'pending') {
-      b.receiptStatus = 'confirmed';
-      b.receiptConfirmedAt = new Date();
-      await this.receipts.update(
-        { kind: 'booking', bookingId: b.id, status: 'pending' },
-        { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
-      );
-    }
+    await this.receipts.update(
+      { kind: 'booking', bookingId: b.id, status: 'pending' },
+      { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
+    );
     await this.bookings.save(b);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.payment_confirmed', resourceType: 'booking',
@@ -4203,6 +5615,132 @@ export class CommerceService {
         request: refundRequest ? await this.presentRefund(refundRequest) : null,
       },
     };
+  }
+
+  /** R35 fix (D-77) — POST /bookings/:id/complete: the vendor-side
+   *  terminal mark the frontend used to keep local-only:
+   *  setTableStatus 'attended' (the customer showed up; the deposit
+   *  is deducted from his bill) and setSvcStatus 'done' (the job was
+   *  carried out). The server has no 'attended'/'done' values — its
+   *  canonical terminal state is 'completed' (already used by the
+   *  cancel/refund paths: a completed booking is never re-cancelled,
+   *  and refunding one keeps it 'completed'), so both marks land
+   *  here as status='completed'; the frontend mirrors translate it
+   *  back to the vendor's words ('attended' for tables, 'done' for
+   *  services). Rules, mirroring confirmBookingPayment: ONLY the
+   *  booking's vendor owner (or admin/owner) may complete it — never
+   *  the customer (attendance/completion is the vendor's attestation);
+   *  only a 'confirmed' (paid) booking can complete; completing an
+   *  already-'completed' booking is idempotent (200, no duplicate
+   *  audit row). No money moves here: the booking is already paid;
+   *  completion just closes its lifecycle. */
+  async completeBooking(bookingId: string, user: AuthedUser) {
+    const b = await this.bookings.findOne({ where: { id: bookingId } });
+    if (!b) throw new NotFoundException('Booking not found');
+    const vendorId = await this.vendorIdForBooking(b);
+    const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the vendor can mark a booking completed');
+    }
+    if (b.status === 'completed') return this.presentBookingLoaded(b);
+    if (b.status !== 'confirmed') {
+      throw new BadRequestException(`Only a confirmed booking can be marked completed (booking is ${b.status})`);
+    }
+    b.status = 'completed';
+    await this.bookings.save(b);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'booking.completed', resourceType: 'booking',
+      resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId },
+    }));
+    const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    if (r?.type === 'table') {
+      await this.notify(b.userId, 'booking', 'تم تأكيد حضورك',
+        `أكّد صاحب النشاط حضورك لحجز الطاولة ${b.bookingNumber} — يُخصم العربون ${Number(b.totalPrice)} جنيه من فاتورتك.`,
+        { bookingId: b.id, vendorId });
+    } else if (!b.resourceId) {
+      await this.notify(b.userId, 'booking', 'تم تنفيذ حجز الخدمة',
+        `أكّد صاحب النشاط تنفيذ حجز الخدمة ${b.bookingNumber} — شكرًا لثقتك.`,
+        { bookingId: b.id, vendorId });
+    } else {
+      await this.notify(b.userId, 'booking', 'اكتمل حجزك',
+        `أكّد صاحب النشاط اكتمال حجزك ${b.bookingNumber}.`,
+        { bookingId: b.id, vendorId });
+    }
+    return this.presentBookingLoaded(b);
+  }
+
+  /** R35 fix (Fields D6 / D-19) — the 24h unpaid-booking expiry RULE.
+   *  An awaiting_payment_confirmation booking that is still UNPAID
+   *  (paymentStatus still 'awaiting_payment_confirmation' — no receipt
+   *  submitted) 24h after creation releases its slot: status flips
+   *  to 'cancelled', the customer is notified why, and the flip is
+   *  audit-logged. The 24h window is BOOKING_HOLD_MS — the ONE place
+   *  that owns the rule (the clash check + availability already treat
+   *  such a stale hold as free; this is the durable flip).
+   *
+   *  Deliberately NOT expired: a booking whose receipt is pending
+   *  (paymentStatus 'receipt_submitted' / receiptStatus 'pending') —
+   *  the customer HAS paid and the vendor may still confirm it; it
+   *  needs a human look (ops-centre ">24h needs intervention"), not
+   *  an automatic release. No refund request is created: nothing was
+   *  paid, so there is nothing to refund (the not_paid request rows
+   *  belong to customer-initiated cancels).
+   *
+   *  MERGE (D-S8): this does NOT run on its own timer. F-Subs' daily
+   *  scheduler (SubscriptionSchedulerService, branch r35-fix-subs)
+   *  hosts it — ONE daily job, not a second scheduler. At merge,
+   *  register it on the hook (CommerceModule already imports
+   *  PeopleModule, which exports SubscriptionSchedulerService):
+   *    scheduler.registerDailyTask('expire-stale-bookings',
+   *      () => commerce.expireStaleAwaitingBookings());
+   *  before the scheduler starts (main.ts). The method takes no user
+   *  and matches the hook's DailyTask shape `() => Promise<unknown>`;
+   *  it is idempotent and safe to run daily (the UPDATE claims each
+   *  stale row once — a concurrent run finds nothing left to claim).
+   *  POST /bookings/expire-stale below is the owner-only manual
+   *  trigger (same rule, same method) for tests and the owner panel.
+   */
+  async expireStaleAwaitingBookings(): Promise<{ expired: number; bookingIds: string[]; expiredAt: string }> {
+    const cutoff = new Date(Date.now() - BOOKING_HOLD_MS);
+    // TypeORM quirk: ds.query() for UPDATE/DELETE returns
+    // [rows, affectedCount], NOT the rows array — destructuring [0]
+    // is what makes `claimed` the RETURNING rows (an earlier version
+    // iterated the tuple itself, so row.userId was undefined and the
+    // notify insert blew up on notifications.userId NOT NULL — while
+    // the UPDATE had already committed and the booking read cancelled).
+    const [claimedRows]: [{ id: string; bookingNumber: string; userId: string; vendorId: string | null }[], number] =
+      await this.ds.query(
+        `UPDATE bookings SET status = 'cancelled'
+         WHERE status = 'awaiting_payment_confirmation'
+           AND "paymentStatus" = 'awaiting_payment_confirmation'
+           AND ("receiptStatus" IS NULL OR "receiptStatus" <> 'pending')
+           AND "createdAt" < $1
+         RETURNING id, "bookingNumber", "userId", "vendorId"`,
+        [cutoff],
+      );
+    const claimed = claimedRows ?? [];
+    for (const row of claimed) {
+      await this.audit.save(this.audit.create({
+        // No actorId: this is a SYSTEM action (the daily expiry), not
+        // a user action — the column stays NULL; 'system' in details
+        // marks the origin.
+        action: 'booking.expired_unpaid', resourceType: 'booking',
+        resourceId: row.id,
+        details: { bookingNumber: row.bookingNumber, vendorId: row.vendorId, holdHours: 24, actor: 'system' },
+      }));
+      await this.notify(row.userId, 'booking', 'انتهت مهلة الدفع لحجزك',
+        `انتهت مهلة الـ 24 ساعة لدفع حجزك ${row.bookingNumber} دون تأكيد الدفع، فأُلغي الحجز وتحرّرت فترته — يمكنك الحجز من جديد في أي وقت.`,
+        { bookingId: row.id, vendorId: row.vendorId });
+    }
+    return { expired: claimed.length, bookingIds: claimed.map((r) => r.id), expiredAt: new Date().toISOString() };
+  }
+
+  /** Owner-only manual trigger for the expiry rule above (tests +
+   *  owner panel). Same rule, same method — the scheduler path calls
+   *  expireStaleAwaitingBookings() directly, without a user. */
+  async runStaleBookingExpiry(user: AuthedUser) {
+    await this.assertOwner(user);
+    return this.expireStaleAwaitingBookings();
   }
 
   /** Fix round 14 — direct admin refund of a paid BOOKING (the order
@@ -4308,12 +5846,18 @@ export class CommerceService {
     }
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c || c.status !== 'approved') throw new ForbiddenException('Courier not approved');
-    // Unified pool: tasks from ALL sections, pending or offered to me.
+    // R35 courier fix (S10-D6) + W-GPS unified pool: the pool is scoped
+    // to the requesting courier — unassigned jobs plus jobs offered to
+    // ME only, from ALL sections. Jobs offered to another courier must
+    // not leak to me (the frontend hid them, the API returned them).
+    // R35 courier fix (S10-D2) / W-GPS (D2): jobs I refused are
+    // excluded too — I am never re-offered them.
     const list = await this.deliveries.find({
       where: [{ status: 'pending' }],
       order: { createdAt: 'ASC' },
     });
-    return this.enrichDeliveries(list);
+    const mine = list.filter((d) => (!d.courierId || d.courierId === c.id) && !(d.declinedCourierIds ?? []).includes(c.id));
+    return this.enrichDeliveries(mine);
   }
 
   /** Deliveries of the vendor's own orders (for his panel: assign a free
@@ -4322,13 +5866,17 @@ export class CommerceService {
     if (user.role === 'admin') {
       return this.enrichDeliveries(await this.deliveries.find({ order: { createdAt: 'DESC' } }));
     }
-    const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (!mine.length) throw new ForbiddenException('Not a vendor');
-    const orders = await this.orders.find({ where: mine.map((v) => ({ vendorId: v.id })) });
-    const ids = orders.map((o) => o.id);
-    if (!ids.length) return [];
+    // R35 — role-column free + scoped: a vendor reads his businesses'
+    // deliveries; a scoped employee reads his scope vendor's. The route
+    // guard requires `deliveries.assign` (not `.view`), so the scoping
+    // check uses the same perm the guard already enforced.
+    const ids = await this.readableVendorIds(user, 'deliveries.assign');
+    if (!ids.length) throw new ForbiddenException('Not a vendor');
+    const orders = await this.orders.find({ where: ids.map((id) => ({ vendorId: id })) });
+    const orderIds = orders.map((o) => o.id);
+    if (!orderIds.length) return [];
     return this.enrichDeliveries(await this.deliveries.find({
-      where: ids.map((id) => ({ orderId: id })), order: { createdAt: 'DESC' },
+      where: orderIds.map((id) => ({ orderId: id })), order: { createdAt: 'DESC' },
     }));
   }
 
@@ -4349,11 +5897,34 @@ export class CommerceService {
    *  frontend reads it (P18-19), not W4.ops. */
   async ownerDeliveries(user: AuthedUser, q: { status?: string; vendorId?: string; courierId?: string } = {}) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can list all deliveries');
+    if (!dbUser) throw new ForbiddenException('Only the owner can list all deliveries');
+    // R35 (D-57): staff employees (customRoleId) holding
+    // `deliveries.view` get the same server-backed delivery list as
+    // the owner — the controller guard already enforces that
+    // permission; this resolves the effective permissions from the DB
+    // (never the JWT claim alone). Base-role vendors/couriers/
+    // customers are NOT admitted here even though they hold
+    // `deliveries.view` — they have /deliveries/vendor and
+    // /deliveries/pool for their own rows. A scoped employee
+    // (scopeVendorId) sees only his vendor's deliveries.
+    let scopeVendorId: string | null = null;
+    if (dbUser.role !== 'admin') {
+      if (!dbUser.customRoleId) throw new ForbiddenException('Only the owner can list all deliveries');
+      const eff = await effectivePermissions(this.ds, user);
+      if (!eff.permissions.includes('*') && !eff.permissions.includes('deliveries.view')) {
+        throw new ForbiddenException('Only the owner can list all deliveries');
+      }
+      scopeVendorId = eff.scopeVendorId;
+    }
     const where: Record<string, unknown> = {};
     if (q.status) where.status = q.status;
     if (q.courierId) where.courierId = q.courierId;
     let list = await this.deliveries.find({ where, order: { createdAt: 'DESC' } });
+    if (scopeVendorId) {
+      const vOrders = await this.orders.find({ where: { vendorId: scopeVendorId } });
+      const ids = new Set(vOrders.map((o) => o.id));
+      list = list.filter((d) => ids.has(d.orderId) || (d.groupOrderIds ?? []).some((id) => ids.has(id)));
+    }
     if (q.vendorId) {
       // A delivery carries no vendor column — its vendor is the anchor
       // order's vendor (group jobs anchor at one order).
@@ -4364,24 +5935,51 @@ export class CommerceService {
     return this.enrichDeliveries(list);
   }
 
-  async availableCouriers(user: AuthedUser) {
+  async availableCouriers(user: AuthedUser, q: { vendorId?: string; deliveryId?: string } = {}) {
     // Vendor sees all FREE (available + approved) couriers to tap one.
     // Availability is the EFFECTIVE value (single truth shared with the
     // owner team list — see PeopleService.effectiveAvailability), and
     // live location is included so the vendor sees the nearest courier.
+    // R35 — role-column free + scoped: a scoped employee acting for his
+    // vendor reads the same list (he assigns on the vendor's behalf).
+    // The route guard requires `deliveries.assign`, so the scoping
+    // check uses the same perm the guard already enforced.
+    const ids = await this.readableVendorIds(user, 'deliveries.assign');
+    if (!ids.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
     // F17 — ordering prefers FRESH locations: a courier whose position
     // was reported in the last 10 minutes sorts first, then couriers
     // with any (stale) location, then couriers with no location at all.
+    // R35 — ?vendorId= orders by TRUE distance (haversine over the
+    // vendor's registered place coordinates and each courier's live
+    // position) inside the fresh set; see sortCouriersForVendor in
+    // delivery-math.ts. Without a vendorId, or when the vendor has no
+    // coordinates, every distanceKm is null and the order is exactly
+    // the old F17 fresh-first order. A vendorId that is not one of the
+    // caller's own vendors (and the caller is not the owner) is 403.
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (!mine.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
-    const all = await this.couriers.find({ where: { status: 'approved' } });
+    let vendor: { lat?: number | null; lng?: number | null } | null = null;
+    if (q.vendorId) {
+      vendor = mine.find((v) => v.id === q.vendorId) ?? null;
+      if (!vendor && user.role === 'admin') {
+        vendor = await this.vendors.findOne({ where: { id: q.vendorId } });
+      }
+      if (!vendor) throw new ForbiddenException('Not your vendor');
+    }
+    // R35 (D2): when the vendor is staffing ONE delivery, couriers
+    // who refused that job are not offered again for it.
+    let declinedForDelivery: Set<string> | null = null;
+    if (q.deliveryId) {
+      const dd = await this.deliveries.findOne({ where: { id: q.deliveryId } });
+      if (dd) declinedForDelivery = new Set(dd.declinedCourierIds ?? []);
+    }    const all = await this.couriers.find({ where: { status: 'approved' } });
     const eff = await this.people.effectiveAvailability(all);
     const users = all.length
       ? await this.users.find({ where: all.map((c) => ({ id: c.userId })) })
       : [];
     const byId: Record<string, (typeof users)[number]> = {};
     users.forEach((u) => { byId[u.id] = u; });
-    const freshCutoff = Date.now() - 10 * 60 * 1000;
+    const freshCutoff = Date.now() - FRESH_LOCATION_MINUTES * 60 * 1000;
     // Fix round 4: strip a leading «شركة» before labelling (a name
     // typed as «شركة X» used to render «شركة شركة X»).
     const affiliationLabel = (c: Courier) => {
@@ -4390,6 +5988,7 @@ export class CommerceService {
     };
     const rows = all
       .filter((c) => eff.get(c.id)?.availability === 'available')
+      .filter((c) => !declinedForDelivery || !declinedForDelivery.has(c.id))
       .map((c) => ({
         ...c,
         availability: 'available',
@@ -4400,25 +5999,41 @@ export class CommerceService {
         hasFreshLocation: !!(c.lat != null && c.lng != null && c.lastLocationAt && new Date(c.lastLocationAt).getTime() >= freshCutoff),
         hasLocation: c.lat != null && c.lng != null,
       }));
-    rows.sort((a, b) => {
-      if (a.hasFreshLocation !== b.hasFreshLocation) return a.hasFreshLocation ? -1 : 1;
-      if (a.hasLocation !== b.hasLocation) return a.hasLocation ? -1 : 1;
-      const at = a.lastLocationAt ? new Date(a.lastLocationAt).getTime() : 0;
-      const bt = b.lastLocationAt ? new Date(b.lastLocationAt).getTime() : 0;
-      if (at !== bt) return bt - at;
-      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-    });
-    return rows;
+    return sortCouriersForVendor(
+      vendor ? { lat: vendor.lat ?? null, lng: vendor.lng ?? null } : null,
+      rows,
+    );
   }
 
-  /** Vendor taps a specific courier: the task is offered to him; he accepts/rejects online. */
+  /** Vendor taps a specific courier: the task is offered to him; he accepts/rejects online.
+   *  R35 courier fix (S9-D7): the whole offer runs in ONE transaction
+   *  with the courier row locked FIRST (then the delivery row), so two
+   *  vendors offering the same courier at the same instant serialise
+   *  on the courier lock — the loser sees the winner's pending offer
+   *  and is refused instead of both succeeding.
+   *  R35 courier fix (S10-D3): the check is the EFFECTIVE availability
+   *  (same definition as the free list): a stale delivery-driven
+   *  'busy' flag with no active delivery is healed in-transaction
+   *  and the offer proceeds — the vendor no longer gets a 400 for a
+   *  courier his own free list shows. A manual off-duty 'busy' is
+   *  never healed and still refuses.
+   *  R35 courier fix (S10-D2): a courier who declined this job can
+   *  never be re-offered it. */
   async assign(deliveryId: string, user: AuthedUser, courierId: string) {
-    const d = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d) throw new NotFoundException('Delivery not found');
-    const o = await this.orders.findOne({ where: { id: d.orderId } });
+    // R36 (REPORT-3X D-V3-1, decision 7): a null / missing / non-UUID
+    // courierId must 400, never reach TypeORM as a where-condition
+    // value and 500 ("Null value encountered in property
+    // 'Courier.id'"). A well-formed but unknown UUID still takes the
+    // existing 'Courier not available' 400 below.
+    if (typeof courierId !== 'string' || !UUID_RE.test(courierId)) {
+      throw new BadRequestException('courierId must be a courier id (UUID)');
+    }
+    const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
+    if (!d0) throw new NotFoundException('Delivery not found');
+    const o = await this.orders.findOne({ where: { id: d0.orderId } });
     // Fix round 14: a group job belongs to every merchant in it — any
     // of them (or the owner) may offer it to a courier.
-    const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+    const groupIds = d0.groupOrderIds?.length ? d0.groupOrderIds : [d0.orderId];
     const groupOrders = groupIds.length > 1
       ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
       : (o ? [o] : []);
@@ -4429,25 +6044,25 @@ export class CommerceService {
     if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
       throw new ForbiddenException('Only the vendor can assign a courier');
     }
-    if (d.status !== 'pending') throw new BadRequestException(`Delivery is ${d.status}`);
-    const c = await this.couriers.findOne({ where: { id: courierId, status: 'approved', availability: 'available' } });
-    if (!c) throw new BadRequestException('Courier not available');
-    d.courierId = courierId;
-    await this.deliveries.save(d);
-    const _r15dcn = await this.customerNameOf(o?.userId);
-    await this.notify(c.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — العميل «${_r15dcn ?? 'عميل'}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
-    return d;
-  }
-
-  async accept(deliveryId: string, user: AuthedUser) {
-    return this.ds.transaction(async (tx) => {
-      const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' } });
-      if (!c) throw new ForbiddenException('Courier not approved');
-      if (c.availability !== 'available') throw new ConflictException('Courier is busy');
-      const d = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
-      if (!d) throw new NotFoundException('Delivery not found');
-      if (d.status !== 'pending') throw new ConflictException(`Delivery already ${d.status}`);
-      if (d.courierId && d.courierId !== c.id) throw new ConflictException('Delivery offered to another courier');
+    const d = await this.ds.transaction(async (tx) => {
+      // Courier row locked FIRST: concurrent assigns of the same
+      // courier serialise here (lock ordering courier -> delivery
+      // avoids the delivery-then-courier deadlock).
+      const c = await tx.findOne(Courier, {
+        where: { id: courierId, status: 'approved' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!c) throw new BadRequestException('Courier not available');
+      const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException('Delivery not found');
+      if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
+      if (row.courierId && row.courierId !== courierId) throw new ConflictException('Delivery already offered to another courier');
+      if (row.courierId === courierId) return row; // already offered to him — idempotent, no second notify
+      if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('Courier declined this delivery');
+      // Effective availability, in-transaction (same rule as
+      // PeopleService.effectiveAvailability): an active delivery
+      // means busy; a stale delivery-driven 'busy' with no active
+      // delivery is healed; a manual 'busy' stays busy.
       const active = await tx.findOne(Delivery, {
         where: [
           { courierId: c.id, status: 'accepted' },
@@ -4455,28 +6070,151 @@ export class CommerceService {
           { courierId: c.id, status: 'on_way' },
         ],
       });
+      if (active) throw new BadRequestException('Courier not available');
+      if (c.availability === 'busy' && c.availabilitySource !== 'manual') {
+        c.availability = 'available';
+        await tx.save(c);
+      } else if (c.availability !== 'available') {
+        throw new BadRequestException('Courier not available');
+      }
+      // No double-offer: he already holds a pending offer elsewhere.
+      const offered = await tx.findOne(Delivery, { where: [{ courierId: c.id, status: 'pending' }] });
+      if (offered) throw new ConflictException('Courier already offered another delivery');
+      row.courierId = courierId;
+      await tx.save(row);
+      return row;
+    });
+    // Notify AFTER the transaction commits (a rollback must not leave
+    // a bell behind for an offer that never happened).
+    const _r15dcn = await this.customerNameOf(o?.userId);
+    const cu = await this.couriers.findOne({ where: { id: courierId } });
+    if (cu) {
+      await this.notify(cu.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — العميل «${_r15dcn ?? 'عميل'}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
+    }
+    return d;  }
+
+  /** R35 (D-58): the vendors of a delivery job — anchor order's vendor
+   *  plus every group member's vendor. Shared by accept()/reject()
+   *  notifications so the vendor(s) + owner learn of every refusal
+   *  and acceptance. */
+  private async deliveryVendors(d: Delivery) {
+    const o = await this.orders.findOne({ where: { id: d.orderId } });
+    const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+    const groupOrders = groupIds.length > 1
+      ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
+      : (o ? [o] : []);
+    const groupVendors = groupOrders.length
+      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+      : [];
+    const v = o ? groupVendors.find((x) => x.id === o.vendorId) ?? null : null;
+    return { order: o, groupOrders, groupVendors, vendor: v };
+  }
+
+  /** R35 (D-58): courier accept/reject notifies the VENDOR(S) + the
+   *  admins, mirroring assign() (which notifies the courier). The
+   *  vendor must know his order is on its way — or back in the pool
+   *  because the courier declined. Notifications go out AFTER the
+   *  transaction commits, never inside it. Reuses deliveryVendors so
+   *  there is ONE vendor-lookup path for accept/reject. */
+  private async notifyDeliveryAcceptReject(d: Delivery, verb: 'accepted' | 'rejected') {
+    const { order: o, groupVendors } = await this.deliveryVendors(d);
+    const courier = d.courierId ? await this.couriers.findOne({ where: { id: d.courierId } }) : null;
+    const courierName = courier ? await this.customerNameOf(courier.userId) : null;
+    const merchantName = groupVendors[0]?.nameAr ?? null;
+    const customerName = o ? await this.customerNameOf(o.userId) : null;
+    const data = {
+      deliveryId: d.id, orderId: d.orderId, courierId: d.courierId,
+      courierName, customerId: o?.userId ?? null, customerName,
+      merchantName, vendorId: groupVendors[0]?.id ?? null,
+      actionKind: 'delivery_review',
+    };
+    const title = verb === 'accepted' ? 'قَبِل مسؤول التوصيل مهمة التوصيل' : 'اعتذر مسؤول التوصيل عن مهمة التوصيل';
+    const body = verb === 'accepted'
+      ? `قَبِل مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» مهمة توصيل الطلب ${o?.orderNumber ?? ''} — الطلب في طريقه إليك`
+      : `اعتذر مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» مهمة توصيل الطلب ${o?.orderNumber ?? ''} — عادت المهمة إلى قائمة المهام، اختر مسؤولًا آخر`;
+    const ownerIds = [...new Set(groupVendors.map((x) => x.ownerId))];
+    for (const ownerId of ownerIds) {
+      await this.notify(ownerId, 'delivery', title, body, data);
+    }
+    await this.notifyAdmins('delivery', title, `${body} — النشاط: «${merchantName ?? ''}»`, data, ownerIds);
+  }
+
+  async accept(deliveryId: string, user: AuthedUser) {
+    const accepted = await this.ds.transaction(async (tx) => {
+      const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
+      if (!c) throw new ForbiddenException('Courier not approved');
+      // R35 courier fix (S10-D3): effective availability, healed
+      // in-transaction — a stale delivery-driven 'busy' with no
+      // active delivery no longer 409s an accept. Manual off-duty
+      // 'busy' is never healed.
+      const active0 = await tx.findOne(Delivery, {
+        where: [
+          { courierId: c.id, status: 'accepted' },
+          { courierId: c.id, status: 'picked_up' },
+          { courierId: c.id, status: 'on_way' },
+        ],
+      });
+      if (active0) throw new ConflictException('Courier already has an active delivery');
+      if (c.availability === 'busy' && c.availabilitySource !== 'manual') {
+        c.availability = 'available'; // healed below by the accept save
+      } else if (c.availability !== 'available') {
+        throw new ConflictException('Courier is busy');
+      }      const d = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!d) throw new NotFoundException('Delivery not found');
+      if (d.status !== 'pending') throw new ConflictException(`Delivery already ${d.status}`);
+      if (d.courierId && d.courierId !== c.id) throw new ConflictException('Delivery offered to another courier');
+      if ((d.declinedCourierIds ?? []).includes(c.id)) throw new ConflictException('You declined this delivery');      const active = await tx.findOne(Delivery, {
+        where: [
+          { courierId: c.id, status: 'accepted' },
+          { courierId: c.id, status: 'picked_up' },
+          { courierId: c.id, status: 'on_way' },
+        ],
+      });
       if (active) throw new ConflictException('Courier already has an active delivery');
+      // R35 (D3): effective availability is enforced in the accept head
+      // above (stale delivery-driven 'busy' healed, manual off-duty
+      // still 409s) — by here c.availability is 'available'. (The
+      // frontend pre-repair in w3CourierAccept stays as belt-and-braces.)
       d.courierId = c.id; d.status = 'accepted';
       c.availability = 'busy';
       c.availabilitySource = 'delivery';
       await tx.save(d); await tx.save(c);
-      return d;
+      return { d, courierId: c.id, courierUserId: c.userId };
     });
+    // R35 (D-58): acceptance notifies the vendor(s) + owner — mirror
+    // of the reject notification. AFTER the transaction commits.
+    await this.notifyDeliveryAcceptReject(accepted.d, 'accepted');
+    return accepted.d;
   }
 
   async reject(deliveryId: string, user: AuthedUser) {
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c) throw new ForbiddenException('Courier not found');
-    const d = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d) throw new NotFoundException('Delivery not found');
-    if (d.courierId !== c.id) throw new ForbiddenException('Not offered to you');
-    if (d.status !== 'pending') throw new BadRequestException(`Delivery is ${d.status}`);
-    d.courierId = null; // back to the pool — vendor picks another courier
-    // NOTE: must be null, not undefined — TypeORM save() skips undefined
-    // properties, so `undefined` left the old courierId in the row
-    // (found by Phase 3 wiring probe, 2026-11-27: reject returned 201
-    // but the delivery stayed assigned to the rejecting courier).
-    await this.deliveries.save(d);
+    const d = await this.ds.transaction(async (tx) => {
+      const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException('Delivery not found');
+      if (row.courierId !== c.id) throw new ForbiddenException('Not offered to you');
+      if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
+      // R35 courier fix (S10-D2): record the refusal — the refuser
+      // is excluded from this job's pool view and from re-assignment
+      // (the legacy local flow had this; the server migration lost it).
+      const declined = [...(row.declinedCourierIds ?? [])];
+      if (!declined.includes(c.id)) declined.push(c.id);
+      row.declinedCourierIds = declined;
+      row.courierId = null; // back to the pool — vendor picks another courier
+      // NOTE: must be null, not undefined — TypeORM save() skips undefined
+      // properties, so `undefined` left the old courierId in the row
+      // (found by Phase 3 wiring probe, 2026-11-27: reject returned 201
+      // but the delivery stayed assigned to the rejecting courier).
+      await tx.save(row);
+      return row;
+    });
+    // R35 courier fix (S10-D1) + R35 (D-58): refusal notifies the
+    // vendor(s) of the job AND the owner — mirror of assign(). Notify
+    // AFTER the transaction commits, so a rollback leaves no bell
+    // behind. The courier id is passed explicitly — the row above
+    // already nulled it.
+    await this.notifyDeliveryAcceptReject({ ...d, courierId: c.id }, 'rejected');
     return d;
   }
 
@@ -4516,6 +6254,24 @@ export class CommerceService {
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c) return [];
     return this.enrichDeliveries(await this.deliveries.find({ where: { courierId: c.id }, order: { createdAt: 'DESC' } }));
+  }
+
+  // R35 (S5-D6, spec §14 «تتبع على الخريطة»): the CUSTOMER's own
+  // orders' deliveries, so the «تتبع طلباتي» tab can show the courier's
+  // live position (courierLat/courierLng from enrichDelivery) — the
+  // tab used to read local mirrors only and never saw a server delivery
+  // row. Scoped strictly to the caller's own orders (anchor orderId or
+  // any id in groupOrderIds); another customer's deliveries are never
+  // returned. Transport deliveries flow through the same Delivery rows
+  // once F-Transport wires the request flow (D-22), so this endpoint
+  // serves them too without further change.
+  async myOrderDeliveries(user: AuthedUser) {
+    const myOrders = await this.orders.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    const myIds = new Set(myOrders.map((o) => o.id));
+    if (!myIds.size) return [];
+    const all = await this.deliveries.find({ order: { createdAt: 'DESC' } });
+    const mine = all.filter((d) => myIds.has(d.orderId) || (d.groupOrderIds ?? []).some((id) => myIds.has(id)));
+    return this.enrichDeliveries(mine);
   }
 }
 
@@ -4599,6 +6355,13 @@ export class OrdersController {
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
     return this.svc.cancelOrder(id, u, b?.reason);
   }
+  /** R35 fix (S1-D3) — POST /orders/:id/exchange {itemId, size}: swap
+   *  one item to another size of the same product. Customer-owned (or
+   *  owner/admin); same permission family as cancel. */
+  @RequirePermissions('orders.cancel')
+  @Post(':id/exchange') exchange(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ExchangeOrderItemDto) {
+    return this.svc.exchangeOrderItem(id, u, dto);
+  }
   /** Fix round 14 (note 8) — the business refuses a paid order:
    *  full refund incl. delivery fee (when paid online), after admin
    *  approval of the request this creates. */
@@ -4610,6 +6373,22 @@ export class OrdersController {
   @Post(':id/refund') refund(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body() b: { amount?: number; reason?: string; idempotencyKey?: string }) {
     return this.svc.refundOrder(id, u, b?.amount, b?.reason, b?.idempotencyKey);
+  }
+  /** R35 (D-RX-1) — pharmacist prices a prescription (Rx) order:
+   *  POST /orders/:id/price {price, itemsText?}. Vendor-only (the
+   *  service enforces vendor-or-owner + the unpriced-Rx shape). */
+  @RequirePermissions('orders.update_status')
+  @Post(':id/price') price(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { price?: unknown; itemsText?: unknown }) {
+    return this.svc.priceOrder(id, u, b ?? {});
+  }
+  /** R35 (D-RX-1) — the customer chooses the direct-payment method for
+   *  his prescription order: POST /orders/:id/payment-method
+   *  {paymentMethod}. Rx orders are created with no method; without
+   *  this step the receipt flow (which needs a method) could never run
+   *  for them. Customer-only (or owner); once, while awaiting payment. */
+  @RequirePermissions('orders.create')
+  @Post(':id/payment-method') setPaymentMethod(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { paymentMethod?: unknown }) {
+    return this.svc.setOrderPaymentMethod(id, u, b?.paymentMethod);
   }
   @RequirePermissions('orders.update_status')
   @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status?: string; force?: boolean }) {
@@ -4670,7 +6449,7 @@ export class ResourcesController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Patch(':id') update(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null; followupCount?: number | string | null; followupPrices?: number[] | string | null }) {
+    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null; followupCount?: number | string | null; followupPrices?: number[] | string | null; doctorSettings?: Record<string, unknown> }) {
     return this.svc.updateResource(id, u, dto);
   }
 }
@@ -4794,6 +6573,24 @@ export class BookingsController {
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.cancelBooking(id, u);
   }
+  /** R35 fix (D-77) — vendor/owner marks a confirmed booking
+   *  completed (table 'attended' / service 'done'). Guarded by
+   *  `bookings.confirm_payment`, the vendor-side confirmation
+   *  permission (same family as confirm-receipt); the service
+   *  additionally enforces vendor ownership, so a customer can
+   *  never complete his own booking. */
+  @RequirePermissions('bookings.confirm_payment')
+  @Post(':id/complete') complete(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.completeBooking(id, u);
+  }
+  /** R35 fix (D-19/D-S8) — owner-only manual trigger for the 24h
+   *  unpaid-booking expiry (same rule the daily scheduler runs).
+   *  The service enforces owner-only via assertOwner (F6 pattern);
+   *  the permission gate keeps the route authenticated. */
+  @RequirePermissions('bookings.cancel')
+  @Post('expire-stale') expireStale(@CurrentUser() u: AuthedUser) {
+    return this.svc.runStaleBookingExpiry(u);
+  }
   /** Fix round 14 — direct admin refund of a paid booking (the order
    *  endpoint had no booking twin): credits the refunds-only wallet. */
   @RequirePermissions('refunds.execute')
@@ -4854,9 +6651,12 @@ export class DeliveriesController {
   @RequirePermissions('deliveries.assign')
   @Get('vendor') vendor(@CurrentUser() u: AuthedUser) { return this.svc.vendorDeliveries(u); }
   @RequirePermissions('deliveries.assign')
-  @Get('available-couriers') free(@CurrentUser() u: AuthedUser) { return this.svc.availableCouriers(u); }
+  @Get('available-couriers') free(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId?: string, @Query('deliveryId') deliveryId?: string) { return this.svc.availableCouriers(u, { vendorId, deliveryId }); }
   @RequirePermissions('deliveries.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.myDeliveries(u); }
+  // R35 (S5-D6): the customer's own deliveries for the tracking tab.
+  @RequirePermissions('deliveries.view')
+  @Get('my-orders') myOrders(@CurrentUser() u: AuthedUser) { return this.svc.myOrderDeliveries(u); }
   @RequirePermissions('deliveries.accept')
   @Post(':id/accept') accept(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.accept(id, u);
@@ -4914,6 +6714,16 @@ export class RefundsController {
     @Body(new ValidationPipe({ whitelist: true })) dto: CashProofDto) {
     return this.svc.submitCashProof(id, u, dto);
   }
+  // R35 (refunds D7 / D-04) — vendor reserves an approved refund for
+  // cash payout BEFORE handing the cash over; release undoes it.
+  @RequirePermissions('refunds.cash_proof')
+  @Post(':id/cash-hold') holdCash(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.holdRefundForCash(id, u);
+  }
+  @RequirePermissions('refunds.cash_proof')
+  @Post(':id/cash-hold/release') releaseCashHold(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.releaseRefundCashHold(id, u);
+  }
   @RequirePermissions('refunds.execute')
   @Post(':id/approve-cash') approveCash(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.approveCashPayout(id, u);
@@ -4936,8 +6746,8 @@ export class WalletController {
   imports: [PeopleModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
-    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest,
-  ])],
+    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
+    ServiceRequest, ServiceRequestQuote,  ])],
   providers: [CommerceService],
   controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, WalletController],
   exports: [CommerceService],

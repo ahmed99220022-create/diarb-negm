@@ -6,10 +6,12 @@ import {
   Injectable, CanActivate, ExecutionContext, SetMetadata,
   UnauthorizedException, ForbiddenException,
 } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
+import { Reflector, ModuleRef } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { createParamDecorator } from '@nestjs/common';
+import { DataSource } from 'typeorm';
 import type { Role } from './entities';
+import { User, Employee } from './entities';
 
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
@@ -30,20 +32,76 @@ export const CurrentUser = createParamDecorator(
   },
 );
 
+/** R35 (S11-D-02 / D-03 / D-01) — the guard used to verify the JWT
+ *  signature ONLY, so a token stayed fully valid for 30 days after a
+ *  suspension, after a forced temp-password reset, and for a phone
+ *  account that had never activated at all. It now consults the DB on
+ *  every guarded request (one indexed user lookup + one employee
+ *  lookup) and rejects:
+ *  - unknown / non-active user rows (suspended or deleted accounts)
+ *  - a suspended linked employee record (employee accountStatus)
+ *  - unactivated accounts (neither emailVerified nor phoneVerified;
+ *    the owner role is exempt — Ahmed's own account is verified by
+ *    construction and must never lock itself out)
+ *  - mustChangePassword accounts on every endpoint EXCEPT the
+ *    forced-change endpoint itself plus the two read-only identity
+ *    reads (GET /auth/me, GET /auth/permissions) the login flow needs
+ *    to render the change-password screen.
+ *  The DataSource is resolved lazily via ModuleRef (strict:false) so
+ *  the guard works in every module that uses it, including modules
+ *  that do not import TypeOrmModule themselves. */
+const AUTH_ALLOWLIST = [
+  { method: 'POST', path: '/auth/change-password' },
+  { method: 'GET', path: '/auth/me' },
+  { method: 'GET', path: '/auth/permissions' },
+];
+
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  constructor(private jwt: JwtService, private reflector: Reflector) {}
-  canActivate(ctx: ExecutionContext): boolean {
+  private ds: DataSource | null = null;
+  constructor(private jwt: JwtService, private reflector: Reflector, private moduleRef: ModuleRef) {}
+  private dataSource(): DataSource {
+    if (!this.ds) this.ds = this.moduleRef.get(DataSource, { strict: false });
+    return this.ds as DataSource;
+  }
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
     const auth = req.headers?.authorization as string | undefined;
     if (!auth?.startsWith('Bearer ')) throw new UnauthorizedException('Missing token');
+    let payload: JwtPayload;
     try {
-      const payload = this.jwt.verify<JwtPayload>(auth.slice(7));
-      req.user = { ...payload, id: payload.sub };
-      return true;
+      payload = this.jwt.verify<JwtPayload>(auth.slice(7));
     } catch {
       throw new UnauthorizedException('Invalid or expired token');
     }
+    const path = String(req.path ?? req.url ?? '').split('?')[0];
+    const method = String(req.method ?? '').toUpperCase();
+    const allowlisted = AUTH_ALLOWLIST.some((a) => a.method === method && path.endsWith(a.path));
+    // DB session check — fail closed if the user row is gone.
+    const ds = this.dataSource();
+    const u = await ds.getRepository(User).findOne({ where: { id: payload.sub } });
+    if (!u) throw new UnauthorizedException('Account no longer exists');
+    if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    // R36 decision 10 (owner-first): the owner's session never derives
+    // from an employees row — an owner who holds one (the suite creates
+    // one for the owner user) must not be locked out, or demoted, by
+    // that row's status. The user-status check above is the owner's own
+    // gate (D-68); the employee-row check applies to genuine employees
+    // only.
+    if (u.role !== 'admin') {
+      const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
+      if (emp && emp.accountStatus !== 'active') {
+        throw new UnauthorizedException('Employee account is ' + emp.accountStatus);
+      }
+    }
+    if (u.mustChangePassword && !allowlisted) {
+      throw new ForbiddenException('Password change required — change your temporary password first');
+    }
+    if (!allowlisted && u.role !== 'admin' && !u.emailVerified && !u.phoneVerified) {
+      throw new ForbiddenException('Account not activated — complete the 6-digit activation code first');
+    }
+    req.user = { ...payload, id: payload.sub };
+    return true;
   }
 }
 
@@ -119,3 +177,15 @@ export function dayEnd(s: string): Date {
   const [y, m, d] = s.split('-').map(Number);
   return new Date(y, m - 1, d, 23, 59, 59, 999);
 }
+
+/** R35 (D-06/D-16) — calendar-month billing: ONE definition of the
+ *  subscription period end, shared by every endsAt assignment (terms
+ *  creation, createSubscription, reactivateVendor, markCashPaid) and by
+ *  the daily scheduler. Dues are calendar-month based (due on the 1st),
+ *  so a period ALWAYS ends on the last day of its calendar month —
+ *  never on an anniversary date (the old `setMonth(+1)` rolled an
+ *  31-Jan start to 3-Mar and made endsAt disagree with the dues math).
+ *  The implementations live in ./calendar (dependency-free, so the
+ *  pure subscription math can import them under jest); re-exported
+ *  here so existing callers keep importing from '../common'. */
+export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey } from './calendar';

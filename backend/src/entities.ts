@@ -27,8 +27,12 @@ export type UserStatus = 'active' | 'blocked' | 'suspended';
 export type PaymentMethod =
   | 'vodafone_cash' | 'etisalat_cash' | 'orange_cash'
   | 'instapay' | 'bank_transfer'
-  | 'visa' | 'mastercard'
   | 'cash_on_delivery' | 'cash_on_site';
+// R35 (D-7) — 'visa' | 'mastercard' REMOVED from this type: the four
+// real methods are cash, wallet, InstaPay, bank account — no card, no
+// gateway, in either direction. The live checkout already rejected
+// cards (400 UNSUPPORTED_PAYMENT_METHOD); the type itself no longer
+// admits them, so no path can offer them.
 /** The FOUR real payment methods (Ahmed 2026-11-28, both directions):
  *  cash, wallet (Vodafone/Etisalat/Orange Cash), InstaPay, bank account.
  *  Customer -> merchant (to the merchant's registered details) AND
@@ -36,9 +40,9 @@ export type PaymentMethod =
  *  there is no gateway — see DIRECT_PAYMENT_METHODS. */
 export type OrderStatus =
   | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
-  | 'on_way' | 'delivered' | 'cancelled';
+  | 'with_courier' | 'on_way' | 'delivered' | 'cancelled';
 export type PaymentStatus =
-  | 'awaiting_payment_confirmation' | 'receipt_submitted' | 'paid' | 'pending_cod' | 'refunded';
+  | 'awaiting_payment_confirmation' | 'receipt_submitted' | 'paid' | 'partially_paid' | 'pending_cod' | 'refunded';
 export type BookingStatus =
   | 'awaiting_payment_confirmation' | 'confirmed' | 'cancelled'
   | 'completed' | 'no_show';
@@ -53,8 +57,23 @@ export type TicketStatus = 'new' | 'under_review' | 'in_progress' | 'waiting_cus
 export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
 export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelled';
 export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
-export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped';
+export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped' | 'banned';
 export type AdPackage = 'weekly' | 'monthly';
+/** R35 (D-01) — real-estate PAID LISTING fee: the payment state of an
+ *  ad campaign's listing fee. 'unpaid' = fee due and not yet evidenced;
+ *  'receipt_submitted' = the poster sent a transfer receipt, waiting
+ *  for the owner to confirm; 'paid' = the owner confirmed receipt.
+ *  Non-estate ads and fee-free estate listings carry 'unpaid' with
+ *  listingFee null/0 — no fee is due, so nothing is gated on it. */
+export type AdPaymentStatus = 'unpaid' | 'receipt_submitted' | 'verified' | 'paid';
+/** R35 (D-01) — the «النوع» values the estate form offers. An ad is an
+ *  estate listing iff its targetSectionId is the real-estate category
+ *  OR its adType is one of these (the frontend estate form only
+ *  offers these five; the classified form's AD_TYPES has none of
+ *  them, so the two signals never collide). */
+export const ESTATE_AD_TYPES: string[] = [
+  'شقة للبيع', 'شقة للإيجار', 'أرض للبيع', 'محل للإيجار', 'مكتب إداري',
+];
 /** Fix round 14 (B4 — notes 36 + 12): the ONE ads section (merged
  *  «الإعلانات المبوبة», fix round 15 R-18 — it replaced the two legacy
  *  activities «إعلانات أهالي ديرب» + «سوق ديرب المستعمل») carries a
@@ -137,12 +156,32 @@ export class User {
   @Column() fullName!: string;
   @Column({ type: 'varchar', default: 'customer' }) role!: Role;
   @Column({ type: 'varchar', default: 'active' }) status!: UserStatus;
+  /** R35 (D-23) — owner toggle: may this user write reviews/ratings?
+   *  Default true. The owner flips it from the admin panel («الأدوار
+   *  والصلاحيات»); POST /reviews enforces it SERVER-side — the old
+   *  browser-only `canReview` flag could not affect what anyone else
+   *  saw, because reviews never left localStorage. */
+  @Column({ default: true }) canReview!: boolean;
   /** True once the user completed the 6-digit email activation code flow
    *  (POST /auth/verify-email). Email login is rejected until then. */
   @Column({ default: false }) emailVerified!: boolean;
+  /** R35 (S11-D-01) — phone-path activation, the mirror of emailVerified:
+   *  true once the user completed the 6-digit PHONE activation code flow
+   *  (POST /auth/verify-phone). Phone login is rejected until then, and
+   *  the JwtAuthGuard refuses service to any unactivated account, so a
+   *  phone-registered account can no longer order/book via direct API
+   *  without ever activating. Owner-vouched accounts (seed fixtures,
+   *  owner-created employee accounts) are created with this true. */
+  @Column({ default: false }) phoneVerified!: boolean;
   /** True while a temporary password (employee temp password or an admin
    *  reset) is in force — the user MUST change it on next login. */
   @Column({ default: false }) mustChangePassword!: boolean;
+  /** R35 F-Ads — owner toggle for one user's right to post classified/
+   *  estate/car ads (PATCH /admin/users/:id/can-ads). Mirrors
+   *  F-Reviews' User.canReview pattern exactly. Default true; the
+   *  owner account can never be switched off. POST /ads enforces it
+   *  server-side on every create. */
+  @Column({ default: true }) canAds!: boolean;
   /** Custom staff role (e.g. vendor receptionist with limited permissions).
    *  When set, the user's effective permissions come from this role instead
    *  of the base role — Ahmed manages these roles from the admin panel. */
@@ -199,6 +238,9 @@ export class Vendor {
   @Column() categoryId!: string;
   /** Short description shown on the business page (from the app's demo catalog). */
   @Column({ nullable: true }) description?: string;
+  /** Photo shown on the business card and business page (D9 — seed
+   *  businesses reuse their verified product photos). */
+  @Column({ nullable: true }) imageUrl?: string;
   /** Working hours as shown on the business page, e.g. '10 صباحًا — 10 مساءً'. */
   @Column({ nullable: true }) hours?: string;
   @Column({ nullable: true }) city?: string;
@@ -220,6 +262,12 @@ export class Vendor {
   /** Owner-set commission % on online-buy sections (Ahmed 2026-11-26:
    *  fixed at 10%, adjustable any time, owner-only). 0 = no commission. */
   @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  /** R35 (S12-D-03) — true once the owner has explicitly set this vendor's
+   *  commission via setVendorTerms (any value incl. 0%). Distinguishes an
+   *  owner-approved 0% from "no per-vendor rate set" (the column default
+   *  is 0), so the global commission rate applies only to the latter.
+   *  Added by synchronize (default false for all pre-existing rows). */
+  @Column({ default: false }) commissionExplicit!: boolean;
   /** Real coordinates, collected later at REAL vendor registration.
    *  Ahmed 2026-11-25 21:50 («مش هادخل بطاقات خالص»): Google Maps is
    *  REJECTED entirely — no Maps key field/setting anywhere in this backend
@@ -326,6 +374,11 @@ export class Order {
   @Column({ type: 'varchar', nullable: true }) deliveryGroupId?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
   @Column({ nullable: true }) notes?: string;
+  /** R35 (D-13) — the prescription photo itself, as a resized data URL
+   *  (max 880px, JPEG — the same pattern as the cash-proof image):
+   *  text column, because a base64 data URL is far over varchar(255).
+   *  The pharmacist opens the real image; no file-storage infra. */
+  @Column({ type: 'text', nullable: true }) rxImageDataUrl?: string | null;
   @Column({ nullable: true }) place?: string;
   /** Cancellation / refund detail (unified «طلباتي وحجوزاتي» view). */
   @Column({ nullable: true }) cancelReason?: string;
@@ -384,6 +437,9 @@ export class OrderItem {
   @Column({ type: 'decimal', precision: 10, scale: 2 }) priceSnapshot!: number;
   @Column() quantity!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) total!: number;
+  /** R35 fix (S1-D3) — chosen size for sized (fashion) products;
+   *  null when the product has no sizes. Swapped by the exchange flow. */
+  @Column({ type: 'varchar', nullable: true }) size?: string | null;
 }
 
 @Entity('order_status_history')
@@ -415,6 +471,14 @@ export interface DoctorSettings {
   followUpCount?: number | null;
   /** EGP price per follow-up ordinal: [1st, 2nd, ...]. null = default. */
   followUpPrices?: number[] | null;
+  /** R35 (D5) — doctor working hours {from: "HH:MM", to: "HH:MM",
+   *  slotMinutes}. Required for doctor resources; validated in
+   *  validateDoctorSettings (never passed through unvalidated). */
+  workingHours?: { from: string; to: string; slotMinutes: number } | null;
+  /** R35 (D6) — disabled slot start-hours (0–23) for this doctor:
+   *  the doctor switched those hours off in his panel; no booking
+   *  may start in one. null/undefined = none disabled. */
+  disabledSlots?: number[] | null;
 }
 /** Defaults for doctors that predate round 14 (seed + boot heal):
  *  2 follow-ups per consultation; 1st free, 2nd 50 EGP. */
@@ -440,6 +504,15 @@ export class BookableResource {
   /** Hour (0–23) from which the night rate applies. Default 18. */
   @Column({ type: 'int', nullable: true }) nightFromHour?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositAmount!: number;
+  /** R35 — ONE disabled-slots column, TWO shapes by resource type
+   *  (jsonb, so the DB holds either): doctor rows store slot
+   *  start-HOURS as numbers (D6 — set from toggleDocSlot /
+   *  saveDoctorHours, read via doctorSettingsOf); field rows store
+   *  "HH:MM" strings (Fields D4 — set from PATCH /resources/:id,
+   *  read by createBooking + availability). Readers must coerce:
+   *  doctorSettingsOf maps strings to hours, availability maps
+   *  numbers to "HH:00". */
+  @Column({ type: 'jsonb', nullable: true }) disabledSlots?: Array<string | number> | null;
   @Column({ nullable: true }) depositRefundPolicy?: string;
   /** Doctor/field working hours: { from: "09:00", to: "17:00", slotMinutes: 30 } */
   @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string; slotMinutes: number } | null;
@@ -462,6 +535,11 @@ export class BookableResource {
 @Index(['bookingNumber'], { unique: true })
 // DB-level double-booking guard (phase-1 §4.6): one confirmed/awaiting booking
 // per resource+date+start_time. Cancelled/completed bookings do not block.
+// R35-HALLS: this index is only the exact-startTime backstop. A hall is
+// sold per DAY/NIGHT period, not per hour, so two hall bookings on the
+// same date at different startTimes inside one period are a conflict too —
+// that period guard lives in createBooking() (app-level, in-transaction);
+// a period cannot be expressed in this index without a generated column.
 @Index(['resourceId', 'date', 'startTime'], {
   unique: true,
   where: `"status" IN ('confirmed','awaiting_payment_confirmation')`,
@@ -495,6 +573,14 @@ export class Booking {
   @Column({ default: 1 }) hoursCount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) totalPrice!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositPaid!: number;
+  /** R35-HALLS (D-02 staged deposit): cumulative CONFIRMED receipt
+   *  money on this booking (deposit + any balance paid). depositPaid
+   *  tracks only the deposit portion; paidAmount tracks everything, so
+   *  the remaining balance is totalPrice - paidAmount and the refund
+   *  engine prices what was actually paid (not the full total). 0
+   *  until a receipt is vendor-confirmed; legacy rows stay 0 and the
+   *  refund path falls back to paymentStatus='paid' => totalPrice. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidAmount!: number;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: BookingStatus;
   @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
@@ -595,13 +681,29 @@ export class Delivery {
    *  included — is listed here. A single-merchant delivery holds
    *  exactly [orderId]. */
   @Column({ type: 'jsonb', default: [] }) groupOrderIds!: string[];
+  /** R35 (D2) — couriers who REFUSED this job (spec: the vendor picks
+   *  ANOTHER courier). A refuser is never re-offered the same job: he
+   *  is excluded from his own pool view of it and from assign() for
+   *  it. The legacy local flow tracked `declinedBy` per task; the
+   *  server migration lost it — this restores it. Default [] for all
+   *  pre-existing rows (synchronize default). */
+  @Column({ type: 'jsonb', default: [] }) declinedCourierIds!: string[];
   @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: DeliveryStatus;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;
   @Column({ nullable: true }) pickupAddress?: string;
   @Column({ nullable: true }) deliveryAddress?: string;
-  @Column({ nullable: true }) proofImageUrl?: string;
-  @Column({ type: 'timestamptz', nullable: true }) deliveredAt?: Date;
+  /** R35 (D-56/D3) — delivery contact phone from the chosen address
+   *  (addr.phone, else the customer's account phone), stored with the
+   *  job so the courier can reach the customer without a second lookup.
+   *  The stored deliveryAddress is the FULL formatted address (see
+   *  formatDeliveryAddress in commerce.module.ts — parts + phone). */
+  @Column({ nullable: true }) deliveryPhone?: string;
+  /** R35 (sections item 10 / D-13) — text, not varchar(255): the
+   *  courier photographs the delivery and the frontend sends a base64
+   *  data URL (typically 60–200 KB); varchar(255) rejected it and the
+   *  proof could never be saved. No new file-storage infra in R35. */
+  @Column({ type: 'text', nullable: true }) proofImageUrl?: string;  @Column({ type: 'timestamptz', nullable: true }) deliveredAt?: Date;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -631,6 +733,11 @@ export class Subscription {
   @Column({ nullable: true }) paymentMethod?: string;
   @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date;
   @Column({ type: 'date', nullable: true }) graceUntil?: string | null;
+  /** R35 (D-2) — last time the due-sweep sent this vendor a payment
+   *  reminder (null = never). The sweep reminds at most once per day
+   *  per vendor, so the owner-load sweep can run on every dues read
+   *  without spamming the vendor. */
+  @Column({ type: 'timestamptz', nullable: true }) lastReminderAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -668,14 +775,84 @@ export class SubscriptionPayment {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** R35 (D-17) — plan price history. A plan-price edit must NOT
+ *  reprice past unpaid months: updatePlan closes the open row
+ *  (validTo = now) and opens a new one (validFrom = now) instead of
+ *  silently mutating priceMonthly. buildSubscriptionSummary prices
+ *  each unpaid month from the row in effect during that month; a plan
+ *  with no history rows (legacy / seed plan) falls back to its
+ *  current price, so legacy dues are unchanged. */
+@Entity('plan_price_history')
+@Index(['planId'])
+@Index(['validFrom'])
+export class PlanPriceHistory {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() planId!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) priceMonthly!: number;
+  @Column({ type: 'timestamptz' }) validFrom!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) validTo?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** R35 (D-1) — a merchant's subscription-payment receipt, pending the
+ *  owner's confirmation. The merchant pays OUTSIDE the app (transfer
+ *  from his own wallet/InstaPay/bank app to Ahmed's registered details,
+ *  or cash handed to Ahmed) and submits {method, receiptNumber, amount}
+ *  as the evidence; NOTHING is written to the money ledger until the
+ *  owner confirms it — the confirm step is the only writer, exactly
+ *  like the customer receipt flow (PaymentReceipt). One pending receipt
+ *  per vendor at a time (a second submit while one is pending -> 409);
+ *  a confirmed receipt for a month already paid in the ledger -> 409,
+ *  so a subscription month can never be paid twice. Cash has no
+ *  receipt number (receiptNumber null); non-cash methods require one.
+ *  Lives in its own table — NOT payment_receipts (that table and its
+ *  duplicate-receipt guard/index belong to W-R15; this table never
+ *  shares a receipt number with it). */
+@Entity('subscription_payment_receipts')
+@Index(['vendorId'])
+@Index(['subscriptionId'])
+@Index(['status'])
+export class SubscriptionPaymentReceipt {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column({ type: 'varchar', nullable: true }) subscriptionId?: string | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** cash | wallet | instapay | bank_transfer — the four real methods. */
+  @Column({ type: 'varchar' }) method!: string;
+  /** Transfer receipt / transaction number. Null for cash. */
+  // Explicit varchar: `string | null` without a type makes
+  // reflect-metadata report Object and TypeORM refuses to boot
+  // (DataTypeNotSupportedError — caught by the timestamptz spec).
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
+  @Column() submittedBy!: string;
+  @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;
+  @Column({ type: 'varchar', nullable: true }) confirmedBy?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) confirmedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;}
+
 @Entity('delivery_fees')
 @Index(['placeName'], { unique: true })
 export class DeliveryFee {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() placeName!: string; // village / hamlet / center name
   @Column({ type: 'varchar' }) placeType!: string; // village | hamlet | center
+  /** R35 (S12/F-D6, D-08/D-35) — explicit zone link (z-city /
+   *  z-near / z-far / z-hamlet), derived from placeType on
+   *  create/update. Tier matching reads this, not display-name
+   *  substrings, so renaming a tier row no longer breaks fee
+   *  resolution. Per-village rows keep NULL (the exact place-name
+   *  match handles them). Added by synchronize (NULL for all
+   *  pre-existing rows — resolved at read time from
+   *  placeType/keywords, see zoneIdOfRow). */
+  @Column({ type: 'varchar', nullable: true }) zoneId?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) fee!: number;
   @Column({ default: true }) isActive!: boolean;
+  /** R35 (settings F-D7): expected delivery time in minutes for this
+   *  place — owner-editable in the server fee table (the admin city
+   *  form has no ETA input). Null = fall back to the zone ETA. */
+  @Column({ type: 'int', nullable: true }) etaMin?: number | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -739,6 +916,27 @@ export class AppConfig {
 // vendor team, internal company tasks, ads, employees/departments.
 // Points & rewards stay HIDDEN (Ahmed 2026-11-25 20:16) — no loyalty entities.
 // ---------------------------------------------------------------------------
+
+/** R35 (D-23) — a customer rating of one business. ONE review per
+ *  (customer, vendor): a second submit UPDATES the row instead of
+ *  duplicating it (least-disruptive rule; the vendor's ratingAvg /
+ *  ratingCount are recomputed from this table, never from the
+ *  browser). A row may exist ONLY after a real completed transaction
+ *  with the vendor AND while the customer's canReview flag is true —
+ *  both checks are enforced server-side in ReviewsService. */
+@Entity('reviews')
+@Index(['vendorId'])
+@Index(['userId', 'vendorId'], { unique: true })
+export class Review {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  /** 1..5 stars. */
+  @Column({ type: 'int' }) stars!: number;
+  @Column({ nullable: true }) comment?: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
 
 /** Trusted-merchant verification per vendor.
  *  RULE (friend prompt §12, enforced in code): a badge is NEVER granted for
@@ -873,7 +1071,60 @@ export class CompanyTask {
   @Column({ type: 'varchar', default: 'medium' }) priority!: TicketPriority;
   @Column({ type: 'date', nullable: true }) dueDate?: string | null;
   @Column({ type: 'varchar', default: 'open' }) status!: TaskStatus;
-  @Column() createdById!: string;
+  /** R35 (S11-D-14) — nullable: when the creating user is deleted the
+   *  task is KEPT (it may be another assignee's work) and this is nulled
+   *  instead of dangling at a deleted user id. The explicit type is
+   *  required: `string | null` reflects as Object without it. */
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** R35 F-Ads (D1/D12) — local news item, published by the owner only.
+ *  Before R35 there was NO news entity/endpoint: the frontend kept
+ *  published news in memory only and re-seeded 4 demo items on every
+ *  boot, so owner-published news vanished on reload and never reached
+ *  another user. Rows here are real published news (source mandatory,
+ *  enforced in the service); the demo seed is gone from the frontend. */
+/** R35 F-Ads (D-75) — user report (بلاغ) about an ad or about a
+ *  vendor's content. Before R35 there was NO backend reports endpoint
+ *  at all: the frontend kept reports in S.reports (local only), so a
+ *  report filed on one device never reached the owner on any other
+ *  device, and owner actions (ban / disable / dismiss) never touched
+ *  the server. Rows here are real reports; the owner acts on them
+ *  from the admin panel (POST /reports/:id/action) and the action
+ *  hits the server object (ad banned / vendor suspended). */
+@Entity('user_reports')
+@Index(['status'])
+@Index(['createdAt'])
+export class Report {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Display number, e.g. RP-101 (display only, not a key). */
+  @Column({ type: 'varchar' }) no!: string;
+  @Column({ type: 'varchar' }) kind!: 'ad' | 'content';
+  /** Ad id (kind 'ad') or vendor id (kind 'content'). */
+  @Column({ type: 'varchar' }) targetId!: string;
+  @Column({ type: 'varchar', nullable: true }) targetLabel?: string | null;
+  @Column({ type: 'text' }) reason!: string;
+  @Column({ type: 'varchar' }) reporterId!: string;
+  @Column({ type: 'varchar' }) reporterName!: string;
+  @Column({ type: 'varchar', default: 'new' }) status!: 'new' | 'actioned' | 'dismissed';
+  @Column({ type: 'varchar', nullable: true }) actionTaken?: 'ban' | 'disable' | 'dismiss' | null;
+  @Column({ type: 'varchar', nullable: true }) actionBy?: string | null;
+  @Column({ type: 'text', nullable: true }) actionNote?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+@Entity('news_items')
+@Index(['createdAt'])
+export class NewsItem {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() title!: string;
+  @Column({ type: 'text' }) body!: string;
+  @Column() source!: string;
+  @Column({ type: 'varchar', nullable: true }) cat?: string | null;
+  @Column({ nullable: true }) publishedBy?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -882,6 +1133,7 @@ export class CompanyTask {
  *  separately from subscriptions; commissions stay disabled. */
 @Entity('ad_campaigns')
 @Index(['vendorId'])
+@Index(['idempotencyKey'], { unique: true })
 export class AdCampaign {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -901,7 +1153,65 @@ export class AdCampaign {
    *  Null = the ad targets everywhere (same as 'الكل'). */
   @Column({ type: 'varchar', nullable: true }) area?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
+  /** R35 F-Ads (D2-D5, D15) — the LISTING's own fields, distinct from
+   *  the campaign package `price` above. A classified/estate/car
+   *  listing is a free ad (package price 0) whose ITEM price lives in
+   *  `itemPrice`; before R35 the frontend sent price: 0 and no
+   *  description/contact/size at all, so buyers and the approving
+   *  owner saw no price, no description, the vendor's phone instead
+   *  of the seller's, and size null. Since R35 (D-05) a listing pays
+   *  the package price while creating like every other ad — there
+   *  are no free ads. `kind` separates a market listing from a
+   *  sponsored campaign, so a paid campaign's package price can never
+   *  render as an item's sale price (D15). */
+  @Column({ type: 'varchar', default: 'campaign' }) kind!: 'campaign' | 'listing';
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true }) itemPrice?: number | null;
+  @Column({ type: 'text', nullable: true }) description?: string | null;
+  @Column({ type: 'varchar', nullable: true }) contactPhone?: string | null;
+  @Column({ type: 'int', nullable: true }) sizeSqm?: number | null;
+  @Column({ type: 'text', nullable: true }) features?: string | null;
+  /** Who submitted the ad (user id). Needed for resident listings:
+   *  a listing is filed under the shared merged-ads activity (owned
+   *  by the admin), so vendor ownership alone cannot show a resident
+   *  his own listing in GET /ads. */
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  /** R35 F-Ads (D8) — payment evidence for a paid campaign. A
+   *  paidAmount > 0 is accepted ONLY with a receipt number + method
+   *  (the direct-transfer receipt, same standard as orders); the
+   *  ledger row is written only for such receipt-backed payments, so
+   *  an unverified self-asserted paid claim can never inflate
+   *  revenue. Owner approval remains the only gate to visibility. */
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  @Column({ type: 'varchar', nullable: true }) paymentMethod?: string | null;
+  @Column({ type: 'varchar', default: 'unpaid' }) paymentStatus!: AdPaymentStatus;
+  // R35 merge: one paymentStatus for both flows — F-Ads' creation
+  // receipt flow (unpaid -> receipt_submitted -> verified) and the
+  // estate listing-fee flow (unpaid -> receipt_submitted -> paid).
+  /** R35 F-Ads (R35-SCOPE) — idempotency key for POST /ads. A retry
+   *  or double-click re-sending the same key returns the original
+   *  campaign instead of creating a duplicate campaign + duplicate
+   *  ledger row. Unique (nulls exempt in Postgres). */
+  @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: AdStatus;
+  /** R35 (D-01) — PAID LISTING fee for real-estate listings (the brief's
+   *  "real estate has payment but NO booking": the payment is a fee to
+   *  publish the listing, owner-settable via AppConfig key
+   *  `estate_listing_fee`, snapshot at creation so a later config
+   *  change never reprices a submitted listing. Null = not an estate
+   *  listing; 0 = estate listing with no fee set (free, as today).
+   *  The listing stays unpublished until the fee is paid AND the owner
+   *  approves it — reviewAd refuses to approve while listingFee > 0
+   *  and paymentStatus !== 'paid'. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) listingFee?: number | null;
+  /** R35 (D-01) — the listing-fee receipt, mirroring the order/booking
+   *  receipt pattern (receiptNumber — the single column above — +
+   *  method + amount on the record, plus a PaymentReceipt row with
+   *  kind='ad'). */
+  @Column({ type: 'varchar', nullable: true }) receiptMethod?: string | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
+  @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
+  @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
   /** Payment recorded at creation (Ahmed 2026-11-26: the customer pays
    *  while creating the ad; the ad appears ONLY after owner approval).
    *  No gateway is connected — this is the manual/direct payment record
@@ -1023,7 +1333,13 @@ export class Job {
 }
 
 /** One application to a job. The (jobId, userId) unique index IS the
- *  duplicate guard: a second application by the same user is a 409. */
+ *  duplicate guard: a second application by the same user is a 409.
+ *  R35 (S4-D02/D03): `status` is the vendor-set review state the
+ *  applicant follows from «طلباتي» ('review' | 'accepted' |
+ *  'rejected'); `cvFileName` is the name of the CV file the applicant
+ *  named (no file upload exists yet — the file itself is NOT stored,
+ *  only its name) and `summary` is the experience summary text, both
+ *  visible to the employer. */
 @Entity('job_applications')
 @Index(['jobId', 'userId'], { unique: true })
 @Index(['userId'])
@@ -1034,6 +1350,15 @@ export class JobApplication {
   @Column() name!: string;
   @Column() phone!: string;
   @Column({ nullable: true }) notes?: string;
+  @Column({ type: 'varchar', default: 'review' }) status!: 'review' | 'accepted' | 'rejected';
+  @Column({ nullable: true }) cvFileName?: string;
+  /** R35 (S4-D03/D-55): the CV FILE itself as a data URL (text column
+   *  — a varchar(255) cannot hold it, same lesson as the cash-proof
+   *  fix). The frontend reads the attached file with FileReader and
+   *  sends the data URL (capped at 2 MB client-side); the employer
+   *  opens it from the vendor inbox. No filename-only path survives. */
+  @Column({ type: 'text', nullable: true }) cvData?: string;
+  @Column({ nullable: true }) summary?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -1066,7 +1391,10 @@ export class SeekerProfile {
  *  (money received — preparation/delivery starts) or rejects it.
  *  One PENDING receipt per order/booking at a time (enforced in the
  *  service); after a rejection the customer may submit a corrected
- *  receipt, so history rows stay. `kind` + `orderId`/`bookingId` is
+ *  receipt, so history rows stay. Round 35 adds the DB backstop: a
+ *  partial unique index on receiptNumber WHERE status IN
+ *  ('pending','confirmed'), so no two live rows can ever share a
+ *  number even if two submits race past the service check. `kind` + `orderId`/`bookingId` is
  *  the leg identity: in a multi-vendor checkout each leg is its own
  *  order with its own receipt (note 31 — payment is per merchant).
  *  No FK constraints (same convention as the rest of this file's
@@ -1075,11 +1403,32 @@ export class SeekerProfile {
 @Index(['vendorId'])
 @Index(['userId'])
 @Index(['status'])
+// Fix round 35 (R15 duplicate pair) — DB-level race backstop for the
+// R16 service check (assertReceiptNumberFree, commerce.module.ts).
+// One live receipt number evidences exactly ONE payment: a partial
+// unique index on receiptNumber WHERE status IN ('pending','confirmed').
+// A REJECTED row leaves the index (the number was disproven as a
+// payment, so its rightful record may still prove it — same rule the
+// service check enforces). Same @Index({unique, where}) pattern as the
+// Booking double-booking guard and the ViewingRequest guard in this
+// file. WARNING — deploy order: this index can only be built AFTER the
+// live R15 duplicate pair (R15BU-RCPT-7103 pending twice) is cleaned;
+// synchronize would fail the boot while the pair exists (see the
+// pre-boot detector in main.ts, which fails fast with the numbers).
+// Cleanup + live runbook: backend/migrations/r35-receipt-partial-unique-index.sql.
+@Index('IDX_payment_receipts_live_receipt_number', ['receiptNumber'], {
+  unique: true,
+  where: `"status" IN ('pending','confirmed')`,
+})
 export class PaymentReceipt {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @Column({ type: 'varchar' }) kind!: 'order' | 'booking';
+  /** R35 (D-01): 'ad' = a real-estate listing-fee receipt (adId set,
+   *  orderId/bookingId null). Same global receipt-number uniqueness
+   *  rule as orders/bookings: one number evidences exactly one payment. */
+  @Column({ type: 'varchar' }) kind!: 'order' | 'booking' | 'ad';
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) adId?: string | null;
   @Column() userId!: string;
   @Column() vendorId!: string;
   @Column({ type: 'varchar' }) method!: PaymentMethod;
@@ -1221,10 +1570,22 @@ export class RefundRequest {
   @Column({ type: 'varchar', default: 'pending' }) status!:
     | 'pending' | 'approved' | 'rejected'
     | 'cash_pending_admin' | 'settled_cash' | 'settled_wallet';
+  /** R35 (refunds D7 / D-04) — cash-hold: the vendor reserves this
+   *  approved refund for a cash payout BEFORE handing the cash over.
+   *  While held, applyWalletCreditTx skips it, so the customer cannot
+   *  spend the same money on a later order between the handover and
+   *  the photo proof — the double-payment window. Set by the vendor
+   *  (POST /refunds/:id/cash-hold), cleared by the vendor or the
+   *  owner (…/cash-hold/release). Never set on a settled request. */
+  @Column({ type: 'boolean', default: false }) cashHold!: boolean;
   /** Cash-payout proof (note 6): the business photographs the customer
    *  receiving the cash, or the payment receipt. Required before the
-   *  owner can approve a cash payout. */
-  @Column({ type: 'varchar', nullable: true }) proofImageUrl?: string | null;
+   *  owner can approve a cash payout. R35 (sections item 10 / D-13) —
+   *  text, not varchar(255): the frontend sends a base64 data URL
+   *  (typically 60–200 KB) and Postgres rejected anything over 255
+   *  chars, so the proof submit failed and the refund could never
+   *  reach cash_pending_admin. No new file-storage infra in R35. */
+  @Column({ type: 'text', nullable: true }) proofImageUrl?: string | null;
   @Column({ type: 'varchar', nullable: true }) proofNote?: string | null;
   @Column({ type: 'varchar', nullable: true }) reviewedBy?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date | null;
@@ -1284,6 +1645,11 @@ export class ViewingRequest {
   @Column() endTime!: string; // "HH:MM" (start + slot length)
   @Column({ type: 'varchar', default: 'pending' }) status!: ViewingStatus;
   @Column({ nullable: true }) notes?: string;
+  /** R35-HALLS (D-42): what the slot is for — 'viewing' (a viewing
+   *  inside the vendor's viewing hours) or 'meeting' (the hall-owner
+   *  meeting appointment: same slot mechanics + overlap guard, but no
+   *  viewing-hours window — the owner agrees the time directly). */
+  @Column({ type: 'varchar', nullable: true }) purpose?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -1300,7 +1666,12 @@ export class ViewingRequest {
 export const SERVICE_REQUEST_TYPES: string[] = [
   'سباكة', 'كهرباء', 'نجارة', 'دهانات', 'تكييف',
   'صيانة أجهزة', 'تنظيف', 'مكافحة حشرات', 'نقل أثاث', 'حدائق',
+  'توصيل طلبات', 'نقل بضائع',
 ];
+/** §14 transport request types (R35 D-22): 'توصيل طلبات' and 'نقل
+ *  بضائع' match transport vendors ONLY; 'نقل أثاث' is shared with
+ *  home-services (it already lived in SVC_TYPES there). */
+export const TRANSPORT_REQUEST_TYPES: string[] = ['توصيل طلبات', 'نقل بضائع', 'نقل أثاث'];
 export type ServiceRequestStatus =
   | 'open' | 'accepted' | 'assigned' | 'confirmed' | 'done' | 'cancelled';
 /** Legal status moves. The customer may cancel his own open request
@@ -1335,12 +1706,51 @@ export class ServiceRequest {
   /** Preferred hour of day (0–23), the frontend's `timeHour`. */
   @Column({ type: 'int' }) timeHour!: number;
   @Column({ nullable: true }) description?: string;
+  /** §14 transport (R35 D-22): pickup + destination. Null for
+   *  home-service requests — the transport form sends them, the
+   *  home-service form never does. */
+  @Column({ nullable: true }) pickup?: string;
+  @Column({ nullable: true }) destination?: string;
+  /** Targeted request (R35 D-22): only this vendor's owner sees it in
+   *  his inbox and only he may accept/reject it. Null = broadcast to
+   *  every vendor matching the type. A broadcast request has no
+   *  per-vendor reject — a vendor simply does not accept it, so the
+   *  job stays open for the other matching vendors. */
+  @Column({ nullable: true }) vendorId?: string;
   @Column({ type: 'varchar', default: 'open' }) status!: ServiceRequestStatus;
   /** Booking created when an offer was chosen (may be null until then). */
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
+
+/** R35 (D-46): a vendor's price quote on ONE home-service (or
+ *  transport — the flow is request-scoped, category-agnostic) request.
+ *  The vendor names one of his own kind='service' products + his price
+ *  for THIS job (it may differ from the catalog price) + an optional
+ *  note. The customer chooses a quote, which creates the service
+ *  booking at the quoted price (POST /bookings/service {quoteId}).
+ *  Catalog offers (offersFor) still exist alongside quotes; the
+ *  frontend no longer fabricates offers by local name-matching. */
+@Entity('service_request_quotes')
+@Index(['requestId'])
+@Index(['vendorId'])
+@Index(['requestId', 'vendorId', 'status'])
+export class ServiceRequestQuote {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() requestId!: string;
+  @Column() vendorId!: string;
+  /** One of the vendor's own kind='service' products — the bookable
+   *  service the quote is for. */
+  @Column() productId!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
+  @Column({ nullable: true }) note?: string;
+  @Column({ type: 'varchar', default: 'open' }) status!: 'open' | 'chosen' | 'withdrawn';
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** R35 (D-44): an owner-published news item. Published ONLY by the
 
 /** One wallet movement. Signed amounts; the per-business balance is
  *  the SUM of rows for (userId, vendorId). balanceAfter is the running
@@ -1382,21 +1792,69 @@ export class WalletLedgerEntry {
   @Column({ type: 'decimal', precision: 10, scale: 2 }) balanceAfter!: number;
   // Fix round 14 (B1 cross-worker unblock — same Object-design-type
   // boot failure as RefundRequest.reason above: explicit type).
-  @Column({ type: 'varchar', nullable: true }) note?: string | null;
+  // R35 (sections item 10 / D-13) — text, not varchar(255): the
+  // cash-payout note used to embed the full proof data URL (60–200 KB)
+  // and Postgres rejected it. The note now stores the request number
+  // only; the photo itself lives on the refund request row.
+  @Column({ type: 'text', nullable: true }) note?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+// ---------------------------------------------------------------------------
+// R35 (F-LocalOnly, D-71): home-page banners. The owner banner admin
+// (addBanner/saveBanner/toggleBanner/deleteBanner) mutated local-only
+// S.banners + a no-op saveState() — every edit evaporated on reload.
+// Banners are public home content: a real table, a public active-only
+// read for guests, and owner-only writes.
+// ---------------------------------------------------------------------------
+@Entity('banners')
+export class Banner {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() title!: string;
+  @Column({ type: 'text' }) text!: string;
+  @Column({ default: '#11603f' }) color!: string;
+  @Column({ default: true }) active!: boolean;
+  @Column({ default: 0 }) sortOrder!: number;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+// ---------------------------------------------------------------------------
+// R35 (F-LocalOnly, D-71): financial settlements. The owner finance tab
+// (createSettlement/markSettlementPaid) created S.settlements rows locally
+// only — the "settled / deducted from dues" claim never reached the
+// server. A settlement is an owner record that a vendor's net dues for a
+// period were paid out: one open-or-paid row per vendor + period.
+// ---------------------------------------------------------------------------
+export type SettlementStatus = 'review' | 'paid';
+@Entity('settlements')
+export class Settlement {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() period!: string;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) sales!: number;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) refundsAmt!: number;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) net!: number;
+  @Column({ type: 'varchar', default: 'review' }) status!: SettlementStatus;
+  @Column({ type: 'varchar', nullable: true }) createdBy?: string | null;
+  @Column({ type: 'varchar', nullable: true }) paidDate?: string | null;
+  @Column({ type: 'varchar', nullable: true }) paidBy?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
-  SubscriptionPlan, Subscription, SubscriptionPayment, DeliveryFee, Notification, RoleEntity,
-  AuditLog, AppConfig,
+  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, Notification, RoleEntity,  AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
-  VendorTeamMember, CompanyTask, AdCampaign, AdPayment,
+  VendorTeamMember, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,
   Department, Employee, EmployeeActivity, PaymentConfirmation,
   Job, JobApplication, SeekerProfile,
   PaymentReceipt,
   RefundRequest, WalletLedgerEntry,
   HallPricing, ViewingHours, ViewingRequest, ServiceRequest,
-];
+  Banner, Settlement,
+  Review,
+  ServiceRequestQuote, NewsItem,];

@@ -26,7 +26,7 @@ EMP_PHONE = "0100000" + str(random.randint(1000, 9999))
 IDEM = f"idem-{int(time.time())}"
 REF = f"ref-{int(time.time())}"
 
-BASE = "http://localhost:3000"
+BASE = os.environ.get("E2E_BASE", "http://localhost:3000")
 results = []
 
 def call(method, path, token=None, body=None):
@@ -46,6 +46,17 @@ def call(method, path, token=None, body=None):
             return e.code, json.loads(e.read() or b"{}")
         except Exception:
             return e.code, {}
+
+def get_code(email):
+    """R36: activation code via the test-only endpoint (file outbox).
+    R35 removed the code from EMAIL register responses; fetch it from
+    GET /auth/_test/last-code instead. Phone register still returns
+    the code in dev — those reads are left alone."""
+    import urllib.parse as _up
+    st, b = call("GET", "/auth/_test/last-code?email=" + _up.quote(email))
+    assert st == 200 and b.get("code"), f"last-code {email} -> {st} {b}"
+    return b["code"]
+
 
 def call_raw(method, path, token=None):
     """Like call() but returns (status, headers, decoded text) — for the
@@ -103,18 +114,24 @@ def login(phone, pw):
     assert s in (200, 201), f"login {phone} -> {s} {b}"
     return b["token"]
 
-# Owner password comes from the OWNER_PASSWORD env var when the backend was
-# started with it (Ahmed 2026-11-27); otherwise the local-dev fallback.
-admin = login("01000000000", os.environ.get("OWNER_PASSWORD") or "admin123")
-vendor = login("01000000001", "vendor123")
+# R35 (D-40): seed passwords come ONLY from env vars — the backend no
+# longer creates accounts with published literals. The harness MUST
+# export OWNER_PASSWORD and SEED_DEFAULT_PASSWORD (the same values the
+# backend was started with); fail fast instead of guessing.
+OWNER_PW = os.environ.get("OWNER_PASSWORD")
+SEED_PW = os.environ.get("SEED_DEFAULT_PASSWORD")
+assert OWNER_PW, "OWNER_PASSWORD env var is required (R35 D-40)"
+assert SEED_PW, "SEED_DEFAULT_PASSWORD env var is required (R35 D-40)"
+admin = login("01000000000", OWNER_PW)
+vendor = login("01000000001", SEED_PW)
 try:
-    staff = login("01000000002", "staff123")
+    staff = login("01000000002", SEED_PW)
 except AssertionError:
     # E2E is not idempotent: a previous full run reset this seed user's
     # password to staff456 (reset-password check, line ~388). Accept it.
     staff = login("01000000002", "staff456")
-customer = login("01000000003", "cust123")
-courier = login("01000000004", "cour123")
+customer = login("01000000003", SEED_PW)
+courier = login("01000000004", SEED_PW)
 
 # --- health & public catalog ---
 s, b = call("GET", "/health")
@@ -126,7 +143,10 @@ check("18 categories seeded", s == 200 and len(cats) == 18, f"count={len(cats)}"
 s, vendors = call("GET", "/vendors")
 rest = next(v for v in vendors if "الشيف" in v["nameAr"])
 pharm = next(v for v in vendors if "النور" in v["nameAr"])
-check("R10 vendor list carries paymentDetails (W20-B3)", rest.get("paymentDetails", {}).get("wallets", {}).get("vodafone") == "01001234567" and str(rest.get("paymentDetails", {}).get("bankAccount", "")).startswith("EG00"), rest.get("paymentDetails"))
+# R35 (item 1) reverses W20-B3: the PUBLIC list carries method NAMES only —
+# payment values are owner/admin/live-customer only (see the owner read
+# below and the R14 section for the full-details contract).
+check("R35 public vendor list carries method NAMES only, no payment values", "vodafone_cash" in (rest.get("paymentMethods") or []) and "instapay" in (rest.get("paymentMethods") or []) and (rest.get("paymentDetails") or {}) == {} and "01001234567" not in str(rest), rest)
 s, prods = call("GET", f"/vendors/{rest['id']}/products")
 p1 = next(p for p in prods if 'فراخ' in p['nameAr'])
 s, resources = call("GET", "/resources?type=field")
@@ -254,7 +274,7 @@ expect403("staff (limited role) cannot create product", "POST", f"/vendors/{rest
 expect403("staff (limited role) cannot confirm payment", "POST", f"/orders/{oid}/confirm-payment", staff)
 expect403("staff cannot read admin roles", "GET", "/admin/roles", staff)
 expect403("customer cannot assign delivery", "POST", f"/deliveries/{delivery['id']}/assign", customer, {"courierId": "x"})
-expect403("vendor cannot read another vendor's order", "GET", f"/orders/{oid}", login("01000000005", "vendor123"))
+expect403("vendor cannot read another vendor's order", "GET", f"/orders/{oid}", login("01000000005", SEED_PW))
 
 # --- RBAC: allowed for limited staff ---
 s, b = call("GET", "/orders", staff)
@@ -374,7 +394,7 @@ expect403("customer cannot open ops center", "GET", "/ops/center", customer)
 # ===== ADS & SPONSORSHIP (§14) =====
 s, _adbase = call("GET", "/ads/report", admin)
 _adbase = _adbase if s == 200 else {"totalImpressions": 0, "totalClicks": 0, "revenueAds": 0}
-s, ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "عرض الأسبوع — مطعم الشيف", "price": 500, "targetZone": "ديرب نجم"})
+s, ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "عرض الأسبوع — مطعم الشيف", "price": 150, "paidAmount": 150, "receiptNumber": "RC-377", "paymentMethod": "cash", "targetZone": "ديرب نجم"})
 check("vendor requests ad (pending review)", s in (200, 201) and ad.get("status") == "pending", ad)
 ad_id = ad["id"]
 s, active = call("GET", "/ads/active")
@@ -388,7 +408,7 @@ check("impression counted", s in (200, 201) and b.get("impressions") == 1, b)
 s, b = call("POST", f"/ads/{ad_id}/click")
 check("click counted", s in (200, 201) and b.get("clicks") == 1, b)
 s, rep = call("GET", "/ads/report", admin)
-check("ad report: impressions/clicks/revenue", s == 200 and rep.get("totalImpressions") == _adbase["totalImpressions"] + 1 and rep.get("totalClicks") == _adbase["totalClicks"] + 1 and float(rep.get("revenueAds")) == float(_adbase["revenueAds"]) + 500, rep)
+check("ad report: impressions/clicks/revenue", s == 200 and rep.get("totalImpressions") == _adbase["totalImpressions"] + 1 and rep.get("totalClicks") == _adbase["totalClicks"] + 1 and float(rep.get("revenueAds")) == float(_adbase["revenueAds"]) + 150, rep)
 expect403("customer cannot request ad", "POST", "/ads", customer, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 1})
 
 # ===== UNIFIED «طلباتي وحجوزاتي» (§10) =====
@@ -506,13 +526,22 @@ check("employee logs in with new password", s in (200, 201) and b.get("token"), 
 # ===== WIRING (2026-11-27): email auth + activation, vendor terms, GPS gate,
 # paid ads, employee temp passwords, owner notifications =====
 # email register -> login blocked until activation -> verify -> login works
-s, reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي", "email": MAIL, "password": "secret123"})
-check("email register returns activation code, no token", s in (200, 201) and reg.get("code") and not reg.get("token"), reg)
+s, reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي اختبار عام", "email": MAIL, "password": "secret123"})
+check("R35 email register returns sent:true, NO code, no token", s in (200, 201) and reg.get("sent") is True and not reg.get("code") and not reg.get("token"), reg)
 s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret123"})
 check("email login rejected before activation", s == 401, b)
 s, b = call("POST", "/auth/verify-email", body={"email": MAIL, "code": "000000"})
 check("wrong activation code rejected", s == 400, b)
-s, ver = call("POST", "/auth/verify-email", body={"email": MAIL, "code": reg["code"]})
+# R35-D9: resend cooldown is 60 s — wait it out before resending.
+time.sleep(61)
+s, b = call("POST", "/auth/resend-code", body={"email": MAIL})
+check("R35 resend-code returns sent:true, NO code", s in (200, 201) and b.get("sent") is True and not b.get("code"), b)
+s, b = call("POST", "/auth/resend-code", body={"email": MAIL})
+check("R35-D9 immediate second resend is throttled (429, NO code)", s == 429 and not b.get("code"), b)
+time.sleep(61)
+s, b = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي اختبار عام", "email": MAIL, "password": "secret123"})
+check("R35 re-register unverified email re-issues code (no 400)", s in (200, 201) and b.get("sent") is True and b.get("reissued") is True and not b.get("code"), b)
+s, ver = call("POST", "/auth/verify-email", body={"email": MAIL, "code": get_code(MAIL)})
 check("email verify activates + returns token", s in (200, 201) and ver.get("token"), ver)
 mail_token = ver["token"]
 s, me = call("GET", "/auth/me", mail_token)
@@ -533,7 +562,7 @@ check("admin bell has vendor-approval notification", s == 200 and any((n.get("da
 s, uc = call("GET", "/notifications/unread-count", admin)
 check("admin unread count > 0", s == 200 and uc.get("unread", 0) > 0, uc)
 s, pub = call("GET", f"/vendors/{jv_id}")
-check("R10 public vendor read carries paymentDetails (W20-B3)", s == 200 and (pub.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", pub.get("paymentDetails"))
+check("R35 public vendor read hides payment values, names only (reverses W20-B3)", s == 200 and (pub.get("paymentDetails") or {}) == {} and "vodafone_cash" in (pub.get("paymentMethods") or []) and "01009998877" not in str(pub), pub)
 s, own = call("GET", f"/vendors/{jv_id}", customer)
 check("owner vendor read shows payment details", s == 200 and (own.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", own)
 s, b = call("PATCH", f"/vendors/{jv_id}/status", admin, {"status": "approved"})
@@ -563,14 +592,14 @@ check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") 
 # R22 W5 (P22-2-backend): pending vendor may PATCH his own profile
 W5_MAIL = f"w5pending{int(time.time())}@example.com"
 W5_OTHER_MAIL = f"w5other{int(time.time())}@example.com"
-s, w5reg = call("POST", "/auth/register-email", body={"fullName": "بائع معلّق W5", "email": W5_MAIL, "password": "TestPass2026!"})
-check("R22 W5: pending-vendor test user registered", s in (200, 201) and w5reg.get("code"), w5reg)
-s, w5ver = call("POST", "/auth/verify-email", body={"email": W5_MAIL, "code": w5reg["code"]})
+s, w5reg = call("POST", "/auth/register-email", body={"fullName": "بائع معلّق اختبار W5", "email": W5_MAIL, "password": "TestPass2026!"})
+check("R22 W5: pending-vendor test user registered", s in (200, 201) and w5reg.get("sent") is True, w5reg)
+s, w5ver = call("POST", "/auth/verify-email", body={"email": W5_MAIL, "code": get_code(W5_MAIL)})
 check("R22 W5: pending-vendor test user verified", s in (200, 201) and w5ver.get("token"), w5ver)
 w5_tok = w5ver["token"]
-s, w5oreg = call("POST", "/auth/register-email", body={"fullName": "عميل آخر W5", "email": W5_OTHER_MAIL, "password": "TestPass2026!"})
-check("R22 W5: non-owner test user registered", s in (200, 201) and w5oreg.get("code"), w5oreg)
-s, w5over = call("POST", "/auth/verify-email", body={"email": W5_OTHER_MAIL, "code": w5oreg["code"]})
+s, w5oreg = call("POST", "/auth/register-email", body={"fullName": "عميل آخر اختبار W5", "email": W5_OTHER_MAIL, "password": "TestPass2026!"})
+check("R22 W5: non-owner test user registered", s in (200, 201) and w5oreg.get("sent") is True, w5oreg)
+s, w5over = call("POST", "/auth/verify-email", body={"email": W5_OTHER_MAIL, "code": get_code(W5_OTHER_MAIL)})
 check("R22 W5: non-owner test user verified", s in (200, 201) and w5over.get("token"), w5over)
 w5_other_tok = w5over["token"]
 s, w5me = call("GET", "/auth/me", w5_other_tok)
@@ -613,9 +642,9 @@ check("approval promotes join owner to vendor role", s == 200 and me2.get("role"
 # promotion itself is proven by the role check above. Probe the promotion
 # audit with a fresh user created in this run instead.
 PROMO_MAIL = f"promo{int(time.time())}@example.com"
-s, preg = call("POST", "/auth/register-email", body={"fullName": "مستخدم ترقية", "email": PROMO_MAIL, "password": "secret123"})
-check("promotion probe: fresh user registered", s in (200, 201) and preg.get("code"), preg)
-s, pver = call("POST", "/auth/verify-email", body={"email": PROMO_MAIL, "code": preg["code"]})
+s, preg = call("POST", "/auth/register-email", body={"fullName": "مستخدم ترقية اختبار عام", "email": PROMO_MAIL, "password": "secret123"})
+check("promotion probe: fresh user registered", s in (200, 201) and preg.get("sent") is True, preg)
+s, pver = call("POST", "/auth/verify-email", body={"email": PROMO_MAIL, "code": get_code(PROMO_MAIL)})
 check("promotion probe: fresh user verified", s in (200, 201) and pver.get("token"), pver)
 promo_token = pver["token"]
 s, pv = call("POST", "/vendors", promo_token, {"nameAr": "نشاط ترقية — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
@@ -651,7 +680,7 @@ if s == 400 and "already exists" in str(cour.get("message")):  # re-run: profile
 check("courier register with GPS ack -> pending", s in (200, 201) and cour.get("status") == "pending_approval" and cour.get("gpsAcknowledged") is True, cour)
 
 # paid ad: paid at creation, hidden until owner approval
-s, ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 500, "paidAmount": 500})
+s, ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 500, "paidAmount": 500, "receiptNumber": "RC-654", "paymentMethod": "instapay"})
 check("ad created pending with payment recorded", s in (200, 201) and ad2.get("status") == "pending" and float(ad2.get("paidAmount")) == 500 and ad2.get("paidAt"), ad2)
 s, active = call("GET", "/ads/active")
 check("pending ad NOT in active ads", s == 200 and not any(a["id"] == ad2["id"] for a in active), len(active))
@@ -688,8 +717,8 @@ s, me_c = call("GET", "/auth/me", courier)
 check("D2 courier session carries courier status", s == 200 and (me_c.get("courier") or {}).get("status") == "approved", me_c.get("courier"))
 
 # D1 — approved subscription amount is the single source of truth
-s, vj = call("GET", f"/vendors/{jv_id}")
-check("D1 vendor object carries approved subscriptionAmount 500 (not category default)", s == 200 and float(vj.get("subscriptionAmount")) == 500 and float(vj.get("commissionPercent")) == 10, (vj.get("subscriptionAmount"), vj.get("commissionPercent")))
+s, vj = call("GET", f"/vendors/{jv_id}", customer)  # R35: money fields are owner/admin/live-customer only — the OWNER read carries them
+check("D1 vendor object carries approved subscriptionAmount 500 (not category default) — owner read", s == 200 and float(vj.get("subscriptionAmount")) == 500 and float(vj.get("commissionPercent")) == 10, (vj.get("subscriptionAmount"), vj.get("commissionPercent")))
 s, vs = call("GET", f"/subscriptions/vendor/{jv_id}", admin)
 check("D1 vendor subscription carries amountMonthly 500", s == 200 and float(vs.get("amountMonthly")) == 500, vs)
 
@@ -706,9 +735,9 @@ check("D1 vendor subscription carries amountMonthly 500", s == 200 and float(vs.
 # overlap timing) is frontend-only — neither is server-observable.
 def _s2_user(tag):
     mail = f"s2{tag}{int(time.time())}@example.com"
-    s, reg = call("POST", "/auth/register-email", body={"fullName": f"بائع اختبار S2-{tag}", "email": mail, "password": "TestPass2026!"})
-    assert s in (200, 201) and reg.get("code"), (s, reg)
-    s, ver = call("POST", "/auth/verify-email", body={"email": mail, "code": reg["code"]})
+    s, reg = call("POST", "/auth/register-email", body={"fullName": f"بائع اختبار عام S2-{tag}", "email": mail, "password": "TestPass2026!"})
+    assert s in (200, 201) and reg.get("sent") is True, (s, reg)
+    s, ver = call("POST", "/auth/verify-email", body={"email": mail, "code": get_code(mail)})
     assert s in (200, 201) and ver.get("token"), (s, ver)
     s, me = call("GET", "/auth/me", ver["token"])
     assert s == 200 and me.get("id"), (s, me)
@@ -732,15 +761,16 @@ _s2_shops = next((c for c in cats if c.get("slug") == "shops"), None)
 assert _s2_shops, "shops category missing from seed"
 s, _s2_plans = call("GET", "/subscriptions/plans", admin)
 assert s == 200, (s, _s2_plans)
-_s2_plan300 = next((p for p in _s2_plans if (p.get("features") or {}).get("category") == "restaurants" and float(p.get("priceMonthly")) == 300), None)
-assert _s2_plan300, "seed 300-plan for restaurants missing"
-# S2-A: restaurants, atomic approve amount 0 + planId of the seed 300-plan
+# R36 (DECISION 3): R35 S-D9/D-36 seeds restaurants at 500 (shops 300).
+_s2_plan300 = next((p for p in _s2_plans if (p.get("features") or {}).get("category") == "restaurants" and float(p.get("priceMonthly")) == 500), None)
+assert _s2_plan300, "seed 500-plan for restaurants missing"
+# S2-A: restaurants, atomic approve amount 0 + planId of the seed 500-plan
 # (the exact body the frontend sends — w4PlanForCategory returns that plan).
 _s2_tok_a, _s2_uid_a = _s2_user("a")
 s, _s2_va = call("POST", "/vendors", _s2_tok_a, {"nameAr": "مطعم اختبار S2-A", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
 check("S2-A pending vendor created", s in (200, 201) and _s2_va.get("status") == "pending", _s2_va)
 s, _s2_ra = call("POST", f"/vendors/{_s2_va['id']}/approve", admin, {"ownerId": _s2_uid_a, "amountMonthly": 0, "commissionPercent": 0, "categoryId": _s2_rest["id"], "planId": _s2_plan300["id"]})
-check("S2-A atomic approve 0 + 300-planId returns subscriptionAmount 0", s in (200, 201) and float((_s2_ra.get("vendor") or {}).get("subscriptionAmount")) == 0, _s2_ra.get("vendor"))
+check("S2-A atomic approve 0 + 500-planId returns subscriptionAmount 0", s in (200, 201) and float((_s2_ra.get("vendor") or {}).get("subscriptionAmount")) == 0, _s2_ra.get("vendor"))
 _s2_a = _s2_reads(_s2_va["id"], _s2_uid_a, _s2_tok_a)
 check("S2-A all banner reads serve 0 (vendor/sub/joinreq/ownerId)", all(x is not None and float(x) == 0 for x in _s2_a), _s2_a)
 # S2-B: shops (tier 300), atomic approve amount 0, no planId.
@@ -751,15 +781,15 @@ s, _s2_rb = call("POST", f"/vendors/{_s2_vb['id']}/approve", admin, {"ownerId": 
 check("S2-B atomic approve 0 (no planId) returns subscriptionAmount 0", s in (200, 201) and float((_s2_rb.get("vendor") or {}).get("subscriptionAmount")) == 0, _s2_rb.get("vendor"))
 _s2_b = _s2_reads(_s2_vb["id"], _s2_uid_b, _s2_tok_b)
 check("S2-B all banner reads serve 0 for tier-300 category", all(x is not None and float(x) == 0 for x in _s2_b), _s2_b)
-# S2-C (control): restaurants, atomic approve amount 500 + planId of the
-# 300-plan — the explicit amount must win, not the plan's price.
+# S2-C (control): restaurants, atomic approve amount 400 + planId of the
+# 500-plan — the explicit amount must win, not the plan's price.
 _s2_tok_c, _s2_uid_c = _s2_user("c")
 s, _s2_vc = call("POST", "/vendors", _s2_tok_c, {"nameAr": "مطعم اختبار S2-C", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
 check("S2-C pending vendor created", s in (200, 201) and _s2_vc.get("status") == "pending", _s2_vc)
-s, _s2_rc = call("POST", f"/vendors/{_s2_vc['id']}/approve", admin, {"ownerId": _s2_uid_c, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _s2_rest["id"], "planId": _s2_plan300["id"]})
-check("S2-C atomic approve 500 + 300-planId returns subscriptionAmount 500", s in (200, 201) and float((_s2_rc.get("vendor") or {}).get("subscriptionAmount")) == 500, _s2_rc.get("vendor"))
+s, _s2_rc = call("POST", f"/vendors/{_s2_vc['id']}/approve", admin, {"ownerId": _s2_uid_c, "amountMonthly": 400, "commissionPercent": 10, "categoryId": _s2_rest["id"], "planId": _s2_plan300["id"]})
+check("S2-C atomic approve 400 + 500-planId returns subscriptionAmount 400", s in (200, 201) and float((_s2_rc.get("vendor") or {}).get("subscriptionAmount")) == 400, _s2_rc.get("vendor"))
 _s2_c = _s2_reads(_s2_vc["id"], _s2_uid_c, _s2_tok_c)
-check("S2-C all banner reads serve 500 (amount wins over planId)", all(x is not None and float(x) == 500 for x in _s2_c), _s2_c)
+check("S2-C all banner reads serve 400 (amount wins over planId)", all(x is not None and float(x) == 400 for x in _s2_c), _s2_c)
 # S2-D: shops, status-only approve (NO terms) serves the tier-300 default
 # (documented G1 behaviour — NOT an approved amount); PATCH terms 0 then
 # overwrites it in place and every read serves 0.
@@ -921,6 +951,67 @@ check("R34 B api() wrapper still forwards opts to apiAttempt", "function api(pat
 s, _r34_cu = call("DELETE", f"/admin/users/{_s2_uid_u1d}", admin)
 check("R34 fixture user deleted", s == 200 and _r34_cu.get("deleted") is True, _r34_cu)
 
+# R35 — create-path hardening (R34 follow-up + S1 D5 + S4 scope flags):
+# every record-creating POST used apiPost defaults (15 s, 2 retries); under
+# a slow network the browser's ~6-connection queue behind the w3/w4
+# refresh burst can hold the POST past 15 s, abort it client-side, and the
+# blind retry can then create a DUPLICATE record (the first attempt may
+# already have landed) — or lose the create entirely (jv1: at 1200 ms
+# uniform delay the UI create POST never reached the server). All 43
+# create sites must now go through dnCreatePost ({timeoutMs: 60000,
+# retries: 0} + a mutation flag that pauses new refresh bursts while the
+# create is in flight); approve keeps its own inline opts (R34, pinned
+# above). Static checks on the frontend file (client-side fetch opts are
+# not observable from the server); dynamics are pinned by the R35 browser
+# probe (delay-proxy legs at 0/1200/2000 ms).
+_r35_fe = _r34_fe
+check("R35 dnCreatePost helper exists with 60 s no-retry opts + mutation flag",
+      "function dnCreatePost(path, body){" in _r35_fe
+      and "apiPost(path, body, {timeoutMs: 60000, retries: 0})" in _r35_fe
+      and "window.__dnMutCount" in _r35_fe,
+      "helper present" if "function dnCreatePost(path, body){" in _r35_fe else "NO HELPER")
+check("R35 all 43 create sites route through dnCreatePost (44 incl. definition)",
+      _r35_fe.count("dnCreatePost(") >= 44,
+      f"occurrences={_r35_fe.count('dnCreatePost(')}")
+# NOTE (R35 merge): the count is a floor, not exact — later R35 workers add
+# new creates through the same helper (D-45 POST /jobs, D-23 reviews);
+# they must use dnCreatePost, not bare apiPost. The per-path counts
+# below stay exact.
+check("R35 owner create + join-request creates hardened",
+      _r35_fe.count("dnCreatePost('/vendors/owner'") == 1
+      and _r35_fe.count("dnCreatePost('/couriers/join-request'") == 2
+      and _r35_fe.count("dnCreatePost('/vendors',") == 3,
+      "owner/join-request counts off")
+check("R35 booking/order creates hardened (S1 D5)",
+      _r35_fe.count("dnCreatePost('/bookings',") == 3
+      and _r35_fe.count("dnCreatePost('/bookings/service'") == 1
+      and _r35_fe.count("dnCreatePost('/orders'") == 3,
+      "booking/order counts off")
+check("R35 service-request / jobs creates hardened (S4 scope)",
+      _r35_fe.count("dnCreatePost('/service-requests'") == 3
+      and _r35_fe.count("dnCreatePost('/jobs/'") == 1
+      and _r35_fe.count("dnCreatePost('/jobs/seekers'") == 1,
+      "svc/jobs counts off")
+check("R35 no bare create POST on the listed paths remains",
+      "apiPost('/vendors/owner'" not in _r35_fe
+      and "apiPost('/bookings'" not in _r35_fe
+      and "apiPost('/orders'" not in _r35_fe
+      and "apiPost('/service-requests'" not in _r35_fe
+      and "apiPost('/jobs/" not in _r35_fe
+      and "apiPost('/couriers/join-request'" not in _r35_fe
+      and "apiPost('/bookings/service'" not in _r35_fe,
+      "bare create found" if "apiPost('/vendors/owner'" in _r35_fe else "clean")
+check("R35 refresh bursts pause while a create is in flight (4 gates)",
+      _r35_fe.count("__dnMutCount || 0) > 0") == 5,
+      f"gate occurrences={_r35_fe.count('__dnMutCount || 0) > 0')}")
+_r35_am = _r34_fn_span("addMerchant")
+check("R35 addMerchant still awaits w11RefreshDues before render (R33 dues refresh, exactly once)",
+      _r35_am.count("w11RefreshDues()") == 1 and "w11SyncVendorSubs(true)" in _r35_am,
+      f"w11RefreshDues calls in addMerchant={_r35_am.count('w11RefreshDues()')}")
+check("R35 approve POSTs untouched by the create hardening (still inline R34 opts)",
+      _r35_fe.count("apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0})") == 2,
+      "approve opts occurrences off")
+
 # D-ADDR — saved addresses persist server-side (GET after the run's earlier POST)
 s, addrs = call("GET", "/addresses", customer)
 check("D-ADDR saved address persists across reads", s == 200 and any(a["id"] == addr["id"] and a.get("isDefault") is True for a in addrs), f"count={len(addrs)}")
@@ -929,23 +1020,26 @@ check("D-ADDR second address created", s in (200, 201) and a2.get("label") == "�
 s, b = call("DELETE", f"/addresses/{a2['id']}", customer)
 check("D-ADDR address delete works", s == 200 and b.get("deleted") is True, b)
 
-# D-ADS — approved FREE ad is visible publicly (no dates, and with dates)
-s, free_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مجاني — اختبار", "price": 0})
-check("D-ADS free ad created pending (price 0, no payment)", s in (200, 201) and free_ad.get("status") == "pending", free_ad)
+# D-ADS — R35 F-Ads (D-05): NO free ads exist any more. Approved PAID ad
+# is visible publicly (no dates, and with dates); unpaid creation is 400.
+s, _dads_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان بلا دفع — اختبار", "price": 150})
+check("D-ADS unpaid ad creation rejected (D-05: paid while creating)", s == 400, _dads_bad)
+s, free_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-DADS", "paymentMethod": "cash"})
+check("D-ADS paid ad created pending (150 + receipt)", s in (200, 201) and free_ad.get("status") == "pending", free_ad)
 free_id = free_ad["id"]
 s, b = call("POST", f"/ads/{free_id}/review", admin, {"status": "approved"})
-check("D-ADS owner approves free ad", s in (200, 201) and b.get("status") == "approved", b)
+check("D-ADS owner approves paid ad", s in (200, 201) and b.get("status") == "approved", b)
 s, active = call("GET", "/ads/active")
-check("D-ADS approved FREE ad served publicly", s == 200 and any(a["id"] == free_id and a.get("isFree") is True for a in active), f"active={len(active)}")
+check("D-ADS approved PAID ad served publicly, marked sponsored", s == 200 and any(a["id"] == free_id and a.get("sponsored") is True for a in active), f"active={len(active)}")
 import datetime as _dt
 _today = _cairo_today().isoformat()
 _next = (_cairo_today() + _dt.timedelta(days=7)).isoformat()
-s, dated_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مجاني بتواريخ — اختبار", "price": 0, "startsAt": _today, "endsAt": _next})
-check("D-ADS dated free ad created", s in (200, 201) and dated_ad.get("status") == "pending", dated_ad)
+s, dated_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع بتواريخ — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-DADS2", "paymentMethod": "wallet", "startsAt": _today, "endsAt": _next})
+check("D-ADS dated paid ad created", s in (200, 201) and dated_ad.get("status") == "pending", dated_ad)
 s, b = call("POST", f"/ads/{dated_ad['id']}/review", admin, {"status": "approved"})
-check("D-ADS dated free ad approved", s in (200, 201) and b.get("status") == "approved", b)
+check("D-ADS dated paid ad approved", s in (200, 201) and b.get("status") == "approved", b)
 s, active = call("GET", "/ads/active")
-check("D-ADS approved dated free ad served (date-window safe)", s == 200 and any(a["id"] == dated_ad["id"] for a in active), f"active={len(active)}")
+check("D-ADS approved dated paid ad served (date-window safe)", s == 200 and any(a["id"] == dated_ad["id"] for a in active), f"active={len(active)}")
 
 # D8d — booking duration + field day/night price
 s, dav = call("GET", f"/resources/{doc_res['id']}/availability?date={DOC_DATE}")
@@ -971,6 +1065,14 @@ s, rp = call("POST", f"/admin/users/{mail_uid}/reset-password", admin)
 check("D8b owner resets a customer's password, temp returned once", s in (200, 201) and (rp.get("tempPassword") or "").startswith("Diarb-Temp-"), rp)
 s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": rp["tempPassword"]})
 check("D8b temp password logs the user in", s in (200, 201) and b.get("token") and b.get("mustChangePassword") is True, f"got {s}")
+# D8b (R35 D-68): the owner's reset set mustChangePassword on the mail user,
+# so the pre-reset mail_token is now refused by the guard. Change to a fresh
+# password and re-login so later mail_token service calls work.
+s, _d8b_chg = call("POST", "/auth/change-password", b.get("token"), {"currentPassword": rp["tempPassword"], "newPassword": "secret456"})
+check("D8b temp password changed after reset", s in (200, 201), _d8b_chg)
+s, _d8b_login = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret456"})
+check("D8b re-login after password change", s in (200, 201) and _d8b_login.get("token"), _d8b_login)
+mail_token = _d8b_login.get("token")
 expect403("D8b customer cannot reset another user's password", "POST", f"/admin/users/{mail_uid}/reset-password", customer)
 
 # D8c — cash in both directions
@@ -1062,10 +1164,11 @@ s, b = call("PATCH", "/couriers/me/availability", courier, {"availability": "ava
 check("D-AVAIL courier toggles back available", s == 200 and b.get("availability") == "available", b.get("availability"))
 
 # ===== FIX BATCH ROUND 2 — 2026-11-28 (R2 labels, R3 booked display, R4 price control, R7 employee open, R11 hard deletes) =====
-# R2 — free ads are NOT sponsored; paid ads are
+# R2 — R35 F-Ads (D-05): NO free ads exist any more — the D-ADS ad
+# (free_id) is now a PAID ad, served sponsored=true like every paid ad.
 s, active = call("GET", "/ads/active")
 free_row = next((a for a in active if a["id"] == free_id), None)
-check("R2 approved FREE ad served with sponsored=false", s == 200 and free_row is not None and free_row.get("isFree") is True and free_row.get("sponsored") is False, free_row)
+check("R2 approved PAID ad served with sponsored=true (D-05: no free ads)", s == 200 and free_row is not None and free_row.get("sponsored") is True and not free_row.get("isFree"), free_row)
 paid_row = next((a for a in active if a["id"] == ad2["id"]), None)
 check("R2 approved PAID ad served with sponsored=true", s == 200 and paid_row is not None and paid_row.get("sponsored") is True and not paid_row.get("isFree"), paid_row)
 
@@ -1082,11 +1185,36 @@ s, b = call("PATCH", f"/resources/{field_res['id']}", admin, {"nightPricePerUnit
 check("R4 night price restored to 200", s == 200 and float(b.get("nightPricePerUnit")) == 200, b.get("nightPricePerUnit"))
 expect403("R4 plain customer cannot edit resource prices", "PATCH", f"/resources/{field_res['id']}", mail_token, {"nightPricePerUnit": 999})
 
-# R7 — an employee on duty opens ANY order / booking read-only (ops center)
+# R7 — R35 (item 3, D-62): the blanket employee bypass is GONE. An
+# employee opens an order/booking ONLY when his effective permissions
+# include the relevant view perm AND his scopeVendorId matches the
+# row's vendor (or he is the platform owner). The unscoped ops-center
+# employee below gets 403 on both rows; scoped to the restaurant he
+# reads its order but still not the field booking (another vendor).
 s, b = call("GET", f"/orders/{o6['id']}", elog2["token"])
-check("R7 employee opens another user's order", s == 200 and b.get("id") == o6["id"], f"got {s}")
+check("R35 R7 unscoped employee cannot open another vendor's order", s == 403, f"got {s}")
 s, b = call("GET", f"/bookings/{day_bk['id']}", elog2["token"])
-check("R7 employee opens another user's booking", s == 200 and b.get("id") == day_bk["id"], f"got {s}")
+check("R35 R7 unscoped employee cannot open another vendor's booking", s == 403, f"got {s}")
+s, _r7_emps = call("GET", "/admin/employees", admin)
+_r7_emp = next((e for e in (_r7_emps or []) if e.get("id") == emp2_id), None)
+_r7_uid = _r7_emp.get("userId") if _r7_emp else None
+check("R7 scoped setup: employee user id resolves", _r7_uid is not None, _r7_emp)
+_r7_role_name = f"R7 scope tester {int(time.time())}"
+s, _r7_role = call("POST", "/admin/roles", admin, {"name": _r7_role_name, "permissions": ["orders.view", "bookings.view"]})
+check("R7 scoped setup: role with orders/bookings view created", s in (200, 201) and _r7_role.get("id"), _r7_role)
+_r7_role_id = _r7_role.get("id") if s in (200, 201) else None
+if _r7_uid and _r7_role_id:
+    s, _r7_asg = call("POST", f"/admin/users/{_r7_uid}/assign-role", admin, {"customRoleId": _r7_role_id, "scopeVendorId": rest["id"]})
+    check("R7 scoped setup: employee scoped to the restaurant", s in (200, 201) and _r7_asg.get("scopeVendorId") == rest["id"], _r7_asg)
+    s, _r7_elog = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": "empnew123"})
+    check("R7 scoped employee re-logs in", s in (200, 201) and _r7_elog.get("token"), _r7_elog)
+    _r7_tok = _r7_elog.get("token")
+    s, b = call("GET", f"/orders/{o6['id']}", _r7_tok)
+    check("R7 scoped employee opens the in-scope order", s == 200 and b.get("id") == o6["id"], f"got {s}")
+    s, b = call("GET", f"/bookings/{day_bk['id']}", _r7_tok)
+    check("R7 scoped employee still cannot open the out-of-scope field booking", s == 403, f"got {s}")
+    s, _r7_rev = call("POST", f"/admin/users/{_r7_uid}/assign-role", admin, {"customRoleId": None})
+    check("R7 cleanup: scoped role revoked", s in (200, 201) and _r7_rev.get("customRoleId") is None, _r7_rev)
 expect403("R7 plain customer cannot open another user's order", "GET", f"/orders/{o6['id']}", mail_token)
 
 # R11 — owner hard-deletes a vendor (cascades to its order + product)
@@ -1155,7 +1283,8 @@ check("R18 commission payment recorded", s in (200, 201), b)
 s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
 mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
 check("R18 lifetime commission total == 100", mine and abs(mine[0]["totalCommissionLifetime"] - 100) < 0.01, mine[0] if mine else subs)
-check("R18 totals row is consistent", s == 200 and subs["totals"]["count"] == len(subs["subscribers"]) and subs["totals"]["totalPaidLifetime"] >= amt, subs.get("totals"))
+_r18_owners = len({x.get("ownerId") for x in (subs.get("subscribers") or []) if x.get("ownerId")})
+check("R18 totals row is consistent (B-D10: count = DISTINCT owners; activityCount = vendor rows)", s == 200 and subs["totals"]["count"] == _r18_owners and subs["totals"]["ownerCount"] == _r18_owners and subs["totals"]["activityCount"] == len(subs["subscribers"]) and subs["totals"]["totalPaidLifetime"] >= amt, subs.get("totals"))
 today = _cairo_today().isoformat()
 s, subs = call("GET", f"/subscriptions/admin/subscribers?from={today}&to={today}", admin)
 check("R18 date-range totals include today's payment", s == 200 and subs["totals"]["totalPaidInRange"] >= amt, subs.get("totals"))
@@ -1164,7 +1293,7 @@ check("R18 search with no match returns empty", s == 200 and subs["totals"]["cou
 expect403("R18 plain customer cannot list subscribers", "GET", "/subscriptions/admin/subscribers", mail_token)
 
 # R11 — owner hard-deletes an ad
-s, dad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان حذف — اختبار", "price": 0})
+s, dad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان حذف — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R11", "paymentMethod": "cash"})
 check("R11 scratch ad created", s in (200, 201) and dad.get("id"), dad)
 expect403("R11 customer cannot delete an ad", "DELETE", f"/ads/{dad['id']}", mail_token)
 s, b = call("DELETE", f"/ads/{dad['id']}", admin)
@@ -1207,7 +1336,7 @@ if mine:
     check("F2 lifetime paid/commission from the ledger", abs(m["totalPaidLifetime"] - 500) < 0.01 and abs(m["totalCommissionLifetime"] - 100) < 0.01, (m["totalPaidLifetime"], m["totalCommissionLifetime"]))
     check("F2 payments list carries this month's payment", any(float(p["amount"]) == 500 for p in m["payments"]), m["payments"])
 # one amount, four views: vendor object, subscription, owner directory, subscribers
-s, vj2 = call("GET", f"/vendors/{sv_id}")
+s, vj2 = call("GET", f"/vendors/{sv_id}", admin)  # R35: subscriptionAmount is owner/admin/live-customer only
 s, vs2 = call("GET", f"/subscriptions/vendor/{sv_id}", admin)
 s, det = call("GET", f"/admin/users/{admin_id}/details", admin)
 det_sub = next((v["subscription"] for v in det.get("vendors", []) if v["id"] == sv_id), None) if s == 200 else None
@@ -1218,7 +1347,7 @@ check("F2 terms change to 600", s in (200, 201) and terms2.get("subscription", {
 s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
 mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
 check("F2 after terms change: amount 600, startsAt unchanged", s == 200 and mine and float(mine[0]["amount"]) == 600 and mine[0]["startsAt"] == today, mine[0] if mine else subs)
-s, vj2 = call("GET", f"/vendors/{sv_id}")
+s, vj2 = call("GET", f"/vendors/{sv_id}", admin)  # R35: subscriptionAmount is owner/admin/live-customer only
 check("F2 vendor object agrees after terms change (600)", s == 200 and float(vj2.get("subscriptionAmount")) == 600, vj2.get("subscriptionAmount"))
 s, terms3 = call("PATCH", f"/vendors/{sv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
 check("F2 terms restored to 500", s in (200, 201), terms3)
@@ -1250,7 +1379,14 @@ check("F3 impersonated bell carries no action metadata", s == 200 and not any((n
 check("F3 owner bell DOES carry action metadata", len(admin_notes) > 0 and any((n.get("data") or {}).get("actionKind") for n in admin_notes), f"admin notes={len(admin_notes)}")
 s, cust_notes = call("GET", "/notifications", customer)
 own_approval = [n for n in cust_notes if (n.get("data") or {}).get("vendorId") == jv_id]
-check("F3 vendor's own approval notification has no approve/reject actions", s == 200 and own_approval and not any((n.get("data") or {}).get("actionKind") for n in own_approval), own_approval[:1])
+# F3 (R35 item-29): the old "no actionKind at all" proxy predates the
+# actionKind taxonomy. Review/view kinds (order_review, booking_review,
+# receipt_review, delivery_review, viewing_review) are deep-links to the
+# vendor's own item, not decisions — the vendor gets them. What the vendor
+# must NEVER get on his own items are the OWNER-only approval kinds.
+APPROVAL_KINDS = {"vendor_approval", "courier_approval", "ad_review", "refund_review", "ticket_review"}
+check("F3 vendor's own approval notification has no approve/reject actions", s == 200 and own_approval and not any((n.get("data") or {}).get("actionKind") in APPROVAL_KINDS for n in own_approval), own_approval[:1])
+check("F3 (R35 item-29) vendor's own order notification carries the view-only order_review deep-link", s == 200 and any((n.get("data") or {}).get("actionKind") == "order_review" for n in own_approval), own_approval[:1])
 
 # F6 — owner hard-deletes: order, booking, user
 s, jvp_now = call("GET", f"/products/{jvp['id']}")
@@ -1283,9 +1419,9 @@ s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DAT
 check("F6 deleted booking frees its slot", s == 200 and "16:00" not in (fav.get("bookedStartTimes") or []), fav.get("bookedStartTimes"))
 # user delete: fresh account, then owner deletes it; owner account itself is protected
 DEL_MAIL = f"deluser{int(time.time())}@example.com"
-s, dreg = call("POST", "/auth/register-email", body={"fullName": "مستخدم حذف", "email": DEL_MAIL, "password": "secret123"})
-check("F6 delete-test user registered", s in (200, 201) and dreg.get("code"), dreg)
-s, dver = call("POST", "/auth/verify-email", body={"email": DEL_MAIL, "code": dreg["code"]})
+s, dreg = call("POST", "/auth/register-email", body={"fullName": "مستخدم حذف اختبار عام", "email": DEL_MAIL, "password": "secret123"})
+check("F6 delete-test user registered", s in (200, 201) and dreg.get("sent") is True, dreg)
+s, dver = call("POST", "/auth/verify-email", body={"email": DEL_MAIL, "code": get_code(DEL_MAIL)})
 check("F6 delete-test user verified", s in (200, 201) and dver.get("token"), dver)
 del_uid = dver["id"]
 expect403("F6 customer cannot delete a user", "DELETE", f"/admin/users/{del_uid}", mail_token)
@@ -1297,8 +1433,8 @@ s, b = call("DELETE", f"/admin/users/{admin_id}", admin)
 check("F6 owner account itself cannot be deleted (403)", s == 403, f"got {s}: {str(b)[:120]}")
 # user delete cascades to a business he owns
 DEL_MAIL2 = f"delbiz{int(time.time())}@example.com"
-s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نشاط حذف", "email": DEL_MAIL2, "password": "secret123"})
-s, dver2 = call("POST", "/auth/verify-email", body={"email": DEL_MAIL2, "code": dreg2["code"]})
+s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نشاط حذف عام", "email": DEL_MAIL2, "password": "secret123"})
+s, dver2 = call("POST", "/auth/verify-email", body={"email": DEL_MAIL2, "code": get_code(DEL_MAIL2)})
 biz_token = dver2["token"]
 biz_uid = dver2["id"]
 s, dbv = call("POST", "/vendors", biz_token, {"nameAr": "نشاط حذف مع صاحبه — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
@@ -1371,10 +1507,14 @@ check("F17 ordering-test courier cleaned up", s == 200 and b.get("deleted") is T
 # ================= FIX ROUND 4 (G1/G7/G2/G10/F17) =================
 import subprocess
 def psql(q):
+    # R35: the database is NOT always "diarbnegm" — probe harnesses run the
+    # backend against a per-worker DB. The helper must talk to the SAME
+    # database the API uses, or bulk SQL lands in an empty DB
+    # ("relation orders does not exist", run 5). DB_NAME is the merge /
+    # round harness variable; E2E_DB is the per-worker override.
+    db = os.environ.get("DB_NAME") or os.environ.get("E2E_DB", "diarbnegm")
     env = {"PGPASSWORD": "diarbnegm_dev", "PATH": "/usr/bin:/bin:/usr/local/bin"}
-    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", "diarbnegm",
-                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],
-                       capture_output=True, text=True, env=env)
+    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", db,                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],                       capture_output=True, text=True, env=env)
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
     return r.stdout.strip()
 
@@ -1429,15 +1569,27 @@ def w2_call_long(method, path, token=None, body=None, timeout=60):
         except Exception:
             return e.code, {}
 
+# R35 (D-69): the server now requires a four-part full name on
+# register/register-email. Test names below are short by design, so
+# the helpers pad them to four parts ("عام") — the original words stay
+# a prefix, so every substring check still passes. Defined here, before
+# its first use (w2_mk_email_user below; _mk_email_user further down) —
+# it MUST stay above both (a def placed after the first call crashes).
+def _pad_name(n):
+    parts = n.split()
+    while len(parts) < 4:
+        parts.append("عام")
+    return " ".join(parts)
+
 def w2_mk_email_user(prefix, full_name):
     """Register + verify an email user; returns (token, user_id). Same
-    flow as the F6 block (register-email returns the dev verification
-    code in the body)."""
+    flow as the F6 block (R35: code comes from GET /auth/_test/last-code)."""
+    full_name = _pad_name(full_name)
     email = f"{prefix}{int(time.time())}@example.com"
     s, reg = call("POST", "/auth/register-email",
                   body={"fullName": full_name, "email": email, "password": "secret123"})
-    assert s in (200, 201) and reg.get("code"), f"w2 register {email} -> {s} {reg}"
-    s, ver = call("POST", "/auth/verify-email", body={"email": email, "code": reg["code"]})
+    assert s in (200, 201) and reg.get("sent") is True, f"w2 register {email} -> {s} {reg}"
+    s, ver = call("POST", "/auth/verify-email", body={"email": email, "code": get_code(email)})
     assert s in (200, 201) and ver.get("token"), f"w2 verify {email} -> {s} {ver}"
     return ver["token"], ver["id"], email
 
@@ -1453,6 +1605,12 @@ def w2_mk_vendor(token, name):
     s, ap = call("POST", f"/vendors/{v['id']}/approve", admin,
                  {"amountMonthly": 500, "commissionPercent": 10})
     assert s in (200, 201), f"w2 vendor approve -> {s} {ap}"
+    # R35 (D-48) — a vendor with no explicitly registered payment
+    # details offers NO direct method, so the order below would 400.
+    # Register the owner's Vodafone wallet first (as the owner).
+    s, pd = call("PATCH", f"/vendors/{v['id']}/payment-details", token,
+                 {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"w2 vendor payment-details -> {s} {pd}"
     s, p = call("POST", f"/vendors/{v['id']}/products", token,
                 {"nameAr": "منتج اختبار W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
     assert s in (200, 201) and p.get("id"), f"w2 product create -> {s} {p}"
@@ -1520,7 +1678,7 @@ _w2_thread.join(timeout=130)
 check("W2 second delete while one is in flight gets 409 DELETE_IN_PROGRESS with the in-flight name",
       s == 409 and _w2_second.get("code") == "DELETE_IN_PROGRESS"
       and _w2_second.get("inFlightUserId") == _w2_heavy_uid
-      and _w2_second.get("inFlightName") == "تاجر ثقيل W2",
+      and _w2_second.get("inFlightName") == _pad_name("تاجر ثقيل W2"),
       f"elapsed={_w2_second_elapsed:.2f}s {str(_w2_second)[:220]}")
 check("W2 concurrent attempt is refused fast (registry check, not a second cascade)",
       _w2_second_elapsed < 1, f"elapsed={_w2_second_elapsed:.2f}s")
@@ -1667,7 +1825,7 @@ check("G1 dues alert: totalOwed covers the fixtures (>=4200) and is not 'all set
 check("G1 dues totalOwed == subscribers totals.totalOwed (one function)",
       s == 200 and abs(float(_dues.get("totalOwed", 0)) - float((_subs2.get("totals") or {}).get("totalOwed", -1))) < 0.01,
       (_dues.get("totalOwed"), (_subs2.get("totals") or {}).get("totalOwed")))
-s, _vj_a = call("GET", f"/vendors/{_g4_vid_a}")
+s, _vj_a = call("GET", f"/vendors/{_g4_vid_a}", admin)  # R35: subscriptionAmount is owner/admin/live-customer only
 check("G1 vendor object agrees (600, standing owed, startsAt 3mo ago)",
       s == 200 and float(_vj_a.get("subscriptionAmount")) == 600 and _vj_a.get("subscriptionStanding") == "owed"
       and _vj_a.get("subscriptionStartsAt") == _G4_M3.isoformat(), _vj_a)
@@ -1684,9 +1842,9 @@ expect403("G1 plain customer cannot list join-requests", "GET", "/join-requests"
 
 # --- G7: courier join request reaches the owner, approval, task accept ---
 _G7_MAIL = f"g7courier{int(time.time())}@example.com"
-s, _greg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار G7", "email": _G7_MAIL, "password": "secret123"})
-check("G7 courier user registered", s in (200, 201) and _greg.get("code"), _greg)
-s, _gver = call("POST", "/auth/verify-email", body={"email": _G7_MAIL, "code": _greg["code"]})
+s, _greg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام G7", "email": _G7_MAIL, "password": "secret123"})
+check("G7 courier user registered", s in (200, 201) and _greg.get("sent") is True, _greg)
+s, _gver = call("POST", "/auth/verify-email", body={"email": _G7_MAIL, "code": get_code(_G7_MAIL)})
 _g7_token = _gver.get("token")
 s, _jr = call("POST", "/couriers/join-request", _g7_token, {"detail": "معايا موتوسيكل — G7", "gpsAcknowledged": True})
 check("G7 join-request creates a pending courier (minimal payload, note kept)",
@@ -1722,8 +1880,8 @@ for _st in ("picked_up", "on_way", "delivered"):
 check("G7 courier delivers the task", s == 200 and _b.get("status") == "delivered", _b)
 # Rejected couriers can register again; a pending duplicate still 400s.
 _G7B_MAIL = f"g7courierb{int(time.time())}@example.com"
-s, _greg2 = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار G7ب", "email": _G7B_MAIL, "password": "secret123"})
-s, _gver2 = call("POST", "/auth/verify-email", body={"email": _G7B_MAIL, "code": _greg2["code"]})
+s, _greg2 = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام G7ب", "email": _G7B_MAIL, "password": "secret123"})
+s, _gver2 = call("POST", "/auth/verify-email", body={"email": _G7B_MAIL, "code": get_code(_G7B_MAIL)})
 _g7b_token = _gver2.get("token")
 s, _rj = call("POST", "/couriers/register", _g7b_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
 check("G7 second courier registers", s in (200, 201) and _rj.get("status") == "pending_approval", _rj)
@@ -1786,24 +1944,24 @@ check("G2 deleted employee record is gone", s == 404, _b)
 # --- G10: ads revenue sums real PAID amounts ---
 s, _rep0 = call("GET", "/ads/report", admin)
 _r0, _rp0 = float((_rep0 or {}).get("revenueAds", 0)), float((_rep0 or {}).get("revenuePaidTotal", 0))
-s, _ad1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 مدفوع", "price": 150, "paidAmount": 150})
+s, _ad1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 مدفوع", "price": 150, "paidAmount": 150, "receiptNumber": "RC-G10-1", "paymentMethod": "cash"})
 check("G10 paid ad created (150)", s in (200, 201) and _ad1.get("id"), _ad1)
 s, _b = call("POST", f"/ads/{_ad1['id']}/review", admin, {"status": "approved"})
 check("G10 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
 s, _rep1 = call("GET", "/ads/report", admin)
 check("G10 revenueAds counts the approved paid campaign (+150)",
       s == 200 and abs(float(_rep1.get("revenueAds", 0)) - _r0 - 150) < 0.01, (_rep1.get("revenueAds"), _r0))
+# R35 F-Ads (D-05): price-0 / paid-mismatch ads are rejected at creation now
 s, _ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 سعر صفر", "price": 0, "paidAmount": 200})
-s, _b = call("POST", f"/ads/{_ad2['id']}/review", admin, {"status": "approved"})
-s, _rep2 = call("GET", "/ads/report", admin)
-check("G10 revenueAds uses paidAmount, not price (+200 on a price-0 ad)",
-      s == 200 and abs(float(_rep2.get("revenueAds", 0)) - _r0 - 350) < 0.01, (_rep2.get("revenueAds"), _r0))
-s, _ad3 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 قيد المراجعة", "price": 300, "paidAmount": 300})
+check("G10 price-0 ad rejected (D-05: price must be the package price)", s == 400, _ad2)
+s, _ad2b = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 بلا إيصال", "price": 150, "paidAmount": 150})
+check("G10 paid ad without receipt rejected (D-05)", s == 400, _ad2b)
+s, _ad3 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 قيد المراجعة", "price": 500, "paidAmount": 500, "receiptNumber": "RC-G10-3", "paymentMethod": "bank"})
 s, _rep3 = call("GET", "/ads/report", admin)
 check("G10 pending paid ad adds to revenuePaidTotal but NOT to revenueAds",
       s == 200 and abs(float(_rep3.get("revenuePaidTotal", 0)) - _rp0 - 650) < 0.01
-      and abs(float(_rep3.get("revenueAds", 0)) - _r0 - 350) < 0.01, (_rep3.get("revenueAds"), _rep3.get("revenuePaidTotal")))
-for _ad in (_ad1, _ad2, _ad3):
+      and abs(float(_rep3.get("revenueAds", 0)) - _r0 - 150) < 0.01, (_rep3.get("revenueAds"), _rep3.get("revenuePaidTotal")))
+for _ad in (_ad1, _ad3):
     s, _b = call("DELETE", f"/ads/{_ad['id']}", admin)
 check("G10 test ads cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
@@ -1829,11 +1987,13 @@ for _vid in (_g4_vid_a, _g4_vid_b, _g4_vid_c, _g4_vid_d, _g4_vid_e):
 check("G1 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # ================= FIX ROUND 5 (H6/H1/H9/H7 + G7/F17 re-verify) =================
+# (R35 D-69 _pad_name lives above w2_mk_email_user — see the note there.)
 def _mk_email_user(prefix, full_name):
+    full_name = _pad_name(full_name)
     em = f"{prefix}{int(time.time())}{random.randint(100, 999)}@example.com"
     s, reg = call("POST", "/auth/register-email", body={"fullName": full_name, "email": em, "password": "secret123"})
-    assert s in (200, 201) and reg.get("code"), f"register {em} -> {s} {reg}"
-    s, ver = call("POST", "/auth/verify-email", body={"email": em, "code": reg["code"]})
+    assert s in (200, 201) and reg.get("sent") is True, f"register {em} -> {s} {reg}"
+    s, ver = call("POST", "/auth/verify-email", body={"email": em, "code": get_code(em)})
     assert s in (200, 201) and ver.get("token"), f"verify {em} -> {s} {ver}"
     tok = ver["token"]
     s, me = call("GET", "/auth/me", tok)
@@ -1864,7 +2024,7 @@ check("H6 requester promoted to vendor; /auth/me carries vendorId",
 s, _gv = call("GET", f"/vendors/{_h6_vid}", _h6_tok)
 check("H6 vendor read: ownerId + ownerName + active true",
       s == 200 and _gv.get("ownerId") == _h6_uid and _gv.get("ownerName") == "صاحب نشاط اختبار H6" and _gv.get("active") is True, _gv)
-s, _ad6 = call("POST", "/ads", _h6_tok, {"vendorId": _h6_vid, "package": "monthly", "titleAr": "إعلان اختبار H6 مدفوع", "price": 500, "paidAmount": 500})
+s, _ad6 = call("POST", "/ads", _h6_tok, {"vendorId": _h6_vid, "package": "monthly", "titleAr": "إعلان اختبار H6 مدفوع", "price": 500, "paidAmount": 500, "receiptNumber": "RC-H6", "paymentMethod": "cash"})
 check("H6 approved vendor creates a paid ad with his pre-promotion token (paidAmount 500)",
       s in (200, 201) and _ad6.get("status") == "pending" and float(_ad6.get("paidAmount") or 0) == 500, _ad6)
 s, _off = call("PATCH", f"/vendors/{_h6_vid}/active", admin, {"active": False})
@@ -1951,13 +2111,17 @@ s, _b = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف
 check("H9 second assign of the same user is 409 with a clear message",
       s == 409 and "already" in str(_b.get("message", "")).lower(), _b)
 _h9_phone = "0107777" + str(random.randint(1000, 9999))
-s, _h9preg = call("POST", "/auth/register", body={"fullName": "موظف اختبار H9ب", "phone": _h9_phone, "password": "secret123"})
+s, _h9preg = call("POST", "/auth/register", body={"fullName": "موظف اختبار عام H9ب", "phone": _h9_phone, "password": "secret123"})
 check("H9 phone-path user registered", s in (200, 201), _h9preg)
+# R35 (S11-D-01): phone register returns an activation code and NO token
+# — verify the code before the first login.
+s, _h9pver = call("POST", "/auth/verify-phone", body={"phone": _h9_phone, "code": _h9preg.get("code")})
+check("H9 phone-path activation code verifies and returns a token", s in (200, 201) and _h9pver.get("token"), _h9pver)
 s, _h9plog = call("POST", "/auth/login", body={"phone": _h9_phone, "password": "secret123"})
 _h9p_tok = _h9plog.get("token")
 s, _h9pme = call("GET", "/auth/me", _h9p_tok)
 _h9p_uid = _h9pme.get("id")
-s, _h9e2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9ب", "phone": _h9_phone, "jobTitle": "كاشير"})
+s, _h9e2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار عام H9ب", "phone": _h9_phone, "jobTitle": "كاشير"})
 check("H9 assign EXISTING user as employee by phone -> links his account, no new user, no temp password",
       s in (200, 201) and (_h9e2.get("employee") or {}).get("userId") == _h9p_uid and _h9e2.get("tempPassword") is None and _h9e2.get("existingUser") is True, _h9e2)
 
@@ -1980,8 +2144,8 @@ check("H7 doctor booking: 60-min slot, endTime = start + 60m (R10 D-DOC-1)",
 
 # --- G7/F17 re-verify: courier join-request path + fresh-location ordering ---
 _h5c_mail = f"h5courier{int(time.time())}{random.randint(100, 999)}@example.com"
-s, _h5creg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار H5", "email": _h5c_mail, "password": "secret123"})
-s, _h5cver = call("POST", "/auth/verify-email", body={"email": _h5c_mail, "code": _h5creg["code"]})
+s, _h5creg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام H5", "email": _h5c_mail, "password": "secret123"})
+s, _h5cver = call("POST", "/auth/verify-email", body={"email": _h5c_mail, "code": get_code(_h5c_mail)})
 _h5c_tok = _h5cver["token"]
 s, _h5jr = call("POST", "/couriers/join-request", _h5c_tok, {"detail": "معايا موتوسيكل — H5", "gpsAcknowledged": True})
 check("G7/F17 join-request creates a pending courier",
@@ -2042,7 +2206,7 @@ _r6_vid2 = _r6v2["id"]
 
 # --- I1(b/c): vendor delete cascades subscriptions AND ledger payments; orphan heal removes leftovers ---
 s, _subs_before = call("GET", "/subscriptions/admin/subscribers", admin)
-_cnt_before = (_subs_before.get("totals") or {}).get("count")
+_cnt_before = (_subs_before.get("totals") or {}).get("activityCount")  # R36 B-D10: activity rows, not distinct owners
 s, _r6row = call("GET", f"/subscriptions/vendor/{_r6_vid}", admin)
 _r6_sid = _r6row.get("id")
 s, _mcp = call("POST", f"/subscriptions/{_r6_sid}/mark-cash-paid", admin)
@@ -2055,8 +2219,8 @@ check("I1(b) no ledger payment rows survive the vendor delete",
       psql(f"SELECT COUNT(*) FROM subscription_payments WHERE \"vendorId\"='{_r6_vid}'").strip() == "0")
 s, _subs_after = call("GET", "/subscriptions/admin/subscribers", admin)
 check("I1(b) subscribers count drops by exactly 1 after the vendor delete",
-      s == 200 and (_subs_after.get("totals") or {}).get("count") == _cnt_before - 1,
-      (_cnt_before, (_subs_after.get("totals") or {}).get("count")))
+      s == 200 and (_subs_after.get("totals") or {}).get("activityCount") == _cnt_before - 1,
+      (_cnt_before, (_subs_after.get("totals") or {}).get("activityCount")))
 # Orphan heal: plant orphan rows directly, then a subscribers read (lazy heal) must remove them.
 _ORPHAN_VID = "11111111-1111-1111-1111-111111111111"
 psql(f"INSERT INTO subscriptions (id, \"vendorId\", \"planId\", \"startsAt\", \"endsAt\", status) SELECT '00000000-0000-0000-0000-000000000001'::uuid, '{_ORPHAN_VID}', id, CURRENT_DATE, CURRENT_DATE + 30, 'active' FROM subscription_plans LIMIT 1;")
@@ -2158,7 +2322,7 @@ check("I4 non-UUID bookingId is a clear 400 (not a 500)", s == 400, _tk4)
 s, _tk5 = call("POST", "/tickets", _r6tk_tok, {"type": "other", "description": "بلا موضوع"})
 check("I4 ticket without subject/title is a clear 400",
       s == 400 and "subject" in str(_tk5.get("message", "")).lower(), _tk5)
-field_owner = login("01000000006", "vendor123")
+field_owner = login("01000000006", SEED_PW)
 s, _tk6 = call("POST", "/tickets", field_owner, {"type": "booking_issue", "subject": "حجز في ملعبي فيه مشكلة", "description": "تفاصيل", "bookingCode": _bk6.get("bookingNumber")})
 check("I4 field owner opens a ticket about a booking at HIS field by BK- code -> 201",
       s in (200, 201) and _tk6.get("bookingId") == _bk6_id, _tk6)
@@ -2197,14 +2361,17 @@ _sport_tier = next((p for p in _plans if (p.get("features") or {}).get("category
 check("N5 sports tier plan (600) exists to reproduce the frontend's planId",
       s == 200 and _sport_tier is not None, _sport_tier)
 s, _ap7 = call("POST", f"/vendors/{_r7_vid}/approve", admin,
-               {"ownerId": _r7_uid, "amountMonthly": 500, "commissionPercent": 10, "planId": (_sport_tier or {}).get("id")})
-check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier) + commission 10%",
+               {"ownerId": _r7_uid, "amountMonthly": 500, "commissionPercent": 0, "planId": (_sport_tier or {}).get("id")})
+# R35 (D-8) — commission on a booking-only (sports) vendor is gated to
+# 0%: it can never accrue there. N5's purpose is the amount winning
+# over the tier planId, so the commission asserted here is 0.
+check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier), commission 0% (D-8 gate)",
       s in (200, 201) and float((_ap7.get("vendor") or {}).get("subscriptionAmount") or 0) == 500
-      and float((_ap7.get("vendor") or {}).get("commissionPercent") or 0) == 10
+      and float((_ap7.get("vendor") or {}).get("commissionPercent") or 0) == 0
       and (_ap7.get("vendor") or {}).get("subscriptionStanding") == "owed", _ap7.get("vendor"))
 s, _r7gv = call("GET", f"/vendors/{_r7_vid}", admin)
-check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 10%",
-      s == 200 and float(_r7gv.get("subscriptionAmount") or 0) == 500 and float(_r7gv.get("commissionPercent") or 0) == 10, _r7gv)
+check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 0% (D-8 gate)",
+      s == 200 and float(_r7gv.get("subscriptionAmount") or 0) == 500 and float(_r7gv.get("commissionPercent") or 0) == 0, _r7gv)
 s, _r7vs = call("GET", f"/subscriptions/vendor/{_r7_vid}", admin)
 check("N5 single-vendor subscription view agrees: amountMonthly 500, standing owed",
       s == 200 and float(_r7vs.get("amountMonthly") or 0) == 500 and _r7vs.get("standing") == "owed", _r7vs)
@@ -2223,7 +2390,7 @@ check("N5 PATCH terms with amountMonthly=500 + planId=600 still applies 500",
 # re-check reversed it: ledger rows exist only while the campaign exists) ---
 s, _rep0 = call("GET", "/ads/report", admin)
 _r7_base = {k: float(_rep0.get(k) or 0) for k in ("revenuePaidTotal", "revenueAds", "approvedCampaignsRevenue", "paidCampaignsEver", "livePaidCampaigns", "paidCampaigns", "total")}
-s, _ad7 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار ر7", "price": 150, "paidAmount": 150})
+s, _ad7 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار ر7", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R7", "paymentMethod": "cash"})
 check("N7 paid ad created pending (150 EGP)", s in (200, 201) and float(_ad7.get("paidAmount") or 0) == 150, _ad7)
 _ad7_id = _ad7["id"]
 s, _b = call("POST", f"/ads/{_ad7_id}/review", admin, {"status": "approved"})
@@ -2262,17 +2429,17 @@ check("N8 a stranger (not the booking owner) cannot mark it paid", s == 403, _b)
 # R15 (R-30): mark-paid carries the receipt number and records it.
 _r7_rn = _r15_receipt()
 s, _mp = call("POST", f"/bookings/{_bk7_id}/mark-paid", _r7c_tok, {"receiptNumber": _r7_rn})
-check("N8 owner marks the transfer done -> paymentStatus paid, status still awaiting vendor confirmation",
-      s in (200, 201) and _mp.get("paymentStatus") == "paid"
-      and _mp.get("status") == "awaiting_payment_confirmation", _mp)
+check("R35 S9-D12 owner marks the transfer done -> paymentStatus receipt_submitted (NOT paid), status still awaiting vendor confirmation, no paidAt yet",
+      s in (200, 201) and _mp.get("paymentStatus") == "receipt_submitted"
+      and _mp.get("status") == "awaiting_payment_confirmation" and not _mp.get("paidAt"), _mp)
 s, _mp2 = call("POST", f"/bookings/{_bk7_id}/mark-paid", _r7c_tok, {"receiptNumber": _r7_rn})
-check("N8 mark-paid is idempotent (second call still 200 + paid)", s in (200, 201) and _mp2.get("paymentStatus") == "paid", _mp2)
+check("R35 S9-D12 mark-paid is idempotent (second call still 200 + receipt_submitted)", s in (200, 201) and _mp2.get("paymentStatus") == "receipt_submitted", _mp2)
 s, _bk7r = call("GET", f"/bookings/{_bk7_id}", _r7c_tok)
-check("N8 receipt read: paymentStatus reads paid after the payment step",
-      s == 200 and _bk7r.get("paymentStatus") == "paid", _bk7r)
+check("R35 S9-D12 receipt read: paymentStatus reads receipt_submitted after the declaration",
+      s == 200 and _bk7r.get("paymentStatus") == "receipt_submitted", _bk7r)
 check("R15 N8 mark-paid saved the receipt number as the pending receipt",
       s == 200 and _bk7r.get("receiptNumber") == _r7_rn and _bk7r.get("receiptStatus") == "pending", _bk7r)
-_field_owner = login("01000000006", "vendor123")
+_field_owner = login("01000000006", SEED_PW)
 s, _cf7 = call("POST", f"/bookings/{_bk7_id}/confirm-payment", _field_owner)
 check("N8 vendor confirms receipt -> booking confirmed, still paid",
       s in (200, 201) and _cf7.get("status") == "confirmed" and _cf7.get("paymentStatus") == "paid", _cf7)
@@ -2524,20 +2691,29 @@ check("R8c no trial wording in any vendor ownerName",
 # register-email pattern as the promotion probe), keeping this check
 # re-runnable against a dirty DB.
 R8_MAIL = f"r8book{int(time.time())}@example.com"
-s, _r8reg = call("POST", "/auth/register-email", body={"fullName": "عميل الجولة 8", "email": R8_MAIL, "password": "secret123"})
-assert s in (200, 201) and _r8reg.get("code"), f"R8 register -> {s} {_r8reg}"
-s, _r8ver = call("POST", "/auth/verify-email", body={"email": R8_MAIL, "code": _r8reg["code"]})
+s, _r8reg = call("POST", "/auth/register-email", body={"fullName": "عميل الجولة رقم 8", "email": R8_MAIL, "password": "secret123"})
+assert s in (200, 201) and _r8reg.get("sent") is True, f"R8 register -> {s} {_r8reg}"
+s, _r8ver = call("POST", "/auth/verify-email", body={"email": R8_MAIL, "code": get_code(R8_MAIL)})
 assert s in (200, 201) and _r8ver.get("token"), f"R8 verify -> {s} {_r8ver}"
 r8_token = _r8ver["token"]
 _field_prod = next((p for p in _prods(_fieldv) if p.get("nameAr") == "حجز ملعب خماسي — ساعة"), None)
+_field_prod_night = next((p for p in _prods(_fieldv) if p.get("nameAr") == "حجز ملعب خماسي — ساعة ليلية"), None)
+# R35 (D7): a productId must price the slot period it covers — a day
+# product cannot price night hours (old test expected 150x2=300 at
+# 20:00; that bypass is the defect). Night product at 20:00 2h = 400.
 s, _bk8 = call("POST", "/bookings", r8_token, {
     "resourceId": field_res["id"], "date": _R8D1, "startTime": "20:00",
-    "hoursCount": 2, "paymentMethod": "vodafone_cash", "productId": _field_prod["id"],
+    "hoursCount": 2, "paymentMethod": "vodafone_cash", "productId": _field_prod_night["id"],
 })
-check("R8 booking with productId: price comes from the product (150x2=300, not night 400)",
-      s in (200, 201) and float(_bk8.get("totalPrice")) == 300
-      and _bk8.get("productId") == _field_prod["id"]
-      and _bk8.get("productName") == "حجز ملعب خماسي — ساعة", _bk8)
+check("R35 D7 booking with night productId at night: 200x2=400",
+      s in (200, 201) and float(_bk8.get("totalPrice")) == 400
+      and _bk8.get("productId") == _field_prod_night["id"]
+      and _bk8.get("productName") == "حجز ملعب خماسي — ساعة ليلية", _bk8)
+s, _bk8d = call("POST", "/bookings", r8_token, {
+    "resourceId": field_res["id"], "date": _R8D1, "startTime": "20:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash", "productId": _field_prod["id"],
+})
+check("R35 D7 day product at a night hour -> 400 (period mismatch)", s == 400, _bk8d)
 s, _b = call("POST", "/bookings", customer, {
     "resourceId": field_res["id"], "date": _R8D1, "startTime": "21:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash", "productId": p1["id"],
@@ -2545,8 +2721,8 @@ s, _b = call("POST", "/bookings", customer, {
 check("R8 booking with another vendor's product -> 400", s == 400, _b)
 s, _bk8g = call("GET", f"/bookings/{_bk8['id']}", r8_token)
 check("R8 booking read carries productId + productName",
-      s == 200 and _bk8g.get("productId") == _field_prod["id"]
-      and _bk8g.get("productName") == "حجز ملعب خماسي — ساعة", _bk8g)
+      s == 200 and _bk8g.get("productId") == _field_prod_night["id"]
+      and _bk8g.get("productName") == "حجز ملعب خماسي — ساعة ليلية", _bk8g)
 
 # --- mark-paid + /payments/mine (D3/N8) ---
 s, _bk8p = call("POST", "/bookings", customer, {
@@ -2555,9 +2731,16 @@ s, _bk8p = call("POST", "/bookings", customer, {
 })
 assert s in (200, 201), f"R8 payment booking -> {s} {_bk8p}"
 s, _mp8 = call("POST", f"/bookings/{_bk8p['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
-check("R8 mark-paid stamps paidAt + method snapshot",
-      s in (200, 201) and _mp8.get("paymentStatus") == "paid" and _mp8.get("paidAt")
+check("R35 S9-D12 mark-paid records the pending receipt, paymentStatus receipt_submitted, NO paidAt yet",
+      s in (200, 201) and _mp8.get("paymentStatus") == "receipt_submitted" and not _mp8.get("paidAt")
+      and _mp8.get("receiptStatus") == "pending"
       and _mp8.get("paymentMethod") == "vodafone_cash", _mp8)
+s, _pay8pre = call("GET", "/payments/mine", customer)
+check("R35 S9-D12 /payments/mine does NOT show the merely-declared booking",
+      s == 200 and not any(p.get("kind") == "booking" and p.get("code") == _bk8p.get("bookingNumber") for p in _pay8pre), _pay8pre)
+s, _cf8 = call("POST", f"/bookings/{_bk8p['id']}/confirm-payment", _field_owner)
+check("R35 S9-D12 vendor confirms receipt -> confirmed + paid + paidAt stamped",
+      s in (200, 201) and _cf8.get("status") == "confirmed" and _cf8.get("paymentStatus") == "paid" and _cf8.get("paidAt"), _cf8)
 s, _pay8 = call("GET", "/payments/mine", customer)
 check("R8 /payments/mine shows the paid booking operation",
       s == 200 and any(p.get("kind") == "booking" and p.get("code") == _bk8p.get("bookingNumber")
@@ -2570,6 +2753,14 @@ check("R8 /payments/mine also shows the earlier paid order",
 s, _pay8v = call("GET", "/payments/mine", vendor)
 check("R8 /payments/mine is scoped to the caller (vendor has no paid rows here)",
       s == 200 and isinstance(_pay8v, list) and all(p.get("code") != _bk8p.get("bookingNumber") for p in _pay8v), _pay8v)
+
+# R36 (D-48): the seeded home-services vendor has no registered payment
+# details, so a vodafone_cash service booking 400s. Register an explicit
+# wallet first, as the vendor's real owner (01000000011) — same as the
+# jest spec's registerServiceVendorWallet.
+_r36_hsv_owner = login("01000000011", SEED_PW)
+s, _r36_pd = call("PATCH", f"/vendors/{_hsv1['id']}/payment-details", _r36_hsv_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+assert s == 200, f"R36 hsv wallet -> {s} {_r36_pd}"
 
 # --- R8 service bookings: POST /bookings/service (priced product, no resource) ---
 _R8D3 = (_cairo_today() + datetime.timedelta(days=_OFF + 12)).isoformat()
@@ -2613,8 +2804,9 @@ s, _svc2 = call("POST", "/bookings/service", r8_token, {
 check("R8 service booking with HH:MM timeSlot (16:30-17:30)",
       s in (200, 201) and _svc2.get("startTime") == "16:30" and _svc2.get("endTime") == "17:30", _svc2)
 s, _smp = call("POST", f"/bookings/{_svc1['id']}/mark-paid", r8_token, {"receiptNumber": _r15_receipt()})
-check("R8 service booking mark-paid -> paid + paidAt",
-      s in (200, 201) and _smp.get("paymentStatus") == "paid" and _smp.get("paidAt")
+check("R35 S9-D12 service booking mark-paid -> receipt_submitted + pending receipt (paid only after vendor confirm)",
+      s in (200, 201) and _smp.get("paymentStatus") == "receipt_submitted" and not _smp.get("paidAt")
+      and _smp.get("receiptStatus") == "pending"
       and _smp.get("productName") == "محمود السباك", _smp)
 s, _scf = call("POST", f"/bookings/{_svc1['id']}/confirm-payment", admin)
 check("R8 service booking vendor confirm (admin) -> confirmed + paid",
@@ -2622,7 +2814,7 @@ check("R8 service booking vendor confirm (admin) -> confirmed + paid",
 s, _sbk = call("GET", "/bookings", r8_token)
 check("R8 service booking visible in the customer's حجوزاتي (GET /bookings)",
       s == 200 and any(b.get("id") == _svc1["id"] for b in _sbk), len(_sbk) if s == 200 else _sbk)
-hsv_owner = login("01000000011", "vendor123")
+hsv_owner = login("01000000011", SEED_PW)
 s, _sbkv = call("GET", "/bookings", hsv_owner)
 check("R8 service booking visible in the vendor's bookings list (vendorId path)",
       s == 200 and any(b.get("id") == _svc1["id"] for b in _sbkv), len(_sbkv) if s == 200 else _sbkv)
@@ -2652,7 +2844,7 @@ check("D5 burst of 10 vendor-list reads all return 200 (pool does not stall)", _
 s, _r9rep0 = call("GET", "/ads/report", admin)
 _r9p0 = float((_r9rep0 or {}).get("revenuePaidTotal", 0))
 _r9c0 = int((_r9rep0 or {}).get("paidCampaignsEver", 0))
-s, _r9ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R9 مدفوع", "price": 150, "paidAmount": 150})
+s, _r9ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R9 مدفوع", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R9", "paymentMethod": "cash"})
 check("R9 N7 paid ad created (150)", s in (200, 201) and _r9ad.get("id"), _r9ad)
 s, _b = call("POST", f"/ads/{_r9ad['id']}/review", admin, {"status": "approved"})
 check("R9 N7 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
@@ -2701,14 +2893,14 @@ check("R9 scratch service booking created", s in (200, 201) and _r9bk.get("id"),
 s, _r9bkv = call("GET", "/bookings", hsv_owner)
 _r9bkrow = next((b for b in _r9bkv if b.get("id") == _r9bk["id"]), None) if s == 200 else None
 check("R9 vendor bookings list carries the customer name",
-      s == 200 and _r9bkrow and _r9bkrow.get("customerName") == "زبون اختبار R9", _r9bkrow)
+      s == 200 and _r9bkrow and _r9bkrow.get("customerName") == _pad_name("زبون اختبار R9"), _r9bkrow)
 s, _r9bkg = call("GET", f"/bookings/{_r9bk['id']}", admin)
 check("R9 single booking read carries the customer name",
-      s == 200 and _r9bkg.get("customerName") == "زبون اختبار R9", _r9bkg)
+      s == 200 and _r9bkg.get("customerName") == _pad_name("زبون اختبار R9"), _r9bkg)
 s, _r9mo = call("GET", "/my-orders", _r9_tok)
 _r9morow = next((b for b in _r9mo if b.get("id") == _r9bk["id"]), None) if s == 200 else None
 check("R9 /my-orders booking row carries the customer name",
-      s == 200 and _r9morow and _r9morow.get("customerName") == "زبون اختبار R9", _r9morow)
+      s == 200 and _r9morow and _r9morow.get("customerName") == _pad_name("زبون اختبار R9"), _r9morow)
 
 # Tickets confirmation — a customer's own tickets are returned by GET /tickets, so the frontend
 # can surface a studio-inspection request the moment it is created (it lands as a ticket).
@@ -2787,7 +2979,7 @@ if _r10sk_id:
 from concurrent.futures import ThreadPoolExecutor
 _r10race_mail = f"r10race{int(time.time())}@example.com"
 def _r10reg():
-    return call("POST", "/auth/register-email", body={"fullName": "سباق R10", "email": _r10race_mail, "password": "secret123"})
+    return call("POST", "/auth/register-email", body={"fullName": "سباق اختبار عام R10", "email": _r10race_mail, "password": "secret123"})
 with ThreadPoolExecutor(max_workers=2) as _ex:
     _r10r1, _r10r2 = list(_ex.map(lambda _: _r10reg(), range(2)))
 _r10codes = sorted([_r10r1[0], _r10r2[0]])
@@ -2895,13 +3087,15 @@ if s == 200 and isinstance(_allprods, list):
           len(_hsvprods) == 9 and len(_hsv2prods) == 12
           and all(p.get("kind") == "service" for p in _hsvprods + _hsv2prods),
           f"hsv1={len(_hsvprods)} hsv2={len(_hsv2prods)}")
-    check("R12 total service-kind products is 25 (21 home + 4 car maintenance)",
-          len(_svc_total) == 25, len(_svc_total))
+    check("R12 total service-kind products is 36 (21 home + 4 car maintenance + 3 transport R35 D-22 + 3 events photography + 5 mobile repair R35 D-27)",
+          len(_svc_total) == 36, len(_svc_total))  # R36 DECISION 4: seed baseline is 36 rows; the extra row is «صيانة موبايلات — فحص وإصلاح»
 else:
     check("R12 محمود السباك is kind='service'", False, f"status={s}")
 
 # addresses DELETE as owner (shops dead button)
-s, _r10addr = call("POST", "/addresses", customer, {"label": "بيت R10", "street": "شارع اختبار 1", "area": "وسط البلد", "city": "ديرب نجم"})
+# R35 (D-56/D9): addresses require a delivery phone now — the fixture
+# carries one (the check itself is the owner DELETE, unchanged).
+s, _r10addr = call("POST", "/addresses", customer, {"label": "بيت R10", "street": "شارع اختبار 1", "area": "وسط البلد", "city": "ديرب نجم", "phone": "01000000003"})
 _r10addr_id = _r10addr.get("id") if s in (200, 201) else None
 if _r10addr_id:
     s, _r10adeld = call("DELETE", f"/addresses/{_r10addr_id}", admin)
@@ -2924,9 +3118,13 @@ def _r14no():
 # The field vendor «ملعب النجوم الخماسي» is owned by 01000000006 (seed),
 # NOT by the restaurant owner 01000000001 — the booking-receipt confirm
 # below must use the field owner's token (a restaurant-owner token 403s).
-_r14_field_owner = login("01000000006", "vendor123")
+_r14_field_owner = login("01000000006", SEED_PW)
 
-s, _r14pm = call("GET", f"/vendors/{rest['id']}/payment-methods", customer)
+# R35 (item 1): full payment values go only to the vendor OWNER (the
+# `vendor` token below), an admin, or a customer with a live
+# order/booking with the vendor. A stranger gets names only (checked
+# right after the alias).
+s, _r14pm = call("GET", f"/vendors/{rest['id']}/payment-methods", vendor)
 _r14pd = _r14pm.get("paymentDetails", {}) if s == 200 else {}
 _r14det = {d.get("method"): d.get("value") for d in (_r14pm.get("details") or [])} if s == 200 else {}
 check("R14 payment-methods returns FULL details (all wallets + instapay + bank)",
@@ -2937,9 +3135,16 @@ check("R14 payment-methods returns FULL details (all wallets + instapay + bank)"
       and _r14det.get("vodafone_cash") == "01001234567"
       and _r14det.get("etisalat_cash") == "01111234567"
       and _r14det.get("instapay") == "chef@instapay", _r14pm)
-s, _r14pd2 = call("GET", f"/vendors/{rest['id']}/payment-details", customer)
+s, _r14pd2 = call("GET", f"/vendors/{rest['id']}/payment-details", vendor)
 check("R14 payment-details alias returns the same full details",
       s == 200 and _r14pd2.get("paymentDetails", {}).get("wallets", {}).get("vodafone") == "01001234567", _r14pd2)
+
+_r14_stranger_tok, _, _ = _mk_email_user("r14stranger", "عميل غريب R14")
+s, _r14pm_pub = call("GET", f"/vendors/{rest['id']}/payment-methods", _r14_stranger_tok)
+check("R35 payment-methods for a stranger: names only, no values",
+      s == 200 and "vodafone_cash" in (_r14pm_pub.get("paymentMethods") or [])
+      and (_r14pm_pub.get("paymentDetails") or {}) == {} and (_r14pm_pub.get("details") or []) == []
+      and "01001234567" not in str(_r14pm_pub), _r14pm_pub)
 
 s, _r14o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم", "useWalletCredit": False})  # R15 (R-06): seed customer still holds the 120 refund balance — opt out so the receipt flow below has an awaiting order to act on
 _r14oid = _r14o.get("id") if s in (200, 201) else None
@@ -3248,6 +3453,12 @@ _r14b_fbt = float(_r14b_fb.get("totalPrice") or 0)
 _r14b_fbid = _r14b_fb.get("id") if s in (200, 201) else None
 check("R14-B2 field booking created (>48h out)", s in (200, 201) and _r14b_fbt > 0, _r14b_fb)
 call("POST", f"/bookings/{_r14b_fbid}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+# R35 (S9-D12): mark-paid is only a declaration now — the vendor must
+# confirm the receipt before the booking counts as paid and a cancel
+# can price a refund.
+s, _r14b_fcf = call("POST", f"/bookings/{_r14b_fbid}/confirm-payment", _field_owner)
+check("R14-B2 field booking paid (vendor confirms receipt)",
+      s in (200, 201) and _r14b_fcf.get("paymentStatus") == "paid", _r14b_fcf)
 s, _r14b_fcx = call("POST", f"/bookings/{_r14b_fbid}/cancel", customer)
 _r14b_ff = _r14b_fcx.get("refund") or {}
 _r14b_freq = _r14b_ff.get("refundRequestId")
@@ -3271,6 +3482,10 @@ _r14b_fbt2 = float(_r14b_fb2.get("totalPrice") or 0)
 _r14b_fb2id = _r14b_fb2.get("id") if s in (200, 201) else None
 check("R14-B2 field booking created (24-48h band)", s in (200, 201) and _r14b_fbt2 > 0, _r14b_fb2)
 call("POST", f"/bookings/{_r14b_fb2id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+# R35 (S9-D12): vendor confirms the receipt before the cancel (see above).
+s, _r14b_fcf2 = call("POST", f"/bookings/{_r14b_fb2id}/confirm-payment", _field_owner)
+check("R14-B2 field booking (24-48h) paid (vendor confirms receipt)",
+      s in (200, 201) and _r14b_fcf2.get("paymentStatus") == "paid", _r14b_fcf2)
 s, _r14b_fcx2 = call("POST", f"/bookings/{_r14b_fb2id}/cancel", customer)
 _r14b_ff2 = _r14b_fcx2.get("refund") or {}
 _r14b_freq2 = _r14b_ff2.get("refundRequestId")
@@ -3300,6 +3515,11 @@ s, _r14b_sb = call("POST", "/bookings/service", customer, {"vendorId": _r14b_hsv
 _r14b_sbid = _r14b_sb.get("id") if s in (200, 201) else None
 check("R14-B2 service booking created (<24h out)", s in (200, 201) and _r14b_sbid is not None, _r14b_sb)
 call("POST", f"/bookings/{_r14b_sbid}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+# R35 (S9-D12): vendor confirms the receipt before the cancel (admin
+# confirms here, as in the R8 service-booking flow).
+s, _r14b_scf = call("POST", f"/bookings/{_r14b_sbid}/confirm-payment", admin)
+check("R14-B2 service booking paid (receipt confirmed)",
+      s in (200, 201) and _r14b_scf.get("paymentStatus") == "paid", _r14b_scf)
 s, _r14b_scx = call("POST", f"/bookings/{_r14b_sbid}/cancel", customer)
 _r14b_sf = _r14b_scx.get("refund") or {}
 check("R14-B2 general booking cancel <24h -> NO refund, rejected request recorded",
@@ -3342,6 +3562,13 @@ _hall = _hall_res[0] if s == 200 and _hall_res else None
 check("R14 hall resource exists (قاعة ليالينا للأفراح)", _hall is not None and _hall_vendor is not None, _hall)
 if _hall and _hall_vendor:
     _hid = _hall["id"]
+    # R35 (D-48) — the seeded hall vendor has NO registered payment
+    # details (the old phone-derived heal is gone), so a hall booking
+    # with vodafone_cash 400s. Register the owner's Vodafone wallet
+    # first, as the hall owner (hsv_owner owns the events businesses).
+    s, _hpd = call("PATCH", f"/vendors/{_hall_vendor['id']}/payment-details", hsv_owner,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"R14 hall vendor payment-details -> {s} {_hpd}"
     # --- hall pricing: readable before the owner sets a matrix ---
     # (State-independent: on a fresh DB the matrix is unset and the
     # quote falls back to the resource's own prices; on a re-run the
@@ -3460,7 +3687,8 @@ if _hall and _hall_vendor:
     check("R14 GET /ads/unified: one merged section (الإعلانات المبوبة)",
           s == 200 and _uni0.get("section") == "unified" and _uni0.get("sectionNameAr") == "الإعلانات المبوبة" and isinstance(_uni0.get("ads"), list), _uni0)
     s, _ad14 = call("POST", "/ads", vendor,
-                    {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R14 — بيع", "price": 500,
+                    {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R14 — بيع", "price": 150,
+                     "paidAmount": 150, "receiptNumber": "RC-R14", "paymentMethod": "cash",
                      "adType": "بيع", "area": "بهنيا"})
     check("R14 ad created with النوع=بيع + area=بهنيا",
           s in (200, 201) and _ad14.get("adType") == "بيع" and _ad14.get("area") == "بهنيا", _ad14)
@@ -3489,6 +3717,237 @@ if _hall and _hall_vendor:
         s, _old = call("GET", f"/ads/{ad_id}", admin)
         check("R14 pre-merge ad record still reachable (no data loss)",
               s == 200 and _old.get("id") == ad_id, _old)
+# ================= ROUND 35 — HALLS (R35-HALLS, fix worker F-Halls) =================
+# Staged hall deposit (D-02), hall period double-booking (D-03), hoursCount
+# forced to 1 (D-04), halls reports bucket (D-05), viewing overlap + grid
+# (D-06), viewing hours unset = no viewing (D-08), admin matrix override
+# removed (D-03), midnight-wrap (D-10), vendor-status gate (D-11), hall
+# deposit-band refunds (D-18), meeting appointments via viewing slots
+# (D-42), §13 service products (D-21). Dates are per-run (random offset)
+# so a re-run never collides with the prior run's bookings.
+_R35_OFF = random.randint(100, 150)
+_R35_BASE = _cairo_today() + datetime.timedelta(days=_R35_OFF)
+_R35_WED = _next_wd(_R35_BASE, 2)
+_R35_THU = _next_wd(_R35_BASE, 3)
+_R35_FRI = _next_wd(_R35_BASE, 4)
+_R35_WTHU = _next_wd(_dec1 + datetime.timedelta(days=14), 3)   # winter Thursday, ~2w after R14's
+_R35_WTHU2 = _next_wd(_dec1 + datetime.timedelta(days=21), 3)  # second winter Thursday
+_R35_WTHU3 = _next_wd(_dec1 + datetime.timedelta(days=28), 3)  # third winter Thursday (full-pay path)
+_R35_D5 = _cairo_today() + datetime.timedelta(days=5)
+_evt2_vendor = next((v for v in vendors if "استوديو" in v["nameAr"]), None)
+if _hall and _hall_vendor and _evt2_vendor:
+    _r35_hv = _hall_vendor["id"]
+    # Setup: owner re-asserts the R14 matrix + viewing hours (idempotent).
+    s, _r35_hp = call("PATCH", f"/resources/{_hid}/hall-pricing", hsv_owner,
+                      {"dayPrice": 8000, "nightPrice": 12000, "winterDayPrice": 7000, "winterNightPrice": 10000,
+                       "summerDayPrice": 9000, "summerNightPrice": 15000, "thursdayPremiumPercent": 25})
+    check("R35 owner re-sets hall matrix (same R14 values)",
+          s in (200, 201) and _r35_hp.get("customized") is True, _r35_hp)
+    s, _r35_vh = call("PATCH", f"/vendors/{_r35_hv}/viewing-hours", hsv_owner,
+                      {"fromTime": "10:00", "toTime": "18:00", "slotMinutes": 60, "days": [5, 6]})
+    check("R35 owner re-sets viewing hours Fri+Sat 10:00-18:00",
+          s in (200, 201) and _r35_vh.get("fromTime") == "10:00", _r35_vh)
+    # --- D9: admin (and customer) can no longer overwrite the matrix ---
+    s, _r35_hp_admin = call("PATCH", f"/resources/{_hid}/hall-pricing", admin, {"dayPrice": 1, "nightPrice": 2})
+    check("R35 admin cannot set hall prices -> 403 (D-03)", s == 403, _r35_hp_admin)
+    # --- D3: hall double-booking is per PERIOD, not per startTime ---
+    s, _r35_b1 = call("POST", "/bookings", customer,
+                      {"resourceId": _hid, "date": _R35_WED.isoformat(), "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 hall day booking 10:00 -> 201",
+          s in (200, 201) and _r35_b1.get("id"), _r35_b1)
+    s, _r35_b2 = call("POST", "/bookings", vendor,
+                      {"resourceId": _hid, "date": _R35_WED.isoformat(), "startTime": "11:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 second day booking same date 11:00 -> 409 (same period)",
+          s == 409, _r35_b2)
+    s, _r35_b3 = call("POST", "/bookings", vendor,
+                      {"resourceId": _hid, "date": _R35_WED.isoformat(), "startTime": "19:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 night booking same date 19:00 -> 201 (other period)",
+          s in (200, 201) and _r35_b3.get("id"), _r35_b3)
+    # --- D4: hoursCount is forced to 1 for halls (quote == charge) ---
+    s, _r35_q = call("GET", f"/resources/{_hid}/hall-price?date={_R35_THU.isoformat()}&timeOfDay=day")
+    _r35_qprice = float(_r35_q.get("price")) if s == 200 else None
+    s, _r35_b4 = call("POST", "/bookings", customer,
+                      {"resourceId": _hid, "date": _R35_THU.isoformat(), "startTime": "12:00", "hoursCount": 3, "paymentMethod": "vodafone_cash"})
+    check("R35 hall booking hoursCount=3 charges ONE period price (== quote) and stores hoursCount 1",
+          s in (200, 201) and _r35_qprice is not None and float(_r35_b4.get("totalPrice")) == _r35_qprice and _r35_b4.get("hoursCount") == 1, _r35_b4)
+    # --- D10: hall booking whose end wraps past midnight -> 400 ---
+    s, _r35_b5 = call("POST", "/bookings", customer,
+                      {"resourceId": _hid, "date": _R35_WED.isoformat(), "startTime": "23:30", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 hall booking 23:30 (end wraps past midnight) -> 400 outside hours",
+          s == 400, _r35_b5)
+    # --- D1: staged deposit — deposit receipt, confirm, balance receipt, confirm ---
+    s, _r35_qn = call("GET", f"/resources/{_hid}/hall-price?date={_R35_WTHU.isoformat()}&timeOfDay=night")
+    _r35_night_total = float(_r35_qn.get("price")) if s == 200 else 12500
+    s, _r35_dep = call("GET", f"/resources/{_hid}/hall-pricing")
+    _r35_deposit = float(_r35_dep.get("depositAmount")) if s == 200 else 3000
+    _r35_balance = round(_r35_night_total - _r35_deposit, 2)
+    s, _r35_bk = call("POST", "/bookings", customer,
+                      {"resourceId": _hid, "date": _R35_WTHU.isoformat(), "startTime": "19:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    check("R35 hall booking winter Thu night total == quoted period price",
+          s in (200, 201) and float(_r35_bk.get("totalPrice")) == _r35_night_total, _r35_bk)
+    _r35_bid = _r35_bk.get("id") if s in (200, 201) else None
+    if _r35_bid:
+        s, _r35_wrong = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                             {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_deposit + 100})
+        check("R35 receipt of an amount that is neither deposit nor total is rejected",
+              s == 400, _r35_wrong)
+        s, _r35_rdep = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                            {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_deposit})
+        check("R35 deposit receipt accepted (receipt_submitted)",
+              s in (200, 201) and _r35_rdep.get("paymentStatus") == "receipt_submitted", _r35_rdep)
+        s, _r35_rbal_early = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                                  {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_balance})
+        check("R35 balance receipt while the deposit receipt is pending is rejected",
+              s in (400, 409), _r35_rbal_early)
+        s, _r35_cdep = call("POST", f"/bookings/{_r35_bid}/confirm-receipt", hsv_owner, {})
+        check("R35 vendor confirms deposit -> confirmed + partially_paid, depositPaid + balanceDue tracked",
+              s in (200, 201) and _r35_cdep.get("status") == "confirmed" and _r35_cdep.get("paymentStatus") == "partially_paid"
+              and float(_r35_cdep.get("depositPaid", 0)) == _r35_deposit and float(_r35_cdep.get("paidAmount", 0)) == _r35_deposit
+              and float(_r35_cdep.get("balanceDue", -1)) == _r35_balance, _r35_cdep)
+        s, _r35_rbal = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                            {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_balance})
+        check("R35 balance receipt accepted after deposit confirmed",
+              s in (200, 201), _r35_rbal)
+        s, _r35_cbal = call("POST", f"/bookings/{_r35_bid}/confirm-receipt", hsv_owner, {})
+        check("R35 vendor confirms balance -> paid in full, balanceDue 0",
+              s in (200, 201) and _r35_cbal.get("paymentStatus") == "paid"
+              and float(_r35_cbal.get("paidAmount", 0)) == _r35_night_total and float(_r35_cbal.get("balanceDue", -1)) == 0, _r35_cbal)
+        s, _r35_rextra = call("POST", f"/bookings/{_r35_bid}/receipt", customer,
+                              {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": 100})
+        check("R35 receipt after full payment -> 400 already paid", s == 400, _r35_rextra)
+    # --- D1 full-pay alternative: the whole total up front at the deposit stage ---
+    s, _r35_bkfp = call("POST", "/bookings", customer,
+                        {"resourceId": _hid, "date": _R35_WTHU3.isoformat(), "startTime": "19:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_bidfp = _r35_bkfp.get("id") if s in (200, 201) else None
+    if _r35_bidfp:
+        _r35_totfp = float(_r35_bkfp.get("totalPrice"))
+        s, _r35_rfp = call("POST", f"/bookings/{_r35_bidfp}/receipt", customer,
+                           {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_totfp})
+        check("R35 full-total receipt at the deposit stage is accepted (pay-everything-up-front)",
+              s in (200, 201), _r35_rfp)
+        s, _r35_cfp = call("POST", f"/bookings/{_r35_bidfp}/confirm-receipt", hsv_owner, {})
+        check("R35 full-pay confirm -> paid in full, depositPaid == deposit, balanceDue 0",
+              s in (200, 201) and _r35_cfp.get("paymentStatus") == "paid"
+              and float(_r35_cfp.get("depositPaid", -1)) == _r35_deposit
+              and float(_r35_cfp.get("paidAmount", 0)) == _r35_totfp
+              and float(_r35_cfp.get("balanceDue", -1)) == 0, _r35_cfp)
+    # --- D1 via mark-paid: deposit declaration, then balance on the confirmed booking ---
+    s, _r35_bk2 = call("POST", "/bookings", customer,
+                       {"resourceId": _hid, "date": _R35_WTHU2.isoformat(), "startTime": "12:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_bid2 = _r35_bk2.get("id") if s in (200, 201) else None
+    if _r35_bid2:
+        _r35_tot2 = float(_r35_bk2.get("totalPrice"))
+        s, _r35_mp = call("POST", f"/bookings/{_r35_bid2}/mark-paid", customer,
+                          {"receiptNumber": _r15_receipt(), "amount": _r35_deposit})
+        check("R35 mark-paid deposit -> receipt_submitted with the deposit as receiptAmount",
+              s in (200, 201) and _r35_mp.get("paymentStatus") == "receipt_submitted"
+              and float(_r35_mp.get("receiptAmount", 0)) == _r35_deposit, _r35_mp)
+        s, _r35_cf2 = call("POST", f"/bookings/{_r35_bid2}/confirm-payment", hsv_owner, {})
+        check("R35 confirm-payment alias confirms the deposit -> partially_paid",
+              s in (200, 201) and _r35_cf2.get("paymentStatus") == "partially_paid"
+              and float(_r35_cf2.get("depositPaid", 0)) == _r35_deposit, _r35_cf2)
+        s, _r35_mp2 = call("POST", f"/bookings/{_r35_bid2}/mark-paid", customer,
+                           {"receiptNumber": _r15_receipt(), "amount": round(_r35_tot2 - _r35_deposit, 2)})
+        check("R35 mark-paid balance on the confirmed booking is accepted",
+              s in (200, 201) and _r35_mp2.get("paymentStatus") == "receipt_submitted", _r35_mp2)
+        s, _r35_cf3 = call("POST", f"/bookings/{_r35_bid2}/confirm-receipt", hsv_owner, {})
+        check("R35 balance confirmed -> paid in full",
+              s in (200, 201) and _r35_cf3.get("paymentStatus") == "paid"
+              and float(_r35_cf3.get("paidAmount", 0)) == _r35_tot2, _r35_cf3)
+    # --- S5-D3/D-18: hall deposit-band refunds ---
+    s, _r35_bk3 = call("POST", "/bookings", customer,
+                       {"resourceId": _hid, "date": _R35_WTHU.isoformat(), "startTime": "12:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_bid3 = _r35_bk3.get("id") if s in (200, 201) else None
+    if _r35_bid3:
+        call("POST", f"/bookings/{_r35_bid3}/receipt", customer,
+             {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_deposit})
+        call("POST", f"/bookings/{_r35_bid3}/confirm-receipt", hsv_owner, {})
+        s, _r35_cx3 = call("POST", f"/bookings/{_r35_bid3}/cancel", customer)
+        _r35_rf3 = _r35_cx3.get("refund") or {}
+        check("R35 deposit-only cancel >7d out -> full deposit refund (hall_full_7d)",
+              s in (200, 201) and float(_r35_rf3.get("amount", -1)) == _r35_deposit and _r35_rf3.get("rule") == "hall_full_7d", _r35_rf3)
+    s, _r35_bk4 = call("POST", "/bookings", customer,
+                       {"resourceId": _hid, "date": _R35_D5.isoformat(), "startTime": "12:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_bid4 = _r35_bk4.get("id") if s in (200, 201) else None
+    if _r35_bid4:
+        _r35_tot4 = float(_r35_bk4.get("totalPrice"))
+        call("POST", f"/bookings/{_r35_bid4}/receipt", customer,
+             {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_deposit})
+        call("POST", f"/bookings/{_r35_bid4}/confirm-receipt", hsv_owner, {})
+        call("POST", f"/bookings/{_r35_bid4}/receipt", customer,
+             {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": round(_r35_tot4 - _r35_deposit, 2)})
+        call("POST", f"/bookings/{_r35_bid4}/confirm-receipt", hsv_owner, {})
+        s, _r35_cx4 = call("POST", f"/bookings/{_r35_bid4}/cancel", customer)
+        _r35_rf4 = _r35_cx4.get("refund") or {}
+        check("R35 fully-paid cancel 5d out -> deposit 50% + balance full (hall_deposit_half_3d)",
+              s in (200, 201) and float(_r35_rf4.get("amount", -1)) == round(0.5 * _r35_deposit + (_r35_tot4 - _r35_deposit), 2)
+              and _r35_rf4.get("rule") == "hall_deposit_half_3d", _r35_rf4)
+    # --- D5: halls section bucket in the reports windows ---
+    s, _r35_rep = call("GET", "/admin/reports/bookings-counts", admin)
+    _r35_secs = ((_r35_rep.get("windows") or {}).get("all") or {}).get("sections") or {}
+    check("R35 bookings-counts windows carry a halls bucket (>= 1 hall booking)",
+          s == 200 and isinstance(_r35_secs.get("halls"), int) and _r35_secs.get("halls", 0) >= 1, _r35_secs)
+    # --- D6/D8/D10/D11/D-42: viewing requests ---
+    s, _r35_vr_unset = call("POST", "/viewing-requests", customer,
+                            {"vendorId": _evt2_vendor["id"], "date": _R35_FRI.isoformat(), "startTime": "12:00"})
+    check("R35 viewing request, hours unset -> 400 (D-20)", s == 400, _r35_vr_unset)
+    s, _r35_vr1 = call("POST", "/viewing-requests", customer,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "17:00"})
+    check("R35 viewing Fri 17:00 -> 201", s in (200, 201) and str(_r35_vr1.get("requestNumber", "")).startswith("VW-"), _r35_vr1)
+    s, _r35_vr2 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "17:30"})
+    check("R35 viewing Fri 17:30 off-grid overlapping -> 400", s == 400, _r35_vr2)
+    s, _r35_vr3 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "17:00"})
+    check("R35 viewing Fri 17:00 exact duplicate -> 409", s == 409, _r35_vr3)
+    s, _r35_mt1 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "17:00", "purpose": "meeting", "notes": "موعد مقابلة صاحب القاعة"})
+    check("R35 meeting 17:00 overlapping the viewing -> 409 (D-42)", s == 409, _r35_mt1)
+    s, _r35_mt2 = call("POST", "/viewing-requests", vendor,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "18:00", "purpose": "meeting", "notes": "موعد مقابلة صاحب القاعة"})
+    check("R35 meeting 18:00 (after the viewing ends) -> 201 with purpose meeting",
+          s in (200, 201) and _r35_mt2.get("purpose") == "meeting", _r35_mt2)
+    s, _r35_mt3 = call("POST", "/viewing-requests", customer,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "18:30", "purpose": "meeting", "notes": "موعد مقابلة"})
+    check("R35 meeting 18:30 overlapping the 18:00 meeting -> 409", s == 409, _r35_mt3)
+    s, _r35_vr4 = call("POST", "/viewing-requests", customer,
+                       {"vendorId": _r35_hv, "date": _R35_FRI.isoformat(), "startTime": "21:30"})
+    check("R35 viewing 21:30 (ends past close) -> 400", s == 400, _r35_vr4)
+    # D11: a pending (not yet approved) vendor takes no viewing requests.
+    _r35_pend_tok, _r35_pend_uid, _r35_pend_mail = _mk_email_user("r35pend", "صاحب نشاط اختبار R35")
+    s, _r35_pend_v = call("POST", "/vendors", _r35_pend_tok,
+                          {"nameAr": "نشاط اختبار R35 — قيد الاعتماد", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+    if s in (200, 201) and _r35_pend_v.get("id"):
+        s, _r35_vr_pend = call("POST", "/viewing-requests", customer,
+                               {"vendorId": _r35_pend_v["id"], "date": _R35_FRI.isoformat(), "startTime": "12:00"})
+        check("R35 viewing request to a pending vendor -> 400 (D-11)", s == 400, _r35_vr_pend)
+        call("PATCH", f"/vendors/{_r35_pend_v['id']}/active", admin, {"active": False})
+    # --- D-21: §13 service products on the photo studio + service booking ---
+    s, _r35_evt2_prods = call("GET", f"/vendors/{_evt2_vendor['id']}/products")
+    _r35_svcs = [p for p in (_r35_evt2_prods if isinstance(_r35_evt2_prods, list) else []) if p.get("kind") == "service"]
+    check("R35 photo studio carries kind='service' products (D-21)",
+          s == 200 and len(_r35_svcs) >= 3, [p.get("nameAr") for p in _r35_svcs])
+    if _r35_svcs:
+        # R36 (D-48): the studio vendor has no registered payment details;
+        # register an explicit wallet as its real owner before booking.
+        s, _r36_svcpd = call("PATCH", f"/vendors/{_evt2_vendor['id']}/payment-details", hsv_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+        assert s == 200, f"R36 studio wallet -> {s} {_r36_svcpd}"
+        _r35_svc = _r35_svcs[0]
+        s, _r35_sbk = call("POST", "/bookings/service", customer,
+                           {"vendorId": _evt2_vendor["id"], "productId": _r35_svc["id"], "date": _R35_WED.isoformat(),
+                            "timeSlot": "12:00", "paymentMethod": "vodafone_cash", "notes": "حجز خدمة تصوير — R35"})
+        check("R35 service booking on the studio product -> 201, priced from the product",
+              s in (200, 201) and float(_r35_sbk.get("totalPrice", -1)) == float(_r35_svc.get("price")), _r35_sbk)
+        if s in (200, 201) and _r35_sbk.get("id"):
+            s, _r35_sbk_cx = call("POST", f"/bookings/{_r35_sbk['id']}/cancel", customer)
+            check("R35 service booking cancelled (fixture tidy)", s in (200, 201), _r35_sbk_cx)
+    # --- cleanup: cancel my hall bookings + viewing requests ---
+    for _r35_b, _r35_tok in ((_r35_b1, customer), (_r35_b3, vendor), (_r35_b4, customer), (_r35_bk, customer), (_r35_bkfp, customer), (_r35_bk2, customer)):
+        if isinstance(_r35_b, dict) and _r35_b.get("id"):
+            call("POST", f"/bookings/{_r35_b['id']}/cancel", _r35_tok)
+    for _r35_v, _r35_tok in ((_r35_vr1, customer), (_r35_mt2, vendor)):
+        if isinstance(_r35_v, dict) and _r35_v.get("id"):
+            call("PATCH", f"/viewing-requests/{_r35_v['id']}/status", _r35_tok, {"status": "cancelled"})
 # --- ROUND 14 B6: ADMIN BACKEND (notes 39-49) ---
 _b6_today = _cairo_today().isoformat()
 
@@ -3499,11 +3958,11 @@ check("B6 ticket created", s in (200, 201) and _b6tk.get("id"), _b6tk)
 _b6_tid = _b6tk.get("id")
 s, _b6td = call("GET", f"/tickets/{_b6_tid}", admin)
 check("B6 ticket detail opens with sender name + subject (not an empty page)",
-      s == 200 and _b6td.get("senderName") == "عميل تذكرة B6" and _b6td.get("subject") == "تذكرة اختبار B6 — استفسار" and isinstance(_b6td.get("replies"), list), _b6td)
+      s == 200 and _b6td.get("senderName") == _pad_name("عميل تذكرة B6") and _b6td.get("subject") == "تذكرة اختبار B6 — استفسار" and isinstance(_b6td.get("replies"), list), _b6td)
 s, _b6notes = call("GET", "/notifications", admin)
 _b6tn = next((n for n in _b6notes if (n.get("data") or {}).get("ticketId") == _b6_tid), None) if s == 200 else None
 check("B6 ticket notification carries sender name + subject",
-      _b6tn is not None and (_b6tn.get("data") or {}).get("senderName") == "عميل تذكرة B6" and "عميل تذكرة B6" in (_b6tn.get("bodyAr") or "") and (_b6tn.get("data") or {}).get("subject") == "تذكرة اختبار B6 — استفسار", _b6tn)
+      _b6tn is not None and (_b6tn.get("data") or {}).get("senderName") == _pad_name("عميل تذكرة B6") and "عميل تذكرة B6" in (_b6tn.get("bodyAr") or "") and (_b6tn.get("data") or {}).get("subject") == "تذكرة اختبار B6 — استفسار", _b6tn)
 
 # B6-2 approval persistence + vendor-not-found (notes 39, 40)
 _b6_bad_uuid = "00000000-0000-0000-0000-000000000000"
@@ -3566,7 +4025,7 @@ check("B6 reports category filter returns only that category", s == 200 and all(
 s, _b6rep_v = call("GET", f"/admin/reports/bookings-counts?vendorId={rest['id']}", admin)
 check("B6 reports vendor filter returns only that vendor", s == 200 and len(_b6rep_v.get("rows") or []) >= 1 and all(r["vendorId"] == rest["id"] for r in (_b6rep_v.get("rows") or [])), _b6rep_v.get("rows"))
 s, _b6rep_fut = call("GET", "/admin/reports/bookings-counts?from=2100-01-01&to=2100-12-31", admin)
-check("B6 reports future date range returns empty rows + zero totals", s == 200 and _b6rep_fut.get("rows") == [] and _b6rep_fut["totals"] == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0}, _b6rep_fut)
+check("B6 reports future date range returns empty rows + zero totals", s == 200 and _b6rep_fut.get("rows") == [] and _b6rep_fut["totals"] == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0, "refundsOwed": 0}, _b6rep_fut)
 s, _b6rep_all = call("GET", "/admin/reports/bookings-counts?from=2000-01-01&to=2100-12-31", admin)
 check("B6 reports wide date range includes everything", s == 200 and _b6rep_all["totals"].get("bookings") == _b6rep_all.get("total"), _b6rep_all.get("totals"))
 _b6_2a_tok, _b6_2a_uid, _b6_2a_mail = _mk_email_user("b6twoact", "تاجر نشاطين B6")
@@ -3737,8 +4196,14 @@ check("R14 a new consultation resets the follow-up allowance (charges 150 again)
 s, _r14fu1b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R14_PAT, "visitReason": "followup"})
 check("R14 follow-up after the new consultation is ordinal 1 again (free)",
       s in (200, 201) and float(_r14fu1b.get("totalPrice")) == 0 and _r14fu1b.get("followUpOrdinal") == 1, _r14fu1b)
-s, _r14fu_other = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "followup"})
-check("R14 follow-ups are counted per patient name (another patient starts at ordinal 1)",
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "followup"})
+check("R35/D1 follow-up with NO prior consultation rejected 409 followup_requires_consultation",
+      s == 409 and _b.get("reason") == "followup_requires_consultation", _b)
+s, _r14pat2new = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "new"})
+check("R35/D1 PAT2 new consultation after the rejected follow-up (150)",
+      s in (200, 201) and float(_r14pat2new.get("totalPrice")) == 150, _r14pat2new)
+s, _r14fu_other = call("POST", "/bookings", customer, {"resourceId": _r14id, "date": _R14_NEW2_S, "startTime": "13:00", "paymentMethod": "instapay", "patientName": _R14_PAT2, "visitReason": "followup"})
+check("R14 follow-ups are counted per patient name (another patient starts at ordinal 1 after her own consultation)",
       s in (200, 201) and _r14fu_other.get("followUpOrdinal") == 1 and float(_r14fu_other.get("totalPrice")) == 0, _r14fu_other)
 s, _r14fu1g = call("GET", f"/bookings/{_r14fu1['id']}", customer)
 check("R14 GET /bookings/:id carries visitReason + patientName + followUpOrdinal",
@@ -3935,9 +4400,16 @@ check("R14 order in بهنيا charges its per-village row (35) as cash",
 s, _r14_o_t = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "القرى البعيدة"})
 check("R14 tier fallback: a place inside a grouped tier row charges the tier (35)",
       s in (200, 201) and float(_r14_o_t.get("cashOnDeliveryFee")) == 35, _r14_o_t)
-s, _r14_o_d = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "عزبة النور"})
+s, _r14_o_d = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "قرية مجهولة تماما"})
 check("R14 default fallback: an unknown place charges the city default (15)",
       s in (200, 201) and float(_r14_o_d.get("cashOnDeliveryFee")) == 15, _r14_o_d)
+# R35 (S12/F-D6, D-08): a place named as a hamlet belongs to the hamlet
+# tier (zoneId match) — it is not "unknown": the old substring match
+# could never reach the tier row for it, so the old unknown-place
+# example ('عزبة النور') now charges the hamlet tier (45).
+s, _r14_o_h = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "عزبة النور"})
+check("R14 hamlet tier: a place named as a hamlet charges the hamlet tier (45)",
+      s in (200, 201) and float(_r14_o_h.get("cashOnDeliveryFee")) == 45, _r14_o_h)
 
 # --- (3) fee quote before paying ---
 s, _r14_q_near = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_nearA_vid, _r14_nearB_vid], "place": "ديرب نجم"})
@@ -4189,7 +4661,7 @@ check("R15 R-30 vendor cannot confirm a COD order as paid -> 400", s == 400, _r1
 
 # --- R-30: vendor confirmation without a receipt is rejected (bookings) + mark-paid wiring ---
 _r15_bdate = (_cairo_today() + datetime.timedelta(days=_OFF + 40)).isoformat()
-_r15_fowner = login("01000000006", "vendor123")
+_r15_fowner = login("01000000006", SEED_PW)
 s, _r15_bk = call("POST", "/bookings", _r15_tok, {"resourceId": field_res["id"], "date": _r15_bdate, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
 _r15_bkid = _r15_bk.get("id") if s in (200, 201) else None
 _r15_bt = float(_r15_bk.get("totalPrice") or 0)
@@ -4202,8 +4674,8 @@ s, _r15_bmp0 = call("POST", f"/bookings/{_r15_bkid}/mark-paid", _r15_tok)
 check("R15 R-30 mark-paid with NO receipt number -> 400", s == 400, _r15_bmp0)
 _r15_brn = _r15_receipt()
 s, _r15_bmp = call("POST", f"/bookings/{_r15_bkid}/mark-paid", _r15_tok, {"receiptNumber": _r15_brn, "amount": _r15_bt})
-check("R15 R-30 mark-paid WITH a receipt number saves it as the pending receipt",
-      s in (200, 201) and _r15_bmp.get("paymentStatus") == "paid" and _r15_bmp.get("receiptNumber") == _r15_brn
+check("R35 S9-D12 mark-paid WITH a receipt number saves it as the pending receipt (receipt_submitted, not paid)",
+      s in (200, 201) and _r15_bmp.get("paymentStatus") == "receipt_submitted" and _r15_bmp.get("receiptNumber") == _r15_brn
       and _r15_bmp.get("receiptStatus") == "pending", _r15_bmp)
 s, _r15_bcf = call("POST", f"/bookings/{_r15_bkid}/confirm-payment", _r15_fowner)
 check("R15 R-30 vendor confirms the mark-paid booking against its receipt -> confirmed + receipt confirmed",
@@ -4246,6 +4718,11 @@ check("R15 fresh no-matrix hall resource created (day 10000 / night 12000, depos
 if s in (200, 201) and _r15_res.get("id"):
     _r15_hall = _r15_res
     _r15_hid = _r15_hall["id"]
+    # R35 (D-48) — same as R14: the hall vendor needs a registered
+    # wallet before any hall booking with a direct method.
+    s, _r15_hpd = call("PATCH", f"/vendors/{_hall_vendor['id']}/payment-details", hsv_owner,
+                       {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"R15 hall vendor payment-details -> {s} {_r15_hpd}"
     s, _r15_hp = call("GET", f"/resources/{_r15_hid}/hall-pricing")
     check("R15 no-matrix hall pricing readable: uncustomized, premium 20",
           s == 200 and _r15_hp.get("customized") is False and float(_r15_hp.get("thursdayPremiumPercent")) == 20, _r15_hp)
@@ -4315,7 +4792,7 @@ if _r15_oid:
     s, _r15_vnotes = call("GET", "/notifications", vendor)
     _r15_on = next((n for n in _r15_vnotes if n.get("type") == "order" and (n.get("data") or {}).get("orderId") == _r15_oid), None)
     check("B03 order notification names the customer (body + data) and the merchant",
-          _r15_on is not None and (_r15_on.get("data") or {}).get("customerName") == "عميل اختبار R15"
+          _r15_on is not None and (_r15_on.get("data") or {}).get("customerName") == _pad_name("عميل اختبار R15")
           and "عميل اختبار R15" in (_r15_on.get("bodyAr") or "")
           and (_r15_on.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_on)
     s, _r15_conf = pay_order(_r15_order, vendor, _r15_cust_tok)
@@ -4342,7 +4819,7 @@ if _r15_oid:
             s, _r15_conotes = call("GET", "/notifications", _r15_cour_tok)
             _r15_dn = next((n for n in _r15_conotes if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r15_job["id"]), None)
             check("B03 delivery notification names the customer and the merchant (body + data)",
-                  _r15_dn is not None and (_r15_dn.get("data") or {}).get("customerName") == "عميل اختبار R15"
+                  _r15_dn is not None and (_r15_dn.get("data") or {}).get("customerName") == _pad_name("عميل اختبار R15")
                   and "عميل اختبار R15" in (_r15_dn.get("bodyAr") or "")
                   and (_r15_dn.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_dn)
             s, _r15_acc = call("POST", f"/deliveries/{_r15_job['id']}/accept", _r15_cour_tok)
@@ -4366,7 +4843,7 @@ if _r15_hall:
 # ad: seed vendor creates an ad; the owner's bell must name submitter + business.
 s, _r15_me_v = call("GET", "/auth/me", vendor)
 _r15_vname = _r15_me_v.get("fullName")
-s, _r15_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R15", "price": 500, "adType": "بيع", "area": "بهنيا"})
+s, _r15_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R15", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R15", "paymentMethod": "cash", "adType": "بيع", "area": "بهنيا"})
 check("R15 vendor ad created", s in (200, 201) and _r15_ad.get("id"), _r15_ad)
 if _r15_ad.get("id"):
     s, _r15_anotes = call("GET", "/notifications", admin)
@@ -4383,7 +4860,7 @@ check("R15 ticket created for the ops-center check", s in (200, 201) and _r15_tk
 s, _r15_ops = call("GET", "/ops/center", admin)
 _r15_tkt = next((t for t in _r15_ops.get("openIssues", {}).get("tickets", []) if t.get("id") == _r15_tk.get("id")), None) if s == 200 else None
 check("B01 ops center ticket row carries the customer name",
-      s == 200 and _r15_tkt is not None and _r15_tkt.get("customerName") == "عميل اختبار R15", _r15_tkt)
+      s == 200 and _r15_tkt is not None and _r15_tkt.get("customerName") == _pad_name("عميل اختبار R15"), _r15_tkt)
 _r15_busy = _r15_ops.get("courierStatus", {}).get("busyCouriers", []) if s == 200 else []
 check("B01 ops center busy-courier rows carry the courier name",
       s == 200 and len(_r15_busy) >= 1 and all(b.get("courierName") for b in _r15_busy), _r15_busy)
@@ -4448,6 +4925,11 @@ check("R15 R-10 user details carry the assigned custom role (name + permissions)
       s == 200 and _r15_det_role.get("name") == "role-content"
       and "ads.manage" in (_r15_det_role.get("permissions") or []), _r15_det_role)
 s, _r15_c_login = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": _r15_c_temp})
+# R35 (S11-D-03): a temp-password token is refused service server-side
+# now — the forced change happens first, then a fresh login.
+s, _r15_c_chg = call("POST", "/auth/change-password", _r15_c_login.get("token"), {"currentPassword": _r15_c_temp, "newPassword": "ContentPass123"})
+assert s in (200, 201), f"R15 content employee forced change -> {s} {_r15_c_chg}"
+s, _r15_c_login = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": "ContentPass123"})
 _r15_c_tok = _r15_c_login.get("token") if s in (200, 201) else None
 s, _r15_c_perms = call("GET", "/auth/permissions", _r15_c_tok)
 check("R15 R-10 fresh login as the content employee carries the ROLE permissions (ads.manage, no subscriptions.manage)",
@@ -4460,6 +4942,11 @@ s, _r15_asg2 = call("POST", f"/admin/users/{_r15_a_uid}/assign-role", admin, {"c
 check("R15 R-10 assign-role by NAME 'role-accountant' returns 200",
       s in (200, 201) and _r15_asg2.get("customRoleName") == "role-accountant", _r15_asg2)
 s, _r15_a_login = call("POST", "/auth/login", body={"phone": _r15_a_phone, "password": _r15_a_temp})
+# R35 (S11-D-03): same forced change first (the W3 report reads below
+# use this token, and a temp-password token is refused service now).
+s, _r15_a_chg = call("POST", "/auth/change-password", _r15_a_login.get("token"), {"currentPassword": _r15_a_temp, "newPassword": "AccountPass123"})
+assert s in (200, 201), f"R15 accountant forced change -> {s} {_r15_a_chg}"
+s, _r15_a_login = call("POST", "/auth/login", body={"phone": _r15_a_phone, "password": "AccountPass123"})
 _r15_a_tok = _r15_a_login.get("token") if s in (200, 201) else None
 s, _r15_a_perms = call("GET", "/auth/permissions", _r15_a_tok)
 check("R15 R-10 accountant login carries DIFFERENT permissions (subs.view + admin.reports, no ads.manage)",
@@ -4531,8 +5018,21 @@ check("R22 W3 accountant revenue report has byVendor rows that sum to the bookin
       and abs(sum(r.get("revenue", 0) for r in _w3_bv) - float(_w3_bc_tot.get("revenue", 0))) < 0.01
       and sum(r.get("orders", 0) for r in _w3_bv) == _w3_bc_tot.get("orders")
       and sum(r.get("bookings", 0) for r in _w3_bv) == _w3_bc_tot.get("bookings")
-      and all(abs(r.get("netDue", 0) - (r.get("revenue", 0) - r.get("refunds", 0))) < 0.01 for r in _w3_bv),
+      and all(abs(r.get("netDue", 0) - (r.get("revenue", 0) - r.get("refundsOwed", 0))) < 0.01 for r in _w3_bv),
       {"all": (_w3_rev or {}).get("all"), "bc_totals": _w3_bc_tot, "rows": len(_w3_bv or [])})
+# R35 (D-3) — one definition of refunds everywhere: `refunds` = money
+# ALREADY refunded, `refundsOwed` = money STILL OWED (wallet-ledger
+# remaining). The two reports must agree on both, and the revenue
+# totals must be the exact sum of the byVendor rows.
+_w3_rev_tot = (_w3_rev or {}).get("totals") or {}
+check("R35 D-3 bookings-counts and revenue reports agree on refunds and refundsOwed",
+      s == 200 and isinstance(_w3_bv, list)
+      and abs(sum(r.get("refunds", 0) for r in _w3_bv) - float(_w3_bc_tot.get("refunds", 0))) < 0.01
+      and abs(sum(r.get("refundsOwed", 0) for r in _w3_bv) - float(_w3_bc_tot.get("refundsOwed", 0))) < 0.01
+      and abs(float(_w3_rev_tot.get("refunds", 0)) - float(_w3_bc_tot.get("refunds", 0))) < 0.01
+      and abs(float(_w3_rev_tot.get("refundsOwed", 0)) - float(_w3_bc_tot.get("refundsOwed", 0))) < 0.01
+      and abs(float(_w3_rev_tot.get("netDue", 0)) - (float(_w3_rev_tot.get("revenue", 0)) - float(_w3_rev_tot.get("refundsOwed", 0)))) < 0.01,
+      {"bc_totals": _w3_bc_tot, "rev_totals": _w3_rev_tot})
 check("R22 W3 byVendor row for the paid vendor carries the real paid revenue (not 0)",
       _w3_rest_row is not None and _w3_rest_row.get("revenue", 0) > 0
       and _w3_rest_row.get("orders", 0) >= 1
@@ -4597,22 +5097,32 @@ elif len(_r23_stock) == 1 and _r23_stock[0].get("stock", 0) >= 2:
     _r23_cod_item = _r23_aw_item = _r23_stock[0]
 _r23_cod = _r23_aw = None
 if _r23_cod_item and _r23_aw_item:
-    s, _r23_cod = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_cod_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
-    check("R23 X1 COD pharmacy order created (unpaid, status new / pending_cod)",
-          s in (200, 201) and _r23_cod.get("id") and _r23_cod.get("status") == "new" and _r23_cod.get("paymentStatus") == "pending_cod", _r23_cod)
+    # R35 S9-D2: pharmacy orders are prepaid only — the COD attempt is
+    # rejected (400). The counting fixture below is a SECOND direct-
+    # payment order instead, so the +2 deltas still hold.
+    s, _r23_cod_try = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_cod_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+    check("R35 S9-D2 pharmacy COD order rejected (400, prepaid only)",
+          s == 400, _r23_cod_try)
+    s, _r23_cod = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_cod_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+    check("R23 X1 second direct pharmacy order created (unpaid, awaiting_payment_confirmation)",
+          s in (200, 201) and _r23_cod.get("id") and _r23_cod.get("status") == "awaiting_payment_confirmation" and _r23_cod.get("paymentStatus") == "awaiting_payment_confirmation", _r23_cod)
     s, _r23_aw = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_aw_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
     check("R23 X1 awaiting-confirmation pharmacy order created (unpaid)",
           s in (200, 201) and _r23_aw.get("id") and _r23_aw.get("status") == "awaiting_payment_confirmation" and _r23_aw.get("paymentStatus") == "awaiting_payment_confirmation", _r23_aw)
 else:
     check("R23 X1 COD pharmacy order created (unpaid, status new / pending_cod)", False, "no in-stock pharmacy product")
     check("R23 X1 awaiting-confirmation pharmacy order created (unpaid)", False, "no in-stock pharmacy product")
-# --- X2: one field booking dated TODAY (per-run slot, so re-runs do not 409) ---
+# --- X2: one field booking dated TOMORROW (per-run slot, so re-runs do
+#      not 409). R35 (Fields D5): a slot dated today can already be in
+#      the past when the suite runs late, and the server now rejects
+#      past times — tomorrow is always bookable. ---
+_r23_tomorrow = (_cairo_today() + datetime.timedelta(days=1)).isoformat()
 _r23_slot = f"{8 + (_OFF % 13):02d}:00"
 s, _r23_bk = call("POST", "/bookings", customer, {
-    "resourceId": field_res["id"], "date": _r23_today, "startTime": _r23_slot,
+    "resourceId": field_res["id"], "date": _r23_tomorrow, "startTime": _r23_slot,
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
 })
-check("R23 X2 field booking dated today created (unpaid, awaiting)",
+check("R23 X2 field booking dated tomorrow created (unpaid, awaiting)",
       s in (200, 201) and _r23_bk.get("id") and _r23_bk.get("status") == "awaiting_payment_confirmation", _r23_bk)
 
 # --- X1 + X2: re-read and assert the deltas ---
@@ -4622,7 +5132,7 @@ _r23_ph1 = _r23_bv1.get(pharm["id"]) or {}
 _r23_acc1 = (_r23_rev1 or {}).get("all") or {}
 if _r23_cod and _r23_aw:
     _r23_new_total = float(_r23_cod.get("total") or 0) + float(_r23_aw.get("total") or 0)
-    check("R23 X1 COD + awaiting orders appear in byVendor with full totals",
+    check("R23 X1 two direct pharmacy orders appear in byVendor with full totals",
           s == 200 and abs(float(_r23_ph1.get("revenue", 0)) - float(_r23_ph0.get("revenue", 0)) - _r23_new_total) < 0.01
           and _r23_ph1.get("orders", 0) == (_r23_ph0.get("orders", 0) or 0) + 2
           and _r23_ph1.get("ordersAll", 0) == (_r23_ph0.get("ordersAll", 0) or 0) + 2
@@ -4964,7 +5474,7 @@ check("R15 R-10 garbage non-UUID identifier is a clean 404, never a 500",
 s, _r15_revoke = call("POST", f"/admin/users/{_r15_c_uid}/assign-role", admin, {"customRoleId": None})
 check("R15 R-10 revoke (customRoleId null) clears the role",
       s in (200, 201) and _r15_revoke.get("customRoleId") is None, _r15_revoke)
-s, _r15_c_login2 = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": _r15_c_temp})
+s, _r15_c_login2 = call("POST", "/auth/login", body={"phone": _r15_c_phone, "password": "ContentPass123"})
 _r15_c_tok2 = _r15_c_login2.get("token") if s in (200, 201) else None
 s, _r15_c_perms2 = call("GET", "/auth/permissions", _r15_c_tok2)
 check("R15 R-10 after revoke the fresh login is back to plain customer permissions",
@@ -5084,7 +5594,10 @@ def _r15_parse_csv(text):
     if header_i is not None:
         for r in rows[header_i + 1:]:
             if not r or not r[0]:
-                continue
+                # R35 (S12-D-08): the details table ends at the blank
+                # line after the TOTAL row — the per-section + summary
+                # blocks that follow are separate tables, not detail rows.
+                break
             if r[0] == "الإجمالي":
                 totals = {"bookings": int(float(r[2])), "orders": int(float(r[3])),
                           "revenue": float(r[4]), "commissions": float(r[5]), "refunds": float(r[6])}
@@ -5131,7 +5644,7 @@ check("R15 R-16 Arabic category name resolves to the same rows as the sports UUI
 s, _r15_unk = call("GET", "/admin/reports/bookings-counts?category=zzz-no-such-category", admin)
 check("R15 R-16 unknown category value returns empty rows + zero totals (not an error)",
       s == 200 and _r15_unk.get("rows") == []
-      and _r15_unk.get("totals") == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0},
+      and _r15_unk.get("totals") == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0, "refundsOwed": 0},
       _r15_unk.get("totals"))
 # --- R-22 fixtures: a hall booking + cancelled rows on a seeded dataset ---
 _R15_TODAY = _cairo_today().isoformat()
@@ -5287,7 +5800,7 @@ _f15_fash = next(v for v in _f15_vendors if "الأميرة" in v["nameAr"])
 _f15_hsv1 = next(v for v in _f15_vendors if "أبو يوسف" in v["nameAr"])
 _f15_hsv2 = next(v for v in _f15_vendors if "اللمسة للنظافة" in v["nameAr"])
 _f15_evt1 = next(v for v in _f15_vendors if "ليالينا" in v["nameAr"])
-_f15_hsv_owner = login("01000000011", "vendor123")
+_f15_hsv_owner = login("01000000011", SEED_PW)
 _f15_svc_date = (_cairo_today() + datetime.timedelta(days=50)).isoformat()
 _f15_view_date = _cairo_today() + datetime.timedelta(days=45)
 _f15_view_day = (_f15_view_date.weekday() + 1) % 7  # JS getUTCDay: Sunday=0
@@ -5461,6 +5974,103 @@ check("F15 BD-NEW-1 customer cannot mark done (owner/vendor only) -> 403", s == 
 s, _f15sr_done = call("PATCH", f"/service-requests/{_f15sr_id}", admin, {"status": "done"})
 check("F15 BD-NEW-1 owner marks the confirmed request done -> 200",
       s in (200, 201) and _f15sr_done.get("status") == "done", _f15sr_done)
+
+# --- R35 D-22 transport requests (spec §14: حجز مندوب) ---
+# Transport requests are service-requests with a transport type plus
+# pickup/destination, matched against transport vendors (D-22).
+_r35_trn1 = next(v for v in _f15_vendors if "ديرب إكسبريس" in v["nameAr"])
+_r35_trn2 = next(v for v in _f15_vendors if "النور لنقل الأثاث" in v["nameAr"])
+_r35_trn_owner = _f15_hsv_owner  # seed owner3 owns homesvc AND transport vendors
+# A homesvc-ONLY vendor owner (fresh user + fresh approved vendor) for
+# the negative test: a transport request must never reach him.
+_r35_hsv_tok, _r35_hsv_uid, _ = _mk_email_user("r35trn", "بائع خدمات R35")
+_r35_hsv_cat = next(c for c in cats if c["slug"] == "home-services")
+s, _r35_hsv = call("POST", "/vendors", _r35_hsv_tok,
+                  {"nameAr": "نشاط خدمات اختبار R35", "categoryId": _r35_hsv_cat["id"],
+                   "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+assert s in (200, 201) and _r35_hsv.get("id"), f"R35 homesvc vendor create -> {s} {_r35_hsv}"
+s, _r35_hsv_ap = call("POST", f"/vendors/{_r35_hsv['id']}/approve", admin,
+                     {"amountMonthly": 500, "commissionPercent": 0})  # R36 D-8: home-services is booking-only, commission must be 0
+assert s in (200, 201), f"R35 homesvc vendor approve -> {s} {_r35_hsv_ap}"
+s, _r35_bad_vid = call("POST", "/service-requests", _f15s_tok,
+                      {"type": "توصيل طلبات", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 14,
+                       "description": "طرد", "pickup": "وسط البلد", "destination": "صفط زريق",
+                       "vendorId": "00000000-0000-0000-0000-000000000000"})
+check("R35 D-22 unknown vendorId on a transport request -> 400",
+      s == 400, _r35_bad_vid)
+s, _r35tr = call("POST", "/service-requests", _f15s_tok,
+                {"type": "توصيل طلبات", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 14,
+                 "description": "طرد صغير", "pickup": "شارع النصر، وسط البلد", "destination": "صفط زريق"})
+_r35tr_offers = _r35tr.get("offers") or []
+check("R35 D-22 broadcast توصيل طلبات -> 201, SR- number, open, pickup/destination stored, offer ONLY from the transport vendor",
+      s in (200, 201) and str(_r35tr.get("no", "")).startswith("SR-") and _r35tr.get("status") == "open"
+      and _r35tr.get("pickup") == "شارع النصر، وسط البلد" and _r35tr.get("destination") == "صفط زريق"
+      and len(_r35tr_offers) == 1 and _r35tr_offers[0].get("vendorId") == _r35_trn1["id"]
+      and _r35tr_offers[0].get("price") == 25, _r35tr)
+_r35tr_id = _r35tr.get("id")
+s, _r35tr_ven = call("GET", "/service-requests/vendor", _r35_trn_owner)
+check("R35 D-22 transport vendor owner sees the توصيل طلبات request in his inbox",
+      s == 200 and any(r.get("id") == _r35tr_id for r in _r35tr_ven), _r35tr_ven)
+s, _r35tr_ven_no = call("GET", "/service-requests/vendor", _r35_hsv_tok)
+check("R35 D-22 homesvc-only vendor owner does NOT see the توصيل طلبات request (negative)",
+      s == 200 and not any(r.get("id") == _r35tr_id for r in _r35tr_ven_no), _r35tr_ven_no)
+s, _r35tr_acc = call("PATCH", f"/service-requests/{_r35tr_id}", _r35_trn_owner, {"status": "accepted"})
+check("R35 D-22 transport vendor accepts the request -> 200 accepted",
+      s in (200, 201) and _r35tr_acc.get("status") == "accepted", _r35tr_acc)
+s, _r35tr_conf = call("PATCH", f"/service-requests/{_r35tr_id}", _f15s_tok, {"status": "confirmed", "bookingId": "bk-r35-trn"})
+check("R35 D-22 customer confirms the accepted transport request (offer chosen) -> 200, bookingId stored",
+      s in (200, 201) and _r35tr_conf.get("status") == "confirmed" and _r35tr_conf.get("bookingId") == "bk-r35-trn", _r35tr_conf)
+# Broadcast requests have no per-vendor reject: one vendor cancelling
+# would close the job for every other matching vendor.
+s, _r35bc = call("POST", "/service-requests", _f15s_tok,
+                {"type": "نقل بضائع", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 10,
+                 "description": "بضاعة محل", "pickup": "وسط البلد", "destination": "الزقازيق"})
+_r35bc_id = _r35bc.get("id")
+s, _r35bc_rej = call("PATCH", f"/service-requests/{_r35bc_id}", _r35_trn_owner, {"status": "cancelled"})
+check("R35 D-22 matching vendor cannot cancel (reject) a BROADCAST transport request -> 403",
+      s == 403, _r35bc_rej)
+s, _r35bc_cx = call("PATCH", f"/service-requests/{_r35bc_id}", _f15s_tok, {"status": "cancelled"})
+check("R35 D-22 customer cancels his own broadcast request -> 200 cancelled",
+      s in (200, 201) and _r35bc_cx.get("status") == "cancelled", _r35bc_cx)
+# Targeted request (vendor page): offers from that vendor only, and
+# the targeted vendor may accept OR reject it.
+s, _r35tg = call("POST", "/service-requests", _f15s_tok,
+                {"type": "نقل أثاث", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 12,
+                 "description": "غرفة نوم", "pickup": "وسط البلد", "destination": "الزقازيق",
+                 "vendorId": _r35_trn2["id"]})
+_r35tg_offers = _r35tg.get("offers") or []
+check("R35 D-22 targeted نقل أثاث (vendorId=b-trn2) -> offers ONLY from that vendor",
+      s in (200, 201) and len(_r35tg_offers) == 1
+      and _r35tg_offers[0].get("vendorId") == _r35_trn2["id"]
+      and _r35tg_offers[0].get("price") == 600, _r35tg)
+_r35tg_id = _r35tg.get("id")
+s, _r35tg_rej = call("PATCH", f"/service-requests/{_r35tg_id}", _r35_trn_owner, {"status": "cancelled"})
+check("R35 D-22 targeted vendor rejects (declines) his targeted request -> 200 cancelled",
+      s in (200, 201) and _r35tg_rej.get("status") == "cancelled", _r35tg_rej)
+s, _r35tg2 = call("POST", "/service-requests", _f15s_tok,
+                 {"type": "نقل أثاث", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 12,
+                  "description": "غرفة نوم", "pickup": "وسط البلد", "destination": "الزقازيق",
+                  "vendorId": _r35_trn2["id"]})
+_r35tg2_id = _r35tg2.get("id")
+s, _r35tg2_acc = call("PATCH", f"/service-requests/{_r35tg2_id}", _r35_trn_owner, {"status": "accepted"})
+check("R35 D-22 targeted vendor accepts his targeted request -> 200 accepted",
+      s in (200, 201) and _r35tg2_acc.get("status") == "accepted", _r35tg2_acc)
+s, _r35tg2_no = call("PATCH", f"/service-requests/{_r35tg2_id}", _r35_hsv_tok, {"status": "assigned"})
+check("R35 D-22 a vendor who is NOT the target cannot accept the targeted request -> 403",
+      s == 403, _r35tg2_no)
+# Shared type, broadcast: نقل أثاث reaches BOTH home-services and
+# transport vendors (category-aware both ways).
+s, _r35sh = call("POST", "/service-requests", _f15s_tok,
+                {"type": "نقل أثاث", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 12,
+                 "description": "غرفة نوم", "pickup": "وسط البلد", "destination": "الزقازيق"})
+_r35sh_offers = _r35sh.get("offers") or []
+_r35sh_vendors = {o.get("vendorId") for o in _r35sh_offers}
+check("R35 D-22 broadcast نقل أثاث -> offers from BOTH the homesvc and the transport vendor (3 offers)",
+      s in (200, 201) and len(_r35sh_offers) == 3
+      and _r35sh_vendors == {_f15_hsv2["id"], _r35_trn2["id"]}, _r35sh)
+s, _r35sh_ven = call("GET", "/service-requests/vendor", _r35_trn_owner)
+check("R35 D-22 broadcast نقل أثاث is visible in a matching vendor owner's inbox",
+      s == 200 and any(r.get("id") == _r35sh.get("id") for r in _r35sh_ven), _r35sh_ven)
 
 # --- R-26 Product.sizes ---
 s, _f15fprods = call("GET", f"/vendors/{_f15_fash['id']}/products")
@@ -5665,9 +6275,9 @@ check("R16 R-18 merged ads vendor exists once, description has no old name",
 # --- server-only user: registered + activated via the API only, so the
 # frontend's local S.customers mirror never sees him (the N49 case) ---
 _R16_MAIL = f"r16suspend{int(time.time())}@example.com"
-s, _r16_reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم إيقاف اختبار", "email": _R16_MAIL, "password": "secret123"})
-check("R16 suspend fixture: server-only user registered", s in (200, 201) and _r16_reg.get("code"), _r16_reg)
-s, _r16_ver = call("POST", "/auth/verify-email", body={"email": _R16_MAIL, "code": _r16_reg.get("code")})
+s, _r16_reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم إيقاف اختبار عام", "email": _R16_MAIL, "password": "secret123"})
+check("R16 suspend fixture: server-only user registered", s in (200, 201) and _r16_reg.get("sent") is True, _r16_reg)
+s, _r16_ver = call("POST", "/auth/verify-email", body={"email": _R16_MAIL, "code": get_code(_R16_MAIL)})
 check("R16 suspend fixture: server-only user activated", s in (200, 201) and _r16_ver.get("token"), _r16_ver)
 _r16_uid = _r16_ver.get("user", {}).get("id") or _r16_ver.get("id")
 if not _r16_uid:
@@ -5865,7 +6475,7 @@ check("F16 far-group orders: far anchor repriced to its own leg 35 at creation, 
 # receipts notified the vendor owner only); (4) refund notifications
 # already carry customerName — verified here, not regressed.
 _r16_cust_tok, _r16_cust_uid, _ = _mk_email_user("r16cust", "عميل اختبار R16")
-_r16_name = "عميل اختبار R16"
+_r16_name = _pad_name("عميل اختبار R16")
 s, _r16_addr = call("POST", "/addresses", _r16_cust_tok, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 2", "phone": "01000000003", "isDefault": True})
 check("R16 named customer address created", s in (200, 201) and _r16_addr.get("id"), _r16_addr)
 s, _r16_order = call("POST", "/orders", _r16_cust_tok, {
@@ -5943,7 +6553,7 @@ if _r16_creg.get("id"):
     s, _r16_anotes5 = call("GET", "/notifications", admin)
     _r16_cn = next((n for n in _r16_anotes5 if n.get("type") == "courier" and (n.get("data") or {}).get("courierId") == _r16_creg["id"]), None)
     check("R16 courier-join notification data carries the applicant name + userId (body too)",
-          _r16_cn is not None and (_r16_cn.get("data") or {}).get("customerName") == "مندوب اختبار R16"
+          _r16_cn is not None and (_r16_cn.get("data") or {}).get("customerName") == _pad_name("مندوب اختبار R16")
           and (_r16_cn.get("data") or {}).get("userId") == _r16_cour_uid
           and "مندوب اختبار R16" in (_r16_cn.get("bodyAr") or ""), _r16_cn)
 _r16_cour2_tok, _r16_cour2_uid, _ = _mk_email_user("r16cour2", "مندوب طلب انضمام R16")
@@ -5953,7 +6563,7 @@ if _r16_cjr.get("id"):
     s, _r16_anotes6 = call("GET", "/notifications", admin)
     _r16_cn2 = next((n for n in _r16_anotes6 if n.get("type") == "courier" and (n.get("data") or {}).get("courierId") == _r16_cjr["id"]), None)
     check("R16 join-request notification data carries the applicant name + userId (body too)",
-          _r16_cn2 is not None and (_r16_cn2.get("data") or {}).get("customerName") == "مندوب طلب انضمام R16"
+          _r16_cn2 is not None and (_r16_cn2.get("data") or {}).get("customerName") == _pad_name("مندوب طلب انضمام R16")
           and (_r16_cn2.get("data") or {}).get("userId") == _r16_cour2_uid
           and "مندوب طلب انضمام R16" in (_r16_cn2.get("bodyAr") or ""), _r16_cn2)
 # Refund: cancelling the paid R16 order must create a refund request whose
@@ -5986,7 +6596,7 @@ s, _r17_login = call("POST", "/auth/login-email", body={"email": _r17_mail, "pas
 check("R17 deleted user can no longer log in", s == 401, f"got {s}")
 s, _r17_audit = call("GET", "/admin/audit-log", admin)
 _r17_arow = next((a for a in (_r17_audit if isinstance(_r17_audit, list) else []) if a.get("action") == "user.deleted" and a.get("resourceId") == _r17_uid), None) if s == 200 else None
-check("R17 user.deleted audit row carries id + email + name", _r17_arow is not None and (_r17_arow.get("details") or {}).get("email") == _r17_mail and _r17_arow.get("resourceName") == "مستخدم حذف R17", _r17_arow)
+check("R17 user.deleted audit row carries id + email + name", _r17_arow is not None and (_r17_arow.get("details") or {}).get("email") == _r17_mail and _r17_arow.get("resourceName") == _pad_name("مستخدم حذف R17"), _r17_arow)
 
 # --- R17 user delete: a suspended account deletes fine (live r16-courier1 case) ---
 _r17s_tok, _r17s_uid, _r17s_mail = _mk_email_user("r17susp", "مستخدم موقوف R17")
@@ -6122,8 +6732,12 @@ check("R17 plan-test vendor created", s in (200, 201) and _r17v.get("id"), _r17v
 _r17v_vid = _r17v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17v_vid}/status", admin, {"status": "approved"})
 check("R17 plan-test vendor approved", s == 200 and _b.get("status") == "approved", _b)
-s, _r17_terms = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 10, "amountMonthly": _R17_PRICE + 1})
+# R35 (D-8) — commission on a booking-only (sports) vendor is gated
+# to 0%; the plan binding below is what R17 tests, so set 0%.
+s, _r17_terms = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 0, "amountMonthly": _R17_PRICE + 1})
 check("R17 plan-test vendor terms set", s == 200 and _r17_terms.get("subscription", {}).get("status") == "active", _r17_terms)
+s, _r17_gate = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 10})
+check("R17 D-8 gate: commission 10% on the booking-only vendor is 400", s == 400, _r17_gate)
 s, _r17_vsub = call("GET", f"/subscriptions/vendor/{_r17v_vid}", admin)
 check("R17 subscription is bound to the scratch plan", s == 200 and _r17_vsub.get("planId") == _r17p2_id, _r17_vsub)
 s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
@@ -6158,7 +6772,7 @@ _r18c_id = _r18c_reg["id"]
 s, _r18c_notes = call("GET", "/notifications?limit=100", admin)
 _r18c_row = next((n for n in _r18c_notes if (n.get("data") or {}).get("courierId") == _r18c_id and (n.get("data") or {}).get("actionKind") == "courier_approval"), None)
 check("R18 B-01 regression: courier-join notification still carries customerName",
-      s == 200 and _r18c_row is not None and (_r18c_row.get("data") or {}).get("customerName") == "مندوب اختبار R18", _r18c_row)
+      s == 200 and _r18c_row is not None and (_r18c_row.get("data") or {}).get("customerName") == _pad_name("مندوب اختبار R18"), _r18c_row)
 
 # B-02: vendor payments endpoint. Dedicated vendor with exact-price products.
 _r18v_tok, _r18v_uid, _r18v_mail = _mk_email_user("r18vend", "صاحب نشاط R18")
@@ -6166,6 +6780,11 @@ s, _r18v = call("POST", "/vendors", _r18v_tok, {"nameAr": "نشاط اختبار
 _r18v_id = _r18v["id"]
 s, _r18v_appr = call("POST", f"/vendors/{_r18v_id}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 check("R18 B-02 setup: vendor approved", s in (200, 201) and (_r18v_appr.get("vendor") or {}).get("status") == "approved", _r18v_appr)
+# R35 (D-48) — the fresh vendor has no registered payment details, so
+# the 50 EGP order below would 400. Register the owner's wallet first.
+s, _r18v_pd = call("PATCH", f"/vendors/{_r18v_id}/payment-details", _r18v_tok,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+assert s == 200, f"R18 vendor payment-details -> {s} {_r18v_pd}"
 def _r18_prod(name, price):
     s, p = call("POST", f"/vendors/{_r18v_id}/products", _r18v_tok, {"nameAr": name, "categoryId": _REST_CAT["id"], "price": price, "stock": 50})
     assert s in (200, 201), f"r18 product {name} -> {s} {p}"
@@ -6365,6 +6984,11 @@ check("R18 B-07 regression: courier back to available for B-08", s == 200 and _r
 _r18d_tok, _r18d_uid, _r18d_mail = _mk_email_user("r18del", "صاحب نشاط توصيل R18")
 s, _r18d_v = call("POST", "/vendors", _r18d_tok, {"nameAr": "نشاط اختبار B08", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682"})
 s, _r18d_a = call("POST", f"/vendors/{_r18d_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+# R35 (D-48) — the fresh vendor offers no direct method until its
+# wallets are configured (same pattern as the R25/R26 helpers).
+s, _r18d_pd = call("PATCH", f"/vendors/{_r18d_v['id']}/payment-details", _r18d_tok,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+assert s == 200, f"r18 B-08 payment-details -> {s} {_r18d_pd}"
 s, _r18d_p = call("POST", f"/vendors/{_r18d_v['id']}/products", _r18d_tok, {"nameAr": "منتج B08", "categoryId": _REST_CAT["id"], "price": 25, "stock": 50})
 s, _r18d_addr = call("POST", "/addresses", customer, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
 assert s in (200, 201), f"r18 delivery address -> {s} {_r18d_addr}"
@@ -6418,6 +7042,11 @@ def _r19_mk_merchant(tag):
     vid = v["id"]
     s, appr = call("POST", f"/vendors/{vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
     assert s in (200, 201) and (appr.get("vendor") or {}).get("status") == "approved", f"r19 approve {tag} -> {s} {appr}"
+    # R35 (D-48) — the fresh vendor offers no direct method until its
+    # wallets are configured (same pattern as the R25/R26 helpers).
+    s, _pd = call("PATCH", f"/vendors/{vid}/payment-details", tok,
+                  {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"r19 payment-details {tag} -> {s} {_pd}"
     s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج R19 {tag}", "categoryId": _REST_CAT["id"], "price": 50, "stock": 50})
     assert s in (200, 201), f"r19 product {tag} -> {s} {p}"
     return tok, uid, vid, p
@@ -6541,6 +7170,12 @@ s, _r19_acc_asg = call("POST", f"/admin/users/{_r19_acc_uid}/assign-role", admin
 assert s in (200, 201), f"r19 accountant assign-role -> {s} {_r19_acc_asg}"
 s, _r19_acc_login = call("POST", "/auth/login", body={"phone": _r19_acc_phone, "password": _r19_acc.get("tempPassword")})
 assert s in (200, 201) and _r19_acc_login.get("token"), f"r19 accountant login -> {s} {_r19_acc_login}"
+# R35 (S11-D-03): temp-password tokens are refused service server-side —
+# change first, then re-login for the report reads below.
+s, _r19_acc_chg = call("POST", "/auth/change-password", _r19_acc_login.get("token"), {"currentPassword": _r19_acc.get("tempPassword"), "newPassword": "AccPass123"})
+assert s in (200, 201), f"r19 accountant forced change -> {s} {_r19_acc_chg}"
+s, _r19_acc_login = call("POST", "/auth/login", body={"phone": _r19_acc_phone, "password": "AccPass123"})
+assert s in (200, 201) and _r19_acc_login.get("token"), f"r19 accountant re-login -> {s} {_r19_acc_login}"
 _r19_acc_tok = _r19_acc_login["token"]
 s, _r19_bc = call("GET", "/admin/reports/bookings-counts", _r19_acc_tok)
 check("R19 X8 accountant reads bookings-counts -> 200 with real data",
@@ -7527,7 +8162,1423 @@ if _r28_z_emp_id:
     s, _r28_z_udel = call("DELETE", f"/admin/users/{_r28_z_uid}", admin)
     check("R28 Z1 probe user deleted in cleanup",
           s == 200 and _r28_z_udel.get("deleted") is True, (_r28_z_udel, s))
-# ================= END FIX ROUND 28 — X1 + Z1-server =================
+# ================= FIX ROUND 35 — R15 duplicate receipt pair (DB backstop) =================
+# R15 proved R15BU-RCPT-7103 was accepted for TWO different bookings; R16
+# added the app-level check (assertReceiptNumberFree) but it is
+# check-then-insert with no transaction — a parallel burst reproduces the
+# duplicate in 9/12 rounds on the pre-index code. The partial unique
+# index on payment_receipts(receiptNumber) WHERE status IN
+# ('pending','confirmed') is the backstop: the burst must now yield
+# exactly ONE pending row per number, the loser a clean 409
+# DUPLICATE_RECEIPT_NUMBER (saveReceiptRow maps the index's 23505 to
+# the same 409 the service check returns), and a REJECTED row must not
+# block reuse of the number (the partial WHERE clause excludes it).
+# Dates: +21d from the R16 base, one fresh booking pair per round.
+import concurrent.futures as _r35_futures
+_R35_BASE = (datetime.date.fromisoformat(_R14_BDATE) + datetime.timedelta(days=21)).isoformat()
+_r35_rounds = []
+for _r35_r in range(6):
+    _r35_date = (datetime.date.fromisoformat(_R35_BASE) + datetime.timedelta(days=_r35_r)).isoformat()
+    s, _r35_b1 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _r35_date, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_b1id = _r35_b1.get("id") if s in (200, 201) else None
+    s, _r35_b2 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _r35_date, "startTime": "11:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_b2id = _r35_b2.get("id") if s in (200, 201) else None
+    check(f"R35 burst round {_r35_r}: two field bookings created",
+          _r35_b1id is not None and _r35_b2id is not None, (_r35_b1, _r35_b2))
+    if not (_r35_b1id and _r35_b2id):
+        continue
+    _r35_num = f"R35-BURST-{int(time.time())}-{_r35_r}"
+    def _r35_submit(_bid, _amt):
+        return call("POST", f"/bookings/{_bid}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r35_num, "amount": float(_amt)})
+    with _r35_futures.ThreadPoolExecutor(max_workers=2) as _ex:
+        _f1 = _ex.submit(_r35_submit, _r35_b1id, _r35_b1.get("totalPrice") or 0)
+        _f2 = _ex.submit(_r35_submit, _r35_b2id, _r35_b2.get("totalPrice") or 0)
+        _r35_s1, _r35_s2 = _f1.result(), _f2.result()
+    _r35_statuses = sorted([_r35_s1[0], _r35_s2[0]])
+    _r35_dup = "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r35_s1[1]) or "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r35_s2[1])
+    check(f"R35 burst round {_r35_r}: parallel same-number submits -> exactly one 201 + one 409 DUPLICATE_RECEIPT_NUMBER (index backstop)",
+          (_r35_statuses == [201, 409] or _r35_statuses == [200, 409]) and _r35_dup,
+          (_r35_s1, _r35_s2))
+    s, _r35_pend = call("GET", "/payments/pending-receipts", admin)
+    _r35_rows = [r for r in (_r35_pend if isinstance(_r35_pend, list) else []) if r.get("receiptNumber") == _r35_num]
+    check(f"R35 burst round {_r35_r}: pending-receipts lists the number exactly once",
+          s == 200 and len(_r35_rows) == 1, _r35_rows)
+    _r35_rounds.append({"num": _r35_num, "b1": _r35_b1id, "b2": _r35_b2id,
+                        "winner": _r35_b1id if _r35_s1[0] in (200, 201) else _r35_b2id,
+                        "loser": _r35_b2id if _r35_s1[0] in (200, 201) else _r35_b1id})
+# Rejected-reuse: the round-0 loser takes the number after the vendor
+# rejects the winner's receipt (rejected rows leave the partial index).
+if _r35_rounds:
+    _r35_r0 = _r35_rounds[0]
+    s, _r35_loser = call("GET", f"/bookings/{_r35_r0['loser']}", customer)
+    check("R35 burst loser booking untouched (no receipt, still awaiting)",
+          s == 200 and _r35_loser.get("receiptNumber") is None and _r35_loser.get("receiptStatus") is None
+          and _r35_loser.get("paymentStatus") == "awaiting_payment_confirmation", _r35_loser)
+    s, _r35_rej = call("POST", f"/bookings/{_r35_r0['winner']}/reject-receipt", _r14_field_owner, {"reason": "R35 probe: duplicate-number reuse check"})
+    check("R35 vendor rejects the winner receipt -> rejected + awaiting_payment_confirmation",
+          s in (200, 201) and _r35_rej.get("receiptStatus") == "rejected"
+          and _r35_rej.get("paymentStatus") == "awaiting_payment_confirmation", _r35_rej)
+    s, _r35_lb = call("GET", f"/bookings/{_r35_r0['loser']}", customer)
+    s, _r35_re = call("POST", f"/bookings/{_r35_r0['loser']}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r35_r0["num"], "amount": float(_r35_lb.get("totalPrice") or 0)})
+    check("R35 rejected number is reusable: loser submits it -> pending (partial index excludes rejected rows)",
+          s in (200, 201) and _r35_re.get("receiptStatus") == "pending" and _r35_re.get("receiptNumber") == _r35_r0["num"], _r35_re)
+    s, _r35_pend2 = call("GET", "/payments/pending-receipts", admin)
+    _r35_rows2 = [r for r in (_r35_pend2 if isinstance(_r35_pend2, list) else []) if r.get("receiptNumber") == _r35_r0["num"]]
+    check("R35 after reuse the number is pending exactly once (on the loser booking)",
+          s == 200 and len(_r35_rows2) == 1 and _r35_rows2[0].get("bookingId") == _r35_r0["loser"], _r35_rows2)
+    _r35_date3 = (datetime.date.fromisoformat(_R35_BASE) + datetime.timedelta(days=30)).isoformat()
+    s, _r35_b3 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": _r35_date3, "startTime": "10:00", "hoursCount": 1, "paymentMethod": "vodafone_cash"})
+    _r35_b3id = _r35_b3.get("id") if s in (200, 201) else None
+    s, _r35_third = call("POST", f"/bookings/{_r35_b3id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r35_r0["num"], "amount": float(_r35_b3.get("totalPrice") or 0)}) if _r35_b3id else (0, {})
+    check("R35 a third booking with the now-pending number -> 409 DUPLICATE_RECEIPT_NUMBER",
+          s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r35_third), _r35_third)
+# ================= END FIX ROUND 35 — R15 duplicate receipt pair =================
+
+# ================= FIX ROUND 35 — COURIER (S10-D1/D2/D3/D6/D7/D8, S9-D6/D7/D8) =================
+# Refuse notifies vendor+owner, refuser is excluded from pool + re-offer,
+# pool hides jobs offered to others, full address rides to courier/vendor.
+_r35c_tok, _r35c_uid, _ = _mk_email_user("r35ccust", "عميل اختبار R35")
+s, _r35c_addr = call("POST", "/addresses", _r35c_tok, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 9", "building": "7", "floor": "3", "apartment": "12", "phone": "01000000099", "isDefault": True})
+check("R35 courier: full address created (building/floor/apt/phone)", s in (200, 201) and _r35c_addr.get("building") == "7" and _r35c_addr.get("apartment") == "12", _r35c_addr)
+s, _r35c_order = call("POST", "/orders", _r35c_tok, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+    "addressId": _r35c_addr["id"], "deliveryType": "delivery",
+    "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False,
+})
+check("R35 courier: order created", s in (200, 201) and _r35c_order.get("id"), _r35c_order)
+_r35c_oid = _r35c_order["id"]
+s, _r35c_conf = pay_order(_r35c_order, vendor, _r35c_tok)
+check("R35 courier: order confirmed", s in (200, 201) and _r35c_conf.get("status") == "confirmed", _r35c_conf)
+s, _r35c_pool = call("GET", "/deliveries/pool", courier)
+_r35c_job = next((d for d in _r35c_pool if d.get("orderId") == _r35c_oid), None)
+check("R35 courier: delivery job pooled", _r35c_job is not None, f"pool={len(_r35c_pool)}")
+if _r35c_job:
+    _r35c_did = _r35c_job["id"]
+    _r35c_da = _r35c_job.get("deliveryAddress") or ""
+    check("R35 D8: pool delivery carries FULL address (building/floor/apt/phone)",
+          "7" in _r35c_da and "3" in _r35c_da and "12" in _r35c_da and "01000000099" in _r35c_da, _r35c_da)
+    s, _r35c_vo = call("GET", f"/orders/{_r35c_oid}", vendor)
+    _r35c_va = _r35c_vo.get("deliveryAddress") or ""
+    check("R35 D8: vendor order read carries FULL delivery address",
+          "7" in _r35c_va and "12" in _r35c_va and "01000000099" in _r35c_va, _r35c_va)
+    # Two fresh couriers A (refuser) and B.
+    _r35c_atok, _, _ = _mk_email_user("r35ca", "مندوب اختبار R35-A")
+    _r35c_btok, _, _ = _mk_email_user("r35cb", "مندوب اختبار R35-B")
+    _r35c_cids = []
+    for _tok in (_r35c_atok, _r35c_btok):
+        s, _reg = call("POST", "/couriers/register", _tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+        assert s in (200, 201) and _reg.get("id"), f"R35 courier register -> {s} {_reg}"
+        s, _appr = call("PATCH", f"/couriers/{_reg['id']}/approve", admin)
+        assert s in (200, 201) and _appr.get("status") == "approved", f"R35 courier approve -> {s} {_appr}"
+        _r35c_cids.append(_reg["id"])
+    _r35c_aid, _r35c_bid = _r35c_cids
+    s, _r35c_asg = call("POST", f"/deliveries/{_r35c_did}/assign", vendor, {"courierId": _r35c_aid})
+    check("R35 D7: vendor assigns courier A", s in (200, 201) and _r35c_asg.get("courierId") == _r35c_aid, _r35c_asg)
+    s, _r35c_rej = call("POST", f"/deliveries/{_r35c_did}/reject", _r35c_atok)
+    check("R35 D1/D2: courier A rejects the offered job", s in (200, 201) and _r35c_rej.get("courierId") is None, _r35c_rej)
+    s, _r35c_vnotes = call("GET", "/notifications", vendor)
+    _r35c_vn = next((n for n in _r35c_vnotes if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "اعتذر" in (n.get("titleAr") or "")), None)
+    check("R35 D1: vendor is notified of the refusal", _r35c_vn is not None, _r35c_vn)
+    s, _r35c_anotes = call("GET", "/notifications", admin)
+    _r35c_an = next((n for n in _r35c_anotes if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "اعتذر" in (n.get("titleAr") or "")), None)
+    check("R35 D1: owner is notified of the refusal", _r35c_an is not None, _r35c_an)
+    s, _r35c_pa = call("GET", "/deliveries/pool", _r35c_atok)
+    check("R35 D2: refused job leaves the refuser's pool", s == 200 and all(d.get("id") != _r35c_did for d in _r35c_pa), f"poolA={len(_r35c_pa)}")
+    s, _r35c_pb = call("GET", "/deliveries/pool", _r35c_btok)
+    check("R35 D2: refused job stays in another courier's pool", s == 200 and any(d.get("id") == _r35c_did for d in _r35c_pb), f"poolB={len(_r35c_pb)}")
+    s, _r35c_reasg = call("POST", f"/deliveries/{_r35c_did}/assign", vendor, {"courierId": _r35c_aid})
+    check("R35 D2: vendor cannot re-offer the job to the refuser (400)", s == 400, _r35c_reasg)
+    s, _r35c_asgB = call("POST", f"/deliveries/{_r35c_did}/assign", vendor, {"courierId": _r35c_bid})
+    check("R35 D2: vendor offers the job to courier B instead", s in (200, 201) and _r35c_asgB.get("courierId") == _r35c_bid, _r35c_asgB)
+    s, _r35c_pa2 = call("GET", "/deliveries/pool", _r35c_atok)
+    check("R35 D6: job offered to B is hidden from A's pool", s == 200 and all(d.get("id") != _r35c_did for d in _r35c_pa2), f"poolA={len(_r35c_pa2)}")
+    s, _r35c_pb2 = call("GET", "/deliveries/pool", _r35c_btok)
+    check("R35 D6: job offered to B still shows in B's pool", s == 200 and any(d.get("id") == _r35c_did for d in _r35c_pb2), f"poolB={len(_r35c_pb2)}")
+    s, _r35c_acc = call("POST", f"/deliveries/{_r35c_did}/accept", _r35c_btok)
+    check("R35: courier B accepts the re-offered job", s in (200, 201) and _r35c_acc.get("status") == "accepted", _r35c_acc)
+    s, _r35c_vnotes2 = call("GET", "/notifications", vendor)
+    _r35c_vn2 = next((n for n in _r35c_vnotes2 if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "قَبِل" in (n.get("titleAr") or "")), None)
+    check("R35 D-58: vendor is notified of the acceptance", _r35c_vn2 is not None, _r35c_vn2)
+    s, _r35c_anotes2 = call("GET", "/notifications", admin)
+    _r35c_an2 = next((n for n in _r35c_anotes2 if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "قَبِل" in (n.get("titleAr") or "")), None)
+    check("R35 D-58: owner is notified of the acceptance", _r35c_an2 is not None, _r35c_an2)
+    for _st in ("picked_up", "on_way", "delivered"):
+        s, _b = call("PATCH", f"/deliveries/{_r35c_did}/status", _r35c_btok, {"status": _st})
+        assert s == 200, f"R35 deliver {_st} -> {s} {_b}"
+    check("R35: re-offered job delivered by B", True)
+# R35 D-S3-08: no false free-delivery promise on سوبر ماركت الخير.
+s, _r35c_vendors = call("GET", "/vendors")
+_r35c_kheir = next((v for v in _r35c_vendors if "سوبر ماركت الخير" in v.get("nameAr", "")), None)
+check("R35 D-S3-08: supermarket description carries no free-delivery-over-200 promise",
+      _r35c_kheir is not None and "مجاني" not in (_r35c_kheir.get("description") or "") and "200" not in (_r35c_kheir.get("description") or ""), _r35c_kheir.get("description") if _r35c_kheir else None)
+# ================= END FIX ROUND 35 — COURIER =================
+
+
+
+# ================= R35 F-ADS — news, listings, D-05 paid ads, packages, N46 =================
+# News persistence (S6-D1/D12): real entity + endpoints, no demo seed.
+s, _n1 = call("POST", "/news", admin, {"title": "خبر اختبار R35", "body": "نص خبر الاختبار", "source": "إدارة المنصة", "cat": "عام"})
+check("R35 news created by owner", s in (200, 201) and _n1.get("id") and _n1.get("source") == "إدارة المنصة", _n1)
+s, _nbad = call("POST", "/news", admin, {"title": "بلا مصدر", "body": "x"})
+check("R35 news without source rejected (400)", s == 400, _nbad)
+expect403("R35 vendor cannot publish news", "POST", "/news", vendor, {"title": "x", "body": "y", "source": "z"})
+s, _nlist = call("GET", "/news", mail_token)
+check("R35 news visible to a second account", s == 200 and any(n.get("id") == _n1["id"] for n in _nlist), f"count={len(_nlist) if isinstance(_nlist, list) else _nlist}")
+s, _n2 = call("PATCH", f"/news/{_n1['id']}", admin, {"title": "خبر اختبار R35 — معدل"})
+check("R35 news updated", s == 200 and _n2.get("title") == "خبر اختبار R35 — معدل", _n2)
+s, _nd = call("DELETE", f"/news/{_n1['id']}", admin)
+check("R35 news deleted in cleanup", s == 200 and _nd.get("deleted") is True, _nd)
+s, _nlist2 = call("GET", "/news", mail_token)
+check("R35 deleted news is gone for the second account", s == 200 and not any(n.get("id") == _n1["id"] for n in _nlist2), f"count={len(_nlist2) if isinstance(_nlist2, list) else _nlist2}")
+
+# Resident listing round-trip (S6-D2/D3/D4/D5/D6 + D-05): a brand-new
+# customer with NO business posts a paid listing; price/description/
+# contact/size/features survive to a second account after approval.
+_r35_tok, _r35_uid, _r35_mail = _mk_email_user("r35lst", "مقيم اختبار R35")
+s, _r35_lst = call("POST", "/ads", _r35_tok, {"package": "weekly", "titleAr": "شقة اختبار R35", "price": 150,
+    "paidAmount": 150, "receiptNumber": "RC-R35-LST", "paymentMethod": "cash", "kind": "listing",
+    "itemPrice": 75000, "description": "شقة 120م تشطيب سوبر لوكس", "contactPhone": "01012345678",
+    "sizeSqm": 120, "features": "أسانسير، قريبة من الخدمات", "adType": "عقارات", "area": "بهنيا",
+    "imageUrl": "data:image/png;base64,iVBORw0KGgo="})
+check("R35 resident posts a paid listing without a business (201, not 403)", s in (200, 201) and _r35_lst.get("kind") == "listing" and _r35_lst.get("status") == "pending", _r35_lst)
+s, _r35_lst_free = call("POST", "/ads", _r35_tok, {"package": "weekly", "titleAr": "إعلان مجاني", "price": 0, "paidAmount": 0, "kind": "listing", "itemPrice": 1000})
+check("R35 free listing rejected (D-05: every ad is paid)", s == 400, _r35_lst_free)
+s, _b = call("POST", f"/ads/{_r35_lst['id']}/review", admin, {"status": "approved"})
+check("R35 owner approves the listing", s in (200, 201) and _b.get("status") == "approved", _b)
+s, _r35_act = call("GET", "/ads/active", mail_token)
+_r35_seen = next((a for a in _r35_act if a.get("id") == _r35_lst["id"]), None) if s == 200 else None
+check("R35 approved listing visible to a second account with price/description/contact/size intact",
+      _r35_seen is not None and float(_r35_seen.get("itemPrice") or 0) == 75000
+      and "سوبر لوكس" in (_r35_seen.get("description") or "") and _r35_seen.get("contactPhone") == "01012345678"
+      and int(_r35_seen.get("sizeSqm") or 0) == 120 and "أسانسير" in (_r35_seen.get("features") or ""), _r35_seen)
+s, _r35_uni = call("GET", "/ads/unified", mail_token)
+check("R35 listing appears in the merged GET /ads/unified", s == 200 and any(a.get("id") == _r35_lst["id"] for a in (_r35_uni.get("ads") or [])), _r35_uni)
+s, _b = call("DELETE", f"/ads/{_r35_lst['id']}", admin)
+check("R35 listing cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# Package enforcement + owner edit durability (S6-D9 / D-52)
+s, _r35_pkgs = call("GET", "/ads/packages", mail_token)
+check("R35 GET /ads/packages public (weekly 150 / monthly 500)", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 150 for p in (_r35_pkgs.get("packages") or [])), _r35_pkgs)
+s, _r35_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 500, "paidAmount": 500, "receiptNumber": "RC-X", "paymentMethod": "cash"})
+check("R35 weekly price 500 rejected (package price is 150)", s == 400, _r35_bad)
+s, _r35_set = call("PUT", "/ads/packages", admin, {"packages": [{"id": "wk", "days": 7, "price": 200}, {"id": "mo", "days": 30, "price": 500}]})
+check("R35 owner changes weekly package price to 200", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 200 for p in (_r35_set.get("packages") or [])), _r35_set)
+s, _r35_old = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 150, "paidAmount": 150, "receiptNumber": "RC-X", "paymentMethod": "cash"})
+check("R35 old price 150 now rejected after owner edit", s == 400, _r35_old)
+s, _r35_new = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — سعر جديد", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-PKG", "paymentMethod": "cash"})
+check("R35 new price 200 accepted", s in (200, 201) and _r35_new.get("id"), _r35_new)
+s, _b = call("DELETE", f"/ads/{_r35_new['id']}", admin)
+check("R35 package-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _r35_rst = call("PUT", "/ads/packages", admin, {"packages": [{"id": "wk", "days": 7, "price": 150}, {"id": "mo", "days": 30, "price": 500}]})
+check("R35 package prices restored (150/500)", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 150 for p in (_r35_rst.get("packages") or [])), _r35_rst)
+
+# Idempotency (R35-SCOPE): same key twice -> one campaign, one ledger row
+s, _r35_rep0 = call("GET", "/ads/report", admin)
+_r35_rp0 = float((_r35_rep0 or {}).get("revenuePaidTotal", 0))
+_r35_key = "adk-r35-" + str(int(time.time()))
+s, _r35_i1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
+check("R35 idempotent ad created once", s in (200, 201) and _r35_i1.get("id"), _r35_i1)
+s, _r35_i2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
+check("R35 same idempotency key returns the SAME ad (no duplicate)", s in (200, 201) and _r35_i2.get("id") == _r35_i1.get("id"), _r35_i2)
+s, _r35_rep1 = call("GET", "/ads/report", admin)
+check("R35 duplicate submit wrote ONE ledger row (+150 only)", s == 200 and abs(float(_r35_rep1.get("revenuePaidTotal", 0)) - _r35_rp0 - 150) < 0.01, (_r35_rep1.get("revenuePaidTotal"), _r35_rp0))
+s, _b = call("DELETE", f"/ads/{_r35_i1['id']}", admin)
+check("R35 idempotency-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# reviewAd payment gate (D2/D-05): a legacy unpaid row cannot be approved
+s, _r35_g = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — بوابة الاعتماد", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-GATE", "paymentMethod": "cash"})
+check("R35 gate-test ad created paid", s in (200, 201) and _r35_g.get("id"), _r35_g)
+psql(f"UPDATE ad_campaigns SET \"paidAmount\"=0, \"receiptNumber\"=NULL WHERE id='{_r35_g['id']}';")
+s, _r35_gb = call("POST", f"/ads/{_r35_g['id']}/review", admin, {"status": "approved"})
+check("R35 approving an unpaid ad is refused (400, D-05 gate)", s == 400, _r35_gb)
+s, _b = call("DELETE", f"/ads/{_r35_g['id']}", admin)
+check("R35 gate-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# N46: approve with categoryIds -> sibling vendor created in the 2nd section
+_r35_n46_tok, _r35_n46_uid, _r35_n46_mail = _mk_email_user("r35n46", "صاحب نشاط اختبار R35 N46")
+_r35_cat1 = cats[1]["id"]
+_r35_cat2 = next(c["id"] for c in cats if c["id"] != _r35_cat1 and c.get("slug") not in ("news",))
+s, _r35_n46v = call("POST", "/vendors", _r35_n46_tok, {"nameAr": "نشاط اختبار R35 N46", "categoryId": _r35_cat1, "city": "ديرب نجم"})
+check("R35 N46 join request created pending", s in (200, 201) and _r35_n46v.get("status") == "pending", _r35_n46v)
+s, _r35_n46a = call("POST", f"/vendors/{_r35_n46v['id']}/approve", admin, {"ownerId": _r35_n46_uid, "amountMonthly": 100, "commissionPercent": 0, "categoryId": _r35_cat1, "categoryIds": [_r35_cat1, _r35_cat2]})  # R36 D-8: the 2nd section may be booking-only, commission must be 0
+check("R35 N46 approve with categoryIds returns extraVendorIds", s in (200, 201) and len(_r35_n46a.get("extraVendorIds") or []) == 1, _r35_n46a)
+_r35_xid = (_r35_n46a.get("extraVendorIds") or [None])[0]
+s, _r35_xv = call("GET", f"/vendors/{_r35_xid}", admin) if _r35_xid else (404, {})
+check("R35 N46 sibling vendor approved in the 2nd section", s == 200 and _r35_xv.get("status") == "approved" and _r35_xv.get("categoryId") == _r35_cat2, _r35_xv)
+for _vid in (_r35_n46v["id"], _r35_xid):
+    if _vid:
+        s, _b = call("DELETE", f"/vendors/{_vid}", admin)
+check("R35 N46 probe vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _b = call("DELETE", f"/admin/users/{_r35_n46_uid}", admin)
+check("R35 N46 probe user cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _b = call("DELETE", f"/admin/users/{_r35_uid}", admin)
+check("R35 listing probe user cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# Gov directory seed (S6-D11): 8 directory entries
+_r35_gov = psql("SELECT count(*) FROM vendors v JOIN categories c ON c.id::text = v.\"categoryId\" WHERE c.\"nameAr\" LIKE '%حكوم%';")
+check("R35 gov directory seeded with 8 entries", _r35_gov.strip() == "8", _r35_gov)
+
+# canAds server-backed (F-Reviews follow-up): owner toggle + createAd enforcement
+_r35_ca_tok, _r35_ca_uid, _r35_ca_mail = _mk_email_user("r35ca", "مستخدم اختبار R35 canAds")
+s, _r35_ca_me = call("GET", "/auth/me", _r35_ca_tok)
+check("R35 /auth/me carries canAds (default true)", s == 200 and _r35_ca_me.get("canAds") is True, _r35_ca_me)
+s, _r35_ca_off = call("PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", admin, {"canAds": False})
+check("R35 owner switches canAds off", s == 200 and _r35_ca_off.get("canAds") is False, _r35_ca_off)
+s, _r35_ca_me2 = call("GET", "/auth/me", _r35_ca_tok)
+check("R35 canAds false is visible to the user himself", s == 200 and _r35_ca_me2.get("canAds") is False, _r35_ca_me2)
+s, _r35_ca_blk = call("POST", "/ads", _r35_ca_tok, {"package": "weekly", "titleAr": "إعلان محظور", "price": 150,
+    "paidAmount": 150, "receiptNumber": "RC-R35-CA", "paymentMethod": "cash", "kind": "listing",
+    "itemPrice": 1000, "adType": "إعلان عام", "area": "ديرب نجم"})
+check("R35 user with canAds=false cannot post (403, server-enforced)", s == 403, _r35_ca_blk)
+expect403("R35 non-owner cannot toggle canAds", "PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", vendor, {"canAds": True})
+s, _r35_ca_self = call("PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", _r35_ca_tok, {"canAds": True})
+check("R35 a user cannot toggle his own canAds (403)", s == 403, _r35_ca_self)
+s, _r35_adm_me = call("GET", "/auth/me", admin)
+s, _r35_ca_adm = call("PATCH", f"/admin/users/{_r35_adm_me['id']}/can-ads", admin, {"canAds": False})
+check("R35 the owner account itself can never lose ads permission (403)", s == 403, _r35_ca_adm)
+s, _r35_ca_on = call("PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", admin, {"canAds": True})
+check("R35 owner switches canAds back on", s == 200 and _r35_ca_on.get("canAds") is True, _r35_ca_on)
+s, _r35_ca_ad = call("POST", "/ads", _r35_ca_tok, {"package": "weekly", "titleAr": "إعلان اختبار R35 canAds", "price": 150,
+    "paidAmount": 150, "receiptNumber": "RC-R35-CA2", "paymentMethod": "cash", "kind": "listing",
+    "itemPrice": 1000, "adType": "إعلان عام", "area": "ديرب نجم"})
+check("R35 user with canAds=true posts again (201)", s in (200, 201) and _r35_ca_ad.get("id"), _r35_ca_ad)
+s, _b = call("DELETE", f"/ads/{_r35_ca_ad['id']}", admin)
+check("R35 canAds probe ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _b = call("DELETE", f"/admin/users/{_r35_ca_uid}", admin)
+check("R35 canAds probe user cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# Reports / moderation (D-75): report submit + owner review actions hit the server
+_r35_rp_tok, _r35_rp_uid, _r35_rp_mail = _mk_email_user("r35rp", "مُبلِّغ اختبار R35")
+_r35_rv_tok, _r35_rv_uid, _r35_rv_mail = _mk_email_user("r35rv", "معلن اختبار R35")
+# ad3 belongs to a DIFFERENT advertiser: the banOwner action below must
+# ban advertiser 1's ads only, and must NOT touch ad3.
+_r35_rv2_tok, _r35_rv2_uid, _r35_rv2_mail = _mk_email_user("r35rv2", "معلن ثانٍ اختبار R35")
+def _r35_paid_listing(tok, title, rc):
+    s, ad = call("POST", "/ads", tok, {"package": "weekly", "titleAr": title, "price": 150,
+        "paidAmount": 150, "receiptNumber": rc, "paymentMethod": "cash", "kind": "listing",
+        "itemPrice": 5000, "adType": "إعلان عام", "area": "ديرب نجم"})
+    assert s in (200, 201), (title, s, ad)
+    return ad
+_r35_rep_ad1 = _r35_paid_listing(_r35_rv_tok, "إعلان اختبار R35 بلاغ 1", "RC-R35-RP1")
+_r35_rep_ad2 = _r35_paid_listing(_r35_rv_tok, "إعلان اختبار R35 بلاغ 2", "RC-R35-RP2")
+_r35_rep_ad3 = _r35_paid_listing(_r35_rv2_tok, "إعلان اختبار R35 بلاغ 3", "RC-R35-RP3")
+for _ad in (_r35_rep_ad1, _r35_rep_ad2, _r35_rep_ad3):
+    s, _b = call("POST", f"/ads/{_ad['id']}/review", admin, {"status": "approved"})
+    assert s in (200, 201), (_ad["id"], s, _b)
+s, _r35_rep1 = call("POST", "/reports", _r35_rp_tok, {"kind": "ad", "targetId": _r35_rep_ad1["id"], "reason": "إعلان وهمي للاختبار"})
+check("R35 resident reports an ad (201, RP- number)", s in (200, 201) and _r35_rep1.get("id") and str(_r35_rep1.get("no") or "").startswith("RP-"), _r35_rep1)
+s, _r35_rep_noauth = call("POST", "/reports", None, {"kind": "ad", "targetId": _r35_rep_ad1["id"], "reason": "x"})
+check("R35 unauthenticated report rejected (401)", s == 401, _r35_rep_noauth)
+s, _r35_rep_noreason = call("POST", "/reports", _r35_rp_tok, {"kind": "ad", "targetId": _r35_rep_ad1["id"], "reason": "  "})
+check("R35 report without a reason rejected (400)", s == 400, _r35_rep_noreason)
+s, _r35_rep_unk = call("POST", "/reports", _r35_rp_tok, {"kind": "ad", "targetId": "00000000-0000-0000-0000-000000000000", "reason": "x"})
+check("R35 report of an unknown ad rejected (404)", s == 404, _r35_rep_unk)
+s, _r35_rep_bad = call("POST", "/reports", _r35_rp_tok, {"kind": "spam", "targetId": _r35_rep_ad1["id"], "reason": "x"})
+check("R35 report with a bad kind rejected (400)", s == 400, _r35_rep_bad)
+expect403("R35 non-owner cannot list reports", "GET", "/reports", vendor)
+s, _r35_rep_list = call("GET", "/reports", admin)
+check("R35 owner lists reports (the new one is there)", s == 200 and any(r.get("id") == _r35_rep1["id"] for r in _r35_rep_list), f"count={len(_r35_rep_list) if isinstance(_r35_rep_list, list) else _r35_rep_list}")
+s, _r35_rep_new = call("GET", "/reports?status=new", admin)
+check("R35 owner filters reports by status=new", s == 200 and any(r.get("id") == _r35_rep1["id"] for r in _r35_rep_new), f"count={len(_r35_rep_new) if isinstance(_r35_rep_new, list) else _r35_rep_new}")
+s, _r35_rep_ban = call("POST", f"/reports/{_r35_rep1['id']}/action", admin, {"action": "ban", "banOwner": True})
+check("R35 owner bans the reported ad with banOwner", s in (200, 201) and _r35_rep_ban.get("status") == "actioned" and _r35_rep_ban.get("actionTaken") == "ban", _r35_rep_ban)
+s, _r35_rep_ad1g = call("GET", f"/ads/{_r35_rep_ad1['id']}", admin)
+check("R35 reported ad is banned on the server", s == 200 and _r35_rep_ad1g.get("status") == "banned", _r35_rep_ad1g)
+s, _r35_rep_ad2g = call("GET", f"/ads/{_r35_rep_ad2['id']}", admin)
+check("R35 banOwner also banned the advertiser's other ad", s == 200 and _r35_rep_ad2g.get("status") == "banned", _r35_rep_ad2g)
+s, _r35_rep_act = call("GET", "/ads/active", _r35_rp_tok)
+check("R35 banned ads are gone from the public list", s == 200 and not any(a.get("id") in (_r35_rep_ad1["id"], _r35_rep_ad2["id"]) for a in _r35_rep_act), f"count={len(_r35_rep_act) if isinstance(_r35_rep_act, list) else _r35_rep_act}")
+s, _r35_rep_again = call("POST", f"/reports/{_r35_rep1['id']}/action", admin, {"action": "dismiss"})
+check("R35 a decided report cannot be re-decided (409)", s == 409, _r35_rep_again)
+# Dismiss path: report ad3, dismiss, ad3 stays approved and visible.
+s, _r35_rep3 = call("POST", "/reports", _r35_rp_tok, {"kind": "ad", "targetId": _r35_rep_ad3["id"], "reason": "بلاغ اختبار للتجاهل"})
+check("R35 second ad report created", s in (200, 201) and _r35_rep3.get("id"), _r35_rep3)
+s, _r35_rep_dis = call("POST", f"/reports/{_r35_rep3['id']}/action", admin, {"action": "dismiss"})
+check("R35 owner dismisses a report", s in (200, 201) and _r35_rep_dis.get("status") == "dismissed", _r35_rep_dis)
+s, _r35_rep_ad3g = call("GET", f"/ads/{_r35_rep_ad3['id']}", admin)
+check("R35 dismissed report leaves the ad approved", s == 200 and _r35_rep_ad3g.get("status") == "approved", _r35_rep_ad3g)
+# Wrong-kind actions: disable on an ad report and ban on a content report -> 400.
+s, _r35_rep4 = call("POST", "/reports", _r35_rp_tok, {"kind": "ad", "targetId": _r35_rep_ad3["id"], "reason": "بلاغ اختبار لنوع إجراء خاطئ"})
+s, _r35_rep_wrong = call("POST", f"/reports/{_r35_rep4['id']}/action", admin, {"action": "disable"})
+check("R35 disable on an ad report rejected (400)", s == 400, _r35_rep_wrong)
+s, _r35_rep_dis2 = call("POST", f"/reports/{_r35_rep4['id']}/action", admin, {"action": "dismiss"})
+check("R35 wrong-kind report dismissed in cleanup", s in (200, 201) and _r35_rep_dis2.get("status") == "dismissed", _r35_rep_dis2)
+# Content report: report a vendor, disable it, re-enable in cleanup.
+_r35_cv_tok, _r35_cv_uid, _r35_cv_mail = _mk_email_user("r35cv", "صاحب نشاط اختبار R35 بلاغ")
+s, _r35_cv = call("POST", "/vendors", _r35_cv_tok, {"nameAr": "نشاط اختبار R35 بلاغ", "categoryId": _REST_CAT["id"], "city": "ديرب نجم"})
+check("R35 content-report vendor created", s in (200, 201) and _r35_cv.get("id"), _r35_cv)
+s, _r35_rep_c = call("POST", "/reports", _r35_rp_tok, {"kind": "content", "targetId": _r35_cv["id"], "reason": "محتوى مخالف للاختبار"})
+check("R35 resident reports a vendor's content (201)", s in (200, 201) and _r35_rep_c.get("id"), _r35_rep_c)
+s, _r35_rep_cban = call("POST", f"/reports/{_r35_rep_c['id']}/action", admin, {"action": "ban"})
+check("R35 ban on a content report rejected (400)", s == 400, _r35_rep_cban)
+s, _r35_rep_cdis = call("POST", f"/reports/{_r35_rep_c['id']}/action", admin, {"action": "disable"})
+check("R35 owner disables the reported vendor", s in (200, 201) and _r35_rep_cdis.get("status") == "actioned" and _r35_rep_cdis.get("disabledVendorId") == _r35_cv["id"], _r35_rep_cdis)
+s, _r35_cvg = call("GET", f"/vendors/{_r35_cv['id']}", admin)
+check("R35 disabled vendor is suspended on the server", s == 200 and _r35_cvg.get("status") == "suspended", _r35_cvg)
+s, _b = call("PATCH", f"/vendors/{_r35_cv['id']}/active", admin, {"active": True})
+check("R35 disabled vendor re-enabled in cleanup", s in (200, 201), _b)
+for _ad in (_r35_rep_ad1, _r35_rep_ad2, _r35_rep_ad3):
+    s, _b = call("DELETE", f"/ads/{_ad['id']}", admin)
+    check(f"R35 report probe ad {_ad['titleAr'][-1]} cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _b = call("DELETE", f"/vendors/{_r35_cv['id']}", admin)
+check("R35 content-report probe vendor cleaned up", s == 200 and _b.get("deleted") is True, _b)
+for _uid, _lbl in ((_r35_rp_uid, "reporter"), (_r35_rv_uid, "advertiser"), (_r35_rv2_uid, "advertiser2"), (_r35_cv_uid, "vendor")):
+    s, _b = call("DELETE", f"/admin/users/{_uid}", admin)
+    check(f"R35 reports probe user ({_lbl}) cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# ================= FIX ROUND 35 — live GPS verify + D1/D2/D3/D4/D5 =================
+# The watchPosition loop + POST/GET /couriers/me/location PRE-EXISTED (R15/F17)
+# — this section proves that pipeline and the R35 fixes: true nearest-by-
+# distance (D4), refuse notifies + excludes (D1/D2), effective-availability
+# assign/accept (D3), no-location visibility (D5), vendor place coordinates
+# at registration (S3). Fixtures are fresh per-run users; seed state is
+# restored at the end (rest coords cleared, seed courier back near).
+def _r35_mk_courier(tag):
+    tok, uid, _em = _mk_email_user(f"r35{tag}", f"مندوب اختبار R35 {tag}")
+    s, c = call("POST", "/couriers/register", tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+    assert s in (200, 201) and c.get("id"), f"R35 register {tag} -> {s} {c}"
+    s, b = call("PATCH", f"/couriers/{c['id']}/approve", admin)
+    assert s == 200 and b.get("status") == "approved", f"R35 approve {tag} -> {s} {b}"
+    return tok, c["id"]
+
+def _r35_paid_order():
+    # Fresh address per order: the suite's early `addr` fixture is deleted
+    # by later sections (address-book tests), so a shared fixture 404s here.
+    s, _r35a = call("POST", "/addresses", customer, {"label": "بيت R35", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
+    assert s in (200, 201), f"R35 address -> {s} {_r35a}"
+    s, o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "addressId": _r35a["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+    assert s in (200, 201), f"R35 order -> {s} {o}"
+    s, b = pay_order(o, vendor, customer)
+    assert s in (200, 201), f"R35 confirm -> {s} {b}"
+    s, pool = call("GET", "/deliveries/pool", courier)
+    d = next((x for x in pool if x["orderId"] == o["id"]), None)
+    assert d is not None, "R35 delivery missing from pool"
+    return o, d
+
+_r35a_tok, _r35a_id = _r35_mk_courier("a")
+check("R35 fresh courier A registered + approved", True)
+_r35b_tok, _r35b_id = _r35_mk_courier("b")
+check("R35 fresh courier B registered + approved (never posts a location)", True)
+
+# --- vendor place coordinates: PATCH round-trip + validation (S3) ---
+s, _r35v = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": 30.751545, "lng": 31.457491})
+check("R35 vendor sets place coordinates (city centre)", s == 200 and _r35v.get("lat") is not None and abs(float(_r35v.get("lat")) - 30.751545) < 1e-6 and abs(float(_r35v.get("lng")) - 31.457491) < 1e-6, _r35v.get("lat"))
+s, _r35v2 = call("GET", f"/vendors/{rest['id']}", vendor)
+check("R35 place coordinates persist on re-read", s == 200 and abs(float(_r35v2.get("lat")) - 30.751545) < 1e-6, _r35v2.get("lat"))
+s, _r35bad = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": 30.75})
+check("R35 lat without lng rejected (400)", s == 400, _r35bad)
+s, _r35bad2 = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": 100, "lng": 31.4})
+check("R35 out-of-range lat rejected (400)", s == 400, _r35bad2)
+s, _r35bad3 = call("PATCH", f"/vendors/{rest['id']}", customer, {"lat": 30.75, "lng": 31.45})
+check("R35 non-owner cannot set place coordinates (403)", s == 403, _r35bad3)
+
+# --- D4: true nearest-by-distance (freshness must NOT outrank distance) ---
+# Seed courier posts NEAR first, courier A posts FAR after him (fresher) —
+# fresh-first order would rank the far courier first; distance must win.
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+assert s in (200, 201), f"R35 seed loc -> {s}"
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.85, "lng": 31.55})
+assert s in (200, 201), f"R35 A loc -> {s}"
+s, _r35free = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}", vendor)
+_r35seed_row = next((c for c in _r35free if c.get("id") == (seed_courier or {}).get("id")), None)
+_r35a_row = next((c for c in _r35free if c.get("id") == _r35a_id), None)
+check("R35 distanceKm computed vendor place -> courier", s == 200 and _r35seed_row is not None and _r35seed_row.get("distanceKm") is not None and float(_r35seed_row["distanceKm"]) < 0.1 and _r35a_row is not None and float(_r35a_row["distanceKm"]) > 10, (_r35seed_row or {}).get("distanceKm"))
+check("R35 nearest-first: near courier outranks fresher far courier (D4)", s == 200 and _r35seed_row is not None and _r35a_row is not None and _r35free.index(_r35seed_row) < _r35free.index(_r35a_row), [c.get("id") for c in _r35free[:3]])
+# Swap the positions: the order must flip with them (distance, not identity).
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.85, "lng": 31.55})
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.7515, "lng": 31.4574})
+s, _r35free2 = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}", vendor)
+_r35seed2 = next((c for c in _r35free2 if c.get("id") == (seed_courier or {}).get("id")), None)
+_r35a2 = next((c for c in _r35free2 if c.get("id") == _r35a_id), None)
+check("R35 order flips when positions swap (D4)", s == 200 and _r35seed2 is not None and _r35a2 is not None and _r35free2.index(_r35a2) < _r35free2.index(_r35seed2), [c.get("id") for c in _r35free2[:3]])
+# Vendor without coordinates: distanceKm null everywhere, old fresh-first kept.
+s, _r35free3 = call("GET", f"/deliveries/available-couriers?vendorId={pharm['id']}", admin)
+check("R35 vendor without coords: distanceKm null, fresh-first kept", s == 200 and all(c.get("distanceKm") is None for c in _r35free3), f"free={len(_r35free3)}")
+s, _r35free4 = call("GET", f"/deliveries/available-couriers?vendorId={pharm['id']}", customer)
+check("R35 non-vendor cannot list free couriers (403)", s == 403, _r35free4)
+
+# --- D3 (assign): stale delivery-driven busy must not block assign ---
+_r35o1, _r35d1 = _r35_paid_order()
+psql(f"UPDATE couriers SET availability='busy', \"availabilitySource\"='delivery' WHERE id='{_r35a_id}'")
+s, _r35free5 = call("GET", "/deliveries/available-couriers", vendor)
+check("R35 stale delivery-busy courier still listed free", s == 200 and any(c["id"] == _r35a_id for c in _r35free5), f"free={len(_r35free5)}")
+s, _r35asg = call("POST", f"/deliveries/{_r35d1['id']}/assign", vendor, {"courierId": _r35a_id})
+check("R35 assign to stale-busy courier succeeds (D3)", s in (200, 201), _r35asg)
+
+# --- D1 + D2: refusal notifies the vendor and excludes the refuser ---
+s, _r35rej = call("POST", f"/deliveries/{_r35d1['id']}/reject", _r35a_tok)
+check("R35 courier rejects offered delivery", s in (200, 201) and _r35rej.get("courierId") is None, _r35rej)
+s, _r35vd = call("GET", "/deliveries/vendor", vendor)
+_r35d1_row = next((d for d in _r35vd if d["id"] == _r35d1["id"]), None)
+check("R35 refuser recorded on the delivery (declinedCourierIds)", s == 200 and _r35d1_row is not None and _r35a_id in (_r35d1_row.get("declinedCourierIds") or []), (_r35d1_row or {}).get("declinedCourierIds"))
+s, _r35notes = call("GET", "/notifications", vendor)
+check("R35 vendor notified of the refusal (D1)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d1["id"] and "اعتذر" in (n.get("titleAr") or "") for n in _r35notes), f"notes={len(_r35notes)}")
+s, _r35pool = call("GET", "/deliveries/pool", _r35a_tok)
+check("R35 refused job hidden from refuser pool (D2)", s == 200 and not any(d["id"] == _r35d1["id"] for d in _r35pool), f"pool={len(_r35pool)}")
+s, _r35asg2 = call("POST", f"/deliveries/{_r35d1['id']}/assign", vendor, {"courierId": _r35a_id})
+check("R35 re-assign to refuser rejected (D2)", s == 400, _r35asg2)
+s, _r35free6 = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}&deliveryId={_r35d1['id']}", vendor)
+check("R35 assign list for this delivery excludes refuser (D2)", s == 200 and not any(c["id"] == _r35a_id for c in _r35free6), f"free={len(_r35free6)}")
+s, _r35acc_ref = call("POST", f"/deliveries/{_r35d1['id']}/accept", _r35a_tok)
+check("R35 refuser cannot self-accept the refused job (D2)", s == 409, _r35acc_ref)
+
+# --- D3 (accept): stale delivery-driven busy must not block accept ---
+_r35o2, _r35d2 = _r35_paid_order()
+psql(f"UPDATE couriers SET availability='busy', \"availabilitySource\"='delivery' WHERE id='{_r35a_id}'")
+s, _r35acc = call("POST", f"/deliveries/{_r35d2['id']}/accept", _r35a_tok)
+check("R35 stale-busy courier accepts (D3)", s in (200, 201) and _r35acc.get("status") == "accepted", _r35acc)
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_r35d2['id']}/status", _r35a_tok, {"status": _st})
+    assert s == 200, f"R35 deliver {_st} -> {s} {_b}"
+
+# --- D5: no-location accept is visible on the delivery row (R15 preserved: accept proceeds) ---
+_r35o3, _r35d3 = _r35_paid_order()
+s, _r35acc3 = call("POST", f"/deliveries/{_r35d3['id']}/accept", _r35b_tok)
+check("R35 courier with NO location can still accept (R15 trade-off kept)", s in (200, 201) and _r35acc3.get("status") == "accepted", _r35acc3)
+s, _r35vd2 = call("GET", "/deliveries/vendor", vendor)
+_r35d2_row = next((d for d in _r35vd2 if d["id"] == _r35d2["id"]), None)
+_r35d3_row = next((d for d in _r35vd2 if d["id"] == _r35d3["id"]), None)
+check("R35 delivery row flags fresh location when courier shares it (D5)", s == 200 and _r35d2_row is not None and _r35d2_row.get("courierHasFreshLocation") is True, (_r35d2_row or {}).get("courierHasFreshLocation"))
+check("R35 delivery row flags NO live location for the location-less accept (D5)", s == 200 and _r35d3_row is not None and _r35d3_row.get("courierHasFreshLocation") is False and _r35d3_row.get("courierHasLocation") is False, (_r35d3_row or {}))
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_r35d3['id']}/status", _r35b_tok, {"status": _st})
+    assert s == 200, f"R35 deliver B {_st} -> {s} {_b}"
+
+# --- S5-D6: customer tracking sees the courier's LIVE position (GET /deliveries/my-orders) ---
+_r35o4, _r35d4 = _r35_paid_order()
+s, _ = call("POST", "/couriers/me/location", _r35a_tok, {"lat": 30.7520, "lng": 31.4580})
+assert s in (200, 201), f"R35 A live loc -> {s}"
+s, _r35acc4 = call("POST", f"/deliveries/{_r35d4['id']}/accept", _r35a_tok)
+check("R35 accept for tracking order (D-58 notify below)", s in (200, 201) and _r35acc4.get("status") == "accepted", _r35acc4)
+s, _r35myo = call("GET", "/deliveries/my-orders", customer)
+_r35d4_row = next((d for d in _r35myo if d["id"] == _r35d4["id"]), None)
+check("R35 my-orders returns the customer's own delivery (S5-D6)", s == 200 and _r35d4_row is not None, f"rows={len(_r35myo)}")
+check("R35 tracking row carries the courier's live coords (S5-D6)", s == 200 and _r35d4_row is not None and _r35d4_row.get("courierLat") is not None and abs(float(_r35d4_row["courierLat"]) - 30.7520) < 1e-6 and abs(float(_r35d4_row["courierLng"]) - 31.4580) < 1e-6 and _r35d4_row.get("courierHasFreshLocation") is True, (_r35d4_row or {}))
+s, _r35notes2 = call("GET", "/notifications", vendor)
+check("R35 vendor notified of the accept (D-58)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d4["id"] and "قَبِل" in (n.get("titleAr") or "") for n in _r35notes2), f"notes={len(_r35notes2)}")
+check("R35 accept notification names the REAL courier, not the fallback (D-58)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d4["id"] and "مندوب اختبار R35 a" in (n.get("bodyAr") or "") for n in _r35notes2), "")
+s, _r35asg3 = call("POST", f"/deliveries/{_r35d4['id']}/assign", vendor, {"courierId": _r35b_id})
+check("R35 assign to an already-accepted delivery rejected (D-38 sequential)", s == 400, _r35asg3)
+s, _r35acc5 = call("POST", f"/deliveries/{_r35d4['id']}/accept", _r35b_tok)
+check("R35 second courier cannot accept an accepted delivery (D-38 sequential)", s == 409, _r35acc5)
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_r35d4['id']}/status", _r35a_tok, {"status": _st})
+    assert s == 200, f"R35 deliver 4 {_st} -> {s} {_b}"
+# Location-less accept: the tracking row honestly carries null coords.
+_r35o5, _r35d5 = _r35_paid_order()
+s, _r35acc6 = call("POST", f"/deliveries/{_r35d5['id']}/accept", _r35b_tok)
+assert s in (200, 201), f"R35 B accept 5 -> {s} {_r35acc6}"
+s, _r35myo2 = call("GET", "/deliveries/my-orders", customer)
+_r35d5_row = next((d for d in _r35myo2 if d["id"] == _r35d5["id"]), None)
+check("R35 tracking row is honestly null when the courier shares no position (S5-D6)", s == 200 and _r35d5_row is not None and _r35d5_row.get("courierLat") is None and _r35d5_row.get("courierHasLocation") is False, (_r35d5_row or {}))
+# Scoping: a user with no orders sees no deliveries.
+s, _r35myo3 = call("GET", "/deliveries/my-orders", _r35a_tok)
+check("R35 my-orders scoped to the caller's own orders", s == 200 and _r35myo3 == [], f"rows={len(_r35myo3)}")
+for _st in ("picked_up", "on_way", "delivered"):
+    s, _b = call("PATCH", f"/deliveries/{_r35d5['id']}/status", _r35b_tok, {"status": _st})
+    assert s == 200, f"R35 deliver 5 {_st} -> {s} {_b}"
+
+# --- GET /couriers/me/location empty state (never 404s) ---
+s, _r35ml = call("GET", "/couriers/me/location", _r35b_tok)
+check("R35 GET /couriers/me/location empty state for never-located courier", s == 200 and _r35ml.get("hasLocation") is False and _r35ml.get("lat") is None, _r35ml)
+
+# --- static frontend checks: the pre-existing watch + the R35 wiring ---
+_fx35 = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "index.html"), encoding="utf-8").read()
+check("R35 frontend: watchPosition loop exists (R15, not re-implemented)", "navigator.geolocation.watchPosition" in _fx35 and "function w3GeoWatchStart" in _fx35, "")
+check("R35 frontend: watch resumes on reload for available courier", "if(c && c.status==='approved' && c.availability==='available'" in _fx35 and "w3GeoWatchStart();" in _fx35, "")
+check("R35 frontend: vendor GPS capture at registration (S3)", "function w3VendorGeoCapture" in _fx35 and "ob-geo-status" in _fx35 and "function w3GeoCurrentPosition" in _fx35, "")
+check("R35 frontend: distance label + vendorId passthrough (D4)", "function w3CourierDistanceLabel" in _fx35 and "vendorId=" in _fx35 and "على بُعد" in _fx35, "")
+check("R35 frontend: no-live-location badge on delivery rows (D5)", "courierHasFreshLocation===false" in _fx35, "")
+check("R35 frontend: w11 join returns early when GPS denied (Fees D6)", "لم يُرسَل طلبك" in _fx35 and "function w11SubmitDeliverJoin" in _fx35, "")
+check("R35 frontend: tracking shows the courier live position (S5-D6)", "function w3CourierLivePositionHTML" in _fx35 and "/deliveries/my-orders" in _fx35 and "افتح موقعه الآن في جوجل مابس" in _fx35 and "_srvCourierName" in _fx35, "")
+check("R35 frontend: no fabricated courier street in tracking text (S5-D6)", "موقعه الحالي: شارع النصر" not in _fx35 and "التتبع اللحظي على خريطة حية غير مفعّل" not in _fx35, "")
+check("R35 frontend: vendor mirror coerces lat/lng to numbers (decimal-string trap)", "lat: (v.lat == null ? null : Number(v.lat))" in _fx35, "")
+
+# --- restore seed state + cleanup ---
+s, _r35clr = call("PATCH", f"/vendors/{rest['id']}", vendor, {"lat": None, "lng": None})
+check("R35 place coordinates cleared with nulls (seed restored)", s == 200 and _r35clr.get("lat") is None and _r35clr.get("lng") is None, _r35clr)
+s, _ = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+check("R35 seed courier location restored near", s in (200, 201), "")
+for _cid in (_r35a_id, _r35b_id):
+    s, _b = call("DELETE", f"/couriers/{_cid}", admin)
+    check(f"R35 probe courier {_cid[:8]} cleaned up", s == 200 and _b.get("deleted") is True, _b)
+
+# ================= FIX ROUND 35 — F-Jobs (S4-D01..D06, D08, D11, D12, D14 + cars D-S3-03, D10) =================
+_r35_area = f"قرية اختبار R35-{int(time.time())}"
+_r35_job_title = f"وظيفة اختبار R35-{int(time.time())}"
+s, _r35_job = call("POST", "/jobs", vendor, {"vendorId": rest["id"], "title": _r35_job_title,
+    "location": _r35_area, "salaryText": "4500 جنيه", "specialization": "صيانة",
+    "description": "وظيفة تجريبية للجولة 35."})
+check("R35 D01 vendor posts a job (server, survives reload)",
+      s in (200, 201) and _r35_job.get("title") == _r35_job_title, _r35_job)
+_r35_jid = _r35_job.get("id") if isinstance(_r35_job, dict) else None
+s, _r35_q = call("GET", f"/jobs?q={urllib.parse.quote(_r35_area)}")
+check("R35 D05 area search finds the job by location (q covers location)",
+      s == 200 and any(j.get("id") == _r35_jid for j in _r35_q), f"count={len(_r35_q) if isinstance(_r35_q, list) else _r35_q}")
+_r35_cvdata = "data:application/pdf;base64,JVBERi0xLjQK"  # tiny fake PDF data URL
+s, _r35_app = call("POST", f"/jobs/{_r35_jid}/apply", customer, {"name": "متقدم تجريبي R35",
+    "phone": "01000000003", "cv": "cv-r35-test.pdf", "cvData": _r35_cvdata, "summary": "خبرة سنتان في الصيانة."})
+check("R35 D03 application stores the CV FILE (data URL) + filename + summary (D-55)",
+      s in (200, 201) and _r35_app.get("cv") == "cv-r35-test.pdf"
+      and _r35_app.get("cvData") == _r35_cvdata
+      and _r35_app.get("summary") == "خبرة سنتان في الصيانة."
+      and _r35_app.get("status") == "review", _r35_app)
+_r35_aid = _r35_app.get("id") if isinstance(_r35_app, dict) else None
+s, _r35_vapps = call("GET", "/jobs/applications", vendor)
+check("R35 D06 vendor lists real applications (GET /jobs/applications)",
+      s == 200 and any(a.get("id") == _r35_aid for a in _r35_vapps), f"count={len(_r35_vapps) if isinstance(_r35_vapps, list) else _r35_vapps}")
+check("R35 D55 vendor can open the CV file from the application (cvData returned)",
+      s == 200 and any(a.get("id") == _r35_aid and (a.get("cvData") or "").startswith("data:application/pdf") for a in _r35_vapps), _r35_vapps)
+s, _r35_cust_set = call("PATCH", f"/jobs/applications/{_r35_aid}", customer, {"status": "accepted"})
+check("R35 D02 applicant cannot set his own application status (403)",
+      s == 403, f"got {s}")
+s, _r35_set = call("PATCH", f"/jobs/applications/{_r35_aid}", vendor, {"status": "accepted"})
+check("R35 D02 vendor sets application status -> accepted",
+      s == 200 and _r35_set.get("status") == "accepted", _r35_set)
+s, _r35_mine = call("GET", "/jobs/applications/mine", customer)
+check("R35 D02 applicant sees the accepted status from /mine (any device)",
+      s == 200 and any(a.get("id") == _r35_aid and a.get("status") == "accepted" for a in _r35_mine), _r35_mine)
+s, _r35_edit = call("PATCH", f"/jobs/{_r35_jid}", vendor, {"title": _r35_job_title + " — معدلة",
+    "salaryText": "5000 جنيه"})
+check("R35 D04 vendor edits his job (PATCH /jobs/:id)",
+      s == 200 and _r35_edit.get("title") == _r35_job_title + " — معدلة"
+      and _r35_edit.get("salaryText") == "5000 جنيه", _r35_edit)
+s, _r35_cust_edit = call("PATCH", f"/jobs/{_r35_jid}", customer, {"title": "ممنوعة"})
+check("R35 D04 customer cannot edit a vendor's job (403)", s == 403, f"got {s}")
+s, _r35_del_blocked = call("DELETE", f"/jobs/{_r35_jid}", vendor)
+check("R35 D04 delete blocked while applications exist (409)",
+      s == 409, f"got {s}")
+s, _r35_wd = call("DELETE", f"/jobs/applications/{_r35_aid}", customer)
+check("R35 D04 applicant withdraws, freeing the job", s == 200 and _r35_wd.get("deleted") is True, _r35_wd)
+s, _r35_del = call("DELETE", f"/jobs/{_r35_jid}", vendor)
+check("R35 D04 vendor deletes his job (DELETE /jobs/:id)",
+      s == 200 and _r35_del.get("deleted") is True, _r35_del)
+s, _r35_gone = call("GET", f"/jobs/{_r35_jid}")
+check("R35 D04 deleted job is gone (404)", s == 404, f"got {s}")
+
+# --- R35 D08/D14: a vendor-added kind='service' product is bookable and generates offers ---
+# NOTE: POST /vendors/:id/products + PATCH /products/:id are owner-only
+# (createProduct/updateProduct have NO admin bypass — the vendor owner
+# adds his own products); posting as admin is a 403 by design.
+hsv_owner = login("01000000011", SEED_PW)  # R36 D-40: seed passwords come from the env, never literals
+_hsv_cat = _hsv1.get("categoryId")
+s, _r35_svc_prod = call("POST", f"/vendors/{_hsv1['id']}/products", hsv_owner, {
+    "nameAr": "صيانة تكييف — اختبار R35", "description": "خدمة صيانة تكييف للاختبار.",
+    "categoryId": _hsv_cat, "price": 50, "stock": 99, "kind": "service"})
+check("R35 D08/D14 vendor-added product stored with kind='service'",
+      s in (200, 201) and _r35_svc_prod.get("kind") == "service", _r35_svc_prod)
+_r35_spid = _r35_svc_prod.get("id") if isinstance(_r35_svc_prod, dict) else None
+s, _r35_req = call("POST", "/service-requests", customer, {"type": "تكييف",
+    "area": "ديرب نجم", "date": _R8D3, "timeHour": 10, "description": "تكييف لا يبرد."})
+_r35_offers = _r35_req.get("offers", []) if isinstance(_r35_req, dict) else []
+check("R35 D14 the new service product generates a home-service offer",
+      s in (200, 201) and any(o.get("productId") == _r35_spid for o in _r35_offers), _r35_offers)
+_r35_reqid = _r35_req.get("id") if isinstance(_r35_req, dict) else None
+s, _r35_kind_flip = call("PATCH", f"/products/{_r35_spid}", hsv_owner, {"kind": "product"})
+check("R35 D08 product kind is editable (PATCH /products/:id carries kind)",
+      s == 200 and _r35_kind_flip.get("kind") == "product", _r35_kind_flip)
+# --- R35 D12: vendor sees the request, accepts it; customer cancels his own open request ---
+s, _r35_vreq = call("GET", "/service-requests/vendor", hsv_owner)
+check("R35 D12 vendor sees the matching open request (GET /service-requests/vendor)",
+      s == 200 and any(r.get("id") == _r35_reqid for r in _r35_vreq), f"count={len(_r35_vreq) if isinstance(_r35_vreq, list) else _r35_vreq}")
+s, _r35_acc = call("PATCH", f"/service-requests/{_r35_reqid}", hsv_owner, {"status": "accepted"})
+check("R35 D12 vendor accepts the request", s == 200 and _r35_acc.get("status") == "accepted", _r35_acc)
+s, _r35_req2 = call("POST", "/service-requests", customer, {"type": "كهرباء",
+    "area": "ديرب نجم", "date": _R8D3, "timeHour": 11, "description": "فيشة تالفة."})
+_r35_req2id = _r35_req2.get("id") if isinstance(_r35_req2, dict) else None
+s, _r35_cx = call("PATCH", f"/service-requests/{_r35_req2id}", customer, {"status": "cancelled"})
+check("R35 D12 customer cancels his own open request",
+      s == 200 and _r35_cx.get("status") == "cancelled", _r35_cx)
+
+# --- R35 D11: customer cancel of a service booking reaches the server, with the real refund rule ---
+s, _r35_bk_far = call("POST", "/bookings/service", customer, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash"})
+assert s in (200, 201), f"R35 far service booking -> {s} {_r35_bk_far}"
+s, _r35_mp = call("POST", f"/bookings/{_r35_bk_far['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+# R36 (S9-D12): mark-paid is a receipt declaration (receipt_submitted);
+# only the vendor confirm moves it to paid — then the cancel/refund below applies.
+assert s in (200, 201) and _r35_mp.get("paymentStatus") == "receipt_submitted", f"R35 mark-paid -> {s} {_r35_mp}"
+s, _r35_cf = call("POST", f"/bookings/{_r35_bk_far['id']}/confirm-payment", hsv_owner)
+assert s in (200, 201) and _r35_cf.get("paymentStatus") == "paid", f"R35 vendor confirm -> {s} {_r35_cf}"
+s, _r35_cx_far = call("POST", f"/bookings/{_r35_bk_far['id']}/cancel", customer, {})
+check("R35 D11 customer cancels a >24h service booking on the server (full refund)",
+      s in (200, 201) and _r35_cx_far.get("status") == "cancelled"
+      and float(_r35_cx_far.get("refund", {}).get("amount") or 0) == 200
+      and _r35_cx_far.get("refund", {}).get("rule") == "booking_full_24h"
+      and _r35_cx_far.get("refund", {}).get("refundRequestId"), _r35_cx_far.get("refund"))
+s, _r35_bk_v = call("GET", "/bookings", hsv_owner)
+check("R35 D11 vendor sees the cancelled service booking (no longer live)",
+      s == 200 and any(b.get("id") == _r35_bk_far["id"] and b.get("status") == "cancelled" for b in _r35_bk_v), len(_r35_bk_v) if isinstance(_r35_bk_v, list) else _r35_bk_v)
+_r35_tomorrow = (_cairo_today() + datetime.timedelta(days=1)).isoformat()
+s, _r35_bk_near = call("POST", "/bookings/service", customer, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_tomorrow,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash"})
+assert s in (200, 201), f"R35 near service booking -> {s} {_r35_bk_near}"
+s, _r35_mp2 = call("POST", f"/bookings/{_r35_bk_near['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+assert s in (200, 201) and _r35_mp2.get("paymentStatus") == "receipt_submitted", f"R35 mark-paid 2 -> {s} {_r35_mp2}"
+s, _r35_cf2 = call("POST", f"/bookings/{_r35_bk_near['id']}/confirm-payment", hsv_owner)
+assert s in (200, 201) and _r35_cf2.get("paymentStatus") == "paid", f"R35 vendor confirm 2 -> {s} {_r35_cf2}"
+s, _r35_cx_near = call("POST", f"/bookings/{_r35_bk_near['id']}/cancel", customer, {})
+check("R35 D11 customer cancels a ≤24h service booking on the server (ZERO refund)",
+      s in (200, 201) and _r35_cx_near.get("status") == "cancelled"
+      and float(_r35_cx_near.get("refund", {}).get("amount") or 0) == 0
+      and _r35_cx_near.get("refund", {}).get("rule") == "booking_none_24h", _r35_cx_near.get("refund"))
+
+# --- R35 D-44: news is published on the server, not local-only ---
+_r35_news_title = f"خبر اختبار R35-{int(time.time())}"
+s, _r35_news = call("POST", "/news", admin, {"title": _r35_news_title, "body": "تفاصيل خبر اختبار.", "source": "إدارة المنصة — اختبار", "cat": "أخبار المدينة"})
+check("R35 D44 owner publishes news on the server (POST /news)",
+      s in (200, 201) and _r35_news.get("title") == _r35_news_title and _r35_news.get("source"), _r35_news)
+_r35_nid = _r35_news.get("id") if isinstance(_r35_news, dict) else None
+s, _r35_news_pub = call("GET", "/news")
+check("R35 D44 published news is visible publicly (GET /news, any device)",
+      s == 200 and any(n.get("id") == _r35_nid for n in _r35_news_pub), f"count={len(_r35_news_pub) if isinstance(_r35_news_pub, list) else _r35_news_pub}")
+s, _r35_news_403 = call("POST", "/news", customer, {"title": "خبر ممنوع", "body": "x", "source": "x"})
+check("R35 D44 a customer cannot publish news (403)", s == 403, f"got {s}")
+s, _r35_news_upd = call("PATCH", f"/news/{_r35_nid}", admin, {"title": _r35_news_title + " — معدل"})
+check("R35 D44 owner edits news (PATCH /news/:id)",
+      s == 200 and _r35_news_upd.get("title") == _r35_news_title + " — معدل", _r35_news_upd)
+s, _r35_news_del = call("DELETE", f"/news/{_r35_nid}", admin)
+check("R35 D44 owner deletes news (DELETE /news/:id)", s == 200 and _r35_news_del.get("deleted") is True, _r35_news_del)
+s, _r35_news_pub2 = call("GET", "/news")
+check("R35 D44 deleted news is gone from the public list",
+      s == 200 and not any(n.get("id") == _r35_nid for n in _r35_news_pub2), _r35_news_pub2)
+
+# --- R35 D-46: vendor quotes on a service request; customer chooses one at the quoted price ---
+s, _r35_qreq = call("POST", "/service-requests", customer, {"type": "سباكة",
+    "area": "ديرب نجم", "date": _R8D3, "timeHour": 12, "description": "تسريب تحت الحوض — اختبار R35."})
+_r35_qreqid = _r35_qreq.get("id") if isinstance(_r35_qreq, dict) else None
+assert _r35_qreqid, f"R35 quote request -> {_r35_qreq}"
+s, _r35_quote = call("POST", f"/service-requests/{_r35_qreqid}/quotes", hsv_owner, {
+    "productId": _svc_prod["id"], "price": 180, "note": "يشمل التركيب."})
+check("R35 D46 matching vendor submits a price quote (POST /service-requests/:id/quotes)",
+      s in (200, 201) and float(_r35_quote.get("price") or 0) == 180 and _r35_quote.get("status") == "open", _r35_quote)
+_r35_qid = _r35_quote.get("id") if isinstance(_r35_quote, dict) else None
+s, _r35_quote_403 = call("POST", f"/service-requests/{_r35_qreqid}/quotes", vendor, {
+    "productId": _svc_prod["id"], "price": 100})
+check("R35 D46 a non-matching vendor cannot quote on the request (403)", s == 403, f"got {s}")
+s, _r35_quote_dup = call("POST", f"/service-requests/{_r35_qreqid}/quotes", hsv_owner, {
+    "productId": _svc_prod["id"], "price": 190})
+check("R35 D46 a second open quote from the same vendor is refused (409)", s == 409, f"got {s}")
+s, _r35_mine_q = call("GET", "/service-requests/mine", customer)
+check("R35 D46 customer sees the vendor quote on his request (GET /service-requests/mine)",
+      s == 200 and any(r.get("id") == _r35_qreqid and any(q.get("id") == _r35_qid and float(q.get("price") or 0) == 180 for q in r.get("quotes", [])) for r in _r35_mine_q), _r35_mine_q)
+s, _r35_qbk = call("POST", "/bookings/service", customer, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _R8D3,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash", "quoteId": _r35_qid})
+check("R35 D46 choosing the quote books at the QUOTED price (180, not catalog 200)",
+      s in (200, 201) and float(_r35_qbk.get("totalPrice") or 0) == 180 and _r35_qbk.get("quoteId") == _r35_qid, _r35_qbk)
+_r35_qbkid = _r35_qbk.get("id") if isinstance(_r35_qbk, dict) else None
+s, _r35_mine_q2 = call("GET", "/service-requests/mine", customer)
+check("R35 D46 the request is confirmed with the booking and the quote is chosen",
+      s == 200 and any(r.get("id") == _r35_qreqid and r.get("status") == "confirmed" and r.get("bookingId") == _r35_qbkid and any(q.get("id") == _r35_qid and q.get("status") == "chosen" for q in r.get("quotes", [])) for r in _r35_mine_q2), _r35_mine_q2)
+s, _r35_quote_late = call("POST", f"/service-requests/{_r35_qreqid}/quotes", hsv_owner, {
+    "productId": _svc_prod["id"], "price": 150})
+check("R35 D46 no quotes on a confirmed request (400)", s == 400, f"got {s}")
+
+# --- R35 D-27: mobile repair is bookable ---
+_mob2 = _v8("عالم الموبايلات")
+# R36 (D-48): register an explicit wallet as the mobile vendor's real
+# owner (01000000001) before the vodafone_cash bookings below.
+if _mob2:
+    s, _r36_mobpd = call("PATCH", f"/vendors/{_mob2['id']}/payment-details", vendor, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"R36 mobile wallet -> {s} {_r36_mobpd}"
+_mob2_prods = _prods(_mob2) if _mob2 else []
+check("R35 D27 b-mob2 has kind='service' repair products (seeded)",
+      _mob2 is not None and any(p.get("kind") == "service" for p in _mob2_prods), [p.get("nameAr") for p in _mob2_prods])
+_r35_mob_svc = next((p for p in _mob2_prods if p.get("kind") == "service"), None)
+s, _r35_mob_bk = (call("POST", "/bookings/service", customer, {
+    "vendorId": _mob2["id"], "productId": _r35_mob_svc["id"], "date": _R8D3,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash"}) if _r35_mob_svc else (0, None))
+check("R35 D27 a mobile-repair service books like any service (POST /bookings/service)",
+      s in (200, 201) and _r35_mob_bk and _r35_mob_bk.get("productId") == _r35_mob_svc["id"], _r35_mob_bk)
+
+# --- R35 frontend static checks: the new wirings exist in the shipped file ---
+_r35_fe_path = os.environ.get("R35_FE_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "index.html")
+with open(_r35_fe_path, encoding="utf-8") as _r35_f:
+    _r35_fe = _r35_f.read()
+def _r35_has(needle, fn_name=None):
+    if fn_name:
+        _i = _r35_fe.find("function " + fn_name)
+        _j = _r35_fe.find("\nfunction ", _i + 1)
+        return _i >= 0 and needle in _r35_fe[_i:_j]
+    return needle in _r35_fe
+check("R35 FE employerAddJob posts to the server via dnCreatePost (D01)",
+      _r35_has("dnCreatePost('/jobs'", "employerAddJob"))
+check("R35 FE vendor applications load from the server (D06)",
+      _r35_has("apiGet('/jobs/applications')", "w8LoadVendorApplications"))
+check("R35 FE setAppStatus patches the server (D02)",
+      _r35_has("apiPatch('/jobs/applications/'", "setAppStatus"))
+check("R35 FE job edit/delete hit the server (D04)",
+      _r35_has("apiPatch('/jobs/' + id", "saveJobEdit") and _r35_has("apiDelete('/jobs/' + id", "doDeleteJob"))
+check("R35 FE product form carries a kind selector (D08/D14)",
+      _r35_has("id=\"pf-kind\"") and _r35_has("kind: (document.getElementById('pf-kind')"))
+check("R35 FE service cancel posts to the server with the general refund rule (D11)",
+      _r35_has("apiPost('/bookings/'+sv.serverId+'/cancel'", "cancelSvc") and _r35_has("refundForSvc", "askCancelSvc"))
+check("R35 FE shared 'svcreq' vendor inbox tab + accept/assign (D12)",
+      _r35_has("apiGet('/service-requests/vendor')", "w3FetchVendorSvcReqs")
+      and _r35_has("apiPatch('/service-requests/'+id", "w8VendorSvcReqSetStatus")
+      and _r35_has("function vendorSvcReqTab")
+      and _r35_has("vendorTab==='svcreq'", "renderVendor")
+      and _r35_has("vendorSvcReqTab", "renderVendor"))
+check("R35 FE the inbox lives in the shared tab, NOT in vendorSvcTab (D12 placement)",
+      not _r35_has("W8_VENDOR_SVC_REQS", "vendorSvcTab")
+      and not _r35_has("طلبات الخدمات المنزلية الواردة", "vendorSvcTab")
+      and _r35_has("w8SubmitSvcQuote", "vendorSvcReqTab"))
+check("R35 FE customer cancels his open service request (D12)",
+      _r35_has("w3CancelSvcRequest", "homesvcExtraHTML"))
+check("R35 FE car service products get a booking button + picker (D-S3-03)",
+      _r35_has("openCarSvcBooking", "w8RequestService") and _r35_has("function openCarSvcBooking"))
+check("R35 FE edu subtype/stage read from course tokens, not hardcoded empty (D10)",
+      _r35_has("w8EduTokens(p)", "eduExtraHTML") and _r35_has("stage:tk.stage"))
+check("R35 FE CV file is read as a data URL and sent (D-55), no filename-only field",
+      _r35_has("readAsDataURL", "w8ReadCvFile") and _r35_has("cvData", "submitApplication")
+      and _r35_has("w8OpenCv", "vendorJobsTab") and not _r35_has("id=\"ap-cvname\""))
+check("R35 FE vendor quotes a price on a request; customer chooses a quote (D-46)",
+      _r35_has("dnCreatePost('/service-requests/' + reqId + '/quotes'", "w8SubmitSvcQuote")
+      and _r35_has("function chooseQuote") and _r35_has("quoteId", "w8ConfirmServiceBooking")
+      and _r35_has("chooseQuote", "homesvcExtraHTML")
+      and not _r35_has("matchAr(pName, type)", "submitSvcRequest"))
+check("R35 FE news syncs from the server; save/delete are server-first (D-44)",
+      _r35_has("apiGet('/news')", "w4SyncNews") and _r35_has("dnCreatePost('/news'", "saveNews")
+      and _r35_has("apiDelete('/news/'", "deleteNews") and _r35_has("w4SyncNews", "w3RefreshAll"))
+check("R35 FE mobile-repair services get a booking picker (D-27)",
+      _r35_has("openMobSvcBooking", "w8RequestService") and _r35_has("function openMobSvcBooking"))
+# --- R35 dnCreatePost (adopted from W-Create r35-create): every create this round touches goes through it ---
+check("R35 FE dnCreatePost helper exists (60 s, retries 0) + refresh gates",
+      _r35_has("function dnCreatePost(path, body){") and "timeoutMs: 60000, retries: 0" in _r35_fe
+      and _r35_has("__dnMutCount", "w3RefreshAll") and _r35_has("__dnMutCount", "w3RefreshSoon"))
+check("R35 FE this round's creates use dnCreatePost (not apiPost defaults)",
+      _r35_has("dnCreatePost('/jobs/' + jobId + '/apply'", "submitApplication")
+      and _r35_has("dnCreatePost('/service-requests'", "submitSvcRequest")
+      and _r35_has("dnCreatePost('/bookings/service'", "w8ConfirmServiceBooking")
+      # saveProduct / finishOnboarding have shadowed copies, so the whole-file
+      # needle (unique in the file) is the check, not the first-definition slice
+      and _r35_has("dnCreatePost('/vendors/' + bizId + '/products'")
+      and _r35_has("dnCreatePost('/vendors/' + b.id + '/products'"))
+# ================= END FIX ROUND 35 — F-Jobs =================
+
+# ================= FIX ROUND 35 — F-PHARMACY =================
+# Rx pricing/image/status (D-RX-1/2/5, ordering D3, items 1/5/39/51),
+# doctor follow-up gates + hours + disabled slots (D1/D2/D3/D5/D6/D8/D9),
+# add-doctor from the UI (item 35), mobiles repair booking (D-27).
+_R35_BASE = _cairo_today() + _dt.timedelta(days=45)
+_R35_DAY = _R35_BASE
+while _js_weekday(_R35_DAY) == 5:  # never a Friday (doctors don't work Fridays)
+    _R35_DAY += _dt.timedelta(days=1)
+_R35_DAY_S = _R35_DAY.isoformat()
+_R35_PAT = "مريض إعادات خمسة أحمد"
+_R35_PAT2 = "مريض فجر اختبار أحمد"
+_R35_PAT3 = "مريض تسعة اختبار أحمد"
+_R35_PAT4 = "مريض إلغاء اختبار أحمد"
+doctor = login("01000000005", SEED_PW)  # R36 D-40: seed passwords come from the env, never literals
+clinic = next(v for v in vendors if "أحمد — أطفال" in v["nameAr"])
+
+# --- Rx order: created with a real prescription image (D-13) ---
+_R35_IMG = "data:image/jpeg;base64," + "A" * 200
+s, _r35rx = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة — باراسيتامول 500", "rxImageDataUrl": _R35_IMG})
+check("R35 Rx order created with total 0 + image stored",
+      s in (200, 201) and float(_r35rx.get("total") or 0) == 0 and _r35rx.get("rxImageDataUrl") == _R35_IMG, _r35rx)
+_r35rxid = _r35rx.get("id")
+s, _b = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة", "rxImageDataUrl": "not-an-image"})
+check("R35 Rx order with a non-image data URL rejected 400", s == 400, _b)
+_R35_IMG_BIG = "data:image/jpeg;base64," + "A" * 50000
+s, _r35rxbig = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة — صورة كبيرة", "rxImageDataUrl": _R35_IMG_BIG})
+check("R35 a realistic large Rx image (~50KB) is accepted and round-trips",
+      s in (200, 201) and _r35rxbig.get("rxImageDataUrl") == _R35_IMG_BIG, _r35rxbig)
+# --- Rx pricing (item 1 / D-RX-1): pharmacist prices, re-prices, total survives ---
+s, _b = call("POST", f"/orders/{_r35rxid}/price", customer, {"price": 120})
+check("R35 customer cannot price an Rx order (403)", s == 403, _b)
+s, _b = call("POST", f"/orders/{_r35rxid}/price", vendor, {"price": 0})
+check("R35 zero price rejected 400", s == 400, _b)
+s, _r35priced = call("POST", f"/orders/{_r35rxid}/price", vendor, {"price": 120, "itemsText": "باراسيتامول 500 — علبة"})
+check("R35 pharmacist prices the Rx order (total 120)",
+      s in (200, 201) and float(_r35priced.get("total") or 0) == 120, _r35priced)
+s, _r35repriced = call("POST", f"/orders/{_r35rxid}/price", vendor, {"price": 135, "itemsText": "باراسيتامول 500 — علبة + فيتامين د"})
+check("R35 pharmacist can re-price while awaiting payment (total 135)",
+      s in (200, 201) and float(_r35repriced.get("total") or 0) == 135, _r35repriced)
+s, _r35got = call("GET", f"/orders/{_r35rxid}", vendor)
+check("R35 priced total survives a re-read (135) + image still present",
+      s == 200 and float(_r35got.get("total") or 0) == 135 and _r35got.get("rxImageDataUrl") == _R35_IMG, _r35got)
+# --- Rx pay flow: method -> receipt -> confirm -> vendor status steps (D-RX-2) ---
+s, _b = call("POST", f"/orders/{_r35rxid}/payment-method", vendor, {"paymentMethod": "instapay"})
+check("R35 vendor cannot set the customer's payment method (403)", s == 403, _b)
+s, _r35pm = call("POST", f"/orders/{_r35rxid}/payment-method", customer, {"paymentMethod": "instapay"})
+check("R35 customer sets instapay on the priced Rx order",
+      s in (200, 201) and _r35pm.get("paymentMethod") == "instapay", _r35pm)
+s, _g = call("GET", f"/orders/{_r35rxid}", customer)
+_r35due = float(_g.get("onlinePayableTotal") if _g.get("onlinePayableTotal") is not None else _g.get("total") or 0)
+s, _b = call("POST", f"/orders/{_r35rxid}/receipt", customer, {"method": "instapay", "receiptNumber": _r15_receipt(), "amount": _r35due})
+check("R35 Rx receipt submitted for the priced total", s in (200, 201), _b)
+s, _r35cf = call("POST", f"/orders/{_r35rxid}/confirm-receipt", vendor, {})
+check("R35 vendor confirms receipt — Rx order confirmed + paid",
+      s in (200, 201) and _r35cf.get("status") == "confirmed" and _r35cf.get("paymentStatus") == "paid", _r35cf)
+s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "preparing"})
+check("R35 vendor moves the paid Rx order to preparing", s == 200 and _r35st.get("status") == "preparing", _r35st)
+s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "on_way"})
+check("R35 vendor moves the Rx order to on_way", s == 200 and _r35st.get("status") == "on_way", _r35st)
+s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "delivered"})
+check("R35 vendor delivers the Rx order", s == 200 and _r35st.get("status") == "delivered", _r35st)
+# --- D-RX-5: cancelling a paid Rx order creates a refund request ---
+s, _r35rx2 = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [], "deliveryType": "delivery", "place": "ديرب نجم", "notes": "روشتة مرفوعة — فيتامين د", "rxImageDataUrl": _R35_IMG})
+_r35rx2id = _r35rx2.get("id")
+call("POST", f"/orders/{_r35rx2id}/price", vendor, {"price": 90})
+call("POST", f"/orders/{_r35rx2id}/payment-method", customer, {"paymentMethod": "instapay"})
+s, _g2 = call("GET", f"/orders/{_r35rx2id}", customer)
+_due2 = float(_g2.get("onlinePayableTotal") if _g2.get("onlinePayableTotal") is not None else _g2.get("total") or 0)
+call("POST", f"/orders/{_r35rx2id}/receipt", customer, {"method": "instapay", "receiptNumber": _r15_receipt(), "amount": _due2})
+call("POST", f"/orders/{_r35rx2id}/confirm-receipt", vendor, {})
+s, _r35cx = call("POST", f"/orders/{_r35rx2id}/cancel", customer, {"reason": "لم أعد أحتاجه"})
+check("R35 paid Rx order cancels", s in (200, 201) and _r35cx.get("status") == "cancelled", _r35cx)
+s, _r35refs = call("GET", "/refunds/mine", customer)
+_r35rr = next((r for r in (_r35refs if isinstance(_r35refs, list) else []) if r.get("orderId") == _r35rx2id), None)
+check("R35 cancelling a paid Rx order creates a refund request (D-RX-5)",
+      s == 200 and _r35rr is not None and _r35rr.get("status") == "pending" and float(_r35rr.get("amount") or 0) == 90, _r35rr)
+# --- drug images (item 51) ---
+s, _r35drugs = call("GET", "/drugs?q=باراسيتامول")
+_r35drug = next((d for d in (_r35drugs if isinstance(_r35drugs, list) else []) if "باراسيتامول" in str(d.get("name", ""))), None)
+check("R35 /drugs returns an imageUrl for drug results (item 51)",
+      s == 200 and _r35drug is not None and str(_r35drug.get("imageUrl") or "").startswith("http"), _r35drug)
+# --- mobiles repair service product + booking (D-27) ---
+s, _r35vendors = call("GET", "/vendors")
+_mob2 = next((v for v in _r35vendors if "الصيانة" in v["nameAr"]), None)
+s, _r35mprods = call("GET", f"/vendors/{_mob2['id']}/products")
+_r35svc = next((p for p in (_r35mprods if isinstance(_r35mprods, list) else []) if p.get("kind") == "service"), None)
+check("R35 mobiles repair service product seeded (kind=service, D-27)",
+      s == 200 and _r35svc is not None and "صيانة" in _r35svc.get("nameAr", ""), _r35svc)
+s, _r35svcbook = call("POST", "/bookings/service", customer, {"vendorId": _mob2["id"], "productId": _r35svc["id"], "date": _R35_DAY_S, "timeSlot": "10:00", "paymentMethod": "vodafone_cash"})
+check("R35 mobile repair service books with a time slot (D-27)",
+      s in (200, 201) and _r35svcbook.get("productId") == _r35svc["id"], _r35svcbook)
+# --- free service booking auto-confirms (D2, service half) ---
+s, _r35freeprod = call("POST", f"/vendors/{_mob2['id']}/products", vendor, {"nameAr": "فحص مجاني — تشخيص فقط R35", "description": "فحص وتشخيص مجاني", "categoryId": _mob2["categoryId"], "price": 0, "stock": 99, "kind": "service"})
+check("R35 free service product created (price 0, kind=service)",
+      s in (200, 201) and _r35freeprod.get("id"), _r35freeprod)
+s, _r35freebook = call("POST", "/bookings/service", customer, {"vendorId": _mob2["id"], "productId": _r35freeprod["id"], "date": _R35_DAY_S, "timeSlot": "11:00", "paymentMethod": "vodafone_cash"})
+check("R35/D2 free service booking auto-confirms (confirmed + paid, no receipt)",
+      s in (200, 201) and _r35freebook.get("status") == "confirmed" and _r35freebook.get("paymentStatus") == "paid" and float(_r35freebook.get("totalPrice") or 0) == 0, _r35freebook)
+# --- R35 doctor profile + D5 create-side validation ---
+s, _r35doc = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة اختبار R35",
+    "pricePerUnit": 150, "workingHours": {"from": "09:00", "to": "17:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R35 doctor profile created", s in (200, 201) and _r35doc.get("id"), _r35doc)
+_r35docid = _r35doc.get("id")
+s, _b = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة بلا ساعات R35",
+    "pricePerUnit": 150, "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R35/D5 doctor without workingHours rejected 400", s == 400, _b)
+s, _b = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة ساعات خاطئة R35",
+    "pricePerUnit": 150, "workingHours": {"from": "25:00", "to": "26:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R35/D5 doctor with malformed workingHours rejected 400", s == 400, _b)
+s, _r35docnp = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة ساعات غير مبطنة R35",
+    "pricePerUnit": 150, "workingHours": {"from": "9:00", "to": "17:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 2, "followUpPrices": [0, 60],
+})
+check("R35/D5 non-padded hours accepted on create", s in (200, 201) and _r35docnp.get("id"), _r35docnp)
+s, _r35docnp_get = call("GET", f"/resources/{_r35docnp['id']}")
+check("R35/D5 non-padded hours stored normalized (09:00)",
+      s == 200 and (_r35docnp_get.get("workingHours") or {}).get("from") == "09:00", _r35docnp_get)
+# --- D5 booking-side: outside hours + non-padded start ---
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "03:00", "paymentMethod": "instapay", "patientName": _R35_PAT2, "visitReason": "new"})
+check("R35/D5 booking at 03:00 (outside working hours) rejected 400", s == 400, _b)
+s, _r35b9 = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "9:00", "paymentMethod": "instapay", "patientName": _R35_PAT3, "visitReason": "new"})
+check("R35/D5 non-padded startTime accepted + normalized to 09:00",
+      s in (200, 201) and _r35b9.get("startTime") == "09:00", _r35b9)
+# --- D1: follow-up needs a prior consultation ---
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
+check("R35/D1 follow-up with no prior consultation rejected 409 followup_requires_consultation",
+      s == 409 and _b.get("reason") == "followup_requires_consultation", _b)
+s, _r35fu0 = call("GET", f"/resources/{_r35docid}/followups?patientName=" + urllib.parse.quote(_R35_PAT))
+check("R35/D1 followups endpoint flags requiresConsultation before any consultation",
+      s == 200 and (_r35fu0.get("patient") or {}).get("requiresConsultation") is True, _r35fu0)
+s, _r35new = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "new"})
+check("R35 new consultation (150)", s in (200, 201) and float(_r35new.get("totalPrice")) == 150, _r35new)
+# --- D2: free 1st follow-up auto-confirms; 2nd charges; 3rd exhausts (D9 reason) ---
+s, _r35fu1 = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "11:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
+check("R35/D2 free 1st follow-up auto-confirmed (confirmed + paid, total 0)",
+      s in (200, 201) and float(_r35fu1.get("totalPrice")) == 0 and _r35fu1.get("followUpOrdinal") == 1
+      and _r35fu1.get("status") == "confirmed" and _r35fu1.get("paymentStatus") == "paid", _r35fu1)
+s, _r35fu2 = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "12:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
+check("R35 2nd follow-up charges 60 (ordinal 2)",
+      s in (200, 201) and float(_r35fu2.get("totalPrice")) == 60 and _r35fu2.get("followUpOrdinal") == 2, _r35fu2)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "13:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
+check("R35/D9 exhausted follow-ups carry reason followups_exhausted (409)",
+      s == 409 and _b.get("reason") == "followups_exhausted", _b)
+# --- D6: per-slot disable ---
+s, _r35ds = call("PATCH", f"/resources/{_r35docid}", admin, {"disabledSlots": [14]})
+check("R35/D6 doctor disables the 14:00 slot",
+      s == 200 and 14 in (_r35ds.get("disabledSlots") or []), _r35ds)
+s, _r35av = call("GET", f"/resources/{_r35docid}/availability?date={_R35_DAY_S}")
+check("R35/D6 availability lists the disabled slot",
+      s == 200 and "14:00" in (_r35av.get("disabledStartTimes") or []), _r35av)
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "14:00", "paymentMethod": "instapay", "patientName": _R35_PAT2, "visitReason": "new"})
+check("R35/D6 booking the disabled 14:00 slot rejected 400 doctor_slot_disabled",
+      s == 400 and _b.get("reason") == "doctor_slot_disabled", _b)
+# --- D8: count/price consistency on PATCH ---
+s, _b = call("PATCH", f"/resources/{_r35docid}", admin, {"followUpCount": 5})
+check("R35/D8 count-only PATCH past the priced ordinals rejected 400", s == 400, _b)
+s, _b = call("PATCH", f"/resources/{_r35docid}", admin, {"followUpCount": 2, "followUpPrices": [0]})
+check("R35/D8 prices shorter than the count rejected 400", s == 400, _b)
+s, _r35ok = call("PATCH", f"/resources/{_r35docid}", admin, {"followUpCount": 2, "followUpPrices": [0, 60]})
+check("R35/D8 fully-priced PATCH still accepted", s == 200 and _r35ok.get("followUpCount") == 2, _r35ok)
+# --- D3: doctor cancels a paid booking from his panel ---
+s, _r35cxbook = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R35_PAT4, "visitReason": "new"})
+check("R35 cancel-test consultation booked (150)", s in (200, 201) and float(_r35cxbook.get("totalPrice")) == 150, _r35cxbook)
+_r35cxid = _r35cxbook.get("id")
+s, _b = call("POST", f"/bookings/{_r35cxid}/receipt", customer, {"method": "instapay", "receiptNumber": _r15_receipt(), "amount": 150})
+check("R35 cancel-test receipt submitted", s in (200, 201), _b)
+s, _b = call("POST", f"/bookings/{_r35cxid}/confirm-receipt", doctor, {})
+check("R35 doctor confirms receipt — booking confirmed + paid",
+      s in (200, 201) and _b.get("status") == "confirmed" and _b.get("paymentStatus") == "paid", _b)
+s, _r35cxed = call("POST", f"/bookings/{_r35cxid}/cancel", doctor, {})
+check("R35/D3 doctor cancels from his panel (server-side)",
+      s in (200, 201) and _r35cxed.get("status") == "cancelled", _r35cxed)
+s, _r35crefs = call("GET", "/refunds/mine", customer)
+_r35crr = next((r for r in (_r35crefs if isinstance(_r35crefs, list) else []) if r.get("bookingId") == _r35cxid), None)
+check("R35/D3 doctor cancel creates a full refund request (150, >24h rule)",
+      s == 200 and _r35crr is not None and _r35crr.get("status") == "pending" and float(_r35crr.get("amount") or 0) == 150, _r35crr)
+s, _r35rebook = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R35_PAT4, "visitReason": "new"})
+check("R35/D3 cancelled slot is free again (rebook 15:00 succeeds)",
+      s in (200, 201) and _r35rebook.get("id"), _r35rebook)
+# --- D5 booking-side, legacy no-hours doctor (hours nulled directly — the API
+#     can no longer create one, so the legacy row is simulated in the DB) ---
+psql("UPDATE bookable_resources SET \"workingHours\" = NULL WHERE id = '" + _r35docid + "'")
+s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "16:00", "paymentMethod": "instapay", "patientName": _R35_PAT2, "visitReason": "new"})
+check("R35/D5 booking a doctor with no working hours rejected 400", s == 400, _b)
+# --- item 35 (D-54): a vendor adds a doctor from the API ---
+s, _r35add = call("POST", f"/resources/vendor/{clinic['id']}", doctor, {
+    "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة اختبار إضافة R35",
+    "pricePerUnit": 200, "workingHours": {"from": "10:00", "to": "18:00", "slotMinutes": 60},
+    "workingDays": [0, 1, 2, 3, 4, 6], "daysOff": [],
+    "followUpCount": 1, "followUpPrices": [30],
+})
+check("R35/item 35 a vendor can add a doctor from the API (doctor-resource creation)",
+      s in (200, 201) and _r35add.get("id") and _r35add.get("type") == "doctor", _r35add)
+# ================= END FIX ROUND 35 — F-PHARMACY =================
+
+
+# ================= FIX ROUND 35 — booking-engine defects (F-Booking) =================
+_r35_date = (_cairo_today() + datetime.timedelta(days=_OFF + 120)).isoformat()
+_r35_date2 = (_cairo_today() + datetime.timedelta(days=_OFF + 121)).isoformat()
+
+# --- S1-D1: multi-hour field price across the 18:00 night boundary (note 16) ---
+s, _r35_av = call("GET", f"/resources/{field_res['id']}/availability?date={_r35_date}")
+_r35_pbh = (_r35_av or {}).get("priceByHour") or {}
+check("R35 S1-D1 availability priceByHour spells 17:00=150 day, 18:00=200 night",
+      s == 200 and float(_r35_pbh.get("17") or 0) == 150 and float(_r35_pbh.get("18") or 0) == 200, _r35_pbh)
+s, _r35_bk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date, "startTime": "17:00",
+    "hoursCount": 2, "paymentMethod": "vodafone_cash",
+})
+check("R35 S1-D1 17:00 2h field booking charges the per-hour sum 150+200=350 (quote == charge)",
+      s in (200, 201) and float(_r35_bk.get("totalPrice") or 0) == 350, _r35_bk)
+
+# --- S1-D2 / S9-D1: overlapping multi-hour bookings are rejected (409) ---
+s, _r35_bk1 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date, "startTime": "20:00",
+    "hoursCount": 2, "paymentMethod": "vodafone_cash",
+})
+check("R35 S1-D2 20:00 2h field booking created", s in (200, 201) and _r35_bk1.get("id"), _r35_bk1)
+s, _r35_ov = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date, "startTime": "21:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("R35 S1-D2 overlapping 21:00 1h booking on the same field/date -> 409", s == 409, _r35_ov)
+s, _r35_adj = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date, "startTime": "22:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("R35 S1-D2 adjacent 22:00 1h booking (no overlap) still succeeds",
+      s in (200, 201) and _r35_adj.get("id"), _r35_adj)
+s, _r35_av2 = call("GET", f"/resources/{field_res['id']}/availability?date={_r35_date}")
+_r35_bst = (_r35_av2 or {}).get("bookedStartTimes") or []
+check("R35 S1-D2 availability expands covered hours (17,18,20,21,22 all booked)",
+      s == 200 and all(h in _r35_bst for h in ("17:00", "18:00", "20:00", "21:00", "22:00")), _r35_bst)
+
+# --- S9-D2: pharmacy COD rejected (prepaid only) ---
+s, _r35_phcod = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_aw_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+check("R35 S9-D2 pharmacy COD order -> 400", s == 400, _r35_phcod)
+s, _r35_restcod = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+check("R35 S9-D2 restaurant COD order still allowed (201, new/pending_cod)",
+      s in (200, 201) and _r35_restcod.get("status") == "new" and _r35_restcod.get("paymentStatus") == "pending_cod", _r35_restcod)
+
+# --- S9-D3: PATCH /orders/:id/status bypass closed ---
+s, _r35_po = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_aw_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+_r35_po_id = _r35_po.get("id") if s in (200, 201) else None
+check("R35 S9-D3 direct pharmacy order created awaiting payment", _r35_po_id is not None, _r35_po)
+if _r35_po_id:
+    s, _r35_pdel = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "delivered"})
+    check("R35 S9-D3 PATCH delivered on an unpaid direct order -> 400", s == 400, _r35_pdel)
+    s, _r35_pprep = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "preparing"})
+    check("R35 S9-D3 PATCH preparing on an unpaid direct order -> 400", s == 400, _r35_pprep)
+    s, _r35_pwc = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "with_courier"})
+    check("R35 S9-D3 PATCH with_courier on an unpaid direct order -> 400 (forward move, receipt-gated)", s == 400, _r35_pwc)
+    s, _r35_pban = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "banana"})
+    check("R35 S9-D3 PATCH arbitrary status string -> 400", s == 400, _r35_pban)
+    s, _r35_pconf = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "confirmed"})
+    check("R35 S9-D3 PATCH confirmed on an unpaid direct order still -> 400", s == 400, _r35_pconf)
+    _r35_rn = _r15_receipt()
+    s, _r35_rc = call("POST", f"/orders/{_r35_po_id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r35_rn, "amount": float(_r35_po.get("total"))})
+    check("R35 S9-D3 receipt submitted for the order", s in (200, 201) and _r35_rc.get("paymentStatus") == "receipt_submitted", _r35_rc)
+    s, _r35_cf = call("POST", f"/orders/{_r35_po_id}/confirm-payment", admin)
+    check("R35 S9-D3 vendor/admin confirms receipt -> confirmed + paid", s in (200, 201) and _r35_cf.get("status") == "confirmed" and _r35_cf.get("paymentStatus") == "paid", _r35_cf)
+    s, _r35_pdel2 = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "delivered"})
+    check("R35 S9-D3 PATCH delivered AFTER payment -> 200", s == 200 and _r35_pdel2.get("status") == "delivered", _r35_pdel2)
+if _r35_restcod.get("id"):
+    s, _r35_codconf = call("PATCH", f"/orders/{_r35_restcod['id']}/status", admin, {"status": "confirmed"})
+    check("R35 S9-D3 PATCH confirmed on a COD order still works (no receipt step)",
+          s == 200 and _r35_codconf.get("status") == "confirmed", _r35_codconf)
+
+# --- S9-D4 (REWRITTEN per DECISIONS.md D-02): the staged deposit flow
+#      is F-Halls' diff. Until it lands, a hall booking charges the FULL
+#      matrix price (quote == charge) and depositPaid stays 0; the seed
+#      policy text keeps the original 7d/3d deposit bands (D-18 input
+#      for the deposit portion, once F-Halls wires it). ---
+s, _r35_halls = call("GET", "/resources?type=hall")
+_r35_hall = _r35_halls[0] if s == 200 and _r35_halls else {}
+_r35_hall_id = _r35_hall.get("id")
+if _r35_hall_id:
+    s, _r35_hq = call("GET", f"/resources/{_r35_hall_id}/hall-price?date={_r35_date2}&startTime=12:00")
+    _r35_hprice = float((_r35_hq or {}).get("price") or 0)
+    _r35_hdep = float(_r35_hall.get("depositAmount") or 0)
+    s, _r35_hbk = call("POST", "/bookings", customer, {
+        "resourceId": _r35_hall_id, "date": _r35_date2, "startTime": "12:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 S9-D4 hall booking charges the FULL matrix price (quote == charge, deposit staged by F-Halls)",
+          s in (200, 201) and _r35_hprice > 0 and float(_r35_hbk.get("totalPrice") or 0) == _r35_hprice
+          and float(_r35_hbk.get("depositPaid") or 0) == 0,
+          {"quote": _r35_hq, "booking": _r35_hbk, "deposit": _r35_hdep})
+    check("R35 S9-D4 hall seed policy keeps the 7d/3d deposit bands (D-18 display)",
+          "7 أيام" in (_r35_hall.get("depositRefundPolicy") or "") and "3 أيام" in (_r35_hall.get("depositRefundPolicy") or ""), _r35_hall.get("depositRefundPolicy"))
+    # --- D-73: hall double-book 409 (same hall/date/start as the S9-D4 fixture) ---
+    s, _r35_hdup = call("POST", "/bookings", customer, {
+        "resourceId": _r35_hall_id, "date": _r35_date2, "startTime": "12:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 D-73 hall double-book same slot -> 409", s == 409, _r35_hdup)
+    s, _r35_hadj = call("POST", "/bookings", customer, {
+        "resourceId": _r35_hall_id, "date": _r35_date2, "startTime": "13:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    # R36 (DECISION 2): 13:00 is the SAME day period as the 12:00 fixture
+    # (hall booking unit = day/night period, R35-HALLS D-03) -> 409.
+    check("R35 D-73 adjacent hall hour is the same day period -> 409", s == 409, _r35_hadj)
+    s, _r35_hnight = call("POST", "/bookings", customer, {
+        "resourceId": _r35_hall_id, "date": _r35_date2, "startTime": "20:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 D-73 night-period hall hour books (201)", s in (200, 201) and _r35_hnight.get("id"), _r35_hnight)
+    # --- D-73: hall refund path — pay the night-period booking, cancel far
+    #      ahead -> full refund. R36: hall refunds follow the hall's own
+    #      deposit bands (R35 D-18), so far ahead (>7d) the rule is
+    #      hall_full_7d (amount = full price), not the general 24h rule. ---
+    if _r35_hnight.get("id"):
+        s, _r35_hr = call("POST", f"/bookings/{_r35_hnight['id']}/receipt", customer,
+                          {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": float(_r35_hnight.get("totalPrice"))})
+        s, _r35_hcf = call("POST", f"/bookings/{_r35_hnight['id']}/confirm-payment", admin)
+        check("R35 D-73 hall booking paid before the refund test",
+              s in (200, 201) and _r35_hcf.get("paymentStatus") == "paid", _r35_hcf)
+        s, _r35_hcx = call("POST", f"/bookings/{_r35_hnight['id']}/cancel", customer)
+        _r35_href = (_r35_hcx or {}).get("refund") or {}
+        check("R35 D-73 cancelling a paid hall booking far ahead refunds the full price",
+              s in (200, 201) and float(_r35_href.get("amount") or 0) == float(_r35_hnight.get("totalPrice") or 0)
+              and _r35_href.get("rule") == "hall_full_7d", _r35_hcx)
+    # --- D-73 + D-18: the deposit-band split, with the staged-deposit
+    #      state simulated (psql sets depositPaid=3000 on a paid hall
+    #      booking — exactly what F-Halls' D-02 flow will store).
+    #      5 days out: deposit 50% (1500) + balance full (total-3000).
+    #      2 days out: deposit 0 (<3d) + balance full (>24h). ---
+    for _r35_hdays, _r35_hexp in ((5, "half"), (2, "none")):
+        _r35_hdate = (_cairo_today() + datetime.timedelta(days=_r35_hdays)).isoformat()
+        s, _r35_hb = call("POST", "/bookings", customer, {
+            "resourceId": _r35_hall_id, "date": _r35_hdate, "startTime": "12:00",
+            "hoursCount": 1, "paymentMethod": "vodafone_cash",
+        })
+        _r35_hb_id = _r35_hb.get("id") if s in (200, 201) else None
+        check(f"R35 D-73/D-18 hall booking {_r35_hdays}d out created for the deposit-band test",
+              _r35_hb_id is not None, _r35_hb)
+        if _r35_hb_id:
+            _r35_htot = float(_r35_hb.get("totalPrice") or 0)
+            s, _r35_hbr = call("POST", f"/bookings/{_r35_hb_id}/receipt", customer,
+                               {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_htot})
+            s, _r35_hbcf = call("POST", f"/bookings/{_r35_hb_id}/confirm-payment", admin)
+            psql(f"UPDATE bookings SET \"depositPaid\" = 3000 WHERE id = '{_r35_hb_id}'")
+            s, _r35_hbcx = call("POST", f"/bookings/{_r35_hb_id}/cancel", customer)
+            _r35_hbref = (_r35_hbcx or {}).get("refund") or {}
+            _r35_hbwant = round(_r35_htot - 1500, 2) if _r35_hexp == "half" else round(_r35_htot - 3000, 2)
+            check(f"R35 D-73/D-18 hall cancel {_r35_hdays}d out with depositPaid=3000 refunds {_r35_hbwant} (deposit {'50%' if _r35_hexp == 'half' else '0'} + balance full)",
+                  s in (200, 201) and abs(float(_r35_hbref.get("amount") or 0) - _r35_hbwant) < 0.01, _r35_hbcx)
+
+# --- S9-D12 (R36 Decision 6): a receipt-submitted booking HAS been paid
+#      by receipt — cancelling it refunds the FULL receipt amount under
+#      the normal bands (field >48h => field_full_48h), never 0. The old
+#      pin (refund 0 / not_paid) contradicted Decision 6; the code was
+#      right, the test was stale. A never-paid booking still refunds 0. ---
+s, _r35_dbk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "10:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_dbk_id = _r35_dbk.get("id") if s in (200, 201) else None
+_r35_dbk_tot = float(_r35_dbk.get("totalPrice") or 0) if _r35_dbk_id else 0
+if _r35_dbk_id:
+    s, _r35_dmp = call("POST", f"/bookings/{_r35_dbk_id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+    check("R35 S9-D12 declaration leaves receipt_submitted (not paid)",
+          s in (200, 201) and _r35_dmp.get("paymentStatus") == "receipt_submitted", _r35_dmp)
+    s, _r35_dcx = call("POST", f"/bookings/{_r35_dbk_id}/cancel", customer)
+    _r35_dref = (_r35_dcx or {}).get("refund") or {}
+    check("R35 S9-D12 cancelling a receipt-submitted booking refunds the FULL receipt amount under rule field_full_48h (R36 Decision 6)",
+          s in (200, 201) and abs(float(_r35_dref.get("amount") or 0) - _r35_dbk_tot) < 0.01 and _r35_dref.get("rule") == "field_full_48h", _r35_dcx)
+
+# --- S9-D9 + S12-D07: windows sections complete (halls/lessons/rx) and sum == bookings ---
+s, _r35_bc = call("GET", "/admin/reports/bookings-counts", admin)
+_r35_win = (_r35_bc or {}).get("windows") or {}
+_r35_all = _r35_win.get("all") or {}
+_r35_secs = _r35_all.get("sections") or {}
+_r35_bsum = sum(float(_r35_secs.get(k) or 0) for k in ("fields", "tables", "svc", "med", "halls", "lessons"))
+check("R35 S9-D9/D07 windows.all sections include halls+lessons+rx and booking sections sum == bookings total",
+      s == 200 and "halls" in _r35_secs and "lessons" in _r35_secs and "rx" in _r35_secs
+      and _r35_bsum == float(_r35_all.get("bookings") or 0), {"sections": _r35_secs, "bookings": _r35_all.get("bookings")})
+
+# --- S1-D3: size exchange (same product, different size, same price) ---
+_fash = next((v for v in vendors if "الأميرة" in v["nameAr"]), None)
+if _fash:
+    s, _r35_fprods = call("GET", f"/vendors/{_fash['id']}/products")
+    _r35_sized = [p for p in (_r35_fprods if isinstance(_r35_fprods, list) else []) if p.get("sizes") and len(p.get("sizes")) >= 2]
+    check("R35 S1-D3 fashion vendor has a sized product (abaya sizes)", len(_r35_sized) >= 1, _r35_sized)
+    if _r35_sized:
+        # R36 (D-48): register an explicit wallet as the fashion vendor's
+        # real owner (01000000001) before the vodafone_cash order below.
+        s, _r36_fashpd = call("PATCH", f"/vendors/{_fash['id']}/payment-details", vendor, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+        assert s == 200, f"R36 fashion wallet -> {s} {_r36_fashpd}"
+        _r35_sz_prod = _r35_sized[0]
+        _r35_sz0, _r35_sz1 = _r35_sz_prod["sizes"][0], _r35_sz_prod["sizes"][1]
+        s, _r35_xo = call("POST", "/orders", customer, {"vendorId": _fash["id"], "items": [{"productId": _r35_sz_prod["id"], "quantity": 1, "size": _r35_sz0}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+        _r35_xo_id = _r35_xo.get("id") if s in (200, 201) else None
+        check("R35 S1-D3 order created carrying the chosen size",
+              _r35_xo_id is not None and (_r35_xo.get("items") or [{}])[0].get("size") == _r35_sz0, _r35_xo)
+        if _r35_xo_id:
+            _r35_item_id = (_r35_xo.get("items") or [{}])[0].get("id")
+            s, _r35_xbad = call("POST", f"/orders/{_r35_xo_id}/exchange", customer, {"itemId": _r35_item_id, "size": "XXL-غير-موجود"})
+            check("R35 S1-D3 exchange to an unavailable size -> 400", s == 400, _r35_xbad)
+            s, _r35_x = call("POST", f"/orders/{_r35_xo_id}/exchange", customer, {"itemId": _r35_item_id, "size": _r35_sz1})
+            _r35_xitem = next((it for it in ((_r35_x or {}).get("items") or []) if it.get("id") == _r35_item_id), {})
+            check("R35 S1-D3 size exchange swaps the item size, total unchanged",
+                  s in (200, 201) and _r35_xitem.get("size") == _r35_sz1
+                  and float(_r35_x.get("total") or 0) == float(_r35_xo.get("total") or 0), _r35_x)
+else:
+    check("R35 S1-D3 fashion vendor found", False, "no vendor named الأميرة")
+
+# --- Doctors D4: partial-overlap double-booking via API -> 409 ---
+# (instapay, like every other doctor booking in the suite: the clinic
+# offers orange + instapay, not Vodafone Cash.)
+s, _r35_docs = call("GET", "/resources?type=doctor")
+_r35_doc = _r35_docs[0] if s == 200 and _r35_docs else {}
+_r35_doc_id = _r35_doc.get("id")
+if _r35_doc_id:
+    s, _r35_d1 = call("POST", "/bookings", customer, {
+        "resourceId": _r35_doc_id, "date": _r35_date, "startTime": "12:00",
+        "hoursCount": 1, "paymentMethod": "instapay", "patientName": "محمد أحمد علي حسن",
+    })
+    check("R35 Doctors D4 doctor booking 12:00 created", s in (200, 201) and _r35_d1.get("id"), _r35_d1)
+    s, _r35_d2 = call("POST", "/bookings", customer, {
+        "resourceId": _r35_doc_id, "date": _r35_date, "startTime": "12:30",
+        "hoursCount": 1, "paymentMethod": "instapay", "patientName": "محمد أحمد علي حسن",
+    })
+    check("R35 Doctors D4 overlapping 12:30 doctor booking -> 409", s == 409, _r35_d2)
+    s, _r35_d3 = call("POST", "/bookings", customer, {
+        "resourceId": _r35_doc_id, "date": _r35_date, "startTime": "13:00",
+        "hoursCount": 1, "paymentMethod": "instapay", "patientName": "محمد أحمد علي حسن",
+    })
+    check("R35 Doctors D4 adjacent 13:00 doctor booking -> 201", s in (200, 201) and _r35_d3.get("id"), _r35_d3)
+else:
+    check("R35 Doctors D4 doctor resource found", False, "no doctor resource")
+
+# --- Sections item 24 / D-43: lesson bookings conflict-check; non-lesson services do not ---
+_r35_lesson_date = (_cairo_today() + datetime.timedelta(days=_OFF + 131)).isoformat()
+_edu = next((v for v in vendors if "التفوق" in v["nameAr"]), None)
+if _edu:
+    s, _r35_eprods = call("GET", f"/vendors/{_edu['id']}/products")
+    _r35_eprod = (_r35_eprods or [{}])[0] if isinstance(_r35_eprods, list) and _r35_eprods else {}
+    if _r35_eprod.get("id"):
+        # R36 (D-48): register an explicit wallet as the education vendor's
+        # real owner (01000000010) before the vodafone_cash lesson booking.
+        _r36_edu_owner = login("01000000010", SEED_PW)
+        s, _r36_edupd = call("PATCH", f"/vendors/{_edu['id']}/payment-details", _r36_edu_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+        assert s == 200, f"R36 edu wallet -> {s} {_r36_edupd}"
+        s, _r35_l1 = call("POST", "/bookings/service", customer, {
+            "vendorId": _edu["id"], "productId": _r35_eprod["id"], "date": _r35_lesson_date,
+            "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+        })
+        check("R35 D-43 lesson booking 16:30 created", s in (200, 201) and _r35_l1.get("id"), _r35_l1)
+        s, _r35_l2 = call("POST", "/bookings/service", customer, {
+            "vendorId": _edu["id"], "productId": _r35_eprod["id"], "date": _r35_lesson_date,
+            "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+        })
+        check("R35 D-43 same lesson time twice -> 409 (teacher double-booking blocked)", s == 409, _r35_l2)
+    else:
+        check("R35 D-43 edu vendor has a product", False, _r35_eprods)
+else:
+    check("R35 D-43 edu vendor found", False, "no vendor named التفوق")
+# scoping pin: a non-lesson service vendor takes the same slot twice — no conflict check by design
+if _svc_prod and _hsv1:
+    s, _r35_s1 = call("POST", "/bookings/service", r8_token, {
+        "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_lesson_date,
+        "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+    })
+    s, _r35_s2 = call("POST", "/bookings/service", r8_token, {
+        "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_lesson_date,
+        "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+    })
+    check("R35 D-43 non-lesson service: same slot twice both succeed (no conflict by design)",
+          s in (200, 201) and _r35_s1.get("id") and _r35_s2.get("id"), {"first": _r35_s1, "second": _r35_s2})
+
+# --- Fields D4: server-side disabled slots (closed hour cannot be booked, shows in availability) ---
+_r35_ds_hour = "10:00"
+s, _r35_dsp = call("PATCH", f"/resources/{field_res['id']}", _field_owner, {"disabledSlots": [_r35_ds_hour]})
+check("R35 Fields D4 PATCH disabledSlots saves on the field resource",
+      s == 200 and _r35_ds_hour in (_r35_dsp.get("disabledSlots") or []), _r35_dsp)
+if s == 200:
+    s, _r35_dsb = call("POST", "/bookings", customer, {
+        "resourceId": field_res["id"], "date": _r35_date, "startTime": _r35_ds_hour,
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 Fields D4 booking a disabled hour -> 400", s == 400, _r35_dsb)
+    s, _r35_dsa = call("GET", f"/resources/{field_res['id']}/availability?date={_r35_date}")
+    check("R35 Fields D4 availability lists the disabled hour",
+          s == 200 and _r35_ds_hour in ((_r35_dsa or {}).get("disabledStartTimes") or []), _r35_dsa)
+    s, _r35_dsr = call("PATCH", f"/resources/{field_res['id']}", _field_owner, {"disabledSlots": []})
+    check("R35 Fields D4 disabledSlots restored to empty", s == 200 and (_r35_dsr.get("disabledSlots") or []) == [], _r35_dsr)
+
+# --- D-77: POST /bookings/:id/complete (table 'attended' / service 'done') ---
+# Service booking: create -> receipt -> vendor confirm -> complete.
+s, _r35_c1 = call("POST", "/bookings/service", r8_token, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_date,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash",
+})
+_r35_c1_id = _r35_c1.get("id") if s in (200, 201) else None
+check("R35 D-77 service booking created for the complete flow", _r35_c1_id is not None, _r35_c1)
+if _r35_c1_id:
+    s, _r35_c1mp = call("POST", f"/bookings/{_r35_c1_id}/mark-paid", r8_token, {"receiptNumber": _r15_receipt()})
+    s, _r35_c1cf = call("POST", f"/bookings/{_r35_c1_id}/confirm-payment", admin)
+    check("R35 D-77 service booking confirmed before completion",
+          s in (200, 201) and _r35_c1cf.get("status") == "confirmed", _r35_c1cf)
+    s, _r35_c1cu = call("POST", f"/bookings/{_r35_c1_id}/complete", customer)
+    check("R35 D-77 customer cannot complete a booking -> 403", s == 403, _r35_c1cu)
+    s, _r35_c1ok = call("POST", f"/bookings/{_r35_c1_id}/complete", admin)
+    check("R35 D-77 admin completes the confirmed service booking -> completed",
+          s in (200, 201) and _r35_c1ok.get("status") == "completed", _r35_c1ok)
+    s, _r35_c1ag = call("POST", f"/bookings/{_r35_c1_id}/complete", admin)
+    check("R35 D-77 completing an already-completed booking is idempotent (200, stays completed)",
+          s in (200, 201) and _r35_c1ag.get("status") == "completed", _r35_c1ag)
+    s, _r35_c1g = call("GET", f"/bookings/{_r35_c1_id}", admin)
+    check("R35 D-77 completed service booking reads back completed",
+          s == 200 and _r35_c1g.get("status") == "completed", _r35_c1g)
+# Field booking: vendor-owner path + awaiting -> 400 pin.
+s, _r35_c2 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "11:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_c2_id = _r35_c2.get("id") if s in (200, 201) else None
+if _r35_c2_id:
+    s, _r35_c2mp = call("POST", f"/bookings/{_r35_c2_id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+    s, _r35_c2cf = call("POST", f"/bookings/{_r35_c2_id}/confirm-payment", _field_owner)
+    check("R35 D-77 field booking confirmed by its vendor owner",
+          s in (200, 201) and _r35_c2cf.get("status") == "confirmed", _r35_c2cf)
+    s, _r35_c2ok = call("POST", f"/bookings/{_r35_c2_id}/complete", _field_owner)
+    check("R35 D-77 vendor owner completes his own confirmed field booking -> completed",
+          s in (200, 201) and _r35_c2ok.get("status") == "completed", _r35_c2ok)
+s, _r35_c3 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "12:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_c3_id = _r35_c3.get("id") if s in (200, 201) else None
+if _r35_c3_id:
+    s, _r35_c3bad = call("POST", f"/bookings/{_r35_c3_id}/complete", admin)
+    check("R35 D-77 completing an unpaid awaiting booking -> 400", s == 400, _r35_c3bad)
+# Table booking: the 'attended' path (deposit 50, hours 10:00-23:00).
+s, _r35_tabs = call("GET", "/resources?type=table")
+_r35_tab = _r35_tabs[0] if s == 200 and _r35_tabs else {}
+_r35_tab_id = _r35_tab.get("id")
+if _r35_tab_id:
+    s, _r35_t1 = call("POST", "/bookings", customer, {
+        "resourceId": _r35_tab_id, "date": _r35_date, "startTime": "19:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    _r35_t1_id = _r35_t1.get("id") if s in (200, 201) else None
+    check("R35 D-77 table booking created (deposit = totalPrice)",
+          _r35_t1_id is not None and float(_r35_t1.get("totalPrice") or 0) == 50, _r35_t1)
+    if _r35_t1_id:
+        _r35_trn = _r15_receipt()
+        s, _r35_trc = call("POST", f"/bookings/{_r35_t1_id}/receipt", customer,
+                           {"method": "vodafone_cash", "receiptNumber": _r35_trn, "amount": 50})
+        s, _r35_tcf = call("POST", f"/bookings/{_r35_t1_id}/confirm-payment", admin)
+        check("R35 D-77 table booking confirmed (deposit receipt)",
+              s in (200, 201) and _r35_tcf.get("status") == "confirmed", _r35_tcf)
+        s, _r35_tok = call("POST", f"/bookings/{_r35_t1_id}/complete", admin)
+        check("R35 D-77 table 'attended' completes the confirmed table booking -> completed",
+              s in (200, 201) and _r35_tok.get("status") == "completed", _r35_tok)
+else:
+    check("R35 D-77 table resource found", False, "no table resource")
+
+# --- D-19/D-S8: 24h unpaid-booking expiry (rule + owner trigger) ---
+# A: stale unpaid hold expires and frees its slot.
+s, _r35_e1 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "14:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_e1_id = _r35_e1.get("id") if s in (200, 201) else None
+check("R35 D-S8 stale-expiry fixture booking created (awaiting)", _r35_e1_id is not None, _r35_e1)
+if _r35_e1_id:
+    psql(f"UPDATE bookings SET \"createdAt\" = now() - interval '25 hours' WHERE id = '{_r35_e1_id}'")
+    s, _r35_ex1 = call("POST", "/bookings/expire-stale", admin)
+    check("R35 D-S8 expire-stale run claims the 25h-old unpaid booking",
+          s in (200, 201) and _r35_e1_id in ((_r35_ex1 or {}).get("bookingIds") or []), _r35_ex1)
+    s, _r35_e1g = call("GET", f"/bookings/{_r35_e1_id}", admin)
+    check("R35 D-S8 expired booking reads back cancelled",
+          s == 200 and _r35_e1g.get("status") == "cancelled", _r35_e1g)
+    s, _r35_e1b = call("POST", "/bookings", customer, {
+        "resourceId": field_res["id"], "date": _r35_date2, "startTime": "14:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 D-S8 the freed slot books again (201, no 409 from the expired hold)",
+          s in (200, 201) and _r35_e1b.get("id"), _r35_e1b)
+# B: a FRESH awaiting booking (the D-77 12:00 fixture) survives the same run.
+if _r35_c3_id:
+    s, _r35_e3g = call("GET", f"/bookings/{_r35_c3_id}", admin)
+    check("R35 D-S8 fresh awaiting booking is NOT expired by the run",
+          s == 200 and _r35_e3g.get("status") == "awaiting_payment_confirmation", _r35_e3g)
+# C: a receipt-submitted booking (money in flight) is NOT expired even when stale.
+s, _r35_e4 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "15:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_e4_id = _r35_e4.get("id") if s in (200, 201) else None
+if _r35_e4_id:
+    s, _r35_e4mp = call("POST", f"/bookings/{_r35_e4_id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+    check("R35 D-S8 receipt-submitted fixture is receipt_submitted (not paid)",
+          s in (200, 201) and _r35_e4mp.get("paymentStatus") == "receipt_submitted", _r35_e4mp)
+    psql(f"UPDATE bookings SET \"createdAt\" = now() - interval '25 hours' WHERE id = '{_r35_e4_id}'")
+    s, _r35_ex2 = call("POST", "/bookings/expire-stale", admin)
+    check("R35 D-S8 second run does NOT claim the receipt-submitted booking",
+          s in (200, 201) and _r35_e4_id not in ((_r35_ex2 or {}).get("bookingIds") or []), _r35_ex2)
+    s, _r35_e4g = call("GET", f"/bookings/{_r35_e4_id}", admin)
+    check("R35 D-S8 stale receipt-submitted booking stays awaiting (vendor may still confirm)",
+          s == 200 and _r35_e4g.get("status") == "awaiting_payment_confirmation", _r35_e4g)
+# D: non-owner cannot trigger the expiry.
+s, _r35_ex3 = call("POST", "/bookings/expire-stale", customer)
+check("R35 D-S8 customer cannot trigger the expiry -> 403", s == 403, _r35_ex3)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

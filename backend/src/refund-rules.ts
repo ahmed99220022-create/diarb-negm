@@ -11,6 +11,9 @@
 //   24h or less = NO refund at all (note 7 decision, 20:21:
 //   «لا استرداد اقل من 24 ساعة» — the partial-refund proposal was
 //   rejected; it is full or nothing).
+//   HALL EXCEPTION (R35-HALLS, D-18): the hall DEPOSIT portion follows
+//   the hall's displayed depositRefundPolicy bands (>7d full, >3d 50%,
+//   else 0); only any BALANCE paid follows this general 24h rule.
 // - FIELDS (ملاعب) only (note 15, 20:37 — three bands):
 //   >48h = 100%; >24h and <=48h = 50%; <=24h = 0.
 //   Boundaries are strict on the upper side: exactly 48h is NOT "more
@@ -49,6 +52,10 @@ export type RefundRuleKey =
   | 'field_full_48h'
   | 'field_half_48_24h'
   | 'field_none_24h'
+  | 'hall_full_7d'
+  | 'hall_deposit_half_3d'
+  | 'hall_balance_only'
+  | 'hall_none'
   | 'order_preparing_full'
   | 'order_dispatched_none'
   | 'defective_replacement'
@@ -74,10 +81,17 @@ export const REFUND_RULE_LABELS: Record<RefundRuleKey, string> = {
   field_full_48h: 'إلغاء الملعب قبل أكثر من 48 ساعة — استرداد كامل (100%)',
   field_half_48_24h: 'إلغاء الملعب قبل 48 ساعة وأكثر من 24 ساعة — استرداد 50%',
   field_none_24h: 'إلغاء الملعب قبل 24 ساعة أو أقل — لا يوجد استرداد',
-  order_preparing_full: 'الطلب ما زال قيد التجهيز (قبل الشحن) — استرداد كامل شامل رسوم التوصيل',
-  order_dispatched_none: 'الطلب بعد الشحن/التوصيل — لا يوجد استرداد إلا للمنتج المعيوب (استبدال)',
+  // R35-HALLS (D-18): hall deposit bands — the DEPOSIT follows the
+  // hall's displayed depositRefundPolicy (7d full / 3d 50% / after 0);
+  // any BALANCE paid follows the general 24h rule. The four keys cover
+  // every band combination of the two portions.
+  hall_full_7d: 'إلغاء القاعة قبل أكثر من 7 أيام — استرداد كامل للعربون وأي مبلغ مدفوع',
+  hall_deposit_half_3d: 'إلغاء القاعة قبل أكثر من 3 أيام — استرداد 50% من العربون + باقي المبلغ المدفوع كاملًا',
+  hall_balance_only: 'إلغاء القاعة قبل أكثر من 24 ساعة — لا يُسترد العربون، ويُسترد باقي المبلغ المدفوع كاملًا',
+  hall_none: 'إلغاء القاعة قبل 24 ساعة أو أقل — لا يوجد استرداد',
+  order_preparing_full: 'الطلب ما زال قيد التجهيز (قبل الشحن) — استرداد كامل، شامل رسوم التوصيل إن كانت مدفوعة أونلاين فقط',  order_dispatched_none: 'الطلب بعد الشحن/التوصيل — لا يوجد استرداد إلا للمنتج المعيوب (استبدال)',
   defective_replacement: 'منتج معيوب بعد الاستلام — استبدال بدون استرداد نقدي',
-  vendor_refused_full: 'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه شاملًا رسوم التوصيل، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد',
+  vendor_refused_full: 'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه، شاملًا رسوم التوصيل إن كانت مدفوعة أونلاين فقط، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد',
   not_paid: 'لم يتم دفع أي مبلغ — لا يوجد ما يُسترد',
   admin_direct: 'استرداد مباشر معتمد من الإدارة',
 };
@@ -97,9 +111,16 @@ export const REFUND_POLICY = [
     ruleAr: 'الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
   },
   {
+    // R35-HALLS (D-18): the hall deposit bands, worded to match the
+    // seeded depositRefundPolicy text shown before payment.
+    scope: 'bookings_hall',
+    titleAr: 'حجوزات القاعات — العربون',
+    ruleAr: 'عربون حجز القاعة يُسترد كاملًا عند الإلغاء قبل 7 أيام، ويُسترد 50% عند الإلغاء قبل 3 أيام، ولا يُسترد عند الإلغاء بعد ذلك؛ وأي مبلغ آخر مدفوع من إجمالي الحجز يتبع قاعدة الـ24 ساعة (استرداد كامل قبل أكثر من 24 ساعة، ولا استرداد بعد ذلك).',
+  },
+  {
     scope: 'orders_preparing',
     titleAr: 'طلبات المنتجات — قبل الشحن',
-    ruleAr: 'استرداد كامل شامل رسوم التوصيل طالما الطلب ما زال قيد التجهيز (قبل الشحن).',
+    ruleAr: 'استرداد كامل طالما الطلب ما زال قيد التجهيز (قبل الشحن) — شامل رسوم التوصيل إن كانت مدفوعة أونلاين فقط؛ رسوم التوصيل تُدفع كاش عند الاستلام ولا تُسترد.',
   },
   {
     scope: 'orders_dispatched',
@@ -109,7 +130,7 @@ export const REFUND_POLICY = [
   {
     scope: 'orders_vendor_refused',
     titleAr: 'رفض صاحب النشاط للطلب',
-    ruleAr: 'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه شاملًا رسوم التوصيل، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد.',
+    ruleAr: 'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه، شاملًا رسوم التوصيل إن كانت مدفوعة أونلاين فقط، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد.',
   },
   {
     scope: 'cash_payout',
@@ -139,24 +160,95 @@ export interface ComputeBookingRefundInput {
   resourceType?: string | null;
   appointmentAt: string | Date | null | undefined;
   now?: Date;
+  /** R35-HALLS (D-18): hall staged-deposit split of the paid amount.
+   *  When present (and resourceType is 'hall'), the DEPOSIT portion
+   *  follows the 7d/3d bands and the BALANCE portion follows the
+   *  general 24h rule. Absent (legacy rows) a hall falls back to the
+   *  general 24h rule on the whole paid amount. */
+  hallDeposit?: { depositPaid: number; balancePaid: number } | null;
+  /** R35 (D-18, hall deposit bands) — when a hall booking was paid in
+   *  parts, the DEPOSIT portion refunds on the hall's displayed
+   *  deposit bands (full before `fullBeforeHours`, half before
+   *  `halfBeforeHours`, none after) while any BALANCE paid follows
+   *  the general 24h rule. `depositAmount` is the deposit part of
+   *  `paidAmount`. CommerceService fills these from the booking's
+   *  `depositPaid` + `parseHallDepositBands(resource.depositRefundPolicy)`
+   *  (bookingRefundComputation); without them a hall uses the general
+   *  rule for the whole amount, as before. */
+  depositAmount?: number;
+  depositBands?: { fullBeforeHours: number; halfBeforeHours: number };
 }
 
-export function computeBookingRefund(input: ComputeBookingRefundInput): RefundComputation {
-  const paid = round2(input.paidAmount);
-  const hours = hoursUntil(input.appointmentAt, input.now);
+/** R35 (S12/T-D3, D-08) — the owner-editable refund bands. Stored in
+ *  app_config `refund_policy` ({bands}) and loaded by CommerceService;
+ *  the defaults below are the spec/note-7+15 values (fields >48h 100%,
+ *  24–48h 50%, ≤24h 0; everything else >24h 100%, ≤24h 0). The pure
+ *  computation keeps working with no argument (unit tests, defaults). */
+export interface RefundBands {
+  fieldFullHours: number;
+  fieldHalfHours: number;
+  fieldHalfPercent: number;
+  generalFullHours: number;
+}
+export const DEFAULT_REFUND_BANDS: RefundBands = {
+  fieldFullHours: 48,
+  fieldHalfHours: 24,
+  fieldHalfPercent: 50,
+  generalFullHours: 24,
+};
+
+/** R35 (D-18) — read a hall's displayed deposit bands out of its
+ *  `depositRefundPolicy` text («يُسترد كاملًا عند الإلغاء قبل 7 أيام،
+ *  ويُسترد 50% عند الإلغاء قبل 3 أيام» → {168, 72}). The first
+ *  «قبل N أيام» is the full-refund boundary, the second the half
+ *  boundary. Anything unparseable (or a half boundary that is not
+ *  below the full one) falls back to the seed's 7d/3d bands — the
+ *  bands the hall page has always displayed. */
+export function parseHallDepositBands(policy?: string | null): { fullBeforeHours: number; halfBeforeHours: number } {
+  const fallback = { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 };
+  if (!policy) return fallback;
+  const days: number[] = [];
+  const re = /قبل\s+(\d+)\s*أيام/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(policy)) !== null) days.push(Number(m[1]));
+  if (days.length < 2) return fallback;
+  const full = days[0] * 24;
+  const half = days[1] * 24;
+  if (!(full > 0 && half > 0 && half < full)) return fallback;
+  return { fullBeforeHours: full, halfBeforeHours: half };
+}
+
+export function computeBookingRefund(input: ComputeBookingRefundInput, bands: RefundBands = DEFAULT_REFUND_BANDS): RefundComputation {
+  const paid = round2(input.paidAmount);  const hours = hoursUntil(input.appointmentAt, input.now);
   const h = hours ?? 0;
   if (input.resourceType === 'field') {
-    if (h > 48) {
+    if (h > bands.fieldFullHours) {
       return { amount: paid, rule: 'field_full_48h', ruleLabelAr: REFUND_RULE_LABELS.field_full_48h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
-    if (h > 24) {
-      return { amount: round2(paid * 0.5), rule: 'field_half_48_24h', ruleLabelAr: REFUND_RULE_LABELS.field_half_48_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+    if (h > bands.fieldHalfHours) {
+      return { amount: round2(paid * bands.fieldHalfPercent / 100), rule: 'field_half_48_24h', ruleLabelAr: REFUND_RULE_LABELS.field_half_48_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
     return { amount: 0, rule: 'field_none_24h', ruleLabelAr: REFUND_RULE_LABELS.field_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }
-  if (h > 24) {
-    return { amount: paid, rule: 'booking_full_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+  if (input.resourceType === 'hall' && (input.hallDeposit || (input.depositAmount ?? 0) > 0)) {
+    // R35-HALLS + R35-Booking (D-18): deposit portion on the hall's
+    // displayed bands (from parseHallDepositBands when the caller
+    // passes depositBands, else the seed 7d/3d defaults) and the
+    // balance under the general rule (bands.generalFullHours,
+    // owner-editable via the refund policy). Boundaries are strict on
+    // the upper side, like the field bands: exactly 7d is NOT "more
+    // than 7 days", so it falls in the 50% band; exactly 3d is 0.
+    const dep = round2(input.hallDeposit ? input.hallDeposit.depositPaid : Math.min(input.depositAmount ?? 0, paid));
+    const bal = round2(input.hallDeposit ? input.hallDeposit.balancePaid : paid - dep);
+    const fullH = input.depositBands?.fullBeforeHours ?? 7 * 24;
+    const halfH = input.depositBands?.halfBeforeHours ?? 3 * 24;
+    const depRefund = h > fullH ? dep : h > halfH ? round2(dep * 0.5) : 0;
+    const balRefund = h > bands.generalFullHours ? bal : 0;
+    const amount = round2(depRefund + balRefund);
+    const rule: RefundRuleKey = h > fullH ? 'hall_full_7d' : h > halfH ? 'hall_deposit_half_3d' : h > bands.generalFullHours ? 'hall_balance_only' : 'hall_none';
+    return { amount, rule, ruleLabelAr: REFUND_RULE_LABELS[rule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }
+  if (h > bands.generalFullHours) {    return { amount: paid, rule: 'booking_full_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };  }
   return { amount: 0, rule: 'booking_none_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
 }
 

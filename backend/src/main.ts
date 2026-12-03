@@ -1,10 +1,13 @@
 import { NestFactory } from '@nestjs/core';
+import { json } from 'express';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
 import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments } from './seed';
 import { PeopleService } from './people/people.module';
+import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
+import { CommerceService } from './commerce/commerce.module';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
@@ -118,6 +121,51 @@ async function convertLegacyTimestamps() {
   }
 }
 
+/** Fix round 35 (R15 duplicate receipt pair) — MUST run BEFORE
+ *  NestFactory.create: TypeORM synchronize creates the partial unique
+ *  index on payment_receipts.receiptNumber at DataSource init, and that
+ *  creation FAILS (and the boot with it) if a duplicate live receipt
+ *  number is still in the table. This detector fails the boot FAST with
+ *  the offending numbers instead of a cryptic synchronize error — the
+ *  cleanup in backend/migrations/r35-receipt-partial-unique-index.sql
+ *  must run first (deploy order: cleanup, then code). It NEVER mutates
+ *  anything: receipts are financial evidence, so a duplicate is a
+ *  human decision, never an automatic fix. A failure here (e.g. fresh
+ *  DB, payment_receipts table not created yet) is logged and never
+ *  fails the boot — the seed creates the table, and there are no
+ *  duplicates to find on a fresh DB. */
+async function assertNoDuplicateLiveReceipts() {
+  const config = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
+    : {
+        host: process.env.DB_HOST ?? 'localhost',
+        port: Number(process.env.DB_PORT ?? 5432),
+        user: process.env.DB_USER ?? 'diarbnegm',
+        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
+        database: process.env.DB_NAME ?? 'diarbnegm',
+      };
+  const client = new Client(config);
+  try {
+    await client.connect();
+    const { rows } = await client.query(
+      `SELECT "receiptNumber" AS receipt_number, count(*) AS live_rows,
+              array_agg(id ORDER BY "createdAt", id) AS ids
+         FROM payment_receipts WHERE status IN ('pending','confirmed')
+        GROUP BY "receiptNumber" HAVING count(*) > 1 ORDER BY "receiptNumber"`,
+    );
+    if (rows.length) {
+      console.error('[duplicate-receipts] FATAL: live duplicate receipt numbers still present — run backend/migrations/r35-receipt-partial-unique-index.sql first:', JSON.stringify(rows));
+      await client.end().catch(() => undefined);
+      process.exit(1);
+    }
+    console.log('[duplicate-receipts]', JSON.stringify({ duplicates: 0 }));
+  } catch (e) {
+    console.error('[duplicate-receipts] skipped:', (e as Error).message);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 async function bootstrap() {
   // Duplicate-email dedupe BEFORE the ORM boots (see above).
   await dedupeDuplicateEmails();
@@ -125,11 +173,49 @@ async function bootstrap() {
   // correct USING clause BEFORE synchronize sees the new timestamptz
   // metadata (see convertLegacyTimestamps above).
   await convertLegacyTimestamps();
+  // Fix round 35 (R15 duplicate pair) — fail fast if a duplicate live
+  // receipt number is still in the table, BEFORE synchronize tries to
+  // build the partial unique index over it (see above).
+  await assertNoDuplicateLiveReceipts();
   const app = await NestFactory.create(AppModule);
   // CORS open for local development (frontend team runs on other ports).
   // In production, restrict `origin` to the app/admin domains.
   app.enableCors({ origin: true, credentials: true });
+  // D-13: vendor-uploaded product photos persist as resized data URLs
+  // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
+  // reject them with 413. 2mb covers a photo with ample headroom.
+  app.use(json({ limit: '2mb' }));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  // R35 (D-67): brute-force flood guard on the auth surface — 300
+  // requests/min per IP on the UNAUTHENTICATED brute-forceable paths
+  // only (register/login/verify/resend/otp). The per-identifier caps
+  // inside AuthService (5 login failures / 15 min, 5 OTP guesses per
+  // code) are the precise gates; this is the coarse flood guard.
+  // Process-local; a single-instance backend.
+  // History: first cut was 120/min across ALL of /auth/* — the local
+  // E2E suite tripped it (run 4: register-email 429 mid-suite), and a
+  // blanket 120/min would false-positive any NAT/CGNAT crowd live.
+  // Scoped + raised 2026-12-02; /auth/me, /auth/permissions,
+  // change-password and impersonate (all token-gated) are not counted.
+  const AUTH_SENSITIVE = new Set([
+    '/register', '/register-email', '/login', '/login-email',
+    '/employee-login', '/verify-phone', '/verify-email',
+    '/otp/request', '/otp/verify', '/resend-phone-code', '/resend-code',
+  ]);
+  const authHits = new Map<string, number[]>();
+  app.use('/auth', (req: any, res: any, next: () => void) => {
+    if (!AUTH_SENSITIVE.has(req.path)) return next();
+    const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    const now = Date.now();
+    const hits = (authHits.get(ip) ?? []).filter((t) => now - t < 60 * 1000);
+    if (hits.length >= 300) {
+      res.status(429).json({ statusCode: 429, message: 'Too many requests — try again in a minute' });
+      return;
+    }
+    hits.push(now);
+    authHits.set(ip, hits);
+    next();
+  });
   // Fix round 8, D5 — log every 5xx with method + URL + stack (the
   // intermittent «تعذّر الاتصال بالخادم» left no trace before this).
   app.useGlobalFilters(new LoggingExceptionFilter());
@@ -151,7 +237,11 @@ async function bootstrap() {
       const result = await seed(ds);
       console.log('[seed]', JSON.stringify(result));
     } catch (e) {
+      // R35 (D-40): a seed failure is FATAL — booting without the seed
+      // (e.g. passwords unconfigured outside local dev) would leave an
+      // empty or half-seeded database behind a live API.
       console.error('[seed] failed:', (e as Error).message);
+      throw e;
     }
   }
 
@@ -307,16 +397,16 @@ async function bootstrap() {
     console.error('[ad-ledger-heal] heal failed:', (e as Error).message);
   }
 
-  // Round-10 heals (fix round 10, 2026-11-29): doctor slots 30 -> 60
+  // Round-10 heal (fix round 10, 2026-11-29): doctor slots 30 -> 60
   // min (D-DOC-1: the UI books doctor hours, the seed wrote 30-min
-  // slots) and the phone-derived Vodafone Cash default for vendors
-  // whose paymentDetails store is empty (W20-B3). Both idempotent
-  // (later runs change 0). A failure here must never fail the boot.
+  // slots). Idempotent (later runs change 0). A failure here must
+  // never fail the boot. (The phone-derived Vodafone Cash default
+  // that used to run beside it was REMOVED in R35, D-48 — see
+  // catalog.module.ts — a phone number is not proof of a wallet.)
   try {
     const catalog = app.get(CatalogService);
     const doc = await catalog.healDoctorSlotMinutes();
-    const pd = await catalog.healVendorPaymentDetails();
-    console.log('[round10-heals]', JSON.stringify({ ...doc, ...pd }));
+    console.log('[round10-heals]', JSON.stringify({ ...doc }));
   } catch (e) {
     console.error('[round10-heals] heal failed:', (e as Error).message);
   }
@@ -336,5 +426,23 @@ async function bootstrap() {
 
   await app.listen(port);
   console.log(`Diarb Negm API listening on http://localhost:${port}`);
+
+  // R35 (P1-4/P1-5/S-D7/D-19) — the daily subscription job: grace
+  // expiry, past-due suspension, due reminders, and any registered
+  // daily tasks (e.g. the 24h unpaid-booking expiry). One boot run +
+  // every 24h; a failure here must never fail the boot (the service
+  // logs and the owner can trigger it from the panel instead).
+  try {
+    const sched = app.get(SubscriptionSchedulerService);
+    // MERGE (D-S8): the 24h unpaid-booking expiry rides the ONE daily
+    // job — no second scheduler. Registered BEFORE start() so the boot
+    // run already includes it. Idempotent; safe to run daily.
+    const commerce = app.get(CommerceService);
+    sched.registerDailyTask('expire-stale-bookings', () => commerce.expireStaleAwaitingBookings());
+    sched.start();
+    console.log('[daily-job] subscription scheduler started (boot run + 24h interval)');
+  } catch (e) {
+    console.error('[daily-job] scheduler failed to start:', (e as Error).message);
+  }
 }
 bootstrap();

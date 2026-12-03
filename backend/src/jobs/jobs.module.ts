@@ -4,16 +4,15 @@
 // per user per job (unique index -> 409 on duplicate); seeker profiles are
 // the public «باحثون عن عمل» list. No payment, no fees.
 import {
-  Module, Injectable, Controller, Get, Post, Delete, Param, Body, Query,
+  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, ConflictException,
   ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, ILike } from 'typeorm';
-import { IsString, IsOptional, IsNumber } from 'class-validator';
-import { Job, JobApplication, SeekerProfile, Vendor, User } from '../entities';
-import { JwtAuthGuard, CurrentUser } from '../common';
+import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
+import { Job, JobApplication, SeekerProfile, Vendor, User, Notification } from '../entities';import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
@@ -32,6 +31,28 @@ export class ApplyJobDto {
   @IsString() name!: string;
   @IsString() phone!: string;
   @IsOptional() @IsString() notes?: string;
+  /** R35 (S4-D03/D-55): the CV filename the applicant attached… */
+  @IsOptional() @IsString() cv?: string;
+  /** …and the CV FILE itself as a data URL (text column — the file
+   *  content, not just its name; capped at 2 MB by the frontend,
+   *  3,000,000 chars here as the backstop). */
+  @IsOptional() @IsString() @MaxLength(3000000) cvData?: string;
+  @IsOptional() @IsString() summary?: string;
+}
+/** R35 (S4-D04): vendor edit of his own job — every field optional,
+ *  at least the title/salary the form always sends. */
+export class UpdateJobDto {
+  @IsOptional() @IsString() title?: string;
+  @IsOptional() @IsString() companyName?: string;
+  @IsOptional() @IsString() location?: string;
+  @IsOptional() @IsString() type?: string;
+  @IsOptional() @IsString() salaryText?: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() specialization?: string;
+}
+/** R35 (S4-D02): the employer sets an application's review status. */
+export class UpdateApplicationDto {
+  @IsString() @IsIn(['review', 'accepted', 'rejected']) status!: 'review' | 'accepted' | 'rejected';
 }
 /** Fix round 10 (J-1/J-7): the frontend seeker form sends
  *  {name, specialization, area, phone, note} — NO `title` at all, so
@@ -83,7 +104,23 @@ export class JobsService {
     @InjectRepository(JobApplication) private apps: Repository<JobApplication>,
     @InjectRepository(SeekerProfile) private seekers: Repository<SeekerProfile>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
   ) {}
+
+  /** R35 (S11-D-04 / S4-D-07) — jobs had ZERO notify calls: a job
+   *  application, a new job post, or a seeker profile never reached
+   *  the owner's bell. Same notify/notifyAdmins pattern as commerce. */
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      if (skip.includes(a.id)) continue;
+      await this.notify(a.id, type, titleAr, bodyAr, data);
+    }
+  }
 
   /** Round-8 boot heal: seed the 4 frontend JOBS_SEED jobs when the jobs
    *  table is EMPTY (same pattern as the round-6 orphan cleanup — it
@@ -116,11 +153,16 @@ export class JobsService {
     let list: Job[];
     if (q) {
       const like = `%${q}%`;
+      // R35 (S4-D05): the area search sends the area as q= — location
+      // must be searched too, or a job whose title/description never
+      // mentions its area is dropped server-side before the client's
+      // area filter ever runs.
       list = await this.jobs.find({
         where: [
           { ...where, title: ILike(like) },
           { ...where, companyName: ILike(like) },
           { ...where, description: ILike(like) },
+          { ...where, location: ILike(like) },
         ],
         order: { createdAt: 'DESC' },
       });
@@ -134,6 +176,44 @@ export class JobsService {
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('Job not found');
     return presentJob(j);
+  }
+
+  /** R35 (S4-D04): a vendor edits ONE of his own jobs (admin: any).
+   *  Only the fields the form sends are overwritten. */
+  async updateJob(id: string, user: AuthedUser, dto: UpdateJobDto) {
+    const j = await this.jobs.findOne({ where: { id } });
+    if (!j) throw new NotFoundException('Job not found');
+    const v = await this.vendors.findOne({ where: { id: j.vendorId } });
+    if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
+      throw new ForbiddenException('Not your job');
+    }
+    if (dto.title !== undefined) j.title = dto.title;
+    if (dto.companyName !== undefined) j.companyName = dto.companyName;
+    if (dto.location !== undefined) j.location = dto.location;
+    if (dto.type !== undefined) j.type = dto.type;
+    if (dto.salaryText !== undefined) j.salaryText = dto.salaryText;
+    if (dto.description !== undefined) j.description = dto.description;
+    if (dto.specialization !== undefined) j.specialization = dto.specialization;
+    return presentJob(await this.jobs.save(j));
+  }
+
+  /** R35 (S4-D04): a vendor deletes ONE of his own jobs (admin: any).
+   *  A job with applications is never silently deleted — 409, the
+   *  vendor must decide on the applications first (the frontend
+   *  blocks the delete the same way). */
+  async deleteJob(id: string, user: AuthedUser) {
+    const j = await this.jobs.findOne({ where: { id } });
+    if (!j) throw new NotFoundException('Job not found');
+    const v = await this.vendors.findOne({ where: { id: j.vendorId } });
+    if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
+      throw new ForbiddenException('Not your job');
+    }
+    const appCount = await this.apps.count({ where: { jobId: id } });
+    if (appCount > 0) {
+      throw new ConflictException(`Cannot delete a job with ${appCount} application(s) — review them first`);
+    }
+    await this.jobs.remove(j);
+    return { deleted: true, jobId: id };
   }
 
   /** A vendor posts a job for ONE of his own businesses (admin: any).
@@ -151,6 +231,9 @@ export class JobsService {
       salaryText: dto.salaryText, description: dto.description,
       specialization: dto.specialization,
     }));
+    await this.notifyAdmins('job', 'وظيفة جديدة',
+      `وظيفة جديدة «${saved.title}» من «${v.nameAr}»`,
+      { jobId: saved.id, vendorId: v.id, merchantName: v.nameAr }, [v.ownerId]);
     return presentJob(saved);
   }
 
@@ -166,10 +249,32 @@ export class JobsService {
     try {
       const saved = await this.apps.save(this.apps.create({
         jobId, userId: user.id, name: dto.name, phone: dto.phone, notes: dto.notes,
+        // R35 (S4-D03/D-55): the CV file (data URL) + filename +
+        // experience summary the applicant sent are stored now (they
+        // used to be whitelisted away, so the employer saw name +
+        // phone only — and a bare filename with no file to open).
+        cvFileName: dto.cv?.trim() || undefined,
+        cvData: dto.cvData?.trim() || undefined,
+        summary: dto.summary?.trim() || undefined,
       }));
-      return {
+      const v = await this.vendors.findOne({ where: { id: j.vendorId } });
+      const appData = {
+        applicationId: saved.id, jobId, jobTitle: j.title,
+        customerId: user.id, customerName: dto.name,
+        merchantName: v?.nameAr ?? j.companyName ?? null, vendorId: j.vendorId,
+      };
+      if (v) {
+        await this.notify(v.ownerId, 'job', 'تقديم جديد على وظيفة',
+          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`, appData);
+      }
+      await this.notifyAdmins('job', 'تقديم جديد على وظيفة',
+        `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — النشاط: «${v?.nameAr ?? j.companyName ?? ''}»`,
+        appData, v ? [v.ownerId] : []);      return {
         id: saved.id, jobId, jobTitle: j.title, companyName: j.companyName,
         name: saved.name, phone: saved.phone, notes: saved.notes ?? null,
+        status: saved.status, cv: saved.cvFileName ?? null,
+        cvData: saved.cvData ?? null,
+        summary: saved.summary ?? null,
         createdAt: saved.createdAt,
       };
     } catch (e) {
@@ -189,7 +294,12 @@ export class JobsService {
       id: a.id, jobId: a.jobId,
       jobTitle: byId.get(a.jobId)?.title ?? null,
       companyName: byId.get(a.jobId)?.companyName ?? null,
-      name: a.name, phone: a.phone, notes: a.notes ?? null, createdAt: a.createdAt,
+      name: a.name, phone: a.phone, notes: a.notes ?? null,
+      // R35 (S4-D02/D03): the applicant follows the vendor-set status
+      // here, and sees the CV name/summary he sent.
+      status: a.status, cv: a.cvFileName ?? null, cvData: a.cvData ?? null,
+      summary: a.summary ?? null,
+      createdAt: a.createdAt,
     }));
   }
 
@@ -214,6 +324,9 @@ export class JobsService {
       phone: dto.phone, area: dto.area,
       notes: dto.note ?? dto.notes ?? undefined,
     }));
+    await this.notifyAdmins('job', 'باحث عن عمل جديد',
+      `باحث عن عمل جديد: «${dto.name}»${dto.specialization ? ` — ${dto.specialization}` : ''}${dto.area ? ` — ${dto.area}` : ''}`,
+      { seekerId: saved.id, customerId: user.id, customerName: dto.name });
     return presentSeeker(saved);
   }
 
@@ -245,8 +358,33 @@ export class JobsService {
       id: a.id, jobId: a.jobId, userId: a.userId,
       jobTitle: byId.get(a.jobId)?.title ?? null,
       companyName: byId.get(a.jobId)?.companyName ?? null,
-      name: a.name, phone: a.phone, notes: a.notes ?? null, createdAt: a.createdAt,
+      name: a.name, phone: a.phone, notes: a.notes ?? null,
+      // R35 (S4-D02/D03): the employer sees the review status he set
+      // plus the CV file (data URL, openable) + filename + summary.
+      status: a.status, cv: a.cvFileName ?? null, cvData: a.cvData ?? null,
+      summary: a.summary ?? null,
+      createdAt: a.createdAt,
     }));
+  }
+
+  /** R35 (S4-D02): the employer of the job (or the owner) sets an
+   *  application's review status — the applicant sees it at once
+   *  from GET /jobs/applications/mine. Anyone else gets 403. */
+  async updateApplication(id: string, user: AuthedUser, dto: UpdateApplicationDto) {
+    const a = await this.apps.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('Application not found');
+    const j = await this.jobs.findOne({ where: { id: a.jobId } });
+    if (!j) throw new NotFoundException('Job not found');
+    const v = await this.vendors.findOne({ where: { id: j.vendorId } });
+    if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
+      throw new ForbiddenException('Only the employer of this job can change the application status');
+    }
+    a.status = dto.status;
+    const saved = await this.apps.save(a);
+    // R35 HOOK (F-AuthNotify owns notifications): notify the applicant
+    // here when the notification helper lands — a status change
+    // currently creates NO notification (S4-D07).
+    return (await this.presentApplications([saved]))[0];
   }
 
   /** Fix round 10 — DELETE /jobs/applications/:id. The applicant
@@ -306,6 +444,25 @@ export class JobsController {
   @Delete('applications/:id') deleteApplication(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteApplication(id, u);
   }
+  /** R35 (S4-D02) — the employer sets an application's review status
+   *  (the applicant sees it at once from /applications/mine). */
+  @UseGuards(JwtAuthGuard)
+  @Patch('applications/:id') updateApplication(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateApplicationDto) {
+    return this.svc.updateApplication(id, u, dto);
+  }
+  /** R35 (S4-D04) — the vendor edits one of his own jobs. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.create')
+  @Patch(':id') updateJob(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateJobDto) {
+    return this.svc.updateJob(id, u, dto);
+  }
+  /** R35 (S4-D04) — the vendor deletes one of his own jobs (409 while
+   *  applications exist). */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.create')
+  @Delete(':id') deleteJob(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteJob(id, u);
+  }
   /** Fix round 10 — delete a seeker profile (seeker himself / owner). */
   @UseGuards(JwtAuthGuard)
   @Delete('seekers/:id') deleteSeeker(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
@@ -332,7 +489,7 @@ export class JobsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User])],
+  imports: [TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User, Notification])],
   providers: [JobsService],
   controllers: [JobsController],
   exports: [JobsService],

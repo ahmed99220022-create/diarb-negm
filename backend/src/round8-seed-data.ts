@@ -92,26 +92,26 @@ export const DRUGS_R8: R8Product[] = [
  *  b-shp2 (العطور الملكية): perfumes — عود / مسك / عطر فرنسي; b-shp1
  *  (مول ديرب التجاري): general goods / gifts. */
 export const SHOP_PRODUCTS_R8: R8Product[] = [
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عود ملكي شرقي (30 مل)', price: 450, description: 'عود شرقي فاخر — تركيبة ثابتة تدوم طوال اليوم.', stock: 10 },
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك أبيض نقي', price: 180, description: 'مسك أبيض أصلي للجسم والملابس.', stock: 15 },
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر فرنسي «ليالي باريس» (100 مل)', price: 650, oldPrice: 750, description: 'عطر فرنسي زهري — زجاجة 100 مل.', stock: 8 },
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر عود وعنبر (50 مل)', price: 520, description: 'مزيج العود والعنبر الشرقي — زجاجة 50 مل.', stock: 8 },
-  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك الطهارة (12 مل)', price: 120, description: 'مسك الطهارة الأصلي — زجاجة 12 مل.', stock: 20 },
-  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'طقم هدايا (عطر + شمعة)', price: 350, description: 'طقم هدايا جاهز للتغليف — عطر صغير وشمعة معطرة.', stock: 12 },
-  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'شنطة يد جلد طبيعي', price: 480, description: 'شنطة يد جلد طبيعي — تصميم عملي بألوان متعددة.', stock: 6 },
-  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'ساعة يد كلاسيكية', price: 750, oldPrice: 900, description: 'ساعة يد كلاسيكية — مقاومة للماء وضمان سنة.', stock: 5 },
-  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'لعبة أطفال تعليمية', price: 220, description: 'لعبة تعليمية تنمّي مهارات الأطفال من سن 3 سنوات.', stock: 18 },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عود ملكي شرقي (30 مل)', price: 450, description: 'عود شرقي فاخر — تركيبة ثابتة تدوم طوال اليوم.', stock: 10, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg' },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك أبيض نقي', price: 180, description: 'مسك أبيض أصلي للجسم والملابس.', stock: 15, imageUrl: 'https://images.pexels.com/photos/15926320/pexels-photo-15926320/free-photo-of-white-vial-of-perfume.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر فرنسي «ليالي باريس» (100 مل)', price: 650, oldPrice: 750, description: 'عطر فرنسي زهري — زجاجة 100 مل.', stock: 8, imageUrl: 'https://images.pexels.com/photos/32645088/pexels-photo-32645088/free-photo-of-elegant-perfume-bottle-on-minimalist-background.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'عطر عود وعنبر (50 مل)', price: 520, description: 'مزيج العود والعنبر الشرقي — زجاجة 50 مل.', stock: 8, imageUrl: 'https://images.pexels.com/photos/12402362/pexels-photo-12402362.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp2', vendorName: 'العطور الملكية', nameAr: 'مسك الطهارة (12 مل)', price: 120, description: 'مسك الطهارة الأصلي — زجاجة 12 مل.', stock: 20, imageUrl: 'https://images.pexels.com/photos/16198425/pexels-photo-16198425/free-photo-of-vial-of-perfume.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'طقم هدايا (عطر + شمعة)', price: 350, description: 'طقم هدايا جاهز للتغليف — عطر صغير وشمعة معطرة.', stock: 12, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/7/79/A_Suma-perfume_by_Coty.1.jpg/960px-A_Suma-perfume_by_Coty.1.jpg' },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'شنطة يد جلد طبيعي', price: 480, description: 'شنطة يد جلد طبيعي — تصميم عملي بألوان متعددة.', stock: 6, imageUrl: 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1' },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'ساعة يد كلاسيكية', price: 750, oldPrice: 900, description: 'ساعة يد كلاسيكية — مقاومة للماء وضمان سنة.', stock: 5, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/0/0d/Zenith_Watches_-_Zenith_Men%27s_TimeComand_Wrist_Watch%2C_Quartz_Movement%2C_Analog_Time_With_LED_Digital_Readout%2C_Original_Watch_Band%2C_Swiss-Made%2C_Circa_1970s_%2824941225578%29.jpg/960px-thumbnail.jpg' },
+  { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'لعبة أطفال تعليمية', price: 220, description: 'لعبة تعليمية تنمّي مهارات الأطفال من سن 3 سنوات.', stock: 18, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/6/65/Wooden_toy_castle.jpg/960px-Wooden_toy_castle.jpg' },
   { bizId: 'b-shp1', vendorName: 'مول ديرب التجاري', nameAr: 'طقم أكواب زجاج (6 قطع)', price: 160, description: 'طقم أكواب زجاجية أنيقة للضيافة اليومية.', stock: 14 },
 ];
 
 /** VEHICLES (frontend) — vendor mapping kept as the array has it: vh4
  *  (battery) belongs to b-car2 (مركز الأمان), the rest to b-car1. */
 export const VEHICLE_PRODUCTS_R8: R8Product[] = [
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'هيونداي إلنترا 2019', price: 720000, description: 'حالة ممتازة، فحص كامل متاح بالمعرض، صيانة دورية بالتوكيل. — موديل 2019 — عداد 85000 كم.', stock: 1 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'شيفروليه أوبترا 2025', price: 890000, description: 'زيرو، ضمان الوكيل 3 سنوات، تقسيط عبر البنوك. — موديل 2025 — عداد 0 كم.', stock: 1 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'موتوسيكل هوندا 150 — 2022', price: 68000, description: 'استخدام شخصي خفيف، أوراق سارية. — موديل 2022 — عداد 12000 كم.', stock: 1 },
-  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'بطارية سيارة 70 أمبير (جديدة بضمان)', price: 3200, description: 'بطارية جافة بضمان سنة مع تركيب مجاني داخل المركز. — موديل 2025.', stock: 8 },
-  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'كيا سيراتو 2016', price: 560000, description: 'أوتوماتيك، رش خارجي نظافة، موتور وعفشة بحالة جيدة. — موديل 2016 — عداد 132000 كم.', stock: 1 },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'هيونداي إلنترا 2019', price: 720000, description: 'حالة ممتازة، فحص كامل متاح بالمعرض، صيانة دورية بالتوكيل. — موديل 2019 — عداد 85000 كم.', stock: 1, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg' },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'شيفروليه أوبترا 2025', price: 890000, description: 'زيرو، ضمان الوكيل 3 سنوات، تقسيط عبر البنوك. — موديل 2025 — عداد 0 كم.', stock: 1, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/e/eb/Chevrolet_Sail_LTZ_2024.jpg/960px-Chevrolet_Sail_LTZ_2024.jpg' },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'موتوسيكل هوندا 150 — 2022', price: 68000, description: 'استخدام شخصي خفيف، أوراق سارية. — موديل 2022 — عداد 12000 كم.', stock: 1, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/2/28/2023_Honda_CB150R_ABS.jpg/960px-2023_Honda_CB150R_ABS.jpg' },
+  { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'بطارية سيارة 70 أمبير (جديدة بضمان)', price: 3200, description: 'بطارية جافة بضمان سنة مع تركيب مجاني داخل المركز. — موديل 2025.', stock: 8, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/0/04/Batterie_TUNDRA_EFB.jpg' },
+  { bizId: 'b-car1', vendorName: 'معرض النور للسيارات', nameAr: 'كيا سيراتو 2016', price: 560000, description: 'أوتوماتيك، رش خارجي نظافة، موتور وعفشة بحالة جيدة. — موديل 2016 — عداد 132000 كم.', stock: 1, imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/f/fb/%2714-%2716_Kia_Forte.jpg/960px-%2714-%2716_Kia_Forte.jpg' },
 ];
 
 /** MAINT_PRICES (frontend) — the 4 car-maintenance services of b-car2.
@@ -121,6 +121,11 @@ export const MAINT_PRODUCTS_R8: R8Product[] = [
   { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — كهرباء سيارات (كشف مبدئي)', price: 120, description: 'خدمة كهرباء سيارات في مركز الأمان — كشف مبدئي 120 جنيه.', stock: 99, kind: 'service' },
   { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — غسيل وتلميع', price: 80, description: 'غسيل وتلميع سيارات في مركز الأمان.', stock: 99, kind: 'service' },
   { bizId: 'b-car2', vendorName: 'مركز الأمان لصيانة السيارات', nameAr: 'صيانة سيارات — إطارات وبطاريات', price: 100, description: 'خدمة إطارات وبطاريات في مركز الأمان.', stock: 99, kind: 'service' },
+  /* R35 (D-27) — mobile repair as service-kind products with a booking
+     path (same pattern as the car services above): b-mob2 advertises
+     screen/battery repair but had no service product, so repair could
+     never be booked. */
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'صيانة موبايلات — فحص وإصلاح', price: 50, description: 'فحص وتشخيص عطل الموبايل وإصلاحه (شاشة، بطارية، سوفت وير) مع ضمان على الإصلاح.', stock: 99, kind: 'service' },
 ];
 
 /** TEACHERS (frontend) — courses as products. Name = subject + teacher;
@@ -165,8 +170,50 @@ export const HOME_SERVICE_PRODUCTS_R8: R8Product[] = [
   { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'مشتل الوادي — صيانة حدائق', price: 350, description: 'خدمة منزلية — حدائق — الوصول: اليوم.', stock: 99, kind: 'service' },
 ];
 
+/** §14 transport (R35 D-22) — the priced service offerings that make
+ *  the transport request flow demonstrable end to end: the offers
+ *  step matches a priced service product whose name/description names
+ *  the requested type, so each transport vendor needs at least one.
+ *  Prices are the vendors' base prices (starting from); the final
+ *  price is agreed with the vendor for the actual distance/load. */
+export const TRANSPORT_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-trn1', vendorName: 'ديرب إكسبريس للتوصيل', nameAr: 'توصيل طلبات — داخل ديرب نجم', price: 25, description: 'توصيل طلبات وطرود داخل ديرب نجم وقراها — السعر حسب المسافة.', stock: 99, kind: 'service' },
+  { bizId: 'b-trn1', vendorName: 'ديرب إكسبريس للتوصيل', nameAr: 'نقل بضائع — داخل المحافظة', price: 150, description: 'نقل بضائع داخل المحافظة بسيارات مجهزة — السعر حسب الحمولة والمسافة.', stock: 99, kind: 'service' },
+  { bizId: 'b-trn2', vendorName: 'النور لنقل الأثاث', nameAr: 'النور لنقل الأثاث', price: 600, description: 'نقل أثاث داخل المحافظة بعمالة مدربة — فك وتركيب وتغليف.', stock: 99, kind: 'service' },
+];
+
 /** All round-8 products in one list (8 drugs + 10 shop + 5 vehicles +
- *  4 maintenance + 6 courses + 21 home services = 54). */
+ *  4 maintenance + 6 courses + 21 home services + 3 transport = 57). */
+/** R35-HALLS (D-21, §13 sub-services): the events sub-services as
+ *  priced kind='service' products on the only non-hall events vendor
+ *  (b-evt2, استوديو النجم للتصوير) — photography is that studio's
+ *  real business, so these three packages are its own services, not
+ *  invented catalogue rows. They are bookable through the existing
+ *  POST /bookings/service endpoint (createServiceBooking) via the new
+ *  services entry point on the vendor page; DJ / organiser / décor /
+ *  dress-rental vendors do not exist yet, so no products are seeded
+ *  for them — that is next-round scope, not this minimal path. */
+export const EVENTS_SVC_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-evt2', vendorName: 'استوديو النجم للتصوير', nameAr: 'تصوير فرح كامل — صور + فيديو', price: 5000, description: 'تغطية كاملة للفرح: تصوير فوتوغرافي + فيديو احترافي + ألبوم.', stock: 99, kind: 'service' },
+  { bizId: 'b-evt2', vendorName: 'استوديو النجم للتصوير', nameAr: 'تصوير خطوبة', price: 2500, description: 'جلسة تصوير خطوبة كاملة داخل الاستوديو أو في القاعة.', stock: 99, kind: 'service' },
+  { bizId: 'b-evt2', vendorName: 'استوديو النجم للتصوير', nameAr: 'فيديو احترافي للمناسبة', price: 3000, description: 'فيلم قصير احترافي للمناسبة بمونتاج كامل.', stock: 99, kind: 'service' },
+];
+
+/** All round-8 products in one list (8 drugs + 10 shop + 5 vehicles +
+ *  4 maintenance + 6 courses + 21 home services + 3 transport + 3 events services + 4 mobile repair = 64). */
+
+/** R35 (D-27) — MOBILE_REPAIR (frontend): b-mob2 "عالم الموبايلات
+ *  والصيانة" advertises screen / battery repair but had NO
+ *  kind='service' product, so repair could never be booked
+ *  (w8IsServiceProduct is false without kind:'service') and the page
+ *  only sold products. Mirror MAINT_PRODUCTS_R8 (cars): four bookable
+ *  repair services with prices, seeded on fresh DBs. */
+export const MOBILE_REPAIR_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'تغيير شاشة الموبايل', price: 1200, description: 'تغيير شاشة موبايل مكسورة أو تالفة — قطع أصلية مع ضمان.', stock: 99, kind: 'service' },
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'تغيير بطارية الموبايل', price: 600, description: 'استبدال بطارية ضعيفة أو منتفخة بأخرى جديدة أصلية.', stock: 99, kind: 'service' },
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'إصلاح منفذ الشحن', price: 350, description: 'إصلاح أو تغيير منفذ الشحن عند توقف الشحن أو ضعف الاتصال.', stock: 99, kind: 'service' },
+  { bizId: 'b-mob2', vendorName: 'عالم الموبايلات والصيانة', nameAr: 'صيانة برمجية للموبايل', price: 250, description: 'إصلاح مشاكل النظام والتطبيقات وتسريع الجهاز وإعادة ضبطه.', stock: 99, kind: 'service' },
+];
 export const ALL_R8_PRODUCTS: R8Product[] = [
   ...DRUGS_R8,
   ...SHOP_PRODUCTS_R8,
@@ -174,4 +221,7 @@ export const ALL_R8_PRODUCTS: R8Product[] = [
   ...MAINT_PRODUCTS_R8,
   ...COURSE_PRODUCTS_R8,
   ...HOME_SERVICE_PRODUCTS_R8,
+  ...TRANSPORT_PRODUCTS_R8,
+  ...EVENTS_SVC_PRODUCTS_R8,
+  ...MOBILE_REPAIR_PRODUCTS_R8,
 ];

@@ -32,16 +32,26 @@ async function req(method: string, path: string, token?: string, payload?: unkno
   return { status: res.status, body };
 }
 
-// Fix round 11 — owner login for the admin-only steps below. Local dev
-// uses the documented seed fallback when OWNER_PASSWORD is unset.
+// R35 (D-40) — the seed fallback is gone: OWNER_PASSWORD must be set
+// (same value the backend was started with); fail fast instead of
+// guessing a published password.
 async function ownerToken(): Promise<string> {
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
-    password: process.env.OWNER_PASSWORD || 'admin123',
+    password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
+}
+
+// R35 (D-40) — every non-owner seed account shares SEED_DEFAULT_PASSWORD.
+function seedPassword(): string {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  return pw;
 }
 
 let phoneSeq = 0;
@@ -49,13 +59,18 @@ async function freshCustomer() {
   // Unique 11-digit phone per run (ms clock + sequence, no collisions
   // across re-runs on the same DB).
   const phone = `010${String(Date.now()).slice(-8)}${phoneSeq++}`;
+  // R35 D-01/D-69: register returns an activation code, NO token, and the
+  // name must be 4 parts — verify the phone, then use the verify token.
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R11 test user',
+    phone, password: 'TestPass2026!', fullName: 'R11 test user عام',
   });
   expect(status).toBe(201);
-  expect(body.token).toBeTruthy();
+  expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  return { id: body.id as string, token: body.token as string };
+  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  expect([200, 201]).toContain(v.status);
+  expect(v.body.token).toBeTruthy();
+  return { id: body.id as string, token: v.body.token as string };
 }
 
 async function seededServiceProduct() {
@@ -71,7 +86,29 @@ async function seededServiceProduct() {
   expect(prods.status).toBe(200);
   const prod = (prods.body as any[]).find((p) => p.nameAr === 'محمود السباك');
   expect(prod).toBeTruthy();
+  // R35 (D-48) — the seeded demo vendor has NO registered payment
+  // details (the old phone-derived heal is gone), so a service booking
+  // with vodafone_cash 400s ("Vendor does not offer this payment
+  // method"). Register the vendor's own Vodafone wallet first, as the
+  // vendor owner: demo catalog businesses belong to the documented
+  // demo owners 01000000010/11/12 (seed.ts header), whose password is
+  // the env seed password (R35 D-40 — never a hardcoded literal).
+  // This is the test acting as the owner registering an explicit
+  // detail — not the seed inventing one.
+  await registerServiceVendorWallet(vendor.id as string);
   return { vendorId: vendor.id as string, productId: prod.id as string };
+}
+
+async function registerServiceVendorWallet(vendorId: string) {
+  for (const phone of ['01000000010', '01000000011', '01000000012']) {
+    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+    if (status !== 200 && status !== 201) continue;
+    const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, body.token, {
+      paymentDetails: { wallets: { vodafone: '01001234567' } },
+    });
+    if (pd.status === 200) return;
+  }
+  throw new Error('could not register a wallet for the service vendor');
 }
 
 function tomorrow(): string {
@@ -144,8 +181,17 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
   it('(a) GET /public-settings with no token -> 200, {newsVisible:false} by default', async () => {
     const { status, body } = await get('/public-settings');
     expect(status).toBe(200);
-    expect(body).toEqual({ newsVisible: false });
-  });
+    // R35 (S12-D-01/D-05): the payload also carries the owner-set city
+    // (nulls when unset — the UI falls back to CITY_CONFIG), the ad
+    // packages (spec defaults when unset) and the booking-notice texts.
+    expect(body.newsVisible).toBe(false);
+    expect(body.city).toEqual({ nameAr: null, nameEn: null, slogan: null, governorate: null, coverage: null, mapCenter: null, zoneKeywords: null });
+    expect(body.adPackages).toEqual([
+      { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
+      { id: 'mo', name: 'شهري', days: 30, price: 500 },
+    ]);
+    expect(body.policyTexts).toEqual({ fieldCancel: null, tableCancel: null, orderRefund: null });
+    expect(body.vendorVisibility).toBeNull();  });
 
   it('(b) owner sets news_visible=true -> public read true; set back to false -> public read false', async () => {
     const admin = await ownerToken();
@@ -153,13 +199,13 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
       key: 'news_visible', value: { visible: true },
     });
     expect(set1.status).toBe(201);
-    expect((await get('/public-settings')).body).toEqual({ newsVisible: true });
-    const set2 = await req('POST', '/admin/config', admin, {
+    expect((await get('/public-settings')).body.newsVisible).toBe(true);
+    expect((await get('/public-settings')).body.vendorVisibility).toBeNull();    const set2 = await req('POST', '/admin/config', admin, {
       key: 'news_visible', value: { visible: false },
     });
     expect(set2.status).toBe(201);
-    expect((await get('/public-settings')).body).toEqual({ newsVisible: false });
-  });
+    expect((await get('/public-settings')).body.newsVisible).toBe(false);
+    expect((await get('/public-settings')).body.vendorVisibility).toBeNull();  });
 
   it('(c) deleteUser cascade covers service bookings', async () => {
     const admin = await ownerToken();
@@ -201,9 +247,13 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
 // healRound8Catalog backfills the live rows from the seed list.
 // These tests assert the seeded catalog as the frontend sees it:
 // every product of both home-service vendors is a service, the
-// plumber specifically, and the total service count (21 home +
-// 4 car-maintenance = 25) — so a future seed row that forgets kind
-// fails here instead of silently vanishing from the section.
+// plumber specifically, and the total service count — 36 rows on the
+// R35 seed baseline (21 home + 4 car-maintenance + 5 mobile repair
+// incl. the pre-R35 «صيانة موبايلات — فحص وإصلاح» + 3 transport +
+// 3 events photo; 35 distinct names, «النور لنقل الأثاث» twice).
+// DECISION 4 (R36): the expectation is the seed baseline 36, not the
+// seed — so a future seed row that forgets kind fails here instead
+// of silently vanishing from the section.
 describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
   async function homeServiceVendorProducts(vendorNamePart: string) {
     const vendors = await get('/vendors');
@@ -234,13 +284,14 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
     for (const p of hsv2) expect(p.kind).toBe('service');
   });
 
-  it('(c) total service-kind products is 25 (21 home + 4 car maintenance)', async () => {
+  it("(c) total service-kind products is 36 (21 home + 4 car + 5 mobile repair + 3 transport + 3 events photo; seed baseline, R36 DECISION 4)", async () => {
     const { status, body } = await get('/products');
     expect(status).toBe(200);
     const services = (body as any[]).filter((p) => p.kind === 'service');
-    expect(services.length).toBe(25);
-    const maint = services.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
+    expect(services.length).toBe(36);    const maint = services.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
     expect(maint.length).toBe(4);
+    const mobRepair = services.filter((p: any) => p.nameAr?.startsWith('تغيير') || p.nameAr?.startsWith('إصلاح منفذ') || p.nameAr?.startsWith('صيانة برمجية'));
+    expect(mobRepair.length).toBe(4);
   });
 });
 
@@ -262,12 +313,12 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(body.token).toBeTruthy();
     return body.token as string;
   }
-  const vendorToken = () => seedLogin('01000000001', 'vendor123');
-  const customerToken = () => seedLogin('01000000003', 'cust123');
+  const vendorToken = () => seedLogin('01000000001', seedPassword());
+  const customerToken = () => seedLogin('01000000003', seedPassword());
   // The field vendor «ملعب النجوم الخماسي» is owned by 01000000006
   // (seed), not by the restaurant owner — a booking receipt for the
   // field must be confirmed with the FIELD owner's token.
-  const fieldOwnerToken = () => seedLogin('01000000006', 'vendor123');
+  const fieldOwnerToken = () => seedLogin('01000000006', seedPassword());
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
@@ -304,9 +355,12 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     return body;
   }
 
-  it('(a) GET /vendors/:id/payment-methods returns the FULL registered details', async () => {
+  // R35 (item 1): full payment values go only to the vendor OWNER, an
+  // admin, or a customer with a live order/booking with the vendor —
+  // a stranger gets method NAMES only.
+  it('(a) GET /vendors/:id/payment-methods returns the FULL registered details to the owner, names only to a stranger', async () => {
     const { vendor } = await seededRestaurant();
-    const token = await customerToken();
+    const token = await vendorToken();
     const { status, body } = await req('GET', `/vendors/${vendor.id}/payment-methods`, token);
     expect(status).toBe(200);
     expect(body.paymentMethods).toContain('instapay');
@@ -323,6 +377,15 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const alias = await req('GET', `/vendors/${vendor.id}/payment-details`, token);
     expect(alias.status).toBe(200);
     expect(alias.body.paymentDetails?.wallets?.vodafone).toBe('01001234567');
+    // A fresh customer with no live order/booking with this vendor:
+    // method names only, no values anywhere in the body.
+    const stranger = await freshCustomer();
+    const pub = await req('GET', `/vendors/${vendor.id}/payment-methods`, stranger.token);
+    expect(pub.status).toBe(200);
+    expect(pub.body.paymentMethods).toContain('instapay');
+    expect(pub.body.paymentDetails).toEqual({});
+    expect(pub.body.details).toEqual([]);
+    expect(JSON.stringify(pub.body)).not.toContain('01001234567');
   });
 
   it('(b) order receipt: submit -> vendor sees name+phone+amount+receipt -> confirm -> paid + delivery in pool', async () => {
@@ -511,7 +574,7 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect(body.token).toBeTruthy();
     return body.token as string;
   }
-  const vendorTok = () => seedLogin('01000000001', 'vendor123');
+  const vendorTok = () => seedLogin('01000000001', seedPassword());
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
@@ -640,11 +703,17 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect([200, 201]).toContain(booking.status);
     const totalPrice = Number(booking.body.totalPrice);
     expect(totalPrice).toBeGreaterThan(0);
-    // R15 (R-30): mark-paid carries the receipt number and records it.
+    // R35 (S9-D12 / D-39): customer mark-paid only DECLARES the
+    // transfer — it sets paymentStatus='receipt_submitted', never
+    // 'paid'. Only the vendor/owner confirming the receipt (the
+    // confirm-payment endpoint) moves it to 'paid', and only then
+    // does a cancel refund the full amount.
     const paid = await req('POST', `/bookings/${booking.body.id}/mark-paid`, customer.token, {
       receiptNumber: `RCPT-JEST-E-${Date.now()}`, amount: totalPrice,
     });
-    expect(paid.body.paymentStatus).toBe('paid');
+    expect(paid.body.paymentStatus).toBe('receipt_submitted');
+    const confirmed = await req('POST', `/bookings/${booking.body.id}/confirm-payment`, owner);
+    expect(confirmed.body.paymentStatus).toBe('paid');
     const cancelled = await req('POST', `/bookings/${booking.body.id}/cancel`, customer.token);
     expect(cancelled.body.status).toBe('cancelled');
     expect(Number(cancelled.body.refund.amount)).toBe(totalPrice);
@@ -909,7 +978,9 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
     const { status, body } = await req('GET', '/admin/reports/bookings-counts?from=2100-01-01&to=2100-12-31', admin);
     expect(status).toBe(200);
     expect((body as any).rows).toEqual([]);
-    expect((body as any).totals).toEqual({ bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0 });
+    // R35 (D-3) — totals carry the second refund number too
+    // (`refundsOwed`, still-owed on approved requests), 0 here.
+    expect((body as any).totals).toEqual({ bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0 });
   });
 
   it('(d) merchant / employee search with no match returns empty', async () => {
@@ -956,7 +1027,7 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
       expect((body as any)[w].orders).toBeDefined();
       expect((body as any)[w].bookings).toBeDefined();
     }
-    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: 'vendor123' });
+    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: seedPassword() });
     expect([200, 201]).toContain(vendorLogin.status);
     const denied = await req('GET', '/admin/reports/revenue', vendorLogin.body.token as string);
     expect(denied.status).toBe(403);
@@ -985,7 +1056,7 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
     const { status, body } = await req('GET', '/deliveries', admin);
     expect(status).toBe(200);
     expect(Array.isArray(body)).toBe(true);
-    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: 'vendor123' });
+    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: seedPassword() });
     const denied = await req('GET', '/deliveries', vendorLogin.body.token as string);
     expect(denied.status).toBe(403);
   });
