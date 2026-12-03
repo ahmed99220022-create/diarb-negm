@@ -50,9 +50,12 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // AdCampaign.receiptSubmittedAt/receiptConfirmedAt = 109, + 2 for
     // the R35 news NewsItem.createdAt/updatedAt = 111, + 2 for the
     // R35 reports Report.createdAt/updatedAt (D-75) = 113, + 2 for
-    // the R35 ServiceRequestQuote.createdAt/updatedAt = 115. If this
-    // number moves, an instant column was added or removed — update
-    // the count here deliberately, never by weakening the rule above.
-    expect(timestamptz).toBe(115);
-  });
+    // the R35 ServiceRequestQuote.createdAt/updatedAt = 115, + 3 for
+    // the R35 (D-1) SubscriptionPaymentReceipt.createdAt/updatedAt/
+    // confirmedAt + 1 for the R35 (D-2) Subscription.lastReminderAt
+    // = 119. If this number moves, an instant column was added or
+    // removed — update the count here deliberately, never by
+    // weakening the rule above.
+    expect(timestamptz).toBe(119);
+    await ds.destroy().catch(() => undefined);  });
 });

@@ -320,7 +320,13 @@ export async function seed(ds: DataSource) {
       status: 'approved', description, hours,
       phone: cleanPhone === '—' ? undefined : cleanPhone,
       ratingAvg: rating, ratingCount: 0,
-      paymentDetails: cleanPhone === '—' ? {} : { wallets: { vodafone: cleanPhone } },
+      // R35 (sections item 8 / D-48) — NO payment details here: a
+      // phone number is not proof of a Vodafone Cash wallet, so the
+      // old phone-derived {wallets:{vodafone: phone}} is gone. These
+      // demo vendors offer cash-on-delivery only until real details
+      // are registered; the four E2E fixtures below keep their
+      // explicit details.
+      paymentDetails: {},
     }));
     vendorByBiz.set(bizId, v);
   }
@@ -642,7 +648,24 @@ export async function seed(ds: DataSource) {
   // list the seed plans above were built from. Owner-editable from
   // the panel (GET/PATCH /subscriptions/tiers); 0 = no subscription.
   await cfg.save(cfg.create({ key: 'subscription_tiers', value: SEED_SUBSCRIPTION_TIERS, description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.' }));
-  // Points & rewards (Ahmed 2026-11-25 20:16): HIDDEN entirely — no loyalty
+  // R35 (D-1) — Ahmed's registered payment details: where merchants pay
+  // their subscription / commission TO (bank account, wallets, InstaPay).
+  // Seeded EMPTY on purpose — Ahmed fills in his real details from the
+  // owner panel (PATCH /subscriptions/owner-payment-details); no value
+  // is ever invented here. Until he does, merchants see «not
+  // configured» and coordinate with him. Upsert: re-seeding must not
+  // duplicate the row or wipe details he already saved.
+  if (!await cfg.findOne({ where: { key: 'owner_payment_details' } })) {
+    await cfg.save(cfg.create({ key: 'owner_payment_details', value: {}, description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay). Empty until the owner fills it in.' }));
+  }
+  // R35 (Ordering D5 / settings C-D2 / sections 21) — the persisted
+  // global commission rate: the server-side default % for a buy-online
+  // vendor approved without an explicit % (10 = Ahmed's fixed rate,
+  // 2026-11-26). Upsert: re-seeding never overwrites a rate the owner
+  // already changed via POST /admin/config.
+  if (!await cfg.findOne({ where: { key: 'global_commission_rate' } })) {
+    await cfg.save(cfg.create({ key: 'global_commission_rate', value: { percent: 10 }, description: 'Global commission % default for buy-online vendors approved without an explicit % (owner-editable via POST /admin/config).' }));
+  }  // Points & rewards (Ahmed 2026-11-25 20:16): HIDDEN entirely — no loyalty
   // endpoints exist in this API at all. Owner-only flag; Ahmed can later
   // choose whom to show it to and what rewards exist.
   await cfg.save(cfg.create({ key: 'loyalty', value: { visible: false, note: 'Points & rewards hidden by owner decision 2026-11-25' }, description: 'Loyalty visibility — owner control only' }));

@@ -1486,14 +1486,13 @@ check("F17 ordering-test courier cleaned up", s == 200 and b.get("deleted") is T
 import subprocess
 def psql(q):
     # R35: the database is NOT always "diarbnegm" — probe harnesses run the
-    # backend against a per-worker DB (DB_NAME env). The helper must talk
-    # to the SAME database the API uses, or bulk SQL lands in an empty DB
-    # ("relation orders does not exist", run 5). Default keeps the old
-    # shared-harness behaviour.
-    db = os.environ.get("DB_NAME", "diarbnegm")
+    # backend against a per-worker DB. The helper must talk to the SAME
+    # database the API uses, or bulk SQL lands in an empty DB
+    # ("relation orders does not exist", run 5). DB_NAME is the merge /
+    # round harness variable; E2E_DB is the per-worker override.
+    db = os.environ.get("DB_NAME") or os.environ.get("E2E_DB", "diarbnegm")
     env = {"PGPASSWORD": "diarbnegm_dev", "PATH": "/usr/bin:/bin:/usr/local/bin"}
-    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", db,                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],
-                       capture_output=True, text=True, env=env)
+    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", db,                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],                       capture_output=True, text=True, env=env)
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
     return r.stdout.strip()
 
@@ -1585,6 +1584,12 @@ def w2_mk_vendor(token, name):
     s, ap = call("POST", f"/vendors/{v['id']}/approve", admin,
                  {"amountMonthly": 500, "commissionPercent": 10})
     assert s in (200, 201), f"w2 vendor approve -> {s} {ap}"
+    # R35 (D-48) — a vendor with no explicitly registered payment
+    # details offers NO direct method, so the order below would 400.
+    # Register the owner's Vodafone wallet first (as the owner).
+    s, pd = call("PATCH", f"/vendors/{v['id']}/payment-details", token,
+                 {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"w2 vendor payment-details -> {s} {pd}"
     s, p = call("POST", f"/vendors/{v['id']}/products", token,
                 {"nameAr": "منتج اختبار W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
     assert s in (200, 201) and p.get("id"), f"w2 product create -> {s} {p}"
@@ -2335,14 +2340,17 @@ _sport_tier = next((p for p in _plans if (p.get("features") or {}).get("category
 check("N5 sports tier plan (600) exists to reproduce the frontend's planId",
       s == 200 and _sport_tier is not None, _sport_tier)
 s, _ap7 = call("POST", f"/vendors/{_r7_vid}/approve", admin,
-               {"ownerId": _r7_uid, "amountMonthly": 500, "commissionPercent": 10, "planId": (_sport_tier or {}).get("id")})
-check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier) + commission 10%",
+               {"ownerId": _r7_uid, "amountMonthly": 500, "commissionPercent": 0, "planId": (_sport_tier or {}).get("id")})
+# R35 (D-8) — commission on a booking-only (sports) vendor is gated to
+# 0%: it can never accrue there. N5's purpose is the amount winning
+# over the tier planId, so the commission asserted here is 0.
+check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier), commission 0% (D-8 gate)",
       s in (200, 201) and float((_ap7.get("vendor") or {}).get("subscriptionAmount") or 0) == 500
-      and float((_ap7.get("vendor") or {}).get("commissionPercent") or 0) == 10
+      and float((_ap7.get("vendor") or {}).get("commissionPercent") or 0) == 0
       and (_ap7.get("vendor") or {}).get("subscriptionStanding") == "owed", _ap7.get("vendor"))
 s, _r7gv = call("GET", f"/vendors/{_r7_vid}", admin)
-check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 10%",
-      s == 200 and float(_r7gv.get("subscriptionAmount") or 0) == 500 and float(_r7gv.get("commissionPercent") or 0) == 10, _r7gv)
+check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 0% (D-8 gate)",
+      s == 200 and float(_r7gv.get("subscriptionAmount") or 0) == 500 and float(_r7gv.get("commissionPercent") or 0) == 0, _r7gv)
 s, _r7vs = call("GET", f"/subscriptions/vendor/{_r7_vid}", admin)
 check("N5 single-vendor subscription view agrees: amountMonthly 500, standing owed",
       s == 200 and float(_r7vs.get("amountMonthly") or 0) == 500 and _r7vs.get("standing") == "owed", _r7vs)
@@ -3525,6 +3533,13 @@ _hall = _hall_res[0] if s == 200 and _hall_res else None
 check("R14 hall resource exists (قاعة ليالينا للأفراح)", _hall is not None and _hall_vendor is not None, _hall)
 if _hall and _hall_vendor:
     _hid = _hall["id"]
+    # R35 (D-48) — the seeded hall vendor has NO registered payment
+    # details (the old phone-derived heal is gone), so a hall booking
+    # with vodafone_cash 400s. Register the owner's Vodafone wallet
+    # first, as the hall owner (hsv_owner owns the events businesses).
+    s, _hpd = call("PATCH", f"/vendors/{_hall_vendor['id']}/payment-details", hsv_owner,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"R14 hall vendor payment-details -> {s} {_hpd}"
     # --- hall pricing: readable before the owner sets a matrix ---
     # (State-independent: on a fresh DB the matrix is unset and the
     # quote falls back to the resource's own prices; on a re-run the
@@ -3977,7 +3992,7 @@ check("B6 reports category filter returns only that category", s == 200 and all(
 s, _b6rep_v = call("GET", f"/admin/reports/bookings-counts?vendorId={rest['id']}", admin)
 check("B6 reports vendor filter returns only that vendor", s == 200 and len(_b6rep_v.get("rows") or []) >= 1 and all(r["vendorId"] == rest["id"] for r in (_b6rep_v.get("rows") or [])), _b6rep_v.get("rows"))
 s, _b6rep_fut = call("GET", "/admin/reports/bookings-counts?from=2100-01-01&to=2100-12-31", admin)
-check("B6 reports future date range returns empty rows + zero totals", s == 200 and _b6rep_fut.get("rows") == [] and _b6rep_fut["totals"] == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0}, _b6rep_fut)
+check("B6 reports future date range returns empty rows + zero totals", s == 200 and _b6rep_fut.get("rows") == [] and _b6rep_fut["totals"] == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0, "refundsOwed": 0}, _b6rep_fut)
 s, _b6rep_all = call("GET", "/admin/reports/bookings-counts?from=2000-01-01&to=2100-12-31", admin)
 check("B6 reports wide date range includes everything", s == 200 and _b6rep_all["totals"].get("bookings") == _b6rep_all.get("total"), _b6rep_all.get("totals"))
 _b6_2a_tok, _b6_2a_uid, _b6_2a_mail = _mk_email_user("b6twoact", "تاجر نشاطين B6")
@@ -4670,6 +4685,11 @@ check("R15 fresh no-matrix hall resource created (day 10000 / night 12000, depos
 if s in (200, 201) and _r15_res.get("id"):
     _r15_hall = _r15_res
     _r15_hid = _r15_hall["id"]
+    # R35 (D-48) — same as R14: the hall vendor needs a registered
+    # wallet before any hall booking with a direct method.
+    s, _r15_hpd = call("PATCH", f"/vendors/{_hall_vendor['id']}/payment-details", hsv_owner,
+                       {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"R15 hall vendor payment-details -> {s} {_r15_hpd}"
     s, _r15_hp = call("GET", f"/resources/{_r15_hid}/hall-pricing")
     check("R15 no-matrix hall pricing readable: uncustomized, premium 20",
           s == 200 and _r15_hp.get("customized") is False and float(_r15_hp.get("thursdayPremiumPercent")) == 20, _r15_hp)
@@ -4965,8 +4985,21 @@ check("R22 W3 accountant revenue report has byVendor rows that sum to the bookin
       and abs(sum(r.get("revenue", 0) for r in _w3_bv) - float(_w3_bc_tot.get("revenue", 0))) < 0.01
       and sum(r.get("orders", 0) for r in _w3_bv) == _w3_bc_tot.get("orders")
       and sum(r.get("bookings", 0) for r in _w3_bv) == _w3_bc_tot.get("bookings")
-      and all(abs(r.get("netDue", 0) - (r.get("revenue", 0) - r.get("refunds", 0))) < 0.01 for r in _w3_bv),
+      and all(abs(r.get("netDue", 0) - (r.get("revenue", 0) - r.get("refundsOwed", 0))) < 0.01 for r in _w3_bv),
       {"all": (_w3_rev or {}).get("all"), "bc_totals": _w3_bc_tot, "rows": len(_w3_bv or [])})
+# R35 (D-3) — one definition of refunds everywhere: `refunds` = money
+# ALREADY refunded, `refundsOwed` = money STILL OWED (wallet-ledger
+# remaining). The two reports must agree on both, and the revenue
+# totals must be the exact sum of the byVendor rows.
+_w3_rev_tot = (_w3_rev or {}).get("totals") or {}
+check("R35 D-3 bookings-counts and revenue reports agree on refunds and refundsOwed",
+      s == 200 and isinstance(_w3_bv, list)
+      and abs(sum(r.get("refunds", 0) for r in _w3_bv) - float(_w3_bc_tot.get("refunds", 0))) < 0.01
+      and abs(sum(r.get("refundsOwed", 0) for r in _w3_bv) - float(_w3_bc_tot.get("refundsOwed", 0))) < 0.01
+      and abs(float(_w3_rev_tot.get("refunds", 0)) - float(_w3_bc_tot.get("refunds", 0))) < 0.01
+      and abs(float(_w3_rev_tot.get("refundsOwed", 0)) - float(_w3_bc_tot.get("refundsOwed", 0))) < 0.01
+      and abs(float(_w3_rev_tot.get("netDue", 0)) - (float(_w3_rev_tot.get("revenue", 0)) - float(_w3_rev_tot.get("refundsOwed", 0)))) < 0.01,
+      {"bc_totals": _w3_bc_tot, "rev_totals": _w3_rev_tot})
 check("R22 W3 byVendor row for the paid vendor carries the real paid revenue (not 0)",
       _w3_rest_row is not None and _w3_rest_row.get("revenue", 0) > 0
       and _w3_rest_row.get("orders", 0) >= 1
@@ -5578,7 +5611,7 @@ check("R15 R-16 Arabic category name resolves to the same rows as the sports UUI
 s, _r15_unk = call("GET", "/admin/reports/bookings-counts?category=zzz-no-such-category", admin)
 check("R15 R-16 unknown category value returns empty rows + zero totals (not an error)",
       s == 200 and _r15_unk.get("rows") == []
-      and _r15_unk.get("totals") == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0},
+      and _r15_unk.get("totals") == {"bookings": 0, "orders": 0, "revenue": 0, "commissions": 0, "refunds": 0, "refundsOwed": 0},
       _r15_unk.get("totals"))
 # --- R-22 fixtures: a hall booking + cancelled rows on a seeded dataset ---
 _R15_TODAY = _cairo_today().isoformat()
@@ -6666,8 +6699,12 @@ check("R17 plan-test vendor created", s in (200, 201) and _r17v.get("id"), _r17v
 _r17v_vid = _r17v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17v_vid}/status", admin, {"status": "approved"})
 check("R17 plan-test vendor approved", s == 200 and _b.get("status") == "approved", _b)
-s, _r17_terms = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 10, "amountMonthly": _R17_PRICE + 1})
+# R35 (D-8) — commission on a booking-only (sports) vendor is gated
+# to 0%; the plan binding below is what R17 tests, so set 0%.
+s, _r17_terms = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 0, "amountMonthly": _R17_PRICE + 1})
 check("R17 plan-test vendor terms set", s == 200 and _r17_terms.get("subscription", {}).get("status") == "active", _r17_terms)
+s, _r17_gate = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 10})
+check("R17 D-8 gate: commission 10% on the booking-only vendor is 400", s == 400, _r17_gate)
 s, _r17_vsub = call("GET", f"/subscriptions/vendor/{_r17v_vid}", admin)
 check("R17 subscription is bound to the scratch plan", s == 200 and _r17_vsub.get("planId") == _r17p2_id, _r17_vsub)
 s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
@@ -6710,6 +6747,11 @@ s, _r18v = call("POST", "/vendors", _r18v_tok, {"nameAr": "نشاط اختبار
 _r18v_id = _r18v["id"]
 s, _r18v_appr = call("POST", f"/vendors/{_r18v_id}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 check("R18 B-02 setup: vendor approved", s in (200, 201) and (_r18v_appr.get("vendor") or {}).get("status") == "approved", _r18v_appr)
+# R35 (D-48) — the fresh vendor has no registered payment details, so
+# the 50 EGP order below would 400. Register the owner's wallet first.
+s, _r18v_pd = call("PATCH", f"/vendors/{_r18v_id}/payment-details", _r18v_tok,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+assert s == 200, f"R18 vendor payment-details -> {s} {_r18v_pd}"
 def _r18_prod(name, price):
     s, p = call("POST", f"/vendors/{_r18v_id}/products", _r18v_tok, {"nameAr": name, "categoryId": _REST_CAT["id"], "price": price, "stock": 50})
     assert s in (200, 201), f"r18 product {name} -> {s} {p}"
@@ -6909,6 +6951,11 @@ check("R18 B-07 regression: courier back to available for B-08", s == 200 and _r
 _r18d_tok, _r18d_uid, _r18d_mail = _mk_email_user("r18del", "صاحب نشاط توصيل R18")
 s, _r18d_v = call("POST", "/vendors", _r18d_tok, {"nameAr": "نشاط اختبار B08", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682"})
 s, _r18d_a = call("POST", f"/vendors/{_r18d_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+# R35 (D-48) — the fresh vendor offers no direct method until its
+# wallets are configured (same pattern as the R25/R26 helpers).
+s, _r18d_pd = call("PATCH", f"/vendors/{_r18d_v['id']}/payment-details", _r18d_tok,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+assert s == 200, f"r18 B-08 payment-details -> {s} {_r18d_pd}"
 s, _r18d_p = call("POST", f"/vendors/{_r18d_v['id']}/products", _r18d_tok, {"nameAr": "منتج B08", "categoryId": _REST_CAT["id"], "price": 25, "stock": 50})
 s, _r18d_addr = call("POST", "/addresses", customer, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
 assert s in (200, 201), f"r18 delivery address -> {s} {_r18d_addr}"
@@ -6962,6 +7009,11 @@ def _r19_mk_merchant(tag):
     vid = v["id"]
     s, appr = call("POST", f"/vendors/{vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
     assert s in (200, 201) and (appr.get("vendor") or {}).get("status") == "approved", f"r19 approve {tag} -> {s} {appr}"
+    # R35 (D-48) — the fresh vendor offers no direct method until its
+    # wallets are configured (same pattern as the R25/R26 helpers).
+    s, _pd = call("PATCH", f"/vendors/{vid}/payment-details", tok,
+                  {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, f"r19 payment-details {tag} -> {s} {_pd}"
     s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج R19 {tag}", "categoryId": _REST_CAT["id"], "price": 50, "stock": 50})
     assert s in (200, 201), f"r19 product {tag} -> {s} {p}"
     return tok, uid, vid, p

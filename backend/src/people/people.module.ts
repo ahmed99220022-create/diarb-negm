@@ -12,15 +12,15 @@ import { Repository, In, LessThan } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty } from 'class-validator';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
-  Notification, Vendor, Category, AppConfig,
-  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+  SubscriptionPaymentReceipt, AppConfig,
+  Notification, Vendor, Category, Order,  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
 } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths } from './subscription-math';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
-
+import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate } from '../commission';
 /** R35 (D-56/D9) — an address MUST carry a non-empty street and a
  *  delivery contact phone: the spec requires a phone to reach the
  *  customer at delivery, and a street-less address can never be
@@ -148,6 +148,41 @@ export class PlanDto {
   @IsOptional() features?: Record<string, unknown>;
 }
 
+/** R35 (D-1) — the FOUR real subscription-payment methods, both
+ *  directions (merchant -> Ahmed, same as customer -> merchant).
+ *  Anything else is rejected with 400. */
+export const SUBSCRIPTION_PAYMENT_METHODS = ['cash', 'wallet', 'instapay', 'bank_transfer'] as const;
+
+/** R35 (D-1) — a merchant submits the evidence of a subscription
+ *  payment he made OUTSIDE the app: the method he used, the amount
+ *  (must equal the plan price exactly) and, for non-cash methods, the
+ *  transfer receipt number. Cash has no receipt number. */
+export class SubmitSubscriptionReceiptDto {
+  @IsString() method!: string;
+  @IsNumber() amount!: number;
+  @IsOptional() @IsString() receiptNumber?: string;
+}
+
+/** R35 (D-1) — the owner records a subscription payment directly
+ *  (he received it: cash in hand, or a transfer he verified himself).
+ *  Mirrors markCommissionCashPaid. */
+export class RecordSubscriptionPaymentDto {
+  @IsOptional() @IsString() method?: string;
+  @IsOptional() @IsString() receiptNumber?: string;
+}
+
+/** R35 (D-1) — Ahmed's registered payment details, shown to a merchant
+ *  so he can pay his subscription to the right place. Same shape as a
+ *  vendor's PaymentDetails (bank + 3 wallets + InstaPay); blanks are
+ *  dropped on save, never stored. Seeded empty — Ahmed fills it in
+ *  from the owner panel; no value is ever invented. */
+export class OwnerPaymentDetailsDto {
+  @IsOptional() @IsString() bankAccount?: string;
+  @IsOptional() @IsString() bankName?: string;
+  @IsOptional() @IsString() instapay?: string;
+  @IsOptional() wallets?: { vodafone?: string; etisalat?: string; orange?: string };
+}
+
 /** Fix round 6, I8 — preloaded inputs for buildSubscriptionSummary:
  *  one bulk query per table for a whole vendor list, instead of ~5
  *  queries per vendor. */
@@ -166,7 +201,14 @@ export type SubscriptionContext = {
   /** R35 (D-17) — plan price-history rows by plan id, so each unpaid
    *  month is priced from the price in effect during that month. */
   priceHistoryByPlan: Map<string, PlanPriceHistory[]>;
-};
+  /** R35 (settings C-D1) — accrued commission per vendor (EGP): Σ
+   *  non-cancelled order totals × the vendor's STORED commission % —
+   *  the SAME definition the admin reports use (admin.module
+   *  bookingsCounts / revenueReport), so the subscribers/dues figures
+   *  and the reports can never disagree. Commission PAID is already
+   *  in paymentsByVendor (ledger kind='commission'); owed = accrued
+   *  − paid, computed in buildSubscriptionSummary. */
+  commissionAccruedByVendor: Map<string, number>;};
 
 @Injectable()
 export class PeopleService {
@@ -176,6 +218,8 @@ export class PeopleService {
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
     @InjectRepository(SubscriptionPayment) private payments: Repository<SubscriptionPayment>,
+    @InjectRepository(SubscriptionPaymentReceipt) private subReceipts: Repository<SubscriptionPaymentReceipt>,
+    @InjectRepository(AppConfig) private appConfig: Repository<AppConfig>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
@@ -1188,6 +1232,9 @@ export class PeopleService {
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
         totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
         owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
+        // R35 (settings C-D1) — no subscription, no orders: nothing accrued.
+        commissionPercent: Number(v.commissionPercent ?? 0),
+        commissionAccrued: 0, commissionPaid: 0, commissionOwed: 0,
       };
     }
     const s = await this.subscriptionSummary(v, null, null);
@@ -1208,6 +1255,12 @@ export class PeopleService {
       owedMonths: s.owedMonths, owedAmount: s.owedAmount,
       pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount,
       lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
+      // R35 (settings C-D1) — accrued commission owed, same row as the
+      // subscribers list (the vendor's own payments tab reads these).
+      commissionPercent: s.commissionPercent,
+      commissionAccrued: s.commissionAccrued,
+      commissionPaid: s.commissionPaid,
+      commissionOwed: s.commissionOwed,
     };
   }
 
@@ -1452,12 +1505,12 @@ export class PeopleService {
     const paymentsByVendor = new Map<string, SubscriptionPayment[]>();
     const pendingRefundsByVendor = new Map<string, { count: number; total: number }>();
     const priceHistoryByPlan = new Map<string, PlanPriceHistory[]>();
-    if (!vendors.length) return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan };
+    const commissionAccruedByVendor = new Map<string, number>();
+    if (!vendors.length) return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };
     const vendorIds = [...new Set(vendors.map((v) => v.id))];
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
-    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist] = await Promise.all([
-      ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
+    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, accruedRows] = await Promise.all([      ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
       catIds.length
         ? this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
         : Promise.resolve([] as Category[]),
@@ -1473,7 +1526,18 @@ export class PeopleService {
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
       this.priceHistory.find(),
-    ]);
+      // R35 (settings C-D1) — accrued commission, ONE aggregate query
+      // for the whole list (see the SubscriptionContext comment).
+      this.vendors.manager.getRepository(Order).createQueryBuilder('o')
+        // R35 fix: Order.vendorId is varchar while Vendor.id is uuid —
+        // Postgres refuses `uuid = varchar`, so compare as text.
+        .innerJoin(Vendor, 'v', 'v.id::text = o.vendorId')
+        .select('o.vendorId', 'vendorId')
+        .addSelect('SUM(o.total * v.commissionPercent / 100)', 'accrued')
+        .where('o.vendorId IN (:...ids)', { ids: vendorIds })
+        .andWhere("o.status <> 'cancelled'")
+        .groupBy('o.vendorId')
+        .getRawMany(),    ]);
     users.forEach((u) => owners.set(u.id, u));
     (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
     plans.forEach((p) => plansById.set(p.id, p));
@@ -1501,8 +1565,10 @@ export class PeopleService {
       agg.total = Math.round((agg.total + remaining) * 100) / 100;
       pendingRefundsByVendor.set(r.vendorId, agg);
     }
-    return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan };
-  }
+    for (const row of accruedRows as { vendorId: string; accrued: string }[]) {
+      commissionAccruedByVendor.set(row.vendorId, Math.round(Number(row.accrued ?? 0) * 100) / 100);
+    }
+    return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };  }
   /** Pure per-vendor computation — the SAME math every surface reads
    *  (subscribers list, dues alert, single-vendor view, join requests,
    *  vendor objects). Inputs come from loadSubscriptionContext; this
@@ -1631,6 +1697,18 @@ export class PeopleService {
       lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
       pattern, patternLabel, paidMonths,
       totalPaidLifetime, totalCommissionLifetime,
+      // R35 (settings C-D1) — accrued commission owed, on every row so
+      // the subscribers/dues views show it without a second call:
+      // accrued (Σ non-cancelled orders × the vendor's STORED %,
+      // loadSubscriptionContext) minus commission actually paid
+      // (ledger kind='commission' = totalCommissionLifetime above).
+      // Floored at 0 — an overpaid vendor owes nothing; the surplus
+      // is not a credit. The stored % itself rides along so the views
+      // never fall back to a hardcoded 10%.
+      commissionPercent: Number(v.commissionPercent ?? 0),
+      commissionAccrued: ctx.commissionAccruedByVendor.get(v.id) ?? 0,
+      commissionPaid: totalCommissionLifetime,
+      commissionOwed: Math.max(0, Math.round(((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime) * 100) / 100),
       paidThisMonth: subPayments
         .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
         .reduce((a, p) => a + Number(p.amount), 0),
@@ -1794,6 +1872,11 @@ export class PeopleService {
     // Round 8c — lazy user-names heal (boot runs it too): owner names
     // render in this tab, so no «تجريبي» may survive in a fullName.
     await this.cleanTrialUserNames();
+    // R35 (D-2) — the due-sweep rides the owner-load cycle: reminders
+    // + auto-suspension are evaluated on this read (throttled to one
+    // full sweep per hour per process; best-effort, never blocks the
+    // read itself).
+    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
     const from = opts.from && !isNaN(Date.parse(opts.from)) ? dayStart(opts.from) : null;
     const to = opts.to && !isNaN(Date.parse(opts.to)) ? dayEnd(opts.to) : null;
     const q = (opts.q || '').trim().toLowerCase();
@@ -1859,6 +1942,10 @@ export class PeopleService {
       totalPaidLifetime: rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
       totalPaidThisMonth: rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
       totalOwed: rows.reduce((a, r) => a + r.owedAmount, 0),
+      // R35 (settings C-D1) — accrued commission still owed, summed
+      // over the same rows (subscription owed is totalOwed above;
+      // this is the separate commission line).
+      totalCommissionOwed: rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
     };
     return { subscribers: rows, totals, owners, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
   }
@@ -1876,6 +1963,10 @@ export class PeopleService {
     // on EVERY dues read, which cost ~15 s live per read and ~15-30 s
     // under the post-mutation burst.
     await this.runSubscriptionHealsIfNeeded();
+    // R35 (D-2) — the due-sweep rides the owner-load cycle (see
+    // runDueSubscriptionSweep): reminders + auto-suspension, throttled
+    // to one full sweep per hour per process, best-effort.
+    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     // Fix round 6, I8 — batched (was ~5 queries per vendor).
     const allRows = await this.subscriptionSummariesBatch(vendors, null, null);
@@ -1901,9 +1992,15 @@ export class PeopleService {
         amount: r.amountMonthly, status: r.status, pattern: r.pattern,
         owedMonths: r.owedMonths, owedAmount: r.owedAmount,
         totalPaidLifetime: r.totalPaidLifetime, startsAt: r.startsAt,
+        // R35 (settings C-D1) — commission still owed, beside the
+        // subscription debt (a separate line, never mixed into it).
+        commissionOwed: r.commissionOwed ?? 0,
       }));
     return {
       totalOwed: rows.reduce((a, r) => a + Number(r.owedAmount), 0),
+      // R35 (settings C-D1) — platform-wide accrued commission still
+      // owed (Σ per-vendor commissionOwed).
+      totalCommissionOwed: rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
       overdueCount: overdue.length,
       overdue,
       noSubscriptionCount,
@@ -1938,6 +2035,40 @@ export class PeopleService {
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
     vendors.forEach((v, i) => { out[v.id] = rows[i]; });
     return out;
+  }
+  /** R35 (Ordering D5 / settings C-D2 / sections 21) — the persisted
+   *  global commission rate: AppConfig key `global_commission_rate`
+   *  ({ percent }), seeded at 10, editable by the owner via
+   *  POST /admin/config. This is the server-side DEFAULT applied to a
+   *  buy-online vendor when the owner approves him without typing a
+   *  % (CatalogService.applyCommissionDefault) — it is NOT resolved at
+   *  accrual time: the vendor's STORED commissionPercent is the truth
+   *  everywhere (reports, owed, frontend), so changing the global
+   *  rate affects future approvals only, never a vendor whose % the
+   *  owner already set (including an explicit 0). */
+  async globalCommissionRate(): Promise<number> {
+    const row = await this.appConfig.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } });
+    return parseGlobalCommissionRate(row?.value);
+  }
+  /** R35 (settings C-D1) — the accrued-commission-owed figure for ONE
+   *  vendor, in the ONE place F-Subs' subscribers/dues views call:
+   *  accrued (Σ non-cancelled orders × the vendor's stored %) minus
+   *  commission actually paid (ledger kind='commission'). Computed
+   *  from the SAME buildSubscriptionSummary row the list endpoints
+   *  return, so the single-vendor figure and the lists can never
+   *  disagree. */
+  async commissionOwedFor(vendorId: string) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const ctx = await this.loadSubscriptionContext([v]);
+    const row = this.buildSubscriptionSummary(v, ctx, null, null);
+    return {
+      vendorId: v.id, businessName: v.nameAr,
+      commissionPercent: Number(v.commissionPercent ?? 0),
+      commissionAccrued: row.commissionAccrued,
+      commissionPaid: row.commissionPaid,
+      commissionOwed: row.commissionOwed,
+    };
   }
   /** Unified join requests (fix round 4, G7): vendor requests AND
    *  courier requests in ONE owner list. The old owner join-requests
@@ -2030,6 +2161,9 @@ export class PeopleService {
    *  never shows a bare id). Raw fields are kept (spread) for
    *  back-compat with the existing due-list render. */
   async listDue(days = 7) {
+    // R35 (D-2) — the due list is one of the owner-load reads the
+    // sweep rides on (throttled; best-effort, never blocks the read).
+    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
     const until = dayStr(new Date(Date.now() + days * 86400000));
     const rows = await this.subs.createQueryBuilder('s')
       .where('s.endsAt <= :until', { until })
@@ -2208,8 +2342,7 @@ export class PeopleService {
     const endsCandidates = [s.endsAt, endOfCalendarMonth(now)];
     if (lastSettled) endsCandidates.push(monthBoundsOf(lastSettled).last);
     s.endsAt = endsCandidates.sort().reverse()[0];
-    await this.subs.save(s);
-    // Clear the vendor-side suspension too — ordering is gated on
+    await this.subs.save(s);    // Clear the vendor-side suspension too — ordering is gated on
     // vendors.status, so leaving it 'suspended' kept the store blocked.
     // Fix round 6, I2 — EXCEPT when the owner switched the business off
     // himself (manuallySuspended): a payment records the money, but it
@@ -2238,9 +2371,89 @@ export class PeopleService {
         data: { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0) },
       }));
     }
+    return { ...s, settled: fresh, totalAmount: freshTotal };
+  }
+
+  /** R35 (D-1) — ONE place that turns a subscription payment into
+   *  money on the books: marks the subscription row paid, writes the
+   *  ledger row (amount = the plan price), clears a payment suspension
+   *  (unless the owner toggled the business off himself), writes the
+   *  audit line and notifies the vendor. Used by
+   *  recordSubscriptionPayment (owner records any of the four methods)
+   *  and confirmSubscriptionReceipt (owner confirms a merchant's
+   *  submitted receipt). The caller passes the audit action so the
+   *  R18 backfill keeps reading 'subscription.cash_paid' for cash.
+   *  NOTE (merge): markCashPaid does NOT delegate here — it keeps the
+   *  multi-month settlement (explicit periods/months, price-history
+   *  pricing, race guard) that this single-month helper cannot do. */
+  private async finalizeSubscriptionPayment(s: Subscription, opts: {
+    method: string; admin: AuthedUser; auditAction: string; auditDetails?: Record<string, unknown>;
+  }) {
+    s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = new Date();
+    s.graceUntil = null;
+    await this.subs.save(s);
+    // R18: write the payment to the ledger (amount = the plan price).
+    const plan = await this.plans.findOne({ where: { id: s.planId } });
+    await this.recordPayment({
+      vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
+      amount: Number(plan?.priceMonthly ?? 0), method: opts.method, paidAt: new Date(s.paidAt),
+    });
+    // Clear the vendor-side suspension too — ordering is gated on
+    // vendors.status, so leaving it 'suspended' kept the store blocked.
+    // Fix round 6, I2 — EXCEPT when the owner switched the business off
+    // himself (manuallySuspended): a payment records the money, but it
+    // must NOT flip the activation toggle back on. The owner turns it
+    // back on with PATCH /vendors/:id/active {active:true}.
+    const v = await this.vendors.findOne({ where: { id: s.vendorId } });
+    if (v && v.status === 'suspended' && !v.manuallySuspended) {
+      v.status = 'approved';
+      await this.vendors.save(v);
+    }
+    await this.audit.save(this.audit.create({
+      actorId: opts.admin.id, action: opts.auditAction, resourceType: 'subscription',
+      resourceId: s.id, details: { vendorId: s.vendorId, method: opts.method, ...(opts.auditDetails ?? {}) },
+    }));
+    if (v) {
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفعة اشتراكك',
+        bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك مفعّل.`,
+        data: { vendorId: v.id, subscriptionId: s.id, method: opts.method },
+      }));
+    }
     return s;
-    return { ...s, settled: fresh, totalAmount: freshTotal };  }
-  /** Merchant -> Ahmed COMMISSION paid in CASH (D8c). There is no
+  }
+
+  /** R35 (D-1) — the owner records a subscription payment himself in
+   *  ANY of the four methods (he received it: cash in hand, or a wallet
+   *  / InstaPay / bank transfer he verified). Mirrors
+   *  markCommissionCashPaid: same allow-list, same ledger + audit +
+   *  vendor notification. Amount is always the plan price — never a
+   *  typed amount — so the ledger can never disagree with the plan. */
+  async recordSubscriptionPayment(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
+    const method = dto?.method ?? 'cash';
+    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
+      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+    }
+    const s = await this.subs.findOne({ where: { id } });
+    if (!s) throw new NotFoundException('Subscription not found');
+    const plan = await this.plans.findOne({ where: { id: s.planId } });
+    const amountMonthly = Number(plan?.priceMonthly ?? 0);
+    if (!amountMonthly || amountMonthly <= 0) {
+      throw new BadRequestException('This subscription has no monthly amount to record a payment for');
+    }
+    // A month already paid in the ledger cannot be paid twice — the
+    // confirm path checks the same condition (see below).
+    const paidMonths = new Set((await this.payments.find({
+      where: { vendorId: s.vendorId },
+    })).filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
+    if (paidMonths.has(this.monthOf(new Date()))) {
+      throw new ConflictException('This month is already paid for this vendor');
+    }
+    return this.finalizeSubscriptionPayment(s, {
+      method, admin, auditAction: 'subscription.paid',
+      auditDetails: { receiptNumber: dto?.receiptNumber ?? null },
+    });
+  }  /** Merchant -> Ahmed COMMISSION paid in CASH (D8c). There is no
    *  gateway and no separate commission ledger table — the payment is
    *  recorded as an audit entry (the owner's record of receipt) plus a
    *  notification to the vendor. Method is always cash; wallet/InstaPay/
@@ -2278,6 +2491,173 @@ export class PeopleService {
       `تم دفع عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
       { vendorId, merchantName: v.nameAr, amount, method });
     return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent) };
+  }
+  // ---- R35 (D-1) — subscription payment: merchant -> Ahmed, real path ----
+  /** Ahmed's registered payment details (AppConfig key
+   *  `owner_payment_details`): the bank account / wallets / InstaPay a
+   *  merchant pays his subscription TO. Only filled fields are
+   *  returned; an empty object means Ahmed has not registered his
+   *  details yet and the merchant must coordinate with him. */
+  async getOwnerPaymentDetails() {
+    const row = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
+    const v = (row?.value ?? {}) as Record<string, any>;
+    const wallets: Record<string, string> = {};
+    for (const k of ['vodafone', 'etisalat', 'orange']) {
+      const n = String(v?.wallets?.[k] ?? '').trim();
+      if (n) wallets[k] = n;
+    }
+    return {
+      bankAccount: String(v?.bankAccount ?? '').trim() || null,
+      bankName: String(v?.bankName ?? '').trim() || null,
+      instapay: String(v?.instapay ?? '').trim() || null,
+      wallets,
+      configured: !!(String(v?.bankAccount ?? '').trim() || String(v?.instapay ?? '').trim() || Object.keys(wallets).length),
+    };
+  }
+  /** Owner-only: register / replace Ahmed's payment details. Blanks
+   *  are dropped (never stored); unknown keys are ignored. */
+  async setOwnerPaymentDetails(admin: AuthedUser, dto: OwnerPaymentDetailsDto) {
+    await this.assertOwner(admin);
+    const clean = (x: unknown) => { const s = String(x ?? '').trim(); return s || undefined; };
+    const wallets: Record<string, string> = {};
+    for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
+      const n = clean((dto?.wallets as any)?.[k]);
+      if (n) wallets[k] = n;
+    }
+    const value: Record<string, unknown> = {};
+    const bankAccount = clean(dto?.bankAccount);
+    const bankName = clean(dto?.bankName);
+    const instapay = clean(dto?.instapay);
+    if (bankAccount) value.bankAccount = bankAccount;
+    if (bankName) value.bankName = bankName;
+    if (instapay) value.instapay = instapay;
+    if (Object.keys(wallets).length) value.wallets = wallets;
+    const existing = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
+    if (existing) { existing.value = value; await this.appConfig.save(existing); }
+    else await this.appConfig.save(this.appConfig.create({
+      key: 'owner_payment_details', value,
+      description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay)',
+    }));
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'owner_payment_details.updated', resourceType: 'app_config',
+      resourceId: 'owner_payment_details', details: { configured: Object.keys(value).length > 0 },
+    }));
+    return this.getOwnerPaymentDetails();
+  }
+  /** R35 (D-1) — the merchant submits the evidence of a subscription
+   *  payment he made outside the app. NOTHING is written to the money
+   *  ledger here: the row stays 'pending' until the owner confirms it
+   *  (confirmSubscriptionReceipt is the only writer). Amount must equal
+   *  the plan price exactly (±0.005); a non-cash method needs a receipt
+   *  number; one pending receipt per vendor at a time. */
+  async submitSubscriptionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (user.role !== 'admin' && v.ownerId !== user.id) {
+      throw new ForbiddenException('Not your vendor');
+    }
+    const method = String(dto?.method ?? '');
+    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
+      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+    }
+    const s = await this.vendorSubscription(vendorId);
+    if (!s) throw new BadRequestException('This vendor has no subscription to pay for');
+    const amountMonthly = Number((s as any).amountMonthly ?? 0);
+    if (!amountMonthly || amountMonthly <= 0) {
+      throw new BadRequestException('This subscription has no monthly amount to pay');
+    }
+    const amount = Number(dto?.amount);
+    if (!Number.isFinite(amount) || Math.abs(amount - amountMonthly) > 0.005) {
+      throw new BadRequestException(`Amount must equal the monthly subscription (${amountMonthly})`);
+    }
+    const receiptNumber = String(dto?.receiptNumber ?? '').trim();
+    if (method !== 'cash' && !receiptNumber) {
+      throw new BadRequestException('A receipt number is required for wallet / InstaPay / bank transfer');
+    }
+    const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending' } });
+    if (pending) throw new ConflictException('A subscription payment receipt is already pending confirmation for this vendor');
+    const paidMonths = new Set((await this.payments.find({ where: { vendorId } }))
+      .filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
+    if (paidMonths.has(this.monthOf(new Date()))) {
+      throw new ConflictException('This month is already paid for this vendor');
+    }
+    const saved = await this.subReceipts.save(this.subReceipts.create({
+      vendorId, subscriptionId: (s as any).id ?? null, amount: amountMonthly, method,
+      receiptNumber: receiptNumber || null, status: 'pending', submittedBy: user.id,
+    }));
+    // Notify the owner (every active admin) — he must confirm it.
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      await this.notifications.save(this.notifications.create({
+        userId: a.id, type: 'subscription', titleAr: 'إيصال اشتراك جديد بانتظار تأكيدك',
+        bodyAr: `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+        data: { vendorId, subscriptionReceiptId: saved.id, amount: amountMonthly, method, receiptNumber: receiptNumber || null },
+      }));
+    }
+    return { ...saved, vendorName: v.nameAr };
+  }
+  /** Owner-only: pending subscription receipts, newest first, with the
+   *  vendor + owner names the owner needs to act. */
+  async listPendingSubscriptionReceipts() {
+    const rows = await this.subReceipts.find({ where: { status: 'pending' }, order: { createdAt: 'DESC' } });
+    if (!rows.length) return [];
+    const vendors = await this.vendors.find({ where: rows.map((r) => ({ id: r.vendorId })) });
+    const venById = new Map(vendors.map((x) => [x.id, x]));
+    const users = await this.users.find();
+    const userById = new Map(users.map((u) => [u.id, u]));
+    return rows.map((r) => ({
+      ...r,
+      vendorName: venById.get(r.vendorId)?.nameAr ?? null,
+      ownerName: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.fullName ?? null,
+      ownerPhone: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.phone ?? null,
+    }));
+  }
+  /** Owner-only: confirm a pending receipt — THIS is the only step
+   *  that writes money: the ledger row + paid subscription + vendor
+   *  reactivation, all via finalizeSubscriptionPayment. Refuses when
+   *  the month is already paid (double-submit / double-confirm). */
+  async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
+    const r = await this.subReceipts.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Subscription receipt not found');
+    if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
+    const paidMonths = new Set((await this.payments.find({ where: { vendorId: r.vendorId } }))
+      .filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
+    if (paidMonths.has(this.monthOf(new Date()))) {
+      throw new ConflictException('This month is already paid for this vendor');
+    }
+    const s = r.subscriptionId
+      ? await this.subs.findOne({ where: { id: r.subscriptionId } })
+      : await this.vendorSubscription(r.vendorId).then((x: any) => (x ? this.subs.findOne({ where: { id: x.id } }) : null));
+    if (!s) throw new NotFoundException('Subscription not found');
+    r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
+    await this.subReceipts.save(r);
+    await this.finalizeSubscriptionPayment(s, {
+      method: r.method, admin, auditAction: 'subscription.receipt_confirmed',
+      auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null },
+    });
+    return { ...r };
+  }
+  /** Owner-only: reject a pending receipt (money never moved — no
+   *  ledger write, no status change). The vendor is told why. */
+  async rejectSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
+    const r = await this.subReceipts.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Subscription receipt not found');
+    if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
+    r.status = 'rejected'; r.rejectReason = String(reason ?? '').trim() || null;
+    await this.subReceipts.save(r);
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (v) {
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'subscription', titleAr: 'إيصال اشتراكك لم يُعتمد',
+        bodyAr: `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
+        data: { vendorId: v.id, subscriptionReceiptId: r.id },
+      }));
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'subscription.receipt_rejected', resourceType: 'subscription_payment_receipt',
+      resourceId: r.id, details: { vendorId: r.vendorId, reason: r.rejectReason },
+    }));
+    return { ...r };
   }
   /** Single owner endpoint that FULLY re-activates a vendor (D3):
    *  clears the vendor suspension AND the subscription suspension AND
@@ -2479,6 +2859,136 @@ export class PeopleService {
     return vendors.map((v, i) => ({
       vendor: v, summary: rows[i] as any, subscription: latestSub.get(v.id) ?? null,
     }));
+  }
+
+  // ---- R35 (D-2) — subscription reminders + auto-suspension ----
+  /** In-process throttle for the owner-load sweep: at most one
+   *  full sweep per hour per process (manual / single-vendor calls
+   *  bypass it). The per-vendor once-a-day reminder dedupe below is
+   *  the real guard; the throttle only keeps the owner poll cycle
+   *  from re-running the sweep queries on every dues read. */
+  private lastDueSweepAt = 0;
+  /** R35 (D-2) — the «week of reminders, then temporary suspension»
+   *  rule, run on the existing owner-load cycle (duesSummary /
+   *  listSubscribers / listDue — the reads the owner panel already
+   *  polls) plus a manual POST /subscriptions/admin/due-sweep.
+   *  There is NO cron/scheduler in this backend (@nestjs/schedule is
+   *  not installed and no setInterval exists anywhere in src/) — the
+   *  sweep-on-owner-load is the smallest safe mechanism, and it is
+   *  what the task asked for when a real cron cannot be done safely
+   *  in this round; a true time-based job remains open (see report).
+   *  Rules, from the ONE subscription truth (buildSubscriptionSummary):
+   *  - REMIND: a vendor who owes subscription money (owedAmount > 0)
+   *    gets a notification to his owner, at most once per day per
+   *    vendor (Subscription.lastReminderAt; also written to the audit
+   *    log as 'subscription.reminder_sent').
+   *  - SUSPEND (temporary, never delete): the OLDEST unpaid month
+   *    ended more than 7 days ago, the owner has not extended grace
+   *    past today, the vendor has NOT paid in the last 7 days, and
+   *    the vendor is not already suspended and was not toggled off by
+   *    the owner himself. The suspension is the same payment
+   *    suspension as suspendVendor (manuallySuspended stays false, so
+   *    a later payment re-activates the store).
+   *  A zero-amount subscription (owner approved 0) never reminds
+   *  and never suspends. A vendor with no subscription row is
+   *  untouched. `vendorId` limits the sweep to one vendor (the
+   *  vendor panel's manual «أرسل تنبيه» button). */
+  async runDueSubscriptionSweep(opts: { vendorId?: string; force?: boolean } = {}) {
+    const nowMs = Date.now();
+    const single = !!opts.vendorId;
+    if (!opts.force && !single && nowMs - this.lastDueSweepAt < 3600_000) {
+      return { skipped: true, reason: 'throttled (full sweep runs at most once per hour; use force=true or a single vendorId)', reminded: 0, suspended: 0 };
+    }
+    this.lastDueSweepAt = nowMs;
+    const today = dayStr(new Date())!;
+    const vendors = single
+      ? await this.vendors.find({ where: { id: opts.vendorId } })
+      : await this.vendors.find();
+    if (!vendors.length) return { skipped: false, reminded: 0, suspended: 0, remindedVendors: [], suspendedVendors: [] };
+    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
+    const summaryById = new Map(rows.map((r) => [r.vendorId, r]));
+    const subs = await this.subs.find({ where: vendors.map((v) => ({ vendorId: v.id })), order: { createdAt: 'ASC' } });
+    const latestSub = new Map<string, Subscription>();
+    for (const s of subs) latestSub.set(s.vendorId, s);
+    const ownerAdmin = await this.users.findOne({ where: { role: 'admin' } });
+    let reminded = 0; let suspended = 0;
+    const remindedVendors: string[] = []; const suspendedVendors: string[] = [];
+    const lastDayOfMonth = (ym: string) => {
+      const [y, m] = ym.split('-').map(Number);
+      return dayStr(new Date(y, m, 0))!;
+    };
+    const addDays = (day: string, n: number) => {
+      const d = new Date(day + 'T00:00:00');
+      d.setDate(d.getDate() + n);
+      return dayStr(d)!;
+    };
+    for (const v of vendors) {
+      const s = summaryById.get(v.id);
+      const sub = latestSub.get(v.id);
+      if (!s || !sub) continue;
+      const owedAmount = Number(s.owedAmount ?? 0);
+      if (owedAmount <= 0) continue;
+      // Oldest unpaid month in [firstMonth .. current month].
+      const paid = new Set<string>((s.paidMonths ?? []) as string[]);
+      const firstMonth = (s.startsAt ?? '').slice(0, 7) || null;
+      let oldestUnpaid: string | null = null;
+      if (firstMonth) {
+        let [y, m] = firstMonth.split('-').map(Number);
+        const [cy, cm] = today.slice(0, 7).split('-').map(Number);
+        while (y < cy || (y === cy && m <= cm)) {
+          const mm = y + '-' + String(m).padStart(2, '0');
+          if (!paid.has(mm)) { oldestUnpaid = mm; break; }
+          m++; if (m > 12) { m = 1; y++; }
+        }
+      }
+      // --- REMIND (at most once per day) ---
+      const lastRem = sub.lastReminderAt ? dayStr(new Date(sub.lastReminderAt)) : null;
+      if (lastRem !== today) {
+        await this.notifications.save(this.notifications.create({
+          userId: v.ownerId, type: 'subscription', titleAr: 'تذكير بدفع الاشتراك',
+          bodyAr: `اشتراك نشاط «${v.nameAr}» مستحق: ${owedAmount} جنيه (${s.owedMonths} شهر) — ادفع بإحدى الطرق الأربع (نقدي، محفظة، إنستاباي، حساب بنكي) قبل التعطيل المؤقت.`,
+          data: { vendorId: v.id, owedAmount, owedMonths: s.owedMonths },
+        }));
+        sub.lastReminderAt = new Date();
+        await this.subs.save(sub);
+        await this.audit.save(this.audit.create({
+          actorId: ownerAdmin?.id ?? v.ownerId, action: 'subscription.reminder_sent', resourceType: 'subscription',
+          resourceId: sub.id, details: { vendorId: v.id, owedAmount, owedMonths: s.owedMonths, source: 'due-sweep' },
+        }));
+        reminded++; remindedVendors.push(v.id);
+      }
+      // --- SUSPEND (oldest unpaid month ended > 7 days ago) ---
+      const graceRunning = !!(sub.graceUntil && sub.graceUntil >= today);
+      const pastGraceWeek = !!oldestUnpaid && addDays(lastDayOfMonth(oldestUnpaid), 7) < today;
+      // R35 — a payment in the last 7 days buys a fresh week: the
+      // ledger attributes every payment to its CURRENT month (paidAt),
+      // so a vendor behind on OLD months can never clear them by
+      // paying (each payment covers the current month only) — without
+      // this guard the sweep would re-suspend him the hour after he
+      // paid. Paying vendors therefore stay active while they keep
+      // paying; the old months stay visible as owed debt for the owner
+      // (a payment-month-attribution fix — letting a payment cover the
+      // oldest unpaid month — is a separate, larger change).
+      const lastPaidDay = s.lastPaidAt ? dayStr(new Date(s.lastPaidAt)) : null;
+      const paidRecently = !!lastPaidDay && (new Date(today + 'T00:00:00').getTime() - new Date(lastPaidDay + 'T00:00:00').getTime()) <= 7 * 86400000;
+      if (pastGraceWeek && !graceRunning && !paidRecently && v.status !== 'suspended' && sub.status !== 'suspended') {
+        v.status = 'suspended'; v.manuallySuspended = false;
+        await this.vendors.save(v);
+        sub.status = 'suspended';
+        await this.subs.save(sub);
+        await this.audit.save(this.audit.create({
+          actorId: ownerAdmin?.id ?? v.ownerId, action: 'vendor.suspended', resourceType: 'vendor',
+          resourceId: v.id, details: { vendorId: v.id, source: 'due-sweep', oldestUnpaidMonth: oldestUnpaid, owedAmount },
+        }));
+        await this.notifications.save(this.notifications.create({
+          userId: v.ownerId, type: 'subscription', titleAr: 'تم تعطيل نشاطك مؤقتًا لعدم دفع الاشتراك',
+          bodyAr: `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه — ادفع الاشتراك بأي من الطرق الأربع ليُعاد تفعيل حسابك فورًا.`,
+          data: { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid },
+        }));
+        suspended++; suspendedVendors.push(v.id);
+      }
+    }
+    return { skipped: false, reminded, suspended, remindedVendors, suspendedVendors };
   }
 
   // ---- notifications ----
@@ -2755,6 +3265,17 @@ export class SubscriptionsController {
   @Get('vendor/:vendorId') vendorSub(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.vendorSubscriptionView(id, u);
   }
+  /** R35 (settings C-D1) — accrued commission owed for ONE vendor
+   *  (accrued − paid). Owner-only (subscriptions.manage): vendors
+   *  hold subscriptions.view for their own vendor/:id view, so .view
+   *  here would leak every vendor's commission debt. The same
+   *  figures already ride on every buildSubscriptionSummary row
+   *  (subscribers list, dues summary); this is the single-vendor
+   *  call F-Subs' views use. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('vendor/:vendorId/commission-owed') commissionOwed(@Param('vendorId') id: string) {
+    return this.svc.commissionOwedFor(id);
+  }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post('vendor/:vendorId') createSub(@Param('vendorId') id: string, @Body('planId') planId: string, @CurrentUser() u: AuthedUser) {
     return this.svc.createSubscription(id, planId, u);
@@ -2791,6 +3312,69 @@ export class SubscriptionsController {
       amount: b?.amount !== undefined ? Number(b.amount) : undefined,
       method: b?.method,
     });
+  }
+  /** R35 (D-1) — the owner records a subscription payment in ANY of
+   *  the four methods (cash / wallet / InstaPay / bank transfer).
+   *  Body: { method?, receiptNumber? } — amount is always the plan
+   *  price. Mirrors the commission endpoint below. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post(':id/record-payment') recordPayment(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: RecordSubscriptionPaymentDto,
+  ) {
+    return this.svc.recordSubscriptionPayment(id, u, dto ?? {});
+  }
+  /** R35 (D-1) — Ahmed's registered payment details (bank / wallets /
+   *  InstaPay) a merchant pays his subscription TO. Any signed-in
+   *  vendor can read them (subscriptions.view); only the owner can
+   *  change them. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
+  @Get('owner-payment-details') ownerPaymentDetails() {
+    return this.svc.getOwnerPaymentDetails();
+  }
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Patch('owner-payment-details') setOwnerPaymentDetails(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: OwnerPaymentDetailsDto,
+  ) {
+    return this.svc.setOwnerPaymentDetails(u, dto ?? {});
+  }
+  /** R35 (D-1) — the merchant submits his subscription-payment receipt
+   *  (method + amount + receipt number). Creates a PENDING row only —
+   *  no ledger write until the owner confirms it. */
+  @Post('vendor/:vendorId/submit-receipt') submitReceipt(
+    @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: SubmitSubscriptionReceiptDto,
+  ) {
+    return this.svc.submitSubscriptionReceipt(u, vendorId, dto);
+  }
+  /** R35 (D-1) — owner-only queue of pending subscription receipts. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('receipts/pending') pendingReceipts() {
+    return this.svc.listPendingSubscriptionReceipts();
+  }
+  /** R35 (D-1) — owner confirms a pending receipt: the ledger row +
+   *  paid subscription + reactivation happen here, and only here. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('receipts/:id/confirm') confirmReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.confirmSubscriptionReceipt(u, id);
+  }
+  /** R35 (D-1) — owner rejects a pending receipt (no money moves). */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('receipts/:id/reject') rejectReceipt(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('reason') reason?: string,
+  ) {
+    return this.svc.rejectSubscriptionReceipt(u, id, reason);
+  }
+  /** R35 (D-2) — manual trigger for the due-sweep (reminders +
+   *  auto-suspension). Body: { vendorId? (one vendor only), force?
+   *  (bypass the once-per-hour throttle) }. The sweep also runs on
+   *  every owner dues/subscribers/due-list read. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('admin/due-sweep') dueSweep(
+    @CurrentUser() u: AuthedUser, @Body() b: { vendorId?: string; force?: boolean },
+  ) {
+    return this.svc.runDueSubscriptionSweep({ vendorId: b?.vendorId, force: !!b?.force });
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post(':id/extend-grace') extend(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('days') days: number) {
@@ -2861,8 +3445,8 @@ export class NotificationsController {
 @Module({
   imports: [TypeOrmModule.forFeature([
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
-    Notification, Vendor, AuditLog, User, Category, AppConfig,
-    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+    SubscriptionPaymentReceipt, AppConfig,
+    Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
   ])],
   providers: [PeopleService, SubscriptionSchedulerService],
   controllers: [AddressesController, CouriersController, SubscriptionsController, JoinRequestsController, NotificationsController],

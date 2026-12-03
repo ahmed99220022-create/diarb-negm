@@ -86,7 +86,28 @@ async function seededServiceProduct() {
   expect(prods.status).toBe(200);
   const prod = (prods.body as any[]).find((p) => p.nameAr === 'محمود السباك');
   expect(prod).toBeTruthy();
+  // R35 (D-48) — the seeded demo vendor has NO registered payment
+  // details (the old phone-derived heal is gone), so a service booking
+  // with vodafone_cash 400s ("Vendor does not offer this payment
+  // method"). Register the vendor's own Vodafone wallet first, as the
+  // vendor owner: demo catalog businesses belong to the documented
+  // demo owners 01000000010/11/12 (seed.ts header, password vendor123).
+  // This is the test acting as the owner registering an explicit
+  // detail — not the seed inventing one.
+  await registerServiceVendorWallet(vendor.id as string);
   return { vendorId: vendor.id as string, productId: prod.id as string };
+}
+
+async function registerServiceVendorWallet(vendorId: string) {
+  for (const phone of ['01000000010', '01000000011', '01000000012']) {
+    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: 'vendor123' });
+    if (status !== 200 && status !== 201) continue;
+    const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, body.token, {
+      paymentDetails: { wallets: { vodafone: '01001234567' } },
+    });
+    if (pd.status === 200) return;
+  }
+  throw new Error('could not register a wallet for the service vendor');
 }
 
 function tomorrow(): string {
@@ -946,7 +967,9 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
     const { status, body } = await req('GET', '/admin/reports/bookings-counts?from=2100-01-01&to=2100-12-31', admin);
     expect(status).toBe(200);
     expect((body as any).rows).toEqual([]);
-    expect((body as any).totals).toEqual({ bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0 });
+    // R35 (D-3) — totals carry the second refund number too
+    // (`refundsOwed`, still-owed on approved requests), 0 here.
+    expect((body as any).totals).toEqual({ bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0 });
   });
 
   it('(d) merchant / employee search with no match returns empty', async () => {
