@@ -477,6 +477,38 @@ export class CatalogService {
   }
 
   // vendors
+  /** R43 — one APPROVED business per (category, name): the vendor order
+   *  list is scoped by vendor ROW id (CommerceService.listOrders), while
+   *  every human surface identifies a business by NAME — the vendor
+   *  panel switcher, the customer pages, and the owner «الطلبات
+   *  والحجوزات» list (bizOf(order.vendorId).name). When two APPROVED
+   *  rows share (categoryId, nameAr) under different owners, a customer
+   *  orders from one row and the other same-named vendor's panel reads
+   *  0 while the owner list shows the order under that same name — an
+   *  invisible-orders symptom with no code defect in the list path
+   *  itself (reproduced by probe3: vendor1 0 / owner 1 / vendor2 1 for
+   *  two rows named «مطعم الشيف — ديرب نجم»). The R22 dedup above
+   *  only covers the SAME owner, so cross-owner twins could still be
+   *  minted and approved. This guard rejects a second APPROVED twin:
+   *  same category + same trimmed name, any other owner. Pending rows
+   *  are not twins yet — two pending requests for one name are resolved
+   *  at approval (first approved wins, the second 409s there). Same
+   *  name in a DIFFERENT category stays allowed (different section,
+   *  distinguishable — and the approve flow deliberately mints one row
+   *  per extra section with the same name). No DB unique index, same
+   *  reason as the R22 note: live DBs already hold duplicates. */
+  private async assertNoApprovedNameTwin(categoryId: string, nameAr: string, excludeId?: string): Promise<void> {
+    const name = (nameAr ?? '').trim();
+    if (!name) return;
+    const approved = await this.vendors.find({ where: { categoryId, status: 'approved' } });
+    const twin = approved.find((v) => v.id !== excludeId && (v.nameAr ?? '').trim() === name);
+    if (twin) {
+      throw new ConflictException(
+        `يوجد نشاط آخر معتمد بالاسم نفسه «${name}» في هذا القسم — اختر اسمًا مختلفًا يميّز نشاطك.`,
+      );
+    }
+  }
+
   async createVendor(ownerId: string, dto: VendorDto) {
     // R35 (sections item 8 / D-48): no details passed -> {} (offer
     // ONLY explicitly registered details). A phone number is not
@@ -515,6 +547,12 @@ export class CatalogService {
       out.__deduped = true;
       return out;
     }
+    // R43 — cross-owner twin: the R22 dedup above only saw this owner's
+    // rows. A same-name APPROVED row under another owner makes the two
+    // businesses indistinguishable by name while orders stay scoped by
+    // row id — the other vendor's panel would read 0 for orders placed
+    // on this row. Reject the join request now, with the name to change.
+    await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
     const v = this.vendors.create({ ...dto, ownerId, paymentDetails });
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
@@ -548,6 +586,9 @@ export class CatalogService {
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
     if (!cat) throw new NotFoundException('Category not found');
     const { ownerId: _oid, amountMonthly, commissionPercent, ...business } = dto as OwnerVendorDto & { ownerId: string };
+    // R43 — owner-created rows are approved immediately, so the twin
+    // guard belongs here too (same rule as the join-request path).
+    await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
     const saved = await this.vendors.save(this.vendors.create({
       ...business, ownerId: dto.ownerId, status: 'approved' as Vendor['status'],
       // R35 (sections item 8 / D-48): no details passed -> {} — offer
@@ -678,6 +719,13 @@ export class CatalogService {
     if (b.nameAr !== undefined) {
       const name = asText('nameAr', b.nameAr);
       if (!name) throw new BadRequestException('nameAr must not be empty');
+      // R43 — renaming an APPROVED row onto another approved row's name
+      // in the same category mints the same invisible-orders twin as a
+      // duplicate approval. (A pending row renamed this way is caught
+      // at its approval flip instead.)
+      if (v.status === 'approved' && name !== v.nameAr) {
+        await this.assertNoApprovedNameTwin(v.categoryId, name, id);
+      }
       v.nameAr = name;
     }
     for (const key of ['description', 'hours', 'area', 'city'] as const) {
@@ -826,6 +874,12 @@ export class CatalogService {
       // ownerId on this vendor, or it would count this row itself).
       (v as Vendor & { __prevOwnerId?: string }).__prevOwnerId = previousOwnerId;
     }
+    // R43 — the approval flip is the gate where a pending twin becomes
+    // a harmful APPROVED twin (approve flow, activation toggle, generic
+    // status endpoint, extra-section re-approval). The category/owner
+    // re-points above already landed on `v`, so the check reads the
+    // row's final identity. First approved wins; the second 409s.
+    if (status === 'approved') await this.assertNoApprovedNameTwin(v.categoryId, v.nameAr, id);
     // Fix round 6, I2 — the toggle intent lives on the row: an explicit
     // owner suspension (toggle OFF, or the status endpoint) marks it, so
     // payment-driven reactivation (mark-cash-paid / grace / reactivate)
