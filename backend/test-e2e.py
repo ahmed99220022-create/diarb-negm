@@ -2355,14 +2355,14 @@ check("N8 a stranger (not the booking owner) cannot mark it paid", s == 403, _b)
 # R15 (R-30): mark-paid carries the receipt number and records it.
 _r7_rn = _r15_receipt()
 s, _mp = call("POST", f"/bookings/{_bk7_id}/mark-paid", _r7c_tok, {"receiptNumber": _r7_rn})
-check("N8 owner marks the transfer done -> paymentStatus paid, status still awaiting vendor confirmation",
-      s in (200, 201) and _mp.get("paymentStatus") == "paid"
-      and _mp.get("status") == "awaiting_payment_confirmation", _mp)
+check("R35 S9-D12 owner marks the transfer done -> paymentStatus receipt_submitted (NOT paid), status still awaiting vendor confirmation, no paidAt yet",
+      s in (200, 201) and _mp.get("paymentStatus") == "receipt_submitted"
+      and _mp.get("status") == "awaiting_payment_confirmation" and not _mp.get("paidAt"), _mp)
 s, _mp2 = call("POST", f"/bookings/{_bk7_id}/mark-paid", _r7c_tok, {"receiptNumber": _r7_rn})
-check("N8 mark-paid is idempotent (second call still 200 + paid)", s in (200, 201) and _mp2.get("paymentStatus") == "paid", _mp2)
+check("R35 S9-D12 mark-paid is idempotent (second call still 200 + receipt_submitted)", s in (200, 201) and _mp2.get("paymentStatus") == "receipt_submitted", _mp2)
 s, _bk7r = call("GET", f"/bookings/{_bk7_id}", _r7c_tok)
-check("N8 receipt read: paymentStatus reads paid after the payment step",
-      s == 200 and _bk7r.get("paymentStatus") == "paid", _bk7r)
+check("R35 S9-D12 receipt read: paymentStatus reads receipt_submitted after the declaration",
+      s == 200 and _bk7r.get("paymentStatus") == "receipt_submitted", _bk7r)
 check("R15 N8 mark-paid saved the receipt number as the pending receipt",
       s == 200 and _bk7r.get("receiptNumber") == _r7_rn and _bk7r.get("receiptStatus") == "pending", _bk7r)
 _field_owner = login("01000000006", "vendor123")
@@ -2623,14 +2623,23 @@ s, _r8ver = call("POST", "/auth/verify-email", body={"email": R8_MAIL, "code": _
 assert s in (200, 201) and _r8ver.get("token"), f"R8 verify -> {s} {_r8ver}"
 r8_token = _r8ver["token"]
 _field_prod = next((p for p in _prods(_fieldv) if p.get("nameAr") == "حجز ملعب خماسي — ساعة"), None)
+_field_prod_night = next((p for p in _prods(_fieldv) if p.get("nameAr") == "حجز ملعب خماسي — ساعة ليلية"), None)
+# R35 (D7): a productId must price the slot period it covers — a day
+# product cannot price night hours (old test expected 150x2=300 at
+# 20:00; that bypass is the defect). Night product at 20:00 2h = 400.
 s, _bk8 = call("POST", "/bookings", r8_token, {
     "resourceId": field_res["id"], "date": _R8D1, "startTime": "20:00",
-    "hoursCount": 2, "paymentMethod": "vodafone_cash", "productId": _field_prod["id"],
+    "hoursCount": 2, "paymentMethod": "vodafone_cash", "productId": _field_prod_night["id"],
 })
-check("R8 booking with productId: price comes from the product (150x2=300, not night 400)",
-      s in (200, 201) and float(_bk8.get("totalPrice")) == 300
-      and _bk8.get("productId") == _field_prod["id"]
-      and _bk8.get("productName") == "حجز ملعب خماسي — ساعة", _bk8)
+check("R35 D7 booking with night productId at night: 200x2=400",
+      s in (200, 201) and float(_bk8.get("totalPrice")) == 400
+      and _bk8.get("productId") == _field_prod_night["id"]
+      and _bk8.get("productName") == "حجز ملعب خماسي — ساعة ليلية", _bk8)
+s, _bk8d = call("POST", "/bookings", r8_token, {
+    "resourceId": field_res["id"], "date": _R8D1, "startTime": "20:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash", "productId": _field_prod["id"],
+})
+check("R35 D7 day product at a night hour -> 400 (period mismatch)", s == 400, _bk8d)
 s, _b = call("POST", "/bookings", customer, {
     "resourceId": field_res["id"], "date": _R8D1, "startTime": "21:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash", "productId": p1["id"],
@@ -2638,8 +2647,8 @@ s, _b = call("POST", "/bookings", customer, {
 check("R8 booking with another vendor's product -> 400", s == 400, _b)
 s, _bk8g = call("GET", f"/bookings/{_bk8['id']}", r8_token)
 check("R8 booking read carries productId + productName",
-      s == 200 and _bk8g.get("productId") == _field_prod["id"]
-      and _bk8g.get("productName") == "حجز ملعب خماسي — ساعة", _bk8g)
+      s == 200 and _bk8g.get("productId") == _field_prod_night["id"]
+      and _bk8g.get("productName") == "حجز ملعب خماسي — ساعة ليلية", _bk8g)
 
 # --- mark-paid + /payments/mine (D3/N8) ---
 s, _bk8p = call("POST", "/bookings", customer, {
@@ -2648,9 +2657,16 @@ s, _bk8p = call("POST", "/bookings", customer, {
 })
 assert s in (200, 201), f"R8 payment booking -> {s} {_bk8p}"
 s, _mp8 = call("POST", f"/bookings/{_bk8p['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
-check("R8 mark-paid stamps paidAt + method snapshot",
-      s in (200, 201) and _mp8.get("paymentStatus") == "paid" and _mp8.get("paidAt")
+check("R35 S9-D12 mark-paid records the pending receipt, paymentStatus receipt_submitted, NO paidAt yet",
+      s in (200, 201) and _mp8.get("paymentStatus") == "receipt_submitted" and not _mp8.get("paidAt")
+      and _mp8.get("receiptStatus") == "pending"
       and _mp8.get("paymentMethod") == "vodafone_cash", _mp8)
+s, _pay8pre = call("GET", "/payments/mine", customer)
+check("R35 S9-D12 /payments/mine does NOT show the merely-declared booking",
+      s == 200 and not any(p.get("kind") == "booking" and p.get("code") == _bk8p.get("bookingNumber") for p in _pay8pre), _pay8pre)
+s, _cf8 = call("POST", f"/bookings/{_bk8p['id']}/confirm-payment", _field_owner)
+check("R35 S9-D12 vendor confirms receipt -> confirmed + paid + paidAt stamped",
+      s in (200, 201) and _cf8.get("status") == "confirmed" and _cf8.get("paymentStatus") == "paid" and _cf8.get("paidAt"), _cf8)
 s, _pay8 = call("GET", "/payments/mine", customer)
 check("R8 /payments/mine shows the paid booking operation",
       s == 200 and any(p.get("kind") == "booking" and p.get("code") == _bk8p.get("bookingNumber")
@@ -2706,8 +2722,9 @@ s, _svc2 = call("POST", "/bookings/service", r8_token, {
 check("R8 service booking with HH:MM timeSlot (16:30-17:30)",
       s in (200, 201) and _svc2.get("startTime") == "16:30" and _svc2.get("endTime") == "17:30", _svc2)
 s, _smp = call("POST", f"/bookings/{_svc1['id']}/mark-paid", r8_token, {"receiptNumber": _r15_receipt()})
-check("R8 service booking mark-paid -> paid + paidAt",
-      s in (200, 201) and _smp.get("paymentStatus") == "paid" and _smp.get("paidAt")
+check("R35 S9-D12 service booking mark-paid -> receipt_submitted + pending receipt (paid only after vendor confirm)",
+      s in (200, 201) and _smp.get("paymentStatus") == "receipt_submitted" and not _smp.get("paidAt")
+      and _smp.get("receiptStatus") == "pending"
       and _smp.get("productName") == "محمود السباك", _smp)
 s, _scf = call("POST", f"/bookings/{_svc1['id']}/confirm-payment", admin)
 check("R8 service booking vendor confirm (admin) -> confirmed + paid",
@@ -3354,6 +3371,12 @@ _r14b_fbt = float(_r14b_fb.get("totalPrice") or 0)
 _r14b_fbid = _r14b_fb.get("id") if s in (200, 201) else None
 check("R14-B2 field booking created (>48h out)", s in (200, 201) and _r14b_fbt > 0, _r14b_fb)
 call("POST", f"/bookings/{_r14b_fbid}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+# R35 (S9-D12): mark-paid is only a declaration now — the vendor must
+# confirm the receipt before the booking counts as paid and a cancel
+# can price a refund.
+s, _r14b_fcf = call("POST", f"/bookings/{_r14b_fbid}/confirm-payment", _field_owner)
+check("R14-B2 field booking paid (vendor confirms receipt)",
+      s in (200, 201) and _r14b_fcf.get("paymentStatus") == "paid", _r14b_fcf)
 s, _r14b_fcx = call("POST", f"/bookings/{_r14b_fbid}/cancel", customer)
 _r14b_ff = _r14b_fcx.get("refund") or {}
 _r14b_freq = _r14b_ff.get("refundRequestId")
@@ -3377,6 +3400,10 @@ _r14b_fbt2 = float(_r14b_fb2.get("totalPrice") or 0)
 _r14b_fb2id = _r14b_fb2.get("id") if s in (200, 201) else None
 check("R14-B2 field booking created (24-48h band)", s in (200, 201) and _r14b_fbt2 > 0, _r14b_fb2)
 call("POST", f"/bookings/{_r14b_fb2id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+# R35 (S9-D12): vendor confirms the receipt before the cancel (see above).
+s, _r14b_fcf2 = call("POST", f"/bookings/{_r14b_fb2id}/confirm-payment", _field_owner)
+check("R14-B2 field booking (24-48h) paid (vendor confirms receipt)",
+      s in (200, 201) and _r14b_fcf2.get("paymentStatus") == "paid", _r14b_fcf2)
 s, _r14b_fcx2 = call("POST", f"/bookings/{_r14b_fb2id}/cancel", customer)
 _r14b_ff2 = _r14b_fcx2.get("refund") or {}
 _r14b_freq2 = _r14b_ff2.get("refundRequestId")
@@ -3406,6 +3433,11 @@ s, _r14b_sb = call("POST", "/bookings/service", customer, {"vendorId": _r14b_hsv
 _r14b_sbid = _r14b_sb.get("id") if s in (200, 201) else None
 check("R14-B2 service booking created (<24h out)", s in (200, 201) and _r14b_sbid is not None, _r14b_sb)
 call("POST", f"/bookings/{_r14b_sbid}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+# R35 (S9-D12): vendor confirms the receipt before the cancel (admin
+# confirms here, as in the R8 service-booking flow).
+s, _r14b_scf = call("POST", f"/bookings/{_r14b_sbid}/confirm-payment", admin)
+check("R14-B2 service booking paid (receipt confirmed)",
+      s in (200, 201) and _r14b_scf.get("paymentStatus") == "paid", _r14b_scf)
 s, _r14b_scx = call("POST", f"/bookings/{_r14b_sbid}/cancel", customer)
 _r14b_sf = _r14b_scx.get("refund") or {}
 check("R14-B2 general booking cancel <24h -> NO refund, rejected request recorded",
@@ -4549,8 +4581,8 @@ s, _r15_bmp0 = call("POST", f"/bookings/{_r15_bkid}/mark-paid", _r15_tok)
 check("R15 R-30 mark-paid with NO receipt number -> 400", s == 400, _r15_bmp0)
 _r15_brn = _r15_receipt()
 s, _r15_bmp = call("POST", f"/bookings/{_r15_bkid}/mark-paid", _r15_tok, {"receiptNumber": _r15_brn, "amount": _r15_bt})
-check("R15 R-30 mark-paid WITH a receipt number saves it as the pending receipt",
-      s in (200, 201) and _r15_bmp.get("paymentStatus") == "paid" and _r15_bmp.get("receiptNumber") == _r15_brn
+check("R35 S9-D12 mark-paid WITH a receipt number saves it as the pending receipt (receipt_submitted, not paid)",
+      s in (200, 201) and _r15_bmp.get("paymentStatus") == "receipt_submitted" and _r15_bmp.get("receiptNumber") == _r15_brn
       and _r15_bmp.get("receiptStatus") == "pending", _r15_bmp)
 s, _r15_bcf = call("POST", f"/bookings/{_r15_bkid}/confirm-payment", _r15_fowner)
 check("R15 R-30 vendor confirms the mark-paid booking against its receipt -> confirmed + receipt confirmed",
@@ -4944,22 +4976,32 @@ elif len(_r23_stock) == 1 and _r23_stock[0].get("stock", 0) >= 2:
     _r23_cod_item = _r23_aw_item = _r23_stock[0]
 _r23_cod = _r23_aw = None
 if _r23_cod_item and _r23_aw_item:
-    s, _r23_cod = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_cod_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
-    check("R23 X1 COD pharmacy order created (unpaid, status new / pending_cod)",
-          s in (200, 201) and _r23_cod.get("id") and _r23_cod.get("status") == "new" and _r23_cod.get("paymentStatus") == "pending_cod", _r23_cod)
+    # R35 S9-D2: pharmacy orders are prepaid only — the COD attempt is
+    # rejected (400). The counting fixture below is a SECOND direct-
+    # payment order instead, so the +2 deltas still hold.
+    s, _r23_cod_try = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_cod_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+    check("R35 S9-D2 pharmacy COD order rejected (400, prepaid only)",
+          s == 400, _r23_cod_try)
+    s, _r23_cod = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_cod_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+    check("R23 X1 second direct pharmacy order created (unpaid, awaiting_payment_confirmation)",
+          s in (200, 201) and _r23_cod.get("id") and _r23_cod.get("status") == "awaiting_payment_confirmation" and _r23_cod.get("paymentStatus") == "awaiting_payment_confirmation", _r23_cod)
     s, _r23_aw = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_aw_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
     check("R23 X1 awaiting-confirmation pharmacy order created (unpaid)",
           s in (200, 201) and _r23_aw.get("id") and _r23_aw.get("status") == "awaiting_payment_confirmation" and _r23_aw.get("paymentStatus") == "awaiting_payment_confirmation", _r23_aw)
 else:
     check("R23 X1 COD pharmacy order created (unpaid, status new / pending_cod)", False, "no in-stock pharmacy product")
     check("R23 X1 awaiting-confirmation pharmacy order created (unpaid)", False, "no in-stock pharmacy product")
-# --- X2: one field booking dated TODAY (per-run slot, so re-runs do not 409) ---
+# --- X2: one field booking dated TOMORROW (per-run slot, so re-runs do
+#      not 409). R35 (Fields D5): a slot dated today can already be in
+#      the past when the suite runs late, and the server now rejects
+#      past times — tomorrow is always bookable. ---
+_r23_tomorrow = (_cairo_today() + datetime.timedelta(days=1)).isoformat()
 _r23_slot = f"{8 + (_OFF % 13):02d}:00"
 s, _r23_bk = call("POST", "/bookings", customer, {
-    "resourceId": field_res["id"], "date": _r23_today, "startTime": _r23_slot,
+    "resourceId": field_res["id"], "date": _r23_tomorrow, "startTime": _r23_slot,
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
 })
-check("R23 X2 field booking dated today created (unpaid, awaiting)",
+check("R23 X2 field booking dated tomorrow created (unpaid, awaiting)",
       s in (200, 201) and _r23_bk.get("id") and _r23_bk.get("status") == "awaiting_payment_confirmation", _r23_bk)
 
 # --- X1 + X2: re-read and assert the deltas ---
@@ -4969,7 +5011,7 @@ _r23_ph1 = _r23_bv1.get(pharm["id"]) or {}
 _r23_acc1 = (_r23_rev1 or {}).get("all") or {}
 if _r23_cod and _r23_aw:
     _r23_new_total = float(_r23_cod.get("total") or 0) + float(_r23_aw.get("total") or 0)
-    check("R23 X1 COD + awaiting orders appear in byVendor with full totals",
+    check("R23 X1 two direct pharmacy orders appear in byVendor with full totals",
           s == 200 and abs(float(_r23_ph1.get("revenue", 0)) - float(_r23_ph0.get("revenue", 0)) - _r23_new_total) < 0.01
           and _r23_ph1.get("orders", 0) == (_r23_ph0.get("orders", 0) or 0) + 2
           and _r23_ph1.get("ordersAll", 0) == (_r23_ph0.get("ordersAll", 0) or 0) + 2
@@ -8967,6 +9009,397 @@ s, _r35add = call("POST", f"/resources/vendor/{clinic['id']}", doctor, {
 check("R35/item 35 a vendor can add a doctor from the API (doctor-resource creation)",
       s in (200, 201) and _r35add.get("id") and _r35add.get("type") == "doctor", _r35add)
 # ================= END FIX ROUND 35 — F-PHARMACY =================
+
+
+# ================= FIX ROUND 35 — booking-engine defects (F-Booking) =================
+_r35_date = (_cairo_today() + datetime.timedelta(days=_OFF + 120)).isoformat()
+_r35_date2 = (_cairo_today() + datetime.timedelta(days=_OFF + 121)).isoformat()
+
+# --- S1-D1: multi-hour field price across the 18:00 night boundary (note 16) ---
+s, _r35_av = call("GET", f"/resources/{field_res['id']}/availability?date={_r35_date}")
+_r35_pbh = (_r35_av or {}).get("priceByHour") or {}
+check("R35 S1-D1 availability priceByHour spells 17:00=150 day, 18:00=200 night",
+      s == 200 and float(_r35_pbh.get("17") or 0) == 150 and float(_r35_pbh.get("18") or 0) == 200, _r35_pbh)
+s, _r35_bk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date, "startTime": "17:00",
+    "hoursCount": 2, "paymentMethod": "vodafone_cash",
+})
+check("R35 S1-D1 17:00 2h field booking charges the per-hour sum 150+200=350 (quote == charge)",
+      s in (200, 201) and float(_r35_bk.get("totalPrice") or 0) == 350, _r35_bk)
+
+# --- S1-D2 / S9-D1: overlapping multi-hour bookings are rejected (409) ---
+s, _r35_bk1 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date, "startTime": "20:00",
+    "hoursCount": 2, "paymentMethod": "vodafone_cash",
+})
+check("R35 S1-D2 20:00 2h field booking created", s in (200, 201) and _r35_bk1.get("id"), _r35_bk1)
+s, _r35_ov = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date, "startTime": "21:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("R35 S1-D2 overlapping 21:00 1h booking on the same field/date -> 409", s == 409, _r35_ov)
+s, _r35_adj = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date, "startTime": "22:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+check("R35 S1-D2 adjacent 22:00 1h booking (no overlap) still succeeds",
+      s in (200, 201) and _r35_adj.get("id"), _r35_adj)
+s, _r35_av2 = call("GET", f"/resources/{field_res['id']}/availability?date={_r35_date}")
+_r35_bst = (_r35_av2 or {}).get("bookedStartTimes") or []
+check("R35 S1-D2 availability expands covered hours (17,18,20,21,22 all booked)",
+      s == 200 and all(h in _r35_bst for h in ("17:00", "18:00", "20:00", "21:00", "22:00")), _r35_bst)
+
+# --- S9-D2: pharmacy COD rejected (prepaid only) ---
+s, _r35_phcod = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_aw_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+check("R35 S9-D2 pharmacy COD order -> 400", s == 400, _r35_phcod)
+s, _r35_restcod = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
+check("R35 S9-D2 restaurant COD order still allowed (201, new/pending_cod)",
+      s in (200, 201) and _r35_restcod.get("status") == "new" and _r35_restcod.get("paymentStatus") == "pending_cod", _r35_restcod)
+
+# --- S9-D3: PATCH /orders/:id/status bypass closed ---
+s, _r35_po = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r23_aw_item["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+_r35_po_id = _r35_po.get("id") if s in (200, 201) else None
+check("R35 S9-D3 direct pharmacy order created awaiting payment", _r35_po_id is not None, _r35_po)
+if _r35_po_id:
+    s, _r35_pdel = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "delivered"})
+    check("R35 S9-D3 PATCH delivered on an unpaid direct order -> 400", s == 400, _r35_pdel)
+    s, _r35_pprep = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "preparing"})
+    check("R35 S9-D3 PATCH preparing on an unpaid direct order -> 400", s == 400, _r35_pprep)
+    s, _r35_pwc = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "with_courier"})
+    check("R35 S9-D3 PATCH with_courier on an unpaid direct order -> 400 (forward move, receipt-gated)", s == 400, _r35_pwc)
+    s, _r35_pban = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "banana"})
+    check("R35 S9-D3 PATCH arbitrary status string -> 400", s == 400, _r35_pban)
+    s, _r35_pconf = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "confirmed"})
+    check("R35 S9-D3 PATCH confirmed on an unpaid direct order still -> 400", s == 400, _r35_pconf)
+    _r35_rn = _r15_receipt()
+    s, _r35_rc = call("POST", f"/orders/{_r35_po_id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r35_rn, "amount": float(_r35_po.get("total"))})
+    check("R35 S9-D3 receipt submitted for the order", s in (200, 201) and _r35_rc.get("paymentStatus") == "receipt_submitted", _r35_rc)
+    s, _r35_cf = call("POST", f"/orders/{_r35_po_id}/confirm-payment", admin)
+    check("R35 S9-D3 vendor/admin confirms receipt -> confirmed + paid", s in (200, 201) and _r35_cf.get("status") == "confirmed" and _r35_cf.get("paymentStatus") == "paid", _r35_cf)
+    s, _r35_pdel2 = call("PATCH", f"/orders/{_r35_po_id}/status", admin, {"status": "delivered"})
+    check("R35 S9-D3 PATCH delivered AFTER payment -> 200", s == 200 and _r35_pdel2.get("status") == "delivered", _r35_pdel2)
+if _r35_restcod.get("id"):
+    s, _r35_codconf = call("PATCH", f"/orders/{_r35_restcod['id']}/status", admin, {"status": "confirmed"})
+    check("R35 S9-D3 PATCH confirmed on a COD order still works (no receipt step)",
+          s == 200 and _r35_codconf.get("status") == "confirmed", _r35_codconf)
+
+# --- S9-D4 (REWRITTEN per DECISIONS.md D-02): the staged deposit flow
+#      is F-Halls' diff. Until it lands, a hall booking charges the FULL
+#      matrix price (quote == charge) and depositPaid stays 0; the seed
+#      policy text keeps the original 7d/3d deposit bands (D-18 input
+#      for the deposit portion, once F-Halls wires it). ---
+s, _r35_halls = call("GET", "/resources?type=hall")
+_r35_hall = _r35_halls[0] if s == 200 and _r35_halls else {}
+_r35_hall_id = _r35_hall.get("id")
+if _r35_hall_id:
+    s, _r35_hq = call("GET", f"/resources/{_r35_hall_id}/hall-price?date={_r35_date2}&startTime=12:00")
+    _r35_hprice = float((_r35_hq or {}).get("price") or 0)
+    _r35_hdep = float(_r35_hall.get("depositAmount") or 0)
+    s, _r35_hbk = call("POST", "/bookings", customer, {
+        "resourceId": _r35_hall_id, "date": _r35_date2, "startTime": "12:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 S9-D4 hall booking charges the FULL matrix price (quote == charge, deposit staged by F-Halls)",
+          s in (200, 201) and _r35_hprice > 0 and float(_r35_hbk.get("totalPrice") or 0) == _r35_hprice
+          and float(_r35_hbk.get("depositPaid") or 0) == 0,
+          {"quote": _r35_hq, "booking": _r35_hbk, "deposit": _r35_hdep})
+    check("R35 S9-D4 hall seed policy keeps the 7d/3d deposit bands (D-18 display)",
+          "7 أيام" in (_r35_hall.get("depositRefundPolicy") or "") and "3 أيام" in (_r35_hall.get("depositRefundPolicy") or ""), _r35_hall.get("depositRefundPolicy"))
+    # --- D-73: hall double-book 409 (same hall/date/start as the S9-D4 fixture) ---
+    s, _r35_hdup = call("POST", "/bookings", customer, {
+        "resourceId": _r35_hall_id, "date": _r35_date2, "startTime": "12:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 D-73 hall double-book same slot -> 409", s == 409, _r35_hdup)
+    s, _r35_hadj = call("POST", "/bookings", customer, {
+        "resourceId": _r35_hall_id, "date": _r35_date2, "startTime": "13:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 D-73 adjacent hall hour books (201)", s in (200, 201) and _r35_hadj.get("id"), _r35_hadj)
+    # --- D-73: hall refund path — pay the adjacent booking, cancel far
+    #      ahead -> full refund (general 24h rule; depositPaid is 0 until
+    #      F-Halls' staged deposit lands). ---
+    if _r35_hadj.get("id"):
+        s, _r35_hr = call("POST", f"/bookings/{_r35_hadj['id']}/receipt", customer,
+                          {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": float(_r35_hadj.get("totalPrice"))})
+        s, _r35_hcf = call("POST", f"/bookings/{_r35_hadj['id']}/confirm-payment", admin)
+        check("R35 D-73 hall booking paid before the refund test",
+              s in (200, 201) and _r35_hcf.get("paymentStatus") == "paid", _r35_hcf)
+        s, _r35_hcx = call("POST", f"/bookings/{_r35_hadj['id']}/cancel", customer)
+        _r35_href = (_r35_hcx or {}).get("refund") or {}
+        check("R35 D-73 cancelling a paid hall booking far ahead refunds the full price",
+              s in (200, 201) and float(_r35_href.get("amount") or 0) == float(_r35_hadj.get("totalPrice") or 0)
+              and _r35_href.get("rule") == "booking_full_24h", _r35_hcx)
+    # --- D-73 + D-18: the deposit-band split, with the staged-deposit
+    #      state simulated (psql sets depositPaid=3000 on a paid hall
+    #      booking — exactly what F-Halls' D-02 flow will store).
+    #      5 days out: deposit 50% (1500) + balance full (total-3000).
+    #      2 days out: deposit 0 (<3d) + balance full (>24h). ---
+    for _r35_hdays, _r35_hexp in ((5, "half"), (2, "none")):
+        _r35_hdate = (_cairo_today() + datetime.timedelta(days=_r35_hdays)).isoformat()
+        s, _r35_hb = call("POST", "/bookings", customer, {
+            "resourceId": _r35_hall_id, "date": _r35_hdate, "startTime": "12:00",
+            "hoursCount": 1, "paymentMethod": "vodafone_cash",
+        })
+        _r35_hb_id = _r35_hb.get("id") if s in (200, 201) else None
+        check(f"R35 D-73/D-18 hall booking {_r35_hdays}d out created for the deposit-band test",
+              _r35_hb_id is not None, _r35_hb)
+        if _r35_hb_id:
+            _r35_htot = float(_r35_hb.get("totalPrice") or 0)
+            s, _r35_hbr = call("POST", f"/bookings/{_r35_hb_id}/receipt", customer,
+                               {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": _r35_htot})
+            s, _r35_hbcf = call("POST", f"/bookings/{_r35_hb_id}/confirm-payment", admin)
+            psql(f"UPDATE bookings SET \"depositPaid\" = 3000 WHERE id = '{_r35_hb_id}'")
+            s, _r35_hbcx = call("POST", f"/bookings/{_r35_hb_id}/cancel", customer)
+            _r35_hbref = (_r35_hbcx or {}).get("refund") or {}
+            _r35_hbwant = round(_r35_htot - 1500, 2) if _r35_hexp == "half" else round(_r35_htot - 3000, 2)
+            check(f"R35 D-73/D-18 hall cancel {_r35_hdays}d out with depositPaid=3000 refunds {_r35_hbwant} (deposit {'50%' if _r35_hexp == 'half' else '0'} + balance full)",
+                  s in (200, 201) and abs(float(_r35_hbref.get("amount") or 0) - _r35_hbwant) < 0.01, _r35_hbcx)
+
+# --- S9-D12: cancel after a mere declaration creates a NOT-PAID (zero) refund, not a paid one ---
+s, _r35_dbk = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "10:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_dbk_id = _r35_dbk.get("id") if s in (200, 201) else None
+if _r35_dbk_id:
+    s, _r35_dmp = call("POST", f"/bookings/{_r35_dbk_id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+    check("R35 S9-D12 declaration leaves receipt_submitted (not paid)",
+          s in (200, 201) and _r35_dmp.get("paymentStatus") == "receipt_submitted", _r35_dmp)
+    s, _r35_dcx = call("POST", f"/bookings/{_r35_dbk_id}/cancel", customer)
+    _r35_dref = (_r35_dcx or {}).get("refund") or {}
+    check("R35 S9-D12 cancelling an unconfirmed booking refunds 0 under rule not_paid",
+          s in (200, 201) and float(_r35_dref.get("amount") or 0) == 0 and _r35_dref.get("rule") == "not_paid", _r35_dcx)
+
+# --- S9-D9 + S12-D07: windows sections complete (halls/lessons/rx) and sum == bookings ---
+s, _r35_bc = call("GET", "/admin/reports/bookings-counts", admin)
+_r35_win = (_r35_bc or {}).get("windows") or {}
+_r35_all = _r35_win.get("all") or {}
+_r35_secs = _r35_all.get("sections") or {}
+_r35_bsum = sum(float(_r35_secs.get(k) or 0) for k in ("fields", "tables", "svc", "med", "halls", "lessons"))
+check("R35 S9-D9/D07 windows.all sections include halls+lessons+rx and booking sections sum == bookings total",
+      s == 200 and "halls" in _r35_secs and "lessons" in _r35_secs and "rx" in _r35_secs
+      and _r35_bsum == float(_r35_all.get("bookings") or 0), {"sections": _r35_secs, "bookings": _r35_all.get("bookings")})
+
+# --- S1-D3: size exchange (same product, different size, same price) ---
+_fash = next((v for v in vendors if "الأميرة" in v["nameAr"]), None)
+if _fash:
+    s, _r35_fprods = call("GET", f"/vendors/{_fash['id']}/products")
+    _r35_sized = [p for p in (_r35_fprods if isinstance(_r35_fprods, list) else []) if p.get("sizes") and len(p.get("sizes")) >= 2]
+    check("R35 S1-D3 fashion vendor has a sized product (abaya sizes)", len(_r35_sized) >= 1, _r35_sized)
+    if _r35_sized:
+        _r35_sz_prod = _r35_sized[0]
+        _r35_sz0, _r35_sz1 = _r35_sz_prod["sizes"][0], _r35_sz_prod["sizes"][1]
+        s, _r35_xo = call("POST", "/orders", customer, {"vendorId": _fash["id"], "items": [{"productId": _r35_sz_prod["id"], "quantity": 1, "size": _r35_sz0}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+        _r35_xo_id = _r35_xo.get("id") if s in (200, 201) else None
+        check("R35 S1-D3 order created carrying the chosen size",
+              _r35_xo_id is not None and (_r35_xo.get("items") or [{}])[0].get("size") == _r35_sz0, _r35_xo)
+        if _r35_xo_id:
+            _r35_item_id = (_r35_xo.get("items") or [{}])[0].get("id")
+            s, _r35_xbad = call("POST", f"/orders/{_r35_xo_id}/exchange", customer, {"itemId": _r35_item_id, "size": "XXL-غير-موجود"})
+            check("R35 S1-D3 exchange to an unavailable size -> 400", s == 400, _r35_xbad)
+            s, _r35_x = call("POST", f"/orders/{_r35_xo_id}/exchange", customer, {"itemId": _r35_item_id, "size": _r35_sz1})
+            _r35_xitem = next((it for it in ((_r35_x or {}).get("items") or []) if it.get("id") == _r35_item_id), {})
+            check("R35 S1-D3 size exchange swaps the item size, total unchanged",
+                  s in (200, 201) and _r35_xitem.get("size") == _r35_sz1
+                  and float(_r35_x.get("total") or 0) == float(_r35_xo.get("total") or 0), _r35_x)
+else:
+    check("R35 S1-D3 fashion vendor found", False, "no vendor named الأميرة")
+
+# --- Doctors D4: partial-overlap double-booking via API -> 409 ---
+# (instapay, like every other doctor booking in the suite: the clinic
+# offers orange + instapay, not Vodafone Cash.)
+s, _r35_docs = call("GET", "/resources?type=doctor")
+_r35_doc = _r35_docs[0] if s == 200 and _r35_docs else {}
+_r35_doc_id = _r35_doc.get("id")
+if _r35_doc_id:
+    s, _r35_d1 = call("POST", "/bookings", customer, {
+        "resourceId": _r35_doc_id, "date": _r35_date, "startTime": "12:00",
+        "hoursCount": 1, "paymentMethod": "instapay", "patientName": "محمد أحمد علي حسن",
+    })
+    check("R35 Doctors D4 doctor booking 12:00 created", s in (200, 201) and _r35_d1.get("id"), _r35_d1)
+    s, _r35_d2 = call("POST", "/bookings", customer, {
+        "resourceId": _r35_doc_id, "date": _r35_date, "startTime": "12:30",
+        "hoursCount": 1, "paymentMethod": "instapay", "patientName": "محمد أحمد علي حسن",
+    })
+    check("R35 Doctors D4 overlapping 12:30 doctor booking -> 409", s == 409, _r35_d2)
+    s, _r35_d3 = call("POST", "/bookings", customer, {
+        "resourceId": _r35_doc_id, "date": _r35_date, "startTime": "13:00",
+        "hoursCount": 1, "paymentMethod": "instapay", "patientName": "محمد أحمد علي حسن",
+    })
+    check("R35 Doctors D4 adjacent 13:00 doctor booking -> 201", s in (200, 201) and _r35_d3.get("id"), _r35_d3)
+else:
+    check("R35 Doctors D4 doctor resource found", False, "no doctor resource")
+
+# --- Sections item 24 / D-43: lesson bookings conflict-check; non-lesson services do not ---
+_r35_lesson_date = (_cairo_today() + datetime.timedelta(days=_OFF + 131)).isoformat()
+_edu = next((v for v in vendors if "التفوق" in v["nameAr"]), None)
+if _edu:
+    s, _r35_eprods = call("GET", f"/vendors/{_edu['id']}/products")
+    _r35_eprod = (_r35_eprods or [{}])[0] if isinstance(_r35_eprods, list) and _r35_eprods else {}
+    if _r35_eprod.get("id"):
+        s, _r35_l1 = call("POST", "/bookings/service", customer, {
+            "vendorId": _edu["id"], "productId": _r35_eprod["id"], "date": _r35_lesson_date,
+            "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+        })
+        check("R35 D-43 lesson booking 16:30 created", s in (200, 201) and _r35_l1.get("id"), _r35_l1)
+        s, _r35_l2 = call("POST", "/bookings/service", customer, {
+            "vendorId": _edu["id"], "productId": _r35_eprod["id"], "date": _r35_lesson_date,
+            "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+        })
+        check("R35 D-43 same lesson time twice -> 409 (teacher double-booking blocked)", s == 409, _r35_l2)
+    else:
+        check("R35 D-43 edu vendor has a product", False, _r35_eprods)
+else:
+    check("R35 D-43 edu vendor found", False, "no vendor named التفوق")
+# scoping pin: a non-lesson service vendor takes the same slot twice — no conflict check by design
+if _svc_prod and _hsv1:
+    s, _r35_s1 = call("POST", "/bookings/service", r8_token, {
+        "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_lesson_date,
+        "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+    })
+    s, _r35_s2 = call("POST", "/bookings/service", r8_token, {
+        "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_lesson_date,
+        "timeSlot": "16:30", "paymentMethod": "vodafone_cash",
+    })
+    check("R35 D-43 non-lesson service: same slot twice both succeed (no conflict by design)",
+          s in (200, 201) and _r35_s1.get("id") and _r35_s2.get("id"), {"first": _r35_s1, "second": _r35_s2})
+
+# --- Fields D4: server-side disabled slots (closed hour cannot be booked, shows in availability) ---
+_r35_ds_hour = "10:00"
+s, _r35_dsp = call("PATCH", f"/resources/{field_res['id']}", _field_owner, {"disabledSlots": [_r35_ds_hour]})
+check("R35 Fields D4 PATCH disabledSlots saves on the field resource",
+      s == 200 and _r35_ds_hour in (_r35_dsp.get("disabledSlots") or []), _r35_dsp)
+if s == 200:
+    s, _r35_dsb = call("POST", "/bookings", customer, {
+        "resourceId": field_res["id"], "date": _r35_date, "startTime": _r35_ds_hour,
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 Fields D4 booking a disabled hour -> 400", s == 400, _r35_dsb)
+    s, _r35_dsa = call("GET", f"/resources/{field_res['id']}/availability?date={_r35_date}")
+    check("R35 Fields D4 availability lists the disabled hour",
+          s == 200 and _r35_ds_hour in ((_r35_dsa or {}).get("disabledStartTimes") or []), _r35_dsa)
+    s, _r35_dsr = call("PATCH", f"/resources/{field_res['id']}", _field_owner, {"disabledSlots": []})
+    check("R35 Fields D4 disabledSlots restored to empty", s == 200 and (_r35_dsr.get("disabledSlots") or []) == [], _r35_dsr)
+
+# --- D-77: POST /bookings/:id/complete (table 'attended' / service 'done') ---
+# Service booking: create -> receipt -> vendor confirm -> complete.
+s, _r35_c1 = call("POST", "/bookings/service", r8_token, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_date,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash",
+})
+_r35_c1_id = _r35_c1.get("id") if s in (200, 201) else None
+check("R35 D-77 service booking created for the complete flow", _r35_c1_id is not None, _r35_c1)
+if _r35_c1_id:
+    s, _r35_c1mp = call("POST", f"/bookings/{_r35_c1_id}/mark-paid", r8_token, {"receiptNumber": _r15_receipt()})
+    s, _r35_c1cf = call("POST", f"/bookings/{_r35_c1_id}/confirm-payment", admin)
+    check("R35 D-77 service booking confirmed before completion",
+          s in (200, 201) and _r35_c1cf.get("status") == "confirmed", _r35_c1cf)
+    s, _r35_c1cu = call("POST", f"/bookings/{_r35_c1_id}/complete", customer)
+    check("R35 D-77 customer cannot complete a booking -> 403", s == 403, _r35_c1cu)
+    s, _r35_c1ok = call("POST", f"/bookings/{_r35_c1_id}/complete", admin)
+    check("R35 D-77 admin completes the confirmed service booking -> completed",
+          s in (200, 201) and _r35_c1ok.get("status") == "completed", _r35_c1ok)
+    s, _r35_c1ag = call("POST", f"/bookings/{_r35_c1_id}/complete", admin)
+    check("R35 D-77 completing an already-completed booking is idempotent (200, stays completed)",
+          s in (200, 201) and _r35_c1ag.get("status") == "completed", _r35_c1ag)
+    s, _r35_c1g = call("GET", f"/bookings/{_r35_c1_id}", admin)
+    check("R35 D-77 completed service booking reads back completed",
+          s == 200 and _r35_c1g.get("status") == "completed", _r35_c1g)
+# Field booking: vendor-owner path + awaiting -> 400 pin.
+s, _r35_c2 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "11:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_c2_id = _r35_c2.get("id") if s in (200, 201) else None
+if _r35_c2_id:
+    s, _r35_c2mp = call("POST", f"/bookings/{_r35_c2_id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+    s, _r35_c2cf = call("POST", f"/bookings/{_r35_c2_id}/confirm-payment", _field_owner)
+    check("R35 D-77 field booking confirmed by its vendor owner",
+          s in (200, 201) and _r35_c2cf.get("status") == "confirmed", _r35_c2cf)
+    s, _r35_c2ok = call("POST", f"/bookings/{_r35_c2_id}/complete", _field_owner)
+    check("R35 D-77 vendor owner completes his own confirmed field booking -> completed",
+          s in (200, 201) and _r35_c2ok.get("status") == "completed", _r35_c2ok)
+s, _r35_c3 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "12:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_c3_id = _r35_c3.get("id") if s in (200, 201) else None
+if _r35_c3_id:
+    s, _r35_c3bad = call("POST", f"/bookings/{_r35_c3_id}/complete", admin)
+    check("R35 D-77 completing an unpaid awaiting booking -> 400", s == 400, _r35_c3bad)
+# Table booking: the 'attended' path (deposit 50, hours 10:00-23:00).
+s, _r35_tabs = call("GET", "/resources?type=table")
+_r35_tab = _r35_tabs[0] if s == 200 and _r35_tabs else {}
+_r35_tab_id = _r35_tab.get("id")
+if _r35_tab_id:
+    s, _r35_t1 = call("POST", "/bookings", customer, {
+        "resourceId": _r35_tab_id, "date": _r35_date, "startTime": "19:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    _r35_t1_id = _r35_t1.get("id") if s in (200, 201) else None
+    check("R35 D-77 table booking created (deposit = totalPrice)",
+          _r35_t1_id is not None and float(_r35_t1.get("totalPrice") or 0) == 50, _r35_t1)
+    if _r35_t1_id:
+        _r35_trn = _r15_receipt()
+        s, _r35_trc = call("POST", f"/bookings/{_r35_t1_id}/receipt", customer,
+                           {"method": "vodafone_cash", "receiptNumber": _r35_trn, "amount": 50})
+        s, _r35_tcf = call("POST", f"/bookings/{_r35_t1_id}/confirm-payment", admin)
+        check("R35 D-77 table booking confirmed (deposit receipt)",
+              s in (200, 201) and _r35_tcf.get("status") == "confirmed", _r35_tcf)
+        s, _r35_tok = call("POST", f"/bookings/{_r35_t1_id}/complete", admin)
+        check("R35 D-77 table 'attended' completes the confirmed table booking -> completed",
+              s in (200, 201) and _r35_tok.get("status") == "completed", _r35_tok)
+else:
+    check("R35 D-77 table resource found", False, "no table resource")
+
+# --- D-19/D-S8: 24h unpaid-booking expiry (rule + owner trigger) ---
+# A: stale unpaid hold expires and frees its slot.
+s, _r35_e1 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "14:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_e1_id = _r35_e1.get("id") if s in (200, 201) else None
+check("R35 D-S8 stale-expiry fixture booking created (awaiting)", _r35_e1_id is not None, _r35_e1)
+if _r35_e1_id:
+    psql(f"UPDATE bookings SET \"createdAt\" = now() - interval '25 hours' WHERE id = '{_r35_e1_id}'")
+    s, _r35_ex1 = call("POST", "/bookings/expire-stale", admin)
+    check("R35 D-S8 expire-stale run claims the 25h-old unpaid booking",
+          s in (200, 201) and _r35_e1_id in ((_r35_ex1 or {}).get("bookingIds") or []), _r35_ex1)
+    s, _r35_e1g = call("GET", f"/bookings/{_r35_e1_id}", admin)
+    check("R35 D-S8 expired booking reads back cancelled",
+          s == 200 and _r35_e1g.get("status") == "cancelled", _r35_e1g)
+    s, _r35_e1b = call("POST", "/bookings", customer, {
+        "resourceId": field_res["id"], "date": _r35_date2, "startTime": "14:00",
+        "hoursCount": 1, "paymentMethod": "vodafone_cash",
+    })
+    check("R35 D-S8 the freed slot books again (201, no 409 from the expired hold)",
+          s in (200, 201) and _r35_e1b.get("id"), _r35_e1b)
+# B: a FRESH awaiting booking (the D-77 12:00 fixture) survives the same run.
+if _r35_c3_id:
+    s, _r35_e3g = call("GET", f"/bookings/{_r35_c3_id}", admin)
+    check("R35 D-S8 fresh awaiting booking is NOT expired by the run",
+          s == 200 and _r35_e3g.get("status") == "awaiting_payment_confirmation", _r35_e3g)
+# C: a receipt-submitted booking (money in flight) is NOT expired even when stale.
+s, _r35_e4 = call("POST", "/bookings", customer, {
+    "resourceId": field_res["id"], "date": _r35_date2, "startTime": "15:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r35_e4_id = _r35_e4.get("id") if s in (200, 201) else None
+if _r35_e4_id:
+    s, _r35_e4mp = call("POST", f"/bookings/{_r35_e4_id}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+    check("R35 D-S8 receipt-submitted fixture is receipt_submitted (not paid)",
+          s in (200, 201) and _r35_e4mp.get("paymentStatus") == "receipt_submitted", _r35_e4mp)
+    psql(f"UPDATE bookings SET \"createdAt\" = now() - interval '25 hours' WHERE id = '{_r35_e4_id}'")
+    s, _r35_ex2 = call("POST", "/bookings/expire-stale", admin)
+    check("R35 D-S8 second run does NOT claim the receipt-submitted booking",
+          s in (200, 201) and _r35_e4_id not in ((_r35_ex2 or {}).get("bookingIds") or []), _r35_ex2)
+    s, _r35_e4g = call("GET", f"/bookings/{_r35_e4_id}", admin)
+    check("R35 D-S8 stale receipt-submitted booking stays awaiting (vendor may still confirm)",
+          s == 200 and _r35_e4g.get("status") == "awaiting_payment_confirmation", _r35_e4g)
+# D: non-owner cannot trigger the expiry.
+s, _r35_ex3 = call("POST", "/bookings/expire-stale", customer)
+check("R35 D-S8 customer cannot trigger the expiry -> 403", s == 403, _r35_ex3)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

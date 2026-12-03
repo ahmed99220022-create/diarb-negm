@@ -1383,7 +1383,7 @@ export class AdminService {
   // and the report total can both be derived from the same numbers.
   // Fix round 23 (X2) — `windows` adds the same filtered rows bucketed
   // by Cairo calendar day ({today, week, all} x {orders, bookings,
-  // sections {fields, tables, svc, med, rx}, refunds}) so the
+  // sections {fields, tables, svc, med, rx, halls, lessons}, refunds}) so the
   // accountant's stats tab stops hard-coding '…' for today/week.
   async bookingsCounts(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
     const all = await this.bookings.find();
@@ -1555,17 +1555,16 @@ export class AdminService {
     // windows.today for bookings — the filtered set is «slots today»,
     // the today bucket is «made today» — and the E2E pins both.)
     // Booking sections: resource type field→fields, table→tables,
-    // doctor→med; a resource-less (service) booking→svc; hall→halls
-    // (R35-HALLS, D-05 — halls used to count in `bookings` only, so
-    // the per-section table summed below the "حجوزات اليوم/الأسبوع"
-    // cards on the same screen). Order sections: orders from a
-    // pharmacy-category vendor→rx (other orders count in `orders`
+    // Booking sections: resource type field→fields, table→tables,
+    // doctor→med; a resource-less (service) booking→svc; hall→halls,
+    // lesson→lessons (R35-HALLS, D-05 — halls used to count in
+    // `bookings` only, so the per-section table summed below the
+    // "حجوزات اليوم/الأسبوع" cards on the same screen). Order sections: orders from a    // pharmacy-category vendor→rx (other orders count in `orders`
     // only). Refunds = refunded-order amounts (refundAmount ?? total),
     // bucketed by the order's Cairo creation day — the same rule the
     // `rows` refunds use, so windows.all.refunds === totals.refunds.
-    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number; halls: number }; refunds: number };
-    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0, halls: 0 }, refunds: 0 });
-    const windows = { today: blankWindow(), week: blankWindow(), all: blankWindow() };
+    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number; halls: number; lessons: number }; refunds: number };
+    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0, halls: 0, lessons: 0 }, refunds: 0 });    const windows = { today: blankWindow(), week: blankWindow(), all: blankWindow() };
     const winTodayStr = dayStr(new Date()) ?? '';
     const winWeekStartDay = dayStr(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) ?? '';
     const bucket = (day: string | null | undefined, fn: (w: WindowAgg) => void) => {
@@ -1594,8 +1593,11 @@ export class AdminService {
         else if (r.type === 'field') w.sections.fields += 1;
         else if (r.type === 'table') w.sections.tables += 1;
         else if (r.type === 'doctor') w.sections.med += 1;
+        // R35 fix (S9-D9 + S12-D07) — hall/lesson bookings finally land
+        // in a section bucket (halls/lessons) instead of counting in
+        // windows.bookings only, so sum(sections) == bookings again.
         else if (r.type === 'hall') w.sections.halls += 1;
-      });
+        else if (r.type === 'lesson') w.sections.lessons += 1;      });
     }
     for (const o of allOrders) {
       if (o.status === 'cancelled') continue;
@@ -1612,8 +1614,7 @@ export class AdminService {
       });
     }
     return {
-      total, bySection, byType, ordersTotal, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x effective commission % (explicit per-vendor % wins, else the owner-set global % — R35, S12-D-03); refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, resource-less service bookings→svc (hall/lesson count in bookings only); order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: rowsArr, totals,
-      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
+      total, bySection, byType, ordersTotal, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x effective commission % (explicit per-vendor % wins, else the owner-set global % — R35, S12-D-03); refunds = refunded amounts. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: rowsArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },
     };
   }
 

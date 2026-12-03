@@ -167,6 +167,17 @@ export interface ComputeBookingRefundInput {
    *  general 24h rule. Absent (legacy rows) a hall falls back to the
    *  general 24h rule on the whole paid amount. */
   hallDeposit?: { depositPaid: number; balancePaid: number } | null;
+  /** R35 (D-18, hall deposit bands) — when a hall booking was paid in
+   *  parts, the DEPOSIT portion refunds on the hall's displayed
+   *  deposit bands (full before `fullBeforeHours`, half before
+   *  `halfBeforeHours`, none after) while any BALANCE paid follows
+   *  the general 24h rule. `depositAmount` is the deposit part of
+   *  `paidAmount`. CommerceService fills these from the booking's
+   *  `depositPaid` + `parseHallDepositBands(resource.depositRefundPolicy)`
+   *  (bookingRefundComputation); without them a hall uses the general
+   *  rule for the whole amount, as before. */
+  depositAmount?: number;
+  depositBands?: { fullBeforeHours: number; halfBeforeHours: number };
 }
 
 /** R35 (S12/T-D3, D-08) — the owner-editable refund bands. Stored in
@@ -187,9 +198,29 @@ export const DEFAULT_REFUND_BANDS: RefundBands = {
   generalFullHours: 24,
 };
 
+/** R35 (D-18) — read a hall's displayed deposit bands out of its
+ *  `depositRefundPolicy` text («يُسترد كاملًا عند الإلغاء قبل 7 أيام،
+ *  ويُسترد 50% عند الإلغاء قبل 3 أيام» → {168, 72}). The first
+ *  «قبل N أيام» is the full-refund boundary, the second the half
+ *  boundary. Anything unparseable (or a half boundary that is not
+ *  below the full one) falls back to the seed's 7d/3d bands — the
+ *  bands the hall page has always displayed. */
+export function parseHallDepositBands(policy?: string | null): { fullBeforeHours: number; halfBeforeHours: number } {
+  const fallback = { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 };
+  if (!policy) return fallback;
+  const days: number[] = [];
+  const re = /قبل\s+(\d+)\s*أيام/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(policy)) !== null) days.push(Number(m[1]));
+  if (days.length < 2) return fallback;
+  const full = days[0] * 24;
+  const half = days[1] * 24;
+  if (!(full > 0 && half > 0 && half < full)) return fallback;
+  return { fullBeforeHours: full, halfBeforeHours: half };
+}
+
 export function computeBookingRefund(input: ComputeBookingRefundInput, bands: RefundBands = DEFAULT_REFUND_BANDS): RefundComputation {
-  const paid = round2(input.paidAmount);
-  const hours = hoursUntil(input.appointmentAt, input.now);
+  const paid = round2(input.paidAmount);  const hours = hoursUntil(input.appointmentAt, input.now);
   const h = hours ?? 0;
   if (input.resourceType === 'field') {
     if (h > bands.fieldFullHours) {
@@ -200,22 +231,25 @@ export function computeBookingRefund(input: ComputeBookingRefundInput, bands: Re
     }
     return { amount: 0, rule: 'field_none_24h', ruleLabelAr: REFUND_RULE_LABELS.field_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }
-  if (input.resourceType === 'hall' && input.hallDeposit) {
-    // R35-HALLS (D-18): deposit bands (7d full / 3d 50% / after 0) +
+  if (input.resourceType === 'hall' && (input.hallDeposit || (input.depositAmount ?? 0) > 0)) {
+    // R35-HALLS + R35-Booking (D-18): deposit portion on the hall's
+    // displayed bands (from parseHallDepositBands when the caller
+    // passes depositBands, else the seed 7d/3d defaults) and the
     // balance under the general rule (bands.generalFullHours,
     // owner-editable via the refund policy). Boundaries are strict on
     // the upper side, like the field bands: exactly 7d is NOT "more
     // than 7 days", so it falls in the 50% band; exactly 3d is 0.
-    const dep = round2(input.hallDeposit.depositPaid);
-    const bal = round2(input.hallDeposit.balancePaid);
-    const depRefund = h > 7 * 24 ? dep : h > 3 * 24 ? round2(dep * 0.5) : 0;
+    const dep = round2(input.hallDeposit ? input.hallDeposit.depositPaid : Math.min(input.depositAmount ?? 0, paid));
+    const bal = round2(input.hallDeposit ? input.hallDeposit.balancePaid : paid - dep);
+    const fullH = input.depositBands?.fullBeforeHours ?? 7 * 24;
+    const halfH = input.depositBands?.halfBeforeHours ?? 3 * 24;
+    const depRefund = h > fullH ? dep : h > halfH ? round2(dep * 0.5) : 0;
     const balRefund = h > bands.generalFullHours ? bal : 0;
     const amount = round2(depRefund + balRefund);
-    const rule: RefundRuleKey = h > 7 * 24 ? 'hall_full_7d' : h > 3 * 24 ? 'hall_deposit_half_3d' : h > bands.generalFullHours ? 'hall_balance_only' : 'hall_none';
+    const rule: RefundRuleKey = h > fullH ? 'hall_full_7d' : h > halfH ? 'hall_deposit_half_3d' : h > bands.generalFullHours ? 'hall_balance_only' : 'hall_none';
     return { amount, rule, ruleLabelAr: REFUND_RULE_LABELS[rule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }
-  if (h > bands.generalFullHours) {    return { amount: paid, rule: 'booking_full_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
-  }
+  if (h > bands.generalFullHours) {    return { amount: paid, rule: 'booking_full_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };  }
   return { amount: 0, rule: 'booking_none_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
 }
 

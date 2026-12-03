@@ -29,13 +29,12 @@ import {
   Delivery, Courier, Vendor, Product, Address, DeliveryFee, Notification,
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
-  RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest,
+  RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
   ServiceRequest, ServiceRequestQuote,
 } from '../entities';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
-  DEFAULT_REFUND_BANDS,
-} from '../refund-rules';
+  DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
 import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
@@ -97,6 +96,51 @@ function addMinutes(t: string, mins: number) {
   const d = new Date(2000, 0, 1, h, m + mins);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
+/** R35 fix (S1-D2) — "HH:MM" -> minutes since midnight, for interval
+ *  overlap maths (string comparison breaks when an end time wraps past
+ *  midnight, e.g. 22:00 + 2h = "00:00"). */
+function minutesOf(t: string): number {
+  const [h, m] = String(t).split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+function hhmmOf(mins: number): string {
+  const m = ((mins % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+/** R35 fix (Fields D5/D6) — "today" / "now" in the app timezone.
+ *  main.ts pins process.env.TZ = 'Africa/Cairo', so the local date
+ *  parts ARE Cairo's. */
+function cairoTodayStr(): string {
+  const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+}
+function cairoNowMinutes(): number {
+  const n = new Date();
+  return n.getHours() * 60 + n.getMinutes();
+}
+/** R35 fix (Fields D6 / D-19) — an unpaid booking holds its slot for
+ *  24h only. ONE place owns the 24h rule: the clash check and the
+ *  availability list both ignore a stale awaiting booking (the daily
+ *  scheduler, F-Subs, cancels such rows for real; until it runs, the
+ *  slot is already free here). */
+export const BOOKING_HOLD_MS = 24 * 3600 * 1000;
+export function isStaleAwaitingBooking(b: { status: string; createdAt?: Date | string | null }): boolean {
+  if (b.status !== 'awaiting_payment_confirmation') return false;
+  if (!b.createdAt) return false;
+  const t = b.createdAt instanceof Date ? b.createdAt.getTime() : Date.parse(String(b.createdAt));
+  if (Number.isNaN(t)) return false;
+  return Date.now() - t > BOOKING_HOLD_MS;
+}
+/** R35 fix (S9-D3) — the only order statuses PATCH /orders/:id/status
+ *  may set. Anything else (incl. arbitrary strings) is a 400.
+ *  'with_courier' IS a real status (vendor hands the order to the
+ *  courier — frontend button «تسليم الطلب لمسؤول التوصيل», label
+ *  «خرج للتوصيل»); the OrderStatus union in entities.ts carries it
+ *  too. It moves the order forward, so the receipt gate below covers
+ *  it like on_way/delivered. */
+export const ORDER_STATUSES = [
+  'awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way', 'delivered', 'cancelled',
+] as const;
 /** "HH:MM" -> numeric hour (16:30 -> 16.5) for renderers that add hours. */
 function hourNum(t: string | null | undefined): number | null {
   if (!t) return null;
@@ -201,7 +245,15 @@ export function doctorSettingsOf(r: BookableResource): DoctorSettingsResolved {
     daysOff: r.daysOff ?? [],
     followUpCount,
     followUpPrices,
-    disabledSlots: Array.isArray(r.disabledSlots) ? [...r.disabledSlots] : [],
+    // R35 merge: the column holds numbers (doctor hours, D6) or
+    // "HH:MM" strings (field hours, Fields D4) — coerce to hours.
+    disabledSlots: Array.isArray(r.disabledSlots)
+      ? [...new Set(
+          r.disabledSlots
+            .map((x) => (typeof x === 'number' ? x : (/^(\d{1,2}):\d{2}$/.test(String(x)) ? Number(String(x).split(':')[0]) : NaN)))
+            .filter((hh): hh is number => Number.isInteger(hh) && hh >= 0 && hh <= 23),
+        )]
+      : [],
     followupCount: followUpCount,
     followupPrices: [...followUpPrices],
   };
@@ -290,7 +342,11 @@ function coerceFollowUpPrices(v: unknown): number[] | null {
  *  followUpPrices array is padded with 0 / truncated to followUpCount
  *  so every allowed ordinal has exactly one price. */
 function validateDoctorSettings(
-  input: Partial<DoctorSettings> & { followupCount?: unknown; followupPrices?: unknown },
+  // R35 merge: disabledSlots arrives as numbers (doctor hours, D6) or
+  // "HH:MM" strings (field hours, Fields D4) — the column holds both.
+  // Only a doctor's numbers are validated here (see below); a field's
+  // strings are validated by the resource path, never here.
+  input: Omit<Partial<DoctorSettings>, 'disabledSlots'> & { disabledSlots?: Array<string | number> | null; followupCount?: unknown; followupPrices?: unknown },
   isDoctor: boolean,
   /** The resource's stored followUpCount (update path) — a
    *  prices-only PATCH must not silently shrink it. */
@@ -326,7 +382,7 @@ function validateDoctorSettings(
   }
   const hasAny = merged.workingDays !== undefined || merged.daysOff !== undefined
     || merged.followUpCount !== undefined || merged.followUpPrices !== undefined
-    || merged.disabledSlots !== undefined
+    || (isDoctor && merged.disabledSlots !== undefined)
     || raw.followupCount !== undefined || raw.followupPrices !== undefined;
   if (!isDoctor && hasAny) {
     throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices, disabledSlots) apply only to doctor resources');
@@ -369,7 +425,11 @@ function validateDoctorSettings(
       ? Math.round(slotRaw) : 60;
     out.workingHours = { from: whFrom, to: whTo, slotMinutes };
   }
-  if (merged.disabledSlots !== undefined) {
+  // R35 merge: only a doctor's disabledSlots are validated here
+  // (hours 0–23). A field's "HH:MM" strings are validated by the
+  // resource path (updateResource) and must never reach this check —
+  // they are not doctor settings.
+  if (isDoctor && merged.disabledSlots !== undefined) {
     if (merged.disabledSlots !== null) {
       if (!Array.isArray(merged.disabledSlots) || merged.disabledSlots.some((h) => !Number.isInteger(h) || h < 0 || h > 23)) {
         throw new BadRequestException('disabledSlots must be slot start-hours 0–23');
@@ -516,6 +576,16 @@ export function presentHallPricing(
 export class OrderItemDto {
   @IsString() productId!: string;
   @IsInt() @Min(1) quantity!: number;
+  /** R35 fix (S1-D3) — chosen size for sized products (fashion).
+   *  Validated against the product's sizes list in createOrder and
+   *  stored on the order item, so a size exchange can swap it later. */
+  @IsOptional() @IsString() size?: string;
+}
+/** R35 fix (S1-D3) — size-exchange request: swap ONE order item to a
+ *  different size of the same product (same price, same product). */
+export class ExchangeOrderItemDto {
+  @IsString() itemId!: string;
+  @IsString() size!: string;
 }
 /** Fix round 14 (note 27) — multi-merchant delivery-fee quote, called by
  *  the checkout BEFORE the customer pays: the customer sees the fee per
@@ -626,6 +696,12 @@ export class CreateResourceDto {
   @IsOptional() @IsNumber() nightPricePerUnit?: number;
   @IsOptional() @IsNumber() nightFromHour?: number;
   @IsOptional() @IsNumber() depositAmount?: number;
+  /** R35 — disabled slots, TWO shapes by resource type (see the
+   *  BookableResource column): doctor hours as numbers 0–23 (D6),
+   *  field hours as "HH:MM" strings (Fields D4). Declared here so
+   *  the whitelisting ValidationPipe on PATCH /resources/:id does
+   *  not strip it before the service sees it. */
+  @IsOptional() @IsArray() disabledSlots?: Array<string | number> | null;
   @IsOptional() @IsString() depositRefundPolicy?: string;
   @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
   /** Fix round 14 — doctor profile fields (Ahmed notes 19/37): only
@@ -638,8 +714,6 @@ export class CreateResourceDto {
   @IsOptional() @IsArray() daysOff?: string[] | null;
   @IsOptional() @IsInt() @Min(0) followUpCount?: number | null;
   @IsOptional() @IsArray() followUpPrices?: number[] | null;
-  /** R35 (D6) — disabled slot start-hours (0–23) for doctor resources. */
-  @IsOptional() @IsArray() disabledSlots?: number[] | null;
   /** Fix round 15 (R-07) — lowercase aliases the UI actually sends
    *  (`followupCount` / `followupPrices`). They MUST be declared here:
    *  the create endpoint runs a whitelisting ValidationPipe, which
@@ -742,7 +816,7 @@ export class CommerceService {
     // a quote books at the quoted price and confirms the request.
     @InjectRepository(ServiceRequest) private svcRequests: Repository<ServiceRequest>,
     @InjectRepository(ServiceRequestQuote) private svcQuotes: Repository<ServiceRequestQuote>,
-    @InjectDataSource() private ds: DataSource,
+    @InjectRepository(Category) private categories: Repository<Category>,    @InjectDataSource() private ds: DataSource,
     // Single availability truth lives in PeopleService (D5).
     private people: PeopleService,
   ) {}
@@ -1383,6 +1457,17 @@ export class CommerceService {
       throw new BadRequestException('paymentMethod is required for orders with items');
     }
     if (dto.paymentMethod) assertSupportedMethod(dto.paymentMethod);
+    // R35 fix (S9-D2, P0) — pharmacy purchases are PREPAID ONLY (spec:
+    // «الدفع المسبق إلزامي… الشراء من الصيدليات: دفع مسبق كامل قبل
+    // تأكيد الطلب»): a pharmacy-category vendor takes no cash on
+    // delivery / cash on site, for any order. COD stays allowed for
+    // restaurants/shops, where it fits real local practice.
+    if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
+      const cat = vendor.categoryId ? await this.categories.findOne({ where: { id: vendor.categoryId } }) : null;
+      if (cat?.slug === 'pharmacies') {
+        throw new BadRequestException('Pharmacy orders are prepaid only — cash on delivery is not accepted for pharmacies');
+      }
+    }
     const isDirect = !!dto.paymentMethod && DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
     const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod!, vendor.paymentDetails) : null;
     if (isDirect && !detail) {
@@ -1477,6 +1562,13 @@ export class CommerceService {
       for (const it of dto.items) {
         const p = await tx.findOne(Product, { where: { id: it.productId, vendorId: vendor.id } });
         if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        // R35 fix (S1-D3) — a supplied size must exist on the product.
+        const itemSize = typeof it.size === 'string' ? it.size.trim() : '';
+        if (itemSize && Array.isArray((p as Product & { sizes?: string[] }).sizes)
+          && (p as Product & { sizes?: string[] }).sizes!.length
+          && !(p as Product & { sizes?: string[] }).sizes!.includes(itemSize)) {
+          throw new BadRequestException(`Size ${itemSize} is not available for ${p.nameAr}`);
+        }
         if (p.stock < it.quantity) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
         p.stock -= it.quantity;
         await tx.save(p);
@@ -1485,6 +1577,7 @@ export class CommerceService {
         items.push(tx.create(OrderItem, {
           productId: p.id, nameSnapshot: p.nameAr,
           priceSnapshot: Number(p.price), quantity: it.quantity, total,
+          size: itemSize || null,
         }));
       }
       const o = tx.create(Order, {
@@ -1859,29 +1952,38 @@ export class CommerceService {
     if (!status || typeof status !== 'string') {
       throw new BadRequestException('status is required');
     }
-    // Fix round 15 follow-up (PATCH-status bypass) — PATCHing an order
-    // to 'confirmed' used to skip the R-30 receipt gate entirely: no
-    // paymentStatus change, no delivery task. A direct-payment order
-    // (online transfer) that is not paid yet can only be confirmed
-    // through the receipt flow (customer submits the receipt, then the
-    // vendor confirms it via confirm-receipt / confirm-payment).
-    // COD orders (paymentStatus 'pending_cod') have no receipt step,
-    // so confirming them here stays legal, as does confirming an
-    // already-paid order. The OWNER may still force it with an
-    // explicit {force: true} — audit-logged — because the owner can
-    // delete or modify anything from his panel; a vendor's force flag
-    // is ignored (the DB role is checked, not the JWT claim).
-    if (status === 'confirmed'
+    // R35 fix (S9-D3, P0) — the R15 PATCH bypass fix was incomplete:
+    // it gated ONLY 'confirmed', so a vendor could PATCH 'delivered'
+    // (or any arbitrary string — no whitelist at all) on an unpaid
+    // awaiting_payment_confirmation order and the 'delivered' branch
+    // below completed the delivery + freed the courier while the
+    // money was never confirmed. Two gates now, in this order:
+    // (1) WHITELIST — only real OrderStatus values are accepted.
+    // (2) RECEIPT GATE on EVERY transition that moves an order
+    // forward (confirmed / preparing / with_courier / on_way /
+    // delivered): a direct-payment order whose paymentStatus is still
+    // awaiting_payment_confirmation / receipt_submitted cannot move
+    // forward without a vendor-confirmed receipt. COD orders
+    // (paymentStatus 'pending_cod') have no receipt step, so they
+    // stay legal here, as do already-paid orders. The OWNER may
+    // still force it with an explicit {force: true} — audit-logged
+    // — because the owner can delete or modify anything from his
+    // panel; a vendor's force flag is ignored (the DB role is
+    // checked, not the JWT claim).
+    if (!(ORDER_STATUSES as readonly string[]).includes(status)) {
+      throw new BadRequestException(`Unknown order status: ${status}`);
+    }
+    if (['confirmed', 'preparing', 'with_courier', 'on_way', 'delivered'].includes(status)
       && ['awaiting_payment_confirmation', 'receipt_submitted'].includes(o.paymentStatus)) {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
       if (!opts.force || !dbUser || dbUser.role !== 'admin') {
         throw new BadRequestException(
-          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا (an unpaid order cannot be confirmed without a receipt)',
+          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا (an unpaid order cannot move forward without a confirmed payment receipt)',
         );
       }
       await this.audit.save(this.audit.create({
-        actorId: user.id, action: 'order.confirmed_forced', resourceType: 'order',
-        resourceId: o.id, details: { orderNumber: o.orderNumber, paymentStatus: o.paymentStatus },
+        actorId: user.id, action: status === 'confirmed' ? 'order.confirmed_forced' : 'order.status_forced', resourceType: 'order',
+        resourceId: o.id, details: { orderNumber: o.orderNumber, paymentStatus: o.paymentStatus, forcedStatus: status },
       }));
     }
     const statusBefore = o.status;
@@ -1930,6 +2032,63 @@ export class CommerceService {
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
+  }
+
+  /** R35 fix (S1-D3, P1 — spec §3 «استبدال واسترجاع») — minimal
+   *  size-exchange flow: the customer swaps ONE order item to a
+   *  different size OF THE SAME PRODUCT (same price, same product —
+   *  stock is per-product, so no stock move is needed). Rules:
+   *  caller owns the order (or is the owner/admin); the order must
+   *  still be undispatchable (new / awaiting_payment_confirmation /
+   *  confirmed / preparing — never on_way / with_courier / delivered /
+   *  cancelled);
+   *  the product must actually offer sizes and the new size must be
+   *  one of them and different from the current one. A swap to a
+   *  DIFFERENT product, or to a different price, is NOT covered here
+   *  (price differences need a payment flow) — the customer cancels
+   *  and re-orders for that. The vendor is notified so he packs the
+   *  right size. */
+  async exchangeOrderItem(orderId: string, user: AuthedUser, dto: ExchangeOrderItemDto) {
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const allowed = user.role === 'admin' || user.id === o.userId || (v && v.ownerId === user.id);
+    if (!allowed) throw new ForbiddenException('Cannot exchange items on this order');
+    if (['on_way', 'with_courier', 'delivered', 'cancelled'].includes(o.status)) {
+      throw new BadRequestException(`Cannot exchange sizes on an order that is ${o.status}`);
+    }
+    const item = await this.orderItems.findOne({ where: { id: dto.itemId, orderId: o.id } });
+    if (!item) throw new NotFoundException('Order item not found');
+    const p = await this.products.findOne({ where: { id: item.productId } });
+    if (!p) throw new NotFoundException('Product not found');
+    const sizes = (p as Product & { sizes?: string[] }).sizes ?? [];
+    const newSize = (dto.size ?? '').trim();
+    if (!Array.isArray(sizes) || !sizes.length) {
+      throw new BadRequestException('This product has no sizes to exchange');
+    }
+    if (!newSize || !sizes.includes(newSize)) {
+      throw new BadRequestException(`Size ${newSize || '(empty)'} is not available for ${p.nameAr}`);
+    }
+    if ((item.size ?? null) === newSize) {
+      throw new BadRequestException('The item is already this size');
+    }
+    const oldSize = item.size ?? null;
+    item.size = newSize;
+    await this.orderItems.save(item);
+    await this.orders.manager.save(OrderStatusHistory, {
+      orderId: o.id, status: o.status, changedBy: user.id,
+      note: `استبدال مقاس: «${item.nameSnapshot}» من ${oldSize ?? '—'} إلى ${newSize}`,
+    });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'order.size_exchanged', resourceType: 'order',
+      resourceId: o.id, details: { orderNumber: o.orderNumber, itemId: item.id, productId: item.productId, oldSize, newSize },
+    }));
+    if (v) {
+      await this.notify(v.ownerId, 'order', 'طلب استبدال مقاس',
+        `العميل طلب استبدال مقاس «${item.nameSnapshot}» في الطلب ${o.orderNumber} من ${oldSize ?? '—'} إلى ${newSize}`,
+        { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    }
+    return this.getOrder(o.id, user);
   }
 
   async cancelOrder(orderId: string, user: AuthedUser, reason?: string) {
@@ -2805,8 +2964,19 @@ export class CommerceService {
       resourceType: r?.type ?? (b.productId ? 'service' : null),
       appointmentAt,
       hallDeposit: isHall ? { depositPaid, balancePaid: Math.max(0, round2(paidAmount - depositPaid)) } : null,
-    }, await this.refundBands());
-  }
+      // R35 (D-18) — hall deposit bands: only when part of the hall
+      // price was actually paid as a deposit (depositPaid > 0, the
+      // staged state F-Halls' D-02 flow creates). The bands are read
+      // from the hall's displayed depositRefundPolicy (7d full / 3d
+      // half in the seed text); the balance follows the general 24h
+      // rule. depositPaid is 0 until that flow lands, so a
+      // full-price hall booking keeps the general rule — this wiring
+      // changes nothing today, it just makes the engine branch live
+      // the moment a deposit exists.
+      ...(r?.type === 'hall' && Number(b.depositPaid) > 0
+        ? { depositAmount: Number(b.depositPaid), depositBands: parseHallDepositBands(r.depositRefundPolicy) }
+        : {}),
+    }, await this.refundBands());  }
 
   /** R35 (S12/T-D3, D-08) — the owner-set refund bands (app_config
    *  `refund_policy` {bands}); absent/invalid => the spec defaults. */
@@ -3586,6 +3756,25 @@ export class CommerceService {
     if (dayPricePerUnit !== undefined && dayPricePerUnit !== null) {
       (rest as Partial<CreateResourceDto>).pricePerUnit = dayPricePerUnit;
     }
+    // R35 fix (Fields D4) — disabledSlots are validated + normalised
+    // here (HH:MM, deduped, at most 24), never stored raw: a bad
+    // entry is a 400, not a silently unmatchable slot. Doctors are
+    // EXEMPT: the doctor panel sends slot start-HOURS as numbers
+    // (D6, toggleDocSlot/saveDoctorHours) and validateDoctorSettings
+    // below validates those — normalising them as HH:MM would 400
+    // every doctor slot toggle.
+    if (r.type !== 'doctor' && (rest as Partial<CreateResourceDto>).disabledSlots !== undefined) {
+      const raw = (rest as Partial<CreateResourceDto>).disabledSlots;
+      if (!Array.isArray(raw)) throw new BadRequestException('disabledSlots must be an array of HH:MM strings');
+      const norm: string[] = [];
+      for (const x of raw) {
+        const n = normalizeHHMM(x);
+        if (!n) throw new BadRequestException(`disabledSlots entry ${JSON.stringify(x)} is not a valid HH:MM time`);
+        if (!norm.includes(n)) norm.push(n);
+      }
+      if (norm.length > 24) throw new BadRequestException('disabledSlots holds at most 24 hours');
+      (rest as Partial<CreateResourceDto>).disabledSlots = norm;
+    }
     // Fix round 14 — doctor profile fields on the doctor's own resource
     // (or the owner's): validated + normalized against the STORED
     // follow-up count, so a prices-only PATCH cannot shrink the count.
@@ -3731,14 +3920,39 @@ export class CommerceService {
       // by design; the widget must not block a day booking on it).
       hasNightRate: r.nightPricePerUnit != null,
       priceByHour,
-      bookedStartTimes: booked.map((b) => b.startTime),
+      // R35 fix (S1-D2) — bookedStartTimes now expands every live
+      // booking to EVERY hour it covers (a 20:00 2h booking blocks
+      // 20:00 AND 21:00), so a second client never sees an occupied
+      // hour as free. Derived from startTime + endTime (healed to
+      // hoursCount when endTime is missing); end <= start wraps past
+      // midnight and is treated as next-day.
+      bookedStartTimes: (() => {
+        const out: string[] = [];
+        for (const b of booked) {
+          // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold no
+          // longer blocks the hour; the scheduler cancels the row.
+          if (isStaleAwaitingBooking(b)) continue;
+          const sMin = minutesOf(b.startTime);
+          let eMin = b.endTime ? minutesOf(b.endTime) : sMin + (b.hoursCount || 1) * 60;
+          if (eMin <= sMin) eMin += 1440;
+          for (let m = sMin; m < eMin; m += 60) out.push(hhmmOf(m));
+        }
+        return [...new Set(out)].sort();
+      })(),
       /* R35 (D6) — hours the doctor switched off in his panel: the
          booking widget must not offer them, and createBooking rejects
-         them server-side too. */
-      disabledStartTimes: r.type === 'doctor'
-        ? (doctorSettings ? doctorSettings.disabledSlots.map((h) => `${String(h).padStart(2, '0')}:00`) : [])
-        : [],
-      doctorSettings,
+         them server-side too. R35 fix (Fields D4) — hours the owner
+         closed on the resource itself (disabledSlots); the widget
+         greys them out and createBooking rejects them. */
+      disabledStartTimes: [...new Set([
+        // R35 merge: the column holds numbers (doctor hours) or
+        // "HH:MM" strings (field hours) — normalize to "HH:MM".
+        ...(r.disabledSlots ?? []).map((x) => (typeof x === 'number' ? `${String(x).padStart(2, '0')}:00` : String(x))),
+        ...(r.type === 'doctor' && doctorSettings ? doctorSettings.disabledSlots.map((hh) => `${String(hh).padStart(2, '0')}:00`) : []),
+      ])],
+      // R35 fix (Fields D6 / D-19) — an unpaid booking holds its slot
+      // this long (hours) before the hold releases.
+      paymentHoldHours: 24,      doctorSettings,
       dayOff: doctorSettings ? doctorSettings.daysOff.includes(date) : false,
       workingDay: doctorSettings
         ? (doctorSettings.workingDays === null || doctorSettings.workingDays.includes(weekdayOf(date)))
@@ -4263,12 +4477,28 @@ export class CommerceService {
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
     const r = await this.getResource(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('Resource is not active');
+    // R35 fix (Fields D5, Doctors D10/D11) — server-side date/time
+    // validation for EVERY booking type (it used to exist only for
+    // doctors, and only partially): date must be YYYY-MM-DD, never in
+    // the past; startTime must be HH:MM (normalised — "9:00" becomes
+    // "09:00" before anything compares it) and never in the past when
+    // the date is today.
+    if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
+      throw new BadRequestException('date is required as YYYY-MM-DD');
+    }
     // R35 (D5) — normalize the start time first: a non-padded "9:00"
     // used to defeat the lexicographic working-hours comparison, and
     // an invalid time reached the clash check / stored row.
     const startTime = normalizeHHMM(dto.startTime);
     if (!startTime) throw new BadRequestException('startTime must be HH:MM (00:00–23:59)');
-    assertSupportedMethod(dto.paymentMethod);
+    dto.startTime = startTime;
+    const todayStr = cairoTodayStr();
+    if (dto.date < todayStr) {
+      throw new BadRequestException('Cannot book a date in the past');
+    }
+    if (dto.date === todayStr && minutesOf(startTime) <= cairoNowMinutes()) {
+      throw new BadRequestException('Cannot book a time that already passed today');
+    }    assertSupportedMethod(dto.paymentMethod);
     if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
       throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
     }
@@ -4315,9 +4545,14 @@ export class CommerceService {
     // forced to 1 for halls (a client-sent 3 used to charge 3x the
     // quoted period price).
     const hours = r.type === 'hall' ? 1 : (dto.hoursCount ?? 1);
+    // R35 fix (Fields D5) — hoursCount has a ceiling: the field UI
+    // offers 1–3 hours, and an unbounded count could book a whole day.
+    if (hours < 1) throw new BadRequestException('hoursCount must be at least 1');
+    if (r.type === 'field' && hours > 3) {
+      throw new BadRequestException('Field bookings are at most 3 hours');
+    }
     const wh = workingHoursWindow(r);
-    const slotMins = r.type === 'doctor' ? (wh?.slotMinutes ?? 60) : (r.workingHours?.slotMinutes ?? 60);
-    const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
+    const slotMins = r.type === 'doctor' ? (wh?.slotMinutes ?? 60) : (r.workingHours?.slotMinutes ?? 60);    const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
     const endTime = addMinutes(startTime, durationMins);
     // R35 (D5) — a doctor with no (or malformed) working hours takes no
     // bookings at all (the hours check used to be skipped entirely when
@@ -4343,6 +4578,17 @@ export class CommerceService {
     } else if (wh) {
       if (toMinutes(startTime) < toMinutes(wh.from) || toMinutes(startTime) + durationMins > toMinutes(wh.to)) {
         throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+      }
+    }
+    // R35 fix (Fields D4) — hours the owner closed (disabledSlots on
+    // the resource) cannot be booked, via API or UI. Every requested
+    // hour is checked, not just the start.
+    if (r.disabledSlots?.length) {
+      const nHours = r.type === 'doctor' ? 1 : hours;
+      for (let k = 0; k < nHours; k++) {
+        if (r.disabledSlots.includes(addMinutes(dto.startTime, k * 60))) {
+          throw new BadRequestException('This time slot is closed by the business — choose another time');
+        }
       }
     }
     // Fix round 14 — doctor bookings (Ahmed notes 19/20/37): days off
@@ -4383,21 +4629,55 @@ export class CommerceService {
         });
       }
     }
-    let unitPrice = product ? Number(product.price) : this.unitPriceFor(r, startTime);
-    // Fix round 14 (B4) — a hall WITH an owner-set pricing matrix is
-    // charged from the matrix (season + day/night + Thursday premium),
-    // the same price GET /resources/:id/hall-price quotes. Fix round
-    // 15 (R-24) — a hall WITHOUT a matrix is charged from the SAME
-    // fallback matrix the quote uses (resource rates + default 20%
-    // Thursday premium), never the flat unit price: Thursday night
-    // quoted 12000 must book at 12000, in every season.
-    if (!product && r.type === 'hall') {
-      const matrix = await this.hallPricing.findOne({ where: { resourceId: r.id } });
-      unitPrice = hallPriceFor(matrix ?? hallFallbackPricing(r), dto.date, timeOfDayFor(startTime, r.nightFromHour)).price;
+    // R35 fix (S1-D1, P0 — Ahmed note 16, still open): the charge is
+    // now the PER-HOUR SUM, hour by hour, exactly as the frontend
+    // quote (priceByHour) and the availability table spell it out.
+    // The old code charged unitPriceFor(startTime) x hours, so a
+    // 17:00 2h field booking quoted 150 + 200 = 350 but was charged
+    // 150 x 2 = 300. The SERVER was wrong, not the quote: note 16
+    // says the correct total is 350. Doctor stays 1 unit (follow-up
+    // pricing overrides it in-transaction below); a hall sums the
+    // matrix price per hour (day/night per hour, same as hall-price).
+    const hallMatrix = (!product && r.type === 'hall')
+      ? await this.hallPricing.findOne({ where: { resourceId: r.id } }) : null;
+    const hourPrice = (hh: string): number => {
+      if (product) return Number(product.price);
+      if (r.type === 'hall') {
+        return hallPriceFor(hallMatrix ?? hallFallbackPricing(r), dto.date, timeOfDayFor(hh, r.nightFromHour)).price;
+      }
+      return this.unitPriceFor(r, hh);
+    };
+    let unitPrice = hourPrice(dto.startTime);
+    // R35 fix (Fields D7) — a field-hour product is only a valid price
+    // source when its price IS the slot's day/night rate: a crafted
+    // request used to attach ANY vendor product (e.g. a 10 EGP item)
+    // as the booking price, or the day product (150) to a night slot
+    // (200). The product's price x hours must equal the resource's
+    // per-hour sum for the requested hours — so a day product books
+    // day hours, a night product books night hours, and a straddling
+    // booking (17:00 2h = 350) cannot ride on any single product.
+    if (product && r.type === 'field') {
+      let perHourSum = 0;
+      for (let k = 0; k < hours; k++) perHourSum += this.unitPriceFor(r, addMinutes(dto.startTime, k * 60));
+      if (round2(Number(product.price) * hours) !== round2(perHourSum)) {
+        throw new BadRequestException('The field hour product does not match the day/night rate for the requested hours');
+      }    }
+    let totalPrice: number;
+    if (r.type === 'table') {
+      totalPrice = Number(r.depositAmount);
+    } else if (r.type === 'doctor') {
+      totalPrice = unitPrice;
+    } else {
+      totalPrice = 0;
+      for (let k = 0; k < hours; k++) totalPrice += hourPrice(addMinutes(dto.startTime, k * 60));
+      totalPrice = round2(totalPrice);
     }
-    let totalPrice = r.type === 'table'
-      ? Number(r.depositAmount)
-      : unitPrice * (r.type === 'doctor' ? 1 : hours);
+    // R35 (D-02, staged hall deposit) — the deposit flow belongs to
+    // F-Halls: this branch charges the FULL matrix price, exactly as
+    // before R35, and must NOT assume amount == totalPrice for halls
+    // (the staged deposit + remaining balance land in F-Halls' diff;
+    // the merge reconciles). totalPrice above is the per-hour matrix
+    // sum; depositPaid stays 0 here until that diff lands.
 
     try {
       const created = await this.ds.transaction(async (tx) => {
@@ -4421,13 +4701,32 @@ export class CommerceService {
             throw new ConflictException('This hall period is already booked for this date');
           }
         }
-        const clash = await tx.findOne(Booking, {
-          where: [
-            { resourceId: r.id, date: dto.date, startTime: startTime, status: 'confirmed' },
-            { resourceId: r.id, date: dto.date, startTime: startTime, status: 'awaiting_payment_confirmation' },
-          ],
-        });
-        if (clash) throw new ConflictException('This time slot is already booked');
+        // R35 fix (S1-D2 / S9-D1, P0) — INTERVAL overlap, not
+        // exact-startTime: a 20:00 2h booking blocks 21:00 too. The
+        // advisory lock serialises concurrent creates for the same
+        // resource+date inside the transaction, so two overlapping
+        // creates racing each other cannot both pass the check (the
+        // pre-existing partial unique index on (resourceId, date,
+        // startTime) stays as the same-start backstop; a true DB
+        // exclusion constraint would need a range column + migration,
+        // so the lock + check is the backstop that ships here).
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${r.id}:${dto.date}`]);
+        const live = await tx.find(Booking, {
+          where: { resourceId: r.id, date: dto.date, status: In(['confirmed', 'awaiting_payment_confirmation']) },        });
+        const startMin = minutesOf(dto.startTime);
+        const endMinRaw = startMin + durationMins;
+        const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
+        for (const ex of live) {
+          // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold
+          // does not block the slot.
+          if (isStaleAwaitingBooking(ex)) continue;
+          const exStart = minutesOf(ex.startTime);
+          let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
+          if (exEnd <= exStart) exEnd += 1440;
+          if (startMin < exEnd && exStart < endMin) {
+            throw new ConflictException('This time slot is already booked');
+          }
+        }
         // Fix round 14 — a follow-up booking is priced at THIS
         // ordinal's per-follow-up price (0 when that follow-up is
         // free) and is rejected once the patient used all follow-ups
@@ -4525,6 +4824,15 @@ export class CommerceService {
    *  room, is the scarce item. The studio meeting-appointment stays a
    *  ticket (no priced endpoint); the hall already has its priced
    *  resource. */
+  /** R35 fix (D-43) — a service booking is a LESSON when its vendor
+   *  is an education-category vendor. Only lessons get the conflict
+   *  check + hours enforcement in createServiceBooking. */
+  private async isLessonBooking(vendor: Vendor): Promise<boolean> {
+    if (!vendor.categoryId) return false;
+    const cat = await this.categories.findOne({ where: { id: vendor.categoryId } });
+    return cat?.slug === 'education';
+  }
+
   async createServiceBooking(user: AuthedUser, dto: CreateServiceBookingDto) {
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
@@ -4578,24 +4886,61 @@ export class CommerceService {
     const detail = zeroTotalService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
     if (!zeroTotalService && !detail) throw new BadRequestException('Vendor does not offer this payment method');
     const endTime = addMinutes(startTime, 60);
-    let created = await this.bookings.save(this.bookings.create({
+    // R35 fix (Sections item 24 / D-43) — LESSON bookings (education-
+    // category vendors) DO get a conflict check + hours enforcement,
+    // scoped to lessons only: other service bookings sharing this
+    // endpoint (home services, car maintenance) keep the documented
+    // no-conflict behaviour — a service vendor takes several jobs a
+    // day. A teacher cannot be double-booked for the same hour.
+    const isLesson = await this.isLessonBooking(vendor);
+    if (isLesson) {
+      const lessonRes = await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } });
+      if (lessonRes?.workingHours) {
+        if (startTime < lessonRes.workingHours.from || endTime > lessonRes.workingHours.to) {
+          throw new BadRequestException(`Outside lesson hours ${lessonRes.workingHours.from}–${lessonRes.workingHours.to}`);
+        }
+      }
+    }
+    const row = {
       bookingNumber: orderNumber('BK'),
       userId: user.id, resourceId: null, vendorId: vendor.id,
       productId: product.id, date: dto.date, startTime, endTime,
       hoursCount: 1, totalPrice: quotedPrice ?? Number(product.price), depositPaid: 0,
-      status: 'awaiting_payment_confirmation',
+      status: 'awaiting_payment_confirmation' as const,
       paymentMethod: dto.paymentMethod,
-      paymentStatus: 'awaiting_payment_confirmation',
+      paymentStatus: 'awaiting_payment_confirmation' as const,
       vendorPaymentDetail: detail,
       notes: dto.notes,
-    }));
+    };
+    let created = isLesson
+      ? await this.ds.transaction(async (tx) => {
+          // Serialise concurrent lesson bookings for this vendor+date.
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${dto.date}`]);
+          const live = await tx.find(Booking, {
+            where: { vendorId: vendor.id, date: dto.date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
+          });
+          const sMin = minutesOf(startTime);
+          const eMin = minutesOf(endTime);
+          for (const ex of live) {
+            if (isStaleAwaitingBooking(ex)) continue;
+            const exS = minutesOf(ex.startTime);
+            let exE = ex.endTime ? minutesOf(ex.endTime) : exS + (ex.hoursCount || 1) * 60;
+            if (exE <= exS) exE += 1440;
+            if (sMin < exE && exS < eMin) {
+              throw new ConflictException('This lesson time is already booked for this teacher');
+            }
+          }
+          const b = tx.create(Booking, row);
+          await tx.save(b);
+          return b;
+        })
+      : await this.bookings.save(this.bookings.create(row));
     // R35 (D2) — a free service owes nothing: auto-confirm at creation,
     // mirroring the order path, instead of leaving it awaiting a
     // receipt that can never exist.
     if (Number(created.totalPrice) === 0) {
       created = await this.autoConfirmZeroAmountBooking(created, vendor, user);
-    }
-    // Fix round 16 (R-33): service bookings notified nobody either.
+    }    // Fix round 16 (R-33): service bookings notified nobody either.
     const _r16sbcn = await this.customerNameOf(user.id);
     const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, merchantName: vendor.nameAr, vendorId: vendor.id };
     await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
@@ -4652,9 +4997,10 @@ export class CommerceService {
   /** Fix round 8 (D3/N8) — the customer's «مدفوعاتي» tab reads THIS.
    *  Payment operations derived from the customer's own PAID bookings
    *  (amount, method, vendor, date, booking code) + PAID orders. A
-   *  booking counts once its paymentStatus is 'paid' (customer declared
-   *  the transfer via mark-paid, or the vendor confirmed receipt); the
-   *  date is paidAt (stamped by those endpoints), falling back to
+   *  booking counts once its paymentStatus is 'paid' — i.e. the vendor
+   *  confirmed receipt (R35 fix S9-D12: a customer declaration via
+   *  mark-paid now leaves 'receipt_submitted' and is NOT paid); the
+   *  date is paidAt (stamped by the vendor confirm), falling back to
    *  updatedAt for rows paid before round 8 added the column. An order
    *  counts once its paymentStatus is 'paid' (vendor confirm-payment).
    *  Refunded rows are excluded (paymentStatus 'refunded'). Sorted
@@ -4864,7 +5210,23 @@ export class CommerceService {
       throw new ForbiddenException('Only the booking owner can mark it paid');
     }
     const vendorId = await this.vendorIdForBooking(bk);
+    // R35 fix (S9-D12, P2) — the customer DECLARING a transfer is not
+    // payment: 'paid' (and paidAt) now wait for the VENDOR to confirm
+    // the receipt (confirmBookingPayment / confirm-receipt), exactly
+    // like submitBookingReceipt, which already used
+    // paymentStatus='receipt_submitted'. Before this fix a mere
+    // declaration made cancelBooking create a PAID refund request for
+    // money nobody confirmed, and /payments/mine counted it as paid.
+    // Idempotent re-declare of the SAME pending receipt returns the
+    // booking as-is; a DIFFERENT number while one waits is a 409.
     if (bk.paymentStatus === 'paid') return this.presentBookingLoaded(bk);
+    if (bk.paymentStatus === 'receipt_submitted' && bk.receiptStatus === 'pending') {
+      const rn = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
+      if (rn && rn !== bk.receiptNumber) {
+        throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
+      }
+      return this.presentBookingLoaded(bk);
+    }
     if (bk.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
     // R35-HALLS (D-02): staged deposit — the declared amount is the
     // DEPOSIT (or the remaining balance), not the full total; and a
@@ -4892,15 +5254,11 @@ export class CommerceService {
       }
       declaredAmount = b.amount;
     }
-    // A deposit/balance declaration is a receipt submission, not a
-    // full payment: only the single-stage ('full') declaration keeps
-    // the old 'paid' status (D-39 owns changing that globally).
-    bk.paymentStatus = mpStaged.stage === 'full' ? 'paid' : 'receipt_submitted';
-    // Fix round 8 (D3/N8) — stamp WHEN the customer declared the transfer
-    // and keep the method snapshot (paymentMethod, chosen at booking):
-    // GET /payments/mine reads paidAt as the payment date. The audit row
-    // already recorded the amount + method; the row now does too.
-    bk.paidAt = new Date();
+    bk.paymentStatus = 'receipt_submitted';
+    // R35 fix (S9-D12) — paidAt is NOT stamped here: it is the
+    // vendor-confirmed payment date (confirmBookingPayment stamps it).
+    // Stamping it on a mere declaration made /payments/mine count
+    // unconfirmed money as paid.
     if (bk.receiptStatus !== 'pending') {
       // No receipt waiting yet: record this declaration's number as
       // the pending evidence for the vendor to confirm (or reject).
@@ -4921,9 +5279,8 @@ export class CommerceService {
     }
     await this.bookings.save(bk);
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'booking.payment_marked_paid', resourceType: 'booking',
-      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, amount: declaredAmount, paymentMethod: bk.paymentMethod, receiptNumber: bk.receiptNumber ?? receiptNumber },
-    }));
+      actorId: user.id, action: 'booking.receipt_submitted', resourceType: 'booking',
+      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, amount: Number(bk.totalPrice), paymentMethod: bk.paymentMethod, receiptNumber: bk.receiptNumber ?? receiptNumber },    }));
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (v) {
       const _r15bcn = await this.customerNameOf(bk.userId);
@@ -5037,6 +5394,132 @@ export class CommerceService {
         request: refundRequest ? await this.presentRefund(refundRequest) : null,
       },
     };
+  }
+
+  /** R35 fix (D-77) — POST /bookings/:id/complete: the vendor-side
+   *  terminal mark the frontend used to keep local-only:
+   *  setTableStatus 'attended' (the customer showed up; the deposit
+   *  is deducted from his bill) and setSvcStatus 'done' (the job was
+   *  carried out). The server has no 'attended'/'done' values — its
+   *  canonical terminal state is 'completed' (already used by the
+   *  cancel/refund paths: a completed booking is never re-cancelled,
+   *  and refunding one keeps it 'completed'), so both marks land
+   *  here as status='completed'; the frontend mirrors translate it
+   *  back to the vendor's words ('attended' for tables, 'done' for
+   *  services). Rules, mirroring confirmBookingPayment: ONLY the
+   *  booking's vendor owner (or admin/owner) may complete it — never
+   *  the customer (attendance/completion is the vendor's attestation);
+   *  only a 'confirmed' (paid) booking can complete; completing an
+   *  already-'completed' booking is idempotent (200, no duplicate
+   *  audit row). No money moves here: the booking is already paid;
+   *  completion just closes its lifecycle. */
+  async completeBooking(bookingId: string, user: AuthedUser) {
+    const b = await this.bookings.findOne({ where: { id: bookingId } });
+    if (!b) throw new NotFoundException('Booking not found');
+    const vendorId = await this.vendorIdForBooking(b);
+    const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the vendor can mark a booking completed');
+    }
+    if (b.status === 'completed') return this.presentBookingLoaded(b);
+    if (b.status !== 'confirmed') {
+      throw new BadRequestException(`Only a confirmed booking can be marked completed (booking is ${b.status})`);
+    }
+    b.status = 'completed';
+    await this.bookings.save(b);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'booking.completed', resourceType: 'booking',
+      resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId },
+    }));
+    const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    if (r?.type === 'table') {
+      await this.notify(b.userId, 'booking', 'تم تأكيد حضورك',
+        `أكّد صاحب النشاط حضورك لحجز الطاولة ${b.bookingNumber} — يُخصم العربون ${Number(b.totalPrice)} جنيه من فاتورتك.`,
+        { bookingId: b.id, vendorId });
+    } else if (!b.resourceId) {
+      await this.notify(b.userId, 'booking', 'تم تنفيذ حجز الخدمة',
+        `أكّد صاحب النشاط تنفيذ حجز الخدمة ${b.bookingNumber} — شكرًا لثقتك.`,
+        { bookingId: b.id, vendorId });
+    } else {
+      await this.notify(b.userId, 'booking', 'اكتمل حجزك',
+        `أكّد صاحب النشاط اكتمال حجزك ${b.bookingNumber}.`,
+        { bookingId: b.id, vendorId });
+    }
+    return this.presentBookingLoaded(b);
+  }
+
+  /** R35 fix (Fields D6 / D-19) — the 24h unpaid-booking expiry RULE.
+   *  An awaiting_payment_confirmation booking that is still UNPAID
+   *  (paymentStatus still 'awaiting_payment_confirmation' — no receipt
+   *  submitted) 24h after creation releases its slot: status flips
+   *  to 'cancelled', the customer is notified why, and the flip is
+   *  audit-logged. The 24h window is BOOKING_HOLD_MS — the ONE place
+   *  that owns the rule (the clash check + availability already treat
+   *  such a stale hold as free; this is the durable flip).
+   *
+   *  Deliberately NOT expired: a booking whose receipt is pending
+   *  (paymentStatus 'receipt_submitted' / receiptStatus 'pending') —
+   *  the customer HAS paid and the vendor may still confirm it; it
+   *  needs a human look (ops-centre ">24h needs intervention"), not
+   *  an automatic release. No refund request is created: nothing was
+   *  paid, so there is nothing to refund (the not_paid request rows
+   *  belong to customer-initiated cancels).
+   *
+   *  MERGE (D-S8): this does NOT run on its own timer. F-Subs' daily
+   *  scheduler (SubscriptionSchedulerService, branch r35-fix-subs)
+   *  hosts it — ONE daily job, not a second scheduler. At merge,
+   *  register it on the hook (CommerceModule already imports
+   *  PeopleModule, which exports SubscriptionSchedulerService):
+   *    scheduler.registerDailyTask('expire-stale-bookings',
+   *      () => commerce.expireStaleAwaitingBookings());
+   *  before the scheduler starts (main.ts). The method takes no user
+   *  and matches the hook's DailyTask shape `() => Promise<unknown>`;
+   *  it is idempotent and safe to run daily (the UPDATE claims each
+   *  stale row once — a concurrent run finds nothing left to claim).
+   *  POST /bookings/expire-stale below is the owner-only manual
+   *  trigger (same rule, same method) for tests and the owner panel.
+   */
+  async expireStaleAwaitingBookings(): Promise<{ expired: number; bookingIds: string[]; expiredAt: string }> {
+    const cutoff = new Date(Date.now() - BOOKING_HOLD_MS);
+    // TypeORM quirk: ds.query() for UPDATE/DELETE returns
+    // [rows, affectedCount], NOT the rows array — destructuring [0]
+    // is what makes `claimed` the RETURNING rows (an earlier version
+    // iterated the tuple itself, so row.userId was undefined and the
+    // notify insert blew up on notifications.userId NOT NULL — while
+    // the UPDATE had already committed and the booking read cancelled).
+    const [claimedRows]: [{ id: string; bookingNumber: string; userId: string; vendorId: string | null }[], number] =
+      await this.ds.query(
+        `UPDATE bookings SET status = 'cancelled'
+         WHERE status = 'awaiting_payment_confirmation'
+           AND "paymentStatus" = 'awaiting_payment_confirmation'
+           AND ("receiptStatus" IS NULL OR "receiptStatus" <> 'pending')
+           AND "createdAt" < $1
+         RETURNING id, "bookingNumber", "userId", "vendorId"`,
+        [cutoff],
+      );
+    const claimed = claimedRows ?? [];
+    for (const row of claimed) {
+      await this.audit.save(this.audit.create({
+        // No actorId: this is a SYSTEM action (the daily expiry), not
+        // a user action — the column stays NULL; 'system' in details
+        // marks the origin.
+        action: 'booking.expired_unpaid', resourceType: 'booking',
+        resourceId: row.id,
+        details: { bookingNumber: row.bookingNumber, vendorId: row.vendorId, holdHours: 24, actor: 'system' },
+      }));
+      await this.notify(row.userId, 'booking', 'انتهت مهلة الدفع لحجزك',
+        `انتهت مهلة الـ 24 ساعة لدفع حجزك ${row.bookingNumber} دون تأكيد الدفع، فأُلغي الحجز وتحرّرت فترته — يمكنك الحجز من جديد في أي وقت.`,
+        { bookingId: row.id, vendorId: row.vendorId });
+    }
+    return { expired: claimed.length, bookingIds: claimed.map((r) => r.id), expiredAt: new Date().toISOString() };
+  }
+
+  /** Owner-only manual trigger for the expiry rule above (tests +
+   *  owner panel). Same rule, same method — the scheduler path calls
+   *  expireStaleAwaitingBookings() directly, without a user. */
+  async runStaleBookingExpiry(user: AuthedUser) {
+    await this.assertOwner(user);
+    return this.expireStaleAwaitingBookings();
   }
 
   /** Fix round 14 — direct admin refund of a paid BOOKING (the order
@@ -5634,6 +6117,13 @@ export class OrdersController {
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
     return this.svc.cancelOrder(id, u, b?.reason);
   }
+  /** R35 fix (S1-D3) — POST /orders/:id/exchange {itemId, size}: swap
+   *  one item to another size of the same product. Customer-owned (or
+   *  owner/admin); same permission family as cancel. */
+  @RequirePermissions('orders.cancel')
+  @Post(':id/exchange') exchange(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ExchangeOrderItemDto) {
+    return this.svc.exchangeOrderItem(id, u, dto);
+  }
   /** Fix round 14 (note 8) — the business refuses a paid order:
    *  full refund incl. delivery fee (when paid online), after admin
    *  approval of the request this creates. */
@@ -5845,6 +6335,24 @@ export class BookingsController {
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.cancelBooking(id, u);
   }
+  /** R35 fix (D-77) — vendor/owner marks a confirmed booking
+   *  completed (table 'attended' / service 'done'). Guarded by
+   *  `bookings.confirm_payment`, the vendor-side confirmation
+   *  permission (same family as confirm-receipt); the service
+   *  additionally enforces vendor ownership, so a customer can
+   *  never complete his own booking. */
+  @RequirePermissions('bookings.confirm_payment')
+  @Post(':id/complete') complete(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.completeBooking(id, u);
+  }
+  /** R35 fix (D-19/D-S8) — owner-only manual trigger for the 24h
+   *  unpaid-booking expiry (same rule the daily scheduler runs).
+   *  The service enforces owner-only via assertOwner (F6 pattern);
+   *  the permission gate keeps the route authenticated. */
+  @RequirePermissions('bookings.cancel')
+  @Post('expire-stale') expireStale(@CurrentUser() u: AuthedUser) {
+    return this.svc.runStaleBookingExpiry(u);
+  }
   /** Fix round 14 — direct admin refund of a paid booking (the order
    *  endpoint had no booking twin): credits the refunds-only wallet. */
   @RequirePermissions('refunds.execute')
@@ -5990,9 +6498,8 @@ export class WalletController {
   imports: [PeopleModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
-    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest,
-    ServiceRequest, ServiceRequestQuote,
-  ])],
+    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
+    ServiceRequest, ServiceRequestQuote,  ])],
   providers: [CommerceService],
   controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, WalletController],
   exports: [CommerceService],

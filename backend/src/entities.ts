@@ -36,7 +36,7 @@ export type PaymentMethod =
  *  there is no gateway — see DIRECT_PAYMENT_METHODS. */
 export type OrderStatus =
   | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
-  | 'on_way' | 'delivered' | 'cancelled';
+  | 'with_courier' | 'on_way' | 'delivered' | 'cancelled';
 export type PaymentStatus =
   | 'awaiting_payment_confirmation' | 'receipt_submitted' | 'paid' | 'partially_paid' | 'pending_cod' | 'refunded';
 export type BookingStatus =
@@ -422,6 +422,9 @@ export class OrderItem {
   @Column({ type: 'decimal', precision: 10, scale: 2 }) priceSnapshot!: number;
   @Column() quantity!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) total!: number;
+  /** R35 fix (S1-D3) — chosen size for sized (fashion) products;
+   *  null when the product has no sizes. Swapped by the exchange flow. */
+  @Column({ type: 'varchar', nullable: true }) size?: string | null;
 }
 
 @Entity('order_status_history')
@@ -486,6 +489,15 @@ export class BookableResource {
   /** Hour (0–23) from which the night rate applies. Default 18. */
   @Column({ type: 'int', nullable: true }) nightFromHour?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositAmount!: number;
+  /** R35 — ONE disabled-slots column, TWO shapes by resource type
+   *  (jsonb, so the DB holds either): doctor rows store slot
+   *  start-HOURS as numbers (D6 — set from toggleDocSlot /
+   *  saveDoctorHours, read via doctorSettingsOf); field rows store
+   *  "HH:MM" strings (Fields D4 — set from PATCH /resources/:id,
+   *  read by createBooking + availability). Readers must coerce:
+   *  doctorSettingsOf maps strings to hours, availability maps
+   *  numbers to "HH:00". */
+  @Column({ type: 'jsonb', nullable: true }) disabledSlots?: Array<string | number> | null;
   @Column({ nullable: true }) depositRefundPolicy?: string;
   /** Doctor/field working hours: { from: "09:00", to: "17:00", slotMinutes: 30 } */
   @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string; slotMinutes: number } | null;
@@ -499,10 +511,6 @@ export class BookableResource {
   @Column({ type: 'int', nullable: true }) followUpCount?: number | null;
   /** EGP price per follow-up ordinal: [1st, 2nd, ...] (null = default [0, 50]). */
   @Column({ type: 'jsonb', nullable: true }) followUpPrices?: number[] | null;
-  /** R35 (D6) — disabled slot start-hours (0–23) for this doctor,
-   *  set from his panel (toggleDocSlot / saveDoctorHours /
-   *  saveDoctorProfile). A booking may never start in a disabled hour. */
-  @Column({ type: 'jsonb', nullable: true }) disabledSlots?: number[] | null;
   @Column({ default: true }) isActive!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
