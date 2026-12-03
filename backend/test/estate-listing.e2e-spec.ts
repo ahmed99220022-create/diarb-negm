@@ -36,21 +36,38 @@ async function login(phone: string, password: string): Promise<string> {
   expect(body.token).toBeTruthy();
   return body.token as string;
 }
-// Owner login: same env-first pattern as app.e2e-spec.ts (the local-dev
-// seed fallback when OWNER_PASSWORD is unset).
+// Owner login: same env-first pattern as app.e2e-spec.ts (the R35
+// seed has no password fallback — OWNER_PASSWORD is required).
 async function ownerToken(): Promise<string> {
-  return login('01000000000', process.env.OWNER_PASSWORD || 'admin123');
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  return login('01000000000', ownerPassword);
+}
+
+// R35 (D-40) — every non-owner seed account shares SEED_DEFAULT_PASSWORD
+// (same env-first pattern as app.e2e-spec.ts; never a hardcoded literal).
+function seedPassword(): string {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  return pw;
 }
 
 let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8)}${phoneSeq++}`;
+  // R35 D-01/D-69: register returns an activation code, NO token, and the
+  // name must be 4 parts — verify the phone, then use the verify token
+  // (same flow as app.e2e-spec.ts freshCustomer).
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: 'R35 estate test user',
   });
   expect(status).toBe(201);
-  expect(body.token).toBeTruthy();
-  return { token: body.token as string };
+  expect(body.code).toBeTruthy();
+  expect(body.id).toBeTruthy();
+  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  expect([200, 201]).toContain(v.status);
+  expect(v.body.token).toBeTruthy();
+  return { token: v.body.token as string };
 }
 
 let receiptSeq = 0;
@@ -98,7 +115,7 @@ describe('R35 estate paid-listing fee (D-01)', () => {
     const admin = await ownerToken();
     // Seeded estate vendor «مكتب النجم للعقارات» (b-est1), owned by the
     // seeded vendor user 01000000010.
-    const poster = await login('01000000010', 'vendor123');
+    const poster = await login('01000000010', seedPassword());
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
     const estateCat = (cats.body as any[]).find((c) => c.slug === 'real-estate');
@@ -113,9 +130,13 @@ describe('R35 estate paid-listing fee (D-01)', () => {
     const title = `شقة اختبار رسم النشر R35 ${Date.now()}`;
 
     // Negative control: a classified ad from the same vendor carries NO fee.
+    // R35 (D-05): non-estate ads are PAID while creating — price +
+    // paidAmount == the weekly package price (150), receipt-backed.
+    // (The estate listing below is exempt per D-80; D-01 is its sole gate.)
     const { status: cs, body: classified } = await req('POST', '/ads', poster, {
       vendorId, package: 'weekly', titleAr: `إعلان مبوب ضابط R35 ${Date.now()}`,
-      price: 0, paidAmount: 0, targetSectionId: classifiedCat.id, adType: 'بيع',
+      price: 150, paidAmount: 150, receiptNumber: `RCPT-JEST-CL-${Date.now()}`,
+      paymentMethod: 'vodafone_cash', targetSectionId: classifiedCat.id, adType: 'بيع',
     });
     expect(cs).toBe(201);
     expect(classified.listingFee == null || Number(classified.listingFee) === 0).toBe(true);
@@ -195,7 +216,7 @@ describe('R35 estate paid-listing fee (D-01)', () => {
 
   it('fee-free estate listing approves without payment (fee 0 = as before)', async () => {
     const admin = await ownerToken();
-    const poster = await login('01000000010', 'vendor123');
+    const poster = await login('01000000010', seedPassword());
     const cats = await get('/categories');
     const estateCat = (cats.body as any[]).find((c) => c.slug === 'real-estate');
     const vendors = await get('/vendors');
@@ -215,7 +236,7 @@ describe('R35 estate paid-listing fee (D-01)', () => {
 
   it('viewing request stays FREE and working (no fee, no receipt)', async () => {
     const admin = await ownerToken();
-    const poster = await login('01000000010', 'vendor123');
+    const poster = await login('01000000010', seedPassword());
     const customer = await freshCustomer();
     const vendors = await get('/vendors');
     const estateVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مكتب النجم للعقارات'));

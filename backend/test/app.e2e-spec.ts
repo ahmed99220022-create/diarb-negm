@@ -91,7 +91,8 @@ async function seededServiceProduct() {
   // with vodafone_cash 400s ("Vendor does not offer this payment
   // method"). Register the vendor's own Vodafone wallet first, as the
   // vendor owner: demo catalog businesses belong to the documented
-  // demo owners 01000000010/11/12 (seed.ts header, password vendor123).
+  // demo owners 01000000010/11/12 (seed.ts header), whose password is
+  // the env seed password (R35 D-40 — never a hardcoded literal).
   // This is the test acting as the owner registering an explicit
   // detail — not the seed inventing one.
   await registerServiceVendorWallet(vendor.id as string);
@@ -100,7 +101,7 @@ async function seededServiceProduct() {
 
 async function registerServiceVendorWallet(vendorId: string) {
   for (const phone of ['01000000010', '01000000011', '01000000012']) {
-    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: 'vendor123' });
+    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
     if (status !== 200 && status !== 201) continue;
     const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, body.token, {
       paymentDetails: { wallets: { vodafone: '01001234567' } },
@@ -246,9 +247,13 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
 // healRound8Catalog backfills the live rows from the seed list.
 // These tests assert the seeded catalog as the frontend sees it:
 // every product of both home-service vendors is a service, the
-// plumber specifically, and the total service count (21 home +
-// 4 car-maintenance = 25) — so a future seed row that forgets kind
-// fails here instead of silently vanishing from the section.
+// plumber specifically, and the total service count — 36 rows on the
+// R35 seed baseline (21 home + 4 car-maintenance + 5 mobile repair
+// incl. the pre-R35 «صيانة موبايلات — فحص وإصلاح» + 3 transport +
+// 3 events photo; 35 distinct names, «النور لنقل الأثاث» twice).
+// DECISION 4 (R36): the expectation is the seed baseline 36, not the
+// seed — so a future seed row that forgets kind fails here instead
+// of silently vanishing from the section.
 describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
   async function homeServiceVendorProducts(vendorNamePart: string) {
     const vendors = await get('/vendors');
@@ -279,11 +284,11 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
     for (const p of hsv2) expect(p.kind).toBe('service');
   });
 
-  it("(c) total service-kind products is 29 (21 home + 4 car maintenance + 4 mobile repair, R35 D-27)", async () => {
+  it("(c) total service-kind products is 36 (21 home + 4 car + 5 mobile repair + 3 transport + 3 events photo; seed baseline, R36 DECISION 4)", async () => {
     const { status, body } = await get('/products');
     expect(status).toBe(200);
     const services = (body as any[]).filter((p) => p.kind === 'service');
-    expect(services.length).toBe(29);    const maint = services.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
+    expect(services.length).toBe(36);    const maint = services.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
     expect(maint.length).toBe(4);
     const mobRepair = services.filter((p: any) => p.nameAr?.startsWith('تغيير') || p.nameAr?.startsWith('إصلاح منفذ') || p.nameAr?.startsWith('صيانة برمجية'));
     expect(mobRepair.length).toBe(4);
@@ -698,11 +703,17 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect([200, 201]).toContain(booking.status);
     const totalPrice = Number(booking.body.totalPrice);
     expect(totalPrice).toBeGreaterThan(0);
-    // R15 (R-30): mark-paid carries the receipt number and records it.
+    // R35 (S9-D12 / D-39): customer mark-paid only DECLARES the
+    // transfer — it sets paymentStatus='receipt_submitted', never
+    // 'paid'. Only the vendor/owner confirming the receipt (the
+    // confirm-payment endpoint) moves it to 'paid', and only then
+    // does a cancel refund the full amount.
     const paid = await req('POST', `/bookings/${booking.body.id}/mark-paid`, customer.token, {
       receiptNumber: `RCPT-JEST-E-${Date.now()}`, amount: totalPrice,
     });
-    expect(paid.body.paymentStatus).toBe('paid');
+    expect(paid.body.paymentStatus).toBe('receipt_submitted');
+    const confirmed = await req('POST', `/bookings/${booking.body.id}/confirm-payment`, owner);
+    expect(confirmed.body.paymentStatus).toBe('paid');
     const cancelled = await req('POST', `/bookings/${booking.body.id}/cancel`, customer.token);
     expect(cancelled.body.status).toBe('cancelled');
     expect(Number(cancelled.body.refund.amount)).toBe(totalPrice);

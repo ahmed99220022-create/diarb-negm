@@ -36,16 +36,32 @@ async function login(phone: string, pw: string): Promise<string> {
   return body.token as string;
 }
 
+// R35 (D-40) — every non-owner seed account shares SEED_DEFAULT_PASSWORD
+// (same env-first pattern as app.e2e-spec.ts; never a hardcoded literal).
+// The owner password likewise comes from OWNER_PASSWORD only — the
+// R35 seed has no password fallback.
+function seedPassword(): string {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  return pw;
+}
+
 let phoneSeq = 0;
 async function freshCustomer(tag: string) {
   const phone = `010${String(Date.now()).slice(-8)}${phoneSeq++}`;
+  // R35 D-01/D-69: register returns an activation code, NO token, and the
+  // name must be 4 parts — verify the phone, then use the verify token
+  // (same flow as app.e2e-spec.ts freshCustomer).
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: `R35 test user ${tag}`,
   });
   expect(status).toBe(201);
-  expect(body.token).toBeTruthy();
+  expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  return { id: body.id as string, token: body.token as string };
+  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  expect([200, 201]).toContain(v.status);
+  expect(v.body.token).toBeTruthy();
+  return { id: body.id as string, token: v.body.token as string };
 }
 
 // Cairo date (the server pins TZ=Africa/Cairo); a random far-future day
@@ -68,10 +84,12 @@ describe('reviews (R35 D-23)', () => {
   let prodId: string;
 
   beforeAll(async () => {
-    admin = await login('01000000000', process.env.OWNER_PASSWORD || 'admin123');
-    vendorTok = await login('01000000001', 'vendor123');
-    fieldOwnerTok = await login('01000000006', 'vendor123');
-    courierTok = await login('01000000004', 'cour123');
+    const ownerPassword = process.env.OWNER_PASSWORD;
+    if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+    admin = await login('01000000000', ownerPassword);
+    vendorTok = await login('01000000001', seedPassword());
+    fieldOwnerTok = await login('01000000006', seedPassword());
+    courierTok = await login('01000000004', seedPassword());
     const { status: vs, body: vendors } = await req('GET', '/vendors', admin);
     expect(vs).toBe(200);
     const rest = (vendors as any[]).find((v) => String(v.nameAr).includes('الشيف'));
