@@ -1494,6 +1494,9 @@ export class CatalogService {
       oldPrice: p.oldPrice != null ? Number(p.oldPrice) : null,
       pharmacyName: byId.get(p.vendorId)?.nameAr ?? null,
       vendorId: p.vendorId, inStock: p.stock > 0 && p.isAvailable,
+      /* R35 (item 51) — drug search results carry the product image
+         (the seed carries one per drug); the UI renders it. */
+      imageUrl: p.imageUrl ?? null,
     }));
   }
 

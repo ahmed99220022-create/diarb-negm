@@ -247,8 +247,7 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
     const { status, body } = await get('/products');
     expect(status).toBe(200);
     const services = (body as any[]).filter((p) => p.kind === 'service');
-    expect(services.length).toBe(29);
-    const maint = services.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
+    expect(services.length).toBe(29);    const maint = services.filter((p: any) => p.nameAr?.startsWith('صيانة سيارات'));
     expect(maint.length).toBe(4);
     const mobRepair = services.filter((p: any) => p.nameAr?.startsWith('تغيير') || p.nameAr?.startsWith('إصلاح منفذ') || p.nameAr?.startsWith('صيانة برمجية'));
     expect(mobRepair.length).toBe(4);
