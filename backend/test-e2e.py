@@ -7759,6 +7759,86 @@ if _r35_rounds:
           s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r35_third), _r35_third)
 # ================= END FIX ROUND 35 — R15 duplicate receipt pair =================
 
+# ================= FIX ROUND 35 — COURIER (S10-D1/D2/D3/D6/D7/D8, S9-D6/D7/D8) =================
+# Refuse notifies vendor+owner, refuser is excluded from pool + re-offer,
+# pool hides jobs offered to others, full address rides to courier/vendor.
+_r35c_tok, _r35c_uid, _ = _mk_email_user("r35ccust", "عميل اختبار R35")
+s, _r35c_addr = call("POST", "/addresses", _r35c_tok, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 9", "building": "7", "floor": "3", "apartment": "12", "phone": "01000000099", "isDefault": True})
+check("R35 courier: full address created (building/floor/apt/phone)", s in (200, 201) and _r35c_addr.get("building") == "7" and _r35c_addr.get("apartment") == "12", _r35c_addr)
+s, _r35c_order = call("POST", "/orders", _r35c_tok, {
+    "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+    "addressId": _r35c_addr["id"], "deliveryType": "delivery",
+    "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False,
+})
+check("R35 courier: order created", s in (200, 201) and _r35c_order.get("id"), _r35c_order)
+_r35c_oid = _r35c_order["id"]
+s, _r35c_conf = pay_order(_r35c_order, vendor, _r35c_tok)
+check("R35 courier: order confirmed", s in (200, 201) and _r35c_conf.get("status") == "confirmed", _r35c_conf)
+s, _r35c_pool = call("GET", "/deliveries/pool", courier)
+_r35c_job = next((d for d in _r35c_pool if d.get("orderId") == _r35c_oid), None)
+check("R35 courier: delivery job pooled", _r35c_job is not None, f"pool={len(_r35c_pool)}")
+if _r35c_job:
+    _r35c_did = _r35c_job["id"]
+    _r35c_da = _r35c_job.get("deliveryAddress") or ""
+    check("R35 D8: pool delivery carries FULL address (building/floor/apt/phone)",
+          "7" in _r35c_da and "3" in _r35c_da and "12" in _r35c_da and "01000000099" in _r35c_da, _r35c_da)
+    s, _r35c_vo = call("GET", f"/orders/{_r35c_oid}", vendor)
+    _r35c_va = _r35c_vo.get("deliveryAddress") or ""
+    check("R35 D8: vendor order read carries FULL delivery address",
+          "7" in _r35c_va and "12" in _r35c_va and "01000000099" in _r35c_va, _r35c_va)
+    # Two fresh couriers A (refuser) and B.
+    _r35c_atok, _, _ = _mk_email_user("r35ca", "مندوب اختبار R35-A")
+    _r35c_btok, _, _ = _mk_email_user("r35cb", "مندوب اختبار R35-B")
+    _r35c_cids = []
+    for _tok in (_r35c_atok, _r35c_btok):
+        s, _reg = call("POST", "/couriers/register", _tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+        assert s in (200, 201) and _reg.get("id"), f"R35 courier register -> {s} {_reg}"
+        s, _appr = call("PATCH", f"/couriers/{_reg['id']}/approve", admin)
+        assert s in (200, 201) and _appr.get("status") == "approved", f"R35 courier approve -> {s} {_appr}"
+        _r35c_cids.append(_reg["id"])
+    _r35c_aid, _r35c_bid = _r35c_cids
+    s, _r35c_asg = call("POST", f"/deliveries/{_r35c_did}/assign", vendor, {"courierId": _r35c_aid})
+    check("R35 D7: vendor assigns courier A", s in (200, 201) and _r35c_asg.get("courierId") == _r35c_aid, _r35c_asg)
+    s, _r35c_rej = call("POST", f"/deliveries/{_r35c_did}/reject", _r35c_atok)
+    check("R35 D1/D2: courier A rejects the offered job", s in (200, 201) and _r35c_rej.get("courierId") is None, _r35c_rej)
+    s, _r35c_vnotes = call("GET", "/notifications", vendor)
+    _r35c_vn = next((n for n in _r35c_vnotes if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "رفض" in (n.get("titleAr") or "")), None)
+    check("R35 D1: vendor is notified of the refusal", _r35c_vn is not None, _r35c_vn)
+    s, _r35c_anotes = call("GET", "/notifications", admin)
+    _r35c_an = next((n for n in _r35c_anotes if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "رفض" in (n.get("titleAr") or "")), None)
+    check("R35 D1: owner is notified of the refusal", _r35c_an is not None, _r35c_an)
+    s, _r35c_pa = call("GET", "/deliveries/pool", _r35c_atok)
+    check("R35 D2: refused job leaves the refuser's pool", s == 200 and all(d.get("id") != _r35c_did for d in _r35c_pa), f"poolA={len(_r35c_pa)}")
+    s, _r35c_pb = call("GET", "/deliveries/pool", _r35c_btok)
+    check("R35 D2: refused job stays in another courier's pool", s == 200 and any(d.get("id") == _r35c_did for d in _r35c_pb), f"poolB={len(_r35c_pb)}")
+    s, _r35c_reasg = call("POST", f"/deliveries/{_r35c_did}/assign", vendor, {"courierId": _r35c_aid})
+    check("R35 D2: vendor cannot re-offer the job to the refuser (400)", s == 400, _r35c_reasg)
+    s, _r35c_asgB = call("POST", f"/deliveries/{_r35c_did}/assign", vendor, {"courierId": _r35c_bid})
+    check("R35 D2: vendor offers the job to courier B instead", s in (200, 201) and _r35c_asgB.get("courierId") == _r35c_bid, _r35c_asgB)
+    s, _r35c_pa2 = call("GET", "/deliveries/pool", _r35c_atok)
+    check("R35 D6: job offered to B is hidden from A's pool", s == 200 and all(d.get("id") != _r35c_did for d in _r35c_pa2), f"poolA={len(_r35c_pa2)}")
+    s, _r35c_pb2 = call("GET", "/deliveries/pool", _r35c_btok)
+    check("R35 D6: job offered to B still shows in B's pool", s == 200 and any(d.get("id") == _r35c_did for d in _r35c_pb2), f"poolB={len(_r35c_pb2)}")
+    s, _r35c_acc = call("POST", f"/deliveries/{_r35c_did}/accept", _r35c_btok)
+    check("R35: courier B accepts the re-offered job", s in (200, 201) and _r35c_acc.get("status") == "accepted", _r35c_acc)
+    s, _r35c_vnotes2 = call("GET", "/notifications", vendor)
+    _r35c_vn2 = next((n for n in _r35c_vnotes2 if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "قبل" in (n.get("titleAr") or "")), None)
+    check("R35 D-58: vendor is notified of the acceptance", _r35c_vn2 is not None, _r35c_vn2)
+    s, _r35c_anotes2 = call("GET", "/notifications", admin)
+    _r35c_an2 = next((n for n in _r35c_anotes2 if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "قبل" in (n.get("titleAr") or "")), None)
+    check("R35 D-58: owner is notified of the acceptance", _r35c_an2 is not None, _r35c_an2)
+    for _st in ("picked_up", "on_way", "delivered"):
+        s, _b = call("PATCH", f"/deliveries/{_r35c_did}/status", _r35c_btok, {"status": _st})
+        assert s == 200, f"R35 deliver {_st} -> {s} {_b}"
+    check("R35: re-offered job delivered by B", True)
+# R35 D-S3-08: no false free-delivery promise on سوبر ماركت الخير.
+s, _r35c_vendors = call("GET", "/vendors")
+_r35c_kheir = next((v for v in _r35c_vendors if "سوبر ماركت الخير" in v.get("nameAr", "")), None)
+check("R35 D-S3-08: supermarket description carries no free-delivery-over-200 promise",
+      _r35c_kheir is not None and "مجاني" not in (_r35c_kheir.get("description") or "") and "200" not in (_r35c_kheir.get("description") or ""), _r35c_kheir.get("description") if _r35c_kheir else None)
+# ================= END FIX ROUND 35 — COURIER =================
+
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

@@ -63,6 +63,10 @@ export class DeliveryFeeDto {
   @IsString() placeType!: string;
   @IsNumber() fee!: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
+  /** R35 (F-D6): explicit zone link for tier rows (e.g. 'z-far'). */
+  @IsOptional() @IsString() zoneId?: string | null;
+  /** R35 (F-D7): expected delivery time in minutes for this place. */
+  @IsOptional() @IsNumber() etaMin?: number | null;
 }
 export class ConfigDto {
   @IsString() key!: string;
@@ -1118,6 +1122,8 @@ export class AdminService {
       existing.fee = dto.fee;
       if (dto.placeType !== undefined) existing.placeType = dto.placeType;
       if (dto.isActive !== undefined) existing.isActive = dto.isActive;
+      if (dto.zoneId !== undefined) existing.zoneId = dto.zoneId;
+      if (dto.etaMin !== undefined) existing.etaMin = dto.etaMin;
       return this.fees.save(existing);
     }
     return this.fees.save(this.fees.create(dto));

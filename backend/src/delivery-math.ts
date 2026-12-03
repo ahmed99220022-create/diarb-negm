@@ -57,14 +57,44 @@ export function normalizeArea(area?: string | null): string {
   return cut.trim().replace(/\s+/g, ' ');
 }
 
-/** Zone id an area string maps to by keyword substring (first match
- *  in zone order), or null when no keyword matches. */
+/** Zone id an area string maps to by keyword substring, or null when
+ *  no keyword matches. R35 (fees D4): match the NORMALISED BASE area
+ *  first (the part before a «، …» / « — …» suffix — the specific place,
+ *  e.g. «بهنيا» in «بهنيا، ديرب نجم»), and among the keywords in one
+ *  text take the LONGEST match. The old order-first scan let the city
+ *  keyword «ديرب نجم» (a mere qualifier suffix) outrank the village
+ *  «بهنيا» and mis-zone far-village addresses as city. */
 export function areaZoneId(area?: string | null): string | null {
   if (!area) return null;
-  for (const zoneId of Object.keys(AREA_ZONE_KEYWORDS)) {
-    for (const keyword of AREA_ZONE_KEYWORDS[zoneId]) {
-      if (area.includes(keyword)) return zoneId;
+  const bestIn = (text: string): string | null => {
+    let bestZone: string | null = null;
+    let bestLen = -1;
+    for (const zoneId of Object.keys(AREA_ZONE_KEYWORDS)) {
+      for (const keyword of AREA_ZONE_KEYWORDS[zoneId]) {
+        if (text.includes(keyword) && keyword.length > bestLen) {
+          bestZone = zoneId;
+          bestLen = keyword.length;
+        }
+      }
     }
+    return bestZone;
+  };
+  return bestIn(normalizeArea(area)) ?? bestIn(area);
+}
+
+/** R35 (fees D4/F-D6): the zone whose keyword the NORMALISED BASE area
+ *  IS (exact equality), or null. Fee-tier matching uses this stricter
+ *  rule, not the looser areaZoneId above: a compound name such as
+ *  «عزبة النور» is a specific hamlet, not the hamlet tier itself — it
+ *  prices from its own fee row, else the default (R14 pin: unknown
+ *  place → city default 15). Only a place that IS the zone's namesake
+ *  («بهنيا», «صفط زريق», «ديرب نجم») takes the tier price. The zone
+ *  itself (areaZoneId, for nearness grouping) is unchanged. */
+export function namesakeZoneId(area?: string | null): string | null {
+  const base = normalizeArea(area);
+  if (!base) return null;
+  for (const zoneId of Object.keys(AREA_ZONE_KEYWORDS)) {
+    if (AREA_ZONE_KEYWORDS[zoneId].includes(base)) return zoneId;
   }
   return null;
 }

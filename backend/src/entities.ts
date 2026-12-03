@@ -602,6 +602,11 @@ export class Delivery {
    *  exactly [orderId]. */
   @Column({ type: 'jsonb', default: [] }) groupOrderIds!: string[];
   @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
+  /** R35 courier fix (S10-D2): couriers who REFUSED this job. A
+   *  refuser is excluded from the pool view of this job and from
+   *  re-assignment to it — the vendor must pick *another* courier.
+   *  jsonb array of courier ids, default [] (synchronize adds it). */
+  @Column({ type: 'jsonb', default: [] }) declinedCourierIds!: string[];
   @Column({ type: 'varchar', default: 'pending' }) status!: DeliveryStatus;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;
   @Column({ nullable: true }) pickupAddress?: string;
@@ -707,6 +712,17 @@ export class DeliveryFee {
   @Column({ type: 'varchar' }) placeType!: string; // village | hamlet | center
   @Column({ type: 'decimal', precision: 10, scale: 2 }) fee!: number;
   @Column({ default: true }) isActive!: boolean;
+  /** R35 (settings F-D6 / D-08/D-35): explicit link to the delivery
+   *  zone this row is the tier for (e.g. 'z-far'). Tier/group rows
+   *  carry it; per-village rows leave it null (they match exactly by
+   *  placeName). Fee resolution matches on zoneId, never on
+   *  display-name substrings — renaming a tier in admin must not
+   *  silently break tier matching. */
+  @Column({ type: 'varchar', nullable: true }) zoneId?: string | null;
+  /** R35 (settings F-D7): expected delivery time in minutes for this
+   *  place — owner-editable in the server fee table (the admin city
+   *  form has no ETA input). Null = fall back to the zone ETA. */
+  @Column({ type: 'int', nullable: true }) etaMin?: number | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

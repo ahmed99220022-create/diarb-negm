@@ -54,25 +54,6 @@ function hourNum(t: string | null | undefined): number | null {
   if (Number.isNaN(h)) return null;
   return h + (Number.isNaN(m) ? 0 : m) / 60;
 }
-/** Fix round 14 (B4 — note 12): split a delivery-fee zone label
- *  (the CITY_CONFIG zone names) into the individual place names it
- *  covers — e.g. 'القرى البعيدة (بهنيا — المناحريت — طحا المرج —
- *  العصايد)' -> the four villages; 'صفط زريق والقرى القريبة' ->
- *  'صفط زريق'; 'داخل مدينة ديرب نجم' / 'ديرب نجم' -> the city.
- *  A generic label ('عزبة / تجمع سكني بعيد') yields no name — it is
- *  a place TYPE, not a village name. */
-export function parseZonePlaceNames(placeName: string): string[] {
-  const name = String(placeName ?? '').trim();
-  if (!name) return [];
-  const paren = name.match(/\(([^)]+)\)/);
-  if (paren) {
-    return paren[1].split(/[—،,]/).map((s) => s.trim()).filter(Boolean);
-  }
-  if (name.startsWith('صفط زريق')) return ['صفط زريق'];
-  if (name === 'ديرب نجم' || name.startsWith('داخل مدينة ')) return ['ديرب نجم'];
-  return [];
-}
-
 // ---------------- DTOs ----------------
 export class CreateDocDto {
   @IsString() docType!: string;
@@ -881,10 +862,11 @@ export class OpsService {
       if (n && n !== city && !villages.includes(n)) villages.push(n);
     };
     for (const f of fees) {
-      for (const name of parseZonePlaceNames(f.placeName)) {
-        if (name === city) continue;
-        push(name);
-      }
+      // R35 (F-D6): tier/group rows carry zoneId — they are not places
+      // and never enter the area list. Per-village rows (zoneId null)
+      // ARE the village names; no string-parsing of tier labels.
+      if (f.zoneId) continue;
+      push(f.placeName);
     }
     // Bare vendor area names (a vendor registers his own place): only
     // a bare place name counts — street/mall/road/«يغطي»/neighbourhood

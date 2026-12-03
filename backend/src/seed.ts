@@ -248,7 +248,7 @@ export async function seed(ds: DataSource) {
     ['b-doc2', 'مركز النور الطبي', 'doctors', 'وسط البلد', 4.5, '0100 000 0502', '9 صباحًا — 11 مساءً', 'عيادات باطنة وأسنان وجلدية ومعمل تحاليل في مكان واحد.'],
     ['b-pha1', 'صيدلية الشفاء', 'pharmacy', 'شارع الجمهورية', 4.8, '0100 000 0601', '24 ساعة', 'توصيل للمنازل داخل ديرب نجم، وقياس ضغط وسكر مجانًا.'],
     ['b-pha2', 'صيدلية الحياة', 'pharmacy', 'صفط زريق', 4.6, '0100 000 0602', '8 صباحًا — 2 صباحًا', 'أدوية ومستحضرات تجميل ومنتجات أطفال.'],
-    ['b-gro1', 'سوبر ماركت الخير', 'grocery', 'وسط البلد — شارع النصر', 4.7, '0100 000 0701', '7 صباحًا — 1 صباحًا', 'بقالة وخضروات ولحوم مجمدة، وتوصيل مجاني داخل المدينة للطلبات فوق 200 ج.'],
+    ['b-gro1', 'سوبر ماركت الخير', 'grocery', 'وسط البلد — شارع النصر', 4.7, '0100 000 0701', '7 صباحًا — 1 صباحًا', 'بقالة وخضروات ولحوم مجمدة.'],
     ['b-gro2', 'خضار وفاكهة البلد', 'grocery', 'سوق ديرب نجم', 4.5, '0100 000 0702', '6 صباحًا — 10 مساءً', 'خضروات وفاكهة طازجة يوميًا من المزارع المحلية.'],
     ['b-gro3', 'مخبز التنور البلدي', 'grocery', 'المناحريت', 4.8, '0100 000 0703', '5 صباحًا — 9 مساءً', 'عيش بلدي وفينو ومخبوزات بالسمن البلدي.'],
     ['b-est1', 'مكتب النجم للعقارات', 'estate', 'شارع الجمهورية', 4.4, '0100 000 0801', '10 صباحًا — 9 مساءً', 'شقق وأراضٍ ومحلات للبيع والإيجار في ديرب نجم وقراها.'],
@@ -554,21 +554,24 @@ export async function seed(ds: DataSource) {
   // Place names match the frontend CITY_CONFIG zone names; the 'ديرب نجم'
   // row covers orders that send the city name itself as the place.
   const fees = ds.getRepository(DeliveryFee);
-  await fees.save(fees.create({ placeName: 'داخل مدينة ديرب نجم', placeType: 'center', fee: 15 }));
-  await fees.save(fees.create({ placeName: 'ديرب نجم', placeType: 'center', fee: 15 }));
-  await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'village', fee: 25 }));
-  await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', fee: 45 }));
+  await fees.save(fees.create({ placeName: 'داخل مدينة ديرب نجم', placeType: 'center', fee: 15, zoneId: 'z-city', etaMin: 30 }));
+  await fees.save(fees.create({ placeName: 'ديرب نجم', placeType: 'center', fee: 15, zoneId: 'z-city', etaMin: 30 }));
+  await fees.save(fees.create({ placeName: 'صفط زريق والقرى القريبة', placeType: 'village', fee: 25, zoneId: 'z-near', etaMin: 45 }));
+  await fees.save(fees.create({ placeName: 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', placeType: 'village', fee: 35, zoneId: 'z-far', etaMin: 60 }));
+  await fees.save(fees.create({ placeName: 'عزبة / تجمع سكني بعيد', placeType: 'hamlet', fee: 45, zoneId: 'z-hamlet', etaMin: 75 }));
   // Fix round 14 (note 10) — the per-village table: one row per village
   // named in the tier groups above, so an order for exactly that village
   // hits its own row (exact match beats the grouped tier row). The owner
   // changes any village's price with POST /admin/delivery-fees (upsert
   // by place name); the tiers stay the fallback for villages with no row.
-  await fees.save(fees.create({ placeName: 'صفط زريق', placeType: 'village', fee: 25 }));
-  await fees.save(fees.create({ placeName: 'بهنيا', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'المناحريت', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'طحا المرج', placeType: 'village', fee: 35 }));
-  await fees.save(fees.create({ placeName: 'العصايد', placeType: 'village', fee: 35 }));
+  // R35 (F-D6): village rows carry NO zoneId — only tier rows do, so
+  // zone resolution can only ever land on a tier row, never on a
+  // village row by accident.
+  await fees.save(fees.create({ placeName: 'صفط زريق', placeType: 'village', fee: 25, etaMin: 45 }));
+  await fees.save(fees.create({ placeName: 'بهنيا', placeType: 'village', fee: 35, etaMin: 60 }));
+  await fees.save(fees.create({ placeName: 'المناحريت', placeType: 'village', fee: 35, etaMin: 60 }));
+  await fees.save(fees.create({ placeName: 'طحا المرج', placeType: 'village', fee: 35, etaMin: 60 }));
+  await fees.save(fees.create({ placeName: 'العصايد', placeType: 'village', fee: 35, etaMin: 60 }));
 
   // App config
   const cfg = ds.getRepository(AppConfig);
