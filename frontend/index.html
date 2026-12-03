@@ -7412,6 +7412,9 @@ function createCoupon(){
   if(findCoupon(code)){ toast('هذا الكود مستخدم بالفعل — اختر كودًا آخر.', true); return; }
   S.coupons.unshift({id:'cp'+Date.now(), code:code, type:type, value:value, desc:desc, active:true});
   addLog('أنشأ المالك كوبونًا جديدًا: «'+code+'» ('+(type==='pct'? value+'%' : egp(value))+').');
+  /* R38: نفس فئة N1 — احذف مسودات R15 لحقول الكوبون وإلا أعاد أول رسم
+     لاحق حقن الكوبون المُنشَأ في النموذج. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['cp-code', 'cp-type', 'cp-value', 'cp-desc']);
   saveState(); render();
   toast('أُنشئ الكوبون «'+code+'» — يمكن للمستخدمين استخدامه في السلة فورًا.');
 }
@@ -7716,6 +7719,9 @@ function createRole(){
     return w4SyncRoles();
   }).then(function(){
     try{ addLog('أنشأ المالك دورًا جديدًا للموظفين: «'+name+'» (يبدأ بلا صلاحيات).'); }catch(e){}
+    /* R38: نفس فئة N1 — احذف مسودة R15 للاسم وإلا أعاد أول رسم لاحق
+       حقن الاسم المُنشَأ في الحقل. */
+    if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['role-name']);
     render();
     toast('أُنشئ الدور «'+name+'» — حدّد صلاحياته من الجدول.');
   }).catch(function(e){ w4Err(e); });
@@ -13807,6 +13813,9 @@ function jrClearDraft(){
   /* R30 (T1): المسح يعني المسح — من التخزين ومن الذاكرة معًا، حتى لا يبقى
      النموذج معبّأً بقيم مُرسَلة عند إعادة فتحه في الجلسة نفسها. */
   jrResetInMemory();
+  /* R38: نفس فئة R37-U2 — احذف مسودات R15 لحقول النموذج أيضًا وإلا
+     أعاد أول رسم لاحق حقن القيم المُرسَلة فيها. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['jrs-biz', 'jrs-phone', 'jrs-detail', 'jrd-detail']);
   var key = jrDraftKey(); if(!key) return;
   try{ localStorage.removeItem(key); }catch(e){}
 }
@@ -13873,6 +13882,9 @@ function advLoadDraft(){
 function advClearDraft(){
   /* R30 (T1): المسح يعني المسح — من التخزين ومن الذاكرة معًا (كـ jrClearDraft). */
   advResetInMemory();
+  /* R38: نفس فئة R37-U2 — احذف مسودات R15 لحقول النافذة أيضًا وإلا
+     أعاد أول رسم لاحق حقن القيم المُرسَلة فيها عند إعادة فتحها. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['adv-biz', 'adv-phone', 'adv-msg']);
   var key = advDraftKey(); if(!key) return;
   try{ localStorage.removeItem(key); }catch(e){}
 }
@@ -14056,6 +14068,9 @@ function submitJoinRequest(type){
     dnCreatePost('/couriers/join-request', {gpsAcknowledged:true, detail:detail||undefined}).then(function(){
       /* R29 (S1): نجح إرسال طلب التوصيل — تُمسح نبذته من المسودة فقط. */
       JRS.deliver = ''; try{ jrSaveDraft(); }catch(e){}
+      /* R38: نفس الفئة — احذف مسودة R15 للنبذة أيضًا وإلا أعاد أول رسم
+         لاحق حقنها في حقلها رغم مسحها من مسودة الانضمام. */
+      if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['jrd-detail']);
       joinStore().unshift({id:'jr'+Date.now(), userId:cu.id, name:cu.name, phone:cu.phone||'', type:type, detail:detail, status:'pending', time:nowStr(), serverJoinSent:true});
       addLog('أرسل «'+cu.name+'» طلب انضمام (توصيل طلبات) إلى المنصة — بانتظار قرار مالك المنصة اليدوي.');
       saveState(); w3RefreshAll().then(function(){ render(); });
@@ -21722,7 +21737,25 @@ function w4SyncEmployees(){
       if(w14ep.length) w14eqs = '?' + w14ep.join('&');
     }
   }catch(e){}
+  /* R38 (Defect 2): لا تُطبَّق نتيجة جلب تجاوزته عوامل تصفية أحدث —
+     طلب بحث «منى» ما زال طائرًا قد يصل بعد طلب «إعادة التعيين» فيعيد
+     كتابة W4.employees بالقائمة المفلترة بينما عوامل التصفية صُفّرت،
+     فتبقى القائمة على نتيجة واحدة حتى تحديث لاحق. كل تغيير لعوامل
+     التصفية يبدأ جلبًا جديدًا، فتجاهُل القديم آمن دائمًا. */
+  var w14eqsAtCall = w14eqs;
   return apiGet('/admin/employees' + w14eqs).then(function(list){
+    try{
+      var w14cur = '';
+      var w14cf = W4.empFilters || null;
+      if(w14cf){
+        var w14cp = [];
+        if(w14cf.q) w14cp.push('q=' + encodeURIComponent(w14cf.q));
+        if(w14cf.from) w14cp.push('from=' + encodeURIComponent(w14cf.from));
+        if(w14cf.to) w14cp.push('to=' + encodeURIComponent(w14cf.to));
+        if(w14cp.length) w14cur = '?' + w14cp.join('&');
+      }
+      if(w14cur !== w14eqsAtCall){ W4._empsSyncing = false; return W4.employees; }
+    }catch(e){}
     W4.employees = Array.isArray(list) ? list : [];
     W4._empsSyncing = false;
     /* R20 (Y3): أول استقرار للمزامنة (نجاحًا أو فشلًا) يميّز «لم تُحمَّل
@@ -23636,6 +23669,9 @@ addDept = function(){
   if(!name){ toast('اكتب اسم القسم الجديد.', true); return; }
   dnCreatePost('/admin/departments', {nameAr: name}).then(function(){
     toast('أُضيف القسم «' + name + '».');
+    /* R38: نفس فئة N1 — احذف مسودة R15 للاسم وإلا أعاد أول رسم لاحق
+       حقن الاسم المُنشَأ في الحقل. */
+    if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['dept-name']);
     w4SyncDepartments().then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 };
@@ -23830,7 +23866,7 @@ deleteEmployeeGo = function(id){
       if(typeof W8 !== 'undefined' && W8) W8.empsLoaded = false;
     }catch(e){}
     try{ render(); }catch(e){}
-    w4SyncEmployees().then(function(){ render(); try{ var s = document.getElementById('actas-emp'); if(s) s.selectedIndex = 0; }catch(e){} });
+    w4SyncEmployees().then(function(){ render(); try{ var s = document.getElementById('actas-emp'); if(s) s.selectedIndex = 0; }catch(e){} /* R38: نفس الفئة — احذف مسودة R15 للقائمة وإلا أعاد أول رسم لاحق اختيار الموظف المنتهية خدمته فيها رغم تصفيرها هنا. */ if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['actas-emp']); });
   }).catch(function(e2){ w4Err(e2); });
 };
 /* R23 (X4): حذف سجل موظف منتهية خدمته نهائيًا — DELETE /admin/employees/:id
@@ -24077,6 +24113,9 @@ submitComplaint = function(btn){
     }
     var subjEl = document.getElementById('cmp-subject'); if(subjEl) subjEl.value = '';
     var detEl = document.getElementById('cmp-details'); if(detEl) detEl.value = '';
+    /* R38 (N1): نفس فئة R37-U2 — احذف مسودات R15 للحقلين وإلا أعاد
+       w6AfterRender حقن النص المُرسَل فيهما بعد الرسم التالي. */
+    if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['cmp-subject', 'cmp-details']);
     toast('تم فتح التذكرة ' + (t ? (t.ticketNumber || '') : '') + ' — ظهرت الآن في لوحة الإدارة، وستتابع حالتها ورد الإدارة من «تذاكري».');
     /* R8/D1: لا رسم فوري بعد الإدراج المتفائل — الرسم بعد مزامنة التذاكر فقط */
     w4SyncTickets().then(function(){ render(); });
@@ -24404,6 +24443,9 @@ submitAdRequest = function(){
   if(areaEl && areaEl.value && areaEl.value !== 'الكل') body.area = areaEl.value;
   if(imgEl && imgEl.value.trim()) body.imageUrl = imgEl.value.trim();  dnCreatePost('/ads', body).then(function(){
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
+    /* R38: نفس فئة N1 — احذف مسودات R15 لنموذج الإعلان وإلا أعاد أول
+       رسم لاحق حقن الإعلان المُرسَل (ومنها رقم الإيصال) في النموذج. */
+    if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['ar-title', 'ar-pkg', 'ar-text', 'ar-img', 'ar-cat', 'ar-zone', 'ar-type', 'ar-area', 'ar-method', 'ar-receipt']);
     toast('أُرسل الإعلان للمراجعة مع إيصال الدفع «'+receipt+'» — لن يظهر قبل اعتماد المالك.');    w8RefreshAndRender('ads');
   }).catch(function(e){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); w4Err(e); });
 };
@@ -24420,6 +24462,20 @@ vendorRenewAd = function(id){
   try{ var cEl = document.getElementById('ar-cat'); if(cEl && old.cat) cEl.value = old.cat; }catch(e){}
   try{ var zEl = document.getElementById('ar-zone'); if(zEl && old.zone) zEl.value = old.zone; }catch(e){}
   try{ var rEl = document.getElementById('ar-receipt'); if(rEl) rEl.value = ''; }catch(e){}
+  /* R38 (N2): التعبئة بالـDOM وحدها لا تمسّ مسودات R15 — أول رسم لاحق
+     كان يعيد حقن القيم القديمة فوق التعبئة، ومنها رقم الإيصال القديم في
+     ar-receipt، بما يبطل قاعدة D-05 (إيصال الحملة القديمة لا يُعاد
+     استخدامه أبدًا). احذف مسودات ar-* ثم أعد حفظ القيم المعروضة
+     كمسودات، واترك ar-receipt بلا مسودة فيبقى فارغًا. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['ar-title', 'ar-pkg', 'ar-text', 'ar-img', 'ar-cat', 'ar-zone', 'ar-type', 'ar-area', 'ar-method', 'ar-receipt']);
+  try{
+    if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){
+      ['ar-title', 'ar-pkg', 'ar-text', 'ar-img', 'ar-cat', 'ar-zone', 'ar-type', 'ar-area', 'ar-method'].forEach(function(fid){
+        var fel = document.getElementById(fid);
+        if(fel) W6_DRAFTS[fid] = fel.value;
+      });
+    }
+  }catch(e){}
   toast('عُبّئ نموذج الإعلان من «'+old.title+'» — أدخل طريقة الدفع ورقم إيصال الدفع الجديد ثم أرسل الطلب؛ التجديد دفعة جديدة.');};
 submitCustomerAd = function(){
   var cu = null;
@@ -24473,6 +24529,10 @@ submitCustomerAd = function(){
   if(zoneEl && zoneEl.value && zoneEl.value !== 'الكل'){ body.targetZone = zoneEl.value; body.area = zoneEl.value; }  if(typeVal) body.adType = typeVal;
   dnCreatePost('/ads', body).then(function(){
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();    closeModal();
+    /* R38: نفس فئة N1 — احذف مسودات R15 لنموذج إعلان العميل وإلا أعاد
+       أول رسم لاحق حقن الإعلان المُرسَل (ومنها رقم الإيصال) فيه عند
+       إعادة فتح النافذة. */
+    if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['ca-title', 'ca-pkg', 'ca-text', 'ca-cat', 'ca-zone', 'ca-type', 'ca-method', 'ca-receipt']);
     toast('أُرسل إعلانك «'+title+'» للمراجعة مع إيصال الدفع «'+receipt+'» — لن يظهر قبل اعتماد المالك.');
     w8RefreshAndRender('ads');
   }).catch(function(e){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); w4Err(e); });
@@ -25140,6 +25200,9 @@ function w4DirSearch(showAll){
     if(el) el.innerHTML = w4DirListHTML();
     var q = document.getElementById('w4-dir-q');
     if(q) q.value = '';
+    /* R38: نفس فئة R37-U2 — احذف مسودة R15 للاستعلام وإلا أعاد أول
+       رسم لاحق حقن النص القديم في الصندوق بينما النتائج «عرض الكل». */
+    if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w4-dir-q']);
     return;
   }
   var term = ((document.getElementById('w4-dir-q') || {}).value || '').trim();
@@ -30411,6 +30474,12 @@ function w11SubmitDeliverJoin(){
     dnCreatePost('/couriers/join-request', body).then(function(){
       var cu = currentCustomer();
       closeModal();
+      /* R38: نفس الفئة — نجح إرسال طلب التوصيل: تُمسح نبذة الانضمام
+         (JRS.deliver) ومسودة R15 لحقلها (jrd-detail) وحقلي النافذة
+         (w11-jr-license / w11-jr-company)، وإلا أعاد أول رسم لاحق
+         حقنها في حقولها رغم إرسال الطلب. */
+      try{ JRS.deliver = ''; jrSaveDraft(); }catch(e){}
+      if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['jrd-detail', 'w11-jr-license', 'w11-jr-company']);
       if(cu){
         joinStore().unshift({id: 'jr' + Date.now(), userId: cu.id, name: cu.name, phone: cu.phone || '', type: 'deliver', detail: W11.deliverDetail, status: 'pending', time: nowStr(), serverJoinSent: true});
         addLog('أرسل «' + cu.name + '» طلب انضمام (توصيل طلبات) إلى المنصة — بانتظار قرار مالك المنصة اليدوي.');
@@ -31275,8 +31344,13 @@ function w14EmpSearchReset(){
   /* R37 (U2): نفس فئة w6SubsReset — احذف مسودات R15 لحقول البحث قبل
      الرسم وإلا أعاد w6AfterRender حقن القيم القديمة في الحقول. */
   if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['emp-q', 'emp-from', 'emp-to']);
+  /* R38 (Defect 2): ارسم فورًا قبل الجلب — كان الرسم ينتظر عودة
+     w4SyncEmployees من الخادم، فيبقى صندوق البحث والقائمة على حالهما
+     القديم (منى / نتيجة واحدة) حتى يعود الجلب، فيبدو أن «إعادة التعيين»
+     لم تعمل؛ والرسم الفوري يعرض كل الموظفين المحمّلين أصلًا عبر الفلتر
+     المحلي، ثم يحدّث الجلب القائمة من الخادم. */
+  render();
   if(typeof w4SyncEmployees === 'function') w4SyncEmployees().then(function(){ render(); });
-  else render();
 }
 /* ---------- بحث الأنشطة التجارية (اسم النشاط/صاحبه/الهاتف + من–إلى) ---------- */
 function w14FilterMerchants(list){
