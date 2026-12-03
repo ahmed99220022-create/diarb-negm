@@ -49,6 +49,16 @@ export type DailyJobReport = {
   /** R43 — vendors the run WOULD have suspended if suspension had
    *  been enabled (boot run): visible in the report, never acted on. */
   suspensionSkipped: { vendorId: string; businessName: string; reason: string }[];
+  /** R45 (follow-up 4) — vendors ALREADY payment-suspended when this
+   *  run started (suspended by an earlier run, or by the due-sweep
+   *  that rides the owner-load reads). `suspended` alone lists only
+   *  what THIS run suspended, so a manual run after a sweep read
+   *  «suspended: 0» while 2 vendors stood suspended — the response
+   *  under-reported the true state. `suspendedTotal` is the true
+   *  count of arrears-suspended vendors after the run. Owner-toggled
+   *  vendors (manuallySuspended) are never in either list. */
+  alreadySuspended: { vendorId: string; businessName: string; reason: string }[];
+  suspendedTotal: number;
   remindersSent: number;
   remindersSkipped: number;
   tasks: Record<string, { ok: boolean; result?: unknown; error?: string }>;
@@ -121,13 +131,24 @@ export class SubscriptionSchedulerService {
     const report: DailyJobReport = {
       date: today, startedAt, finishedAt: startedAt,
       suspendEnabled,
-      graceExpired: [], suspended: [], suspensionSkipped: [], remindersSent: 0, remindersSkipped: 0,
+      graceExpired: [], suspended: [], suspensionSkipped: [], alreadySuspended: [], suspendedTotal: 0, remindersSent: 0, remindersSkipped: 0,
       tasks: {}, errors: [],
     };
     const run = (async () => {
       try {
         const snapshot = await this.people.schedulerSnapshot();
         const suspendedNow = new Set<string>();
+        // R45 (follow-up 4) — vendors already payment-suspended when
+        // the run started: the snapshot is taken before the loop, so
+        // this set is exactly "suspended before this run did anything".
+        for (const { vendor, summary } of snapshot) {
+          if (vendor.status === 'suspended' && !vendor.manuallySuspended) {
+            report.alreadySuspended.push({
+              vendorId: vendor.id, businessName: vendor.nameAr,
+              reason: `owed ${Number(summary?.owedMonths ?? 0)} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`,
+            });
+          }
+        }
         for (const { vendor, summary, subscription } of snapshot) {
           try {
             if (!subscription) continue;
@@ -201,10 +222,16 @@ export class SubscriptionSchedulerService {
         }
       }
       report.finishedAt = new Date().toISOString();
+      // R45 (follow-up 4) — the TRUE count of arrears-suspended
+      // vendors after the run: suspended by this run + already
+      // suspended when it started.
+      report.suspendedTotal = report.suspended.length + report.alreadySuspended.length;
       this.lastRun = report;
       if (report.suspended.length || report.suspensionSkipped.length || report.graceExpired.length || report.remindersSent) {
         console.log('[daily-job]', JSON.stringify({
           date: report.date, suspended: report.suspended.length,
+          alreadySuspended: report.alreadySuspended.length,
+          suspendedTotal: report.suspendedTotal,
           suspensionSkipped: report.suspensionSkipped.length,
           graceExpired: report.graceExpired.length, remindersSent: report.remindersSent,
           errors: report.errors.length,
