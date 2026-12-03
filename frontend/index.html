@@ -21442,10 +21442,11 @@ function w4PlanForCategory(localCat, pin){
        one priced at the DB tier amount. */
     var flagged = [];
     for(j = 0; j < matches.length; j++){ q = matches[j]; if(q.features && q.features.defaultTier === true) flagged.push(q); }
-    if(flagged.length === 1) return flagged[0];
-    if(flagged.length > 1){
-      if(w4TierAmt !== null){ for(j = 0; j < flagged.length; j++){ if(Number(flagged[j].priceMonthly) === w4TierAmt) return flagged[j]; } }
-      return flagged[0];
+    /* F-RV1-1: a flagged plan priced 0 (owner PATCHed the tier price to 0) must NOT be preferred — it falls through to the first price>0 logic below. */
+    if(flagged.length === 1){ if(Number(flagged[0].priceMonthly) > 0) return flagged[0]; }
+    else if(flagged.length > 1){
+      if(w4TierAmt !== null){ for(j = 0; j < flagged.length; j++){ if(Number(flagged[j].priceMonthly) > 0 && Number(flagged[j].priceMonthly) === w4TierAmt) return flagged[j]; } }
+      if(Number(flagged[0].priceMonthly) > 0) return flagged[0];
     }
     for(j = 0; j < matches.length; j++){ q = matches[j]; if(Number(q.priceMonthly) > 0) return q; }
     return matches[0];
