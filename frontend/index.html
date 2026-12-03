@@ -32169,6 +32169,7 @@ function w45EditProduct(pid){
     + '<div class="field"><label>الوصف</label><textarea id="w45-p-desc" rows="2">' + esc(p.desc || '') + '</textarea></div>'
     + '<div class="field"><label>السعر (ج.م)</label><input id="w45-p-price" type="number" min="0" step="0.01" value="' + (p.price != null ? p.price : '') + '" /></div>'
     + '<div class="field"><label>المخزون</label><input id="w45-p-stock" type="number" min="0" step="1" value="' + (p.stock != null ? p.stock : '') + '" /></div>'
+    + '<div class="field"><label>المقاسات المتاحة (للملابس والعبايات — افصل بفاصلة)</label><input id="w45-p-sizes" value="' + esc(Array.isArray(p.sizes) ? p.sizes.join('، ') : (p.sizes || '')) + '" placeholder="مثال: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
     + '<label class="check"><input type="checkbox" id="w45-p-avail" ' + (p.active === false ? '' : 'checked') + ' /> متاح للبيع</label>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveProduct(\'' + pid + '\', ' + (isUuid ? 'true' : 'false') + ')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
@@ -32181,10 +32182,11 @@ function w45SaveProduct(pid, isUuid){
   if(!name){ toast('اسم المنتج مطلوب.', true); return; }
   var price = parseFloat(gv('w45-p-price'));
   var stockRaw = gv('w45-p-stock');
-  var payload = {nameAr: name, description: gv('w45-p-desc'), price: isNaN(price) ? 0 : price, isAvailable: !!(document.getElementById('w45-p-avail') || {}).checked};
+  var payload = {nameAr: name, description: gv('w45-p-desc'), price: isNaN(price) ? 0 : price, sizes: gv('w45-p-sizes'), isAvailable: !!(document.getElementById('w45-p-avail') || {}).checked};
   if(stockRaw !== '') payload.stock = parseInt(stockRaw, 10) || 0;
   var applyLocal = function(){
     p.name = name; p.desc = payload.description; p.price = payload.price; p.active = payload.isAvailable;
+    try{ p.sizes = payload.sizes ? payload.sizes.split(/[,،]/).map(function(x){ return x.trim(); }).filter(Boolean) : null; }catch(e){}
     if(payload.stock != null) p.stock = payload.stock;
     try{ saveState(); }catch(e){}
     closeModal(); toast('تم حفظ تعديل المنتج.'); render();
