@@ -25389,9 +25389,26 @@ function w4DirRolePill(u){
   var name = r ? r.name : (u.customRoleName || '');
   return '<span class="pill pill-new">' + esc(name || '') + '</span>';
 }
+function w4ActivationLabel(u){
+  /* R44: activation is NOT the account status. 'pending' iff NEITHER
+     activation path completed (not emailVerified and not phoneVerified)
+     — the same derivation listUsers/search/details return as
+     activationStatus. null when the record carries no activation info
+     at all: render nothing rather than guess. */
+  if(!u) return null;
+  if(u.activationStatus) return u.activationStatus === 'pending' ? 'بانتظار التفعيل' : 'مفعّل';
+  if(u.emailVerified === false && u.phoneVerified === false) return 'بانتظار التفعيل';
+  if(u.emailVerified === true || u.phoneVerified === true) return 'مفعّل';
+  return null;
+}
+function w4ActivationPill(u){
+  var label = w4ActivationLabel(u);
+  if(!label) return '';
+  return label === 'بانتظار التفعيل' ? '<span class="pill pill-late">بانتظار التفعيل</span>' : '<span class="pill pill-paid">مفعّل</span>';
+}
 function w4DirRowHTML(u){
   var uid = (u && (u.id || u.userId || u.user_id)) || '';
-  return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc((u && u.fullName) || '—') + '</b> ' + w4DirRolePill(u) + '<br />'
+  return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc((u && u.fullName) || '—') + '</b> ' + w4DirRolePill(u) + w4ActivationPill(u) + '<br />'
     + '<span class="small muted">' + esc((u && u.phone) || '') + (u && u.email ? ' — <span dir="ltr">' + esc(u.email) + '</span>' : '') + '</span></div>'
     + (uid
       ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w4DirDetails(\'' + uid + '\')">عرض الملف الكامل</button><button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + uid + '\')">إعادة تعيين كلمة المرور</button></div></div>'
@@ -25453,6 +25470,7 @@ function w4DirDetails(userId){
       + '<div class="kv"><span>الإيميل</span><b dir="ltr">' + esc(u.email || '—') + '</b></div>'
       + '<div class="kv"><span>المدينة</span><b>' + esc(u.city || '—') + '</b></div>'
       + '<div class="kv"><span>الحالة</span><b>' + esc(u.status || '') + '</b></div>'
+      + (w4ActivationLabel(u) ? '<div class="kv"><span>التفعيل</span><b>' + w4ActivationLabel(u) + '</b></div>' : '')
       + '<div class="kv"><span>نوع الحساب</span><b>' + esc(w4DirBaseRoleAr(u.role)) + '</b></div>'
       + '<div class="kv"><span>تاريخ التسجيل</span><b>' + esc(u.createdAt ? w3FmtCairoDate(u.createdAt) : '—') + '</b></div>';
     h += '<h4 style="margin:14px 0 6px">الدور والصلاحيات</h4>';
@@ -26499,6 +26517,16 @@ function mineUnifiedHTML(){
           + '<p class="small muted">لن تظهر هذه الكلمة مرة أخرى هنا — وعلى صاحب الحساب تغييرها فور أول دخول من «حسابي — تغيير كلمة المرور».</p>';
       } else {
         h += '<div class="notice notice-green">' + (typeof icon === 'function' ? icon('check') : '') + '<span>تمت إعادة تعيين كلمة المرور لهذا الحساب على المنصة.</span></div>';
+      }
+      /* R44: the reset also activates a phone-only account (backend
+         resetUserPassword sets phoneVerified when the account has no
+         email) — state it in the dialog so the owner sees the
+         pending→active transition happen. res.activated is true only
+         for phone-only accounts; email accounts are NOT activated by a
+         reset and get no such line. A response without the field (older
+         backend) claims nothing. */
+      if(res && res.activated === true){
+        h += '<p class="small" style="margin-top:8px"><b>تم تفعيل هذا الحساب أيضًا</b> — لأنه حساب هاتف فقط، أصبح بإمكانه الدخول الآن بكلمة المرور المؤقتة بعد أن كان بانتظار التفعيل.</p>';
       }
       h += '<div class="form-actions"><button class="btn btn-green" onclick="closeModal()">تم — إغلاق</button></div>';
       openModal(h);

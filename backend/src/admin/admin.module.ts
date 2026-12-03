@@ -618,6 +618,11 @@ export class AdminService {
     const rById = new Map(roles.map((r) => [r.id, r.name]));
     return list.map(({ passwordHash: _h, ...rest }) => ({
       ...rest,
+      // R44: search rows are rendered by the same directory rows as
+      // listUsers (w4DirRowHTML), so they carry the same activationStatus
+      // derivation — without it a searched pending account rendered with
+      // no activation info at all.
+      activationStatus: !rest.emailVerified && !rest.phoneVerified ? 'pending' : 'active',
       customRoleName: rest.customRoleId ? (rById.get(rest.customRoleId) ?? null) : null,
     }));
   }
@@ -633,6 +638,9 @@ export class AdminService {
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     const { passwordHash: _h, ...user } = u;
+    // R44: the detail view renders a «التفعيل» line from this field — the
+    // same derivation listUsers returns, so the profile no longer shows
+    // only the account status ('active' by default) for a pending account.
     const customRole = u.customRoleId
       ? await this.roles.findOne({ where: { id: u.customRoleId } }) : null;
     const employees = this.ds.getRepository(Employee);
@@ -726,7 +734,7 @@ export class AdminService {
     })).map((a) => ({ id: a.id, vendorId: a.vendorId, titleAr: a.titleAr, package: a.package, price: Number(a.price), paidAmount: a.paidAmount ? Number(a.paidAmount) : null, status: a.status, startsAt: a.startsAt, endsAt: a.endsAt, impressions: a.impressions, clicks: a.clicks, createdAt: a.createdAt })) : [];
 
     return {
-      user,
+      user: { ...user, activationStatus: !u.emailVerified && !u.phoneVerified ? 'pending' : 'active' },
       role: {
         base: u.role,
         customRole: customRole ? { id: customRole.id, name: customRole.name, permissions: customRole.permissions, description: customRole.description ?? null } : null,
@@ -1412,7 +1420,12 @@ export class AdminService {
       action: 'user.password_reset', resourceType: 'user', resourceId: id,
       details: { targetRole: u.role },
     }));
-    return { userId: u.id, fullName: u.fullName, tempPassword, mustChangePassword: true };
+    // R44 (observability only — activation semantics unchanged): tell the
+    // caller whether this reset also activated the account, so the reset
+    // dialog can state it. True exactly when the R41 line above fired
+    // (phone-only account, no email); email accounts are NOT activated
+    // by a reset and report false.
+    return { userId: u.id, fullName: u.fullName, tempPassword, mustChangePassword: true, activated: !u.email };
   }
 
   // ---- reports: bookings counters per section + total ----
