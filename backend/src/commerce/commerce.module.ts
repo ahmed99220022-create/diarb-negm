@@ -1822,11 +1822,14 @@ export class CommerceService {
   // clash (the same-record re-submit is idempotent, see the callers);
   // REJECTED rows do not block — the number was disproven as a payment,
   // so its rightful record may still prove it with a fresh submission.
-  // No DB unique index: the live DB still holds the known R15 duplicate
-  // pair, and TypeORM synchronize would fail to build a unique index
-  // over it (boot risk on deploy). Once that pair is cleaned up, add a
-  // partial unique index on payment_receipts(receiptNumber) WHERE
-  // status IN ('pending','confirmed') as the race backstop.
+  // Round 35 adds the DB backstop for this check: a partial unique
+  // index on payment_receipts(receiptNumber) WHERE status IN
+  // ('pending','confirmed') (PaymentReceipt entity; migration
+  // backend/migrations/r35-receipt-partial-unique-index.sql). This
+  // check-then-insert still races — two parallel submits can both pass
+  // the SELECT before either INSERTs (proven 9/12 burst rounds locally)
+  // — so the index is what makes the rule airtight; saveReceiptRow
+  // below maps the index's 23505 rejection to the same clean 409.
   private async assertReceiptNumberFree(kind: 'order' | 'booking', recordId: string, receiptNumber: string) {
     const rows = await this.receipts.find({ where: { receiptNumber } });
     const clash = rows.find((r) => r.status !== 'rejected'
@@ -1837,6 +1840,31 @@ export class CommerceService {
         error: 'DUPLICATE_RECEIPT_NUMBER',
         message: `Receipt number ${receiptNumber} was already submitted for another ${clash.kind === 'order' ? 'order' : 'booking'} — each transfer receipt number can be used only once`,
       });
+    }
+  }
+
+  // Fix round 35 (R15 duplicate pair) — the DB backstop's API contract.
+  // The partial unique index on payment_receipts(receiptNumber) WHERE
+  // status IN ('pending','confirmed') rejects the loser's INSERT when
+  // two submits race past assertReceiptNumberFree (proven 9/12 burst
+  // rounds locally on the pre-index code). Without this mapping that
+  // rejection surfaces as a bare 500; with it the client gets the same
+  // clean 409 DUPLICATE_RECEIPT_NUMBER the service check returns, and
+  // the loser's booking/order is untouched (the INSERT threw before any
+  // mirror write). 23505 is Postgres "unique_violation".
+  private async saveReceiptRow(row: PaymentReceipt): Promise<PaymentReceipt> {
+    try {
+      return await this.receipts.save(row);
+    } catch (e) {
+      const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
+        ?? (e as { code?: string }).code;
+      if (e instanceof QueryFailedError && code === '23505') {
+        throw new ConflictException({
+          error: 'DUPLICATE_RECEIPT_NUMBER',
+          message: `Receipt number ${row.receiptNumber} was already submitted for another ${row.kind === 'order' ? 'order' : 'booking'} — each transfer receipt number can be used only once`,
+        });
+      }
+      throw e;
     }
   }
 
@@ -1880,7 +1908,7 @@ export class CommerceService {
     // order or booking (pending or confirmed).
     await this.assertReceiptNumberFree('order', o.id, input.receiptNumber);
     const customer = await this.users.findOne({ where: { id: user.id } });
-    await this.receipts.save(this.receipts.create({
+    await this.saveReceiptRow(this.receipts.create({
       kind: 'order', orderId: o.id, userId: user.id, vendorId: o.vendorId,
       method: input.method, receiptNumber: input.receiptNumber, amount: input.amount, status: 'pending',
     }));
@@ -1937,7 +1965,7 @@ export class CommerceService {
     await this.assertReceiptNumberFree('booking', bk.id, input.receiptNumber);
     const vendorId = await this.vendorIdForBooking(bk);
     const customer = await this.users.findOne({ where: { id: user.id } });
-    await this.receipts.save(this.receipts.create({
+    await this.saveReceiptRow(this.receipts.create({
       kind: 'booking', bookingId: bk.id, userId: user.id, vendorId: vendorId ?? '',
       method: input.method, receiptNumber: input.receiptNumber, amount: input.amount, status: 'pending',
     }));
@@ -4075,7 +4103,7 @@ export class CommerceService {
       // booking keeps its number: the call is idempotent and the
       // vendor still has exactly one pending receipt to check.)
       await this.assertReceiptNumberFree('booking', bk.id, receiptNumber);
-      await this.receipts.save(this.receipts.create({
+      await this.saveReceiptRow(this.receipts.create({
         kind: 'booking', bookingId: bk.id, userId: bk.userId, vendorId: vendorId ?? '',
         method: bk.paymentMethod, receiptNumber, amount: Number(bk.totalPrice), status: 'pending',
       }));

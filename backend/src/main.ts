@@ -118,6 +118,51 @@ async function convertLegacyTimestamps() {
   }
 }
 
+/** Fix round 35 (R15 duplicate receipt pair) — MUST run BEFORE
+ *  NestFactory.create: TypeORM synchronize creates the partial unique
+ *  index on payment_receipts.receiptNumber at DataSource init, and that
+ *  creation FAILS (and the boot with it) if a duplicate live receipt
+ *  number is still in the table. This detector fails the boot FAST with
+ *  the offending numbers instead of a cryptic synchronize error — the
+ *  cleanup in backend/migrations/r35-receipt-partial-unique-index.sql
+ *  must run first (deploy order: cleanup, then code). It NEVER mutates
+ *  anything: receipts are financial evidence, so a duplicate is a
+ *  human decision, never an automatic fix. A failure here (e.g. fresh
+ *  DB, payment_receipts table not created yet) is logged and never
+ *  fails the boot — the seed creates the table, and there are no
+ *  duplicates to find on a fresh DB. */
+async function assertNoDuplicateLiveReceipts() {
+  const config = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
+    : {
+        host: process.env.DB_HOST ?? 'localhost',
+        port: Number(process.env.DB_PORT ?? 5432),
+        user: process.env.DB_USER ?? 'diarbnegm',
+        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
+        database: process.env.DB_NAME ?? 'diarbnegm',
+      };
+  const client = new Client(config);
+  try {
+    await client.connect();
+    const { rows } = await client.query(
+      `SELECT "receiptNumber" AS receipt_number, count(*) AS live_rows,
+              array_agg(id ORDER BY "createdAt", id) AS ids
+         FROM payment_receipts WHERE status IN ('pending','confirmed')
+        GROUP BY "receiptNumber" HAVING count(*) > 1 ORDER BY "receiptNumber"`,
+    );
+    if (rows.length) {
+      console.error('[duplicate-receipts] FATAL: live duplicate receipt numbers still present — run backend/migrations/r35-receipt-partial-unique-index.sql first:', JSON.stringify(rows));
+      await client.end().catch(() => undefined);
+      process.exit(1);
+    }
+    console.log('[duplicate-receipts]', JSON.stringify({ duplicates: 0 }));
+  } catch (e) {
+    console.error('[duplicate-receipts] skipped:', (e as Error).message);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 async function bootstrap() {
   // Duplicate-email dedupe BEFORE the ORM boots (see above).
   await dedupeDuplicateEmails();
@@ -125,6 +170,10 @@ async function bootstrap() {
   // correct USING clause BEFORE synchronize sees the new timestamptz
   // metadata (see convertLegacyTimestamps above).
   await convertLegacyTimestamps();
+  // Fix round 35 (R15 duplicate pair) — fail fast if a duplicate live
+  // receipt number is still in the table, BEFORE synchronize tries to
+  // build the partial unique index over it (see above).
+  await assertNoDuplicateLiveReceipts();
   const app = await NestFactory.create(AppModule);
   // CORS open for local development (frontend team runs on other ports).
   // In production, restrict `origin` to the app/admin domains.
