@@ -1750,9 +1750,19 @@ function guardOwnerOnly(label){
      an employee, S.isOwner true, and no employee record on the session.
      The old `if(!actingAs) return false` let any direct employee
      session (actingAs null, e.g. restored from a token) straight
-     through to owner-only actions. */
+     through to owner-only actions.
+     R36 (frontend-guards, Decision 10 follow-up) — same owner-first
+     rule as w7Impersonating(): sessionBinding returns an employee
+     record for ANY user with an employees row, including the owner,
+     so S.meEmployee alone must not demote the owner. A DELIBERATE
+     act-as session (actingAs / EMP_SESSION) still fails the guard —
+     it is a chosen employee session, not the stray employees row. */
   var isOwnerSession = false;
-  try{ isOwnerSession = !actingAs && !!(typeof S !== 'undefined' && S && S.isOwner) && !(typeof S !== 'undefined' && S && S.meEmployee); }catch(e){}
+  try{
+    if(typeof actingAs !== 'undefined' && actingAs) isOwnerSession = false;
+    else if(typeof EMP_SESSION !== 'undefined' && EMP_SESSION) isOwnerSession = false;
+    else isOwnerSession = !!(typeof S !== 'undefined' && S && S.isOwner);
+  }catch(e){}
   if(isOwnerSession) return false;
   toast(label + ' — متاح لمالك المنصة فقط', true);
   addLog('مُنع إجراء (' + label + ') — متاح لمالك المنصة فقط، والفاعل موظف.');
@@ -12257,7 +12267,18 @@ function adminTabVisible(tab){
   var d = ADMIN_TAB_DOMAINS[tab];
   if(d === undefined) return true;
   if(d === null) return true;
-  if(d === '__owner__') return (actingAs === null && !!(typeof S !== 'undefined' && S && S.isOwner) && !(typeof S !== 'undefined' && S && S.meEmployee));
+  /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
+     rule as w7Impersonating(): a deliberate act-as session (actingAs /
+     EMP_SESSION) is not the owner, but an owner session is never
+     demoted by a stray employees row (S.meEmployee alone must not
+     hide the owner-only tabs). */
+  if(d === '__owner__'){
+    try{
+      if(typeof actingAs !== 'undefined' && actingAs) return false;
+      if(typeof EMP_SESSION !== 'undefined' && EMP_SESSION) return false;
+      return !!(typeof S !== 'undefined' && S && S.isOwner);
+    }catch(e){ return false; }
+  }
   if(tab === 'stats' && w18HasReportsPerm()) return true;
   return canNow(d, 'r');
 }
