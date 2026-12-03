@@ -21663,8 +21663,15 @@ function w25RevalidateImpersonation(){
     var emp = me ? me.employee : null;
     var alive = !!(emp && emp.id === targetId && emp.accountStatus !== 'terminated' && emp.status !== 'terminated');
     if(!alive){
+      /* R37 (EmpRow): me.role==='admin' means the session user IS the
+         owner — sessionBinding (R36 decision 10) deliberately returns
+         employee:null for admins, so a null binding here does NOT mean
+         the record was deleted. It also covers employee self-login on
+         an owner-linked row, which impersonateEmployee no longer
+         issues but an older session can still hold. Report truthfully. */
+      var ownerAsEmp = !!(me && me.role === 'admin');
       var gone = !emp || emp.id !== targetId;
-      w25DropImpersonation(gone ? 'record-deleted' : 'terminated');
+      w25DropImpersonation(ownerAsEmp ? 'owner-employee' : (gone ? 'record-deleted' : 'terminated'));
       return [];
     }
     try{ if(typeof S !== 'undefined' && S && S.meEmployee && emp.accountStatus) S.meEmployee.accountStatus = emp.accountStatus; }catch(e){}
@@ -21678,6 +21685,8 @@ function w25DropImpersonation(reason){
   try{
     var msg = reason === 'record-deleted'
       ? 'حُذف سجل الموظف من المنصة — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
+      : reason === 'owner-employee'
+      ? 'لا يمكن التصرّف بصفة مالك المنصة كموظف — سجل الموظف مرتبط بحساب المالك نفسه، فسجله موجود ولم يُحذف؛ انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
       : reason === 'token-invalid'
       ? 'انتهت صلاحية جلسة الموظف — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
       : 'أُنهيت خدمة الموظف — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.';
