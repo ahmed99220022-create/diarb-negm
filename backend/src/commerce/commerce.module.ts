@@ -2813,6 +2813,15 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
     }
+    // R38 — a receipt may only be rejected while the order is still
+    // awaiting payment confirmation: rejecting on a cancelled (or
+    // completed) order would flip its paymentStatus back to
+    // awaiting_payment_confirmation and write a receipt_rejected audit
+    // on a terminal record. Strict gate — orders have no staged-payment
+    // flow. Mirrors confirmPayment (:1929).
+    if (o.status !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
+    }
     if (o.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this order');
     }
@@ -2885,6 +2894,23 @@ export class CommerceService {
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
+    }
+    // R38 — same gate shape as confirmBookingReceipt's refined gate
+    // (R38 Side finding C): awaiting, or confirmed-but-still-owed —
+    // the R35 hall staged case, where the deposit confirm moved the
+    // booking to confirmed/partially_paid and a wrong balance receipt
+    // must still be rejectable so the customer can resubmit it.
+    // Terminal states (cancelled/completed) are never rejectable:
+    // rejecting there would flip paymentStatus back to
+    // awaiting_payment_confirmation and write a receipt_rejected audit
+    // on a dead record. The transition below is unchanged — a rejected
+    // balance receipt returns the (still confirmed) booking to
+    // awaiting_payment_confirmation with depositPaid/paidAmount intact,
+    // and the balance resubmit + confirm round-trip closes it.
+    if (!(b.status === 'awaiting_payment_confirmation' ||
+      (b.status === 'confirmed' &&
+        (b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'partially_paid')))) {
+      throw new BadRequestException(`Booking is ${b.status}`);
     }
     if (b.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this booking');
