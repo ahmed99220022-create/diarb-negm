@@ -21804,6 +21804,9 @@ function w4SyncReports(){
        بعد (S.serverPerms ليست مصفوفة بعد) يُعاد المحاولة عند الرسم
        التالي؛ أما من جُلبت صلاحياته بلا admin.reports فيُنهى فارغًا. */
     if(typeof S === 'undefined' || !S || !Array.isArray(S.serverPerms)) return Promise.resolve();
+    /* R38 (reportsreset): ميّز «لا صلاحية» عن «فشل الجلب» — فرع «لا توجد
+       بيانات» كان يعامل الاثنين شيئًا واحدًا. */
+    W4._reportsNoPerm = true; W4._reportsFailed = false;
     W4.reportsLoaded = true; return Promise.resolve();
   }
   var w14f = (typeof W4 !== 'undefined' && W4 && W4.reportFilters) ? W4.reportFilters : null;
@@ -21816,15 +21819,53 @@ function w4SyncReports(){
     if(w14f.to) w14parts.push('to=' + encodeURIComponent(w14f.to));
     if(w14parts.length) w14qs = '?' + w14parts.join('&');
   }
+  /* R38 (reportsreset): علم جلب واحد مشترك لكل مسارات جلب التقرير —
+     بدونه أطلقت «إعادة تعيين» جلبها الخاص بينما أطلق فرع الملخص عند
+     الرسم إعادةَ محاولة متزامنة، فاحترقت الميزانية مرتين بسرعة. */
+  try{ W4._reportsSyncing = true; }catch(e){}
   return Promise.all([
     apiGet('/admin/reports/bookings-counts' + w14qs).catch(function(e){ w4LogErr('reports', e); return null; }),
     apiGet('/admin/reports/revenue' + w14qs).catch(function(e){ w4LogErr('revenue', e); return null; })
   ]).then(function(parts){
+    try{ W4._reportsSyncing = false; }catch(e){}
     W4.reports = parts[0] || null;
     W4.reportsRevenue = parts[1] || null;
     W4.reportsLoaded = true;
+    /* R38 (reportsreset): سجّل نتيجة الجلب — فشلٌ عابر (كل محاولة رجعت
+       null بعد فشل الطلبين) كان يترك W4.reports فارغًا مع reportsLoaded
+       فتجمّد الملخص على «لا توجد بيانات» حتى تحديث يدوي. النجاح يصفّر
+       عدّاد إعادة المحاولة. */
+    W4._reportsNoPerm = false;
+    W4._reportsFailed = !W4.reports;
+    if(W4.reports) W4._reportsRetries = 0;
     return W4.reports;
   });
+}
+/* R38 (reportsreset): إعادة جلب تقرير الحجوزات بعد فشل — تُطلق فقط إن لم
+   يكن جلبٌ جاريًا أصلًا (علم _reportsSyncing المشترك الذي تديره
+   w4SyncReports نفسها)، وبميزانية (4 محاولات، فاصل 1.5 ث على الأقل)
+   حتى لا يتحول فشل دائم إلى عاصفة طلبات. تُستدعى من فرع الملخص عند
+   الرسم ومن زر «إعادة المحاولة»؛ النجاح (في w4SyncReports) يصفّر العدّاد. */
+function w4RetryReportsSync(){
+  try{
+    if(typeof W4 === 'undefined' || !W4) return;
+    if(W4._reportsSyncing) return;
+    var n = (typeof W4._reportsRetries === 'number') ? W4._reportsRetries : 0;
+    if(n >= 4) return;
+    var now = Date.now();
+    if(W4._reportsRetryAt && (now - W4._reportsRetryAt) < 1500) return;
+    W4._reportsRetries = n + 1;
+    W4._reportsRetryAt = now;
+    var w38done = function(){ try{ render(); }catch(e){} };
+    w4SyncReports().then(w38done, w38done);
+  }catch(e){}
+}
+/* R38 (reportsreset): زر إعادة المحاولة الصريح بعد استنفاد ميزانية
+   إعادة الجلب التلقائي — يصفّر الميزانية ويعيد الجلب ويرسم. */
+function w38ReportsRetryBtn(){
+  try{ if(typeof W4 !== 'undefined' && W4){ W4._reportsRetries = 0; W4._reportsRetryAt = 0; } }catch(e){}
+  if(typeof w4SyncReports === 'function') w4SyncReports().then(function(){ try{ render(); }catch(e){} });
+  render();
 }
 
 /* ---------- مزامنة الإشعارات ---------- */
@@ -22771,8 +22812,21 @@ adminStats = function(){
   } else if(!W4.reportsLoaded){
     w4SyncReports().then(function(){ try{ render(); }catch(e){} });
     h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة</h2><span class="line"></span></div><div class="empty">جارٍ تحميل تقرير الحجوزات من المنصة…</div>';
-  } else {
+  } else if(W4._reportsNoPerm){
     h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة</h2><span class="line"></span></div><div class="empty">لا توجد بيانات تقارير متاحة لحسابك — التقارير تعرض بيانات المنصة الكاملة لمالك المنصة فقط.</div>';
+  } else {
+    /* R38 (reportsreset): الجلب فشل عابرًا رغم الصلاحية — «إعادة تعيين»
+       تصفّر W4.reports وتراهن على جلب واحد؛ إن فشل بقي الملخص على
+       «لا توجد بيانات» للأبد لأن هذا الفرع لم يكن يعيد المحاولة أبدًا.
+       أعد الجلب تلقائيًا ضمن الميزانية (حالة تحميل صادقة)، ثم اعرض
+       زر إعادة محاولة صريحًا بدل رسالة دائمة كاذبة. */
+    var w38n = (typeof W4 !== 'undefined' && W4 && typeof W4._reportsRetries === 'number') ? W4._reportsRetries : 0;
+    if(w38n < 4){
+      if(typeof w4RetryReportsSync === 'function') w4RetryReportsSync();
+      h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة</h2><span class="line"></span></div><div class="empty">جارٍ تحميل تقرير الحجوزات من المنصة…</div>';
+    } else {
+      h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة</h2><span class="line"></span></div><div class="empty">تعذّر تحميل تقرير الحجوزات من المنصة — تحقق من الاتصال ثم أعد المحاولة. <button class="btn btn-gold btn-sm" onclick="w38ReportsRetryBtn()">إعادة المحاولة</button></div>';
+    }
   }
   return h + (__w4orig_adminStats ? __w4orig_adminStats() : '');
 };
@@ -31201,12 +31255,15 @@ function w14ReportsApply(){
   if(typeof W4 !== 'undefined' && W4){
     W4.reportFilters = {cat: g('w14-rep-cat'), vendorId: g('w14-rep-vendor'), from: g('w14-rep-from'), to: g('w14-rep-to')};
     W4.reports = null;
+    /* R38 (reportsreset): بحث جديد = ميزانية إعادة محاولة جديدة — وإلا
+       بقيت ميزانية مستنفدة من فشل سابق تمنع تعافي هذا البحث. */
+    W4._reportsRetries = 0; W4._reportsRetryAt = 0;
   }
   if(typeof w4SyncReports === 'function') w4SyncReports().then(function(){ try{ render(); }catch(e){} });
   render();
 }
 function w14ReportsReset(){
-  if(typeof W4 !== 'undefined' && W4){ W4.reportFilters = {cat: '', vendorId: '', from: '', to: ''}; W4.reports = null; }
+  if(typeof W4 !== 'undefined' && W4){ W4.reportFilters = {cat: '', vendorId: '', from: '', to: ''}; W4.reports = null; W4._reportsRetries = 0; W4._reportsRetryAt = 0; }
   /* R37 (U2): نفس فئة w6SubsReset — احذف مسودات R15 لحقول الفلتر قبل
      الرسم وإلا أعاد w6AfterRender حقن القيم القديمة في الحقول. */
   if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w14-rep-cat', 'w14-rep-vendor', 'w14-rep-from', 'w14-rep-to']);
