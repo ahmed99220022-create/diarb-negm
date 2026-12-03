@@ -126,17 +126,27 @@ export class AuthService {
 
   /** Resolve the session binding for a user: employee record, owned
    *  vendors, courier record. A user with no linked records gets nulls
-   *  (plain customer). */
+   *  (plain customer).
+   *  R36 decision 10 (owner-first): the owner identity ALWAYS wins —
+   *  an owner who also has an employees row (the suite creates one for
+   *  the owner user at test-e2e.py B6, and Ahmed may assign one in real
+   *  life) is still the owner, never an employee. Returning `employee`
+   *  here used to make the frontend treat the owner as an impersonating
+   *  employee and filter his bell against the employee id, emptying it
+   *  (50 → 0). The employees row is therefore ignored for role
+   *  'admin'; the owner's vendor/courier links (if any) still resolve. */
   async sessionBinding(userId: string): Promise<SessionBinding> {
-    const [emp, mine, cour] = await Promise.all([
+    const [user, emp, mine, cour] = await Promise.all([
+      this.users.findOne({ where: { id: userId } }),
       this.employees.findOne({ where: { userId } }),
       this.vendors.find({ where: { ownerId: userId } }),
       this.couriers.findOne({ where: { userId } }),
     ]);
+    const isOwner = user?.role === 'admin';
     const approved = mine.filter((v) => v.status === 'approved');
     const primary = approved[0] ?? mine[0] ?? null;
     return {
-      employee: emp ? {
+      employee: !isOwner && emp ? {
         id: emp.id, jobTitle: emp.jobTitle,
         departmentId: emp.departmentId ?? null,
         accountStatus: emp.accountStatus, hireDate: emp.hireDate ?? null,

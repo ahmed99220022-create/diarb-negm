@@ -82,9 +82,17 @@ export class JwtAuthGuard implements CanActivate {
     const u = await ds.getRepository(User).findOne({ where: { id: payload.sub } });
     if (!u) throw new UnauthorizedException('Account no longer exists');
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
-    const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
-    if (emp && emp.accountStatus !== 'active') {
-      throw new UnauthorizedException('Employee account is ' + emp.accountStatus);
+    // R36 decision 10 (owner-first): the owner's session never derives
+    // from an employees row — an owner who holds one (the suite creates
+    // one for the owner user) must not be locked out, or demoted, by
+    // that row's status. The user-status check above is the owner's own
+    // gate (D-68); the employee-row check applies to genuine employees
+    // only.
+    if (u.role !== 'admin') {
+      const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
+      if (emp && emp.accountStatus !== 'active') {
+        throw new UnauthorizedException('Employee account is ' + emp.accountStatus);
+      }
     }
     if (u.mustChangePassword && !allowlisted) {
       throw new ForbiddenException('Password change required — change your temporary password first');
