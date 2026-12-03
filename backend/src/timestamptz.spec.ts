@@ -57,5 +57,6 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // removed — update the count here deliberately, never by
     // weakening the rule above.
     expect(timestamptz).toBe(119);
-    await ds.destroy().catch(() => undefined);  });
+    await ds.destroy().catch(() => undefined);
+  });
 });

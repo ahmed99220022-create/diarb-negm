@@ -1592,7 +1592,8 @@ export class AdminService {
       const v = venById.get(rr.vendorId);
       const category = v?.categoryId ?? 'unknown';
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
-      ensure(rr.vendorId, category).refundsOwed += rr.remaining;    }
+      ensure(rr.vendorId, category).refundsOwed += rr.remaining;
+    }
     // Fix round 14, B6 (notes 41 + 46) — with NO date filter, a merchant
     // matching the filters appears even with zero bookings/orders (a zero
     // row per activity), so filtering by a two-activity merchant shows
