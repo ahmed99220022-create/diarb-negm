@@ -18033,7 +18033,7 @@ approveJoinRequest = function(id){
      لا استدعاءان منفصلان للحالة والشروط بعد الآن */
   var ownerId = r.ownerId || r.userId || '';
   var plan = null;
-  try{ if(typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(chosenCat); }catch(e){}
+  try{ if(typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(chosenCat, {amount: subAmt}); }catch(e){}
   var approveBody = {ownerId: ownerId, amountMonthly: subAmt, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat, categoryIds: chosenCats.map(function(cc){ return (S.catUuid && S.catUuid[cc]) || cc; })};
   if(r.planId) approveBody.planId = r.planId;
   else if(plan && plan.id) approveBody.planId = plan.id;
@@ -21323,16 +21323,59 @@ function w4DeptName(deptId){
   (W4.departments || []).forEach(function(x){ if(x.id === deptId) d = x; });
   return d ? (d.nameAr || d.name || '') : '—';
 }
-function w4PlanForCategory(localCat){
+/* R36 (Decision 12) — the category picker must never return an off-tier
+   plan when the tier plan exists. Same-category plans now exist (tier
+   plan at price > 0 + off-tier plans created by owner-set amounts, e.g.
+   price 0), and the old first-match pick was list-order-dependent: with
+   a 0-plan first in W4.plans the bell modal pre-filled 0 and approvals
+   sent the wrong planId. Pick order inside each matching pass:
+   (1) a pin wins — pin may be a plan id string, a monthly amount
+   number, or {planId, amount}; an amount pin returns the same-category
+   plan at exactly that price (the owner's explicit amount); a planId
+   pin returns that plan outright; (2) otherwise the tier plan — the
+   first match with priceMonthly > 0 (the seeded tier plan); (3) only
+   when no priced plan matches, the first match (e.g. a category whose
+   only plan is a 0-plan). With exactly one plan per category (the
+   seed) the pick is unchanged. */
+function w4PlanForCategory(localCat, pin){
+  var plans = (W4.plans || []);
+  var pinId = null, pinAmt = null;
+  try{
+    if(typeof pin === 'string' && pin) pinId = pin;
+    else if(typeof pin === 'number' && isFinite(pin)) pinAmt = pin;
+    else if(pin && typeof pin === 'object'){
+      if(pin.planId) pinId = pin.planId;
+      if(typeof pin.amount === 'number' && isFinite(pin.amount)) pinAmt = pin.amount;
+    }
+  }catch(e){}
+  /* PlanId pin wins outright (Decision 12: lookup by name/category must
+     pin the planId where the caller already knows it). */
+  if(pinId && typeof w4PlanById === 'function'){
+    var pinned = null;
+    try{ pinned = w4PlanById(pinId); }catch(e){}
+    if(pinned) return pinned;
+  }
   var slug = null;
   try{ if(typeof localToSlug === 'function') slug = localToSlug(localCat); }catch(e){}
-  var plans = (W4.plans || []);
   var i, p, pc;
+  function w4PickPlan(matches){
+    var j, q;
+    if(!matches.length) return null;
+    if(pinAmt !== null){
+      for(j = 0; j < matches.length; j++){ q = matches[j]; if(Number(q.priceMonthly) === pinAmt) return q; }
+    }
+    for(j = 0; j < matches.length; j++){ q = matches[j]; if(Number(q.priceMonthly) > 0) return q; }
+    return matches[0];
+  }
   /* 1) exact: plan's category field equals the slug or the local id. */
-  for(i = 0; i < plans.length; i++){ p = plans[i]; pc = (p.features && p.features.category) || p.categoryId || ''; if(pc === slug || pc === localCat) return p; }
+  var exact = [];
+  for(i = 0; i < plans.length; i++){ p = plans[i]; pc = (p.features && p.features.category) || p.categoryId || ''; if(pc === slug || pc === localCat) exact.push(p); }
+  var picked = w4PickPlan(exact);
+  if(picked) return picked;
   /* 2) round-trip only: plan category converts back to this local id. */
-  for(i = 0; i < plans.length; i++){ p = plans[i]; pc = (p.features && p.features.category) || p.categoryId || ''; if(pc && w4LocalCat(pc) === localCat) return p; }
-  return null;
+  var roundTrip = [];
+  for(i = 0; i < plans.length; i++){ p = plans[i]; pc = (p.features && p.features.category) || p.categoryId || ''; if(pc && w4LocalCat(pc) === localCat) roundTrip.push(p); }
+  return w4PickPlan(roundTrip);
 }
 function w4PlanById(id){ return (W4.plansById || {})[id] || null; }
 function w4SubStatusAr(st){
@@ -22433,7 +22476,7 @@ function w4BellVendorApprove(vendorId, notifId){
   var b = null;
   try{ b = bizOf(vendorId); }catch(e){}
   var plan = null;
-  try{ if(b && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(b.cat); }catch(e){}
+  try{ if(b && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(b.cat, {amount: sv}); }catch(e){}
   var approveBody = {ownerId: b ? (b.ownerId || b.userId || '') : '', amountMonthly: sv, commissionPercent: cv};
   if(plan && plan.id) approveBody.planId = plan.id;
   apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0}).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(){
