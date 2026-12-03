@@ -2956,8 +2956,8 @@ if s == 200 and isinstance(_allprods, list):
           len(_hsvprods) == 9 and len(_hsv2prods) == 12
           and all(p.get("kind") == "service" for p in _hsvprods + _hsv2prods),
           f"hsv1={len(_hsvprods)} hsv2={len(_hsv2prods)}")
-    check("R12 total service-kind products is 25 (21 home + 4 car maintenance)",
-          len(_svc_total) == 25, len(_svc_total))
+    check("R12 total service-kind products is 28 (21 home + 4 car maintenance + 3 transport R35 D-22)",
+          len(_svc_total) == 28, len(_svc_total))
 else:
     check("R12 محمود السباك is kind='service'", False, f"status={s}")
 
@@ -5524,6 +5524,103 @@ check("F15 BD-NEW-1 customer cannot mark done (owner/vendor only) -> 403", s == 
 s, _f15sr_done = call("PATCH", f"/service-requests/{_f15sr_id}", admin, {"status": "done"})
 check("F15 BD-NEW-1 owner marks the confirmed request done -> 200",
       s in (200, 201) and _f15sr_done.get("status") == "done", _f15sr_done)
+
+# --- R35 D-22 transport requests (spec §14: حجز مندوب) ---
+# Transport requests are service-requests with a transport type plus
+# pickup/destination, matched against transport vendors (D-22).
+_r35_trn1 = next(v for v in _f15_vendors if "ديرب إكسبريس" in v["nameAr"])
+_r35_trn2 = next(v for v in _f15_vendors if "النور لنقل الأثاث" in v["nameAr"])
+_r35_trn_owner = _f15_hsv_owner  # seed owner3 owns homesvc AND transport vendors
+# A homesvc-ONLY vendor owner (fresh user + fresh approved vendor) for
+# the negative test: a transport request must never reach him.
+_r35_hsv_tok, _r35_hsv_uid, _ = _mk_email_user("r35trn", "بائع خدمات R35")
+_r35_hsv_cat = next(c for c in cats if c["slug"] == "home-services")
+s, _r35_hsv = call("POST", "/vendors", _r35_hsv_tok,
+                  {"nameAr": "نشاط خدمات اختبار R35", "categoryId": _r35_hsv_cat["id"],
+                   "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+assert s in (200, 201) and _r35_hsv.get("id"), f"R35 homesvc vendor create -> {s} {_r35_hsv}"
+s, _r35_hsv_ap = call("POST", f"/vendors/{_r35_hsv['id']}/approve", admin,
+                     {"amountMonthly": 500, "commissionPercent": 10})
+assert s in (200, 201), f"R35 homesvc vendor approve -> {s} {_r35_hsv_ap}"
+s, _r35_bad_vid = call("POST", "/service-requests", _f15s_tok,
+                      {"type": "توصيل طلبات", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 14,
+                       "description": "طرد", "pickup": "وسط البلد", "destination": "صفط زريق",
+                       "vendorId": "00000000-0000-0000-0000-000000000000"})
+check("R35 D-22 unknown vendorId on a transport request -> 400",
+      s == 400, _r35_bad_vid)
+s, _r35tr = call("POST", "/service-requests", _f15s_tok,
+                {"type": "توصيل طلبات", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 14,
+                 "description": "طرد صغير", "pickup": "شارع النصر، وسط البلد", "destination": "صفط زريق"})
+_r35tr_offers = _r35tr.get("offers") or []
+check("R35 D-22 broadcast توصيل طلبات -> 201, SR- number, open, pickup/destination stored, offer ONLY from the transport vendor",
+      s in (200, 201) and str(_r35tr.get("no", "")).startswith("SR-") and _r35tr.get("status") == "open"
+      and _r35tr.get("pickup") == "شارع النصر، وسط البلد" and _r35tr.get("destination") == "صفط زريق"
+      and len(_r35tr_offers) == 1 and _r35tr_offers[0].get("vendorId") == _r35_trn1["id"]
+      and _r35tr_offers[0].get("price") == 25, _r35tr)
+_r35tr_id = _r35tr.get("id")
+s, _r35tr_ven = call("GET", "/service-requests/vendor", _r35_trn_owner)
+check("R35 D-22 transport vendor owner sees the توصيل طلبات request in his inbox",
+      s == 200 and any(r.get("id") == _r35tr_id for r in _r35tr_ven), _r35tr_ven)
+s, _r35tr_ven_no = call("GET", "/service-requests/vendor", _r35_hsv_tok)
+check("R35 D-22 homesvc-only vendor owner does NOT see the توصيل طلبات request (negative)",
+      s == 200 and not any(r.get("id") == _r35tr_id for r in _r35tr_ven_no), _r35tr_ven_no)
+s, _r35tr_acc = call("PATCH", f"/service-requests/{_r35tr_id}", _r35_trn_owner, {"status": "accepted"})
+check("R35 D-22 transport vendor accepts the request -> 200 accepted",
+      s in (200, 201) and _r35tr_acc.get("status") == "accepted", _r35tr_acc)
+s, _r35tr_conf = call("PATCH", f"/service-requests/{_r35tr_id}", _f15s_tok, {"status": "confirmed", "bookingId": "bk-r35-trn"})
+check("R35 D-22 customer confirms the accepted transport request (offer chosen) -> 200, bookingId stored",
+      s in (200, 201) and _r35tr_conf.get("status") == "confirmed" and _r35tr_conf.get("bookingId") == "bk-r35-trn", _r35tr_conf)
+# Broadcast requests have no per-vendor reject: one vendor cancelling
+# would close the job for every other matching vendor.
+s, _r35bc = call("POST", "/service-requests", _f15s_tok,
+                {"type": "نقل بضائع", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 10,
+                 "description": "بضاعة محل", "pickup": "وسط البلد", "destination": "الزقازيق"})
+_r35bc_id = _r35bc.get("id")
+s, _r35bc_rej = call("PATCH", f"/service-requests/{_r35bc_id}", _r35_trn_owner, {"status": "cancelled"})
+check("R35 D-22 matching vendor cannot cancel (reject) a BROADCAST transport request -> 403",
+      s == 403, _r35bc_rej)
+s, _r35bc_cx = call("PATCH", f"/service-requests/{_r35bc_id}", _f15s_tok, {"status": "cancelled"})
+check("R35 D-22 customer cancels his own broadcast request -> 200 cancelled",
+      s in (200, 201) and _r35bc_cx.get("status") == "cancelled", _r35bc_cx)
+# Targeted request (vendor page): offers from that vendor only, and
+# the targeted vendor may accept OR reject it.
+s, _r35tg = call("POST", "/service-requests", _f15s_tok,
+                {"type": "نقل أثاث", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 12,
+                 "description": "غرفة نوم", "pickup": "وسط البلد", "destination": "الزقازيق",
+                 "vendorId": _r35_trn2["id"]})
+_r35tg_offers = _r35tg.get("offers") or []
+check("R35 D-22 targeted نقل أثاث (vendorId=b-trn2) -> offers ONLY from that vendor",
+      s in (200, 201) and len(_r35tg_offers) == 1
+      and _r35tg_offers[0].get("vendorId") == _r35_trn2["id"]
+      and _r35tg_offers[0].get("price") == 600, _r35tg)
+_r35tg_id = _r35tg.get("id")
+s, _r35tg_rej = call("PATCH", f"/service-requests/{_r35tg_id}", _r35_trn_owner, {"status": "cancelled"})
+check("R35 D-22 targeted vendor rejects (declines) his targeted request -> 200 cancelled",
+      s in (200, 201) and _r35tg_rej.get("status") == "cancelled", _r35tg_rej)
+s, _r35tg2 = call("POST", "/service-requests", _f15s_tok,
+                 {"type": "نقل أثاث", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 12,
+                  "description": "غرفة نوم", "pickup": "وسط البلد", "destination": "الزقازيق",
+                  "vendorId": _r35_trn2["id"]})
+_r35tg2_id = _r35tg2.get("id")
+s, _r35tg2_acc = call("PATCH", f"/service-requests/{_r35tg2_id}", _r35_trn_owner, {"status": "accepted"})
+check("R35 D-22 targeted vendor accepts his targeted request -> 200 accepted",
+      s in (200, 201) and _r35tg2_acc.get("status") == "accepted", _r35tg2_acc)
+s, _r35tg2_no = call("PATCH", f"/service-requests/{_r35tg2_id}", _r35_hsv_tok, {"status": "assigned"})
+check("R35 D-22 a vendor who is NOT the target cannot accept the targeted request -> 403",
+      s == 403, _r35tg2_no)
+# Shared type, broadcast: نقل أثاث reaches BOTH home-services and
+# transport vendors (category-aware both ways).
+s, _r35sh = call("POST", "/service-requests", _f15s_tok,
+                {"type": "نقل أثاث", "area": "وسط البلد", "date": _f15_svc_date, "timeHour": 12,
+                 "description": "غرفة نوم", "pickup": "وسط البلد", "destination": "الزقازيق"})
+_r35sh_offers = _r35sh.get("offers") or []
+_r35sh_vendors = {o.get("vendorId") for o in _r35sh_offers}
+check("R35 D-22 broadcast نقل أثاث -> offers from BOTH the homesvc and the transport vendor (3 offers)",
+      s in (200, 201) and len(_r35sh_offers) == 3
+      and _r35sh_vendors == {_f15_hsv2["id"], _r35_trn2["id"]}, _r35sh)
+s, _r35sh_ven = call("GET", "/service-requests/vendor", _r35_trn_owner)
+check("R35 D-22 broadcast نقل أثاث is visible in a matching vendor owner's inbox",
+      s == 200 and any(r.get("id") == _r35sh.get("id") for r in _r35sh_ven), _r35sh_ven)
 
 # --- R-26 Product.sizes ---
 s, _f15fprods = call("GET", f"/vendors/{_f15_fash['id']}/products")

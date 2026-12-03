@@ -165,8 +165,20 @@ export const HOME_SERVICE_PRODUCTS_R8: R8Product[] = [
   { bizId: 'b-hsv2', vendorName: 'شركة اللمسة للنظافة ونقل الأثاث', nameAr: 'مشتل الوادي — صيانة حدائق', price: 350, description: 'خدمة منزلية — حدائق — الوصول: اليوم.', stock: 99, kind: 'service' },
 ];
 
+/** §14 transport (R35 D-22) — the priced service offerings that make
+ *  the transport request flow demonstrable end to end: the offers
+ *  step matches a priced service product whose name/description names
+ *  the requested type, so each transport vendor needs at least one.
+ *  Prices are the vendors' base prices (starting from); the final
+ *  price is agreed with the vendor for the actual distance/load. */
+export const TRANSPORT_PRODUCTS_R8: R8Product[] = [
+  { bizId: 'b-trn1', vendorName: 'ديرب إكسبريس للتوصيل', nameAr: 'توصيل طلبات — داخل ديرب نجم', price: 25, description: 'توصيل طلبات وطرود داخل ديرب نجم وقراها — السعر حسب المسافة.', stock: 99, kind: 'service' },
+  { bizId: 'b-trn1', vendorName: 'ديرب إكسبريس للتوصيل', nameAr: 'نقل بضائع — داخل المحافظة', price: 150, description: 'نقل بضائع داخل المحافظة بسيارات مجهزة — السعر حسب الحمولة والمسافة.', stock: 99, kind: 'service' },
+  { bizId: 'b-trn2', vendorName: 'النور لنقل الأثاث', nameAr: 'النور لنقل الأثاث', price: 600, description: 'نقل أثاث داخل المحافظة بعمالة مدربة — فك وتركيب وتغليف.', stock: 99, kind: 'service' },
+];
+
 /** All round-8 products in one list (8 drugs + 10 shop + 5 vehicles +
- *  4 maintenance + 6 courses + 21 home services = 54). */
+ *  4 maintenance + 6 courses + 21 home services + 3 transport = 57). */
 export const ALL_R8_PRODUCTS: R8Product[] = [
   ...DRUGS_R8,
   ...SHOP_PRODUCTS_R8,
@@ -174,4 +186,5 @@ export const ALL_R8_PRODUCTS: R8Product[] = [
   ...MAINT_PRODUCTS_R8,
   ...COURSE_PRODUCTS_R8,
   ...HOME_SERVICE_PRODUCTS_R8,
+  ...TRANSPORT_PRODUCTS_R8,
 ];
