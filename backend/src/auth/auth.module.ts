@@ -503,6 +503,16 @@ export class AuthService {
     if (e.accountStatus !== 'active') throw new BadRequestException('Employee account is ' + e.accountStatus);
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u) throw new NotFoundException('Employee user not found');
+    // R37 (EmpRow) — the platform owner can never be impersonated as an
+    // employee: sessionBinding (R36 decision 10) deliberately returns
+    // employee:null for role 'admin', so impersonating an owner-linked
+    // row issued a token whose GET /auth/me binding is null and the
+    // frontend revalidation (w25) misread that as 'record deleted' and
+    // logged «حُذف سجل الموظف من المنصة» for a row that was never
+    // deleted — a row that can never be terminated or deleted either
+    // (B6 pin). Refuse here, with the same 403 shape as the
+    // terminate/delete guards.
+    if (u.role === 'admin') throw new ForbiddenException('The platform owner cannot be impersonated as an employee');
     if (u.status !== 'active') throw new BadRequestException('Account is ' + u.status);
     const payload = await this.authPayload(u);
     return { ...payload, employeeId: e.id, jobTitle: e.jobTitle, impersonated: true, impersonatedBy: admin.id };

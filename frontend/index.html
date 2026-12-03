@@ -21663,8 +21663,15 @@ function w25RevalidateImpersonation(){
     var emp = me ? me.employee : null;
     var alive = !!(emp && emp.id === targetId && emp.accountStatus !== 'terminated' && emp.status !== 'terminated');
     if(!alive){
+      /* R37 (EmpRow): me.role==='admin' means the session user IS the
+         owner — sessionBinding (R36 decision 10) deliberately returns
+         employee:null for admins, so a null binding here does NOT mean
+         the record was deleted. It also covers employee self-login on
+         an owner-linked row, which impersonateEmployee no longer
+         issues but an older session can still hold. Report truthfully. */
+      var ownerAsEmp = !!(me && me.role === 'admin');
       var gone = !emp || emp.id !== targetId;
-      w25DropImpersonation(gone ? 'record-deleted' : 'terminated');
+      w25DropImpersonation(ownerAsEmp ? 'owner-employee' : (gone ? 'record-deleted' : 'terminated'));
       return [];
     }
     try{ if(typeof S !== 'undefined' && S && S.meEmployee && emp.accountStatus) S.meEmployee.accountStatus = emp.accountStatus; }catch(e){}
@@ -21678,6 +21685,8 @@ function w25DropImpersonation(reason){
   try{
     var msg = reason === 'record-deleted'
       ? 'حُذف سجل الموظف من المنصة — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
+      : reason === 'owner-employee'
+      ? 'لا يمكن التصرّف بصفة مالك المنصة كموظف — سجل الموظف مرتبط بحساب المالك نفسه، فسجله موجود ولم يُحذف؛ انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
       : reason === 'token-invalid'
       ? 'انتهت صلاحية جلسة الموظف — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.'
       : 'أُنهيت خدمة الموظف — انتهى وضع «تصرّف كموظف» وعاد وضع المالك تلقائيًا.';
@@ -26425,6 +26434,14 @@ if(typeof render === 'function' && !window.__w6renderWrapped){
     window[fn] = function(){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('emp-f-') === 0) delete W6_DRAFTS[id]; }); return orig.apply(this, arguments); };
   }
 });
+/* R37 (U2): مسح مسودات R15 لحقول معيّنة. مسح عامل تصفية يصفّر الحالة
+   ثم يستدعي render()، لكن w6AfterRender يعيد حقن أي مسودة محفوظة في
+   الحقول المبنية حديثًا — فتبقى القائمة غير مفلترة بينما يظل النص القديم
+   ظاهرًا في صندوق البحث. كل «إعادة تعيين» يجب أن تحذف مسودات حقولها
+   قبل الرسم، وإلا كان المسح شكليًا. */
+function w6ClearDrafts(ids){
+  try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ ids.forEach(function(id){ delete W6_DRAFTS[id]; }); } }catch(e){}
+}
 
 /* ---------- R3: كاش توافر الموارد — الخانات المحجوزة من الخادم ---------- */
 function w6AvailKey(resId, date){ return String(resId) + '|' + String(date); }
@@ -27193,6 +27210,9 @@ function w6SubsApply(){
 }
 function w6SubsReset(){
   W6.subsQ = ''; W6.subsFrom = ''; W6.subsTo = '';
+  /* R37 (U2): احذف مسودات R15 لحقول البحث — بدونها يعيد w6AfterRender
+     حقن النص القديم في الصندوق بعد الرسم رغم تصفير الحالة. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w6-sub-q', 'w6-sub-from', 'w6-sub-to']);
   W6.subsLoaded = false;
   W6.subsData = null;
   render();
@@ -27441,6 +27461,9 @@ function w6PanelDate(){
 }
 function w6PanelClearDates(){
   W6.panelFrom = ''; W6.panelTo = '';
+  /* R37 (U2): احذف مسودات R15 للتاريخين أيضًا — القيم تُصفَّر هنا مباشرة
+     دون رسم، لكن أول رسم لاحق كان سيعيد حقن التاريخين القديمين. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['panel-search-from', 'panel-search-to']);
   var f = document.getElementById('panel-search-from'); if(f) f.value = '';
   var t = document.getElementById('panel-search-to'); if(t) t.value = '';
   w6PanelSearch(W6.panelQ || '');
@@ -31184,6 +31207,9 @@ function w14ReportsApply(){
 }
 function w14ReportsReset(){
   if(typeof W4 !== 'undefined' && W4){ W4.reportFilters = {cat: '', vendorId: '', from: '', to: ''}; W4.reports = null; }
+  /* R37 (U2): نفس فئة w6SubsReset — احذف مسودات R15 لحقول الفلتر قبل
+     الرسم وإلا أعاد w6AfterRender حقن القيم القديمة في الحقول. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w14-rep-cat', 'w14-rep-vendor', 'w14-rep-from', 'w14-rep-to']);
   if(typeof w4SyncReports === 'function') w4SyncReports().then(function(){ try{ render(); }catch(e){} });
   render();
 }
@@ -31246,6 +31272,9 @@ function w14EmpSearchApply(){
 }
 function w14EmpSearchReset(){
   if(typeof W4 !== 'undefined' && W4) W4.empFilters = {q: '', from: '', to: ''};
+  /* R37 (U2): نفس فئة w6SubsReset — احذف مسودات R15 لحقول البحث قبل
+     الرسم وإلا أعاد w6AfterRender حقن القيم القديمة في الحقول. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['emp-q', 'emp-from', 'emp-to']);
   if(typeof w4SyncEmployees === 'function') w4SyncEmployees().then(function(){ render(); });
   else render();
 }
@@ -31302,6 +31331,9 @@ function w14MfApply(){
 }
 function w14MfReset(){
   if(typeof W4 !== 'undefined' && W4){ W4.mfFilters = {q: '', from: '', to: ''}; W4.mfServerIds = null; }
+  /* R37 (U2): نفس فئة w6SubsReset — احذف مسودات R15 لحقول البحث قبل
+     الرسم وإلا أعاد w6AfterRender حقن القيم القديمة في الحقول. */
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['mf-q', 'mf-from', 'mf-to']);
   render();
 }
 /* ---------- بحث خفيف في تبويب الأقسام (تصفية DOM بلا إعادة رسم حتى لا يضيع التركيز) ---------- */
