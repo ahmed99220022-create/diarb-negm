@@ -2691,8 +2691,24 @@ export class PeopleService {
       await this.vendors.save(v);
     }
     let s = await this.vendorSubscription(vendorId);
+    let reactivationGraceUntil: string | null = null;
     if (s) {
       const today = dayStr(new Date())!;
+      // R43 — a reactivation that clears a PAYMENT suspension grants
+      // a 7-day grace (status 'grace', graceUntil today+7) instead of
+      // clearing the grace: the old code set status 'active' with
+      // graceUntil null and wrote NO ledger row, so the arrears were
+      // untouched and the next daily-job run re-suspended the vendor
+      // (live 2026-12-03: reactivation never held across a restart).
+      // Grace is the owner's own instrument (spec: «تمديد فترة
+      // السماح») — the vendor gets a week to pay while the store
+      // stays open. It does NOT settle or forgive the arrears: the
+      // ledger is untouched, and markCashPaid (oldest months first)
+      // remains the durable cure. A reactivation with no payment
+      // suspension behind it (already-active subscription) changes
+      // nothing about grace.
+      const wasPaymentSuspended = (v.status === 'suspended' && !manualOff)
+        || s.status === 'suspended' || s.status === 'past_due' || s.status === 'grace';
       if (s.status === 'suspended' || s.status === 'past_due' || s.status === 'grace') {
         s.status = 'active';
       }
@@ -2704,11 +2720,20 @@ export class PeopleService {
         // startsAt = today here, erasing the vendor's real start date).
         s.endsAt = endOfCalendarMonth(new Date());
       }
+      let graceUntil: string | null = null;
+      if (wasPaymentSuspended) {
+        const g = new Date(today + 'T00:00:00');
+        g.setDate(g.getDate() + 7);
+        graceUntil = dayStr(g);
+        s.status = 'grace';
+        s.graceUntil = graceUntil;
+      }
       await this.subs.save(s);
+      reactivationGraceUntil = graceUntil;
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.reactivated', resourceType: 'vendor',
-      resourceId: vendorId, details: { subscriptionId: s?.id ?? null, manuallySuspended: manualOff },
+      resourceId: vendorId, details: { subscriptionId: s?.id ?? null, manuallySuspended: manualOff, graceUntil: reactivationGraceUntil },
     }));
     // Fix round 6, I2 — the caller can tell the toggle is still off.
     // Fix round 8 (ratings honesty) — the raw vendor row carries
