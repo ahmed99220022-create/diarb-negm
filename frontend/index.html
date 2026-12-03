@@ -1098,8 +1098,7 @@ function apiDelete(path, opts){ return api(path, 'DELETE', undefined, opts || { 
    fire exactly as before. Behaviour otherwise identical: same validation,
    toasts, dues math, audit rows — only the transport opts change.
    Approve POSTs keep their own inline {timeoutMs: 60000, retries: 0}
-   (R34) and are NOT routed here (their 409 handling differs). */
-function dnCreatePost(path, body){
+   (R34) and are NOT routed here (their 409 handling differs). */function dnCreatePost(path, body){
   try{ window.__dnMutCount = (window.__dnMutCount || 0) + 1; }catch(e){}
   var __p = apiPost(path, body, {timeoutMs: 60000, retries: 0});
   var __clear = function(){ try{ window.__dnMutCount = Math.max(0, (window.__dnMutCount || 0) - 1); }catch(e){} };
@@ -1980,6 +1979,18 @@ function refundFor(date, hour){
   if(hrs >= 24) return {pct:100, label:'استرداد كامل (الإلغاء قبل أكثر من 24 ساعة)'};
   if(hrs >= 2) return {pct:50, label:'استرداد جزئي 50% (الإلغاء قبل أقل من 24 ساعة وأكثر من ساعتين)'};
   return {pct:0, label:'لا استرداد (تبقّى أقل من ساعتين على الموعد)'};
+}
+/* R35 (S4-D11): the refund preview for GENERAL service/lesson
+   bookings — the server rule is full refund MORE than 24h before the
+   appointment, ZERO at 24h or less (note 7: «لا استرداد اقل من 24
+   ساعة»). The 50% band in refundFor() belongs to FIELDS only — the
+   old preview promised a customer cancelling 10h ahead a «50%»
+   refund the server would never honour. */
+function refundForSvc(date, hour){
+  var ms = bookingDateTime(date, hour) - new Date();
+  var hrs = ms / 3600000;
+  if(hrs > 24) return {pct:100, label:'استرداد كامل (الإلغاء قبل أكثر من 24 ساعة)'};
+  return {pct:0, label:'لا استرداد (الإلغاء قبل 24 ساعة أو أقل)'};
 }
 function trackSteps(st){
   if(st==='rejected') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>رفض النشاط هذا الطلب. يمكنك الطلب من نشاط آخر.</span></div>';
@@ -4311,6 +4322,11 @@ function vendorProducts(b){
   if(typeof imgCtxSwitch==='function') imgCtxSwitch('pf', 'prod:'+(editingProd||'new'));
   var prods = S.products.filter(function(p){return p.biz===VENDOR_BIZ;});
   var ep = editingProd ? prodOf(editingProd) : null;
+  /* R35 (S4-D08/D14): the kind selector — a vendor-added service must
+     be kind='service' to be bookable and to generate home-service
+     offers; the default is 'service' for the service sections (edu /
+     homesvc / cars) and 'product' elsewhere. */
+  var _pfKind = ep ? (ep.kind || 'product') : ((bizOf(VENDOR_BIZ) && ['edu','homesvc','cars'].indexOf(bizOf(VENDOR_BIZ).cat) > -1) ? 'service' : 'product');
   var h = '<div class="grid" style="grid-template-columns:1fr;gap:16px">';
   var _suspBiz = (typeof bizOf === 'function') ? bizOf(VENDOR_BIZ) : null;
   /* R18: الحظر للموقوف فقط — النشاط «قيد الانتظار» (active=false وحالته
@@ -4324,6 +4340,7 @@ function vendorProducts(b){
     + '<div class="field"><label for="pf-price">السعر (ج.م) *</label><input id="pf-price" required type="number" min="1" step="any" value="'+(ep?ep.price:'')+'" placeholder="100" /></div>'
     + '<div class="field"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+(ep&&ep.oldPrice?ep.oldPrice:'')+'" placeholder="بدون خصم" /></div>'
     + '<div class="field"><label for="pf-stock">المخزون *</label><input id="pf-stock" required type="number" min="0" step="1" value="'+(ep?ep.stock:'10')+'" /></div>'
+    + '<div class="field"><label for="pf-kind">نوع العنصر *</label><select id="pf-kind"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'
     + '<div class="field" style="grid-column:1/-1"><label>صورة المنتج</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:'') : '')+'</div>'
     + '<div class="field"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:'#11603f')+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
@@ -4337,7 +4354,7 @@ function vendorProducts(b){
   if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد — أضف أول منتج من النموذج بالأعلى.</div>';
   prods.forEach(function(p){
     h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px;background:'+(p.color||'#11603f')+';color:#fff;border:0">'+icon(p.icon||'food')+'</span>'
-      + '<div class="grow"><b class="t">'+esc(p.name)+'</b> '+(p.active===false?'<span class="pill pill-off">موقوف — مخفي عن المستخدمين</span>':(typeof reviewPill==='function'?reviewPill(p):'<span class="pill pill-paid">ظاهر للمستخدمين</span>'))+'<br />'
+      + '<div class="grow"><b class="t">'+esc(p.name)+'</b> '+(p.kind==='service' ? '<span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+(p.active===false?'<span class="pill pill-off">موقوف — مخفي عن المستخدمين</span>':(typeof reviewPill==='function'?reviewPill(p):'<span class="pill pill-paid">ظاهر للمستخدمين</span>'))+'<br />'
       + '<span class="price">'+egp(p.price)+'</span>'+(p.oldPrice?' <span class="old-price">'+egp(p.oldPrice)+'</span>':'')
       + ' <span class="muted small">— المخزون: '+p.stock+' — طلبات سابقة: '+fmt(p.orders)+'</span><br />'
       + '<span class="small muted">'+esc(p.desc)+'</span></div>'
@@ -8316,8 +8333,9 @@ function w8ConfirmServiceBooking(){
   var method = w3PickedMethod('w8svc-method');
   if(!method){ toast('اختر طريقة الدفع أولًا.', true); return; }
   var slot = String(o.timeHour).padStart(2,'0')+':00';
-  dnCreatePost('/bookings/service', {vendorId:o.vendorId, productId:o.productId, date:o.date, timeSlot:slot, paymentMethod:method, notes:o.note||undefined}).then(function(bk){
-    closeModal();
+  /* R35 (D-46): choosing a vendor quote — quoteId prices the booking
+     at the quoted price and confirms the request server-side. */
+  dnCreatePost('/bookings/service', {vendorId:o.vendorId, productId:o.productId, date:o.date, timeSlot:slot, paymentMethod:method, notes:o.note||undefined, quoteId:o.quoteId||undefined}).then(function(bk){    closeModal();
     var mirror = null;
     try{ if(typeof w3MirrorBooking==='function') mirror = w3MirrorBooking(bk); }catch(e){}
     if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine'); else if(typeof w3RefreshAll==='function') w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
@@ -8388,7 +8406,7 @@ function payLineSvc(sv){
 function askCancelSvc(id){
   var sv = null; S.svcBookings.forEach(function(x){ if(x.id===id) sv=x; });
   if(!sv) return;
-  var rf = refundFor(sv.date, sv.time);
+  var rf = refundForSvc(sv.date, sv.time);
   var amt = Math.round(sv.price * rf.pct / 100);
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الحجز '+esc(sv.no)+'</h3>'
     + '<p><b>'+esc(sv.title)+'</b> — '+esc(sv.date)+' '+fmtHour(sv.time)+' — المدفوع: <b>'+egp(sv.price)+'</b></p>'
@@ -8398,7 +8416,23 @@ function askCancelSvc(id){
 function cancelSvc(id){
   var sv = null; S.svcBookings.forEach(function(x){ if(x.id===id) sv=x; });
   if(!sv) return;
-  var rf = refundFor(sv.date, sv.time);
+  /* R35 (S4-D11): a server booking cancels ON the server (POST
+     /bookings/:id/cancel) — the server flips the row, creates the
+     refund request with the real rule (full >24h, zero ≤24h), and
+     notifies vendor + owner. On failure the local row is NOT marked
+     cancelled — the user sees the error instead of a fake success. */
+  if(sv.serverId){
+    apiPost('/bookings/'+sv.serverId+'/cancel', {}).then(function(res){
+      var mirror = (typeof w3MirrorBooking==='function') ? w3MirrorBooking(res) : null;
+      if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
+      closeModal();
+      if(typeof w3RefreshAll==='function') w3RefreshAll().then(function(){ try{ render(); }catch(e){} }); else render();
+      toast(w3CancelRefundMsg(res, 'تم إلغاء الحجز '+sv.no, true));
+      if(typeof w8ReloadWalletRefunds==='function') w8ReloadWalletRefunds();
+    }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الحجز.', true); });
+    return;
+  }
+  var rf = refundForSvc(sv.date, sv.time);
   /* R26 (W1): لا استرداد أصلًا لملغى غير مدفوع. */
   sv.status = 'cancelled'; sv.refund = sv.paid ? Math.round(sv.price * rf.pct / 100) : 0;
   pushHistory(sv, 'cancelled', 'ألغى المستخدم الحجز — الاسترداد وفق السياسة: '+egp(sv.refund));
@@ -8570,11 +8604,10 @@ function renderSearchPage(){
      بنفس بوابة الاعتماد، وبلا تكرار بالعنوان مع نتائج المنتجات. */
   var vehSeen = {}; vehRes.forEach(function(v){ vehSeen[v.title] = 1; });
   (S.listings||[]).filter(function(l){ return l.kind==='cars' && l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q)); }).forEach(function(l){ if(!vehSeen[l.title]){ vehSeen[l.title] = 1; vehRes.push({title:l.title, kind:'سيارات وخدمات', price:l.price}); } });
-  var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:'', price:p.price}; });
+  var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price}; });
   var newsRes = (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); });
   var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.text,q) || matchAr(a.type,q)); });
-  var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;
-  h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة</p></div>';
+  var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;  h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة</p></div>';
   if(!total){ h += '<div class="empty"><b>لا توجد نتيجة مطابقة</b> لكلمة «'+esc(q)+'». جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h; }
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
   if(docRes.length){
@@ -8610,7 +8643,7 @@ function renderSearchPage(){
   }
   if(tchRes.length){
     h += '<h3 style="margin:20px 0 10px">تعليم ودورات</h3><div class="grid" style="gap:10px">';
-    tchRes.forEach(function(t){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(t.name)+'</b> — '+esc(t.subject)+' ('+esc(t.stage)+')<br /><span class="small muted">الحصة/الدورة: </span><b class="price">'+egp(t.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="goCat(\'edu\')">احجز حصة</button></div></div>'; });
+    tchRes.forEach(function(t){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(t.name)+'</b> — '+esc(t.subject)+(t.subtype ? ' — '+esc(t.subtype) : '')+(t.stage ? ' ('+esc(t.stage)+')' : '')+'<br /><span class="small muted">الحصة/الدورة: </span><b class="price">'+egp(t.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="goCat(\'edu\')">احجز حصة</button></div></div>'; });
     h += '</div>';
   }
   return h;
@@ -8924,17 +8957,32 @@ function submitRx(){
   }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال الروشتة إلى المنصة — حاول مرة أخرى.'), true); });
 }
 /* ---------- 2. Education ---------- */
-var EDUF = {subject:'', stage:'', max:'', biz:''};
+var EDUF = {subject:'', subtype:'', stage:'', max:'', biz:''};
+/* R35 (S4-D10): teacher / nursery / school subtype + stage, read from
+   the course description tokens the seed carries («النوع: مدرس» /
+   «المرحلة: المرحلة الثانوية») — no new column; the tokens ARE the
+   subtype, and the edu filters + search results read them. */
+function w8EduTokens(p){
+  var d = String((p && (p.desc || p.description)) || '');
+  var sub = '', stage = '';
+  var m1 = d.match(/النوع:\s*([^—\n]+)/); if(m1) sub = m1[1].trim();
+  var m2 = d.match(/المرحلة:\s*([^—\n]+)/); if(m2) stage = m2[1].trim();
+  return {subtype: sub, stage: stage};
+}
 function eduExtraHTML(){
   var vendors = (S.businesses||[]).filter(function(b){ return b.cat==='edu' && b.active && (!EDUF.biz || b.id===EDUF.biz); });
   var vids = {}; vendors.forEach(function(b){ vids[b.id]=1; });
   var prods = (S.products||[]).filter(function(p){ return vids[p.biz] && prodVisible(p); });
   var names = []; prods.forEach(function(p){ if(names.indexOf(p.name)<0) names.push(p.name); });
-  var list = prods.filter(function(p){ return (!EDUF.subject || p.name===EDUF.subject) && (!EDUF.max || p.price<=parseFloat(EDUF.max)); });
+  var subtypes = [], stages = [];
+  prods.forEach(function(p){ var tk = w8EduTokens(p); if(tk.subtype && subtypes.indexOf(tk.subtype)<0) subtypes.push(tk.subtype); if(tk.stage && stages.indexOf(tk.stage)<0) stages.push(tk.stage); });
+  var list = prods.filter(function(p){ var tk = w8EduTokens(p); return (!EDUF.subject || p.name===EDUF.subject) && (!EDUF.subtype || tk.subtype===EDUF.subtype) && (!EDUF.stage || tk.stage===EDUF.stage) && (!EDUF.max || p.price<=parseFloat(EDUF.max)); });
   var h = '<div class="sec-head"><h2>المدرسون والمراكز والدورات — بحث وحجز</h2><span class="line"></span></div>'
   + (EDUF.biz ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>عرض دورات «<b>'+esc((bizOf(EDUF.biz)||{}).name||'')+'</b>» فقط — <button class="btn btn-ghost btn-sm" onclick="EDUF.biz=\'\';render()">عرض كل المراكز</button></span></div>' : '')
     + '<section class="card form-card" style="margin-bottom:14px"><div class="form-grid">'
     + '<div class="field"><label for="edu-subject">الدورة / الحصة</label><select id="edu-subject" onchange="EDUF.subject=this.value;render()"><option value="">كل الدورات</option>'+names.map(function(s){ return '<option value="'+esc(s)+'"'+(EDUF.subject===s?' selected':'')+'>'+esc(s)+'</option>'; }).join('')+'</select></div>'
+    + (subtypes.length ? '<div class="field"><label for="edu-subtype">النوع</label><select id="edu-subtype" onchange="EDUF.subtype=this.value;render()"><option value="">كل الأنواع</option>'+subtypes.map(function(s){ return '<option value="'+esc(s)+'"'+(EDUF.subtype===s?' selected':'')+'>'+esc(s)+'</option>'; }).join('')+'</select></div>' : '')
+    + (stages.length ? '<div class="field"><label for="edu-stage">المرحلة الدراسية</label><select id="edu-stage" onchange="EDUF.stage=this.value;render()"><option value="">كل المراحل</option>'+stages.map(function(s){ return '<option value="'+esc(s)+'"'+(EDUF.stage===s?' selected':'')+'>'+esc(s)+'</option>'; }).join('')+'</select></div>' : '')
     + '<div class="field"><label for="edu-max">أقصى سعر للحصة/الدورة (ج.م)</label><input id="edu-max" type="number" min="0" value="'+esc(EDUF.max)+'" placeholder="بدون حد" onchange="EDUF.max=this.value;render()" /></div>'
     + '</div></section>';
   if(!list.length) h += '<div class="empty">لا توجد دورات معروضة حاليًا مطابقة لعوامل البحث.</div>';
@@ -9145,23 +9193,44 @@ function openApply(jobId){
     + '<p class="muted small" style="margin-top:0">'+esc(j.employer)+' — '+esc(j.area)+' — الراتب '+esc(j.salaryText || (j.salary!=null ? egp(j.salary) : '—'))+'</p>'
     + '<div class="form-grid"><div class="field"><label for="ap-name">الاسم بالكامل *</label><input id="ap-name" placeholder="اسم المتقدم" /></div>'
     + '<div class="field"><label for="ap-phone">رقم الهاتف *</label><input id="ap-phone" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="ap-cvfile">رفع السيرة الذاتية (ملف من جهازك)</label><input id="ap-cvfile" type="file" onchange="var f=this.files&&this.files[0]; if(f) document.getElementById(\'ap-cvname\').value=f.name" /></div>'
-    + '<div class="field"><label for="ap-cvname">أو اسم ملف السيرة الذاتية</label><input id="ap-cvname" placeholder="مثال: cv-ahmed.pdf" /></div></div>'
+    + '<div class="field"><label for="ap-cvfile">رفع السيرة الذاتية (ملف من جهازك — PDF أو صورة، حتى 2 م.ب.)</label><input id="ap-cvfile" type="file" accept=".pdf,.doc,.docx,image/*" onchange="w8ReadCvFile(this)" /><span id="ap-cvname-display" class="small muted"></span></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="ap-summary">أو ملخص خبراتك (بدلًا من الملف)</label><textarea id="ap-summary" rows="3" placeholder="اكتب ملخص خبراتك ومهاراتك…"></textarea></div>'
-    + '<p class="small muted">يُسجَّل اسم الملف أو الملخص مع تقديمك ويراه صاحب العمل.</p>'
+    + '<p class="small muted">يُرفَع ملف السيرة الذاتية نفسه إلى المنصة ويراه صاحب العمل ويفتحه — لا يُقبل اسم ملف دون الملف.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitApplication(\''+jobId+'\')">إرسال التقديم</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+/* R35 (S4-D03/D-55): the CV FILE is read as a data URL (FileReader)
+   and sent to the server — the old filename-only path is gone by
+   design: a typed filename with no file is still filename-only.
+   2 MB cap (a data URL is ~1.37× the file); PDF/DOC/images only. */
+function w8ReadCvFile(input){
+  var f = input && input.files && input.files[0];
+  window.__apCvData = null; window.__apCvName = '';
+  var disp = document.getElementById('ap-cvname-display');
+  if(!f) { if(disp) disp.textContent = ''; return; }
+  if(f.size > 2 * 1024 * 1024){ toast('حجم الملف أكبر من 2 م.ب. — اختر ملفًا أصغر.', true); input.value = ''; return; }
+  var ok = /\.pdf$/i.test(f.name) || /\.docx?$/i.test(f.name) || /^image\//.test(f.type || '');
+  if(!ok){ toast('صيغة غير مدعومة — ارفع PDF أو Word أو صورة.', true); input.value = ''; return; }
+  var rd = new FileReader();
+  rd.onload = function(){
+    window.__apCvData = rd.result;
+    window.__apCvName = f.name;
+    if(disp) disp.textContent = 'الملف المرفق: ' + f.name + ' (' + Math.round(f.size / 1024) + ' ك.ب.)';
+  };
+  rd.onerror = function(){ toast('تعذّرت قراءة الملف — حاول مرة أخرى.', true); };
+  rd.readAsDataURL(f);
 }
 function submitApplication(jobId){
   if(guardCustomerAction('التقديم على وظيفة')) return;
   var name = document.getElementById('ap-name').value.trim();
   var phone = document.getElementById('ap-phone').value.trim();
-  var cvf = document.getElementById('ap-cvname').value.trim();
+  var cvf = window.__apCvName || '';
+  var cvData = window.__apCvData || '';
   var summary = document.getElementById('ap-summary').value.trim();
   if(!name || !phone){ toast('أدخل الاسم ورقم الهاتف.', true); return; }
-  if(!cvf && !summary){ toast('ارفع سيرة ذاتية (اسم ملف) أو اكتب ملخص خبراتك.', true); return; }
+  if(!cvData && !summary){ toast('ارفع ملف سيرتك الذاتية أو اكتب ملخص خبراتك.', true); return; }
   if(window.__API_BOOT){
-    dnCreatePost('/jobs/' + jobId + '/apply', {name:name, phone:phone, cv: cvf || undefined, summary: summary || undefined}).then(function(){
-      closeModal(); render();
+    dnCreatePost('/jobs/' + jobId + '/apply', {name:name, phone:phone, cv: cvf || undefined, cvData: cvData || undefined, summary: summary || undefined}).then(function(){
+      window.__apCvData = null; window.__apCvName = '';      closeModal(); render();
       toast('تم إرسال تقديمك — حالته «قيد المراجعة» وتتابعه من «طلباتي» هنا وفي حسابك.');
       W8_MY_APPS = null; w8LoadMyApplications().then(function(){ try{ render(); }catch(e){} });
     }).catch(function(e){
@@ -9195,17 +9264,31 @@ function homesvcExtraHTML(){
     h += '<div class="grid" style="gap:12px">';
     mine.forEach(function(r){
       h += '<section class="card" style="padding:15px 17px"><b>'+esc(r.type)+'</b> — '+esc(r.area)+' — '+esc(r.date)+' '+fmtHour(r.time)+' '
-        + (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : '<span class="pill pill-conf">بانتظار اختيار عرض</span>')
+        + (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : (r.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : '<span class="pill pill-conf">بانتظار اختيار عرض</span>'))
         + '<br /><span class="small muted">المشكلة: '+esc(r.desc)+'</span>';
-      if(r.status!=='confirmed'){
-        if(!(r.offers||[]).length) h += '<div class="empty" style="margin-top:10px">لا يوجد مقدّم خدمة معتمد لهذا النوع حاليًا.</div>';
+      if(r.status!=='confirmed' && r.status!=='cancelled'){
+        /* R35 (D-46): vendor quotes first (real, vendor-submitted), then
+           the catalog offers. A request with neither shows the honest
+           empty state — not «لا يوجد مقدّم خدمة» on a name mismatch. */
+        var _quotes = (r.quotes||[]).filter(function(q){ return q.status==='open'; });
+        if(!(r.offers||[]).length && !_quotes.length) h += '<div class="empty" style="margin-top:10px">لا توجد عروض أسعار بعد — ستصلك عروض مقدمي الخدمة المعتمدين هنا فور تقديمهم.</div>';
         h += '<div class="grid" style="gap:8px;margin-top:10px">';
+        _quotes.forEach(function(q){
+          h += '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">'+esc(q.vendorName||'')+' — '+esc(q.productName||'')+'</b><br /><span class="small muted">عرض سعر من المقدم'+(q.note ? ' — '+esc(q.note) : '')+'</span></div><b class="price">'+egp(q.price)+'</b><div class="row-actions"><button class="btn btn-gold btn-sm" onclick="chooseQuote(\''+r.id+'\',\''+q.id+'\')">اختيار هذا العرض</button></div></div>';
+        });
         (r.offers||[]).forEach(function(of, i){
           h += '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">'+esc(of.name)+'</b></div><b class="price">'+egp(of.price)+'</b><div class="row-actions"><button class="btn btn-gold btn-sm" onclick="chooseOffer(\''+r.id+'\','+i+')">اختيار هذا العرض</button></div></div>';
         });
         h += '</div>';
-      }else{
-        h += '<br /><span class="small">العرض المختار: <b>'+esc(r.chosen.name)+'</b> — '+egp(r.chosen.price)+' — رقم الحجز: <b>'+esc(r.bookingNo||'')+'</b> (يظهر في «حجوزاتي»)</span>';
+      }else if(r.status==='confirmed'){
+        /* R35: guard — after a reload chosen is null (the server row
+           carries no chosen offer), so a bare r.chosen.name crashed
+           this whole section for every confirmed/cancelled request. */
+        h += '<br /><span class="small">' + (r.chosen ? 'العرض المختار: <b>'+esc(r.chosen.name)+'</b> — '+egp(r.chosen.price)+' — رقم الحجز: <b>'+esc(r.bookingNo||'')+'</b> (يظهر في «حجوزاتي»)' : 'تم تأكيد هذا الطلب — رقم الحجز: <b>'+esc(r.bookingNo||'')+'</b> (يظهر في «حجوزاتي»)') + '</span>';
+      }
+      /* R35 (S4-D12): the customer cancels his own open request. */
+      if(r.serverId && ['open','accepted','assigned'].indexOf(r.status)>-1){
+        h += '<div class="form-actions" style="margin-top:10px"><button class="btn btn-danger btn-sm" onclick="w3CancelSvcRequest(\''+r.serverId+'\')">إلغاء هذا الطلب</button></div>';
       }
       h += '</section>';
     });
@@ -9320,17 +9403,12 @@ function submitSvcRequest(){
   var time = parseInt(document.getElementById('hs-time').value,10);
   var desc = document.getElementById('hs-desc').value.trim();
   if(!area || !desc){ toast('أدخل الموقع ووصف المشكلة.', true); return; }
-  var vendors = (S.businesses||[]).filter(function(b){ return b.cat==='homesvc' && b.active && (!W8_HS_VENDOR || b.id===W8_HS_VENDOR); });
+  /* R35 (D-46): offers are NO LONGER fabricated here by name-matching
+     catalog products — vendors submit real price quotes on the server
+     (POST /service-requests/:id/quotes) and the customer chooses one.
+     The old local match also lied («لا يوجد مقدّم خدمة معتمد») when no
+     product NAME matched, even when providers existed. */
   var offers = [];
-  vendors.forEach(function(b){
-    (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p); }).forEach(function(p){
-      var pName = p.name || '', pDesc = p.desc || '';
-      var matchesType = matchAr(pName, type) || matchAr(pDesc, type);
-      var matchesOther = false;
-      (SVC_TYPES || []).forEach(function(t2){ if(t2 !== type && (matchAr(pName, t2) || matchAr(pDesc, t2))) matchesOther = true; });
-      if(matchesType && !matchesOther) offers.push({name:b.name+' — '+p.name, price:p.price, vendorId:b.id, productId:p.id});
-    });
-  });
   /* R15: يُرسَل الطلب إلى الخادم أولًا (BD-NEW-1). القائمة المحلية
      مرآة فقط — لا تُعرض طلبات لم تصل إلى الخادم كأنها مرسلة. */
   var body = {type:type, area:area, date:date, timeHour:time, description:desc};
@@ -9339,7 +9417,8 @@ function submitSvcRequest(){
     S.svcRequests.unshift(r);
     saveState();
     w3SyncSvcRequests().then(function(){ render(); });
-    if(offers.length) toast('تم إرسال طلبك '+r.no+' — وصلك '+offers.length+' عروض أسعار من مقدمي خدمة معتمدين، اختر أحدها لتأكيد الحجز.');
+    var nQ = (srv.quotes || []).length, nO = (srv.offers || []).length;
+    if(nQ || nO) toast('تم إرسال طلبك '+r.no+' — وصلك '+(nQ+nO)+' عروض أسعار من مقدمي خدمة معتمدين، اختر أحدها لتأكيد الحجز.');
     else toast('تم إرسال طلبك '+r.no+' — لا يوجد مقدّم خدمة معتمد لهذا النوع حاليًا، وسيظهر لك أي عرض جديد هنا.');
   }).catch(function(e){
     /* R15: عند غياب نقطة الخادم (BD-NEW-1 لم تُشحَن بعد) يُحفَظ الطلب
@@ -9358,8 +9437,7 @@ function submitSvcRequest(){
    as the fallback until the server returns offers (BD-NEW-1). */
 function w3SvcRequestFromServer(s, localOffers){
   if(!s) return null;
-  return {id:'srv-'+s.id, serverId:s.id, no:(s.no||s.requestNumber||''), type:(s.type||''), area:(s.area||''), date:(s.date||''), time:(s.timeHour!=null ? Number(s.timeHour) : 0), desc:(s.description||''), pickup:(s.pickup||''), destination:(s.destination||''), vendorId:(s.vendorId||null), offers:(s.offers&&s.offers.length ? s.offers : (localOffers||[])), status:(s.status||'open'), chosen:null, bookingNo:'', mine:true, pendingSync:false};
-}
+  return {id:'srv-'+s.id, serverId:s.id, no:(s.no||s.requestNumber||''), type:(s.type||''), area:(s.area||''), date:(s.date||''), time:(s.timeHour!=null ? Number(s.timeHour) : 0), desc:(s.description||''), pickup:(s.pickup||''), destination:(s.destination||''), vendorId:(s.vendorId||null), offers:(s.offers&&s.offers.length ? s.offers : (localOffers||[])), quotes:(s.quotes||[]), status:(s.status||'open'), chosen:null, bookingNo:'', mine:true, pendingSync:false};}
 /* R15: render home-service requests from the server (GET /service-requests/mine).
    Server rows replace same-number local rows; local rows still marked
    pendingSync are kept and re-sent. Called from w3RefreshAll and after submit. */
@@ -9374,8 +9452,7 @@ function w3SyncSvcRequests(){
     rows.forEach(function(s){ var m = w3SvcRequestFromServer(s, null); if(m) merged.push(m); });
     kept.forEach(function(r){
       /* أعد إرسال الطلبات المعلّقة مرة واحدة لكل إقلاع/مزامنة. */
-      if(!r._syncTried){ r._syncTried = true; dnCreatePost('/service-requests', {type:r.type, area:r.area, date:r.date, timeHour:r.time, description:r.desc, pickup:r.pickup||undefined, destination:r.destination||undefined, vendorId:r.vendorId||undefined}).then(function(srv){ var m = w3SvcRequestFromServer(srv, r.offers||[]); if(m){ var i = S.svcRequests.indexOf(r); if(i>-1) S.svcRequests[i] = m; saveState(); render(); } }).catch(function(){}); }
-      merged.push(r);
+      if(!r._syncTried){ r._syncTried = true; dnCreatePost('/service-requests', {type:r.type, area:r.area, date:r.date, timeHour:r.time, description:r.desc, pickup:r.pickup||undefined, destination:r.destination||undefined, vendorId:r.vendorId||undefined}).then(function(srv){ var m = w3SvcRequestFromServer(srv, r.offers||[]); if(m){ var i = S.svcRequests.indexOf(r); if(i>-1) S.svcRequests[i] = m; saveState(); render(); } }).catch(function(){}); }      merged.push(r);
     });
     S.svcRequests = merged;
     saveState();
@@ -9393,8 +9470,26 @@ function chooseOffer(reqId, idx){
     saveState(); try{ render(); }catch(e){}
   }});
 }
+/* R35 (D-46): choosing a VENDOR QUOTE — the booking is priced at the
+   QUOTED price and the server confirms the request with the booking
+   (POST /bookings/service {quoteId}); no client-side PATCH is needed. */
+function chooseQuote(reqId, quoteId){
+  var r = null; S.svcRequests.forEach(function(x){ if(x.id===reqId) r=x; });
+  if(!r || r.status==='confirmed') return;
+  var q = null; (r.quotes||[]).forEach(function(x){ if(x.id===quoteId) q=x; });
+  if(!q || q.status!=='open' || !q.vendorId || !q.productId) return;
+  w8OpenServiceBooking({vendorId:q.vendorId, productId:q.productId, quoteId:q.id, title:'خدمة منزلية — '+r.type+' ('+(q.productName||q.vendorName||'')+')', price:q.price, date:r.date, timeHour:r.time, note:'الموقع: '+r.area+' — المشكلة: '+r.desc+(q.note ? ' — ملاحظة المقدم: '+q.note : ''), onDone:function(bk){
+    r.status = 'confirmed'; r.chosen = {name:(q.vendorName||'')+' — '+(q.productName||''), price:q.price}; r.bookingNo = (bk && (bk.code || bk.id)) || '';
+    w3SyncSvcRequests().then(function(){ try{ render(); }catch(e){} });
+    saveState(); try{ render(); }catch(e){}
+  }});
+}
 /* ---------- 9. News ---------- */
 function newsExtraHTML(){
+  /* R35 (D-44): the public news list is the server list — sync once
+     when not yet synced (the visibility default is unchanged: news is
+     hidden on the guest home per Ahmed's 2026-11-25 decision). */
+  if(window.__API_BOOT && !W4_NEWS_SYNCED) w4SyncNews().then(function(){ try{ render(); }catch(e){} });
   var h = '<div class="notice notice-red" style="margin:14px 0">'+icon('info')+'<span><b>لا تُنشر أخبار رسمية دون مصدر موثوق أو اعتماد إداري</b> — النشر هنا من لوحة الإدارة فقط، وكل خبر أدناه مذكور مصدره.</span></div>';
   if(!S.newsItems.length) return h + '<div class="empty">لا توجد أخبار منشورة بعد.</div>';
   h += '<div class="grid" style="gap:12px">';
@@ -9759,10 +9854,10 @@ function mineExtraHTML(){
     h += '<div class="sec-head"><h2>طلبات الخدمات المنزلية</h2><span class="line"></span><p>'+myReq.length+' طلب</p></div><div class="grid" style="gap:10px">';
     myReq.forEach(function(r){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+esc(r.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(r.customer || (S.account && S.account.name) || '—')+'</span><br />'
-        + (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : '<span class="pill pill-conf">بانتظار اختيار عرض</span>')+'<br />'
+        + (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : (r.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : '<span class="pill pill-conf">بانتظار اختيار عرض</span>'))+'<br />'
         + '<span class="small muted">'+esc(r.area)+' — '+esc(r.date)+' '+fmtHour(r.time)+' — '+esc(r.desc)+'</span>'
         + (r.status==='confirmed' ? '<br /><span class="small">المقدم: <b>'+esc(r.chosen.name)+'</b> — '+egp(r.chosen.price)+' — حجز رقم '+esc(r.bookingNo||'')+'</span>' : '<br /><span class="small">اختر عرضًا من قسم «الخدمات المنزلية».</span>')
-        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="goCat(\'homesvc\')">فتح الطلبات والعروض</button></div></div>';
+        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="goCat(\'homesvc\')">فتح الطلبات والعروض</button>'+(r.serverId && ['open','accepted','assigned'].indexOf(r.status)>-1 ? '<button class="btn btn-danger btn-sm" onclick="w3CancelSvcRequest(\''+r.serverId+'\')">إلغاء الطلب</button>' : '')+'</div></div>';
     });
     h += '</div>';
   }
@@ -10181,7 +10276,11 @@ function setRxStatus(id, st){
 function vendorJobsTab(b){
   var myJobs = S.jobsList.filter(function(j){ return j.biz===b.id; });
   var myJobIds = myJobs.map(function(j){ return j.id; });
-  var apps = S.applications.filter(function(a){ return myJobIds.indexOf(a.jobId)>-1; });
+  /* R35 (S4-D06): the incoming applications come from the SERVER
+     (GET /jobs/applications) — real applications from any device, not
+     the local mirrors that only ever held this device's rows. */
+  if(window.__API_BOOT && !W8_VENDOR_APPS){ w8LoadVendorApplications().then(function(){ try{ render(); }catch(e){} }); }
+  var apps = (window.__API_BOOT && W8_VENDOR_APPS) ? W8_VENDOR_APPS.filter(function(a){ return myJobIds.indexOf(a.jobId)>-1; }) : S.applications.filter(function(a){ return myJobIds.indexOf(a.jobId)>-1; });
   var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">إضافة وظيفة جديدة <span class="demo-badge">تظهر فورًا في قسم الوظائف</span></h3>'
     + '<div class="form-grid"><div class="field"><label for="nj-title">عنوان الوظيفة *</label><input id="nj-title" placeholder="مثال: كاشير" /></div>'
     + '<div class="field"><label for="nj-spec">التخصص</label><input id="nj-spec" placeholder="مثال: مبيعات" /></div>'
@@ -10208,7 +10307,9 @@ function vendorJobsTab(b){
       var j = null; S.jobsList.forEach(function(x){ if(x.id===a.jobId) j=x; });
       var pill = a.status==='review' ? '<span class="pill pill-conf">قيد المراجعة</span>' : (a.status==='accepted' ? '<span class="pill pill-paid">مقبول</span>' : '<span class="pill pill-late">مرفوض</span>');
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.name)+'</b> '+pill+' <span class="demo-badge">'+esc(a.no)+'</span><br />'
-        + '<span class="small muted">الوظيفة: '+esc(j?j.title:'')+' — الهاتف: '+esc(a.phone)+' — السيرة الذاتية: '+esc(a.cv)+' — '+esc(a.time)+'</span></div>'
+        + '<span class="small muted">الوظيفة: '+esc(j?j.title:'')+' — الهاتف: '+esc(a.phone)+' — السيرة الذاتية: '+esc(a.cv)+' — '+esc(a.time)+'</span>'
+        + (a.hasCvFile ? '<br /><button class="btn btn-soft btn-sm" onclick="w8OpenCv(\''+a.id+'\')">فتح السيرة الذاتية</button>' : '')
+        + '</div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setAppStatus(\''+a.id+'\',\'accepted\')">قبول</button><button class="btn btn-danger btn-sm" onclick="setAppStatus(\''+a.id+'\',\'rejected\')">رفض</button><button class="btn btn-ghost btn-sm" onclick="setAppStatus(\''+a.id+'\',\'review\')">إعادة للمراجعة</button></div></div>';
     });
     h += '</div>';
@@ -10225,12 +10326,37 @@ function employerAddJob(){
   var desc = descEl ? descEl.value.trim() : '';
   if(!title || !(salary>0)){ toast('أدخل عنوان الوظيفة وراتبًا صحيحًا.', true); return; }
   var b = bizOf(VENDOR_BIZ);
+  /* R35 (S4-D01): the job is posted to the SERVER (POST /jobs) — it
+     survives reload and other devices. No silent local-only «publish». */
+  if(window.__API_BOOT){
+    dnCreatePost('/jobs', {vendorId: VENDOR_BIZ, title: title, specialization: spec, salaryText: salary + ' جنيه', location: area, description: desc}).then(function(){
+      W8_JOBS = null;
+      w8LoadJobs().then(function(){ try{ render(); }catch(e){} });
+      addLog('نشر صاحب عمل («'+b.name+'») وظيفة جديدة: «'+title+'» براتب '+egp(salary)+' — على المنصة.');
+      toast('نُشرت وظيفة «'+title+'» — تظهر الآن في قسم «الوظائف والتوظيف» عند المستخدمين.');
+    }).catch(function(e){ toast((e&&e.message)||'تعذّر نشر الوظيفة — حاول مرة أخرى.', true); });
+    return;
+  }
   S.jobsList.unshift({id:'job'+Date.now(), biz:VENDOR_BIZ, employer:b.name, title:title, spec:spec, area:area, salary:salary, desc:desc||'—'});
   addLog('نشر صاحب عمل («'+b.name+'») وظيفة جديدة: «'+title+'» براتب '+egp(salary)+'.');
   saveState(); render();
   toast('نُشرت وظيفة «'+title+'» — تظهر الآن في قسم «الوظائف والتوظيف» عند المستخدمين.');
 }
 function setAppStatus(id, st){
+  /* R35 (S4-D02): the status is set on the SERVER (PATCH
+     /jobs/applications/:id) — the applicant sees it at once from
+     «طلباتي» on any device. */
+  if(window.__API_BOOT && W8_VENDOR_APPS){
+    var sa = null; W8_VENDOR_APPS.forEach(function(x){ if(x.id===id) sa=x; });
+    if(sa){
+      apiPatch('/jobs/applications/' + id, {status: st}).then(function(){
+        W8_VENDOR_APPS = null;
+        w8LoadVendorApplications().then(function(){ try{ render(); }catch(e){} });
+        toast('حُدّثت حالة التقديم وأُشعر المتقدم.');
+      }).catch(function(e){ toast((e&&e.message)||'تعذّر تحديث حالة التقديم.', true); });
+      return;
+    }
+  }
   var a = null; S.applications.forEach(function(x){ if(x.id===id) a=x; });
   if(!a){ toast('تعذّر العثور على هذا التقديم — قد يكون محذوفًا.', true); return; }
   a.status = st;
@@ -10238,6 +10364,90 @@ function setAppStatus(id, st){
   notify('customer', 'تغيّرت حالة تقديمك '+a.no+' على وظيفة «'+(j?j.title:'')+'» إلى: '+({review:'قيد المراجعة', accepted:'مقبول — بالتوفيق!', rejected:'مرفوض'})[st]+'.');
   saveState(); render();
   toast('حُدّثت حالة التقديم '+a.no+' وأُشعر المتقدم.');
+}
+/* R35 (S4-D12 / D-46) — the SHARED «طلبات واردة» vendor inbox tab:
+   one tab for transport AND home-service vendors (GET
+   /service-requests/vendor — the same endpoint F-Transport's shared
+   inbox uses; this branch keeps the SAME names — W8_VENDOR_SVC_REQS,
+   w3FetchVendorSvcReqs, vendorSvcReqTab, w8VendorSvcReqSetStatus — so
+   the merge keeps one tab, not two). The tab lived inline at the top
+   of vendorSvcTab before this change, but that tab is only offered to
+   edu/events/cars/doctors vendors — home-service vendors never saw
+   it. Every incoming request here shows accept / assign + the D-46
+   per-request price quote form (one of the vendor's own kind='service'
+   products + his price for THIS job). */
+var W8_VENDOR_SVC_REQS = null;
+function w3FetchVendorSvcReqs(){
+  if(!w3IsAuthed()) return Promise.resolve();
+  return apiGet('/service-requests/vendor').then(function(list){ W8_VENDOR_SVC_REQS = Array.isArray(list) ? list : []; }).catch(function(){ W8_VENDOR_SVC_REQS = []; });
+}
+function w8VendorSvcReqSetStatus(id, st){
+  apiPatch('/service-requests/'+id, {status:st}).then(function(){ return w3FetchVendorSvcReqs(); }).then(function(){ try{ render(); }catch(e){} toast(st==='accepted' ? 'قبلتَ طلب الخدمة — سيُبلَّغ العميل.' : (st==='assigned' ? 'تم تعيين الطلب إليك.' : 'تم رفض الطلب وإبلاغ صاحبه.')); }).catch(function(e){ toast((e&&e.message)||'تعذّر تحديث الطلب.', true); });
+}
+/* R35 (D-46): the vendor submits his price quote on a request — one
+   of his own kind='service' products + his price for this job. */
+function w8SubmitSvcQuote(reqId){
+  var prodEl = document.getElementById('qprod-'+reqId);
+  var priceEl = document.getElementById('qprice-'+reqId);
+  var noteEl = document.getElementById('qnote-'+reqId);
+  if(!prodEl || !priceEl) return;
+  var price = parseFloat(priceEl.value);
+  if(!(price>0)){ toast('أدخل سعرًا صحيحًا لعرضك.', true); return; }
+  dnCreatePost('/service-requests/' + reqId + '/quotes', {productId: prodEl.value, price: price, note: (noteEl && noteEl.value.trim()) || undefined}).then(function(){
+    W8_VENDOR_SVC_REQS = null;
+    w3FetchVendorSvcReqs().then(function(){ try{ render(); }catch(e){} });
+    toast('أُرسل عرض سعرك إلى العميل.');
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إرسال عرض السعر.', true); });
+}
+function vendorSvcReqTab(b){
+  var h = '<p class="muted" style="margin-top:0">طلبات الخدمة والنقل الواردة لنشاطك — الطلبات الموجّهة إليك مباشرة وطلبات النوع الذي تقدّمه. اقبل الطلب لبدء التنفيذ، أو أرسل عرض سعر خاصًا بهذا الطلب.</p>';
+  if(!W8_VENDOR_SVC_REQS){ w3FetchVendorSvcReqs().then(function(){ try{ render(); }catch(e){} }); return h + '<div class="empty">جارٍ تحميل الطلبات الواردة…</div>'; }
+  var list = W8_VENDOR_SVC_REQS;
+  if(!list.length) return h + emptyState('لا توجد طلبات واردة بعد — ستظهر هنا فور إرسال مستخدم طلب خدمة من نوع تقدّمه.','عرض منتجاتي','vendorTab=\'products\';render()');
+  h += '<div class="grid" style="gap:10px">';
+  list.forEach(function(r){
+    var targeted = !!(r.vendorId && b && (r.vendorId===b.id || r.vendorId===b.uuid));
+    var myOffer = null;
+    (r.offers||[]).forEach(function(o){ if(b && (o.vendorId===b.id || o.vendorId===b.uuid)) myOffer = o; });
+    var hr = (r.timeHour!=null ? Number(r.timeHour) : (r.time!=null ? Number(r.time) : 0));
+    /* R35 (D-46): the vendor quotes a price on the request — one of
+       his own kind='service' products + his price for THIS job. */
+    var _mySvc = (S.products||[]).filter(function(p){ return p.biz===b.id && p.kind==='service' && prodVisible(p); });
+    var _myQuotes = (r.quotes||[]).filter(function(q){ return q.vendorId===b.id; });
+    var _qHtml = '';
+    if(_myQuotes.length){
+      _qHtml += '<div class="small" style="margin-top:8px">عروضك على هذا الطلب: ' + _myQuotes.map(function(q){ return esc(q.productName||'')+' — '+egp(q.price)+' ('+(q.status==='chosen'?'مُختار':(q.status==='open'?'مفتوح':'مسحوب'))+')'; }).join('؛ ') + '</div>';
+    }
+    if(_mySvc.length){
+      _qHtml += '<div class="form-grid" style="margin-top:10px;grid-template-columns:1fr 120px">'
+        + '<div class="field"><label>خدمتك لهذا الطلب</label><select id="qprod-'+r.id+'">'+_mySvc.map(function(p){ return '<option value="'+p.id+'">'+esc(p.name)+' — '+egp(p.price)+'</option>'; }).join('')+'</select></div>'
+        + '<div class="field"><label>سعرك لهذا الطلب (جنيه)</label><input id="qprice-'+r.id+'" type="number" min="1" placeholder="مثال: 250" /></div></div>'
+        + '<div class="field" style="margin-top:8px"><label>ملاحظة للعميل (اختياري)</label><input id="qnote-'+r.id+'" placeholder="مثال: يشمل قطع الغيار والتركيب" /></div>'
+        + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-gold btn-sm" onclick="w8SubmitSvcQuote(\''+r.id+'\')">إرسال عرض السعر</button></div>';
+    }else{
+      _qHtml += '<div class="small muted" style="margin-top:8px">لإرسال عرض سعر أضف أولًا خدمة قابلة للحجز من «منتجاتي» (نوعها: خدمة قابلة للحجز).</div>';
+    }
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+esc(r.no||r.requestNumber||'')+'</b> '
+      + (r.status==='open' ? '<span class="pill pill-new">مفتوح</span>' : (r.status==='accepted' ? '<span class="pill pill-conf">مقبول</span>' : (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : '<span class="pill">'+esc(r.status)+'</span>')))
+      + (targeted ? ' <span class="pill pill-paid">موجّه إليك</span>' : '')
+      + '<br /><span class="small muted">العميل: '+esc(r.customerName||'—')+' — '+esc(r.pickup||r.area||'')+(r.destination ? ' — إلى '+esc(r.destination) : '')+' — '+esc(r.date||'')+' '+fmtHour(hr)+' — '+(r.offers ? r.offers.length+' عرض من الكتالوج' : '')+(r.quotes ? ' — '+r.quotes.length+' عرض سعر' : '')+'</span><br />'
+      + '<span>'+esc(r.description||'')+'</span>'
+      + (myOffer ? '<br /><span class="small">عرضك: <b>'+esc(myOffer.name)+'</b> — '+egp(myOffer.price)+'</span>' : '')
+      + '</div><div class="row-actions">'
+      + (r.status==='open' ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'accepted\')">قبول الطلب</button>' : '')
+      + (r.status==='open' ? '<button class="btn btn-gold btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'assigned\')">تعيينه لي</button>' : '')
+      + ((r.status==='open' && targeted) ? '<button class="btn btn-danger btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'cancelled\')">رفض الطلب</button>' : '')
+      + '</div>' + _qHtml + '</div>';
+  });
+  return h + '</div>';
+}
+/* R35 (S4-D12): the customer cancels his own open service request. */
+function w3CancelSvcRequest(serverId){
+  if(!serverId) return;
+  apiPatch('/service-requests/' + serverId, {status: 'cancelled'}).then(function(){
+    w3SyncSvcRequests().then(function(){ try{ render(); }catch(e){} });
+    toast('أُلغي طلب الخدمة.');
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الطلب.', true); });
 }
 function vendorSvcTab(b){
   var list = S.svcBookings.filter(function(x){ return x.biz===b.id; });
@@ -10263,39 +10473,6 @@ function vendorSvcTab(b){
    طلب البثّ بلا رفض فردي حتى لا يغلقه بائع على غيره. عرض السعر هو
    خدمة البائع المسعّرة (تبويب المنتجات) — بلا سعر مسعّر لا يظهر عرض. */
 var W8_VENDOR_SVC_REQS = null;
-function w3FetchVendorSvcReqs(){
-  if(!w3IsAuthed()) return Promise.resolve();
-  return apiGet('/service-requests/vendor').then(function(list){ W8_VENDOR_SVC_REQS = Array.isArray(list) ? list : []; }).catch(function(){ W8_VENDOR_SVC_REQS = []; });
-}
-function vendorSvcReqTab(b){
-  var h = '<p class="muted" style="margin-top:0">طلبات الخدمة والنقل الواردة لنشاطك — الطلبات الموجّهة إليك مباشرة وطلبات النوع الذي تقدّمه. اقبل الطلب لبدء التنفيذ، أو ارفض الطلب الموجّه إليك فقط.</p>';
-  if(!W8_VENDOR_SVC_REQS){ w3FetchVendorSvcReqs().then(function(){ try{ render(); }catch(e){} }); return h + '<div class="empty">جارٍ تحميل الطلبات الواردة…</div>'; }
-  var list = W8_VENDOR_SVC_REQS;
-  if(!list.length) return h + emptyState('لا توجد طلبات واردة بعد — ستظهر هنا فور إرسال مستخدم طلب نقل أو خدمة من نوع تقدّمه.','عرض منتجاتي','vendorTab=\'products\';render()');
-  h += '<div class="grid" style="gap:10px">';
-  list.forEach(function(r){
-    var isTrn = (typeof TRN_TYPES!=='undefined' && TRN_TYPES.indexOf(r.type)>-1);
-    var targeted = !!(r.vendorId && b && (r.vendorId===b.id || r.vendorId===b.uuid));
-    var myOffer = null;
-    (r.offers||[]).forEach(function(o){ if(b && (o.vendorId===b.id || o.vendorId===b.uuid)) myOffer = o; });
-    var hr = (r.timeHour!=null ? Number(r.timeHour) : (r.time!=null ? Number(r.time) : 0));
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+esc(r.no||'')+'</b> '
-      + (r.status==='open' ? '<span class="pill pill-new">مفتوح</span>' : (r.status==='accepted' ? '<span class="pill pill-conf">مقبول</span>' : (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : '<span class="pill">'+esc(r.status)+'</span>')))
-      + (targeted ? ' <span class="pill pill-paid">موجّه إليك</span>' : '')
-      + '<br /><span class="small muted">'+esc(r.customerName||'مستخدم')+' — '+esc(r.area||'')+' — '+esc(r.date||'')+' '+fmtHour(hr)+'</span>'
-      + (isTrn && (r.pickup || r.destination) ? '<br /><span class="small">من: <b>'+esc(r.pickup||'')+'</b> — إلى: <b>'+esc(r.destination||'')+'</b></span>' : '')
-      + (r.description ? '<br /><span class="small muted">'+esc(r.description)+'</span>' : '')
-      + (myOffer ? '<br /><span class="small">عرضك: <b>'+esc(myOffer.name)+'</b> — '+egp(myOffer.price)+'</span>' : '<br /><span class="small muted">لا يوجد عرض سعر مسعّر من نشاطك لهذا النوع بعد — أضف خدمة مسعّرة من تبويب المنتجات.</span>')
-      + '</div><div class="row-actions">'
-      + (r.status==='open' ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'accepted\')">قبول الطلب</button>' : '')
-      + ((r.status==='open' && targeted) ? '<button class="btn btn-danger btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'cancelled\')">رفض الطلب</button>' : '')
-      + '</div></div>';
-  });
-  return h + '</div>';
-}
-function w8VendorSvcReqSetStatus(id, st){
-  apiPatch('/service-requests/'+id, {status:st}).then(function(){ return w3FetchVendorSvcReqs(); }).then(function(){ try{ render(); }catch(e){} toast(st==='accepted' ? 'تم قبول الطلب — تواصل مع صاحب الطلب لتنفيذ النقل.' : 'تم رفض الطلب وإبلاغ صاحبه.'); }).catch(function(e){ toast((e&&e.message)||'تعذّر تحديث الطلب.', true); });
-}
 /* ================= Phase 5: admin tabs ================= */
 function adminAdsReview(){
   var pending = S.listings.filter(function(l){ return l.status==='pending'; });
@@ -10751,6 +10928,26 @@ function actionReport(id, action){
   toast('تمت مراجعة البلاغ '+r.no+' واتخاذ الإجراء.');
 }
 var editingNews = null;
+/* R35 (D-44): news from the server (GET /news), mirroring w4SyncAds.
+   Before this, news lived only in localStorage — an owner-published
+   item never left the owner's device. The server list is the truth;
+   on failure the local list stays as the fallback. */
+var W4_NEWS_SYNCED = false;
+function w4SyncNews(){
+  if(!window.__API_BOOT) return Promise.resolve();
+  return apiGet('/news').then(function(list){
+    var arr = Array.isArray(list) ? list : [];
+    /* R35 merge: ONE news sync — F-Jobs' serverId (the edit/delete
+       paths PATCH/DELETE by serverId) + F-Ads' date derived from
+       createdAt (the OpsModule NewsItem has no date column). */
+    S.newsItems = arr.map(function(n){
+      return {id: n.id, serverId: n.id, title: n.title, body: n.body, source: n.source, cat: n.cat || 'أخبار المدينة', date: (n.createdAt||'').slice(0,10), time: n.createdAt || ''};
+    });
+    W4_NEWS_SYNCED = true;
+    saveState();
+    return S.newsItems;
+  }).catch(function(){ return S.newsItems; });
+}
 function adminNews(){
   var en = editingNews ? S.newsItems.filter(function(n){ return n.id===editingNews; })[0] : null;
   var h = '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>النشر من الإدارة فقط</b> — لا تُنشر أخبار رسمية دون مصدر موثوق أو اعتماد إداري. كل خبر يجب أن يحمل مصدره، ويظهر للمستخدمين مع مصدره.</span></div>'
@@ -10778,13 +10975,26 @@ function saveNews(){
   var body = document.getElementById('nw-body').value.trim();
   if(!title || !body){ toast('أدخل عنوان الخبر ونصه.', true); return; }
   if(!source){ toast('مصدر الخبر إلزامي — لا تُنشر أخبار دون مصدر موثوق.', true); return; }
-  /* R35 F-Ads (D1): publish on the server so it survives reload and
-     reaches every user/device — the old in-memory save is gone. */
-  if(typeof getToken === 'function' && getToken()){
-    var body = {title:title, body:body, source:source, cat:cat};
-    var req = editingNews ? apiPatch('/news/' + editingNews, body) : apiPost('/news', body);
-    req.then(function(){ var t = title; editingNews = null; return w4SyncNews().then(function(){ addLog('نشر المالك خبرًا: «'+t+'» — المصدر: '+source+'.'); render(); toast('نُشر الخبر «'+t+'» — يظهر الآن في قسم الأخبار والفعاليات مع مصدره.'); }); }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر نشر الخبر على المنصة.'), true); });
-    return;
+  /* R35 (D-44): the news item is published to the SERVER (POST/PATCH
+     /news) — it survives reload and other devices. No silent
+     local-only «publish». */
+  if(window.__API_BOOT){
+    var payload = {title:title, body:body, source:source, cat:cat};
+    var done = function(){
+      var wasEdit = !!editingNews;
+      addLog((wasEdit ? 'عدّل المالك الخبر «' : 'نشر المالك خبرًا جديدًا: «')+title+'» — المصدر: '+source+'.');
+      editingNews = null;
+      w4SyncNews().then(function(){ try{ render(); }catch(e){} });
+      toast(wasEdit ? 'تم حفظ تعديل الخبر.' : 'نُشر الخبر «'+title+'» — يظهر الآن في قسم الأخبار والفعاليات مع مصدره.');
+    };
+    if(editingNews){
+      var en2 = S.newsItems.filter(function(x){ return x.id===editingNews; })[0];
+      var sid = en2 && en2.serverId;
+      if(sid){ apiPatch('/news/'+sid, payload).then(done).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ تعديل الخبر.', true); }); }
+      else { dnCreatePost('/news', payload).then(done).catch(function(e){ toast((e&&e.message)||'تعذّر نشر الخبر.', true); }); }
+    }else{
+      dnCreatePost('/news', payload).then(done).catch(function(e){ toast((e&&e.message)||'تعذّر نشر الخبر.', true); });
+    }    return;
   }
   if(editingNews){
     var n = S.newsItems.filter(function(x){ return x.id===editingNews; })[0];
@@ -10802,11 +11012,15 @@ function saveNews(){
 function deleteNews(id){
   if(guardPerm('cats','d','حذف الأخبار')) return;
   var n = S.newsItems.filter(function(x){ return x.id===id; })[0];
-  /* R35 F-Ads (D1): delete on the server, then re-read — the local
-     mirror alone is not the source of truth any more. */
-  if(typeof getToken === 'function' && getToken()){
-    apiDelete('/news/' + id).then(function(){ if(typeof w4SyncNews === 'function') return w4SyncNews(); }).then(function(){ addLog('حذف المالك الخبر «'+(n?n.title:id)+'».'); if(editingNews===id) editingNews = null; render(); toast('حُذف الخبر نهائيًا.'); }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حذف الخبر من المنصة.'), true); });
-    return;
+  /* R35 (D-44): server-first delete when the item lives on the server. */
+  if(window.__API_BOOT && n && n.serverId){
+    apiDelete('/news/'+n.serverId).then(function(){
+      S.newsItems = S.newsItems.filter(function(x){ return x.id!==id; });
+      if(editingNews===id) editingNews = null;
+      addLog('حذف المالك الخبر «'+(n?n.title:id)+'».');
+      saveState(); render();
+      toast('حُذف الخبر نهائيًا.');
+    }).catch(function(e){ toast((e&&e.message)||'تعذّر حذف الخبر.', true); });    return;
   }
   S.newsItems = S.newsItems.filter(function(x){ return x.id!==id; });
   if(editingNews===id) editingNews = null;
@@ -10815,12 +11029,7 @@ function deleteNews(id){
   toast('حُذف الخبر نهائيًا.');
 }
 /* R35 F-Ads (D1): news list from the server (the single source). */
-function w4SyncNews(){
-  return apiGet('/news').then(function(list){
-    if(Array.isArray(list)) S.newsItems = list.map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date:(n.createdAt||'').slice(0,10)}; });
-    return S.newsItems;
-  }).catch(function(){ return S.newsItems; });
-}
+
 /* R35 F-Ads (D-75): owner reports live on the server (GET /reports);
    the local S.reports list is only a fallback for demo rows. */
 var _userReportsSyncing = false;
@@ -13096,6 +13305,22 @@ function saveJobEdit(id){
   var title = tEl.value.trim();
   var salary = parseFloat(sEl.value);
   if(!title || !(salary>0)){ toast('أدخل عنوان الوظيفة وراتبًا صحيحًا.', true); return; }
+  /* R35 (S4-D04): a server job (UUID id) is edited via PATCH /jobs/:id
+     — the change is visible to applicants at once. A local-only row
+     (id 'job…') keeps the old local path. */
+  if(window.__API_BOOT && String(id).indexOf('job') !== 0){
+    var spec = el('ej-spec') ? (el('ej-spec').value.trim() || 'عام') : j.spec;
+    var area = el('ej-area') ? (el('ej-area').value.trim() || 'ديرب نجم') : j.area;
+    var desc = el('ej-desc') ? el('ej-desc').value.trim() : j.desc;
+    apiPatch('/jobs/' + id, {title: title, specialization: spec, salaryText: salary + ' جنيه', location: area, description: desc}).then(function(){
+      W8_JOBS = null;
+      w8LoadJobs().then(function(){ try{ render(); }catch(e){} });
+      addLog('عدّل صاحب عمل وظيفته «'+title+'» (راتب '+egp(salary)+') — على المنصة.');
+      closeModal();
+      toast('تم حفظ تعديل الوظيفة «'+title+'».');
+    }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ التعديل — حاول مرة أخرى.', true); });
+    return;
+  }
   j.title = title;
   j.spec = el('ej-spec') ? (el('ej-spec').value.trim() || 'عام') : j.spec;
   j.salary = salary;
@@ -13108,13 +13333,26 @@ function saveJobEdit(id){
 function deleteJob(id){
   var j = null; S.jobsList.forEach(function(x){ if(x.id===id) j=x; });
   if(!j){ toast('تعذّر العثور على هذه الوظيفة.', true); return; }
-  var apps = S.applications.filter(function(a){ return a.jobId===id; }).length;
+  var apps = S.applications.filter(function(a){ return a.jobId===id; }).length
+    + ((window.__API_BOOT && W8_VENDOR_APPS) ? W8_VENDOR_APPS.filter(function(a){ return a.jobId===id; }).length : 0);
   if(apps>0){ toast('لا يمكن حذف وظيفة «'+j.title+'» لأن عليها '+apps+' تقديم وارد — راجع التقديمات أولًا أو أغلق الوظيفة بدل حذفها.', true); return; }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حذف وظيفة</h3><p>حذف وظيفة «<b>'+esc(j.title)+'</b>» نهائيًا؟</p><div class="form-actions"><button class="btn btn-danger" onclick="doDeleteJob(\''+id+'\')">نعم، احذف الوظيفة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function doDeleteJob(id){
   var j = null; S.jobsList.forEach(function(x){ if(x.id===id) j=x; });
   if(!j){ closeModal(); toast('تعذّر العثور على هذه الوظيفة.', true); return; }
+  /* R35 (S4-D04): a server job is deleted via DELETE /jobs/:id — the
+     server refuses (409) while applications exist. */
+  if(window.__API_BOOT && String(id).indexOf('job') !== 0){
+    apiDelete('/jobs/' + id).then(function(){
+      W8_JOBS = null;
+      w8LoadJobs().then(function(){ try{ render(); }catch(e){} });
+      addLog('حذف صاحب عمل وظيفته «'+j.title+'» — من المنصة.');
+      closeModal();
+      toast('حُذفت الوظيفة «'+j.title+'».');
+    }).catch(function(e){ toast((e&&e.message)||'تعذّر حذف الوظيفة — قد تكون عليها تقديمات واردة.', true); });
+    return;
+  }
   S.jobsList = S.jobsList.filter(function(x){ return x.id!==id; });
   addLog('حذف صاحب عمل وظيفته «'+j.title+'».');
   saveState(); closeModal(); render();
@@ -14138,7 +14376,7 @@ function obReadStep3(){
 function obReadDraftProd(){
   if(!OB) return;
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  OB.draftProd = {name: v('obp-name'), price: v('obp-price'), stock: v('obp-stock') || '10', desc: v('obp-desc'), sizes: v('obp-sizes')};
+  OB.draftProd = {name: v('obp-name'), price: v('obp-price'), stock: v('obp-stock') || '10', desc: v('obp-desc'), sizes: v('obp-sizes'), kind: v('obp-kind') || ''};
 }
 /* R21-Z2-fix: لقطة قبل كل إعادة رسم — قيم الورقة تعيش في DOM فقط ما لم تُنسخ،
    فأي render() (تحديث الخلفية كل 30 ثانية) كان يمسحها. تُقرأ القيم الحية
@@ -14208,6 +14446,7 @@ function renderOnboarding(){
       + '<div class="field"><label for="obp-name">اسم المنتج *</label><input id="obp-name" value="'+esc(OB.draftProd.name)+'" placeholder="مثال: كفتة مشوية" /></div>'
       + '<div class="field"><label for="obp-price">السعر (ج.م) *</label><input id="obp-price" type="number" min="1" step="any" value="'+esc(OB.draftProd.price)+'" placeholder="100" /></div>'
       + '<div class="field"><label for="obp-stock">المخزون</label><input id="obp-stock" type="number" min="0" step="1" value="'+esc(OB.draftProd.stock || '10')+'" /></div>'
+      + '<div class="field"><label for="obp-kind">نوع العنصر</label><select id="obp-kind"><option value="product"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='product' ? ' selected' : '')+'>منتج للبيع</option><option value="service"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='service' ? ' selected' : '')+'>خدمة قابلة للحجز</option></select></div>'
       + '</div>'
       + '<div class="field" style="margin-top:12px"><label for="obp-desc">وصف المنتج</label><textarea id="obp-desc" rows="2">'+esc(OB.draftProd.desc)+'</textarea></div>'
       + '<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة (لأقسام الملابس والعبايات فقط)</label><input id="obp-sizes" value="'+esc(OB.draftProd.sizes)+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
@@ -14216,7 +14455,7 @@ function renderOnboarding(){
     if(OB.products.length){
       h += '<div class="grid" style="gap:8px;margin-top:14px">';
       OB.products.forEach(function(p, i){
-        h += '<div class="card row-card">'+(p.img ? '<img src="'+esc(p.img)+'" alt="'+esc(p.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" />' : '')+'<div class="grow"><b class="t">'+esc(p.name)+'</b><br /><span class="price">'+egp(p.price)+'</span> <span class="muted small">— المخزون: '+p.stock+'</span>'+(p.sizes && p.sizes.length ? '<br /><span class="muted small">المقاسات: '+esc(p.sizes.join('، '))+'</span>' : '')+'</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="obRemoveProduct('+i+')">حذف</button></div></div>';
+        h += '<div class="card row-card">'+(p.img ? '<img src="'+esc(p.img)+'" alt="'+esc(p.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" />' : '')+'<div class="grow"><b class="t">'+esc(p.name)+'</b>'+(p.kind==='service' ? ' <span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+'<br /><span class="price">'+egp(p.price)+'</span> <span class="muted small">— المخزون: '+p.stock+'</span>'+(p.sizes && p.sizes.length ? '<br /><span class="muted small">المقاسات: '+esc(p.sizes.join('، '))+'</span>' : '')+'</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="obRemoveProduct('+i+')">حذف</button></div></div>';
       });
       h += '</div>';
     }
@@ -14244,9 +14483,13 @@ function obAddProduct(){
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   var name = v('obp-name'), price = parseFloat(v('obp-price')), stock = parseInt(v('obp-stock'), 10);
   if(!name || !(price > 0)){ toast('أدخل اسم المنتج وسعرًا صحيحًا.', true); return; }
-  OB.products.push({name:name, price:price, stock:isNaN(stock) ? 0 : stock, desc:v('obp-desc'), sizes:parseSizesList(v('obp-sizes')), img: imgVal('obp', '')});
+  /* R35 (S4-D08/D14): the kind rides with the draft product — a service
+     section defaults to 'service', so a course / home service / car
+     service added here is bookable from day one. */
+  var kind = v('obp-kind') || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product');
+  OB.products.push({name:name, price:price, stock:isNaN(stock) ? 0 : stock, desc:v('obp-desc'), sizes:parseSizesList(v('obp-sizes')), img: imgVal('obp', ''), kind:kind});
   delete IMG_TMP['obp'];
-  OB.draftProd = {name:'', price:'', stock:'10', desc:'', sizes:''};
+  OB.draftProd = {name:'', price:'', stock:'10', desc:'', sizes:'', kind:''};
   try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
   /* R21-fix D6: clear the DOM inputs BEFORE render() — obSnapshotSheet() runs at the top of renderOnboarding() and would otherwise re-read the just-added values back into OB.draftProd, leaving the form filled and duplicating on a second «أضف». */
   ['obp-name','obp-price','obp-stock','obp-desc','obp-sizes'].forEach(function(id){ var el = document.getElementById(id); if(el) el.value = (id === 'obp-stock' ? '10' : ''); });
@@ -15236,9 +15479,63 @@ function w8RequestService(pid){
     (SVC_TYPES || []).forEach(function(x){ if(!t && (matchAr(p.name, x) || matchAr(p.desc || '', x))) t = x; });
     goCat('homesvc');
     if(t){ var s = document.getElementById('hs-type'); if(s) s.value = t; }
+  } else if(b.cat === 'cars'){
+    /* R35 (S3-D-S3-03): a car-maintenance service opens the date/time
+       picker and books like any other service (POST /bookings/service). */
+    openCarSvcBooking(pid);
+  } else if(b.cat === 'mobiles'){
+    /* R35 (D-27): a mobile-repair service opens the date/time picker
+       and books like any other service — same pattern as cars. */
+    openMobSvcBooking(pid);
   } else {
     goBiz(b.id);
   }
+}
+/* R35 (D-27): date/time picker for a mobile-repair service — same
+   shape as the car picker (openCarSvcBooking), then the shared prepaid
+   service-booking flow (w8OpenServiceBooking). */
+function openMobSvcBooking(pid){
+  var p = (typeof prodOf === 'function') ? prodOf(pid) : null; if(!p) return;
+  var b = (typeof bizOf === 'function') ? bizOf(p.biz) : null;
+  var times = ''; for(var hr=8; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — '+esc(p.name)+'</h3>'
+    + '<p class="muted small" style="margin-top:0">'+esc(b?b.name:'')+' — السعر <b class="price">'+egp(p.price)+'</b></p>'
+    + '<div class="form-grid"><div class="field"><label for="mob-date">اليوم</label><input id="mob-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(1)+'" /></div>'
+    + '<div class="field"><label for="mob-time">الوقت</label><select id="mob-time">'+times+'</select></div></div>'
+    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا</b> — الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع، ويُؤكَّد الحجز فور تأكيد صاحب النشاط استلام الدفع.</span></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="confirmMobSvcBooking(\''+p.id+'\')">متابعة لتأكيد الحجز والدفع</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function confirmMobSvcBooking(pid){
+  if(guardCustomerAction('حجز خدمة صيانة موبايلات')) return;
+  var p = null; (S.products||[]).forEach(function(x){ if(x.id===pid) p=x; });
+  var dateEl = document.getElementById('mob-date'), timeEl = document.getElementById('mob-time');
+  var date = dateEl ? dateEl.value : '';
+  var time = timeEl ? parseInt(timeEl.value,10) : NaN;
+  if(!p || !date){ toast('اختر اليوم أولًا.', true); return; }
+  w8OpenServiceBooking({vendorId:p.biz, productId:p.id, title:p.name, price:p.price, date:date, timeHour:time, note:''});
+}
+/* R35 (S3-D-S3-03): date/time picker for a car-maintenance service —
+   same shape as the lesson picker (openEduBooking), then the shared
+   prepaid service-booking flow (w8OpenServiceBooking). */
+function openCarSvcBooking(pid){
+  var p = (typeof prodOf === 'function') ? prodOf(pid) : null; if(!p) return;
+  var b = (typeof bizOf === 'function') ? bizOf(p.biz) : null;
+  var times = ''; for(var hr=8; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — '+esc(p.name)+'</h3>'
+    + '<p class="muted small" style="margin-top:0">'+esc(b?b.name:'')+' — السعر <b class="price">'+egp(p.price)+'</b></p>'
+    + '<div class="form-grid"><div class="field"><label for="car-date">اليوم</label><input id="car-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(1)+'" /></div>'
+    + '<div class="field"><label for="car-time">الوقت</label><select id="car-time">'+times+'</select></div></div>'
+    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا</b> — الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع، ويُؤكَّد الحجز فور تأكيد صاحب النشاط استلام الدفع.</span></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="confirmCarSvcBooking(\''+p.id+'\')">متابعة لتأكيد الحجز والدفع</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function confirmCarSvcBooking(pid){
+  if(guardCustomerAction('حجز خدمة صيانة سيارات')) return;
+  var p = null; (S.products||[]).forEach(function(x){ if(x.id===pid) p=x; });
+  var dateEl = document.getElementById('car-date'), timeEl = document.getElementById('car-time');
+  var date = dateEl ? dateEl.value : '';
+  var time = timeEl ? parseInt(timeEl.value,10) : NaN;
+  if(!p || !date){ toast('اختر اليوم أولًا.', true); return; }
+  w8OpenServiceBooking({vendorId:p.biz, productId:p.id, title:p.name, price:p.price, date:date, timeHour:time, note:''});
 }
 function prodCard(p, showBiz){
   var b = bizOf(p.biz);
@@ -15248,7 +15545,10 @@ function prodCard(p, showBiz){
   else { imgHtml = icon(p.icon||'box'); }
   var off = (p.oldPrice && p.oldPrice>p.price) ? '<span class="off">خصم '+Math.round((1-p.price/p.oldPrice)*100)+'%</span>' : '';
   var isSvc = (typeof w8IsServiceProduct === 'function') ? w8IsServiceProduct(p) : false;
-  var stockHtml = (isSvc && !(b && b.cat==='cars')) ? '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>' : (isSvc ? '' : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>'));
+  /* R35 (S4-D08/D14 + S3-D-S3-03): EVERY service product gets the
+     «اطلب هذه الخدمة» button — including car-maintenance services,
+     which used to get no button at all and could never be booked. */
+  var stockHtml = isSvc ? '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>' : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>');
   var extraBtns = '';
   if(b && b.cat==='food' && p.stock>0) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
   if(p.cmp){
@@ -16436,6 +16736,39 @@ function w8LoadMyApplications(){
     W8_MY_APPS_AT = Date.now();
     return W8_MY_APPS;
   }).catch(function(){ if(!W8_MY_APPS){ W8_MY_APPS = []; W8_MY_APPS_AT = Date.now(); } return W8_MY_APPS; });
+}
+/* R35 (S4-D06): the vendor's incoming applications from the server
+   (GET /jobs/applications — his own jobs only, enforced server-side).
+   Mapped onto the local application shape the vendor tab already
+   renders, so the tab shows real applications with their CV name /
+   summary and review status. */
+var W8_VENDOR_APPS = null; var W8_VENDOR_APPS_AT = 0;
+/* R35 (D-55): CV file contents by application id — data URLs never go
+   into rendered HTML (too long); the employer opens them via w8OpenCv. */
+var W8_CV_DATA = {};
+function w8OpenCv(id){
+  var data = W8_CV_DATA[id];
+  if(!data){ toast('لا يوجد ملف سيرة ذاتية مرفق بهذا التقديم.', true); return; }
+  window.open(data, '_blank');
+}
+function w8LoadVendorApplications(){
+  if(W8_VENDOR_APPS && Date.now() - W8_VENDOR_APPS_AT < 30000) return Promise.resolve(W8_VENDOR_APPS);
+  if(typeof getToken!=='function' || !getToken()){ W8_VENDOR_APPS = []; W8_VENDOR_APPS_AT = Date.now(); return Promise.resolve(W8_VENDOR_APPS); }
+  return apiGet('/jobs/applications').then(function(list){
+    var arr = Array.isArray(list) ? list : [];
+    W8_VENDOR_APPS = arr.map(function(a){
+      /* R35 (D-55): the CV FILE (data URL) rides in a JS map, never in
+         the HTML — a data URL is far too long for an attribute. */
+      if(a.cvData) W8_CV_DATA[a.id] = a.cvData;
+      return {id: a.id || '', jobId: a.jobId || '', title: a.jobTitle || '', name: a.name || '', phone: a.phone || '',
+        cv: (a.cv ? ('ملف: '+a.cv) : (a.summary ? ('ملخص: '+String(a.summary).slice(0,60)+'…') : '')),
+        hasCvFile: !!a.cvData,
+        summary: a.summary || '', status: (a.status==='accepted') ? 'accepted' : ((a.status==='rejected') ? 'rejected' : 'review'),
+        no: 'APP-'+String(a.id||'').slice(0,8), mine: false, time: w3FmtCairo(a.createdAt || '')};
+    });
+    W8_VENDOR_APPS_AT = Date.now();
+    return W8_VENDOR_APPS;
+  }).catch(function(){ if(!W8_VENDOR_APPS){ W8_VENDOR_APPS = []; W8_VENDOR_APPS_AT = Date.now(); } return W8_VENDOR_APPS; });
 }
 /* R10/B4c: سحب تقديم — DELETE /jobs/applications/:id (موجود ومتحقق منه
    حيًا عند المنسق). يُبطل ذاكرة تقديماتي ويعيد تحميلها من الخادم. */
@@ -17688,13 +18021,13 @@ saveProduct = function(ev){
      فقط (400)؛ أما «قيد الانتظار» (active=false وstatus=pending) فيقبل الخادم
      منتجاته، فلا يُحظر هنا إلا الموقوف فعليًا. */
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending')){ toast('نشاطك موقوف حاليًا — لا يمكنك إضافة منتجات أو تعديلها حتى يعيد مالك المنصة تفعيله.', true); return; }
-  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: (img && img.indexOf('data:') !== 0) ? img : '', sizes: sizesArr};
+  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: (img && img.indexOf('data:') !== 0) ? img : '', sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product')};
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;
   if(editingProd){
     var pid = editingProd;
     apiPatch('/products/' + pid, payload).then(function(){
       var p = prodOf(pid);
-      if(p){ p.name = name; p.price = price; p.oldPrice = (oldPrice && oldPrice > price) ? oldPrice : null; p.stock = isNaN(stock) ? 0 : stock; p.img = img; p.color = color; p.desc = desc; p.sizes = sizesArr; }
+      if(p){ p.name = name; p.price = price; p.oldPrice = (oldPrice && oldPrice > price) ? oldPrice : null; p.stock = isNaN(stock) ? 0 : stock; p.img = img; p.color = color; p.desc = desc; p.sizes = sizesArr; p.kind = payload.kind; }
       addLog('عدّل صاحب نشاط «' + b.name + '» منتجه «' + name + '» — حُفظ التعديل على المنصة.');
       editingProd = null;
       if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
@@ -17809,8 +18142,7 @@ finishOnboarding = function(){
       /* منتج حُفظ فعلًا في محاولة سابقة (أعيد فتح الإنهاء بعد فشل جزئي)
          لا يُرسَل مرة ثانية — وإلا تكرر في القائمة. */
       if(p._savedId) return Promise.resolve();
-      return dnCreatePost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : [])}).then(function(sp){
-        if(sp && sp.id) p._savedId = sp.id;
+      return dnCreatePost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), kind: p.kind || ((['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')}).then(function(sp){        if(sp && sp.id) p._savedId = sp.id;
       }).catch(function(err){ failed.push({p: p, err: err}); });
     }
     var chain = Promise.resolve();
@@ -18590,8 +18922,9 @@ function w3RefreshAll(){
   jobs.push(apiGet('/orders').then(function(l){ W3.srvOrders=Array.isArray(l)?l:[]; w3SyncOrders(W3.srvOrders); w3SyncRxOrders(W3.srvOrders); /* تقليم: أي مرآة خادم لم تعد في قائمة هذا الحساب تُحذف — لا تُدمج طلبات حساب آخر كأنها للمستخدم الحالي */ var keepO={}; W3.srvOrders.forEach(function(o){ keepO[o.id]=1; }); S.orders = S.orders.filter(function(x){ return keepO[x.serverId] || (!window.__API_BOOT && !x.serverId); }); S.rxOrders = S.rxOrders.filter(function(x){ return !x.serverId || keepO[x.serverId]; }); }).catch(function(){}));
   jobs.push(apiGet('/bookings').then(function(l){ W3.srvBookings=Array.isArray(l)?l:[]; w3SyncBookings(W3.srvBookings); var keepB={}; W3.srvBookings.forEach(function(b){ keepB[b.id]=1; }); var pruneB=function(x){ return keepB[x.serverId] || (!window.__API_BOOT && !x.serverId); }; S.bookings = S.bookings.filter(pruneB); S.tableBookings = S.tableBookings.filter(pruneB); S.medAppts = S.medAppts.filter(pruneB); S.svcBookings = S.svcBookings.filter(function(x){ return !x.serverId || keepB[x.serverId]; }); }).catch(function(){}));
   jobs.push(w3SyncSvcRequests());
-  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ فقط عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود فورًا إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} } }).catch(function(){ W3.myCourier=null; }));
-  /* W20-M1: role-gated fetches never fire for a plain customer. */
+  /* R35 (D-44): news from the server, like the other synced lists. */
+  jobs.push(w4SyncNews().catch(function(){}));
+  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ فقط عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود فورًا إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} } }).catch(function(){ W3.myCourier=null; }));  /* W20-M1: role-gated fetches never fire for a plain customer. */
   if(w4IsOwner()) jobs.push(w3RefreshCouriers());
   if(w3IsCourier()) jobs.push(apiGet('/deliveries/mine').then(function(l){ W3.myDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myDeliveries=[]; }));
   /* R35 (S5-D6, spec §14 «تتبع على الخريطة»): the customer's own orders'

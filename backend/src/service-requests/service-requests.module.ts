@@ -25,7 +25,7 @@
 // «توصيل طلبات» request never reaches a home-services vendor.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Param, Body, Query,
-  UseGuards, NotFoundException, ForbiddenException, BadRequestException, ValidationPipe,
+  UseGuards, NotFoundException, ForbiddenException, BadRequestException, ConflictException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -34,6 +34,7 @@ import { IsString, IsOptional, IsNumber, IsIn } from 'class-validator';
 import {
   ServiceRequest, SERVICE_REQUEST_TYPES, TRANSPORT_REQUEST_TYPES,
   SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category,
+  ServiceRequestQuote,
 } from '../entities';
 import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -64,6 +65,15 @@ export class UpdateServiceRequestDto {
   @IsString() @IsIn(['open', 'accepted', 'assigned', 'confirmed', 'done', 'cancelled']) status!: ServiceRequestStatus;
   @IsOptional() @IsString() bookingId?: string;
 }
+/** R35 (D-46): a vendor's price quote on one request — one of his own
+ *  kind='service' products + his price for THIS job + an optional
+ *  note. The price may differ from the catalog price; choosing the
+ *  quote books at the quoted price. */
+export class CreateQuoteDto {
+  @IsString() productId!: string;
+  @IsNumber() price!: number;
+  @IsOptional() @IsString() note?: string;
+}
 
 function requestNumber(): string {
   return `SR-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
@@ -73,6 +83,7 @@ function requestNumber(): string {
 export class ServiceRequestsService {
   constructor(
     @InjectRepository(ServiceRequest) private requests: Repository<ServiceRequest>,
+    @InjectRepository(ServiceRequestQuote) private quotes: Repository<ServiceRequestQuote>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Product) private products: Repository<Product>,
@@ -160,7 +171,30 @@ export class ServiceRequestsService {
       no: r.requestNumber,
       customerName: customer?.fullName ?? null,
       offers: await this.offersFor(r.type, r.vendorId ?? null),
-    };
+      // R35 (D-46): the vendor quotes on this request (server-side,
+      // vendor-submitted — alongside the catalog offers above).
+      quotes: await this.presentQuotes(r.id),    };
+  }
+  private async presentQuotes(requestId: string) {
+    const rows = await this.quotes.find({
+      where: { requestId }, order: { createdAt: 'ASC' },
+    });
+    if (!rows.length) return [];
+    const vendors = await this.vendors.find({
+      where: [...new Set(rows.map((q) => q.vendorId))].map((id) => ({ id })),
+    });
+    const products = await this.products.find({
+      where: [...new Set(rows.map((q) => q.productId))].map((id) => ({ id })),
+    });
+    const vById = new Map(vendors.map((v) => [v.id, v]));
+    const pById = new Map(products.map((p) => [p.id, p]));
+    return rows.map((q) => ({
+      id: q.id, requestId: q.requestId, vendorId: q.vendorId,
+      vendorName: vById.get(q.vendorId)?.nameAr ?? null,
+      productId: q.productId, productName: pById.get(q.productId)?.nameAr ?? null,
+      price: Number(q.price), note: q.note ?? null, status: q.status,
+      createdAt: q.createdAt,
+    }));
   }
   private async presentMany(rows: ServiceRequest[]) {
     const out: Array<Record<string, unknown>> = [];
@@ -256,13 +290,65 @@ export class ServiceRequestsService {
       for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
     }
     const open = await this.requests.find({
-      where: { status: 'open' },
-      order: { createdAt: 'DESC' },
+      where: { status: 'open' },      order: { createdAt: 'DESC' },
     });
     const rows = open.filter(
       (r) => (r.vendorId && myIds.has(r.vendorId)) || (!r.vendorId && types.has(r.type)),
     );
     return this.presentMany(rows);
+  }
+
+  /** R35 (D-46): a matching vendor submits a price quote on one open
+   *  request — one of his own kind='service' products + his price for
+   *  this job. One open quote per vendor per request (a second quote
+   *  is a 409 — edit the product price instead of spamming quotes).
+   *  The request must still be quotable (open / accepted / assigned);
+   *  a confirmed/done/cancelled request takes no quotes. */
+  async submitQuote(user: AuthedUser, requestId: string, dto: CreateQuoteDto) {
+    const r = await this.requests.findOne({ where: { id: requestId } });
+    if (!r) throw new NotFoundException('Service request not found');
+    if (!['open', 'accepted', 'assigned'].includes(r.status)) {
+      throw new BadRequestException(`Cannot quote on a ${r.status} request`);
+    }
+    const db = await this.users.findOne({ where: { id: user.id } });
+    if (!db) throw new NotFoundException('User not found');
+    if (db.role !== 'admin') {
+      // R35 merge: category-aware matching (F-Transport) — NOT
+      // matchingTypesFor (home-services only): a transport / mobile /
+      // events vendor quotes on his own category's requests too.
+      const mine = await this.myServiceVendors(user.id);
+      const serviceProducts = await this.products.find({ where: { kind: 'service' } });
+      const types = new Set<string>();
+      for (const v of mine) {
+        for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
+      }
+      if (!types.has(r.type)) {
+        throw new ForbiddenException('This request is not for one of your service types');
+      }
+    }
+    const product = await this.products.findOne({ where: { id: dto.productId } });
+    if (!product || product.kind !== 'service') {
+      throw new BadRequestException('Quote product must be one of your service products');
+    }
+    if (db.role !== 'admin') {
+      const mine = await this.vendors.find({ where: { ownerId: user.id, status: 'approved' } });
+      if (!mine.some((v) => v.id === product.vendorId)) {
+        throw new ForbiddenException('Quote product must belong to one of your businesses');
+      }
+    }
+    if (!(dto.price > 0)) throw new BadRequestException('Quote price must be greater than 0');
+    const existing = await this.quotes.findOne({
+      where: { requestId, vendorId: product.vendorId, status: 'open' },
+    });
+    if (existing) throw new ConflictException('You already have an open quote on this request');
+    const saved = await this.quotes.save(this.quotes.create({
+      requestId, vendorId: product.vendorId, productId: product.id,
+      price: dto.price, note: dto.note?.trim() || undefined, status: 'open',
+    }));
+    // R35 HOOK (F-AuthNotify owns notifications): notify the customer
+    // + owner here when the notification helper lands — a new quote
+    // currently creates NO notification (S4-D13).
+    return (await this.presentQuotes(requestId)).find((q) => q.id === saved.id);
   }
 
   async update(user: AuthedUser, id: string, dto: UpdateServiceRequestDto) {
@@ -315,8 +401,7 @@ export class ServiceRequestsService {
           }
           if (!types.has(r.type)) {
             throw new ForbiddenException('This request is not for one of your service types');
-          }
-        }
+          }        }
       }
     }
     r.status = dto.status;
@@ -350,10 +435,16 @@ export class ServiceRequestsController {
   @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateServiceRequestDto) {
     return this.svc.update(u, id, dto);
   }
+  /** R35 (D-46) — a matching vendor submits a price quote on a request. */
+  @RequirePermissions('service_requests.manage')
+  @Post(':id/quotes') submitQuote(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateQuoteDto) {
+    return this.svc.submitQuote(u, id, dto);
+  }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([ServiceRequest, User, Vendor, Product, Category])],
+  imports: [TypeOrmModule.forFeature([ServiceRequest, ServiceRequestQuote, User, Vendor, Product, Category])],
   providers: [ServiceRequestsService],
   controllers: [ServiceRequestsController],
   exports: [ServiceRequestsService],
