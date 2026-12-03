@@ -1196,7 +1196,8 @@ export class CatalogService {
       // a FIRST-assignment default only: a later terms EDIT that omits
       // the % must never overwrite the vendor's stored % (an explicit
       // owner-set 0 included).
-      await this.applyCommissionDefault(v);    }
+      await this.applyCommissionDefault(v);
+    }
     await this.vendors.save(v);
     let sub: Subscription | null = null;
     let plan: SubscriptionPlan | null = null;
