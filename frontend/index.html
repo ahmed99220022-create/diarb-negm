@@ -22737,7 +22737,14 @@ function w4BellAdDoReject(adId, notifId){
 }
 /* R35 (S11-D-07) — bell approve/reject for a refund request
    (actionKind 'refund_review'). Approve credits the customer's
-   wallet; reject asks for a reason first, like the ad flow. */
+   wallet; reject asks for a reason first, like the ad flow.
+   R39 — approve now has a confirm step: the bell button sits beside
+   «تمييز كمقروء» on the same notification, and one click with no
+   confirmation used to approve the refund and move the money at once
+   (the most plausible cause of the live "auto-approval" in R38,
+   decision 3). The confirm dialog states the amount + that the money
+   moves to the customer's wallet, and approval needs an explicit
+   «تأكيد الاعتماد». Cancel («تراجع») approves nothing. */
 function w4BellRefund(refundId, notifId, decision){
   if(decision === 'rejected'){
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض طلب الاسترداد</h3>'
@@ -22745,6 +22752,21 @@ function w4BellRefund(refundId, notifId, decision){
       + '<div class="form-actions"><button class="btn btn-danger" onclick="(function(){var r=(document.getElementById(\'w4-br-reason\')||{}).value||\'\';if(!r.trim()){toast(\'اكتب سبب الرفض أولًا.\',true);return;}window.__w4refundRejectReason=r;closeModal();w4BellRefundDoReject(\'' + refundId + '\',\'' + notifId + '\');})()">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
     return;
   }
+  var rr = null;
+  try{ if(W4 && W4.refundsSrv) W4.refundsSrv.forEach(function(x){ if(x.id === refundId) rr = x; }); }catch(e){}
+  var showApproveConfirm = function(r){
+    var amt = r ? Number(r.amount || 0) : 0;
+    var num = r ? (r.requestNumber || '') : '';
+    var who = r ? (r.customerName || '') : '';
+    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد اعتماد الاسترداد</h3>'
+      + '<p>' + (num ? 'طلب الاسترداد <b>' + esc(num) + '</b>' + (who ? ' للعميل «' + esc(who) + '»' : '') + ' بقيمة <b>' + esc(egp(amt)) + '</b>.' : 'طلب الاسترداد هذا — تعذّر قراءة مبلغه، راجع لوحة الاستردادات قبل الاعتماد.') + '</p>'
+      + '<p class="small muted">بالاعتماد سيُضاف المبلغ إلى محفظة العميل فورًا، ويُخصم من مستحقات صاحب النشاط في التسوية التالية — ولا يمكن التراجع عن هذه الخطوة من الجرس.</p>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w4BellRefundDoApprove(\'' + refundId + '\',\'' + notifId + '\')">تأكيد الاعتماد</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  };
+  if(rr){ showApproveConfirm(rr); return; }
+  apiGet('/refunds/' + refundId).then(function(r){ showApproveConfirm(r); }).catch(function(){ showApproveConfirm(null); });
+}
+function w4BellRefundDoApprove(refundId, notifId){
   apiPost('/refunds/' + refundId + '/approve', {}).then(function(){
     closeModal(); toast('تم اعتماد الاسترداد.');
     w4BellAfterAction(notifId);
