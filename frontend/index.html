@@ -15948,6 +15948,23 @@ function submitLogin(){
   var isPhone = !!phone;
   var loginPath = isPhone ? '/auth/login' : '/auth/login-email';
   var loginBody = isPhone ? {phone: phone, password: pass} : {email: ident.toLowerCase(), password: pass};
+  /* R39 (vendor-login live re-check): while the request is in flight the
+     button MUST show it is working. Proven (P5): with /auth/login hung,
+     the shipped code showed NOTHING for ~48 s (15 s abort + 2 retries) —
+     no spinner, no disabled state, no toast — exactly the live "the button
+     did nothing" symptom, and a reload inside that window kills the attempt
+     before any toast can appear. Disabling the button + showing «جارٍ…»
+     makes a slow login distinguishable from a dead one, and also stops
+     double-clicks queueing duplicate attempts (each 401 counts toward the
+     5-failure lockout). This does NOT change routing, messages, or the
+     API — and it does NOT fix a wrong password: that still needs the
+     live-data password reset (see VERIFY-R39-VENDORLOGIN2.md). */
+  var __lgBtn = null, __lgBtnTxt = 'دخول';
+  try{
+    __lgBtn = document.querySelector('#modalZone .form-actions .btn-gold');
+    if(__lgBtn){ __lgBtnTxt = __lgBtn.textContent; __lgBtn.disabled = true; __lgBtn.style.opacity = '.55'; __lgBtn.textContent = 'جارٍ تسجيل الدخول…'; }
+  }catch(e){}
+  var __lgRestore = function(){ try{ if(__lgBtn){ __lgBtn.disabled = false; __lgBtn.style.opacity = ''; __lgBtn.textContent = __lgBtnTxt; } }catch(e){} };
   /* الدخول على الخادم: المالك الآن حساب خادم بدور admin — لا إنشاء تلقائي لأي حساب هنا */
   apiPost(loginPath, loginBody).then(function(res){
     if(res && res.token) setToken(res.token);
@@ -15968,6 +15985,7 @@ function submitLogin(){
     closeModal();
     toast('أهلًا بعودتك، '+S.account.name+'.');
   }).catch(function(err){
+    __lgRestore();
     var m = (err && err.message) || '';
     if(/verif|activ|فعّل|تفعيل/i.test(m)) toast('حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى إيميلك أولًا.', true);
     else if(err && err.status===401) toast(isPhone ? 'رقم الموبايل أو الرقم السري غير صحيح — حاول مرة أخرى.' : 'الإيميل أو الرقم السري غير صحيح — حاول مرة أخرى.', true);
