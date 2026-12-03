@@ -697,7 +697,7 @@ export class Delivery {
    *  (addr.phone, else the customer's account phone), stored with the
    *  job so the courier can reach the customer without a second lookup.
    *  The stored deliveryAddress is the FULL formatted address (see
-   *  formatAddressAr in commerce.module.ts). */
+   *  formatDeliveryAddress in commerce.module.ts — parts + phone). */
   @Column({ nullable: true }) deliveryPhone?: string;
   /** R35 (sections item 10 / D-13) — text, not varchar(255): the
    *  courier photographs the delivery and the frontend sends a base64
