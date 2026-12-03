@@ -8,6 +8,10 @@ import {
   oldestUnpaidMonthEndedOverWeekAgo,
   paidWithinDays,
   pickSettlementMonths,
+  isSeedFixtureOwnerPhone,
+  isSeedVendor,
+  seedTermsStartsAt,
+  SEED_ARREARS_RESET_STARTS_AT,
 } from './subscription-math';
 
 describe('unpaidMonths', () => {
@@ -143,5 +147,38 @@ describe('pickSettlementMonths (oldest arrears first, then prepay)', () => {
     expect(
       pickSettlementMonths({ firstMonth: null, paidMonths: [], count: 1, currentMonth: '2026-12' }),
     ).toEqual(['2026-12']);
+  });
+});
+
+describe('R44 seed-vendor arrears reset: the seed discriminator', () => {
+  it('matches exactly the seed fixture owner phones (seed.ts:11-14, 197-207)', () => {
+    for (const phone of ['01000000000', '01000000001', '01000000002', '01000000003', '01000000004', '01000000005', '01000000006', '01000000010', '01000000011', '01000000012']) {
+      expect(isSeedFixtureOwnerPhone(phone)).toBe(true);
+    }
+  });
+  it('rejects the real-or-unknown 07/08/09 numbers and every real phone', () => {
+    for (const phone of ['01000000007', '01000000008', '01000000009', '01000000013', '01000000999', '01012345678', '01123456789', '', null, undefined]) {
+      expect(isSeedFixtureOwnerPhone(phone as any)).toBe(false);
+    }
+  });
+  it('a fixture-owned vendor created in the November seed window IS a seed vendor', () => {
+    expect(isSeedVendor(new Date('2026-11-27T10:00:00'), '01000000001')).toBe(true);
+    expect(isSeedVendor(new Date('2026-11-28T23:59:00'), '01000000006')).toBe(true);
+    expect(isSeedVendor('2026-11-27T10:00:00.000Z', '01000000010')).toBe(true);
+  });
+  it('a self-registered vendor under a real phone is NEVER a seed vendor, whatever his creation date', () => {
+    expect(isSeedVendor(new Date('2026-11-27T10:00:00'), '01012345678')).toBe(false);
+    expect(isSeedVendor(new Date('2026-10-27T10:00:00'), '01098765432')).toBe(false);
+  });
+  it('a fixture-owned vendor created in December is NOT a seed vendor (seed window is November)', () => {
+    expect(isSeedVendor(new Date('2026-12-01T00:00:00'), '01000000001')).toBe(false);
+    expect(isSeedVendor(new Date('2026-12-04T10:00:00'), '01000000001')).toBe(false);
+  });
+  it('new terms for a seed vendor start 2026-12-01; every other vendor keeps his creation date', () => {
+    expect(seedTermsStartsAt(new Date('2026-11-27T10:00:00'), '01000000001')).toBe('2026-12-01');
+    expect(seedTermsStartsAt(new Date('2026-11-27T10:00:00'), '01000000001')).toBe(SEED_ARREARS_RESET_STARTS_AT);
+    expect(seedTermsStartsAt(new Date('2026-11-27T10:00:00'), '01012345678')).toBe('2026-11-27');
+    expect(seedTermsStartsAt(new Date('2026-10-15T10:00:00'), '01012345678')).toBe('2026-10-15');
+    expect(seedTermsStartsAt(new Date('2026-12-04T10:00:00'), '01000000001')).toBe('2026-12-04');
   });
 });

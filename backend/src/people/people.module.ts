@@ -18,7 +18,7 @@ import {
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
-import { unpaidMonths, priceAtMonth, pickSettlementMonths } from './subscription-math';
+import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT } from './subscription-math';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate } from '../commission';
 /** R35 (D-56/D9) — an address MUST carry a non-empty street and a
@@ -971,8 +971,15 @@ export class PeopleService {
     const tier = slug ? await this.getTierAmount(slug) : 0;
     if (!tier || tier <= 0) return { created: false, reason: 'tier 0 (no subscription)' };
     const plan = await this.tierPlanFor(slug!);
-    const start = new Date(v.createdAt);
-    const startsAt = dayStr(start)!;
+    // R44 — seed vendors' terms start December 2026, not their
+    // creation date (phantom November arrears — see
+    // subscription-math.ts): a fixture-owned vendor created in the
+    // November seed window gets startsAt 2026-12-01; every other
+    // vendor keeps his real creation date, unchanged.
+    const owner = v.ownerId
+      ? await this.users.findOne({ where: { id: v.ownerId } }).catch(() => null)
+      : null;
+    const startsAt = seedTermsStartsAt(v.createdAt, (owner as any)?.phone ?? null);
     // R35 (D-06/D-16, D-07): endsAt is the last day of the CURRENT
     // calendar month — the old anniversary roll-forward (setMonth+1
     // until future) is gone. startsAt stays the vendor's creation
@@ -1006,6 +1013,12 @@ export class PeopleService {
       : [];
     const catById = new Map<string, any>(cats.map((c: any) => [c.id, c]));
     const plans = await this.plans.find();
+    // R44 — owners for the seed clamp below (one query, not per vendor):
+    // a fixture-owned vendor created in the November seed window gets
+    // startsAt 2026-12-01 instead of his creation date.
+    const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
+    const owners = ownerIds.length ? await this.users.find({ where: ownerIds.map((id) => ({ id })) }) : [];
+    const phoneByOwnerId = new Map<string, string | null>(owners.map((u: any) => [u.id, u.phone ?? null]));
     const today = new Date();
     const endsAt = endOfCalendarMonth(today);
     let created = 0;
@@ -1015,8 +1028,7 @@ export class PeopleService {
       const tier = slug ? await this.getTierAmount(slug) : 0;
       if (!tier || tier <= 0) continue;
       const plan = await this.tierPlanFor(slug!, PeopleService.DEFAULT_TIER_SIZE, plans);
-      const start = new Date(v.createdAt);
-      const startsAt = dayStr(start)!;
+      const startsAt = seedTermsStartsAt(v.createdAt, phoneByOwnerId.get(v.ownerId) ?? null);
       await this.subs.save(this.subs.create({
         vendorId: v.id, planId: plan.id,
         startsAt, endsAt,
@@ -1025,6 +1037,67 @@ export class PeopleService {
       created++;
     }
     return { checked: vendors.length, created };
+  }
+  /** R44 — BOOT + LAZY HEAL: reset the PHANTOM seed arrears (binding
+   *  parent decision; supersedes the R35/R36 "do NOT alter the live
+   *  27,300 EGP dues baseline" decision, which was made when the
+   *  baseline was believed to be real vendor debt — R43 proved it is
+   *  phantom seed debt: the seed vendors never signed up, never
+   *  agreed to pay, and never received the spec's week of reminders).
+   *  Rewrites startsAt to 2026-12-01 for subscription rows that match
+   *  ALL FOUR seed conjuncts (see subscription-math.ts):
+   *  fixture-owner phone (01000000000–06 / 10–12), vendor created
+   *  before 2026-12-01, startsAt before 2026-12-01, and NO
+   *  subscription payment ever for that vendor. A genuinely
+   *  self-registered vendor (real owner phone) never matches; a seed
+   *  vendor who actually paid keeps his real history (the payment
+   *  conjunct excludes him). ONLY startsAt moves — vendor status,
+   *  subscription status/grace, endsAt, plan and the payment ledger
+   *  are untouched, so a suspended vendor stays suspended until the
+   *  owner reactivates him (the separate live reactivation), and
+   *  paying oldest-first (markCashPaid) still works unchanged.
+   *  Idempotent: after the move startsAt is 2026-12-01, so a second
+   *  run matches 0 rows. One audit row per reset vendor
+   *  ('subscription.seed_arrears_reset', actor null — a boot heal, not
+   *  a user action) so the live re-check can count the reset.
+   *  Runs at boot (main.ts, after ensureSubscriptionTerms) and lazily
+   *  on dues/subscribers reads via runSubscriptionHealsOnce. */
+  async resetSeedVendorArrears() {
+    const candidates: any[] = await this.subs.query(
+      `SELECT s.id AS "subId", s."vendorId" AS "vendorId",
+              s."startsAt" AS "oldStartsAt", v."nameAr" AS "vendorName"
+         FROM subscriptions s
+         JOIN vendors v ON v.id::text = s."vendorId"
+         JOIN users u ON u.id::text = v."ownerId"
+        WHERE s."startsAt" < '2026-12-01'
+          AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
+          AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
+          AND NOT EXISTS (SELECT 1 FROM subscription_payments p
+                           WHERE p."vendorId" = v.id::text AND p.kind = 'subscription')
+        ORDER BY s."createdAt" ASC`,
+    );
+    let reset = 0;
+    const vendorIds: string[] = [];
+    for (const c of candidates) {
+      await this.subs.update({ id: c.subId }, { startsAt: SEED_ARREARS_RESET_STARTS_AT });
+      vendorIds.push(c.vendorId);
+      reset++;
+    }
+    if (reset) {
+      try {
+        for (const c of candidates) {
+          await this.audit.save(this.audit.create({
+            action: 'subscription.seed_arrears_reset', resourceType: 'subscription',
+            resourceId: c.subId, resourceName: c.vendorName,
+            details: { vendorId: c.vendorId, oldStartsAt: String(c.oldStartsAt).slice(0, 10), newStartsAt: SEED_ARREARS_RESET_STARTS_AT, reason: 'R44 phantom seed arrears — terms start December 2026' },
+          }));
+        }
+      } catch (e: unknown) {
+        console.warn('[seed-arrears-reset] audit write failed (reset already applied):', e instanceof Error ? e.message : String(e));
+      }
+      console.log('[seed-arrears-reset]', JSON.stringify({ reset, vendors: [...new Set(vendorIds)].length }));
+    }
+    return { examined: candidates.length, reset, vendors: [...new Set(vendorIds)] };
   }
   /** Fix round 6, I1(c) — BOOT HEAL for orphan subscription data.
    *  Deletes, idempotently: (1) subscription rows whose vendorId has no
@@ -1852,7 +1925,15 @@ export class PeopleService {
             AND DATE(p."paidAt" AT TIME ZONE 'Africa/Cairo') = DATE(s."paidAt" AT TIME ZONE 'Africa/Cairo')))) AS "needBackfill",
         (EXISTS (SELECT 1 FROM subscriptions s WHERE s."vendorId" NOT IN (SELECT id::text FROM vendors))
           OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."vendorId" NOT IN (SELECT id::text FROM vendors))
-          OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."subscriptionId" IS NOT NULL AND p."subscriptionId" NOT IN (SELECT id::text FROM subscriptions))) AS "needCleanup"`,
+          OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."subscriptionId" IS NOT NULL AND p."subscriptionId" NOT IN (SELECT id::text FROM subscriptions))) AS "needCleanup",
+        (EXISTS (SELECT 1 FROM subscriptions s
+                   JOIN vendors v ON v.id::text = s."vendorId"
+                   JOIN users u ON u.id::text = v."ownerId"
+                  WHERE s."startsAt" < '2026-12-01'
+                    AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
+                    AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
+                    AND NOT EXISTS (SELECT 1 FROM subscription_payments p
+                                     WHERE p."vendorId" = v.id::text AND p.kind = 'subscription'))) AS "needSeedArrearsReset"`,
     );
     const r = rows?.[0] ?? {};
     const missingTermSlugs = String(r.missingTermSlugs ?? '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -1862,6 +1943,11 @@ export class PeopleService {
     const tierBySlug = new Map(tiers.filter((t) => t.size === PeopleService.DEFAULT_TIER_SIZE).map((t) => [t.category, t.amount]));
     const needTerms = missingTermSlugs.some((s) => (tierBySlug.get(s) ?? 0) > 0);
     if (needTerms) await this.ensureSubscriptionTerms();
+    // R44 — lazy seed-arrears reset: a dues/subscribers read also
+    // converges any phantom-November seed row the boot heal missed
+    // (e.g. a row created after boot by a terms edit), same predicate
+    // as the boot heal; idempotent, no-op when nothing matches.
+    if ((r as any).needSeedArrearsReset) await this.resetSeedVendorArrears();
     if (r.needBackfill) await this.backfillSubscriptionPayments();
     if (r.needCleanup) await this.cleanupOrphanSubscriptions();
   }
