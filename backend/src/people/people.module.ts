@@ -850,7 +850,17 @@ export class PeopleService {
    *  those rows); (3) otherwise CREATE a plan scoped to this category
    *  (same price, `categoryId` + `features.category` both set) —
    *  deliberately never reusing another category's plan as a
-   *  fallback, because that reuse IS the bug. */
+   *  fallback, because that reuse IS the bug.
+   *  R36 (Decision 12) — the created plan's NAME must not collide
+   *  with the category's tier plan: an owner-set amount of 0 (S2-B's
+   *  atomic approve 0, no planId) used to create a second
+   *  «باقة <category>» at 0 next to the seeded tier plan at 300 —
+   *  same name, same category, different price — and every
+   *  name/category lookup (incl. V1's price-history probe, which
+   *  PATCHed the wrong plan) could then pick the wrong one. A
+   *  created plan whose price differs from the category tier is
+   *  therefore named «باقة <category> — <amount> جنيه»; only a
+   *  recreation at exactly the tier amount keeps the plain tier name. */
   async planForCategoryAmount(categoryId: string, amount: number): Promise<SubscriptionPlan> {
     const catRepo = this.vendors.manager.getRepository(Category);
     const cat = await catRepo.findOne({ where: { id: categoryId } }).catch(() => null);
@@ -862,7 +872,10 @@ export class PeopleService {
       const byFeature = plans.find((p) => (p.features as any)?.category === slug);
       if (byFeature) return byFeature;
     }
-    const nameAr = cat ? `باقة ${cat.nameAr}` : `باقة ${amount} جنيه`;
+    const tier = slug ? await this.getTierAmount(slug) : null;
+    const nameAr = cat
+      ? (tier !== null && Number(amount) === Number(tier) ? `باقة ${cat.nameAr}` : `باقة ${cat.nameAr} — ${Number(amount)} جنيه`)
+      : `باقة ${amount} جنيه`;
     return this.plans.save(this.plans.create({
       nameAr, priceMonthly: amount, categoryId,
       features: slug ? { category: slug } : {},
@@ -2787,7 +2800,9 @@ export class PeopleService {
    *  vendor's owner (type 'subscription_due_reminder'), deduped to
    *  one per vendor per Cairo day unless `force` is set. The daily
    *  job calls this for every vendor due within 7 days (or already
-   *  owed); the owner panel's «إرسال تنبيه دفع» button calls the same
+   *  owed); the owner-load / manual due-sweep calls the same method
+   *  with no force, so the two paths share one dedup (R36 D-2);
+   *  the owner panel's «إرسال تنبيه دفع» button calls the same
    *  method with force=true. The old frontend sendReminder() only
    *  bumped a local counter and never reached the vendor. */
   async sendDueReminder(vendorId: string, opts: { force?: boolean; actorId?: string | null } = {}) {
@@ -2824,6 +2839,13 @@ export class PeopleService {
       bodyAr: body,
       data: { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt },
     }));
+    // R36 (D-2) — keep Subscription.lastReminderAt truthful: it is
+    // the last time ANY due reminder went out for this vendor (daily
+    // job or sweep — both go through here now). It is a record, not
+    // a second dedup marker; the already-sent-today check above is
+    // the only dedup.
+    sub.lastReminderAt = new Date();
+    await this.subs.save(sub);
     await this.audit.save(this.audit.create({
       actorId: opts.actorId ?? undefined, action: 'subscription.reminder_sent', resourceType: 'subscription',
       resourceId: sub.id, details: { vendorId, owedMonths, owedAmount, via: opts.actorId ? 'manual' : 'daily_job' },
@@ -2880,8 +2902,10 @@ export class PeopleService {
    *  Rules, from the ONE subscription truth (buildSubscriptionSummary):
    *  - REMIND: a vendor who owes subscription money (owedAmount > 0)
    *    gets a notification to his owner, at most once per day per
-   *    vendor (Subscription.lastReminderAt; also written to the audit
-   *    log as 'subscription.reminder_sent').
+   *    vendor — via sendDueReminder (type 'subscription_due_reminder'
+   *    + its already-sent-today check), the SAME mechanism the daily
+   *    job uses (R36 D-2 / Decision 5: one mechanism, one dedup —
+   *    the sweep must never write its own reminder type/marker).
    *  - SUSPEND (temporary, never delete): the OLDEST unpaid month
    *    ended more than 7 days ago, the owner has not extended grace
    *    past today, the vendor has NOT paid in the last 7 days, and
@@ -2942,21 +2966,20 @@ export class PeopleService {
         }
       }
       // --- REMIND (at most once per day) ---
-      const lastRem = sub.lastReminderAt ? dayStr(new Date(sub.lastReminderAt)) : null;
-      if (lastRem !== today) {
-        await this.notifications.save(this.notifications.create({
-          userId: v.ownerId, type: 'subscription', titleAr: 'تذكير بدفع الاشتراك',
-          bodyAr: `اشتراك نشاط «${v.nameAr}» مستحق: ${owedAmount} جنيه (${s.owedMonths} شهر) — ادفع بإحدى الطرق الأربع (نقدي، محفظة، إنستاباي، حساب بنكي) قبل التعطيل المؤقت.`,
-          data: { vendorId: v.id, owedAmount, owedMonths: s.owedMonths },
-        }));
-        sub.lastReminderAt = new Date();
-        await this.subs.save(sub);
-        await this.audit.save(this.audit.create({
-          actorId: ownerAdmin?.id ?? v.ownerId, action: 'subscription.reminder_sent', resourceType: 'subscription',
-          resourceId: sub.id, details: { vendorId: v.id, owedAmount, owedMonths: s.owedMonths, source: 'due-sweep' },
-        }));
-        reminded++; remindedVendors.push(v.id);
-      }
+      // R36 (D-2 / Decision 5) — ONE shared mechanism: the sweep
+      // reminds ONLY through sendDueReminder (type
+      // 'subscription_due_reminder' + its already-sent-today check),
+      // never its own 'subscription'-type write with a separate
+      // lastReminderAt marker. The daily job and this sweep therefore
+      // share one dedup and can never both remind the same vendor on
+      // the same day. `force` on the sweep bypasses ONLY the hourly
+      // throttle above — it is deliberately NOT passed through, so
+      // even a manual force sweep never sends a second reminder for
+      // a vendor the daily job already reminded today (the explicit
+      // per-vendor «إرسال تنبيه» button calls sendDueReminder with
+      // force=true directly instead).
+      const r = await this.sendDueReminder(v.id);
+      if (r.sent) { reminded++; remindedVendors.push(v.id); }
       // --- SUSPEND (oldest unpaid month ended > 7 days ago) ---
       const graceRunning = !!(sub.graceUntil && sub.graceUntil >= today);
       const pastGraceWeek = !!oldestUnpaid && addDays(lastDayOfMonth(oldestUnpaid), 7) < today;

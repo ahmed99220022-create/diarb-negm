@@ -49,12 +49,13 @@ import {
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
 
-/** R35 (D-56/D3) — ONE full-address rendering for every vendor/courier
- *  view: street + building/floor/apartment + area + city + governorate,
- *  in that order, skipping blanks. Null when the record carries nothing
- *  at all. Used for the stored deliveryAddress, the order presentation
- *  and the enriched delivery — so vendor and courier always see the
- *  same complete address, never just a zone/tier name. */
+/** R35 (D-56/D3) — the address PARTS rendering: street +
+ *  building/floor/apartment + area + city + governorate, in that
+ *  order, skipping blanks. Null when the record carries nothing at
+ *  all. The phone is NOT part of this rendering — the delivery
+ *  contact phone rides on formatDeliveryAddress below, which is the
+ *  ONE rendering every vendor/courier view uses (R36 Decision 9),
+ *  so vendor and courier always see the same complete address. */
 export function formatAddressAr(a: Address | null | undefined): string | null {
   if (!a) return null;
   const parts: string[] = [];
@@ -862,20 +863,18 @@ export class CommerceService {
     if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
   }
 
-  /** R35 courier fix (S9-D8): the FULL delivery address as one
-   *  display string — street + building + floor + apartment + area +
-   *  city + customer phone. The old code stored «street, area» only
-   *  and dropped the rest, so the courier could not find the door. */
+  /** R35 courier fix (S9-D8) + R36 (Decision 9) — the ONE full
+   *  delivery address rendering for every vendor/courier view: the
+   *  address parts (formatAddressAr — street + building + floor +
+   *  apartment + area + city + governorate) PLUS the customer phone.
+   *  The courier pool, the enriched delivery and the vendor's order
+   *  read (presentOrder) all use this method, so vendor and courier
+   *  always see the same complete address. The old code stored
+   *  «street, area» only and dropped the rest, so the courier could
+   *  not find the door. */
   private formatDeliveryAddress(addr: Address | null | undefined): string | undefined {
     if (!addr) return undefined;
-    const parts: string[] = [];
-    if (addr.street) parts.push(addr.street);
-    if (addr.building) parts.push(`عمارة ${addr.building}`);
-    if (addr.floor) parts.push(`الدور ${addr.floor}`);
-    if (addr.apartment) parts.push(`شقة ${addr.apartment}`);
-    if (addr.area) parts.push(addr.area);
-    if (addr.city) parts.push(addr.city);
-    const base = parts.filter(Boolean).join('، ');
+    const base = formatAddressAr(addr) ?? '';
     const phone = addr.phone ? ` — هاتف: ${addr.phone}` : '';
     return base || phone ? `${base}${phone}` : undefined;
   }
@@ -1385,10 +1384,13 @@ export class CommerceService {
   private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null, address?: Address | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
-    // R35 (D-56/D3): the vendor sees the FULL chosen address — the
-    // structured record plus its one-line rendering — and the delivery
-    // contact phone, not the opaque addressId / tier name alone.
-    const fullAddress = formatAddressAr(address ?? null);
+    // R35 (D-56/D3) + R36 (Decision 9): the vendor sees the FULL
+    // chosen address — the structured record plus its one-line
+    // rendering — and the delivery contact phone, not the opaque
+    // addressId / tier name alone. ONE renderer (formatDeliveryAddress,
+    // the same one the courier pool uses) so vendor and courier see
+    // the same complete address, phone included.
+    const fullAddress = this.formatDeliveryAddress(address ?? null) ?? null;
     return {
       ...o,
       address: address ? {
@@ -2949,15 +2951,21 @@ export class CommerceService {
    *  fields get the 48h/50% bands). R35-HALLS (D-02/D-18): what was
    *  actually PAID prices the refund — the staged paidAmount when
    *  present (deposit + balance confirmed so far), else the legacy
-   *  paymentStatus='paid' => full total. A hall refund prices the
-   *  deposit portion by the 7d/3d bands and any balance by the
-   *  general 24h rule. Unpaid bookings refund 0 ('not_paid'). */
+   *  paymentStatus='paid' => full total. R36 (D4 / Decision 6): a
+   *  receipt-submitted booking HAS been paid by receipt — mark-paid
+   *  (S9-D12) leaves paymentStatus='receipt_submitted' with
+   *  paidAmount still 0, the submitted amount living only in
+   *  receiptAmount — so that status prices the refund from the FULL
+   *  receipt amount, never 0. A hall refund prices the deposit
+   *  portion by the 7d/3d bands and any balance by the general 24h
+   *  rule. Unpaid bookings refund 0 ('not_paid'). */
   private async bookingRefundComputation(b: Booking): Promise<RefundComputation> {
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const appointmentAt = `${b.date}T${b.startTime}:00`;
     const paidAmount = Number(b.paidAmount ?? 0) > 0
       ? Number(b.paidAmount)
-      : (b.paymentStatus === 'paid' ? Number(b.totalPrice) : 0);
+      : (b.paymentStatus === 'paid' ? Number(b.totalPrice)
+      : (b.paymentStatus === 'receipt_submitted' ? Number(b.receiptAmount ?? 0) : 0));
     if (paidAmount <= 0) {
       return {
         amount: 0, rule: 'not_paid',
