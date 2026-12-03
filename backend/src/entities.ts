@@ -641,12 +641,14 @@ export class Delivery {
    *  included — is listed here. A single-merchant delivery holds
    *  exactly [orderId]. */
   @Column({ type: 'jsonb', default: [] }) groupOrderIds!: string[];
-  @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
-  /** R35 courier fix (S10-D2): couriers who REFUSED this job. A
-   *  refuser is excluded from the pool view of this job and from
-   *  re-assignment to it — the vendor must pick *another* courier.
-   *  jsonb array of courier ids, default [] (synchronize adds it). */
+  /** R35 (D2) — couriers who REFUSED this job (spec: the vendor picks
+   *  ANOTHER courier). A refuser is never re-offered the same job: he
+   *  is excluded from his own pool view of it and from assign() for
+   *  it. The legacy local flow tracked `declinedBy` per task; the
+   *  server migration lost it — this restores it. Default [] for all
+   *  pre-existing rows (synchronize default). */
   @Column({ type: 'jsonb', default: [] }) declinedCourierIds!: string[];
+  @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: DeliveryStatus;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;
   @Column({ nullable: true }) pickupAddress?: string;

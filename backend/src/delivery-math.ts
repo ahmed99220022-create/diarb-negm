@@ -175,3 +175,99 @@ export function maxPairwiseKm(points: MerchantPoint[]): number | null {
   }
   return max;
 }
+
+/** Fresh-location window (minutes) — shared with the available-couriers
+ *  list (F17): a courier whose position was reported inside the window
+ *  is «fresh»; older is «stale». */
+export const FRESH_LOCATION_MINUTES = 10;
+
+/** A courier row as the available-couriers sort needs it. */
+export interface CourierPoint {
+  lat?: number | null;
+  lng?: number | null;
+  lastLocationAt?: Date | string | null;
+  createdAt?: Date | string | null;
+}
+
+/** A coordinate as a finite number. TypeORM returns postgres `decimal`
+ *  columns as STRINGS, so a stored 30.7515 reads back as "30.7515" —
+ *  a bare `typeof === 'number'` check would call every stored position
+ *  «no coordinates» and every distance null. Coerce numeric strings. */
+export function numCoord(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+  return null;
+}
+
+function courierHasCoords(c: CourierPoint): c is CourierPoint & { lat: number; lng: number } {
+  return numCoord(c.lat) !== null && numCoord(c.lng) !== null;
+}
+
+function courierLastAtMs(c: CourierPoint): number {
+  if (!c.lastLocationAt) return 0;
+  const ms = new Date(c.lastLocationAt).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function courierCreatedMs(c: CourierPoint): number {
+  if (!c.createdAt) return 0;
+  const ms = new Date(c.createdAt).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/** R35 — distance in km from the vendor's registered place to a courier's
+ *  last reported position, or null when either side has no real
+ *  coordinates. Never invented: a null means «no live distance», not 0. */
+export function courierDistanceKm(
+  vendor: MerchantPoint | null | undefined,
+  c: CourierPoint,
+): number | null {
+  const vLat = vendor ? numCoord(vendor.lat) : null;
+  const vLng = vendor ? numCoord(vendor.lng) : null;
+  const cLat = numCoord(c.lat);
+  const cLng = numCoord(c.lng);
+  if (vLat === null || vLng === null || cLat === null || cLng === null) return null;
+  return haversineKm(vLat, vLng, cLat, cLng);
+}
+
+/** R35 — order the free couriers for ONE vendor, nearest first by TRUE
+ *  distance (haversine over real coordinates), with the F17 freshness
+ *  rule kept as the frame:
+ *    1. fresh location (<= 10 min) WITH a computable distance — nearest first;
+ *    2. fresh location, no distance (vendor has no coordinates) — newest first;
+ *    3. stale location — newest first;
+ *    4. no location at all — oldest-registered first (stable, deterministic).
+ *  Each row gains `distanceKm` (km, 3 decimals, or null). When the vendor
+ *  has no coordinates every distanceKm is null and the order is exactly
+ *  the old F17 fresh-first order — no behaviour change for vendors that
+ *  never registered a place location. */
+export function sortCouriersForVendor<T extends CourierPoint>(
+  vendor: MerchantPoint | null | undefined,
+  rows: T[],
+  nowMs: number = Date.now(),
+): (T & { distanceKm: number | null })[] {
+  const freshCutoff = nowMs - FRESH_LOCATION_MINUTES * 60 * 1000;
+  const withDist = rows.map((c) => {
+    const d = courierDistanceKm(vendor, c);
+    return {
+      ...c,
+      distanceKm: d === null ? null : Math.round(d * 1000) / 1000,
+      _fresh: courierHasCoords(c) && courierLastAtMs(c) >= freshCutoff,
+      _hasLoc: courierHasCoords(c),
+      _lastMs: courierLastAtMs(c),
+      _createdMs: courierCreatedMs(c),
+    };
+  });
+  withDist.sort((a, b) => {
+    const group = (x: (typeof withDist)[number]) =>
+      (x._fresh && x.distanceKm !== null) ? 0
+      : x._fresh ? 1
+      : x._hasLoc ? 2 : 3;
+    const ga = group(a); const gb = group(b);
+    if (ga !== gb) return ga - gb;
+    if (ga === 0 && a.distanceKm !== b.distanceKm) return (a.distanceKm ?? 0) - (b.distanceKm ?? 0);
+    if (a._lastMs !== b._lastMs) return b._lastMs - a._lastMs;
+    return a._createdMs - b._createdMs;
+  });
+  return withDist.map(({ _fresh, _hasLoc, _lastMs, _createdMs, ...rest }) => rest as (T & { distanceKm: number | null }));
+}
