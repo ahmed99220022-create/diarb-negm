@@ -32,16 +32,26 @@ async function req(method: string, path: string, token?: string, payload?: unkno
   return { status: res.status, body };
 }
 
-// Fix round 11 — owner login for the admin-only steps below. Local dev
-// uses the documented seed fallback when OWNER_PASSWORD is unset.
+// R35 (D-40) — the seed fallback is gone: OWNER_PASSWORD must be set
+// (same value the backend was started with); fail fast instead of
+// guessing a published password.
 async function ownerToken(): Promise<string> {
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
-    password: process.env.OWNER_PASSWORD || 'admin123',
+    password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
   return body.token as string;
+}
+
+// R35 (D-40) — every non-owner seed account shares SEED_DEFAULT_PASSWORD.
+function seedPassword(): string {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  return pw;
 }
 
 let phoneSeq = 0;
@@ -49,13 +59,18 @@ async function freshCustomer() {
   // Unique 11-digit phone per run (ms clock + sequence, no collisions
   // across re-runs on the same DB).
   const phone = `010${String(Date.now()).slice(-8)}${phoneSeq++}`;
+  // R35 D-01/D-69: register returns an activation code, NO token, and the
+  // name must be 4 parts — verify the phone, then use the verify token.
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R11 test user',
+    phone, password: 'TestPass2026!', fullName: 'R11 test user عام',
   });
   expect(status).toBe(201);
-  expect(body.token).toBeTruthy();
+  expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  return { id: body.id as string, token: body.token as string };
+  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  expect([200, 201]).toContain(v.status);
+  expect(v.body.token).toBeTruthy();
+  return { id: body.id as string, token: v.body.token as string };
 }
 
 async function seededServiceProduct() {
@@ -154,7 +169,7 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
       { id: 'mo', name: 'شهري', days: 30, price: 500 },
     ]);
     expect(body.policyTexts).toEqual({ fieldCancel: null, tableCancel: null, orderRefund: null });
-  });
+    expect(body.vendorVisibility).toBeNull();  });
 
   it('(b) owner sets news_visible=true -> public read true; set back to false -> public read false', async () => {
     const admin = await ownerToken();
@@ -163,12 +178,12 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
     });
     expect(set1.status).toBe(201);
     expect((await get('/public-settings')).body.newsVisible).toBe(true);
-    const set2 = await req('POST', '/admin/config', admin, {
+    expect((await get('/public-settings')).body.vendorVisibility).toBeNull();    const set2 = await req('POST', '/admin/config', admin, {
       key: 'news_visible', value: { visible: false },
     });
     expect(set2.status).toBe(201);
     expect((await get('/public-settings')).body.newsVisible).toBe(false);
-  });
+    expect((await get('/public-settings')).body.vendorVisibility).toBeNull();  });
 
   it('(c) deleteUser cascade covers service bookings', async () => {
     const admin = await ownerToken();
@@ -272,12 +287,12 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(body.token).toBeTruthy();
     return body.token as string;
   }
-  const vendorToken = () => seedLogin('01000000001', 'vendor123');
-  const customerToken = () => seedLogin('01000000003', 'cust123');
+  const vendorToken = () => seedLogin('01000000001', seedPassword());
+  const customerToken = () => seedLogin('01000000003', seedPassword());
   // The field vendor «ملعب النجوم الخماسي» is owned by 01000000006
   // (seed), not by the restaurant owner — a booking receipt for the
   // field must be confirmed with the FIELD owner's token.
-  const fieldOwnerToken = () => seedLogin('01000000006', 'vendor123');
+  const fieldOwnerToken = () => seedLogin('01000000006', seedPassword());
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
@@ -533,7 +548,7 @@ describe('Round 14 — refunds-only wallet + refund rules (B2, notes 4–7/15/18
     expect(body.token).toBeTruthy();
     return body.token as string;
   }
-  const vendorTok = () => seedLogin('01000000001', 'vendor123');
+  const vendorTok = () => seedLogin('01000000001', seedPassword());
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
@@ -978,7 +993,7 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
       expect((body as any)[w].orders).toBeDefined();
       expect((body as any)[w].bookings).toBeDefined();
     }
-    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: 'vendor123' });
+    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: seedPassword() });
     expect([200, 201]).toContain(vendorLogin.status);
     const denied = await req('GET', '/admin/reports/revenue', vendorLogin.body.token as string);
     expect(denied.status).toBe(403);
@@ -1007,7 +1022,7 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
     const { status, body } = await req('GET', '/deliveries', admin);
     expect(status).toBe(200);
     expect(Array.isArray(body)).toBe(true);
-    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: 'vendor123' });
+    const vendorLogin = await req('POST', '/auth/login', undefined, { phone: '01000000001', password: seedPassword() });
     const denied = await req('GET', '/deliveries', vendorLogin.body.token as string);
     expect(denied.status).toBe(403);
   });

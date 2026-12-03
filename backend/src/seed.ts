@@ -1,18 +1,22 @@
 // Seed data — DEMO ONLY, clearly labelled. Runs on first boot when the
 // users table is empty (see main.ts), or via `npm run seed`.
-// Demo accounts (phone / password):
-//   admin    01000000000 / (OWNER_PASSWORD env var when set, else admin123)
-//            username `admin` also works as the login identifier for this
-//            account; email ahmed99220022@gmail.com (email login works too)
-//   vendor   01000000001 / vendor123  (restaurant owner, approved, has payment details)
-//   staff    01000000002 / staff123   (vendor staff, LIMITED role: orders.view only)
-//   customer 01000000003 / cust123
-//   courier  01000000004 / cour123    (approved + available)
-//   demo owners 01000000010/11/12 / vendor123 (own the demo catalog businesses)
+// R35 (D-40): NO hard-coded seed passwords anywhere. The owner password
+// comes from OWNER_PASSWORD; every other seed account from
+// SEED_DEFAULT_PASSWORD. In local dev (NODE_ENV development/test or
+// LOCAL_DEV=true) with either var unset, random passwords are generated
+// and returned in the seed result — main.ts logs [seed] once at boot,
+// so they are visible in the boot log and nowhere else. Outside local
+// dev with either var unset, seed() THROWS and the boot fails loudly
+// rather than creating accounts with known passwords.
+// Demo accounts (phone): admin 01000000000 (email ahmed99220022@gmail.com,
+// username `admin` also works as the login identifier), vendor 01000000001,
+// staff 01000000002, customer 01000000003, courier 01000000004,
+// demo owners 01000000010/11/12.
 // Delivery fees follow Ahmed's fixed schedule (city 15 / near villages 25 /
 // far villages 35 / hamlet 45 EGP) — see CITY_CONFIG in the frontend.
 import { DataSource, In } from 'typeorm';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import {
   User, Category, Vendor, Product, BookableResource, Courier,
   SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, Job, ALL_ENTITIES,
@@ -160,21 +164,47 @@ export async function seed(ds: DataSource) {
     users.save(users.create({
       phone, passwordHash: await hash(password), fullName, role, city: 'ديرب نجم',
       email: email ?? null, emailVerified: !!email,
+      // R35 (S11-D-01): seeded fixture accounts are pre-verified by
+      // construction (owner-seeded) — new phone registrations still
+      // start unverified until POST /auth/verify-phone.
+      phoneVerified: true,
     }));
 
-  // Owner password: OWNER_PASSWORD env var when set (production/deployment),
-  // else the local-dev fallback admin123. Never commit a real password here.
-  const admin = await mkUser('01000000000', process.env.OWNER_PASSWORD || 'admin123', 'أحمد — مالك المنصة', 'admin', 'ahmed99220022@gmail.com');
-  const vendorOwner = await mkUser('01000000001', 'vendor123', 'صاحب مطعم الشيف', 'vendor');
-  const staffUser = await mkUser('01000000002', 'staff123', 'موظف استقبال المطعم', 'vendor');
-  const customer = await mkUser('01000000003', 'cust123', 'مستخدم', 'customer');
-  const courierUser = await mkUser('01000000004', 'cour123', 'مسؤول توصيل', 'courier');
-  const doctorOwner = await mkUser('01000000005', 'vendor123', 'د. أحمد — عيادة', 'vendor');
-  const fieldOwner = await mkUser('01000000006', 'vendor123', 'صاحب ملعب النجوم', 'vendor');
+  // R35 (D-40): seed passwords come ONLY from env vars, or are
+  // generated randomly in local dev. Never a published literal.
+  const isLocalDev = process.env.NODE_ENV === 'development'
+    || process.env.NODE_ENV === 'test' || process.env.LOCAL_DEV === 'true';
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  const defaultPassword = process.env.SEED_DEFAULT_PASSWORD;
+  let generatedPasswords: { owner: string; default: string } | undefined;
+  if (!ownerPassword || !defaultPassword) {
+    if (!isLocalDev) {
+      throw new Error(
+        'Seed passwords not configured: set OWNER_PASSWORD and SEED_DEFAULT_PASSWORD '
+        + 'before booting with an empty users table (non-dev boot refuses to create accounts with known passwords)',
+      );
+    }
+    generatedPasswords = {
+      owner: crypto.randomBytes(12).toString('base64url'),
+      default: crypto.randomBytes(12).toString('base64url'),
+    };
+  }
+  const ownerPw = ownerPassword ?? generatedPasswords!.owner;
+  const seedPw = defaultPassword ?? generatedPasswords!.default;
+
+  // Owner password: OWNER_PASSWORD env var when set, else (local dev
+  // only) a random per-boot password reported in the [seed] log.
+  const admin = await mkUser('01000000000', ownerPw, 'أحمد — مالك المنصة', 'admin', 'ahmed99220022@gmail.com');
+  const vendorOwner = await mkUser('01000000001', seedPw, 'صاحب مطعم الشيف', 'vendor');
+  const staffUser = await mkUser('01000000002', seedPw, 'موظف استقبال المطعم', 'vendor');
+  const customer = await mkUser('01000000003', seedPw, 'مستخدم', 'customer');
+  const courierUser = await mkUser('01000000004', seedPw, 'مسؤول توصيل', 'courier');
+  const doctorOwner = await mkUser('01000000005', seedPw, 'د. أحمد — عيادة', 'vendor');
+  const fieldOwner = await mkUser('01000000006', seedPw, 'صاحب ملعب النجوم', 'vendor');
   // Extra demo owners for the catalog businesses below.
-  const owner2 = await mkUser('01000000010', 'vendor123', 'صاحب نشاط 2', 'vendor');
-  const owner3 = await mkUser('01000000011', 'vendor123', 'صاحب نشاط 3', 'vendor');
-  const owner4 = await mkUser('01000000012', 'vendor123', 'صاحب نشاط 4', 'vendor');
+  const owner2 = await mkUser('01000000010', seedPw, 'صاحب نشاط 2', 'vendor');
+  const owner3 = await mkUser('01000000011', seedPw, 'صاحب نشاط 3', 'vendor');
+  const owner4 = await mkUser('01000000012', seedPw, 'صاحب نشاط 4', 'vendor');
 
   // Roles table (single source of truth). Base roles mirror BASE_ROLE_PERMISSIONS;
   // staff role is LIMITED: view orders only — no payment confirmation, no revenue.
@@ -631,6 +661,11 @@ export async function seed(ds: DataSource) {
     restaurantId: restaurant.id, pharmacyId: pharmacy.id,
     productIds: [p1.id, p2.id],
     demoVendors: BIZ_SEED.length + 4, demoProducts: PROD_SEED.length + 3,
+    // R35 (D-40): only present when passwords were generated (local
+    // dev, env vars unset) — main.ts logs [seed] once at boot, so the
+    // generated passwords are visible in the boot log and nowhere else.
+    // Never present when the env vars are set (never log a secret).
+    ...(generatedPasswords ? { generatedPasswords } : {}),
   };
 }
 
@@ -638,15 +673,15 @@ export async function seed(ds: DataSource) {
  *  is set, (re)apply it — bcrypt-hashed — to the EXISTING owner account
  *  (email ahmed99220022@gmail.com, role admin) on every boot, WITHOUT a DB
  *  reset. seed() above only runs on an empty users table, so it cannot do
- *  this by itself. When the env var is absent this is a no-op (the local-dev
- *  fallback admin123 from seed() stays in force). The plaintext value is
- *  never stored anywhere — only its bcrypt hash reaches the database. */
+ *  this by itself. When the env var is absent this is a no-op. R35 (D-69):
+ *  the owner is resolved by email ONLY — never an arbitrary admin-role
+ *  user. The plaintext value is never stored anywhere — only its bcrypt
+ *  hash reaches the database. */
 export async function applyOwnerPassword(ds: DataSource) {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) return { applied: false, reason: 'OWNER_PASSWORD not set' };
   const users = ds.getRepository(User);
-  const owner = await users.findOne({ where: { email: 'ahmed99220022@gmail.com' } })
-    ?? await users.findOne({ where: { role: 'admin' } });
+  const owner = await users.findOne({ where: { email: 'ahmed99220022@gmail.com' } });
   if (!owner) return { applied: false, reason: 'owner account not found' };
   owner.passwordHash = await bcrypt.hash(pw, 10);
   owner.mustChangePassword = false;

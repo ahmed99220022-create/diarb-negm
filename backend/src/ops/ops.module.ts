@@ -1769,6 +1769,11 @@ export class OpsService {
         employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle },
       }));
       await this.log(user.id, 'employee.created', 'employee', e.id, { userId: dto.userId, jobTitle: dto.jobTitle });
+      // R35 (S11-D-06) — employee creation was audit-only; the owner
+      // is now notified too.
+      await this.notifyAdmins('employee', 'موظف جديد',
+        `موظف جديد: «${u.fullName}» — ${dto.jobTitle}`,
+        { employeeId: e.id, userId: dto.userId, customerName: u.fullName });
       return e;
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -1937,6 +1942,9 @@ export class OpsService {
           employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle, existingUser: true },
         }));
         await this.log(user.id, 'employee.created', 'employee', e.id, { userId: target.id, jobTitle: dto.jobTitle, existingUser: true });
+        await this.notifyAdmins('employee', 'موظف جديد',
+          `موظف جديد: «${target.fullName}» — ${dto.jobTitle}`,
+          { employeeId: e.id, userId: target.id, customerName: target.fullName });
         return { employee: e, userId: target.id, tempPassword: null, existingUser: true };
       } catch (e) {
         if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -1950,6 +1958,11 @@ export class OpsService {
       phone, email: dto.email?.trim().toLowerCase() ?? null,
       passwordHash: await bcrypt.hash(tempPassword, 10),
       fullName: dto.fullName, role: 'customer', mustChangePassword: true,
+      // R35 (S11-D-01): owner-created employee accounts are owner-vouched
+      // — the owner created them in person and hands over the temp
+      // password, so they count as activated (they must still change
+      // the temp password on first use; the guard enforces that).
+      phoneVerified: true,
     }));
     const e = await this.employees.save(this.employees.create({
       userId: u.id, jobTitle: dto.jobTitle, departmentId: dto.departmentId,
@@ -1959,6 +1972,9 @@ export class OpsService {
       employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle },
     }));
     await this.log(user.id, 'employee.created', 'employee', e.id, { userId: u.id, jobTitle: dto.jobTitle });
+    await this.notifyAdmins('employee', 'موظف جديد',
+      `موظف جديد: «${u.fullName}» — ${dto.jobTitle}`,
+      { employeeId: e.id, userId: u.id, customerName: u.fullName });
     return { employee: e, tempPassword };
   }
   /** Owner re-issues a temporary password any time (old one stops working).
@@ -2128,10 +2144,12 @@ export class OpsCenterController {
 // packages (ad_packages key) — both are public-facing by nature (the
 // city name/slogan is rendered to every visitor; package prices are
 // shown in the public ad form), so guests must receive them on boot.
+// R35 (S7-D6): vendor tab visibility rides the same public boot read
+// — the vendor panel needs it before any owner sync runs. A
+// UI-visibility choice, not a secret.
 // What is deliberately NOT exposed here: loyalty (owner-only control,
 // hidden from users by design — read via /admin/config only) and the
-// global commission % (owner-only — read via /admin/config only).
-// Writes stay owner-only: POST /admin/config (admin.config).
+// global commission % (owner-only — read via /admin/config only).// Writes stay owner-only: POST /admin/config (admin.config).
 /** R35 (S12-D-05) — the spec default ad packages (weekly 150 EGP /
  *  monthly 500 EGP), used when the owner has not set packages yet.
  *  THE store F-Ads's D9 enforcement reads is the app_config key
@@ -2195,8 +2213,13 @@ export class PublicSettingsController {
           orderRefund: typeof ptRaw.orderRefund === 'string' ? ptRaw.orderRefund : null,
         }
       : { fieldCancel: null, tableCancel: null, orderRefund: null };
+    // R35 (S7-D6): vendor tab visibility rides the same public boot
+    // read — the vendor panel needs it before any owner sync runs.
+    const visRow = await this.config.findOne({ where: { key: 'vendor_visibility' } });
+    const vis = visRow?.value as Record<string, boolean> | null | undefined;
     return {
       newsVisible: news?.visible === true,
+      vendorVisibility: vis ?? null,
       city: {
         nameAr: cityStr('city.nameAr', 'nameAr'),
         nameEn: cityStr('city.nameEn', 'nameEn'),
@@ -2208,8 +2231,7 @@ export class PublicSettingsController {
       },
       adPackages: pkgs.length ? pkgs : DEFAULT_AD_PACKAGES,
       policyTexts,
-    };
-  }
+    };  }
 }
 
 @Controller('ads')

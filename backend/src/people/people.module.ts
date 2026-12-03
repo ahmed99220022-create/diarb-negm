@@ -2090,12 +2090,20 @@ export class PeopleService {
       }
       return this.subs.save(existing);
     }
-    return this.subs.save(this.subs.create({
+    const saved = await this.subs.save(this.subs.create({
       vendorId, planId,
       startsAt: dayStr(now)!,
       endsAt,
       status: 'active',
     }));
+    // R35 (S11-D-06) — a brand-new subscription is owner-notified (the
+    // update-in-place path above is a terms change on an existing row,
+    // already visible to the owner who made it).
+    const v0 = await this.vendors.findOne({ where: { id: vendorId } });
+    await this.notifyAdmins('subscription', 'اشتراك جديد',
+      `اشتراك جديد لنشاط «${v0?.nameAr ?? vendorId}» — خطة ${plan.nameAr ?? planId}`,
+      { subscriptionId: saved.id, vendorId, merchantName: v0?.nameAr ?? null });
+    return saved;
   }
   /** Admin marks a subscription paid in CASH — one of the four real
    *  payment methods (cash, wallet, InstaPay, bank account). Cash is a
@@ -2215,8 +2223,23 @@ export class PeopleService {
       actorId: admin.id, action: 'subscription.cash_paid', resourceType: 'subscription',
       resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), totalAmount: freshTotal, method },
     }));
-    return { ...s, settled: fresh, totalAmount: freshTotal };
-  }
+    // R35 (S11-D-06) — subscription payments were audit-only; the owner
+    // is now notified too (standing order: owner notified of everything).
+    await this.notifyAdmins('subscription', 'تم دفع اشتراك نقدًا',
+      `تم دفع اشتراك نشاط «${v?.nameAr ?? s.vendorId}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
+      { subscriptionId: s.id, vendorId: s.vendorId, merchantName: v?.nameAr ?? null, amount: Number(plan?.priceMonthly ?? 0) });
+    // R35 (N-D3): the VENDOR OWNER is told his cash payment was
+    // recorded — mirroring the commission notice in
+    // markCommissionCashPaid below.
+    if (v) {
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفع الاشتراك نقدًا',
+        bodyAr: `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
+        data: { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0) },
+      }));
+    }
+    return s;
+    return { ...s, settled: fresh, totalAmount: freshTotal };  }
   /** Merchant -> Ahmed COMMISSION paid in CASH (D8c). There is no
    *  gateway and no separate commission ledger table — the payment is
    *  recorded as an audit entry (the owner's record of receipt) plus a
@@ -2249,6 +2272,11 @@ export class PeopleService {
       bodyAr: `سجّل المالك استلام عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
       data: { vendorId, amount, method },
     }));
+    // R35 (S11-D-06) — commission payments were audit + vendor-notice
+    // only; the owner (who records the receipt) gets the bell record too.
+    await this.notifyAdmins('subscription', 'تم دفع عمولة نقدًا',
+      `تم دفع عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
+      { vendorId, merchantName: v.nameAr, amount, method });
     return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent) };
   }
   /** Single owner endpoint that FULLY re-activates a vendor (D3):
@@ -2326,6 +2354,14 @@ export class PeopleService {
       actorId: admin.id, action: 'subscription.grace_extended', resourceType: 'subscription',
       resourceId: id, details: { days, graceUntil: s.graceUntil },
     }));
+    // R35 (N-D3): the VENDOR OWNER is told his payment deadline moved.
+    if (v) {
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'subscription', titleAr: 'تم تمديد مهلة السداد',
+        bodyAr: `مدّد المالك مهلة سداد اشتراك نشاط «${v.nameAr}» ${days} يوم — حتى ${s.graceUntil}`,
+        data: { subscriptionId: s.id, vendorId: s.vendorId, days, graceUntil: s.graceUntil },
+      }));
+    }
     return s;
   }
   /** Admin suspends a vendor for non-payment (temporary, not delete).
@@ -2365,8 +2401,7 @@ export class PeopleService {
         bodyAr: `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري (${reason}).`,
         data: { vendorId, reason },
       }));
-    }
-    return v;
+    }    return v;
   }
   /** R35 (P1-5) — ONE real due reminder: a Notification row to the
    *  vendor's owner (type 'subscription_due_reminder'), deduped to
@@ -2457,7 +2492,22 @@ export class PeopleService {
    *  the approve/reject actions) is present ONLY when the effective
    *  identity is the owner: a vendor's own approval notification and
    *  any employee's notifications carry no actions, even if an old
-   *  stored row still has an actionKind in its data. */
+   *  stored row still has an actionKind in its data. R35 (item 29):
+   *  exception — the recipient's OWN action kinds (viewing / receipt /
+   *  order / booking / delivery review) survive the strip; they act on
+   *  the recipient's own records, not on owner powers. */
+  /** R35 (S11-D-06) — owner notifications for subscription money
+   *  events. Same notify/notifyAdmins pattern as commerce/ops. */
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      if (skip.includes(a.id)) continue;
+      await this.notify(a.id, type, titleAr, bodyAr, data);
+    }
+  }
   /** Fix round 14, B6 (note 39) — delete every notification whose target
    *  no longer exists (vendor approval for a deleted vendor, ticket for a
    *  deleted ticket). A notification that opens an empty page is worse
@@ -2510,8 +2560,17 @@ export class PeopleService {
       order: { createdAt: 'DESC' }, take: limit,
     });
     if (isOwner) return rows;
+    // R35 (item 29): the recipient's OWN actions survive the strip —
+    // viewing, receipts, orders, bookings and deliveries are the
+    // recipient's own records (a vendor confirms his receipts and
+    // viewings and opens his orders; the bell button acts on his own
+    // data). Owner-only powers (vendor/courier approvals, refunds,
+    // tickets, ads) are still stripped for non-owners.
+    const OWN_ACTION_KINDS = ['viewing_review', 'receipt_review', 'order_review', 'booking_review', 'delivery_review'];
     return rows.map((n) => {
-      const { actionKind: _ak, actions: _ac, ...rest } = (n.data ?? {}) as Record<string, unknown>;
+      const d = (n.data ?? {}) as Record<string, unknown>;
+      if (OWN_ACTION_KINDS.includes(d.actionKind as string)) return n;
+      const { actionKind: _ak, actions: _ac, ...rest } = d;
       return { ...n, data: rest };
     });
   }
@@ -2522,6 +2581,12 @@ export class PeopleService {
     const n = await this.notifications.findOne({ where: { id, userId } });
     if (!n) throw new NotFoundException('Notification not found');
     n.isRead = true; return this.notifications.save(n);
+  }
+  /** R35 (S11-D-09) — the bell's "mark all as read" button called POST
+   *  /notifications/read-all, which did not exist (404). It does now. */
+  async markAllRead(userId: string) {
+    const r = await this.notifications.update({ userId, isRead: false }, { isRead: true });
+    return { updated: r.affected ?? 0 };
   }
 }
 
@@ -2779,6 +2844,11 @@ export class NotificationsController {
     return this.svc.listNotifications(u, { limit, before });
   }
   @Get('unread-count') unread(@CurrentUser() u: AuthedUser) { return this.svc.unreadCount(u.id); }
+  /** R35 (S11-D-09) — POST /notifications/read-all (registered before
+   *  ':id/read' so the literal route can never be read as an id). */
+  @Post('read-all') readAll(@CurrentUser() u: AuthedUser) {
+    return this.svc.markAllRead(u.id);
+  }
   /** Fix round 14, B6 (note 39) — manual trigger for the orphan sweep
    *  (the owner's bell also sweeps lazily on every list). Owner-only
    *  inside the service; the controller guard is notifications.view. */

@@ -1347,6 +1347,16 @@ function applyMe(me){
   try{ w9RestoreSignedCart(); }catch(e){}
   try{ w9MergeGuestCart(); }catch(e){}
   try{ w9SaveSignedCart(); }catch(e){}
+  /* R35 (D-68/D7): a forced temp password is enforced server-side by
+     the guard (every service call 403s until the password changes) —
+     and the user must be TOLD: open the change-password modal as soon
+     as the session carries the flag, on login and on boot-restore. */
+  try{
+    if(me.mustChangePassword && typeof openChangePass === 'function'){
+      toast('كلمة مرورك مؤقتة — غيّرها الآن لتكمل استخدام المنصة.', true);
+      openChangePass();
+    }
+  }catch(e){}
 }
 function fetchServerPerms(){
   return apiGet('/auth/permissions').then(function(p){
@@ -1414,6 +1424,7 @@ function applyPublicSettings(ps){
   try{
     if(!S.settings) S.settings = {};
     if(typeof ps.newsVisible === 'boolean') S.settings.newsVisible = !!ps.newsVisible;
+    if(ps.vendorVisibility && typeof ps.vendorVisibility === 'object') S.settings.vendorVisibility = ps.vendorVisibility;
     if(ps.city && typeof ps.city === 'object'){
       var c = {};
       ['nameAr','nameEn','slogan','governorate','coverage'].forEach(function(k){
@@ -1449,8 +1460,7 @@ function bootFromApi(){
     buildServerState(res[0], res[1], res[2], res[3], res[4], res[7]);
     try{ if(Array.isArray(res[5])) S.newsItems = res[5].map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date:(n.createdAt||'').slice(0,10)}; }); }catch(e){}
     try{ applyPublicSettings(res[6]); }catch(e){}
-    window.__bootDone = true;    var restore = getToken() ? apiGet('/auth/me').then(function(me){
-      applyMe(me);
+    window.__bootDone = true;    var restore = getToken() ? apiGet('/auth/me').then(function(me){      applyMe(me);
       return fetchServerPerms();
     }).catch(function(){
       clearToken();
@@ -4283,7 +4293,7 @@ function vendorHallSettings(b){
   var dayNames = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
   function cellVal(key){ return mx[key] == null ? '' : mx[key]; }
   var h = '<section class="card form-card"><h3 style="margin:0 0 4px">أسعار القاعة — أنت من يحددها</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">حدّد السعر الأساسي للحفلة النهارية والفرح الليلي، وإن أردت سعرًا مختلفًا لفصل معين املأ خلاياه فقط — الخلية الفارغة تعني أن السعر الأساسي هو المُطبَّق في ذلك الفصل. سعر الخميس أعلى من أي يوم آخر تلقائيًا بإضافة النسبة التي تحددها أدناه. الأسعار بالجنيه المصري، وتظهر للعميل كما حددتها تمامًا.</p>';
+    + '<p class="small muted" style="margin:0 0 12px">حدّد السعر الأساسي للحفلة النهارية والفرح الليلي، وإن أردت سعرًا مختلفًا لفصل معين املأ خلاياه فقط — الخلية الفارغة تعني أن السعر الأساسي هو المُطبَّق في ذلك الفصل. سعر الخميس أعلى من أي يوم آخر تلقائيًا بإضافة النسبة التي تحددها أدناه. الأسعار بالجنيه المصري، وتظهر كما حددتها تمامًا.</p>';
   if(!isHall){
     h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط ليس قاعة مناسبات (لا يوجد مورد قاعة مرتبط به) — قسم الأسعار غير متاح هنا، وقسم ساعات المعاينة بالأسفل متاح.</span></div>';
   } else {
@@ -4302,8 +4312,8 @@ function vendorHallSettings(b){
       + '<div class="form-actions"><button class="btn btn-green" onclick="saveHallPrices()">حفظ أسعار القاعة على المنصة</button></div>';
   }
   h += '</section>';
-  h += '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 4px">ساعات المعاينة — الأوقات التي يستطيع العميل فيها معاينة المكان قبل الحجز</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">اختر الأيام والساعات المتاحة للمعاينة. العميل سيرى فقط هذه الفترات، وكل فترة يحجزها عميل تظهر لباقي العملاء بعلامة «محجوزة» ولا يمكن اختيارها.</p>'
+  h += '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 4px">ساعات المعاينة — الأوقات التي يستطيع المستخدم فيها معاينة المكان قبل الحجز</h3>'
+    + '<p class="small muted" style="margin:0 0 12px">اختر الأيام والساعات المتاحة للمعاينة. المستخدم سيرى فقط هذه الفترات، وكل فترة يحجزها مستخدم تظهر لباقي المستخدمين بعلامة «محجوزة» ولا يمكن اختيارها.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label>أيام المعاينة</label><div class="slot-grid">' + [6,0,1,2,3,4,5].map(function(d){ var on = vhDays.indexOf(d)>-1; return '<label class="slot '+(on?'avail':'off')+'" style="cursor:pointer"><input type="checkbox" id="vh-day-'+d+'" '+(on?'checked':'')+' style="width:17px;height:17px;accent-color:var(--green-700);min-height:0" /> '+dayNames[d]+'</label>'; }).join('') + '</div></div>'
     + '<div class="field"><label for="vh-from">المعاينة من الساعة</label><select id="vh-from">'+[8,9,10,11,12,13,14,15,16,17,18].map(function(x){ return '<option value="'+x+'"'+(vhFrom===x?' selected':'')+'>'+fmtHour(x)+'</option>'; }).join('')+'</select></div>'
@@ -4362,7 +4372,7 @@ function saveHallPrices(){
     if(typeof W3 !== 'undefined' && W3.priceCache) delete W3.priceCache[pol.resourceId];
     addLog('حدّث صاحب «'+b.name+'» أسعار القاعة (أساسي نهاري '+egp(dayPrice)+' / ليلي '+egp(nightPrice)+' + زيادة خميس '+pct+'% + عربون '+egp(deposit)+').');
     render();
-    toast('تم حفظ أسعار القاعة — تظهر الآن للعملاء كما حددتها.');
+    toast('تم حفظ أسعار القاعة — تظهر الآن كما حددتها.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ الأسعار على المنصة.', true); });
 }
 function saveViewingHours(){
@@ -4380,16 +4390,16 @@ function saveViewingHours(){
     EVENT_POLICIES[b.id].viewingHours = {fromTime: body.fromTime, toTime: body.toTime, days: days, slotMinutes: slot, set: true};
     addLog('حدّث صاحب «'+b.name+'» ساعات المعاينة: من '+fmtHour(from)+' إلى '+fmtHour(to)+' — الأيام: '+days.length+'.');
     render();
-    toast('تم حفظ ساعات المعاينة — العملاء سيرون فقط هذه الفترات.');
+    toast('تم حفظ ساعات المعاينة — ستظهر فقط هذه الفترات.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ ساعات المعاينة على المنصة.', true); });
 }
 function vendorViewingListHTML(b){
   var list = (S.viewingRequests||[]).filter(function(v){ return v.biz === b.id; });
   var h = '<div class="sec-head" style="margin-top:16px"><h2>طلبات المعاينة الواردة</h2><span class="line"></span><p>'+list.length+' طلب</p></div>';
-  if(!list.length) return h + '<div class="empty">لا توجد طلبات معاينة واردة بعد — ستظهر هنا فور طلب عميل لمعاينة نشاطك.</div>';
+  if(!list.length) return h + '<div class="empty">لا توجد طلبات معاينة واردة بعد — ستظهر هنا فور طلب مستخدم لمعاينة نشاطك.</div>';
   h += '<div class="grid" style="gap:10px">';
   list.forEach(function(v){
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.customer || 'عميل')+' — طلب معاينة</b> <b>'+esc(v.no||'')+'</b> '
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.customer || 'صاحب الطلب')+' — طلب معاينة</b> <b>'+esc(v.no||'')+'</b> '
       + (v.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (v.status==='rejected' ? '<span class="pill pill-late">مرفوض</span>' : (v.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : (v.status==='resolved' || v.status==='closed' ? '<span class="pill pill-done">تم</span>' : '<span class="pill pill-conf">بانتظار التأكيد</span>'))))
       + '<br /><span>'+esc(b.name)+' — '+esc(v.date||'')+' — '+esc(v.startTime||'')+'</span>'
       + '<br /><span class="small muted">أُنشئ: '+esc(v.time||'—')+'</span></div>'
@@ -4406,7 +4416,7 @@ function w8ViewingSetStatus(serverId, st){
     var rec = null; (S.viewingRequests||[]).forEach(function(x){ if(x.serverId === serverId) rec = x; });
     if(rec){ rec.status = st; pushHistory(rec, st, st==='confirmed' ? 'أكّد صاحب النشاط موعد المعاينة' : (st==='rejected' ? 'رفض صاحب النشاط موعد المعاينة' : 'ألغى صاحب النشاط موعد المعاينة')); }
     if(typeof w3RefreshAll==='function') w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
-    toast(st==='confirmed' ? 'تم تأكيد موعد المعاينة وأُشعر العميل.' : (st==='rejected' ? 'تم رفض موعد المعاينة.' : 'تم إلغاء موعد المعاينة — أصبحت الفترة متاحة مجددًا.'));
+    toast(st==='confirmed' ? 'تم تأكيد موعد المعاينة وأُشعر صاحب الطلب.' : (st==='rejected' ? 'تم رفض موعد المعاينة.' : 'تم إلغاء موعد المعاينة — أصبحت الفترة متاحة مجددًا.'));
   }).catch(function(e){ toast((e&&e.message)||'تعذّر تحديث حالة طلب المعاينة.', true); });
 }
 
@@ -5065,7 +5075,7 @@ function adminDash(){
     h += '<div class="sec-head"><h2>طلبات المعاينة الواردة</h2><span class="line"></span><p>' + w16Pending.length + ' بانتظار التأكيد</p></div>';
     if(!w16Evts.length){ h += '<div class="empty">لا توجد قاعات على المنصة بعد.</div>'; }
     else if(!(S.viewingRequests || []).length && W16_DASH_VIEW_LOADING){ h += '<div class="empty">جارٍ تحميل طلبات المعاينة من المنصة…</div>'; }
-    else if(!w16Pending.length){ h += '<div class="empty">لا توجد طلبات معاينة بانتظار التأكيد — ستظهر هنا فور طلب عميل لمعاينة قاعة.</div>'; }
+    else if(!w16Pending.length){ h += '<div class="empty">لا توجد طلبات معاينة بانتظار التأكيد — ستظهر هنا فور طلب مستخدم لمعاينة قاعة.</div>'; }
     else{
       /* Reuse the hall tab's own list renderer per events vendor, so the rows
          (name, date, time, confirm/reject/cancel) are identical in both places. */
@@ -7006,7 +7016,7 @@ function adminDelivery(){
   if(!S.tasks.length) h += '<div class="empty">لا توجد مهام توصيل.</div>';
   S.tasks.forEach(function(t){
     var _to2 = w4TaskOrder(t);
-    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(_to2 ? (_to2.no || '') : '')+'» من «'+esc(t.from)+'»</b><br /><span class="muted small">العميل: <b>'+esc(_to2 ? (_to2.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+' — مسؤول التوصيل: '+esc(t.courier?courierName(t.courier):'غير مسند')+' — قيمة الطلب '+egp(t.value)+' — الأجر '+egp(t.fee)+(t.proof?' — إثبات التسليم: '+esc(t.proof):'')+'</span></div>'+taskPill(t.status)+'</div>';
+    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(_to2 ? (_to2.no || '') : '')+'» من «'+esc(t.from)+'»</b><br /><span class="muted small">صاحب الطلب: <b>'+esc(_to2 ? (_to2.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+' — مسؤول التوصيل: '+esc(t.courier?courierName(t.courier):'غير مسند')+' — قيمة الطلب '+egp(t.value)+' — الأجر '+egp(t.fee)+(t.proof?' — إثبات التسليم: '+esc(t.proof):'')+'</span></div>'+taskPill(t.status)+'</div>';
   });
   return h + '</div>';
 }
@@ -7312,7 +7322,7 @@ function openCashProofModal(refundId){
 }
 function submitCashProof(refundId){
   var img = imgVal('rf-proof', '');
-  if(!img){ toast('ارفع صورة الإثبات أولًا (العميل وهو يستلم الفلوس أو إيصال الدفع).', true); return; }
+  if(!img){ toast('ارفع صورة الإثبات أولًا (صاحب الطلب وهو يستلم الفلوس أو إيصال الدفع).', true); return; }
   var noteEl = document.getElementById('rf-proof-note');
   var note = noteEl ? noteEl.value.trim() : '';
   apiPost('/refunds/'+refundId+'/cash-proof', {proofImageUrl: img, proofNote: note||undefined}).then(function(r){
@@ -7714,19 +7724,19 @@ function adminRoles(){
   h += '</div>';
   h += '<div class="sec-head"><h2>صلاحيات المستخدمين وحالة الحسابات</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">حساب المستخدم الحالي في النموذج</h3>'
-    + '<p class="small muted" style="margin:0 0 10px">اختر أي مستخدم ليصبح «الحساب الحالي» الذي تُنفَّذ باسمه الطلبات والحجوزات من واجهة المستخدم — مفيد لاختبار الحظر/الإيقاف بنفسك.</p>'
+    + '<p class="small muted" style="margin:0 0 10px">اختر أي مستخدم ليصبح «الحساب الحالي» الذي تُنفَّذ باسمه الطلبات والحجوزات من واجهة المستخدم — مفيد لاختبار الإيقاف بنفسك.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800">المستخدم الحالي <select id="cu-pick" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
     + S.customers.map(function(c){ return '<option value="'+c.id+'"'+(c.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' selected':'')+'>'+esc(c.name)+' — '+esc(c.phone)+'</option>'; }).join('')
     + '</select></label><button class="btn btn-green btn-sm" onclick="setCurrentCustomer(document.getElementById(\'cu-pick\').value)">تعيين كحساب حالي</button></div></section>'
-    + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا أو حظره مع سبب. <b>الحظر والإيقاف يسريان فورًا:</b> المستخدم المميز بشارة «الحساب الحالي» هو حسابك الحالي — جرّب إيقافه ثم بدّل الدور إلى «مستخدم» وحاول الطلب أو الحجز لترى الرسالة بنفسك.</p><div class="grid" style="gap:10px">';
+    + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا مع سبب. <b>الإيقاف يسري فورًا:</b> المستخدم المميز بشارة «الحساب الحالي» هو حسابك الحالي — جرّب إيقافه ثم بدّل الدور إلى «مستخدم» وحاول الطلب أو الحجز لترى الرسالة بنفسك.</p><div class="grid" style="gap:10px">';
   S.customers.forEach(function(cu, idx){
     var pill = cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '+pill+(cu.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' <span class="demo-badge">الحساب الحالي</span>':'')+'<br /><span class="small muted">'+esc(cu.phone)+(cu.reason?' — سبب الإجراء: '+esc(cu.reason):'')+'</span></div>'
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-'+cu.id+'" '+(cu.canAds?'checked':'')+' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-'+cu.id+'" '+(cu.canReview?'checked':'')+' /><span class="tr"></span></span>تقييمات</label>'
-      + '<label class="small muted">الحالة <select id="cu-st-'+cu.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"'+(cu.status==='active'?' selected':'')+'>نشط</option><option value="suspended"'+(cu.status==='suspended'?' selected':'')+'>إيقاف مؤقت</option><option value="banned"'+(cu.status==='banned'?' selected':'')+'>حظر</option></select></label>'
-      + '<label class="small muted">السبب <input id="cu-rs-'+cu.id+'" value="'+esc(cu.reason||'')+'" placeholder="سبب الإيقاف/الحظر" style="width:170px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
+      + '<label class="small muted">الحالة <select id="cu-st-'+cu.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"'+(cu.status==='active'?' selected':'')+'>نشط</option><option value="suspended"'+(cu.status==='suspended'?' selected':'')+'>إيقاف مؤقت</option></select></label>'
+      + '<label class="small muted">السبب <input id="cu-rs-'+cu.id+'" value="'+esc(cu.reason||'')+'" placeholder="سبب الإيقاف" style="width:170px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveCustomerPerms(\''+cu.id+'\')">حفظ</button>'
       + '</div></div>';
   });
@@ -8048,7 +8058,6 @@ function saveCustomerPerms(cuId){
     cu.status = newStatus;
     cu.reason = (newStatus==='active') ? '' : newReason;
   }).then(done).catch(fail);}
-
 /* ================= Reset & main render ================= */
 function askReset(){
   if(guardOwnerOnly('إعادة تعيين البيانات')) return;
@@ -10234,7 +10243,7 @@ function w8RefundPolicyHTML(){
     + '<p><b>طلبات المنتجات — قبل الشحن:</b> استرداد كامل شامل رسوم التوصيل طالما الطلب ما زال قيد التجهيز (قبل الشحن).</p>'
     + '<p><b>طلبات المنتجات — بعد الشحن/الاستلام:</b> لا يوجد استرداد بعد الشحن أو الاستلام، إلا لو المنتج معيوب (استبدال).</p>'
     + '<p><b>رفض صاحب النشاط للطلب:</b> الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه شاملًا رسوم التوصيل، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد.</p>'
-    + '<p><b>الاسترداد النقدي:</b> صاحب النشاط يسلّم المبلغ نقدًا للعميل ويرفق صورة (العميل وهو يستلم الفلوس أو إيصال الدفع)، ولا يكتمل الاسترداد إلا بعد موافقة الإدارة على الإثبات.</p>'
+    + '<p><b>الاسترداد النقدي:</b> صاحب النشاط يسلّم المبلغ نقدًا لصاحب الطلب ويرفق صورة (صاحب الطلب وهو يستلم الفلوس أو إيصال الدفع)، ولا يكتمل الاسترداد إلا بعد موافقة الإدارة على الإثبات.</p>'
     + '<p class="small muted">المحفظة للاستردادات فقط — لا يوجد شحن رصيد: الرصيد يزيد فقط باسترداد معتمد، وينقص فقط بالصرف في طلب تالٍ من نفس النشاط أو بالاسترداد النقدي المعتمد من الإدارة.</p>';
 }
 /* ================= Phase 5: vendor tabs ================= */
@@ -10720,7 +10729,7 @@ function vendorSvcTab(b){
   if(!list.length) return h + emptyState('لا توجد حجوزات خدمات واردة بعد — ستظهر هنا فور حجز مستخدم لخدمة من نشاطك.','عرض طلبات نشاطي','vendorTab=\'orders\';render()');
   h += '<div class="grid" style="gap:10px">';
   list.forEach(function(sv){
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(sv.customer || 'عميل')+' — '+esc(sv.title)+'</b> <b>'+esc(sv.no)+'</b> <span class="pill pill-new">'+svcTypeLabel(sv.type)+'</span> '
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(sv.customer || 'صاحب الطلب')+' — '+esc(sv.title)+'</b> <b>'+esc(sv.no)+'</b> <span class="pill pill-new">'+svcTypeLabel(sv.type)+'</span> '
       + (sv.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (sv.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (sv.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : (sv.status==='done' ? '<span class="pill pill-done">تم التنفيذ</span>' : '<span class="pill pill-paid">مؤكد</span>'))))+'<br />'
       + '<span class="small muted">'+esc(sv.date)+' — '+fmtHour(sv.time)+' — المبلغ: </span><b class="price">'+egp(sv.price)+'</b>'
       + '<span class="small muted"> — الدفع: '+(sv.paid?'مدفوع ('+(sv.payMethod?methodLabel(sv.payMethod):'')+')':(sv.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من النشاط':'غير مدفوع بعد'))+(sv.note?' — '+esc(sv.note):'')+'</span></div>'
@@ -12453,10 +12462,23 @@ function vendorVis(k){
 function setVendorVis(key, on){
   if(guardOwnerOnly('تعديل ما يراه صاحب النشاط في لوحته')) return;
   if(!S.settings.vendorVisibility) S.settings.vendorVisibility = {};
+  var prev = S.settings.vendorVisibility[key];
   S.settings.vendorVisibility[key] = !!on;
   addLog('حدّث المالك ظهور تبويب «'+key+'» في لوحة صاحب النشاط إلى: '+(on ? 'ظاهر' : 'مخفي')+'.');
   saveState(); render();
-  toast('تم حفظ إعداد ظهور لوحة صاحب النشاط — يُطبَّق فورًا.');
+  /* R35 (S7-D6): the toggle used to be local-only (saveState is a
+     no-op now) — the vendor's browser never saw it. Persist the whole
+     visibility map server-side (POST /admin/config, owner-only);
+     vendors read it back from GET /public-settings at boot. On a
+     failed save the local value is restored, so the UI never claims
+     a change the server did not keep. */
+  apiPost('/admin/config', {key: 'vendor_visibility', value: S.settings.vendorVisibility}).then(function(){
+    toast('تم حفظ إعداد ظهور لوحة صاحب النشاط — يُطبَّق فورًا.');
+  }).catch(function(e){
+    S.settings.vendorVisibility[key] = prev;
+    saveState(); render();
+    toast('تعذّر حفظ الإعداد على الخادم — أُعيدت القيمة السابقة.', true);
+  });
 }
 /* ---- Migration Phase 8 ---- */
 /* ترحيل المرحلة 8: يرقّي البيانات المحفوظة القديمة — يضيف بيانات الدفع لأصحاب الأنشطة وصور المنتجات وإعدادات الأصوات والظهور والنقاط. */
@@ -16218,8 +16240,7 @@ function empLogout(){
   try{ localStorage.removeItem(DN_CART_KEY); }catch(e){}
   S.wallet = {real:0, promo:0, points:0, txns:[]};
   S.addresses = [];
-  try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}
-  S.meEmployee = null; S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
+  try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}  S.meEmployee = null; S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
   clearToken();
   S.serverPerms = null; S.meRole = null; S.isOwner = false;
   setRole('customer');
@@ -16239,6 +16260,13 @@ function doLogout(){
   try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
   /* لا تبقى طلبات/حجوزات هذه الجلسة ظاهرة لأي حساب يدخل بعدها على نفس الجهاز */
   S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
+  /* R35 (D-49): السلة/القسيمة/المحفظة/العناوين مرايا في الذاكرة تابعة
+     للحساب الخارج — لا تبقى ظاهرة للضيف التالي (زر السلة كان يعدّ
+     S.cart للضيوف). السلة المحفوظة لكل عميل في التخزين المحلي لا
+     تُمسح: تُستعاد فقط عند دخول صاحبها نفسه (w9RestoreSignedCart). */
+  S.cart = []; S.cartCoupon = null;
+  S.wallet = { real:0, promo:0, points:0, txns:[] };
+  S.addresses = [];
   /* تسجيل الخروج يمسح كل شيء: لا إشعارات ولا قوائم متزامنة ولا سجلات تبقى
      ظاهرة بعد الخروج — العرض يعود لزائر عادي تمامًا */
   S.notifications = [];
@@ -21242,8 +21270,7 @@ adminDelivery = function(){
     unassigned.forEach(function(d){
       var _dc = w4DeliveryCustomerName(d);
       h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b> '+w3DeliveryPill(d.status)+'<br /><span>العميل: <b>'+esc(_dc)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="small muted">أجر التوصيل '+egp(Number(d.fee||0))+'</span></div>'
-        + (w4HasSrvPerm('deliveries.assign') ? '<div class="row-actions"><span id="w3-asg-wrap-'+d.id+'"><button class="btn btn-green btn-sm" onclick="w3LoadFreeCouriersAdmin(\''+d.id+'\')">عرض المتاحين وإسناد</button></span></div>' : '') + '</div>';    });
-    h += '</div>';
+        + (w4HasSrvPerm('deliveries.assign') ? '<div class="row-actions"><span id="w3-asg-wrap-'+d.id+'"><button class="btn btn-green btn-sm" onclick="w3LoadFreeCouriersAdmin(\''+d.id+'\')">عرض المتاحين وإسناد</button></span></div>' : '') + '</div>';    });    h += '</div>';
   }
   h += '<div class="sec-head"><h2>إدارة فريق التوصيل — تسجيلات بانتظار الاعتماد</h2><span class="line"></span></div>';
   if(!pendingC.length) h += W3.lastCourierSync ? '<div class="empty">لا توجد طلبات تسجيل فريق التوصيل بانتظار الاعتماد.</div>' : '<div class="empty">جارٍ تحميل تسجيلات فريق التوصيل من المنصة…</div>';
@@ -21298,8 +21325,7 @@ adminDelivery = function(){
   h += '<div class="sec-head"><h2>كل مهام التوصيل</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
   (W4.ownerDeliveries||[]).forEach(function(d){
-    var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';  });
-  return h + '</div>';
+    var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';  });  return h + '</div>';
 };
 function w3LoadFreeCouriersAdmin(deliveryId){
   var _dv = null; (W4.ownerDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv = x; });
@@ -21620,6 +21646,16 @@ function w4SyncConfig(){
       var nv = W4.config.news_visible;
       if(nv && typeof nv.visible === 'boolean') S.settings.newsVisible = !!nv.visible;
       try{ applyCitySettings(); }catch(e2){}
+    }catch(e){}
+    try{
+      /* R35 (S7-D6): vendor tab visibility, owner-sync path — the
+         server map (POSTed by setVendorVis) replaces the local one;
+         missing keys read as visible inside vendorVis(). */
+      var vv = W4.config.vendor_visibility;
+      if(vv && typeof vv === 'object'){
+        if(!S.settings) S.settings = {};
+        S.settings.vendorVisibility = vv;
+      }
     }catch(e){}
     return W4.config;
   }).catch(function(e){ w4LogErr('config', e); return {}; });
@@ -22490,10 +22526,34 @@ function w4BellActionButtons(n){
   } else if(k === 'ad_review' && n.data.adId){
     h += '<button class="btn btn-green btn-sm" style="margin-top:6px" onclick="w4BellAd(\'' + n.data.adId + '\',\'' + n.id + '\',\'approved\')">اعتماد الإعلان</button> ';
     h += '<button class="btn btn-danger btn-sm" style="margin-top:6px" onclick="w4BellAd(\'' + n.data.adId + '\',\'' + n.id + '\',\'rejected\')">رفض الإعلان</button>';
-  } else if(k === 'vendor_terms' && n.data.vendorId){
-    h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellTermsModal(\'' + n.data.vendorId + '\',\'' + n.id + '\')">تعديل الشروط</button>';
+  } else if(k === 'refund_review' && n.data.refundRequestId){
+    /* R35 (S11-D-07) — refund notifications now carry actionKind
+       'refund_review' (server) so the owner can approve/reject from
+       the bell instead of navigating to the refunds panel. */
+    h += '<button class="btn btn-green btn-sm" style="margin-top:6px" onclick="w4BellRefund(\'' + n.data.refundRequestId + '\',\'' + n.id + '\',\'approved\')">اعتماد الاسترداد</button> ';
+    h += '<button class="btn btn-danger btn-sm" style="margin-top:6px" onclick="w4BellRefund(\'' + n.data.refundRequestId + '\',\'' + n.id + '\',\'rejected\')">رفض الاسترداد</button>';
+  } else if(k === 'viewing_review' && n.data.viewingRequestId){
+    /* R35 (S11-D-08) — viewing requests had the server-side action
+       but no bell branch at all, so even the vendor saw no button. */
+    h += '<button class="btn btn-green btn-sm" style="margin-top:6px" onclick="w4BellViewing(\'' + n.data.viewingRequestId + '\',\'' + n.id + '\',\'confirmed\')">تأكيد المعاينة</button> ';
+    h += '<button class="btn btn-danger btn-sm" style="margin-top:6px" onclick="w4BellViewing(\'' + n.data.viewingRequestId + '\',\'' + n.id + '\',\'rejected\')">الاعتذار عن المعاينة</button>';
   } else if(k === 'ticket_review' && n.data.ticketId){
     h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenTicket(\'' + n.data.ticketId + '\',\'' + n.id + '\')">فتح التذكرة</button>';
+  } else if(k === 'receipt_review' && (n.data.orderId || n.data.bookingId)){
+    /* R35 (item 29) — payment receipts now carry actionKind
+       'receipt_review': open the order/booking to review the receipt. */
+    if(n.data.orderId) h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenOrder(\'' + n.data.orderId + '\',\'' + n.id + '\')">مراجعة الإيصال</button>';
+    else h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenBooking(\'' + n.data.bookingId + '\',\'' + n.id + '\')">مراجعة الإيصال</button>';
+  } else if(k === 'order_review' && n.data.orderId){
+    /* R35 (item 29) — new orders carry 'order_review'. */
+    h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenOrder(\'' + n.data.orderId + '\',\'' + n.id + '\')">فتح الطلب</button>';
+  } else if(k === 'booking_review' && n.data.bookingId){
+    /* R35 (item 29) — new bookings carry 'booking_review'. */
+    h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenBooking(\'' + n.data.bookingId + '\',\'' + n.id + '\')">فتح الحجز</button>';
+  } else if(k === 'delivery_review' && n.data.deliveryId){
+    /* R35 (item 29 / D-58) — delivery tasks and accept/reject notices
+       carry 'delivery_review'. */
+    h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenDelivery(\'' + n.data.deliveryId + '\',\'' + n.id + '\',\'' + (n.data.orderId || '') + '\')">فتح مهمة التوصيل</button>';
   }
   if(h) h += ' <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="w4BellMarkRead(\'' + n.id + '\')">تمييز كمقروء</button>';
   return h;
@@ -22636,6 +22696,36 @@ function w4BellAdDoReject(adId, notifId){
     w4BellAfterAction(notifId);
   }).catch(function(e){ w4Err(e); });
 }
+/* R35 (S11-D-07) — bell approve/reject for a refund request
+   (actionKind 'refund_review'). Approve credits the customer's
+   wallet; reject asks for a reason first, like the ad flow. */
+function w4BellRefund(refundId, notifId, decision){
+  if(decision === 'rejected'){
+    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض طلب الاسترداد</h3>'
+      + '<div class="field"><label for="w4-br-reason">سبب الرفض (يصل إلى صاحب الطلب) *</label><textarea id="w4-br-reason" rows="3"></textarea></div>'
+      + '<div class="form-actions"><button class="btn btn-danger" onclick="(function(){var r=(document.getElementById(\'w4-br-reason\')||{}).value||\'\';if(!r.trim()){toast(\'اكتب سبب الرفض أولًا.\',true);return;}window.__w4refundRejectReason=r;closeModal();w4BellRefundDoReject(\'' + refundId + '\',\'' + notifId + '\');})()">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+    return;
+  }
+  apiPost('/refunds/' + refundId + '/approve', {}).then(function(){
+    closeModal(); toast('تم اعتماد الاسترداد.');
+    w4BellAfterAction(notifId);
+  }).catch(function(e){ w4Err(e); });
+}
+function w4BellRefundDoReject(refundId, notifId){
+  var reason = window.__w4refundRejectReason || '';
+  apiPost('/refunds/' + refundId + '/reject', {reason: reason}).then(function(){
+    toast('تم رفض طلب الاسترداد.');
+    w4BellAfterAction(notifId);
+  }).catch(function(e){ w4Err(e); });
+}
+/* R35 (S11-D-08) — bell confirm/reject for a viewing request
+   (actionKind 'viewing_review'). */
+function w4BellViewing(viewingId, notifId, status){
+  apiPatch('/viewing-requests/' + viewingId + '/status', {status: status}).then(function(){
+    closeModal(); toast(status === 'confirmed' ? 'تم تأكيد طلب المعاينة.' : 'تم الاعتذار عن طلب المعاينة.');
+    w4BellAfterAction(notifId);
+  }).catch(function(e){ w4Err(e); });
+}
 function w4BellTermsModal(vendorId, notifId){
   var b = null;
   try{ b = bizOf(vendorId); }catch(e){}
@@ -22665,6 +22755,35 @@ function w4BellOpenTicket(ticketId, notifId){
   if(typeof w4SyncTickets === 'function'){
     w4SyncTickets().then(function(){ render(); w14ScrollToTicket(ticketId); });
   } else { render(); w14ScrollToTicket(ticketId); }
+}
+/* R35 (item 29) — deep-links for the new bell action kinds
+   (receipt/order/booking/delivery review). Owner: the ops-center
+   record modal (w4OpsShowOrder/w4OpsShowBooking) or the delivery tab.
+   Vendor: his own panel tab — the record lives there. */
+function w4BellOpenOrder(orderId, notifId){
+  if(notifId) w4MarkNotifRead(notifId);
+  closeModal();
+  try{
+    if(typeof w4IsOwner === 'function' && w4IsOwner()){ w4OpsShowOrder(orderId); return; }
+  }catch(e){}
+  try{ w15OpenPanel('vendor'); vendorTab='orders'; render(); }catch(e){ render(); }
+}
+function w4BellOpenBooking(bookingId, notifId){
+  if(notifId) w4MarkNotifRead(notifId);
+  closeModal();
+  try{
+    if(typeof w4IsOwner === 'function' && w4IsOwner()){ w4OpsShowBooking(bookingId); return; }
+  }catch(e){}
+  try{ w15OpenPanel('vendor'); vendorTab='bookings'; render(); }catch(e){ render(); }
+}
+function w4BellOpenDelivery(deliveryId, notifId, orderId){
+  if(notifId) w4MarkNotifRead(notifId);
+  closeModal();
+  try{
+    if(typeof w4IsOwner === 'function' && w4IsOwner()){ w15OpenPanel('admin', 'delivery'); return; }
+  }catch(e){}
+  if(orderId){ w4BellOpenOrder(orderId, null); return; }
+  try{ w15OpenPanel('vendor'); vendorTab='orders'; render(); }catch(e){ render(); }
 }
 </script>
 <script>
@@ -23414,7 +23533,7 @@ adminRoles = function(){
   h += '</div>';
   /* قسم صلاحيات المستخدمين — كل المستخدمين من دليل الخادم (W4.users) */
   h += '<div class="sec-head"><h2>صلاحيات المستخدمين وحالة الحسابات</h2><span class="line"></span></div>'
-    + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا أو حظره مع سبب. <b>الحظر والإيقاف يسريان فورًا.</b></p><div class="grid" style="gap:10px">';
+    + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا مع سبب. <b>الإيقاف يسري فورًا.</b></p><div class="grid" style="gap:10px">';
   /* كل المستخدمين من دليل الخادم (W4.users) — لا من S.customers الذي
      يحوي المستخدم الحالي فقط في وضع الخادم */
   Object.keys(W4.users || {}).map(function(uid){ var u = W4.users[uid] || {}; return {id: u.id || uid, name: u.fullName || '—', phone: u.phone || '', status: u.status || 'active', reason: u.reason || '', canAds: u.canAds !== false, canReview: u.canReview !== false}; }).forEach(function(cu, idx){
@@ -23423,8 +23542,8 @@ adminRoles = function(){
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-' + cu.id + '" ' + (cu.canAds ? 'checked' : '') + ' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-' + cu.id + '" ' + (cu.canReview ? 'checked' : '') + ' /><span class="tr"></span></span>تقييمات</label>'
-      + '<label class="small muted">الحالة <select id="cu-st-' + cu.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"' + (cu.status === 'active' ? ' selected' : '') + '>نشط</option><option value="suspended"' + (cu.status === 'suspended' ? ' selected' : '') + '>إيقاف مؤقت</option><option value="banned"' + (cu.status === 'banned' ? ' selected' : '') + '>حظر</option></select></label>'
-      + '<label class="small muted">السبب <input id="cu-rs-' + cu.id + '" value="' + esc(cu.reason || '') + '" placeholder="سبب الإيقاف/الحظر" style="width:170px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
+      + '<label class="small muted">الحالة <select id="cu-st-' + cu.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"' + (cu.status === 'active' ? ' selected' : '') + '>نشط</option><option value="suspended"' + (cu.status === 'suspended' ? ' selected' : '') + '>إيقاف مؤقت</option></select></label>'
+      + '<label class="small muted">السبب <input id="cu-rs-' + cu.id + '" value="' + esc(cu.reason || '') + '" placeholder="سبب الإيقاف" style="width:170px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveCustomerPerms(\'' + cu.id + '\')">حفظ</button>'
       + '</div></div>';
   });
@@ -24084,7 +24203,7 @@ adminOps = function(){
     h += '<div class="grid" style="gap:10px">';
     d.late.forEach(function(o){
       var _lb = (o.biz && typeof bizOf === 'function') ? bizOf(o.biz) : null;
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'عميل غير معروف') + '»' + (_lb ? ' — «' + esc(_lb.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (_lb ? ' — «' + esc(_lb.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
         + '<span class="small"><b>صاحب الطلب:</b> ' + esc(o.customer || '—') + '</span><br />'
         + '<span class="small muted">' + esc(o.items || '') + (o.total ? ' — ' + egp(o.total) : '') + ' — منذ: ' + esc(o.time || '') + '</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w4OpsShowOrder(\'' + o.id + '\')">فتح الطلب</button></div></div>';
@@ -24109,8 +24228,8 @@ adminOps = function(){
   else{
     h += '<div class="grid" style="gap:10px">';
     d.bookings.forEach(function(bk){
-      h += '<div class="card row-card"><div class="grow"><b class="t">حجز «' + esc(bk.who || bk.title || 'نشاط') + '» — ' + esc(bk.customerName || bk.customer || 'عميل غير معروف') + '</b> <span class="pill pill-new">محجوز بلا دفع</span> <span class="demo-badge">' + esc(bk.label) + '</span><br />'
-        + '<span class="small"><b>صاحب الحجز:</b> ' + esc(bk.customerName || bk.customer || 'عميل غير معروف') + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">حجز «' + esc(bk.who || bk.title || 'نشاط') + '» — ' + esc(bk.customerName || bk.customer || 'غير معروف') + '</b> <span class="pill pill-new">محجوز بلا دفع</span> <span class="demo-badge">' + esc(bk.label) + '</span><br />'
+        + '<span class="small"><b>صاحب الحجز:</b> ' + esc(bk.customerName || bk.customer || 'غير معروف') + '</span><br />'
         + '<span class="small muted">' + esc(bk.reason) + (bk.date ? ' — التاريخ: ' + esc(bk.date) : '') + (bk.amt ? ' — المبلغ: ' + egp(bk.amt) : '') + '</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w4OpsShowBooking(\'' + bk.refId + '\')">فتح الحجز</button></div></div>';
     });
@@ -26575,7 +26694,7 @@ function w9DeleteRefusalMsg(e, kindAr, name){
   var n = null;
   if(/live order/i.test(m)){
     n = (/(\d+)\s+live order/i.exec(m) || [])[1] || '';
-    return 'تعذّر حذف ' + kindAr + nm + ' — لديه طلب نشط' + (n ? ' (' + n + ')' : '') + ' من عميل آخر؛ ألغِ الطلب أو أكمله أولًا ثم أعد المحاولة. بقي في القائمة كما كان.';
+    return 'تعذّر حذف ' + kindAr + nm + ' — لديه طلب نشط' + (n ? ' (' + n + ')' : '') + ' من مستخدم آخر؛ ألغِ الطلب أو أكمله أولًا ثم أعد المحاولة. بقي في القائمة كما كان.';
   }
   if(/unsettled refund/i.test(m)){
     n = (/(\d+)\s+unsettled refund/i.exec(m) || [])[1] || '';
@@ -27138,7 +27257,7 @@ function w6SearchAll(q, from, to){
      straight to the section. */
   var SECTIONS = [
     {name:'المشتركين', aliases:['مشترك','اشتراك','اشتراكات','المشترك'], tab:'subscribers'},
-    {name:'الأنشطة', aliases:['نشاط','أصحاب الأنشطة','التجار','المتاجر'], tab:'merchants'},
+    {name:'الأنشطة', aliases:['نشاط','أصحاب الأنشطة','المتاجر'], tab:'merchants'},
     {name:'الطلبات والحجوزات', aliases:['طلب','حجز','حجوزات','طلبات'], tab:'ordersbookings'},
     {name:'مركز العمليات', aliases:['عمليات','تشغيل'], tab:'ops'},
     {name:'الشكاوى والاقتراحات', aliases:['شكوى','شكاوى','اقتراح','اقتراحات'], tab:'complaints'},
@@ -27146,7 +27265,7 @@ function w6SearchAll(q, from, to){
     {name:'العروض والكوبونات والأسعار', aliases:['كوبون','كوبونات','عرض','عروض','خصم'], tab:'offers'},
     {name:'المالية', aliases:['مالي','مدفوعات','إيراد','أرباح'], tab:'finance'},
     {name:'الاسترداد', aliases:['استرداد','استرجاع','مسترد'], tab:'refunds'},
-    {name:'التوصيل ومسؤولو التوصيل', aliases:['توصيل','مندوب','مناديب','ساعي'], tab:'delivery'},
+    {name:'التوصيل ومسؤولو التوصيل', aliases:['توصيل','ساعي'], tab:'delivery'},
     {name:'الأدوار والصلاحيات', aliases:['دور','أدوار','صلاحية','صلاحيات'], tab:'roles'},
     {name:'الإعدادات', aliases:['إعداد','إعدادات','ضبط'], tab:'settings'},
     {name:'المستخدمون', aliases:['مستخدم','حساب','حسابات'], tab:'grants'},
@@ -27778,7 +27897,7 @@ function w7AskDeleteOrder(serverId){
   (S.orders || []).forEach(function(x){ if(x.serverId === serverId || x.id === serverId) o = x; });
   if(!o){ toast('لم يعد هذا الطلب موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   var oName = o ? String(o.no || o.id || '') : String(serverId);
-  var oText = 'سيُحذف الطلب رقم «<b>' + esc(oName) + '</b>' + (o ? ' — العميل: <b>' + esc(o.customer || '—') + '</b>' + (o.time ? ' — ' + esc(o.time) : '') : '') + ' نهائيًا من المنصة بكل تفاصيله. هذا الإجراء لا يمكن التراجع عنه.';
+  var oText = 'سيُحذف الطلب رقم «<b>' + esc(oName) + '</b>' + (o ? ' — صاحب الطلب: <b>' + esc(o.customer || '—') + '</b>' + (o.time ? ' — ' + esc(o.time) : '') : '') + ' نهائيًا من المنصة بكل تفاصيله. هذا الإجراء لا يمكن التراجع عنه.';
   w6ConfirmDo('حذف الطلب نهائيًا', oText, 'حذف نهائيًا', {kind: 'order', id: serverId, name: oName, run: function(){
     /* حذف فوري من المرآة المحلية + عرض الآن — طلب الخادم في الخلفية،
        وإن فشل يُعاد الصف مع رسالة خطأ */
@@ -29214,7 +29333,7 @@ function adminOrdersBookings(){
     orders.forEach(function(o){
       var b = null; try{ b = bizOf(o.biz); }catch(e){}
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('order', o.id) : (o.serverId || o.id);
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'عميل غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
         + '<span class="small muted">' + esc(o.customer || '—') + (b ? ' — ' + esc(b.name) : '') + (o.items ? ' — ' + esc(o.items) : '') + (o.time ? ' — ' + esc(o.time) : '') + '</span><br />'
         + '<span class="small">القيمة: </span><b class="price">' + egp(o.total || 0) + '</b>' + (o.fee ? ' <span class="small muted">+ رسوم توصيل ' + egp(o.fee) + '</span>' : '')
         + '</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
@@ -29248,7 +29367,7 @@ function adminOrdersBookings(){
       }
       var when = (x.date || '') + (bkStartH !== undefined ? ' — من ' + fmtHour(bkStartH) + (bkEndH !== undefined && !isNaN(bkEndH) ? ' إلى ' + fmtHour(bkEndH) : '') : '');
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('booking', x.id) : (x.serverId || x.id);
-      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + ' — ' + esc(x.customer || x.patient || 'عميل غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
+      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
         + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
         + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b>'
         + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w4OpsShowBooking(\'' + sid + '\')">فتح الحجز</button><button class="btn btn-danger btn-sm" onclick="event.stopPropagation();w7AskDeleteBooking(\'' + sid + '\')">حذف نهائيًا</button></div></div>';

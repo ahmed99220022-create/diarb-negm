@@ -12,8 +12,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, ILike } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
-import { Job, JobApplication, SeekerProfile, Vendor, User } from '../entities';
-import { JwtAuthGuard, CurrentUser } from '../common';
+import { Job, JobApplication, SeekerProfile, Vendor, User, Notification } from '../entities';import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
@@ -105,7 +104,23 @@ export class JobsService {
     @InjectRepository(JobApplication) private apps: Repository<JobApplication>,
     @InjectRepository(SeekerProfile) private seekers: Repository<SeekerProfile>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
   ) {}
+
+  /** R35 (S11-D-04 / S4-D-07) — jobs had ZERO notify calls: a job
+   *  application, a new job post, or a seeker profile never reached
+   *  the owner's bell. Same notify/notifyAdmins pattern as commerce. */
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+  }
+  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      if (skip.includes(a.id)) continue;
+      await this.notify(a.id, type, titleAr, bodyAr, data);
+    }
+  }
 
   /** Round-8 boot heal: seed the 4 frontend JOBS_SEED jobs when the jobs
    *  table is EMPTY (same pattern as the round-6 orphan cleanup — it
@@ -216,6 +231,9 @@ export class JobsService {
       salaryText: dto.salaryText, description: dto.description,
       specialization: dto.specialization,
     }));
+    await this.notifyAdmins('job', 'وظيفة جديدة',
+      `وظيفة جديدة «${saved.title}» من «${v.nameAr}»`,
+      { jobId: saved.id, vendorId: v.id, merchantName: v.nameAr }, [v.ownerId]);
     return presentJob(saved);
   }
 
@@ -239,10 +257,19 @@ export class JobsService {
         cvData: dto.cvData?.trim() || undefined,
         summary: dto.summary?.trim() || undefined,
       }));
-      // R35 HOOK (F-AuthNotify owns notifications): notify the employer
-      // + owner here when the notification helper lands — a new
-      // application currently creates NO notification (S4-D07).
-      return {
+      const v = await this.vendors.findOne({ where: { id: j.vendorId } });
+      const appData = {
+        applicationId: saved.id, jobId, jobTitle: j.title,
+        customerId: user.id, customerName: dto.name,
+        merchantName: v?.nameAr ?? j.companyName ?? null, vendorId: j.vendorId,
+      };
+      if (v) {
+        await this.notify(v.ownerId, 'job', 'تقديم جديد على وظيفة',
+          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`, appData);
+      }
+      await this.notifyAdmins('job', 'تقديم جديد على وظيفة',
+        `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — النشاط: «${v?.nameAr ?? j.companyName ?? ''}»`,
+        appData, v ? [v.ownerId] : []);      return {
         id: saved.id, jobId, jobTitle: j.title, companyName: j.companyName,
         name: saved.name, phone: saved.phone, notes: saved.notes ?? null,
         status: saved.status, cv: saved.cvFileName ?? null,
@@ -297,6 +324,9 @@ export class JobsService {
       phone: dto.phone, area: dto.area,
       notes: dto.note ?? dto.notes ?? undefined,
     }));
+    await this.notifyAdmins('job', 'باحث عن عمل جديد',
+      `باحث عن عمل جديد: «${dto.name}»${dto.specialization ? ` — ${dto.specialization}` : ''}${dto.area ? ` — ${dto.area}` : ''}`,
+      { seekerId: saved.id, customerId: user.id, customerName: dto.name });
     return presentSeeker(saved);
   }
 
@@ -459,7 +489,7 @@ export class JobsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User])],
+  imports: [TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User, Notification])],
   providers: [JobsService],
   controllers: [JobsController],
   exports: [JobsService],

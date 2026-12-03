@@ -161,6 +161,14 @@ export class User {
   /** True once the user completed the 6-digit email activation code flow
    *  (POST /auth/verify-email). Email login is rejected until then. */
   @Column({ default: false }) emailVerified!: boolean;
+  /** R35 (S11-D-01) — phone-path activation, the mirror of emailVerified:
+   *  true once the user completed the 6-digit PHONE activation code flow
+   *  (POST /auth/verify-phone). Phone login is rejected until then, and
+   *  the JwtAuthGuard refuses service to any unactivated account, so a
+   *  phone-registered account can no longer order/book via direct API
+   *  without ever activating. Owner-vouched accounts (seed fixtures,
+   *  owner-created employee accounts) are created with this true. */
+  @Column({ default: false }) phoneVerified!: boolean;
   /** True while a temporary password (employee temp password or an admin
    *  reset) is in force — the user MUST change it on next login. */
   @Column({ default: false }) mustChangePassword!: boolean;
@@ -1010,7 +1018,11 @@ export class CompanyTask {
   @Column({ type: 'varchar', default: 'medium' }) priority!: TicketPriority;
   @Column({ type: 'date', nullable: true }) dueDate?: string | null;
   @Column({ type: 'varchar', default: 'open' }) status!: TaskStatus;
-  @Column() createdById!: string;
+  /** R35 (S11-D-14) — nullable: when the creating user is deleted the
+   *  task is KEPT (it may be another assignee's work) and this is nulled
+   *  instead of dangling at a deleted user id. The explicit type is
+   *  required: `string | null` reflects as Object without it. */
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
