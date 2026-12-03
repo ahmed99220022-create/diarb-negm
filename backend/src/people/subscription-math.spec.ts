@@ -3,6 +3,10 @@ import {
   unpaidMonths,
   priceAtMonth,
   shouldSuspendVendor,
+  shouldSuspendVendorDaily,
+  oldestUnpaidMonth,
+  oldestUnpaidMonthEndedOverWeekAgo,
+  paidWithinDays,
   pickSettlementMonths,
 } from './subscription-math';
 
@@ -62,6 +66,65 @@ describe('shouldSuspendVendor (spec: 1-week reminders, then suspension)', () => 
   });
   it('suspends for only the current month once the reminder week has elapsed', () => {
     expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 8, graceActive: false })).toBe(true);
+  });
+});
+
+describe('oldestUnpaidMonth (R43)', () => {
+  it('returns the earliest unpaid month in the window', () => {
+    expect(oldestUnpaidMonth('2026-10', ['2026-11'], '2026-12')).toBe('2026-10');
+  });
+  it('returns null when nothing is owed', () => {
+    expect(oldestUnpaidMonth('2026-10', ['2026-10', '2026-11', '2026-12'], '2026-12')).toBeNull();
+    expect(oldestUnpaidMonth(null, [], '2026-12')).toBeNull();
+  });
+});
+
+describe('oldestUnpaidMonthEndedOverWeekAgo (R43)', () => {
+  it('is false while the reminder week after the oldest month is still running', () => {
+    // Nov ends 2026-11-30; +7 days = 2026-12-07, not yet past on Dec 3.
+    expect(oldestUnpaidMonthEndedOverWeekAgo('2026-11', '2026-12-03')).toBe(false);
+    expect(oldestUnpaidMonthEndedOverWeekAgo('2026-11', '2026-12-07')).toBe(false);
+  });
+  it('is true once the week after the oldest month has elapsed', () => {
+    expect(oldestUnpaidMonthEndedOverWeekAgo('2026-11', '2026-12-08')).toBe(true);
+    expect(oldestUnpaidMonthEndedOverWeekAgo('2026-10', '2026-12-03')).toBe(true);
+  });
+  it('is false with no arrears', () => {
+    expect(oldestUnpaidMonthEndedOverWeekAgo(null, '2026-12-03')).toBe(false);
+  });
+});
+
+describe('paidWithinDays (R43)', () => {
+  it('is true for a payment in the last 7 days, false beyond', () => {
+    expect(paidWithinDays('2026-12-01', '2026-12-03', 7)).toBe(true);
+    expect(paidWithinDays('2026-11-26', '2026-12-03', 7)).toBe(true);
+    expect(paidWithinDays('2026-11-25', '2026-12-03', 7)).toBe(false);
+  });
+  it('is false with no payment', () => {
+    expect(paidWithinDays(null, '2026-12-03', 7)).toBe(false);
+  });
+});
+
+describe('shouldSuspendVendorDaily (R43: spec-aligned daily-job predicate)', () => {
+  const base = { dayOfMonth: 3, graceActive: false, lastPaidDay: null as string | null };
+  it('LIVE 2026-12-03: two months owed from November, no payment — does NOT suspend before the reminder week elapses', () => {
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 2, oldestUnpaidMonth: '2026-11', today: '2026-12-03' })).toBe(false);
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 2, oldestUnpaidMonth: '2026-11', today: '2026-12-07' })).toBe(false);
+  });
+  it('same arrears suspend once the week after the oldest month has elapsed', () => {
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 2, oldestUnpaidMonth: '2026-11', today: '2026-12-08' })).toBe(true);
+  });
+  it('single-month arrears still suspend on day 8+ (reminder week is the first 7 days of the month)', () => {
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 1, dayOfMonth: 8, oldestUnpaidMonth: '2026-12', today: '2026-12-08' })).toBe(true);
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 1, dayOfMonth: 7, oldestUnpaidMonth: '2026-12', today: '2026-12-07' })).toBe(false);
+  });
+  it('a payment in the last 7 days buys a fresh week even with two months owed', () => {
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 2, oldestUnpaidMonth: '2026-11', today: '2026-12-08', lastPaidDay: '2026-12-05' })).toBe(false);
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 2, oldestUnpaidMonth: '2026-11', today: '2026-12-08', lastPaidDay: '2026-11-30' })).toBe(true);
+  });
+  it('never suspends on active grace or with nothing owed', () => {
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 5, dayOfMonth: 20, graceActive: true, oldestUnpaidMonth: '2026-10', today: '2026-12-08' })).toBe(false);
+    expect(shouldSuspendVendorDaily({ ...base, owedMonths: 0, oldestUnpaidMonth: null, today: '2026-12-08' })).toBe(false);
   });
 });
 
