@@ -2778,6 +2778,15 @@ export class CommerceService {
       }
       return this.presentOrderLoaded(o);
     }
+    // Fix round 38 (Side finding C) — a cancelled (or otherwise
+    // non-awaiting) order must never be resurrected by confirming its
+    // still-pending receipt (cancel leaves receiptStatus 'pending'):
+    // the status gate mirrors confirmPayment. Placed after the R15
+    // heal branch above, so a paid + receipt-confirmed legacy row
+    // that is still awaiting still heals to confirmed.
+    if (o.status !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
+    }
     // Fix round 15 (R-30) — the gate is the pending receipt alone: a
     // booking declared paid via mark-paid carries paymentStatus 'paid'
     // with a PENDING receipt, and its receipt must be confirmable here.
@@ -2812,6 +2821,15 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
+    }
+    // R38 — a receipt may only be rejected while the order is still
+    // awaiting payment confirmation: rejecting on a cancelled (or
+    // completed) order would flip its paymentStatus back to
+    // awaiting_payment_confirmation and write a receipt_rejected audit
+    // on a terminal record. Strict gate — orders have no staged-payment
+    // flow. Mirrors confirmPayment (:1929).
+    if (o.status !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
     }
     if (o.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this order');
@@ -2853,6 +2871,25 @@ export class CommerceService {
       }
       return this.presentBookingLoaded(b);
     }
+    // Fix round 38 (Side finding C) — status gate, mirroring
+    // confirmBookingPayment, PLUS the R35 hall staged-balance case:
+    // confirming a receipt on a CANCELLED booking resurrected it to
+    // confirmed/paid while its refund stayed pending (probed on
+    // BK-MX7IJO80-WZR2). A live booking is confirmable while it is
+    // awaiting payment confirmation, or while it is confirmed but
+    // still owed money — a hall whose deposit was confirmed and whose
+    // balance receipt is now pending (paymentStatus
+    // 'receipt_submitted' after the balance submit, 'partially_paid'
+    // before it). Terminal states (cancelled / completed) are never
+    // confirmable. Placed after the R15 heal branch above, so a paid +
+    // receipt-confirmed legacy row that is still awaiting still heals
+    // to confirmed, and a mark-paid booking (paid + PENDING receipt,
+    // still awaiting) still confirms.
+    const bkConfirmable = b.status === 'awaiting_payment_confirmation'
+      || (b.status === 'confirmed' && (b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'partially_paid'));
+    if (!bkConfirmable) {
+      throw new BadRequestException(`Booking is ${b.status}`);
+    }
     // Fix round 15 (R-30) — the gate is the pending receipt alone: a
     // booking declared paid via mark-paid carries paymentStatus 'paid'
     // with a PENDING receipt, and its receipt must be confirmable here.
@@ -2885,6 +2922,23 @@ export class CommerceService {
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
+    }
+    // R38 — same gate shape as confirmBookingReceipt's refined gate
+    // (R38 Side finding C): awaiting, or confirmed-but-still-owed —
+    // the R35 hall staged case, where the deposit confirm moved the
+    // booking to confirmed/partially_paid and a wrong balance receipt
+    // must still be rejectable so the customer can resubmit it.
+    // Terminal states (cancelled/completed) are never rejectable:
+    // rejecting there would flip paymentStatus back to
+    // awaiting_payment_confirmation and write a receipt_rejected audit
+    // on a dead record. The transition below is unchanged — a rejected
+    // balance receipt returns the (still confirmed) booking to
+    // awaiting_payment_confirmation with depositPaid/paidAmount intact,
+    // and the balance resubmit + confirm round-trip closes it.
+    if (!(b.status === 'awaiting_payment_confirmation' ||
+      (b.status === 'confirmed' &&
+        (b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'partially_paid')))) {
+      throw new BadRequestException(`Booking is ${b.status}`);
     }
     if (b.receiptStatus !== 'pending') {
       throw new BadRequestException('No pending receipt for this booking');
