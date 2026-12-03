@@ -13,7 +13,11 @@
 //      'active', so the standing reads 'owed' again.
 //   2. Suspends past-due vendors whose grace expired (P1-4, spec:
 //      due on the 1st, 1-week reminders, then temporary suspension —
-//      see shouldSuspendVendor in subscription-math.ts).
+//      see shouldSuspendVendorDaily in subscription-math.ts). R43:
+//      the BOOT run never suspends (suspend: false in start()), and
+//      a whole month unpaid suspends only once the reminder week
+//      after that oldest month has elapsed — so arrears that predate
+//      the job can never be suspended before any reminder went out.
 //   3. Sends real due reminders (P1-5) — one Notification row per
 //      vendor per day, via PeopleService.sendDueReminder.
 //   4. Runs every registered daily task (D-19 hook): other modules
@@ -28,7 +32,7 @@
 // from POST /subscriptions/admin/run-daily-job.
 import { Injectable, Inject, forwardRef } from '@nestjs/common';
 import { PeopleService } from './people.module';
-import { shouldSuspendVendor } from './subscription-math';
+import { shouldSuspendVendorDaily, oldestUnpaidMonth } from './subscription-math';
 import { dayStr } from '../common';
 
 export type DailyTask = () => Promise<unknown>;
@@ -36,8 +40,15 @@ export type DailyJobReport = {
   date: string;
   startedAt: string;
   finishedAt: string;
+  /** R43 — false on the boot run: a deploy/restart must never
+   *  mass-suspend the storefront. Suspension happens only on the
+   *  scheduled 24h run and the manual owner trigger. */
+  suspendEnabled: boolean;
   graceExpired: { vendorId: string; businessName: string }[];
   suspended: { vendorId: string; businessName: string; reason: string }[];
+  /** R43 — vendors the run WOULD have suspended if suspension had
+   *  been enabled (boot run): visible in the report, never acted on. */
+  suspensionSkipped: { vendorId: string; businessName: string; reason: string }[];
   remindersSent: number;
   remindersSkipped: number;
   tasks: Record<string, { ok: boolean; result?: unknown; error?: string }>;
@@ -70,10 +81,16 @@ export class SubscriptionSchedulerService {
   }
 
   /** Start the daily timer + one immediate run. Safe to call twice.
-   *  Never throws (a failed boot run is logged, not fatal). */
+   *  Never throws (a failed boot run is logged, not fatal).
+   *  R43 — the boot run NEVER suspends (suspend: false): a deploy or
+   *  restart must not mass-suspend the storefront. It still expires
+   *  graces, sends due reminders and runs the registered daily tasks,
+   *  so the first suspension can only happen on a scheduled 24h run
+   *  (or the manual owner trigger), after the vendor has been
+   *  reminded. */
   start() {
     if (this.timer) return;
-    this.runDailyJob().catch((e: unknown) => {
+    this.runDailyJob(new Date(), { suspend: false }).catch((e: unknown) => {
       console.error('[daily-job] boot run failed:', e instanceof Error ? e.message : String(e));
     });
     this.timer = setInterval(() => {
@@ -89,16 +106,22 @@ export class SubscriptionSchedulerService {
     this.timer = null;
   }
 
-  /** One full daily run. Concurrent callers share the in-flight run. */
-  async runDailyJob(now = new Date()): Promise<DailyJobReport> {
+  /** One full daily run. Concurrent callers share the in-flight run.
+   *  `opts.suspend` (default true) gates the suspension step only:
+   *  the boot run passes false. The manual owner trigger
+   *  (POST /subscriptions/admin/run-daily-job) and the 24h timer use
+   *  the default, so a deliberate run still suspends per the rule. */
+  async runDailyJob(now = new Date(), opts: { suspend?: boolean } = {}): Promise<DailyJobReport> {
     if (this.currentRun) return this.currentRun;
+    const suspendEnabled = opts.suspend !== false;
     const startedAt = new Date().toISOString();
     const today = dayStr(now)!;
     const dayOfMonth = now.getDate();
     const dueSoonUntil = dayStr(new Date(now.getTime() + 7 * 86400000))!;
     const report: DailyJobReport = {
       date: today, startedAt, finishedAt: startedAt,
-      graceExpired: [], suspended: [], remindersSent: 0, remindersSkipped: 0,
+      suspendEnabled,
+      graceExpired: [], suspended: [], suspensionSkipped: [], remindersSent: 0, remindersSkipped: 0,
       tasks: {}, errors: [],
     };
     const run = (async () => {
@@ -125,12 +148,27 @@ export class SubscriptionSchedulerService {
               }
             }
             // (2) Suspend past-due vendors whose grace expired.
+            // R43 — the spec-aligned predicate: the bare "a whole
+            // month unpaid suspends any day" rule assumes the
+            // reminder week already happened, which is false for
+            // arrears that predate the job (live 2026-12-03). The
+            // oldest unpaid month and the last payment day come from
+            // the same summary the snapshot already carries.
+            const firstMonth = (summary?.startsAt as string | null)?.slice(0, 7) ?? null;
+            const paidMonths = (summary?.paidMonths ?? []) as string[];
+            const oldest = oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
+            const lastPaidDay = summary?.lastPaidAt ? dayStr(new Date(summary.lastPaidAt)) : null;
             if (vendor.status === 'approved' && !vendor.manuallySuspended
-              && shouldSuspendVendor({ owedMonths, dayOfMonth, graceActive })) {
+              && shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay })) {
               const reason = `owed ${owedMonths} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`;
-              await this.people.suspendVendorInternal(vendor.id, reason, null);
-              suspendedNow.add(vendor.id);
-              report.suspended.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
+              if (!suspendEnabled) {
+                // Boot run: record what would have happened, do not act.
+                report.suspensionSkipped.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
+              } else {
+                await this.people.suspendVendorInternal(vendor.id, reason, null);
+                suspendedNow.add(vendor.id);
+                report.suspended.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
+              }
             }
             // (3) Remind vendors who owe or whose period ends within
             // 7 days — unless they were just suspended above (they
@@ -164,9 +202,10 @@ export class SubscriptionSchedulerService {
       }
       report.finishedAt = new Date().toISOString();
       this.lastRun = report;
-      if (report.suspended.length || report.graceExpired.length || report.remindersSent) {
+      if (report.suspended.length || report.suspensionSkipped.length || report.graceExpired.length || report.remindersSent) {
         console.log('[daily-job]', JSON.stringify({
           date: report.date, suspended: report.suspended.length,
+          suspensionSkipped: report.suspensionSkipped.length,
           graceExpired: report.graceExpired.length, remindersSent: report.remindersSent,
           errors: report.errors.length,
         }));

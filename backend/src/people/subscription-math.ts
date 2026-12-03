@@ -83,6 +83,79 @@ export function shouldSuspendVendor(args: {
   return args.dayOfMonth > 7;
 }
 
+/** R43 — oldest unpaid month, or null when nothing is owed. First
+ *  entry of unpaidMonths (same [firstMonth .. throughMonth] window). */
+export function oldestUnpaidMonth(
+  firstMonth: string | null,
+  paidMonths: ReadonlySet<string> | string[],
+  throughMonth: string,
+): string | null {
+  const unpaid = unpaidMonths(firstMonth, paidMonths, throughMonth);
+  return unpaid.length ? unpaid[0] : null;
+}
+
+/** R43 — has the reminder week after the OLDEST unpaid month elapsed?
+ *  The oldest unpaid month ended more than 7 days before `today`
+ *  (last day of that month + 7 days < today). Same rule the owner-load
+ *  due sweep already applies (pastGraceWeek): the vendor has had a
+ *  full month plus a week of reminders before suspension. Null (nothing
+ *  owed) is false. */
+export function oldestUnpaidMonthEndedOverWeekAgo(
+  oldestUnpaid: string | null,
+  today: string,
+): boolean {
+  if (!oldestUnpaid) return false;
+  const { last } = monthBoundsOf(oldestUnpaid);
+  const endPlus7 = new Date(last + 'T00:00:00');
+  endPlus7.setDate(endPlus7.getDate() + 7);
+  return endPlus7.getTime() < new Date(today + 'T00:00:00').getTime();
+}
+
+/** R43 — was there a payment on `lastPaidDay` within the last `days`
+ *  days before `today` (inclusive)? Same guard the due sweep applies:
+ *  a payment in the last 7 days buys a fresh week. Null = no payment. */
+export function paidWithinDays(
+  lastPaidDay: string | null,
+  today: string,
+  days: number,
+): boolean {
+  if (!lastPaidDay) return false;
+  const diff = new Date(today + 'T00:00:00').getTime()
+    - new Date(lastPaidDay + 'T00:00:00').getTime();
+  return diff >= 0 && diff <= days * 86400000;
+}
+
+/** R43 — the daily job's suspension predicate. It is
+ *  shouldSuspendVendor PLUS the two guards the bare rule assumes
+ *  but never checks:
+ *  - a whole month (or more) unpaid suspends only once the reminder
+ *    week after that oldest month has elapsed (spec: due on the 1st,
+ *    1-week reminders, THEN temporary suspension). Without this, the
+ *    first run of the job after a deploy suspends every vendor whose
+ *    arrears predate the job itself — vendors who never got a single
+ *    reminder (live 2026-12-03: 37 seed vendors, arrears from Nov,
+ *    suspended by the boot run before any reminder went out).
+ *  - a payment in the last 7 days buys a fresh week (same guard as
+ *    the due sweep — a paying vendor is never re-suspended the hour
+ *    after he paid).
+ *  The single-month branch is unchanged: only the current month
+ *  unpaid still suspends on day 8+ (the reminder week IS the first
+ *  7 days of that month, during which the job reminds daily). */
+export function shouldSuspendVendorDaily(args: {
+  owedMonths: number;
+  dayOfMonth: number;
+  graceActive: boolean;
+  oldestUnpaidMonth: string | null;
+  today: string;
+  lastPaidDay: string | null;
+}): boolean {
+  if (!shouldSuspendVendor(args)) return false;
+  if (args.owedMonths >= 2
+    && !oldestUnpaidMonthEndedOverWeekAgo(args.oldestUnpaidMonth, args.today)) return false;
+  if (paidWithinDays(args.lastPaidDay, args.today, 7)) return false;
+  return true;
+}
+
 /** Which months a cash payment of `count` months settles: the earliest
  *  unpaid months first (oldest arrears first), continuing into future
  *  months as prepayment once every month through `currentMonth` is

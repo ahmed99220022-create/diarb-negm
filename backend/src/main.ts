@@ -432,6 +432,10 @@ async function bootstrap() {
   // daily tasks (e.g. the 24h unpaid-booking expiry). One boot run +
   // every 24h; a failure here must never fail the boot (the service
   // logs and the owner can trigger it from the panel instead).
+  // R43 — the boot run never suspends (start() passes suspend:
+  // false): a deploy/restart must not mass-suspend the storefront;
+  // suspension happens only on the scheduled 24h run or the manual
+  // owner trigger, after the reminder week the spec requires.
   try {
     const sched = app.get(SubscriptionSchedulerService);
     // MERGE (D-S8): the 24h unpaid-booking expiry rides the ONE daily
