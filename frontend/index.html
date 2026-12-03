@@ -1397,7 +1397,8 @@ function applyMe(me){
   try{
     if(me.mustChangePassword && typeof openChangePass === 'function'){
       toast('كلمة مرورك مؤقتة — غيّرها الآن لتكمل استخدام المنصة.', true);
-      openChangePass();
+      /* R40 (temp-login): forced change — the modal must stay open (no ✕/إلغاء). */
+      openChangePass(true);
     }
   }catch(e){}
 }
@@ -15444,15 +15445,21 @@ addLog = function(text){
 };
 
 /* ---------- تغيير الرقم السري لأي مستخدم ---------- */
-function openChangePass(){
+/* R40 (temp-login): forced=true opens the change modal with NO dismiss
+   affordance (no ✕, no «إلغاء») — a temp password MUST be changed before
+   anything else works (the server 403s every service call until then), so
+   letting the user close this modal strands them on a broken panel. The
+   voluntary call from «حسابي» passes nothing: dismissable as before. */
+function openChangePass(forced){
   if(!accountActive()){ openRegister('سجّل وفعّل حسابك أولًا، وبعدها تقدر تغيّر رقمك السري في أي وقت.'); return; }
   var cu = currentCustomer();
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تغيير الرقم السري</h3>'
+  openModal((forced ? '' : '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>')+'<h3>تغيير الرقم السري</h3>'
     + '<p class="small muted" style="margin-top:0">حسابك: <b>'+esc(cu ? cu.name : '')+'</b>'+(S.account && S.account.email ? ' — <span dir="ltr">'+esc(S.account.email)+'</span>' : '')+'</p>'
+    + (forced ? '<div class="notice notice-gold"><span>كلمة مرورك الحالية مؤقتة — غيّرها الآن لتكمل استخدام المنصة؛ لن تعمل أي خدمة قبل ذلك.</span></div>' : '')
     + '<div class="field"><label for="cp-old">الرقم السري الحالي *</label><input id="cp-old" type="password" dir="ltr" autocomplete="current-password" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="cp-new">الرقم السري الجديد *</label><input id="cp-new" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="cp-new2">تأكيد الرقم السري الجديد *</label><input id="cp-new2" type="password" dir="ltr" autocomplete="new-password" /></div>'
-    + '<div class="form-actions"><button class="btn btn-gold" onclick="submitChangePass()">حفظ الرقم السري الجديد</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="submitChangePass()">حفظ الرقم السري الجديد</button>'+(forced ? '' : '<button class="btn btn-ghost" onclick="closeModal()">إلغاء</button>')+'</div>');
 }
 function submitChangePass(){
   var cu = currentCustomer(); if(!cu){ toast('تعذّر العثور على حسابك.', true); return; }
@@ -15969,6 +15976,29 @@ function submitLogin(){
   apiPost(loginPath, loginBody).then(function(res){
     if(res && res.token) setToken(res.token);
     applyMe(res);
+    /* R40 (temp-login): a successful temp login MUST stop here. applyMe()
+       already opened the forced change-password modal; the old code fell
+       through to closeModal() below, which destroyed that modal in the
+       same tick and dropped the user on a panel whose every service call
+       the server 403s (mustChangePassword) — the vendor could neither
+       change the temp password nor use the panel (base probe B1b: modal
+       closed at +575 ms, vendor panel up with 20× 403, no change modal).
+       So: no closeModal, no panel landing, no welcome toast yet — the
+       change modal stays open, and submitChangePass lands on the panel
+       after the change (window.__r40AfterChangePanel). */
+    if(res && res.mustChangePassword){
+      S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
+      addLog('سجّل «'+S.account.name+'» الدخول بالإيميل والرقم السري.');
+      if(!document.getElementById('cp-old')){
+        /* The forced modal did not open (defensive: never leave the
+           login button stuck disabled with no way forward). */
+        __lgRestore();
+        toast('تعذّر فتح شاشة تغيير كلمة المرور — حاول تسجيل الدخول مرة أخرى.', true);
+        return;
+      }
+      window.__r40AfterChangePanel = true;
+      return;
+    }
     /* جلسة جديدة: تُمسح مرايا أي جلسة سابقة وتُبنى «طلباتي» من الخادم فقط */
     S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
     addLog('سجّل «'+S.account.name+'» الدخول بالإيميل والرقم السري.');
@@ -15989,6 +16019,12 @@ function submitLogin(){
     var m = (err && err.message) || '';
     if(/verif|activ|فعّل|تفعيل/i.test(m)) toast('حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى إيميلك أولًا.', true);
     else if(err && err.status===401) toast(isPhone ? 'رقم الموبايل أو الرقم السري غير صحيح — حاول مرة أخرى.' : 'الإيميل أو الرقم السري غير صحيح — حاول مرة أخرى.', true);
+    /* R40 (temp-login): a network/timeout failure after the 15 s × 3
+       retry budget used to surface as a 3.4 s transient toast that a user
+       watching a slow backend easily misses — the live «no error at all»
+       symptom. A failed login must leave a message that stays until the
+       user dismisses it (toastSticky, R28 precedent). */
+    else if(err && err.isNetwork){ if(typeof toastSticky === 'function') toastSticky('تعذّر الاتصال بالمنصة — تحقّق من الشبكة وحاول مرة أخرى.'); else toast('تعذّر الاتصال بالمنصة — تحقّق من الشبكة وحاول مرة أخرى.', true); }
     else toast(m || 'تعذّر تسجيل الدخول — حاول مرة أخرى.', true);
   });
 }
@@ -25440,6 +25476,22 @@ submitChangePass = function(){
     addLog('غيّر «' + cu.name + '» رقمه السري من داخل حسابه.');
     closeModal();
     toast('تم تغيير الرقم السري بنجاح — استخدمه في تسجيل الدخول القادم.');
+    /* R40 (temp-login): this is the LIVE submitChangePass (this wrapper
+       replaced the :15457 definition at load — the min-6 note above).
+       If the change came from a forced temp login, land on the user's
+       panel now that the flag is cleared (same P03 landing as
+       submitLogin); voluntary changes from «حسابي» leave the flag unset. */
+    if(window.__r40AfterChangePanel){
+      window.__r40AfterChangePanel = false;
+      fetchServerPerms().then(function(){
+        try{
+          if(S.isOwner){ w15OpenPanel('admin'); return; }
+          if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length)){ w15OpenPanel('vendor'); return; }
+          if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
+        }catch(e){}
+        render();
+      });
+    }
   }).catch(function(err){
     if(err && err.status === 401) toast('الرقم السري الحالي غير صحيح.', true);
     else toast((err && err.message) || 'تعذّر تغيير الرقم السري — حاول مرة أخرى.', true);
