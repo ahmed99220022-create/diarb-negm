@@ -921,6 +921,67 @@ check("R34 B api() wrapper still forwards opts to apiAttempt", "function api(pat
 s, _r34_cu = call("DELETE", f"/admin/users/{_s2_uid_u1d}", admin)
 check("R34 fixture user deleted", s == 200 and _r34_cu.get("deleted") is True, _r34_cu)
 
+# R35 — create-path hardening (R34 follow-up + S1 D5 + S4 scope flags):
+# every record-creating POST used apiPost defaults (15 s, 2 retries); under
+# a slow network the browser's ~6-connection queue behind the w3/w4
+# refresh burst can hold the POST past 15 s, abort it client-side, and the
+# blind retry can then create a DUPLICATE record (the first attempt may
+# already have landed) — or lose the create entirely (jv1: at 1200 ms
+# uniform delay the UI create POST never reached the server). All 43
+# create sites must now go through dnCreatePost ({timeoutMs: 60000,
+# retries: 0} + a mutation flag that pauses new refresh bursts while the
+# create is in flight); approve keeps its own inline opts (R34, pinned
+# above). Static checks on the frontend file (client-side fetch opts are
+# not observable from the server); dynamics are pinned by the R35 browser
+# probe (delay-proxy legs at 0/1200/2000 ms).
+_r35_fe = _r34_fe
+check("R35 dnCreatePost helper exists with 60 s no-retry opts + mutation flag",
+      "function dnCreatePost(path, body){" in _r35_fe
+      and "apiPost(path, body, {timeoutMs: 60000, retries: 0})" in _r35_fe
+      and "window.__dnMutCount" in _r35_fe,
+      "helper present" if "function dnCreatePost(path, body){" in _r35_fe else "NO HELPER")
+check("R35 all 43 create sites route through dnCreatePost (44 incl. definition)",
+      _r35_fe.count("dnCreatePost(") >= 44,
+      f"occurrences={_r35_fe.count('dnCreatePost(')}")
+# NOTE (R35 merge): the count is a floor, not exact — later R35 workers add
+# new creates through the same helper (D-45 POST /jobs, D-23 reviews);
+# they must use dnCreatePost, not bare apiPost. The per-path counts
+# below stay exact.
+check("R35 owner create + join-request creates hardened",
+      _r35_fe.count("dnCreatePost('/vendors/owner'") == 1
+      and _r35_fe.count("dnCreatePost('/couriers/join-request'") == 2
+      and _r35_fe.count("dnCreatePost('/vendors',") == 3,
+      "owner/join-request counts off")
+check("R35 booking/order creates hardened (S1 D5)",
+      _r35_fe.count("dnCreatePost('/bookings',") == 3
+      and _r35_fe.count("dnCreatePost('/bookings/service'") == 1
+      and _r35_fe.count("dnCreatePost('/orders'") == 3,
+      "booking/order counts off")
+check("R35 service-request / jobs creates hardened (S4 scope)",
+      _r35_fe.count("dnCreatePost('/service-requests'") == 2
+      and _r35_fe.count("dnCreatePost('/jobs/'") == 1
+      and _r35_fe.count("dnCreatePost('/jobs/seekers'") == 1,
+      "svc/jobs counts off")
+check("R35 no bare create POST on the listed paths remains",
+      "apiPost('/vendors/owner'" not in _r35_fe
+      and "apiPost('/bookings'" not in _r35_fe
+      and "apiPost('/orders'" not in _r35_fe
+      and "apiPost('/service-requests'" not in _r35_fe
+      and "apiPost('/jobs/" not in _r35_fe
+      and "apiPost('/couriers/join-request'" not in _r35_fe
+      and "apiPost('/bookings/service'" not in _r35_fe,
+      "bare create found" if "apiPost('/vendors/owner'" in _r35_fe else "clean")
+check("R35 refresh bursts pause while a create is in flight (4 gates)",
+      _r35_fe.count("__dnMutCount || 0) > 0") == 5,
+      f"gate occurrences={_r35_fe.count('__dnMutCount || 0) > 0')}")
+_r35_am = _r34_fn_span("addMerchant")
+check("R35 addMerchant still awaits w11RefreshDues before render (R33 dues refresh, exactly once)",
+      _r35_am.count("w11RefreshDues()") == 1 and "w11SyncVendorSubs(true)" in _r35_am,
+      f"w11RefreshDues calls in addMerchant={_r35_am.count('w11RefreshDues()')}")
+check("R35 approve POSTs untouched by the create hardening (still inline R34 opts)",
+      _r35_fe.count("apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0})") == 2,
+      "approve opts occurrences off")
+
 # D-ADDR — saved addresses persist server-side (GET after the run's earlier POST)
 s, addrs = call("GET", "/addresses", customer)
 check("D-ADDR saved address persists across reads", s == 200 and any(a["id"] == addr["id"] and a.get("isDefault") is True for a in addrs), f"count={len(addrs)}")
