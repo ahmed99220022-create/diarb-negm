@@ -15948,6 +15948,23 @@ function submitLogin(){
   var isPhone = !!phone;
   var loginPath = isPhone ? '/auth/login' : '/auth/login-email';
   var loginBody = isPhone ? {phone: phone, password: pass} : {email: ident.toLowerCase(), password: pass};
+  /* R39 (vendor-login live re-check): while the request is in flight the
+     button MUST show it is working. Proven (P5): with /auth/login hung,
+     the shipped code showed NOTHING for ~48 s (15 s abort + 2 retries) —
+     no spinner, no disabled state, no toast — exactly the live "the button
+     did nothing" symptom, and a reload inside that window kills the attempt
+     before any toast can appear. Disabling the button + showing «جارٍ…»
+     makes a slow login distinguishable from a dead one, and also stops
+     double-clicks queueing duplicate attempts (each 401 counts toward the
+     5-failure lockout). This does NOT change routing, messages, or the
+     API — and it does NOT fix a wrong password: that still needs the
+     live-data password reset (see VERIFY-R39-VENDORLOGIN2.md). */
+  var __lgBtn = null, __lgBtnTxt = 'دخول';
+  try{
+    __lgBtn = document.querySelector('#modalZone .form-actions .btn-gold');
+    if(__lgBtn){ __lgBtnTxt = __lgBtn.textContent; __lgBtn.disabled = true; __lgBtn.style.opacity = '.55'; __lgBtn.textContent = 'جارٍ تسجيل الدخول…'; }
+  }catch(e){}
+  var __lgRestore = function(){ try{ if(__lgBtn){ __lgBtn.disabled = false; __lgBtn.style.opacity = ''; __lgBtn.textContent = __lgBtnTxt; } }catch(e){} };
   /* الدخول على الخادم: المالك الآن حساب خادم بدور admin — لا إنشاء تلقائي لأي حساب هنا */
   apiPost(loginPath, loginBody).then(function(res){
     if(res && res.token) setToken(res.token);
@@ -15968,6 +15985,7 @@ function submitLogin(){
     closeModal();
     toast('أهلًا بعودتك، '+S.account.name+'.');
   }).catch(function(err){
+    __lgRestore();
     var m = (err && err.message) || '';
     if(/verif|activ|فعّل|تفعيل/i.test(m)) toast('حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى إيميلك أولًا.', true);
     else if(err && err.status===401) toast(isPhone ? 'رقم الموبايل أو الرقم السري غير صحيح — حاول مرة أخرى.' : 'الإيميل أو الرقم السري غير صحيح — حاول مرة أخرى.', true);
@@ -22719,7 +22737,14 @@ function w4BellAdDoReject(adId, notifId){
 }
 /* R35 (S11-D-07) — bell approve/reject for a refund request
    (actionKind 'refund_review'). Approve credits the customer's
-   wallet; reject asks for a reason first, like the ad flow. */
+   wallet; reject asks for a reason first, like the ad flow.
+   R39 — approve now has a confirm step: the bell button sits beside
+   «تمييز كمقروء» on the same notification, and one click with no
+   confirmation used to approve the refund and move the money at once
+   (the most plausible cause of the live "auto-approval" in R38,
+   decision 3). The confirm dialog states the amount + that the money
+   moves to the customer's wallet, and approval needs an explicit
+   «تأكيد الاعتماد». Cancel («تراجع») approves nothing. */
 function w4BellRefund(refundId, notifId, decision){
   if(decision === 'rejected'){
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض طلب الاسترداد</h3>'
@@ -22727,6 +22752,21 @@ function w4BellRefund(refundId, notifId, decision){
       + '<div class="form-actions"><button class="btn btn-danger" onclick="(function(){var r=(document.getElementById(\'w4-br-reason\')||{}).value||\'\';if(!r.trim()){toast(\'اكتب سبب الرفض أولًا.\',true);return;}window.__w4refundRejectReason=r;closeModal();w4BellRefundDoReject(\'' + refundId + '\',\'' + notifId + '\');})()">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
     return;
   }
+  var rr = null;
+  try{ if(W4 && W4.refundsSrv) W4.refundsSrv.forEach(function(x){ if(x.id === refundId) rr = x; }); }catch(e){}
+  var showApproveConfirm = function(r){
+    var amt = r ? Number(r.amount || 0) : 0;
+    var num = r ? (r.requestNumber || '') : '';
+    var who = r ? (r.customerName || '') : '';
+    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد اعتماد الاسترداد</h3>'
+      + '<p>' + (num ? 'طلب الاسترداد <b>' + esc(num) + '</b>' + (who ? ' للعميل «' + esc(who) + '»' : '') + ' بقيمة <b>' + esc(egp(amt)) + '</b>.' : 'طلب الاسترداد هذا — تعذّر قراءة مبلغه، راجع لوحة الاستردادات قبل الاعتماد.') + '</p>'
+      + '<p class="small muted">بالاعتماد سيُضاف المبلغ إلى محفظة العميل فورًا، ويُخصم من مستحقات صاحب النشاط في التسوية التالية — ولا يمكن التراجع عن هذه الخطوة من الجرس.</p>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w4BellRefundDoApprove(\'' + refundId + '\',\'' + notifId + '\')">تأكيد الاعتماد</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  };
+  if(rr){ showApproveConfirm(rr); return; }
+  apiGet('/refunds/' + refundId).then(function(r){ showApproveConfirm(r); }).catch(function(){ showApproveConfirm(null); });
+}
+function w4BellRefundDoApprove(refundId, notifId){
   apiPost('/refunds/' + refundId + '/approve', {}).then(function(){
     closeModal(); toast('تم اعتماد الاسترداد.');
     w4BellAfterAction(notifId);
