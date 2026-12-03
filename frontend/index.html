@@ -11535,7 +11535,7 @@ function adminComplaints(){
     + '<div class="stat-card"><b>'+(kpi.avgResolutionHrs===null ? '—' : kpi.avgResolutionHrs+' ساعة')+'</b><span>متوسط زمن الحل ('+kpi.resN+' تذكرة)</span></div>'
     + '</div><p class="small muted" style="margin-top:-6px"> المؤشرات تُحسب من الطوابع الزمنية للتذاكر نفسها داخل هذا النموذج.</p>';
   if(!S.complaints.length) return h + '<div class="empty">' + (((typeof W4 !== 'undefined' && W4 && W4.ticketKpis == null && !(W4.lastTicketSync > 0))) ? 'جارٍ تحميل تذاكر الدعم من المنصة…' : 'لا توجد تذاكر دعم بعد.') + '</div>';
-  h += '<div class="grid" style="gap:12px">';
+  h += '<div class="grid" id="w45-tk-list" style="gap:12px">';
   S.complaints.forEach(function(c){
     var nextBtns = (TICKET_NEXT[c.status]||[]).map(function(st){ return '<button class="btn '+(st==='resolved' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setTicketStatus(\''+c.id+'\',\''+st+'\')">'+TICKET_LABELS[st]+' + حفظ الرد</button>'; }).join('');
     h += '<section class="card" style="padding:15px 17px"><b>'+esc(c.subject)+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+esc(c.no)+' — '+esc(c.type)+' — '+esc(TICKET_KINDS[c.kind||'other'])+'</span><br />'
@@ -24254,7 +24254,7 @@ function w4TicketListHTML(withActions){
     + '<div class="stat-card"><b>' + (kpi.avgResponseHrs === null ? '—' : kpi.avgResponseHrs + ' ساعة') + '</b><span>متوسط زمن أول رد (' + kpi.respN + ' تذكرة)</span></div>'
     + '<div class="stat-card"><b>' + (kpi.avgResolutionHrs === null ? '—' : kpi.avgResolutionHrs + ' ساعة') + '</b><span>متوسط زمن الحل (' + kpi.resN + ' تذكرة)</span></div>'
     + '</div>';
-  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-tk-q">بحث داخل التذاكر</label><input id="w45-tk-q" placeholder="ابحث برقم التذكرة أو موضوعها أو اسم المرسِل…" oninput="w45FilterCards(this, \'section.card\')" /></div></section>';
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-tk-q">بحث داخل التذاكر</label><input id="w45-tk-q" placeholder="ابحث برقم التذكرة أو موضوعها أو اسم المرسِل…" oninput="w45FilterCards(this, \'section.card\', \'#w45-tk-list\')" /></div></section>';
   if(!S.complaints.length) return h + '<div class="empty">' + ((W4.ticketKpis == null && !(W4.lastTicketSync > 0)) ? 'جارٍ تحميل تذاكر الدعم من المنصة…' : 'لا توجد تذاكر دعم بعد.') + '</div>';
   h += '<div class="grid" style="gap:12px">';
   S.complaints.forEach(function(c){
