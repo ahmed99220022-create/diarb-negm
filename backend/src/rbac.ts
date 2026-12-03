@@ -21,7 +21,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { RoleEntity, User } from './entities';
+import { RoleEntity, User, Vendor, Courier } from './entities';
 import type { AuthedUser } from './common';
 
 export const PERMISSIONS_KEY = 'permissions';
@@ -134,7 +134,26 @@ export const ADMIN_PERMISSIONS = [
  *  - admin role -> ['*']
  *  - customRoleId set (staff) -> that role's permissions (scoped to scopeVendorId)
  *  - otherwise -> base permissions of the primary role, UNION any DB role
- *    row whose name matches the primary role (so Ahmed can edit base roles too). */
+ *    row whose name matches the primary role (so Ahmed can edit base roles too).
+ *  R35 (D-62 / delivery D1) — roles are NON-exclusive (spec): one account
+ *  can be a vendor AND a courier AND a customer at once, and the single
+ *  `role` column only names the PRIMARY one. The old code resolved from
+ *  that column alone, so a vendor who was later approved as a courier
+ *  kept the `vendor` column and lost `deliveries.accept` (403 on every
+ *  accept), and vice versa. Now the effective set is the UNION of the
+ *  base permissions of EVERY capacity the user actually holds:
+ *  customer (every account WITHOUT a custom role — a custom role
+ *  REPLACES the customer base, per the pinned R15 R-10 / F15 B15-6
+ *  checks: a role holder's effective set is the role's permissions,
+ *  not role + everything a customer can do), vendor (owns >= 1
+ *  approved business, or a suspended one while the role column still
+ *  says 'vendor' — B-05 vs B15-2), courier (approved courier record,
+ *  or a suspended one while the role column still says 'courier'),
+ *  plus the
+ *  custom role when one is assigned, plus the DB role-row extras for
+ *  each held role name.
+ *  The `role` column stays as the display/primary role only; it no
+ *  longer gates capabilities. */
 export async function effectivePermissions(
   ds: DataSource, user: AuthedUser,
 ): Promise<{ permissions: string[]; scopeVendorId: string | null }> {
@@ -146,6 +165,54 @@ export async function effectivePermissions(
   const dbUser = await ds.getRepository(User).findOne({ where: { id: user.id } });
   if (!dbUser) return { permissions: [], scopeVendorId: null };
   if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null };
+  // Held capacities, from the records themselves — never from the role column
+  // alone. An APPROVED record always counts (that is the D1 fix: a
+  // courier-role user who owns an approved business keeps the vendor
+  // base). A SUSPENDED record counts only while the user's role column
+  // still names that role — the two pinned behaviours differ exactly
+  // there: R18 B-05 suspends via PATCH /vendors/:id/status, which leaves
+  // role='vendor', so the owner keeps the base and the SERVICE rejects
+  // his create/update with 400 «Vendor is suspended»; F15 B15-2 revoke
+  // suspends AND demotes the role column to 'customer'
+  // (demoteIfNothingApproved), so the revoked user loses the base
+  // entirely. 'pending' / 'rejected' records never held the capacity
+  // (the role column stays 'customer' until approval).
+  const [approvedVendorCount, suspendedVendorCount, approvedCourierCount, suspendedCourierCount] = await Promise.all([
+    ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'approved' } }),
+    ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'suspended' } }),
+    ds.getRepository(Courier).count({ where: { userId: user.id, status: 'approved' } }),
+    ds.getRepository(Courier).count({ where: { userId: user.id, status: 'suspended' } }),
+  ]);
+  const hasVendorCapacity = approvedVendorCount > 0 || (dbUser.role === 'vendor' && suspendedVendorCount > 0);
+  const hasCourierCapacity = approvedCourierCount > 0 || (dbUser.role === 'courier' && suspendedCourierCount > 0);
+  // R35 correction (found by test-e2e.py R15 R-10 / F15 B15-6): a CUSTOM
+  // role REPLACES the customer base — a staff holder's effective set is
+  // the role's permissions, not role + everything a customer can do
+  // (the pinned checks assert `vendors.create` / `bookings.view` are
+  // ABSENT for a role-content / patched-role holder). The customer base
+  // is unioned only when the user holds NO custom role. The EARNED
+  // capacities still union in both cases: a receptionist who also owns
+  // an approved business keeps the vendor base, and one who is also an
+  // approved courier keeps the courier base (delivery D1).
+  const heldRoles = dbUser.customRoleId ? [] as string[] : ['customer'];
+  if (hasVendorCapacity) heldRoles.push('vendor');
+  if (hasCourierCapacity) heldRoles.push('courier');
+  const perms = new Set<string>();
+  for (const name of heldRoles) {
+    for (const p of BASE_ROLE_PERMISSIONS[name] ?? []) perms.add(p);
+  }
+  // DB role-row extras for every held role (Ahmed can edit base roles).
+  // NOTE: never query with an empty `where` array — TypeORM treats
+  // `find({ where: [] })` as "no conditions" and returns EVERY role
+  // row, including the seeded admin row holding ['*'] (that silently
+  // granted owner powers to every custom-role holder with no vendor or
+  // courier record — caught by the R35 probe, (3a)).
+  const roleRows = heldRoles.length
+    ? await ds.getRepository(RoleEntity).find({
+        where: heldRoles.map((name) => ({ name })),
+      })
+    : [];
+  for (const r of roleRows) for (const p of r.permissions ?? []) perms.add(p);
   if (dbUser.customRoleId) {
     let r = await ds.getRepository(RoleEntity).findOne({ where: { id: dbUser.customRoleId } });
     if (!r) {
@@ -154,16 +221,16 @@ export async function effectivePermissions(
       // whatever the caller sent). Resolve by name before giving up.
       r = await ds.getRepository(RoleEntity).findOne({ where: { name: dbUser.customRoleId } });
     }
+    // The custom role's permissions, plus the earned vendor/courier
+    // bases above — never the customer base (see the note above).
+    if (r) for (const p of r.permissions ?? []) perms.add(p);
     return {
-      permissions: r ? r.permissions : [],
+      permissions: [...perms].sort(),
       scopeVendorId: dbUser.scopeVendorId ?? null,
     };
   }
-  const dbRole = await ds.getRepository(RoleEntity).findOne({ where: { name: dbUser.role } });
-  const base = BASE_ROLE_PERMISSIONS[dbUser.role] ?? [];
-  const extra = dbRole ? dbRole.permissions : [];
   return {
-    permissions: [...new Set([...base, ...extra])],
+    permissions: [...perms].sort(),
     scopeVendorId: dbUser.scopeVendorId ?? null,
   };
 }

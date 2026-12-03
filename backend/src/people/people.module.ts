@@ -837,6 +837,8 @@ export class PeopleService {
    *  too. Idempotent: a second run corrects 0. Owner-only
    *  (`subscriptions.manage`); one audit row summarises the run. */
   async healPlanBindings(admin: AuthedUser) {
+    // R35 (D-65) — see markCashPaid: rewrites subscription bindings.
+    await this.assertOwner(admin);
     const catRepo = this.vendors.manager.getRepository(Category);
     const cats = await catRepo.find();
     const catById = new Map(cats.map((c: any) => [c.id, c]));
@@ -1028,7 +1030,12 @@ export class PeopleService {
     return out;
   }
   listPlans() { return this.plans.find({ where: { isActive: true } }); }
-  createPlan(dto: PlanDto) { return this.plans.save(this.plans.create(dto)); }
+  // R35 (D-65) — plan creation is a money setter (a plan price re-prices
+  // every subscription on it): Ahmed-alone, like the sibling deletePlan.
+  async createPlan(dto: PlanDto, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    return this.plans.save(this.plans.create(dto));
+  }
 
   /** R35 (D-17) — ensure a plan has at least one price-history row
    *  (seeded from its current price at its creation time), so
@@ -1056,6 +1063,9 @@ export class PeopleService {
    *  change keep the old amount. Only the current and future months
    *  read the new price. */
   async updatePlan(id: string, dto: Partial<PlanDto>, admin: AuthedUser) {
+    // R35 (D-65) — see createPlan: a plan price re-prices every
+    // subscription on it, so the edit is Ahmed-alone.
+    await this.assertOwner(admin);
     const plan = await this.plans.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('Plan not found');
     if (dto.priceMonthly !== undefined && (typeof dto.priceMonthly !== 'number' || !Number.isFinite(dto.priceMonthly) || dto.priceMonthly < 0)) {
@@ -1142,13 +1152,32 @@ export class PeopleService {
       planName: plan?.nameAr ?? null,
     };
   }
+  /** R35 (D-62) — who may read a vendor's subscription standing: the
+   *  platform owner (DB role), the vendor's own owner, or a staff user
+   *  scoped to that vendor (scopeVendorId). `subscriptions.view` alone
+   *  cannot be the check — EVERY vendor holds it for his own standing,
+   *  so it used to open every other vendor's standing too. A missing
+   *  caller means an internal/service-to-service call, which is trusted. */
+  private async assertSubscriptionReader(vendorId: string, caller?: AuthedUser) {
+    if (!caller) return;
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId === caller.id) return;
+    const me = await this.users.findOne({ where: { id: caller.id } });
+    if (!me) throw new ForbiddenException('Not your subscription');
+    if (me.role === 'admin') return;
+    if (me.scopeVendorId && me.scopeVendorId === vendorId) return;
+    throw new ForbiddenException('Not your subscription');
+  }
+
   /** Single-vendor subscription view (fix round 4, G1): the raw
    *  subscription row PLUS the ledger-derived fields from
    *  subscriptionSummary — the same function the subscribers list,
    *  the dues alert and the join requests read. (Kept separate from
    *  vendorSubscription because the summary itself reads the raw row;
    *  merging them would recurse.) */
-  async vendorSubscriptionView(vendorId: string) {
+  async vendorSubscriptionView(vendorId: string, caller?: AuthedUser) {
+    await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     const raw = await this.vendorSubscription(vendorId);
@@ -1195,14 +1224,29 @@ export class PeopleService {
    *  vendorSubscriptionView (same fields, same 'none' shape for a
    *  vendor with no subscription) so the panel can swap the loop for
    *  this call with no other change. Capped at 100 ids per call. */
-  async vendorSubscriptionViews(vendorIds: string[]) {
+  async vendorSubscriptionViews(vendorIds: string[], caller?: AuthedUser) {
     const ids = [...new Set((vendorIds ?? []).map((s) => String(s).trim()).filter(Boolean))].slice(0, 100);
     if (!ids.length) return [];
+    // R35 (D-62) — the batch is filtered to the vendors the caller may
+    // read (owner / own / scoped); any other id is silently dropped,
+    // never leaked. Admins and internal callers see the whole batch.
+    let allowed = ids;
+    if (caller) {
+      const me = await this.users.findOne({ where: { id: caller.id } });
+      if (!me || me.role !== 'admin') {
+        const found = await this.vendors.find({ where: ids.map((id) => ({ id })) });
+        const ok = new Set(found
+          .filter((v) => v.ownerId === caller.id || (me?.scopeVendorId && me.scopeVendorId === v.id))
+          .map((v) => v.id));
+        allowed = ids.filter((id) => ok.has(id));
+        if (!allowed.length) return [];
+      }
+    }
     const [vendors, summaries] = await Promise.all([
-      this.vendors.find({ where: ids.map((id) => ({ id })) }),
-      this.subscriptionSummariesFor(ids),
+      this.vendors.find({ where: allowed.map((id) => ({ id })) }),
+      this.subscriptionSummariesFor(allowed),
     ]);
-    const subs = await this.subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } });
+    const subs = await this.subs.find({ where: allowed.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } });
     const latestByVendor = new Map<string, Subscription>();
     for (const s of subs) latestByVendor.set(s.vendorId, s);
     const planIds = [...new Set(subs.map((s) => s.planId))];
@@ -2026,7 +2070,10 @@ export class PeopleService {
    *  with two plan prices, and every view picked "latest by createdAt"
    *  — a tie away from picking a different row. startsAt (the FIRST
    *  subscription date) is preserved on the existing row. */
-  async createSubscription(vendorId: string, planId: string) {
+  async createSubscription(vendorId: string, planId: string, admin: AuthedUser) {
+    // R35 (D-65) — creating a subscription row is a money setter:
+    // Ahmed-alone (route guard alone is not the check).
+    await this.assertOwner(admin);
     const plan = await this.plans.findOne({ where: { id: planId } });
     if (!plan) throw new NotFoundException('Plan not found');
     const existing = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
@@ -2071,6 +2118,10 @@ export class PeopleService {
    *  the last settled month (never earlier than the end of the
    *  current calendar month, D-06/D-16). */
   async markCashPaid(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string } = {}) {
+    // R35 (D-65) — marking a subscription paid is a money setter:
+    // only the DB-role owner (Ahmed-alone; route guard alone is not
+    // the check).
+    await this.assertOwner(admin);
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
     const method = opts.method ?? 'cash';
@@ -2173,6 +2224,8 @@ export class PeopleService {
    *  bank transfers are recorded the same way by the owner with the
    *  matching method name. */
   async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
+    // R35 (D-65) — see markCashPaid.
+    await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (!amount || amount <= 0) throw new BadRequestException('Amount must be > 0');
@@ -2204,6 +2257,8 @@ export class PeopleService {
    *  subscription period already ended, it restarts from today (+1 month).
    *  Idempotent — calling it on an already-active vendor is a no-op. */
   async reactivateVendor(vendorId: string, admin: AuthedUser) {
+    // R35 (D-65) — see markCashPaid.
+    await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Fix round 6, I2 — a business the owner switched OFF with the
@@ -2247,6 +2302,8 @@ export class PeopleService {
    *  was already suspended is re-activated by the extension — grace means
    *  the store keeps operating (D3: ordering must not stay blocked). */
   async extendGrace(id: string, admin: AuthedUser, days: number) {
+    // R35 (D-65) — see markCashPaid.
+    await this.assertOwner(admin);
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
     if (!Number.isInteger(days) || days < 1 || days > 60) {
@@ -2276,14 +2333,17 @@ export class PeopleService {
    *  toggle-off: manuallySuspended is cleared so a later payment
    *  (mark-cash-paid / grace / reactivate) can bring the store back. */
   async suspendVendor(vendorId: string, admin: AuthedUser) {
+    // R35 (D-65) — manual suspension is a money setter: only the
+    // DB-role owner. (The daily job calls suspendVendorInternal
+    // directly with actorId null and bypasses this check.)
+    await this.assertOwner(admin);
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
   }
   /** R35 (P1-4) — the shared suspension writer: manual (owner button)
    *  and automatic (daily job) suspensions go through the same path
    *  so they can never diverge. `actorId` is null for the system job.
    *  The vendor AND every active admin are notified. */
-  async suspendVendorInternal(vendorId: string, reason: string, actorId?: string | null) {
-    const v = await this.vendors.findOne({ where: { id: vendorId } });
+  async suspendVendorInternal(vendorId: string, reason: string, actorId?: string | null) {    const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     v.status = 'suspended'; v.manuallySuspended = false; await this.vendors.save(v);
     const s = await this.vendorSubscription(vendorId);
@@ -2573,8 +2633,8 @@ export class SubscriptionsController {
   constructor(private svc: PeopleService, private scheduler: SubscriptionSchedulerService) {}
   @Get('plans') plans() { return this.svc.listPlans(); }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('plans') createPlan(@Body(new ValidationPipe({ whitelist: true })) dto: PlanDto) {
-    return this.svc.createPlan(dto);
+  @Post('plans') createPlan(@Body(new ValidationPipe({ whitelist: true })) dto: PlanDto, @CurrentUser() u: AuthedUser) {
+    return this.svc.createPlan(dto, u);
   }
   /** Fix round 14, B6 (note 40) — edit a subscription package's values. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
@@ -2619,20 +2679,20 @@ export class SubscriptionsController {
    *  Returns the same per-vendor view objects as
    *  GET /subscriptions/vendor/:vendorId, in the order found. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('batch') batch(@Query('vendorIds') vendorIds?: string) {
+  @Get('batch') batch(@Query('vendorIds') vendorIds?: string, @CurrentUser() u?: AuthedUser) {
     const ids = (vendorIds ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    return this.svc.vendorSubscriptionViews(ids);
+    return this.svc.vendorSubscriptionViews(ids, u);
   }
   // Fix round 10 — this route used to carry NO PermissionsGuard, so
   // ANY signed-in user could read ANY vendor's subscription standing
   // (the @RequirePermissions metadata was inert without the guard).
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('vendor/:vendorId') vendorSub(@Param('vendorId') id: string) {
-    return this.svc.vendorSubscriptionView(id);
+  @Get('vendor/:vendorId') vendorSub(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.vendorSubscriptionView(id, u);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId') createSub(@Param('vendorId') id: string, @Body('planId') planId: string) {
-    return this.svc.createSubscription(id, planId);
+  @Post('vendor/:vendorId') createSub(@Param('vendorId') id: string, @Body('planId') planId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.createSubscription(id, planId, u);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('due/list') due() { return this.svc.listDue(7); }

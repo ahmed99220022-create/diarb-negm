@@ -654,6 +654,33 @@ export class CommerceService {
     private people: PeopleService,
   ) {}
 
+  /** R35 (D-62) — scoped-employee read check for one vendor's rows.
+   *  The employee's EFFECTIVE permissions (DB-resolved, never the JWT
+   *  claim) must include the view permission AND his scopeVendorId must
+   *  equal the row's vendor. The blanket `user.employeeId` bypass is
+   *  gone: an employeeId in the JWT used to open ANY order/booking
+   *  platform-wide. Admins pass (the DB-role check is the caller's). */
+  private async employeeMayReadVendor(user: AuthedUser, vendorId: string | null, viewPerm: string): Promise<boolean> {
+    if (!vendorId) return false;
+    if (user.role === 'admin') return true;
+    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    return permissions.includes('*')
+      || (permissions.includes(viewPerm) && scopeVendorId === vendorId);
+  }
+  /** R35 (D-62) — vendor ids this caller may read business rows for:
+   *  vendors he owns, plus his scope vendor when his effective
+   *  permissions include the view permission. Role-column free, so a
+   *  courier-role user who owns a business sees that business's rows. */
+  private async readableVendorIds(user: AuthedUser, viewPerm: string): Promise<string[]> {
+    const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    const ids = mine.map((v) => v.id);
+    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    if (scopeVendorId && (permissions.includes('*') || permissions.includes(viewPerm)) && !ids.includes(scopeVendorId)) {
+      ids.push(scopeVendorId);
+    }
+    return ids;
+  }
+
   /** Owner-only hard delete (fix round 3, 2026-11-28, F6): the owner can
    *  delete ANYTHING, even a confirmed order. The DB role is checked
    *  here (not just the JWT claim, which can be stale) so no custom role
@@ -1470,15 +1497,21 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id }, relations: { items: true, history: true } });
     if (!o) throw new NotFoundException('Order not found');
-    // Employees on duty (JWT carries employeeId) may open ANY order
-    // read-only — the ops center's «فتح الطلب» needs it, and the local
-    // mirrors only hold the signed-in user's own orders (fix round 2,
-    // 2026-11-28). The controller guard still requires 'orders.view'.
-    if (user && user.role !== 'admin' && user.id !== o.userId && !user.employeeId) {
-      const v = await this.vendors.findOne({ where: { id: o.vendorId } });
-      if (!v || v.ownerId !== user.id) throw new ForbiddenException('Not your order');
+    // R35 — the blanket employee bypass is gone: `user.employeeId` in
+    // the JWT used to open ANY order platform-wide. An employee reads
+    // an order only when his effective permissions include orders.view
+    // AND his scopeVendorId is the order's vendor (see
+    // employeeMayReadVendor). The customer / vendor-owner checks are
+    // role-column free (roles are non-exclusive).
+    if (!user) return this.presentOrderLoaded(o); // internal call — trusted
+    if (user.role === 'admin') return this.presentOrderLoaded(o);
+    if (o.userId === user.id) return this.presentOrderLoaded(o);
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (v && v.ownerId === user.id) return this.presentOrderLoaded(o);
+    if (await this.employeeMayReadVendor(user, o.vendorId, 'orders.view')) {
+      return this.presentOrderLoaded(o);
     }
-    return this.presentOrderLoaded(o);
+    throw new ForbiddenException('Not your order');
   }
 
   async listOrders(user: AuthedUser) {
@@ -1486,24 +1519,16 @@ export class CommerceService {
       const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
       return this.presentOrders(all);
     }
-    if (user.role === 'vendor') {
-      const mine = await this.vendors.find({ where: { ownerId: user.id } });
-      const ids = mine.map((v) => v.id);
-      // Fix round 10 — roles are NOT exclusive (see common.ts): a
-      // vendor is also a customer, so his own customer orders ride
-      // along with his businesses' orders. Without this a vendor with
-      // no (or no approved) businesses saw [] here even with his own
-      // orders in the table — and the E2E seed customer, promoted to
-      // vendor by the suite's own join test, lost his order list on
-      // every second run against the same DB.
-      const where: Record<string, unknown>[] = [
-        ...ids.map((id) => ({ vendorId: id })),
-        { userId: user.id },
-      ];
-      const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
-      return this.presentOrders(rows);
-    }
-    const rows = await this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
+    // R35 — role-column free: a courier-role user who owns a business
+    // sees that business's orders (and a scoped employee sees his
+    // scope vendor's). A vendor is also a customer, so his own
+    // customer orders ride along with his businesses' orders.
+    const ids = await this.readableVendorIds(user, 'orders.view');
+    const where: Record<string, unknown>[] = [
+      ...ids.map((id) => ({ vendorId: id })),
+      { userId: user.id },
+    ];
+    const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
     return this.presentOrders(rows);
   }
 
@@ -2920,9 +2945,11 @@ export class CommerceService {
       });
       return this.presentRefunds(list);
     }
-    const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (!mine.length) throw new ForbiddenException('Not a vendor');
-    const ids = mine.map((v) => v.id);
+    // R35 — role-column free + scoped: a vendor reads his businesses'
+    // refunds; a scoped employee reads his scope vendor's (an employee
+    // with refunds.view but no vendor and no scope still 403s).
+    const ids = await this.readableVendorIds(user, 'refunds.view');
+    if (!ids.length) throw new ForbiddenException('Not a vendor');
     const list = await this.refunds.find({
       where: ids.map((id) => ({
         vendorId: id,
@@ -2940,6 +2967,10 @@ export class CommerceService {
     if (user.role === 'admin' || r.userId === user.id) return this.presentRefund(r);
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (mine.some((v) => v.id === r.vendorId)) return this.presentRefund(r);
+    // R35 — a scoped employee reads his scope vendor's refund requests.
+    if (await this.employeeMayReadVendor(user, r.vendorId, 'refunds.view')) {
+      return this.presentRefund(r);
+    }
     throw new ForbiddenException('Not your refund request');
   }
 
@@ -4235,24 +4266,24 @@ export class CommerceService {
     if (user.role === 'admin') {
       return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
     }
-    if (user.role === 'vendor') {
-      const mine = await this.vendors.find({ where: { ownerId: user.id } });
-      const vIds = mine.map((v) => v.id);
-      const res = await this.resources.find({ where: vIds.map((id) => ({ vendorId: id })) });
-      const ids = res.map((r) => r.id);
-      // Fix round 8 — service bookings have no resource: the vendor sees
-      // them through the booking's vendorId (his own businesses), not
-      // through a resource id.
-      // Fix round 10 — roles are NOT exclusive: the vendor's OWN
-      // customer bookings ride along too (same reason as listOrders).
-      const where: Record<string, unknown>[] = [
-        ...ids.map((id) => ({ resourceId: id })),
-        ...vIds.map((id) => ({ vendorId: id })),
-        { userId: user.id },
-      ];
-      return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }));
-    }
-    return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } }));
+    // R35 — role-column free: a courier-role user who owns a business
+    // sees that business's bookings (and a scoped employee sees his
+    // scope vendor's). The vendor's OWN customer bookings ride along
+    // too — roles are NOT exclusive.
+    const vIds = await this.readableVendorIds(user, 'bookings.view');
+    const res = vIds.length
+      ? await this.resources.find({ where: vIds.map((id) => ({ vendorId: id })) })
+      : [];
+    const ids = res.map((r) => r.id);
+    // Fix round 8 — service bookings have no resource: the vendor sees
+    // them through the booking's vendorId (his own businesses), not
+    // through a resource id.
+    const where: Record<string, unknown>[] = [
+      ...ids.map((id) => ({ resourceId: id })),
+      ...vIds.map((id) => ({ vendorId: id })),
+      { userId: user.id },
+    ];
+    return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }));
   }
 
   /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
@@ -4396,10 +4427,12 @@ export class CommerceService {
     return rows;
   }
 
-  /** Single booking read — same scoping as listBookings, plus employees
-   *  on duty (JWT carries employeeId) may open ANY booking read-only,
-   *  mirroring getOrder (fix round 2, 2026-11-28: the ops center's
-   *  «فتح الحجز» failed on the local mirrors). */
+  /** Single booking read — same scoping as listBookings. R35: the
+   *  blanket employee bypass is gone (see getOrder); an employee reads
+   *  a booking only when his effective permissions include
+   *  bookings.view AND his scopeVendorId is the booking's vendor. The
+   *  vendor-owner check is role-column free (roles are non-exclusive):
+   *  a courier-role user who owns the business reads its bookings. */
   async getBooking(id: string, user: AuthedUser) {
     // Fix round 10 (W20-B2): same UUID guard as getOrder — GET
     // /bookings/mine was swallowed by the :id route and 500'd on the
@@ -4407,24 +4440,21 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Booking not found');
-    if (user.role === 'admin' || user.employeeId) return this.presentBookingLoaded(b);
+    if (user.role === 'admin') return this.presentBookingLoaded(b);
     // Fix round 10 — roles are NOT exclusive: the booking's owner may
     // read his own booking whatever his current role is (a customer
     // promoted to vendor must not lose his own bookings — same as
     // getOrder above, which already allowed the owner for every role).
     if (b.userId === user.id) return this.presentBookingLoaded(b);
-    if (user.role === 'vendor') {
-      const mine = await this.vendors.find({ where: { ownerId: user.id } });
-      const res = await this.resources.find({ where: mine.map((v) => ({ vendorId: v.id })) });
-      // Fix round 8 — a service booking has no resource: the vendor owns
-      // it through the booking's vendorId.
-      if (res.some((x) => x.id === b.resourceId) || mine.some((v) => v.id === b.vendorId)) {
+    const vendorId = await this.vendorIdForBooking(b);
+    if (vendorId) {
+      const mine = await this.vendors.findOne({ where: { id: vendorId } });
+      if (mine && mine.ownerId === user.id) return this.presentBookingLoaded(b);
+      if (await this.employeeMayReadVendor(user, vendorId, 'bookings.view')) {
         return this.presentBookingLoaded(b);
       }
-      throw new ForbiddenException('Not your booking');
     }
-    if (b.userId !== user.id) throw new ForbiddenException('Not your booking');
-    return this.presentBookingLoaded(b);
+    throw new ForbiddenException('Not your booking');
   }
 
   /** Fix round 8 (service bookings) — the booked vendor of ANY booking:
@@ -4775,13 +4805,17 @@ export class CommerceService {
     if (user.role === 'admin') {
       return this.enrichDeliveries(await this.deliveries.find({ order: { createdAt: 'DESC' } }));
     }
-    const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (!mine.length) throw new ForbiddenException('Not a vendor');
-    const orders = await this.orders.find({ where: mine.map((v) => ({ vendorId: v.id })) });
-    const ids = orders.map((o) => o.id);
-    if (!ids.length) return [];
+    // R35 — role-column free + scoped: a vendor reads his businesses'
+    // deliveries; a scoped employee reads his scope vendor's. The route
+    // guard requires `deliveries.assign` (not `.view`), so the scoping
+    // check uses the same perm the guard already enforced.
+    const ids = await this.readableVendorIds(user, 'deliveries.assign');
+    if (!ids.length) throw new ForbiddenException('Not a vendor');
+    const orders = await this.orders.find({ where: ids.map((id) => ({ vendorId: id })) });
+    const orderIds = orders.map((o) => o.id);
+    if (!orderIds.length) return [];
     return this.enrichDeliveries(await this.deliveries.find({
-      where: ids.map((id) => ({ orderId: id })), order: { createdAt: 'DESC' },
+      where: orderIds.map((id) => ({ orderId: id })), order: { createdAt: 'DESC' },
     }));
   }
 
@@ -4845,6 +4879,12 @@ export class CommerceService {
     // Availability is the EFFECTIVE value (single truth shared with the
     // owner team list — see PeopleService.effectiveAvailability), and
     // live location is included so the vendor sees the nearest courier.
+    // R35 — role-column free + scoped: a scoped employee acting for his
+    // vendor reads the same list (he assigns on the vendor's behalf).
+    // The route guard requires `deliveries.assign`, so the scoping
+    // check uses the same perm the guard already enforced.
+    const ids = await this.readableVendorIds(user, 'deliveries.assign');
+    if (!ids.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
     // F17 — ordering prefers FRESH locations: a courier whose position
     // was reported in the last 10 minutes sorts first, then couriers
     // with any (stale) location, then couriers with no location at all.
@@ -4871,8 +4911,7 @@ export class CommerceService {
     if (q.deliveryId) {
       const dd = await this.deliveries.findOne({ where: { id: q.deliveryId } });
       if (dd) declinedForDelivery = new Set(dd.declinedCourierIds ?? []);
-    }
-    const all = await this.couriers.find({ where: { status: 'approved' } });
+    }    const all = await this.couriers.find({ where: { status: 'approved' } });
     const eff = await this.people.effectiveAvailability(all);
     const users = all.length
       ? await this.users.find({ where: all.map((c) => ({ id: c.userId })) })

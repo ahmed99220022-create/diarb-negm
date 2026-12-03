@@ -1,9 +1,16 @@
 // Catalog module: categories (18 sections), vendors (+ payment details),
-// products. Fix round 10 (W20-B3): vendor payment details ARE returned
-// in vendor reads (list + single) — the frontend's prepaid gate reads
-// them off the vendor object, and the ordering customer is shown the
-// chosen method's detail again on the order/booking itself. These are
-// the vendor's own published business payment details.
+// products.
+// R35 (security): vendor payment VALUES and subscription FINANCES are
+// no longer returned in public vendor reads. The round-10 (W20-B3)
+// decision to carry the full paymentDetails on every vendor object
+// made every vendor's bank/wallet/InstaPay numbers + owed amounts
+// public to guests. Now a public read carries method NAMES only
+// (paymentMethods); full values go only to the vendor's owner, the
+// platform owner, or a customer with a live order/booking with that
+// vendor (see canSeeVendorFull). The ordering customer still gets the
+// CHOSEN method's detail on the order/booking itself
+// (presentOrderLoaded / presentBookingLoaded), and the prepaid gate
+// reads method names, so checkout is unaffected.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, Res, NotFoundException, ForbiddenException, BadRequestException,
@@ -18,7 +25,7 @@ import {
   Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
   paymentDetailForMethod,
-  BookableResource, Order, RefundRequest,
+  BookableResource, Order, Booking, RefundRequest,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import type { PaymentDetails } from '../entities';
@@ -158,17 +165,19 @@ export function normalizeSizes(input: unknown): string[] | null {
   return out.length ? out : null;
 }
 
-/** Fix round 10 (W20-B3): the public vendor view now CARRIES the
- *  stored paymentDetails (the same backend store the server-driven
- *  booking/order paths read for vendorPaymentDetail). The list used to
- *  strip them and return method NAMES only — but the frontend's
- *  vendorDirectMethods() reads `paymentDetails` off the vendor object,
- *  got `{}`, and the client-side prepaid gate dead-ended pharmacy +
- *  hall for every vendor. These are the vendor's own published
- *  business payment details (the wallet number is his business phone
- *  in the common case); the ordering customer is shown the chosen
- *  method's detail again on the order/booking itself. Method names
- *  stay as `paymentMethods` for callers that only need the list. */
+/** R35 — the PUBLIC vendor shape: method NAMES only. Full payment
+ *  values never leave the server on a public read (see the module
+ *  header): `paymentDetails` is always `{}` here and `paymentMethods`
+ *  carries the available method names. Callers that may see full
+ *  values pass `full: true` to enrichVendor instead. */
+function publicVendor(v: Vendor) {
+  // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
+  // with it — strip it explicitly: it is subscription money, full-read
+  // only (enrichVendor adds it back when `full` is true).
+  const { commissionPercent: _cp, ...rest } = v as Vendor & { commissionPercent?: unknown };
+  void _cp;
+  return { ...rest, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails) };
+}
 /** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
  *  detail? An empty {} (the join/owner-create default) counts as none,
  *  so the phone-derived Vodafone Cash default applies instead. */
@@ -192,10 +201,6 @@ function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
   if (trim(d?.instapay)) out.instapay = trim(d?.instapay);
   if (trim(d?.bankAccount)) out.bankAccount = trim(d?.bankAccount);
   return out;
-}
-
-function publicVendor(v: Vendor) {
-  return { ...v, paymentDetails: v.paymentDetails ?? {}, paymentMethods: availablePaymentMethods(v.paymentDetails) };
 }
 
 /** D1 — the vendor object carries the APPROVED subscription amount as the
@@ -224,7 +229,7 @@ function publicVendor(v: Vendor) {
  *  so there is no summary-less fallback left anywhere. */
 async function enrichVendor(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>,
-  v: Vendor, keepPaymentDetails = false,
+  v: Vendor, full = false,
   /** Ledger-derived summary from PeopleService.subscriptionSummary (the
    *  ONE truth — attached on owner/single reads so business management
    *  agrees with the subscribers tab; the public list stays light
@@ -236,7 +241,14 @@ async function enrichVendor(
    *  3 queries per vendor). Single reads omit it and load as before. */
   preload?: { sub?: Subscription | null; plan?: SubscriptionPlan | null; owner?: User | null },
 ) {
-  const base = keepPaymentDetails ? { ...v } : publicVendor(v);
+  // R35 — `full` is the ONLY path to payment values and subscription
+  // money: the vendor's owner, the platform owner, or a customer with
+  // a live order/booking with this vendor (see canSeeVendorFull). A
+  // public read gets method names only (publicVendor) and NO money
+  // fields: no commissionPercent, no subscriptionAmount, no owed /
+  // paid totals. Status words (subscriptionStatus / standing / plan
+  // name) and the owner's public name stay — they are storefront data.
+  const base = full ? { ...v } : publicVendor(v);
   const sub = preload?.sub !== undefined
     ? preload.sub
     : await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
@@ -266,13 +278,16 @@ async function enrichVendor(
     // panel can show WHY a business is off (owner-switched-off vs
     // suspended for non-payment).
     manuallySuspended: (v as Vendor).manuallySuspended ?? false,
-    commissionPercent: Number(v.commissionPercent),
     // R35 (S12-D-03): whether the owner explicitly set this vendor's
     // commission (any value incl. 0%) — the frontend's effective-rate
-    // fallback needs it to tell an approved 0% from "never set".
+    // fallback needs it to tell an approved 0% from "never set". A
+    // boolean flag, not money, so it rides on every read.
     commissionExplicit: !!(v as Vendor).commissionExplicit,
-    subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
-    // Fix round 7, N1 — when no summary was loaded (no caller does
+    // R35 — money fields only on a full read (see above).
+    ...(full ? {
+      commissionPercent: Number(v.commissionPercent),
+      subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
+    } : {}),    // Fix round 7, N1 — when no summary was loaded (no caller does
     // that any more — listVendors always loads it), the standing is
     // null ("unknown"), NEVER the raw subscription-row status: the old
     // fallback (`sub?.status`, e.g. 'active') is what the frontend
@@ -282,20 +297,27 @@ async function enrichVendor(
     subscriptionEndsAt: sub?.endsAt ?? null,
     subscriptionPlanName: plan?.nameAr ?? null,
     // G1 — ledger-derived standing etc. (only when a summary was loaded).
+    // R35 — the money half of the summary (totals / owed) is full-read
+    // only; the standing words stay public.
     ...(summary ? {
       subscriptionStanding: summary.status ?? null,
       subscriptionStartsAt: summary.startsAt ?? null,
       subscriptionPattern: summary.pattern ?? null,
-      subscriptionTotalPaid: summary.totalPaidLifetime ?? 0,
-      subscriptionPaidThisMonth: summary.paidThisMonth ?? 0,
-      subscriptionOwedMonths: summary.owedMonths ?? 0,
-      subscriptionOwedAmount: summary.owedAmount ?? 0,
+      ...(full ? {
+        subscriptionTotalPaid: summary.totalPaidLifetime ?? 0,
+        subscriptionPaidThisMonth: summary.paidThisMonth ?? 0,
+        subscriptionOwedMonths: summary.owedMonths ?? 0,
+        subscriptionOwedAmount: summary.owedAmount ?? 0,
+      } : {}),
     } : {}),
   };
 }
 async function enrichVendors(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>, list: Vendor[],
   summaries?: Record<string, any>, users?: Repository<User>,
+  /** R35 — per-row full-read set: null = every row full (owner),
+   *  undefined/empty = no row full (guest). */
+  fullIds?: Set<string> | null,
 ) {
   if (!list.length) return [];
   // Fix round 6, I8 — bulk-load the three per-vendor lookups ONCE for
@@ -315,7 +337,8 @@ async function enrichVendors(
   const userById = new Map<string, User>(allUsers.map((u) => [u.id, u]));
   return Promise.all(list.map((v) => {
     const sub = latestByVendor.get(v.id) ?? null;
-    return enrichVendor(subs, plans, v, false, summaries?.[v.id], users, {
+    const full = fullIds === null ? true : !!fullIds?.has(v.id);
+    return enrichVendor(subs, plans, v, full, summaries?.[v.id], users, {
       sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
       owner: userById.get(v.ownerId) ?? null,
     });
@@ -337,6 +360,70 @@ export class CatalogService {
     @InjectDataSource() private ds: DataSource,
     private people: PeopleService,
   ) {}
+
+  /** R35 (D-65) — owner-only guard for vendor approve/suspend/terms:
+   *  the DB role must be admin (same hardening as deleteUser, R17) —
+   *  a route guard's permission check alone is not the check. */
+  private async assertOwner(user: AuthedUser) {
+    const db = await this.users.findOne({ where: { id: user.id } });
+    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
+  /** Same guard for the service methods that receive a bare admin id
+   *  (setVendorStatus is called with `admin.id` by the grant/approve
+   *  paths as well as by its own controller). */
+  private async assertOwnerById(adminId?: string) {
+    if (!adminId) throw new ForbiddenException('Only the owner can do this');
+    const db = await this.users.findOne({ where: { id: adminId } });
+    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
+
+  /** R35 — the vendors this requester may read IN FULL (payment values
+   *  + subscription money): his own businesses, plus any vendor he
+   *  holds a live (non-cancelled) order/booking with. Returns null
+   *  for the platform owner (every row full) and an empty set for a
+   *  guest. A scoped employee is deliberately NOT included: his
+   *  payment details come from the scoped order/booking reads, which
+   *  already carry the chosen method's detail. */
+  private async fullVendorIdsFor(requester?: AuthedUser): Promise<Set<string> | null> {
+    if (!requester) return new Set();
+    const me = await this.users.findOne({ where: { id: requester.id } });
+    if (!me) return new Set();
+    if (me.role === 'admin') return null;
+    const ids = new Set<string>();
+    const mine = await this.vendors.find({ where: { ownerId: requester.id } });
+    for (const v of mine) ids.add(v.id);
+    for (const id of await this.liveVendorIdsFor(requester.id)) ids.add(id);
+    return ids;
+  }
+  /** Vendors this user holds a live (non-cancelled) order/booking with
+   *  — the customer side of the full-read rule. Resource bookings
+   *  carry vendorId null; their vendor is the resource's vendor. */
+  private async liveVendorIdsFor(userId: string): Promise<Set<string>> {
+    const out = new Set<string>();
+    const orders = await this.ds.getRepository(Order).find({ where: { userId } });
+    for (const o of orders) if (o.status !== 'cancelled') out.add(o.vendorId);
+    const bookings = await this.ds.getRepository(Booking).find({ where: { userId } });
+    const resIds = [...new Set(bookings.filter((b) => !b.vendorId && b.resourceId).map((b) => b.resourceId!))];
+    const resById = new Map<string, string>();
+    if (resIds.length) {
+      const rows = await this.ds.getRepository(BookableResource).find({ where: resIds.map((id) => ({ id })) });
+      for (const r of rows) resById.set(r.id, r.vendorId);
+    }
+    for (const b of bookings) {
+      if (b.status === 'cancelled') continue;
+      if (b.vendorId) out.add(b.vendorId);
+      else if (b.resourceId && resById.get(b.resourceId)) out.add(resById.get(b.resourceId)!);
+    }
+    return out;
+  }
+  /** R35 — may this requester see this vendor's FULL values? Owner,
+   *  platform owner, or a live order/booking with the vendor. */
+  private async canSeeVendorFull(v: Vendor, requester?: AuthedUser): Promise<boolean> {
+    if (!requester) return false;
+    if (requester.id === v.ownerId) return true;
+    const full = await this.fullVendorIdsFor(requester);
+    return full === null || full.has(v.id);
+  }
 
   /** Ledger-derived summaries for vendor objects (fix round 4, G1):
    *  loaded only when the caller asked for them (owner panel / single
@@ -421,7 +508,7 @@ export class CatalogService {
       order: { createdAt: 'ASC' },
     });
     if (existing) {
-      const out: any = await enrichVendor(this.subs, this.plans, existing, false, await this.summaryFor(existing.id), this.users);
+      const out: any = await enrichVendor(this.subs, this.plans, existing, true, await this.summaryFor(existing.id), this.users);
       out.__deduped = true;
       return out;
     }
@@ -436,7 +523,7 @@ export class CatalogService {
     const _r18applicant = await this.users.findOne({ where: { id: ownerId } });
     const _r18applicantName = _r18applicant?.fullName?.trim() || null;
     await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد من «${_r18applicantName ?? 'مستخدم'}» — نشاط «${saved.nameAr}» بانتظار الاعتماد`, { vendorId: saved.id, actionKind: 'vendor_approval', customerName: _r18applicantName, userId: ownerId, ownerId });
-    return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(saved.id), this.users);
+    return enrichVendor(this.subs, this.plans, saved, true, await this.summaryFor(saved.id), this.users);
   }
   /** Fix round 6, I1(a) — OWNER creates a business FOR a merchant
    *  (the «إضافة نشاط» flow in the owner panel). The old flow had no
@@ -479,7 +566,7 @@ export class CatalogService {
       resourceId: saved.id, details: { nameAr: saved.nameAr, ownerId: dto.ownerId, amountMonthly: amountMonthly ?? null },
     }));
     const fresh = (await this.vendors.findOne({ where: { id: saved.id } }))!;
-    return enrichVendor(this.subs, this.plans, fresh, false, await this.summaryFor(saved.id), this.users);
+    return enrichVendor(this.subs, this.plans, fresh, true, await this.summaryFor(saved.id), this.users);
   }
   /** Fix round 14, B6 (note 47) — merchant search: `q` matches the
    *  business name, the business phone, or the owner's name/phone;
@@ -487,7 +574,7 @@ export class CatalogService {
    *  creation date. A merchant holding two activities is found by
    *  either activity's name; combine with `ownerId` to list all of one
    *  merchant's activities. */
-  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string) {
+  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string, requester?: AuthedUser) {
     // Fix round 15, R-18 — lazy ads merge: a legacy two-activity
     // classifieds pair created through the API is merged into the single
     // «الإعلانات المبوبة» activity on the next list read (boot runs the
@@ -522,20 +609,18 @@ export class CatalogService {
         return true;
       });
     }
-    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users);
+    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, await this.fullVendorIdsFor(requester));
   }
   async getVendor(id: string, requester?: AuthedUser) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
-    // Fix round 10 (W20-B3): paymentDetails are part of the vendor
-    // object for every reader now (see publicVendor) — the owner/admin
-    // distinction no longer strips them. keepPaymentDetails only
-    // matters for the raw-row shape (single reads keep the stored
-    // object verbatim).
-    if (requester && (requester.id === v.ownerId || requester.role === 'admin')) {
-      return enrichVendor(this.subs, this.plans, v, true, await this.summaryFor(v.id), this.users);
-    }
-    return enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(v.id), this.users);
+    // R35 — full values only to the vendor's owner, the platform owner,
+    // or a customer with a live order/booking with this vendor. Every
+    // other reader (including guests) gets method names only and no
+    // subscription money — the round-10 rule that carried the full
+    // paymentDetails on every read is reversed here.
+    const full = await this.canSeeVendorFull(v, requester);
+    return enrichVendor(this.subs, this.plans, v, full, await this.summaryFor(v.id), this.users);
   }
   /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {
@@ -550,7 +635,7 @@ export class CatalogService {
     // Fix round 14 — normalize on write (trim + drop blanks), so no
     // blank string ever counts as a registered method.
     v.paymentDetails = sanitizePaymentDetails(dto.paymentDetails);
-    return enrichVendor(this.subs, this.plans, await this.vendors.save(v), false, await this.summaryFor(vendorId), this.users);
+    return enrichVendor(this.subs, this.plans, await this.vendors.save(v), true, await this.summaryFor(vendorId), this.users);
   }
   /** Fix round 19 (B-01, X7) — generic profile update for the
    *  onboarding wizard's APPROVED path: the wizard's step-1 fields
@@ -641,13 +726,25 @@ export class CatalogService {
    *  see createVendor). `paymentMethods` keeps the name list for
    *  callers that only need it; `details` carries one {method, label,
    *  value} per registered method (cash on delivery has no value and
-   *  is not listed there). Authenticated only — the values are the
-   *  vendor's published business payment details (the same object the
-   *  public vendor reads already carry since round 10). */
-  async getVendorPaymentMethods(vendorId: string) {
+   *  is not listed there).
+   *  R35 — full values ONLY to the vendor's owner, the platform owner,
+   *  or a customer with a live order/booking with this vendor. Every
+   *  other authenticated caller gets the method NAMES only (values
+   *  empty) — the old JWT-only check let any signed-in user read any
+   *  vendor's bank/wallet/InstaPay numbers. */
+  async getVendorPaymentMethods(vendorId: string, requester?: AuthedUser) {
     const v = await this.getVendorRaw(vendorId);
     const d: PaymentDetails = v.paymentDetails ?? {};
     const methods = availablePaymentMethods(d);
+    if (!(await this.canSeeVendorFull(v, requester))) {
+      return {
+        vendorId: v.id,
+        vendorName: v.nameAr,
+        paymentMethods: methods,
+        paymentDetails: {},
+        details: [],
+      };
+    }
     return {
       vendorId: v.id,
       vendorName: v.nameAr,
@@ -686,6 +783,11 @@ export class CatalogService {
     // directly. Standalone callers (status toggle, reactivate, bulk
     // approve) pass neither, so their behaviour is unchanged.
     opts?: { skipEnrich?: boolean; skipEnsureTerms?: boolean }) {
+    // R35 (S7-D4) — approving/suspending a vendor is Ahmed-alone: the
+    // DB role must be admin (route guard alone is not the check). Every
+    // caller passes the owner's id (controller, approveVendorJoin,
+    // grant/revoke, setVendorActive).
+    await this.assertOwnerById(adminId);
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Fix round 15 (R-31a): the owner's publishing-section choice may
@@ -793,7 +895,7 @@ export class CatalogService {
     // summary + enrich is pure waste there. Return the saved row —
     // the approve caller only needs ownerId off it.
     if (opts?.skipEnrich) return saved;
-    return enrichVendor(this.subs, this.plans, saved, false, await this.summaryFor(id), this.users);
+    return enrichVendor(this.subs, this.plans, saved, true, await this.summaryFor(id), this.users);
   }
 
   /** H6 — ONE-CALL join approval (owner-only). Approves the pending
@@ -817,6 +919,8 @@ export class CatalogService {
    *  404 when the vendor (or a passed ownerId) does not exist; 409
    *  when the vendor is not pending (already decided). */
   async approveVendorJoin(id: string, dto: VendorApproveDto, admin: AuthedUser) {
+    // R35 (S7-D4) — see setVendorStatus.
+    await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.status !== 'pending') {
@@ -923,7 +1027,7 @@ export class CatalogService {
     // Re-read the vendor after the terms so the response IS the truth.
     const freshRow = await this.vendors.findOne({ where: { id } });
     const freshVendor = freshRow
-      ? await enrichVendor(this.subs, this.plans, freshRow, false, await this.summaryFor(id), this.users)
+      ? await enrichVendor(this.subs, this.plans, freshRow, true, await this.summaryFor(id), this.users)
       : vendor;
     return {
       vendor: freshVendor,
@@ -946,6 +1050,8 @@ export class CatalogService {
    *  "flip back to موقوف" on every fresh render. Returns the enriched
    *  vendor (active + status + ownerName). */
   async setVendorActive(id: string, active: boolean, admin: AuthedUser) {
+    // R35 (S7-D4) — see setVendorStatus.
+    await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (active) {
@@ -957,7 +1063,7 @@ export class CatalogService {
       sub.status = 'suspended';
       await this.subs.save(sub);
     }
-    return enrichVendor(this.subs, this.plans, (await this.vendors.findOne({ where: { id } }))!, false, await this.summaryFor(id), this.users);
+    return enrichVendor(this.subs, this.plans, (await this.vendors.findOne({ where: { id } }))!, true, await this.summaryFor(id), this.users);
   }
 
   /** Owner sets subscription + commission for a vendor (step 2 of approval).
@@ -985,6 +1091,9 @@ export class CatalogService {
     // month and silently shrink the owed-months/dues count.
     // Standalone calls keep today's dates (unchanged).
     opts?: { skipEnrich?: boolean; useVendorCreatedAtForNewSub?: boolean }) {
+    // R35 (S7-D4) — setting subscription/commission terms is
+    // Ahmed-alone (route guard alone is not the check).
+    await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Fix round 15 (R-31a): honour the owner's publishing-section
@@ -1108,7 +1217,7 @@ export class CatalogService {
     // the vendor after the terms land, so this intermediate summary +
     // enrich is pure waste there. Return the saved row (approve
     // discards it — it only needs subscription + plan from here).
-    return { vendor: opts?.skipEnrich ? v : await enrichVendor(this.subs, this.plans, v, false, await this.summaryFor(id), this.users), subscription: sub, plan };
+    return { vendor: opts?.skipEnrich ? v : await enrichVendor(this.subs, this.plans, v, true, await this.summaryFor(id), this.users), subscription: sub, plan };
   }
 
   /** Owner hard-delete of a business (Ahmed 2026-11-28: the owner can
@@ -1122,6 +1231,9 @@ export class CatalogService {
    *  the role falls back to 'customer'. Audit-logged + the owner
    *  notified. One transaction: nothing is half-deleted. */
   async deleteVendor(id: string, admin: AuthedUser) {
+    // R35 (S7-D4) — hard-deleting a business is Ahmed-alone (same
+    // hardening as the other vendor setters here).
+    await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     const nameAr = v.nameAr;
@@ -1732,27 +1844,34 @@ export class VendorsController {
   @Post('owner') createByOwner(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: OwnerVendorDto) {
     return this.svc.createVendorByOwner(u, dto);
   }
-  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string) {
-    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to);
+  @UseGuards(OptionalJwtGuard)
+  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @CurrentUser() u?: AuthedUser) {
+    // R35 — the requester (when signed in) decides which rows come back
+    // in full; guests get method names only on every row.
+    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to, u);
   }
   @UseGuards(OptionalJwtGuard)
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
-    // Fix round 10 (W20-B3): the vendor object carries paymentDetails
-    // for every reader (see publicVendor) — the prepaid gate reads them.
+    // R35 — the vendor object carries payment VALUES only for the
+    // owner / platform owner / a live-order customer (see
+    // canSeeVendorFull); every other reader gets method names only.
     return this.svc.getVendor(id, u);
   }
   @UseGuards(JwtAuthGuard)
-  @Get(':id/payment-methods') methods(@Param('id') id: string) {
+  @Get(':id/payment-methods') methods(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     // Fix round 14 — now returns the FULL registered details (values
     // per method), not just method names: the payment-details screen
     // reads `details` / `paymentDetails` from this one call.
-    return this.svc.getVendorPaymentMethods(id);
+    // R35 — full values only to the owner / platform owner / a customer
+    // with a live order or booking with this vendor; everyone else gets
+    // the method names only.
+    return this.svc.getVendorPaymentMethods(id, u);
   }
   /** Fix round 14 — explicit alias for the payment-details screen:
    *  same payload as :id/payment-methods (full details + method list). */
   @UseGuards(JwtAuthGuard)
-  @Get(':id/payment-details') details(@Param('id') id: string) {
-    return this.svc.getVendorPaymentMethods(id);
+  @Get(':id/payment-details') details(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.getVendorPaymentMethods(id, u);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Patch(':id/payment-details')

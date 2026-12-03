@@ -126,7 +126,10 @@ check("18 categories seeded", s == 200 and len(cats) == 18, f"count={len(cats)}"
 s, vendors = call("GET", "/vendors")
 rest = next(v for v in vendors if "الشيف" in v["nameAr"])
 pharm = next(v for v in vendors if "النور" in v["nameAr"])
-check("R10 vendor list carries paymentDetails (W20-B3)", rest.get("paymentDetails", {}).get("wallets", {}).get("vodafone") == "01001234567" and str(rest.get("paymentDetails", {}).get("bankAccount", "")).startswith("EG00"), rest.get("paymentDetails"))
+# R35 (item 1) reverses W20-B3: the PUBLIC list carries method NAMES only —
+# payment values are owner/admin/live-customer only (see the owner read
+# below and the R14 section for the full-details contract).
+check("R35 public vendor list carries method NAMES only, no payment values", "vodafone_cash" in (rest.get("paymentMethods") or []) and "instapay" in (rest.get("paymentMethods") or []) and (rest.get("paymentDetails") or {}) == {} and "01001234567" not in str(rest), rest)
 s, prods = call("GET", f"/vendors/{rest['id']}/products")
 p1 = next(p for p in prods if 'فراخ' in p['nameAr'])
 s, resources = call("GET", "/resources?type=field")
@@ -533,7 +536,7 @@ check("admin bell has vendor-approval notification", s == 200 and any((n.get("da
 s, uc = call("GET", "/notifications/unread-count", admin)
 check("admin unread count > 0", s == 200 and uc.get("unread", 0) > 0, uc)
 s, pub = call("GET", f"/vendors/{jv_id}")
-check("R10 public vendor read carries paymentDetails (W20-B3)", s == 200 and (pub.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", pub.get("paymentDetails"))
+check("R35 public vendor read hides payment values, names only (reverses W20-B3)", s == 200 and (pub.get("paymentDetails") or {}) == {} and "vodafone_cash" in (pub.get("paymentMethods") or []) and "01009998877" not in str(pub), pub)
 s, own = call("GET", f"/vendors/{jv_id}", customer)
 check("owner vendor read shows payment details", s == 200 and (own.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", own)
 s, b = call("PATCH", f"/vendors/{jv_id}/status", admin, {"status": "approved"})
@@ -688,8 +691,8 @@ s, me_c = call("GET", "/auth/me", courier)
 check("D2 courier session carries courier status", s == 200 and (me_c.get("courier") or {}).get("status") == "approved", me_c.get("courier"))
 
 # D1 — approved subscription amount is the single source of truth
-s, vj = call("GET", f"/vendors/{jv_id}")
-check("D1 vendor object carries approved subscriptionAmount 500 (not category default)", s == 200 and float(vj.get("subscriptionAmount")) == 500 and float(vj.get("commissionPercent")) == 10, (vj.get("subscriptionAmount"), vj.get("commissionPercent")))
+s, vj = call("GET", f"/vendors/{jv_id}", customer)  # R35: money fields are owner/admin/live-customer only — the OWNER read carries them
+check("D1 vendor object carries approved subscriptionAmount 500 (not category default) — owner read", s == 200 and float(vj.get("subscriptionAmount")) == 500 and float(vj.get("commissionPercent")) == 10, (vj.get("subscriptionAmount"), vj.get("commissionPercent")))
 s, vs = call("GET", f"/subscriptions/vendor/{jv_id}", admin)
 check("D1 vendor subscription carries amountMonthly 500", s == 200 and float(vs.get("amountMonthly")) == 500, vs)
 
@@ -1147,11 +1150,36 @@ s, b = call("PATCH", f"/resources/{field_res['id']}", admin, {"nightPricePerUnit
 check("R4 night price restored to 200", s == 200 and float(b.get("nightPricePerUnit")) == 200, b.get("nightPricePerUnit"))
 expect403("R4 plain customer cannot edit resource prices", "PATCH", f"/resources/{field_res['id']}", mail_token, {"nightPricePerUnit": 999})
 
-# R7 — an employee on duty opens ANY order / booking read-only (ops center)
+# R7 — R35 (item 3, D-62): the blanket employee bypass is GONE. An
+# employee opens an order/booking ONLY when his effective permissions
+# include the relevant view perm AND his scopeVendorId matches the
+# row's vendor (or he is the platform owner). The unscoped ops-center
+# employee below gets 403 on both rows; scoped to the restaurant he
+# reads its order but still not the field booking (another vendor).
 s, b = call("GET", f"/orders/{o6['id']}", elog2["token"])
-check("R7 employee opens another user's order", s == 200 and b.get("id") == o6["id"], f"got {s}")
+check("R35 R7 unscoped employee cannot open another vendor's order", s == 403, f"got {s}")
 s, b = call("GET", f"/bookings/{day_bk['id']}", elog2["token"])
-check("R7 employee opens another user's booking", s == 200 and b.get("id") == day_bk["id"], f"got {s}")
+check("R35 R7 unscoped employee cannot open another vendor's booking", s == 403, f"got {s}")
+s, _r7_emps = call("GET", "/admin/employees", admin)
+_r7_emp = next((e for e in (_r7_emps or []) if e.get("id") == emp2_id), None)
+_r7_uid = _r7_emp.get("userId") if _r7_emp else None
+check("R7 scoped setup: employee user id resolves", _r7_uid is not None, _r7_emp)
+_r7_role_name = f"R7 scope tester {int(time.time())}"
+s, _r7_role = call("POST", "/admin/roles", admin, {"name": _r7_role_name, "permissions": ["orders.view", "bookings.view"]})
+check("R7 scoped setup: role with orders/bookings view created", s in (200, 201) and _r7_role.get("id"), _r7_role)
+_r7_role_id = _r7_role.get("id") if s in (200, 201) else None
+if _r7_uid and _r7_role_id:
+    s, _r7_asg = call("POST", f"/admin/users/{_r7_uid}/assign-role", admin, {"customRoleId": _r7_role_id, "scopeVendorId": rest["id"]})
+    check("R7 scoped setup: employee scoped to the restaurant", s in (200, 201) and _r7_asg.get("scopeVendorId") == rest["id"], _r7_asg)
+    s, _r7_elog = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": "empnew123"})
+    check("R7 scoped employee re-logs in", s in (200, 201) and _r7_elog.get("token"), _r7_elog)
+    _r7_tok = _r7_elog.get("token")
+    s, b = call("GET", f"/orders/{o6['id']}", _r7_tok)
+    check("R7 scoped employee opens the in-scope order", s == 200 and b.get("id") == o6["id"], f"got {s}")
+    s, b = call("GET", f"/bookings/{day_bk['id']}", _r7_tok)
+    check("R7 scoped employee still cannot open the out-of-scope field booking", s == 403, f"got {s}")
+    s, _r7_rev = call("POST", f"/admin/users/{_r7_uid}/assign-role", admin, {"customRoleId": None})
+    check("R7 cleanup: scoped role revoked", s in (200, 201) and _r7_rev.get("customRoleId") is None, _r7_rev)
 expect403("R7 plain customer cannot open another user's order", "GET", f"/orders/{o6['id']}", mail_token)
 
 # R11 — owner hard-deletes a vendor (cascades to its order + product)
@@ -1272,7 +1300,7 @@ if mine:
     check("F2 lifetime paid/commission from the ledger", abs(m["totalPaidLifetime"] - 500) < 0.01 and abs(m["totalCommissionLifetime"] - 100) < 0.01, (m["totalPaidLifetime"], m["totalCommissionLifetime"]))
     check("F2 payments list carries this month's payment", any(float(p["amount"]) == 500 for p in m["payments"]), m["payments"])
 # one amount, four views: vendor object, subscription, owner directory, subscribers
-s, vj2 = call("GET", f"/vendors/{sv_id}")
+s, vj2 = call("GET", f"/vendors/{sv_id}", admin)  # R35: subscriptionAmount is owner/admin/live-customer only
 s, vs2 = call("GET", f"/subscriptions/vendor/{sv_id}", admin)
 s, det = call("GET", f"/admin/users/{admin_id}/details", admin)
 det_sub = next((v["subscription"] for v in det.get("vendors", []) if v["id"] == sv_id), None) if s == 200 else None
@@ -1283,7 +1311,7 @@ check("F2 terms change to 600", s in (200, 201) and terms2.get("subscription", {
 s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
 mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
 check("F2 after terms change: amount 600, startsAt unchanged", s == 200 and mine and float(mine[0]["amount"]) == 600 and mine[0]["startsAt"] == today, mine[0] if mine else subs)
-s, vj2 = call("GET", f"/vendors/{sv_id}")
+s, vj2 = call("GET", f"/vendors/{sv_id}", admin)  # R35: subscriptionAmount is owner/admin/live-customer only
 check("F2 vendor object agrees after terms change (600)", s == 200 and float(vj2.get("subscriptionAmount")) == 600, vj2.get("subscriptionAmount"))
 s, terms3 = call("PATCH", f"/vendors/{sv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
 check("F2 terms restored to 500", s in (200, 201), terms3)
@@ -1732,7 +1760,7 @@ check("G1 dues alert: totalOwed covers the fixtures (>=4200) and is not 'all set
 check("G1 dues totalOwed == subscribers totals.totalOwed (one function)",
       s == 200 and abs(float(_dues.get("totalOwed", 0)) - float((_subs2.get("totals") or {}).get("totalOwed", -1))) < 0.01,
       (_dues.get("totalOwed"), (_subs2.get("totals") or {}).get("totalOwed")))
-s, _vj_a = call("GET", f"/vendors/{_g4_vid_a}")
+s, _vj_a = call("GET", f"/vendors/{_g4_vid_a}", admin)  # R35: subscriptionAmount is owner/admin/live-customer only
 check("G1 vendor object agrees (600, standing owed, startsAt 3mo ago)",
       s == 200 and float(_vj_a.get("subscriptionAmount")) == 600 and _vj_a.get("subscriptionStanding") == "owed"
       and _vj_a.get("subscriptionStartsAt") == _G4_M3.isoformat(), _vj_a)
@@ -2993,7 +3021,11 @@ def _r14no():
 # below must use the field owner's token (a restaurant-owner token 403s).
 _r14_field_owner = login("01000000006", "vendor123")
 
-s, _r14pm = call("GET", f"/vendors/{rest['id']}/payment-methods", customer)
+# R35 (item 1): full payment values go only to the vendor OWNER (the
+# `vendor` token below), an admin, or a customer with a live
+# order/booking with the vendor. A stranger gets names only (checked
+# right after the alias).
+s, _r14pm = call("GET", f"/vendors/{rest['id']}/payment-methods", vendor)
 _r14pd = _r14pm.get("paymentDetails", {}) if s == 200 else {}
 _r14det = {d.get("method"): d.get("value") for d in (_r14pm.get("details") or [])} if s == 200 else {}
 check("R14 payment-methods returns FULL details (all wallets + instapay + bank)",
@@ -3004,9 +3036,16 @@ check("R14 payment-methods returns FULL details (all wallets + instapay + bank)"
       and _r14det.get("vodafone_cash") == "01001234567"
       and _r14det.get("etisalat_cash") == "01111234567"
       and _r14det.get("instapay") == "chef@instapay", _r14pm)
-s, _r14pd2 = call("GET", f"/vendors/{rest['id']}/payment-details", customer)
+s, _r14pd2 = call("GET", f"/vendors/{rest['id']}/payment-details", vendor)
 check("R14 payment-details alias returns the same full details",
       s == 200 and _r14pd2.get("paymentDetails", {}).get("wallets", {}).get("vodafone") == "01001234567", _r14pd2)
+
+_r14_stranger_tok, _, _ = _mk_email_user("r14stranger", "عميل غريب R14")
+s, _r14pm_pub = call("GET", f"/vendors/{rest['id']}/payment-methods", _r14_stranger_tok)
+check("R35 payment-methods for a stranger: names only, no values",
+      s == 200 and "vodafone_cash" in (_r14pm_pub.get("paymentMethods") or [])
+      and (_r14pm_pub.get("paymentDetails") or {}) == {} and (_r14pm_pub.get("details") or []) == []
+      and "01001234567" not in str(_r14pm_pub), _r14pm_pub)
 
 s, _r14o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم", "useWalletCredit": False})  # R15 (R-06): seed customer still holds the 120 refund balance — opt out so the receipt flow below has an awaiting order to act on
 _r14oid = _r14o.get("id") if s in (200, 201) else None
