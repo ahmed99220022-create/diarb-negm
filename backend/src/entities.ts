@@ -1406,6 +1406,49 @@ export class WalletLedgerEntry {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+// ---------------------------------------------------------------------------
+// R35 (F-LocalOnly, D-71): home-page banners. The owner banner admin
+// (addBanner/saveBanner/toggleBanner/deleteBanner) mutated local-only
+// S.banners + a no-op saveState() — every edit evaporated on reload.
+// Banners are public home content: a real table, a public active-only
+// read for guests, and owner-only writes.
+// ---------------------------------------------------------------------------
+@Entity('banners')
+export class Banner {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() title!: string;
+  @Column({ type: 'text' }) text!: string;
+  @Column({ default: '#11603f' }) color!: string;
+  @Column({ default: true }) active!: boolean;
+  @Column({ default: 0 }) sortOrder!: number;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+// ---------------------------------------------------------------------------
+// R35 (F-LocalOnly, D-71): financial settlements. The owner finance tab
+// (createSettlement/markSettlementPaid) created S.settlements rows locally
+// only — the "settled / deducted from dues" claim never reached the
+// server. A settlement is an owner record that a vendor's net dues for a
+// period were paid out: one open-or-paid row per vendor + period.
+// ---------------------------------------------------------------------------
+export type SettlementStatus = 'review' | 'paid';
+@Entity('settlements')
+export class Settlement {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() period!: string;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) sales!: number;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) refundsAmt!: number;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) net!: number;
+  @Column({ type: 'varchar', default: 'review' }) status!: SettlementStatus;
+  @Column({ type: 'varchar', nullable: true }) createdBy?: string | null;
+  @Column({ type: 'varchar', nullable: true }) paidDate?: string | null;
+  @Column({ type: 'varchar', nullable: true }) paidBy?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -1419,4 +1462,5 @@ export const ALL_ENTITIES = [
   PaymentReceipt,
   RefundRequest, WalletLedgerEntry,
   HallPricing, ViewingHours, ViewingRequest, ServiceRequest,
+  Banner, Settlement,
 ];

@@ -12,6 +12,8 @@ import { AdminModule } from './admin/admin.module';
 import { OpsModule } from './ops/ops.module';
 import { JobsModule } from './jobs/jobs.module';
 import { ServiceRequestsModule } from './service-requests/service-requests.module';
+import { BannersModule } from './banners/banners.module';
+import { SettlementsModule } from './settlements/settlements.module';
 
 @Controller()
 export class HealthController {
@@ -92,6 +94,8 @@ export class HealthController {
     OpsModule,
     JobsModule,
     ServiceRequestsModule,
+    BannersModule,
+    SettlementsModule,
   ],
   controllers: [HealthController],
 })
