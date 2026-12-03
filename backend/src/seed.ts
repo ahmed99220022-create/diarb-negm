@@ -285,7 +285,7 @@ export async function seed(ds: DataSource) {
     ['b-est2', 'عقارات المستقبل', 'estate', 'طحا المرج', 4.2, '0100 000 0802', '10 صباحًا — 9 مساءً', 'تسويق عقاري وتشطيبات، مع معاينة مجانية.'],
     ['b-car1', 'معرض النور للسيارات', 'cars', 'طريق ديرب — الزقازيق', 4.5, '0100 000 0901', '10 صباحًا — 10 مساءً', 'سيارات جديدة ومستعملة مع إمكانية التقسيط عبر البنوك.'],
     ['b-car2', 'مركز الأمان لصيانة السيارات', 'cars', 'العصايد', 4.6, '0100 000 0902', '9 صباحًا — 9 مساءً', 'ميكانيكا وكهرباء وعفشة، وكشف كمبيوتر.'],
-    ['b-job1', 'شركة النخبة للتوظيف', 'jobs', 'برج الأطباء — الدور الثالث', 4.1, '0100 000 1001', '9 صباحًا — 5 مساءً', 'فرص عمل داخل الشرقية والقاهرة للمؤهلات المختلفة.'],
+    ['b-job1', 'شركة النخبة للتوظيف', 'jobs', 'برج الأطباء — الدور الثالث', 4.1, '0100 000 1001', '9 صباحًا — 5 مساءً', 'فرص عمل داخل ديرب نجم وقراها للمؤهلات المختلفة.'],
     ['b-job2', 'بوابة وظائف ديرب', 'jobs', 'أونلاين', 4.0, '0100 000 1002', 'على مدار الساعة', 'إعلانات وظائف محلية محدثة من أصحاب الأعمال في المدينة والقرى.'],
     ['b-edu1', 'مركز التفوق التعليمي', 'edu', 'شارع النصر', 4.7, '0100 000 1101', '12 ظهرًا — 9 مساءً', 'دروس تقوية لجميع المراحل، ومجموعات صغيرة.'],
     ['b-edu2', 'حضانة براعم المستقبل', 'edu', 'كفر الجنيدي', 4.8, '0100 000 1102', '7 صباحًا — 3 عصرًا', 'حضانة مرخصة بمنهج منتسوري وحديقة ألعاب آمنة.'],
@@ -370,14 +370,17 @@ export async function seed(ds: DataSource) {
   const p1 = await products.save(products.create({
     vendorId: restaurant.id, categoryId: restaurant.categoryId, nameAr: 'وجبة فراخ مشوية',
     description: 'فراخ مشوية + أرز + سلطة', price: 120, unit: 'piece', stock: 50,
+    imageUrl: 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70',
   }));
   const p2 = await products.save(products.create({
     vendorId: restaurant.id, categoryId: restaurant.categoryId, nameAr: 'بيتزا خضار كبيرة',
     price: 150, unit: 'piece', stock: 30,
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/13/Margarita_Pizza.jpg/960px-Margarita_Pizza.jpg',
   }));
   await products.save(products.create({
     vendorId: pharmacy.id, categoryId: pharmacy.categoryId, nameAr: 'فيتامين سي 1000',
     price: 85, unit: 'piece', stock: 100,
+    imageUrl: 'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70',
   }));
 
   // Products — the app's PROD_SEED (frontend), with the verified photo URLs.
@@ -409,6 +412,23 @@ export async function seed(ds: DataSource) {
     p17: U + 'photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
     p18: U + 'photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=640&q=70',
   };
+  // D9: صور الأنشطة — كل نشاط له صورة مطابقة من صوره الموثقة (صورة منتج
+  // من نفس النشاط حيث أمكن؛ مول ديرب والعطور ومعرض السيارات بصور موثقة
+  // جديدة من نفس البحث). تُطبَّق على البائعين المنشأين أعلاه.
+  const VENDOR_IMG: Record<string, string> = {
+    'b-food1': PROD_IMG['p1'], 'b-gro1': PROD_IMG['p7'], 'b-gro2': PROD_IMG['p10'],
+    'b-fash1': PROD_IMG['p12'], 'b-mob1': PROD_IMG['p21'], 'b-mob2': PROD_IMG['p22'],
+    'b-pha1': PROD_IMG['p15'], 'b-sports1': PROD_IMG['p17'],
+    'b-shp1': 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1',
+    'b-shp2': 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg',
+    'b-car1': 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg',
+  };
+  for (const [bizId, imageUrl] of Object.entries(VENDOR_IMG)) {
+    const v = vendorByBiz.get(bizId);
+    if (v) { v.imageUrl = imageUrl; await vendors.save(v); }
+  }
+  // D-S3-05: وحدة البيع للبقالة — الكيلو/اللتر بدل «قطعة» الافتراضية.
+  const PROD_SEED_UNITS: Record<string, string> = { p7: 'liter', p8: 'kilo', p9: 'kilo', p10: 'kilo' };
   const PROD_SEED: [string, string, string, number, number | null, string, number, string[]?][] = [
     ['p1', 'b-food1', 'مشويات مشكلة (1 كجم)', 250, 300, 'كباب وكفتة وريش على الفحم مع أرز بسمتي وسلطات.', 12],
     ['p2', 'b-food1', 'كبسة فراخ', 120, null, 'فرخة كاملة على أرز كبسة بالمكسرات.', 20],
@@ -445,7 +465,7 @@ export async function seed(ds: DataSource) {
     const v = bizId === 'b-sports1' ? field : vendorByBiz.get(bizId)!;
     await products.save(products.create({
       vendorId: v.id, categoryId: v.categoryId, nameAr, description,
-      price, oldPrice: oldPrice ?? null, unit: 'piece', stock,
+      price, oldPrice: oldPrice ?? null, unit: PROD_SEED_UNITS[pid] ?? 'piece', stock,
       imageUrl: PROD_IMG[pid], sizes: sizes ?? null,
     }));
   }

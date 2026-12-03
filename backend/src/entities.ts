@@ -238,6 +238,9 @@ export class Vendor {
   @Column() categoryId!: string;
   /** Short description shown on the business page (from the app's demo catalog). */
   @Column({ nullable: true }) description?: string;
+  /** Photo shown on the business card and business page (D9 — seed
+   *  businesses reuse their verified product photos). */
+  @Column({ nullable: true }) imageUrl?: string;
   /** Working hours as shown on the business page, e.g. '10 صباحًا — 10 مساءً'. */
   @Column({ nullable: true }) hours?: string;
   @Column({ nullable: true }) city?: string;
