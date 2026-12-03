@@ -302,6 +302,24 @@ async function bootstrap() {
     console.error('[subscriptions] heal failed:', (e as Error).message);
   }
 
+  // R44 — phantom seed-arrears reset (binding parent decision):
+  // seed vendors' subscription terms start December 2026, not their
+  // creation date (~27 Nov). Rewrites startsAt to 2026-12-01 ONLY for
+  // rows matching all four seed conjuncts (fixture-owner phone,
+  // vendor created before 2026-12-01, startsAt before 2026-12-01, no
+  // subscription payment ever) — self-registered vendors are never
+  // touched. Idempotent (second run resets 0); also runs lazily on
+  // dues/subscribers reads. Only startsAt moves: statuses, grace,
+  // endsAt, plans and the ledger are untouched. A failure here must
+  // never fail the boot.
+  try {
+    const people = app.get(PeopleService);
+    const r44 = await people.resetSeedVendorArrears();
+    console.log('[seed-arrears-reset]', JSON.stringify(r44));
+  } catch (e) {
+    console.error('[seed-arrears-reset] heal failed:', (e as Error).message);
+  }
+
   // Roles heal (fix round 5): the `vendor_receptionist` role was added
   // to the seed after the live DB was first seeded, and the seed never
   // re-runs on a non-empty DB — so the live roles table has no such
