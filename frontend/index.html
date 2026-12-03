@@ -15893,8 +15893,8 @@ function verifyRegCode(){
 }
 function openLogin(){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل الدخول</h3>'
-    + '<p class="small muted" style="margin-top:0">ادخل بإيميلك ورقمك السري.</p>'
-    + '<div class="field"><label for="lg-email">الإيميل *</label><input id="lg-email" type="email" dir="ltr" placeholder="name@mail.com" autocomplete="email" /></div>'
+    + '<p class="small muted" style="margin-top:0">ادخل بإيميلك أو رقم موبايلك والرقم السري.</p>'
+    + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" type="email" dir="ltr" placeholder="name@mail.com أو 01xxxxxxxxx" autocomplete="email" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" type="password" dir="ltr" autocomplete="current-password" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitLogin()">دخول</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p>'
@@ -15913,11 +15913,28 @@ function openLogin(){
   });
 }
 function submitLogin(){
-  var email = ((document.getElementById('lg-email')||{}).value || '').trim().toLowerCase();
+  var ident = ((document.getElementById('lg-email')||{}).value || '').trim();
   var pass = ((document.getElementById('lg-pass')||{}).value || '');
-  if(!email || !pass){ toast('أدخل الإيميل والرقم السري.', true); return; }
+  if(!ident || !pass){ toast('أدخل الإيميل أو رقم الموبايل والرقم السري.', true); return; }
+  /* R38 (DEFECT 4): a phone identifier must go to the phone endpoint.
+     /auth/login-email resolves ONLY an exact email (or the `admin`
+     alias) — a phone-only account (every seeded vendor, e.g.
+     01000000001 «صاحب مطعم الشيف», email null) can never match there,
+     so the button always ended in a 401 + a 3.4 s toast with the modal
+     still open: the "dead button". The phone endpoint /auth/login
+     already authenticates these accounts (and checks phoneVerified).
+     Normalise +20 / 20 prefixes to the canonical 01… form the server
+     stores, so 01000000001 / +201000000001 / 201000000001 all match. */
+  var digits = ident.replace(/[\s\-]/g, '');
+  var phone = null;
+  if(/^01[0-9]{9}$/.test(digits)) phone = digits;
+  else if(/^\+201[0-9]{9}$/.test(digits)) phone = '0' + digits.slice(3);
+  else if(/^201[0-9]{9}$/.test(digits)) phone = '0' + digits.slice(2);
+  var isPhone = !!phone;
+  var loginPath = isPhone ? '/auth/login' : '/auth/login-email';
+  var loginBody = isPhone ? {phone: phone, password: pass} : {email: ident.toLowerCase(), password: pass};
   /* الدخول على الخادم: المالك الآن حساب خادم بدور admin — لا إنشاء تلقائي لأي حساب هنا */
-  apiPost('/auth/login-email', {email:email, password:pass}).then(function(res){
+  apiPost(loginPath, loginBody).then(function(res){
     if(res && res.token) setToken(res.token);
     applyMe(res);
     /* جلسة جديدة: تُمسح مرايا أي جلسة سابقة وتُبنى «طلباتي» من الخادم فقط */
@@ -15938,7 +15955,7 @@ function submitLogin(){
   }).catch(function(err){
     var m = (err && err.message) || '';
     if(/verif|activ|فعّل|تفعيل/i.test(m)) toast('حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى إيميلك أولًا.', true);
-    else if(err && err.status===401) toast('الإيميل أو الرقم السري غير صحيح — حاول مرة أخرى.', true);
+    else if(err && err.status===401) toast(isPhone ? 'رقم الموبايل أو الرقم السري غير صحيح — حاول مرة أخرى.' : 'الإيميل أو الرقم السري غير صحيح — حاول مرة أخرى.', true);
     else toast(m || 'تعذّر تسجيل الدخول — حاول مرة أخرى.', true);
   });
 }
@@ -25244,9 +25261,9 @@ openLogin = function(){
   if(__w4orig_openLogin) __w4orig_openLogin();
   try{
     var lab = document.querySelector('label[for="lg-email"]');
-    if(lab) lab.textContent = 'الإيميل أو اسم المستخدم *';
+    if(lab) lab.textContent = 'الإيميل أو رقم الموبايل أو اسم المستخدم *';
     var inp = document.getElementById('lg-email');
-    if(inp){ inp.setAttribute('type', 'text'); inp.placeholder = 'name@mail.com'; inp.setAttribute('autocomplete', 'username'); }
+    if(inp){ inp.setAttribute('type', 'text'); inp.placeholder = 'name@mail.com أو 01xxxxxxxxx'; inp.setAttribute('autocomplete', 'username'); }
   }catch(_){}
 };
 /* (2) تغيير كلمة المرور: الأصل كان يقبل 4 أحرف في الواجهة بينما الخادم يرفض
