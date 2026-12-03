@@ -2778,6 +2778,15 @@ export class CommerceService {
       }
       return this.presentOrderLoaded(o);
     }
+    // Fix round 38 (Side finding C) — a cancelled (or otherwise
+    // non-awaiting) order must never be resurrected by confirming its
+    // still-pending receipt (cancel leaves receiptStatus 'pending'):
+    // the status gate mirrors confirmPayment. Placed after the R15
+    // heal branch above, so a paid + receipt-confirmed legacy row
+    // that is still awaiting still heals to confirmed.
+    if (o.status !== 'awaiting_payment_confirmation') {
+      throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
+    }
     // Fix round 15 (R-30) — the gate is the pending receipt alone: a
     // booking declared paid via mark-paid carries paymentStatus 'paid'
     // with a PENDING receipt, and its receipt must be confirmable here.
@@ -2852,6 +2861,25 @@ export class CommerceService {
         await this.bookings.save(b);
       }
       return this.presentBookingLoaded(b);
+    }
+    // Fix round 38 (Side finding C) — status gate, mirroring
+    // confirmBookingPayment, PLUS the R35 hall staged-balance case:
+    // confirming a receipt on a CANCELLED booking resurrected it to
+    // confirmed/paid while its refund stayed pending (probed on
+    // BK-MX7IJO80-WZR2). A live booking is confirmable while it is
+    // awaiting payment confirmation, or while it is confirmed but
+    // still owed money — a hall whose deposit was confirmed and whose
+    // balance receipt is now pending (paymentStatus
+    // 'receipt_submitted' after the balance submit, 'partially_paid'
+    // before it). Terminal states (cancelled / completed) are never
+    // confirmable. Placed after the R15 heal branch above, so a paid +
+    // receipt-confirmed legacy row that is still awaiting still heals
+    // to confirmed, and a mark-paid booking (paid + PENDING receipt,
+    // still awaiting) still confirms.
+    const bkConfirmable = b.status === 'awaiting_payment_confirmation'
+      || (b.status === 'confirmed' && (b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'partially_paid'));
+    if (!bkConfirmable) {
+      throw new BadRequestException(`Booking is ${b.status}`);
     }
     // Fix round 15 (R-30) — the gate is the pending receipt alone: a
     // booking declared paid via mark-paid carries paymentStatus 'paid'
