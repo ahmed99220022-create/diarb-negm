@@ -16017,7 +16017,11 @@ function submitLogin(){
   }).catch(function(err){
     __lgRestore();
     var m = (err && err.message) || '';
-    if(/verif|activ|فعّل|تفعيل/i.test(m)) toast('حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى إيميلك أولًا.', true);
+    /* R41 (activate): the activation toast must name the channel the
+       account can actually use — a phone-only account has no email, so
+       the old email-only wording told the user to do something
+       impossible (that is the toast the live v145 re-check saw). */
+    if(/verif|activ|فعّل|تفعيل/i.test(m)) toast(isPhone ? 'حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى موبايلك أولًا.' : 'حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى إيميلك أولًا.', true);
     else if(err && err.status===401) toast(isPhone ? 'رقم الموبايل أو الرقم السري غير صحيح — حاول مرة أخرى.' : 'الإيميل أو الرقم السري غير صحيح — حاول مرة أخرى.', true);
     /* R40 (temp-login): a network/timeout failure after the 15 s × 3
        retry budget used to surface as a 3.4 s transient toast that a user
