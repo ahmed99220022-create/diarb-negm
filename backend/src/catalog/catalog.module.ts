@@ -13,7 +13,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, Matches } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches } from 'class-validator';
 import {
   Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
@@ -100,6 +100,13 @@ export class VendorApproveDto {
    *  approval — applied BEFORE the status flip, so the auto-terms
    *  (G1) are built for the CHOSEN section, not the requested one. */
   @IsOptional() @IsString() categoryId?: string;
+  /** R35 F-Ads (N46): the owner may approve a vendor for SEVERAL
+   *  publishing sections at once (2-3 activities). `categoryIds`
+   *  lists them; when present it wins over the single `categoryId`.
+   *  The service approves the vendor in the first section and
+   *  creates/approves a sibling vendor row (same owner + name) for
+   *  each further section, so each activity has its own terms. */
+  @IsOptional() @IsArray() categoryIds?: string[];
 }
 /** Fix round 5, H6 — the business activation toggle, persisted.
  *  The frontend toggle used to flip a LOCAL `active` flag only, so a
@@ -850,6 +857,34 @@ export class CatalogService {
         plan: sub ? await this.plans.findOne({ where: { id: sub.planId } }) : null,
       };
     }
+    // R35 F-Ads (N46): extra publishing sections — one approved
+    // vendor row per section (same owner + name), each with the same
+    // owner-set terms when the owner typed them. A single categoryId
+    // (or none) behaves exactly as before.
+    const extraVendorIds: string[] = [];
+    const extraCats = (dto.categoryIds ?? []).map((c) => String(c)).filter(Boolean);
+    if (extraCats.length) {
+      const effectiveFirst = v.categoryId;
+      for (const catId of [...new Set(extraCats)]) {
+        if (catId === effectiveFirst) continue;
+        const cat = await this.cats.findOne({ where: { id: catId } });
+        if (!cat) throw new NotFoundException(`Category not found: ${catId}`);
+        const existing = await this.vendors.findOne({ where: { ownerId: vendor.ownerId, categoryId: catId, nameAr: v.nameAr } });
+        if (existing) {
+          if (existing.status !== 'approved') await this.setVendorStatus(existing.id, 'approved', admin.id, undefined, undefined, { skipEnrich: true });
+          extraVendorIds.push(existing.id);
+          continue;
+        }
+        const created = await this.createVendorByOwner(admin, {
+          ownerId: vendor.ownerId, nameAr: v.nameAr, categoryId: catId,
+          phone: v.phone ?? undefined, city: v.city ?? 'ديرب نجم',
+        } as any);
+        if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined) {
+          await this.setVendorTerms(created.id, { commissionPercent: dto.commissionPercent, amountMonthly: dto.amountMonthly, planId: dto.planId }, admin, { skipEnrich: true });
+        }
+        extraVendorIds.push(created.id);
+      }
+    }
     const owner = await this.users.findOne({ where: { id: vendor.ownerId } });
     // Fix round 7, N5 — `vendor` above was enriched BEFORE the terms
     // were applied (setVendorStatus runs first, so it still carried the
@@ -867,6 +902,7 @@ export class CatalogService {
       subscription: terms.subscription,
       plan: terms.plan,
       approved: true,
+      extraVendorIds,
     };
   }
 

@@ -40,16 +40,16 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     expect(naive).toEqual([]);
     expect(wrongAudit).toEqual([]);
     // 42 @CreateDateColumn + 28 @UpdateDateColumn + 12 explicit
-    // `timestamp` columns + 13 bare @Column() Date columns + the
-    // pre-existing Courier.lastLocationAt = 96, + 2 for the R15// follow-up ServiceRequest.createdAt/updatedAt = 98, + 4 for the
+    // `timestamp` columns + 13 bare @Column() Date columns + the    // pre-existing Courier.lastLocationAt = 96, + 2 for the R15
+    // follow-up ServiceRequest.createdAt/updatedAt = 98, + 4 for the
     // R35 F-LocalOnly Banner + Settlement createdAt/updatedAt = 102,
     // + 2 for the R35 Review.createdAt/updatedAt = 104, + 3 for the
     // R35 PlanPriceHistory (validFrom, validTo, createdAt) = 107, + 2
     // for the R35 (D-01) estate listing-fee receipt instants
-    // AdCampaign.receiptSubmittedAt/receiptConfirmedAt = 109. If
-    // this number moves, an instant column was added or removed —
-    // update the count here deliberately, never by weakening the rule
-    // above.
-    expect(timestamptz).toBe(109);    await ds.destroy().catch(() => undefined);
-  });
+    // AdCampaign.receiptSubmittedAt/receiptConfirmedAt = 109, + 2 for
+    // the R35 news NewsItem.createdAt/updatedAt = 111, + 2 for the
+    // R35 reports Report.createdAt/updatedAt (D-75) = 113. If this
+    // number moves, an instant column was added or removed — update
+    // the count here deliberately, never by weakening the rule above.
+    expect(timestamptz).toBe(113);  });
 });

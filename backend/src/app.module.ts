@@ -10,6 +10,7 @@ import { CommerceModule } from './commerce/commerce.module';
 import { PeopleModule } from './people/people.module';
 import { AdminModule } from './admin/admin.module';
 import { OpsModule } from './ops/ops.module';
+import { ReportsModule } from './reports/reports.module';
 import { JobsModule } from './jobs/jobs.module';
 import { ServiceRequestsModule } from './service-requests/service-requests.module';
 import { BannersModule } from './banners/banners.module';
@@ -93,6 +94,7 @@ export class HealthController {
     PeopleModule,
     AdminModule,
     OpsModule,
+    ReportsModule,
     JobsModule,
     ServiceRequestsModule,
     BannersModule,

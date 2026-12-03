@@ -334,6 +334,7 @@ export class AuthService {
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role, status: u.status,
+      canAds: u.canAds ?? true,
       emailVerified: u.emailVerified ?? false,
       mustChangePassword: u.mustChangePassword ?? false,
       canReview: u.canReview ?? true,
