@@ -565,8 +565,12 @@ export class AdminService {
    *  part of this list — the endpoint never filtered them out, but
    *  the panel had no way to tell a pending account from an active
    *  one or to filter for them. Every row now carries
-   *  `activationStatus`: 'pending' when the account has an email and
-   *  has NOT completed the activation-code flow, else 'active'.
+   *  `activationStatus`: 'pending' when the account completed NEITHER
+   *  activation path (not emailVerified and not phoneVerified), else
+   *  'active'. R41: the old rule (`email && !emailVerified`) reported
+   *  every phone-only account as 'active' even when it was refused at
+   *  the login gate — which hid the pre-R35 seeded vendor's pending
+   *  state from the owner entirely.
    *  Filters: ?status=active|blocked|suspended (account status),
    *  ?pending=true|false (activation only). Default (no query): ALL
    *  users, pending included, newest first — so the owner can always
@@ -578,7 +582,7 @@ export class AdminService {
     const list = await this.users.find({ order: { createdAt: 'DESC' } });
     const withStatus = list.map(({ passwordHash: _h, ...rest }) => ({
       ...rest,
-      activationStatus: rest.email && !rest.emailVerified ? 'pending' : 'active',
+      activationStatus: !rest.emailVerified && !rest.phoneVerified ? 'pending' : 'active',
     }));
     let out = withStatus;
     if (opts.status) out = out.filter((u) => u.status === opts.status);
@@ -1388,6 +1392,19 @@ export class AdminService {
     const bcrypt = await import('bcrypt');
     u.passwordHash = await bcrypt.hash(tempPassword, 10);
     u.mustChangePassword = true;
+    // R41 (activate): a phone-only account (no email) can never complete
+    // the R35 activation-code flow — there is no address to send the code
+    // to — so an owner-issued password reset also activates it. The reset
+    // is an explicit, audit-logged, owner-only vouch for the account,
+    // exactly like owner-seeded / owner-created employee accounts, which
+    // are created with phoneVerified: true (entities.ts, ops.module.ts).
+    // Email accounts still need the real-email activation code even after
+    // a reset, and genuinely unverified self-registered accounts the owner
+    // never touched are still refused at the login gate. This is what
+    // unblocks the pre-R35 seeded vendor 01000000001, whose row carries
+    // emailVerified: false AND phoneVerified: false (live-era seed never
+    // set phoneVerified; the column defaulted to false under R35).
+    if (!u.email) u.phoneVerified = true;
     await this.users.save(u);
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
