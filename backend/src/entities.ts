@@ -23,7 +23,7 @@ import {
  *  migrates pre-existing live rows with the correct USING clause per
  *  write path (see main.ts `convertLegacyTimestamps`). */
 export type Role = 'customer' | 'vendor' | 'courier' | 'admin';
-export type UserStatus = 'active' | 'blocked' | 'suspended';
+export type UserStatus = 'active' | 'blocked' | 'suspended' | 'banned';
 export type PaymentMethod =
   | 'vodafone_cash' | 'etisalat_cash' | 'orange_cash'
   | 'instapay' | 'bank_transfer'
@@ -50,7 +50,7 @@ export type DeliveryStatus =
   | 'pending' | 'accepted' | 'picked_up' | 'on_way' | 'delivered' | 'cancelled';
 export type VendorStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
 export type CourierStatus = 'pending_approval' | 'approved' | 'rejected' | 'suspended';
-export type SubscriptionStatus = 'active' | 'grace' | 'past_due' | 'suspended';
+export type SubscriptionStatus = 'active' | 'grace' | 'past_due' | 'suspended' | 'cancelled';
 export type BadgeStatus = 'unverified' | 'docs_pending' | 'verified' | 'trusted' | 'premium_partner';
 export type TicketType = 'order_issue' | 'booking_issue' | 'payment' | 'delivery' | 'account' | 'other';
 export type TicketStatus = 'new' | 'under_review' | 'in_progress' | 'waiting_customer' | 'resolved' | 'closed';

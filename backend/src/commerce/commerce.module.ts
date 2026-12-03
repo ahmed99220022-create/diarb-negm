@@ -4652,6 +4652,62 @@ export class CommerceService {
     return enriched;
   }
 
+  /** R45 (owner-options F4) — the OWNER's list of EVERY viewing
+   *  request on the platform (the owner never saw them: the dashboard
+   *  showed hall requests only, and no admin list existed). Admin-only;
+   *  enriched like the vendor list, plus customer + vendor names. */
+  async listAllViewingRequests(user: AuthedUser) {
+    if (user.role !== 'admin') {
+      const me = await this.users.findOne({ where: { id: user.id } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Only the platform owner lists all viewing requests');
+    }
+    const list = await this.viewingRequests.find({ order: { createdAt: 'DESC' } });
+    const users = list.length
+      ? await this.users.find({ where: [...new Set(list.map((x) => x.userId))].map((id) => ({ id })) })
+      : [];
+    const uById = new Map(users.map((u) => [u.id, u.fullName]));
+    const enriched = await this.enrichViewingRequests(list);
+    return enriched.map((vr) => ({ ...vr, customerName: uById.get(vr.userId) ?? null }));
+  }
+  /** R45 (owner-options F4) — hard-delete a viewing request. No DELETE
+   *  route existed at all (POST/GET/PATCH only). Admin, or the vendor
+   *  who owns the activity. Deleting frees the slot (the unique index
+   *  covers pending/confirmed rows only); the requester is notified. */
+  async deleteViewingRequest(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    const vr = await this.viewingRequests.findOne({ where: { id } });
+    if (!vr) throw new NotFoundException('Viewing request not found');
+    const isVendor = user.role === 'admin' ||
+      await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
+    if (!isVendor) throw new ForbiddenException('Only the platform owner or the activity owner deletes a viewing request');
+    await this.viewingRequests.remove(vr);
+    await this.notify(vr.userId, 'viewing', 'تم حذف طلب المعاينة',
+      `حذف مالك المنصة طلب معاينتك بتاريخ ${vr.date} الساعة ${vr.startTime}.`,
+      { viewingRequestId: vr.id, vendorId: vr.vendorId });
+    return { deleted: true };
+  }
+  /** R45 (owner-options F4) — hard-delete a resource (doctor profile,
+   *  field, table, hall, lesson). No DELETE route existed (GET/POST/
+   *  PATCH only). Admin, or the vendor who owns the activity. A
+   *  resource with a live (non-cancelled) booking is refused with 409
+   *  — cancel the bookings first, never orphan them. */
+  async deleteResource(user: AuthedUser, id: string) {
+    const r = await this.resources.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Resource not found');
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin'))
+      throw new ForbiddenException('Not your resource');
+    const liveNonCancelled = await this.bookings
+      .createQueryBuilder('b')
+      .where('b.resourceId = :id', { id })
+      .andWhere("b.status <> 'cancelled'")
+      .getCount();
+    if (liveNonCancelled > 0)
+      throw new ConflictException('This resource still has live bookings — cancel them first');
+    await this.resources.remove(r);
+    return { deleted: true };
+  }
+
   /** Fix round 5, H7 — every booking object the API returns carries
    *  its end time in EVERY form a renderer could need, so no view can
    *  compute it from a missing field and render «NaN مساءً»:
@@ -6523,6 +6579,14 @@ export class ResourcesController {
     @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null; followupCount?: number | string | null; followupPrices?: number[] | string | null; doctorSettings?: Record<string, unknown> }) {
     return this.svc.updateResource(id, u, dto);
   }
+  /** R45 (owner-options F4) — hard-delete a resource (doctor profile,
+   *  field, table, hall, lesson). No DELETE route existed before
+   *  (GET/POST/PATCH only); refused with 409 while live bookings
+   *  reference it. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteResource(u, id);
+  }
 }
 
 /** Fix round 14 (B4 — note 23): the activity OWNER sets his
@@ -6565,6 +6629,10 @@ export class ViewingRequestsController {
   }
   @RequirePermissions('viewing.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyViewingRequests(u); }
+  /** R45 (owner-options F4) — the owner's list of ALL viewing
+   *  requests (admin-only inside the service). */
+  @RequirePermissions('viewing.view')
+  @Get() all(@CurrentUser() u: AuthedUser) { return this.svc.listAllViewingRequests(u); }
   @RequirePermissions('viewing.view')
   @Get('vendor/:vendorId') byVendor(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
     return this.svc.listVendorViewingRequests(u, vendorId);
@@ -6576,6 +6644,12 @@ export class ViewingRequestsController {
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: ViewingRequestStatusDto) {
     return this.svc.setViewingRequestStatus(u, id, dto.status);
+  }
+  /** R45 (owner-options F4) — hard-delete a viewing request. No
+   *  DELETE route existed before (POST/GET/PATCH only). */
+  @RequirePermissions('viewing.manage')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteViewingRequest(u, id);
   }
 }
 

@@ -778,8 +778,8 @@ export class AdminService {
    *  restores it. */
   async setUserStatus(id: string, status: User['status'], admin: AuthedUser) {
     await this.assertOwner(admin);
-    if (status !== 'active' && status !== 'suspended')
-      throw new BadRequestException("status must be 'active' or 'suspended'");
+    if (status !== 'active' && status !== 'suspended' && status !== 'banned')
+      throw new BadRequestException("status must be 'active', 'suspended' or 'banned'");
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     if (u.role === 'admin') throw new ForbiddenException('The owner account cannot be suspended');
@@ -791,6 +791,64 @@ export class AdminService {
       resourceName: u.fullName, details: { from, to: status },
     }));
     return { id: u.id, fullName: u.fullName, phone: u.phone, status: u.status, previousStatus: from };
+  }
+  /** R45 (owner-options G2-1/G9-1) — PATCH /admin/users/:id
+   *  {fullName?, phone?, email?, city?}: the owner edits a member's
+   *  identity in place (directory full profile, or his own profile in
+   *  «حسابي»). Owner-only (DB role, like setUserStatus). Role, status
+   *  and passwords are NOT touchable here (their own endpoints). The
+   *  owner account itself may only be edited by the signed-in owner
+   *  (self-edit); no one may rewrite another admin's identity. Phone
+   *  reuses the Egyptian-mobile rule; email must look like an email;
+   *  fullName must be non-empty when sent. Uniqueness is enforced:
+   *  a phone/email already held by another account is a 409. */
+  async updateUserProfile(id: string, dto: { fullName?: unknown; phone?: unknown; email?: unknown; city?: unknown }, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin' && u.id !== admin.id)
+      throw new ForbiddenException('Another admin account cannot be edited here');
+    const asText = (key: string, val: unknown): string | null => {
+      if (val === null) return null;
+      if (typeof val !== 'string') throw new BadRequestException(`${key} must be a string`);
+      return val.trim();
+    };
+    const changes: Record<string, unknown> = {};
+    if (dto.fullName !== undefined) {
+      const name = asText('fullName', dto.fullName);
+      if (!name) throw new BadRequestException('fullName must not be empty');
+      if (name !== u.fullName) { u.fullName = name; changes.fullName = name; }
+    }
+    if (dto.phone !== undefined) {
+      const phone = asText('phone', dto.phone);
+      if (phone && !/^01[0-9]{9}$/.test(phone))
+        throw new BadRequestException('phone must be an Egyptian mobile (01 + 9 digits)');
+      if (phone && phone !== u.phone) {
+        const clash = await this.users.findOne({ where: { phone } });
+        if (clash && clash.id !== u.id) throw new ConflictException('Another account already uses this phone');
+        u.phone = phone; changes.phone = phone;
+      } else if (phone === null) { u.phone = null; changes.phone = null; }
+    }
+    if (dto.email !== undefined) {
+      const email = asText('email', dto.email);
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+        throw new BadRequestException('email must be a valid email address');
+      if (email && email !== u.email) {
+        const clash = await this.users.findOne({ where: { email } });
+        if (clash && clash.id !== u.id) throw new ConflictException('Another account already uses this email');
+        u.email = email; changes.email = email;
+      } else if (email === null) { u.email = null; changes.email = null; }
+    }
+    if (dto.city !== undefined) {
+      const city = asText('city', dto.city);
+      if (city !== u.city) { u.city = city ?? undefined; changes.city = city; }
+    }
+    const saved = await this.users.save(u);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'user.profile_updated', resourceType: 'user', resourceId: id,
+      resourceName: saved.fullName, details: changes,
+    }));
+    return { id: saved.id, fullName: saved.fullName, phone: saved.phone, email: saved.email, city: saved.city, status: saved.status };
   }
   /** R35 (D-23) — owner toggle for one user's right to write reviews:
    *  PATCH /admin/users/:id/can-review {canReview: boolean}. Owner-only
@@ -2152,9 +2210,15 @@ export class AdminController {
   @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.userDetails(u, id);
   }
+  /** R45 (owner-options G2-1/G9-1) — edit a member's identity
+   *  (name/phone/email/city). Owner-only (DB role); see service. */
+  @RequirePermissions('admin.users') @Patch('users/:id')
+  updateUserProfile(@Param('id') id: string, @Body() dto: { fullName?: unknown; phone?: unknown; email?: unknown; city?: unknown }, @CurrentUser() u: AuthedUser) {
+    return this.svc.updateUserProfile(id, dto ?? {}, u);
+  }
   /** Fix round 16 (grants suspend) — suspend / re-activate a user
    *  account: PATCH /admin/users/:id/status {status: 'suspended' |
-   *  'active'}. Owner-only (DB role), 403 for the owner account or
+   *  'active' | 'banned'}. Owner-only (DB role), 403 for the owner account or
    *  the signed-in account, 400 for any other status value,
    *  audit-logged. This is the endpoint the frontend's
    *  `ownerToggleCustomer` must call instead of flipping its local
