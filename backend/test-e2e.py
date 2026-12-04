@@ -6436,8 +6436,10 @@ s, _r16_self = call("PATCH", f"/admin/users/{admin_id}/status", admin, {"status"
 check("R16 suspend: owner suspending himself/the owner account -> 403",
       s == 403, _r16_self)
 expect403("R16 suspend: customer cannot suspend anyone", "PATCH", f"/admin/users/{_r16_uid}/status", customer, {"status": "suspended"})
-s, _r16_bad = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "banned"})
-check("R16 suspend: unknown status value -> 400 (only active|suspended)",
+# R45: 'banned' is now a VALID status (owner ban, audit G1-3) — the
+# bad-status guard needs a genuinely unknown value, not 'banned'.
+s, _r16_bad = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "ghost"})
+check("R16 suspend: unknown status value -> 400 (only active|suspended|banned)",
       s == 400, _r16_bad)
 s, _r16_nf = call("PATCH", "/admin/users/00000000-0000-0000-0000-000000000000/status", admin, {"status": "suspended"})
 check("R16 suspend: unknown user -> 404", s == 404, _r16_nf)

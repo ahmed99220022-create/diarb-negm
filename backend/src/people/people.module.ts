@@ -2376,6 +2376,10 @@ export class PeopleService {
     await this.assertOwner(admin);
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
+    // R45 (owner-options G3-1): a cancelled (terminated) subscription
+    // takes no more payments — the owner creates a NEW subscription
+    // instead of reviving a terminated one.
+    if (s.status === 'cancelled') throw new ConflictException('This subscription was cancelled — create a new subscription instead');
     const method = opts.method ?? 'cash';
     if (!['cash', 'wallet', 'instapay', 'bank_transfer'].includes(method)) {
       throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
@@ -2849,6 +2853,7 @@ export class PeopleService {
     await this.assertOwner(admin);
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
+    if (s.status === 'cancelled') throw new ConflictException('This subscription was cancelled — create a new subscription instead');
     if (!Number.isInteger(days) || days < 1 || days > 60) {
       throw new BadRequestException('days must be an integer between 1 and 60');
     }
@@ -2889,6 +2894,38 @@ export class PeopleService {
     // directly with actorId null and bypasses this check.)
     await this.assertOwner(admin);
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
+  }
+  /** R45 (owner-options G3-1) — CANCEL / TERMINATE a subscription.
+   *  Distinct from suspend (reversible, row + terms stay live):
+   *  the row moves to status 'cancelled', endsAt becomes today and
+   *  grace is cleared. The row and its ledger history are KEPT (the
+   *  owner can still see what was paid/owed); the vendor keeps his
+   *  business but has no live subscription until the owner creates a
+   *  new one. The due-sweep skips cancelled rows, and markCashPaid /
+   *  extendGrace 409 on them, so a termination can never be silently
+   *  undone by a payment or a sweep. 409 when already cancelled. */
+  async cancelVendorSubscription(vendorId: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const s = await this.vendorSubscription(vendorId);
+    if (!s) throw new NotFoundException('Subscription not found');
+    if (s.status === 'cancelled') throw new ConflictException('Subscription already cancelled');
+    const today = dayStr(new Date())!;
+    const row = await this.subs.findOne({ where: { id: s.id } });
+    if (!row) throw new NotFoundException('Subscription not found');
+    row.status = 'cancelled'; row.endsAt = today; row.graceUntil = null;
+    await this.subs.save(row);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'subscription.cancelled', resourceType: 'subscription', resourceId: row.id,
+      resourceName: v.nameAr, details: { vendorId, endsAt: today },
+    }));
+    await this.notifications.save(this.notifications.create({
+      userId: v.ownerId, type: 'subscription', titleAr: 'تم إنهاء اشتراك نشاطك',
+      bodyAr: `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}» — تواصل مع الإدارة إن أردت اشتراكًا جديدًا.`,
+      data: { vendorId },
+    }));
+    return { ...row, amountMonthly: s.amountMonthly ?? null, planName: s.planName ?? null };
   }
   /** R35 (P1-4) — the shared suspension writer: manual (owner button)
    *  and automatic (daily job) suspensions go through the same path
@@ -3084,6 +3121,9 @@ export class PeopleService {
       const s = summaryById.get(v.id);
       const sub = latestSub.get(v.id);
       if (!s || !sub) continue;
+      // R45 (owner-options G3-1): a cancelled subscription is terminal
+      // — the sweep never reminds or re-suspends it.
+      if (sub.status === 'cancelled') continue;
       const owedAmount = Number(s.owedAmount ?? 0);
       if (owedAmount <= 0) continue;
       // Oldest unpaid month in [firstMonth .. current month].
@@ -3254,6 +3294,20 @@ export class PeopleService {
   async markAllRead(userId: string) {
     const r = await this.notifications.update({ userId, isRead: false }, { isRead: true });
     return { updated: r.affected ?? 0 };
+  }
+  /** R45 (owner-options G6-1) — delete ONE notification of the
+   *  caller's own list (a notification addressed to someone else is
+   *  a 404, never a delete). */
+  async deleteNotification(userId: string, id: string) {
+    const n = await this.notifications.findOne({ where: { id, userId } });
+    if (!n) throw new NotFoundException('Notification not found');
+    await this.notifications.remove(n);
+    return { deleted: true };
+  }
+  /** R45 (owner-options G6-1) — clear the caller's whole list. */
+  async clearAllNotifications(userId: string) {
+    const r = await this.notifications.delete({ userId });
+    return { deleted: r.affected ?? 0 };
   }
 }
 
@@ -3541,6 +3595,12 @@ export class SubscriptionsController {
   @Post('vendor/:vendorId/suspend') suspend(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.suspendVendor(id, u);
   }
+  /** R45 (owner-options G3-1) — terminate a subscription (distinct
+   *  from suspend): POST /subscriptions/vendor/:vendorId/cancel. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/cancel') cancel(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.cancelVendorSubscription(id, u);
+  }
   /** Fix round 15 (R-31b) — rebind wrongly-bound subscriptions to
    *  their vendor's own section plan (see `healPlanBindings`). */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
@@ -3596,6 +3656,14 @@ export class NotificationsController {
   @Post('cleanup-orphans') cleanup(@CurrentUser() u: AuthedUser) { return this.svc.cleanupOrphanNotifications(u); }
   @Post(':id/read') read(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.markRead(u.id, id);
+  }
+  /** R45 (owner-options G6-1) — delete one notification / clear all.
+   *  The empty-path DELETE is the clear-all; ':id' is one row. */
+  @Delete() clearAll(@CurrentUser() u: AuthedUser) {
+    return this.svc.clearAllNotifications(u.id);
+  }
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteNotification(u.id, id);
   }
 }
 

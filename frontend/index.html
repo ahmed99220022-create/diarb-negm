@@ -3318,7 +3318,7 @@ function mineHead(){
     h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+esc(S.account.name||'')+(S.account.email ? ' — '+esc(S.account.email) : '')+' — </span><span class="pill pill-paid">مفعّل بكود التفعيل</span>'
       + '<div class="form-actions" style="margin-top:10px">'
       + ((cu) ? '<button class="btn btn-gold btn-sm" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button>' : '')
-      + '<button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
+      + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
       + '</section>';
   }
   return h;
@@ -5171,6 +5171,7 @@ function adminMerchants(){
       + '<span class="small">الاشتراك: </span>'+subPill(b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading')+' <span class="small muted">('+bizSubAmountText(b)+'/شهر)</span> '+(vendorDirectMethods(b.id).length ? '<span class="pill pill-paid">بيانات دفع: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'</span>' : '<span class="pill pill-late">بلا بيانات دفع رقمية — لا يستقبل مدفوعات مسبقة</span>')+'</div>'
       + '<div class="row-actions"><label style="display:inline-flex;gap:8px;align-items:center;font-weight:800;font-size:.88rem"><span class="switch"><input type="checkbox" '+(b.active?'checked':'')+' onchange="toggleMerchant(\''+b.id+'\',this.checked,this)" /><span class="tr"></span></span>'+(b.active?'الحساب نشط':'الحساب معطّل')+'</label>'
       + ((S.isOwner && !actingAs && typeof w6AskDeleteVendor==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\''+b.id+'\')">حذف النشاط نهائيًا</button>' : '')
+      + ((S.isOwner && !actingAs) ? '<button class="btn btn-gold btn-sm" onclick="w45EditVendor(\''+b.id+'\')">تعديل بيانات النشاط</button>' : '')
       + '</div></div>';
   });
   return h + '</div>';
@@ -7456,6 +7457,7 @@ function adminOffers(){
   });
   h += '</div>';
   }
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-off-q">بحث داخل المنتجات والخدمات</label><input id="w45-off-q" placeholder="ابحث باسم المنتج أو النشاط…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<div class="sec-head"><h2>أسعار المنتجات والخدمات وعروضها</h2><span class="demo-badge">تعديل إداري مباشر</span><span class="line"></span><p>«سعر العرض» أقل من السعر = عرض يظهر في «عروض اليوم»</p></div><div class="grid" style="gap:10px">';
   S.products.forEach(function(p){
     var b = bizOf(p.biz);
@@ -7463,7 +7465,9 @@ function adminOffers(){
       + '<div class="row-actions"><label class="small muted">السعر (ج.م) <input id="ap-'+p.id+'" type="number" min="1" step="any" value="'+p.price+'" style="width:88px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<label class="small muted">قبل الخصم (اختياري) <input id="ao-'+p.id+'" type="number" min="0" step="any" value="'+(p.oldPrice||'')+'" placeholder="بدون عرض" style="width:88px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveAdminPrice(\''+p.id+'\')">حفظ السعر</button>'
-      + '<button class="btn btn-soft btn-sm" onclick="toggleProductActive(\''+p.id+'\')">'+(p.active===false?'إعادة نشر':'إيقاف المنتج')+'</button></div></div>';
+      + '<button class="btn btn-soft btn-sm" onclick="toggleProductActive(\''+p.id+'\')">'+(p.active===false?'إعادة نشر':'إيقاف المنتج')+'</button>'
+      + '<button class="btn btn-gold btn-sm" onclick="w45EditProduct(\''+p.id+'\')">تعديل المنتج</button>'
+      + '<button class="btn btn-danger btn-sm" onclick="w45AskDeleteProduct(\''+p.id+'\')">حذف المنتج</button></div></div>';
   });
   return h + '</div>';
 }
@@ -7768,7 +7772,7 @@ function adminRoles(){
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-'+cu.id+'" '+(cu.canAds?'checked':'')+' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-'+cu.id+'" '+(cu.canReview?'checked':'')+' /><span class="tr"></span></span>تقييمات</label>'
-      + '<label class="small muted">الحالة <select id="cu-st-'+cu.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"'+(cu.status==='active'?' selected':'')+'>نشط</option><option value="suspended"'+(cu.status==='suspended'?' selected':'')+'>إيقاف مؤقت</option></select></label>'
+      + '<label class="small muted">الحالة <select id="cu-st-'+cu.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"'+(cu.status==='active'?' selected':'')+'>نشط</option><option value="suspended"'+(cu.status==='suspended'?' selected':'')+'>إيقاف مؤقت</option><option value="banned"'+(cu.status==='banned'?' selected':'')+'>محظور</option></select></label>'
       + '<label class="small muted">السبب <input id="cu-rs-'+cu.id+'" value="'+esc(cu.reason||'')+'" placeholder="سبب الإيقاف" style="width:170px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveCustomerPerms(\''+cu.id+'\')">حفظ</button>'
       + '</div></div>';
@@ -8060,7 +8064,8 @@ function saveCustomerPerms(cuId){
      PATCH /admin/users/:id/can-review and can-ads PATCH
      /admin/users/:id/can-ads (owner-only, audit-logged) — so a flip
      reaches every device. Status via PATCH /admin/users/:id/status
-     (active/suspended only; 'banned' stays local). Real (UUID) users
+     (active/suspended/banned — R45: the server accepts 'banned' now,
+     so a ban is no longer local-only). Real (UUID) users
      go through the server; demo-local rows (cu1..cu4) keep the old
      local-only save. On server failure NOTHING mutates (M21). */
   var isSrvUser = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cuId);
@@ -8083,7 +8088,7 @@ function saveCustomerPerms(cuId){
   }).then(function(res){
     cu.canAds = (res && typeof res.canAds === 'boolean') ? res.canAds : newCanAds;
     try{ if(typeof W4 !== 'undefined' && W4.users && W4.users[cuId]) W4.users[cuId].canAds = cu.canAds; }catch(e){}
-    if(newStatus !== cuStatus && (newStatus === 'active' || newStatus === 'suspended')){
+    if(newStatus !== cuStatus && (newStatus === 'active' || newStatus === 'suspended' || newStatus === 'banned')){
       return apiPatch('/admin/users/' + encodeURIComponent(cuId) + '/status', {status: newStatus}).then(function(){
         cu.status = newStatus;
         cu.reason = (newStatus==='active') ? '' : newReason;
@@ -8696,6 +8701,10 @@ function openNotifications(){
   openModal(h);
 }
 function markAllNotifsRead(){
+  /* R45 (owner-options G6-2): the live W4 override already calls POST
+     /notifications/read-all; the base fallback below does too now, so
+     a mark-all-read is never local-only on any path. */
+  try{ if(typeof apiPost === 'function' && typeof getToken === 'function' && getToken()) apiPost('/notifications/read-all', {}).catch(function(){}); }catch(e){}
   notifForRole().forEach(function(n){ n.read = true; });
   saveState(); updateBell(); openNotifications();
   toast('تم تمييز كل الإشعارات كمقروءة.');
@@ -9661,20 +9670,24 @@ function newsExtraHTML(){
 }
 /* ---------- 10. Government directory ---------- */
 function govExtraHTML(){
+  /* R45 (owner-options F6): the directory is DATA now, not literal
+     HTML — w45GovDir() returns the seeded defaults merged with the
+     owner's edits (S.govDirectory, persisted by saveState). The
+     owner edits it from the admin «إدارة الوظائف والطلبات» tab. */
   var h = '<div class="notice notice-gold" style="margin:14px 0">'+icon('landmark')+'<span>بيانات الجهات من سجلات المنصة — الجهات الحكومية المسجلة تظهر كبطاقات أنشطة في هذا القسم بتفاصيلها المسجلة على المنصة، والخدمات الحكومية الفعلية تتم عبر الجهات الرسمية وقنواتها.</span></div>';
-  if(typeof w4IsOwner === 'function' && w4IsOwner()) h += '<div class="notice" style="margin:14px 0"><span class="small">لإضافة جهة حكومية جديدة للدليل: من لوحة الإدارة — إضافة نشاط — بقسم «الخدمات الحكومية والمجتمعية».</span></div>';
-  h += '<div class="sec-head"><h2>مستشفيات حكومية</h2><span class="line"></span></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('med')+'</span><div class="grow"><b class="t">مستشفى ديرب نجم المركزي</b><br /><span class="small muted">مستشفى حكومي مركزي — طوارئ وعيادات — ديرب نجم</span></div></div>';
-  h += '<div class="sec-head"><h2>مكاتب حكومية</h2><span class="line"></span></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">رئاسة مركز ومدينة ديرب نجم</b><br /><span class="small muted">مجلس المدينة — ديرب نجم</span></div></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">مكتب بريد ديرب نجم السوق</b><br /><span class="small muted">مكتب بريد — ديرب نجم</span></div></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">مكتب بريد كفر العكل</b><br /><span class="small muted">مكتب بريد — قرية كفر العكل</span></div></div>';
-  h += '<div class="sec-head"><h2>صراف آلي (ATM)</h2><span class="line"></span></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">بنك القاهرة — فرع ديرب نجم</b><br /><span class="small muted">ميدان العروبة — ت: 0553760390</span></div></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">بنك مصر — فرع ديرب نجم</b><br /><span class="small muted">شارع النصر — ت: 0553760660</span></div></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">البنك الزراعي المصري — فرع ديرب نجم</b><br /><span class="small muted">طريق الزقازيق المنصورة — ت: 0553760341</span></div></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('landmark')+'</span><div class="grow"><b class="t">البنك الأهلي المصري — ماكينة صراف آلي</b><br /><span class="small muted">ديرب نجم</span></div></div>';  h += '<div class="sec-head"><h2>أرقام طوارئ عامة</h2><span class="line"></span></div>'
-    + '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('tel')+'</span><div class="grow"><b class="t">أرقام طوارئ عامة</b><br /><span class="small muted">الشرطة 122 — الإسعاف 123 — المطافئ 180 — طوارئ الكهرباء 121</span></div></div>';
+  if(typeof w4IsOwner === 'function' && w4IsOwner()) h += '<div class="notice" style="margin:14px 0"><span class="small">لإضافة جهة حكومية جديدة للدليل: من لوحة الإدارة — إضافة نشاط — بقسم «الخدمات الحكومية والمجتمعية»، أو عدّل الدليل من تبويب «إدارة الوظائف والطلبات».</span></div>';
+  var groups = {};
+  var order = [];
+  (typeof w45GovDir === 'function' ? w45GovDir() : []).forEach(function(e){
+    if(!groups[e.group]){ groups[e.group] = []; order.push(e.group); }
+    groups[e.group].push(e);
+  });
+  order.forEach(function(g){
+    h += '<div class="sec-head"><h2>' + esc(g) + '</h2><span class="line"></span></div>';
+    groups[g].forEach(function(e){
+      h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">' + icon(e.icon || 'landmark') + '</span><div class="grow"><b class="t">' + esc(e.name) + '</b><br /><span class="small muted">' + esc(e.details || '') + '</span></div></div>';
+    });
+  });
   return h;
 }
 /* ================= Phase 5: business page extras — reviews, reports, event booking ================= */
@@ -10726,7 +10739,8 @@ function vendorSvcTab(b){
 /* ================= Phase 5: admin tabs ================= */
 function adminAdsReview(){
   var pending = S.listings.filter(function(l){ return l.status==='pending'; });
-  var h = '<p class="muted" style="margin-top:0">كل إعلان ينشره مستخدم (عقارات أو مبوبة) ينتظر هنا ولا يظهر للعموم قبل اعتمادك. الاعتماد ينشره فورًا ويُشعر المستخدم، والرفض يتطلب سببًا يصل للمستخدم.</p>';
+  var h = '<p class="muted" style="margin-top:0">كل إعلان ينشره مستخدم (عقارات أو مبوبة) ينتظر هنا ولا يظهر للعموم قبل اعتمادك. الاعتماد ينشره فورًا ويُشعر المستخدم، والرفض يتطلب سببًا يصل للمستخدم.</p>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-ads-q">بحث داخل الإعلانات</label><input id="w45-ads-q" placeholder="ابحث بعنوان الإعلان أو اسم المعلن…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<div class="sec-head" style="margin-top:4px"><h2>إعلانات قيد المراجعة</h2><span class="line"></span><p>'+pending.length+'</p></div>';
   if(!pending.length) h += '<div class="empty">لا توجد إعلانات بانتظار المراجعة.</div>';
   else{
@@ -10735,7 +10749,7 @@ function adminAdsReview(){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title)+'</b> <span class="pill pill-new">'+(l.kind==='estate'?'عقارات':'مبوبة')+' — '+esc(l.type)+'</span><br />'
         + '<span class="small muted">المعلن: '+esc(l.owner)+' — '+esc(l.areaName)+' — التواصل: '+esc(l.contact)+' — '+esc(l.time)+'</span><br />'
         + '<span>'+esc(l.desc)+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(l.price)+'</b>'+(l.size?' <span class="small muted">— المساحة: '+l.size+' م²</span>':'')+'</div>'
-        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveListing(\''+l.id+'\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectListing(\''+l.id+'\')">رفض مع سبب</button></div></div>';
+        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveListing(\''+l.id+'\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectListing(\''+l.id+'\')">رفض مع سبب</button><button class="btn btn-gold btn-sm" onclick="w45EditAd(\''+l.id+'\')">تعديل</button><button class="btn btn-danger btn-sm" onclick="w45AskDeleteAd(\''+l.id+'\')">حذف نهائيًا</button></div></div>';
     });
     h += '</div>';
   }
@@ -10745,6 +10759,7 @@ function adminAdsReview(){
       + (l.status==='rejected' ? '<br /><span class="small">سبب الرفض: '+esc(l.rejectReason||'—')+'</span>' : '')
       + '</div><div class="row-actions">'
       + (l.status!=='banned' ? '<button class="btn btn-danger btn-sm" onclick="banListing(\''+l.id+'\',false)">حظر هذا الإعلان</button><button class="btn btn-danger btn-sm" onclick="banListing(\''+l.id+'\',true)">حظر المعلن وكل إعلاناته</button>' : '<button class="btn btn-green btn-sm" onclick="unbanListing(\''+l.id+'\')">رفع الحظر</button>')
+      + '<button class="btn btn-gold btn-sm" onclick="w45EditAd(\''+l.id+'\')">تعديل</button><button class="btn btn-danger btn-sm" onclick="w45AskDeleteAd(\''+l.id+'\')">حذف نهائيًا</button>'
       + '</div></div>';
   });
   return h + '</div>';
@@ -11155,6 +11170,7 @@ function adminNews(){
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveNews()">'+(en?'حفظ التعديل':'نشر الخبر')+'</button>'
     + (en ? '<button class="btn btn-ghost" onclick="editingNews=null;render()">إلغاء التعديل</button>' : '')
     + '</div></section>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-news-q">بحث داخل الأخبار</label><input id="w45-news-q" placeholder="ابحث بعنوان الخبر أو نصه أو مصدره…" oninput="w45FilterCards(this)" /></div></section>'
     + '<div class="grid" style="gap:10px">';
   if(!S.newsItems.length) h += '<div class="empty">لا توجد أخبار — أضف أول خبر من النموذج بالأعلى.</div>';
   S.newsItems.forEach(function(n){
@@ -14355,15 +14371,40 @@ function ownerSetBizCat(bizId, catId){
   if(guardOwnerOnly('منح الصلاحيات وتغيير النشاط')) return;
   var b = bizOf(bizId); if(!b) return;
   var old = catOf(b.cat) ? catOf(b.cat).name : b.cat;
-  b.cat = catId;
-  addLog('غيّر المالك قسم النشاط «'+b.name+'» من «'+old+'» إلى «'+(catOf(catId) ? catOf(catId).name : catId)+'».');
-  saveState(); render();
-  try{ w14AfterMutation('vendors'); }catch(e){}
-  toast('تم تغيير قسم النشاط وسُجّل في سجل العمليات.');
+  /* R45 (owner-options F1): the grants-tab category toggle was
+     local-only (saveState, no API call) — the change never reached
+     the server. A server vendor now moves via PATCH /vendors/:id
+     {categoryId: <uuid>} (admin-only in the service). */
+  var catUuid = (typeof S !== 'undefined' && S && S.catUuid && S.catUuid[catId]) || catId;
+  var applyLocal = function(){
+    b.cat = catId;
+    addLog('غيّر المالك قسم النشاط «'+b.name+'» من «'+old+'» إلى «'+(catOf(catId) ? catOf(catId).name : catId)+'».');
+    saveState(); render();
+    try{ w14AfterMutation('vendors'); }catch(e){}
+    toast('تم تغيير قسم النشاط وسُجّل في سجل العمليات.');
+  };
+  if(b.uuid && typeof apiPatch === 'function' && typeof getToken === 'function' && getToken()){
+    apiPatch('/vendors/' + b.uuid, {categoryId: catUuid}).then(function(upd){
+      try{ if(upd) upsertBizFromServer(upd); }catch(e){}
+      applyLocal();
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر تغيير قسم النشاط على المنصة.', true); render(); });
+    return;
+  }
+  applyLocal();
 }
 function ownerToggleBiz(bizId){
   if(guardOwnerOnly('منح الصلاحيات وتغيير النشاط')) return;
   var b = bizOf(bizId); if(!b) return;
+  /* R45 (owner-options F1): same local-only flaw as ownerSetBizCat —
+     the toggle now goes through PATCH /vendors/:id/active like
+     toggleMerchant does. */
+  if(b.uuid && typeof apiPatch === 'function' && typeof getToken === 'function' && getToken()){
+    var want = !b.active;
+    apiPatch('/vendors/' + b.uuid + '/active', {active: want}).then(function(){
+      return apiGet('/vendors/' + b.uuid);
+    }).then(function(v){ try{ if(v) upsertBizFromServer(v); }catch(e){} render(); toast(want ? 'تم تفعيل النشاط.' : 'تم إيقاف النشاط.'); }).catch(function(e){ toast((e && e.message) || 'تعذّر تغيير حالة النشاط.', true); render(); });
+    return;
+  }
   b.active = !b.active;
   addLog((b.active ? 'فعّل' : 'أوقف')+' المالك النشاط «'+b.name+'».');
   saveState(); render();
@@ -15890,6 +15931,7 @@ function renderCatPage(){
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
   if(c.id==='doctors'){ h += extras; }
   if(!list.length && c.id!=='doctors'){ h += '<div class="empty">لا توجد أنشطة مفعّلة في هذا القسم بعد. يمكن للإدارة إضافة صاحب نشاط جديد من لوحة تحكم المنصة.</div>'; if(c.id!=='doctors') h += extras; return h; }
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this)" /></div></section>';
   if(list.length){
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){ h += bizCard(withColor(b)); });
@@ -16627,7 +16669,7 @@ function renderAdmin(){
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
     {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
-    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (S.complaints.filter(function(c){return ['resolved','closed'].indexOf(c.status)===-1;}).length+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')']]},
+    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (S.complaints.filter(function(c){return ['resolved','closed'].indexOf(c.status)===-1;}).length+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
   adminGroups.forEach(function(gr){
@@ -16679,6 +16721,7 @@ function renderAdmin(){
   else if(adminTab==='support' && typeof adminSupport==='function') h += adminSupport();
   else if(adminTab==='tasks' && typeof adminInternalTasks==='function') h += adminInternalTasks();
   else if(adminTab==='ordersbookings' && typeof adminOrdersBookings==='function') h += adminOrdersBookings();
+  else if(adminTab==='ownerops' && typeof w45OwnerOps==='function') h += w45OwnerOps();
   else if(adminTab==='settings') h += adminSettings();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='loyalty') h += adminLoyalty();
@@ -21668,6 +21711,7 @@ function w4SubStatusAr(st){
   if(st === 'grace') return 'في فترة السماح';
   if(st === 'past_due') return 'متأخر';
   if(st === 'suspended') return 'موقوف مؤقتًا';
+  if(st === 'cancelled') return 'ملغى';
   /* R35 (B-D7): 'none' used to render as the raw English word. The
      ledger standings 'paid'/'owed' got the same treatment — they are
      the same one-line map, fixed together. */
@@ -23132,6 +23176,8 @@ function w4SubRow(b){
     h += '<button class="btn btn-gold btn-sm" onclick="w4SubCashPaid(\'' + sub.id + '\')">تأكيد دفع كاش</button>';
     h += '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="w4-grace-' + sub.id + '" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="w4SubExtendGrace(\'' + sub.id + '\')">تمديد</button></label>';
     if(sub.status !== 'suspended') h += '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + b.id + '\')">تعطيل مؤقت</button>';
+    /* R45 (owner-options G3-1): terminate — distinct from suspend. */
+    if(sub.status !== 'cancelled') h += '<button class="btn btn-danger btn-sm" onclick="w45AskCancelSub(\'' + b.id + '\')">إنهاء الاشتراك</button>';
     /* R35 (S8-D-8) — commission accrues ONLY on online product orders:
        booking-only sections get no commission input at all (the server
        400s a % above 0 there too); the note says why. Order-selling
@@ -23191,6 +23237,7 @@ adminSubs = function(){
   }
   var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>نظام الإيراد:</b> اشتراك شهري فقط عند الإطلاق — يُستحق أول كل شهر، مع تنبيهات لمدة أسبوع قبل التعطيل المؤقت. الدفع نقدًا (كاش) تؤكده أنت يدويًا هنا، ويمكنك تمديد فترة السماح لأي صاحب نشاط. عمولة الشراء الأونلاين تُعتمد منك لكل نشاط — ولو صفرًا.</span></div>';
   /* شرائح الاشتراك (خطط الخادم) */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-subs-q">بحث داخل الاشتراكات</label><input id="w45-subs-q" placeholder="ابحث باسم النشاط أو صاحبه…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك حسب الفئة (ج.م / شهر) — من المنصة</h3>'
     + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الباقة</th><th>الفئة</th><th>السعر الشهري</th><th>تعديل</th><th>حذف</th></tr></thead><tbody>'
     + (W4.plans || []).map(function(p){
@@ -23201,7 +23248,7 @@ adminSubs = function(){
            guards again inside). The price input + «حفظ السعر» stay untouched. */
         var w17DelBtn = '';
         try{ if(typeof w4IsOwner === 'function' && w4IsOwner()) w17DelBtn = '<button class="btn btn-danger btn-sm" onclick="w17AskDeletePlan(\'' + p.id + '\')">حذف الباقة</button>'; }catch(e){}
-        return '<tr><td><b>' + esc(p.nameAr) + '</b></td><td>' + esc(w4CatName(w4LocalCat(catSlug))) + '</td><td>' + egp(p.priceMonthly) + '</td><td><input id="w4-plan-price-' + p.id + '" type="number" min="0" step="10" value="' + (p.priceMonthly == null ? '' : p.priceMonthly) + '" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /> <button class="btn btn-gold btn-sm" data-enter-action onclick="w14EditPlan(\'' + p.id + '\')">حفظ السعر</button></td><td>' + w17DelBtn + '</td></tr>';
+        return '<tr><td><b>' + esc(p.nameAr) + '</b></td><td>' + esc(w4CatName(w4LocalCat(catSlug))) + '</td><td>' + egp(p.priceMonthly) + '</td><td><input id="w4-plan-name-' + p.id + '" value="' + esc(p.nameAr || '') + '" style="width:150px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" aria-label="اسم الباقة" /> <input id="w4-plan-price-' + p.id + '" type="number" min="0" step="10" value="' + (p.priceMonthly == null ? '' : p.priceMonthly) + '" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /> <button class="btn btn-gold btn-sm" data-enter-action onclick="w14EditPlan(\'' + p.id + '\')">حفظ السعر</button></td><td>' + w17DelBtn + '</td></tr>';
       }).join('')
     + '</tbody></table></div>'
     + '<p class="small muted" style="margin:10px 0 0">يسري السعر الجديد على الاشتراكات الحالية على هذه الباقة أيضًا — الباقات مشتركة بالسعر، فتعديل السعر يؤثر في كل نشاط اشتراكه على هذه الباقة.</p>'
@@ -23596,7 +23643,7 @@ adminSettings = function(){
       + W4.deliveryFees.map(function(f){
           return '<tr><td><b>' + esc(f.placeName) + '</b></td><td>' + esc(w3PlaceTypeAr(f.placeType)) + '</td>'
             + '<td><input id="w4-fee-' + f.id + '" type="number" min="0" step="1" value="' + Number(f.fee || 0) + '" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></td>'
-            + '<td><button class="btn btn-green btn-sm" onclick="w4SaveFee(\'' + f.id + '\')">حفظ</button></td></tr>';
+            + '<td><button class="btn btn-green btn-sm" onclick="w4SaveFee(\'' + f.id + '\')">حفظ</button> <button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\'' + f.id + '\')">حذف المكان</button></td></tr>';
         }).join('')
       + '</tbody></table></div>';
   }
@@ -23815,6 +23862,7 @@ adminRoles = function(){
   h += '<div class="notice notice-green" style="margin-bottom:14px">' + icon('check') + '<span><b>فحص حي الآن بدالة can():</b> دور «مدير المحتوى» ← اعتماد المدفوعات: <b>' + (rcC ? (can(rcC, 'payments', 'a') ? 'مسموح' : 'ممنوع') : '—') + '</b>، وتعديل الأقسام: <b>' + (rcC ? (can(rcC, 'cats', 'w') ? 'مسموح' : 'ممنوع') : '—') + '</b> — دور «المحاسب» ← اعتماد المدفوعات: <b>' + (rcA ? (can(rcA, 'payments', 'a') ? 'مسموح' : 'ممنوع') : '—') + '</b>، وتعديل الأقسام: <b>' + (rcA ? (can(rcA, 'cats', 'w') ? 'مسموح' : 'ممنوع') : '—') + '</b> — المالك: <b>مسموح دائمًا في كل شيء</b>.</span></div>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إنشاء دور جديد لموظف</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="role-name" placeholder="اسم الدور — مثال: مسؤول مخزون" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" /><button class="btn btn-green" data-enter-action onclick="createRole()">' + icon('plus') + ' إنشاء الدور (يبدأ بلا صلاحيات)</button></div></section>';
   h += '<div class="sec-head" style="margin-top:4px"><h2>أدوار الموظفين وصلاحياتها</h2><span class="line"></span></div>';
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-roles-q">بحث داخل الأدوار</label><input id="w45-roles-q" placeholder="ابحث باسم الدور…" oninput="w45FilterCards(this, \'section.card\', \'#w45-roles-list\')" /></div></section><div id="w45-roles-list">';
   /* الأدوار من الخادم فقط (w4StaffRoles): لا تُعرض بطاقة دور لا يرسله
      الخادم أبدًا — وإن أرسل دور «موظف استقبال» ظهر هنا كبطاقة بصلاحياته.
      المعيّنون لكل دور يُعدّون من موظفي الخادم (W4.employees عبر
@@ -23838,6 +23886,8 @@ adminRoles = function(){
     h += '<section class="card" style="padding:14px 16px;margin-bottom:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="font-size:1.1rem">' + esc(r.name) + '</b>'
       + '<span class="small muted">مسند إلى: ' + (assigned.length ? assigned.map(function(e){ return esc(e.name); }).join('، ') : 'لا أحد حاليًا') + '</span>'
       + '<span style="flex:1"></span>'
+      + '<input id="w45-role-name-' + r.id + '" value="' + esc(r.name) + '" style="width:180px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" aria-label="اسم الدور" />'
+      + '<button class="btn btn-green btn-sm" onclick="w45RenameRole(\'' + r.id + '\')">حفظ الاسم</button>'
       + (assigned.length ? '<span class="small muted">ألغِ إسناد الدور من كل الموظفين قبل حذفه</span>' : '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteRole(\'' + r.id + '\')">حذف الدور</button>')
       + '</div>'
       + '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><thead><tr><th>المجال</th>' + PERM_KEYS.map(function(k){ return '<th>' + k[1] + '</th>'; }).join('') + '</tr></thead><tbody>'
@@ -23849,7 +23899,7 @@ adminRoles = function(){
         }).join('')
       + '</tbody></table></div></section>';
   });
-  h += '<div class="sec-head"><h2>ما يراه صاحب النشاط في لوحته</h2><span class="demo-badge">تحكم المالك — يُطبَّق فورًا</span><span class="line"></span></div>'
+  h += '</div><div class="sec-head"><h2>ما يراه صاحب النشاط في لوحته</h2><span class="demo-badge">تحكم المالك — يُطبَّق فورًا</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 12px">حدّد التبويبات التي تظهر لصاحب النشاط في لوحته — التبويب غير المفعّل <b>لا يظهر أصلًا</b> في لوحته ولا يمكن الوصول إليه حتى بالتعيين المباشر. التغيير يُحفظ ويُطبَّق فورًا.</p>'
     + '<div class="grid" style="gap:6px">'
     + [['products', 'المنتجات'], ['orders', 'الطلبات'], ['bookings', 'الحجوزات (ملاعب/طاولات)'], ['payments', 'مدفوعات نشاطي والتسويات'], ['field', 'أسعار ومواعيد الملعب'], ['hall', 'أسعار القاعة وساعات المعاينة'], ['doctor', 'مواعيدي وحجوزات المرضى'], ['rx', 'طلبات الأدوية والروشتات'], ['jobs', 'وظائفي والتقديمات'], ['svc', 'حجوزات الخدمات الواردة'], ['sub', 'الاشتراك الشهري'], ['paydetails', 'بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ' + (vendorVis(v[0]) ? 'checked' : '') + ' onchange="setVendorVis(\'' + v[0] + '\',this.checked)" style="width:17px;height:17px;accent-color:var(--green-700)" /> ' + v[1] + '</label>'; }).join('')
@@ -23935,7 +23985,7 @@ adminRoles = function(){
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-' + cu.id + '" ' + (cu.canAds ? 'checked' : '') + ' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-' + cu.id + '" ' + (cu.canReview ? 'checked' : '') + ' /><span class="tr"></span></span>تقييمات</label>'
-      + '<label class="small muted">الحالة <select id="cu-st-' + cu.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"' + (cu.status === 'active' ? ' selected' : '') + '>نشط</option><option value="suspended"' + (cu.status === 'suspended' ? ' selected' : '') + '>إيقاف مؤقت</option></select></label>'
+      + '<label class="small muted">الحالة <select id="cu-st-' + cu.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"' + (cu.status === 'active' ? ' selected' : '') + '>نشط</option><option value="suspended"' + (cu.status === 'suspended' ? ' selected' : '') + '>إيقاف مؤقت</option><option value="banned"'+(cu.status==='banned'?' selected':'')+'>محظور</option></select></label>'
       + '<label class="small muted">السبب <input id="cu-rs-' + cu.id + '" value="' + esc(cu.reason || '') + '" placeholder="سبب الإيقاف" style="width:170px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveCustomerPerms(\'' + cu.id + '\')">حفظ</button>'
       + '</div></div>';
@@ -24248,8 +24298,9 @@ function w4TicketListHTML(withActions){
     + '<div class="stat-card"><b>' + (kpi.avgResponseHrs === null ? '—' : kpi.avgResponseHrs + ' ساعة') + '</b><span>متوسط زمن أول رد (' + kpi.respN + ' تذكرة)</span></div>'
     + '<div class="stat-card"><b>' + (kpi.avgResolutionHrs === null ? '—' : kpi.avgResolutionHrs + ' ساعة') + '</b><span>متوسط زمن الحل (' + kpi.resN + ' تذكرة)</span></div>'
     + '</div>';
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-tk-q">بحث داخل التذاكر</label><input id="w45-tk-q" placeholder="ابحث برقم التذكرة أو موضوعها أو اسم المرسِل…" oninput="w45FilterCards(this, \'section.card\', \'#w45-tk-list\')" /></div></section>';
   if(!S.complaints.length) return h + '<div class="empty">' + ((W4.ticketKpis == null && !(W4.lastTicketSync > 0)) ? 'جارٍ تحميل تذاكر الدعم من المنصة…' : 'لا توجد تذاكر دعم بعد.') + '</div>';
-  h += '<div class="grid" style="gap:12px">';
+  h += '<div class="grid" id="w45-tk-list" style="gap:12px">';
   S.complaints.forEach(function(c){
     var srvStatus = W4_TICKET_LOCAL_TO_SRV[c.status] || 'new';
     var nextSrv = W4_TICKET_NEXT_SRV[srvStatus] || [];
@@ -24278,7 +24329,10 @@ function w4TicketListHTML(withActions){
       + (typeof convertTicketToTask === 'function' ? '<button class="btn btn-gold btn-sm" onclick="convertTicketToTask(\'' + c.id + '\')">تحويل إلى مهمة</button>' : '')
       + ((typeof w11AskDeleteTicket === 'function' && typeof w4IsOwner === 'function' && w4IsOwner()) ? '<button class="btn btn-danger btn-sm" onclick="w11AskDeleteTicket(\'' + c.id + '\')">حذف نهائيًا</button>' : '')
       + '</div>')
-      : ('<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="w4OpenTicketInSupport(\'' + c.id + '\')">فتح في الدعم</button></div>'))
+      : ('<div class="field"><label for="cmr-' + c.id + '">رد سريع من هنا (يصل للمستخدم)</label><textarea id="cmr-' + c.id + '" rows="2" placeholder="اكتب ردك على المستخدم…"></textarea></div>'
+      + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="w45TicketQuickReply(\'' + c.id + '\')">إرسال الرد</button>'
+      + '<button class="btn btn-soft btn-sm" onclick="setTicketStatus(\'' + c.id + '\',\'closed\')">إغلاق التذكرة</button>'
+      + '<button class="btn btn-soft btn-sm" onclick="w4OpenTicketInSupport(\'' + c.id + '\')">فتح في الدعم</button></div>'))
       + '</section>';
   });
   return h + '</div>';
@@ -25596,7 +25650,7 @@ function w4DirDetails(userId){
       + ((a.tickets && a.tickets.recent || []).map(function(t){ return '<div class="small" style="padding:2px 0">تذكرة <b dir="ltr">' + esc(t.ticketNumber || '') + '</b> — ' + esc(t.subject || '') + ' — ' + esc(t.status || '') + '</div>'; }).join(''))
       + '<div class="kv"><span>الإعلانات</span><b>' + ((a.ads && a.ads.count) || 0) + '</b></div>'
       + ((a.ads && a.ads.recent || []).map(function(ad){ return '<div class="small" style="padding:2px 0">إعلان «' + esc(ad.titleAr || '') + '» — ' + esc(ad.status || '') + ' — مدفوع ' + esc(String(ad.paidAmount == null ? '—' : ad.paidAmount)) + ' جنيه</div>'; }).join(''));
-    h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + userId + '\')">إعادة تعيين كلمة المرور</button></div>';
+    h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green btn-sm" onclick="w45EditMember(\'' + userId + '\')">تعديل بيانات العضو</button><button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + userId + '\')">إعادة تعيين كلمة المرور</button></div>';
     el.innerHTML = h;
   }).catch(function(e){
     var el2 = document.getElementById('w4-dir-detail');
@@ -25859,6 +25913,7 @@ function mineUnifiedHTML(){
     + '<label class="small" style="font-weight:800">الحالة <select id="mine-f-status" onchange="setMineFilter(null, this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
     + [['all','كل الحالات'],['active','نشطة (قيد التنفيذ/بانتظار الدفع)'],['done','مكتملة/تم التسليم'],['cancelled','ملغاة/مرفوضة'],['refund','لها طلب استرداد']].map(function(o){ return '<option value="'+o[0]+'"'+(mineFilterStatus===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')
     + '</select></label>'
+    + '<label class="small" style="font-weight:800">بحث <input id="mine-q" placeholder="ابحث برقم الطلب/الحجز أو اسم النشاط…" oninput="w45FilterCards(this)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface);min-width:220px" /></label>'
     + '<button class="btn btn-ghost btn-sm" onclick="setMineFilter(\'all\',\'all\')">إظهار الكل</button></div></section>';
   if(!list.length) h += '<div class="empty">لا توجد عناصر مطابقة للفلتر الحالي — جرّب «إظهار الكل».</div>';
   else{
@@ -27368,7 +27423,8 @@ if(__w6orig_adminAdsReview){
     });
     var owner = (typeof w4IsOwner === 'function') ? w4IsOwner() : false;
     var pending = items.filter(function(l){ return l.status === 'pending'; });
-    var h = '<p class="muted" style="margin-top:0">كل إعلان ينشره مستخدم (عقارات أو مبوبة) ينتظر هنا ولا يظهر للعموم قبل اعتمادك. القائمة مبنية من المنصة مدموجة مع القوائم المحلية بلا تكرار — الاعتماد ينشر الإعلان فورًا ويُشعر المستخدم، والرفض يتطلب سببًا يصل للمستخدم.</p>';
+    var h = '<p class="muted" style="margin-top:0">كل إعلان ينشره مستخدم (عقارات أو مبوبة) ينتظر هنا ولا يظهر للعموم قبل اعتمادك. القائمة مبنية من المنصة مدموجة مع القوائم المحلية بلا تكرار — الاعتماد ينشر الإعلان فورًا ويُشعر المستخدم، والرفض يتطلب سببًا يصل للمستخدم.</p>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-ads-q">بحث داخل الإعلانات</label><input id="w45-ads-q" placeholder="ابحث بعنوان الإعلان أو اسم المعلن…" oninput="w45FilterCards(this)" /></div></section>';
     h += '<div class="sec-head" style="margin-top:4px"><h2>إعلانات قيد المراجعة</h2><span class="line"></span><p>' + pending.length + '</p></div>';
     if(!pending.length) h += '<div class="empty">لا توجد إعلانات بانتظار المراجعة.</div>';
     else{
@@ -27388,7 +27444,7 @@ if(__w6orig_adminAdsReview){
           + '<span>' + esc(l.desc || '') + '</span>' + (l.hidePrice ? '' : '<br /><span class="muted small">السعر: </span><b class="price">' + egp(l.price) + '</b>') + (l.size ? ' <span class="small muted">— المساحة: ' + l.size + ' م²</span>' : '') + feeLine + '</div>'
           + '<div class="row-actions">'
           + (l.serverAdId ? srvActions + '<button class="btn btn-danger btn-sm" onclick="w6OpenRejectSrvAd(\'' + l.serverAdId + '\')">رفض مع سبب</button>' : '<button class="btn btn-green btn-sm" onclick="approveListing(\'' + l.id + '\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectListing(\'' + l.id + '\')">رفض مع سبب</button>')
-          + (owner ? (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
+           + (owner ? '<button class="btn btn-gold btn-sm" onclick="w45EditAd(\'' + l.id + '\')">تعديل</button>' + (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
           + '</div></div>';
       });
       h += '</div>';
@@ -27399,9 +27455,10 @@ if(__w6orig_adminAdsReview){
         + (l.status === 'rejected' ? '<br /><span class="small">سبب الرفض: ' + esc(l.rejectReason || '—') + '</span>' : '')
         + '</div><div class="row-actions">'
         + (!l.fromServerAd ? (l.status !== 'banned' ? '<button class="btn btn-danger btn-sm" onclick="banListing(\'' + l.id + '\',false)">حظر هذا الإعلان</button><button class="btn btn-danger btn-sm" onclick="banListing(\'' + l.id + '\',true)">حظر المعلن وكل إعلاناته</button>' : '<button class="btn btn-green btn-sm" onclick="unbanListing(\'' + l.id + '\')">رفع الحظر</button>') : '')
-        + (owner ? (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
+         + (owner ? '<button class="btn btn-gold btn-sm" onclick="w45EditAd(\'' + l.id + '\')">تعديل</button>' + (l.serverAdId ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteAd(\'' + l.serverAdId + '\')">حذف نهائي</button>' : '<button class="btn btn-danger btn-sm" onclick="w6DeleteLocalListing(\'' + l.id + '\')">حذف نهائي</button>') : '')
         + '</div></div>';
     });
+    try{ window.__w45adsItems = items; }catch(e){}
     return h + '</div>';
   };
 }
@@ -28030,7 +28087,8 @@ if(typeof w4OpenNotificationsModal === 'function'){
     var list = notifForRole();
     var isOwner = w7EffectiveOwner();
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>مركز الإشعارات</h3>'
-      + '<p class="muted small" style="margin-top:0">' + (isOwner ? 'كل ما يحدث في التطبيق يصلك هنا — ولو الحدث محتاج قرار منك هتلاقي جنبه زر الإجراء على طول، من غير ما تفتح اللوحة.' : 'إشعاراتك الخاصة بك وحدك: تأكيدات الحجوزات والطلبات، نجاح الدفع، وتحديثات الحالات التي تخصك.') + '</p>';
+      + '<p class="muted small" style="margin-top:0">' + (isOwner ? 'كل ما يحدث في التطبيق يصلك هنا — ولو الحدث محتاج قرار منك هتلاقي جنبه زر الإجراء على طول، من غير ما تفتح اللوحة.' : 'إشعاراتك الخاصة بك وحدك: تأكيدات الحجوزات والطلبات، نجاح الدفع، وتحديثات الحالات التي تخصك.') + '</p>'
+      + '<div class="field" style="margin:0 0 10px"><label for="w45-bell-q">بحث داخل الإشعارات</label><input id="w45-bell-q" placeholder="ابحث في نص الإشعار…" oninput="w45FilterCards(this, \'.notif-item\')" /></div>';
     if(!list.length) h += '<div class="empty">لا توجد إشعارات بعد — ستظهر هنا الأحداث أولًا بأول.</div>';
     else{
       h += '<div class="grid" style="gap:7px">'
@@ -28045,10 +28103,11 @@ if(typeof w4OpenNotificationsModal === 'function'){
               + (person ? '<br /><span class="small">من: ' + esc(person) + '</span>' : '')
               + '<br /><span class="small muted">' + esc(n.time) + (n.read ? '' : ' — <b>جديد</b>') + '</span>'
               + (btns ? '<br />' + btns : '')
+              + '<br /><button class="btn btn-ghost btn-sm" onclick="w45DeleteNotif(\'' + n.id + '\')">حذف الإشعار</button>'
               + '</span></div>';
           }).join('')
         + '</div>'
-        + '<div class="form-actions"><button class="btn btn-green" onclick="markAllNotifsRead()">تمييز الكل كمقروء</button>' + ((typeof W4 !== 'undefined' && W4 && W4._notifsHasMore) ? '<button class="btn btn-ghost" onclick="w4LoadMoreNotifs()">عرض إشعارات أقدم</button>' : '') + '</div>';
+        + '<div class="form-actions"><button class="btn btn-green" onclick="markAllNotifsRead()">تمييز الكل كمقروء</button><button class="btn btn-danger" onclick="w45ClearNotifs()">مسح كل الإشعارات</button>' + ((typeof W4 !== 'undefined' && W4 && W4._notifsHasMore) ? '<button class="btn btn-ghost" onclick="w4LoadMoreNotifs()">عرض إشعارات أقدم</button>' : '') + '</div>';
     }
     openModal(h);
   };
@@ -28545,6 +28604,7 @@ if(__w7orig_w4OpsShowOrder){
   w4OpsShowOrder = function(orderId){
     var r = __w7orig_w4OpsShowOrder(orderId);
     w7InjectOpsDelete('order', orderId);
+    if(typeof w45InjectOpsCancel === 'function') w45InjectOpsCancel('order', orderId);
     return r;
   };
 }
@@ -28553,6 +28613,7 @@ if(__w7orig_w4OpsShowBooking){
   w4OpsShowBooking = function(bookingId){
     var r = __w7orig_w4OpsShowBooking(bookingId);
     w7InjectOpsDelete('booking', bookingId);
+    if(typeof w45InjectOpsCancel === 'function') w45InjectOpsCancel('booking', bookingId);
     return r;
   };
 }
@@ -29830,6 +29891,7 @@ try{ window.w7AskDeleteUser = w7AskDeleteUser; }catch(e){}
 
 /* ---------- G2: تبويب المالك «الطلبات والحجوزات» ---------- */
 try{ if(typeof ADMIN_TAB_DOMAINS !== 'undefined' && ADMIN_TAB_DOMAINS) ADMIN_TAB_DOMAINS['ordersbookings'] = '__owner__'; }catch(e){}
+try{ if(typeof ADMIN_TAB_DOMAINS !== 'undefined' && ADMIN_TAB_DOMAINS) ADMIN_TAB_DOMAINS['ownerops'] = '__owner__'; }catch(e){}
 function w10OrdersBookingsCount(){
   /* R8/D1: لا عدّ قبل اكتمال دورة واحدة تجلب /orders و /bookings معًا */
   if(!(typeof W3 !== 'undefined' && W3 && W3.lastSync > 0 && W3.ordersBookingsCycle > 0)) return '…';
@@ -29844,7 +29906,8 @@ function adminOrdersBookings(){
     return '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والمنصة.</p>'
       + '<div class="empty">جارٍ التحميل…</div>';
   }
-  var h = '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والمنصة. الحذف هنا نهائي ولا يمكن التراجع عنه، وهو لمالك المنصة فقط.</p>';
+  var h = '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والمنصة. الحذف هنا نهائي ولا يمكن التراجع عنه، وهو لمالك المنصة فقط.</p>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-ob-q">بحث داخل الطلبات والحجوزات</label><input id="w45-ob-q" placeholder="ابحث برقم الطلب/الحجز أو اسم العميل أو النشاط…" oninput="w45FilterCards(this)" /></div></section>';
   var orders = (typeof S !== 'undefined' && S && S.orders) || [];
   h += '<div class="sec-head"><h2>الطلبات</h2><span class="line"></span><p>' + orders.length + '</p></div>';
   if(!orders.length) h += '<div class="empty">لا توجد طلبات مسجلة.</div>';
@@ -29856,7 +29919,7 @@ function adminOrdersBookings(){
       h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
         + '<span class="small muted">' + esc(o.customer || '—') + (b ? ' — ' + esc(b.name) : '') + (o.items ? ' — ' + esc(o.items) : '') + (o.time ? ' — ' + esc(o.time) : '') + '</span><br />'
         + '<span class="small">القيمة: </span><b class="price">' + egp(o.total || 0) + '</b>' + (o.fee ? ' <span class="small muted">+ رسوم توصيل ' + egp(o.fee) + '</span>' : '')
-        + '</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
+        + '</div><div class="row-actions">' + w45OrderStatusSelect(o, sid) + '<button class="btn btn-soft btn-sm" onclick="w45AskCancelOrder(\'' + sid + '\')">إلغاء الطلب</button><button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
     });
     h += '</div>';
   }
@@ -29890,7 +29953,7 @@ function adminOrdersBookings(){
       h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
         + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
         + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b>'
-        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w4OpsShowBooking(\'' + sid + '\')">فتح الحجز</button><button class="btn btn-danger btn-sm" onclick="event.stopPropagation();w7AskDeleteBooking(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
+        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w4OpsShowBooking(\'' + sid + '\')">فتح الحجز</button><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45AskCancelBooking(\'' + sid + '\')">إلغاء الحجز</button><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45CompleteBooking(\'' + sid + '\')">تأكيد إتمام الحجز</button><button class="btn btn-danger btn-sm" onclick="event.stopPropagation();w7AskDeleteBooking(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
     });
     h += '</div>';
   });
@@ -31532,8 +31595,13 @@ function w14EditPlan(planId){
   var el = document.getElementById('w4-plan-price-' + planId);
   var v = el ? parseFloat(el.value) : NaN;
   if(isNaN(v) || v < 0){ toast('أدخل سعرًا صحيحًا (صفر أو أكثر).', true); return; }
-  apiPatch('/subscriptions/plans/' + planId, {priceMonthly: v}).then(function(){
-    toast('تم تعديل سعر الباقة');
+  /* R45 (owner-options G3-2): plan name edit — the backend already
+     accepted nameAr on this route; only the price was wired. */
+  var nmEl = document.getElementById('w4-plan-name-' + planId);
+  var nm = nmEl ? nmEl.value.trim() : '';
+  if(!nm){ toast('أدخل اسم الباقة.', true); return; }
+  apiPatch('/subscriptions/plans/' + planId, {priceMonthly: v, nameAr: nm}).then(function(){
+    toast('تم تعديل الباقة (الاسم والسعر)');
     /* R33 (U1): سعر الباقة يسري على الاشتراكات الحالية أيضًا — أبطل المستحقات وأعد جلبها قبل الرسم. */
     var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
     Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncPlans().then(function(){ return w4SyncSubs(); })]).then(function(){ render(); });
@@ -31710,6 +31778,7 @@ function w14FilterMerchants(list){
       var hay = (b.name || '') + ' ' + on + ' ' + (b.phone || '');
       if(hay.indexOf(q) === -1) return false;
     }
+    if(f && f.cat && b.cat !== f.cat) return false;
     var cd = b.createdAt ? w3FmtCairoDate(b.createdAt) : '';
     if(f && f.from && (!cd || cd < f.from)) return false;
     if(f && f.to && (!cd || cd > f.to)) return false;
@@ -31721,13 +31790,14 @@ function w14MfFilterCardHTML(shown, total){
   return '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">بحث الأنشطة التجارية</h3>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="mf-q">اسم النشاط / اسم صاحبه / الهاتف</label><input id="mf-q" value="' + esc(f.q || '') + '" placeholder="ابحث باسم النشاط أو صاحبه أو هاتفه…" /></div>'
+    + '<div class="field"><label for="mf-cat">القسم</label><select id="mf-cat"><option value="">كل الأقسام</option>' + (S.cats || []).map(function(c){ return '<option value="' + c.id + '"' + ((f.cat === c.id) ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></div>'
     + '<div class="field"><label for="mf-from">تاريخ الإنشاء من</label><input id="mf-from" type="date" value="' + esc(f.from || '') + '" /></div>'
     + '<div class="field"><label for="mf-to">تاريخ الإنشاء إلى</label><input id="mf-to" type="date" value="' + esc(f.to || '') + '" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w14MfApply()">بحث</button><button class="btn btn-ghost" onclick="w14MfReset()">إعادة تعيين</button><span class="small muted">' + shown + ' نتيجة من ' + total + '</span></div></section>';
 }
 function w14MfApply(){
   var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
-  var f = {q: g('mf-q').trim(), from: g('mf-from'), to: g('mf-to')};
+  var f = {q: g('mf-q').trim(), from: g('mf-from'), to: g('mf-to'), cat: g('mf-cat')};
   if(typeof W4 !== 'undefined' && W4){ W4.mfFilters = f; W4.mfServerIds = null; }
   if(f.q || f.from || f.to){
     var parts = [];
@@ -31747,10 +31817,10 @@ function w14MfApply(){
   } else render();
 }
 function w14MfReset(){
-  if(typeof W4 !== 'undefined' && W4){ W4.mfFilters = {q: '', from: '', to: ''}; W4.mfServerIds = null; }
+  if(typeof W4 !== 'undefined' && W4){ W4.mfFilters = {q: '', from: '', to: '', cat: ''}; W4.mfServerIds = null; }
   /* R37 (U2): نفس فئة w6SubsReset — احذف مسودات R15 لحقول البحث قبل
      الرسم وإلا أعاد w6AfterRender حقن القيم القديمة في الحقول. */
-  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['mf-q', 'mf-from', 'mf-to']);
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['mf-q', 'mf-from', 'mf-to', 'mf-cat']);
   render();
 }
 /* ---------- بحث خفيف في تبويب الأقسام (تصفية DOM بلا إعادة رسم حتى لا يضيع التركيز) ---------- */
@@ -31905,6 +31975,704 @@ function w3DeleteFee(feeId){
     w3LoadFees().then(function(){ render(); });
     toast('حُذفت المنطقة من مناطق التغطية.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حذف المنطقة.', true); });
+}
+
+/* ============================================================================
+   R45 — Owner Options (W-OwnerOptions)
+   One owner business edit form, owner cancel/status controls, owner
+   product delete, owner lists for the invisible pipelines (jobs,
+   applications, seekers, service-requests, viewing-requests, doctors),
+   in-tab search everywhere, ad/member/subscription/notification
+   controls, and the data-backed government directory.
+   Every control here is owner-only (guardOwnerOnly / w7EffectiveOwner
+   where a server call happens the route itself enforces the admin
+   role). The owner self-delete block is untouched.
+   ========================================================================== */
+window.__w45 = window.__w45 || {jobs: [], apps: [], seekers: [], svcReq: [], viewing: [], doctors: [], loaded: {}};
+
+/* --- shared DOM filter used by every in-tab search input --- */
+function w45FilterCards(inputEl, selector, containerSelector){
+  var q = (inputEl && inputEl.value ? inputEl.value : '').trim().toLowerCase();
+  var sel = selector || '.row-card';
+  var scope = document;
+  if(containerSelector){ var c = document.querySelector(containerSelector); if(c) scope = c; }
+  var cards = scope.querySelectorAll(sel);
+  var shown = 0;
+  for(var i = 0; i < cards.length; i++){
+    var txt = (cards[i].textContent || '').toLowerCase();
+    var ok = !q || txt.indexOf(q) !== -1;
+    cards[i].style.display = ok ? '' : 'none';
+    if(ok) shown++;
+  }
+  return shown;
+}
+
+/* --- government directory: data, not literal HTML (R45 F6) --- */
+function w45GovDefaults(){
+  return [
+    {id: 'gov-hosp-1', group: 'مستشفيات', name: 'مستشفى ديرب نجم المركزي', details: 'مستشفى حكومي — طوارئ وعيادات خارجية', icon: 'landmark'},
+    {id: 'gov-off-1', group: 'مكاتب حكومية', name: 'رئاسة مركز ومدينة ديرب نجم', details: 'خدمات المحليات والتراخيص', icon: 'landmark'},
+    {id: 'gov-post-1', group: 'مكاتب بريد', name: 'مكتب بريد ديرب نجم السوق', details: 'خدمات بريدية وتحويلات', icon: 'landmark'},
+    {id: 'gov-post-2', group: 'مكاتب بريد', name: 'مكتب بريد كفر العكل', details: 'خدمات بريدية', icon: 'landmark'},
+    {id: 'gov-bank-1', group: 'بنوك', name: 'بنك القاهرة — فرع ديرب نجم', details: 'ميدان العروبة — ت: 0553760390', icon: 'landmark'},
+    {id: 'gov-bank-2', group: 'بنوك', name: 'بنك مصر', details: 'فرع ديرب نجم', icon: 'landmark'},
+    {id: 'gov-bank-3', group: 'بنوك', name: 'البنك الزراعي المصري', details: 'فرع ديرب نجم', icon: 'landmark'},
+    {id: 'gov-bank-4', group: 'بنوك', name: 'البنك الأهلي المصري ATM', details: 'صراف آلي', icon: 'landmark'},
+    {id: 'gov-emg-1', group: 'أرقام طوارئ', name: 'أرقام طوارئ عامة', details: 'الشرطة 122 — الإسعاف 123 — المطافئ 180 — طوارئ الكهرباء 121', icon: 'phone'}
+  ];
+}
+function w45GovDir(){
+  try{
+    if(typeof S !== 'undefined' && S){
+      if(!S.govDirectory || !S.govDirectory.length) S.govDirectory = w45GovDefaults();
+      return S.govDirectory;
+    }
+  }catch(e){}
+  return w45GovDefaults();
+}
+function w45GovSave(){
+  try{ if(typeof saveState === 'function') saveState(); }catch(e){}
+}
+function w45GovAdd(){
+  var name = (document.getElementById('w45-gov-name') || {}).value || '';
+  var details = (document.getElementById('w45-gov-details') || {}).value || '';
+  var group = (document.getElementById('w45-gov-group') || {}).value || '';
+  name = name.trim(); group = group.trim(); details = details.trim();
+  if(!name || !group){ toast('اكتب اسم الجهة ومجموعتها.', true); return; }
+  var list = w45GovDir();
+  list.push({id: 'gov-' + Date.now(), group: group, name: name, details: details, icon: 'landmark'});
+  w45GovSave(); render(); toast('تمت إضافة الجهة إلى الدليل الحكومي.');
+}
+function w45GovDel(id){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل الدليل الحكومي')) return;
+  var list = w45GovDir();
+  for(var i = 0; i < list.length; i++){
+    if(list[i].id === id){
+      var nm = list[i].name;
+      list.splice(i, 1);
+      w45GovSave(); render(); toast('تم حذف «' + nm + '» من الدليل الحكومي.');
+      return;
+    }
+  }
+}
+function w45GovEdit(id){
+  var list = w45GovDir(), e = null;
+  list.forEach(function(x){ if(x.id === id) e = x; });
+  if(!e) return;
+  openModal('<div class="modal-head"><h3>تعديل جهة في الدليل الحكومي</h3></div>'
+    + '<div class="field"><label>المجموعة</label><input id="w45-gov-e-group" value="' + esc(e.group) + '" /></div>'
+    + '<div class="field"><label>اسم الجهة</label><input id="w45-gov-e-name" value="' + esc(e.name) + '" /></div>'
+    + '<div class="field"><label>التفاصيل</label><input id="w45-gov-e-details" value="' + esc(e.details || '') + '" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45GovSaveEdit(\'' + id + '\')">حفظ</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w45GovSaveEdit(id){
+  var list = w45GovDir(), e = null;
+  list.forEach(function(x){ if(x.id === id) e = x; });
+  if(!e) return;
+  var g = (document.getElementById('w45-gov-e-group') || {}).value || '';
+  var n = (document.getElementById('w45-gov-e-name') || {}).value || '';
+  var d = (document.getElementById('w45-gov-e-details') || {}).value || '';
+  if(!n.trim() || !g.trim()){ toast('اسم الجهة ومجموعتها مطلوبان.', true); return; }
+  e.group = g.trim(); e.name = n.trim(); e.details = d.trim();
+  w45GovSave(); closeModal(); render(); toast('تم حفظ تعديل الجهة.');
+}
+
+/* --- F1: one owner business edit form (PATCH /vendors/:id) --- */
+function w45EditVendor(bizId){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل بيانات النشاط')) return;
+  var b = (typeof bizOf === 'function') ? bizOf(bizId) : null;
+  if(!b){ toast('النشاط غير موجود.', true); return; }
+  openModal('<div class="modal-head"><h3>تعديل بيانات النشاط «' + esc(b.name || '') + '»</h3></div>'
+    + '<div class="field"><label>اسم النشاط</label><input id="w45-v-name" value="' + esc(b.name || '') + '" /></div>'
+    + '<div class="field"><label>رقم الهاتف</label><input id="w45-v-phone" value="' + esc(b.phone || '') + '" dir="ltr" /></div>'
+    + '<div class="field"><label>المنطقة</label><input id="w45-v-area" value="' + esc(b.area || '') + '" /></div>'
+    + '<div class="field"><label>المدينة</label><input id="w45-v-city" value="' + esc(b.city || '') + '" /></div>'
+    + '<div class="field"><label>ساعات العمل</label><input id="w45-v-hours" value="' + esc(b.hours || '') + '" placeholder="مثال: 9ص — 11م" /></div>'
+    + '<div class="field"><label>وصف النشاط</label><textarea id="w45-v-desc" rows="3">' + esc(b.desc || '') + '</textarea></div>'
+    + '<p class="muted small">بيانات الدفع يعدّلها صاحب النشاط نفسه من «إدارة نشاطي» — مسار الدفع مقصور على صاحب النشاط على المنصة.</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveVendor(\'' + bizId + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w45SaveVendor(bizId){
+  var b = (typeof bizOf === 'function') ? bizOf(bizId) : null;
+  if(!b) return;
+  var gv = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  var name = gv('w45-v-name');
+  if(!name){ toast('اسم النشاط مطلوب.', true); return; }
+  var payload = {nameAr: name, phone: gv('w45-v-phone'), area: gv('w45-v-area'), city: gv('w45-v-city'), hours: gv('w45-v-hours'), description: gv('w45-v-desc')};
+  var done = function(){
+    closeModal(); toast('تم حفظ بيانات النشاط على المنصة.'); render();
+    try{ w14AfterMutation('vendors'); }catch(e){}
+  };
+  if(b.uuid && typeof apiPatch === 'function' && typeof getToken === 'function' && getToken()){
+    apiPatch('/vendors/' + b.uuid, payload).then(function(upd){
+      try{ if(upd && typeof upsertBizFromServer === 'function') upsertBizFromServer(upd); }catch(e){}
+      done();
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ بيانات النشاط.') : ((e && e.message) || 'تعذّر حفظ بيانات النشاط.')), true); });
+    return;
+  }
+  b.name = name; b.phone = payload.phone; b.area = payload.area; b.city = payload.city; b.hours = payload.hours; b.desc = payload.description;
+  try{ saveState(); }catch(e){}
+  done();
+}
+
+/* --- F3: owner cancel + status control (orders / bookings) --- */
+function w45OrderStatusSelect(o, sid){
+  var labels = (typeof ORDER_STATUS_LABELS !== 'undefined' && ORDER_STATUS_LABELS) ? ORDER_STATUS_LABELS : {awaiting_payment_confirmation: 'بانتظار تأكيد الدفع', new: 'جديد', confirmed: 'مؤكد', preparing: 'قيد التجهيز', with_courier: 'مع المندوب', on_way: 'في الطريق', delivered: 'تم التوصيل', cancelled: 'ملغي'};
+  var cur = o.status || 'new';
+  var h = '<select onchange="w45SetOrderStatus(\'' + sid + '\', this.value, this)" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 7px;background:var(--surface);font-size:12px" aria-label="حالة الطلب">';
+  Object.keys(labels).forEach(function(k){ h += '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + labels[k] + '</option>'; });
+  return h + '</select>';
+}
+function w45SetOrderStatus(sid, st, el){
+  if(typeof apiPatch !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لتغيير الحالة.', true); if(el) render(); return; }
+  var apply = function(force){
+    apiPatch('/orders/' + sid + '/status', force ? {status: st, force: true} : {status: st}).then(function(){
+      (S.orders || []).forEach(function(o){ if(o.serverId === sid || o.id === sid) o.status = st; });
+      try{ saveState(); }catch(e){}
+      toast('تم تغيير حالة الطلب.'); render();
+    }).catch(function(e){
+      var m = (e && e.message) || '';
+      if(!force && e && e.status === 400 && /تأكيد|الدفع|receipt/i.test(m)){
+        if(typeof w6ConfirmDo === 'function'){
+          w6ConfirmDo('تأكيد الدفع لم يصل بعد', 'هذا الطلب بانتظار تأكيد الدفع. هل تريد تجاوز هذا الشرط كمالك منصة وتغيير الحالة إلى «' + (typeof ORDER_STATUS_LABELS !== 'undefined' && ORDER_STATUS_LABELS[st] ? ORDER_STATUS_LABELS[st] : st) + '»؟ يُسجَّل التجاوز في سجل العمليات.', 'تجاوز وتغيير الحالة', function(){ apply(true); });
+          if(el) render();
+          return;
+        }
+      }
+      toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تغيير حالة الطلب.') : (m || 'تعذّر تغيير حالة الطلب.')), true);
+      if(el) render();
+    });
+  };
+  apply(false);
+}
+function w45AskCancelOrder(sid){
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد الإلغاء.', true); return; }
+  w6ConfirmDo('إلغاء الطلب', 'سيُلغى الطلب ويُعاد للمخزون، ويُفتح طلب استرجاع للمبالغ المدفوعة إن وُجدت — الإلغاء يمر بمسار الإلغاء الرسمي على المنصة، وليس حذفًا.', 'إلغاء الطلب', function(){
+    if(typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لإلغاء الطلب.', true); return; }
+    apiPost('/orders/' + sid + '/cancel', {}).then(function(res){
+      (S.orders || []).forEach(function(o){ if(o.serverId === sid || o.id === sid) o.status = 'cancelled'; });
+      try{ saveState(); }catch(e){}
+      toast('تم إلغاء الطلب' + ((res && res.refund) ? ' — وفُتح طلب استرجاع.' : '.'));
+      try{ closeModal(); }catch(e){}
+      render();
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر إلغاء الطلب.') : ((e && e.message) || 'تعذّر إلغاء الطلب.')), true); });
+  });
+}
+function w45AskCancelBooking(sid){
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد الإلغاء.', true); return; }
+  w6ConfirmDo('إلغاء الحجز', 'سيُلغى الحجز ويُفتح طلب استرجاع للمبالغ المدفوعة إن وُجدت — الإلغاء يمر بمسار الإلغاء الرسمي على المنصة، وليس حذفًا.', 'إلغاء الحجز', function(){
+    if(typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لإلغاء الحجز.', true); return; }
+    apiPost('/bookings/' + sid + '/cancel', {}).then(function(res){
+      ['bookings', 'tableBookings', 'medAppts', 'svcBookings'].forEach(function(g){
+        (S[g] || []).forEach(function(x){ if(x.serverId === sid || x.id === sid) x.status = 'cancelled'; });
+      });
+      try{ saveState(); }catch(e){}
+      toast('تم إلغاء الحجز' + ((res && res.refund) ? ' — وفُتح طلب استرجاع.' : '.'));
+      try{ closeModal(); }catch(e){}
+      render();
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر إلغاء الحجز.') : ((e && e.message) || 'تعذّر إلغاء الحجز.')), true); });
+  });
+}
+function w45CompleteBooking(sid){
+  if(typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لإتمام الحجز.', true); return; }
+  apiPost('/bookings/' + sid + '/complete', {}).then(function(){
+    ['bookings', 'tableBookings', 'medAppts', 'svcBookings'].forEach(function(g){
+      (S[g] || []).forEach(function(x){ if(x.serverId === sid || x.id === sid) x.status = 'completed'; });
+    });
+    try{ saveState(); }catch(e){}
+    toast('تم تأكيد إتمام الحجز.'); render();
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر إتمام الحجز.') : ((e && e.message) || 'تعذّر إتمام الحجز.')), true); });
+}
+function w45InjectOpsCancel(kind, id){
+  if(typeof w7EffectiveOwner === 'function' && !w7EffectiveOwner()) return;
+  var tries = 0;
+  var iv = setInterval(function(){
+    tries++;
+    var mz = document.getElementById('modalZone');
+    var acts = mz ? mz.querySelector('.overlay .form-actions') : null;
+    if(acts){
+      clearInterval(iv);
+      if(acts.querySelector('[data-w45cancel]')) return;
+      var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor(kind, id) : id;
+      if(!sid) return;
+      var btn = document.createElement('button');
+      btn.className = 'btn btn-soft';
+      btn.setAttribute('data-w45cancel', '1');
+      btn.textContent = (kind === 'order') ? 'إلغاء الطلب' : 'إلغاء الحجز';
+      btn.onclick = function(){ if(kind === 'order') w45AskCancelOrder(sid); else w45AskCancelBooking(sid); };
+      acts.appendChild(btn);
+    }
+    if(tries > 14) clearInterval(iv);
+  }, 150);
+}
+
+/* --- F2: owner product edit / delete (DELETE /products/:id, admin bypass) --- */
+function w45EditProduct(pid){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل المنتجات')) return;
+  var p = null;
+  (S.products || []).forEach(function(x){ if(x.id === pid) p = x; });
+  if(!p){ toast('المنتج غير موجود.', true); return; }
+  var isUuid = /^[0-9a-f-]{36}$/i.test(pid);
+  openModal('<div class="modal-head"><h3>تعديل المنتج «' + esc(p.name || '') + '»</h3></div>'
+    + '<div class="field"><label>اسم المنتج</label><input id="w45-p-name" value="' + esc(p.name || '') + '" /></div>'
+    + '<div class="field"><label>الوصف</label><textarea id="w45-p-desc" rows="2">' + esc(p.desc || '') + '</textarea></div>'
+    + '<div class="field"><label>السعر (ج.م)</label><input id="w45-p-price" type="number" min="0" step="0.01" value="' + (p.price != null ? p.price : '') + '" /></div>'
+    + '<div class="field"><label>المخزون</label><input id="w45-p-stock" type="number" min="0" step="1" value="' + (p.stock != null ? p.stock : '') + '" /></div>'
+    + '<div class="field"><label>المقاسات المتاحة (للملابس والعبايات — افصل بفاصلة)</label><input id="w45-p-sizes" value="' + esc(Array.isArray(p.sizes) ? p.sizes.join('، ') : (p.sizes || '')) + '" placeholder="مثال: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
+    + '<label class="check"><input type="checkbox" id="w45-p-avail" ' + (p.active === false ? '' : 'checked') + ' /> متاح للبيع</label>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveProduct(\'' + pid + '\', ' + (isUuid ? 'true' : 'false') + ')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w45SaveProduct(pid, isUuid){
+  var p = null;
+  (S.products || []).forEach(function(x){ if(x.id === pid) p = x; });
+  if(!p) return;
+  var gv = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  var name = gv('w45-p-name');
+  if(!name){ toast('اسم المنتج مطلوب.', true); return; }
+  var price = parseFloat(gv('w45-p-price'));
+  var stockRaw = gv('w45-p-stock');
+  var payload = {nameAr: name, description: gv('w45-p-desc'), price: isNaN(price) ? 0 : price, sizes: gv('w45-p-sizes'), isAvailable: !!(document.getElementById('w45-p-avail') || {}).checked};
+  if(stockRaw !== '') payload.stock = parseInt(stockRaw, 10) || 0;
+  var applyLocal = function(){
+    p.name = name; p.desc = payload.description; p.price = payload.price; p.active = payload.isAvailable;
+    try{ p.sizes = payload.sizes ? payload.sizes.split(/[,،]/).map(function(x){ return x.trim(); }).filter(Boolean) : null; }catch(e){}
+    if(payload.stock != null) p.stock = payload.stock;
+    try{ saveState(); }catch(e){}
+    closeModal(); toast('تم حفظ تعديل المنتج.'); render();
+  };
+  if(isUuid && typeof apiPatch === 'function' && typeof getToken === 'function' && getToken()){
+    apiPatch('/products/' + pid, payload).then(function(){ applyLocal(); }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ تعديل المنتج.') : ((e && e.message) || 'تعذّر حفظ تعديل المنتج.')), true); });
+    return;
+  }
+  applyLocal();
+}
+function w45AskDeleteProduct(pid){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('حذف المنتجات')) return;
+  var p = null;
+  (S.products || []).forEach(function(x){ if(x.id === pid) p = x; });
+  var nm = p ? (p.name || pid) : pid;
+  var isUuid = /^[0-9a-f-]{36}$/i.test(pid);
+  var doDelete = function(){
+    if(isUuid && typeof apiDelete === 'function' && typeof getToken === 'function' && getToken()){
+      apiDelete('/products/' + pid).then(function(){
+        S.products = (S.products || []).filter(function(x){ return x.id !== pid; });
+        try{ saveState(); }catch(e){}
+        toast('تم حذف المنتج «' + nm + '» من المنصة.'); render();
+      }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف المنتج.') : ((e && e.message) || 'تعذّر حذف المنتج.')), true); });
+      return;
+    }
+    S.products = (S.products || []).filter(function(x){ return x.id !== pid; });
+    try{ saveState(); }catch(e){}
+    toast('تم حذف المنتج «' + nm + '».'); render();
+  };
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف المنتج', 'سيُحذف المنتج «<b>' + esc(nm) + '</b>» نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
+  else doDelete();
+}
+
+/* --- classified ads: edit + delete (DELETE /ads/:id exists; PATCH added R45) --- */
+function w45FindListing(lid){
+  var l = null;
+  (S.listings || []).forEach(function(x){ if(x.id === lid || x.serverAdId === lid) l = x; });
+  if(!l && typeof window !== 'undefined' && window.__w45adsItems){
+    window.__w45adsItems.forEach(function(x){ if(x.id === lid || x.serverAdId === lid) l = x; });
+  }
+  return l;
+}
+function w45EditAd(lid){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل الإعلانات')) return;
+  var l = w45FindListing(lid);
+  if(!l){ toast('الإعلان غير موجود.', true); return; }
+  var hasServer = !!(l.serverAdId && typeof apiPatch === 'function');
+  openModal('<div class="modal-head"><h3>تعديل الإعلان «' + esc(l.title || '') + '»</h3></div>'
+    + '<div class="field"><label>عنوان الإعلان</label><input id="w45-ad-title" value="' + esc(l.title || '') + '" /></div>'
+    + '<div class="field"><label>الوصف</label><textarea id="w45-ad-desc" rows="2">' + esc(l.desc || '') + '</textarea></div>'
+    + '<div class="field"><label>سعر السلعة (ج.م)</label><input id="w45-ad-price" type="number" min="0" step="0.01" value="' + (l.price != null ? l.price : '') + '" /></div>'
+    + '<div class="field"><label>المنطقة</label><input id="w45-ad-area" value="' + esc(l.area || l.areaName || '') + '" /></div>'
+    + '<div class="field"><label>هاتف التواصل</label><input id="w45-ad-phone" value="' + esc(l.phone || l.contact || '') + '" dir="ltr" /></div>'
+    + (hasServer ? '' : '<p class="muted small">هذا الإعلان محلي فقط (بلا سجل على المنصة) — التعديل يُحفظ محليًا.</p>')
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveAd(\'' + lid + '\')">حفظ</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w45SaveAd(lid){
+  var l = w45FindListing(lid);
+  if(!l) return;
+  var gv = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  var title = gv('w45-ad-title');
+  if(!title){ toast('عنوان الإعلان مطلوب.', true); return; }
+  var priceRaw = gv('w45-ad-price');
+  var payload = {titleAr: title, description: gv('w45-ad-desc'), area: gv('w45-ad-area'), contactPhone: gv('w45-ad-phone')};
+  if(priceRaw !== '') payload.itemPrice = parseFloat(priceRaw) || 0;
+  var applyLocal = function(){
+    l.title = title; l.desc = payload.description; l.area = payload.area; l.areaName = payload.area; l.phone = payload.contactPhone; l.contact = payload.contactPhone;
+    if(payload.itemPrice != null) l.price = payload.itemPrice;
+    try{ saveState(); }catch(e){}
+    closeModal(); toast('تم حفظ تعديل الإعلان.'); render();
+  };
+  if(l.serverAdId && typeof apiPatch === 'function' && typeof getToken === 'function' && getToken()){
+    apiPatch('/ads/' + l.serverAdId, payload).then(function(){ applyLocal(); }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ تعديل الإعلان.') : ((e && e.message) || 'تعذّر حفظ تعديل الإعلان.')), true); });
+    return;
+  }
+  applyLocal();
+}
+function w45AskDeleteAd(lid){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('حذف الإعلانات')) return;
+  var l = w45FindListing(lid);
+  var nm = l ? (l.title || lid) : lid;
+  var doDelete = function(){
+    if(l && l.serverAdId && typeof apiDelete === 'function' && typeof getToken === 'function' && getToken()){
+      apiDelete('/ads/' + l.serverAdId).then(function(){
+        S.listings = (S.listings || []).filter(function(x){ return x.id !== lid; });
+        try{ saveState(); }catch(e){}
+        toast('تم حذف الإعلان «' + nm + '» من المنصة.'); render();
+      }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف الإعلان.') : ((e && e.message) || 'تعذّر حذف الإعلان.')), true); });
+      return;
+    }
+    S.listings = (S.listings || []).filter(function(x){ return x.id !== lid; });
+    try{ saveState(); }catch(e){}
+    toast('تم حذف الإعلان «' + nm + '».'); render();
+  };
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف الإعلان', 'سيُحذف الإعلان «<b>' + esc(nm) + '</b>» نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
+  else doDelete();
+}
+
+/* --- subscription cancel (distinct from suspend) --- */
+function w45AskCancelSub(vendorId){
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد الإنهاء.', true); return; }
+  w6ConfirmDo('إنهاء الاشتراك', 'سيُنهى اشتراك هذا النشاط نهائيًا (حالة «ملغى») ولن يُحاسَب عليه بعد اليوم — هذا غير الإيقاف المؤقت، ولا يُعاد تفعيله إلا باشتراك جديد. هل أنت متأكد؟', 'إنهاء الاشتراك نهائيًا', function(){
+    if(typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لإنهاء الاشتراك.', true); return; }
+    apiPost('/subscriptions/vendor/' + vendorId + '/cancel', {}).then(function(){
+      toast('تم إنهاء الاشتراك.');
+      try{ if(typeof w4SyncSubs === 'function') w4SyncSubs(); }catch(e){}
+      render();
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر إنهاء الاشتراك.') : ((e && e.message) || 'تعذّر إنهاء الاشتراك.')), true); });
+  });
+}
+
+/* --- member edit (PATCH /admin/users/:id, added R45) --- */
+function w45EditMember(userId){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل بيانات الأعضاء')) return;
+  var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : null;
+  var nm = u ? (u.fullName || '') : '';
+  var ph = u ? (u.phone || '') : '';
+  var em = u ? (u.email || '') : '';
+  var ct = u ? (u.city || '') : '';
+  openModal('<div class="modal-head"><h3>تعديل بيانات العضو' + (nm ? ' «' + esc(nm) + '»' : '') + '</h3></div>'
+    + '<div class="field"><label>الاسم الكامل</label><input id="w45-m-name" value="' + esc(nm) + '" /></div>'
+    + '<div class="field"><label>رقم الهاتف</label><input id="w45-m-phone" value="' + esc(ph) + '" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label>البريد الإلكتروني</label><input id="w45-m-email" value="' + esc(em) + '" dir="ltr" /></div>'
+    + '<div class="field"><label>المدينة</label><input id="w45-m-city" value="' + esc(ct) + '" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveMember(\'' + userId + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w45SaveMember(userId){
+  var gv = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  var name = gv('w45-m-name');
+  if(!name){ toast('اسم العضو مطلوب.', true); return; }
+  var payload = {fullName: name};
+  var ph = gv('w45-m-phone'); if(ph) payload.phone = ph;
+  var em = gv('w45-m-email'); if(em) payload.email = em;
+  var ct = gv('w45-m-city'); if(ct) payload.city = ct;
+  if(typeof apiPatch !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لحفظ بيانات العضو.', true); return; }
+  apiPatch('/admin/users/' + userId, payload).then(function(upd){
+    try{ if(typeof W4 !== 'undefined' && W4 && W4.users && upd) W4.users[userId] = Object.assign({}, W4.users[userId], upd); }catch(e){}
+    closeModal(); toast('تم حفظ بيانات العضو.'); render();
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ بيانات العضو.') : ((e && e.message) || 'تعذّر حفظ بيانات العضو.')), true); });
+}
+function w45EditMe(){
+  var meId = '';
+  try{ meId = (typeof w14OwnerId === 'function' && w14OwnerId()) ? w14OwnerId() : ((S.account && S.account.customerId) || S.currentCustomerId || ''); }catch(e){}
+  if(!meId){ toast('تعذّر تحديد حسابك.', true); return; }
+  w45EditMember(meId);
+}
+
+/* --- role rename (PATCH /admin/roles/:id {name}) --- */
+function w45RenameRole(roleId){
+  var el = document.getElementById('w45-role-name-' + roleId);
+  var name = el ? el.value.trim() : '';
+  if(!name){ toast('اسم الدور مطلوب.', true); return; }
+  if(typeof apiPatch !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لإعادة تسمية الدور.', true); return; }
+  apiPatch('/admin/roles/' + roleId, {name: name}).then(function(){
+    toast('تم حفظ اسم الدور.');
+    try{ if(typeof w4SyncRoles === 'function') w4SyncRoles(); }catch(e){}
+    render();
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ اسم الدور.') : ((e && e.message) || 'تعذّر حفظ اسم الدور.')), true); });
+}
+
+/* --- notifications: delete one / clear all --- */
+function w45DeleteNotif(id){
+  var isServer = /^[0-9a-f-]{36}$/i.test(String(id || ''));
+  var dropLocal = function(){
+    try{ if(typeof W4 !== 'undefined' && W4 && W4.notifs) W4.notifs = W4.notifs.filter(function(n){ return String(n.id) !== String(id); }); }catch(e){}
+    try{ if(typeof S !== 'undefined' && S && S.notifs) S.notifs = S.notifs.filter(function(n){ return String(n.id) !== String(id); }); }catch(e){}
+    try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
+    try{ if(typeof openNotifications === 'function') openNotifications(); }catch(e){}
+    toast('تم حذف الإشعار.');
+  };
+  if(isServer && typeof apiDelete === 'function' && typeof getToken === 'function' && getToken()){
+    apiDelete('/notifications/' + id).then(function(){ dropLocal(); }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف الإشعار.') : ((e && e.message) || 'تعذّر حذف الإشعار.')), true); });
+    return;
+  }
+  dropLocal();
+}
+function w45ClearNotifs(){
+  var doClear = function(){
+    var serverP = (typeof apiDelete === 'function' && typeof getToken === 'function' && getToken()) ? apiDelete('/notifications') : Promise.resolve();
+    serverP.then(function(){
+      try{ if(typeof W4 !== 'undefined' && W4) W4.notifs = []; }catch(e){}
+      try{ if(typeof S !== 'undefined' && S) S.notifs = []; }catch(e){}
+      try{ saveState(); }catch(e){}
+      try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
+      try{ if(typeof openNotifications === 'function') openNotifications(); }catch(e){}
+      toast('تم مسح كل الإشعارات.');
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر مسح الإشعارات.') : ((e && e.message) || 'تعذّر مسح الإشعارات.')), true); });
+  };
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح كل الإشعارات', 'سيتم مسح كل الإشعارات نهائيًا من حسابك. هذا الإجراء لا يمكن التراجع عنه.', 'مسح الكل', doClear);
+  else doClear();
+}
+
+/* --- complaints: in-place quick reply (POST /tickets/:id/replies) --- */
+function w45TicketQuickReply(id){
+  var el = document.getElementById('cmr-' + id);
+  var body = el ? el.value.trim() : '';
+  if(!body){ toast('اكتب الرد أولًا.', true); return; }
+  if(typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لإرسال الرد.', true); return; }
+  apiPost('/tickets/' + id + '/replies', {body: body, visibleToCustomer: true}).then(function(){
+    toast('تم إرسال الرد للمستخدم.');
+    try{ if(typeof w4SyncTickets === 'function') w4SyncTickets(); }catch(e){}
+    render();
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر إرسال الرد.') : ((e && e.message) || 'تعذّر إرسال الرد.')), true); });
+}
+
+/* ============================================================================
+   F4 — owner lists for the invisible pipelines (ownerops tab)
+   ========================================================================== */
+function w45OwnerOpsLoad(){
+  if(typeof apiGet !== 'function' || typeof getToken !== 'function' || !getToken()) return;
+  var g = function(p){ return apiGet(p).catch(function(){ return []; }); };
+  Promise.all([
+    g('/jobs'), g('/jobs/applications'), g('/jobs/seekers'),
+    g('/service-requests?status=all'), g('/viewing-requests'), g('/resources?type=doctor')
+  ]).then(function(res){
+    __w45.jobs = Array.isArray(res[0]) ? res[0] : (res[0] && res[0].items) || [];
+    __w45.apps = Array.isArray(res[1]) ? res[1] : [];
+    __w45.seekers = Array.isArray(res[2]) ? res[2] : [];
+    __w45.svcReq = Array.isArray(res[3]) ? res[3] : [];
+    __w45.viewing = Array.isArray(res[4]) ? res[4] : [];
+    __w45.doctors = Array.isArray(res[5]) ? res[5] : (res[5] && res[5].items) || [];
+    __w45.loaded.all = true;
+    try{ if(typeof adminTab !== 'undefined' && adminTab === 'ownerops') render(); }catch(e){}
+  });
+}
+function w45OwnerOps(){
+  if(!__w45.loaded.all) setTimeout(w45OwnerOpsLoad, 0);
+  var h = '<p class="muted" style="margin-top:0">المسارات التي لم يكن لها أي قائمة في اللوحة — الوظائف وطلباتها والباحثون عن عمل، وطلبات الخدمة، وطلبات المعاينة، والأطباء — كلها هنا للمالك فقط: بحث وتعديل وإلغاء وحذف.</p>';
+  /* jobs */
+  h += '<div class="sec-head"><h2>الوظائف (' + __w45.jobs.length + ')</h2><span class="line"></span></div>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-jobs-q">بحث داخل الوظائف</label><input id="w45-oo-jobs-q" placeholder="ابحث بعنوان الوظيفة أو اسم الشركة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-jobs\')" /></div></section>'
+    + '<div id="w45-oo-jobs">' + (__w45.loaded.all && !__w45.jobs.length ? '<div class="empty">لا توجد وظائف منشورة.</div>' : '') + __w45.jobs.map(function(j){
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(j.title || '') + '</b><br /><span class="small muted">' + esc(j.companyName || '') + ' — ' + esc(j.location || '') + ' — ' + esc(j.type || '') + ' — ' + esc(j.salaryText || '') + '</span></div>'
+        + '<div class="row-actions"><button class="btn btn-gold btn-sm" onclick="w45EditJob(\'' + j.id + '\')">تعديل</button><button class="btn btn-danger btn-sm" onclick="w45AskDeleteJob(\'' + j.id + '\')">حذف</button></div></div>';
+    }).join('') + '</div>';
+  /* applications */
+  h += '<div class="sec-head"><h2>طلبات التوظيف (' + __w45.apps.length + ')</h2><span class="line"></span></div>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-apps-q">بحث داخل طلبات التوظيف</label><input id="w45-oo-apps-q" placeholder="ابحث باسم المتقدم أو الوظيفة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-apps\')" /></div></section>'
+    + '<div id="w45-oo-apps">' + (__w45.loaded.all && !__w45.apps.length ? '<div class="empty">لا توجد طلبات توظيف.</div>' : '') + __w45.apps.map(function(a){
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(a.name || '') + '</b><br /><span class="small muted">' + esc(a.jobTitle || '') + ' — ' + esc(a.companyName || '') + ' — ' + esc(a.phone || '') + ' — الحالة: ' + esc(a.status || '') + '</span>' + (a.notes ? '<br /><span class="small">' + esc(a.notes) + '</span>' : '') + '</div>'
+        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'accepted\')">قبول</button><button class="btn btn-danger btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'rejected\')">رفض</button><button class="btn btn-ghost btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'review\')">إعادة للمراجعة</button><button class="btn btn-danger btn-sm" onclick="w45DeleteApp(\'' + a.id + '\')">حذف</button></div></div>';
+    }).join('') + '</div>';
+  /* seekers */
+  h += '<div class="sec-head"><h2>الباحثون عن عمل (' + __w45.seekers.length + ')</h2><span class="line"></span></div>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-seek-q">بحث داخل الباحثين عن عمل</label><input id="w45-oo-seek-q" placeholder="ابحث بالاسم أو التخصص أو المنطقة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-seek\')" /></div></section>'
+    + '<div id="w45-oo-seek">' + (__w45.loaded.all && !__w45.seekers.length ? '<div class="empty">لا توجد ملفات باحثين عن عمل.</div>' : '') + __w45.seekers.map(function(s2){
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(s2.name || '') + '</b><br /><span class="small muted">' + esc(s2.specialization || '') + ' — ' + esc(s2.area || '') + ' — ' + esc(s2.phone || '') + '</span>' + (s2.note || s2.notes ? '<br /><span class="small">' + esc(s2.note || s2.notes) + '</span>' : '') + '</div>'
+        + '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w45DeleteSeeker(\'' + s2.id + '\')">حذف الملف</button></div></div>';
+    }).join('') + '</div>';
+  /* service requests */
+  var srLabels = {open: 'مفتوح', accepted: 'مقبول', assigned: 'مُسند', confirmed: 'مؤكد', done: 'مكتمل', cancelled: 'ملغي'};
+  h += '<div class="sec-head"><h2>طلبات الخدمة (' + __w45.svcReq.length + ')</h2><span class="line"></span></div>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-sr-q">بحث داخل طلبات الخدمة</label><input id="w45-oo-sr-q" placeholder="ابحث باسم العميل أو نوع الخدمة أو المنطقة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-sr\')" /></div></section>'
+    + '<div id="w45-oo-sr">' + (__w45.loaded.all && !__w45.svcReq.length ? '<div class="empty">لا توجد طلبات خدمة.</div>' : '') + __w45.svcReq.map(function(r){
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.customerName || r.customer || '') + '</b><br /><span class="small muted">' + esc(r.kind || r.type || '') + ' — ' + esc(r.area || '') + ' — الحالة: ' + esc(srLabels[r.status] || r.status || '') + '</span>' + (r.description ? '<br /><span class="small">' + esc(r.description) + '</span>' : '') + '</div>'
+        + '<div class="row-actions"><select onchange="w45SetSvcReqStatus(\'' + r.id + '\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 7px;background:var(--surface);font-size:12px" aria-label="حالة طلب الخدمة">'
+        + Object.keys(srLabels).map(function(k){ return '<option value="' + k + '"' + (k === r.status ? ' selected' : '') + '>' + srLabels[k] + '</option>'; }).join('') + '</select></div></div>';
+    }).join('') + '</div>';
+  /* viewing requests */
+  h += '<div class="sec-head"><h2>طلبات المعاينة (' + __w45.viewing.length + ')</h2><span class="line"></span></div>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-vw-q">بحث داخل طلبات المعاينة</label><input id="w45-oo-vw-q" placeholder="ابحث باسم العميل أو النشاط…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-vw\')" /></div></section>'
+    + '<div id="w45-oo-vw">' + (__w45.loaded.all && !__w45.viewing.length ? '<div class="empty">لا توجد طلبات معاينة.</div>' : '') + __w45.viewing.map(function(v){
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(v.customerName || v.customer || '') + '</b><br /><span class="small muted">' + esc(v.vendorName || '') + ' — ' + esc(v.date || (v.createdAt || '').slice(0, 10)) + ' — الحالة: ' + esc(v.status || '') + '</span></div>'
+        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'approved\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button><button class="btn btn-danger btn-sm" onclick="w45DeleteViewing(\'' + v.id + '\')">حذف</button></div></div>';
+    }).join('') + '</div>';
+  /* doctors */
+  h += '<div class="sec-head"><h2>الأطباء (' + __w45.doctors.length + ')</h2><span class="line"></span></div>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-doc-q">بحث داخل الأطباء</label><input id="w45-oo-doc-q" placeholder="ابحث باسم الطبيب أو التخصص…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-doc\')" /></div></section>'
+    + '<div id="w45-oo-doc">' + (__w45.loaded.all && !__w45.doctors.length ? '<div class="empty">لا يوجد أطباء مسجلون.</div>' : '') + __w45.doctors.map(function(d){
+      var spec = (d.doctorSettings && (d.doctorSettings.specialization || d.doctorSettings.specialty)) || d.specialization || '';
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(d.nameAr || d.name || '') + '</b><br /><span class="small muted">' + esc(spec) + ' — الكشف: ' + esc(d.pricePerUnit != null ? d.pricePerUnit + ' ج.م' : '') + ' — ' + (d.isActive === false ? 'متوقف' : 'نشط') + '</span></div>'
+        + '<div class="row-actions"><button class="btn btn-gold btn-sm" onclick="w45EditDoctor(\'' + d.id + '\')">تعديل</button><button class="btn btn-danger btn-sm" onclick="w45DeleteDoctor(\'' + d.id + '\')">حذف</button></div></div>';
+    }).join('') + '</div>';
+  /* government directory editor */
+  var gov = w45GovDir();
+  h += '<div class="sec-head"><h2>الدليل الحكومي (' + gov.length + ' جهة)</h2><span class="line"></span></div>'
+    + '<p class="muted small">هذا الدليل هو مصدر بطاقات قسم «الخدمات الحكومية والمجتمعية» — أضف جهة أو عدّلها أو احذفها من هنا، وتظهر فورًا في القسم.</p>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field"><label for="w45-gov-group">المجموعة</label><input id="w45-gov-group" placeholder="مثال: مستشفيات / بنوك / مكاتب بريد" /></div>'
+    + '<div class="field"><label for="w45-gov-name">اسم الجهة</label><input id="w45-gov-name" placeholder="مثال: بنك القاهرة — فرع ديرب نجم" /></div>'
+    + '<div class="field"><label for="w45-gov-details">التفاصيل</label><input id="w45-gov-details" placeholder="مثال: ميدان العروبة — ت: 0553760390" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45GovAdd()">إضافة جهة للدليل</button></div></section>'
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-gov-q">بحث داخل الدليل الحكومي</label><input id="w45-oo-gov-q" placeholder="ابحث باسم الجهة أو مجموعتها…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-gov\')" /></div></section>'
+    + '<div id="w45-oo-gov">' + gov.map(function(e){
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(e.name) + '</b><br /><span class="small muted">' + esc(e.group) + ' — ' + esc(e.details || '') + '</span></div>'
+        + '<div class="row-actions"><button class="btn btn-gold btn-sm" onclick="w45GovEdit(\'' + e.id + '\')">تعديل</button><button class="btn btn-danger btn-sm" onclick="w45GovDel(\'' + e.id + '\')">حذف</button></div></div>';
+    }).join('') + '</div>';
+  return h;
+}
+/* ownerops row handlers */
+function w45EditJob(id){
+  var j = null; __w45.jobs.forEach(function(x){ if(x.id === id) j = x; });
+  if(!j){ toast('الوظيفة غير موجودة.', true); return; }
+  openModal('<div class="modal-head"><h3>تعديل الوظيفة «' + esc(j.title || '') + '»</h3></div>'
+    + '<div class="field"><label>عنوان الوظيفة</label><input id="w45-j-title" value="' + esc(j.title || '') + '" /></div>'
+    + '<div class="field"><label>اسم الشركة</label><input id="w45-j-company" value="' + esc(j.companyName || '') + '" /></div>'
+    + '<div class="field"><label>الموقع</label><input id="w45-j-loc" value="' + esc(j.location || '') + '" /></div>'
+    + '<div class="field"><label>نوع الدوام</label><input id="w45-j-type" value="' + esc(j.type || '') + '" /></div>'
+    + '<div class="field"><label>الراتب</label><input id="w45-j-salary" value="' + esc(j.salaryText || '') + '" /></div>'
+    + '<div class="field"><label>الوصف</label><textarea id="w45-j-desc" rows="3">' + esc(j.description || '') + '</textarea></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveJob(\'' + id + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w45SaveJob(id){
+  var gv = function(i){ var el = document.getElementById(i); return el ? el.value.trim() : ''; };
+  var title = gv('w45-j-title');
+  if(!title){ toast('عنوان الوظيفة مطلوب.', true); return; }
+  apiPatch('/jobs/' + id, {title: title, companyName: gv('w45-j-company'), location: gv('w45-j-loc'), type: gv('w45-j-type'), salaryText: gv('w45-j-salary'), description: gv('w45-j-desc')}).then(function(){
+    closeModal(); toast('تم حفظ تعديل الوظيفة.'); __w45.loaded.all = false; w45OwnerOpsLoad();
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ تعديل الوظيفة.') : ((e && e.message) || 'تعذّر حفظ تعديل الوظيفة.')), true); });
+}
+function w45AskDeleteJob(id){
+  var doDelete = function(){
+    apiDelete('/jobs/' + id).then(function(){
+      __w45.jobs = __w45.jobs.filter(function(x){ return x.id !== id; });
+      toast('تم حذف الوظيفة.'); render();
+    }).catch(function(e){
+      if(e && e.status === 409){ toast('لا يمكن حذف وظيفة بها طلبات توظيف — احذف الطلبات أو ارفضها أولًا.', true); return; }
+      toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف الوظيفة.') : ((e && e.message) || 'تعذّر حذف الوظيفة.')), true);
+    });
+  };
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف الوظيفة', 'سيُحذف إعلان الوظيفة نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
+  else doDelete();
+}
+function w45DeleteApp(id){
+  var doDelete = function(){
+    apiDelete('/jobs/applications/' + id).then(function(){
+      __w45.apps = __w45.apps.filter(function(x){ return x.id !== id; });
+      toast('تم حذف طلب التوظيف.'); render();
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف طلب التوظيف.') : ((e && e.message) || 'تعذّر حذف طلب التوظيف.')), true); });
+  };
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف طلب التوظيف', 'سيُحذف طلب التوظيف نهائيًا. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
+  else doDelete();
+}
+function w45DeleteSeeker(id){
+  var doDelete = function(){
+    apiDelete('/jobs/seekers/' + id).then(function(){
+      __w45.seekers = __w45.seekers.filter(function(x){ return x.id !== id; });
+      toast('تم حذف ملف الباحث عن عمل.'); render();
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف الملف.') : ((e && e.message) || 'تعذّر حذف الملف.')), true); });
+  };
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف ملف الباحث', 'سيُحذف ملف الباحث عن عمل نهائيًا. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
+  else doDelete();
+}
+function w45SetSvcReqStatus(id, st){
+  apiPatch('/service-requests/' + id, {status: st}).then(function(){
+    __w45.svcReq.forEach(function(r){ if(r.id === id) r.status = st; });
+    toast('تم تغيير حالة طلب الخدمة.'); render();
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تغيير حالة طلب الخدمة.') : ((e && e.message) || 'تعذّر تغيير حالة طلب الخدمة.')), true); render(); });
+}
+function w45SetViewingStatus(id, st){
+  apiPatch('/viewing-requests/' + id + '/status', {status: st}).then(function(){
+    __w45.viewing.forEach(function(v){ if(v.id === id) v.status = st; });
+    toast(st === 'approved' ? 'تم اعتماد طلب المعاينة.' : 'تم رفض طلب المعاينة.'); render();
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تغيير حالة طلب المعاينة.') : ((e && e.message) || 'تعذّر تغيير حالة طلب المعاينة.')), true); render(); });
+}
+function w45DeleteViewing(id){
+  var doDelete = function(){
+    apiDelete('/viewing-requests/' + id).then(function(){
+      __w45.viewing = __w45.viewing.filter(function(x){ return x.id !== id; });
+      toast('تم حذف طلب المعاينة.'); render();
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف طلب المعاينة.') : ((e && e.message) || 'تعذّر حذف طلب المعاينة.')), true); });
+  };
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف طلب المعاينة', 'سيُحذف طلب المعاينة نهائيًا. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
+  else doDelete();
+}
+function w45EditDoctor(id){
+  var d = null; __w45.doctors.forEach(function(x){ if(x.id === id) d = x; });
+  if(!d){ toast('الطبيب غير موجود.', true); return; }
+  openModal('<div class="modal-head"><h3>تعديل بيانات الطبيب «' + esc(d.nameAr || d.name || '') + '»</h3></div>'
+    + '<div class="field"><label>اسم الطبيب</label><input id="w45-d-name" value="' + esc(d.nameAr || d.name || '') + '" /></div>'
+    + '<div class="field"><label>سعر الكشف (ج.م)</label><input id="w45-d-price" type="number" min="0" step="0.01" value="' + (d.pricePerUnit != null ? d.pricePerUnit : '') + '" /></div>'
+    + '<label class="check"><input type="checkbox" id="w45-d-active" ' + (d.isActive === false ? '' : 'checked') + ' /> نشط ومتاح للحجز</label>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveDoctor(\'' + id + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w45SaveDoctor(id){
+  var gv = function(i){ var el = document.getElementById(i); return el ? el.value.trim() : ''; };
+  var name = gv('w45-d-name');
+  if(!name){ toast('اسم الطبيب مطلوب.', true); return; }
+  var priceRaw = gv('w45-d-price');
+  var payload = {nameAr: name, isActive: !!(document.getElementById('w45-d-active') || {}).checked};
+  if(priceRaw !== '') payload.pricePerUnit = parseFloat(priceRaw) || 0;
+  apiPatch('/resources/' + id, payload).then(function(){
+    closeModal(); toast('تم حفظ تعديل الطبيب.'); __w45.loaded.all = false; w45OwnerOpsLoad();
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ تعديل الطبيب.') : ((e && e.message) || 'تعذّر حفظ تعديل الطبيب.')), true); });
+}
+function w45DeleteDoctor(id){
+  var doDelete = function(){
+    apiDelete('/resources/' + id).then(function(){
+      __w45.doctors = __w45.doctors.filter(function(x){ return x.id !== id; });
+      toast('تم حذف الطبيب.'); render();
+    }).catch(function(e){
+      if(e && e.status === 409){ toast('لا يمكن حذف طبيب لديه حجوزات قائمة — ألغِ الحجوزات أولًا.', true); return; }
+      toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف الطبيب.') : ((e && e.message) || 'تعذّر حذف الطبيب.')), true);
+    });
+  };
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف الطبيب', 'سيُحذف الطبيب نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
+  else doDelete();
+}
+
+/* --- F5: global panel search — the groups the audit found missing --- */
+var __w45orig_w6SearchAll = (typeof w6SearchAll === 'function') ? w6SearchAll : null;
+if(__w45orig_w6SearchAll){
+  w6SearchAll = function(q, from, to){
+    var groups = __w45orig_w6SearchAll(q, from, to);
+    var tabOk = function(t){ try{ return typeof adminTabVisible === 'function' ? adminTabVisible(t) : true; }catch(e){ return true; } };
+    var hits = function(hay, needle){ return (hay || '').toLowerCase().indexOf(needle) !== -1; };
+    /* services bookings (svcBookings was missing from the bookings loop) */
+    if(tabOk('ops')){
+      var sb = (typeof S !== 'undefined' && S && S.svcBookings ? S.svcBookings : []).filter(function(x){
+        return hits(x.no, q) || hits(x.customer, q) || hits(x.service, q) || hits(x.bizName, q);
+      });
+      if(sb.length) groups.push({label: 'حجوزات الخدمات', tab: 'ops', items: sb.map(function(x){ return {text: (x.no || '') + ' — ' + (x.customer || '') + ' — ' + (x.service || ''), go: 'ops'}; })});
+      var rx = (typeof S !== 'undefined' && S && S.rxOrders ? S.rxOrders : []).filter(function(x){
+        return hits(x.no, q) || hits(x.customer, q) || hits(x.pharmacy, q);
+      });
+      if(rx.length) groups.push({label: 'طلبات الأدوية', tab: 'ops', items: rx.map(function(x){ return {text: (x.no || '') + ' — ' + (x.customer || '') + ' — ' + (x.pharmacy || ''), go: 'ops'}; })});
+    }
+    /* products */
+    if(tabOk('offers')){
+      var pr = (typeof S !== 'undefined' && S && S.products ? S.products : []).filter(function(x){ return hits(x.name, q) || hits(x.bizName, q); });
+      if(pr.length) groups.push({label: 'المنتجات والخدمات', tab: 'offers', items: pr.map(function(x){ return {text: (x.name || '') + ' — ' + (x.bizName || ''), go: 'offers'}; })});
+    }
+    /* news items */
+    if(tabOk('newsadmin')){
+      var nw = (typeof S !== 'undefined' && S && S.newsItems ? S.newsItems : []).filter(function(x){ return hits(x.title, q) || hits(x.body, q) || hits(x.source, q); });
+      if(nw.length) groups.push({label: 'الأخبار', tab: 'newsadmin', items: nw.map(function(x){ return {text: (x.title || '') + ' — ' + (x.source || ''), go: 'newsadmin'}; })});
+    }
+    /* ownerops pipelines (owner-only tab) */
+    if(tabOk('ownerops')){
+      var vw = (__w45.viewing || []).filter(function(x){ return hits(x.customerName, q) || hits(x.vendorName, q) || hits(x.requestNumber, q); });
+      if(vw.length) groups.push({label: 'طلبات المعاينة', tab: 'ownerops', items: vw.map(function(x){ return {text: (x.customerName || '') + ' — ' + (x.vendorName || '') + ' — ' + (x.status || ''), go: 'ownerops'}; })});
+      var jb = (__w45.jobs || []).filter(function(x){ return hits(x.title, q) || hits(x.companyName, q); });
+      if(jb.length) groups.push({label: 'الوظائف', tab: 'ownerops', items: jb.map(function(x){ return {text: (x.title || '') + ' — ' + (x.companyName || ''), go: 'ownerops'}; })});
+      var sr = (__w45.svcReq || []).filter(function(x){ return hits(x.customerName, q) || hits(x.kind, q) || hits(x.type, q) || hits(x.area, q); });
+      if(sr.length) groups.push({label: 'طلبات الخدمة', tab: 'ownerops', items: sr.map(function(x){ return {text: (x.customerName || '') + ' — ' + (x.kind || x.type || '') + ' — ' + (x.area || ''), go: 'ownerops'}; })});
+    }
+    return groups;
+  };
 }
 
 </script>
