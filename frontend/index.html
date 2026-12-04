@@ -2321,7 +2321,12 @@ function renderCartBtn(){
   btn.querySelector('svg').style.cssText='width:19px;height:19px';
 }
 function goHome(){ try{ closeModal(); }catch(e){} try{ var mz = document.getElementById('modalZone'); if(mz) mz.innerHTML = ''; document.body.classList.remove('page-open'); }catch(e){} try{ document.getElementById('splash').classList.add('hide'); }catch(e){} view = {page:'home', cat:null, biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
-function goCat(id){ try{ closeModal(); }catch(e){} view = {page:'cat', cat:(catOf(id) ? catOf(id).id : id), biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
+function goCat(id){ try{ closeModal(); }catch(e){} /* R46 (owner-options S9): the owner has no customer view — every section
+     navigation by the owner opens the section page as a READ-ONLY
+     preview (catExtraHTML renders the extras without any action
+     button); the admin panel stays the owner's place for edits. */
+  try{ if(typeof S!=='undefined' && S && S.isOwner && !actingAs) window.__w46CatPreview = true; }catch(e){}
+  view = {page:'cat', cat:(catOf(id) ? catOf(id).id : id), biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
 function goBiz(id){ try{ closeModal(); }catch(e){} view = {page:'biz', biz:id, cat:(bizOf(id)||{}).cat, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
 /* الذهاب إلى شاشة الخريطة — zoneId اختياري: معرّف منطقة لفلترة القائمة عليها، أو 'all'/فارغ لكل المناطق */
 function goMap(zoneId){ try{ closeModal(); }catch(e){} view = {page:'map', cat:null, biz:null, q:''}; if(zoneId) mapZoneFilter = zoneId; render(); pushNavState(); window.scrollTo(0,0); }
@@ -5064,6 +5069,7 @@ function adminCats(){
       + '<label style="display:inline-flex;gap:8px;align-items:center;font-weight:800;font-size:.88rem"><span class="switch"><input type="checkbox" '+(c.enabled?'checked':'')+' onchange="toggleCat(\''+c.id+'\',this.checked)" /><span class="tr"></span></span>'+(c.enabled?'مفعّل':'معطّل')+'</label>'
       + '<button class="btn btn-soft btn-sm" onclick="openRenameCat(\''+c.id+'\')">تعديل الاسم</button>'
       + '<button class="btn btn-danger btn-sm" onclick="deleteCat(\''+c.id+'\')">حذف القسم</button>'
+      + '<button class="btn btn-soft btn-sm" onclick="w46PreviewCat(\''+c.id+'\')">معاينة صفحة القسم</button>'
       + '</div></div>';
   });
   return h + '</div>';
@@ -8146,6 +8152,18 @@ function render(){
     if(typeof renderRegBtn==='function') renderRegBtn();
     return;
   }
+  /* R46 (owner-options S9): the owner previewing a section page —
+     view.page==='cat' with the preview flag set (goCat / w46PreviewCat)
+     — renders the customer section page instead of the admin panel,
+     exactly like the 'mine' precedent above. The extras on that page
+     are read-only (catExtraHTML strips every action button). A
+     section page reached any other way still opens the admin panel. */
+  if(typeof view !== 'undefined' && view && view.page==='cat' && window.__w46CatPreview && S && S.isOwner && !actingAs){
+    try{ app.innerHTML = renderCustomer(); }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>تعذّر عرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
+    try{ window.scrollTo(0, _sy); }catch(e){}
+    if(typeof renderRegBtn==='function') renderRegBtn();
+    return;
+  }
   try{
   /* R35 (D-63) — the panel dispatch follows the SIGNED-IN session, not
      the freely-set local `role` var: a guest (or any direct `role =`
@@ -8801,23 +8819,69 @@ function renderSearchPage(){
   return h;
 }
 /* ================= Phase 5: category extras ================= */
+/* R46 (owner-options S9) — PRODUCT DECISION (made by Muse per Ahmed's
+   standing order «decide everything yourself, record it for later
+   review», same as the R45 arrears decision): the owner DOES see the
+   section extras on the section page, READ-ONLY. Reasoning: the audit
+   order is «the options available in EVERY place» — the owner
+   checking what users see in a section should not have to guess from
+   the admin panel; but the owner must never book, order, publish or
+   pay from that view (those actions would run under his own account
+   as if he were a customer, and every one of them already has its
+   owner control in the panel — ownerops / ads-review / orders). So
+   the extras render exactly as for a customer, then w46ReadOnlyExtras
+   strips every <button> and every remaining onclick (booking, order,
+   publish, report, apply, contact-reveal, slot-pick, tab-switch):
+   search/filter inputs and selects keep working (drug search, edu
+   filters, listing filters, doctor date picker), because browsing and
+   searching are the point of the preview. The banner states the mode
+   and the way back. The admin panel stays the owner's place for any
+   edit/delete/cancel. Acting-as-an-employee (actingAs) does NOT get
+   the preview — that session deliberately sees the employee's view. */
+function w46OwnerPreview(){
+  try{ return !!(window.__w46CatPreview) && !!(typeof S!=='undefined' && S && S.isOwner) && !actingAs; }catch(e){ return false; }
+}
+function w46ReadOnlyExtras(h){
+  if(!h) return h;
+  /* Buttons first (nested spans/icons inside a button are matched by
+     the non-greedy body — buttons never nest in this page), then any
+     onclick left on a non-button element (e.g. the cars card article
+     that navigates with goBiz). onchange/oninput stay: they only
+     filter, search or re-render. */
+  h = h.replace(/<button\b[^>]*>[\s\S]*?<\/button>/gi, '');
+  h = h.replace(/ onclick="[^"]*"/gi, '');
+  return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>معاينة للمراجعة فقط — أنت ترى صفحة القسم كما يراها المستخدم.</b> البحث والعرض يعملان هنا، لكن الحجز والطلب والنشر معطّلة في المعاينة — التعديل والحذف والإلغاء من لوحة التحكم.</span></div>' + h;
+}
+function w46PreviewCat(id){
+  if(guardOwnerOnly('معاينة صفحة القسم')) return;
+  window.__w46CatPreview = true;
+  goCat(id);
+}
+function w46ExitCatPreview(){
+  window.__w46CatPreview = false;
+  view = {page:'home', cat:null, biz:null, q:''};
+  render();
+}
 function catExtraHTML(c){
-  if(role!=='customer') return '';
-  if(c.id==='doctors') return doctorsExtraHTML();
-  if(c.id==='pharmacy') return pharmacyExtraHTML();
-  if(c.id==='edu') return eduExtraHTML();
-  if(c.id==='estate') return listingsExtraHTML('estate');
-  if(c.id==='classified') return listingsExtraHTML('classified');
-  if(c.id==='cars') return carsExtraHTML();
-  if(c.id==='jobs') return jobsExtraHTML();
-  if(c.id==='homesvc') return homesvcExtraHTML();
-  if(c.id==='news') return newsExtraHTML();
-  if(c.id==='gov') return govExtraHTML();
-  if(c.id==='grocery' || c.id==='supermarkets'){ w8EnsureFees(); return w3DeliveryFeesTableHTML(); }
+  if(role!=='customer' && !w46OwnerPreview()) return '';
+  var h = '';
+  if(c.id==='doctors') h = doctorsExtraHTML();
+  else if(c.id==='pharmacy') h = pharmacyExtraHTML();
+  else if(c.id==='edu') h = eduExtraHTML();
+  else if(c.id==='estate') h = listingsExtraHTML('estate');
+  else if(c.id==='classified') h = listingsExtraHTML('classified');
+  else if(c.id==='cars') h = carsExtraHTML();
+  else if(c.id==='jobs') h = jobsExtraHTML();
+  else if(c.id==='homesvc') h = homesvcExtraHTML();
+  else if(c.id==='news') h = newsExtraHTML();
+  else if(c.id==='gov') h = govExtraHTML();
+  else if(c.id==='grocery' || c.id==='supermarkets'){ w8EnsureFees(); h = w3DeliveryFeesTableHTML(); }
   /* R35 (D-27): قسم الموبايلات يعرض خدمات الصيانة القابلة للحجز
      (منتجات kind='service') فوق رسوم التوصيل. */
-  if(c.id==='mobiles'){ w8EnsureFees(); return mobilesExtraHTML() + w3DeliveryFeesTableHTML(); }
-  if(c.id==='transport'){ w8EnsureFees(); return transportExtraHTML() + w3DeliveryFeesTableHTML(); }  return '';
+  else if(c.id==='mobiles'){ w8EnsureFees(); h = mobilesExtraHTML() + w3DeliveryFeesTableHTML(); }
+  else if(c.id==='transport'){ w8EnsureFees(); h = transportExtraHTML() + w3DeliveryFeesTableHTML(); }
+  if(w46OwnerPreview()) h = w46ReadOnlyExtras(h);
+  return h;
 }
 /* R35 (D-27): خدمات صيانة الموبايلات القابلة للحجز — منتجات
    kind='service' من أنشطة الموبايلات، تُحجز بموعد مدفوع مسبقًا
@@ -15932,6 +15996,10 @@ function renderCatPage(){
   if(c.id==='news' && !(S.settings && S.settings.newsVisible)) return '<div class="empty">قسم الأخبار والفعاليات مخفي حاليًا بقرار من مالك المنصة.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">الرئيسية</button></div>';
   var list = S.businesses.filter(function(b){return b.cat===c.id && b.active && b.id!=='b-cls2' && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected';});
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>'+esc(c.name)+'</span></nav>';
+  /* R46 (owner-options S9): owner preview banner + way back to the
+     panel. The extras banner (w46ReadOnlyExtras) sits further down
+     with the extras themselves; this one is visible on arrival. */
+  if(w46OwnerPreview()) h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>معاينة للمراجعة فقط — صفحة القسم كما يراها المستخدم.</b> الحجز والطلب والنشر معطّلة هنا؛ الإدارة من لوحة التحكم.</span> <button class="btn btn-green btn-sm" onclick="w46ExitCatPreview()">عودة للوحة التحكم</button></div>';
   h += '<div class="cat-hero" style="background:linear-gradient(140deg,'+(c.color||'#11603f')+','+shade(c.color||'#11603f')+')"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+esc(c.name)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
   if(!c.enabled) h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span>هذا القسم معطّل حاليًا من لوحة الإدارة (المالك) — يظهر هنا للمراجعة فقط، ولا يظهر في الصفحة الرئيسية للمستخدم.</span></div>';
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
@@ -32511,8 +32579,8 @@ function w45OwnerOps(){
   h += '<div class="sec-head"><h2>طلبات المعاينة (' + __w45.viewing.length + ')</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-vw-q">بحث داخل طلبات المعاينة</label><input id="w45-oo-vw-q" placeholder="ابحث باسم العميل أو النشاط…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-vw\')" /></div></section>'
     + '<div id="w45-oo-vw">' + (__w45.loaded.all && !__w45.viewing.length ? '<div class="empty">لا توجد طلبات معاينة.</div>' : '') + __w45.viewing.map(function(v){
-      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(v.customerName || v.customer || '') + '</b><br /><span class="small muted">' + esc(v.vendorName || '') + ' — ' + esc(v.date || (v.createdAt || '').slice(0, 10)) + ' — الحالة: ' + esc(v.status || '') + '</span></div>'
-        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'approved\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button><button class="btn btn-danger btn-sm" onclick="w45DeleteViewing(\'' + v.id + '\')">حذف</button></div></div>';
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(v.customerName || v.customer || '') + '</b><br /><span class="small muted">' + esc(v.vendorName || '') + ' — ' + esc(v.date || (v.createdAt || '').slice(0, 10)) + ' ' + esc(v.startTime || '') + ' — الحالة: ' + esc(v.status || '') + '</span></div>'
+        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button><button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button><button class="btn btn-danger btn-sm" onclick="w45DeleteViewing(\'' + v.id + '\')">حذف</button></div></div>';
     }).join('') + '</div>';
   /* doctors */
   h += '<div class="sec-head"><h2>الأطباء (' + __w45.doctors.length + ')</h2><span class="line"></span></div>'
@@ -32600,8 +32668,38 @@ function w45SetSvcReqStatus(id, st){
 function w45SetViewingStatus(id, st){
   apiPatch('/viewing-requests/' + id + '/status', {status: st}).then(function(){
     __w45.viewing.forEach(function(v){ if(v.id === id) v.status = st; });
-    toast(st === 'approved' ? 'تم اعتماد طلب المعاينة.' : 'تم رفض طلب المعاينة.'); render();
+    toast(st === 'confirmed' ? 'تم اعتماد طلب المعاينة.' : 'تم رفض طلب المعاينة.'); render();
   }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تغيير حالة طلب المعاينة.') : ((e && e.message) || 'تعذّر تغيير حالة طلب المعاينة.')), true); render(); });
+}
+/* R46 (owner-options) — reschedule a viewing request's date/time
+   (PATCH /viewing-requests/:id). The row's «تغيير الموعد» opens a
+   date + start-time modal prefilled with the current slot; save sends
+   both (the server re-runs the slot rules — viewing window, day,
+   grid, overlap — and 409s a taken slot). Only pending/confirmed
+   rows can move; a cancelled/rejected row is terminal (400). */
+function w46EditViewing(id){
+  var v = null; __w45.viewing.forEach(function(x){ if(x.id === id) v = x; });
+  if(!v){ toast('طلب المعاينة غير موجود.', true); return; }
+  if(v.status !== 'pending' && v.status !== 'confirmed'){ toast('لا يمكن تغيير موعد طلب ملغى أو مرفوض.', true); return; }
+  var today = (typeof cairoToday === 'function') ? cairoToday(0) : '';
+  openModal('<div class="modal-head"><h3>تغيير موعد المعاينة — ' + esc(v.customerName || v.customer || '') + '</h3></div>'
+    + '<p class="small muted" style="margin-top:0">' + esc(v.vendorName || '') + ' — الموعد الحالي: ' + esc(v.date || '') + ' ' + esc(v.startTime || '') + '</p>'
+    + '<div class="field"><label for="w46-v-date">التاريخ الجديد *</label><input id="w46-v-date" type="date" min="' + today + '" value="' + esc(v.date || '') + '" /></div>'
+    + '<div class="field"><label for="w46-v-time">وقت البدء الجديد *</label><input id="w46-v-time" type="time" value="' + esc(v.startTime || '') + '" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w46SaveViewing(\'' + id + '\')">حفظ الموعد الجديد</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w46SaveViewing(id){
+  var gv = function(i){ var el = document.getElementById(i); return el ? el.value.trim() : ''; };
+  var date = gv('w46-v-date'), startTime = gv('w46-v-time');
+  if(!date || !startTime){ toast('اختر التاريخ ووقت البدء الجديدين.', true); return; }
+  apiPatch('/viewing-requests/' + id, {date: date, startTime: startTime}).then(function(updated){
+    closeModal();
+    __w45.viewing.forEach(function(v){ if(v.id === id){ v.date = (updated && updated.date) || date; v.startTime = (updated && updated.startTime) || startTime; v.endTime = (updated && updated.endTime) || v.endTime; } });
+    toast('تم تغيير موعد المعاينة إلى ' + date + ' الساعة ' + startTime + '.'); render();
+  }).catch(function(e){
+    if(e && e.status === 409){ toast('الموعد الجديد محجوز بالفعل لنشاط آخر — اختر وقتًا آخر.', true); return; }
+    toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تغيير موعد المعاينة.') : ((e && e.message) || 'تعذّر تغيير موعد المعاينة.')), true);
+  });
 }
 function w45DeleteViewing(id){
   var doDelete = function(){
