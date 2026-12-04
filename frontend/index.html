@@ -3469,6 +3469,7 @@ function openOrderTimeline(kind, id){
   if(!found){ toast('تعذّر العثور على هذا الطلب/الحجز.', true); return; }
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+esc(found.typeLabel)+' — '+esc(found.provider)+' — '+esc(found.no||found.id)+'</h3>'
     + '<div class="kv"><span>صاحب الطلب</span><b>'+esc(found.customerName || (S.account && S.account.name) || '—')+'</b></div>'
+    + ((['field','table','med','svc'].indexOf(found.kind)>-1 && found.ent && (found.ent.customerPhone || found.ent.customerAddress)) ? '<div class="kv"><span>هاتف صاحب الحجز</span><b dir="ltr">'+esc(found.ent.customerPhone || '—')+'</b></div><div class="kv"><span>عنوان صاحب الحجز</span><b>'+esc(found.ent.customerAddress || '—')+'</b></div>' : '')
     + '<div class="kv"><span>نوع الخدمة</span><b>'+esc(found.typeLabel)+'</b></div>'
     + '<div class="kv"><span>مقدم الخدمة</span><b>'+esc(found.provider)+'</b></div>'
     + (found.items && found.items.length ? '<div class="kv"><span>الأصناف</span><b>'+found.items.map(function(x){ return esc(x.name)+' ×'+x.qty+' — '+egp(x.lineTotal); }).join('<br />')+'</b></div>' : '<div class="kv"><span>التفاصيل</span><b>'+esc(found.details)+'</b></div>')
@@ -3517,6 +3518,7 @@ function renderMineOrders(){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+esc(bk.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(bk.customer || (S.account && S.account.name) || '—')+'</span><br />'
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع — لا يحجب الفترة</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
         + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
+        + w47BookingContactHTML(bk)
         + (bk.status==='cancelled' ? '<br /><span class="small muted">الاسترداد وفق السياسة: '+egp(bk.refund||0)+'</span>' : '')
         + payLineBooking(bk)
         + '</div>'
@@ -3534,6 +3536,7 @@ function renderMineOrders(){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+esc(tb.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(tb.customer || (S.account && S.account.name) || '—')+'</span><br />'
         + (tb.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (tb.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع العربون</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
         + '<span>'+esc(tb.date)+' — '+fmtHour(tb.time)+' — '+tb.guests+' أشخاص — العربون: </span><b class="price">'+egp(tb.deposit)+'</b>'
+        + w47BookingContactHTML(tb)
         + (tb.status==='cancelled' ? '<br /><span class="small muted">استرداد العربون: '+egp(tb.refund||0)+'</span>' : '')
         + payLineTable(tb)
         + '</div>'
@@ -4075,6 +4078,7 @@ function vendorBookings(b, isField){
       h += '<div class="card row-card"><div class="grow"><b class="t">حجز ملعب — '+esc(bk.no)+'</b> — '+esc(bk.customer)+' '
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (bk.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>')))+'<br />'
         + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
+        + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">الدفع: '+(bk.paid? 'مدفوع — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من صاحب النشاط — الفترة غير محجوبة حتى التأكيد' : (bk.status==='pending_payment' ? 'بانتظار الدفع المسبق — الفترة غير محجوبة حتى الدفع' : 'غير مدفوع بعد')))+' — أُنشئ: '+esc(bk.created)+'</span></div>'
         + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (bk.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تأكيد استلام الدفع — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
@@ -4098,6 +4102,7 @@ function vendorBookings(b, isField){
       h += '<div class="card row-card"><div class="grow"><b class="t">حجز قاعة — '+esc(bk.no)+'</b> — '+esc(bk.customer)+' '
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (bk.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : (bk.paymentStatus==='partially_paid' ? '<span class="pill pill-conf">مؤكد — العربون مدفوع، الباقي بانتظار الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>'))))+'<br />'
         + '<span>'+esc(bk.date)+' — '+(isNight ? 'فرح ليلي' : 'حفلة نهارية')+' ('+fmtHour(bk.time)+') — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
+        + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">العربون: '+egp(bk.deposit||0)+' — المدفوع منه: '+egp(bk.depositPaid||0)+' — المتبقي من الإجمالي: '+egp(bal)+'</span>'
         + '<br /><span class="small muted">الدفع: '+(bk.paid ? 'مدفوع بالكامل — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفعة الحالية من صاحب النشاط' : (bk.paymentStatus==='partially_paid' ? 'العربون مدفوع — الباقي '+egp(bal)+' بانتظار تحويل العميل' : 'غير مدفوع بعد')))+'</span></div>'
         + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (bk.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تأكيد استلام الدفع — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
@@ -4112,7 +4117,9 @@ function vendorBookings(b, isField){
   tlist.forEach(function(tb){
     h += '<div class="card row-card"><div class="grow"><b class="t">حجز طاولة — '+esc(tb.no)+'</b> — '+esc(tb.customer)+' '
       + (tb.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (tb.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع العربون</span>' : (tb.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام العربون</span>' : (tb.status==='attended' ? '<span class="pill pill-done">حضر المستخدم</span>' : '<span class="pill pill-paid">مؤكد</span>'))))+'<br />'
-      + '<span>'+esc(tb.date)+' — '+fmtHour(tb.time)+' — '+tb.guests+' أشخاص — العربون: </span><b class="price">'+egp(tb.deposit)+'</b></div>'
+      + '<span>'+esc(tb.date)+' — '+fmtHour(tb.time)+' — '+tb.guests+' أشخاص — العربون: </span><b class="price">'+egp(tb.deposit)+'</b>'
+      + w47BookingContactHTML(tb)
+      + '</div>'
       + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (tb.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تأكيد استلام العربون — '+esc(tb.no||'')+' — '+egp(tb.deposit)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : (tb.status==='confirmed' ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : ''))
       + '</div>';
   });
@@ -7214,6 +7221,7 @@ function renderTrackingTab(){
     myBookings.forEach(function(e){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.typeLabel)+' — '+esc(e.provider)+'</b> <span class="pill">'+esc(orderStatusLabel(e.status))+'</span>'+(e.no ? ' <span class="demo-badge">'+esc(e.no)+'</span>' : '')+'<br />'
         + '<span>'+esc(e.details)+'</span><br />'
+        + ((['field','table','med','svc'].indexOf(e.kind)>-1) ? w47BookingContactHTML(e.ent) : '')
         + '<span class="muted small">المبلغ: </span><b class="price">'+egp((e.amount||0)+(e.fee||0))+'</b><span class="muted small"> — '+esc(e.created||'')+'</span></div></div>';
     });
     h += '</div>';
@@ -10356,7 +10364,9 @@ function vendorDoctorTab(b){
         h += '<div class="card row-card"><div class="grow"><b class="t">موعد ' + esc(visitReasonLabel(a)) + ' — المريض: ' + esc(a.patient) + '</b> <span class="demo-badge">' + esc(a.no||'…') + '</span> '
           + (a.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (a.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (a.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>')))+'<br />'
           + '<span class="small">سبب الزيارة: ' + esc(visitReasonLabel(a)) + '</span><br />'
-          + '<span class="small muted">' + esc(a.date) + ' — ' + fmtHour(a.time) + ' — ' + (a.visitReason==='followup' ? 'سعر الإعادة' : 'الكشف') + ': ' + egp(a.fee) + ' — الدفع: ' + (a.paid?'مدفوع ('+(a.payMethod?methodLabel(a.payMethod):'')+')':(a.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من الطبيب':'غير مدفوع بعد')) + '</span></div>'
+          + '<span class="small muted">' + esc(a.date) + ' — ' + fmtHour(a.time) + ' — ' + (a.visitReason==='followup' ? 'سعر الإعادة' : 'الكشف') + ': ' + egp(a.fee) + ' — الدفع: ' + (a.paid?'مدفوع ('+(a.payMethod?methodLabel(a.payMethod):'')+')':(a.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من الطبيب':'غير مدفوع بعد')) + '</span>'
+          + w47BookingContactHTML(a)
+          + '</div>'
           + (a.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (a.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'med\',\''+a.id+'\')">تأكيد استلام الدفع — '+esc(a.no||'')+' — '+egp(a.fee)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'med\',\''+a.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : (a.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : ''))
           + '</div>';
       });
@@ -10792,6 +10802,7 @@ function vendorSvcTab(b){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(sv.customer || 'صاحب الطلب')+' — '+esc(sv.title)+'</b> <b>'+esc(sv.no)+'</b> <span class="pill pill-new">'+svcTypeLabel(sv.type)+'</span> '
       + (sv.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (sv.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (sv.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : (sv.status==='done' ? '<span class="pill pill-done">تم التنفيذ</span>' : '<span class="pill pill-paid">مؤكد</span>'))))+'<br />'
       + '<span class="small muted">'+esc(sv.date)+' — '+fmtHour(sv.time)+' — المبلغ: </span><b class="price">'+egp(sv.price)+'</b>'
+      + w47BookingContactHTML(sv)
       + '<span class="small muted"> — الدفع: '+(sv.paid?'مدفوع ('+(sv.payMethod?methodLabel(sv.payMethod):'')+')':(sv.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من النشاط':'غير مدفوع بعد'))+(sv.note?' — '+esc(sv.note):'')+'</span></div>'
       + '<div class="row-actions">'
       + (sv.status==='awaiting_payment_confirmation' ? (sv.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'svc\',\''+sv.id+'\')">تأكيد استلام الدفع — '+esc(sv.no||'')+' — '+egp(sv.price)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'svc\',\''+sv.id+'\')">لم يصلني الدفع</button>' : (sv.status==='confirmed' ? '<button class="btn btn-green btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'done\')">تم التنفيذ</button>' : ''))
@@ -19377,6 +19388,23 @@ function w3SyncRxOrders(list){
   });
 }
 function w3SyncOrders(list){ (list||[]).forEach(function(o){ try{ w3MirrorOrder(o); }catch(e){} }); }
+/* R47 (f4) — سطر التواصل على بطاقات الحجوزات: «العنوان: … — هاتف: …»
+   بنفس قاعدة بطاقة الطلب (check 6): الهاتف من الحساب وإلا هاتف
+   العنوان الافتراضي، والعنوان نص العنوان الافتراضي — ويأتيان جاهزين
+   من الخادم في customerPhone / customerAddress (قدّمهما R45 للهاتف
+   وR47 للعنوان). يظهر الجزء الموجود فقط؛ بلا عنوان ولا هاتف لا يظهر
+   شيء (كما في بطاقة الطلب التي تُخفي «هاتف صاحب الطلب» عند غيابه). */
+function w47BookingContactHTML(x){
+  if(!x) return '';
+  var ph = x.customerPhone || '';
+  var ad = x.customerAddress || '';
+  if(!ph && !ad) return '';
+  return '<br /><span class="small muted">'
+    + (ad ? 'العنوان: '+esc(ad) : '')
+    + (ad && ph ? ' — ' : '')
+    + (ph ? 'هاتف: <b dir="ltr">'+esc(ph)+'</b>' : '')
+    + '</span>';
+}
 function w3MirrorBooking(b){
   if(w9IsDeleted('booking', b.id)) return null;
   if(!b.resourceId) return w3MirrorServiceBooking(b);
@@ -19397,7 +19425,7 @@ function w3MirrorBooking(b){
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
-      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null),
+      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
       receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
     var ex=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
     if(ex){ var id=ex.id; for(var k in bk) ex[k]=bk[k]; ex.id=id; return ex; }
@@ -19415,7 +19443,7 @@ function w3MirrorBooking(b){
       status:(b.status==='completed' ? 'attended' : st), paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
-      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null),
+      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
       receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
     var ex2=null; S.tableBookings.forEach(function(x){ if(x.serverId===b.id) ex2=x; });
     if(ex2){ var id2=ex2.id; for(var k2 in tb) ex2[k2]=tb[k2]; ex2.id=id2; return ex2; }
@@ -19431,7 +19459,7 @@ function w3MirrorBooking(b){
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
-      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null),
+      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
       receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
     var ex3=null; S.medAppts.forEach(function(x){ if(x.serverId===b.id) ex3=x; });
     if(ex3){ var id3=ex3.id; for(var k3 in a) ex3[k3]=a[k3]; ex3.id=id3; return ex3; }
@@ -19455,7 +19483,7 @@ function w3MirrorBooking(b){
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
-      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null),
+      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
       receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
     var exH=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) exH=x; });
     if(exH){ var idH=exH.id; for(var kH in hal) exH[kH]=hal[kH]; exH.id=idH; return exH; }
@@ -19482,7 +19510,7 @@ function w3MirrorServiceBooking(b){
     customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز '+(bizOf(b.vendorId)?bizOf(b.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
-      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null),
+      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
       receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in sv) ex[k]=sv[k]; ex.id=id; return ex; }
@@ -24791,7 +24819,10 @@ function w4OpsShowBooking(bookingId){
   var bkFromH = parseHHMM(bk.start !== undefined && bk.start !== null && bk.start !== '' ? bk.start : (bk.from !== undefined && bk.from !== null && bk.from !== '' ? bk.from : (typeof bk.time === 'number' ? bk.time : undefined)));
   var bkToH = (typeof bkEndHour === 'function') ? bkEndHour(bk) : undefined;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — ' + esc(bk.no || bk.id) + '</h3>'
-    + '<div class="kv"><span>صاحب الحجز</span><b>' + esc(bk.customer || '—') + '</b></div>' + '<div class="kv"><span>التاريخ</span><b>' + esc(bk.date || '') + '</b></div>'
+    + '<div class="kv"><span>صاحب الحجز</span><b>' + esc(bk.customer || '—') + '</b></div>'
+    + '<div class="kv"><span>هاتف صاحب الحجز</span><b dir="ltr">' + esc(bk.customerPhone || '—') + '</b></div>'
+    + '<div class="kv"><span>عنوان صاحب الحجز</span><b>' + esc(bk.customerAddress || '—') + '</b></div>'
+    + '<div class="kv"><span>التاريخ</span><b>' + esc(bk.date || '') + '</b></div>'
     + (bkFromH !== undefined ? '<div class="kv"><span>الوقت</span><b>من ' + fmtHour(bkFromH) + (bkToH !== undefined && bkToH !== null && !isNaN(bkToH) ? ' إلى ' + fmtHour(bkToH) : '') + '</b></div>' : '')
     + '<div class="kv"><span>الحالة</span><b>' + esc(orderStatusLabel(bk.status)) + '</b></div>'
     + '<div class="kv"><span>المبلغ</span><b class="price">' + egp(bk.total || bk.fee || 0) + '</b></div>'
@@ -25314,6 +25345,12 @@ mineUnifiedList = function(){
     var ent = {
       id: it.id, no: it.number || '', status: mappedStatus, payMethod: payLocal, paid: paid, paymentStatus: it.paymentStatus || null,
       receiptNumber: (it.receiptNumber || null), receiptStatus: (it.receiptStatus || null),
+      /* R47 (f4) — the booking contact from GET /my-orders (same
+         fallback as GET /bookings, resolved server-side). The unified
+         list, tracking and timeline all render from this ent, NOT
+         from the mirrors — so without these two fields they could
+         never show a phone or an address on a booking. */
+      customerPhone: (it.customerPhone || null), customerAddress: (it.customerAddress || null),
       total: Math.max(0, (it.onlinePayableTotal!=null ? Number(it.onlinePayableTotal) : (it.subtotal!=null ? Number(it.subtotal) : Number(it.amount||0)))), fee: Number(it.deliveryFee || 0),
       time: created, created: created, ts: it.createdAt || '', history: history,
       serverId: it.id, _w4: true
@@ -26008,6 +26045,7 @@ function mineUnifiedHTML(){
         + '<span class="small"><b>صاحب الطلب:</b> '+esc(e.customerName || (S.account && S.account.name) || '—')+'</span><br />'
         + (e.items && e.items.length ? '<span>'+e.items.map(function(x){ return esc(x.name)+' ×'+x.qty+' — <b class="price">'+egp(x.lineTotal)+'</b>'; }).join('<br />')+'</span><br />' : '<span>'+esc(e.details)+'</span><br />')
         + (e.sizeText ? '<br /><span class="small">المقاس: '+esc(e.sizeText)+'</span>' : '')
+        + ((['field','table','med','svc'].indexOf(e.kind)>-1) ? w47BookingContactHTML(e.ent) : '')
         + '<span class="muted small">المبلغ: </span><b class="price">'+egp(e.amount)+'</b>'+(e.fee ? '<span class="muted small"> + توصيل كاش عند التسليم '+egp(e.fee)+'</span>' : '')
         + '<br /><span class="muted small">وسيلة الدفع: '+(e.payMethod ? esc(methodLabel(e.payMethod)) : 'لم تُختَر بعد')+' — '+w3PayStatusLabel(e)+' — أُنشئ: '+esc(e.created||'—')+'</span>'
         + (lastEv ? '<br /><span class="small muted">آخر تحديث: <b>'+esc(lastEv.label)+'</b> — '+esc(lastEv.time||'')+(lastEv.note ? ' — '+esc(lastEv.note) : '')+'</span>' : '')
@@ -27226,6 +27264,8 @@ if(__w6orig_w4OpsShowBooking){
       var st = (typeof W3_BK_STATUS !== 'undefined' && W3_BK_STATUS[srv.status]) || srv.status;
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>الحجز ' + esc(srv.bookingNumber || srv.id) + '</h3>'
         + '<div class="kv"><span>النشاط</span><b>' + esc(b ? b.name : '') + '</b></div>'
+        + '<div class="kv"><span>هاتف صاحب الحجز</span><b dir="ltr">' + esc(srv.customerPhone || '—') + '</b></div>'
+        + '<div class="kv"><span>عنوان صاحب الحجز</span><b>' + esc(srv.customerAddress || '—') + '</b></div>'
         + '<div class="kv"><span>التاريخ</span><b>' + esc(srv.date || '') + (srv.startTime ? ' — من ' + esc(srv.startTime) : '') + (srv.endTime ? ' إلى ' + esc(srv.endTime) : '') + '</b></div>'
         + '<div class="kv"><span>الحالة</span><b>' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(st) : st) + '</b></div>'
         + '<div class="kv"><span>المبلغ</span><b class="price">' + egp(Number(srv.totalPrice || 0)) + '</b></div>'
@@ -30033,6 +30073,7 @@ function adminOrdersBookings(){
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('booking', x.id) : (x.serverId || x.id);
       h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
         + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
+        + w47BookingContactHTML(x)
         + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b>'
         + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w4OpsShowBooking(\'' + sid + '\')">فتح الحجز</button><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45AskCancelBooking(\'' + sid + '\')">إلغاء الحجز</button><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45CompleteBooking(\'' + sid + '\')">تأكيد إتمام الحجز</button><button class="btn btn-danger btn-sm" onclick="event.stopPropagation();w7AskDeleteBooking(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
     });
