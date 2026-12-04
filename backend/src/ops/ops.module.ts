@@ -20,11 +20,12 @@ import {
   Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
-  EmployeeActivity, Subscription, Notification, AdPayment, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
+  EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
   ESTATE_AD_TYPES, DIRECT_PAYMENT_METHODS, NewsItem,} from '../entities';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod, PaymentDetails } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
+import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 
 function ref(prefix: string) {
@@ -77,6 +78,12 @@ export class CreateTicketDto {
    *  ORD-...) the user typed in. All are accepted and normalised in
    *  createTicket; `type` defaults to 'other' when omitted. */
   @IsOptional() @IsString() type?: string;
+  /** R47 (a) — the user's own category: 'complaint' | 'suggestion' |
+   *  'inquiry'. Persisted on the ticket so the creator's «تذاكري» and the
+   *  admin «الدعم» list agree. When omitted, a type synonym that IS a
+   *  category word ('complaint'/'suggestion'/'inquiry') is used as the
+   *  category (see createTicket); anything else leaves it null. */
+  @IsOptional() @IsIn(['complaint', 'suggestion', 'inquiry']) category?: string;
   @IsOptional() @IsString() orderId?: string;
   @IsOptional() @IsString() orderNumber?: string;
   @IsOptional() @IsString() bookingId?: string;
@@ -238,6 +245,9 @@ export class OpsService {
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(Product) private products: Repository<Product>,
+    // R47 (f4) — the caller's default address, for the contact fallback
+    // on his own booking rows in GET /my-orders (see myOrders()).
+    @InjectRepository(Address) private addresses: Repository<Address>,
     // Fix round 14 (B4) — viewing requests under «طلباتي» + the ad
     // target-area list (derived from the delivery-fee zones).
     @InjectRepository(ViewingRequest) private viewingRequests: Repository<ViewingRequest>,    @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,    // R35 (S12-D-09 + D-01): AppConfig holds the owner-set city name
@@ -431,12 +441,21 @@ export class OpsService {
     // nothing was created, and no usable error surfaced. Every bad
     // reference here is a clear 4xx. Sender identity is always the JWT
     // (createdById = user.id) — never a body field.
-    const type = TICKET_TYPE_ALIASES[String(dto.type ?? '').trim().toLowerCase() || 'other'];
+    const rawType = String(dto.type ?? '').trim().toLowerCase() || 'other';
+    const type = TICKET_TYPE_ALIASES[rawType];
     if (!type) {
       throw new BadRequestException(
         'type must be one of: order_issue, booking_issue, payment, delivery, account, other (aliases: order, booking, general, technical, complaint, suggestion, inquiry)',
       );
     }
+    // R47 (a) — the display category is a separate fact from the problem
+    // kind: an explicit `category` wins; otherwise a type synonym that
+    // IS a category word ('complaint'/'suggestion'/'inquiry', the old
+    // Help Center aliases) is read as the category, so older callers
+    // that sent only type:'suggestion' still file under «اقتراح».
+    const category = (dto.category as SupportTicket['category'] | undefined)
+      ?? (['complaint', 'suggestion', 'inquiry'].includes(rawType)
+        ? (rawType as SupportTicket['category']) : undefined);
     const subject = (dto.subject ?? dto.title ?? '').trim();
     if (!subject) throw new BadRequestException('subject is required (send subject or title)');
     const description = dto.description ?? dto.message ?? dto.details ?? undefined;
@@ -468,7 +487,7 @@ export class OpsService {
       if (!mine) throw new ForbiddenException('Not your booking');
     }
     const t = await this.tickets.save(this.tickets.create({
-      ticketNumber: ref('TK'), createdById: user.id, type,
+      ticketNumber: ref('TK'), createdById: user.id, type, category,
       orderId, bookingId, subject,
       description, priority: dto.priority ?? 'medium', status: 'new',
     }));
@@ -1666,6 +1685,17 @@ export class OpsService {
     // are the caller's own, so one lookup of the caller suffices.
     const me = await this.users.findOne({ where: { id: user.id } });
     const customerName = me?.fullName ?? null;
+    // R47 (f4) — the caller's own contact for his booking rows: the
+    // account phone wins, else his default-address phone, plus the
+    // default-address text — the SAME fallback presentBooking applies
+    // on GET /bookings. Without these fields the W4 unified list
+    // (which builds «طلباتي» / tracking / timeline from GET
+    // /my-orders, not from the mirrors) could never show an address
+    // or a phone on a booking — the customer surfaces stayed blank
+    // even after the GET /bookings fix.
+    const defaultAddr = await this.addresses.findOne({ where: { userId: user.id, isDefault: true } })
+      ?? await this.addresses.findOne({ where: { userId: user.id } });
+    const myContact = resolveBookingContact(me?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null));
     const items: Record<string, unknown>[] = [];
     for (const o of orders) {
       const hist = await this.history.find({ where: { orderId: o.id }, order: { createdAt: 'ASC' } });
@@ -1712,6 +1742,12 @@ export class OpsService {
         kind: 'booking', id: b.id, number: b.bookingNumber, status: b.status,
         vendorId, vendorName: vendorId ? (vendorNames.get(vendorId) ?? null) : null,
         customerName,
+        // R47 (f4) — the requester's contact, same fallback as
+        // GET /bookings (account phone, else default-address phone;
+        // default-address text). The unified list / tracking /
+        // timeline read these rows, not the mirrors.
+        customerPhone: myContact.customerPhone,
+        customerAddress: myContact.customerAddress,
         resourceName: r?.nameAr ?? p?.nameAr ?? null,
         resourceType: r?.type ?? (b.vendorId ? 'service' : null),
         productId: b.productId ?? null, productName: p?.nameAr ?? null,
@@ -2420,7 +2456,7 @@ export class OpsAdminController {
     Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
     VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
-    EmployeeActivity, Subscription, Notification, AdPayment, Product,    AppConfig, ViewingRequest, DeliveryFee, Category, PaymentReceipt, NewsItem,  ])],
+    EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,    AppConfig, ViewingRequest, DeliveryFee, Category, PaymentReceipt, NewsItem,  ])],
   providers: [OpsService],
   controllers: [
     BadgesController, TicketsController, VendorTeamController,
