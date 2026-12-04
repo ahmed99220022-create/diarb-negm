@@ -1061,3 +1061,59 @@ describe('Round 18 — vendor payments, courier suspend/availability, notificati
     expect(denied.status).toBe(403);
   });
 });
+
+// Round 47 (a) — ticket category is server-persisted: the creator's
+// «تذاكري» and the admin «الدعم» list must agree. Before R47 the label
+// lived only in the creator's in-memory frontend ticketMeta, so any other
+// session (admin included) fell back to «شكوى» for an «اقتراح» ticket.
+describe('Round 47 (a) — ticket category persisted on the server', () => {
+  it('(a) POST /tickets with category suggestion stores it; owner list reads it back', async () => {
+    const cust = await freshCustomer();
+    const created = await req('POST', '/tickets', cust.token, {
+      type: 'other', category: 'suggestion', subject: 'R47 suggestion ticket',
+      description: 'Suggestion: add a vegetables section.', priority: 'medium',
+    });
+    expect([200, 201]).toContain(created.status);
+    expect((created.body as any).category).toBe('suggestion');
+    expect((created.body as any).type).toBe('other');
+    const admin = await ownerToken();
+    const list = await req('GET', '/tickets', admin);
+    expect(list.status).toBe(200);
+    const found = (list.body as any[]).find((t) => t.id === (created.body as any).id);
+    expect(found).toBeTruthy();
+    expect(found.category).toBe('suggestion');
+    const detail = await req('GET', `/tickets/${(created.body as any).id}`, admin);
+    expect(detail.status).toBe(200);
+    expect((detail.body as any).category).toBe('suggestion');
+  });
+
+  it('(b) POST /tickets without category stores null (pre-R47 rows stay unlabelled)', async () => {
+    const cust = await freshCustomer();
+    const created = await req('POST', '/tickets', cust.token, {
+      type: 'order_issue', subject: 'R47 no-category ticket',
+      description: 'Order issue without a category.', priority: 'medium',
+    });
+    expect([200, 201]).toContain(created.status);
+    expect((created.body as any).category == null).toBe(true);
+  });
+
+  it('(c) POST /tickets with an invalid category is 400', async () => {
+    const cust = await freshCustomer();
+    const bad = await req('POST', '/tickets', cust.token, {
+      type: 'other', category: 'complainty', subject: 'R47 bad category',
+      description: 'Invalid category value.', priority: 'medium',
+    });
+    expect(bad.status).toBe(400);
+  });
+
+  it('(d) type synonym suggestion alone is read as the category (old callers)', async () => {
+    const cust = await freshCustomer();
+    const created = await req('POST', '/tickets', cust.token, {
+      type: 'suggestion', subject: 'R47 synonym ticket',
+      description: 'Sent only type suggestion, no category field.', priority: 'medium',
+    });
+    expect([200, 201]).toContain(created.status);
+    expect((created.body as any).type).toBe('other');
+    expect((created.body as any).category).toBe('suggestion');
+  });
+});

@@ -53,6 +53,11 @@ export type CourierStatus = 'pending_approval' | 'approved' | 'rejected' | 'susp
 export type SubscriptionStatus = 'active' | 'grace' | 'past_due' | 'suspended' | 'cancelled';
 export type BadgeStatus = 'unverified' | 'docs_pending' | 'verified' | 'trusted' | 'premium_partner';
 export type TicketType = 'order_issue' | 'booking_issue' | 'payment' | 'delivery' | 'account' | 'other';
+/** R47 (a) — the ticket's own category as the user chose it in the Help
+ *  Center form: complaint (شكوى) / suggestion (اقتراح) / inquiry (استفسار).
+ *  This is NOT the problem kind (TicketType: order/booking/payment/…) —
+ *  it is the label both «تذاكري» and the admin «الدعم» list display. */
+export type TicketCategory = 'complaint' | 'suggestion' | 'inquiry';
 export type TicketStatus = 'new' | 'under_review' | 'in_progress' | 'waiting_customer' | 'resolved' | 'closed';
 export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
 export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelled';
@@ -1004,6 +1009,11 @@ export class SupportTicket {
   @Column() ticketNumber!: string;
   @Column() createdById!: string;
   @Column({ type: 'varchar' }) type!: TicketType;
+  /** R47 (a) — server-persisted category (see TicketCategory). The label
+   *  used to live only in the creator's in-memory frontend ticketMeta, so
+   *  every other session (admin included) fell back to «شكوى». Nullable:
+   *  tickets created before R47 carry no category. */
+  @Column({ type: 'varchar', nullable: true }) category?: TicketCategory;
   @Column({ nullable: true }) orderId?: string;
   @Column({ nullable: true }) bookingId?: string;
   @Column() subject!: string;
