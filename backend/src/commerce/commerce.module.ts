@@ -49,25 +49,8 @@ import {
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
 
-/** R35 (D-56/D3) — the address PARTS rendering: street +
- *  building/floor/apartment + area + city + governorate, in that
- *  order, skipping blanks. Null when the record carries nothing at
- *  all. The phone is NOT part of this rendering — the delivery
- *  contact phone rides on formatDeliveryAddress below, which is the
- *  ONE rendering every vendor/courier view uses (R36 Decision 9),
- *  so vendor and courier always see the same complete address. */
-export function formatAddressAr(a: Address | null | undefined): string | null {
-  if (!a) return null;
-  const parts: string[] = [];
-  if (a.street?.trim()) parts.push(a.street.trim());
-  if (a.building?.trim()) parts.push(`عمارة ${a.building.trim()}`);
-  if (a.floor?.trim()) parts.push(`الدور ${a.floor.trim()}`);
-  if (a.apartment?.trim()) parts.push(`شقة ${a.apartment.trim()}`);
-  if (a.area?.trim()) parts.push(a.area.trim());
-  if (a.city?.trim()) parts.push(a.city.trim());
-  if (a.governorate?.trim()) parts.push(a.governorate.trim());
-  return parts.length ? parts.join('، ') : null;
-}
+import { formatAddressAr, resolveBookingContact } from '../booking-contact';
+export { formatAddressAr } from '../booking-contact';
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -4850,7 +4833,7 @@ export class CommerceService {
    *  `b.slotMinutes || b.durationMinutes`, got 0/undefined there, and
    *  its end-time arithmetic produced NaN. Verified by E2E on create,
    *  GET /bookings/:id and GET /bookings. */
-  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null, customerPhone?: string | null, customerAddressPhone?: string | null) {
+  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null, customerPhone?: string | null, customerAddressPhone?: string | null, customerAddress?: string | null) {
     const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
     const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
     // Fix round 6, I3 — HEAL: rows written before endTime was always
@@ -4859,6 +4842,11 @@ export class CommerceService {
     // duration whenever the stored value is missing — never a different
     // duration. endHour follows the healed value.
     const endTime = b.endTime || (b.startTime ? addMinutes(b.startTime, durationMinutes) : null);
+    // R47 (f4): the contact pair — account phone wins, else the
+    // default-address phone; the default-address text rides along.
+    // (Pure helper in ../booking-contact, unit-tested; the presenter
+    // itself is pinned end-to-end in test-e2e.py.)
+    const contact = resolveBookingContact(customerPhone, customerAddressPhone, customerAddress);
     return {
       ...b,
       endTime,
@@ -4881,7 +4869,17 @@ export class CommerceService {
       // the phone of his default address on file — the same rule as
       // presentOrder's address-phone fallback (R44 phone-lines). The
       // account phone still wins when present.
-      customerPhone: customerPhone ?? customerAddressPhone ?? null,
+      customerPhone: contact.customerPhone,
+      // R47 (f4): the customer's default-address TEXT (formatAddressAr
+      // — street/building/floor/apartment/area/city/governorate, the
+      // same renderer presentOrder's deliveryAddress uses). A booking
+      // carries no address of its own, so without this field no
+      // booking surface could ever show an address — R45 returned the
+      // fallback phone but no address text, and no booking surface
+      // rendered even the phone. The phone rides separately in
+      // customerPhone above; the UI renders «العنوان: … — هاتف: …»
+      // exactly like the order card (live check 6).
+      customerAddress: contact.customerAddress,
       cashOnDeliveryFee: 0,
       onlinePayableTotal: Number(b.totalPrice),
       // R35-HALLS (D-02): the hall deposit terms ride on every
@@ -4909,13 +4907,16 @@ export class CommerceService {
     // R45 (follow-up 2) — bulk-load the customers' default-address
     // phones (one query, no N+1): a booking has no address of its
     // own, so this is the fallback phone for email-only customers.
+    // R47 (f4): the map keeps the whole Address record, so the same
+    // query also supplies the default-address TEXT (formatAddressAr)
+    // for customerAddress — no second query.
     const custAddrs = uids.length ? await this.addresses.find({ where: uids.map((id) => ({ userId: id })) }) : [];
-    const defaultAddrByUid = new Map<string, { phone?: string | null }>();
+    const defaultAddrByUid = new Map<string, Address>();
     for (const a of custAddrs) {
       const prev = defaultAddrByUid.get(a.userId);
       if (!prev || a.isDefault) defaultAddrByUid.set(a.userId, a);
     }
-    return list.map((b) => this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, byUid.get(b.userId)?.fullName ?? null, byUid.get(b.userId)?.phone ?? null, defaultAddrByUid.get(b.userId)?.phone ?? null));
+    return list.map((b) => this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, byUid.get(b.userId)?.fullName ?? null, byUid.get(b.userId)?.phone ?? null, defaultAddrByUid.get(b.userId)?.phone ?? null, formatAddressAr(defaultAddrByUid.get(b.userId) ?? null)));
   }
   /** Single-booking presenter (fix round 8): the list path batch-loads
    *  products, but the single reads (get / mark-paid / confirm / cancel)
@@ -4932,7 +4933,9 @@ export class CommerceService {
     // has none (email-only accounts carry phone NULL).
     const defaultAddr = await this.addresses.findOne({ where: { userId: b.userId, isDefault: true } })
       ?? await this.addresses.findOne({ where: { userId: b.userId } });
-    return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null, defaultAddr?.phone ?? null);
+    // R47 (f4): same default-address text as the list path, so the
+    // single read carries customerAddress too.
+    return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null));
   }
 
   /** Fix round 14 — follow-up state for one patient at one doctor.

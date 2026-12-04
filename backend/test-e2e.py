@@ -3268,6 +3268,36 @@ check("R45 booking list: same fallback customerPhone on the list row",
 s, _r45bkc = call("GET", f"/bookings/{day_bk['id']}", admin)
 check("R45 booking control: phone customer keeps the account phone 01000000003",
       s == 200 and _r45bkc.get("customerPhone") == "01000000003", _r45bkc)
+# R47 (f4) — the booking ADDRESS text: R45 returned the fallback phone
+# but no address at all, and no booking surface rendered even the phone
+# (live v151 check 12: owner rows, owner dialog, vendor rows, customer
+# cards, tracking all showed name/date/time/amount only — while the
+# order card DID show «العنوان: … — هاتف: 01000400025»). presentBooking
+# now also carries customerAddress (the requester's default address,
+# formatAddressAr text, no phone suffix — the phone rides separately in
+# customerPhone), on the single read, the list, and /bookings/mine.
+# The live fixture is the R44/R45 email-only requester (account phone
+# NULL, default address «شارع النصر، داخل مدينة ديرب نجم، ديرب نجم»,
+# phone 01000400025) and his 17:00 field booking _r45bkid.
+check("R47 booking view: customerAddress is the default-address text (email-only customer)",
+      s == 200 and isinstance(_r45bkv.get("customerAddress"), str)
+      and "شارع النصر" in _r45bkv.get("customerAddress") and "ديرب نجم" in _r45bkv.get("customerAddress")
+      and "01000400025" not in _r45bkv.get("customerAddress"), _r45bkv)
+check("R47 booking list: same customerAddress on the list row",
+      _r45bkrow is not None and isinstance(_r45bkrow.get("customerAddress"), str)
+      and "شارع النصر" in _r45bkrow.get("customerAddress"), _r45bkrow)
+s, _r47mine = call("GET", "/bookings/mine", _r44_tok)
+_r47mrow = next((r for r in (_r47mine if isinstance(_r47mine, list) else []) if r.get("id") == _r45bkid), None)
+check("R47 booking mine: same customerAddress on the customer's own row",
+      _r47mrow is not None and isinstance(_r47mrow.get("customerAddress"), str)
+      and "شارع النصر" in _r47mrow.get("customerAddress")
+      and _r47mrow.get("customerPhone") == "01000400025", _r47mrow)
+# Control: the phone customer's booking keeps the ACCOUNT phone AND
+# still carries an address text (his own default address in ديرب نجم).
+check("R47 booking control: phone customer keeps the account phone and carries an address text",
+      s == 200 and _r45bkc.get("customerPhone") == "01000000003"
+      and isinstance(_r45bkc.get("customerAddress"), str) and len(_r45bkc.get("customerAddress")) > 0
+      and "ديرب نجم" in _r45bkc.get("customerAddress"), _r45bkc)
 # (4) Manual run-job: the response must report the TRUE suspension
 # counts — suspendedTotal == this run + already suspended.
 s, _r45job = call("POST", "/subscriptions/admin/run-daily-job", admin)
