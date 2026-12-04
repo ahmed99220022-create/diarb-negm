@@ -16091,6 +16091,20 @@ function sendRegCode(){
       toast('أرسلنا لك كودًا منذ لحظات — أدخل الكود الذي وصلك، أو انتظر دقيقة قبل طلب كود جديد.', true);
       return;
     }
+    /* R48: the server saves the account BEFORE sending the code, so a
+       503 / network failure here usually means «account created, code
+       never sent» (e.g. outbound mail suspended) — NOT «no account».
+       The old code showed only a generic error and left the user on
+       the form with no path forward, while the row already existed
+       (found live 2026-12-04). Advance to the code step anyway: the
+       user can retry «إعادة إرسال الكود», and the owner can now
+       activate the account by hand from the member directory. */
+    if(err && (err.status === 503 || err.isNetwork)){
+      S.account = {status:'pending', name:name, email:email, code:'', customerId:''};
+      openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'});
+      toast('أُنشئ حسابك، لكن تعذّر إرسال كود التفعيل إلى إيميلك الآن — جرّب «إعادة إرسال الكود»، أو اطلب من مالك المنصة تفعيل حسابك.', true);
+      return;
+    }
     toast((err && err.message) || 'تعذّر إنشاء الحساب — حاول مرة أخرى.', true);
   });
 }
@@ -25711,10 +25725,17 @@ function w4ActivationPill(u){
 }
 function w4DirRowHTML(u){
   var uid = (u && (u.id || u.userId || u.user_id)) || '';
+  /* R48: a pending account gets the owner «تفعيل الحساب» button right
+     on the card — the missing control behind the 2026-12-04 live
+     blocker (no activation email can be delivered while outbound mail
+     is suspended, and the card offered only reset/delete). Shown only
+     while pending; an active account has nothing to activate. */
+  var actBtn = (uid && w4ActivationLabel(u) === 'بانتظار التفعيل')
+    ? '<button class="btn btn-green btn-sm" onclick="w4ActivateUser(\'' + uid + '\')">تفعيل الحساب</button>' : '';
   return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc((u && u.fullName) || '—') + '</b> ' + w4DirRolePill(u) + w4ActivationPill(u) + '<br />'
     + '<span class="small muted">' + esc((u && u.phone) || '') + (u && u.email ? ' — <span dir="ltr">' + esc(u.email) + '</span>' : '') + '</span></div>'
     + (uid
-      ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w4DirDetails(\'' + uid + '\')">عرض الملف الكامل</button><button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + uid + '\')">إعادة تعيين كلمة المرور</button></div></div>'
+      ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w4DirDetails(\'' + uid + '\')">عرض الملف الكامل</button>' + actBtn + '<button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + uid + '\')">إعادة تعيين كلمة المرور</button></div></div>'
       : '<div class="row-actions"><span class="small muted">تعذّر تحديد هذا الحساب</span></div></div>');
 }
 function w4DirListHTML(){
@@ -25819,7 +25840,11 @@ function w4DirDetails(userId){
       + ((a.tickets && a.tickets.recent || []).map(function(t){ return '<div class="small" style="padding:2px 0">تذكرة <b dir="ltr">' + esc(t.ticketNumber || '') + '</b> — ' + esc(t.subject || '') + ' — ' + esc(t.status || '') + '</div>'; }).join(''))
       + '<div class="kv"><span>الإعلانات</span><b>' + ((a.ads && a.ads.count) || 0) + '</b></div>'
       + ((a.ads && a.ads.recent || []).map(function(ad){ return '<div class="small" style="padding:2px 0">إعلان «' + esc(ad.titleAr || '') + '» — ' + esc(ad.status || '') + ' — مدفوع ' + esc(String(ad.paidAmount == null ? '—' : ad.paidAmount)) + ' جنيه</div>'; }).join(''));
-    h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green btn-sm" onclick="w45EditMember(\'' + userId + '\')">تعديل بيانات العضو</button><button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + userId + '\')">إعادة تعيين كلمة المرور</button></div>';
+    /* R48: same «تفعيل الحساب» control as the member card, in the
+       full profile — shown only while the account is pending. */
+    var actBtn = (w4ActivationLabel(u) === 'بانتظار التفعيل')
+      ? '<button class="btn btn-green btn-sm" onclick="w4ActivateUser(\'' + userId + '\')">تفعيل الحساب</button>' : '';
+    h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green btn-sm" onclick="w45EditMember(\'' + userId + '\')">تعديل بيانات العضو</button>' + actBtn + '<button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + userId + '\')">إعادة تعيين كلمة المرور</button></div>';
     el.innerHTML = h;
   }).catch(function(e){
     var el2 = document.getElementById('w4-dir-detail');
@@ -26826,18 +26851,45 @@ function mineUnifiedHTML(){
       /* R44: the reset also activates a phone-only account (backend
          resetUserPassword sets phoneVerified when the account has no
          email) — state it in the dialog so the owner sees the
-         pending→active transition happen. res.activated is true only
-         for phone-only accounts; email accounts are NOT activated by a
-         reset and get no such line. A response without the field (older
-         backend) claims nothing. */
+         pending→active transition happen. R48: the same vouch now
+         activates EMAIL accounts too (reset parity), so res.activated
+         is true for any account with a contact to verify. A response
+         without the field (older backend) claims nothing. */
       if(res && res.activated === true){
-        h += '<p class="small" style="margin-top:8px"><b>تم تفعيل هذا الحساب أيضًا</b> — لأنه حساب هاتف فقط، أصبح بإمكانه الدخول الآن بكلمة المرور المؤقتة بعد أن كان بانتظار التفعيل.</p>';
+        h += '<p class="small" style="margin-top:8px"><b>تم تفعيل هذا الحساب أيضًا</b> — أصبح بإمكانه الدخول الآن بكلمة المرور المؤقتة بعد أن كان بانتظار التفعيل.</p>';
       }
       h += '<div class="form-actions"><button class="btn btn-green" onclick="closeModal()">تم — إغلاق</button></div>';
       openModal(h);
     }).catch(function(e){
       if(typeof w4Err === 'function') w4Err(e);
       else toast((e && e.message) || 'تعذّرت إعادة تعيين كلمة المرور.', true);
+    });
+  };
+
+  /* ---------- تفعيل حساب بانتظار التفعيل (مالك المنصة فقط) — R48 ---------- */
+  /* The missing control behind the 2026-12-04 live blocker: with
+     outbound mail suspended no activation code can reach a new email
+     customer, so the owner vouches for the account by hand from the
+     member card or the full profile. POST /admin/users/:id/activate
+     flips the activation flag ONLY (no password, no status change);
+     the email-code flow stays the normal path when mail works. After
+     success the directory cache is refreshed so the pill flips to
+     «مفعّل» without a manual reload. */
+  window.w4ActivateUser = function(userId){
+    try{ if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تفعيل الحساب')) return; }catch(e){}
+    apiPost('/admin/users/' + userId + '/activate', {}).then(function(res){
+      try{ if(typeof W4 !== 'undefined' && W4 && W4.users && W4.users[userId]) W4.users[userId].activationStatus = 'active'; }catch(e){}
+      try{ if(typeof w4SyncUsers === 'function') w4SyncUsers(); }catch(e){}
+      try{ if(typeof render === 'function') render(); }catch(e){}
+      var nm = '';
+      try{ nm = (W4 && W4.users && W4.users[userId] && W4.users[userId].fullName) || (res && res.fullName) || ''; }catch(e){}
+      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تفعيل الحساب</h3>'
+        + '<div class="notice notice-green">' + (typeof icon === 'function' ? icon('check') : '') + '<span><b>' + esc(nm || 'الحساب') + '</b> أصبح مفعّلًا الآن — يستطيع صاحبه الدخول مباشرة بكلمة مروره، بلا كود تفعيل.</span></div>'
+        + '<p class="small muted">هذا التفعيل موثّق في سجل العمليات (user.activated) — وهو بديل يدوي لمسار كود الإيميل، الذي يبقى المسار العادي عندما يعمل البريد.</p>'
+        + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal()">تم — إغلاق</button></div>');
+    }).catch(function(e){
+      if(typeof w4Err === 'function') w4Err(e);
+      else toast((e && e.message) || 'تعذّر تفعيل الحساب.', true);
     });
   };
 
