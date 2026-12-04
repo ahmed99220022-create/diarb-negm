@@ -43,3 +43,39 @@ export function shiftMonthKey(yyyyMm: string, n: number): string {
   const mm = total - yy * 12 + 1;
   return `${yy}-${String(mm).padStart(2, '0')}`;
 }
+/** R46 (grace-date) — the calendar day of an instant in a NAMED IANA
+ *  timezone (e.g. the acting owner's browser TZ, 'Asia/Kuwait').
+ *  dayStr() in common.ts reads the SERVER-local calendar (Africa/Cairo,
+ *  pinned in main.ts): an owner acting at 00:41 Kuwait on Dec 4 is
+ *  23:41 Cairo on Dec 3, so a Cairo «today» reads as «yesterday» for
+ *  one hour every night (00:00–01:00 Kuwait) — the same
+ *  yesterday-for-hours class the dayStr comment documents for UTC,
+ *  shifted by the 1h Cairo/Kuwait offset. A grace is the owner's own
+ *  instrument, so its «today+7» must be counted in the GRANTOR's
+ *  calendar, not the server's: live 2026-12-04 00:41–00:53 +03 the 37
+ *  reactivations stored graceUntil 2026-12-10 (Cairo Dec 3 + 7) while
+ *  the owner granted on Dec 4 and expected 2026-12-11. Intl does the
+ *  zone math (no manual offset); an unknown/empty zone falls back to
+ *  the local-getter day (Cairo in the app) so a bad client value can
+ *  never break the grant. Lives here (not common.ts) so it stays
+ *  unit-testable under jest. */
+export function dayStrInTz(d: Date | string | null | undefined, tz?: string | null): string | null {
+  const localDay = (): string | null => {
+    if (d == null) return null;
+    if (typeof d === 'string') {
+      if (d.length > 10 && d.includes('T')) return localDayOf(new Date(d));
+      return d.slice(0, 10);
+    }
+    if (d instanceof Date) return localDayOf(d);
+    return String(d).slice(0, 10);
+  };
+  const localDayOf = (dt: Date): string | null => (isNaN(dt.getTime()) ? null : dateKey(dt));
+  if (!tz || typeof tz !== 'string') return localDay();
+  const instant = d instanceof Date ? d : d == null ? null : new Date(d);
+  if (instant == null || isNaN(instant.getTime())) return localDay();
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(instant);
+  } catch {
+    return localDay();
+  }
+}

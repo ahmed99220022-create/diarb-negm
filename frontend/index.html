@@ -5765,7 +5765,7 @@ function unsuspendBiz(id){
   /* نشاط خادم: إعادة التفعيل على الخادم (reactivate يعيد النشاط والاشتراك معًا)
      ثم إعادة تحميل حالة النشاط فورًا — التغيير المحلي وحده كان يتبخر */
   if(b && b.uuid && typeof getToken === 'function' && getToken()){
-    apiPost('/subscriptions/vendor/' + id + '/reactivate', {}).then(function(){
+    apiPost('/subscriptions/vendor/' + id + '/reactivate', {tz: w46Tz()}).then(function(){
       return refreshServerVendors();
     }).then(function(){ return (typeof w4SyncSubs === 'function') ? w4SyncSubs() : null; }).then(function(){
       /* R33 (U1): إعادة التفعيل تعيد النشاط والاشتراك معًا — أبطل المستحقات وأعد جلبها قبل الرسم. */
@@ -21594,6 +21594,13 @@ function w4LogErr(tag, e){ try{ if(window.console) console.warn('[W4] ' + tag, e
 function w4Today(){ try{ return dateISO(0); }catch(e){ var d = new Date(); return d.toISOString().slice(0, 10); } }
 function w4AddDays(iso, n){ var d = new Date((iso || w4Today()) + 'T12:00:00'); d.setDate(d.getDate() + (n || 0)); return d.toISOString().slice(0, 10); }
 function w4ShortDate(s){ if(!s) return '—'; s = String(s); if(s.length <= 10) return s; return w3FmtCairoDate(s); }
+/* R46 (grace-date): the owner's browser IANA zone, sent with a
+   reactivation so the granted grace counts «today+7» in the GRANTOR's
+   calendar (Asia/Kuwait for the owner) — a grant at 00:41 Kuwait on
+   Dec 4 is 23:41 Cairo on Dec 3, and a Cairo «today» stored Dec 10
+   for a Dec-4 grant the owner reads as ending Dec 11. Falls back to
+   the app zone when the browser cannot report one. */
+function w46Tz(){ try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo'; } catch(e){ return 'Africa/Cairo'; } }
 function w4CatName(localId){ try{ var c = catOf(localId); return c ? c.name : (localId || '—'); }catch(e){ return localId || '—'; } }
 function w4LocalCat(slug){ try{ if(typeof slugToLocal === 'function') return slugToLocal(slug); }catch(e){} return slug; }
 function w4UuidToLocal(uuid){ try{ return ((S && S.catByUuid) || {})[uuid] || ''; }catch(e){ return ''; } }
@@ -23479,7 +23486,7 @@ function w4SubReactivate(vendorId){
     w8RefreshAndRender('subs');
     return;
   }
-  apiPost('/subscriptions/vendor/' + vendorId + '/reactivate', {}).then(function(){
+  apiPost('/subscriptions/vendor/' + vendorId + '/reactivate', {tz: w46Tz()}).then(function(){
     toast('تمت إعادة تفعيل النشاط واشتراكه معًا — عاد يقبل الطلبات فورًا.');
     /* إعادة تحميل حالة النشاط من الخادم فورًا حتى يزول حظر الطلب في الحال */
     return refreshServerVendors();

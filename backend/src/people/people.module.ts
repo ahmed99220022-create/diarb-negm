@@ -15,7 +15,7 @@ import {
   SubscriptionPaymentReceipt, AppConfig,
   Notification, Vendor, Category, Order,  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
 } from '../entities';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey } from '../common';
+import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT } from './subscription-math';
@@ -1099,6 +1099,66 @@ export class PeopleService {
     }
     return { examined: candidates.length, reset, vendors: [...new Set(vendorIds)] };
   }
+  /** R46 — grace-date heal for the 2026-12-04 00:41–00:53 +03 mass
+   *  reactivation (37 activities). The grants stored graceUntil
+   *  2026-12-10 because the server counted «today» in Cairo, where the
+   *  grant instant (Dec 4 00:41 +03) was still Dec 3 23:41 — while the
+   *  owner granted on Dec 4 in his (Kuwait) calendar, so his week ends
+   *  2026-12-11 (R43 «today+7», R45 expectation, 7×24h from the grant
+   *  instant). The heal rewrites graceUntil 2026-12-10 -> 2026-12-11
+   *  ONLY for rows whose `vendor.reactivated` audit row (which records
+   *  the granted graceUntil in details) falls in the hour where the
+   *  Kuwait day is already ahead of the Cairo day — 2026-12-03
+   *  21:00–22:00 UTC (00:00–01:00 +03 on Dec 4) — AND whose
+   *  subscription is still in grace with graceUntil 2026-12-10. A
+   *  grant made on Dec 3 in Cairo daytime (correct Dec 10) has its
+   *  audit row outside that hour and is never touched; a vendor who
+   *  already paid (status no longer 'grace') or was re-granted since is
+   *  skipped by the row predicate. Idempotent (second run heals 0);
+   *  each correction writes an audit row. Runs at boot (main.ts) and
+   *  lazily on subscribers/dues reads (same R44 pattern). Only
+   *  graceUntil moves: status, endsAt, plans and the ledger are
+   *  untouched — the R43 grace-holds-across-restarts semantics are
+   *  preserved (the row stays status 'grace' with a date, so the daily
+   *  job keeps it live through the corrected day). */
+  async healGraceUntilKuwaitMidnight() {
+    const candidates: any[] = await this.subs.query(
+      `SELECT s.id AS "subId", s."vendorId" AS "vendorId",
+              s."graceUntil" AS "oldGraceUntil", v."nameAr" AS "vendorName"
+         FROM audit_log a
+         JOIN subscriptions s ON s.id::text = a.details ->> 'subscriptionId'
+         JOIN vendors v ON v.id::text = s."vendorId"
+        WHERE a.action = 'vendor.reactivated'
+          AND a.details ->> 'graceUntil' = '2026-12-10'
+          AND a."createdAt" >= '2026-12-03T21:00:00Z'
+          AND a."createdAt" < '2026-12-03T22:00:00Z'
+          AND s.status = 'grace'
+          AND s."graceUntil" = '2026-12-10'
+        ORDER BY a."createdAt" ASC`,
+    );
+    let healed = 0;
+    const vendorIds: string[] = [];
+    for (const c of candidates) {
+      await this.subs.update({ id: c.subId }, { graceUntil: '2026-12-11' });
+      vendorIds.push(c.vendorId);
+      healed++;
+    }
+    if (healed) {
+      try {
+        for (const c of candidates) {
+          await this.audit.save(this.audit.create({
+            action: 'subscription.grace_until_healed', resourceType: 'subscription',
+            resourceId: c.subId, resourceName: c.vendorName,
+            details: { vendorId: c.vendorId, oldGraceUntil: String(c.oldGraceUntil).slice(0, 10), newGraceUntil: '2026-12-11', reason: 'R46 grace date — grant was Dec 4 00:41 +03 (Kuwait), Cairo clock read Dec 3; week ends Dec 11' },
+          }));
+        }
+      } catch (e: unknown) {
+        console.warn('[grace-until-heal] audit write failed (heal already applied):', e instanceof Error ? e.message : String(e));
+      }
+      console.log('[grace-until-heal]', JSON.stringify({ healed, vendors: [...new Set(vendorIds)].length }));
+    }
+    return { examined: candidates.length, healed, vendors: [...new Set(vendorIds)] };
+  }
   /** Fix round 6, I1(c) — BOOT HEAL for orphan subscription data.
    *  Deletes, idempotently: (1) subscription rows whose vendorId has no
    *  matching vendor, (2) ledger payment rows whose vendorId has no
@@ -1941,7 +2001,15 @@ export class PeopleService {
                     AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
                     AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
                     AND NOT EXISTS (SELECT 1 FROM subscription_payments p
-                                     WHERE p."vendorId" = v.id::text AND p.kind = 'subscription'))) AS "needSeedArrearsReset"`,
+                                     WHERE p."vendorId" = v.id::text AND p.kind = 'subscription'))) AS "needSeedArrearsReset",
+        (EXISTS (SELECT 1 FROM audit_log a
+                   JOIN subscriptions s ON s.id::text = a.details ->> 'subscriptionId'
+                  WHERE a.action = 'vendor.reactivated'
+                    AND a.details ->> 'graceUntil' = '2026-12-10'
+                    AND a."createdAt" >= '2026-12-03T21:00:00Z'
+                    AND a."createdAt" < '2026-12-03T22:00:00Z'
+                    AND s.status = 'grace'
+                    AND s."graceUntil" = '2026-12-10')) AS "needGraceUntilHeal"`,
     );
     const r = rows?.[0] ?? {};
     const missingTermSlugs = String(r.missingTermSlugs ?? '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -1956,6 +2024,11 @@ export class PeopleService {
     // (e.g. a row created after boot by a terms edit), same predicate
     // as the boot heal; idempotent, no-op when nothing matches.
     if ((r as any).needSeedArrearsReset) await this.resetSeedVendorArrears();
+    // R46 — lazy grace-date heal: a subscribers/dues read also
+    // converges any Dec-10 grace row from the Dec 4 00:41 +03 mass
+    // reactivation that the boot heal missed (e.g. a row restored
+    // after boot), same predicate as the boot heal; idempotent.
+    if ((r as any).needGraceUntilHeal) await this.healGraceUntilKuwaitMidnight();
     if (r.needBackfill) await this.backfillSubscriptionPayments();
     if (r.needCleanup) await this.cleanupOrphanSubscriptions();
   }
@@ -2778,7 +2851,7 @@ export class PeopleService {
    *  any grace flag, so ordering works again immediately. If the
    *  subscription period already ended, it restarts from today (+1 month).
    *  Idempotent — calling it on an already-active vendor is a no-op. */
-  async reactivateVendor(vendorId: string, admin: AuthedUser) {
+  async reactivateVendor(vendorId: string, admin: AuthedUser, tz?: string | null) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -2794,7 +2867,13 @@ export class PeopleService {
     let s = await this.vendorSubscription(vendorId);
     let reactivationGraceUntil: string | null = null;
     if (s) {
-      const today = dayStr(new Date())!;
+      // R46 — «today» is the GRANTOR's calendar day, not the server's:
+      // the owner UI sends its browser IANA zone (Asia/Kuwait for the
+      // owner); without it the app TZ (Cairo) applies, as before. A
+      // grant at 00:41 Kuwait on Dec 4 is 23:41 Cairo on Dec 3, so a
+      // Cairo «today» stored graceUntil 2026-12-10 for a Dec-4 grant
+      // the owner reads as a week ending 2026-12-11 (live R46).
+      const today = (tz ? dayStrInTz(new Date(), tz) : dayStr(new Date()))!;
       // R43 — a reactivation that clears a PAYMENT suspension grants
       // a 7-day grace (status 'grace', graceUntil today+7) instead of
       // clearing the grace: the old code set status 'active' with
@@ -3609,10 +3688,13 @@ export class SubscriptionsController {
   }
   /** D3 — single owner endpoint that FULLY re-activates a vendor:
    *  clears the vendor suspension + the subscription suspension + any
-   *  grace flag, so ordering works again immediately. */
+   *  grace flag, so ordering works again immediately. R46 — optional
+   *  body { tz }: the caller's IANA zone, so the granted grace counts
+   *  «today+7» in the grantor's calendar (Asia/Kuwait for the owner);
+   *  omitted/invalid keeps the app TZ (Cairo), as before. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/reactivate') reactivate(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.reactivateVendor(id, u);
+  @Post('vendor/:vendorId/reactivate') reactivate(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body() body?: { tz?: string }) {
+    return this.svc.reactivateVendor(id, u, body?.tz ?? null);
   }
   /** D8c — merchant -> Ahmed commission paid (cash / wallet / InstaPay /
    *  bank). Body: { amount, method? } — method defaults to 'cash'. */
