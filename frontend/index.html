@@ -1251,6 +1251,10 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       phone: v.phone || '', hours: v.hours || '', desc: v.description || '',
       active: (typeof v.active === 'boolean') ? v.active : (v.status === 'approved'), status: v.status || '',
       commissionPercent: parseFloat(v.commissionPercent) || 0,
+      /* R47 (b): carry the server's explicit-rate flag — without it an
+         owner-approved 0% reads as "never set" and falls back to the
+         global 10% (see bizCommRate). */
+      commissionExplicit: !!v.commissionExplicit,
       /* مبلغ الاشتراك الوحيد المعتمد: القادم من الخادم في كائن النشاط نفسه */
       subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
       paymentMethods: v.paymentMethods || [],
@@ -1265,7 +1269,10 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
   st.businesses.forEach(function(b){
     /* حالة الاشتراك من دفتر الخادم فقط عبر subscriptionStanding — وإن غابت
        فهي حالة تحميل «…»، لا «مدفوع» ولا «متأخر» مخترعان أبدًا */
-    st.subs[b.id] = {status: b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading', amount: (b.subscriptionAmount === null ? null : b.subscriptionAmount), fromServer: b.subscriptionAmount !== null, comm: b.commissionPercent || 0, graceExtra:0, reminders:0, lastReminder:''};
+    /* R47 (b): commExplicit MUST ride along — bizCommRate falls back to
+       the global rate when it is missing, so a rebuilt entry turned an
+       approved 0% into 10% on every boot (and on every w4SyncSubs). */
+    st.subs[b.id] = {status: b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading', amount: (b.subscriptionAmount === null ? null : b.subscriptionAmount), fromServer: b.subscriptionAmount !== null, comm: b.commissionPercent || 0, commExplicit: !!b.commissionExplicit, graceExtra:0, reminders:0, lastReminder:''};
   });
   if(st.businesses.length) st.vendorBiz = st.businesses[0].id;
   st.products = (srvProducts || []).map(function(p){
@@ -3580,15 +3587,40 @@ function w3FetchVendorViewings(bizId){
    بينما طلب مطعم الشيف DN-MX26V1VD-OKN8 من 2026-11-29 ما زال بانتظار
    تأكيد الدفع) ثم بترتيب القائمة؛ (3) آخر نشاط استخدمه صاحب الحساب (محفوظ لكل
    حساب في localStorage) إن لم يكن لأي نشاط طلب قابل للتنفيذ؛ (4) أول
-   نشاط في القائمة (السلوك القديم كملاذ أخير). */
+   نشاط في القائمة (السلوك القديم كملاذ أخير).
+   R47 (d): القواعد الأربع تجري داخل مجموعة الأنشطة المعتمدة فقط ما دام
+   فيها نشاط معتمد واحد — طلب انضمام «قيد الانتظار» لا يفوز بالافتراضي
+   أبدًا على نشاط معتمد (حيًّا: هبطت لوحة 01000000006 على مطعم معلّق
+   بلا طلبات بينما ملعب النجوم المعتمد له حجوزات). */
 var W44_ACTIONABLE_ORDER = {new:1, received:1, awaiting_payment_confirmation:1, confirmed:1, preparing:1, with_courier:1, on_way:1};
 function w44VendorLastBizKey(){ try{ return 'dn-vendor-biz:' + (S.currentCustomerId || ''); }catch(e){ return ''; } }
 function w44ReadVendorLastBiz(){ try{ var k = w44VendorLastBizKey(); return k ? (localStorage.getItem(k) || '') : ''; }catch(e){ return ''; } }
 function w44SaveVendorLastBiz(id){ try{ var k = w44VendorLastBizKey(); if(k && id) localStorage.setItem(k, id); }catch(e){} }
 function w44PickDefaultVendorBiz(myBiz){
   if(!myBiz || !myBiz.length) return null;
+  /* R47 (d): a PENDING join request is not an operating business yet —
+     it takes no orders and no bookings, and the panel shows it as
+     «قيد الانتظار». It must never win the default over an approved
+     activity: live, vendor 01000000006 defaulted to pending zero-order
+     «مطعم اختبار ر46 — ب» (newest in the createdAt-DESC server list,
+     so rule 4 picked it) while approved ملعب النجوم الخماسي held live
+     field bookings. The guard applies to the whole pick (counts,
+     last-used, first-in-list) — the pending row stays pickable ONLY
+     when the vendor has no approved activity at all, so a
+     pending-only vendor still lands on his (pending) panel instead of
+     the empty state. Suspended stays eligible by the R44 decision
+     (orders still arrive on it); only status 'pending' is excluded.
+     Bookings are deliberately NOT counted here: the R46 decision
+     scoped the rule to orders, and S.bookings mirroring for the panel
+     is partial (field/hall/table mirrors arrive on different jobs) —
+     counting them would re-open the stale-data trap R45 closed for
+     orders. The guard alone fixes the live case deterministically:
+     among 01000000006's approved activities ملعب النجوم is first in
+     the server list. */
+  var approved = myBiz.filter(function(b){ return b.status === 'approved'; });
+  var pool = approved.length ? approved : myBiz;
   var best = null, bestCount = 0, bestTs = '';
-  myBiz.forEach(function(b){
+  pool.forEach(function(b){
     var actionable = (S.orders || []).filter(function(o){ return o.biz === b.id && W44_ACTIONABLE_ORDER[o.status]; });
     var n = actionable.length;
     var ts = '';
@@ -3600,8 +3632,8 @@ function w44PickDefaultVendorBiz(myBiz){
   });
   if(best) return best;
   var last = w44ReadVendorLastBiz();
-  if(last){ var lb = null; myBiz.forEach(function(b){ if(b.id === last) lb = b; }); if(lb) return lb; }
-  return myBiz[0];
+  if(last){ var lb = null; pool.forEach(function(b){ if(b.id === last) lb = b; }); if(lb) return lb; }
+  return pool[0];
 }
 function renderVendor(){
   /* حساب حقيقي (جلسة خادم): نشاط صاحب النشاط يُشتق حصرًا من ملكية الحساب
@@ -18419,8 +18451,11 @@ approveJoinRequest = function(id){
     if(b){ b.active = true; b.status = 'approved'; }
     /* حالة الاشتراك بعد الاعتماد من دفتر الخادم (subscriptionStanding على
        صف النشاط بعد التحديث) — لا تُكتب «مدفوع» لمجرد الاعتماد */
-    if(!S.subs[id]) S.subs[id] = {status: w6DerivedSubStatus(id), amount: subAmt, comm: commRate, graceExtra:0, reminders:0, lastReminder:''};
-    else { S.subs[id].amount = subAmt; S.subs[id].comm = commRate; }
+    /* R47 (b): the rate just approved IS explicit (any value incl. 0%) —
+       record the flag here too, so the grants tab cannot fall back to the
+       global rate before the next server sync rebuilds the entry. */
+    if(!S.subs[id]) S.subs[id] = {status: w6DerivedSubStatus(id), amount: subAmt, comm: commRate, commExplicit: true, graceExtra:0, reminders:0, lastReminder:''};
+    else { S.subs[id].amount = subAmt; S.subs[id].comm = commRate; S.subs[id].commExplicit = true; }
     r.status = 'approved'; r.subAmount = subAmt; r.commRate = commRate;
     addLog('اعتمد المالك طلب «' + r.bizName + '» وحدّد له بنفسه: اشتراك شهري ' + egp(subAmt) + ' وعمولة شراء أونلاين ' + commRate + '% وفتح له النشر في قسم «' + w15RespCatName + '» — لا اعتماد تلقائي لأي مبلغ أو نسبة ولو صفر.');
     if(typeof notify === 'function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: اشتراك شهري ' + egp(subAmt) + ' وعمولة شراء أونلاين ' + commRate + '%، وفُتحت لك صلاحية النشر في قسم «' + w15RespCatName + '» — نشاطك ظاهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي».', null, r.userId || null);
@@ -18506,8 +18541,9 @@ ownerSetTerms = function(userId){
   apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv}).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
     cu.subAmount = sv; cu.commRate = cv;
-    if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, graceExtra:0, reminders:0, lastReminder:''};
-    else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; }
+    /* R47 (b): the rate just approved IS explicit (any value incl. 0%). */
+    if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, commExplicit: true, graceExtra:0, reminders:0, lastReminder:''};
+    else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true; }
     addLog('اعتمد المالك لـ«' + cu.name + '» اشتراكًا شهريًا ' + egp(sv) + ' وعمولة شراء أونلاين ' + cv + '% — الاعتماد من المالك فقط، ولو كانت النسبة صفرًا.');
     ownerInbox('تم اعتماد اشتراك وعمولة «' + cu.name + '»: اشتراك ' + egp(sv) + '/شهر — عمولة ' + cv + '%.', 'subs', 'فتح إدارة الاشتراكات');
     /* R33 (U1): تغيير مبلغ الاشتراك يغيّر المستحقات — أبطلها وأعد جلبها قبل الرسم. */
@@ -18530,8 +18566,9 @@ saveBizTerms = function(bizId){
   if(cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
   apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv}).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
-    if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, graceExtra:0, reminders:0, lastReminder:''};
-    else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; }
+    /* R47 (b): the rate just approved IS explicit (any value incl. 0%). */
+    if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, commExplicit: true, graceExtra:0, reminders:0, lastReminder:''};
+    else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true; }
     (S.customers || []).forEach(function(cu){ if(cu.onboardedBiz === bizId){ cu.subAmount = sv; cu.commRate = cv; } });
     addLog('اعتمد المالك لنشاط «' + b.name + '» اشتراكًا ' + egp(sv) + '/شهر وعمولة شراء ' + cv + '% — قرار المالك وحده ولو صفر.');
     w8Invalidate('subscribers').then(function(){ render(); });
@@ -21945,7 +21982,11 @@ function w4SyncSubs(){
       var amt = null;
       if(b.subscriptionAmount !== undefined && b.subscriptionAmount !== null) amt = Number(b.subscriptionAmount) || 0;
       if(!S.subs) S.subs = {};
-      S.subs[b.id] = {status: (st ? w4LocalSubStatus(st) : 'none'), amount: amt, fromServer: amt !== null, comm: (b.commissionPercent == null ? 0 : Number(b.commissionPercent)), graceExtra: 0, reminders: 0, lastReminder: '', serverSub: (W4.subsByVendor && W4.subsByVendor[b.id]) || null, planId: null};
+      /* R47 (b): same commExplicit rule as buildServerState — this rebuild
+         runs after every approve (w8Invalidate('subs')), so dropping the
+         flag here is exactly what turned a just-approved 0% into 10% in
+         the grants tab while the server still stored explicit 0%. */
+      S.subs[b.id] = {status: (st ? w4LocalSubStatus(st) : 'none'), amount: amt, fromServer: amt !== null, comm: (b.commissionPercent == null ? 0 : Number(b.commissionPercent)), commExplicit: !!b.commissionExplicit, graceExtra: 0, reminders: 0, lastReminder: '', serverSub: (W4.subsByVendor && W4.subsByVendor[b.id]) || null, planId: null};
       try{ b.active = (b.status === 'approved') && (!st || st !== 'suspended'); }catch(e){}
     });
     /* P15: تُملأ خريطة الاشتراكات التي يقرأها w4SubRow من صفوف المشتركين
@@ -22360,6 +22401,10 @@ var W4_TICKET_SRV_TO_LOCAL = {new: 'new', under_review: 'reviewing', in_progress
 var W4_TICKET_LOCAL_TO_SRV = {new: 'new', reviewing: 'under_review', processing: 'in_progress', waiting_customer: 'waiting_customer', resolved: 'resolved', closed: 'closed'};
 var W4_TICKET_NEXT_SRV = {new: ['under_review', 'in_progress', 'closed'], under_review: ['in_progress', 'waiting_customer', 'resolved', 'closed'], in_progress: ['waiting_customer', 'resolved', 'closed'], waiting_customer: ['in_progress', 'resolved', 'closed'], resolved: ['closed', 'in_progress'], closed: []};
 var W4_TICKET_KIND_SRV = {order: 'order_issue', booking: 'booking_issue', payment: 'payment', technical: 'other', other: 'other'};
+/* R47 (a): server-persisted ticket category -> display label. The
+   in-memory W4.ticketMeta label stays only as a fallback for tickets
+   created before R47 (category null on the server). */
+var W4_TICKET_CAT_LABEL = {complaint: 'شكوى', suggestion: 'اقتراح', inquiry: 'استفسار'};
 var W4_TICKET_KIND_LOCAL = {order_issue: 'order', booking_issue: 'booking', payment: 'payment', delivery: 'other', account: 'other', other: 'other'};
 var W4_TICKET_PRI_SRV = {urgent: 'urgent', high: 'high', normal: 'medium', low: 'low'};
 var W4_TICKET_PRI_LOCAL = {urgent: 'urgent', high: 'high', medium: 'normal', low: 'low'};
@@ -22379,7 +22424,7 @@ function w4MapTicket(t){
     mine = (!!myId && t.createdById === myId) || meta.mine === true;
   }catch(e){}
   return {
-    id: t.id, no: t.ticketNumber || t.id, type: meta.typeLabel || 'شكوى',
+    id: t.id, no: t.ticketNumber || t.id, type: (t.category && W4_TICKET_CAT_LABEL[t.category]) || meta.typeLabel || 'شكوى',
     subject: t.subject || '', details: t.description || '', kind: meta.kind || kind,
     refId: t.orderId || t.bookingId || '', refCode: t.bookingCode || t.orderCode || '', priority: pri,
     assignee: t.assigneeId || null, notes: [], replies: [], attachments: [],
@@ -24504,7 +24549,13 @@ submitComplaint = function(btn){
   var kind = kindEl ? kindEl.value : 'other';
   var refId = refEl ? refEl.value.trim() : '';
   var priority = priEl ? priEl.value : 'normal';
-  var body = {type: W4_TICKET_KIND_SRV[kind] || 'other', subject: subject, description: details, priority: W4_TICKET_PRI_SRV[priority] || 'medium'};
+  /* R47 (a): the chosen label (شكوى/اقتراح/استفسار) is a fact of its own —
+     send it as `category` so the server persists it. Before R47 only the
+     problem kind went to the server and the label lived in the creator's
+     in-memory W4.ticketMeta, so the admin list in any other session fell
+     back to «شكوى». */
+  var catMap = {'شكوى':'complaint','اقتراح':'suggestion','استفسار':'inquiry'};
+  var body = {type: W4_TICKET_KIND_SRV[kind] || 'other', category: catMap[type] || 'complaint', subject: subject, description: details, priority: W4_TICKET_PRI_SRV[priority] || 'medium'};
   /* عقد الخادم: مرجع الحجز/الطلب يُرسَل كرمز كما كتبه المستخدم —
      bookingCode للحجز (BK-…) وorderNumber للطلب (ORD-…) — فنقطة
      POST /tickets تحلّ الرموز بنفسها وتعيد 400 برسالة واضحة للإدخال

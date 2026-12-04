@@ -77,6 +77,12 @@ export class CreateTicketDto {
    *  ORD-...) the user typed in. All are accepted and normalised in
    *  createTicket; `type` defaults to 'other' when omitted. */
   @IsOptional() @IsString() type?: string;
+  /** R47 (a) — the user's own category: 'complaint' | 'suggestion' |
+   *  'inquiry'. Persisted on the ticket so the creator's «تذاكري» and the
+   *  admin «الدعم» list agree. When omitted, a type synonym that IS a
+   *  category word ('complaint'/'suggestion'/'inquiry') is used as the
+   *  category (see createTicket); anything else leaves it null. */
+  @IsOptional() @IsIn(['complaint', 'suggestion', 'inquiry']) category?: string;
   @IsOptional() @IsString() orderId?: string;
   @IsOptional() @IsString() orderNumber?: string;
   @IsOptional() @IsString() bookingId?: string;
@@ -431,12 +437,21 @@ export class OpsService {
     // nothing was created, and no usable error surfaced. Every bad
     // reference here is a clear 4xx. Sender identity is always the JWT
     // (createdById = user.id) — never a body field.
-    const type = TICKET_TYPE_ALIASES[String(dto.type ?? '').trim().toLowerCase() || 'other'];
+    const rawType = String(dto.type ?? '').trim().toLowerCase() || 'other';
+    const type = TICKET_TYPE_ALIASES[rawType];
     if (!type) {
       throw new BadRequestException(
         'type must be one of: order_issue, booking_issue, payment, delivery, account, other (aliases: order, booking, general, technical, complaint, suggestion, inquiry)',
       );
     }
+    // R47 (a) — the display category is a separate fact from the problem
+    // kind: an explicit `category` wins; otherwise a type synonym that
+    // IS a category word ('complaint'/'suggestion'/'inquiry', the old
+    // Help Center aliases) is read as the category, so older callers
+    // that sent only type:'suggestion' still file under «اقتراح».
+    const category = (dto.category as SupportTicket['category'] | undefined)
+      ?? (['complaint', 'suggestion', 'inquiry'].includes(rawType)
+        ? (rawType as SupportTicket['category']) : undefined);
     const subject = (dto.subject ?? dto.title ?? '').trim();
     if (!subject) throw new BadRequestException('subject is required (send subject or title)');
     const description = dto.description ?? dto.message ?? dto.details ?? undefined;
@@ -468,7 +483,7 @@ export class OpsService {
       if (!mine) throw new ForbiddenException('Not your booking');
     }
     const t = await this.tickets.save(this.tickets.create({
-      ticketNumber: ref('TK'), createdById: user.id, type,
+      ticketNumber: ref('TK'), createdById: user.id, type, category,
       orderId, bookingId, subject,
       description, priority: dto.priority ?? 'medium', status: 'new',
     }));
