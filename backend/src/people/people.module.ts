@@ -1314,7 +1314,7 @@ export class PeopleService {
     if (!raw) {
       return {
         vendorId, subscription: null, amountMonthly: null, planName: null,
-        standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null,
+        standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
         totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
         owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
@@ -1396,7 +1396,7 @@ export class PeopleService {
       if (!raw) {
         return {
           vendorId: v.id, subscription: null, amountMonthly: null, planName: null,
-          standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null,
+          standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
           pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
           totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
           owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
@@ -1779,6 +1779,14 @@ export class PeopleService {
       // therefore never reported as paid by any endpoint.
       subscriptionStatus: status, subscriptionRowStatus: sub?.status ?? null,
       startsAt, endsAt,
+      // R45 (follow-up 5) — the grace end date rides on EVERY summary
+      // row (subscribers list, dues alert, batch views, vendor
+      // objects): the owner UI rendered «في مهلة» with the period but
+      // no grace date anywhere, because this row never carried it —
+      // even though w4SubRow already has a «سماح حتى» slot waiting
+      // for it and w15FillSubsByVendor already maps it. Null unless
+      // the subscription row is in grace.
+      graceUntil: sub?.graceUntil ?? null,
       lastPaidAt: subPayments.length ? subPayments[subPayments.length - 1].paidAt : null,
       lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
       pattern, patternLabel, paidMonths,
@@ -2091,6 +2099,9 @@ export class PeopleService {
         amount: r.amountMonthly, status: r.status, pattern: r.pattern,
         owedMonths: r.owedMonths, owedAmount: r.owedAmount,
         totalPaidLifetime: r.totalPaidLifetime, startsAt: r.startsAt,
+        // R45 (follow-up 5) — the grace end date, so the dashboard
+        // dues alert can name it wherever «في مهلة» appears.
+        graceUntil: (r as any).graceUntil ?? null,
         // R35 (settings C-D1) — commission still owed, beside the
         // subscription debt (a separate line, never mixed into it).
         commissionOwed: r.commissionOwed ?? 0,
@@ -2365,6 +2376,10 @@ export class PeopleService {
     await this.assertOwner(admin);
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
+    // R45 (owner-options G3-1): a cancelled (terminated) subscription
+    // takes no more payments — the owner creates a NEW subscription
+    // instead of reviving a terminated one.
+    if (s.status === 'cancelled') throw new ConflictException('This subscription was cancelled — create a new subscription instead');
     const method = opts.method ?? 'cash';
     if (!['cash', 'wallet', 'instapay', 'bank_transfer'].includes(method)) {
       throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
@@ -2515,7 +2530,7 @@ export class PeopleService {
     if (v) {
       await this.notifications.save(this.notifications.create({
         userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفعة اشتراكك',
-        bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك مفعّل.`,
+        bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط.`,
         data: { vendorId: v.id, subscriptionId: s.id, method: opts.method },
       }));
     }
@@ -2838,6 +2853,7 @@ export class PeopleService {
     await this.assertOwner(admin);
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
+    if (s.status === 'cancelled') throw new ConflictException('This subscription was cancelled — create a new subscription instead');
     if (!Number.isInteger(days) || days < 1 || days > 60) {
       throw new BadRequestException('days must be an integer between 1 and 60');
     }
@@ -2878,6 +2894,38 @@ export class PeopleService {
     // directly with actorId null and bypasses this check.)
     await this.assertOwner(admin);
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
+  }
+  /** R45 (owner-options G3-1) — CANCEL / TERMINATE a subscription.
+   *  Distinct from suspend (reversible, row + terms stay live):
+   *  the row moves to status 'cancelled', endsAt becomes today and
+   *  grace is cleared. The row and its ledger history are KEPT (the
+   *  owner can still see what was paid/owed); the vendor keeps his
+   *  business but has no live subscription until the owner creates a
+   *  new one. The due-sweep skips cancelled rows, and markCashPaid /
+   *  extendGrace 409 on them, so a termination can never be silently
+   *  undone by a payment or a sweep. 409 when already cancelled. */
+  async cancelVendorSubscription(vendorId: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const s = await this.vendorSubscription(vendorId);
+    if (!s) throw new NotFoundException('Subscription not found');
+    if (s.status === 'cancelled') throw new ConflictException('Subscription already cancelled');
+    const today = dayStr(new Date())!;
+    const row = await this.subs.findOne({ where: { id: s.id } });
+    if (!row) throw new NotFoundException('Subscription not found');
+    row.status = 'cancelled'; row.endsAt = today; row.graceUntil = null;
+    await this.subs.save(row);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'subscription.cancelled', resourceType: 'subscription', resourceId: row.id,
+      resourceName: v.nameAr, details: { vendorId, endsAt: today },
+    }));
+    await this.notifications.save(this.notifications.create({
+      userId: v.ownerId, type: 'subscription', titleAr: 'تم إنهاء اشتراك نشاطك',
+      bodyAr: `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}» — تواصل مع الإدارة إن أردت اشتراكًا جديدًا.`,
+      data: { vendorId },
+    }));
+    return { ...row, amountMonthly: s.amountMonthly ?? null, planName: s.planName ?? null };
   }
   /** R35 (P1-4) — the shared suspension writer: manual (owner button)
    *  and automatic (daily job) suspensions go through the same path
@@ -3032,14 +3080,14 @@ export class PeopleService {
     const nowMs = Date.now();
     const single = !!opts.vendorId;
     if (!opts.force && !single && nowMs - this.lastDueSweepAt < 3600_000) {
-      return { skipped: true, reason: 'throttled (full sweep runs at most once per hour; use force=true or a single vendorId)', reminded: 0, suspended: 0 };
+      return { skipped: true, reason: 'throttled (full sweep runs at most once per hour; use force=true or a single vendorId)', reminded: 0, suspended: 0, alreadySuspended: [], alreadySuspendedVendors: [], suspendedTotal: 0 };
     }
     this.lastDueSweepAt = nowMs;
     const today = dayStr(new Date())!;
     const vendors = single
       ? await this.vendors.find({ where: { id: opts.vendorId } })
       : await this.vendors.find();
-    if (!vendors.length) return { skipped: false, reminded: 0, suspended: 0, remindedVendors: [], suspendedVendors: [] };
+    if (!vendors.length) return { skipped: false, reminded: 0, suspended: 0, remindedVendors: [], suspendedVendors: [], alreadySuspended: [], alreadySuspendedVendors: [], suspendedTotal: 0 };
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
     const summaryById = new Map(rows.map((r) => [r.vendorId, r]));
     const subs = await this.subs.find({ where: vendors.map((v) => ({ vendorId: v.id })), order: { createdAt: 'ASC' } });
@@ -3048,6 +3096,18 @@ export class PeopleService {
     const ownerAdmin = await this.users.findOne({ where: { role: 'admin' } });
     let reminded = 0; let suspended = 0;
     const remindedVendors: string[] = []; const suspendedVendors: string[] = [];
+    // R45 (follow-up 4) — same under-report as the daily-job response:
+    // `suspended` counts only what THIS sweep suspended, so a sweep
+    // after an earlier one read «suspended: 0» while vendors stood
+    // suspended. Vendors already payment-suspended when the sweep
+    // started ride along, and `suspendedTotal` is the true count.
+    // Owner-toggled vendors (manuallySuspended) are never counted.
+    const alreadySuspendedVendors = vendors
+      .filter((v) => v.status === 'suspended' && !v.manuallySuspended)
+      .map((v) => v.id);
+    const alreadySuspended = vendors
+      .filter((v) => v.status === 'suspended' && !v.manuallySuspended)
+      .map((v) => ({ vendorId: v.id, businessName: v.nameAr }));
     const lastDayOfMonth = (ym: string) => {
       const [y, m] = ym.split('-').map(Number);
       return dayStr(new Date(y, m, 0))!;
@@ -3061,6 +3121,9 @@ export class PeopleService {
       const s = summaryById.get(v.id);
       const sub = latestSub.get(v.id);
       if (!s || !sub) continue;
+      // R45 (owner-options G3-1): a cancelled subscription is terminal
+      // — the sweep never reminds or re-suspends it.
+      if (sub.status === 'cancelled') continue;
       const owedAmount = Number(s.owedAmount ?? 0);
       if (owedAmount <= 0) continue;
       // Oldest unpaid month in [firstMonth .. current month].
@@ -3122,7 +3185,7 @@ export class PeopleService {
         suspended++; suspendedVendors.push(v.id);
       }
     }
-    return { skipped: false, reminded, suspended, remindedVendors, suspendedVendors };
+    return { skipped: false, reminded, suspended, remindedVendors, suspendedVendors, alreadySuspended, alreadySuspendedVendors, suspendedTotal: suspended + alreadySuspendedVendors.length };
   }
 
   // ---- notifications ----
@@ -3231,6 +3294,20 @@ export class PeopleService {
   async markAllRead(userId: string) {
     const r = await this.notifications.update({ userId, isRead: false }, { isRead: true });
     return { updated: r.affected ?? 0 };
+  }
+  /** R45 (owner-options G6-1) — delete ONE notification of the
+   *  caller's own list (a notification addressed to someone else is
+   *  a 404, never a delete). */
+  async deleteNotification(userId: string, id: string) {
+    const n = await this.notifications.findOne({ where: { id, userId } });
+    if (!n) throw new NotFoundException('Notification not found');
+    await this.notifications.remove(n);
+    return { deleted: true };
+  }
+  /** R45 (owner-options G6-1) — clear the caller's whole list. */
+  async clearAllNotifications(userId: string) {
+    const r = await this.notifications.delete({ userId });
+    return { deleted: r.affected ?? 0 };
   }
 }
 
@@ -3518,6 +3595,12 @@ export class SubscriptionsController {
   @Post('vendor/:vendorId/suspend') suspend(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.suspendVendor(id, u);
   }
+  /** R45 (owner-options G3-1) — terminate a subscription (distinct
+   *  from suspend): POST /subscriptions/vendor/:vendorId/cancel. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/cancel') cancel(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.cancelVendorSubscription(id, u);
+  }
   /** Fix round 15 (R-31b) — rebind wrongly-bound subscriptions to
    *  their vendor's own section plan (see `healPlanBindings`). */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
@@ -3573,6 +3656,14 @@ export class NotificationsController {
   @Post('cleanup-orphans') cleanup(@CurrentUser() u: AuthedUser) { return this.svc.cleanupOrphanNotifications(u); }
   @Post(':id/read') read(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.markRead(u.id, id);
+  }
+  /** R45 (owner-options G6-1) — delete one notification / clear all.
+   *  The empty-path DELETE is the clear-all; ':id' is one row. */
+  @Delete() clearAll(@CurrentUser() u: AuthedUser) {
+    return this.svc.clearAllNotifications(u.id);
+  }
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteNotification(u.id, id);
   }
 }
 

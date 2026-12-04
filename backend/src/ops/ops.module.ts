@@ -1424,6 +1424,51 @@ export class OpsService {
    *  REVERSES its ledger entry, so the campaign's ad_payments rows go
    *  with it and revenuePaidTotal / paidCampaignsEver drop back.
    *  Audit-logged, including the reversal. */
+  /** R45 (owner-options C8) — owner edit of an ad / listing (title,
+   *  description, item price, area, type, contact phone, size,
+   *  features, image). No PATCH route existed: review only took a
+   *  status, so a listing with a wrong price or title could only be
+   *  banned or deleted. Admin-only (DB role, like deleteTicket);
+   *  the campaign package `price` is NOT editable here (server
+   *  re-prices packages from its own store). */
+  async updateAd(id: string, user: AuthedUser, dto: {
+    titleAr?: unknown; description?: unknown; itemPrice?: unknown; area?: unknown;
+    adType?: unknown; contactPhone?: unknown; sizeSqm?: unknown; features?: unknown; imageUrl?: unknown;
+  }) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can edit ads');
+    const a = await this.ads.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('Ad not found');
+    const asText = (key: string, val: unknown): string | null => {
+      if (val === null) return null;
+      if (typeof val !== 'string') throw new BadRequestException(`${key} must be a string`);
+      return val.trim();
+    };
+    if (dto.titleAr !== undefined) {
+      const t = asText('titleAr', dto.titleAr);
+      if (!t) throw new BadRequestException('titleAr must not be empty');
+      a.titleAr = t;
+    }
+    if (dto.description !== undefined) a.description = asText('description', dto.description);
+    if (dto.area !== undefined) a.area = asText('area', dto.area);
+    if (dto.adType !== undefined) a.adType = asText('adType', dto.adType);
+    if (dto.contactPhone !== undefined) a.contactPhone = asText('contactPhone', dto.contactPhone);
+    if (dto.features !== undefined) a.features = asText('features', dto.features);
+    if (dto.imageUrl !== undefined) a.imageUrl = asText('imageUrl', dto.imageUrl) ?? undefined;
+    if (dto.itemPrice !== undefined) {
+      if (dto.itemPrice !== null && (typeof dto.itemPrice !== 'number' || !Number.isFinite(dto.itemPrice) || dto.itemPrice < 0))
+        throw new BadRequestException('itemPrice must be a price >= 0');
+      a.itemPrice = dto.itemPrice as number | null;
+    }
+    if (dto.sizeSqm !== undefined) {
+      if (dto.sizeSqm !== null && (!Number.isInteger(dto.sizeSqm) || (dto.sizeSqm as number) < 1))
+        throw new BadRequestException('sizeSqm must be an integer >= 1');
+      a.sizeSqm = dto.sizeSqm as number | null;
+    }
+    const saved = await this.ads.save(a);
+    await this.log(user.id, 'ad.updated', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
+    return saved;
+  }
   async deleteAd(id: string, user: AuthedUser) {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
@@ -2299,6 +2344,14 @@ export class AdsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteAd(id, u);
+  }
+  /** R45 (owner-options C8) — owner edit of an ad / listing. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: {
+    titleAr?: unknown; description?: unknown; itemPrice?: unknown; area?: unknown;
+    adType?: unknown; contactPhone?: unknown; sizeSqm?: unknown; features?: unknown; imageUrl?: unknown;
+  }) {
+    return this.svc.updateAd(id, u, dto ?? {});
   }
 }
 

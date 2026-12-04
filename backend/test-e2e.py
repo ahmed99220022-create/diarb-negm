@@ -3210,6 +3210,109 @@ _r44row = next((r for r in (_r44list if isinstance(_r44list, list) else []) if r
 check("R44 vendor order list: same fallback customerPhone on the list row",
       _r44row is not None and _r44row.get("customerPhone") == "01000400025", _r44row)
 
+# R45 (phone-lines control — the R44 +5 do NOT cover this): the fallback
+# must never override an account phone. A phone customer (01000000003)
+# ordering on an address whose phone differs (01000000999) must still
+# show the ACCOUNT phone as customerPhone — the R38/R42 fixture shape.
+# An address-first regression would pass all five R44 checks silently
+# (their customer has no account phone), so this pins the precedence.
+s, _r45addr = call("POST", "/addresses", customer, {"label": "البيت", "street": "شارع النصر", "building": "12", "floor": "2", "apartment": "5", "area": "وسط البلد", "city": "ديرب نجم", "governorate": "الشرقية", "phone": "01000000999", "isDefault": True})
+check("R45 phone customer: address with phone 01000000999 created",
+      s in (200, 201) and _r45addr.get("phone") == "01000000999", _r45addr)
+_r45aid = _r45addr.get("id") if s in (200, 201) else None
+s, _r45o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "addressId": _r45aid})
+_r45oid = _r45o.get("id") if s in (200, 201) else None
+check("R45 phone customer: order placed on the address",
+      s in (200, 201) and _r45oid, _r45o)
+s, _r45view = call("GET", f"/orders/{_r45oid}", vendor)
+check("R45 vendor order view: customerPhone stays the ACCOUNT phone 01000000003 (account wins over address 01000000999)",
+      s == 200 and _r45view.get("customerPhone") == "01000000003"
+      and _r45view.get("deliveryPhone") == "01000000999"
+      and "01000000999" in str(_r45view.get("deliveryAddress") or ""), _r45view)
+s, _r45list = call("GET", "/orders", vendor)
+_r45row = next((r for r in (_r45list if isinstance(_r45list, list) else []) if r.get("id") == _r45oid), None)
+check("R45 vendor order list: same account-wins customerPhone on the list row",
+      _r45row is not None and _r45row.get("customerPhone") == "01000000003", _r45row)
+# R45 (follow-ups 1/2/4/5) — same email-only requester as R44
+# (account phone NULL, default-address phone 01000400025).
+# (1) Pending receipts: the «تحويلات بانتظار تأكيدي» presenter must
+# carry the requester phone too — the R44 order's own address phone.
+s, _r45o_view = call("GET", f"/orders/{_r44oid}", vendor)
+_r45_amt = float(_r45o_view.get("onlinePayableTotal") or _r45o_view.get("total") or 0)
+_r45rn = _r14no()
+s, _r45sub = call("POST", f"/orders/{_r44oid}/receipt", _r44_tok, {"method": "instapay", "receiptNumber": _r45rn, "amount": _r45_amt})
+check("R45 receipt submitted on the R44 email-only order",
+      s in (200, 201) and _r45sub.get("receiptStatus") == "pending", _r45sub)
+s, _r45pend = call("GET", "/payments/pending-receipts", admin)
+_r45row = next((r for r in (_r45pend if isinstance(_r45pend, list) else []) if r.get("orderId") == _r44oid), None)
+check("R45 pending-receipts: customerPhone falls back to the order address phone 01000400025 (email-only requester)",
+      s == 200 and _r45row is not None and _r45row.get("customerPhone") == "01000400025"
+      and _r45row.get("receiptNumber") == _r45rn, _r45row)
+# (2) Bookings: no address of their own — the fallback is the
+# requester's default-address phone (17:00 on FIELD_DATE is free:
+# 15:00/18:00-20:00/20:00/21:00/22:00 are taken above).
+s, _r45bk = call("POST", "/bookings", _r44_tok, {
+    "resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "17:00",
+    "hoursCount": 1, "paymentMethod": "vodafone_cash",
+})
+_r45bkid = _r45bk.get("id") if s in (200, 201) else None
+check("R45 email-only customer: field booking placed (17:00, free slot)",
+      s in (200, 201) and _r45bkid, _r45bk)
+s, _r45bkv = call("GET", f"/bookings/{_r45bkid}", admin)
+check("R45 booking view: customerPhone falls back to the default-address phone 01000400025 (email-only customer)",
+      s == 200 and _r45bkv.get("customerPhone") == "01000400025", _r45bkv)
+s, _r45bkl = call("GET", "/bookings", admin)
+_r45bkrow = next((r for r in (_r45bkl if isinstance(_r45bkl, list) else []) if r.get("id") == _r45bkid), None)
+check("R45 booking list: same fallback customerPhone on the list row",
+      _r45bkrow is not None and _r45bkrow.get("customerPhone") == "01000400025", _r45bkrow)
+s, _r45bkc = call("GET", f"/bookings/{day_bk['id']}", admin)
+check("R45 booking control: phone customer keeps the account phone 01000000003",
+      s == 200 and _r45bkc.get("customerPhone") == "01000000003", _r45bkc)
+# (4) Manual run-job: the response must report the TRUE suspension
+# counts — suspendedTotal == this run + already suspended.
+s, _r45job = call("POST", "/subscriptions/admin/run-daily-job", admin)
+check("R45 manual run-job reports true suspension counts (suspendedTotal = suspended + alreadySuspended)",
+      s in (200, 201) and isinstance(_r45job.get("suspendedTotal"), int)
+      and _r45job.get("suspendedTotal") == len(_r45job.get("suspended") or []) + len(_r45job.get("alreadySuspended") or [])
+      and isinstance(_r45job.get("alreadySuspended"), list), _r45job)
+s, _r45last = call("GET", "/subscriptions/admin/daily-job", admin)
+_r45lr = _r45last.get("lastRun") or {}
+check("R45 daily-job last-run carries the same true counts",
+      s == 200 and _r45lr.get("suspendedTotal") == _r45job.get("suspendedTotal")
+      and isinstance(_r45lr.get("alreadySuspended"), list), _r45lr)
+# (5) Grace-until: a dedicated vendor is suspended then reactivated
+# (7-day grace), and the grace end date must ride on the subscribers
+# row and the dues overdue row — the two surfaces the owner UI reads.
+_r45own_tok, _r45own_uid, _ = _mk_email_user("r45grace", "صاحب نشاط مهلة R45")
+s, _r45v = call("POST", "/vendors", _r45own_tok, {"nameAr": "نشاط مهلة R45", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+_r45vid = _r45v.get("id") if s in (200, 201) else None
+check("R45 grace vendor: join request created", s in (200, 201) and _r45vid, _r45v)
+s, _r45ap = call("PATCH", f"/vendors/{_r45vid}/status", admin, {"status": "approved"})
+check("R45 grace vendor: approved", s == 200 and _r45ap.get("status") == "approved", _r45ap)
+s, _r45terms = call("PATCH", f"/vendors/{_r45vid}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
+check("R45 grace vendor: terms set (500/mo)", s in (200, 201) and _r45terms.get("subscription", {}).get("status") == "active", _r45terms)
+s, _r45susp = call("POST", f"/subscriptions/vendor/{_r45vid}/suspend", admin)
+check("R45 grace vendor: suspended", s in (200, 201) and _r45susp.get("status") == "suspended", _r45susp)
+s, _r45re = call("POST", f"/subscriptions/vendor/{_r45vid}/reactivate", admin)
+_r45grace = ((_r45re.get("subscription") or {}).get("graceUntil") or "")[:10]
+_r45expect = (_cairo_today() + datetime.timedelta(days=7)).isoformat()
+check("R45 reactivate grants a 7-day grace (graceUntil = today+7)",
+      s in (200, 201) and _r45re.get("vendor", {}).get("status") == "approved"
+      and _r45grace == _r45expect, {"graceUntil": _r45grace, "expected": _r45expect, "resp": _r45re})
+s, _r45subs = call("GET", "/subscriptions/admin/subscribers", admin)
+_r45srow = next((r for r in ((_r45subs or {}).get("subscribers") or []) if r.get("vendorId") == _r45vid), None)
+check("R45 subscribers row carries the grace end date + «في مهلة» standing",
+      s == 200 and _r45srow is not None and _r45srow.get("status") == "grace"
+      and str(_r45srow.get("graceUntil") or "")[:10] == _r45expect, _r45srow)
+check("R45 subscribers rows all carry a graceUntil field",
+      s == 200 and all("graceUntil" in r for r in ((_r45subs or {}).get("subscribers") or [])), f"rows={len((_r45subs or {}).get('subscribers') or [])}")
+s, _r45dues = call("GET", "/admin/reports/dues", admin)
+_r45drow = next((r for r in (_r45dues.get("overdue") or []) if r.get("vendorId") == _r45vid), None)
+check("R45 dues overdue row carries the grace end date",
+      s == 200 and _r45drow is not None and str(_r45drow.get("graceUntil") or "")[:10] == _r45expect, _r45drow)
+check("R45 dues overdue rows all carry a graceUntil field",
+      s == 200 and all("graceUntil" in r for r in (_r45dues.get("overdue") or [])), f"overdue={len(_r45dues.get('overdue') or [])}")
+
 s, _r14cod = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
 _r14cod_id = _r14cod.get("id") if s in (200, 201) else None
 s, _r14codr = call("POST", f"/orders/{_r14cod_id}/receipt", customer, {"method": "cash_on_delivery", "receiptNumber": _r14no(), "amount": float(_r14cod.get("total") or 0)})
@@ -6333,8 +6436,10 @@ s, _r16_self = call("PATCH", f"/admin/users/{admin_id}/status", admin, {"status"
 check("R16 suspend: owner suspending himself/the owner account -> 403",
       s == 403, _r16_self)
 expect403("R16 suspend: customer cannot suspend anyone", "PATCH", f"/admin/users/{_r16_uid}/status", customer, {"status": "suspended"})
-s, _r16_bad = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "banned"})
-check("R16 suspend: unknown status value -> 400 (only active|suspended)",
+# R45: 'banned' is now a VALID status (owner ban, audit G1-3) — the
+# bad-status guard needs a genuinely unknown value, not 'banned'.
+s, _r16_bad = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "ghost"})
+check("R16 suspend: unknown status value -> 400 (only active|suspended|banned)",
       s == 400, _r16_bad)
 s, _r16_nf = call("PATCH", "/admin/users/00000000-0000-0000-0000-000000000000/status", admin, {"status": "suspended"})
 check("R16 suspend: unknown user -> 404", s == 404, _r16_nf)

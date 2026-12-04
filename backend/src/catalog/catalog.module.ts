@@ -696,15 +696,17 @@ export class CatalogService {
    *  (never a reject); nameAr, when present, must be non-empty after
    *  trim (400). Phone reuses the VendorDto rule (Egyptian mobile,
    *  01 + 9 digits) — no stricter rule invented. status /
-   *  commissionPercent / amountMonthly / paymentDetails / categoryId /
+   *  commissionPercent / amountMonthly / paymentDetails /
    *  ownerId are NOT touchable here (their own endpoints / flows).
+   *  R45 (owner-options F1): categoryId IS touchable here, but ONLY
+   *  by the platform owner (DB role 'admin') — the grants-tab move.
    *  Auth mirrors updatePaymentDetails (vendors.update_own) plus the
    *  platform owner: the vendor's owner, or a DB-role 'admin'.
    *  Returns the same enriched shape GET /vendors/:id returns. */
   async updateVendorProfile(id: string, u: AuthedUser, b: {
     nameAr?: unknown; description?: unknown; hours?: unknown;
     area?: unknown; city?: unknown; phone?: unknown;
-    lat?: unknown; lng?: unknown;
+    lat?: unknown; lng?: unknown; categoryId?: unknown;
   }) {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
@@ -766,6 +768,24 @@ export class CatalogService {
         throw new BadRequestException('lng must be between -180 and 180');
       }
       v.lat = lat; v.lng = lng;
+    }
+    /* R45 (owner-options F1): the grants-tab category toggle was
+     * local-only because no endpoint moved a vendor between sections.
+     * An admin (DB role — never the vendor himself, and never via the
+     * vendor's own PATCH body from another caller) may now move the
+     * vendor: the target section must exist, and an approved vendor
+     * keeps the no-approved-name-twin rule in the new section. */
+    if (b.categoryId !== undefined) {
+      const me = await this.users.findOne({ where: { id: u.id } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Only the platform owner can change a vendor section');
+      const catId = asText('categoryId', b.categoryId);
+      if (!catId) throw new BadRequestException('categoryId must not be empty');
+      if (catId !== v.categoryId) {
+        const cat = await this.ds.getRepository(Category).findOne({ where: { id: catId } });
+        if (!cat) throw new NotFoundException('Category not found');
+        if (v.status === 'approved') await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
+        v.categoryId = catId;
+      }
     }
     const saved = await this.vendors.save(v);
     await this.audit.save(this.audit.create({
@@ -1583,7 +1603,15 @@ export class CatalogService {
     const p = await this.products.findOne({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
-    if (!v || v.ownerId !== ownerId) throw new ForbiddenException('Not your product');
+    // R45 (owner-options F2): same admin bypass updateProduct already
+    // has — the platform owner may delete any vendor's product. Without
+    // it DELETE /products/:id 403'd the owner ('Not your product') and
+    // no owner surface could delete a product at all.
+    if (!v) throw new ForbiddenException('Not your product');
+    if (v.ownerId !== ownerId) {
+      const me = await this.users.findOne({ where: { id: ownerId } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your product');
+    }
     await this.products.remove(p); return { deleted: true };
   }
   async comparePrices(nameAr: string) {
@@ -2105,7 +2133,7 @@ export class VendorsController {
   updateProfile(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: {
     nameAr?: unknown; description?: unknown; hours?: unknown;
     area?: unknown; city?: unknown; phone?: unknown;
-    lat?: unknown; lng?: unknown;
+    lat?: unknown; lng?: unknown; categoryId?: unknown;
   }) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
   }

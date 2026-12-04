@@ -3004,10 +3004,25 @@ export class CommerceService {
     const bookings = bookingIds.length ? await this.bookings.find({ where: bookingIds.map((id) => ({ id })) }) : [];
     const byOid = new Map(orders.map((o) => [o.id, o]));
     const byBid = new Map(bookings.map((b) => [b.id, b]));
+    // R45 (follow-up 1): the receipt's own order carries the
+    // requester's delivery-contact phone on its chosen address —
+    // the same fallback presentOrder uses (R44 phone-lines). Bookings
+    // carry no address, so their fallback is the requester's default
+    // address on file (loaded below, one query for the whole list).
+    const oAddrIds = [...new Set(orders.map((o) => o.addressId).filter((x): x is string => !!x))];
+    const oAddrs = oAddrIds.length ? await this.addresses.find({ where: oAddrIds.map((id) => ({ id })) }) : [];
+    const byAddrId = new Map(oAddrs.map((a) => [a.id, a]));
+    const custAddrs = uids.length ? await this.addresses.find({ where: uids.map((id) => ({ userId: id })) }) : [];
+    const defaultAddrByUid = new Map<string, { phone?: string | null }>();
+    for (const a of custAddrs) {
+      const prev = defaultAddrByUid.get(a.userId);
+      if (!prev || a.isDefault) defaultAddrByUid.set(a.userId, a);
+    }
     return rows.map((r) => {
       const customer = byUid.get(r.userId);
       const o = r.orderId ? byOid.get(r.orderId) : undefined;
       const b = r.bookingId ? byBid.get(r.bookingId) : undefined;
+      const oAddr = o?.addressId ? byAddrId.get(o.addressId) : undefined;
       return {
         id: r.id, kind: r.kind,
         orderId: r.orderId ?? null, bookingId: r.bookingId ?? null,
@@ -3015,7 +3030,12 @@ export class CommerceService {
         vendorId: r.vendorId, vendorName: byVid.get(r.vendorId)?.nameAr ?? null,
         customerId: r.userId,
         customerName: customer?.fullName ?? null,
-        customerPhone: customer?.phone ?? null,
+        // R45 (follow-up 1): email-only requesters have no account
+        // phone — fall back to the receipt's own order address phone,
+        // then the requester's default address phone, so the
+        // «تحويلات بانتظار تأكيدي» tab always shows a «هاتف» line.
+        // The account phone still wins when present.
+        customerPhone: customer?.phone ?? oAddr?.phone ?? defaultAddrByUid.get(r.userId)?.phone ?? null,
         method: r.method, receiptNumber: r.receiptNumber,
         amount: Number(r.amount), status: r.status,
         submittedAt: r.createdAt,
@@ -4652,6 +4672,62 @@ export class CommerceService {
     return enriched;
   }
 
+  /** R45 (owner-options F4) — the OWNER's list of EVERY viewing
+   *  request on the platform (the owner never saw them: the dashboard
+   *  showed hall requests only, and no admin list existed). Admin-only;
+   *  enriched like the vendor list, plus customer + vendor names. */
+  async listAllViewingRequests(user: AuthedUser) {
+    if (user.role !== 'admin') {
+      const me = await this.users.findOne({ where: { id: user.id } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Only the platform owner lists all viewing requests');
+    }
+    const list = await this.viewingRequests.find({ order: { createdAt: 'DESC' } });
+    const users = list.length
+      ? await this.users.find({ where: [...new Set(list.map((x) => x.userId))].map((id) => ({ id })) })
+      : [];
+    const uById = new Map(users.map((u) => [u.id, u.fullName]));
+    const enriched = await this.enrichViewingRequests(list);
+    return enriched.map((vr) => ({ ...vr, customerName: uById.get(vr.userId) ?? null }));
+  }
+  /** R45 (owner-options F4) — hard-delete a viewing request. No DELETE
+   *  route existed at all (POST/GET/PATCH only). Admin, or the vendor
+   *  who owns the activity. Deleting frees the slot (the unique index
+   *  covers pending/confirmed rows only); the requester is notified. */
+  async deleteViewingRequest(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    const vr = await this.viewingRequests.findOne({ where: { id } });
+    if (!vr) throw new NotFoundException('Viewing request not found');
+    const isVendor = user.role === 'admin' ||
+      await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
+    if (!isVendor) throw new ForbiddenException('Only the platform owner or the activity owner deletes a viewing request');
+    await this.viewingRequests.remove(vr);
+    await this.notify(vr.userId, 'viewing', 'تم حذف طلب المعاينة',
+      `حذف مالك المنصة طلب معاينتك بتاريخ ${vr.date} الساعة ${vr.startTime}.`,
+      { viewingRequestId: vr.id, vendorId: vr.vendorId });
+    return { deleted: true };
+  }
+  /** R45 (owner-options F4) — hard-delete a resource (doctor profile,
+   *  field, table, hall, lesson). No DELETE route existed (GET/POST/
+   *  PATCH only). Admin, or the vendor who owns the activity. A
+   *  resource with a live (non-cancelled) booking is refused with 409
+   *  — cancel the bookings first, never orphan them. */
+  async deleteResource(user: AuthedUser, id: string) {
+    const r = await this.resources.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Resource not found');
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin'))
+      throw new ForbiddenException('Not your resource');
+    const liveNonCancelled = await this.bookings
+      .createQueryBuilder('b')
+      .where('b.resourceId = :id', { id })
+      .andWhere("b.status <> 'cancelled'")
+      .getCount();
+    if (liveNonCancelled > 0)
+      throw new ConflictException('This resource still has live bookings — cancel them first');
+    await this.resources.remove(r);
+    return { deleted: true };
+  }
+
   /** Fix round 5, H7 — every booking object the API returns carries
    *  its end time in EVERY form a renderer could need, so no view can
    *  compute it from a missing field and render «NaN مساءً»:
@@ -4665,7 +4741,7 @@ export class CommerceService {
    *  `b.slotMinutes || b.durationMinutes`, got 0/undefined there, and
    *  its end-time arithmetic produced NaN. Verified by E2E on create,
    *  GET /bookings/:id and GET /bookings. */
-  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null, customerPhone?: string | null) {
+  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null, customerPhone?: string | null, customerAddressPhone?: string | null) {
     const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
     const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
     // Fix round 6, I3 — HEAL: rows written before endTime was always
@@ -4691,7 +4767,12 @@ export class CommerceService {
       // booking («العميل (الاسم + الرقم) ... دفع بإيصال رقم كذا»):
       // customer phone + the receipt snapshot ride on the row, and the
       // online payable (bookings are prepaid-only, no delivery fee).
-      customerPhone: customerPhone ?? null,
+      // R45 (follow-up 2): a booking carries no address of its own,
+      // so an email-only customer (account phone NULL) falls back to
+      // the phone of his default address on file — the same rule as
+      // presentOrder's address-phone fallback (R44 phone-lines). The
+      // account phone still wins when present.
+      customerPhone: customerPhone ?? customerAddressPhone ?? null,
       cashOnDeliveryFee: 0,
       onlinePayableTotal: Number(b.totalPrice),
       // R35-HALLS (D-02): the hall deposit terms ride on every
@@ -4716,7 +4797,16 @@ export class CommerceService {
     const uids = [...new Set(list.map((b) => b.userId).filter((x): x is string => !!x))];
     const users = uids.length ? await this.users.find({ where: uids.map((id) => ({ id })) }) : [];
     const byUid = new Map(users.map((u) => [u.id, u]));
-    return list.map((b) => this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, byUid.get(b.userId)?.fullName ?? null, byUid.get(b.userId)?.phone ?? null));
+    // R45 (follow-up 2) — bulk-load the customers' default-address
+    // phones (one query, no N+1): a booking has no address of its
+    // own, so this is the fallback phone for email-only customers.
+    const custAddrs = uids.length ? await this.addresses.find({ where: uids.map((id) => ({ userId: id })) }) : [];
+    const defaultAddrByUid = new Map<string, { phone?: string | null }>();
+    for (const a of custAddrs) {
+      const prev = defaultAddrByUid.get(a.userId);
+      if (!prev || a.isDefault) defaultAddrByUid.set(a.userId, a);
+    }
+    return list.map((b) => this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, byUid.get(b.userId)?.fullName ?? null, byUid.get(b.userId)?.phone ?? null, defaultAddrByUid.get(b.userId)?.phone ?? null));
   }
   /** Single-booking presenter (fix round 8): the list path batch-loads
    *  products, but the single reads (get / mark-paid / confirm / cancel)
@@ -4728,7 +4818,12 @@ export class CommerceService {
     const product = b.productId ? await this.products.findOne({ where: { id: b.productId } }) : null;
     // Fix round 9 — the single-read path carries the customer name too.
     const customer = await this.users.findOne({ where: { id: b.userId } });
-    return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null);
+    // R45 (follow-up 2) — same default-address fallback as the list
+    // path: the customer's default address phone when his account
+    // has none (email-only accounts carry phone NULL).
+    const defaultAddr = await this.addresses.findOne({ where: { userId: b.userId, isDefault: true } })
+      ?? await this.addresses.findOne({ where: { userId: b.userId } });
+    return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null, defaultAddr?.phone ?? null);
   }
 
   /** Fix round 14 — follow-up state for one patient at one doctor.
@@ -6523,6 +6618,14 @@ export class ResourcesController {
     @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null; followupCount?: number | string | null; followupPrices?: number[] | string | null; doctorSettings?: Record<string, unknown> }) {
     return this.svc.updateResource(id, u, dto);
   }
+  /** R45 (owner-options F4) — hard-delete a resource (doctor profile,
+   *  field, table, hall, lesson). No DELETE route existed before
+   *  (GET/POST/PATCH only); refused with 409 while live bookings
+   *  reference it. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteResource(u, id);
+  }
 }
 
 /** Fix round 14 (B4 — note 23): the activity OWNER sets his
@@ -6565,6 +6668,10 @@ export class ViewingRequestsController {
   }
   @RequirePermissions('viewing.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyViewingRequests(u); }
+  /** R45 (owner-options F4) — the owner's list of ALL viewing
+   *  requests (admin-only inside the service). */
+  @RequirePermissions('viewing.view')
+  @Get() all(@CurrentUser() u: AuthedUser) { return this.svc.listAllViewingRequests(u); }
   @RequirePermissions('viewing.view')
   @Get('vendor/:vendorId') byVendor(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
     return this.svc.listVendorViewingRequests(u, vendorId);
@@ -6576,6 +6683,12 @@ export class ViewingRequestsController {
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: ViewingRequestStatusDto) {
     return this.svc.setViewingRequestStatus(u, id, dto.status);
+  }
+  /** R45 (owner-options F4) — hard-delete a viewing request. No
+   *  DELETE route existed before (POST/GET/PATCH only). */
+  @RequirePermissions('viewing.manage')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteViewingRequest(u, id);
   }
 }
 
