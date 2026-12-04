@@ -320,6 +320,26 @@ async function bootstrap() {
     console.error('[seed-arrears-reset] heal failed:', (e as Error).message);
   }
 
+  // R46 — grace-date heal (2026-12-04 00:41–00:53 +03 mass
+  // reactivation): the 37 grants stored graceUntil 2026-12-10 because
+  // the server counted «today» in Cairo (Dec 3 23:41) while the owner
+  // granted on Dec 4 in Kuwait — his week ends 2026-12-11. Rewrites
+  // graceUntil 2026-12-10 -> 2026-12-11 ONLY for rows whose
+  // vendor.reactivated audit row falls in the 00:00–01:00 +03 hour
+  // (2026-12-03 21:00–22:00 UTC) and whose subscription is still in
+  // grace with graceUntil 2026-12-10; each correction is audit-logged.
+  // Idempotent (second run heals 0); also runs lazily on
+  // dues/subscribers reads. Only graceUntil moves — the R43
+  // grace-holds-across-restarts semantics are preserved. A failure
+  // here must never fail the boot.
+  try {
+    const people = app.get(PeopleService);
+    const r46 = await people.healGraceUntilKuwaitMidnight();
+    console.log('[grace-until-heal]', JSON.stringify(r46));
+  } catch (e) {
+    console.error('[grace-until-heal] heal failed:', (e as Error).message);
+  }
+
   // Roles heal (fix round 5): the `vendor_receptionist` role was added
   // to the seed after the live DB was first seeded, and the seed never
   // re-runs on a non-empty DB — so the live roles table has no such
