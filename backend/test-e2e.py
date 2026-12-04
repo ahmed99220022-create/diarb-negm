@@ -551,6 +551,45 @@ check("self password change works", s in (200, 201) and b.get("changed") is True
 s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret456"})
 check("login works with new password", s in (200, 201) and b.get("token"), b)
 
+# ===== R48 — owner activation of pending accounts (live blocker 2026-12-04) =====
+# A NEW email-only customer registered but could never be activated:
+# no activation email can be delivered while outbound mail is
+# suspended (Mailjet ticket 4366017), the owner panel had NO activate
+# control, and an owner password reset did NOT flip the flag for email
+# accounts (it did for phone-only, R41). The owner now activates by
+# hand (POST /admin/users/:id/activate, audit-logged) and a reset
+# activates email accounts too (parity).
+_r48_stamp = int(time.time())
+R48_MAIL_A = f"r48a-{_r48_stamp}@example.test"
+s, r48reg = call("POST", "/auth/register-email", body={"fullName": "عميل اختبار تفعيل عام", "email": R48_MAIL_A, "password": "TestPass2026!"})
+check("R48 email-only register pending (sent, no token)", s in (200, 201) and r48reg.get("sent") is True and not r48reg.get("token"), r48reg)
+r48_id_a = r48reg.get("id")
+s, b = call("POST", "/auth/login-email", body={"email": R48_MAIL_A, "password": "TestPass2026!"})
+check("R48 email login refused before activation (401)", s == 401, b)
+s, pend = call("GET", "/admin/users?pending=true", admin)
+check("R48 pending filter lists the new email account", s == 200 and any(u.get("id") == r48_id_a and u.get("activationStatus") == "pending" and u.get("phone") is None for u in pend), len(pend) if isinstance(pend, list) else pend)
+s, b = call("POST", f"/admin/users/{r48_id_a}/activate", customer, {})
+check("R48 activate is owner-only (customer 403)", s == 403, b)
+s, act = call("POST", f"/admin/users/{r48_id_a}/activate", admin, {})
+check("R48 owner activate flips the flag", s in (200, 201) and act.get("activated") is True and act.get("wasPending") is True and act.get("activationStatus") == "active", act)
+s, b = call("POST", "/auth/login-email", body={"email": R48_MAIL_A, "password": "TestPass2026!"})
+check("R48 login works right after owner activation", s in (200, 201) and b.get("token"), b)
+s, act2 = call("POST", f"/admin/users/{r48_id_a}/activate", admin, {})
+check("R48 activate is idempotent (wasPending false second time)", s in (200, 201) and act2.get("activated") is True and act2.get("wasPending") is False, act2)
+s, audit = call("GET", "/admin/audit-log", admin)
+check("R48 activation audit-logged as user.activated", s == 200 and any(a.get("action") == "user.activated" and a.get("resourceId") == r48_id_a for a in audit), len(audit) if isinstance(audit, list) else audit)
+# Reset parity: a second email-only account, activated by owner reset alone.
+R48_MAIL_B = f"r48b-{_r48_stamp}@example.test"
+s, r48reg_b = call("POST", "/auth/register-email", body={"fullName": "عميل اختبار تفعيل عام", "email": R48_MAIL_B, "password": "TestPass2026!"})
+check("R48 second email-only register pending", s in (200, 201) and r48reg_b.get("sent") is True, r48reg_b)
+r48_id_b = r48reg_b.get("id")
+s, rst = call("POST", f"/admin/users/{r48_id_b}/reset-password", admin, {})
+check("R48 owner reset ALSO activates an email account", s in (200, 201) and rst.get("tempPassword") and rst.get("activated") is True, rst)
+s, b = call("POST", "/auth/login-email", body={"email": R48_MAIL_B, "password": rst.get("tempPassword")})
+check("R48 temp-password login works after reset-activation", s in (200, 201) and b.get("token"), b)
+s, b = call("POST", "/admin/users/00000000-0000-0000-0000-000000000000/activate", admin, {})
+check("R48 activate of unknown user is 404", s == 404, b)
+
 # vendor join request -> admin bell -> approve -> owner sets terms (commission + sub)
 s, jv = call("POST", "/vendors", customer, {"nameAr": "مطعم اختبار الواجهة", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "paymentDetails": {"wallets": {"vodafone": "01009998877"}}})
 check("vendor join request created pending", s in (200, 201) and jv.get("status") == "pending", jv)

@@ -33,6 +33,7 @@ import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 // conversion lives in a dependency-free module so the jest unit
 // suite can cover it (see src/role-permissions.ts).
 import { normalizeRolePermissions, rolePermissionsToMap } from '../role-permissions';
+import { userActivationStatus, ownerActivationFlags } from './activation';
 
 export class RoleDto {
   @IsString() name!: string;
@@ -582,7 +583,7 @@ export class AdminService {
     const list = await this.users.find({ order: { createdAt: 'DESC' } });
     const withStatus = list.map(({ passwordHash: _h, ...rest }) => ({
       ...rest,
-      activationStatus: !rest.emailVerified && !rest.phoneVerified ? 'pending' : 'active',
+      activationStatus: userActivationStatus(rest),
     }));
     let out = withStatus;
     if (opts.status) out = out.filter((u) => u.status === opts.status);
@@ -622,7 +623,7 @@ export class AdminService {
       // listUsers (w4DirRowHTML), so they carry the same activationStatus
       // derivation — without it a searched pending account rendered with
       // no activation info at all.
-      activationStatus: !rest.emailVerified && !rest.phoneVerified ? 'pending' : 'active',
+      activationStatus: userActivationStatus(rest),
       customRoleName: rest.customRoleId ? (rById.get(rest.customRoleId) ?? null) : null,
     }));
   }
@@ -734,7 +735,7 @@ export class AdminService {
     })).map((a) => ({ id: a.id, vendorId: a.vendorId, titleAr: a.titleAr, package: a.package, price: Number(a.price), paidAmount: a.paidAmount ? Number(a.paidAmount) : null, status: a.status, startsAt: a.startsAt, endsAt: a.endsAt, impressions: a.impressions, clicks: a.clicks, createdAt: a.createdAt })) : [];
 
     return {
-      user: { ...user, activationStatus: !u.emailVerified && !u.phoneVerified ? 'pending' : 'active' },
+      user: { ...user, activationStatus: userActivationStatus(u) },
       role: {
         base: u.role,
         customRole: customRole ? { id: customRole.id, name: customRole.name, permissions: customRole.permissions, description: customRole.description ?? null } : null,
@@ -1464,13 +1465,24 @@ export class AdminService {
     // is an explicit, audit-logged, owner-only vouch for the account,
     // exactly like owner-seeded / owner-created employee accounts, which
     // are created with phoneVerified: true (entities.ts, ops.module.ts).
-    // Email accounts still need the real-email activation code even after
-    // a reset, and genuinely unverified self-registered accounts the owner
-    // never touched are still refused at the login gate. This is what
-    // unblocks the pre-R35 seeded vendor 01000000001, whose row carries
-    // emailVerified: false AND phoneVerified: false (live-era seed never
-    // set phoneVerified; the column defaulted to false under R35).
-    if (!u.email) u.phoneVerified = true;
+    // R48 (parity): the same vouch now activates EMAIL accounts too.
+    // The R41 carve-out («email accounts still need the real-email code
+    // even after a reset») left new email customers completely locked
+    // out while outbound mail was suspended (Mailjet ticket 4366017,
+    // found live 2026-12-04): no code can be delivered at all, the
+    // owner panel had no activate control, and the reset — the owner's
+    // only lever — did not flip the flag. A reset already hands the
+    // owner a one-time temp password on screen, so the vouch is the
+    // same either way; the email-code flow stays the normal path when
+    // mail works, and genuinely unverified self-registered accounts
+    // the owner never touched are still refused at the login gate.
+    // This is what unblocks the pre-R35 seeded vendor 01000000001,
+    // whose row carries emailVerified: false AND phoneVerified: false
+    // (live-era seed never set phoneVerified; the column defaulted to
+    // false under R35).
+    const flags = ownerActivationFlags(u);
+    u.emailVerified = u.emailVerified || flags.emailVerified;
+    u.phoneVerified = u.phoneVerified || flags.phoneVerified;
     await this.users.save(u);
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
@@ -1480,10 +1492,47 @@ export class AdminService {
     }));
     // R44 (observability only — activation semantics unchanged): tell the
     // caller whether this reset also activated the account, so the reset
-    // dialog can state it. True exactly when the R41 line above fired
-    // (phone-only account, no email); email accounts are NOT activated
-    // by a reset and report false.
-    return { userId: u.id, fullName: u.fullName, tempPassword, mustChangePassword: true, activated: !u.email };
+    // dialog can state it. R48: true for every account that has a
+    // contact to verify (email and/or phone); false only for a contact-
+    // less row, which no vouch can activate.
+    return { userId: u.id, fullName: u.fullName, tempPassword, mustChangePassword: true, activated: u.emailVerified || u.phoneVerified };
+  }
+
+  /** R48 — owner activates a pending account by hand (POST
+   *  /admin/users/:id/activate). The missing control behind the
+   *  2026-12-04 live blocker: with outbound mail suspended no
+   *  activation code can reach a new email customer, so the owner
+   *  vouches for the account directly from the member card or the
+   *  full profile. Owner-only (assertOwner, like resetUserPassword),
+   *  audit-logged as 'user.activated', and flips the activation flag
+   *  ONLY — it sets no password, changes no status, and bypasses
+   *  nothing else. The email-code flow stays the normal path when
+   *  mail works; this is the manual override for when it does not
+   *  (or the customer lost access to the inbox). Idempotent: an
+   *  already-active account returns activated: true, wasPending:
+   *  false, and still writes the audit row so the vouch is on record.
+   *  A suspended/banned account stays suspended/banned — activation
+   *  is independent of status, and the login gate still refuses it. */
+  async activateUser(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    const wasPending = userActivationStatus(u) === 'pending';
+    const flags = ownerActivationFlags(u);
+    u.emailVerified = u.emailVerified || flags.emailVerified;
+    u.phoneVerified = u.phoneVerified || flags.phoneVerified;
+    await this.users.save(u);
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'user.activated', resourceType: 'user', resourceId: id,
+      details: { targetRole: u.role, wasPending },
+    }));
+    return {
+      userId: u.id, fullName: u.fullName,
+      activated: u.emailVerified || u.phoneVerified, wasPending,
+      activationStatus: userActivationStatus(u),
+    };
   }
 
   // ---- reports: bookings counters per section + total ----
@@ -2238,6 +2287,13 @@ export class AdminController {
   @RequirePermissions('admin.users') @Post('users/:id/reset-password')
   resetUserPassword(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.resetUserPassword(id, u);
+  }
+  /** R48 — owner activates a pending account by hand (see service):
+   *  POST /admin/users/:id/activate. Owner-only (DB role), audit-logged,
+   *  flips the activation flag only. */
+  @RequirePermissions('admin.users') @Post('users/:id/activate')
+  activateUser(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.activateUser(id, u);
   }
   /** F6 — owner-only hard delete of a user account (403 for non-owners;
    *  403 for the owner account itself or the signed-in account). */
