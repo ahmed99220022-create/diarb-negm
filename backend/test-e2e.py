@@ -3210,6 +3210,30 @@ _r44row = next((r for r in (_r44list if isinstance(_r44list, list) else []) if r
 check("R44 vendor order list: same fallback customerPhone on the list row",
       _r44row is not None and _r44row.get("customerPhone") == "01000400025", _r44row)
 
+# R45 (phone-lines control — the R44 +5 do NOT cover this): the fallback
+# must never override an account phone. A phone customer (01000000003)
+# ordering on an address whose phone differs (01000000999) must still
+# show the ACCOUNT phone as customerPhone — the R38/R42 fixture shape.
+# An address-first regression would pass all five R44 checks silently
+# (their customer has no account phone), so this pins the precedence.
+s, _r45addr = call("POST", "/addresses", customer, {"label": "البيت", "street": "شارع النصر", "building": "12", "floor": "2", "apartment": "5", "area": "وسط البلد", "city": "ديرب نجم", "governorate": "الشرقية", "phone": "01000000999", "isDefault": True})
+check("R45 phone customer: address with phone 01000000999 created",
+      s in (200, 201) and _r45addr.get("phone") == "01000000999", _r45addr)
+_r45aid = _r45addr.get("id") if s in (200, 201) else None
+s, _r45o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "addressId": _r45aid})
+_r45oid = _r45o.get("id") if s in (200, 201) else None
+check("R45 phone customer: order placed on the address",
+      s in (200, 201) and _r45oid, _r45o)
+s, _r45view = call("GET", f"/orders/{_r45oid}", vendor)
+check("R45 vendor order view: customerPhone stays the ACCOUNT phone 01000000003 (account wins over address 01000000999)",
+      s == 200 and _r45view.get("customerPhone") == "01000000003"
+      and _r45view.get("deliveryPhone") == "01000000999"
+      and "01000000999" in str(_r45view.get("deliveryAddress") or ""), _r45view)
+s, _r45list = call("GET", "/orders", vendor)
+_r45row = next((r for r in (_r45list if isinstance(_r45list, list) else []) if r.get("id") == _r45oid), None)
+check("R45 vendor order list: same account-wins customerPhone on the list row",
+      _r45row is not None and _r45row.get("customerPhone") == "01000000003", _r45row)
+
 s, _r14cod = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
 _r14cod_id = _r14cod.get("id") if s in (200, 201) else None
 s, _r14codr = call("POST", f"/orders/{_r14cod_id}/receipt", customer, {"method": "cash_on_delivery", "receiptNumber": _r14no(), "amount": float(_r14cod.get("total") or 0)})
