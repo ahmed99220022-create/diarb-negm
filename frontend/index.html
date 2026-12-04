@@ -3569,8 +3569,11 @@ function w3FetchVendorViewings(bizId){
    للتنفيذ (غير المنتهية: جديد/مستلم/بانتظار تأكيد الدفع/مؤكد/قيد
    التحضير/خرج للتوصيل/في الطريق) — و«بانتظار تأكيد الدفع» داخلٌ حتمًا
    لأنه حالة الطلب حديث الإنشاء؛ وحالة الإيقاف (موقوف) لا تستبعد نشاطًا
-   لأن الطلبات تظل واردة عليه؛ والتعادل يُحسم بأحدث طلب قابل للتنفيذ
-   ثم بترتيب القائمة؛ (3) آخر نشاط استخدمه صاحب الحساب (محفوظ لكل
+   لأن الطلبات تظل واردة عليه؛ والتعادل يُحسم بأقدم طلب قابل للتنفيذ
+   (الأطول انتظارًا — R46: الأحدث كان يسحب الافتراضي بعيدًا عن طلب قديم
+   ما زال بلا تأكيد، فهبطت اللوحة مباشرًا على مطعم دار الضيافة لطلب أحدث
+   بينما طلب مطعم الشيف DN-MX26V1VD-OKN8 من 2026-11-29 ما زال بانتظار
+   تأكيد الدفع) ثم بترتيب القائمة؛ (3) آخر نشاط استخدمه صاحب الحساب (محفوظ لكل
    حساب في localStorage) إن لم يكن لأي نشاط طلب قابل للتنفيذ؛ (4) أول
    نشاط في القائمة (السلوك القديم كملاذ أخير). */
 var W44_ACTIONABLE_ORDER = {new:1, received:1, awaiting_payment_confirmation:1, confirmed:1, preparing:1, with_courier:1, on_way:1};
@@ -3584,8 +3587,11 @@ function w44PickDefaultVendorBiz(myBiz){
     var actionable = (S.orders || []).filter(function(o){ return o.biz === b.id && W44_ACTIONABLE_ORDER[o.status]; });
     var n = actionable.length;
     var ts = '';
-    actionable.forEach(function(o){ var t = o.ts || o.time || ''; if(t > ts) ts = t; });
-    if(n > bestCount || (n > 0 && n === bestCount && ts > bestTs)){ best = b; bestCount = n; bestTs = ts; }
+    /* R46: أقدم طلب قابل للتنفيذ في النشاط — الأطول انتظارًا يحتاج
+       الانتباه أولًا، وطلب أحدث على نشاط آخر لا يسحب الافتراضي بعيدًا
+       عن طلب قديم ما زال مفتوحًا. */
+    actionable.forEach(function(o){ var t = o.ts || o.time || ''; if(t && (!ts || t < ts)) ts = t; });
+    if(n > bestCount || (n > 0 && n === bestCount && ts && (!bestTs || ts < bestTs))){ best = b; bestCount = n; bestTs = ts; }
   });
   if(best) return best;
   var last = w44ReadVendorLastBiz();
