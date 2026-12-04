@@ -827,6 +827,13 @@ export class CreateViewingRequestDto {
 export class ViewingRequestStatusDto {
   @IsString() @IsIn(['confirmed', 'cancelled', 'rejected']) status!: ViewingStatus;
 }
+/** R46 (owner-options) — reschedule a viewing request: a new date
+ *  and/or start time (and/or notes). At least one field must change. */
+export class RescheduleViewingRequestDto {
+  @IsOptional() @IsString() date?: string; // YYYY-MM-DD
+  @IsOptional() @IsString() startTime?: string; // "HH:MM"
+  @IsOptional() @IsString() notes?: string;
+}
 
 @Injectable()
 export class CommerceService {
@@ -4672,6 +4679,108 @@ export class CommerceService {
     return enriched;
   }
 
+  /** R46 (owner-options) — reschedule a viewing request's date/time
+   *  (B §7 MEDIUM: status control existed, but no route could change
+   *  the date/time). Admin (platform owner) or the vendor who owns the
+   *  activity; the requesting customer may NOT move it himself — he
+   *  cancels and re-requests. Only pending/confirmed rows move
+   *  (cancelled/rejected are terminal). A new date/time re-runs the
+   *  SAME slot rules as creation: date/startTime formats, the viewing
+   *  window + day + slot-grid alignment for purpose 'viewing'
+   *  ('meeting' skips the window, as in creation), and the overlap
+   *  guard against every other pending/confirmed request for the
+   *  vendor on the new date (the row itself excluded). endTime is
+   *  recomputed from the vendor's slot length. The requester and the
+   *  activity owner are both notified of the new slot. */
+  async rescheduleViewingRequest(user: AuthedUser, id: string, dto: RescheduleViewingRequestDto) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    const vr = await this.viewingRequests.findOne({ where: { id } });
+    if (!vr) throw new NotFoundException('Viewing request not found');
+    const isVendor = user.role === 'admin' ||
+      await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
+    if (!isVendor) throw new ForbiddenException('Only the platform owner or the activity owner reschedules a viewing request');
+    if (vr.status !== 'pending' && vr.status !== 'confirmed') {
+      throw new BadRequestException(`Cannot reschedule a ${vr.status} viewing request`);
+    }
+    if (dto.date === undefined && dto.startTime === undefined && dto.notes === undefined) {
+      throw new BadRequestException('Nothing to change — send a new date, start time, or notes');
+    }
+    const newDate = dto.date ?? vr.date;
+    const newStart = dto.startTime ?? vr.startTime;
+    if (dto.date !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date)))) {
+      throw new BadRequestException('date is required as YYYY-MM-DD');
+    }
+    if (dto.startTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
+      throw new BadRequestException('startTime is required as HH:MM');
+    }
+    const dateChanged = newDate !== vr.date;
+    const timeChanged = newStart !== vr.startTime;
+    let newEnd = vr.endTime;
+    if (dateChanged || timeChanged) {
+      const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
+      if (!v) throw new NotFoundException('Vendor not found');
+      const hours = await this.viewingHours.findOne({ where: { vendorId: v.id } });
+      const slotMinutes = hours?.slotMinutes ?? 60;
+      newEnd = addMinutes(newStart, slotMinutes);
+      const startMin = toMinutes(newStart);
+      const endMin = startMin + slotMinutes;
+      if (vr.purpose !== 'meeting') {
+        if (!hours) {
+          throw new BadRequestException('Viewing hours are not set for this activity — no viewing slots are available');
+        }
+        if (!hours.days.includes(weekdayOf(newDate))) {
+          throw new BadRequestException(`No viewing on ${WEEKDAY_AR[weekdayOf(newDate)]} — viewing days are ${hours.days.map((d) => WEEKDAY_AR[d]).join('، ')}`);
+        }
+        if (startMin < toMinutes(hours.fromTime) || endMin > toMinutes(hours.toTime)) {
+          throw new BadRequestException(`Viewing hours are ${hours.fromTime}–${hours.toTime}`);
+        }
+        if ((startMin - toMinutes(hours.fromTime)) % slotMinutes !== 0) {
+          throw new BadRequestException(`Viewing slots start every ${slotMinutes} minutes from ${hours.fromTime}`);
+        }
+      }
+      try {
+        await this.ds.transaction(async (tx) => {
+          const existing = await tx.find(ViewingRequest, {
+            where: [
+              { vendorId: v.id, date: newDate, status: 'pending' },
+              { vendorId: v.id, date: newDate, status: 'confirmed' },
+            ],
+          });
+          for (const row of existing) {
+            if (row.id === vr.id) continue;
+            const rowStart = toMinutes(row.startTime);
+            let rowLen = (toMinutes(row.endTime) - rowStart + 1440) % 1440;
+            if (rowLen === 0) rowLen = slotMinutes;
+            if (intervalsOverlap(startMin, endMin, rowStart, rowStart + rowLen)) {
+              throw new ConflictException('This viewing slot is already booked');
+            }
+          }
+        });
+      } catch (e) {
+        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+          throw new ConflictException('This viewing slot is already booked (DB constraint)');
+        }
+        throw e;
+      }
+    }
+    vr.date = newDate;
+    vr.startTime = newStart;
+    vr.endTime = newEnd;
+    if (dto.notes !== undefined) vr.notes = dto.notes;
+    const saved = await this.viewingRequests.save(vr);
+    const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
+    await this.notify(vr.userId, 'viewing', 'تم تغيير موعد المعاينة',
+      `تغيّر موعد معاينتك لـ«${v?.nameAr ?? ''}» إلى ${newDate} الساعة ${newStart}.`,
+      { viewingRequestId: vr.id, merchantName: v?.nameAr ?? null, vendorId: vr.vendorId });
+    if (v && v.ownerId !== user.id) {
+      await this.notify(v.ownerId, 'viewing', 'تم تغيير موعد معاينة',
+        `تغيّر موعد معاينة لـ«${v.nameAr}» إلى ${newDate} الساعة ${newStart}.`,
+        { viewingRequestId: vr.id, merchantName: v.nameAr, vendorId: vr.vendorId });
+    }
+    const [enriched] = await this.enrichViewingRequests([saved]);
+    return enriched;
+  }
+
   /** R45 (owner-options F4) — the OWNER's list of EVERY viewing
    *  request on the platform (the owner never saw them: the dashboard
    *  showed hall requests only, and no admin list existed). Admin-only;
@@ -6683,6 +6792,15 @@ export class ViewingRequestsController {
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: ViewingRequestStatusDto) {
     return this.svc.setViewingRequestStatus(u, id, dto.status);
+  }
+  /** R46 (owner-options) — reschedule a viewing request's date/time.
+   *  Same permission as the status route (the service itself enforces
+   *  admin-or-activity-owner); the customer never reaches it. */
+  @RequirePermissions('viewing.view')
+  @Patch(':id') reschedule(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: RescheduleViewingRequestDto) {
+    return this.svc.rescheduleViewingRequest(u, id, dto);
   }
   /** R45 (owner-options F4) — hard-delete a viewing request. No
    *  DELETE route existed before (POST/GET/PATCH only). */

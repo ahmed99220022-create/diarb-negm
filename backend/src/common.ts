@@ -188,4 +188,4 @@ export function dayEnd(s: string): Date {
  *  The implementations live in ./calendar (dependency-free, so the
  *  pure subscription math can import them under jest); re-exported
  *  here so existing callers keep importing from '../common'. */
-export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey } from './calendar';
+export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey, dayStrInTz } from './calendar';

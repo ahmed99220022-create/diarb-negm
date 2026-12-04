@@ -3313,6 +3313,36 @@ check("R45 dues overdue row carries the grace end date",
 check("R45 dues overdue rows all carry a graceUntil field",
       s == 200 and all("graceUntil" in r for r in (_r45dues.get("overdue") or [])), f"overdue={len(_r45dues.get('overdue') or [])}")
 
+# R46 (grace-date) — the granted grace counts «today+7» in the
+# GRANTOR's calendar, not the server's Cairo calendar. Live
+# 2026-12-04 00:41 +03 the mass reactivation stored graceUntil
+# 2026-12-10 (Cairo Dec 3 + 7) while the owner granted on Dec 4 in
+# Kuwait and expected 2026-12-11. The reactivate endpoint takes an
+# optional { tz } (the owner UI sends its browser IANA zone); omitted
+# or unknown keeps Cairo, as before. Re-suspend + reactivate the same
+# R45 grace vendor three times, once per tz variant.
+_KUWAIT_TZ = _ZoneInfo('Asia/Kuwait')
+def _kuwait_today():
+    return datetime.datetime.now(_KUWAIT_TZ).date()
+_r46_expect_kw = (_kuwait_today() + datetime.timedelta(days=7)).isoformat()
+s, _r46s1 = call("POST", f"/subscriptions/vendor/{_r45vid}/suspend", admin)
+check("R46 grace vendor: re-suspended for tz=Asia/Kuwait reactivate",
+      s in (200, 201) and _r46s1.get("status") == "suspended", _r46s1)
+s, _r46re1 = call("POST", f"/subscriptions/vendor/{_r45vid}/reactivate", admin, {"tz": "Asia/Kuwait"})
+_r46g1 = ((_r46re1.get("subscription") or {}).get("graceUntil") or "")[:10]
+check("R46 reactivate with tz=Asia/Kuwait grants Kuwait-today+7",
+      s in (200, 201) and _r46g1 == _r46_expect_kw, {"graceUntil": _r46g1, "expected": _r46_expect_kw, "resp": _r46re1})
+s, _r46s2 = call("POST", f"/subscriptions/vendor/{_r45vid}/suspend", admin)
+s, _r46re2 = call("POST", f"/subscriptions/vendor/{_r45vid}/reactivate", admin, {"tz": "Africa/Cairo"})
+_r46g2 = ((_r46re2.get("subscription") or {}).get("graceUntil") or "")[:10]
+check("R46 reactivate with tz=Africa/Cairo grants Cairo-today+7",
+      s in (200, 201) and _r46g2 == _r45expect, {"graceUntil": _r46g2, "expected": _r45expect, "resp": _r46re2})
+s, _r46s3 = call("POST", f"/subscriptions/vendor/{_r45vid}/suspend", admin)
+s, _r46re3 = call("POST", f"/subscriptions/vendor/{_r45vid}/reactivate", admin, {"tz": "Bogus/Zone"})
+_r46g3 = ((_r46re3.get("subscription") or {}).get("graceUntil") or "")[:10]
+check("R46 reactivate with an unknown tz falls back to Cairo-today+7 (no crash)",
+      s in (200, 201) and _r46g3 == _r45expect, {"graceUntil": _r46g3, "expected": _r45expect, "resp": _r46re3})
+
 s, _r14cod = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
 _r14cod_id = _r14cod.get("id") if s in (200, 201) else None
 s, _r14codr = call("POST", f"/orders/{_r14cod_id}/receipt", customer, {"method": "cash_on_delivery", "receiptNumber": _r14no(), "amount": float(_r14cod.get("total") or 0)})
