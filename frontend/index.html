@@ -4988,7 +4988,7 @@ function adminDash(){
   var overdue = (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.overdueCount !== undefined && W11.dues.overdueCount !== null) ? (Number(W11.dues.overdueCount) || 0) : '…';
   var h = '<div class="grid stat-grid">'
     + statCard('users','مستخدمون مسجلون', (usersCount === '…' ? '…' : fmt(usersCount)), 'إجمالي الحسابات المسجلة على المنصة')
-    + statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' مفعّل حاليًا' : 'جارٍ تحميل الأنشطة من المنصة…'))
+    + statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' نشط حاليًا' : 'جارٍ تحميل الأنشطة من المنصة…'))
     + statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), (typeof W4 !== 'undefined' && W4 && W4.reports) ? 'حسب تقرير الطلبات والحجوزات من المنصة' : (w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…'))
     + statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : fmt(dashBookings)), 'إجمالي الحجوزات غير الملغاة (ملاعب + قاعات + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
     + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? egp(Number(W11.dues.totalPaidInPeriod) || 0) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? egp(Number(W6.subsData.totals.totalPaidInRange) || 0) : '…'), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? egp(Number(W11.dues.totalOwed) || 0) : '…')) : '')
@@ -5169,7 +5169,7 @@ function adminMerchants(){
       + '<span class="small muted">'+esc(catOf(b.cat).name)+' — '+esc(b.area)+' — '+esc(b.phone)+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span><br />'
       + '<span class="small"><button class="btn btn-ghost btn-sm" onclick="adminTab=\'trust\';render()">إدارة التوثيق والشارات</button> <button class="btn btn-ghost btn-sm" onclick="w14GoTab(\'subs\',\'' + b.id + '\')">عرض اشتراك هذا النشاط</button></span><br />'
       + '<span class="small">الاشتراك: </span>'+subPill(b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading')+' <span class="small muted">('+bizSubAmountText(b)+'/شهر)</span> '+(vendorDirectMethods(b.id).length ? '<span class="pill pill-paid">بيانات دفع: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'</span>' : '<span class="pill pill-late">بلا بيانات دفع رقمية — لا يستقبل مدفوعات مسبقة</span>')+'</div>'
-      + '<div class="row-actions"><label style="display:inline-flex;gap:8px;align-items:center;font-weight:800;font-size:.88rem"><span class="switch"><input type="checkbox" '+(b.active?'checked':'')+' onchange="toggleMerchant(\''+b.id+'\',this.checked,this)" /><span class="tr"></span></span>'+(b.active?'الحساب مفعّل':'الحساب معطّل')+'</label>'
+      + '<div class="row-actions"><label style="display:inline-flex;gap:8px;align-items:center;font-weight:800;font-size:.88rem"><span class="switch"><input type="checkbox" '+(b.active?'checked':'')+' onchange="toggleMerchant(\''+b.id+'\',this.checked,this)" /><span class="tr"></span></span>'+(b.active?'الحساب نشط':'الحساب معطّل')+'</label>'
       + ((S.isOwner && !actingAs && typeof w6AskDeleteVendor==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\''+b.id+'\')">حذف النشاط نهائيًا</button>' : '')
       + '</div></div>';
   });
@@ -5739,14 +5739,14 @@ function sendReminder(id){
       var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
       return Promise.resolve(w33dp).catch(function(){});
     }).then(function(){
-      addLog('أكّد المالك دفعًا نقديًا (كاش) من «'+b.name+'» — الحالة الآن: مدفوع، والحساب مفعّل.');
+      addLog('أكّد المالك دفعًا نقديًا (كاش) من «'+b.name+'» — الحالة الآن: مدفوع، والحساب نشط.');
       render();
       toast('تم تأكيد الدفع الكاش لـ«'+b.name+'» — الحالة: مدفوع، وزال حظر الطلب فورًا.');
     }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر تأكيد الدفع الكاش — حاول مرة أخرى.'), true); });
     return;
   }
   s.status='paid'; s.graceExtra=0; b.active=true;
-  addLog('أكّد المالك دفعًا نقديًا (كاش) من «'+b.name+'» بقيمة '+egp(S.tiers[b.cat])+' — الحالة الآن: مدفوع، والحساب مفعّل.');
+  addLog('أكّد المالك دفعًا نقديًا (كاش) من «'+b.name+'» بقيمة '+egp(S.tiers[b.cat])+' — الحالة الآن: مدفوع، والحساب نشط.');
   saveState(); render();
   toast('تم تأكيد الدفع الكاش لـ«'+b.name+'» — الحالة: مدفوع.');
 }
@@ -5773,14 +5773,14 @@ function unsuspendBiz(id){
     }).then(function(){
       addLog('ألغى المالك التعطيل المؤقت لحساب «'+b.name+'» — أُعيد تفعيل النشاط والاشتراك معًا على المنصة.');
       render();
-      toast('أُلغي التعطيل — «'+b.name+'» مفعّل الآن ويقبل الطلبات.');
+      toast('أُلغي التعطيل — «'+b.name+'» نشط الآن ويقبل الطلبات.');
     }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إعادة التفعيل — حاول مرة أخرى.'), true); });
     return;
   }
   s.status='grace'; b.active=true;
   addLog('ألغى المالك التعطيل المؤقت لحساب «'+b.name+'» ووُضع في فترة السماح.');
   saveState(); render();
-  toast('أُلغي التعطيل — «'+b.name+'» الآن في فترة السماح وحسابه مفعّل.');
+  toast('أُلغي التعطيل — «'+b.name+'» الآن في فترة السماح وحسابه نشط.');
 }
 function extendGrace(id){
   if(guardPerm('subs','w','تمديد فترات سماح الاشتراكات')) return;
@@ -8662,7 +8662,7 @@ function openRefundModal(refType, id){
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitRefund(\''+refType+'\',\''+id+'\')">إرسال طلب الاسترداد إلى الإدارة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 /* ---- Notifications center (Phase 5) ---- */
-/* هل المستخدم الحالي هو مالك المنصة؟ (حساب مفعّل وسجلّه موسوم كمالك) —
+/* هل المستخدم الحالي هو مالك المنصة؟ (حساب نشط وسجلّه موسوم كمالك) —
    عندها يرى الجرس إشعارات الإدارة كاملة في أي صفحة وأي وضع عرض. */
 function isOwnerAccount(){
   /* المالك يُعرف الآن من دور الخادم (S.isOwner من GET /auth/me) لا من مقارنة الإيميل */
@@ -14236,7 +14236,7 @@ function adminGrants(){
       return;
     }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '
-      + (cu.status==='active' ? '<span class="pill pill-paid">حساب مفعّل</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>'))
+      + (cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>'))
       + '<br /><span class="small muted">'+esc(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+'</span><br />'
       + '<span class="small">إمكانية البيع: '+(cu.sellerGrant ? '<b>ممنوحة</b>' : 'غير ممنوحة')+(cu.sellerGrant && cu.sellerCat && catOf(cu.sellerCat) ? ' — قسم النشر المفتوح: <b>'+esc(catOf(cu.sellerCat).name)+'</b>' : '')+' — إمكانية التوصيل: '+(cu.courierGrant ? '<b>ممنوحة</b>' : 'غير ممنوحة')+'</span></div>'
       + '<div class="row-actions">'
@@ -15593,7 +15593,7 @@ function renderHome(){
       var cuHome = currentCustomer();
       /* لوحات الحساب حسب الصلاحيات فقط — لا أزرار أوضاع في الأعلى */
       h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">حسابي وصلاحياتي</b>'
-        + '<p style="margin:6px 0 12px;color:var(--ink-2)">أهلًا '+esc(cuHome ? cuHome.name : '')+' — حسابك مفعّل. اللي ظاهر لك هنا هو بالظبط اللي صلاحياتك تسمح به.</p>'
+        + '<p style="margin:6px 0 12px;color:var(--ink-2)">أهلًا '+esc(cuHome ? cuHome.name : '')+' — حسابك نشط. اللي ظاهر لك هنا هو بالظبط اللي صلاحياتك تسمح به.</p>'
         + '<div class="form-actions">'
         + '<button class="btn btn-green" onclick="goMine()">طلباتي وحجوزاتي</button>'
         + '<button class="btn btn-soft" onclick="openCustomerAd()">إعلان ممول جديد</button>'
@@ -16805,9 +16805,9 @@ function vendorSub(b, sub){
   if(amt===null){
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>جارٍ تحميل مبلغ اشتراكك المعتمد من المنصة…</span></div>';
   } else if(amt<=0){
-    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>مالك المنصة اعتمد لك بداية <b>بدون اشتراك</b> (المبلغ صفر بقراره) — حسابك مفعّل بالكامل ومفيش مبلغ مستحق عليك دلوقتي.</span></div>';
+    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>مالك المنصة اعتمد لك بداية <b>بدون اشتراك</b> (المبلغ صفر بقراره) — حسابك نشط بالكامل ومفيش مبلغ مستحق عليك دلوقتي.</span></div>';
   } else if(dispStatus==='paid'){
-    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>اشتراكك مدفوع — حسابك مفعّل بالكامل. زر الدفع يظهر عند استحقاق الشهر الجديد.</span></div>'
+    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>اشتراكك مدفوع — حسابك نشط بالكامل. زر الدفع يظهر عند استحقاق الشهر الجديد.</span></div>'
        + '<div class="form-actions"><button class="btn btn-gold" disabled title="الاشتراك مدفوع حاليًا">ادفع الاشتراك — غير متاح الآن لأن الاشتراك مدفوع</button></div>';
   }else{
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>عند الضغط على زر الدفع سيتم تسجيل دفعة اشتراكك — والدفع يكون بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي، ويُنسَّق مع الإدارة.</span></div>'
@@ -23230,7 +23230,7 @@ adminSubs = function(){
       var duePlan = s.planName || (plan ? plan.nameAr : null);
       var dueAmt = (s.amountMonthly !== undefined && s.amountMonthly !== null) ? Number(s.amountMonthly) : (plan ? plan.priceMonthly : 0);
       h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(dueName) + '</b> <span class="pill pill-grace">ينتهي خلال ' + daysLeft + ' يوم</span><br />'
-        + '<span class="small muted">ينتهي: ' + w4ShortDate(s.endsAt) + ' — الحالة: ' + esc(w4SubStatusAr(s.status)) + ' — ' + (duePlan ? esc(duePlan) + ' — ' : '') + egp(dueAmt) + '/شهر' + (s.ownerName ? ' — صاحب الاشتراك: ' + esc(s.ownerName) : '') + '</span></div>'
+        + '<span class="small muted">ينتهي: ' + w4ShortDate(s.endsAt) + ' — الحالة: ' + esc(w4SubStatusAr(s.status)) + ((s.status === 'grace' && s.graceUntil) ? ' حتى ' + w4ShortDate(s.graceUntil) : '') + ' — ' + (duePlan ? esc(duePlan) + ' — ' : '') + egp(dueAmt) + '/شهر' + (s.ownerName ? ' — صاحب الاشتراك: ' + esc(s.ownerName) : '') + '</span></div>'
         + '<div class="row-actions">' + (!b ? '<button class="btn btn-ghost btn-sm" onclick="w14ManualRefresh()">تحديث القائمة</button>' : '') + '<button class="btn btn-gold btn-sm" onclick="w4SubCashPaid(\'' + s.id + '\')">تأكيد دفع كاش</button></div></div>';
     });
     h += '</div>';
@@ -23472,10 +23472,16 @@ function w4SubSuspend(vendorId){
 function w4RunDailyJob(){
   if(guardOwnerOnly('تشغيل المهمة اليومية')) return;
   apiPost('/subscriptions/admin/run-daily-job', {}).then(function(res){
-    var n = (res && res.suspended ? res.suspended.length : 0);
+    /* R45 (follow-up 4): the report now carries the TRUE count —
+       suspendedTotal (this run + already suspended) — because the
+       old toast read res.suspended.length, which is only what this
+       run suspended, and said «إيقاف 0» while vendors stood
+       suspended from an earlier run or the due-sweep. */
+    var n = (res && typeof res.suspendedTotal === 'number') ? res.suspendedTotal : (res && res.suspended ? res.suspended.length : 0);
+    var already = (res && res.alreadySuspended ? res.alreadySuspended.length : 0);
     var g = (res && res.graceExpired ? res.graceExpired.length : 0);
     var r = (res && typeof res.remindersSent === 'number') ? res.remindersSent : 0;
-    toast('المهمة اليومية اكتملت — إيقاف ' + n + ' نشاطًا، انتهاء ' + g + ' فترة سماح، إرسال ' + r + ' تذكيرًا.');
+    toast('المهمة اليومية اكتملت — إيقاف ' + n + ' نشاطًا' + (already ? ' (منها ' + already + ' موقوفة من قبل)' : '') + '، انتهاء ' + g + ' فترة سماح، إرسال ' + r + ' تذكيرًا.');
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
     return Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncDue(), w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); })]);
   }).then(function(){ render(); }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
@@ -27672,7 +27678,7 @@ function adminSubscribers(){
     var started = w6SubField(it, ['startedAt', 'startDate', 'createdAt'], '');
     var pays = w6SubPayments(it);
     h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w6SubName(it)) + '</b> <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
-      + '<span class="small muted">النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
+      + '<span class="small muted">النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ((it.status === 'grace' && it.graceUntil) ? ' حتى ' + w4ShortDate(it.graceUntil) : '') + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
       + '<div class="kv"><span>المبلغ الشهري</span><b class="price">' + egp(monthly) + '</b></div>'
       + '<div class="kv"><span>إجمالي المدفوع طوال الاشتراك</span><b>' + (totalPaid === null ? '—' : egp(Number(totalPaid) || 0)) + '</b></div>'
       + '<div class="kv"><span>إجمالي العمولات</span><b>' + (totalComm === null ? '—' : egp(Number(totalComm) || 0)) + '</b></div>'
@@ -28330,7 +28336,7 @@ adminSubscribers = function(){
       try{ if(w17OwnerId && typeof W4 !== 'undefined' && W4 && W4.users && W4.users[w17OwnerId] && W4.users[w17OwnerId].role === 'admin') w17IsSelfOrOwner = true; }catch(e){}
       var w17CanDeleteUser = !!(w17OwnerId && !w17IsSelfOrOwner && typeof w7EffectiveOwner === 'function' && w7EffectiveOwner());
       h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w7SubBizName(it)) + '</b> <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
-        + '<span class="small muted">' + (ownerName ? 'صاحب الاشتراك: <b>' + esc(ownerName) + '</b> — ' : '') + 'النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
+        + '<span class="small muted">' + (ownerName ? 'صاحب الاشتراك: <b>' + esc(ownerName) + '</b> — ' : '') + 'النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ((it.status === 'grace' && it.graceUntil) ? ' حتى ' + w4ShortDate(it.graceUntil) : '') + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
         + '<span class="small muted">الباقة: ' + esc(planName || '—') + ' — ينتهي: ' + esc(endsAt ? w4ShortDate(endsAt) : '—') + ' — آخر دفع: ' + esc(lastPaidAt ? w4ShortDate(lastPaidAt) : '—') + (methodAr ? ' (' + esc(methodAr) + ')' : '') + (pendDeduct ? ' — خصومات معلّقة: ' + egp(pendDeduct) : '') + (ownerEmail ? ' — البريد: ' + esc(ownerEmail) : '') + (ownerPhone ? ' — الهاتف: ' + esc(ownerPhone) : '') + (actCount > 1 ? ' — أنشطة هذا الصاحب: ' + actCount : '') + '</span>'
         + '<div class="kv"><span>المبلغ الشهري</span><b class="price">' + egp(monthly) + '</b></div>'
         + '<div class="kv"><span>إجمالي المدفوع طوال الاشتراك</span><b>' + (lifetime === null ? '—' : egp(Number(lifetime) || 0)) + '</b></div>'
@@ -30576,7 +30582,10 @@ if(__w11orig_adminDash){
             if(redRe.test(h)) h = h.replace(redRe, green);
             else if(!greenRe.test(h)) h = green + h;
           } else if(owed > 0){
-            var alert = '<div class="notice notice-red" style="margin-bottom:12px">' + icon('bell') + '<span><b>تنبيه مستحقات:</b> يوجد مبلغ مستحق غير مسدد على أصحاب الأنشطة بقيمة <b>' + egp(owed) + '</b>' + (d.overdueCount ? ' — عدد الأنشطة المتأخرة: <b>' + fmt(Number(d.overdueCount) || 0) + '</b>' : '') + ' حسب المنصة' + (w11IsOwner ? ' — راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.' : '.') + '</span></div>';
+            var graceRows = (d.overdue || []).filter(function(r){ return r && r.status === 'grace' && r.graceUntil; });
+            var graceTxt = '';
+            if(graceRows.length){ var earliestGrace = graceRows.map(function(r){ return String(r.graceUntil).slice(0, 10); }).sort()[0]; graceTxt = ' — منهم <b>' + graceRows.length + '</b> في مهلة تنتهي <b dir="ltr">' + earliestGrace + '</b>'; }
+            var alert = '<div class="notice notice-red" style="margin-bottom:12px">' + icon('bell') + '<span><b>تنبيه مستحقات:</b> يوجد مبلغ مستحق غير مسدد على أصحاب الأنشطة بقيمة <b>' + egp(owed) + '</b>' + (d.overdueCount ? ' — عدد الأنشطة المتأخرة: <b>' + fmt(Number(d.overdueCount) || 0) + '</b>' : '') + graceTxt + ' حسب المنصة' + (w11IsOwner ? ' — راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.' : '.') + '</span></div>';
             if(greenRe.test(h)) h = h.replace(greenRe, alert);
             else if(redRe.test(h)) h = h.replace(redRe, alert);
             else h = alert + h;

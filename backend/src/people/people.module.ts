@@ -1314,7 +1314,7 @@ export class PeopleService {
     if (!raw) {
       return {
         vendorId, subscription: null, amountMonthly: null, planName: null,
-        standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null,
+        standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
         totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
         owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
@@ -1396,7 +1396,7 @@ export class PeopleService {
       if (!raw) {
         return {
           vendorId: v.id, subscription: null, amountMonthly: null, planName: null,
-          standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null,
+          standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
           pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
           totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
           owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
@@ -1779,6 +1779,14 @@ export class PeopleService {
       // therefore never reported as paid by any endpoint.
       subscriptionStatus: status, subscriptionRowStatus: sub?.status ?? null,
       startsAt, endsAt,
+      // R45 (follow-up 5) — the grace end date rides on EVERY summary
+      // row (subscribers list, dues alert, batch views, vendor
+      // objects): the owner UI rendered «في مهلة» with the period but
+      // no grace date anywhere, because this row never carried it —
+      // even though w4SubRow already has a «سماح حتى» slot waiting
+      // for it and w15FillSubsByVendor already maps it. Null unless
+      // the subscription row is in grace.
+      graceUntil: sub?.graceUntil ?? null,
       lastPaidAt: subPayments.length ? subPayments[subPayments.length - 1].paidAt : null,
       lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
       pattern, patternLabel, paidMonths,
@@ -2091,6 +2099,9 @@ export class PeopleService {
         amount: r.amountMonthly, status: r.status, pattern: r.pattern,
         owedMonths: r.owedMonths, owedAmount: r.owedAmount,
         totalPaidLifetime: r.totalPaidLifetime, startsAt: r.startsAt,
+        // R45 (follow-up 5) — the grace end date, so the dashboard
+        // dues alert can name it wherever «في مهلة» appears.
+        graceUntil: (r as any).graceUntil ?? null,
         // R35 (settings C-D1) — commission still owed, beside the
         // subscription debt (a separate line, never mixed into it).
         commissionOwed: r.commissionOwed ?? 0,
@@ -2515,7 +2526,7 @@ export class PeopleService {
     if (v) {
       await this.notifications.save(this.notifications.create({
         userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفعة اشتراكك',
-        bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك مفعّل.`,
+        bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط.`,
         data: { vendorId: v.id, subscriptionId: s.id, method: opts.method },
       }));
     }
@@ -3032,14 +3043,14 @@ export class PeopleService {
     const nowMs = Date.now();
     const single = !!opts.vendorId;
     if (!opts.force && !single && nowMs - this.lastDueSweepAt < 3600_000) {
-      return { skipped: true, reason: 'throttled (full sweep runs at most once per hour; use force=true or a single vendorId)', reminded: 0, suspended: 0 };
+      return { skipped: true, reason: 'throttled (full sweep runs at most once per hour; use force=true or a single vendorId)', reminded: 0, suspended: 0, alreadySuspended: [], alreadySuspendedVendors: [], suspendedTotal: 0 };
     }
     this.lastDueSweepAt = nowMs;
     const today = dayStr(new Date())!;
     const vendors = single
       ? await this.vendors.find({ where: { id: opts.vendorId } })
       : await this.vendors.find();
-    if (!vendors.length) return { skipped: false, reminded: 0, suspended: 0, remindedVendors: [], suspendedVendors: [] };
+    if (!vendors.length) return { skipped: false, reminded: 0, suspended: 0, remindedVendors: [], suspendedVendors: [], alreadySuspended: [], alreadySuspendedVendors: [], suspendedTotal: 0 };
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
     const summaryById = new Map(rows.map((r) => [r.vendorId, r]));
     const subs = await this.subs.find({ where: vendors.map((v) => ({ vendorId: v.id })), order: { createdAt: 'ASC' } });
@@ -3048,6 +3059,18 @@ export class PeopleService {
     const ownerAdmin = await this.users.findOne({ where: { role: 'admin' } });
     let reminded = 0; let suspended = 0;
     const remindedVendors: string[] = []; const suspendedVendors: string[] = [];
+    // R45 (follow-up 4) — same under-report as the daily-job response:
+    // `suspended` counts only what THIS sweep suspended, so a sweep
+    // after an earlier one read «suspended: 0» while vendors stood
+    // suspended. Vendors already payment-suspended when the sweep
+    // started ride along, and `suspendedTotal` is the true count.
+    // Owner-toggled vendors (manuallySuspended) are never counted.
+    const alreadySuspendedVendors = vendors
+      .filter((v) => v.status === 'suspended' && !v.manuallySuspended)
+      .map((v) => v.id);
+    const alreadySuspended = vendors
+      .filter((v) => v.status === 'suspended' && !v.manuallySuspended)
+      .map((v) => ({ vendorId: v.id, businessName: v.nameAr }));
     const lastDayOfMonth = (ym: string) => {
       const [y, m] = ym.split('-').map(Number);
       return dayStr(new Date(y, m, 0))!;
@@ -3122,7 +3145,7 @@ export class PeopleService {
         suspended++; suspendedVendors.push(v.id);
       }
     }
-    return { skipped: false, reminded, suspended, remindedVendors, suspendedVendors };
+    return { skipped: false, reminded, suspended, remindedVendors, suspendedVendors, alreadySuspended, alreadySuspendedVendors, suspendedTotal: suspended + alreadySuspendedVendors.length };
   }
 
   // ---- notifications ----
