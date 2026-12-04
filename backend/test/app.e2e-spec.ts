@@ -1117,3 +1117,107 @@ describe('Round 47 (a) — ticket category persisted on the server', () => {
     expect((created.body as any).category).toBe('suggestion');
   });
 });
+
+describe('Round 48 — owner activation of pending accounts (live blocker 2026-12-04)', () => {
+  let emailSeq = 0;
+  async function freshEmailAccount() {
+    // Email-only registration (name + email, phone NULL) — the exact
+    // account shape that could never be activated live: no activation
+    // email can be delivered while outbound mail is suspended, so the
+    // account stays pending until the owner vouches for it.
+    const email = `r48-${Date.now()}-${emailSeq++}@example.test`;
+    const reg = await req('POST', '/auth/register-email', undefined, {
+      fullName: 'عميل اختبار تفعيل عام', email, password: 'TestPass2026!',
+    });
+    expect([200, 201]).toContain(reg.status);
+    expect((reg.body as any).sent).toBe(true);
+    expect((reg.body as any).token).toBeFalsy();
+    return { id: (reg.body as any).id as string, email };
+  }
+
+  it('(a) email-only account is pending: login refused, directory + details show pending, NO activate control existed on base', async () => {
+    const acc = await freshEmailAccount();
+    const login = await req('POST', '/auth/login-email', undefined, { email: acc.email, password: 'TestPass2026!' });
+    expect(login.status).toBe(401);
+    expect(String((login.body as any).message || '')).toMatch(/not activated/i);
+    const owner = await ownerToken();
+    const pending = await req('GET', '/admin/users?pending=true', owner);
+    expect(pending.status).toBe(200);
+    const row = (pending.body as any[]).find((u: any) => u.id === acc.id);
+    expect(row).toBeTruthy();
+    expect(row.activationStatus).toBe('pending');
+    expect(row.phone).toBeNull();
+    const det = await req('GET', `/admin/users/${acc.id}/details`, owner);
+    expect(det.status).toBe(200);
+    expect((det.body as any).user.activationStatus).toBe('pending');
+  });
+
+  it('(b) owner POST /admin/users/:id/activate flips the flag — login works right after', async () => {
+    const acc = await freshEmailAccount();
+    const owner = await ownerToken();
+    const act = await req('POST', `/admin/users/${acc.id}/activate`, owner, {});
+    expect([200, 201]).toContain(act.status);
+    expect((act.body as any).activated).toBe(true);
+    expect((act.body as any).wasPending).toBe(true);
+    expect((act.body as any).activationStatus).toBe('active');
+    const login = await req('POST', '/auth/login-email', undefined, { email: acc.email, password: 'TestPass2026!' });
+    expect([200, 201]).toContain(login.status);
+    expect((login.body as any).token).toBeTruthy();
+    const det = await req('GET', `/admin/users/${acc.id}/details`, owner);
+    expect((det.body as any).user.activationStatus).toBe('active');
+  });
+
+  it('(c) activate is owner-only: customer 403, anonymous 401', async () => {
+    const acc = await freshEmailAccount();
+    const cust = await freshCustomer();
+    const asCust = await req('POST', `/admin/users/${acc.id}/activate`, cust.token, {});
+    expect(asCust.status).toBe(403);
+    const anon = await req('POST', `/admin/users/${acc.id}/activate`, undefined, {});
+    expect(anon.status).toBe(401);
+    // Still pending after the refused attempts.
+    const owner = await ownerToken();
+    const det = await req('GET', `/admin/users/${acc.id}/details`, owner);
+    expect((det.body as any).user.activationStatus).toBe('pending');
+  });
+
+  it('(d) activate is idempotent on an already-active account', async () => {
+    const acc = await freshEmailAccount();
+    const owner = await ownerToken();
+    const first = await req('POST', `/admin/users/${acc.id}/activate`, owner, {});
+    expect((first.body as any).activated).toBe(true);
+    const second = await req('POST', `/admin/users/${acc.id}/activate`, owner, {});
+    expect([200, 201]).toContain(second.status);
+    expect((second.body as any).activated).toBe(true);
+    expect((second.body as any).wasPending).toBe(false);
+    const login = await req('POST', '/auth/login-email', undefined, { email: acc.email, password: 'TestPass2026!' });
+    expect([200, 201]).toContain(login.status);
+  });
+
+  it('(e) reset parity (R48): owner reset ALSO activates an email account — temp login works', async () => {
+    const acc = await freshEmailAccount();
+    const owner = await ownerToken();
+    const reset = await req('POST', `/admin/users/${acc.id}/reset-password`, owner, {});
+    expect([200, 201]).toContain(reset.status);
+    expect((reset.body as any).tempPassword).toBeTruthy();
+    expect((reset.body as any).activated).toBe(true);
+    const login = await req('POST', '/auth/login-email', undefined, { email: acc.email, password: (reset.body as any).tempPassword });
+    expect([200, 201]).toContain(login.status);
+    expect((login.body as any).token).toBeTruthy();
+  });
+
+  it('(f) activate of an unknown user is 404', async () => {
+    const owner = await ownerToken();
+    const res = await req('POST', '/admin/users/00000000-0000-0000-0000-000000000000/activate', owner, {});
+    expect(res.status).toBe(404);
+  });
+
+  it('(g) activation is audit-logged as user.activated', async () => {
+    const acc = await freshEmailAccount();
+    const owner = await ownerToken();
+    await req('POST', `/admin/users/${acc.id}/activate`, owner, {});
+    const audit = await req('GET', '/admin/audit-log', owner);
+    expect(audit.status).toBe(200);
+    const row = (audit.body as any[]).find((a: any) => a.action === 'user.activated' && a.resourceId === acc.id);
+    expect(row).toBeTruthy();
+  });
+});
