@@ -42,6 +42,10 @@ BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.html" || true)"
 [ "$ASSIGN_COUNT" = "1" ] || { echo "expected exactly 1 DN_BUILD assignment line in source, found $ASSIGN_COUNT" >&2; exit 1; }
 sed "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" "$MAIN/frontend/index.html" > "$PAGES/index.html"
+# R55 — privacy page: same copy rule as index.html (frontend/ is the source,
+# gh-pages root is what GitHub Pages serves). Without this line the page
+# never reaches the live site.
+cp "$MAIN/frontend/privacy.html" "$PAGES/privacy.html"
 printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$PAGES/version.json"
 # R55 — service worker + PWA manifest ship next to index.html.
 [ -f "$MAIN/frontend/sw.js" ] || { echo "missing $MAIN/frontend/sw.js" >&2; exit 1; }
