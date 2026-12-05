@@ -32,6 +32,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="data:," />
+    <!-- R55 — PWA manifest (needed for Add to Home Screen, which is
+         the only way iPhone/iPad can receive web push, iOS 16.4+).
+         Relative href so it resolves under /diarb-negm/ on Pages. -->
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="theme-color" content="#0b3d2a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="ديرب نجم" />
     <title>المنصة الخدمية - ديرب نجم</title>
     <script>try{var _t=localStorage.getItem('dn-theme');if(_t==='dark')document.documentElement.setAttribute('data-theme','dark');else if(_t==='light')document.documentElement.setAttribute('data-theme','light');}catch(e){}</script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -3377,7 +3384,119 @@ function mineHead(){
       + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
       + '</section>';
   }
+  /* R55 — إشعارات المتصفح (Web Push عبر VAPID): بطاقة في «حسابي» تفعّل
+     التنبيهات على هذا الجهاز وتوقفها، وتجرّب وصول إشعار. المحتوى يُملأ
+     بواسطة refreshPushCard() بعد الرسم (setTimeout أدناه). */
+  if(typeof accountActive==='function' && accountActive() && S.account){
+    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>إشعارات المتصفح</b><br />'
+      + '<span class="small">استلم تنبيهًا على جهازك عند تحديث طلبك أو حجزك — حتى لو أغلقت الصفحة.</span>'
+      + '<div id="pushCardBody" class="small" style="margin-top:8px">جارٍ فحص دعم الإشعارات…</div>'
+      + '<div class="form-actions" style="margin-top:10px">'
+      + '<button class="btn btn-gold btn-sm" id="pushToggleBtn" onclick="togglePush()">تفعيل الإشعارات</button>'
+      + '<button class="btn btn-soft btn-sm" onclick="sendPushTest()">إرسال إشعار تجريبي</button>'
+      + '</div></section>';
+    setTimeout(function(){ try{ refreshPushCard(); }catch(e){} }, 50);
+  }
   return h;
+}
+/* ================= إشعارات المتصفح — Web Push عبر VAPID (R55) =================
+   لا مورّد ولا حساب ولا بطاقة: الخادم يولّد مفتاح VAPID مرة واحدة، والمتصفح
+   يشترك لدى خدمة الدفع الخاصة بمورّده (FCM لكروم، موزيلا لفايرفوكس، أبل
+   لسفاري) مجانًا. الاشتراك يُحفظ في الخادم (POST /push/subscriptions)،
+   وإيقافه يحذفه من الخادم ومن المتصفح معًا.
+   - عامل الخدمة sw.js يُسجَّل بمسار نسبي (./sw.js بنطاق ./) ليعمل تحت
+     /diarb-negm/ على GitHub Pages كما يعمل محليًا.
+   - على آيفون/آيباد: الإشعارات لا تعمل إلا بعد «إضافة إلى الشاشة
+     الرئيسية» (iOS 16.4+) وفتح التطبيق من الأيقونة — نعرض التلميح بدل
+     زر تفعيل لا يعمل.
+   - الإذن يُطلب فقط داخل نقرة المستخدم (togglePush)، لا عند تحميل الصفحة. */
+function pushBasePath(){
+  var p = location.pathname || '/';
+  var base = p.slice(0, p.lastIndexOf('/') + 1);
+  return base || '/';
+}
+function pushB64ToU8(base64String){
+  var padding = '='.repeat((4 - base64String.length % 4) % 4);
+  var base64 = (base64String + padding).replace(/\-/g, '+').replace(/_/g, '/');
+  var raw = window.atob(base64);
+  var out = new Uint8Array(raw.length);
+  for(var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+async function pushSW(){
+  if(!('serviceWorker' in navigator)) return null;
+  return navigator.serviceWorker.register(pushBasePath() + 'sw.js', { scope: pushBasePath() });
+}
+async function refreshPushCard(){
+  var body = document.getElementById('pushCardBody');
+  var btn = document.getElementById('pushToggleBtn');
+  if(!body) return;
+  if(!('serviceWorker' in navigator) || !('PushManager' in window)){
+    body.textContent = 'متصفحك لا يدعم إشعارات المتصفح — جرّب Chrome أو Firefox على أندرويد أو الكمبيوتر.';
+    if(btn) btn.style.display = 'none';
+    return;
+  }
+  var isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+  var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+  try{
+    var cfg = await apiGet('/push/vapid-public-key');
+    if(!cfg || !cfg.configured){
+      body.textContent = 'الإشعارات ليست مفعّلة على الخادم بعد — ستظهر هنا فور إعدادها.';
+      if(btn) btn.style.display = 'none';
+      return;
+    }
+    if(window.Notification && Notification.permission === 'denied'){
+      body.textContent = 'منعت الإشعارات من إعدادات المتصفح — فعّلها من إعدادات الموقع ثم أعد المحاولة.';
+      if(btn) btn.style.display = 'none';
+      return;
+    }
+    var reg = await pushSW();
+    var sub = reg ? await reg.pushManager.getSubscription() : null;
+    if(sub){
+      body.innerHTML = '<b>الإشعارات مفعّلة على هذا الجهاز.</b>';
+      if(btn) btn.textContent = 'إيقاف الإشعارات على هذا الجهاز';
+    } else {
+      body.textContent = (isIOS && !standalone)
+        ? 'على آيفون: أضف التطبيق إلى الشاشة الرئيسية أولًا (مشاركة ← إضافة إلى الشاشة الرئيسية)، ثم افتحه من الأيقونة وفعّل الإشعارات من هنا.'
+        : 'اضغط «تفعيل الإشعارات» وسيطلب منك المتصفح الإذن مرة واحدة.';
+      if(btn) btn.textContent = 'تفعيل الإشعارات';
+    }
+  }catch(e){
+    body.textContent = 'تعذّر فحص الإشعارات الآن — تحقق من الاتصال وحاول لاحقًا.';
+  }
+}
+async function togglePush(){
+  try{
+    var cfg = await apiGet('/push/vapid-public-key');
+    if(!cfg || !cfg.configured){ toast('الإشعارات ليست مفعّلة على الخادم بعد.', true); return; }
+    var reg = await pushSW();
+    if(!reg){ toast('متصفحك لا يدعم إشعارات المتصفح.', true); return; }
+    var sub = await reg.pushManager.getSubscription();
+    if(sub){
+      await api('/push/subscriptions', 'DELETE', { endpoint: sub.endpoint });
+      try{ await sub.unsubscribe(); }catch(e){}
+      toast('تم إيقاف الإشعارات على هذا الجهاز.');
+    } else {
+      var perm = await Notification.requestPermission();
+      if(perm !== 'granted'){ toast('لم تمنح إذن الإشعارات.', true); return; }
+      var fresh = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64ToU8(cfg.publicKey) });
+      var plain = fresh.toJSON();
+      await apiPost('/push/subscriptions', { endpoint: plain.endpoint, keys: plain.keys, userAgent: navigator.userAgent || '' });
+      toast('تم تفعيل الإشعارات على هذا الجهاز.');
+    }
+    refreshPushCard();
+  }catch(e){
+    toast('تعذّر تغيير إعداد الإشعارات — حاول لاحقًا.', true);
+  }
+}
+async function sendPushTest(){
+  try{
+    var res = await apiPost('/push/test', {});
+    if(res && res.subscriptions === 0){ toast('لا توجد أجهزة مسجّلة — فعّل الإشعارات أولًا.', true); return; }
+    toast('تم إرسال إشعار تجريبي — سيظهر خلال ثوانٍ.');
+  }catch(e){
+    toast('تعذّر إرسال الإشعار التجريبي.', true);
+  }
 }
 /* ================= مركز «طلباتي وحجوزاتي» الموحّد (g) =================
    يجمع كل تعاملات المستخدم الشخصية في قائمة واحدة مرتبة بالأحدث:

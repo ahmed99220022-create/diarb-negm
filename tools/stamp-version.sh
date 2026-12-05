@@ -19,6 +19,11 @@
 #     keep the placeholder, so the replacement is anchored to the assignment
 #     line; replacing them would silently disable the version check.
 #   - writes version.json {build, builtAt} into the gh-pages worktree
+#   - copies frontend/sw.js (R55 Web Push service worker) and
+#     frontend/manifest.webmanifest (R55 PWA manifest) verbatim into the
+#     gh-pages worktree — the worker MUST sit next to index.html so its
+#     scope is the app's /diarb-negm/ subpath; a stale sw.js from an
+#     older deploy would keep serving old push behaviour.
 #   - verifies: assignment stamped (1), placeholder left exactly twice
 #     (comment + guard), 0 localhost refs, prints sha256. Then commit +
 #     push gh-pages as usual (NOT done here).
@@ -38,10 +43,17 @@ ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.
 [ "$ASSIGN_COUNT" = "1" ] || { echo "expected exactly 1 DN_BUILD assignment line in source, found $ASSIGN_COUNT" >&2; exit 1; }
 sed "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" "$MAIN/frontend/index.html" > "$PAGES/index.html"
 printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$PAGES/version.json"
+# R55 — service worker + PWA manifest ship next to index.html.
+[ -f "$MAIN/frontend/sw.js" ] || { echo "missing $MAIN/frontend/sw.js" >&2; exit 1; }
+[ -f "$MAIN/frontend/manifest.webmanifest" ] || { echo "missing $MAIN/frontend/manifest.webmanifest" >&2; exit 1; }
+cp "$MAIN/frontend/sw.js" "$PAGES/sw.js"
+cp "$MAIN/frontend/manifest.webmanifest" "$PAGES/manifest.webmanifest"
 echo "build: $SHA  builtAt: $BUILT_AT"
 echo "assignment stamped in published index.html: $(grep -c "^var DN_BUILD = '$SHA';" "$PAGES/index.html" || true)"
 echo "placeholder left in published index.html (comment + guard = 2): $(grep -c '__DN_BUILD__' "$PAGES/index.html" || true)"
 echo "localhost refs in published index.html: $(grep -c 'localhost' "$PAGES/index.html" || true)"
 echo "onrender refs in published index.html: $(grep -c 'onrender.com' "$PAGES/index.html" || true)"
 echo "sha256 index.html: $(sha256sum "$PAGES/index.html" | cut -d' ' -f1)"
+echo "sw.js copied: $(grep -c "addEventListener('push'" "$PAGES/sw.js" || true) (push handler, expect 1)"
+echo "manifest copied: $(grep -c '"name"' "$PAGES/manifest.webmanifest" || true) (name field, expect 1)"
 echo "version.json: $(cat "$PAGES/version.json" | tr -d '\n ')"

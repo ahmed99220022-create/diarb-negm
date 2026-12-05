@@ -53,10 +53,11 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // the R35 ServiceRequestQuote.createdAt/updatedAt = 115, + 3 for
     // the R35 (D-1) SubscriptionPaymentReceipt.createdAt/updatedAt/
     // confirmedAt + 1 for the R35 (D-2) Subscription.lastReminderAt
-    // = 119. If this number moves, an instant column was added or
+    // = 119, + 2 for the R55 PushSubscription.createdAt/updatedAt
+    // = 121. If this number moves, an instant column was added or
     // removed — update the count here deliberately, never by
     // weakening the rule above.
-    expect(timestamptz).toBe(119);
+    expect(timestamptz).toBe(121);
     await ds.destroy().catch(() => undefined);
   });
 });
