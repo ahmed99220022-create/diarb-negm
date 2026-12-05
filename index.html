@@ -15067,17 +15067,33 @@ function regStep2HTML(){
    removed with the demo on-screen code. */
 function resendRegCode(){
   if(!S.account || S.account.status!=='pending' || !S.account.email){ openRegister(); return; }
+  /* R51: in-flight state (R39 pattern) — a slow resend must look
+     working, not dead: disable + «جارٍ…», restore on settle. */
+  var __rsBtn = null, __rsTxt = 'إعادة إرسال الكود';
+  try{
+    __rsBtn = document.querySelector('#modalZone .form-actions .btn-soft');
+    if(__rsBtn){ __rsTxt = __rsBtn.textContent; __rsBtn.disabled = true; __rsBtn.style.opacity = '.55'; __rsBtn.textContent = 'جارٍ إرسال الكود…'; }
+  }catch(e){}
+  var __rsRestore = function(){ try{ if(__rsBtn){ __rsBtn.disabled = false; __rsBtn.style.opacity = ''; __rsBtn.textContent = __rsTxt; } }catch(e){} };
   apiPost('/auth/resend-code', {email: S.account.email}).then(function(res){
+    __rsRestore();
     openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'});
     toast('تم إرسال كود تفعيل جديد إلى إيميلك.');
   }).catch(function(err){
+    __rsRestore();
     /* R35-D9: resend cooldown (429) gets its own message — the user
        just got a code; a raw server message would confuse them. */
     if(err && err.status === 429){
       toast('أرسلنا لك كودًا منذ لحظات — انتظر دقيقة قبل طلب كود جديد.', true);
       return;
     }
-    toast((err && err.message) || 'تعذّر إرسال كود جديد — حاول مرة أخرى.', true);
+    /* R51: a failed resend must leave a message that STAYS (toastSticky,
+       R40 precedent) — the user has just switched to their email app to
+       fetch the code, so a 3.4 s transient toast is missed and the
+       resend looks silently dead (live R50 re-check 2026-12-05). */
+    var __rsMsg = 'تعذّر إرسال كود جديد — ' + ((err && err.message) || 'حاول مرة أخرى.');
+    if(typeof toastSticky === 'function') toastSticky(__rsMsg);
+    else toast(__rsMsg, true);
   });
 }
 /* ---------- طلب الإعلان لصاحب النشاط ---------- */
@@ -16113,8 +16129,17 @@ function verifyRegCode(){
   var v = ((document.getElementById('rg-code')||{}).value || '').trim();
   if(!v){ toast('أدخل كود التفعيل.', true); return; }
   if(a.status!=='pending' || !a.email){ openRegister(); return; }
+  /* R51: in-flight state (R39 pattern) — a slow verify must look
+     working, not dead: disable + «جارٍ…», restore on settle. */
+  var __vfBtn = null, __vfTxt = 'تفعيل حسابي';
+  try{
+    __vfBtn = document.querySelector('#modalZone .form-actions .btn-gold');
+    if(__vfBtn){ __vfTxt = __vfBtn.textContent; __vfBtn.disabled = true; __vfBtn.style.opacity = '.55'; __vfBtn.textContent = 'جارٍ تفعيل الحساب…'; }
+  }catch(e){}
+  var __vfRestore = function(){ try{ if(__vfBtn){ __vfBtn.disabled = false; __vfBtn.style.opacity = ''; __vfBtn.textContent = __vfTxt; } }catch(e){} };
   /* التفعيل على الخادم: يتحقق من الكود ويعيد التوكن وبيانات الحساب */
   apiPost('/auth/verify-email', {email:a.email, code:v}).then(function(res){
+    __vfRestore();
     if(res && res.token) setToken(res.token);
     S.meRole = (res && res.role) || 'customer';
     S.isOwner = S.meRole === 'admin';
@@ -16141,16 +16166,22 @@ function verifyRegCode(){
     try{ w9MergeGuestCart(); }catch(e){}
     try{ w9SaveSignedCart(); }catch(e){}
   }).catch(function(err){
+    __vfRestore();
     /* R35-D6: the backend distinguishes expired/invalid from wrong —
        the UI must too. An expired code is NOT a wrong code: say so and
        point at resend (the step-2 modal already carries the
        «إعادة إرسال الكود» button). */
+    /* R51: a failed verify must leave a message that STAYS (toastSticky,
+       R40 precedent) — the user has just switched to their email app,
+       so a 3.4 s transient toast is missed and the verify looks
+       silently dead (live R50 re-check 2026-12-05). */
+    var __vfSticky = function(msg){ if(typeof toastSticky === 'function') toastSticky(msg); else toast(msg, true); };
     var m = (err && err.message) || '';
     if(/expired|invalid/i.test(m)){
-      toast('انتهت صلاحية هذا الكود — اضغط «إعادة إرسال الكود» ليصلك كود جديد على إيميلك.', true);
+      __vfSticky('انتهت صلاحية هذا الكود — اضغط «إعادة إرسال الكود» ليصلك كود جديد على إيميلك.');
       return;
     }
-    toast('كود التفعيل غير صحيح — راجع الإيميل وحاول مرة أخرى.', true);
+    __vfSticky('كود التفعيل غير صحيح — راجع الإيميل وحاول مرة أخرى.');
   });
 }
 function openLogin(){
@@ -16261,7 +16292,20 @@ function submitLogin(){
        account can actually use — a phone-only account has no email, so
        the old email-only wording told the user to do something
        impossible (that is the toast the live v145 re-check saw). */
-    if(/verif|activ|فعّل|تفعيل/i.test(m)) toast(isPhone ? 'حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى موبايلك أولًا.' : 'حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى إيميلك أولًا.', true);
+    if(/verif|activ|فعّل|تفعيل/i.test(m)){
+      var __pendMsg = isPhone ? 'حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى موبايلك أولًا.' : 'حسابك لم يُفعّل بعد — فعّله بكود التفعيل المُرسل إلى إيميلك أولًا.';
+      /* R51: a pending login must not end in silence (live R50 re-check
+         2026-12-05: sign-in as the pending account showed nothing at
+         all). The message STAYS (toastSticky, R40 precedent) and — for
+         email accounts — the activation dialog opens directly on the
+         code step, so the user can enter the code or resend it without
+         hunting for the form. */
+      if(typeof toastSticky === 'function') toastSticky(__pendMsg); else toast(__pendMsg, true);
+      if(!isPhone){
+        try{ S.account = {status:'pending', name:'', email:ident.toLowerCase(), code:'', customerId:''}; openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'}); }catch(e){}
+      }
+      return;
+    }
     else if(err && err.status===401) toast(isPhone ? 'رقم الموبايل أو الرقم السري غير صحيح — حاول مرة أخرى.' : 'الإيميل أو الرقم السري غير صحيح — حاول مرة أخرى.', true);
     /* R40 (temp-login): a network/timeout failure after the 15 s × 3
        retry budget used to surface as a 3.4 s transient toast that a user
