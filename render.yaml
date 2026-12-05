@@ -1,0 +1,75 @@
+# R50 — Render Blueprint: Diarb Negm backend (migration off Railway).
+#
+# How to use: in the Render dashboard, New -> Blueprint, connect the
+# GitHub repo ahmed99220022-create/diarb-negm, branch main. Render
+# reads this file and creates the web service below. Secrets marked
+# `sync: false` are NOT in this file — set them in the dashboard
+# (Environment tab) by copying them from Railway; values never go in
+# git. See MIGRATION-R50.md for the full step-by-step.
+#
+# Why Render (verified 2026-12-05): the only no-card free host left
+# that runs a long-lived Node service from GitHub — 750 free instance
+# hours/month (one service 24/7), 512 MB RAM, Frankfurt region, env
+# vars + logs in the dashboard. Render's free tier BLOCKS outbound
+# SMTP (25/465/587), so email goes through the Gmail API over HTTPS
+# (see backend/src/mail/mailer.service.ts, R50) — never SMTP.
+#
+# Sleep: a free web service spins down after 15 minutes without
+# inbound traffic and takes ~30-60 s to wake on the next request.
+# Mitigation (optional, free): a UptimeRobot free monitor pinging
+# https://diarb-negm.onrender.com/health every 5 minutes keeps it
+# warm. The 750-hour quota covers continuous running either way.
+
+services:
+  - type: web
+    name: diarb-negm
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: main
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TZ
+        value: Africa/Cairo
+      # CRITICAL: SEED must be false on Render. The boot seed runs
+      # unless SEED=false, and the live Supabase DB is already seeded
+      # — a seed run here would write demo data into production.
+      - key: SEED
+        value: "false"
+      # Secrets — set in the Render dashboard, copied from Railway.
+      # DATABASE_URL: Supabase session pooler (the DB does NOT move).
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      # SMTP vars are kept for the fallback path only (a host that
+      # allows SMTP). On Render they are unused; copy them anyway so
+      # the service can fall back if the Gmail API is ever unset.
+      - key: MAIL_HOST
+        sync: false
+      - key: MAIL_PORT
+        sync: false
+      - key: MAIL_SECURE
+        sync: false
+      - key: MAIL_USER
+        sync: false
+      - key: MAIL_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      # Gmail API (R50) — the production mail transport on Render.
+      # From the Google Cloud OAuth client (see backend/EMAIL.md).
+      - key: GMAIL_CLIENT_ID
+        sync: false
+      - key: GMAIL_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_REFRESH_TOKEN
+        sync: false
+      # OWNER_PASSWORD: leave UNSET, exactly as on Railway — the seed
+      # fallback applies. DB_SYNCHRONIZE: leave UNSET (same as
+      # Railway — synchronize defaults on, matching current behaviour).

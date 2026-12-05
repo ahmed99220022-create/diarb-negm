@@ -1,0 +1,10 @@
+# R50 — keep the Docker build context small: never ship local
+# node_modules, build output, test outboxes or logs into the image.
+node_modules
+dist
+mail-outbox
+*.log
+test-results
+coverage
+.env
+.git

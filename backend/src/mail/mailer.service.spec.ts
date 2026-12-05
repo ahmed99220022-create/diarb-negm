@@ -150,6 +150,137 @@ describe('MailerService (R49 IPv4)', () => {
     }
   });
 
+describe('MailerService (R50 Gmail API)', () => {
+  const OLD_ENV = { ...process.env };
+  const OLD_FETCH = (globalThis as any).fetch;
+
+  const gmailEnv = () => {
+    delete process.env.MAIL_HOST;
+    process.env.GMAIL_CLIENT_ID = 'test-client-id';
+    process.env.GMAIL_CLIENT_SECRET = 'test-client-secret';
+    process.env.GMAIL_REFRESH_TOKEN = 'test-refresh-token-never-real';
+    process.env.MAIL_FROM = 'Diarb Negm <test@example.test>';
+    process.env.MAIL_OUTBOX_DIR = '/tmp/r50-mail-outbox-test';
+    process.env.NODE_ENV = 'test';
+  };
+
+  /** Fake fetch: token endpoint returns a token, send endpoint records. */
+  const stubFetch = (opts: {
+    tokenStatus?: number;
+    sendStatus?: number;
+    tokenBody?: Record<string, unknown>;
+  } = {}) => {
+    const calls: { url: string; init: any }[] = [];
+    (globalThis as any).fetch = jest.fn(async (url: string, init: any) => {
+      calls.push({ url, init });
+      if (url.includes('oauth2.googleapis.com/token')) {
+        return {
+          ok: (opts.tokenStatus ?? 200) < 300,
+          status: opts.tokenStatus ?? 200,
+          json: async () =>
+            opts.tokenBody ?? { access_token: 'tok-1', expires_in: 3600 },
+        };
+      }
+      if (url.includes('gmail.googleapis.com')) {
+        return { ok: (opts.sendStatus ?? 200) < 300, status: opts.sendStatus ?? 200 };
+      }
+      throw new Error('unexpected fetch URL: ' + url);
+    });
+    return calls;
+  };
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+    (globalThis as any).fetch = OLD_FETCH;
+  });
+
+  it('sends via the Gmail API and returns transport gmail-api', async () => {
+    gmailEnv();
+    const calls = stubFetch();
+    const svc = new MailerService();
+    const code = '654321';
+    const res = await svc.sendActivationCode(
+      'r50-test@example.test',
+      code,
+      'اختبار اختبار',
+    );
+    expect(res).toEqual({ sent: true, transport: 'gmail-api' });
+    expect(svc.isGmailApi()).toBe(true);
+    expect(calls.length).toBe(2);
+    expect(calls[0].url).toBe('https://oauth2.googleapis.com/token');
+    expect(String(calls[0].init.body)).toContain('grant_type=refresh_token');
+    expect(calls[1].url).toBe(
+      'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+    );
+    expect(calls[1].init.headers.Authorization).toBe('Bearer tok-1');
+    const raw = JSON.parse(calls[1].init.body).raw as string;
+    const decoded = Buffer.from(raw, 'base64url').toString('utf8');
+    expect(decoded).toContain('r50-test@example.test');
+    expect(decoded).toContain(code);
+    expect(decoded).toContain('كود تفعيل');
+    expect(decoded).toContain('Content-Type: text/html');
+  });
+
+  it('caches the access token across sends', async () => {
+    gmailEnv();
+    const calls = stubFetch();
+    const svc = new MailerService();
+    await svc.sendActivationCode('a@example.test', '111111', 'ا ا');
+    await svc.sendActivationCode('b@example.test', '222222', 'ا ا');
+    const tokenCalls = calls.filter((c) =>
+      c.url.includes('oauth2.googleapis.com/token'),
+    );
+    expect(tokenCalls.length).toBe(1);
+    expect(calls.length).toBe(3); // 1 token refresh + 2 sends
+  });
+
+  it('Gmail API takes priority over SMTP when both are configured', async () => {
+    gmailEnv();
+    process.env.MAIL_HOST = 'localhost';
+    process.env.MAIL_PORT = '2525';
+    const calls = stubFetch();
+    const svc = new MailerService();
+    const res = await svc.sendActivationCode(
+      'r50-test@example.test',
+      '333333',
+      'اختبار اختبار',
+    );
+    expect(res.transport).toBe('gmail-api');
+    expect(calls.some((c) => c.url.includes('gmail.googleapis.com'))).toBe(
+      true,
+    );
+  });
+
+  it('token refresh failure fails closed (no file outbox)', async () => {
+    gmailEnv();
+    stubFetch({ tokenStatus: 400 });
+    const svc = new MailerService();
+    await expect(
+      svc.sendActivationCode('r50-test@example.test', '444444', 'ا ا'),
+    ).rejects.toThrow('token refresh failed');
+    const fs = require('fs');
+    const path = require('path');
+    expect(
+      fs.existsSync(path.join('/tmp/r50-mail-outbox-test', 'outbox.jsonl')),
+    ).toBe(false);
+  });
+
+  it('Gmail send failure throws and does not fall through to SMTP/file', async () => {
+    gmailEnv();
+    stubFetch({ sendStatus: 403 });
+    const svc = new MailerService();
+    await expect(
+      svc.sendActivationCode('r50-test@example.test', '555555', 'ا ا'),
+    ).rejects.toThrow('Gmail API send failed: HTTP 403');
+  });
+
+  it('isGmailApi is false when any Gmail var is missing', () => {
+    gmailEnv();
+    delete process.env.GMAIL_REFRESH_TOKEN;
+    expect(new MailerService().isGmailApi()).toBe(false);
+  });
+});
+
   it('BASE behaviour fails under the same blocked-DNS condition', async () => {
     // The old code: plain nodemailer transport with the hostname.
     // With the Resolver blocked it falls back to dns.lookup and
