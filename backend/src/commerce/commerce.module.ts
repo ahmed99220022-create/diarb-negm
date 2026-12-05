@@ -6241,7 +6241,11 @@ export class CommerceService {
     let vendor: { lat?: number | null; lng?: number | null } | null = null;
     if (q.vendorId) {
       vendor = mine.find((v) => v.id === q.vendorId) ?? null;
-      if (!vendor && user.role === 'admin') {
+      // R54 (500 fix): a non-UUID vendorId must never reach Postgres
+      // as a uuid cast (QueryFailedError → 500). Only look it up when
+      // it is a UUID; otherwise it is simply "not your vendor" (403),
+      // exactly like a well-formed but unknown vendorId.
+      if (!vendor && user.role === 'admin' && UUID_RE.test(q.vendorId)) {
         vendor = await this.vendors.findOne({ where: { id: q.vendorId } });
       }
       if (!vendor) throw new ForbiddenException('Not your vendor');
@@ -6251,8 +6255,19 @@ export class CommerceService {
     let declinedForDelivery: Set<string> | null = null;
     let deliveryRow: Delivery | null = null;
     if (q.deliveryId) {
-      deliveryRow = await this.deliveries.findOne({ where: { id: q.deliveryId } });
-      if (deliveryRow) declinedForDelivery = new Set(deliveryRow.declinedCourierIds ?? []);
+      // R54 (500 fix): Delivery.id is a uuid column — a non-UUID
+      // deliveryId (e.g. an ORDER code like DN-MX26V1VD-OKN8, the live
+      // 2026-12-05 repro) used to reach Postgres as a uuid cast and
+      // 500 (QueryFailedError "invalid input syntax for type uuid").
+      // Only look it up when it is a UUID; a non-UUID id is treated
+      // exactly like a well-formed but unknown deliveryId — no
+      // declined-filter, no vendor resolution, 200 with the full list
+      // (the deliveryId here is an optional filter hint on a list
+      // endpoint, not the resource being fetched).
+      if (UUID_RE.test(q.deliveryId)) {
+        deliveryRow = await this.deliveries.findOne({ where: { id: q.deliveryId } });
+        if (deliveryRow) declinedForDelivery = new Set(deliveryRow.declinedCourierIds ?? []);
+      }
     }
     // R53: the assign dialog used to drop deliveryId along with an
     // unresolvable vendorId, so the whole query went out bare and
