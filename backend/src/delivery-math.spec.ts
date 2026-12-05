@@ -5,7 +5,7 @@
 import {
   NEAR_MERCHANT_KM, haversineKm, merchantsAreNear, allMerchantsNear,
   maxPairwiseKm, normalizeArea, areaZoneId, namesakeZoneId, courierDistanceKm,
-  sortCouriersForVendor,} from './delivery-math';
+  sortCouriersForVendor, numCoord, FRESH_LOCATION_MINUTES,} from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
 const CITY = { lat: 30.751545, lng: 31.457491, area: 'ديرب نجم' };
@@ -232,5 +232,27 @@ describe('delivery-math (round 35 — courier distance order)', () => {
     const out = sortCouriersForVendor(null, [noLoc, stale, fresh], NOW);
     expect(out.map((c) => c.id)).toEqual(['fresh', 'stale', 'noLoc']);
     expect(out.every((c) => c.distanceKm === null)).toBe(true);
+  });
+
+  it('numCoord (R53): numbers, numeric strings, and non-coords', () => {
+    expect(numCoord(30.7515)).toBe(30.7515);
+    expect(numCoord('30.7515')).toBe(30.7515);
+    expect(numCoord(' 31.4575 ')).toBe(31.4575);
+    expect(numCoord(null)).toBeNull();
+    expect(numCoord(undefined)).toBeNull();
+    expect(numCoord('')).toBeNull();
+    expect(numCoord('abc')).toBeNull();
+    expect(numCoord(NaN)).toBeNull();
+    expect(numCoord(Infinity)).toBeNull();
+  });
+
+  it('sortCouriersForVendor (R53): the 10-minute freshness boundary is inclusive', () => {
+    expect(FRESH_LOCATION_MINUTES).toBe(10);
+    const atCutoff = { id: 'atCutoff', lat: 30.752, lng: 31.458, lastLocationAt: minsAgo(10), createdAt: daysAgo(2) };
+    const justStale = { id: 'justStale', lat: 30.752, lng: 31.458, lastLocationAt: new Date(NOW - 10 * 60 * 1000 - 1).toISOString(), createdAt: daysAgo(1) };
+    const noLoc = { id: 'noLoc', lastLocationAt: null, createdAt: daysAgo(3) };
+    const out = sortCouriersForVendor(CITY, [noLoc, justStale, atCutoff], NOW);
+    // Exactly at the cutoff counts as fresh (>=); 1 ms older is stale.
+    expect(out.map((c) => c.id)).toEqual(['atCutoff', 'justStale', 'noLoc']);
   });
 });
