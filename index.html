@@ -1064,7 +1064,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '87be739';
+var DN_BUILD = 'c7c1ca6';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -14604,6 +14604,51 @@ function myPendingVendor(){
     return found;
   }catch(e){ return null; }
 }
+/* R54: the business THIS wizard edits. The old resolver (onboardedBiz,
+   set by syncMyVendorState to the FIRST approved+active business in
+   server-list order) disagreed with «إدارة نشاطي»: for vendor
+   01000000001 the server list puts صيدلية النور first, so the wizard
+   opened the pharmacy while the panel showed مطعم الشيف (the w44
+   default — it holds the only actionable order) — and finish would
+   have PATCHed the pharmacy with the restaurant's data. Resolution
+   order, all inside this account's own businesses only:
+   (1) the business explicitly switched to in «إدارة نشاطي» this
+   session (__w15VendorBiz); (2) the business that panel itself is
+   showing (VENDOR_BIZ — set by renderVendor from the synced w44
+   pick, so it is right whenever the wizard is opened from the panel);
+   (3) the same w44 default the panel uses (orders first, then
+   last-used, then first-in-list); (4) the old fallback (onboardedBiz,
+   then first pending) for pending-only vendors. A seed/local row
+   (no ownerId) never qualifies for (1)/(2) — ownership is checked. */
+function obTargetBiz(cu){
+  try{
+    var uid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
+    if(!uid) return null;
+    var owned = function(b){ return !!(b && b.ownerId === uid); };
+    try{
+      var sw = (typeof window !== 'undefined' && window.__w15VendorBiz) ? bizOf(window.__w15VendorBiz) : null;
+      if(sw && owned(sw)) return sw;
+    }catch(e){}
+    try{
+      var vb = (typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) ? bizOf(VENDOR_BIZ) : null;
+      if(vb && owned(vb)) return vb;
+    }catch(e){}
+    try{
+      if(typeof w44PickDefaultVendorBiz === 'function'){
+        var mine = (S.businesses || []).filter(owned);
+        var pick = w44PickDefaultVendorBiz(mine);
+        if(pick) return pick;
+      }
+    }catch(e){}
+    return null;
+  }catch(e){ return null; }
+}
+function obResolveBiz(cu){
+  var t = null;
+  try{ t = obTargetBiz(cu); }catch(e){}
+  if(t) return t;
+  try{ return (cu && cu.onboardedBiz) ? bizOf(cu.onboardedBiz) : myPendingVendor(); }catch(e){ return null; }
+}
 /* R22 (W1/F1): the current user's own vendor for ONE category (any
    status — pending or approved). The local mirror stores NO categoryId:
    srvVendorToBiz (14939) and buildServerState (1139) keep only `cat`,
@@ -14673,7 +14718,7 @@ function obSavedForBiz(exBiz){
 }
 function obBuildDraft(exBiz, cu){
   var saved = obSavedForBiz(exBiz);
-  var ob = {step:1, d:{name: exBiz ? exBiz.name : '', cat:((cu && cu.sellerCat) || (exBiz ? exBiz.cat : '') || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', lat: (exBiz && exBiz.lat != null) ? Number(exBiz.lat) : null, lng: (exBiz && exBiz.lng != null) ? Number(exBiz.lng) : null, hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
+  var ob = {step:1, _bizId: exBiz ? exBiz.id : '', _hadGeo: !!(exBiz && exBiz.lat != null && exBiz.lng != null), d:{name: exBiz ? exBiz.name : '', cat:((exBiz && exBiz.cat) || (cu && cu.sellerCat) || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', lat: (exBiz && exBiz.lat != null) ? Number(exBiz.lat) : null, lng: (exBiz && exBiz.lng != null) ? Number(exBiz.lng) : null, hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
   /* R26 (W5): مسودة غير محفوظة من جلسة سابقة تملأ فراغات هذه الورقة. */
   return obApplyDraft(ob);
 }
@@ -14811,7 +14856,7 @@ function startOnboarding(){
      and nothing here publishes anything. No pending vendor and no grant
      → the old gate toast stays. */
   if(!cu || (!cu.sellerGrant && !myPendingVendor())){ toast('إعداد النشاط يفتح بعد موافقة مالك المنصة على طلبك.', true); return; }
-  var exBiz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor();
+  var exBiz = obResolveBiz(cu);
   OB = obBuildDraft(exBiz, cu);
   delete IMG_TMP['ob-biz']; delete IMG_TMP['obp'];
   /* R21-Z2-fix: مسودات W6 للورقة لا تُمسح أبدًا — فكانت تُعيد ملء ورقة جديدة
@@ -14832,6 +14877,17 @@ function obReadStep1(){
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   OB.d.name = v('ob-name'); OB.d.cat = v('ob-cat') || 'food'; OB.d.phone = v('ob-phone');
   OB.d.area = v('ob-area'); OB.d.hours = v('ob-hours'); OB.d.desc = v('ob-desc');
+  /* R54: الإحداثيات اليدوية تعيش في DOM فقط ما لم تُنسخ — لقطة ما قبل
+     إعادة الرسم تقرأها هنا حتى لا تمسحها إعادة رسم خلفية. قيمة صحيحة
+     فقط تُكتب؛ قيمة غير صحيحة تُترك كما هي في OB.d (الزر «حفظ
+     الإحداثيات» هو من يبلّغ عن الخطأ)، وحقلان فارغان يمسحانها. */
+  try{
+    if(document.getElementById('ob-lat') && document.getElementById('ob-lng')){
+      var pr = obParseManualGeo();
+      if(pr.ok && !pr.clear){ OB.d.lat = pr.lat; OB.d.lng = pr.lng; }
+      else if(pr.ok && pr.clear){ OB.d.lat = null; OB.d.lng = null; }
+    }
+  }catch(e){}
 }
 function obReadStep3(){
   if(!OB) return;
@@ -14860,6 +14916,43 @@ function obSnapshotSheet(){
 /* R35: حالة موقع النشاط في ورقة الإعداد + زر التقاطه من GPS الحالي.
    الإحداثيات اختيارية (النشاط يعمل بلا عنوان إحداثي)، لكنها إن سُجّلت
    فهي حقيقية من جهاز صاحب النشاط — لا قيمة افتراضية ولا دبوس وهمي. */
+/* R54: إدخال الإحداثيات يدويًا — بديل GPS. الأرقام العربية المشرقية
+   (٠-٩) والفاصلة العربية (٫) تُطبَّع إلى أرقام لاتينية قبل التحقق،
+   فالمستخدم المصري قد يكتبها بأي من الشكلين. */
+function obNormNumStr(s){
+  var t = String(s == null ? '' : s).trim();
+  if(!t) return '';
+  var map = {'٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9','٫':'.','٬':''};
+  var out = '';
+  for(var i = 0; i < t.length; i++){ var ch = t.charAt(i); out += (map[ch] !== undefined ? map[ch] : ch); }
+  return out.trim();
+}
+function obParseManualGeo(){
+  var latEl = document.getElementById('ob-lat'), lngEl = document.getElementById('ob-lng');
+  var latS = latEl ? obNormNumStr(latEl.value) : '';
+  var lngS = lngEl ? obNormNumStr(lngEl.value) : '';
+  if(!latS && !lngS) return {ok:true, clear:true};
+  if(!latS || !lngS) return {ok:false, err:'أدخل خط العرض وخط الطول معًا — أو اترك الحقلين فارغين لمسح الموقع.'};
+  var lat = Number(latS), lng = Number(lngS);
+  if(!isFinite(lat)) return {ok:false, err:'خط العرض لازم يكون رقمًا — مثال: 30.751545.'};
+  if(!isFinite(lng)) return {ok:false, err:'خط الطول لازم يكون رقمًا — مثال: 31.457491.'};
+  if(lat < -90 || lat > 90) return {ok:false, err:'خط العرض لازم يكون بين -90 و 90.'};
+  if(lng < -180 || lng > 180) return {ok:false, err:'خط الطول لازم يكون بين -180 و 180.'};
+  return {ok:true, clear:false, lat:lat, lng:lng};
+}
+function obApplyManualGeo(){
+  var r = obParseManualGeo();
+  var errEl = document.getElementById('ob-geo-err');
+  if(!r.ok){ if(errEl) errEl.textContent = r.err; toast(r.err, true); return; }
+  if(errEl) errEl.textContent = '';
+  if(!OB) return;
+  if(r.clear){ OB.d.lat = null; OB.d.lng = null; }
+  else { OB.d.lat = r.lat; OB.d.lng = r.lng; }
+  try{ obSaveDraft(); }catch(e){}
+  var st = document.getElementById('ob-geo-status');
+  if(st) st.innerHTML = obGeoStatusHTML();
+  toast(r.clear ? 'تم مسح إحداثيات النشاط — ستُحفظ عند الإنهاء.' : 'تم حفظ الإحداثيات — ستُحفظ مع بيانات النشاط عند الإنهاء.');
+}
 function obGeoStatusHTML(){
   if(OB && typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){
     return 'الإحداثيات المسجلة: <b dir="ltr">' + OB.d.lat.toFixed(6) + '، ' + OB.d.lng.toFixed(6) + '</b> — <a href="https://www.google.com/maps/search/?api=1&query=' + OB.d.lat + ',' + OB.d.lng + '" target="_blank" rel="noopener">عرض في جوجل مابس</a>';
@@ -14873,6 +14966,7 @@ function w3VendorGeoCapture(){
     if(!OB) return;
     OB.d.lat = p.lat; OB.d.lng = p.lng;
     try{ obSaveDraft(); }catch(e){}
+    try{ var la = document.getElementById('ob-lat'); if(la) la.value = String(p.lat); var ln = document.getElementById('ob-lng'); if(ln) ln.value = String(p.lng); var ge = document.getElementById('ob-geo-err'); if(ge) ge.textContent = ''; }catch(e){}
     var st2 = document.getElementById('ob-geo-status');
     if(st2) st2.innerHTML = obGeoStatusHTML();
     toast('تم تحديد موقع نشاطك — سيُحفظ مع بيانات النشاط عند الإنهاء.');
@@ -14884,8 +14978,13 @@ function w3VendorGeoCapture(){
 function renderOnboarding(){
   var cu = currentCustomer();
   if(!cu || (!cu.sellerGrant && !myPendingVendor())) return '<div class="empty">إعداد النشاط التجاري يفتح بعد موافقة مالك المنصة على طلب انضمامك من صفحة «حسابي — الانضمام للمنصة».</div>';
-  if(!OB){ var exBiz2 = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myPendingVendor(); OB = obBuildDraft(exBiz2, cu); }
+  if(!OB){ var exBiz2 = obResolveBiz(cu); OB = obBuildDraft(exBiz2, cu); }
   obSnapshotSheet();
+  /* R54: القسم المقفل يتبع النشاط الذي تعدّله الورقة (OB.d.cat — من
+     obBuildDraft: قسم النشاط نفسه أولًا)، لا sellerCat المشتق من أول
+     نشاط معتمد في القائمة — وإلا قُفلت ورقة مطعم الشيف على «صيدليات»
+     وPATCH الإنهاء ذهب إلى الصيدلية. بلا نشاط قائم يبقى sellerCat. */
+  var obLockCat = (OB && OB._bizId) ? OB.d.cat : (cu.sellerCat || '');
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="mineTab=\'join\';goMine()">الانضمام للمنصة</button> ‹ <span>إعداد النشاط التجاري</span></nav>'
     + '<div class="panel-head"><h1>إعداد نشاطك التجاري</h1><span class="demo-badge">'+((OB && OB._pending) ? 'قيد مراجعة المالك' : 'بعد اعتماد المالك')+'</span></div>'
     + '<p class="muted" style="margin-top:0">ثلاث خطوات واضحة ويصبح نشاطك ظاهرًا في المنصة. يمكنك تعديل كل شيء لاحقًا من «إدارة نشاطي».</p>'
@@ -14893,13 +14992,13 @@ function renderOnboarding(){
   if(OB.step===1){
     h += '<section class="card form-card"><h3 style="margin:0 0 12px">١ — بيانات النشاط</h3><div class="form-grid">'
       + '<div class="field"><label for="ob-name">اسم النشاط *</label><input id="ob-name" value="'+esc(OB.d.name)+'" placeholder="مثال: مطعم الأصالة" /></div>'
-      + (cu.sellerCat
-          ? '<div class="field"><label>القسم — حدّده مالك المنصة عند منحك صلاحية النشر</label><input id="ob-cat" type="hidden" value="'+esc(cu.sellerCat)+'" /><div class="notice notice-gold" style="margin:0">'+icon('check')+'<span>قسمك المحدد: <b>'+esc(catOf(cu.sellerCat) ? catOf(cu.sellerCat).name : cu.sellerCat)+'</b> — صلاحية النشر الممنوحة لك خاصة بهذا القسم فقط، ونشاطك ومنتجاتك ستظهر فيه. لتغيير القسم تواصل مع إدارة المنصة.</span></div></div>'
+      + (obLockCat
+          ? '<div class="field"><label>القسم — حدّده مالك المنصة عند منحك صلاحية النشر</label><input id="ob-cat" type="hidden" value="'+esc(obLockCat)+'" /><div class="notice notice-gold" style="margin:0">'+icon('check')+'<span>قسمك المحدد: <b>'+esc(catOf(obLockCat) ? catOf(obLockCat).name : obLockCat)+'</b> — صلاحية النشر الممنوحة لك خاصة بهذا القسم فقط، ونشاطك ومنتجاتك ستظهر فيه. لتغيير القسم تواصل مع إدارة المنصة.</span></div></div>'
           : '<div class="field"><label for="ob-cat">القسم *</label><select id="ob-cat">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(OB.d.cat===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>')
       + '<div class="field"><label for="ob-phone">رقم الهاتف *</label><input id="ob-phone" value="'+esc(OB.d.phone)+'" placeholder="01xxxxxxxxx" /></div>'
       + '<div class="field"><label for="ob-area">العنوان / المنطقة *</label><input id="ob-area" value="'+esc(OB.d.area)+'" placeholder="مثال: وسط البلد — شارع النصر" /></div>'
       + '<div class="field"><label for="ob-hours">مواعيد العمل</label><input id="ob-hours" value="'+esc(OB.d.hours)+'" /></div>'
-      + '<div class="field"><label>موقع النشاط (GPS)</label><div class="small muted" style="margin-bottom:6px">حدّد موقع نشاطك الحقيقي حتى يظهر في جوجل مابس، وحتى يصلك أقرب مسؤول توصيل عند الطلبات الأونلاين. الإحداثيات تُحفظ مع بيانات النشاط فقط.</div><div id="ob-geo-status">' + obGeoStatusHTML() + '</div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3VendorGeoCapture()">تحديد موقعي الحالي (GPS)</button></div></div>'
+      + '<div class="field"><label>موقع النشاط (GPS)</label><div class="small muted" style="margin-bottom:6px">حدّد موقع نشاطك الحقيقي حتى يظهر في جوجل مابس، وحتى يصلك أقرب مسؤول توصيل عند الطلبات الأونلاين. الإحداثيات تُحفظ مع بيانات النشاط فقط. يمكنك تحديدها من GPS أو كتابتها يدويًا — مثلًا من جوجل مابس: اضغط مطولًا على مكان نشاطك وانسخ الرقمين.</div><div id="ob-geo-status">' + obGeoStatusHTML() + '</div><div class="form-grid" style="margin-top:8px"><div class="field"><label for="ob-lat">خط العرض (Latitude)</label><input id="ob-lat" dir="ltr" inputmode="decimal" value="'+(typeof OB.d.lat === 'number' ? OB.d.lat : '')+'" placeholder="30.751545" /></div><div class="field"><label for="ob-lng">خط الطول (Longitude)</label><input id="ob-lng" dir="ltr" inputmode="decimal" value="'+(typeof OB.d.lng === 'number' ? OB.d.lng : '')+'" placeholder="31.457491" /></div></div><div id="ob-geo-err" class="small" style="color:var(--red,#b3261e);min-height:1.2em"></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3VendorGeoCapture()">تحديد موقعي الحالي (GPS)</button><button type="button" class="btn btn-soft btn-sm" onclick="obApplyManualGeo()">حفظ الإحداثيات يدويًا</button></div></div>'
       + '</div>'
       + '<div class="field" style="margin-top:12px"><label for="ob-desc">وصف مختصر</label><textarea id="ob-desc" rows="2" placeholder="جملة قصيرة تصف نشاطك للمستخدمين">'+esc(OB.d.desc)+'</textarea></div>'
       + '<div class="field" style="margin-top:12px"><label>صورة النشاط</label>'+imgUploadHTML('ob-biz', OB.d.img || '')+'</div>'
@@ -14941,6 +15040,14 @@ function renderOnboarding(){
 function obToStep2(){
   obReadStep1();
   if(!OB.d.name || !OB.d.phone || !OB.d.area){ toast('أكمل اسم النشاط والهاتف والعنوان أولًا.', true); return; }
+  /* R54: إحداثيات مكتوبة غير صحيحة لا تمرّ صامتة إلى الخطوة التالية —
+     الخطأ يُبلَّغ هنا أيضًا، لا في زر «حفظ الإحداثيات» وحده. */
+  try{
+    if(document.getElementById('ob-lat') && document.getElementById('ob-lng')){
+      var pr = obParseManualGeo();
+      if(!pr.ok){ var ge = document.getElementById('ob-geo-err'); if(ge) ge.textContent = pr.err; toast(pr.err, true); return; }
+    }
+  }catch(e){}
   OB.d.img = imgVal('ob-biz', OB.d.img || '');
   OB.step = 2; render(); window.scrollTo(0,0);
 }
@@ -18796,7 +18903,10 @@ saveVendorPayDetails = function(){
 /* ---------- إكمال إعداد النشاط: كل خطوة تُحفظ على الخادم ---------- */
 finishOnboarding = function(){
   var cu = currentCustomer(); if(!cu || !OB) return;
-  if(cu.sellerCat) OB.d.cat = cu.sellerCat;
+  /* R54: sellerCat يُفرض فقط عند إنشاء نشاط جديد — عند تعديل نشاط
+     قائم يبقى OB.d.cat قسمَ ذلك النشاط (من obBuildDraft)، وإلا قُفلت
+     ورقة مطعم الشيف على «صيدليات» وذهب الحفظ إلى الصيدلية. */
+  if(!OB._bizId && cu.sellerCat) OB.d.cat = cu.sellerCat;
   if(OB.d.phone && !/^01[0-9]{9}$/.test(OB.d.phone)){ toast('رقم هاتف النشاط غير صحيح — لازم يبدأ بـ 01 ويكون 11 رقمًا.', true); return; }
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   try{ if(typeof obReadStep3 === 'function') obReadStep3(); }catch(e){}
@@ -18891,7 +19001,10 @@ finishOnboarding = function(){
        vendor-only and would 403), pending success toast + landing;
        an APPROVED resolved vendor flows into the biz branch with
        products saved via addProdsTo. */
-    var biz = cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myVendorForCat(catUuid, OB.d.cat);
+    /* R54: النشاط الذي تعدّله الورقة أولًا (OB._bizId — من
+       obResolveBiz عند الفتح)، ثم المنطق القديم. بدونه كان الإنهاء
+       يPATCH أول نشاط معتمد (الصيدلية) ببيانات المطعم. */
+    var biz = (OB._bizId && bizOf(OB._bizId)) || (cu.onboardedBiz ? bizOf(cu.onboardedBiz) : myVendorForCat(catUuid, OB.d.cat));
     if(biz){
       /* R19 (P19-1): الإعداد هنا يرسل بيانات النشاط (الاسم/الوصف/المواعيد/
          المنطقة/الهاتف) عبر PATCH /vendors/:id أولًا، ويحدّث السجل المحلي
@@ -18899,6 +19012,9 @@ finishOnboarding = function(){
          المعالج — ثم طرق الدفع ثم المنتجات، وأي فشل — بما فيه فشل إضافة منتج — يوقف السلسلة برسالة خطأ تسمّي المنتج، دون توست نجاح ودون فتح اللوحة؛ والمنتجات الناجحة لا تُعاد عند إعادة المحاولة. */
       var _profBody = {nameAr: OB.d.name, description: OB.d.desc, hours: OB.d.hours, area: OB.d.area, phone: OB.d.phone};
       if(typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){ _profBody.lat = OB.d.lat; _profBody.lng = OB.d.lng; }
+      /* R54: مسح الحقلين بعد إحداثيات محفوظة يمسحها على الخادم أيضًا
+         (قاعدة الخادم: null معًا للمسح) — بلا _hadGeo يُترك القديم. */
+      else if(OB._hadGeo && OB.d.lat == null && OB.d.lng == null){ _profBody.lat = null; _profBody.lng = null; }
       apiPatch('/vendors/' + biz.id, _profBody).then(function(upd){
         /* R22 (W1/F1): the vendor was resolved by category, not by
            onboardedBiz — record it first thing, so the rest of the
@@ -21180,8 +21296,30 @@ renderCourier = function(){
     + '<div class="empty">سجّل دخولك أولًا لعرض مهام التوصيل.</div>';
   }
   if(!W3.myCourier){
-    return '<div class="panel-head"><h1>مهام التوصيل</h1></div>'
-    + '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span><b>حسابك واحد لكل شيء:</b> من هنا تدير مهام التوصيل، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCourierCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCourierCustomer(\'mine\')">عرض حسابي</button></span></div>'
+    /* R54: «لم تسجل بعد» كانت تظهر لمسؤول توصيل معتمد لم تصل بياناته
+       بعد — الجلسة تعرفه أصلًا من /auth/me (S.meCourier / S.meRole)
+       لكن W3.myCourier لا يمتلئ إلا بجلب GET /couriers/me داخل
+       w3RefreshAll، والهبوط التلقائي بعد الدخول يسبق أول مزامنة.
+       فالحالات تُفرَّق: جلسة تعرف المندوب ولم تتم مزامنة بعد = تحميل؛
+       جلسة تعرفه وتمت المزامنة بلا سجل = تعذّر التحميل (لا «لم تسجل»)؛
+       بلا أي إشارة جلسة وتمت المزامنة = «لم تسجل بعد» فعلًا (منح محلي
+       قديم بلا سجل خادم). زر إعادة التحميل يغطي فشل المزامنة. */
+    var __cHead = '<div class="panel-head"><h1>مهام التوصيل</h1></div>'
+    + '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span><b>حسابك واحد لكل شيء:</b> من هنا تدير مهام التوصيل، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCourierCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCourierCustomer(\'mine\')">عرض حسابي</button></span></div>';
+    var __cSess = null, __cRole = false, __cLocal = false;
+    try{ __cSess = (typeof S !== 'undefined' && S) ? (S.meCourier || null) : null; }catch(e){}
+    try{ __cRole = (typeof S !== 'undefined' && S && S.meRole === 'courier'); }catch(e){}
+    try{ var __cCu = (typeof currentCustomer === 'function') ? currentCustomer() : null; __cLocal = !!(__cCu && (__cCu.courierGrant || __cCu.courierId)); }catch(e){}
+    var __cKnown = !!(__cSess || __cRole || __cLocal);
+    var __cSynced = (typeof W3 !== 'undefined' && W3 && W3.lastSync > 0);
+    var __cRetry = '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="if(typeof w3RefreshAll===\'function\'){w3RefreshAll().then(function(){try{render();}catch(e){}});}">إعادة تحميل مهام التوصيل</button></div>';
+    if(__cKnown && !__cSynced){
+      return __cHead + '<div class="empty">جارٍ تحميل مهام التوصيل…</div>' + __cRetry;
+    }
+    if(__cKnown && __cSynced && (__cSess || __cRole)){
+      return __cHead + '<div class="empty">تعذّر تحميل بيانات التوصيل الخاصة بك — حسابك مسجّل كمسؤول توصيل، لكن سجله لم يصل بعد. أعد المحاولة.</div>' + __cRetry;
+    }
+    return __cHead
       + '<div class="empty">لم تسجل بعد كمسؤول توصيل — أرسل طلبك من صفحة «حسابي — الانضمام للمنصة»، وستظهر لك المهام بعد اعتماد مالك المنصة.</div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="setRole(\'customer\');mineTab=\'join\';goMine()">الانتقال لصفحة الانضمام</button></div>';
   }
