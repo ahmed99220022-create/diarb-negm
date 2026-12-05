@@ -4,7 +4,78 @@ Ahmed, 2026-12-02: the activation code must arrive by **real email** —
 never on screen, never in an API response. This file is the setup guide
 for the parent / whoever owns the Railway project.
 
-## Provider choice: Brevo (free tier)
+# R50 — Gmail API over HTTPS is now the production transport (2026-12-05)
+#
+# The migration off Railway (see MIGRATION-R50.md) moves the backend
+# to Render's free tier — and Render's free tier BLOCKS outbound SMTP
+# (ports 25/465/587, official docs), exactly like Railway's Free /
+# Trial / Hobby plans did. Verified 2026-12-05: no no-card free host
+# allows outbound SMTP to Gmail on 587 (Koyeb and Fly.io both need a
+# card for a sustained free tier; Zeabur's shared cluster takes no
+# new projects since 15 Mar 2026). So the mail transport had to
+# change: `MailerService` now sends through the **Gmail API over
+# HTTPS (port 443)** whenever GMAIL_CLIENT_ID + GMAIL_CLIENT_SECRET
+# + GMAIL_REFRESH_TOKEN are set, and falls back to SMTP only when
+# they are not. Same email, same subject, same code — only the
+# transport changed. No new npm dependency (Node 24 global fetch).
+#
+# ## Gmail API setup (browser — Google Cloud Console, Ahmed's account)
+#
+# 1. Go to https://console.cloud.google.com — sign in as
+#    ahmed99220022@gmail.com (Ahmed taps through any 2SV prompt).
+# 2. Create a project (any name, e.g. "Diarb Negm"), open it.
+# 3. APIs & Services -> Library -> search "Gmail API" -> Enable.
+# 4. APIs & Services -> OAuth consent screen -> User type: External
+#    -> app name "Diarb Negm", user support email + developer email
+#    ahmed99220022@gmail.com -> Save. (No verification needed: the
+#    app is only ever used by Ahmed's own account, so it stays in
+#    "Testing" and the account must be listed as a test user — add
+#    ahmed99220022@gmail.com under Audience -> Test users.)
+# 5. APIs & Services -> Credentials -> Create Credentials -> OAuth
+#    client ID -> Application type: **Desktop app** -> name
+#    "Diarb Negm backend" -> Create. Copy the **Client ID** and
+#    **Client secret** (they go into Render as GMAIL_CLIENT_ID and
+#    GMAIL_CLIENT_SECRET — values only in the dashboard, never git).
+# 6. Get a refresh token: open
+#    https://accounts.google.com/o/oauth2/v2/auth?client_id=<CLIENT_ID>&redirect_uri=http://localhost&response_type=code&scope=https://www.googleapis.com/auth/gmail.send&access_type=offline&prompt=consent
+#    (replace <CLIENT_ID>), sign in as ahmed99220022@gmail.com,
+#    allow "Diarb Negm" to send email. Google redirects to
+#    http://localhost/?code=<CODE> — copy <CODE> from the address
+#    bar (the page itself will not load; that is expected).
+#    Exchange it (one curl, values pasted in the terminal, never
+#    saved to a file):
+#    curl -s -X POST https://oauth2.googleapis.com/token -d \
+#      "code=<CODE>&client_id=<CLIENT_ID>&client_secret=<CLIENT_SECRET>&redirect_uri=http://localhost&grant_type=authorization_code"
+#    The JSON reply contains **refresh_token** — that is
+#    GMAIL_REFRESH_TOKEN on Render. (A Desktop-app refresh token
+#    does not expire from disuse while the app stays in Testing and
+#    the account stays a test user; if Google ever rejects it with
+#    invalid_grant, repeat step 6.)
+# 7. Set the three GMAIL_* vars on Render, redeploy, smoke-test:
+#    register ahmed99220022+r50live@gmail.com in the live app — the
+#    code must arrive in Gmail within ~1 minute.
+#
+# ## Render env vars (set in the Render dashboard — never in git)
+#
+# | Var | Value |
+# |---|---|
+# | `DATABASE_URL` | Supabase session pooler (copy from Railway — the DB does NOT move) |
+# | `JWT_SECRET` | copy from Railway |
+# | `NODE_ENV` | `production` |
+# | `TZ` | `Africa/Cairo` |
+# | `SEED` | `false` (CRITICAL — otherwise the boot seed writes demo data into the live DB) |
+# | `GMAIL_CLIENT_ID` | Google Cloud OAuth client ID (step 5) |
+# | `GMAIL_CLIENT_SECRET` | Google Cloud OAuth client secret (step 5) |
+# | `GMAIL_REFRESH_TOKEN` | refresh token (step 6) |
+# | `MAIL_HOST` / `MAIL_PORT` / `MAIL_SECURE` / `MAIL_USER` / `MAIL_PASS` / `MAIL_FROM` | copy from Railway (SMTP fallback only — unused on Render) |
+# | `OWNER_PASSWORD` | leave UNSET (same as Railway — seed fallback applies) |
+# | `DB_SYNCHRONIZE` | leave UNSET (same as Railway) |
+#
+# ## Provider choice: Brevo (free tier) — SUPERSEDED by R50
+#
+# The table below is history (R35). Brevo was abandoned 2026-12-03
+# (its emails never reached Gmail) and Mailjet was closed 2026-12-04
+# (custom domain required). Do NOT go back to either.
 
 | Provider | Free tier | Card? | Phone? | No-domain sending to arbitrary users? | Verdict |
 |---|---|---|---|---|---|
@@ -65,7 +136,10 @@ unset in a non-production environment.
   The code exists only as a bcrypt hash in `otp_codes` plus the email
   itself.
 - `MailerService` (`backend/src/mail/mailer.service.ts`) sends via
-  SMTP when `MAIL_HOST` is set. When it is **not** set:
+  the **Gmail API over HTTPS** when `GMAIL_CLIENT_ID` +
+  `GMAIL_CLIENT_SECRET` + `GMAIL_REFRESH_TOKEN` are all set (R50 —
+  the production transport on Render, where SMTP is blocked), else
+  via SMTP when `MAIL_HOST` is set. When neither is set:
   - `NODE_ENV === 'production'` → sending **throws** (fail closed;
     the code is never returned as a fallback).
   - otherwise → the email is appended to `<outbox>/outbox.jsonl`

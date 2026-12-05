@@ -40,7 +40,30 @@ import * as path from 'path';
  * SMTP being blocked at the network level (not DNS) — the only
  * remaining route then is an HTTPS email API, not more SMTP tuning.
  *
- * Transports, in order:
+ * R50 — GMAIL API OVER HTTPS (2026-12-05): the migration off
+ * Railway. Verified 2026-12-05: NO no-card free host allows
+ * outbound SMTP to Gmail on 587 — Railway blocks SMTP on Free /
+ * Trial / Hobby plans (our own live failure), Render blocks ports
+ * 25/465/587 on free web services (official docs), Koyeb and
+ * Fly.io both require a credit card for a sustained free tier
+ * (Koyeb: $29 pre-auth hold; Fly.io: $1 starter credit only, $5/mo
+ * credit needs a card), and Zeabur's shared cluster takes no new
+ * projects since 15 Mar 2026. So the email fix CANNOT be "another
+ * host + SMTP": it has to be an HTTPS email API, which travels on
+ * port 443 and is never blocked. The Gmail API is the chosen one:
+ * the sender is Ahmed's own Gmail (no custom domain, no card, no
+ * third-party account approval — unlike Brevo/Mailjet, both closed),
+ * and it needs only three env vars (GMAIL_CLIENT_ID /
+ * GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN, from a Google Cloud
+ * OAuth client — see backend/EMAIL.md). No new npm dependency:
+ * Node 24's global fetch does the two HTTPS calls (token refresh +
+ * messages.send). The code is the same activation email (same
+ * subject, same text/html, same 10-minute code) — only the
+ * transport changes.
+ *
+ * Transports, in order (R50):
+ *  0. Gmail API — when GMAIL_CLIENT_ID + GMAIL_CLIENT_SECRET +
+ *     GMAIL_REFRESH_TOKEN are all set. Used in production (Render).
  *  1. SMTP — when MAIL_HOST is set. Used in production (Railway).
  *  2. File outbox — when MAIL_HOST is NOT set AND NODE_ENV is not
  *     'production'. The email (including the code) is appended as one
@@ -65,6 +88,14 @@ export class MailerService {
   private readonly smtpSecure: boolean;
   private readonly smtpUser: string | undefined;
   private readonly smtpPass: string;
+  // R50 — Gmail API (HTTPS) credentials. All three must be set for
+  // the Gmail API transport to activate; any one missing falls back
+  // to SMTP. Values live ONLY in env vars, never in git.
+  private readonly gmailClientId: string | undefined;
+  private readonly gmailClientSecret: string | undefined;
+  private readonly gmailRefreshToken: string | undefined;
+  private gmailAccessToken: { token: string; expiresAt: number } | null =
+    null;
 
   constructor() {
     this.from = process.env.MAIL_FROM ?? 'Diarb Negm <no-reply@diarb-negm.local>';
@@ -75,11 +106,138 @@ export class MailerService {
     this.smtpSecure = process.env.MAIL_SECURE === 'true';
     this.smtpUser = process.env.MAIL_USER || undefined;
     this.smtpPass = process.env.MAIL_PASS ?? '';
+    this.gmailClientId = process.env.GMAIL_CLIENT_ID || undefined;
+    this.gmailClientSecret = process.env.GMAIL_CLIENT_SECRET || undefined;
+    this.gmailRefreshToken = process.env.GMAIL_REFRESH_TOKEN || undefined;
   }
 
   /** True when a real SMTP transport is configured. */
   isSmtp(): boolean {
     return this.smtpHost !== undefined;
+  }
+
+  /** R50 — true when the Gmail API transport is fully configured. */
+  isGmailApi(): boolean {
+    return (
+      this.gmailClientId !== undefined &&
+      this.gmailClientSecret !== undefined &&
+      this.gmailRefreshToken !== undefined
+    );
+  }
+
+  /**
+   * R50 — exchange the stored refresh token for a short-lived Gmail
+   * access token (OAuth 2.0, HTTPS). The token is cached until
+   * shortly before it expires so a registration burst does not
+   * re-authenticate on every send. Only the HTTP status is ever put
+   * in an error message — never a token, a code or a response body.
+   */
+  private async getGmailAccessToken(): Promise<string> {
+    const now = Date.now();
+    if (
+      this.gmailAccessToken &&
+      this.gmailAccessToken.expiresAt > now + 60_000
+    ) {
+      return this.gmailAccessToken.token;
+    }
+    const res = await globalThis.fetch(
+      'https://oauth2.googleapis.com/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          client_id: this.gmailClientId as string,
+          client_secret: this.gmailClientSecret as string,
+          refresh_token: this.gmailRefreshToken as string,
+        }).toString(),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(`Gmail API token refresh failed: HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as {
+      access_token?: string;
+      expires_in?: number;
+    };
+    if (!data.access_token) {
+      throw new Error('Gmail API token refresh failed: no access_token');
+    }
+    this.gmailAccessToken = {
+      token: data.access_token,
+      expiresAt: now + Number(data.expires_in ?? 3600) * 1000,
+    };
+    return data.access_token;
+  }
+
+  /**
+   * R50 — build the RFC 822 message (multipart/alternative,
+   * text + HTML, same content as the SMTP path) and return it as a
+   * base64url string for gmail.users.messages.send. The Subject is
+   * Arabic, so it is encoded as an RFC 2047 encoded-word; everything
+   * else in the headers is ASCII.
+   */
+  private buildGmailRaw(
+    to: string,
+    subject: string,
+    text: string,
+    html: string,
+  ): string {
+    const boundary = 'diarb-negm-' + Math.random().toString(36).slice(2);
+    const encodedSubject = `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`;
+    const parts = [
+      `From: ${this.from}`,
+      `To: ${to}`,
+      `Subject: ${encodedSubject}`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset="UTF-8"',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      text,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/html; charset="UTF-8"',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      html,
+      '',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    return Buffer.from(parts, 'utf8').toString('base64url');
+  }
+
+  /**
+   * R50 — send one message through the Gmail API (HTTPS, port 443).
+   * Throws on any non-2xx response; the error carries only the HTTP
+   * status, never the message content (which holds the code).
+   */
+  private async sendViaGmailApi(
+    email: string,
+    subject: string,
+    text: string,
+    html: string,
+  ): Promise<void> {
+    const token = await this.getGmailAccessToken();
+    const res = await globalThis.fetch(
+      'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          raw: this.buildGmailRaw(email, subject, text, html),
+        }),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(`Gmail API send failed: HTTP ${res.status}`);
+    }
   }
 
   /**
@@ -126,7 +284,7 @@ export class MailerService {
     email: string,
     code: string,
     fullName: string,
-  ): Promise<{ sent: boolean; transport: 'smtp' | 'file' }> {
+  ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
     const subject = 'كود تفعيل حسابك في منصة ديرب نجم';
     const text =
       `أهلًا ${fullName || 'بك'}،\n\n` +
@@ -141,6 +299,19 @@ export class MailerService {
       `<p>الكود صالح لمدة 10 دقائق. أدخله في التطبيق لتفعيل حسابك.</p>` +
       `<p style="color:#666;font-size:13px">إذا لم تطلب إنشاء هذا الحساب، تجاهل هذه الرسالة.</p>` +
       `</div>`;
+
+    // R50 — Gmail API first: on Render (free) SMTP ports are blocked,
+    // so the HTTPS API is the only production transport there. It
+    // takes priority over SMTP whenever it is configured, so a host
+    // that blocks SMTP still sends. A failure here throws — the send
+    // must never silently fall through to the file outbox or to a
+    // "code sent" toast with no email behind it.
+    if (this.isGmailApi()) {
+      await this.sendViaGmailApi(email, subject, text, html);
+      // Log the recipient only — never the code.
+      this.log.log(`activation email sent via Gmail API to ${email}`);
+      return { sent: true, transport: 'gmail-api' };
+    }
 
     if (this.smtpHost) {
       // R49: resolve IPv4 fresh for this send (see getTransporter).
@@ -159,7 +330,7 @@ export class MailerService {
 
     if (process.env.NODE_ENV === 'production') {
       throw new ServiceUnavailableException(
-        'Email service is not configured (MAIL_HOST) — cannot send activation email',
+        'Email service is not configured (GMAIL_REFRESH_TOKEN or MAIL_HOST) — cannot send activation email',
       );
     }
 
