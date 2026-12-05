@@ -39,6 +39,12 @@ import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
+ *  empty list), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class CategoryDto {
   @IsString() nameAr!: string;
   @IsOptional() @IsString() nameEn?: string;
@@ -462,11 +468,15 @@ export class CatalogService {
     return this.cats.save(this.cats.create(dto));
   }
   async updateCategory(id: string, dto: Partial<CategoryDto>) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const c = await this.cats.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Category not found');
     Object.assign(c, dto); return this.cats.save(c);
   }
   async deleteCategory(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const c = await this.cats.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Category not found');
     // R35 (F-LocalOnly, D-71): the frontend blocks deleting a category
@@ -511,6 +521,11 @@ export class CatalogService {
   }
 
   async createVendor(ownerId: string, dto: VendorDto) {
+    // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid
+    // cast and 500 — the crash is downstream in the subscription-summary
+    // enrichment (loadSubscriptionContext reads the stored categoryId
+    // back as a Category uuid), so it must be rejected before the save.
+    if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
     // R35 (sections item 8 / D-48): no details passed -> {} (offer
     // ONLY explicitly registered details). A phone number is not
     // proof of a Vodafone Cash wallet — the old phone-derived
@@ -582,6 +597,9 @@ export class CatalogService {
   async createVendorByOwner(admin: AuthedUser, dto: OwnerVendorDto) {
     const dbAdmin = await this.users.findOne({ where: { id: admin.id } });
     if (!dbAdmin || dbAdmin.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    // R55: non-UUID owner/category ids must 404, never reach Postgres as uuid casts and 500.
+    if (!UUID_RE.test(dto.ownerId)) throw new NotFoundException('Owner user not found');
+    if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
     const owner = await this.users.findOne({ where: { id: dto.ownerId } });
     if (!owner) throw new NotFoundException('Owner user not found');
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
@@ -629,6 +647,9 @@ export class CatalogService {
     // «الإعلانات المبوبة» activity on the next list read (boot runs the
     // same heal; both are idempotent no-ops once converged).
     await healMergedAdsActivity(this.ds).catch(() => undefined);
+    // R55: a non-UUID ownerId can match no vendor (unknown UUIDs return
+    // [] here) — never let it reach Postgres as a uuid cast and 500.
+    if (ownerId && !UUID_RE.test(ownerId)) return [];
     const list = await this.vendors.find({
       where: {
         ...(categoryId ? { categoryId } : {}),
@@ -661,6 +682,8 @@ export class CatalogService {
     return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, await this.fullVendorIdsFor(requester));
   }
   async getVendor(id: string, requester?: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // R35 — full values only to the vendor's owner, the platform owner,
@@ -673,11 +696,15 @@ export class CatalogService {
   }
   /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     return v;
   }
   async updatePaymentDetails(vendorId: string, ownerId: string, dto: PaymentDetailsDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
@@ -708,6 +735,8 @@ export class CatalogService {
     area?: unknown; city?: unknown; phone?: unknown;
     lat?: unknown; lng?: unknown; categoryId?: unknown;
   }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== u.id) {
@@ -781,6 +810,8 @@ export class CatalogService {
       const catId = asText('categoryId', b.categoryId);
       if (!catId) throw new BadRequestException('categoryId must not be empty');
       if (catId !== v.categoryId) {
+        // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
+        if (!UUID_RE.test(catId)) throw new NotFoundException('Category not found');
         const cat = await this.ds.getRepository(Category).findOne({ where: { id: catId } });
         if (!cat) throw new NotFoundException('Category not found');
         if (v.status === 'approved') await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
@@ -864,6 +895,8 @@ export class CatalogService {
     // caller passes the owner's id (controller, approveVendorJoin,
     // grant/revoke, setVendorActive).
     await this.assertOwnerById(adminId);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Fix round 15 (R-31a): the owner's publishing-section choice may
@@ -872,6 +905,8 @@ export class CatalogService {
     // below — and every read after this call — use the CHOSEN section.
     // Unknown category: 404, never a silent keep of the old section.
     if (categoryId && categoryId !== v.categoryId) {
+      // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(categoryId)) throw new NotFoundException('Category not found');
       const cat = await this.cats.findOne({ where: { id: categoryId } });
       if (!cat) throw new NotFoundException('Category not found');
       const prevCategoryId = v.categoryId;
@@ -882,6 +917,8 @@ export class CatalogService {
       }));
     }
     if (status === 'approved' && ownerId && ownerId !== v.ownerId) {
+      // R55: a non-UUID ownerId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(ownerId)) throw new NotFoundException('Owner user not found');
       const requester = await this.users.findOne({ where: { id: ownerId } });
       if (!requester) throw new NotFoundException('Owner user not found');
       const previousOwnerId = v.ownerId;
@@ -1004,6 +1041,8 @@ export class CatalogService {
   async approveVendorJoin(id: string, dto: VendorApproveDto, admin: AuthedUser) {
     // R35 (S7-D4) — see setVendorStatus.
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.status !== 'pending') {
@@ -1140,6 +1179,8 @@ export class CatalogService {
   async setVendorActive(id: string, active: boolean, admin: AuthedUser) {
     // R35 (S7-D4) — see setVendorStatus.
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (active) {
@@ -1210,6 +1251,8 @@ export class CatalogService {
     // R35 (S7-D4) — setting subscription/commission terms is
     // Ahmed-alone (route guard alone is not the check).
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     // R35 (Ordering D5) — first-assignment marker for the commission
@@ -1224,6 +1267,8 @@ export class CatalogService {
     // 404, never a silent keep of the old section.
     let categoryChanged = false;
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
+      // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('Category not found');
       const prevCategoryId = v.categoryId;
@@ -1395,6 +1440,8 @@ export class CatalogService {
     // R35 (S7-D4) — hard-deleting a business is Ahmed-alone (same
     // hardening as the other vendor setters here).
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     const nameAr = v.nameAr;
@@ -1517,6 +1564,8 @@ export class CatalogService {
 
   // products
   async createProduct(vendorId: string, ownerId: string, dto: ProductDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
@@ -1535,6 +1584,9 @@ export class CatalogService {
    *  in his panel; R22 W1 relies on this); everyone else gets
    *  approved-only — the same ownVendor rule as listProducts. */
   async listVendorProducts(vendorId: string, caller?: AuthedUser) {
+    // R55: a non-UUID vendorId can match no vendor (unknown UUIDs return
+    // [] here) — never let it reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) return [];
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) return [];
     const privileged = !!caller && (caller.id === v.ownerId || caller.role === 'admin');
@@ -1554,6 +1606,9 @@ export class CatalogService {
    *  this list too (the reload re-sync path). Any other caller — another
    *  user, or logged out — still sees approved-only rows. */
   async listProducts(vendorId?: string, callerId?: string) {
+    // R55: a non-UUID vendorId can match no product (unknown UUIDs return
+    // [] here) — never let it reach Postgres as a uuid cast and 500.
+    if (vendorId && !UUID_RE.test(vendorId)) return [];
     let ownVendor = false;
     if (vendorId && callerId) {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -1570,6 +1625,8 @@ export class CatalogService {
    *  for the public — unless the caller is the vendor's owner or an
    *  admin. (404, not 403, so the product's existence stays hidden.) */
   async getProduct(id: string, caller?: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Product not found');
     const p = await this.products.findOne({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
@@ -1578,6 +1635,8 @@ export class CatalogService {
     return p;
   }
   async updateProduct(id: string, ownerId: string, dto: Partial<ProductDto>) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Product not found');
     const p = await this.products.findOne({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
@@ -1600,6 +1659,8 @@ export class CatalogService {
     return this.products.save(p);
   }
   async deleteProduct(id: string, ownerId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Product not found');
     const p = await this.products.findOne({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
@@ -2050,7 +2111,7 @@ export class CreateProductGuard implements CanActivate {
     const { permissions } = await effectivePermissions(this.ds, user);
     if (permissions.includes('*') || permissions.includes('products.create')) return true;
     const vendorId = req.params?.id as string | undefined;
-    if (vendorId) {
+    if (vendorId && UUID_RE.test(vendorId)) {
       const v = await this.ds.getRepository(Vendor).findOne({ where: { id: vendorId } });
       if (v && v.ownerId === user.id && v.status === 'pending') return true;
     }

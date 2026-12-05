@@ -40,6 +40,12 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
+ *  empty list), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class CreateServiceRequestDto {
   /** One of SERVICE_REQUEST_TYPES (the frontend's SVC_TYPES list, or
    *  the transport form's TRN_TYPES list). */
@@ -230,6 +236,9 @@ export class ServiceRequestsService {
     // vendor is a 400, never a silent broadcast.
     let target: Vendor | null = null;
     if (dto.vendorId) {
+      // R55: a non-UUID vendorId must 400 like an unknown vendor UUID
+      // here, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.vendorId)) throw new BadRequestException('vendorId must be an approved vendor');
       target = await this.vendors.findOne({ where: { id: dto.vendorId } });
       if (!target || target.status !== 'approved') {
         throw new BadRequestException('vendorId must be an approved vendor');
@@ -353,6 +362,8 @@ export class ServiceRequestsService {
    *  The request must still be quotable (open / accepted / assigned);
    *  a confirmed/done/cancelled request takes no quotes. */
   async submitQuote(user: AuthedUser, requestId: string, dto: CreateQuoteDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(requestId)) throw new NotFoundException('Service request not found');
     const r = await this.requests.findOne({ where: { id: requestId } });
     if (!r) throw new NotFoundException('Service request not found');
     if (!['open', 'accepted', 'assigned'].includes(r.status)) {
@@ -374,6 +385,8 @@ export class ServiceRequestsService {
         throw new ForbiddenException('This request is not for one of your service types');
       }
     }
+    // R55: a non-UUID productId must 400 like an unknown product UUID here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.productId)) throw new BadRequestException('Quote product must be one of your service products');
     const product = await this.products.findOne({ where: { id: dto.productId } });
     if (!product || product.kind !== 'service') {
       throw new BadRequestException('Quote product must be one of your service products');
@@ -400,6 +413,8 @@ export class ServiceRequestsService {
   }
 
   async update(user: AuthedUser, id: string, dto: UpdateServiceRequestDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Service request not found');
     const r = await this.requests.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Service request not found');
     const db = await this.users.findOne({ where: { id: user.id } });

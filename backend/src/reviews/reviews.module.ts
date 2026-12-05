@@ -28,6 +28,12 @@ import { Review, User, Vendor, Order, Booking, BookableResource } from '../entit
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
+ *  empty list), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class CreateReviewDto {
   @IsString() vendorId!: string;
   @IsInt() @Min(1) @Max(5) stars!: number;
@@ -91,6 +97,8 @@ export class ReviewsService {
   }
 
   async listReviews(vendorId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     const rows = await this.reviews.find({
@@ -118,6 +126,8 @@ export class ReviewsService {
         message: 'Reviews are disabled for your account by the platform owner',
       });
     }
+    // R55: a non-UUID vendorId must 404, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     if (!(await this.hasCompletedTransaction(userId, dto.vendorId))) {

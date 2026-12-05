@@ -21,6 +21,13 @@ import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT } from './subscription-math';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate } from '../commission';
+
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
+ *  empty list), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** R35 (D-56/D9) — an address MUST carry a non-empty street and a
  *  delivery contact phone: the spec requires a phone to reach the
  *  customer at delivery, and a street-less address can never be
@@ -314,6 +321,8 @@ export class PeopleService {
    *  if a caller bypasses the controller pipe), and unsetting the SOLE
    *  default is refused — set another address default first. */
   async updateAddress(userId: string, id: string, dto: UpdateAddressDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Address not found');
     const a = await this.addresses.findOne({ where: { id, userId } });
     if (!a) throw new NotFoundException('Address not found');
     const patch: UpdateAddressDto = {};
@@ -334,6 +343,8 @@ export class PeopleService {
     // old code only matched the caller's own id, so the owner got a
     // 404 deleting a customer's address and the shops address-delete
     // button was dead for him. Strangers still get a 404 (no leak).
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Address not found');
     const a = await this.addresses.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Address not found');
     if (a.userId !== user.id) {
@@ -474,6 +485,8 @@ export class PeopleService {
    *  included) and the coverage-area list. */
   async updateCourier(id: string, admin: AuthedUser, dto: CourierUpdateDto) {
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
     c.company = dto.company?.trim() ? dto.company.trim() : null;
@@ -536,6 +549,8 @@ export class PeopleService {
     }));
   }
   async setCourierStatus(id: string, status: Courier['status'], adminId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
     // Fix round 18 (B-03): the transition matters, not just the target.
@@ -587,6 +602,8 @@ export class PeopleService {
    *  caller of the 409 checks; the grants user-suspend path keeps
    *  calling setCourierStatus directly (no 409 there). */
   async suspendCourier(id: string, adminId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
     if (c.status === 'suspended') throw new ConflictException('Courier already suspended');
@@ -597,6 +614,8 @@ export class PeopleService {
    *  when not currently suspended. The approval notification is NOT
    *  re-sent (see setCourierStatus: suspended -> approved skips it). */
   async unsuspendCourier(id: string, adminId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
     if (c.status !== 'suspended') throw new ConflictException('Courier is not suspended');
@@ -610,6 +629,8 @@ export class PeopleService {
    *  if the user was promoted to role 'courier' by this record alone,
    *  the role falls back to 'customer'. */
   async deleteCourier(id: string, admin: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
     const userId = c.userId;
@@ -645,6 +666,8 @@ export class PeopleService {
    *  PATCH /couriers/me/availability). Same manual semantics as
    *  setAvailability (never auto-healed), audited with the admin id. */
   async setAvailabilityByCourierId(id: string, availability: 'available' | 'busy', adminId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
     c.availability = availability; c.availabilitySource = 'manual';
@@ -1256,6 +1279,8 @@ export class PeopleService {
     // R35 (D-65) — see createPlan: a plan price re-prices every
     // subscription on it, so the edit is Ahmed-alone.
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Plan not found');
     const plan = await this.plans.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('Plan not found');
     if (dto.priceMonthly !== undefined && (typeof dto.priceMonthly !== 'number' || !Number.isFinite(dto.priceMonthly) || dto.priceMonthly < 0)) {
@@ -1311,6 +1336,9 @@ export class PeopleService {
    *  the complete reference check. */
   async deletePlan(id: string, admin: AuthedUser) {
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Plan not found');
+
     const plan = await this.plans.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('Plan not found');
     const refs = await this.subs.count({ where: { planId: id } });
@@ -1367,6 +1395,10 @@ export class PeopleService {
    *  vendorSubscription because the summary itself reads the raw row;
    *  merging them would recurse.) */
   async vendorSubscriptionView(vendorId: string, caller?: AuthedUser) {
+    // R55: guard BEFORE assertSubscriptionReader — it does a vendors
+    // lookup on vendorId itself.
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
@@ -1424,7 +1456,10 @@ export class PeopleService {
    *  vendor with no subscription) so the panel can swap the loop for
    *  this call with no other change. Capped at 100 ids per call. */
   async vendorSubscriptionViews(vendorIds: string[], caller?: AuthedUser) {
-    const ids = [...new Set((vendorIds ?? []).map((s) => String(s).trim()).filter(Boolean))].slice(0, 100);
+    // R55: non-UUID ids can match no vendor (unknown UUIDs are silently
+    // dropped here) — filter them out before any In()/find reaches
+    // Postgres as a uuid cast and 500.
+    const ids = [...new Set((vendorIds ?? []).map((s) => String(s).trim()).filter(Boolean).filter((s) => UUID_RE.test(s)))].slice(0, 100);
     if (!ids.length) return [];
     // R35 (D-62) — the batch is filtered to the vendors the caller may
     // read (owner / own / scoped); any other id is silently dropped,
@@ -2241,6 +2276,8 @@ export class PeopleService {
    *  return, so the single-vendor figure and the lists can never
    *  disagree. */
   async commissionOwedFor(vendorId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     const ctx = await this.loadSubscriptionContext([v]);
@@ -2391,6 +2428,10 @@ export class PeopleService {
     // R35 (D-65) — creating a subscription row is a money setter:
     // Ahmed-alone (route guard alone is not the check).
     await this.assertOwner(admin);
+    // R55: vendorId is varchar on the subscription row (an unknown UUID
+    // still creates the row, 201) — only the plan lookup below and the
+    // v0 lookup on the new-row path cast to uuid; both are guarded.
+    if (!UUID_RE.test(planId)) throw new NotFoundException('Plan not found');
     const plan = await this.plans.findOne({ where: { id: planId } });
     if (!plan) throw new NotFoundException('Plan not found');
     const existing = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
@@ -2416,7 +2457,11 @@ export class PeopleService {
     // R35 (S11-D-06) — a brand-new subscription is owner-notified (the
     // update-in-place path above is a terms change on an existing row,
     // already visible to the owner who made it).
-    const v0 = await this.vendors.findOne({ where: { id: vendorId } });
+    // R55: vendorId is varchar on the subscription row (an unknown UUID
+    // still creates the row, 201) — but vendors.id is uuid, so skip the
+    // lookup for a non-UUID vendorId and use the raw id in the notice,
+    // exactly like the unknown-UUID path (v0 null -> fallback).
+    const v0 = UUID_RE.test(vendorId) ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     await this.notifyAdmins('subscription', 'اشتراك جديد',
       `اشتراك جديد لنشاط «${v0?.nameAr ?? vendorId}» — خطة ${plan.nameAr ?? planId}`,
       { subscriptionId: saved.id, vendorId, merchantName: v0?.nameAr ?? null });
@@ -2447,6 +2492,8 @@ export class PeopleService {
     // only the DB-role owner (Ahmed-alone; route guard alone is not
     // the check).
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
     // R45 (owner-options G3-1): a cancelled (terminated) subscription
@@ -2621,6 +2668,8 @@ export class PeopleService {
     if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
       throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
     }
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
     const plan = await this.plans.findOne({ where: { id: s.planId } });
@@ -2649,6 +2698,8 @@ export class PeopleService {
   async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (!amount || amount <= 0) throw new BadRequestException('Amount must be > 0');
@@ -2738,6 +2789,8 @@ export class PeopleService {
    *  the plan price exactly (±0.005); a non-cash method needs a receipt
    *  number; one pending receipt per vendor at a time. */
   async submitSubscriptionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
@@ -2804,6 +2857,8 @@ export class PeopleService {
    *  reactivation, all via finalizeSubscriptionPayment. Refuses when
    *  the month is already paid (double-submit / double-confirm). */
   async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Subscription receipt not found');
     if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
@@ -2827,6 +2882,8 @@ export class PeopleService {
   /** Owner-only: reject a pending receipt (money never moved — no
    *  ledger write, no status change). The vendor is told why. */
   async rejectSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Subscription receipt not found');
     if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
@@ -2854,6 +2911,8 @@ export class PeopleService {
   async reactivateVendor(vendorId: string, admin: AuthedUser, tz?: string | null) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     // Fix round 6, I2 — a business the owner switched OFF with the
@@ -2930,6 +2989,8 @@ export class PeopleService {
   async extendGrace(id: string, admin: AuthedUser, days: number) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Subscription not found');
     if (s.status === 'cancelled') throw new ConflictException('This subscription was cancelled — create a new subscription instead');
@@ -2972,6 +3033,8 @@ export class PeopleService {
     // DB-role owner. (The daily job calls suspendVendorInternal
     // directly with actorId null and bypasses this check.)
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
   }
   /** R45 (owner-options G3-1) — CANCEL / TERMINATE a subscription.
@@ -2985,6 +3048,8 @@ export class PeopleService {
    *  undone by a payment or a sweep. 409 when already cancelled. */
   async cancelVendorSubscription(vendorId: string, admin: AuthedUser) {
     await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     const s = await this.vendorSubscription(vendorId);
@@ -3044,6 +3109,8 @@ export class PeopleService {
    *  method with force=true. The old frontend sendReminder() only
    *  bumped a local counter and never reached the vendor. */
   async sendDueReminder(vendorId: string, opts: { force?: boolean; actorId?: string | null } = {}) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     const sub = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
@@ -3364,6 +3431,8 @@ export class PeopleService {
     return { unread: await this.notifications.count({ where: { userId, isRead: false } }) };
   }
   async markRead(userId: string, id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Notification not found');
     const n = await this.notifications.findOne({ where: { id, userId } });
     if (!n) throw new NotFoundException('Notification not found');
     n.isRead = true; return this.notifications.save(n);
@@ -3378,6 +3447,8 @@ export class PeopleService {
    *  caller's own list (a notification addressed to someone else is
    *  a 404, never a delete). */
   async deleteNotification(userId: string, id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Notification not found');
     const n = await this.notifications.findOne({ where: { id, userId } });
     if (!n) throw new NotFoundException('Notification not found');
     await this.notifications.remove(n);

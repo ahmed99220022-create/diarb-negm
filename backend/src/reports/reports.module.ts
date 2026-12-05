@@ -26,6 +26,12 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
+ *  empty list), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class CreateReportDto {
   @IsIn(['ad', 'content']) kind!: 'ad' | 'content';
   @IsString() targetId!: string;
@@ -84,6 +90,8 @@ export class ReportsService {
       if (!ad) throw new NotFoundException('Ad not found');
       if (!label) label = ad.titleAr;
     } else {
+      // R55: a non-UUID targetId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(targetId)) throw new NotFoundException('Vendor not found');
       const v = await this.vendors.findOne({ where: { id: targetId } });
       if (!v) throw new NotFoundException('Vendor not found');
       if (!label) label = v.nameAr;
@@ -109,6 +117,8 @@ export class ReportsService {
   }
 
   async actionReport(id: string, user: AuthedUser, dto: ActionReportDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Report not found');
     const r = await this.reports.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Report not found');
     if (r.status !== 'new') throw new ConflictException('this report was already decided');
