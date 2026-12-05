@@ -1543,6 +1543,81 @@ check("F17 available-couriers rows carry company + affiliationLabel", s == 200 a
 s, b = call("DELETE", f"/couriers/{aff2['id']}", admin)
 check("F17 ordering-test courier cleaned up", s == 200 and b.get("deleted") is True, b)
 
+# ================= R53 — courier live GPS: distance ordering + deliveryId vendor resolution =================
+# Seed: the fixture restaurant now carries real place coordinates
+# (Diarb Negm centre) and the seed courier's GPS ack is true, so the
+# distance ordering (sort group 0, nearest-first) is exercisable.
+s, rest53 = call("GET", f"/vendors/{rest['id']}", admin)
+check("R53 seed restaurant carries place coordinates", s == 200 and rest53.get("lat") is not None and abs(float(rest53.get("lat")) - 30.751545) < 0.001 and abs(float(rest53.get("lng")) - 31.457491) < 0.001, {k: rest53.get(k) for k in ("lat", "lng")})
+s, me_cour53 = call("GET", "/couriers/me", courier)
+check("R53 seed courier GPS acknowledgement is true", s == 200 and me_cour53.get("gpsAcknowledged") is True, me_cour53.get("gpsAcknowledged"))
+# Near courier = seed courier, ~10 m from the restaurant.
+s, loc53 = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
+check("R53 near courier posts live location", s in (200, 201) and float(loc53.get("lat")) == 30.7515, loc53)
+# Far courier = fresh user, ~6 km away, company typed with a leading «شركة».
+_r53_far_phone = f"0100053{int(time.time()) % 100000:05d}"
+s, _r53_far_reg = call("POST", "/auth/register", body={"fullName": "مندوب بعيد اختبار عام", "phone": _r53_far_phone, "password": "secret123"})
+check("R53 far courier user registered", s in (200, 201), _r53_far_reg)
+s, _r53_far_ver = call("POST", "/auth/verify-phone", body={"phone": _r53_far_phone, "code": _r53_far_reg.get("code")})
+check("R53 far courier user verified", s in (200, 201) and _r53_far_ver.get("token"), _r53_far_ver)
+_r53_far_tok = _r53_far_ver.get("token")
+s, far53 = call("POST", "/couriers/register", _r53_far_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "company": "شركة ترتيب", "gpsAcknowledged": True})
+check("R53 far courier registered with company", s in (200, 201) and far53.get("id"), far53)
+check("R53 company typed with leading «شركة» is not doubled", s in (200, 201) and far53.get("affiliationLabel") == "شركة ترتيب", far53.get("affiliationLabel"))
+s, b = call("PATCH", f"/couriers/{far53['id']}/approve", admin)
+check("R53 far courier approved", s == 200 and b.get("status") == "approved", b.get("status"))
+s, loc53f = call("POST", "/couriers/me/location", _r53_far_tok, {"lat": 30.80, "lng": 31.50})
+check("R53 far courier posts live location", s in (200, 201) and float(loc53f.get("lat")) == 30.80, loc53f)
+# Distance ordering with ?vendorId= : near first, both fresh, real distances.
+s, free53 = call("GET", f"/deliveries/available-couriers?vendorId={rest['id']}", vendor)
+_near53 = next((c for c in free53 if c.get("userId") == me_cour53.get("userId")), None) if s == 200 else None
+_far53 = next((c for c in free53 if c.get("id") == far53["id"]), None) if s == 200 else None
+check("R53 distance ordering: near courier first with real distanceKm", s == 200 and _near53 is not None and _far53 is not None and free53.index(_near53) < free53.index(_far53) and _near53.get("distanceKm") is not None and _near53.get("distanceKm") < 0.5 and _far53.get("distanceKm") is not None and _far53.get("distanceKm") > 1 and _near53.get("hasFreshLocation") is True and _far53.get("hasFreshLocation") is True, [(c.get("name"), c.get("distanceKm"), c.get("hasFreshLocation")) for c in free53[:4]] if s == 200 else free53)
+# A delivery for the restaurant, then deliveryId-only resolution.
+s, o53 = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "addressId": addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+assert s in (200, 201), f"o53 -> {s} {o53}"
+s, b = pay_order(o53, vendor, customer)
+assert s in (200, 201), f"pay o53 -> {s} {b}"
+s, pool53 = call("GET", "/deliveries/pool", courier)
+d53 = next((d for d in pool53 if d["orderId"] == o53["id"]), None)
+check("R53 delivery exists in courier pool", s == 200 and d53 is not None, len(pool53) if s == 200 else pool53)
+s, free53d = call("GET", f"/deliveries/available-couriers?deliveryId={d53['id']}", vendor)
+_near53d = next((c for c in free53d if c.get("userId") == me_cour53.get("userId")), None) if s == 200 else None
+check("R53 deliveryId-only query resolves the vendor: distances computed", s == 200 and _near53d is not None and _near53d.get("distanceKm") is not None and _near53d.get("distanceKm") < 0.5, [(c.get("name"), c.get("distanceKm")) for c in free53d[:3]] if s == 200 else free53d)
+# Scoped employee holding deliveries.assign reads the same list (R53:
+# availableCouriers used to re-derive the caller's vendors from
+# ownership alone, so an employee who owns no vendor got 403 even
+# though the guard admitted him).
+_r53_emp_phone = f"0100055{int(time.time()) % 100000:05d}"
+s, _r53_emp_reg = call("POST", "/auth/register", body={"fullName": "موظف توصيل اختبار عام", "phone": _r53_emp_phone, "password": "secret123"})
+s, _r53_emp_ver = call("POST", "/auth/verify-phone", body={"phone": _r53_emp_phone, "code": _r53_emp_reg.get("code")})
+_r53_emp_tok = _r53_emp_ver.get("token")
+s, _r53_emp_me = call("GET", "/auth/me", _r53_emp_tok)
+_r53_emp_uid = _r53_emp_me.get("id") or _r53_emp_me.get("userId")
+s, _r53_role = call("POST", "/admin/roles", admin, {"name": f"R53 assign tester {int(time.time())}", "permissions": ["deliveries.assign", "deliveries.view"]})
+check("R53 role with deliveries.assign created", s in (200, 201) and _r53_role.get("id"), _r53_role)
+s, _r53_asg = call("POST", f"/admin/users/{_r53_emp_uid}/assign-role", admin, {"customRoleId": _r53_role["id"], "scopeVendorId": rest["id"]})
+check("R53 employee scoped to restaurant", s in (200, 201) and _r53_asg.get("scopeVendorId") == rest["id"], _r53_asg)
+s, free53e = call("GET", "/deliveries/available-couriers", _r53_emp_tok)
+check("R53 scoped employee reads the free-courier list", s == 200 and any(c.get("id") == far53["id"] for c in free53e), free53e if s != 200 else len(free53e))
+s, free53ed = call("GET", f"/deliveries/available-couriers?deliveryId={d53['id']}", _r53_emp_tok)
+_near53e = next((c for c in free53ed if c.get("userId") == me_cour53.get("userId")), None) if s == 200 else None
+check("R53 scoped employee deliveryId-only query gets distances", s == 200 and _near53e is not None and _near53e.get("distanceKm") is not None and _near53e.get("distanceKm") < 0.5, [(c.get("name"), c.get("distanceKm")) for c in free53ed[:3]] if s == 200 else free53ed)
+# Non-approved courier cannot post a location (403).
+_r53_pend_phone = f"0100054{int(time.time()) % 100000:05d}"
+s, _r53_pend_reg = call("POST", "/auth/register", body={"fullName": "مندوب معلق اختبار عام", "phone": _r53_pend_phone, "password": "secret123"})
+s, _r53_pend_ver = call("POST", "/auth/verify-phone", body={"phone": _r53_pend_phone, "code": _r53_pend_reg.get("code")})
+_r53_pend_tok = _r53_pend_ver.get("token")
+s, _r53_pend_c = call("POST", "/couriers/register", _r53_pend_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
+check("R53 pending courier registered", s in (200, 201) and _r53_pend_c.get("status") == "pending_approval", _r53_pend_c)
+s, b = call("POST", "/couriers/me/location", _r53_pend_tok, {"lat": 30.75, "lng": 31.45})
+check("R53 non-approved courier POST location -> 403", s == 403, b)
+# Cleanup: the far courier + the pending courier leave no fixtures behind.
+s, b = call("DELETE", f"/couriers/{far53['id']}", admin)
+check("R53 far courier cleaned up", s == 200 and b.get("deleted") is True, b)
+s, b = call("DELETE", f"/couriers/{_r53_pend_c['id']}", admin)
+check("R53 pending courier cleaned up", s == 200 and b.get("deleted") is True, b)
+
 # ================= FIX ROUND 4 (G1/G7/G2/G10/F17) =================
 import subprocess
 def psql(q):

@@ -6234,7 +6234,9 @@ export class CommerceService {
     // coordinates, every distanceKm is null and the order is exactly
     // the old F17 fresh-first order. A vendorId that is not one of the
     // caller's own vendors (and the caller is not the owner) is 403.
-    const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    const mine = ids.length
+      ? await this.vendors.find({ where: ids.map((id) => ({ id })) })
+      : [];
     if (!mine.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
     let vendor: { lat?: number | null; lng?: number | null } | null = null;
     if (q.vendorId) {
@@ -6247,9 +6249,30 @@ export class CommerceService {
     // R35 (D2): when the vendor is staffing ONE delivery, couriers
     // who refused that job are not offered again for it.
     let declinedForDelivery: Set<string> | null = null;
+    let deliveryRow: Delivery | null = null;
     if (q.deliveryId) {
-      const dd = await this.deliveries.findOne({ where: { id: q.deliveryId } });
-      if (dd) declinedForDelivery = new Set(dd.declinedCourierIds ?? []);
+      deliveryRow = await this.deliveries.findOne({ where: { id: q.deliveryId } });
+      if (deliveryRow) declinedForDelivery = new Set(deliveryRow.declinedCourierIds ?? []);
+    }
+    // R53: the assign dialog used to drop deliveryId along with an
+    // unresolvable vendorId, so the whole query went out bare and
+    // every distanceKm was null. When the caller passed a deliveryId
+    // but no vendorId, resolve the vendor from the delivery's anchor
+    // order instead — the distance is measured from the business the
+    // DELIVERY belongs to. The resolved vendor must still be one of
+    // the caller's readable vendors (or any vendor for the owner),
+    // else 403 exactly like the ?vendorId= path.
+    if (!vendor && deliveryRow) {
+      const anchor = await this.orders.findOne({ where: { id: deliveryRow.orderId } });
+      if (anchor) {
+        const dv = mine.find((v) => v.id === anchor.vendorId) ?? null;
+        if (dv) vendor = dv;
+        else if (user.role === 'admin') {
+          vendor = await this.vendors.findOne({ where: { id: anchor.vendorId } });
+        } else {
+          throw new ForbiddenException('Not your vendor');
+        }
+      }
     }    const all = await this.couriers.find({ where: { status: 'approved' } });
     const eff = await this.people.effectiveAvailability(all);
     const users = all.length

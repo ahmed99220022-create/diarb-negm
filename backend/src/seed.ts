@@ -337,6 +337,15 @@ export async function seed(ds: DataSource) {
   const restaurant = await vendors.save(vendors.create({
     ownerId: vendorOwner.id, nameAr: 'مطعم الشيف — ديرب نجم', categoryId: catBySlug.get('restaurants')!.id,
     city: 'ديرب نجم', area: 'وسط البلد', status: 'approved',
+    // R53: the fixture restaurant carries real place coordinates
+    // (Diarb Negm centre — the same point the frontend uses as its
+    // map centre), so the courier distance ordering (sort group 0,
+    // nearest-first by true distance) IS exercisable from seed: one
+    // runtime location post from a courier is enough for
+    // GET /deliveries/available-couriers?vendorId=<restaurant> to
+    // return a real distanceKm. Before this, ZERO seeded vendors had
+    // coordinates and every distanceKm was null on a fresh seed.
+    lat: 30.751545, lng: 31.457491,
     paymentDetails: { bankAccount: 'EG001234567890123456789', wallets: { vodafone: '01001234567', etisalat: '01111234567' }, instapay: 'chef@instapay' },
   }));
   const pharmacy = await vendors.save(vendors.create({
@@ -590,11 +599,19 @@ export async function seed(ds: DataSource) {
     }));
   }
 
-  // Courier (approved + available)
+  // Courier (approved + available). R53: the seed courier has
+  // acknowledged GPS (gpsAcknowledged: true) — an approved courier
+  // must have passed the registration GPS gate; the old seed left
+  // the flag false, which no real registration can produce. His
+  // live position is deliberately NOT seeded: a position reported
+  // at boot would go stale 10 minutes later and make freshness
+  // assertions time-dependent; the courier posts it at runtime
+  // (D-GPS / F17 do exactly that).
   const couriers = ds.getRepository(Courier);
   await couriers.save(couriers.create({
     userId: courierUser.id, vehicleType: 'motorcycle', licenseNo: 'DEMO-123',
     coverageAreas: ['ديرب نجم', 'قرية بهنيا', 'عزبة النور'], status: 'approved', availability: 'available',
+    gpsAcknowledged: true, gpsAckAt: new Date(),
   }));
 
   // Subscription plans (R35 S-D9/D-36) — seeded FROM the tier table,
