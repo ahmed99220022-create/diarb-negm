@@ -9,7 +9,7 @@ import {
   UseGuards, ValidationPipe, HttpException, HttpStatus,} from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, IsNull } from 'typeorm';
+import { Repository, IsNull, Not } from 'typeorm';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
@@ -317,14 +317,31 @@ export class AuthService {
   private async issueEmailCode(email: string, purpose = 'activation', fullName = '') {
     await this.assertResendCooldown(email, purpose);
     const code = this.makeCode();
-    // R35 (D8): issuing a new code invalidates every prior UNUSED code
-    // for this email+purpose — only the newest code can ever verify.
-    await this.otps.update({ email, purpose, usedAt: IsNull() }, { usedAt: new Date() });
-    await this.otps.save(this.otps.create({
+    // R51: save the new code row FIRST, then send. The old code
+    // invalidated every prior code BEFORE sending — so a failed or
+    // hung send left the user with no usable code at all (old code
+    // dead, new code never emailed; live R50 re-check: resend ×2, no
+    // email). Now a failed send deletes the unsent row, so the
+    // previous code stays the latest usable one and the user can
+    // retry the resend or use the old code while it is still valid.
+    const row = this.otps.create({
       email, purpose, codeHash: await bcrypt.hash(code, 10),
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-    }));
-    await this.mailer.sendActivationCode(email, code, fullName);
+    });
+    await this.otps.save(row);
+    try {
+      await this.mailer.sendActivationCode(email, code, fullName);
+    } catch (e) {
+      await this.otps.delete({ id: row.id });
+      throw e;
+    }
+    // R35 (D8): issuing a new code invalidates every prior UNUSED code
+    // for this email+purpose — only the newest code can ever verify.
+    // Runs only after a successful send, and excludes the new row.
+    await this.otps.update(
+      { email, purpose, usedAt: IsNull(), id: Not(row.id) },
+      { usedAt: new Date() },
+    );
     return { email, purpose, sent: true };
   }
 

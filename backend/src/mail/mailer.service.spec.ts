@@ -279,6 +279,55 @@ describe('MailerService (R50 Gmail API)', () => {
     delete process.env.GMAIL_REFRESH_TOKEN;
     expect(new MailerService().isGmailApi()).toBe(false);
   });
+
+  it('passes an AbortSignal to both Gmail API fetches (R51)', async () => {
+    gmailEnv();
+    const calls = stubFetch();
+    const svc = new MailerService();
+    await svc.sendActivationCode('r51-test@example.test', '777777', 'ا ا');
+    expect(calls.length).toBe(2);
+    for (const c of calls) {
+      expect(c.init.signal).toBeInstanceOf(AbortSignal);
+      expect(c.init.signal.aborted).toBe(false);
+    }
+  });
+
+  it('a hung Gmail API send fails fast with a timeout error (R51)', async () => {
+    gmailEnv();
+    jest.useFakeTimers();
+    try {
+      (globalThis as any).fetch = jest.fn(async (url: string, init: any) => {
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ access_token: 'tok-1', expires_in: 3600 }),
+          };
+        }
+        // Hang until aborted, like a stalled Google endpoint.
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => {
+            const e = new Error('This operation was aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        });
+      });
+      const svc = new MailerService();
+      const p = svc.sendActivationCode(
+        'r51-test@example.test',
+        '666666',
+        'ا ا',
+      );
+      const assertion = expect(p).rejects.toThrow(
+        'Gmail API request timed out',
+      );
+      await jest.advanceTimersByTimeAsync(15_000);
+      await assertion;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
   it('BASE behaviour fails under the same blocked-DNS condition', async () => {

@@ -63,8 +63,11 @@ import * as path from 'path';
  *
  * Transports, in order (R50):
  *  0. Gmail API — when GMAIL_CLIENT_ID + GMAIL_CLIENT_SECRET +
- *     GMAIL_REFRESH_TOKEN are all set. Used in production (Render).
- *  1. SMTP — when MAIL_HOST is set. Used in production (Railway).
+ *     GMAIL_REFRESH_TOKEN are all set. Used in production (Railway,
+ *     since R50 — the Render move was abandoned: Render demands a
+ *     card). It takes priority over SMTP whenever it is configured.
+ *  1. SMTP — when MAIL_HOST is set. Fallback only (blocked on
+ *     Railway Free/Trial and on Render free).
  *  2. File outbox — when MAIL_HOST is NOT set AND NODE_ENV is not
  *     'production'. The email (including the code) is appended as one
  *     JSON line to <MAIL_OUTBOX_DIR>/outbox.jsonl so the E2E harness
@@ -96,6 +99,34 @@ export class MailerService {
   private readonly gmailRefreshToken: string | undefined;
   private gmailAccessToken: { token: string; expiresAt: number } | null =
     null;
+
+  // R51 — the Gmail API calls have NO timeout by default: a hung
+  // Google endpoint hangs the send forever server-side. The frontend
+  // aborts at 15 s and retries twice, so a hung send looks like ~48 s
+  // of dead UI and no email ever arrives (live R50 re-check 2026-12-05:
+  // resend ×2, no new email, no toast). Bound both calls to 15 s so a
+  // hung endpoint fails fast with a clear error the user can retry.
+  private static readonly GMAIL_API_TIMEOUT_MS = 15_000;
+
+  /** R51 — fetch with a hard timeout. On abort, throw a clear timeout
+   *  error (no token, code or response body ever leaks into it). */
+  private async gmailFetch(url: string, init: RequestInit): Promise<Response> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(
+      () => ctrl.abort(),
+      MailerService.GMAIL_API_TIMEOUT_MS,
+    );
+    try {
+      return await globalThis.fetch(url, { ...init, signal: ctrl.signal });
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') {
+        throw new Error('Gmail API request timed out after 15s');
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   constructor() {
     this.from = process.env.MAIL_FROM ?? 'Diarb Negm <no-reply@diarb-negm.local>';
@@ -140,7 +171,7 @@ export class MailerService {
     ) {
       return this.gmailAccessToken.token;
     }
-    const res = await globalThis.fetch(
+    const res = await this.gmailFetch(
       'https://oauth2.googleapis.com/token',
       {
         method: 'POST',
@@ -222,7 +253,7 @@ export class MailerService {
     html: string,
   ): Promise<void> {
     const token = await this.getGmailAccessToken();
-    const res = await globalThis.fetch(
+    const res = await this.gmailFetch(
       'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
       {
         method: 'POST',
@@ -305,7 +336,9 @@ export class MailerService {
     // takes priority over SMTP whenever it is configured, so a host
     // that blocks SMTP still sends. A failure here throws — the send
     // must never silently fall through to the file outbox or to a
-    // "code sent" toast with no email behind it.
+    // "code sent" toast with no email behind it. (R51: Render is out
+    // — card-gated — and production is Railway, where SMTP is blocked
+    // too; the Gmail API is the production transport on Railway.)
     if (this.isGmailApi()) {
       await this.sendViaGmailApi(email, subject, text, html);
       // Log the recipient only — never the code.
