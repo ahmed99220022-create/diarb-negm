@@ -1057,6 +1057,15 @@ var S = null;
      وبذور البيانات) من العمل: الإقلاع الوحيد الآن هو bootFromApi().
    ============================================================ */
 var API_BASE = 'https://diarb-negm-production.up.railway.app';
+/* R52 — build stamp: '__DN_BUILD__' is replaced with the short commit sha
+   at deploy time (tools/stamp-version.sh) and the same value is published
+   in version.json, so a tab running an older deploy can detect the newer
+   one (live R51 re-check 2026-12-05 ran a stale tab: the wrong-code toast
+   and pending-login fixes were live on the server but the tab still ran
+   the old file). While the stamp is still the placeholder (local dev),
+   the version check is skipped. */
+var DN_BUILD = '0224053';
+window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY) || ''; }catch(e){ return ''; } }
@@ -2138,6 +2147,41 @@ function toastSticky(msg){
   d.appendChild(x);
   z.appendChild(d);
 }
+/* R52 — stale-tab guard: a tab that loaded an older deploy (GitHub Pages
+   needs minutes to propagate + the browser may cache index.html) would
+   otherwise keep running old code with no visible sign — exactly what the
+   live R51 re-check hit. version.json (published by tools/stamp-version.sh
+   with the same build stamp) is compared against this file's stamp shortly
+   after load and every 5 minutes; on mismatch a sticky prompt offers a
+   reload. The check is silent on failure (no version.json in local dev,
+   offline, or an unstamped build). */
+var __dnVerNotifiedFor = null;
+function notifyNewVersion(){
+  try{
+    var z = document.getElementById('toastZone'); if(!z) return;
+    var d = document.createElement('div'); d.className = 'toast err';
+    d.innerHTML = icon('x') + '<span>يوجد إصدار جديد من المنصة — أعد تحميل الصفحة لتحصل على آخر التحديثات.</span>';
+    var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
+    var r = document.createElement('button'); r.className = 'toast-x'; r.textContent = 'إعادة تحميل';
+    r.onclick = function(){ try{ location.reload(); }catch(e){} };
+    var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+    x.onclick = function(){ try{ d.remove(); }catch(e){} };
+    d.appendChild(r); d.appendChild(x);
+    z.appendChild(d);
+  }catch(e){}
+}
+function checkAppVersion(){
+  try{
+    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === '__DN_BUILD__') return;
+    if(typeof fetch !== 'function') return;
+    fetch('version.json', {cache:'no-store'}).then(function(res){ if(!res || !res.ok) throw new Error('no version'); return res.json(); }).then(function(v){
+      if(!v || !v.build || v.build === DN_BUILD || v.build === __dnVerNotifiedFor) return;
+      __dnVerNotifiedFor = v.build;
+      notifyNewVersion();
+    }).catch(function(){});
+  }catch(e){}
+}
+try{ setTimeout(function(){ try{ checkAppVersion(); }catch(e){} }, 15000); setInterval(function(){ try{ checkAppVersion(); }catch(e){} }, 300000); }catch(e){}
 /* الصفحات الداخلية: تُفتح كصفحة كاملة عادية (لا لوحة جانبية ولا نافذة عائمة) —
    شريط علوي فيه «رجوع»، وفتح صفحة من داخل صفحة يستبدلها مباشرة بلا تداخل. */
 function closeModal(){ if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof role!=='undefined' && role==='customer') ? '' : 'none'; }
