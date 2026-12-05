@@ -19,6 +19,12 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
+ *  empty list), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class CreateBannerDto {
   @IsString() @MinLength(1) title!: string;
   @IsString() @MinLength(1) text!: string;
@@ -64,6 +70,8 @@ export class BannersService {
   }
 
   async update(id: string, dto: Partial<CreateBannerDto> & { active?: boolean }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Banner not found');
     const b = await this.banners.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Banner not found');
     if (dto.title !== undefined) b.title = dto.title.trim();
@@ -75,6 +83,8 @@ export class BannersService {
   }
 
   async remove(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Banner not found');
     const b = await this.banners.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Banner not found');
     await this.banners.remove(b);

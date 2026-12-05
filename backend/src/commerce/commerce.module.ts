@@ -1494,6 +1494,8 @@ export class CommerceService {
 
   // ---------------- ORDERS ----------------
   async createOrder(user: AuthedUser, dto: CreateOrderDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
@@ -1544,6 +1546,8 @@ export class CommerceService {
     }
     let address: Address | null = null;
     if (dto.addressId) {
+      // R55: a non-UUID addressId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.addressId)) throw new NotFoundException('Address not found');
       address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
       if (!address) throw new NotFoundException('Address not found');
     }
@@ -1613,6 +1617,8 @@ export class CommerceService {
       let subtotal = 0;
       const items: OrderItem[] = [];
       for (const it of dto.items) {
+        // R55: a non-UUID productId must 404 (same message as an unknown product UUID), never reach Postgres as a uuid cast and 500.
+        if (!UUID_RE.test(it.productId)) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
         const p = await tx.findOne(Product, { where: { id: it.productId, vendorId: vendor.id } });
         if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
         // R35 fix (S1-D3) — a supplied size must exist on the product.
@@ -1846,6 +1852,8 @@ export class CommerceService {
    *  the customer then pays through the normal receipt flow and the
    *  order proceeds like any paid order. */
   async priceOrder(orderId: string, user: AuthedUser, body: { price?: unknown; itemsText?: unknown }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
@@ -1898,6 +1906,8 @@ export class CommerceService {
    *  prepaid-only). The chosen method's vendor payment detail is
    *  snapshotted, so the pay screen can show exactly where to transfer. */
   async setOrderPaymentMethod(orderId: string, user: AuthedUser, paymentMethod: unknown) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     if (o.userId !== user.id && user.role !== 'admin') {
@@ -1941,6 +1951,8 @@ export class CommerceService {
         return this.getOrder(orderId, user); // replay: same result, no side effects
       }
     }
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
@@ -1996,6 +2008,8 @@ export class CommerceService {
   }
 
   async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean } = {}) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
@@ -2102,6 +2116,8 @@ export class CommerceService {
    *  and re-orders for that. The vendor is notified so he packs the
    *  right size. */
   async exchangeOrderItem(orderId: string, user: AuthedUser, dto: ExchangeOrderItemDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
@@ -2110,6 +2126,8 @@ export class CommerceService {
     if (['on_way', 'with_courier', 'delivered', 'cancelled'].includes(o.status)) {
       throw new BadRequestException(`Cannot exchange sizes on an order that is ${o.status}`);
     }
+    // R55: a non-UUID itemId must 404, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.itemId)) throw new NotFoundException('Order item not found');
     const item = await this.orderItems.findOne({ where: { id: dto.itemId, orderId: o.id } });
     if (!item) throw new NotFoundException('Order item not found');
     const p = await this.products.findOne({ where: { id: item.productId } });
@@ -2145,6 +2163,8 @@ export class CommerceService {
   }
 
   async cancelOrder(orderId: string, user: AuthedUser, reason?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
@@ -2159,6 +2179,8 @@ export class CommerceService {
    *  creates. Only the business itself (or the owner) can refuse; the
    *  customer path is cancelOrder above. */
   async rejectOrder(orderId: string, user: AuthedUser, reason?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
@@ -2302,6 +2324,9 @@ export class CommerceService {
    *  entries are NEVER deleted (they are the owner's permanent record).
    *  Notifications are left alone (historical inbox). */
   async deleteOrder(orderId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+
     await this.assertOwner(user);
     const o = await this.orders.findOne({ where: { id: orderId }, relations: { items: true } });
     if (!o) throw new NotFoundException('Order not found');
@@ -2383,6 +2408,8 @@ export class CommerceService {
         return this.getOrder(orderId, user);
       }
     }
+    // R55: a non-UUID orderId must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     if (o.paymentStatus !== 'paid') {
@@ -2563,6 +2590,9 @@ export class CommerceService {
    *  paymentStatus='receipt_submitted' + receiptStatus='pending' so
    *  the vendor knows to check and start preparation/delivery. */
   async submitOrderReceipt(orderId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+
     const input = this.validateReceiptInput(b);
     assertSupportedMethod(input.method);
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -2676,6 +2706,8 @@ export class CommerceService {
   }
 
   async submitBookingReceipt(bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const input = this.validateReceiptInput(b);
     assertSupportedMethod(input.method);
     const bk = await this.bookings.findOne({ where: { id: bookingId } });
@@ -2768,6 +2800,8 @@ export class CommerceService {
    *  confirmed. Idempotent replay: an already-confirmed order returns
    *  as-is. */
   async confirmOrderReceipt(orderId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
@@ -2823,6 +2857,8 @@ export class CommerceService {
    *  goes back to awaiting_payment_confirmation so the customer can
    *  submit a corrected receipt, and the customer is notified. */
   async rejectOrderReceipt(orderId: string, user: AuthedUser, reason?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
@@ -2860,6 +2896,8 @@ export class CommerceService {
    *  receipt — the booking becomes confirmed (preparation / the
    *  appointment starts). Idempotent replay returns as-is. */
   async confirmBookingReceipt(bookingId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
@@ -2923,6 +2961,8 @@ export class CommerceService {
   /** Vendor rejects a submitted booking receipt — the booking goes
    *  back to awaiting_payment_confirmation for a corrected receipt. */
   async rejectBookingReceipt(bookingId: string, user: AuthedUser, reason?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
@@ -3570,6 +3610,8 @@ export class CommerceService {
       throw new BadRequestException('Exactly one of orderId, bookingId');
     }
     if (dto.orderId) {
+      // R55: a non-UUID orderId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.orderId)) throw new NotFoundException('Order not found');
       const o = await this.orders.findOne({ where: { id: dto.orderId } });
       if (!o) throw new NotFoundException('Order not found');
       if (user.role !== 'admin' && o.userId !== user.id) {
@@ -3632,6 +3674,9 @@ export class CommerceService {
       return cancelled.refund?.request
         ?? (await this.presentRefund((await this.refunds.findOne({ where: { orderId: o.id }, order: { createdAt: 'DESC' } }))!));
     }
+    // R55: a non-UUID bookingId must 404, never reach Postgres as a uuid cast and 500.
+    // (bookingId is defined here — the orderId branch above returns first.)
+    if (!UUID_RE.test(dto.bookingId!)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: dto.bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     if (user.role !== 'admin' && b.userId !== user.id) {
@@ -3693,6 +3738,8 @@ export class CommerceService {
    *  request cannot both claim it, so the wallet is credited exactly
    *  once — the old sequential save() pair could double-credit. */
   async approveRefund(id: string, admin: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -3746,6 +3793,8 @@ export class CommerceService {
   /** Admin rejects a pending refund request (with a reason the
    *  customer sees). */
   async rejectRefund(id: string, admin: AuthedUser, reason?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
     if (r.status !== 'pending') {
@@ -3771,6 +3820,8 @@ export class CommerceService {
    *  the business has paid AND the owner approves the proof (next
    *  endpoint) does the wallet balance return to zero. */
   async submitCashProof(id: string, user: AuthedUser, dto: CashProofDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
@@ -3818,6 +3869,8 @@ export class CommerceService {
    *  marks the request unspendable until the proof lands (or the hold
    *  is released). */
   async holdRefundForCash(id: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
@@ -3846,6 +3899,8 @@ export class CommerceService {
    *  released — a request already in cash_pending_admin is past the
    *  point where a hold matters. */
   async releaseRefundCashHold(id: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
@@ -3881,6 +3936,8 @@ export class CommerceService {
    *  only, never the proof data URL (the old note embedded the full
    *  60–200 KB base64 URL and Postgres rejected it). */
   async approveCashPayout(id: string, admin: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -3944,6 +4001,8 @@ export class CommerceService {
    *  subscription the business owes the owner is a separate line and
    *  is never reduced by customer refunds. */
   async vendorRefundSettlement(vendorId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
@@ -3994,6 +4053,8 @@ export class CommerceService {
 
   // ---------------- RESOURCES & BOOKINGS ----------------
   async createResource(vendorId: string, user: AuthedUser, dto: CreateResourceDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
@@ -4017,6 +4078,8 @@ export class CommerceService {
    *  re-seed: the resource price is the single source of truth for the
    *  booking charge. */
   async updateResource(id: string, user: AuthedUser, dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Resource not found');
     const r = await this.resources.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Resource not found');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
@@ -4097,6 +4160,8 @@ export class CommerceService {
     return rows.map((r) => presentResource(r));
   }
   async getResource(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Resource not found');
     const r = await this.resources.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Resource not found');
     // Fix round 15 (R-07) — presented (both follow-up casings).
@@ -4114,6 +4179,8 @@ export class CommerceService {
    *  name, `patient` is null and only the configuration is returned.
    *  Non-doctor resources are a 400. */
   async getDoctorFollowUps(resourceId: string, patientNameRaw?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(resourceId)) throw new NotFoundException('Resource not found');
     const row = await this.resources.findOne({ where: { id: resourceId } });
     if (!row) throw new NotFoundException('Resource not found');
     if (row.type !== 'doctor') {
@@ -4394,12 +4461,16 @@ export class CommerceService {
 
   // ---------------- VIEWING HOURS (fix round 14, B4 — note 23) ----------------
   async getViewingHours(vendorId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     const h = await this.viewingHours.findOne({ where: { vendorId } });
     return h ?? { vendorId, vendorName: v.nameAr, fromTime: null, toTime: null, slotMinutes: 60, days: [0, 1, 2, 3, 4, 5, 6], notes: null, set: false };
   }
   async setViewingHours(user: AuthedUser, vendorId: string, dto: ViewingHoursDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     await this.assertVendorOwner(user, vendorId);
@@ -4494,6 +4565,8 @@ export class CommerceService {
    *  The DB partial unique index on (vendorId, date, startTime) for
    *  pending/confirmed rows stays the backstop (23505 -> 409). */
   async createViewingRequest(user: AuthedUser, dto: CreateViewingRequestDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     // R35-HALLS (D-11): same vendor-status gate as createBooking —
@@ -4503,6 +4576,8 @@ export class CommerceService {
     if (v.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
     let resource: BookableResource | null = null;
     if (dto.resourceId) {
+      // R55: a non-UUID resourceId must 400 like an unknown resource UUID here, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.resourceId)) throw new BadRequestException('Resource not found for this vendor');
       resource = await this.resources.findOne({ where: { id: dto.resourceId } });
       if (!resource || resource.vendorId !== v.id) {
         throw new BadRequestException('Resource not found for this vendor');
@@ -4804,6 +4879,8 @@ export class CommerceService {
    *  resource with a live (non-cancelled) booking is refused with 409
    *  — cancel the bookings first, never orphan them. */
   async deleteResource(user: AuthedUser, id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Resource not found');
     const r = await this.resources.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Resource not found');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
@@ -5035,6 +5112,9 @@ export class CommerceService {
     // deposit) even with a product attached.
     let product: Product | null = null;
     if (dto.productId) {
+      // R55: a non-UUID productId must 400 like an unknown product UUID
+      // here, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.productId)) throw new BadRequestException('Product not found for this vendor');
       product = await this.products.findOne({ where: { id: dto.productId } });
       if (!product || product.vendorId !== r.vendorId) {
         throw new BadRequestException('Product not found for this vendor');
@@ -5334,6 +5414,8 @@ export class CommerceService {
   }
 
   async createServiceBooking(user: AuthedUser, dto: CreateServiceBookingDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
@@ -5341,6 +5423,8 @@ export class CommerceService {
     // either — checkout is approved-vendors only.
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
     if (!dto.productId) throw new BadRequestException('productId is required for a service booking');
+    // R55: a non-UUID productId must 400 like an unknown product UUID here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.productId)) throw new BadRequestException('Product not found for this vendor');
     const product = await this.products.findOne({ where: { id: dto.productId } });
     if (!product || product.vendorId !== vendor.id) {
       throw new BadRequestException('Product not found for this vendor');
@@ -5352,6 +5436,8 @@ export class CommerceService {
     let quoteRequest: ServiceRequest | null = null;
     let quotedPrice: number | null = null;
     if (dto.quoteId) {
+      // R55: a non-UUID quoteId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.quoteId)) throw new NotFoundException('Quote not found');
       quote = await this.svcQuotes.findOne({ where: { id: dto.quoteId } });
       if (!quote) throw new NotFoundException('Quote not found');
       if (quote.vendorId !== vendor.id || quote.productId !== product.id) {
@@ -5522,6 +5608,8 @@ export class CommerceService {
    *  any vendor. A vendor with no paid rows gets [] (not 404). */
   async listVendorPayments(user: AuthedUser, vendorId?: string) {
     if (!vendorId || !vendorId.trim()) throw new BadRequestException('vendorId is required');
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (user.role !== 'admin') {
@@ -5704,6 +5792,8 @@ export class CommerceService {
    *  pending receipt keeps it (no duplicate row). Amount, when
    *  given, must equal the booking total. */
   async markBookingPaid(bookingId: string, user: AuthedUser, b?: { receiptNumber?: unknown; amount?: unknown }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const bk = await this.bookings.findOne({ where: { id: bookingId } });
     if (!bk) throw new NotFoundException('Booking not found');
     if (bk.userId !== user.id && user.role !== 'admin') {
@@ -5805,6 +5895,8 @@ export class CommerceService {
    *  stays POST /bookings/:id/confirm-receipt; this endpoint is its
    *  alias for old callers, with the same receipt requirement. */
   async confirmBookingPayment(bookingId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
@@ -5848,6 +5940,8 @@ export class CommerceService {
   }
 
   async cancelBooking(bookingId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
@@ -5913,6 +6007,8 @@ export class CommerceService {
    *  audit row). No money moves here: the booking is already paid;
    *  completion just closes its lifecycle. */
   async completeBooking(bookingId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
@@ -6034,6 +6130,8 @@ export class CommerceService {
         return this.presentBookingLoaded((await this.bookings.findOne({ where: { id: bookingId } }))!);
       }
     }
+    // R55: a non-UUID bookingId must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     if (b.paymentStatus !== 'paid') {
@@ -6095,6 +6193,8 @@ export class CommerceService {
    *  the partial UNIQUE index only blocks those states). Audit-log
    *  entries are kept. */
   async deleteBooking(bookingId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     await this.assertOwner(user);
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
@@ -6196,7 +6296,12 @@ export class CommerceService {
     }
     const where: Record<string, unknown> = {};
     if (q.status) where.status = q.status;
-    if (q.courierId) where.courierId = q.courierId;
+    // R55: a non-UUID courierId can match no delivery (unknown UUIDs return
+    // []) — never let it reach Postgres as a uuid cast and 500.
+    if (q.courierId) {
+      if (!UUID_RE.test(q.courierId)) return [];
+      where.courierId = q.courierId;
+    }
     let list = await this.deliveries.find({ where, order: { createdAt: 'DESC' } });
     if (scopeVendorId) {
       const vOrders = await this.orders.find({ where: { vendorId: scopeVendorId } });
@@ -6344,6 +6449,8 @@ export class CommerceService {
     if (typeof courierId !== 'string' || !UUID_RE.test(courierId)) {
       throw new BadRequestException('courierId must be a courier id (UUID)');
     }
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d0) throw new NotFoundException('Delivery not found');
     const o = await this.orders.findOne({ where: { id: d0.orderId } });
@@ -6456,6 +6563,9 @@ export class CommerceService {
   }
 
   async accept(deliveryId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+
     const accepted = await this.ds.transaction(async (tx) => {
       const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
       if (!c) throw new ForbiddenException('Courier not approved');
@@ -6504,6 +6614,9 @@ export class CommerceService {
   }
 
   async reject(deliveryId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c) throw new ForbiddenException('Courier not found');
     const d = await this.ds.transaction(async (tx) => {
@@ -6535,6 +6648,9 @@ export class CommerceService {
   }
 
   async setDeliveryStatus(deliveryId: string, user: AuthedUser, status: string, proofImageUrl?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d) throw new NotFoundException('Delivery not found');

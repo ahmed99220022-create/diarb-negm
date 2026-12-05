@@ -23,6 +23,12 @@ import { DataSource, QueryFailedError } from 'typeorm';
 import { MailerService } from '../mail/mailer.service';
 import { MailModule } from '../mail/mail.module';
 
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
+ *  404), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Session binding resolved from the DB (D2 fix, 2026-11-28): a login used
  *  to return ONLY users.role ('customer' for every employee, vendor and
  *  courier), so the frontend could never tell an employee from a plain
@@ -486,6 +492,12 @@ export class AuthService {
   async employeeLogin(dto: EmployeeLoginDto) {
     const key = `emp:${dto.employeeId}`;
     this.checkLoginAttempts(key);
+    // R55: a non-UUID employeeId is an unknown employee — same 401 (and
+    // the same login-failure accounting) as an unknown UUID, never a 500.
+    if (!UUID_RE.test(dto.employeeId)) {
+      this.recordLoginFailure(key);
+      throw new UnauthorizedException('Invalid employee or password');
+    }
     const e = await this.employees.findOne({ where: { id: dto.employeeId } });
     if (!e) {
       this.recordLoginFailure(key);
@@ -515,6 +527,8 @@ export class AuthService {
   async impersonateEmployee(adminId: string, employeeId: string) {
     const admin = await this.users.findOne({ where: { id: adminId } });
     if (!admin || admin.role !== 'admin') throw new ForbiddenException('Only the owner can impersonate');
+    // R55: a non-UUID employeeId must 404, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(employeeId)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id: employeeId } });
     if (!e) throw new NotFoundException('Employee not found');
     if (e.accountStatus !== 'active') throw new BadRequestException('Employee account is ' + e.accountStatus);

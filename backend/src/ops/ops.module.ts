@@ -287,6 +287,8 @@ export class OpsService {
     return permissions.includes('*') || permissions.includes(perm);
   }
   private async vendorOrAdmin(vendorId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
@@ -298,16 +300,20 @@ export class OpsService {
     return v;
   }
   private async refreshCompletedOrders(v: VendorVerification) {
-    const n = await this.orders.count({ where: { vendorId: v.vendorId, status: 'delivered' } });
+    // R55: vendorId is a uuid column; a non-UUID one must flow through the
+    // same criteria check below (and 400) as an unknown UUID — never reach
+    // Postgres as a uuid cast and 500.
+    const vendorIsUuid = UUID_RE.test(v.vendorId);
+    const n = vendorIsUuid ? await this.orders.count({ where: { vendorId: v.vendorId, status: 'delivered' } }) : 0;
     v.completedOrders = n;
-    const vendor = await this.vendors.findOne({ where: { id: v.vendorId } });
+    const vendor = vendorIsUuid ? await this.vendors.findOne({ where: { id: v.vendorId } }) : null;
     // Fix round 8 (ratings honesty) — a vendor with zero reviews has NO
     // average (null), never a 4.x copied from the seed. The premium-partner
     // check (avgRating >= 4.5) treats null as 0 via Number(null), so a
     // review-less vendor still cannot qualify.
     if (vendor) v.avgRating = vendor.ratingCount > 0 ? Number(vendor.ratingAvg) : null;
     // Open complaints ABOUT THIS VENDOR only (tickets linked to its orders).
-    const vendorOrderIds = (await this.orders.find({ where: { vendorId: v.vendorId }, select: { id: true } })).map((o) => o.id);
+    const vendorOrderIds = vendorIsUuid ? (await this.orders.find({ where: { vendorId: v.vendorId }, select: { id: true } })).map((o) => o.id) : [];
     v.openComplaints = vendorOrderIds.length
       ? await this.tickets.count({
           where: { orderId: In(vendorOrderIds), status: In(['new', 'under_review', 'in_progress', 'waiting_customer']) },
@@ -331,6 +337,10 @@ export class OpsService {
     return d;
   }
   async reviewDocument(vendorId: string, docId: string, user: AuthedUser, status: 'approved' | 'rejected', note?: string) {
+    // R55: a non-UUID docId (or vendorId) must 404, never reach Postgres
+    // as a uuid cast and 500 (both columns are uuid).
+    if (!UUID_RE.test(docId)) throw new NotFoundException('Document not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Document not found');
     const d = await this.docs.findOne({ where: { id: docId, vendorId } });
     if (!d) throw new NotFoundException('Document not found');
     d.status = status; d.reviewedBy = user.id; d.reviewedAt = new Date(); d.reviewNote = note ?? undefined;
@@ -531,6 +541,8 @@ export class OpsService {
     }));
   }
   private async ticketOr404(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Ticket not found');
     const t = await this.tickets.findOne({ where: { id } });
     if (!t) throw new NotFoundException('Ticket not found');
     return t;
@@ -582,6 +594,8 @@ export class OpsService {
   }
   async assignTicket(id: string, user: AuthedUser, assigneeId: string) {
     const t = await this.ticketOr404(id);
+    // R55: a non-UUID assigneeId must 404, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(assigneeId)) throw new NotFoundException('Assignee user not found');
     const emp = await this.users.findOne({ where: { id: assigneeId } });
     if (!emp) throw new NotFoundException('Assignee user not found');
     t.assigneeId = assigneeId;
@@ -641,6 +655,8 @@ export class OpsService {
   }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
     await this.vendorOrAdmin(vendorId, user);
+    // R55: a non-UUID userId must 404, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.userId)) throw new NotFoundException('User not found');
     const u = await this.users.findOne({ where: { id: dto.userId } });
     if (!u) throw new NotFoundException('User not found');
     try {
@@ -657,6 +673,8 @@ export class OpsService {
   }
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, dto: Partial<TeamMemberDto> & { status?: 'active' | 'inactive' }) {
     await this.vendorOrAdmin(vendorId, user);
+    // R55: a non-UUID memberId must 404, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(memberId)) throw new NotFoundException('Team member not found');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('Team member not found');
     Object.assign(m, dto);
@@ -664,6 +682,8 @@ export class OpsService {
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
     await this.vendorOrAdmin(vendorId, user);
+    // R55: a non-UUID memberId must 404, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(memberId)) throw new NotFoundException('Team member not found');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('Team member not found');
     await this.team.remove(m);
@@ -673,10 +693,14 @@ export class OpsService {
   // ---------------- INTERNAL COMPANY TASKS (§27.9) ----------------
   async createTask(user: AuthedUser, dto: CreateTaskDto) {
     if (dto.assigneeId) {
+      // R55: a non-UUID assigneeId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.assigneeId)) throw new NotFoundException('Assignee user not found');
       const u = await this.users.findOne({ where: { id: dto.assigneeId } });
       if (!u) throw new NotFoundException('Assignee user not found');
     }
     if (dto.sourceType === 'complaint' && dto.sourceId) {
+      // R55: a non-UUID sourceId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.sourceId)) throw new NotFoundException('Source ticket not found');
       const t = await this.tickets.findOne({ where: { id: dto.sourceId } });
       if (!t) throw new NotFoundException('Source ticket not found');
     }
@@ -700,6 +724,8 @@ export class OpsService {
     throw new ForbiddenException('No tasks assigned to you');
   }
   async updateTask(id: string, user: AuthedUser, dto: Partial<CreateTaskDto> & { status?: CompanyTask['status'] }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Task not found');
     const t = await this.tasks.findOne({ where: { id } });
     if (!t) throw new NotFoundException('Task not found');
     const staff = await this.hasPerm(user, 'tasks.manage');
@@ -1112,6 +1138,8 @@ export class OpsService {
    *  listing fee, never for a viewing. */
   async submitAdReceipt(adId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
     const input = this.validateAdReceiptInput(b);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(adId)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id: adId } });
     if (!a) throw new NotFoundException('Ad not found');
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
@@ -1158,6 +1186,8 @@ export class OpsService {
    *  already-paid listing returns as-is. */
   async confirmAdReceipt(adId: string, user: AuthedUser) {
     await this.assertOwner(user);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(adId)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id: adId } });
     if (!a) throw new NotFoundException('Ad not found');
     if (a.paymentStatus === 'paid' && a.receiptStatus === 'confirmed') return a;
@@ -1194,6 +1224,8 @@ export class OpsService {
    *  record (same rule as orders/bookings). */
   async rejectAdReceipt(adId: string, user: AuthedUser, reason?: string) {
     await this.assertOwner(user);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(adId)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id: adId } });
     if (!a) throw new NotFoundException('Ad not found');
     if (a.paymentStatus !== 'receipt_submitted' || a.receiptStatus !== 'pending') {
@@ -1245,6 +1277,8 @@ export class OpsService {
     }));
   }
   async updateNews(id: string, dto: UpdateNewsDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('News not found');
     const n = await this.news.findOne({ where: { id } });
     if (!n) throw new NotFoundException('News not found');
     if (dto.title?.trim()) n.title = dto.title.trim();
@@ -1254,6 +1288,8 @@ export class OpsService {
     return this.news.save(n);
   }
   async deleteNews(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('News not found');
     const n = await this.news.findOne({ where: { id } });
     if (!n) throw new NotFoundException('News not found');
     await this.news.remove(n);
@@ -1371,6 +1407,8 @@ export class OpsService {
     };
   }
   async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped' | 'banned', note?: string, banOwner = false) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');    // R35 (D-01 + D-80) — estate listings: the D-01 gate is the SOLE
     // gate. An estate listing with an unpaid listing fee can NEVER be
@@ -1430,6 +1468,8 @@ export class OpsService {
     return { ...a, bannedSiblingIds };
   }
   async getAd(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
     return a;
@@ -1456,6 +1496,8 @@ export class OpsService {
   }) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can edit ads');
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
     const asText = (key: string, val: unknown): string | null => {
@@ -1489,6 +1531,8 @@ export class OpsService {
     return saved;
   }
   async deleteAd(id: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
     const ledgerRows = await this.adPayments.find({ where: { adId: id } });
@@ -1517,6 +1561,8 @@ export class OpsService {
   async deleteTicket(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Ticket not found');
     const t = await this.tickets.findOne({ where: { id } });
     if (!t) throw new NotFoundException('Ticket not found');
     const ticketNumber = t.ticketNumber;
@@ -1530,6 +1576,8 @@ export class OpsService {
     return { deleted: true, ticketId: id, ticketNumber };
   }
   async bumpAd(id: string, field: 'impressions' | 'clicks') {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
     a[field] += 1;
@@ -1812,11 +1860,15 @@ export class OpsService {
     }
   }
   async updateDepartment(id: string, dto: Partial<DepartmentDto> & { isActive?: boolean }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Department not found');
     const d = await this.departments.findOne({ where: { id } });
     if (!d) throw new NotFoundException('Department not found');
     Object.assign(d, dto); return this.departments.save(d);
   }
   async deleteDepartment(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Department not found');
     const d = await this.departments.findOne({ where: { id } });
     if (!d) throw new NotFoundException('Department not found');
     const used = await this.employees.count({ where: { departmentId: id } });
@@ -1825,6 +1877,8 @@ export class OpsService {
   }
 
   async createEmployee(user: AuthedUser, dto: EmployeeDto) {
+    // R55: non-UUID user/department/manager ids must 404, never reach Postgres as uuid casts and 500.
+    if (!UUID_RE.test(dto.userId)) throw new NotFoundException('User not found');
     const u = await this.users.findOne({ where: { id: dto.userId } });
     if (!u) throw new NotFoundException('User not found');
     // Fix round 4, G2: one employee record per user, enforced here —
@@ -1834,10 +1888,14 @@ export class OpsService {
     const dup = await this.employees.findOne({ where: { userId: dto.userId } });
     if (dup) throw new ConflictException('User already has an employee record');
     if (dto.departmentId) {
+      // R55: a non-UUID departmentId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.departmentId)) throw new NotFoundException('Department not found');
       const d = await this.departments.findOne({ where: { id: dto.departmentId } });
       if (!d) throw new NotFoundException('Department not found');
     }
     if (dto.managerId) {
+      // R55: a non-UUID managerId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.managerId)) throw new NotFoundException('Manager employee record not found');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('Manager employee record not found');
     }
@@ -1892,11 +1950,15 @@ export class OpsService {
     return out;
   }
   async getEmployee(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
     return e;
   }
   async updateEmployee(id: string, user: AuthedUser, dto: Partial<EmployeeDto> & { accountStatus?: Employee['accountStatus'] }) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
     // Fix round 14, B6 (note 45) — the platform owner can never be
@@ -1907,10 +1969,14 @@ export class OpsService {
       if (linked?.role === 'admin') throw new ForbiddenException('The platform owner cannot be terminated');
     }
     if (dto.departmentId) {
+      // R55: a non-UUID departmentId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.departmentId)) throw new NotFoundException('Department not found');
       const d = await this.departments.findOne({ where: { id: dto.departmentId } });
       if (!d) throw new NotFoundException('Department not found');
     }
     if (dto.managerId) {
+      // R55: a non-UUID managerId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.managerId)) throw new NotFoundException('Manager employee record not found');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('Manager employee record not found');
       if (dto.managerId === id) throw new BadRequestException('An employee cannot be their own manager');
@@ -1938,6 +2004,8 @@ export class OpsService {
   async deleteEmployee(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
     if (e.accountStatus !== 'terminated') throw new ConflictException('Only a terminated employee record can be deleted');
@@ -1991,6 +2059,8 @@ export class OpsService {
     let target: User | null = null;
     let existingUser = false;
     if (dto.userId) {
+      // R55: a non-UUID userId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.userId)) throw new NotFoundException('User not found');
       target = await this.users.findOne({ where: { id: dto.userId } });
       if (!target) throw new NotFoundException('User not found');
       if (dto.phone && target.phone && phone !== target.phone) {
@@ -2002,10 +2072,14 @@ export class OpsService {
       if (target) existingUser = true;
     }
     if (dto.departmentId) {
+      // R55: a non-UUID departmentId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.departmentId)) throw new NotFoundException('Department not found');
       const d = await this.departments.findOne({ where: { id: dto.departmentId } });
       if (!d) throw new NotFoundException('Department not found');
     }
     if (dto.managerId) {
+      // R55: a non-UUID managerId must 404, never reach Postgres as a uuid cast and 500.
+      if (!UUID_RE.test(dto.managerId)) throw new NotFoundException('Manager employee record not found');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('Manager employee record not found');
     }
@@ -2061,6 +2135,8 @@ export class OpsService {
   /** Owner re-issues a temporary password any time (old one stops working).
    *  Returned ONCE; the employee must change it on next login. */
   async tempPasswordForEmployee(id: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
     const u = await this.users.findOne({ where: { id: e.userId } });
@@ -2077,6 +2153,8 @@ export class OpsService {
   }
   async resetEmployeePassword(id: string, user: AuthedUser, newPassword: string) {
     if (!newPassword || newPassword.length < 6) throw new BadRequestException('New password must be at least 6 characters');
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
     const u = await this.users.findOne({ where: { id: e.userId } });
@@ -2091,6 +2169,8 @@ export class OpsService {
     return { reset: true };
   }
   async employeeActivity(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
     return this.empActivity.find({ where: { employeeId: id }, order: { createdAt: 'DESC' }, take: 200 });

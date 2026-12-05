@@ -17,6 +17,12 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
 
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
+ *  empty list), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class CreateJobDto {
   @IsString() vendorId!: string;
   @IsString() title!: string;
@@ -173,6 +179,8 @@ export class JobsService {
   }
 
   async getJob(id: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Job not found');
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('Job not found');
     return presentJob(j);
@@ -181,6 +189,8 @@ export class JobsService {
   /** R35 (S4-D04): a vendor edits ONE of his own jobs (admin: any).
    *  Only the fields the form sends are overwritten. */
   async updateJob(id: string, user: AuthedUser, dto: UpdateJobDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Job not found');
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('Job not found');
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
@@ -202,6 +212,8 @@ export class JobsService {
    *  vendor must decide on the applications first (the frontend
    *  blocks the delete the same way). */
   async deleteJob(id: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Job not found');
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('Job not found');
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
@@ -219,6 +231,8 @@ export class JobsService {
   /** A vendor posts a job for ONE of his own businesses (admin: any).
    *  companyName defaults to the vendor's nameAr. */
   async createJob(user: AuthedUser, dto: CreateJobDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
@@ -242,6 +256,8 @@ export class JobsService {
    *  first for a clean message, and the DB constraint is the backstop
    *  against a race. */
   async applyJob(jobId: string, user: AuthedUser, dto: ApplyJobDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(jobId)) throw new NotFoundException('Job not found');
     const j = await this.jobs.findOne({ where: { id: jobId } });
     if (!j) throw new NotFoundException('Job not found');
     const existing = await this.apps.findOne({ where: { jobId, userId: user.id } });
@@ -371,6 +387,8 @@ export class JobsService {
    *  application's review status — the applicant sees it at once
    *  from GET /jobs/applications/mine. Anyone else gets 403. */
   async updateApplication(id: string, user: AuthedUser, dto: UpdateApplicationDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Application not found');
     const a = await this.apps.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Application not found');
     const j = await this.jobs.findOne({ where: { id: a.jobId } });
@@ -391,6 +409,8 @@ export class JobsService {
    *  himself withdraws; the owner deletes any row (cleanup of test /
    *  orphaned applications). 404 when the row is already gone. */
   async deleteApplication(id: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Application not found');
     const a = await this.apps.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Application not found');
     if (user.role !== 'admin' && a.userId !== user.id) {
@@ -404,6 +424,8 @@ export class JobsService {
    *  the owner (cleanup of orphaned rows, e.g. a seeker whose account
    *  was deleted before the deleteUser cascade covered seekers). */
   async deleteSeeker(id: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Seeker profile not found');
     const s = await this.seekers.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Seeker profile not found');
     if (user.role !== 'admin' && s.userId !== user.id) {

@@ -23,6 +23,12 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
+/** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
+ *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
+ *  empty list), never reach Postgres as a uuid cast and 500
+ *  (QueryFailedError 'invalid input syntax for type uuid'). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class CreateSettlementDto {
   @IsString() vendorId!: string;
   @IsString() @MinLength(1) period!: string;
@@ -54,6 +60,8 @@ export class SettlementsService {
   }
 
   async create(u: AuthedUser, dto: CreateSettlementDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     const net = dto.net ?? 0;
@@ -79,6 +87,8 @@ export class SettlementsService {
   }
 
   async markPaid(id: string, u: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Settlement not found');
     const s = await this.settlements.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Settlement not found');
     if (s.status === 'paid') throw new ConflictException('Settlement is already paid');
