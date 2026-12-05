@@ -11204,8 +11204,15 @@ function openRejectAd(id){
     + '<div class="form-actions"><button class="btn btn-danger" onclick="confirmRejectAd(\''+id+'\')">تأكيد الرفض</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
 function adminReports(){
-  /* R35 F-Ads (D-75): the owner's reports tab reads the server list. */
-  if(typeof w4SyncUserReports === 'function') w4SyncUserReports().then(function(){ try{ render(); }catch(e){} });
+  /* R35 F-Ads (D-75): the owner's reports tab reads the server list.
+     R55 (panel-hangs): guard the render-path kick with a loaded flag +
+     the in-flight flag — the unguarded kick re-fired on EVERY render
+     because w4SyncUserReports returns an already-resolved promise for
+     non-owners (and for the owner before the predicate fix below), so
+     .then(render) chained into an infinite microtask loop that wedged
+     the page (13+ min freeze, R53). Same loaded-flag pattern as
+     adminSubs (R17/R18). */
+  if(typeof w4SyncUserReports === 'function' && !W4._userReportsLoaded && !_userReportsSyncing) w4SyncUserReports().then(function(){ try{ W4._userReportsLoaded = true; }catch(e){} try{ render(); }catch(e){} });
   var h = '<p class="muted" style="margin-top:0">بلاغات المستخدمين عن إعلانات وهمية أو مخالفة وعن محتوى مخالف في صفحات الأنشطة. راجع كل بلاغ واتخذ إجراءً: حظر الإعلان، تعطيل النشاط المخالف، أو تجاهل البلاغ.</p>';
   if(!S.reports.length) h += '<div class="empty">لا توجد بلاغات مسجلة بعد.</div>';
   else{
@@ -11403,7 +11410,11 @@ function deleteNews(id){
    the local S.reports list is only a fallback for demo rows. */
 var _userReportsSyncing = false;
 function w4SyncUserReports(){
-  if(!S.account || !S.account.isOwner || _userReportsSyncing) return Promise.resolve(S.reports);
+  /* R55 (panel-hangs): the owner predicate was S.account.isOwner, which
+     is never set anywhere (applyMe sets S.isOwner) — so the owner never
+     fetched /reports and the function always returned an already-resolved
+     promise, which fed the render loop in adminReports. */
+  if(!S.account || !S.isOwner || _userReportsSyncing) return Promise.resolve(S.reports);
   _userReportsSyncing = true;
   return apiGet('/reports').then(function(list){
     _userReportsSyncing = false;
@@ -23534,7 +23545,11 @@ adminStats = function(){
       + '<tr><td><b>الإجمالي (مجموع الأقسام)</b></td><td><b>' + fmt(r.total || 0) + '</b></td></tr>'
       + '</tbody></table></div>'
       + w14ReportsDetailsHTML(r);
-  } else if(!W4.reportsLoaded){
+  } else if(!W4.reportsLoaded && !W4._reportsSyncing){
+    /* R55 (panel-hangs): the missing _reportsSyncing guard let EVERY
+       render re-fire w4SyncReports while the first load was still in
+       flight (13 bookings-counts + 10 revenue requests for one load,
+       measured on base) — same guard the other three call sites have. */
     w4SyncReports().then(function(){ try{ render(); }catch(e){} });
     h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة</h2><span class="line"></span></div><div class="empty">جارٍ تحميل تقرير الحجوزات من المنصة…</div>';
   } else if(W4._reportsNoPerm){
@@ -24166,11 +24181,19 @@ saveSettings = function(){
 /* ================= الموظفون والأقسام — من الخادم ================= */
 function w4SyncUsers(){
   if(!w4IsOwner()) return Promise.resolve();
-  return apiGet('/admin/users').then(function(list){
+  /* R55 (panel-hangs): coalesce concurrent syncs — the 10 s throttle in
+     adminDash lets a second render kick a duplicate /admin/users fetch
+     while the first is still in flight on a slow connection. */
+  if(W4._usersSyncing) return W4._usersSyncing;
+  var p = apiGet('/admin/users').then(function(list){
     W4.users = {};
     (Array.isArray(list) ? list : []).forEach(function(u){ if(u && u.id && !w9IsDeleted('user', u.id)) W4.users[u.id] = u; });
     return W4.users;
   }).catch(function(e){ w4LogErr('users', e); return {}; });
+  W4._usersSyncing = p;
+  var w55clearUsers = function(){ try{ if(W4._usersSyncing === p) W4._usersSyncing = null; }catch(e){} };
+  p.then(w55clearUsers, w55clearUsers);
+  return p;
 }
 var __w4orig_adminRoles = (typeof adminRoles === 'function') ? adminRoles : null;
 var __w4orig_saveEmployeeForm = (typeof saveEmployeeForm === 'function') ? saveEmployeeForm : null;
@@ -31540,6 +31563,10 @@ function w14ManualRefresh(){
      القديمة (ما قبل الإصلاح) من W6.subsData / W15_SUBROWS. */
   try{ W15_SUBROWS = null; W15_SUBROWS_AT = 0; }catch(e){}
   try{ if(typeof W6 !== 'undefined' && W6){ W6.subsData = null; W6.subsLoaded = false; W6.subsAt = 0; } }catch(e){}
+  /* R55 (panel-hangs): «تحديث الآن» must re-fetch the reports tab too —
+     the loaded flag (set on the first reports render) would otherwise
+     pin the list until the next page load. */
+  try{ if(typeof W4 !== 'undefined' && W4) W4._userReportsLoaded = false; }catch(e){}
   var done = function(){
     try{ if(typeof w6LoadSubscribers === 'function') w6LoadSubscribers(); }catch(e){}
     try{ render(); }catch(e){}
