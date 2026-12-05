@@ -1064,7 +1064,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '0224053';
+var DN_BUILD = '87be739';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -19684,7 +19684,7 @@ function w3RefreshAll(){
   jobs.push(w3SyncSvcRequests());
   /* R35 (D-44): news from the server, like the other synced lists. */
   jobs.push(w4SyncNews().catch(function(){}));
-  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ فقط عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود فورًا إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} } }).catch(function(){ W3.myCourier=null; }));  /* W20-M1: role-gated fetches never fire for a plain customer. */
+  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ فقط عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود فورًا إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} /* R53: فشل الاستئناف الصامت بعد التحديث — إن كان إذن الموقع مرفوضًا في المتصفح فلن تبدأ المشاركة أبدًا ولن يعرف المندوب إلا من حبة اللوحة؛ نبّهه مرة واحدة هنا (Permissions API إن توفر، وإلا لا شيء). */ try{ if(navigator.permissions && navigator.permissions.query){ navigator.permissions.query({name:'geolocation'}).then(function(r){ if(r && r.state==='denied'){ toast('الموقع (GPS) مرفوض من المتصفح — موقعك مش بيتبعت دلوقتي رغم إنك «متاح». فعّله من إعدادات المتصفح عشان تفضل ظاهر كأقرب مسؤول توصيل.', true); } }).catch(function(){}); } }catch(e){} } }).catch(function(){ W3.myCourier=null; }));  /* W20-M1: role-gated fetches never fire for a plain customer. */
   if(w4IsOwner()) jobs.push(w3RefreshCouriers());
   if(w3IsCourier()) jobs.push(apiGet('/deliveries/mine').then(function(l){ W3.myDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myDeliveries=[]; }));
   /* R35 (S5-D6, spec §14 «تتبع على الخريطة»): the customer's own orders'
@@ -21261,7 +21261,12 @@ function w3CourierTaskActions(d, mineTask){
    مهمة؛ الإحداثيات تُرسَل إلى POST /couriers/me/location وتُحدَّث
    دوريًا عبر watchPosition طوال فترة التوفر.
    ============================================================ */
-var W3_GEO_DENIED_MSG = 'الموقع (GPS) إلزامي للعمل في التوصيل: لازم تفعّل إذن الموقع من المتصفح عشان صاحب النشاط يشوف مكانك ويبعت لك أقرب الطلبات. فعّل الموقع من إعدادات المتصفح ثم حاول مرة أخرى — بدون الموقع لا يمكن أن تصبح «متاحًا» ولا قبول المهام.';
+/* R53: صادقة — رفض الإذن يمنع التحوّل إلى «متاح» (w3ToggleCourierAvail
+   يوقف التحويل)، لكن قبول مهمة وأنت «متاح» أصلًا يمرّ بأفضل جهد (R15:
+   w3CourierAccept لا يلغي القبول عند الرفض، ويظهر للمشرف «بدون موقع
+   حي»). الصياغة القديمة «لا يمكن أن تصبح متاحًا ولا قبول المهام» كانت
+   تدّعي حظرًا غير موجود في القبول. */
+var W3_GEO_DENIED_MSG = 'الموقع (GPS) إلزامي للعمل في التوصيل: لازم تفعّل إذن الموقع من المتصفح عشان صاحب النشاط يشوف مكانك ويبعت لك أقرب الطلبات. فعّل الموقع من إعدادات المتصفح ثم حاول مرة أخرى — بدون الموقع لا يمكن أن تصبح «متاحًا»، ولو قبلت مهمة بدونه ستظهر عند صاحب النشاط بلا موقع حي.';
 function w3GeoSend(lat, lng){
   W3.geo.lat = lat; W3.geo.lng = lng; W3.geo.lastAt = Date.now(); W3.geo.status = 'on';
   return apiPost('/couriers/me/location', {lat:lat, lng:lng}).catch(function(){});
@@ -21515,10 +21520,23 @@ function w3SortCouriersByLocation(list){
    توفرها، وإلا الحالة الصادقة: موقع محدَّث أو بلا موقع حي (لا يُدَّعى
    قرب بلا إحداثيات). */
 function w3CourierDistanceLabel(c){
+  /* R53: العمر لا الثنائية — «موقعه مُحدَّث» كانت تُخفي أن الموقع قد
+     يكون من ساعات، والمسافة نفسها قد تكون قديمة؛ نفس حساب «منذ X
+     دقيقة» في تتبع العميل. */
+  var _at = c.lastLocationAt || c.locationUpdatedAt || null;
+  var _mins = null;
+  if(_at){ _mins = Math.max(0, Math.round((Date.now() - new Date(_at).getTime()) / 60000)); }
+  var _age = (_mins === null || _mins === 0) ? '' : (_mins < 60 ? ' (آخر تحديث منذ ' + _mins + ' دقيقة)' : ' (آخر تحديث منذ أكثر من ساعة)');
   if(c.distanceKm!=null && isFinite(c.distanceKm)){
-    return c.distanceKm < 1 ? ' — على بُعد ' + Math.round(c.distanceKm*1000) + ' م' : ' — على بُعد ' + (+c.distanceKm).toFixed(1) + ' كم';
+    var _d = c.distanceKm < 1 ? ' — على بُعد ' + Math.round(c.distanceKm*1000) + ' م' : ' — على بُعد ' + (+c.distanceKm).toFixed(1) + ' كم';
+    return _d + _age;
   }
-  if(c.lastLocationAt||c.locationUpdatedAt||c.lat!=null||c.currentLat!=null) return ' — موقعه مُحدَّث';
+  if(_mins !== null){
+    if(_mins === 0) return ' — موقعه مُحدَّث الآن';
+    if(_mins < 60) return ' — موقعه مُحدَّث منذ ' + _mins + ' دقيقة';
+    return ' — موقعه مُحدَّث منذ أكثر من ساعة';
+  }
+  if(c.lat!=null||c.currentLat!=null) return ' — موقعه مُحدَّث';
   return ' — بلا موقع حي';
 }
 function w3LoadFreeCouriers(orderLocalId, deliveryId){
@@ -21529,7 +21547,11 @@ function w3LoadFreeCouriers(orderLocalId, deliveryId){
      vendor. The admin variant already does this via the delivery row. */
   var _dv2 = null; (W3.vendorDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv2 = x; });
   if(_dv2 && _dv2.vendorId) _vid = _dv2.vendorId;
-  var _q = _vid ? ('?vendorId=' + encodeURIComponent(_vid) + '&deliveryId=' + encodeURIComponent(deliveryId)) : '';
+  /* R53: أرسل deliveryId دائمًا حتى لو تعذّر حلّ vendorId — الخادم
+     يحلّ النشاط من المهمة نفسها (R53 في availableCouriers) فيحسب
+     المسافات؛ الصياغة القديمة كانت تسقطهما معًا (_q='') فتعود كل
+     distanceKm null. */
+  var _q = '?deliveryId=' + encodeURIComponent(deliveryId) + (_vid ? ('&vendorId=' + encodeURIComponent(_vid)) : '');
   apiGet('/deliveries/available-couriers' + _q).then(function(list){
     W3.freeCouriers = w3SortCouriersByLocation(Array.isArray(list)?list:[]);
     var wrap = document.getElementById('w3-vc-wrap-'+orderLocalId);
@@ -21644,7 +21666,9 @@ adminDelivery = function(){
     var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';  });  return h + '</div>';};
 function w3LoadFreeCouriersAdmin(deliveryId){
   var _dv = null; (W4.ownerDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv = x; });
-  var _q2 = (_dv && _dv.vendorId) ? ('?vendorId=' + encodeURIComponent(_dv.vendorId) + '&deliveryId=' + encodeURIComponent(deliveryId)) : '';
+  /* R53: أرسل deliveryId دائمًا (انظر w3LoadFreeCouriers) — الخادم
+     يحلّ النشاط من المهمة نفسها فيحسب المسافات. */
+  var _q2 = '?deliveryId=' + encodeURIComponent(deliveryId) + ((_dv && _dv.vendorId) ? ('&vendorId=' + encodeURIComponent(_dv.vendorId)) : '');
   apiGet('/deliveries/available-couriers' + _q2).then(function(list){
     W3.freeCouriers = w3SortCouriersByLocation(Array.isArray(list)?list:[]);
     var wrap = document.getElementById('w3-asg-wrap-'+deliveryId);
