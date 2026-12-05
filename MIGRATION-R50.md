@@ -124,18 +124,28 @@ phone and one consent-screen allow. Exact steps (also in
    app name "Diarb Negm", support + developer email
    ahmed99220022@gmail.com → Save. Under Audience → Test users,
    add ahmed99220022@gmail.com.
-5. APIs & Services → Credentials → Create Credentials → OAuth
+5. **Publish the app to Production FIRST** (OAuth consent screen →
+   PUBLISH APP) — BEFORE minting the token in step 7. A refresh
+   token minted while the app is in Testing expires after 7 days
+   (Google's OAuth docs, "Refresh token expiration" — gmail.send is
+   not in the name/email/profile exception), and it KEEPS that
+   7-day expiry even if the app is published later. The app stays
+   unverified — Google shows an "unverified app" warning at consent;
+   Ahmed clicks through it (Advanced → Go to Diarb Negm). No
+   verification submission is needed: the app is only ever used by
+   his own account.
+6. APIs & Services → Credentials → Create Credentials → OAuth
    client ID → Application type **Desktop app** → name "Diarb Negm
    backend" → Create. Copy Client ID + Client secret.
-6. Open the auth URL (replace `<CLIENT_ID>`):
+7. Open the auth URL (replace `<CLIENT_ID>`):
    `https://accounts.google.com/o/oauth2/v2/auth?client_id=<CLIENT_ID>&redirect_uri=http://localhost&response_type=code&scope=https://www.googleapis.com/auth/gmail.send&access_type=offline&prompt=consent`
    Sign in, allow sending email. Google redirects to
    `http://localhost/?code=<CODE>` — copy `<CODE>` from the address
    bar (the page not loading is expected).
-7. Exchange the code (terminal, values pasted, never saved):
+8. Exchange the code (terminal, values pasted, never saved):
    `curl -s -X POST https://oauth2.googleapis.com/token -d "code=<CODE>&client_id=<CLIENT_ID>&client_secret=<CLIENT_SECRET>&redirect_uri=http://localhost&grant_type=authorization_code"`
    The reply's `refresh_token` is `GMAIL_REFRESH_TOKEN`.
-8. Set the three GMAIL_* vars on Render (Step C) and redeploy
+9. Set the three GMAIL_* vars on Render (Step C) and redeploy
    (Manual Deploy → Deploy latest commit, or push any commit).
 
 ### Step E — Verify the backend (browser)
@@ -209,9 +219,11 @@ curl -s https://ahmed99220022-create.github.io/diarb-negm/ | grep -o "onrender.c
 ## 6. What needs Ahmed (complete list — nothing else)
 
 1. **Google Cloud OAuth (§4):** sign in to console.cloud.google.com
-   as ahmed99220022@gmail.com, one 2SV tap on his phone, allow the
-   Gmail send consent, and (if the browser task cannot copy it) read
-   the `?code=` value from the localhost redirect address bar.
+   as ahmed99220022@gmail.com, one 2SV tap on his phone, click
+   PUBLISH APP on the OAuth consent screen, allow the Gmail send
+   consent (clicking through the "unverified app" warning), and (if
+   the browser task cannot copy it) read the `?code=` value from the
+   localhost redirect address bar.
    ~10 minutes, once.
 2. Nothing else. No card, no phone-number verification, no payment,
    no domain, no decision. If the OAuth step cannot be done, the

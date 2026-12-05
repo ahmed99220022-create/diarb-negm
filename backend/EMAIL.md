@@ -27,16 +27,27 @@ for the parent / whoever owns the Railway project.
 # 3. APIs & Services -> Library -> search "Gmail API" -> Enable.
 # 4. APIs & Services -> OAuth consent screen -> User type: External
 #    -> app name "Diarb Negm", user support email + developer email
-#    ahmed99220022@gmail.com -> Save. (No verification needed: the
-#    app is only ever used by Ahmed's own account, so it stays in
-#    "Testing" and the account must be listed as a test user — add
-#    ahmed99220022@gmail.com under Audience -> Test users.)
-# 5. APIs & Services -> Credentials -> Create Credentials -> OAuth
+#    ahmed99220022@gmail.com -> Save. Add ahmed99220022@gmail.com
+#    under Audience -> Test users.
+# 5. **PUBLISH THE APP TO PRODUCTION FIRST** (OAuth consent screen
+#    -> "Publish app") — BEFORE minting the refresh token in step 7.
+#    This is not optional: Google's docs (OAuth 2.0 guide, "Refresh
+#    token expiration") say a project with an External consent screen
+#    in "Testing" is issued refresh tokens expiring in **7 days**
+#    (gmail.send is not in the name/email/profile exception), and a
+#    token minted in Testing KEEPS its 7-day expiry even if the app
+#    is published later. A token minted AFTER publishing does not
+#    carry the 7-day clock. The app stays UNVERIFIED — Google shows
+#    an "unverified app" warning at consent; Ahmed clicks through it
+#    (Advanced -> Go to Diarb Negm). No verification submission is
+#    needed: the app is only ever used by his own account, and
+#    unverified apps may have up to 100 users.
+# 6. APIs & Services -> Credentials -> Create Credentials -> OAuth
 #    client ID -> Application type: **Desktop app** -> name
 #    "Diarb Negm backend" -> Create. Copy the **Client ID** and
 #    **Client secret** (they go into Render as GMAIL_CLIENT_ID and
 #    GMAIL_CLIENT_SECRET — values only in the dashboard, never git).
-# 6. Get a refresh token: open
+# 7. Get a refresh token: open
 #    https://accounts.google.com/o/oauth2/v2/auth?client_id=<CLIENT_ID>&redirect_uri=http://localhost&response_type=code&scope=https://www.googleapis.com/auth/gmail.send&access_type=offline&prompt=consent
 #    (replace <CLIENT_ID>), sign in as ahmed99220022@gmail.com,
 #    allow "Diarb Negm" to send email. Google redirects to
@@ -47,11 +58,11 @@ for the parent / whoever owns the Railway project.
 #    curl -s -X POST https://oauth2.googleapis.com/token -d \
 #      "code=<CODE>&client_id=<CLIENT_ID>&client_secret=<CLIENT_SECRET>&redirect_uri=http://localhost&grant_type=authorization_code"
 #    The JSON reply contains **refresh_token** — that is
-#    GMAIL_REFRESH_TOKEN on Render. (A Desktop-app refresh token
-#    does not expire from disuse while the app stays in Testing and
-#    the account stays a test user; if Google ever rejects it with
-#    invalid_grant, repeat step 6.)
-# 7. Set the three GMAIL_* vars on Render, redeploy, smoke-test:
+#    GMAIL_REFRESH_TOKEN on Render. (Minted AFTER step 5's publish,
+#    it does not carry the 7-day Testing expiry; it can still expire
+#    if revoked, unused for 6 months, or on a password change — if
+#    Google ever rejects it with invalid_grant, repeat step 7.)
+# 8. Set the three GMAIL_* vars on Render, redeploy, smoke-test:
 #    register ahmed99220022+r50live@gmail.com in the live app — the
 #    code must arrive in Gmail within ~1 minute.
 #
