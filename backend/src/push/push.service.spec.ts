@@ -1,0 +1,173 @@
+// R55 — PushService unit tests (no network, no DB).
+//
+// VAPID keys here are generated fresh per run by web-push itself
+// (test-only, never committed, never reused) — they prove the
+// service accepts a well-formed config and refuses a missing one.
+import * as webpush from 'web-push';
+import { PushService } from './push.module';
+
+function fakeRepo() {
+  return {
+    rows: [] as any[],
+    findOne: jest.fn(async ({ where }: any) => {
+      return fakeRepoStore.rows.find((r) => r.endpoint === where.endpoint) ?? null;
+    }),
+    create: jest.fn((dto: any) => ({ id: 'new-id', ...dto })),
+    save: jest.fn(async (row: any) => row),
+    delete: jest.fn(async () => ({ affected: 1 })),
+    find: jest.fn(async () => fakeRepoStore.rows),
+  };
+}
+// Shared mutable store so findOne/find see the same rows.
+const fakeRepoStore: { rows: any[] } = { rows: [] };
+
+const SUB = {
+  endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint-1',
+  keys: { p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g', auth: 'tBHItJI5svbpez7KI4CCXg' },
+};
+
+describe('PushService (R55 VAPID web push)', () => {
+  const OLD_ENV = { ...process.env };
+  let keys: webpush.VapidKeys;
+
+  beforeAll(() => {
+    keys = webpush.generateVAPIDKeys();
+  });
+
+  beforeEach(() => {
+    fakeRepoStore.rows = [];
+    process.env.VAPID_PUBLIC_KEY = keys.publicKey;
+    process.env.VAPID_PRIVATE_KEY = keys.privateKey;
+    process.env.VAPID_SUBJECT = 'mailto:test@example.invalid';
+  });
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  function service(sender?: any) {
+    const repo: any = fakeRepo();
+    // Bind the shared store into the fake repo's closures.
+    repo.findOne = jest.fn(async ({ where }: any) =>
+      fakeRepoStore.rows.find((r) => r.endpoint === where.endpoint) ?? null);
+    repo.find = jest.fn(async ({ where }: any) =>
+      fakeRepoStore.rows.filter((r) => !where?.userId || r.userId === where.userId));
+    repo.delete = jest.fn(async (where: any) => {
+      const before = fakeRepoStore.rows.length;
+      // The service prunes by {id} and unsubscribes by {userId, endpoint}.
+      fakeRepoStore.rows = fakeRepoStore.rows.filter((r) => {
+        if (where.id) return r.id !== where.id;
+        return !(r.endpoint === where.endpoint && (!where.userId || r.userId === where.userId));
+      });
+      return { affected: before - fakeRepoStore.rows.length };
+    });
+    return { svc: new PushService(repo, sender), repo };
+  }
+
+  it('reports not-configured when any VAPID env var is missing', () => {
+    delete process.env.VAPID_PRIVATE_KEY;
+    const { svc } = service();
+    expect(svc.configured()).toBe(false);
+    expect(svc.vapidPublicKey()).toBeNull();
+  });
+
+  it('reports configured + public key when all three env vars are set', () => {
+    const { svc } = service();
+    expect(svc.configured()).toBe(true);
+    expect(svc.vapidPublicKey()).toBe(keys.publicKey);
+  });
+
+  it('subscribe() throws 503 push-not-configured when VAPID is missing', async () => {
+    delete process.env.VAPID_PUBLIC_KEY;
+    const { svc } = service();
+    await expect(svc.subscribe('u1', SUB)).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('subscribe() creates a new row for a fresh endpoint', async () => {
+    const { svc, repo } = service();
+    const res = await svc.subscribe('u1', SUB);
+    expect(res).toEqual({ subscribed: true, endpoint: SUB.endpoint, updated: false });
+    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth,
+    }));
+  });
+
+  it('subscribe() refreshes the keys when the endpoint already exists', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: 'old', auth: 'old' }];
+    const { svc, repo } = service();
+    const res = await svc.subscribe('u1', SUB);
+    expect(res.updated).toBe(true);
+    expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ p256dh: SUB.keys.p256dh }));
+  });
+
+  it('subscribe() rejects a non-http(s) endpoint', async () => {
+    const { svc } = service();
+    await expect(svc.subscribe('u1', { ...SUB, endpoint: 'ftp://x/y' })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('unsubscribe() removes only the caller’s row', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint }];
+    const { svc } = service();
+    const res = await svc.unsubscribe('u1', SUB.endpoint);
+    expect(res.removed).toBe(true);
+    expect(fakeRepoStore.rows).toHaveLength(0);
+  });
+
+  it('sendToUser() reports zero subscriptions when the user has none', async () => {
+    const sender = jest.fn(async () => ({ statusCode: 201 }));
+    const { svc } = service(sender);
+    const res = await svc.sendToUser('u1', { title: 't', body: 'b' });
+    expect(res).toEqual({ subscriptions: 0, sent: 0, failed: 0, results: [] });
+    expect(sender).not.toHaveBeenCalled();
+  });
+
+  it('sendToUser() sends an encrypted payload to each subscription', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const sender = jest.fn(async () => ({ statusCode: 201 }));
+    const { svc } = service(sender);
+    const res = await svc.sendToUser('u1', { title: 'طلبك خرج للتوصيل', body: 'الكابتن في الطريق إليك', url: '/orders/1' });
+    expect(res.sent).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(sender).toHaveBeenCalledTimes(1);
+    const [sub, payload, opts] = sender.mock.calls[0] as unknown as [any, any, any];
+    expect(sub.endpoint).toBe(SUB.endpoint);
+    expect(JSON.parse(payload as string)).toEqual(
+      expect.objectContaining({ title: 'طلبك خرج للتوصيل', url: '/orders/1' }),
+    );
+    expect(opts.TTL).toBe(24 * 3600);
+  });
+
+  it('sendToUser() prunes a subscription the push service reports gone (410)', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const err: any = new Error('gone');
+    err.statusCode = 410;
+    const sender = jest.fn(async () => { throw err; });
+    const { svc } = service(sender);
+    const res = await svc.sendToUser('u1', { title: 't', body: 'b' });
+    expect(res.sent).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.results[0].pruned).toBe(true);
+    expect(fakeRepoStore.rows).toHaveLength(0);
+  });
+
+  it('sendToUser() keeps a subscription on a transient failure (no prune)', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const err: any = new Error('boom');
+    err.statusCode = 500;
+    const sender = jest.fn(async () => { throw err; });
+    const { svc } = service(sender);
+    const res = await svc.sendToUser('u1', { title: 't', body: 'b' });
+    expect(res.results[0].pruned).toBeUndefined();
+    expect(fakeRepoStore.rows).toHaveLength(1);
+  });
+
+  it('listMine() never leaks encryption keys', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth, userAgent: 'Chrome', createdAt: new Date() }];
+    const { svc } = service();
+    const rows = await svc.listMine('u1');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).not.toHaveProperty('p256dh');
+    expect(rows[0]).not.toHaveProperty('auth');
+    expect(rows[0].endpoint).toBe(SUB.endpoint);
+  });
+});

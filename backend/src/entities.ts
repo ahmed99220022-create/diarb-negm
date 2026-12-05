@@ -875,6 +875,37 @@ export class Notification {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** R55 — Web Push subscription (VAPID, RFC 8030 / RFC 8292).
+ * One row per browser/device: the browser vendor's push service
+ * (Google FCM for Chrome, Mozilla for Firefox, Apple for Safari)
+ * hands the browser an endpoint URL + encryption keys; the backend
+ * stores them and POSTs encrypted payloads to the endpoint. No
+ * third-party push vendor, no account, no card — the VAPID key pair
+ * is generated once locally (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY /
+ * VAPID_SUBJECT env vars) and the push services are free to send to.
+ * A subscription is keyed by endpoint (unique): re-subscribing the
+ * same browser updates the keys instead of duplicating the row.
+ * Endpoints that answer 404/410 (user uninstalled / revoked) are
+ * pruned on send. */
+@Entity('push_subscriptions')
+@Index(['userId'])
+@Index(['endpoint'], { unique: true })
+export class PushSubscription {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** users.id of the subscriber (the account that opted in). */
+  @Column() userId!: string;
+  /** Push-service endpoint URL (e.g. https://fcm.googleapis.com/fcm/send/…). */
+  @Column({ type: 'text' }) endpoint!: string;
+  /** Browser's ECDH public key (p256dh), URL-safe base64. */
+  @Column({ type: 'text' }) p256dh!: string;
+  /** Browser's auth secret, URL-safe base64. */
+  @Column({ type: 'text' }) auth!: string;
+  /** Browser / device label sent by the client (display only). */
+  @Column({ nullable: true }) userAgent?: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 @Entity('roles')
 @Index(['name'], { unique: true })
 export class RoleEntity {
@@ -1867,4 +1898,5 @@ export const ALL_ENTITIES = [
   HallPricing, ViewingHours, ViewingRequest, ServiceRequest,
   Banner, Settlement,
   Review,
+  PushSubscription,
   ServiceRequestQuote, NewsItem,];

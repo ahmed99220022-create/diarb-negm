@@ -1,0 +1,273 @@
+// R55 — Web Push notifications via VAPID (RFC 8030 / RFC 8292).
+//
+// WHY VAPID, WHY NOT A VENDOR: the browser vendors run the push
+// services themselves (Google FCM for Chrome, Mozilla for Firefox,
+// Apple for Safari) and delivering to them is FREE with no account
+// and no registration — the sender only proves its identity with a
+// VAPID P-256 key pair it generates itself. So the app needs no
+// OneSignal / Firebase project at all: the backend stores each
+// browser's PushSubscription (endpoint + encryption keys) and POSTs
+// an encrypted payload to the endpoint; the vendor's push service
+// wakes the service worker, which shows the notification. The only
+// setup is one local command — `npx web-push generate-vapid-keys` —
+// and three Railway env vars (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY /
+// VAPID_SUBJECT). No signup, no card, no new account in Ahmed's name.
+//
+// GITHUB PAGES SUBPATH: the frontend lives at /diarb-negm/, so the
+// service worker is registered as ./sw.js with scope ./ — the
+// default scope follows the script directory, which is exactly the
+// app's subpath. (Registering /sw.js would 404 on the project site.)
+//
+// iOS CAVEAT: on iPhone/iPad web push works only in a Home Screen web
+// app (iOS 16.4+, manifest display standalone) — a Safari tab cannot
+// subscribe. The frontend shows an Add-to-Home-Screen hint on iOS.
+//
+// NOT CONFIGURED = 503, NEVER A CRASH: with no VAPID env vars the
+// public-key endpoint reports {configured:false} and every mutating
+// endpoint answers 503 push-not-configured; the app otherwise works.
+import {
+  Module, Injectable, Controller, Get, Post, Delete, Body,
+  UseGuards, BadRequestException, ServiceUnavailableException,
+  Inject, Optional,
+} from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { IsString, IsOptional, IsUrl, IsObject, ValidateNested, MinLength, MaxLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import * as webpush from 'web-push';
+import { PushSubscription } from '../entities';
+import { JwtAuthGuard, CurrentUser } from '../common';
+import type { AuthedUser } from '../common';
+
+/** DI token for the push sender so unit tests can substitute a fake
+ *  without touching the network. Production factory wraps the real
+ *  web-push sender and applies the VAPID details on every send
+ *  (setVapidDetails is idempotent — it only sets module globals). */
+export const PUSH_SENDER_TOKEN = 'R55_PUSH_SENDER';
+export type PushSenderFn = (
+  subscription: webpush.PushSubscription,
+  payload: string,
+  options?: webpush.RequestOptions,
+) => Promise<webpush.SendResult>;
+
+export class PushKeysDto {
+  @IsString() @MinLength(10) p256dh!: string;
+  @IsString() @MinLength(10) auth!: string;
+}
+
+export class SubscribeDto {
+  @IsString() @IsUrl({ require_protocol: true, protocols: ['https', 'http'] }) endpoint!: string;
+  @IsObject() @ValidateNested() @Type(() => PushKeysDto) keys!: PushKeysDto;
+  @IsOptional() @IsString() @MaxLength(300) userAgent?: string;
+}
+
+export class UnsubscribeDto {
+  @IsString() @IsUrl({ require_protocol: true, protocols: ['https', 'http'] }) endpoint!: string;
+}
+
+export interface PushPayload {
+  title: string;
+  body: string;
+  /** Path inside the app opened on tap (default '/'). */
+  url?: string;
+}
+
+export interface PushSendResult {
+  endpoint: string;
+  ok: boolean;
+  statusCode?: number;
+  pruned?: boolean;
+  error?: string;
+}
+
+function vapidConfig(): { publicKey: string; privateKey: string; subject: string } | null {
+  const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
+  const subject = process.env.VAPID_SUBJECT?.trim();
+  if (!publicKey || !privateKey || !subject) return null;
+  return { publicKey, privateKey, subject };
+}
+
+@Injectable()
+export class PushService {
+  constructor(
+    @InjectRepository(PushSubscription) private subs: Repository<PushSubscription>,
+    @Optional() @Inject(PUSH_SENDER_TOKEN) private sender?: PushSenderFn,
+  ) {}
+
+  configured(): boolean {
+    return vapidConfig() !== null;
+  }
+
+  vapidPublicKey(): string | null {
+    return vapidConfig()?.publicKey ?? null;
+  }
+
+  private requireConfigured() {
+    const cfg = vapidConfig();
+    if (!cfg) {
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'push-not-configured',
+        message: 'Push notifications are not configured yet — set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT.',
+      });
+    }
+    return cfg;
+  }
+
+  private getSender(): PushSenderFn {
+    // VAPID details must be applied before ANY send (web-push throws
+    // otherwise) — wrap the injected sender (or the real one) so the
+    // unit-test fake gets the same call shape as production.
+    const cfg = this.requireConfigured();
+    const raw = this.sender ?? ((sub, payload, options) =>
+      webpush.sendNotification(sub, payload, options));
+    return (sub, payload, options) => {
+      webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+      return raw(sub, payload, options);
+    };
+  }
+
+  /** Store (or refresh) one browser subscription for the user. */
+  async subscribe(userId: string, dto: SubscribeDto) {
+    this.requireConfigured();
+    const endpoint = dto.endpoint.trim();
+    const p256dh = dto.keys.p256dh.trim();
+    const auth = dto.keys.auth.trim();
+    if (!/^https?:\/\//.test(endpoint) || endpoint.length > 2000) {
+      throw new BadRequestException('Invalid push endpoint');
+    }
+    const existing = await this.subs.findOne({ where: { endpoint } });
+    if (existing) {
+      existing.userId = userId;
+      existing.p256dh = p256dh;
+      existing.auth = auth;
+      existing.userAgent = dto.userAgent ?? existing.userAgent;
+      await this.subs.save(existing);
+      return { subscribed: true, endpoint, updated: true };
+    }
+    const row = this.subs.create({
+      userId, endpoint, p256dh, auth, userAgent: dto.userAgent ?? undefined,
+    });
+    await this.subs.save(row);
+    return { subscribed: true, endpoint, updated: false };
+  }
+
+  async unsubscribe(userId: string, endpoint: string) {
+    const res = await this.subs.delete({ userId, endpoint: endpoint.trim() });
+    return { removed: (res.affected ?? 0) > 0, endpoint };
+  }
+
+  listMine(userId: string) {
+    return this.subs.find({ where: { userId }, order: { createdAt: 'ASC' } })
+      .then((rows) => rows.map((r) => ({
+        endpoint: r.endpoint, userAgent: r.userAgent ?? null, createdAt: r.createdAt,
+      })));
+  }
+
+  /** Send one payload to every subscription of a user. Endpoints the
+   *  push service reports as gone (404/410) are pruned. */
+  async sendToUser(userId: string, payload: PushPayload): Promise<{
+    subscriptions: number; sent: number; failed: number; results: PushSendResult[];
+  }> {
+    const cfg = this.requireConfigured();
+    void cfg;
+    const rows = await this.subs.find({ where: { userId } });
+    if (rows.length === 0) return { subscriptions: 0, sent: 0, failed: 0, results: [] };
+    const sender = this.getSender();
+    const body = JSON.stringify({
+      title: payload.title.slice(0, 100),
+      body: payload.body.slice(0, 200),
+      url: payload.url ?? '/',
+    });
+    const results: PushSendResult[] = [];
+    for (const row of rows) {
+      try {
+        const res = await sender(
+          { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } },
+          body,
+          { TTL: 24 * 3600, urgency: 'normal', topic: 'diarb-negm' },
+        );
+        results.push({ endpoint: row.endpoint, ok: true, statusCode: res.statusCode });
+      } catch (e) {
+        const status = (e as { statusCode?: number })?.statusCode;
+        if (status === 404 || status === 410) {
+          await this.subs.delete({ id: row.id });
+          results.push({ endpoint: row.endpoint, ok: false, statusCode: status, pruned: true });
+        } else {
+          results.push({
+            endpoint: row.endpoint, ok: false, statusCode: status,
+            error: (e as Error)?.message ?? 'send failed',
+          });
+        }
+      }
+    }
+    return {
+      subscriptions: rows.length,
+      sent: results.filter((r) => r.ok).length,
+      failed: results.filter((r) => !r.ok).length,
+      results,
+    };
+  }
+
+  /** Test push to the caller's own subscriptions. */
+  sendTest(userId: string) {
+    return this.sendToUser(userId, {
+      title: 'ديرب نجم — إشعار تجريبي',
+      body: 'وصل الإشعار! ستظهر هنا تحديثات طلباتك وحجوزاتك.',
+      url: '/',
+    });
+  }
+}
+
+@Controller('push')
+export class PushController {
+  constructor(private push: PushService) {}
+
+  /** Public: the frontend needs the public key to subscribe, and the
+   *  configured flag to hide the toggle when push is not set up. */
+  @Get('vapid-public-key')
+  vapidPublicKey() {
+    return { configured: this.push.configured(), publicKey: this.push.vapidPublicKey() };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('subscriptions')
+  subscribe(@CurrentUser() user: AuthedUser, @Body() dto: SubscribeDto) {
+    return this.push.subscribe(user.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('subscriptions')
+  unsubscribe(@CurrentUser() user: AuthedUser, @Body() dto: UnsubscribeDto) {
+    return this.push.unsubscribe(user.id, dto.endpoint);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('subscriptions')
+  listMine(@CurrentUser() user: AuthedUser) {
+    return this.push.listMine(user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('test')
+  sendTest(@CurrentUser() user: AuthedUser) {
+    return this.push.sendTest(user.id);
+  }
+}
+
+@Module({
+  imports: [TypeOrmModule.forFeature([PushSubscription])],
+  controllers: [PushController],
+  providers: [
+    PushService,
+    {
+      provide: PUSH_SENDER_TOKEN,
+      useFactory: (): PushSenderFn => (sub, payload, options) =>
+        webpush.sendNotification(sub, payload, options),
+    },
+  ],
+  exports: [PushService],
+})
+export class PushModule {}

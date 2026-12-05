@@ -1,0 +1,59 @@
+/* Diarb Negm — service worker (R55, Web Push via VAPID).
+ *
+ * This worker does ONE job: receive push messages and show them as
+ * notifications. It is deliberately NOT a cache/offline worker — the
+ * app is a live marketplace and a stale cache would serve old
+ * prices, old order states and old code (the R52 stale-tab guard
+ * exists precisely because of that risk).
+ *
+ * DEPLOY: the file must be served from the SAME directory as
+ * index.html (./sw.js, scope ./) so its scope is the app's subpath
+ * /diarb-negm/ on GitHub Pages. tools/stamp-version.sh copies it to
+ * the gh-pages worktree next to index.html. A 404.html SPA fallback
+ * must never answer for it: registration fails if the fetch returns
+ * HTML instead of JavaScript.
+ *
+ * PUSH FLOW: the browser vendor's push service (FCM / Mozilla /
+ * Apple) POSTs an encrypted payload → the browser decrypts it and
+ * fires 'push' here → we show a notification. Tapping it opens (or
+ * focuses) the URL carried in the payload (default: the app home).
+ */
+self.addEventListener('push', function (event) {
+  var data = { title: 'ديرب نجم', body: '', url: '/' };
+  try {
+    if (event.data) {
+      var parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.title) data.title = String(parsed.title).slice(0, 100);
+        if (parsed.body) data.body = String(parsed.body).slice(0, 200);
+        if (parsed.url) data.url = String(parsed.url).slice(0, 500);
+      }
+    }
+  } catch (e) { /* malformed payload: show the default title */ }
+  var options = {
+    body: data.body || 'لديك تحديث جديد في ديرب نجم.',
+    // No icon/badge: the app has no icon file (index.html uses an
+    // empty data: favicon); a dangling icon URL would only 404.
+    dir: 'rtl',
+    lang: 'ar',
+    tag: 'diarb-negm',
+    renotify: true,
+    data: { url: data.url },
+  };
+  event.waitUntil(self.registration.showNotification(data.title, options));
+});
+
+self.addEventListener('notificationclick', function (event) {
+  event.notification.close();
+  var url = (event.notification.data && event.notification.data.url) || '/';
+  var target = new URL(url, self.registration.scope).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].url === target && 'focus' in list[i]) return list[i].focus();
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(target);
+      return undefined;
+    }),
+  );
+});

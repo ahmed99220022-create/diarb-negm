@@ -16,6 +16,8 @@ import { ServiceRequestsModule } from './service-requests/service-requests.modul
 import { BannersModule } from './banners/banners.module';
 import { SettlementsModule } from './settlements/settlements.module';
 import { ReviewsModule } from './reviews/reviews.module';
+import { PushModule } from './push/push.module';
+import { UploadsModule } from './uploads/uploads.module';
 @Controller()
 export class HealthController {
   @Get('health')
@@ -98,7 +100,10 @@ export class HealthController {
     ServiceRequestsModule,
     BannersModule,
     SettlementsModule,
-    ReviewsModule,  ],
+    ReviewsModule,
+    PushModule,
+    UploadsModule,
+  ],
   controllers: [HealthController],
 })
 export class AppModule {}
