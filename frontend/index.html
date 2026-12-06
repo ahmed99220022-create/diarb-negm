@@ -16838,15 +16838,32 @@ function empLogout(){
   S.wallet = {real:0, promo:0, points:0, txns:[]};
   S.addresses = [];
   try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}  S.meEmployee = null; S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
+  /* R56 (NEW-3): إبطال التوكن على الخادم أيضًا قبل مسحه محليًا — خروج
+     الموظف يستخدم نفس التوكن، فلو بقي صالحًا على الخادم لظل يعمل بعد الخروج. */
+  try{ revokeServerSession(); }catch(e){}
   clearToken();
   S.serverPerms = null; S.meRole = null; S.isOwner = false;
   setRole('customer');
   toast('تم تسجيل خروج الموظف — أنت الآن تتصفح كزائر، ويمكنك الدخول بحسابك العادي أو كموظف من «تسجيل الدخول».');
 }
+/* R56 (NEW-3): إبطال التوكن على الخادم عند الخروج — POST /auth/logout
+   يرفع نسخة التوكن (tokenVersion) فيمنع التوكن القديم من العمل حتى لو
+   اتنسخ قبل الخروج. fire-and-forget: الخروج المحلي يتم دائمًا حتى لو فشل
+   الطلب (أوفلاين)؛ retries: 0 لأن الإبطال فعّال من أول مرة ولا داعي
+   لإعادة المحاولة. تُستدعى قبل clearToken() حتى يصل التوكن في الترويسة. */
+function revokeServerSession(){
+  if(!getToken()) return;
+  try{
+    apiPost('/auth/logout', {}, {retries: 0, timeoutMs: 5000}).catch(function(){});
+  }catch(e){}
+}
 /* تسجيل الخروج: يمسح جلسة الحساب الحالي فقط ويعيد المستخدم ضيفًا —
    بيانات التطبيق المحفوظة (الحسابات والطلبات وكل شيء) تبقى كما هي. */
 function doLogout(){
   if(!accountActive()){ toast('أنت تتصفح كضيف الآن — لا توجد جلسة مسجّلة للخروج منها.', true); return; }
+  /* R56 (NEW-3): أبطل التوكن على الخادم أولًا — قبل مسحه محليًا — حتى
+     لا يبقى صالحًا 30 يومًا بعد الخروج. */
+  try{ revokeServerSession(); }catch(e){}
   var nm = (S.account && S.account.name) || '';
   addLog('سجّل «'+nm+'» الخروج من حسابه وعاد للتصفح كضيف.');
   S.account = {status:'guest', name:'', email:'', code:'', customerId:''};

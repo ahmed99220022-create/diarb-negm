@@ -18,6 +18,10 @@ export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
 
 export interface JwtPayload {
   sub: string; phone: string | null; role: Role;
+  /** R56 (NEW-3) — token version at sign time; the guard compares it
+   *  against the user's live User.tokenVersion. Absent on tokens issued
+   *  before this change, which count as version 0. */
+  tv?: number;
   /** Session binding claims (D2, 2026-11-28) — the employee record and the
    *  primary owned vendor, so a token issued at login already carries
    *  them; /auth/me re-resolves them live from the DB (source of truth). */
@@ -52,6 +56,7 @@ export const CurrentUser = createParamDecorator(
  *  that do not import TypeOrmModule themselves. */
 const AUTH_ALLOWLIST = [
   { method: 'POST', path: '/auth/change-password' },
+  { method: 'POST', path: '/auth/logout' },
   { method: 'GET', path: '/auth/me' },
   { method: 'GET', path: '/auth/permissions' },
 ];
@@ -82,6 +87,15 @@ export class JwtAuthGuard implements CanActivate {
     const u = await ds.getRepository(User).findOne({ where: { id: payload.sub } });
     if (!u) throw new UnauthorizedException('Account no longer exists');
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    // R56 (NEW-3) — logout revocation: the token's version must match
+    // the user's live tokenVersion, which POST /auth/logout increments.
+    // A token without `tv` (issued before this change) counts as 0, so
+    // pre-existing sessions survive the deploy and are still killed by
+    // their next logout (0 != 1 after the bump). This is the same DB
+    // lookup the guard already does on every request — no extra query.
+    if ((payload.tv ?? 0) !== (u.tokenVersion ?? 0)) {
+      throw new UnauthorizedException('Session ended — please sign in again');
+    }
     // R36 decision 10 (owner-first): the owner's session never derives
     // from an employees row — an owner who holds one (the suite creates
     // one for the owner user) must not be locked out, or demoted, by
