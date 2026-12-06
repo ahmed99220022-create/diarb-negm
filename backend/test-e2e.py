@@ -10146,6 +10146,24 @@ s, _r64_rev404 = call("DELETE", f"/reviews/{_r64_rev_id}", admin)
 check("R64 (a) repeat review delete -> 404", s == 404, _r64_rev404)
 check("R64 (a) audit row review.deleted", any(r.get("resourceId") == _r64_rev_id for r in _r64_audit("review.deleted")))
 
+# --- (a2) audit-followup-4 W2 (RP-101): owner deletes a user report ---
+# The endpoint (DELETE /admin/user-reports/:id, R64 D1 #10) already
+# existed; the panel just never offered a button for it. The dismiss
+# decision stays in the audit log (report.dismiss) — only the row goes.
+s, _r64_rep = call("POST", "/reports", customer, {"kind": "content", "targetId": rest["id"], "reason": "محتوى مخالف — اختبار RP-101"})
+check("R64 (a2) user report created", s in (200, 201) and _r64_rep.get("id"), _r64_rep)
+_r64_rep_id = _r64_rep.get("id")
+if _r64_rep_id:
+    s, _r64_rep403 = call("DELETE", f"/admin/user-reports/{_r64_rep_id}", customer)
+    check("R64 (a2) customer cannot delete a user report -> 403", s == 403, _r64_rep403)
+    s, _r64_repdel = call("DELETE", f"/admin/user-reports/{_r64_rep_id}", admin)
+    check("R64 (a2) owner deletes user report -> {deleted:true}", s == 200 and _r64_repdel.get("deleted") is True, _r64_repdel)
+    s, _r64_rep404 = call("DELETE", f"/admin/user-reports/{_r64_rep_id}", admin)
+    check("R64 (a2) repeat user-report delete -> 404", s == 404, _r64_rep404)
+    s, _r64_replist = call("GET", "/reports", admin)
+    check("R64 (a2) deleted report no longer listed", s == 200 and not any(r.get("id") == _r64_rep_id for r in (_r64_replist or [])), _r64_replist)
+    check("R64 (a2) audit row user_report.deleted", any(r.get("resourceId") == _r64_rep_id for r in _r64_audit("user_report.deleted")))
+
 # --- (b) protected identities -> 403 ---
 s, _r64_admin_id = call("POST", "/auth/login", body={"phone": "01000000000", "password": OWNER_PW})
 _r64_admin_id = _r64_admin_id.get("id")

@@ -11653,7 +11653,7 @@ function adminReports(){
      the page (13+ min freeze, R53). Same loaded-flag pattern as
      adminSubs (R17/R18). */
   if(typeof w4SyncUserReports === 'function' && !W4._userReportsLoaded && !_userReportsSyncing) w4SyncUserReports().then(function(){ try{ W4._userReportsLoaded = true; }catch(e){} try{ render(); }catch(e){} });
-  var h = '<p class="muted" style="margin-top:0">بلاغات المستخدمين عن إعلانات وهمية أو مخالفة وعن محتوى مخالف في صفحات الأنشطة. راجع كل بلاغ واتخذ إجراءً: حظر الإعلان، تعطيل النشاط المخالف، أو تجاهل البلاغ.</p>';
+  var h = '<p class="muted" style="margin-top:0">بلاغات المستخدمين عن إعلانات وهمية أو مخالفة وعن محتوى مخالف في صفحات الأنشطة. راجع كل بلاغ واتخذ إجراءً: حظر الإعلان، تعطيل النشاط المخالف، أو تجاهل البلاغ. البلاغ الذي تمت مراجعته يمكن حذفه نهائيًا من القائمة (يبقى قرار المراجعة مسجلًا في سجل التدقيق).</p>';
   if(!S.reports.length) h += '<div class="empty">لا توجد بلاغات مسجلة بعد.</div>';
   else{
     h += '<div class="grid" style="gap:10px">';
@@ -11665,6 +11665,11 @@ function adminReports(){
         h += '<div class="row-actions">'
           + (r.kind==='ad' ? '<button class="btn btn-danger btn-sm" onclick="actionReport(\''+r.id+'\',\'ban\')">اعتماد البلاغ وحظر الإعلان</button>' : '<button class="btn btn-danger btn-sm" onclick="actionReport(\''+r.id+'\',\'disable\')">اعتماد البلاغ وتعطيل النشاط</button>')
           + '<button class="btn btn-ghost btn-sm" onclick="actionReport(\''+r.id+'\',\'dismiss\')">تجاهل البلاغ</button></div>';
+      } else if(typeof S !== 'undefined' && S && S.isOwner && !actingAs && typeof w6AskDeleteUserReport === 'function'){
+        /* audit-followup-4 W2 (RP-101): زر الحذف النهائي للبلاغات التي
+           تمت مراجعتها فقط — البلاغ الجديد يُراجَع أولًا ولا يُحذف
+           قبل القرار (حظر/تعطيل/تجاهل). */
+        h += '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w6AskDeleteUserReport(\''+r.id+'\')">حذف نهائيًا</button></div>';
       }
       h += '</div>';
     });
@@ -11741,6 +11746,45 @@ function actionReport(id, action){
   }
   saveState(); render();
   toast('تمت مراجعة البلاغ '+r.no+' واتخاذ الإجراء.');
+}
+/* audit-followup-4 W2 (RP-101): حذف بلاغ مستخدم نهائيًا — الخادم
+   يملك المسار أصلًا (DELETE /admin/user-reports/:id، R64 D1 #10،
+   مالك فقط، سجل تدقيق user_report.deleted) لكن اللوحة لم تعرض له
+   زرًا أبدًا. الزر يظهر فقط للبلاغات التي تمت مراجعتها — البلاغ
+   الجديد يُراجَع أولًا ولا يُحذف قبل القرار. الحذف يزيل الصف فقط؛
+   قرار المراجعة نفسه يبقى في سجل التدقيق. */
+function w6AskDeleteUserReport(reportId){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('user-report', reportId) : null;
+  if(!rec){ toast('لم يعد هذا البلاغ موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  var rp = null; try{ (S.reports || []).forEach(function(x){ if(x.id === reportId) rp = x; }); }catch(e){}
+  var rpLine = rp ? ' — بلاغ عن «' + esc(rp.targetLabel || '') + '» — ' + (rp.status==='dismissed' ? 'تم تجاهله بعد المراجعة' : 'تم اتخاذ إجراء بشأنه') : '';
+  /* الصفوف المحلية (معرّف غير UUID مثل 'rep…') لا وجود لها على
+     الخادم — تُحذف محليًا فقط، مثلما يفعل actionReport للتجريبي. */
+  var isSrvReport = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reportId);
+  w6ConfirmDo('حذف البلاغ نهائيًا', 'سيُحذف البلاغ «<b>' + esc(nm) + '</b>»' + rpLine + ' نهائيًا من قائمة البلاغات. قرار المراجعة نفسه يبقى مسجلًا في سجل التدقيق. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'user-report', id: reportId, name: nm, run: function(){
+    var snap = Array.isArray(S.reports) ? S.reports.slice() : null;
+    try{ if(snap) S.reports = S.reports.filter(function(x){ return x.id !== reportId; }); }catch(e){}
+    w9Tombstone('user-report', reportId);
+    closeModal();
+    try{ render(); }catch(e){}
+    if(!isSrvReport){
+      try{ saveState(); }catch(e){}
+      toast('تم حذف البلاغ نهائيًا.');
+      return;
+    }
+    apiDelete('/admin/user-reports/' + reportId).then(function(){
+      toast('تم حذف البلاغ نهائيًا.');
+      var done = (typeof w4SyncUserReports === 'function') ? w4SyncUserReports() : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('user-report', reportId);
+      if(snap) S.reports = snap;
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'البلاغ', nm));
+    });
+  }});
 }
 var editingNews = null;
 /* R35 (D-44): news from the server (GET /news), mirroring w4SyncAds.
@@ -28844,6 +28888,9 @@ function w6ResolveDelRecord(kind, id){
   if(kind === 'receipt'){ var rc = null; ((typeof W4 !== 'undefined' && W4 && W4.pendingReceipts) || []).forEach(function(x){ if(x.id === id) rc = x; }); return rc ? {name: String(rc.orderNumber || rc.bookingNumber || rc.id || '')} : null; }
   if(kind === 'service-request'){ var sr = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.svcReq) || []).forEach(function(x){ if(x.id === id) sr = x; }); }catch(e){} return sr ? {name: String(sr.customerName || sr.customer || '')} : null; }
   if(kind === 'settlement'){ var st = null; (S.settlements || []).forEach(function(x){ if(x.id === id) st = x; }); return st ? {name: String(st.no || '')} : null; }
+  /* audit-followup-4 W2 (RP-101): بلاغ مستخدم — يُحلّ من مرآة
+     S.reports التي تعرضها اللوحة؛ الاسم هو رقم البلاغ (RP-…). */
+  if(kind === 'user-report'){ var rp = null; (S.reports || []).forEach(function(x){ if(x.id === id) rp = x; }); return rp ? {name: String(rp.no || rp.id || '')} : null; }
   if(kind === 'courier-company'){
     /* الشركة اسم نصي لا معرّف — تُحلّ بوجود أي مسؤول توصيل يحمل
        هذا الانتماء في المرآة (w8CourierCompany: companyName ثم company). */
