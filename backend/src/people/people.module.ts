@@ -9,7 +9,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, LessThan } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
@@ -168,6 +168,12 @@ export class SubmitSubscriptionReceiptDto {
   @IsString() method!: string;
   @IsNumber() amount!: number;
   @IsOptional() @IsString() receiptNumber?: string;
+  // R65 reconciliation: the frontend's vendor commission card posts its
+  // receipts to this same endpoint with kind 'commission' — without
+  // this field the whitelist silently dropped it and every commission
+  // receipt was recorded as a SUBSCRIPTION receipt (wrong ledger
+  // kind, wrong owner queue). 'subscription' is the default.
+  @IsOptional() @IsIn(['subscription', 'commission']) kind?: string;
 }
 
 /** R35 (D-1) — the owner records a subscription payment directly
@@ -4043,6 +4049,10 @@ export class SubscriptionsController {
     @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: SubmitSubscriptionReceiptDto,
   ) {
+    // R65 reconciliation: kind 'commission' is the frontend's alias for
+    // the dedicated commission-receipt endpoint — same guards, same
+    // owed cap, same one-pending-per-kind rule.
+    if ((dto as any).kind === 'commission') return this.svc.submitCommissionReceipt(u, vendorId, dto);
     return this.svc.submitSubscriptionReceipt(u, vendorId, dto);
   }
   /** R65 — the merchant submits his COMMISSION-payment receipt

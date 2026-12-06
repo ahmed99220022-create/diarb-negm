@@ -1445,6 +1445,7 @@ export class CatalogService {
       throw new BadRequestException(`revenueModel must be one of: ${REVENUE_MODELS.join(', ')}`);
     }
     const effectiveModel = dto.revenueModel ?? (v as Vendor).revenueModel ?? 'subscription';
+    const modelIncludesCommission = effectiveModel === 'commission' || effectiveModel === 'both';
     if (effectiveModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
       throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
     }
@@ -1487,7 +1488,7 @@ export class CatalogService {
       // this flag a 0% approval would be indistinguishable from "never
       // set" (the column default is 0) and the global rate would apply.
       v.commissionExplicit = true;
-    } else if (!hadSubscription) {
+    } else if (!hadSubscription || (modelIncludesCommission && !v.commissionExplicit && Number(v.commissionPercent) === 0)) {
       // R35 (Ordering D5 / C-D2 / sections 21) — FIRST terms assignment
       // with no % typed: apply the server-side default instead of
       // leaving the column default (0). A buy-online vendor gets the
@@ -1497,6 +1498,12 @@ export class CatalogService {
       // a FIRST-assignment default only: a later terms EDIT that omits
       // the % must never overwrite the vendor's stored % (an explicit
       // owner-set 0 included).
+      // R65 reconciliation: the same default applies when the owner
+      // flips a vendor INTO a commission model without typing a % —
+      // a stored 0 that was never set explicitly is "no rate", not
+      // "0%". Without this, the flip showed the global rate in
+      // reports while the endpoint accrued 0. An explicitly set 0%
+      // (commissionExplicit) is a real 0 and is never overwritten.
       await this.applyCommissionDefault(v);
     }
     await this.vendors.save(v);

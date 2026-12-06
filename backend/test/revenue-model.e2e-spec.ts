@@ -393,6 +393,74 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(Number(byModel.subscription.commissions)).toBe(0);
   });
 
+  it('submit-receipt kind=commission alias creates a COMMISSION receipt (R65 reconciliation)', async () => {
+    // `both` already accrued commission on its order; the vendor card
+    // posts to the GENERIC endpoint with kind 'commission' (W2).
+    const before = await req('GET', `/subscriptions/vendor/${both.id}/commission`, admin);
+    const owed = Number(before.body.owed);
+    expect(owed).toBeGreaterThan(0);
+    const submitted = await req('POST', `/subscriptions/vendor/${both.id}/submit-receipt`, both.ownerToken, {
+      kind: 'commission', method: 'cash', amount: owed,
+    });
+    expect([200, 201]).toContain(submitted.status);
+    expect(submitted.body.kind).toBe('commission');
+    expect(submitted.body.status).toBe('pending');
+    // A second pending commission receipt is 409 even via the alias.
+    const second = await req('POST', `/subscriptions/vendor/${both.id}/submit-receipt`, both.ownerToken, {
+      kind: 'commission', method: 'cash', amount: 1,
+    });
+    expect(second.status).toBe(409);
+    // Confirm writes the ledger and clears the owed amount.
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    expect([200, 201]).toContain(confirmed.status);
+    const after = await req('GET', `/subscriptions/vendor/${both.id}/commission`, admin);
+    expect(Number(after.body.owed)).toBe(0);
+    expect(Number(after.body.paid)).toBeCloseTo(owed, 2);
+  });
+
+  it('legacy stored-0 vendor flipped to both gets the global default % (R65 reconciliation)', async () => {
+    // The seeded pharmacy «صيدلية النور» predates R65: stored 0, never
+    // set explicitly, model 'subscription'. The owner flipping it to
+    // 'both' without typing a % must write the global default (10) —
+    // otherwise reports show 10% while the endpoint accrues 0.
+    const list = await req('GET', '/vendors', admin);
+    expect(list.status).toBe(200);
+    const rows = Array.isArray(list.body) ? list.body : list.body.vendors;
+    const pharm = (rows as any[]).find((v) => v.nameAr === 'صيدلية النور');
+    expect(pharm).toBeTruthy();
+    const full = await req('GET', `/vendors/${pharm.id}`, admin);
+    expect(full.status).toBe(200);
+    expect(Number(full.body.commissionPercent)).toBe(0);
+    expect(full.body.revenueModel).toBe('subscription');
+    const flipped = await req('PATCH', `/vendors/${pharm.id}/terms`, admin, { revenueModel: 'both' });
+    expect(flipped.status).toBe(200);
+    expect(flipped.body.vendor.revenueModel).toBe('both');
+    expect(Number(flipped.body.vendor.commissionPercent)).toBe(10);
+    // ...and commission now accrues on a real order. Accrued is LIVE
+    // over ALL the vendor's buy-online orders (the shared jest DB
+    // already holds a w1-audit pharmacy order, placed while the vendor
+    // was subscription-only — it counts once the model flips), so
+    // assert the DELTA from this order, not the absolute total.
+    const beforeOrder = await req('GET', `/subscriptions/vendor/${pharm.id}/commission`, admin);
+    const accruedBefore = Number(beforeOrder.body.accrued);
+    const owedBefore = Number(beforeOrder.body.owed);
+    const prods = await req('GET', `/vendors/${pharm.id}/products`, admin);
+    const plist = Array.isArray(prods.body) ? prods.body : prods.body.products;
+    const vitamin = (plist as any[]).find((pr) => pr.nameAr === 'فيتامين سي 1000');
+    expect(vitamin).toBeTruthy();
+    const order = await makeOrder(pharm.id, vitamin.id);
+    const expected = Math.round(Number(order.total) * 10) / 100;
+    const detail = await req('GET', `/subscriptions/vendor/${pharm.id}/commission`, admin);
+    expect(Number(detail.body.accrued) - accruedBefore).toBeCloseTo(expected, 2);
+    expect(Number(detail.body.owed) - owedBefore).toBeCloseTo(expected, 2);
+    // Restore the seed vendor's model — the stored % stays 10 (the
+    // owner-set default), but as 'subscription' its effective % is 0
+    // again, exactly like before this test.
+    const back = await req('PATCH', `/vendors/${pharm.id}/terms`, admin, { revenueModel: 'subscription' });
+    expect(back.status).toBe(200);
+    expect(back.body.vendor.revenueModel).toBe('subscription');
+  });
+
   it('terms audit rows carry the revenueModel', async () => {
     const audit = await req('GET', '/admin/audit-log', admin);
     expect(audit.status).toBe(200);

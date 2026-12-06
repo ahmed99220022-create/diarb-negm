@@ -16289,7 +16289,7 @@ function homeApprovedSubText(biz, cu){
 }
 function commForOrder(o){
   var b = bizOf(o.biz); if(!b) return 0;
-  if(BUY_CATS.indexOf(b.cat)===-1) return 0;
+  if(REV_BUY_CATS.indexOf(b.cat)===-1) return 0;
   /* REV-W2: الاشتراك فقط لا يراكم عمولة أبدًا — حتى لو كانت نسبة مخزنة. */
   if(typeof revHasComm === 'function' && !revHasComm(b)) return 0;
   return Math.round((o.total||0) * bizCommRate(b)) / 100;
@@ -16305,13 +16305,19 @@ function commForOrder(o){
 var REV_MODEL_SUBSCRIPTION = 'subscription';
 var REV_MODEL_COMMISSION = 'commission';
 var REV_MODEL_BOTH = 'both';
+/* R65 reconciliation: the SIX buy-online sections only. The shared
+   BUY_CATS list wrongly includes 'transport' (a booking section —
+   the backend ORDER_CATEGORY_SLUGS excludes it), so the old guards
+   treated transport orders as commissionable. Use this list for every
+   revenue-model commission decision. */
+var REV_BUY_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
 function revNormModel(m){
   var v = String(m || '').trim();
   if(v === 'commission' || v === 'both') return v;
   return 'subscription';
 }
 function revIsBookingCat(cat){
-  try{ return (typeof BUY_CATS !== 'undefined' && BUY_CATS.indexOf(cat) === -1); }catch(e){ return true; }
+  try{ return (typeof REV_BUY_CATS !== 'undefined' && REV_BUY_CATS.indexOf(cat) === -1); }catch(e){ return true; }
 }
 function bizRevenueModel(b){
   if(!b) return 'subscription';
@@ -18070,7 +18076,7 @@ function adminComm(){
   h += '<div class="sec-head"><h2>اشتراك وعمولة كل نشاط — اعتماد المالك</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
     var cmModel = bizRevenueModel(b);
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+'</span><br /><span class="small muted">المعتمد: '+revTermsText(b)+(BUY_CATS.indexOf(b.cat)===-1 ? ' (قسم حجوزات/تواصل — العمولة لا تُطبق عليه)' : '')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+'</span><br /><span class="small muted">المعتمد: '+revTermsText(b)+(revIsBookingCat(b.cat) ? ' (قسم حجوزات/تواصل — العمولة لا تُطبق عليه)' : '')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span></div>'
       + '<div class="row-actions">' + revModelChoiceHTML('cm', b.id, cmModel, revIsBookingCat(b.cat)) + '<span id="cm-sub-wrap-'+b.id+'"'+(revHasSub(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">اشتراك (ج.م) <input id="cm-sub-'+b.id+'" type="number" min="0" step="10" value="'+(bizSubAmount(b)===null?'':bizSubAmount(b))+'" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
       + '<span id="cm-comm-wrap-'+b.id+'"'+(revHasComm(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">عمولة (%) <input id="cm-rate-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+bizCommRate(b)+'" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<button class="btn btn-gold btn-sm" onclick="saveBizTerms(\''+b.id+'\')">اعتماد</button></div></div>';
