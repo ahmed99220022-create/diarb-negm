@@ -8963,15 +8963,20 @@ function renderSearchPage(){
   var q = (view.q||'').trim();
   var h = '<span id="resultsAnchor"></span><nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>البحث الذكي</span></nav>';
   h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:640px;margin-bottom:8px" onsubmit="doSearch();return false" role="search">'
-     + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث بالاسم أو المنطقة أو التخصص أو السعر…" aria-label="بحث ذكي شامل" />' + searchMicBtnHtml() + '<button type="submit">بحث</button></form>'
+     + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث بالاسم أو المنطقة أو التخصص…" aria-label="بحث ذكي شامل" />' + searchMicBtnHtml() + '<button type="submit">بحث</button></form>'
      + '<p class="small muted">بحث ذكي في كل الأقسام: الأنشطة والمنتجات والأطباء والوظائف والعقارات والإعلانات — يتحمّل الأخطاء الإملائية الشائعة (جرّب: «دكتور اطفال»). أو اسأل <button class="btn btn-soft btn-sm" onclick="openAssistant()">المساعد الذكي</button></p>';
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في كل بيانات التطبيق.</div>'; return h; }
-  var numQ = parseFloat(q.replace(/[^\d.]/g,''));
+  /* R56 NEW-5: the old price fallback is gone. It built numQ by stripping
+     every non-digit from the query (so «abc123» → 123, «xyz999» → 999) and
+     matched every product/listing priced ≤ numQ — a no-match digit query
+     therefore returned the whole cheap catalog (27 for «123», 79 for
+     «xyz999») instead of the 0-result empty state. Search is text-only
+     now: a term matches only by name/description/area/specialty text. */
   var bizRes = S.businesses.filter(function(b){ return b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (matchAr(b.name,q) || matchAr(b.desc,q) || matchAr(b.area,q) || (catOf(b.cat)&&matchAr(catOf(b.cat).name,q))); });
-  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!b || !b.active) return false; return (matchAr(p.name,q) || matchAr(p.desc,q) || (!isNaN(numQ) && numQ>0 && p.price<=numQ)); });
+  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!b || !b.active) return false; return (matchAr(p.name,q) || matchAr(p.desc,q)); });
   var docRes = S.doctors.filter(function(d){ return matchAr(d.name,q) || matchAr(d.spec,q) || matchAr('دكتور '+d.spec,q); });
   var jobRes = S.jobsList.filter(function(j){ return matchAr(j.title,q) || matchAr(j.spec,q) || matchAr(j.area,q); });
-  var lstRes = S.listings.filter(function(l){ return l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q) || (!isNaN(numQ) && numQ>0 && l.price<=numQ)); });
+  var lstRes = S.listings.filter(function(l){ return l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q)); });
   var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price}; });
   /* C4: المركبات المخزنة كإعلانات (S.listings — صفوف محلية وإعلانات خادم
      مدمجة عبر w6MergeServerListings بشكل kind:'cars') تُبحث هنا أيضًا
@@ -8981,7 +8986,25 @@ function renderSearchPage(){
   var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price}; });
   var newsRes = (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); });
   var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.text,q) || matchAr(a.type,q)); });
-  var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;  h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة</p></div>';
+  var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;
+  /* R56 NEW-6: the header used to show the bare cross-section total, which
+     reads as the count of the أنشطة section directly beneath it — «3 نتيجة»
+     for مشويات while only 2 business cards render (the 3rd hit is the
+     product مشويات مشكلة under منتجات وخدمات). The count side was wrong,
+     not the filter: exactly 2 businesses genuinely match مشويات. Show the
+     per-section breakdown so every number in the header equals the cards
+     rendered under its heading. */
+  var secParts = [];
+  if(bizRes.length) secParts.push(bizRes.length+' أنشطة');
+  if(docRes.length) secParts.push(docRes.length+' أطباء');
+  if(prodRes.length) secParts.push(prodRes.length+' منتجات وخدمات');
+  if(jobRes.length) secParts.push(jobRes.length+' وظائف');
+  if(lstRes.length) secParts.push(lstRes.length+' عقارات وإعلانات');
+  if(vehRes.length) secParts.push(vehRes.length+' سيارات ومركبات');
+  if(newsRes.length) secParts.push(newsRes.length+' أخبار وفعاليات');
+  if(adRes.length) secParts.push(adRes.length+' إعلانات ممولة');
+  if(tchRes.length) secParts.push(tchRes.length+' تعليم ودورات');
+  h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة'+(secParts.length ? ' ('+secParts.join('، ')+')' : '')+'</p></div>';
   if(!total){ h += '<div class="empty"><b>لا توجد نتيجة مطابقة</b> لكلمة «'+esc(q)+'». جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h; }
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
   if(docRes.length){
