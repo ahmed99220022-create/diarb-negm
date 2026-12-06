@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '01e6014';
+var DN_BUILD = 'fbcf482';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -5384,13 +5384,21 @@ function adminDash(){
   /* R31 (U1): لمن يحمل admin.reports لا تُعرض مرآة S.orders المحلية قبل
      وصول التقرير — المرآة تعدّ الملغاة أيضًا بينما التقرير يستبعدها،
      فكانت البطاقة تومض برقم المرآة ثم تستقر على رقم التقرير أثناء التحميل. */
-  var dashOrders = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersTotal !== undefined && W4.reports.ordersTotal !== null) ? W4.reports.ordersTotal : (((typeof w19HasReportsPerm === 'function' && w19HasReportsPerm()) && !(typeof W4 !== 'undefined' && W4 && W4.reportsLoaded)) ? '…' : (w3Synced ? S.orders.length : '…'));
+  /* R64f-W2 (issue 4): the dashboard headline «الطلبات» must match
+     the orders list (every order, cancelled included). The report's
+     `ordersTotal` still excludes cancelled rows (fix round 28 X1 —
+     it must agree with the details table, and the reports-tab card
+     labels it «الطلبات غير الملغاة»), so the headline adds the new
+     `ordersCancelled` field. The no-report fallback (S.orders.length)
+     already counted every order, so only the report path changed. */
+  var dashOrdersCancelled = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersCancelled !== undefined && W4.reports.ordersCancelled !== null) ? Number(W4.reports.ordersCancelled) : null;
+  var dashOrders = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersTotal !== undefined && W4.reports.ordersTotal !== null) ? (Number(W4.reports.ordersTotal) + (dashOrdersCancelled || 0)) : (((typeof w19HasReportsPerm === 'function' && w19HasReportsPerm()) && !(typeof W4 !== 'undefined' && W4 && W4.reportsLoaded)) ? '…' : (w3Synced ? S.orders.length : '…'));
   var dashBookings = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.total !== undefined && W4.reports.total !== null) ? W4.reports.total : (w3Synced ? bookingSectionsTotal() : '…');
   var overdue = (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.overdueCount !== undefined && W11.dues.overdueCount !== null) ? (Number(W11.dues.overdueCount) || 0) : '…';
   var h = '<div class="grid stat-grid">'
     + statCard('users','مستخدمون مسجلون', (usersCount === '…' ? '…' : fmt(usersCount)), 'إجمالي الحسابات المسجلة على المنصة')
     + statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' نشط حاليًا' : 'جارٍ تحميل الأنشطة من المنصة…'))
-    + statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), (typeof W4 !== 'undefined' && W4 && W4.reports) ? 'حسب تقرير الطلبات والحجوزات من المنصة' : (w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…'))
+    + statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), (typeof W4 !== 'undefined' && W4 && W4.reports) ? ('حسب تقرير الطلبات والحجوزات من المنصة' + (dashOrdersCancelled === null ? '' : ' — منها '+fmt(dashOrdersCancelled)+' ملغاة')) : (w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…'))
     + statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : fmt(dashBookings)), 'إجمالي الحجوزات غير الملغاة (ملاعب + قاعات + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
     + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? egp(Number(W11.dues.totalPaidInPeriod) || 0) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? egp(Number(W6.subsData.totals.totalPaidInRange) || 0) : '…'), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? egp(Number(W11.dues.totalOwed) || 0) : '…')) : '')
     + (canNow('subs','r') ? statCard('bell','اشتراكات تحتاج متابعة', overdue, 'متأخر أو موقوف مؤقتًا') : '')
@@ -22542,7 +22550,7 @@ adminDelivery = function(){
       + ((S.isOwner || w4CanSeeServerCouriers()) ? '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+((c.availability==='busy' || c.available===false) ? 'جعله متاحًا' : 'جعله مشغولًا')+'</button>'
       + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
       + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
-      + '<button class="btn btn-soft btn-sm" onclick="w8EditCourierCompany(\''+c.id+'\')">تعديل الانتماء</button>' + ((S.isOwner && typeof w6AskDeleteCourier==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '') + '</div>' : '')
+      + '<button class="btn btn-soft btn-sm" onclick="w8EditCourierCompany(\''+c.id+'\')">تعديل الانتماء</button>' + ((S.isOwner && !actingAs && typeof w6AskDeleteCourier==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '') + '</div>' : '')
       + '</div>';
   });
   h += '</div>';
@@ -28694,6 +28702,11 @@ function w6AskDeleteCourier(id){
   if(typeof w4IsOwner === 'function' && !w4IsOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
   var c = null;
   (W3.srvCouriers || []).forEach(function(x){ if(x.id === id) c = x; });
+  /* R64-followup W1: حسابات أحمد المحمية (01000000004 / aaa@aaa.com)
+     تُرفض قبل فتح حوار الحذف — مثل رفض حذف الحساب تمامًا؛ الهاتف
+     والإيميل ظاهران في صف فريق التوصيل نفسه. الخادم هو الحكم
+     النهائي (deleteCourier يفحص المستخدم المرتبط). */
+  if(c && ((c.phone && String(c.phone).trim() === '01000000004') || (c.email && String(c.email).trim().toLowerCase() === 'aaa@aaa.com'))){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
   w6ConfirmDo('حذف مسؤول التوصيل نهائيًا', 'سيُحذف «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائيًا من فريق التوصيل. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
     apiDelete('/couriers/' + id).then(function(){
       toast('تم حذف مسؤول التوصيل نهائيًا.');
@@ -31615,6 +31628,11 @@ w6AskDeleteCourier = function(id){
   try{ (W3.srvCouriers || []).forEach(function(x){ if(x.id === id) c = x; }); }catch(e){}
   if(!c && Array.isArray(S.couriers)) S.couriers.forEach(function(x){ if(x.id === id) c = x; });
   if(!c){ toast('لم يعد مسؤول التوصيل هذا موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  /* R64-followup W1: حسابات أحمد المحمية (01000000004 / aaa@aaa.com)
+     تُرفض قبل فتح حوار الحذف — مثل رفض حذف الحساب تمامًا؛ الهاتف
+     والإيميل ظاهران في صف فريق التوصيل نفسه. الخادم هو الحكم
+     النهائي (deleteCourier يفحص المستخدم المرتبط). */
+  if((c.phone && String(c.phone).trim() === '01000000004') || (c.email && String(c.email).trim().toLowerCase() === 'aaa@aaa.com')){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
   w6ConfirmDo('حذف مسؤول التوصيل نهائيًا', 'سيُحذف «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائيًا من فريق التوصيل. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'courier', id: id, name: c ? (c.name || '') : '', run: function(){
     w9Tombstone('courier', id);
     var snapSrv = (typeof W3 !== 'undefined' && W3 && Array.isArray(W3.srvCouriers)) ? W3.srvCouriers.slice() : null;
@@ -31762,7 +31780,7 @@ w7AskDeleteUser = function(userId){
   /* R64 (D9): حسابات أحمد نفسه محمية من أي حذف — الخادم هو الحكم
      النهائي، وهذا الرفض المبكر في الواجهة دفاع إضافي فقط. الهاتف
      والإيميل ظاهران في صف المستخدم نفسه. */
-  if(u && ((u.phone && String(u.phone).trim() === '01000000004') || (u.email && String(u.email).trim().toLowerCase() === 'aaa@aaa.com') || (u.phone && String(u.phone).trim() === '01000000007'))){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
+  if(u && ((u.phone && String(u.phone).trim() === '01000000004') || (u.email && String(u.email).trim().toLowerCase() === 'aaa@aaa.com'))){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
   if(meId && String(meId) === String(userId)){ toast('لا يمكنك حذف الحساب المسجّل دخوله حاليًا.', true); return; }
   if(!u){ toast('لم يعد هذا الحساب موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   /* R-17 (P17-D1c): the modal must show WHO is being deleted and WHAT goes
