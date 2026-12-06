@@ -1273,6 +1273,9 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
          owner-approved 0% reads as "never set" and falls back to the
          global 10% (see bizCommRate). */
       commissionExplicit: !!v.commissionExplicit,
+      /* REV-W2: نموذج الإيراد من الخادم (subscription | commission | both) —
+         يغيب قبل عقد W1 فيبقى undefined ويحسمه bizRevenueModel. */
+      revenueModel: v.revenueModel || undefined,
       /* مبلغ الاشتراك الوحيد المعتمد: القادم من الخادم في كائن النشاط نفسه */
       subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
       paymentMethods: v.paymentMethods || [],
@@ -1292,7 +1295,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
     /* R47 (b): commExplicit MUST ride along — bizCommRate falls back to
        the global rate when it is missing, so a rebuilt entry turned an
        approved 0% into 10% on every boot (and on every w4SyncSubs). */
-    st.subs[b.id] = {status: b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading', amount: (b.subscriptionAmount === null ? null : b.subscriptionAmount), fromServer: b.subscriptionAmount !== null, comm: b.commissionPercent || 0, commExplicit: !!b.commissionExplicit, graceExtra:0, reminders:0, lastReminder:''};
+    st.subs[b.id] = {status: b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading', amount: (b.subscriptionAmount === null ? null : b.subscriptionAmount), fromServer: b.subscriptionAmount !== null, comm: b.commissionPercent || 0, commExplicit: !!b.commissionExplicit, revenueModel: b.revenueModel || undefined, graceExtra:0, reminders:0, lastReminder:''};
   });
   if(st.businesses.length) st.vendorBiz = st.businesses[0].id;
   st.products = (srvProducts || []).map(function(p){
@@ -4001,7 +4004,7 @@ function renderVendor(){
      (نفس شرط بطاقة الرئيسية)، وتختفي فور اكتمال الإعداد. */
   try{
     if(b && b.active === true && b.status === 'approved' && typeof w18OnboardingDone === 'function' && !w18OnboardingDone(b)){
-      h += '<section class="card" style="margin-bottom:14px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(catOf(b.cat) ? ' «'+esc(catOf(b.cat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+bizSubAmountText(b)+'/شهر، وعمولة الشراء الأونلاين: '+bizCommRate(b)+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+      h += '<section class="card" style="margin-bottom:14px;padding:18px"><b style="font-size:1.08rem">'+revApprovedTitle(b)+'</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(catOf(b.cat) ? ' «'+esc(catOf(b.cat).name)+'»' : '')+' — المعتمد لك: '+revTermsText(b)+'.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
     }
   }catch(e){}
   h += '<div class="notice notice-gold">'+icon('store')+'<span><b>حسابك واحد لكل شيء:</b> من هنا تدير نشاطك، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCustomer(\'mine\')">عرض حسابي</button></span></div>';
@@ -4009,7 +4012,7 @@ function renderVendor(){
   /* R18 (إصلاح 6): نشاط «قيد الانتظار» (active=false) ليس موقوفًا — لا
      اشتراك له أصلًا — فلا يظهر له تنبيه تأخر السداد؛ التنبيه للموقوف فقط. */
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending') || sub.status === 'suspended'){
-    h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>حساب نشاطك موقوف مؤقتًا</b> بسبب تأخر سداد الاشتراك. ادفع الاشتراك من تبويب «الاشتراك» لإعادة التفعيل فورًا.</span></div>';
+    h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>حساب نشاطك موقوف مؤقتًا</b> '+(revHasSub(b) ? 'بسبب تأخر سداد الاشتراك. ادفع الاشتراك من تبويب «الاشتراك» لإعادة التفعيل فورًا.' : 'تواصل مع إدارة المنصة لمعرفة السبب وإعادة التفعيل.')+'</span></div>';
   }
   h += '<div class="tabs">'
     + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
@@ -5100,6 +5103,7 @@ function vendorRenewAd(id){
 }
 function vendorPay(){
   var b = bizOf(VENDOR_BIZ);
+  if(b && !revHasSub(b)){ toast('نشاطك بنموذج «' + revModelLabel(bizRevenueModel(b)) + '» — لا اشتراك شهري عليه.', true); return; }
   var sub = S.subs[VENDOR_BIZ];
   if(sub && sub.status==='paid'){ toast('اشتراك «'+b.name+'» مدفوع بالفعل — لا يمكن دفعه مرة أخرى قبل استحقاق الشهر الجديد.', true); return; }
   openPayment({refType:'sub', refIds:[VENDOR_BIZ], amount:S.tiers[b.cat], prepaid:true, label:'اشتراك شهري — «'+b.name+'» ('+catOf(b.cat).name+')', biz:VENDOR_BIZ, mine:false, customer:'صاحب نشاط تجريبي — '+b.name});
@@ -5454,7 +5458,7 @@ function adminDash(){
   else{
     h += '<div class="grid" style="gap:10px">';
     late.forEach(function(b){
-      h += '<div class="card row-card"><div class="grow"><b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — اشتراك '+bizSubAmountText(b)+'/شهر'+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</div>'+subPill(w4LocalSubStatus(b.subscriptionStanding))+'<button class="btn btn-soft btn-sm" onclick="adminTab=\'subs\';render()">إدارة الاشتراك</button></div>';
+      h += '<div class="card row-card"><div class="grow"><b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+revTermsText(b)+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</div>'+subPill(w4LocalSubStatus(b.subscriptionStanding))+'<button class="btn btn-soft btn-sm" onclick="adminTab=\'subs\';render()">إدارة الاشتراك</button></div>';
     });
     h += '</div>';
   }
@@ -5613,10 +5617,10 @@ function adminMerchants(){
   w14MfList.forEach(function(b){
     var s = S.subs[b.id];
     h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon(catOf(b.cat)?catOf(b.cat).icon:'store')+'</span>'
-      + '<div class="grow"><b class="t">'+esc(b.name)+'</b>' + trustBadgeHTML(b.id) + '<br />'
+      + '<div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + trustBadgeHTML(b.id) + '<br />'
       + '<span class="small muted">'+esc(catOf(b.cat).name)+' — '+esc(b.area)+' — '+esc(b.phone)+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span><br />'
       + '<span class="small"><button class="btn btn-ghost btn-sm" onclick="adminTab=\'trust\';render()">إدارة التوثيق والشارات</button> <button class="btn btn-ghost btn-sm" onclick="w14GoTab(\'subs\',\'' + b.id + '\')">عرض اشتراك هذا النشاط</button></span><br />'
-      + '<span class="small">الاشتراك: </span>'+subPill(b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading')+' <span class="small muted">('+bizSubAmountText(b)+'/شهر)</span> '+(vendorDirectMethods(b.id).length ? '<span class="pill pill-paid">بيانات دفع: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'</span>' : '<span class="pill pill-late">بلا بيانات دفع رقمية — لا يستقبل مدفوعات مسبقة</span>')+'</div>'
+      + '<span class="small">نموذج الإيراد: </span>'+(revHasSub(b) ? subPill(b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading') : '')+' <span class="small muted">('+revTermsText(b)+')</span> '+(vendorDirectMethods(b.id).length ? '<span class="pill pill-paid">بيانات دفع: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'</span>' : '<span class="pill pill-late">بلا بيانات دفع رقمية — لا يستقبل مدفوعات مسبقة</span>')+'</div>'
       + '<div class="row-actions"><label style="display:inline-flex;gap:8px;align-items:center;font-weight:800;font-size:.88rem"><span class="switch"><input type="checkbox" '+(b.active?'checked':'')+' onchange="toggleMerchant(\''+b.id+'\',this.checked,this)" /><span class="tr"></span></span>'+(b.active?'الحساب نشط':'الحساب معطّل')+'</label>'
       + ((S.isOwner && !actingAs && typeof w6AskDeleteVendor==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\''+b.id+'\')">حذف النشاط نهائيًا</button>' : '')
       + ((S.isOwner && !actingAs) ? '<button class="btn btn-gold btn-sm" onclick="w45EditVendor(\''+b.id+'\')">تعديل بيانات النشاط</button>' : '')
@@ -6058,8 +6062,8 @@ function adminSubs(){
   h += '<div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
     var s = S.subs[b.id]; var tier = S.tiers[b.cat];
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> — <span class="muted">'+esc(catOf(b.cat).name)+'</span> '+subPill(s.status)+'<br />'
-      + '<span class="small muted">الاشتراك: '+egp(tier)+'/شهر — تنبيهات مرسلة: '+(s.reminders||0)+(s.lastReminder?' (آخرها '+esc(s.lastReminder)+')':'')+' — سماح إضافي: '+(s.graceExtra||0)+' يوم — الحساب: '+(b.active?'مفعّل':'معطّل')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat).name)+'</span> '+subPill(s.status)+'<br />'
+      + '<span class="small muted">المعتمد: '+revTermsText(b)+' — تنبيهات مرسلة: '+(s.reminders||0)+(s.lastReminder?' (آخرها '+esc(s.lastReminder)+')':'')+' — سماح إضافي: '+(s.graceExtra||0)+' يوم — الحساب: '+(b.active?'مفعّل':'معطّل')+'</span></div>'
       + '<div class="row-actions">'
       + (tier>0 && s.status!=='paid' ? '<button class="btn btn-gold btn-sm" onclick="confirmCash(\''+b.id+'\')">تأكيد دفع كاش</button>' : '')
       + (s.status!=='suspended' && tier>0 ? '<button class="btn btn-danger btn-sm" onclick="suspendBiz(\''+b.id+'\')">تعطيل مؤقت</button>' : '')
@@ -7690,7 +7694,9 @@ function vendorPaymentsTab(b){
   var commAcc = (_vsub.commissionAccrued !== undefined && _vsub.commissionAccrued !== null) ? Number(_vsub.commissionAccrued) : null;
   var commPaid = (_vsub.commissionPaid !== undefined && _vsub.commissionPaid !== null) ? Number(_vsub.commissionPaid) : null;
   if(commOwed === null && typeof w8LoadVendorSubComm === 'function') w8LoadVendorSubComm(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
-  var commLine = (commOwed === null)
+  var commLine = !revHasComm(b)
+    ? 'نموذج إيرادك: «' + revModelLabel(bizRevenueModel(b)) + '» — اشتراك شهري فقط، بلا عمولة على الشراء الأونلاين.'
+    : (commOwed === null)
     ? 'عمولة المنصة: <b>…</b> (جارٍ تحميلها من المنصة…)'
     : ('عمولة المنصة المستحقة عليك: <b>'+egp(commOwed)+'</b> (متراكمة '+egp(commAcc)+' بنسبة '+bizCommRate(b)+'% على الشراء الأونلاين — دفعت منها '+egp(commPaid)+') — تُنسَّق مع مالك المنصة.');
   h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 8px">مدفوعاتك المباشرة من المستخدمين</h3>'
@@ -7699,6 +7705,7 @@ function vendorPaymentsTab(b){
     + '<div class="kv"><span>تسويات مدفوعة لك سابقًا</span><b>− '+egp(settledBiz(b.id))+'</b></div>'
     + '<div class="kv" style="font-size:1.08rem"><span>صافي المستحق الحالي</span><b class="price">'+egp(vendorDue(b.id))+'</b></div>'
     + '<p class="small muted" style="margin:8px 0 0">أموال المستخدمين تصل إليك <b>مباشرة</b> ببيانات دفعك المسجلة — لا تمر بالمنصة ولا تحتفظ بها؛ الأرقام أعلاه محاسبية للمبيعات والمستردات فقط، وليست مبالغ محتجزة لدى المنصة. '+commLine+'</p></section>';
+  if(revHasComm(b)) h += w2VendorCommHTML(b);
   h += '<div class="sec-head" style="margin-top:6px"><h2>مدفوعات نشاطي</h2><span class="line"></span><p>'+pays.length+' عملية</p></div>';
   if(!pays.length && _srvPays) h += '<div class="empty">لا توجد عمليات دفع مرتبطة بنشاطك بعد.</div>';
   else if(!pays.length) h += '<div class="empty">جارٍ تحميل مدفوعات نشاطك من المنصة…</div>';
@@ -11524,13 +11531,13 @@ function adminAds(){
   var pending = (S.adCampaigns||[]).filter(function(a){ return a.status==='pending'; });
   var pkgs = adPackages();
   var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة (حسب قسم 14 من موجّه الصديق): باقات أسبوعية وشهرية، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». بنرات الرئيسية (bn1) وإعلانات المبوبة يبقيان في تبويبيهما ولا يُمسان هنا.</p>';
-  /* فصل الإيراد: اشتراكات مقابل إعلانات — والعمولات غير مفعّلة */
+  /* فصل الإيراد: اشتراكات وعمولات مقابل إعلانات */
   h += '<div class="grid stat-grid">'
     + statCard('wallet', 'إيرادات الاشتراكات', egp(subRevenue()), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر — نفس قاعدة لوحة المعلومات')
     + statCard('tag', 'إيرادات الإعلانات', egp(adRevenue()), 'مجموع أسعار الحملات المعتمدة (نشطة أو موقوفة) — قيد المراجعة والمرفوضة = صفر')
-    + statCard('chart', 'إجمالي الإيراد', egp(subRevenue()+adRevenue()), 'اشتراكات + إعلانات — بلا عمولات إطلاقًا عند الإطلاق')
+    + statCard('chart', 'إجمالي الإيراد', egp(subRevenue()+adRevenue()), 'اشتراكات + عمولات (حسب نموذج كل نشاط) + إعلانات')
     + '</div>';
-  h += '<div class="notice notice-gold">'+icon('info')+'<span><b>العمولات غير مفعّلة.</b> نظام الإيراد المعتمد عند الإطلاق هو الاشتراك الشهري + الإعلانات المدفوعة الاختيارية فقط — انظر تبويب «العمولات» (معطّل عمدًا حتى مرحلة لاحقة).</span></div>';
+  h += '<div class="notice notice-gold">'+icon('info')+'<span><b>العمولة موجودة حسب نموذج كل نشاط.</b> نظام الإيراد: اشتراك شهري و/أو عمولة شراء أونلاين حسب ما تعتمده لكل نشاط (اشتراك فقط / عمولة فقط / الاتنين)، + الإعلانات المدفوعة الاختيارية — انظر تبويب «العمولات».</span></div>';
   /* جدول الباقات (مالك فقط) */
   h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">باقات الإعلانات (ج.م) <span class="demo-badge">يحددها مالك المنصة فقط</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">أي تعديل هنا ينطبق على الطلبات الجديدة فقط — الحملات المعتمدة تحتفظ بسعرها ومدتها.</p>'
@@ -13975,7 +13982,7 @@ function adminStats(){
     + '<tr><td><b>صيدلية (طلبات أدوية)</b></td><td>'+fmt(a.today.sections.rx)+'</td><td>'+fmt(a.week.sections.rx)+'</td><td>'+fmt(a.month.sections.rx)+'</td></tr>'
     + '<tr><td><b>الإجمالي (مجموع أقسام الحجوزات)</b></td><td><b>'+fmt(w26SecSum(a.today.sections))+'</b></td><td><b>'+fmt(w26SecSum(a.week.sections))+'</b></td><td><b>'+fmt(w26SecSum(a.month.sections))+'</b></td></tr>'
     + '</tbody></table><p class="small muted" style="margin:6px 0 0">صف «صيدلية» طلبات أدوية تُعدّ ضمن «الطلبات» لا ضمن إجمالي الحجوزات أعلاه.</p></div>'
-    + '<div class="sec-head"><h2>الإيرادات والمستحقات حسب النشاط</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>النشاط</th><th>إيراداته (ج.م)</th><th>طلباته</th><th>مستحقاته الصافية (ج.م)</th></tr></thead><tbody>'
+    + '<div class="sec-head"><h2>الإيرادات والمستحقات حسب النشاط</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>النشاط</th><th>نموذج الإيراد</th><th>إيراداته (ج.م)</th><th>طلباته</th><th>مستحقاته الصافية (ج.م)</th></tr></thead><tbody>'
     + S.businesses.map(function(b){
         /* R22 W3: صفوف الخادم أولًا (byVendor من تقرير الإيرادات) — المرايا
            المحلية فارغة لغير المالك فتقرأ كلها 0؛ وإلا المرايا كما كانت. */
@@ -13984,8 +13991,8 @@ function adminStats(){
         /* R23 (X1): «طلباته» من ordersAll — كل الصفوف غير الملغاة من
            الخادم (byVendor)، لا orders المحلي؛ احتياطًا إن غاب ordersAll
            (خادم أقدم) يُستخدم orders. */
-        if(srv) return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(Number(srv.revenue)||0)+'</td><td>'+fmt(Number((srv.ordersAll!==undefined && srv.ordersAll!==null) ? srv.ordersAll : srv.orders)||0)+'</td><td>'+egp((Number(srv.netDue)||0) - settledBiz(b.id))+'</td></tr>';
-        return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
+        if(srv) return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+revModelLabel(srv.revenueModel || bizRevenueModel(b))+'</td><td>'+egp(Number(srv.revenue)||0)+'</td><td>'+fmt(Number((srv.ordersAll!==undefined && srv.ordersAll!==null) ? srv.ordersAll : srv.orders)||0)+'</td><td>'+egp((Number(srv.netDue)||0) - settledBiz(b.id))+'</td></tr>';
+        return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+revModelLabel(bizRevenueModel(b))+'</td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
       }).join('')
     + '</tbody></table></div>'
     + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات يوم القاهرة الحالي، وأعمدة «آخر 7 أيام» من آخر 7 أيام تقويمية بتوقيت القاهرة بما فيها اليوم الحالي (حسب يوم إنشاء السجل)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الطلبات والحجوزات الملغاة من كل العدّادات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الستة</b> (ملاعب + قاعات + طاولات + خدمات + أطباء + دروس)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
@@ -16303,9 +16310,311 @@ function homeApprovedSubText(biz, cu){
 }
 function commForOrder(o){
   var b = bizOf(o.biz); if(!b) return 0;
-  if(BUY_CATS.indexOf(b.cat)===-1) return 0;
+  if(REV_BUY_CATS.indexOf(b.cat)===-1) return 0;
+  /* REV-W2: الاشتراك فقط لا يراكم عمولة أبدًا — حتى لو كانت نسبة مخزنة. */
+  if(typeof revHasComm === 'function' && !revHasComm(b)) return 0;
   return Math.round((o.total||0) * bizCommRate(b)) / 100;
 }
+/* REV-W2-START — نموذج الإيراد لكل نشاط (W2): اشتراك فقط / عمولة فقط / الاتنين.
+   العقد: Vendor.revenueModel ∈ {subscription, commission, both} (الافتراضي subscription)؛
+   أقسام الحجوزات اشتراك فقط دائمًا (العمولة لا تُطبَّق عليها)؛ الاشتراك فقط لا يراكم
+   عمولة أبدًا، والعمولة فقط لا تستحق اشتراكات. كل نص يواجه التاجر يُبنى من revTermsText
+   حتى لا يظهر له إلا ما يشمله نموذجه.
+   ملاحظة التوافق: قبل عقد W1 كان كل نشاط فعليًا «اشتراك + عمولة» معًا؛ فعند غياب
+   revenueModel من الخادم يُحفَظ السلوك القديم — نسبة عمولة معتمدة صراحةً تعني 'both'،
+   وإلا الافتراضي 'subscription' حسب العقد. */
+var REV_MODEL_SUBSCRIPTION = 'subscription';
+var REV_MODEL_COMMISSION = 'commission';
+var REV_MODEL_BOTH = 'both';
+/* R65 reconciliation: the SIX buy-online sections only. The shared
+   BUY_CATS list wrongly includes 'transport' (a booking section —
+   the backend ORDER_CATEGORY_SLUGS excludes it), so the old guards
+   treated transport orders as commissionable. Use this list for every
+   revenue-model commission decision. */
+var REV_BUY_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
+function revNormModel(m){
+  var v = String(m || '').trim();
+  if(v === 'commission' || v === 'both') return v;
+  return 'subscription';
+}
+function revIsBookingCat(cat){
+  try{ return (typeof REV_BUY_CATS !== 'undefined' && REV_BUY_CATS.indexOf(cat) === -1); }catch(e){ return true; }
+}
+function bizRevenueModel(b){
+  if(!b) return 'subscription';
+  if(typeof b === 'string') return revNormModel(b);
+  var m = null;
+  if(b.revenueModel) m = b.revenueModel;
+  else { try{ var s = (typeof S !== 'undefined' && S.subs) ? S.subs[b.id] : null; if(s && s.revenueModel) m = s.revenueModel; }catch(e){} }
+  if(m){ m = revNormModel(m); if(revIsBookingCat(b.cat)) return 'subscription'; return m; }
+  /* بلا نموذج مخزَّن: نسبة معتمدة صراحةً = النموذج القديم (الاتنين)؛ وإلا الافتراضي. */
+  var explicit = false;
+  try{ explicit = !!b.commissionExplicit || !!((S.subs && S.subs[b.id]) ? S.subs[b.id].commExplicit : false); }catch(e){}
+  if(revIsBookingCat(b.cat)) return 'subscription';
+  return explicit ? 'both' : 'subscription';
+}
+function revHasSub(b){ var m = bizRevenueModel(b); return m === 'subscription' || m === 'both'; }
+function revHasComm(b){ var m = bizRevenueModel(b); return m === 'commission' || m === 'both'; }
+function revModelLabel(m){
+  m = revNormModel(m);
+  if(m === 'commission') return 'عمولة فقط';
+  if(m === 'both') return 'اشتراك + عمولة';
+  return 'اشتراك فقط';
+}
+function revModelBadge(b){
+  var m = bizRevenueModel(b);
+  var cls = m === 'commission' ? 'pill-gold' : (m === 'both' ? 'pill-paid' : 'pill-conf');
+  return '<span class="pill ' + cls + '">' + revModelLabel(m) + '</span>';
+}
+/* النص الوحيد المعتمد لعرض اتفاق التاجر: يشمل الاشتراك فقط إن كان في
+   النموذج، والعمولة فقط إن كانت فيه — فلا يرى صاحب «اشتراك فقط» أي
+   نسبة عمولة، ولا يرى صاحب «عمولة فقط» أي مبلغ اشتراك. */
+function revTermsText(b){
+  if(!b) return '—';
+  var parts = [];
+  if(revHasSub(b)) parts.push('اشتراك ' + bizSubAmountText(b) + '/شهر');
+  if(revHasComm(b)) parts.push('عمولة الشراء الأونلاين: ' + bizCommRate(b) + '%');
+  if(!parts.length) parts.push('اشتراك ' + bizSubAmountText(b) + '/شهر');
+  return parts.join(' — ');
+}
+function revApprovedTitle(b){
+  var m = bizRevenueModel(b);
+  if(m === 'commission') return 'وافق مالك المنصة على طلبك واعتمد عمولتك';
+  if(m === 'both') return 'وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك';
+  return 'وافق مالك المنصة على طلبك واعتمد اشتراكك';
+}
+/* مجموعة اختيار النموذج (راديو) لحقول المالك. prefix: jr | gr | cm | w4 | bv.
+   عند الحجز تُقفل خيارات العمولة وتظهر ملاحظة «الحجوزات بالاشتراك فقط». */
+function revModelChoiceHTML(prefix, id, current, isBooking){
+  var cur = revNormModel(current);
+  if(isBooking) cur = 'subscription';
+  function opt(val, label){
+    var dis = (isBooking && val !== 'subscription') ? ' disabled' : '';
+    var chk = (cur === val) ? ' checked' : '';
+    return '<label class="small" style="font-weight:800;display:inline-flex;gap:4px;align-items:center"><input type="radio" name="' + prefix + '-model-' + id + '" value="' + val + '"' + chk + dis + ' onchange="revModelChanged(\'' + prefix + '\',\'' + id + '\')" /> ' + label + '</label>';
+  }
+  return '<span id="' + prefix + '-model-box-' + id + '" data-booking="' + (isBooking ? '1' : '0') + '" style="display:inline-flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="small" style="font-weight:800">نموذج الإيراد:</span> '
+    + opt('subscription', 'اشتراك فقط') + opt('commission', 'عمولة فقط') + opt('both', 'الاتنين')
+    + (isBooking ? ' <span class="small muted" id="' + prefix + '-booking-note-' + id + '">الحجوزات بالاشتراك فقط</span>' : '')
+    + '</span>';
+}
+function revModelChanged(prefix, id){
+  var box = document.getElementById(prefix + '-model-box-' + id);
+  var forcedSub = !!(box && box.getAttribute('data-booking') === '1');
+  var m = revReadModel(prefix, id);
+  if(forcedSub) m = 'subscription';
+  var sw = document.getElementById(prefix + '-sub-wrap-' + id);
+  var cw = document.getElementById(prefix + '-comm-wrap-' + id);
+  if(sw) sw.style.display = (m === 'subscription' || m === 'both') ? '' : 'none';
+  if(cw) cw.style.display = (m === 'commission' || m === 'both') ? '' : 'none';
+  try{ if(prefix === 'jr' && typeof jrFormInput === 'function') jrFormInput(id); }catch(e){}
+  return m;
+}
+function revReadModel(prefix, id){
+  try{
+    var els = document.querySelectorAll('input[name="' + prefix + '-model-' + id + '"]');
+    for(var i = 0; i < els.length; i++){ if(els[i].checked) return revNormModel(els[i].value); }
+  }catch(e){}
+  return 'subscription';
+}
+/* اختيار قسم نشر (jr) يغيّر إلزام الحجز: كل الأقسام المختارة حجوزات →
+   اشتراك فقط وتُقفل خيارات العمولة؛ وإلا تُفتح الخيارات كلها. */
+function revJrCatChanged(id){
+  var sel = document.getElementById('jr-cat-' + id);
+  var cats = [];
+  if(sel){ for(var i = 0; i < sel.selectedOptions.length; i++){ if(sel.selectedOptions[i].value) cats.push(sel.selectedOptions[i].value); } }
+  if(cats.indexOf('all') > -1){ try{ cats = (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return c.id; }); }catch(e){} }
+  var allBooking = cats.length > 0 && cats.every(function(c){ return revIsBookingCat(c); });
+  var box = document.getElementById('jr-model-box-' + id);
+  if(box) box.setAttribute('data-booking', allBooking ? '1' : '0');
+  var note = document.getElementById('jr-booking-note-' + id);
+  if(allBooking && !note && box){
+    var sp = document.createElement('span');
+    sp.className = 'small muted'; sp.id = 'jr-booking-note-' + id; sp.textContent = 'الحجوزات بالاشتراك فقط';
+    box.appendChild(sp);
+  }
+  if(!allBooking && note && note.parentNode) note.parentNode.removeChild(note);
+  try{
+    var els = document.querySelectorAll('input[name="jr-model-' + id + '"]');
+    for(var j = 0; j < els.length; j++){
+      var v = els[j].value;
+      if(allBooking){ els[j].disabled = (v !== 'subscription'); if(v === 'subscription') els[j].checked = true; }
+      else els[j].disabled = false;
+    }
+  }catch(e){}
+  revModelChanged('jr', id);
+  try{ if(typeof jrFormInput === 'function') jrFormInput(id); }catch(e){}
+}
+function revForceModelForCats(model, cats){
+  if(!cats || !cats.length) return revNormModel(model);
+  var allBooking = cats.every(function(c){ return revIsBookingCat(c); });
+  return allBooking ? 'subscription' : revNormModel(model);
+}
+/* باني حمولة الاعتماد/الشروط — نقي وقابل للاختبار: يفرض الحجز، ويتحقق
+   مما يظهر فقط (اشتراك إن شمله النموذج، عمولة إن شملتها). */
+function revApprovePayload(o){
+  var model = revForceModelForCats(o.model, o.cats || []);
+  var hasSub = (model === 'subscription' || model === 'both');
+  var hasComm = (model === 'commission' || model === 'both');
+  if(hasSub && (o.subAmt === null || o.subAmt === undefined || isNaN(o.subAmt) || o.subAmt < 0)) return {ok:false, error:'sub'};
+  if(hasComm && (o.commRate === null || o.commRate === undefined || isNaN(o.commRate) || o.commRate < 0 || o.commRate > 100)) return {ok:false, error:'comm'};
+  return {ok:true, model:model, body:{revenueModel:model, amountMonthly: hasSub ? o.subAmt : 0, commissionPercent: hasComm ? o.commRate : 0}};
+}
+function revModelChangeText(oldM, newM, bizName){
+  var t = 'سيتغيّر نموذج إيراد «' + esc(bizName || '') + '» من «' + revModelLabel(oldM) + '» إلى «' + revModelLabel(newM) + '». ';
+  if(newM === 'commission') t += 'من الآن لن تستحق عليه اشتراكات شهرية جديدة، وستتراكم عليه العمولة فقط على الشراء الأونلاين.';
+  else if(newM === 'subscription') t += 'من الآن لن تتراكم عليه عمولة جديدة، وسيستحق عليه الاشتراك الشهري فقط.';
+  else t += 'من الآن سيستحق عليه الاشتراك الشهري والعمولة معًا.';
+  t += ' المبالغ المتراكمة عليه قبل التغيير تظل مستحقة كما هي — التغيير يوقف الاستحقاق المستقبلي فقط.';
+  return t;
+}
+var W2_MODEL_PENDING = null;
+function w2AskModelChange(oldModel, newModel, bizName, run){
+  if(!oldModel || revNormModel(oldModel) === revNormModel(newModel)){ run(); return; }
+  W2_MODEL_PENDING = run;
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تغيير نموذج الإيراد</h3>'
+    + '<p style="margin-top:0">' + revModelChangeText(oldModel, newModel, bizName) + '</p>'
+    + '<div class="notice notice-gold">' + icon('info') + '<span>هذا القرار لك وحدك كمالك — يُسجَّل باسمك في سجل العمليات.</span></div>'
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="w2ConfirmModelChange()">تأكيد التغيير</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w2ConfirmModelChange(){
+  var run = W2_MODEL_PENDING; W2_MODEL_PENDING = null;
+  closeModal();
+  if(run) run();
+}
+/* قراءة عمولة التاجر من نقطة العقد الجديدة — مع احتياطي لحقول عرض
+   الاشتراك القديمة ريثما ينزل عقد W1 على الخادم. */
+var W2_VENDOR_COMM = {};
+var W2_VENDOR_COMM_AT = {};
+function w2LoadVendorCommission(bizId, force){
+  if(!bizId) return Promise.resolve(null);
+  if(!force && W2_VENDOR_COMM[bizId] && Date.now() - (W2_VENDOR_COMM_AT[bizId] || 0) < 15000) return Promise.resolve(W2_VENDOR_COMM[bizId]);
+  var uuid = bizId;
+  try{ var _b0 = bizOf(bizId); if(_b0 && _b0.uuid) uuid = _b0.uuid; }catch(e){}
+  return apiGet('/subscriptions/vendor/' + uuid + '/commission').then(function(res){
+    var d = res || {};
+    var b = null; try{ b = bizOf(bizId); }catch(e){}
+    var norm = {vendorId: bizId, revenueModel: revNormModel(d.revenueModel || (b && b.revenueModel)), commissionPercent: (d.commissionPercent !== undefined && d.commissionPercent !== null) ? Number(d.commissionPercent) : (b ? bizCommRate(b) : 0), accrued: Number(d.accrued || 0), paid: Number(d.paid || 0), owed: Number(d.owed || 0), orders: Array.isArray(d.orders) ? d.orders : []};
+    W2_VENDOR_COMM[bizId] = norm; W2_VENDOR_COMM_AT[bizId] = Date.now();
+    try{
+      if(!S.subs[bizId]) S.subs[bizId] = {};
+      S.subs[bizId].commissionOwed = norm.owed; S.subs[bizId].commissionAccrued = norm.accrued; S.subs[bizId].commissionPaid = norm.paid;
+      if(b){ b.revenueModel = norm.revenueModel; if(d.commissionPercent !== undefined && d.commissionPercent !== null) b.commissionPercent = norm.commissionPercent; }
+    }catch(e){}
+    return norm;
+  }).catch(function(){
+    var s = null; try{ s = (typeof S !== 'undefined' && S.subs) ? S.subs[bizId] : null; }catch(e){}
+    var b2 = null; try{ b2 = bizOf(bizId); }catch(e){}
+    if(s && (s.commissionOwed !== undefined || s.commissionAccrued !== undefined)){
+      var fb = {vendorId: bizId, revenueModel: revNormModel(b2 && b2.revenueModel), commissionPercent: b2 ? bizCommRate(b2) : 0, accrued: Number(s.commissionAccrued || 0), paid: Number(s.commissionPaid || 0), owed: Number(s.commissionOwed || 0), orders: [], fallback: true};
+      W2_VENDOR_COMM[bizId] = fb; W2_VENDOR_COMM_AT[bizId] = Date.now();
+      return fb;
+    }
+    return null;
+  });
+}
+function w2VendorCommHTML(b){
+  if(!b || !revHasComm(b)) return '';
+  var d = W2_VENDOR_COMM[b.id];
+  if(!d){
+    try{ w2LoadVendorCommission(b.id).then(function(){ try{ if(typeof vendorTab !== 'undefined' && vendorTab === 'payments') render(); }catch(e){} }); }catch(e){}
+    return '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 8px">عمولة المنصة المستحقة عليك</h3><div class="empty">جارٍ تحميل عمولتك من المنصة…</div></section>';
+  }
+  var h = '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 8px">عمولة المنصة المستحقة عليك ' + revModelBadge(b) + '</h3>'
+    + '<div class="kv"><span>عمولة متراكمة (' + d.commissionPercent + '% على الشراء الأونلاين)</span><b>' + egp(d.accrued) + '</b></div>'
+    + '<div class="kv"><span>دفعت منها</span><b>' + egp(d.paid) + '</b></div>'
+    + '<div class="kv" style="font-size:1.08rem"><span>المتبقي عليك الآن</span><b class="price">' + egp(d.owed) + '</b></div>';
+  if(d.orders && d.orders.length){
+    h += '<div style="overflow-x:auto;margin-top:10px"><table class="fin-table"><thead><tr><th>الطلب</th><th>إجمالي الطلب</th><th>العمولة</th></tr></thead><tbody>'
+      + d.orders.map(function(o){ return '<tr><td><b>' + esc(o.orderNumber || o.orderId || '') + '</b></td><td>' + egp(Number(o.total || 0)) + '</td><td>' + egp(Number(o.commission || 0)) + '</td></tr>'; }).join('')
+      + '</tbody></table></div>';
+  } else if(!d.fallback){
+    h += '<p class="small muted" style="margin:8px 0 0">لا توجد طلبات أونلاين متراكم عليها عمولة بعد.</p>';
+  }
+  if(d.owed > 0){
+    h += '<div class="form-actions"><button class="btn btn-gold" onclick="openCommPayment(\'' + b.id + '\')">ادفع العمولة المستحقة — ' + egp(d.owed) + '</button></div>';
+  } else {
+    h += '<div class="notice notice-green" style="margin-top:10px">' + icon('check') + '<span>لا توجد عمولة مستحقة عليك الآن.</span></div>';
+  }
+  h += '<p class="small muted" style="margin:8px 0 0">ادفع ببيانات مالك المنصة المسجلة — وأرسل رقم العملية؛ لا يُسجَّل أي مبلغ قبل تأكيد المالك.</p></section>';
+  return h;
+}
+/* نافذة دفع العمولة — نفس نمط إيصال الاشتراك (openSubPayment): بيانات
+   دفع المالك + الطريقة + المبلغ + رقم العملية (الكاش بلا رقم). */
+var W2_COMM_CTX = null;
+function openCommPayment(bizId){
+  var b = null; try{ b = bizOf(bizId); }catch(e){}
+  if(!b){ toast('تعذّر تحديد نشاطك.', true); return; }
+  var d = W2_VENDOR_COMM[bizId];
+  if(!d || !(d.owed > 0)){ toast('لا توجد عمولة مستحقة عليك الآن.', true); return; }
+  W2_COMM_CTX = {biz: bizId, kind: 'commission', amount: d.owed};
+  SUB_PAY_DETAILS = undefined;
+  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>دفع عمولة المنصة — اختر طريقة الدفع</h3>'
+    + '<div class="notice" style="margin-bottom:12px">' + icon('info') + '<span><b>الدفع لمالك المنصة بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</b> حوّل من تطبيقك إلى بيانات الدفع المسجلة أدناه، ثم أدخل رقم العملية — ولا يُسجَّل أي مبلغ قبل أن يؤكد المالك استلامه.</span></div>'
+    + '<div class="field"><label for="comm-pay-amount">المبلغ (ج.م) — المستحق عليك ' + egp(d.owed) + '</label><input id="comm-pay-amount" type="number" min="1" step="any" value="' + d.owed + '" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
+    + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label><div class="pay-grid">'
+    + SUB_PAY_METHODS.map(function(m, i){ return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="' + m.id + '"' + (i === 0 ? ' checked' : '') + ' onclick="subPayMethodChanged()" /><span>' + esc(m.name) + '<small>' + esc(m.desc) + '</small></span></label>'; }).join('')
+    + '</div></div>'
+    + '<div id="sub-pay-details" style="margin-top:10px"></div>'
+    + '<div class="field" id="sub-receipt-field" style="display:none;margin-top:12px"><label>رقم العملية / الإيصال (إلزامي للتحويل)</label><input id="sub-receipt-number" type="text" maxlength="64" placeholder="مثال: TXN-123456" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
+    + '<div class="form-actions" style="margin-top:16px"><button id="comm-receipt-submit" class="btn btn-green" onclick="submitCommReceipt()">إرسال إيصال العمولة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
+    + '<p class="small muted" style="margin:12px 0 4px">بعد الإرسال يبقى إيصالك «بانتظار تأكيد المالك» — ولن تُصفَّر عمولتك إلا بعد تأكيده.</p>';
+  openModal(h);
+  subPayMethodChanged();
+  apiGet('/subscriptions/owner-payment-details').then(function(det){ SUB_PAY_DETAILS = det; subPayMethodChanged(); }).catch(function(){ SUB_PAY_DETAILS = null; subPayMethodChanged(); });
+}
+async function submitCommReceipt(){
+  var ctx = W2_COMM_CTX; if(!ctx) return;
+  var sel = document.querySelector('input[name="sub-pay-method"]:checked');
+  var method = sel ? sel.value : 'cash';
+  var amtEl = document.getElementById('comm-pay-amount');
+  var amount = amtEl ? parseFloat(amtEl.value) : NaN;
+  if(isNaN(amount) || amount <= 0){ toast('أدخل مبلغ العمولة المراد دفعه.', true); return; }
+  var d = W2_VENDOR_COMM[ctx.biz];
+  if(d && d.owed > 0 && amount > d.owed){ toast('المبلغ أكبر من العمولة المستحقة عليك (' + egp(d.owed) + ').', true); return; }
+  var receiptEl = document.getElementById('sub-receipt-number');
+  var receipt = receiptEl ? receiptEl.value.trim() : '';
+  if(method !== 'cash' && !receipt){ toast('أدخل رقم العملية / الإيصال للتحويل.', true); return; }
+  var b = bizOf(ctx.biz);
+  if(!b || !b.uuid){ toast('تعذّر تحديد نشاطك على المنصة — نسّق الدفع مع الإدارة مباشرة.', true); return; }
+  var btn = document.getElementById('comm-receipt-submit');
+  if(btn) btn.disabled = true;
+  try{
+    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: amount, receiptNumber: receipt || undefined, kind: 'commission'});
+    closeModal();
+    W2_VENDOR_COMM[ctx.biz] = null;
+    addLog('أرسل «' + b.name + '» إيصال دفع عمولة (' + egp(amount) + ' عبر ' + subPayMethodLabel(method) + ') — بانتظار تأكيد المالك.');
+    toast('تم إرسال إيصال العمولة — بانتظار تأكيد مالك المنصة.');
+    if(typeof render === 'function') render();
+  }catch(e){
+    if(btn) btn.disabled = false;
+    if(e && e.status === 409){ closeModal(); toast('يوجد إيصال عمولة بانتظار تأكيد المالك بالفعل — ستُصفَّى عمولتك فور تأكيده.'); if(typeof render === 'function') render(); return; }
+    toast('تعذّر إرسال الإيصال: ' + (e && e.message ? e.message : 'خطأ غير معروف'), true);
+  }
+}
+/* حفظ نموذج إيراد نشاط من صف الاشتراكات (w4SubRow) — مع تأكيد عند التغيير. */
+function w2SetVendorModel(vendorId){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تغيير نموذج إيراد نشاط')) return;
+  var b = null; try{ b = bizOf(vendorId); }catch(e){}
+  if(!b){ toast('تعذّر العثور على هذا النشاط.', true); return; }
+  var newModel = revReadModel('w4', vendorId);
+  newModel = revForceModelForCats(newModel, [b.cat]);
+  var oldModel = bizRevenueModel(b);
+  var amt = bizSubAmount(b); if(amt === null || amt === undefined) amt = 0;
+  var cv = bizCommRate(b);
+  var run = function(){
+    apiPatch('/vendors/' + vendorId + '/terms', {commissionPercent: cv, amountMonthly: amt, revenueModel: newModel}).then(function(res){
+      if(res && res.vendor) upsertBizFromServer(res.vendor);
+      try{ b.revenueModel = newModel; if(S.subs && S.subs[vendorId]) S.subs[vendorId].revenueModel = newModel; }catch(e){}
+      try{ addLog('غيّر المالك نموذج إيراد نشاط «' + b.name + '» إلى «' + revModelLabel(newModel) + '» — ' + revTermsText(b) + '.'); }catch(e){}
+      toast('تم تغيير نموذج الإيراد إلى «' + revModelLabel(newModel) + '» وسُجّل القرار باسمك.');
+      var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+      Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); })]).then(function(){ render(); });
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر تغيير نموذج الإيراد — حاول مرة أخرى.'), true); });
+  };
+  w2AskModelChange(oldModel, newModel, b.name, run);
+}
+/* REV-W2-END */
 function prodVisible(p){ return !!p && p.active!==false && p.reviewStatus!=='pending' && p.reviewStatus!=='rejected'; }
 function trackSilent(kind, label, detail){
   S.tracking.unshift({id:'tr'+Date.now()+Math.floor(Math.random()*999), kind:kind, label:label, detail:detail||'', time:nowStr(), by:(S.account && S.account.name) || 'زائر'});
@@ -16554,13 +16863,14 @@ function renderHome(){
          يرى بطاقة الإعداد (وزر البدء) لا بطاقة «يعمل على المنصة» — محفظة
          فودافون المنسوخة تلقائيًا من رقم الموبايل لا تعني اكتمال الإعداد. */
       if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved' && !w18HomeOnbDone){
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+homeApprovedSubText(myBizHome, cuHome)+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (globalCommRate()===null?'…':globalCommRate()))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+      var _homePseudo = null; try{ _homePseudo = {id: 'cu-home', cat: (cuHome && cuHome.sellerCat) || '', revenueModel: (cuHome && cuHome.revenueModel) || undefined, subscriptionAmount: (cuHome && cuHome.subAmount), commissionPercent: (cuHome && cuHome.commRate), commissionExplicit: (cuHome && cuHome.commRate !== undefined && cuHome.commRate !== null)}; }catch(e){}
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">'+revApprovedTitle(myBizHome)+'</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — المعتمد لك: '+revTermsText(myBizHome)+'.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
       } else if(myBizHome && myBizHome.active === true && myBizHome.status === 'approved'){
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">نشاطك التجاري يعمل على المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">«'+esc(myBizHome.name)+'» — اشتراكك المعتمد من مالك المنصة: '+bizSubAmountText(myBizHome)+'/شهر، وعمولة الشراء الأونلاين: '+bizCommRate(myBizHome)+'%.</p><button class="btn btn-green" onclick="w15OpenPanel(\'vendor\')">فتح إدارة نشاطي</button></section>';
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">نشاطك التجاري يعمل على المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">«'+esc(myBizHome.name)+'» — المعتمد لك من مالك المنصة: '+revTermsText(myBizHome)+'.</p><button class="btn btn-green" onclick="w15OpenPanel(\'vendor\')">فتح إدارة نشاطي</button></section>';
       } else if(myBizHome){
         h += '<section class="card" style="margin-top:16px;padding:18px;border:2px solid #c0392b"><b style="font-size:1.08rem">نشاطك موقوف — تواصل مع الإدارة</b><p style="margin:6px 0 0;color:var(--ink-2)">نشاطك «'+esc(myBizHome.name)+'» موقوف حاليًا ولا يظهر للعملاء ولا يستقبل طلبات. تواصل مع إدارة المنصة لمعرفة السبب وإعادة التفعيل.</p></section>';
       } else if(cuHome && cuHome.sellerGrant){
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — الاشتراك المعتمد لك: '+homeApprovedSubText(null, cuHome)+'/شهر، وعمولة الشراء الأونلاين: '+((cuHome.commRate!==undefined && cuHome.commRate!==null) ? cuHome.commRate : (globalCommRate()===null?'…':globalCommRate()))+'%.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
+        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">'+revApprovedTitle(_homePseudo)+'</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(cuHome.sellerCat && catOf(cuHome.sellerCat) ? ' «'+esc(catOf(cuHome.sellerCat).name)+'»' : '')+' — المعتمد لك: '+revTermsText(_homePseudo)+'.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
       } else if(cuHome && myPendingBiz){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">طلب الإعلان عن نشاطك قيد مراجعة مالك المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">المالك وصلته رسالتك — هو وحده من يعتمد الطلب ويحدد قيمة اشتراكك ونسبة عمولتك، وستظهر النتيجة في «حسابي — الانضمام للمنصة».</p><button class="btn btn-gold" onclick="startOnboarding()">تعديل بيانات النشاط — العنوان والهاتف</button></section>';
       } else {
@@ -17354,17 +17664,18 @@ function adminJoinRequests(){
   h += '<div class="grid" style="gap:10px">';
   list.forEach(function(r){
     var defSub = (r.type==='sell' && FREE_START_CATS.indexOf(r.cat)>-1) ? 0 : (S.tiers[r.cat]||0);
+    var jrCurModel = revIsBookingCat(r.cat) ? 'subscription' : revNormModel(r.revenueModel || 'subscription');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.name)+'</b> '+joinStatusPill(r.status)+'<br />'
       + '<span class="small">'+(r.type==='sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات')+(r.phone ? ' — الهاتف: '+esc(r.phone) : '')+'</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>'+esc(r.bizName)+'</b></span><br />' : '')
       + (r.type==='sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>'+esc(catOf(r.cat).name)+'</b></span><br />' : '')
-      + (r.type==='sell' && r.status!=='pending' ? '<span class="small">المعتمد له من المالك: اشتراك <b>'+egp(r.subAmount!==undefined ? r.subAmount : defSub)+'/شهر</b> — عمولة شراء أونلاين <b>'+(r.commRate!==undefined ? r.commRate : (globalCommRate()===null?'…':globalCommRate()))+'%</b>'+(r.cat && catOf(r.cat) ? ' — قسم النشر: <b>'+esc(catOf(r.cat).name)+'</b>' : '')+'</span><br />' : '')
+      + (r.type==='sell' && r.status!=='pending' ? '<span class="small">المعتمد له من المالك: ' + revTermsText({revenueModel: r.revenueModel, subscriptionAmount: (r.subAmount!==undefined ? r.subAmount : defSub), commissionPercent: (r.commRate!==undefined ? r.commRate : null), cat: r.cat}) + ''+(r.cat && catOf(r.cat) ? ' — قسم النشر: <b>'+esc(catOf(r.cat).name)+'</b>' : '')+'</span><br />' : '')
       + (r.detail ? '<span class="small muted">'+esc(r.detail)+'</span><br />' : '')
       + '<span class="small muted">'+esc(r.time||'')+'</span></div>'
       + (r.status==='pending' ? '<div class="row-actions">'
-        + (r.type==='sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-'+r.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((r.cat||'')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>'
-          + '<label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-'+r.id+'" type="number" min="0" step="10" value="'+defSub+'" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-          + '<label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-'+r.id+'" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>' : '')
+        + (r.type==='sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-'+r.id+'" onchange="revJrCatChanged(\''+r.id+'\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((r.cat||'')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>' + revModelChoiceHTML('jr', r.id, jrCurModel, revIsBookingCat(r.cat))
+          + '<span id="jr-sub-wrap-'+r.id+'"' + ((jrCurModel === 'subscription' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-'+r.id+'" type="number" min="0" step="10" value="'+defSub+'" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
+          + '<span id="jr-comm-wrap-'+r.id+'"' + ((jrCurModel === 'commission' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-'+r.id+'" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>' : '')
         + '<button class="btn btn-green btn-sm" onclick="approveJoinRequest(\''+r.id+'\')">'+(r.type==='sell' ? 'قبول واعتماد الاشتراك والعمولة وفتح النشر' : 'قبول ومنح الإمكانية')+'</button><button class="btn btn-danger btn-sm" onclick="rejectJoinRequest(\''+r.id+'\')\">رفض</button></div>' : '')
       + '</div>';
   });
@@ -17388,12 +17699,15 @@ function approveJoinRequest(id){
     var commEl = document.getElementById('jr-comm-'+id);
     var subAmt = subEl ? parseFloat(subEl.value) : NaN;
     var commRate = commEl ? parseFloat(commEl.value) : NaN;
-    if(isNaN(subAmt) || subAmt<0){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
-    if(isNaN(commRate) || commRate<0 || commRate>100){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
-    r.cat = catId; r.cats = catIds; r.subAmount = subAmt; r.commRate = commRate;
+    var jrModelLocal = revForceModelForCats(revReadModel('jr', id), catIds);
+    var jrPayloadLocal = revApprovePayload({model: jrModelLocal, subAmt: subAmt, commRate: commRate, cats: catIds});
+    if(!jrPayloadLocal.ok && jrPayloadLocal.error === 'sub'){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
+    if(!jrPayloadLocal.ok && jrPayloadLocal.error === 'comm'){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
+    jrModelLocal = jrPayloadLocal.model; subAmt = jrPayloadLocal.body.amountMonthly; commRate = jrPayloadLocal.body.commissionPercent;
+    r.cat = catId; r.cats = catIds; r.subAmount = subAmt; r.commRate = commRate; r.revenueModel = jrModelLocal;
     grantCatName = catIds.map(function(cc){ return catOf(cc) ? catOf(cc).name : cc; }).join('، ');
-    if(cu){ cu.sellerGrant = true; cu.sellerCat = catId; cu.sellerCats = catIds; cu.subAmount = subAmt; cu.commRate = commRate; }
-    addLog('اعتمد المالك طلب «'+r.name+'» وحدّد له بنفسه: اشتراك شهري '+egp(subAmt)+' وعمولة شراء أونلاين '+commRate+'% وفتح له النشر في قسم «'+grantCatName+'» — لا اعتماد تلقائي لأي مبلغ أو نسبة ولو صفر.');
+    if(cu){ cu.sellerGrant = true; cu.sellerCat = catId; cu.sellerCats = catIds; cu.subAmount = subAmt; cu.commRate = commRate; cu.revenueModel = jrModelLocal; }
+    addLog('اعتمد المالك طلب «'+r.name+'» وحدّد له بنفسه: '+revTermsText({revenueModel: jrModelLocal, subscriptionAmount: subAmt, commissionPercent: commRate, cat: catId})+' وفتح له النشر في قسم «'+grantCatName+'» — لا اعتماد تلقائي لأي مبلغ أو نسبة ولو صفر.');
     /* إنشاء سجل النشاط التجاري الحقيقي من بيانات الطلب فور الاعتماد — بدونه لا يظهر
        اسم النشاط في قسمه ولا في البحث ولا في الرئيسية، وتضيع منتجات التاجر على نشاط
        تجريبي لا يخصه. النشاط معتمد بفعل اعتماد المالك نفسه للطلب (reviewStatus معتمد)،
@@ -17402,17 +17716,17 @@ function approveJoinRequest(id){
     if(cu && !cu.onboardedBiz && !S.businesses.some(function(b){ return b.ownerId===cu.id; })){
       var nbName = (r.bizName || '').trim() || ('نشاط ' + cu.name);
       var nbId = 'b-u' + Date.now();
-      createdBiz = {id:nbId, name:nbName, cat:catId, area:'', rating:5.0, phone:r.phone || cu.phone || '', hours:'—', desc:'', active:true, reviewStatus:'approved', img:'', ownerId:cu.id, paymentDetails:{bankAccount:'', wallets:{vodafone:'', etisalat:'', orange:''}, instapay:''}};
+      createdBiz = {id:nbId, name:nbName, cat:catId, revenueModel: jrModelLocal, area:'', rating:5.0, phone:r.phone || cu.phone || '', hours:'—', desc:'', active:true, reviewStatus:'approved', img:'', ownerId:cu.id, paymentDetails:{bankAccount:'', wallets:{vodafone:'', etisalat:'', orange:''}, instapay:''}};
       S.businesses.push(createdBiz);
-      S.subs[nbId] = {status: subAmt>0 ? 'grace' : 'none', amount:subAmt, comm:commRate, graceExtra:0, reminders:0, lastReminder:''};
+      S.subs[nbId] = {status: subAmt>0 ? 'grace' : 'none', amount:subAmt, comm:commRate, revenueModel: jrModelLocal, graceExtra:0, reminders:0, lastReminder:''};
       cu.onboardedBiz = nbId;
       addLog('أُنشئ سجل النشاط التجاري «'+nbName+'» في قسم «'+grantCatName+'» من بيانات طلب «'+cu.name+'» المعتمد (مالكه هو صاحب الطلب) — النشاط ظاهر الآن في قائمة قسمه وله صفحته الخاصة، ومنتجات صاحبه ستُربط به هو لا بأي نشاط آخر.');
     }
-    if(typeof notify==='function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: اشتراك شهري '+egp(subAmt)+' وعمولة شراء أونلاين '+commRate+'%، وفُتحت لك صلاحية النشر في قسم «'+grantCatName+'»'+(createdBiz ? ' — وأُنشئ نشاطك «'+createdBiz.name+'» وظهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي» وستظهر في صفحة نشاطك وقسمه والبحث فور اعتماد الإدارة لها.' : ' — أكمل الإعداد من صفحة «حسابي — الانضمام للمنصة».'));
+    if(typeof notify==='function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: '+revTermsText({revenueModel: jrModelLocal, subscriptionAmount: subAmt, commissionPercent: commRate, cat: catId})+'، وفُتحت لك صلاحية النشر في قسم «'+grantCatName+'»'+(createdBiz ? ' — وأُنشئ نشاطك «'+createdBiz.name+'» وظهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي» وستظهر في صفحة نشاطك وقسمه والبحث فور اعتماد الإدارة لها.' : ' — أكمل الإعداد من صفحة «حسابي — الانضمام للمنصة».'));
   } else if(cu){ cu.courierGrant = true; addLog('منح المالك «'+r.name+'» إمكانية توصيل الطلبات بعد اعتماد طلب انضمامه — المنح يدوي من المالك وسُجّل هنا.'); if(typeof notify==='function') notify('customer', 'وافق مالك المنصة على طلبك (توصيل طلبات) — أكمل الإعداد من صفحة «حسابي — الانضمام للمنصة».'); }
   r.status = 'approved'; r.decidedAt = nowStr();
   saveState(); render();
-  toast(r.type==='sell' ? 'تم الاعتماد: اشتراك '+egp(r.subAmount)+'/شهر وعمولة '+r.commRate+'% وقسم نشر «'+grantCatName+'»'+(createdBiz ? ' — وأُنشئ نشاط «'+createdBiz.name+'» وظهر في قسمه من دلوقتي؛ منتجاته هتمر بمراجعتك قبل ما تظهر.' : ' — سيُكمل صاحب الحساب إعداد نشاطه، ونشاطه ومنتجاته هتمر بمراجعتك قبل ما تظهر للناس.') : 'تم اعتماد الطلب ومنح الإمكانية — سيُكمل صاحب الحساب الإعداد من حسابه.');
+  toast(r.type==='sell' ? 'تم الاعتماد: '+revTermsText({revenueModel: r.revenueModel, subscriptionAmount: r.subAmount, commissionPercent: r.commRate, cat: r.cat})+' — قسم نشر «'+grantCatName+'»'+(createdBiz ? ' — وأُنشئ نشاط «'+createdBiz.name+'» وظهر في قسمه من دلوقتي؛ منتجاته هتمر بمراجعتك قبل ما تظهر.' : ' — سيُكمل صاحب الحساب إعداد نشاطه، ونشاطه ومنتجاته هتمر بمراجعتك قبل ما تظهر للناس.') : 'تم اعتماد الطلب ومنح الإمكانية — سيُكمل صاحب الحساب الإعداد من حسابه.');
 }
 /* إرسال طلب الانضمام/الإعلان يوصل للمالك كإشعار فيه زر إجراء */
 var __submitJoinOrig = submitJoinRequest;
@@ -17442,14 +17756,23 @@ function ownerSetTerms(userId){
   if(!cu){ toast('تعذّر العثور على هذا الحساب.', true); return; }
   var sv = parseFloat((document.getElementById('gr-sub-'+userId)||{}).value);
   var cv = parseFloat((document.getElementById('gr-comm-'+userId)||{}).value);
-  if(isNaN(sv) || sv<0){ toast('أدخل قيمة اشتراك صحيحة (صفر أو أكثر).', true); return; }
-  if(isNaN(cv) || cv<0 || cv>100){ toast('أدخل نسبة عمولة صحيحة (من 0 إلى 100).', true); return; }
-  cu.subAmount = sv; cu.commRate = cv;
-  if(cu.onboardedBiz && S.subs[cu.onboardedBiz]){ S.subs[cu.onboardedBiz].amount = sv; S.subs[cu.onboardedBiz].comm = cv; }
-  addLog('اعتمد المالك لـ«'+cu.name+'» اشتراكًا شهريًا '+egp(sv)+' وعمولة شراء أونلاين '+cv+'% — الاعتماد من المالك فقط، ولو كانت النسبة صفرًا.');
-  ownerInbox('تم اعتماد اشتراك وعمولة «'+cu.name+'»: اشتراك '+egp(sv)+'/شهر — عمولة '+cv+'%.', 'subs', 'فتح إدارة الاشتراكات');
-  saveState(); render();
-  toast('تم اعتماد المبلغ والعمولة لـ«'+cu.name+'» وسُجّل القرار باسمك.');
+  var _ob = (cu.onboardedBiz ? bizOf(cu.onboardedBiz) : null);
+  var newModel = revForceModelForCats(revReadModel('gr', userId), _ob ? [_ob.cat] : []);
+  try{ if(!document.querySelector('input[name="gr-model-'+userId+'"]')) newModel = _ob ? bizRevenueModel(_ob) : 'subscription'; }catch(e){}
+  var pl = revApprovePayload({model: newModel, subAmt: sv, commRate: cv, cats: _ob ? [_ob.cat] : []});
+  if(!pl.ok && pl.error === 'sub'){ toast('أدخل قيمة اشتراك صحيحة (صفر أو أكثر).', true); return; }
+  if(!pl.ok && pl.error === 'comm'){ toast('أدخل نسبة عمولة صحيحة (من 0 إلى 100).', true); return; }
+  newModel = pl.model; sv = pl.body.amountMonthly; cv = pl.body.commissionPercent;
+  var run = function(){
+    cu.subAmount = sv; cu.commRate = cv; cu.revenueModel = newModel;
+    if(_ob) _ob.revenueModel = newModel;
+    if(cu.onboardedBiz && S.subs[cu.onboardedBiz]){ S.subs[cu.onboardedBiz].amount = sv; S.subs[cu.onboardedBiz].comm = cv; S.subs[cu.onboardedBiz].revenueModel = newModel; }
+    addLog('اعتمد المالك لـ«'+cu.name+'» — '+revTermsText(_ob || {revenueModel: newModel, subscriptionAmount: sv, commissionPercent: cv, cat: _ob ? _ob.cat : ''})+' — الاعتماد من المالك فقط، ولو كانت النسبة صفرًا.');
+    ownerInbox('تم اعتماد «'+cu.name+'»: '+revTermsText(_ob || {revenueModel: newModel, subscriptionAmount: sv, commissionPercent: cv})+'.', 'subs', 'فتح إدارة الاشتراكات');
+    saveState(); render();
+    toast('تم اعتماد المبلغ والعمولة لـ«'+cu.name+'» وسُجّل القرار باسمك.');
+  };
+  w2AskModelChange(_ob ? bizRevenueModel(_ob) : 'subscription', newModel, cu.name, run);
 }
 var __adminGrantsOrig = adminGrants;
 adminGrants = function(){
@@ -17465,9 +17788,10 @@ adminGrants = function(){
     var amt = bizSubAmount(b);
     if(amt===null || amt===undefined) amt = (b.subscriptionAmount!==undefined && b.subscriptionAmount!==null) ? b.subscriptionAmount : '';
     var rate = bizCommRate(b);
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b>'+(w14OwnerName ? ' — صاحب النشاط: <b>'+esc(w14OwnerName)+'</b>' : '')+' — النشاط: <b>'+esc(w4CatName(b.cat))+'</b><br /><span class="small muted">المعتمد حاليًا: اشتراك '+egp(Number(amt)||0)+'/شهر — عمولة شراء أونلاين '+rate+'%</span></div>'
-      + '<div class="row-actions"><label class="small" style="font-weight:800">الاشتراك (ج.م/شهر) <input id="gr-sub-'+b.id+'" type="number" min="0" step="10" value="'+amt+'" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-      + '<label class="small" style="font-weight:800">العمولة (%) <input id="gr-comm-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+rate+'" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+    var grModel = bizRevenueModel(b);
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + (w14OwnerName ? ' — صاحب النشاط: <b>'+esc(w14OwnerName)+'</b>' : '')+' — النشاط: <b>'+esc(w4CatName(b.cat))+'</b><br /><span class="small muted">المعتمد حاليًا: '+revTermsText(b)+'</span></div>'
+      + '<div class="row-actions">' + revModelChoiceHTML('gr', b.id, grModel, revIsBookingCat(b.cat)) + '<span id="gr-sub-wrap-'+b.id+'"'+(revHasSub(grModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">الاشتراك (ج.م/شهر) <input id="gr-sub-'+b.id+'" type="number" min="0" step="10" value="'+amt+'" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+      + '<span id="gr-comm-wrap-'+b.id+'"'+(revHasComm(grModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">العمولة (%) <input id="gr-comm-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+rate+'" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<button class="btn btn-gold btn-sm" onclick="w14SetVendorTerms(\''+b.id+'\')">اعتماد المبلغ والعمولة</button></div></div>';
   });
   return h + '</div>';
@@ -17501,17 +17825,21 @@ function finishOnboarding(){
   }
   var amt = (cu.subAmount!==undefined && cu.subAmount!==null) ? Number(cu.subAmount) : (FREE_START_CATS.indexOf(OB.d.cat)>-1 ? 0 : (S.tiers[OB.d.cat]||0));
   var cm = (cu.commRate!==undefined && cu.commRate!==null) ? Number(cu.commRate) : (Number(S.settings.commissionRate)||0);
-  if(!S.subs[id]) S.subs[id] = {status: amt>0 ? 'grace' : 'paid', amount:amt, comm:cm, graceExtra:0, reminders:0, lastReminder:''};
+  var _revModel = 'subscription';
+  try{ _revModel = revForceModelForCats((cu.revenueModel || (biz && biz.revenueModel) || ((cu.commRate !== undefined && cu.commRate !== null) ? 'both' : 'subscription')), [OB.d.cat]); }catch(e){}
+  try{ biz.revenueModel = _revModel; }catch(e){}
+  if(!S.subs[id]) S.subs[id] = {status: amt>0 ? 'grace' : 'paid', amount:amt, comm:cm, revenueModel:_revModel, graceExtra:0, reminders:0, lastReminder:''};
+  else S.subs[id].revenueModel = _revModel;
   OB.products.forEach(function(p){
     S.products.unshift({id:'p'+Date.now()+Math.floor(Math.random()*999), biz:id, name:p.name, price:p.price, oldPrice:null, desc:p.desc, stock:p.stock, color:cat.color || '#11603f', icon:cat.icon || 'box', orders:0, img:p.img || '', cmp:(typeof w3CmpKey==='function' ? w3CmpKey(p.name) : ''), reviewStatus:'pending'});
   });
   cu.onboardedBiz = id;
   S.vendorBiz = id;
-  addLog(preBiz ? 'أكمل «'+cu.name+'» بيانات نشاطه «'+biz.name+'» ('+(cat.name || '')+') الذي أُنشئ عند اعتماد طلبه — بالاشتراك المعتمد من المالك '+egp(amt)+'/شهر وعمولة '+cm+'%؛ النشاط ظاهر في قسمه، ومنتجاته الجديدة قيد مراجعة الإدارة قبل الظهور.' : 'أكمل «'+cu.name+'» إعداد نشاطه «'+biz.name+'» ('+(cat.name || '')+') بالاشتراك المعتمد من المالك '+egp(amt)+'/شهر وعمولة '+cm+'% — النشاط ومنتجاته قيد مراجعة الإدارة قبل الظهور للمستخدمين.');
+  addLog(preBiz ? 'أكمل «'+cu.name+'» بيانات نشاطه «'+biz.name+'» ('+(cat.name || '')+') الذي أُنشئ عند اعتماد طلبه — — المعتمد لك من المالك: '+revTermsText({revenueModel: _revModel, subscriptionAmount: amt, commissionPercent: cm, cat: OB.d.cat})+'؛ النشاط ظاهر في قسمه، ومنتجاته الجديدة قيد مراجعة الإدارة قبل الظهور.' : 'أكمل «'+cu.name+'» إعداد نشاطه «'+biz.name+'» ('+(cat.name || '')+') — المعتمد لك من المالك: '+revTermsText({revenueModel: _revModel, subscriptionAmount: amt, commissionPercent: cm, cat: OB.d.cat})+' — النشاط ومنتجاته قيد مراجعة الإدارة قبل الظهور للمستخدمين.');
   ownerInbox(preBiz ? '«'+cu.name+'» أكمل بيانات نشاطه «'+biz.name+'» ورفع '+OB.products.length+' منتج — المنتجات بانتظار مراجعتك واعتمادك قبل ما تظهر للناس (النشاط نفسه معتمد وظاهر من اعتمادك لطلب انضمامه).' : '«'+cu.name+'» أكمل إعداد نشاطه «'+biz.name+'» ورفع '+OB.products.length+' منتج — النشاط والمنتجات بانتظار مراجعتك واعتمادك قبل ما تظهر للناس.', 'prodreview', 'مراجعة النشاط والمنتجات واعتمادها');
   obClearDraft(); OB = null;
   saveState();
-  toast(preBiz ? 'تم حفظ بيانات نشاطك «'+biz.name+'» — نشاطك ظاهر في قسمه، ومنتجاتك الجديدة قيد مراجعة إدارة المنصة وستظهر في صفحة نشاطك وقسمك والبحث فور اعتمادها. اشتراكك المعتمد: '+egp(amt)+'/شهر — عمولة الشراء: '+cm+'%.' : 'تم إنشاء نشاطك «'+biz.name+'» — هو ومنتجاتك دلوقتي قيد مراجعة إدارة المنصة، وهيظهروا للمستخدمين فور الاعتماد. اشتراكك المعتمد: '+egp(amt)+'/شهر — عمولة الشراء: '+cm+'%.');
+  toast(preBiz ? 'تم حفظ بيانات نشاطك «'+biz.name+'» — نشاطك ظاهر في قسمه، ومنتجاتك الجديدة قيد مراجعة إدارة المنصة وستظهر في صفحة نشاطك وقسمك والبحث فور اعتمادها. المعتمد لك: '+revTermsText({revenueModel: _revModel, subscriptionAmount: amt, commissionPercent: cm, cat: OB.d.cat})+'.' : 'تم إنشاء نشاطك «'+biz.name+'» — هو ومنتجاتك دلوقتي قيد مراجعة إدارة المنصة، وهيظهروا للمستخدمين فور الاعتماد. المعتمد لك: '+revTermsText({revenueModel: _revModel, subscriptionAmount: amt, commissionPercent: cm, cat: OB.d.cat})+'.');
   w15OpenPanel('vendor');
 }
 /* منتجات صاحب النشاط: كل إضافة أو تعديل يمر بمراجعة الإدارة أولًا */
@@ -17567,7 +17895,7 @@ function adminProdReview(){
     h += '<div class="grid" style="gap:10px">';
     pb.forEach(function(b){
       var s = S.subs[b.id];
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> <span class="pill pill-conf">قيد المراجعة</span><br /><span class="small muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+' — '+esc(b.area||'')+' — '+esc(b.phone||'')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'<br />الاشتراك المعتمد له: '+bizSubAmountText(b)+'/شهر — عمولة الشراء: '+bizCommRate(b)+'% — منتجاته قيد المراجعة: '+S.products.filter(function(p){return p.biz===b.id && p.reviewStatus==='pending';}).length+'</span><br /><span class="small">'+esc(b.desc||'')+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' <span class="pill pill-conf">قيد المراجعة</span><br /><span class="small muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+' — '+esc(b.area||'')+' — '+esc(b.phone||'')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'<br />المعتمد له: '+revTermsText(b)+' — منتجاته قيد المراجعة: '+S.products.filter(function(p){return p.biz===b.id && p.reviewStatus==='pending';}).length+'</span><br /><span class="small">'+esc(b.desc||'')+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveReview(\'biz\',\''+b.id+'\')">اعتماد ونشر النشاط</button><button class="btn btn-danger btn-sm" onclick="rejectReview(\'biz\',\''+b.id+'\')">رفض</button></div></div>';
     });
     h += '</div>';
@@ -17740,13 +18068,20 @@ function saveBizTerms(bizId){
   if(!S.subs[bizId]) S.subs[bizId] = {status:'paid', graceExtra:0, reminders:0, lastReminder:''};
   var sv = parseFloat((document.getElementById('cm-sub-'+bizId)||{}).value);
   var cv = parseFloat((document.getElementById('cm-rate-'+bizId)||{}).value);
-  if(isNaN(sv) || sv<0){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
-  if(isNaN(cv) || cv<0 || cv>100){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
-  S.subs[bizId].amount = sv; S.subs[bizId].comm = cv;
-  (S.customers||[]).forEach(function(cu){ if(cu.onboardedBiz===bizId){ cu.subAmount = sv; cu.commRate = cv; } });
-  addLog('اعتمد المالك لنشاط «'+b.name+'» اشتراكًا '+egp(sv)+'/شهر وعمولة شراء '+cv+'% — قرار المالك وحده ولو صفر.');
-  saveState(); render();
-  toast('تم اعتماد اشتراك وعمولة «'+b.name+'» وسُجّل القرار.');
+  var newModel = revForceModelForCats(revReadModel('cm', bizId), b ? [b.cat] : []);
+  var pl = revApprovePayload({model: newModel, subAmt: sv, commRate: cv, cats: b ? [b.cat] : []});
+  if(!pl.ok && pl.error === 'sub'){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
+  if(!pl.ok && pl.error === 'comm'){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  newModel = pl.model; sv = pl.body.amountMonthly; cv = pl.body.commissionPercent;
+  var run = function(){
+    S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].revenueModel = newModel;
+    b.revenueModel = newModel;
+    (S.customers||[]).forEach(function(cu){ if(cu.onboardedBiz===bizId){ cu.subAmount = sv; cu.commRate = cv; cu.revenueModel = newModel; } });
+    addLog('اعتمد المالك لنشاط «'+b.name+'» — '+revTermsText(b)+' — قرار المالك وحده ولو صفر.');
+    saveState(); render();
+    toast('تم اعتماد '+revTermsText(b)+' لـ«'+b.name+'» وسُجّل القرار.');
+  };
+  w2AskModelChange(bizRevenueModel(b), newModel, b.name, run);
 }
 function adminComm(){
   var paidOrders = S.orders.filter(function(o){ return o.paid; });
@@ -17761,9 +18096,10 @@ function adminComm(){
     + '</section>';
   h += '<div class="sec-head"><h2>اشتراك وعمولة كل نشاط — اعتماد المالك</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> — <span class="muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+'</span><br /><span class="small muted">المعتمد: اشتراك '+bizSubAmountText(b)+'/شهر — عمولة شراء '+bizCommRate(b)+'%'+(BUY_CATS.indexOf(b.cat)===-1 ? ' (قسم حجوزات/تواصل — العمولة لا تُطبق عليه)' : '')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span></div>'
-      + '<div class="row-actions"><label class="small" style="font-weight:800">اشتراك (ج.م) <input id="cm-sub-'+b.id+'" type="number" min="0" step="10" value="'+(bizSubAmount(b)===null?'':bizSubAmount(b))+'" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-      + '<label class="small" style="font-weight:800">عمولة (%) <input id="cm-rate-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+bizCommRate(b)+'" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+    var cmModel = bizRevenueModel(b);
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+'</span><br /><span class="small muted">المعتمد: '+revTermsText(b)+(revIsBookingCat(b.cat) ? ' (قسم حجوزات/تواصل — العمولة لا تُطبق عليه)' : '')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span></div>'
+      + '<div class="row-actions">' + revModelChoiceHTML('cm', b.id, cmModel, revIsBookingCat(b.cat)) + '<span id="cm-sub-wrap-'+b.id+'"'+(revHasSub(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">اشتراك (ج.م) <input id="cm-sub-'+b.id+'" type="number" min="0" step="10" value="'+(bizSubAmount(b)===null?'':bizSubAmount(b))+'" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+      + '<span id="cm-comm-wrap-'+b.id+'"'+(revHasComm(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">عمولة (%) <input id="cm-rate-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+bizCommRate(b)+'" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<button class="btn btn-gold btn-sm" onclick="saveBizTerms(\''+b.id+'\')">اعتماد</button></div></div>';
   });
   h += '</div>';
@@ -17805,8 +18141,8 @@ function adminSubs(){
   h += '<div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
     var s = S.subs[b.id]; var amt = bizSubAmount(b);
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> — <span class="muted">'+esc(catOf(b.cat).name)+'</span> '+subPill(s.status)+'<br />'
-      + '<span class="small muted">الاشتراك المعتمد من المالك: '+egp(amt)+'/شهر — عمولة الشراء: '+bizCommRate(b)+'% — تنبيهات مرسلة: '+(s.reminders||0)+(s.lastReminder?' (آخرها '+esc(s.lastReminder)+')':'')+' — سماح إضافي: '+(s.graceExtra||0)+' يوم — الحساب: '+(b.active?'مفعّل':'معطّل')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat).name)+'</span> '+subPill(s.status)+'<br />'
+      + '<span class="small muted">المعتمد من المالك: '+revTermsText(b)+' — تنبيهات مرسلة: '+(s.reminders||0)+(s.lastReminder?' (آخرها '+esc(s.lastReminder)+')':'')+' — سماح إضافي: '+(s.graceExtra||0)+' يوم — الحساب: '+(b.active?'مفعّل':'معطّل')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span></div>'
       + '<div class="row-actions">'
       + (amt>0 && s.status!=='paid' ? '<button class="btn btn-gold btn-sm" onclick="confirmCash(\''+b.id+'\')\">تأكيد دفع كاش</button>' : '')
       + (amt>0 && s.status!=='paid' && s.serverSub && s.serverSub.id ? '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تسجيل دفعة مستلمة <select id="w4-rec-method-'+b.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 6px;background:var(--surface)"><option value="cash">نقدي</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank_transfer">تحويل بنكي</option></select><button class="btn btn-green btn-sm" onclick="w4SubRecordPayment(\''+s.serverSub.id+'\',\''+b.id+'\')">تسجيل</button></label>' : '')
@@ -17827,12 +18163,12 @@ function vendorSub(b, sub){
   var vb = bizOf(VENDOR_BIZ) || b;
   var standing = vb ? vb.subscriptionStanding : null;
   var dispStatus = standing ? w4LocalSubStatus(standing) : 'loading';
-  var h = '<section class="card form-card" style="max-width:720px"><h3 style="margin:0 0 6px">اشتراكك الشهري</h3>'
-    + '<p class="muted" style="margin-top:0">اتفاقك مع مالك المنصة زي ما اعتمده لك بنفسه: اشتراك شهري <b>'+(amt===null ? '…' : egp(amt))+' / شهر</b> (مقابل الحجوزات والظهور)، وعمولة <b>'+rate+'%</b> على الشراء الأونلاين بس — الحجوزات مفيش عليها عمولة. أي تعديل في المبلغ أو النسبة بييجي من مالك المنصة بس.</p>'
+  var h = '<section class="card form-card" style="max-width:720px"><h3 style="margin:0 0 6px">'+(revHasComm(b) && !revHasSub(b) ? 'عمولتك للمنصة' : (revHasSub(b) && revHasComm(b) ? 'اشتراكك وعمولتك' : 'اشتراكك الشهري'))+'</h3>'
+    + '<p class="muted" style="margin-top:0">اتفاقك مع مالك المنصة زي ما اعتمده لك بنفسه: '+revTermsText(b)+' — الحجوزات مفيش عليها عمولة. أي تعديل في المبلغ أو النسبة بييجي من مالك المنصة بس.</p>'
     + '<div class="kv"><span>حالة السداد الحالية</span><span class="sub-status-big">'+(standing ? esc(w4SubStatusAr(standing)) : '…')+'</span></div>'
-    + '<div class="kv"><span>موعد الاستحقاق</span><b>أول كل شهر — القادم: '+nextDueStr()+'</b></div>'
+    + (revHasSub(b) ? '<div class="kv"><span>موعد الاستحقاق</span><b>أول كل شهر — القادم: '+nextDueStr()+'</b></div>'
     + '<div class="kv"><span>أيام سماح إضافية ممنوحة من الإدارة</span><b>'+(sub.graceExtra||0)+' يوم</b></div>'
-    + '<div class="kv"><span>تنبيهات الدفع المستلمة</span><b>'+(sub.reminders||0)+'</b></div>';
+    + '<div class="kv"><span>تنبيهات الدفع المستلمة</span><b>'+(sub.reminders||0)+'</b></div>' : '');
   if(amt===null){
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>جارٍ تحميل مبلغ اشتراكك المعتمد من المنصة…</span></div>';
   } else if(amt<=0){
@@ -17840,15 +18176,18 @@ function vendorSub(b, sub){
   } else if(dispStatus==='paid'){
     h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>اشتراكك مدفوع — حسابك نشط بالكامل. زر الدفع يظهر عند استحقاق الشهر الجديد.</span></div>'
        + '<div class="form-actions"><button class="btn btn-gold" disabled title="الاشتراك مدفوع حاليًا">ادفع الاشتراك — غير متاح الآن لأن الاشتراك مدفوع</button></div>';
-  }else{
+  }else if(revHasSub(b)){
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>عند الضغط على زر الدفع سيتم تسجيل دفعة اشتراكك — والدفع يكون بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي، ويُنسَّق مع الإدارة.</span></div>'
        + '<div class="form-actions"><button class="btn btn-gold" onclick="vendorPay()">ادفع الاشتراك — '+egp(amt)+'</button></div>';
   }
+  if(!revHasSub(b)) h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>نشاطك بنموذج «عمولة فقط» — مفيش اشتراك شهري عليك؛ عمولتك المستحقة وطريقة دفعها في بطاقة «عمولة المنصة المستحقة عليك» بالأسفل.</span></div>';
   h += '</section>';
+  if(revHasComm(b)) h += w2VendorCommHTML(b);
   return h;
 }
 function vendorPay(){
   var b = bizOf(VENDOR_BIZ);
+  if(b && !revHasSub(b)){ toast('نشاطك بنموذج «' + revModelLabel(bizRevenueModel(b)) + '» — لا اشتراك شهري عليه.', true); return; }
   var sub = S.subs[VENDOR_BIZ];
   if(sub && sub.status==='paid'){ toast('اشتراك «'+b.name+'» مدفوع بالفعل — لا يمكن دفعه مرة أخرى قبل استحقاق الشهر الجديد.', true); return; }
   var amtNow = bizSubAmount(b);
@@ -18913,6 +19252,8 @@ function srvVendorToBiz(v){
     active: (typeof v.active === 'boolean') ? v.active : (v.status === 'approved'), status: v.status || '',
     commissionPercent: parseFloat(v.commissionPercent) || 0,
     commissionExplicit: !!v.commissionExplicit,
+    /* REV-W2: نموذج الإيراد — من الخادم، وإلا ما في المرآة، وإلا يحسمه bizRevenueModel. */
+    revenueModel: (v.revenueModel ? String(v.revenueModel) : ((bizOf(v.id) || {}).revenueModel || undefined)),
     subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
     paymentMethods: v.paymentMethods || [],
     /* R63: القائمة الصريحة — إن غابت من الرد يُحفَظ ما في المرآة (ردود PATCH لا تحملها دائمًا). */
@@ -18963,7 +19304,7 @@ function upsertBizFromServer(v){
   else S.businesses.unshift(nb);
   var b = bizOf(nb.id);
   if(b && b.status === 'approved'){
-    if(!S.subs[b.id]) S.subs[b.id] = {status: (b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'none'), amount: (b.subscriptionAmount === null || b.subscriptionAmount === undefined ? null : b.subscriptionAmount), fromServer: b.subscriptionAmount !== null && b.subscriptionAmount !== undefined, comm: b.commissionPercent || 0, commExplicit: !!b.commissionExplicit, graceExtra:0, reminders:0, lastReminder:''};
+    if(!S.subs[b.id]) S.subs[b.id] = {status: (b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'none'), amount: (b.subscriptionAmount === null || b.subscriptionAmount === undefined ? null : b.subscriptionAmount), fromServer: b.subscriptionAmount !== null && b.subscriptionAmount !== undefined, comm: b.commissionPercent || 0, commExplicit: !!b.commissionExplicit, revenueModel: b.revenueModel || undefined, graceExtra:0, reminders:0, lastReminder:''};
     else {
       /* تحديث دائم من دفتر الخادم عند وجود الحالة — حتى لا تبقى «مدفوع»
          افتتاحية قديمة بلا تصحيح أبدًا */
@@ -18971,6 +19312,7 @@ function upsertBizFromServer(v){
       if(b.subscriptionAmount !== null && b.subscriptionAmount !== undefined){ S.subs[b.id].amount = b.subscriptionAmount; S.subs[b.id].fromServer = true; }
       S.subs[b.id].comm = b.commissionPercent || 0;
       S.subs[b.id].commExplicit = !!b.commissionExplicit;
+      if(b.revenueModel) S.subs[b.id].revenueModel = b.revenueModel;
     }
   }
   return b;
@@ -19039,7 +19381,7 @@ function srvVendorToJoinReq(v){
     cat: (S.catByUuid && S.catByUuid[v.categoryId]) || '', detail: v.description || '',
     status: v.status || 'pending', time: v.createdAt ? w3FmtCairoDate(v.createdAt) : '',
     subAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
-    commRate: parseFloat(v.commissionPercent) || 0, hours: v.hours || '', area: v.area || '', city: v.city || ''
+    commRate: parseFloat(v.commissionPercent) || 0, revenueModel: v.revenueModel || undefined, hours: v.hours || '', area: v.area || '', city: v.city || ''
   };
 }
 function mergeServerJoinRequests(list){
@@ -19097,6 +19439,7 @@ function syncMyVendorState(){
   cu.vendorIds = mine.map(function(b){ return b.id; });
   cu.sellerCats = mine.map(function(b){ return b.cat; });
   cu.commRate = appr.commissionPercent || 0;
+  cu.revenueModel = appr.revenueModel || 'subscription';
   S.vendorBiz = appr.id;
   apiGet('/vendors/' + appr.id).then(function(v){
     if(v && v.paymentDetails){ var bb = bizOf(appr.id); if(bb) bb.paymentDetails = v.paymentDetails; }
@@ -19121,6 +19464,7 @@ function syncMyVendorState(){
     }
     /* R35 (settings C-D1 / sections 23) — accrued commission owed, for
        the vendor payments tab (the real figure, never a hardcoded 0). */
+    if(sub.revenueModel){ var _rm = revNormModel(sub.revenueModel); S.subs[appr.id].revenueModel = _rm; var _bb = bizOf(appr.id); if(_bb) _bb.revenueModel = _rm; cu.revenueModel = _rm; }
     if(sub.commissionOwed !== undefined && sub.commissionOwed !== null){
       S.subs[appr.id].commissionOwed = Number(sub.commissionOwed) || 0;
       S.subs[appr.id].commissionAccrued = Number(sub.commissionAccrued) || 0;
@@ -19254,7 +19598,9 @@ function jrFormInput(id){
      collect ALL chosen sections (incl. «الكل») as an array. */
   var cats = [];
   if(k){ for(var i = 0; i < k.selectedOptions.length; i++){ if(k.selectedOptions[i].value) cats.push(k.selectedOptions[i].value); } }
-  JR_FORM[id] = {sub: s ? s.value : undefined, comm: c ? c.value : undefined, cat: cats.length ? cats : (k ? k.value : undefined), cats: cats};
+  var _rm = null;
+  try{ var _rmEl = document.querySelector('input[name="jr-model-' + id + '"]:checked'); if(_rmEl) _rm = _rmEl.value; }catch(e){}
+  JR_FORM[id] = {sub: s ? s.value : undefined, comm: c ? c.value : undefined, model: _rm || undefined, cat: cats.length ? cats : (k ? k.value : undefined), cats: cats};
 }
 adminJoinRequests = function(){
   if(guardOwnerOnly('اعتماد طلبات الانضمام')) return '<div class="empty">هذا القسم خاص بمالك المنصة فقط.</div>';
@@ -19272,16 +19618,17 @@ adminJoinRequests = function(){
     var jrSubVal = (jrSaved && jrSaved.sub !== undefined) ? jrSaved.sub : defSub;
     var jrCommVal = (jrSaved && jrSaved.comm !== undefined) ? jrSaved.comm : (globalCommRate()===null?'':globalCommRate());
     var jrCatVal = (jrSaved && jrSaved.cats) ? jrSaved.cats : ((jrSaved && jrSaved.cat) ? (Array.isArray(jrSaved.cat) ? jrSaved.cat : [jrSaved.cat]) : (r.cat ? [r.cat] : [])); /* R35 F-Ads (N46): array of sections, never a single 'food' default */    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.bizName || r.name) + '</b> ' + joinStatusPill(r.status) + '<br />'
+    var jrCurModel = revIsBookingCat(r.cat) ? 'subscription' : revNormModel((jrSaved && jrSaved.model) || r.revenueModel || 'subscription');
       + '<span class="small">' + (r.type === 'sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات') + (r.phone ? ' — الهاتف: ' + esc(r.phone) : '') + '</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>' + esc(r.bizName) + '</b></span><br />' : '')
       + (r.type === 'sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>' + esc(catOf(r.cat).name) + '</b></span><br />' : '')
-      + (r.type === 'sell' && r.status !== 'pending' ? '<span class="small">المعتمد له من المالك: اشتراك <b>' + egp(r.subAmount !== undefined && r.subAmount !== null ? r.subAmount : defSub) + '/شهر</b> — عمولة شراء أونلاين <b>' + (r.commRate !== undefined && r.commRate !== null ? r.commRate : (globalCommRate()===null?'…':globalCommRate())) + '%</b>' + (r.cat && catOf(r.cat) ? ' — قسم النشر: <b>' + esc(catOf(r.cat).name) + '</b>' : '') + '</span><br />' : '')
+      + (r.type === 'sell' && r.status !== 'pending' ? '<span class="small">المعتمد له من المالك: ' + revTermsText({revenueModel: r.revenueModel, subscriptionAmount: (r.subAmount !== undefined && r.subAmount !== null ? r.subAmount : defSub), commissionPercent: (r.commRate !== undefined && r.commRate !== null ? r.commRate : null), cat: r.cat}) + '' + (r.cat && catOf(r.cat) ? ' — قسم النشر: <b>' + esc(catOf(r.cat).name) + '</b>' : '') + '</span><br />' : '')
       + (r.detail ? '<span class="small muted">' + esc(r.detail) + '</span><br />' : '')
       + '<span class="small muted">' + esc(r.time || '') + '</span></div>'
       + (r.status === 'pending' ? '<div class="row-actions">'
-        + (r.type === 'sell' ? '<label class="small" style="font-weight:800">أقسام النشر عند القبول (اختر واحدًا أو أكثر — أو «الكل») <select multiple size="6" id="jr-cat-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">' + '<option value="all"' + (jrCatVal.indexOf('all') > -1 ? ' selected' : '') + '>الكل — كل الأقسام</option>' + (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return '<option value="' + c.id + '"' + (jrCatVal.indexOf(c.id) > -1 ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></label>'
-          + '<label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-' + r.id + '" type="number" min="0" step="10" value="' + jrSubVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-          + '<label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-' + r.id + '" type="number" min="0" max="100" step="0.5" value="' + jrCommVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>' : '')
+        + (r.type === 'sell' ? '<label class="small" style="font-weight:800">أقسام النشر عند القبول (اختر واحدًا أو أكثر — أو «الكل») <select multiple size="6" id="jr-cat-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\');revJrCatChanged(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">' + '<option value="all"' + (jrCatVal.indexOf('all') > -1 ? ' selected' : '') + '>الكل — كل الأقسام</option>' + (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return '<option value="' + c.id + '"' + (jrCatVal.indexOf(c.id) > -1 ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></label>' + revModelChoiceHTML('jr', r.id, jrCurModel, revIsBookingCat(r.cat))
+          + '<span id="jr-sub-wrap-' + r.id + '"' + ((jrCurModel === 'subscription' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-' + r.id + '" type="number" min="0" step="10" value="' + jrSubVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
+          + '<span id="jr-comm-wrap-' + r.id + '"' + ((jrCurModel === 'commission' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-' + r.id + '" type="number" min="0" max="100" step="0.5" value="' + jrCommVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>' : '')
         + '<button class="btn btn-green btn-sm" data-enter-action onclick="approveJoinRequest(\'' + r.id + '\')">' + (r.type === 'sell' ? 'قبول واعتماد الاشتراك والعمولة وفتح النشر' : 'قبول ومنح الإمكانية') + '</button><button class="btn btn-danger btn-sm" onclick="rejectJoinRequest(\'' + r.id + '\')">رفض</button></div>' : '')
       + (r.status === 'approved' && r.type === 'sell' ? '<div class="row-actions"><button class="btn btn-ghost btn-sm" onclick="w14GoTab(\'grants\',\'' + r.id + '\')">فتح نشاطه في منح الصلاحيات</button></div>' : '')
       + '</div>';
@@ -19309,8 +19656,11 @@ approveJoinRequest = function(id){
   var chosenCat = chosenCats[0];
   var subAmt = subEl ? parseFloat(subEl.value) : NaN;
   var commRate = commEl ? parseFloat(commEl.value) : NaN;
-  if(isNaN(subAmt) || subAmt < 0){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
-  if(isNaN(commRate) || commRate < 0 || commRate > 100){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
+  var jrModel = revReadModel('jr', id);
+  var jrPayload = revApprovePayload({model: jrModel, subAmt: subAmt, commRate: commRate, cats: chosenCats});
+  if(!jrPayload.ok && jrPayload.error === 'sub'){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط أولًا (صفر مسموح — بس لازم ييجي منك).', true); return; }
+  if(!jrPayload.ok && jrPayload.error === 'comm'){ toast('حدّد نسبة عمولة الشراء الأونلاين أولًا (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
+  jrModel = jrPayload.model; subAmt = jrPayload.body.amountMonthly; commRate = jrPayload.body.commissionPercent;
   var grantCatName = chosenCats.map(function(cc){ return catOf(cc) ? catOf(cc).name : cc; }).join('، '); /* R35 F-Ads (N46): all granted sections */
   /* R30 (T3): اسم قسم النشر المعتمد يُقرأ في رسالة نجاح خطوة التحقق
      اللاحقة أيضًا — يُعلن هنا (نطاق الدالة كلها) بدل إعلانه داخل رد POST
@@ -19327,9 +19677,10 @@ approveJoinRequest = function(id){
   var ownerId = r.ownerId || r.userId || '';
   var plan = null;
   try{ if(typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(chosenCat, {amount: subAmt}); }catch(e){}
-  var approveBody = {ownerId: ownerId, amountMonthly: subAmt, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat, categoryIds: chosenCats.map(function(cc){ return (S.catUuid && S.catUuid[cc]) || cc; })};
+  var approveBody = {ownerId: ownerId, revenueModel: jrModel, amountMonthly: subAmt, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat, categoryIds: chosenCats.map(function(cc){ return (S.catUuid && S.catUuid[cc]) || cc; })};
   if(r.planId) approveBody.planId = r.planId;
   else if(plan && plan.id) approveBody.planId = plan.id;
+  if(jrModel === 'commission') delete approveBody.planId;
   var w14DoApprove = function(){
   apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0}).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
@@ -19351,9 +19702,10 @@ approveJoinRequest = function(id){
        global rate before the next server sync rebuilds the entry. */
     if(!S.subs[id]) S.subs[id] = {status: w6DerivedSubStatus(id), amount: subAmt, comm: commRate, commExplicit: true, graceExtra:0, reminders:0, lastReminder:''};
     else { S.subs[id].amount = subAmt; S.subs[id].comm = commRate; S.subs[id].commExplicit = true; }
-    r.status = 'approved'; r.subAmount = subAmt; r.commRate = commRate;
-    addLog('اعتمد المالك طلب «' + r.bizName + '» وحدّد له بنفسه: اشتراك شهري ' + egp(subAmt) + ' وعمولة شراء أونلاين ' + commRate + '% وفتح له النشر في قسم «' + w15RespCatName + '» — لا اعتماد تلقائي لأي مبلغ أو نسبة ولو صفر.');
-    if(typeof notify === 'function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: اشتراك شهري ' + egp(subAmt) + ' وعمولة شراء أونلاين ' + commRate + '%، وفُتحت لك صلاحية النشر في قسم «' + w15RespCatName + '» — نشاطك ظاهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي».', null, r.userId || null);
+    r.status = 'approved'; r.subAmount = subAmt; r.commRate = commRate; r.revenueModel = jrModel;
+    try{ if(S.subs[id]) S.subs[id].revenueModel = jrModel; var _ab2 = bizOf(id); if(_ab2) _ab2.revenueModel = jrModel; }catch(e){}
+    addLog('اعتمد المالك طلب «' + r.bizName + '» وحدّد له بنفسه: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + ' وفتح له النشر في قسم «' + w15RespCatName + '» — لا اعتماد تلقائي لأي مبلغ أو نسبة ولو صفر.');
+    if(typeof notify === 'function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + '، وفُتحت لك صلاحية النشر في قسم «' + w15RespCatName + '» — نشاطك ظاهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي».', null, r.userId || null);
     /* تحديث جلسة الخادم: الخادم رقّى صاحب الطلب إلى صاحب نشاط والتوكن نفسه يعمل
        بالصلاحيات الجديدة — الصلاحيات أولًا ثم بيانات الحساب (دور قاعدة البيانات هو الأحدث) */
     return fetchServerPerms().then(function(){
@@ -19382,7 +19734,7 @@ approveJoinRequest = function(id){
         r.status = 'approved';
         try{ syncMyVendorState(); }catch(e){}
         render();
-        toast('تم الاعتماد: اشتراك ' + egp(subAmt) + '/شهر وعمولة ' + commRate + '% وقسم نشر «' + w15RespCatName + '» — النشاط ظاهر في قسمه من دلوقتي، وصاحبه يدير منتجاته من لوحته.');
+        toast('تم الاعتماد: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + ' — قسم نشر «' + w15RespCatName + '» — النشاط ظاهر في قسمه من دلوقتي، وصاحبه يدير منتجاته من لوحته.');
       } else {
         try{ addLog('حاول المالك اعتماد طلب «' + r.bizName + '» لكن إعادة القراءة من المنصة أظهرته ما زال معلّقًا — لم يثبت الاعتماد.'); }catch(e){}
         render();
@@ -19395,7 +19747,7 @@ approveJoinRequest = function(id){
          رسالة النجاح نفسها. أما بلا إثبات من POST (مسار 409 مثلًا)
          فالرسالة محايدة: تعذّر التأكد، لا ادعاء بأن الطلب معلّق. */
       if(w14ApproveProven){
-        toast('تم الاعتماد: اشتراك ' + egp(subAmt) + '/شهر وعمولة ' + commRate + '% وقسم نشر «' + w15RespCatName + '» — النشاط ظاهر في قسمه من دلوقتي، وصاحبه يدير منتجاته من لوحته.');
+        toast('تم الاعتماد: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + ' — قسم نشر «' + w15RespCatName + '» — النشاط ظاهر في قسمه من دلوقتي، وصاحبه يدير منتجاته من لوحته.');
       } else {
         toast('تعذّر التأكد من حالة الطلب على المنصة — حدّث القائمة وراجع حالة الطلب قبل إعادة المحاولة.', true);
       }
@@ -19431,21 +19783,31 @@ ownerSetTerms = function(userId){
   if(guardOwnerOnly('اعتماد الاشتراك والعمولة')) return;
   var sv = parseFloat((document.getElementById('gr-sub-' + userId) || {}).value);
   var cv = parseFloat((document.getElementById('gr-comm-' + userId) || {}).value);
-  if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة (صفر أو أكثر).', true); return; }
-  if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة (من 0 إلى 100).', true); return; }
-  apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv}).then(function(res){
-    if(res && res.vendor) upsertBizFromServer(res.vendor);
-    cu.subAmount = sv; cu.commRate = cv;
-    /* R47 (b): the rate just approved IS explicit (any value incl. 0%). */
-    if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, commExplicit: true, graceExtra:0, reminders:0, lastReminder:''};
-    else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true; }
-    addLog('اعتمد المالك لـ«' + cu.name + '» اشتراكًا شهريًا ' + egp(sv) + ' وعمولة شراء أونلاين ' + cv + '% — الاعتماد من المالك فقط، ولو كانت النسبة صفرًا.');
-    ownerInbox('تم اعتماد اشتراك وعمولة «' + cu.name + '»: اشتراك ' + egp(sv) + '/شهر — عمولة ' + cv + '%.', 'subs', 'فتح إدارة الاشتراكات');
-    /* R33 (U1): تغيير مبلغ الاشتراك يغيّر المستحقات — أبطلها وأعد جلبها قبل الرسم. */
-    var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
-    Promise.all([Promise.resolve(w33dp).catch(function(){}), w8Invalidate('subscribers')]).then(function(){ render(); });
-    toast('تم اعتماد المبلغ والعمولة لـ«' + cu.name + '» وسُجّل القرار باسمك.');
-  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.'), true); });
+  var newModel = revForceModelForCats(revReadModel('gr', userId), b ? [b.cat] : []);
+  /* بلا مجموعة اختيار في الصف (واجهة قديمة) يبقى النموذج الحالي كما هو. */
+  try{ if(!document.querySelector('input[name="gr-model-' + userId + '"]')) newModel = bizRevenueModel(b); }catch(e){}
+  var pl = revApprovePayload({model: newModel, subAmt: sv, commRate: cv, cats: b ? [b.cat] : []});
+  if(!pl.ok && pl.error === 'sub'){ toast('أدخل قيمة اشتراك صحيحة (صفر أو أكثر).', true); return; }
+  if(!pl.ok && pl.error === 'comm'){ toast('أدخل نسبة عمولة صحيحة (من 0 إلى 100).', true); return; }
+  newModel = pl.model; sv = pl.body.amountMonthly; cv = pl.body.commissionPercent;
+  var oldModel = bizRevenueModel(b);
+  var run = function(){
+    apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv, revenueModel: newModel}).then(function(res){
+      if(res && res.vendor) upsertBizFromServer(res.vendor);
+      cu.subAmount = sv; cu.commRate = cv; cu.revenueModel = newModel;
+      if(b) b.revenueModel = newModel;
+      /* R47 (b): the rate just approved IS explicit (any value incl. 0%). */
+      if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, commExplicit: true, revenueModel: newModel, graceExtra:0, reminders:0, lastReminder:''};
+      else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true; S.subs[bizId].revenueModel = newModel; }
+      addLog('اعتمد المالك لـ«' + cu.name + '» — ' + revTermsText(b) + ' — نموذج الإيراد: «' + revModelLabel(newModel) + '» — الاعتماد من المالك فقط، ولو كانت النسبة صفرًا.');
+      ownerInbox('تم اعتماد «' + cu.name + '»: ' + revTermsText(b) + ' — نموذج الإيراد: «' + revModelLabel(newModel) + '».', 'subs', 'فتح إدارة الاشتراكات');
+      /* R33 (U1): تغيير مبلغ الاشتراك يغيّر المستحقات — أبطلها وأعد جلبها قبل الرسم. */
+      var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+      Promise.all([Promise.resolve(w33dp).catch(function(){}), w8Invalidate('subscribers')]).then(function(){ render(); });
+      toast('تم اعتماد ' + revTermsText(b) + ' لـ«' + cu.name + '» وسُجّل القرار باسمك.');
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.'), true); });
+  };
+  w2AskModelChange(oldModel, newModel, b ? b.name : cu.name, run);
 };
 /* اعتماد اشتراك وعمولة نشاط من «العمولات والمتابعة» — على الخادم للأنشطة الحقيقية */
 var __p2PrevSaveBizTerms = saveBizTerms;
@@ -19455,20 +19817,28 @@ saveBizTerms = function(bizId){
   if(guardOwnerOnly('اعتماد اشتراك وعمولة نشاط')) return;
   var sv = parseFloat((document.getElementById('cm-sub-' + bizId) || {}).value);
   var cv = parseFloat((document.getElementById('cm-rate-' + bizId) || {}).value);
-  if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
-  if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  var newModel = revForceModelForCats(revReadModel('cm', bizId), b ? [b.cat] : []);
+  var pl = revApprovePayload({model: newModel, subAmt: sv, commRate: cv, cats: b ? [b.cat] : []});
+  if(!pl.ok && pl.error === 'sub'){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
+  if(!pl.ok && pl.error === 'comm'){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  newModel = pl.model; sv = pl.body.amountMonthly; cv = pl.body.commissionPercent;
   /* R35 (S8-D-8) — same booking-only guard as w4SubSaveComm. */
   if(cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
-  apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv}).then(function(res){
-    if(res && res.vendor) upsertBizFromServer(res.vendor);
-    /* R47 (b): the rate just approved IS explicit (any value incl. 0%). */
-    if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, commExplicit: true, graceExtra:0, reminders:0, lastReminder:''};
-    else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true; }
-    (S.customers || []).forEach(function(cu){ if(cu.onboardedBiz === bizId){ cu.subAmount = sv; cu.commRate = cv; } });
-    addLog('اعتمد المالك لنشاط «' + b.name + '» اشتراكًا ' + egp(sv) + '/شهر وعمولة شراء ' + cv + '% — قرار المالك وحده ولو صفر.');
-    w8Invalidate('subscribers').then(function(){ render(); });
-    toast('تم اعتماد اشتراك وعمولة «' + b.name + '» وسُجّل القرار.');
-  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد الاشتراك والعمولة — حاول مرة أخرى.'), true); });
+  var oldModel = bizRevenueModel(b);
+  var run = function(){
+    apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv, revenueModel: newModel}).then(function(res){
+      if(res && res.vendor) upsertBizFromServer(res.vendor);
+      /* R47 (b): the rate just approved IS explicit (any value incl. 0%). */
+      if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, commExplicit: true, revenueModel: newModel, graceExtra:0, reminders:0, lastReminder:''};
+      else { S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true; S.subs[bizId].revenueModel = newModel; }
+      if(b) b.revenueModel = newModel;
+      (S.customers || []).forEach(function(cu){ if(cu.onboardedBiz === bizId){ cu.subAmount = sv; cu.commRate = cv; cu.revenueModel = newModel; } });
+      addLog('اعتمد المالك لنشاط «' + b.name + '» — ' + revTermsText(b) + ' — نموذج الإيراد: «' + revModelLabel(newModel) + '» — قرار المالك وحده ولو صفر.');
+      w8Invalidate('subscribers').then(function(){ render(); });
+      toast('تم اعتماد ' + revTermsText(b) + ' لـ«' + b.name + '» وسُجّل القرار.');
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد الاشتراك والعمولة — حاول مرة أخرى.'), true); });
+  };
+  w2AskModelChange(oldModel, newModel, b.name, run);
 };
 /* ---------- ٤) المنتجات على الخادم ---------- */
 /* تحويل نص المقاسات المُدخل (مفصول بفواصل عربية/إنجليزية) إلى قائمة نظيفة بلا تكرار */
@@ -24347,29 +24717,36 @@ function w4BellVendorModal(vendorId, notifId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>اعتماد طلب انضمام «' + esc(name) + '»</h3>'
     + '<p class="small muted" style="margin-top:0">الاعتماد خطوة واحدة على المنصة: تربط النشاط بصاحبه وتفعّله وتطبّق الاشتراك والعمولة — القرار لك وحدك ولو صفرًا.</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="w4-bv-sub">الاشتراك الشهري المعتمد (ج.م)</label><input id="w4-bv-sub" type="number" min="0" step="10" value="' + subAmt + '" /></div>'
-    + '<div class="field"><label for="w4-bv-comm">عمولة الشراء الأونلاين (%)</label><input id="w4-bv-comm" type="number" min="0" max="100" step="0.5" value="' + comm + '" /></div>'
+    + '<div class="field"><label>نموذج الإيراد</label>' + revModelChoiceHTML('bv', vendorId, (b && b.revenueModel) || 'subscription', b ? revIsBookingCat(b.cat) : false) + '</div>'
+    + '<div class="field" id="bv-sub-wrap-' + vendorId + '"><label for="w4-bv-sub">الاشتراك الشهري المعتمد (ج.م)</label><input id="w4-bv-sub" type="number" min="0" step="10" value="' + subAmt + '" /></div>'
+    + '<div class="field" id="bv-comm-wrap-' + vendorId + '"><label for="w4-bv-comm">عمولة الشراء الأونلاين (%)</label><input id="w4-bv-comm" type="number" min="0" max="100" step="0.5" value="' + comm + '" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="w4BellVendorApprove(\'' + vendorId + '\',\'' + notifId + '\')">قبول واعتماد</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+  revModelChanged('bv', vendorId);
 }
 function w4BellVendorApprove(vendorId, notifId){
   var sv = parseFloat((document.getElementById('w4-bv-sub') || {}).value);
   var cv = parseFloat((document.getElementById('w4-bv-comm') || {}).value);
-  if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
-  if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  var _bvc = '';
+  try{ var _bvb = bizOf(vendorId); if(_bvb) _bvc = _bvb.cat || ''; }catch(e){}
+  var bvPayload = revApprovePayload({model: revReadModel('bv', vendorId), subAmt: sv, commRate: cv, cats: _bvc ? [_bvc] : []});
+  if(!bvPayload.ok && bvPayload.error === 'sub'){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
+  if(!bvPayload.ok && bvPayload.error === 'comm'){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  var bvModel = bvPayload.model; sv = bvPayload.body.amountMonthly; cv = bvPayload.body.commissionPercent;
   /* اعتماد ذرّي واحد: POST /vendors/:id/approve يربط النشاط بصاحبه ويفعّله
      ويطبّق الشروط — ownerId من صف النشاط نفسه على الخادم */
   var b = null;
   try{ b = bizOf(vendorId); }catch(e){}
   var plan = null;
   try{ if(b && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(b.cat, {amount: sv}); }catch(e){}
-  var approveBody = {ownerId: b ? (b.ownerId || b.userId || '') : '', amountMonthly: sv, commissionPercent: cv};
+  var approveBody = {ownerId: b ? (b.ownerId || b.userId || '') : '', revenueModel: bvModel, amountMonthly: sv, commissionPercent: cv};
   if(plan && plan.id) approveBody.planId = plan.id;
+  if(bvModel === 'commission') delete approveBody.planId;
   apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0}).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(){
     return apiGet('/vendors/' + vendorId);
   }).then(function(vv){
     if(vv && vv.status === 'approved'){
-      try{ upsertBizFromServer(vv); }catch(e){}
-      closeModal(); toast('تم اعتماد الطلب — الاشتراك ' + sv + ' ج.م/شهر والعمولة ' + cv + '%.');
+      try{ upsertBizFromServer(vv); var _bvb2 = bizOf(vendorId); if(_bvb2) _bvb2.revenueModel = bvModel; if(S.subs[vendorId]) S.subs[vendorId].revenueModel = bvModel; }catch(e){}
+      closeModal(); toast('تم اعتماد الطلب — ' + revTermsText({revenueModel: bvModel, subscriptionAmount: sv, commissionPercent: cv, cat: _bvc}) + '.');
       w4BellAfterAction(notifId);
     } else {
       toast('لم يثبت الاعتماد على المنصة — الطلب ما زال معلّقًا، حاول مرة أخرى', true);
@@ -24620,7 +24997,12 @@ function w4SubRow(b){
      يرجع صفًا لكل نشاط حتى غير المشترك، فـ sub وحده لا يكفي. */
   var hasTerms = !!(sub && (sub.amountMonthly !== null || sub.startsAt || sub.endsAt || sub.paidAt));
   var comm = (b.commissionPercent == null ? 0 : Number(b.commissionPercent));
-  var h = '<div class="card row-card"><div class="grow"><b class="t">' + esc(b.name) + '</b> — <span class="muted">' + esc(w4CatName(b.cat)) + '</span> '
+  var w2Model = bizRevenueModel(b);
+  var w2CommOwedTxt = '';
+  var _w2hadComm = !!(typeof W2_VENDOR_COMM !== 'undefined' && W2_VENDOR_COMM && W2_VENDOR_COMM[b.id]);
+  try{ var _w2s0 = (S.subs || {})[b.id]; if(_w2s0 && _w2s0.commissionOwed !== undefined && _w2s0.commissionOwed !== null) w2CommOwedTxt = ' — عمولة مستحقة: ' + egp(Number(_w2s0.commissionOwed) || 0); }catch(e){}
+  try{ w2LoadVendorCommission(b.id).then(function(_d){ if(!_w2hadComm && _d){ try{ render(); }catch(e){} } }); }catch(e){}
+  var h = '<div class="card row-card"><div class="grow"><b class="t">' + esc(b.name) + '</b> — <span class="muted">' + esc(w4CatName(b.cat)) + '</span> ' + revModelBadge(b) + ' '
     + (function(){
       var st = (b.subscriptionStanding || (sub && sub.status) || 'none');
       /* R-17: terms state (raw row status) is a different truth from payment
@@ -24637,33 +25019,39 @@ function w4SubRow(b){
       if(rowSt === 'active' && (st === 'owed' || st === 'past_due')) out = '<span class="pill pill-paid">' + esc(w4SubStatusAr('active')) + '</span> ' + out;
       return out;
     })()
-    + '<br /><span class="small muted">الاشتراك: ' + (hasTerms ? ((amt === null ? '…' : egp(amt)) + '/شهر — من ' + w4ShortDate(sub.startsAt) + ' إلى ' + w4ShortDate(sub.endsAt) + (sub.graceUntil ? ' — سماح حتى ' + w4ShortDate(sub.graceUntil) : '') + (sub.paidAt ? ' — آخر دفع: ' + w4ShortDate(sub.paidAt) + ' (' + esc(sub.paymentMethod || '') + ')' : '') + (sub.planName ? ' — الباقة: ' + esc(sub.planName) : '')) : ((amt !== null) ? (egp(amt) + '/شهر — من ' + w4ShortDate(b.subscriptionStartsAt) + ' إلى ' + w4ShortDate(b.subscriptionEndsAt) + (b.subscriptionPlanName ? ' — الباقة: ' + esc(b.subscriptionPlanName) : '')) : 'لم يُنشأ بعد'))
-    + ' — عمولة الشراء: ' + comm + '%</span></div>'
+    + '<br /><span class="small muted">' + (revHasSub(w2Model) ? ('الاشتراك: ' + (hasTerms ? ((amt === null ? '…' : egp(amt)) + '/شهر — من ' + w4ShortDate(sub.startsAt) + ' إلى ' + w4ShortDate(sub.endsAt) + (sub.graceUntil ? ' — سماح حتى ' + w4ShortDate(sub.graceUntil) : '') + (sub.paidAt ? ' — آخر دفع: ' + w4ShortDate(sub.paidAt) + ' (' + esc(sub.paymentMethod || '') + ')' : '') + (sub.planName ? ' — الباقة: ' + esc(sub.planName) : '')) : ((amt !== null) ? (egp(amt) + '/شهر — من ' + w4ShortDate(b.subscriptionStartsAt) + ' إلى ' + w4ShortDate(b.subscriptionEndsAt) + (b.subscriptionPlanName ? ' — الباقة: ' + esc(b.subscriptionPlanName) : '')) : 'لم يُنشأ بعد'))) : 'لا اشتراك — النموذج: عمولة فقط')
+    + (revHasComm(w2Model) ? (' — عمولة الشراء: ' + comm + '%' + w2CommOwedTxt) : '')
+    + '</span></div>'
     + '<div class="row-actions">';
+    + revModelChoiceHTML('w4', b.id, w2Model, revIsBookingCat(b.cat))
+    + '<button class="btn btn-gold btn-sm" onclick="w2SetVendorModel(\'' + b.id + '\')">تغيير نموذج الإيراد</button>';
   if(hasTerms){
-    h += '<button class="btn btn-gold btn-sm" onclick="w4SubCashPaid(\'' + sub.id + '\')">تأكيد دفع كاش</button>';
-    h += '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="w4-grace-' + sub.id + '" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="w4SubExtendGrace(\'' + sub.id + '\')">تمديد</button></label>';
+    if(revHasSub(w2Model)) h += '<button class="btn btn-gold btn-sm" onclick="w4SubCashPaid(\'' + sub.id + '\')">تأكيد دفع كاش</button>';
+    if(revHasSub(w2Model)) h += '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="w4-grace-' + sub.id + '" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="w4SubExtendGrace(\'' + sub.id + '\')">تمديد</button></label>';
     if(sub.status !== 'suspended') h += '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + b.id + '\')">تعطيل مؤقت</button>';
     /* R45 (owner-options G3-1): terminate — distinct from suspend. */
-    if(sub.status !== 'cancelled') h += '<button class="btn btn-danger btn-sm" onclick="w45AskCancelSub(\'' + b.id + '\')">إنهاء الاشتراك</button>';
+    if(sub.status !== 'cancelled') if(revHasSub(w2Model)) h += '<button class="btn btn-danger btn-sm" onclick="w45AskCancelSub(\'' + b.id + '\')">إنهاء الاشتراك</button>';
     /* R35 (S8-D-8) — commission accrues ONLY on online product orders:
        booking-only sections get no commission input at all (the server
        400s a % above 0 there too); the note says why. Order-selling
        sections (local cats): food, fashion, mobiles, pharmacy,
        grocery, shops. */
     if(['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) > -1){
-      h += '<label class="small" style="font-weight:800">عمولة (%) <input id="w4-sub-comm-' + b.id + '" type="number" min="0" max="100" step="0.5" value="' + comm + '" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-        + '<button class="btn btn-gold btn-sm" data-enter-action onclick="w4SubSaveComm(\'' + b.id + '\')">حفظ العمولة</button>';
+      h += '<span id="w4-comm-wrap-' + b.id + '"' + (revHasComm(w2Model) ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">عمولة (%) <input id="w4-sub-comm-' + b.id + '" type="number" min="0" max="100" step="0.5" value="' + comm + '" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+        + '<button class="btn btn-gold btn-sm" data-enter-action onclick="w4SubSaveComm(\'' + b.id + '\')">حفظ العمولة</button></span>';
     } else {
       h += '<span class="small muted">هذا القسم حجوزات/دليل فقط — لا عمولة عليه (العمولة على الشراء الأونلاين فقط)</span>';
     }
-    h += '<label class="small" style="font-weight:800">اشتراك (ج.م/شهر) <input id="w4-sub-amt-' + b.id + '" type="number" min="0" step="10" value="' + (amt === null ? '' : amt) + '" style="width:95px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-      + '<button class="btn btn-gold btn-sm" data-enter-action onclick="w14SaveVendorSub(\'' + b.id + '\')">حفظ الاشتراك</button>';
+    h += '<span id="w4-sub-wrap-' + b.id + '"' + (revHasSub(w2Model) ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">اشتراك (ج.م/شهر) <input id="w4-sub-amt-' + b.id + '" type="number" min="0" step="10" value="' + (amt === null ? '' : amt) + '" style="width:95px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+      + '<button class="btn btn-gold btn-sm" data-enter-action onclick="w14SaveVendorSub(\'' + b.id + '\')">حفظ الاشتراك</button></span>';
     /* تعليم عمولة مدفوعة نقدًا (أو محفظة/إنستاباي/تحويل بنكي) — المبلغ الافتراضي = عمولة هذا الشهر */
-    var commAmt = (amt !== null && amt !== undefined) ? Math.round(amt * comm) / 100 : 0;
+    var commAmt = 0;
+    try{ var _w2s1 = (S.subs || {})[b.id]; if(_w2s1 && _w2s1.commissionOwed !== undefined && _w2s1.commissionOwed !== null) commAmt = Number(_w2s1.commissionOwed) || 0; }catch(e){}
+    if(revHasComm(w2Model)){
     h += '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">عمولة مدفوعة <input id="w4-comm-amt-' + b.id + '" type="number" min="0" step="any" value="' + commAmt + '" style="width:84px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> ج.م'
       + '<select id="w4-comm-method-' + b.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="cash">نقدي</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank_transfer">تحويل بنكي</option></select>'
       + '<button class="btn btn-green btn-sm" onclick="w4SubCommissionCash(\'' + b.id + '\')">تعليم عمولة مدفوعة نقدًا</button></label>';
+    }
   } else {
     /* R-32: pre-select the vendor's ACTUAL plan from his subscribers row
        (planName / amountMonthly), not the first plan of his category.
@@ -24703,7 +25091,7 @@ adminSubs = function(){
   if(!W4.subsLoaded && !W4._subsSyncing){
     w4SyncSubs().then(function(){ try{ render(); }catch(e){} });
   }
-  var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>نظام الإيراد:</b> اشتراك شهري فقط عند الإطلاق — يُستحق أول كل شهر، مع تنبيهات لمدة أسبوع قبل التعطيل المؤقت. الدفع نقدًا (كاش) تؤكده أنت يدويًا هنا، ويمكنك تمديد فترة السماح لأي صاحب نشاط. عمولة الشراء الأونلاين تُعتمد منك لكل نشاط — ولو صفرًا.</span></div>';
+  var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>نظام الإيراد:</b> نموذج الإيراد يُحدَّد منك لكل نشاط: «اشتراك فقط» أو «عمولة فقط» أو «الاتنين» — الاشتراك يُستحق أول كل شهر مع تنبيهات لمدة أسبوع قبل التعطيل المؤقت، والعمولة تتراكم على الشراء الأونلاين فقط. الدفع نقدًا (كاش) تؤكده أنت يدويًا هنا، ويمكنك تمديد فترة السماح لأي صاحب نشاط.</span></div>';
   /* شرائح الاشتراك (خطط الخادم) */
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-subs-q">بحث داخل الاشتراكات</label><input id="w45-subs-q" placeholder="ابحث باسم النشاط أو صاحبه…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك حسب الفئة (ج.م / شهر) — من المنصة</h3>'
@@ -24814,19 +25202,19 @@ function w4PendingSubReceiptsHTML(){
       W4._pendingSubReceiptsSyncing = true;
       w4LoadPendingSubReceipts().then(function(){ W4._pendingSubReceiptsSyncing = false; try{ render(); }catch(e){} });
     }
-    return '<div class="empty">جارٍ تحميل إيصالات دفع الاشتراك من المنصة…</div>';
+    return '<div class="empty">جارٍ تحميل إيصالات الدفع من المنصة…</div>';
   }
   if(W4_PENDING_SUB_RECEIPTS === null){
-    return '<div class="empty">تعذّر تحميل إيصالات دفع الاشتراك — أعد فتح التبويب.</div>';
+    return '<div class="empty">تعذّر تحميل إيصالات الدفع — أعد فتح التبويب.</div>';
   }
-  var h = '<div class="sec-head" style="margin-top:8px"><h2>إيصالات دفع اشتراك بانتظار تأكيدك</h2><span class="line"></span><p>' + W4_PENDING_SUB_RECEIPTS.length + ' إيصال</p></div>';
+  var h = '<div class="sec-head" style="margin-top:8px"><h2>إيصالات دفع (اشتراك / عمولة) بانتظار تأكيدك</h2><span class="line"></span><p>' + W4_PENDING_SUB_RECEIPTS.length + ' إيصال</p></div>';
   if(!W4_PENDING_SUB_RECEIPTS.length){
-    return h + '<div class="empty">لا توجد إيصالات دفع اشتراك بانتظار تأكيدك حاليًا.</div>';
+    return h + '<div class="empty">لا توجد إيصالات دفع (اشتراك أو عمولة) بانتظار تأكيدك حاليًا.</div>';
   }
   h += '<div class="grid" style="gap:10px">';
   W4_PENDING_SUB_RECEIPTS.forEach(function(r){
     var meth = (typeof subPayMethodLabel === 'function') ? subPayMethodLabel(r.method) : r.method;
-    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.vendorName || 'نشاط') + ' — ' + egp(Number(r.amount) || 0) + '</b> — <span class="small muted">' + esc(meth) + '</span><br />'
+    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.vendorName || 'نشاط') + ' — ' + egp(Number(r.amount) || 0) + '</b>' + (r.kind ? ' <span class="pill ' + (r.kind === 'commission' ? 'pill-gold' : 'pill-conf') + '">' + (r.kind === 'commission' ? 'عمولة' : 'اشتراك') + '</span>' : '') + ' — <span class="small muted">' + esc(meth) + '</span><br />'
       + '<span class="small muted">رقم الإيصال: <b dir="ltr">' + esc(r.receiptNumber || '—') + '</b>'
       + (r.ownerName ? ' — صاحب النشاط: <b>' + esc(r.ownerName) + '</b>' : '')
       + (r.ownerPhone ? ' — <span dir="ltr">' + esc(r.ownerPhone) + '</span>' : '')
@@ -24841,7 +25229,8 @@ function w4PendingSubReceiptsHTML(){
 function w4ConfirmSubReceipt(receiptId){
   if(guardOwnerOnly('تأكيد إيصال دفع اشتراك')) return;
   apiPost('/subscriptions/receipts/' + receiptId + '/confirm', {}).then(function(){
-    toast('تم تأكيد الإيصال — سُجّل الدفع ونُشّط الاشتراك.');
+    var _rc = null; try{ (W4_PENDING_SUB_RECEIPTS || []).forEach(function(_x){ if(_x && _x.id === receiptId) _rc = _x; }); }catch(e){}
+    toast(_rc && _rc.kind === 'commission' ? 'تم تأكيد إيصال العمولة — سُجّل الدفع.' : 'تم تأكيد الإيصال — سُجّل الدفع ونُشّط الاشتراك.');
     W4_PENDING_SUB_RECEIPTS = undefined;
     var p = refreshServerVendors();
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
@@ -25003,6 +25392,7 @@ function w4RunDailyJob(){
 }
 function w4SubCreate(vendorId){
   if(guardOwnerOnly('إنشاء اشتراك')) return;
+  try{ var _cb = bizOf(vendorId); if(_cb && !revHasSub(_cb)){ toast('هذا النشاط بنموذج «' + revModelLabel(bizRevenueModel(_cb)) + '» — لا اشتراك يُنشأ له.', true); return; } }catch(e){}
   var planId = (document.getElementById('w4-sub-plan-' + vendorId) || {}).value || '';
   if(!planId){ toast('اختر الباقة أولًا.', true); return; }
   dnCreatePost('/subscriptions/vendor/' + vendorId, {planId: planId}).then(function(){
@@ -25020,6 +25410,7 @@ function w4SubSaveComm(bizId){
      booking-only sections, but a stale DOM could still submit one. */
   var _b = bizOf(bizId);
   if(_b && cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(_b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
+  if(_b && !revHasComm(_b)){ toast('هذا النشاط بنموذج «' + revModelLabel(bizRevenueModel(_b)) + '» — لا عمولة عليه.', true); return; }
   apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv}).then(function(){
     try{ var b = bizOf(bizId); if(b) { b.commissionPercent = cv; b.commissionExplicit = true; } if(S.subs && S.subs[bizId]){ S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true; } }catch(e){}
     toast('تم اعتماد عمولة ' + cv + '% — القرار لك وحدك ولو صفرًا.');
@@ -25041,23 +25432,31 @@ saveBizTerms = function(bizId){
   if(!b) return;
   var sv = parseFloat((document.getElementById('cm-sub-' + bizId) || {}).value);
   var cv = parseFloat((document.getElementById('cm-rate-' + bizId) || {}).value);
-  if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
-  if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  var newModel = revForceModelForCats(revReadModel('cm', bizId), b ? [b.cat] : []);
+  var pl = revApprovePayload({model: newModel, subAmt: sv, commRate: cv, cats: b ? [b.cat] : []});
+  if(!pl.ok && pl.error === 'sub'){ toast('أدخل قيمة اشتراك صحيحة.', true); return; }
+  if(!pl.ok && pl.error === 'comm'){ toast('أدخل نسبة عمولة صحيحة.', true); return; }
+  newModel = pl.model; sv = pl.body.amountMonthly; cv = pl.body.commissionPercent;
   /* R35 (S8-D-8) — same booking-only guard as w4SubSaveComm. */
   if(cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
-  apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv}).then(function(){
-    try{
-      b.commissionPercent = cv;
-      b.commissionExplicit = true;
-      if(!S.subs) S.subs = {};
-      if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), graceExtra: 0, reminders: 0, lastReminder: ''};
-      S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true;
-    }catch(e){}
-    toast('تم اعتماد اشتراك وعمولة «' + b.name + '» وسُجّل القرار.');
-    /* R33 (U1): تغيير مبلغ الاشتراك يغيّر المستحقات — أبطلها وأعد جلبها قبل الرسم. */
-    var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
-    Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncAudit(); return w8Invalidate('subscribers'); })]).then(function(){ render(); });
-  }).catch(function(e){ w4Err(e); });
+  var oldModel = bizRevenueModel(b);
+  var run = function(){
+    apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv, revenueModel: newModel}).then(function(){
+      try{
+        b.commissionPercent = cv;
+        b.commissionExplicit = true;
+        b.revenueModel = newModel;
+        if(!S.subs) S.subs = {};
+        if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), graceExtra: 0, reminders: 0, lastReminder: ''};
+        S.subs[bizId].amount = sv; S.subs[bizId].comm = cv; S.subs[bizId].commExplicit = true; S.subs[bizId].revenueModel = newModel;
+      }catch(e){}
+      toast('تم اعتماد ' + revTermsText(b) + ' لـ«' + b.name + '» وسُجّل القرار.');
+      /* R33 (U1): تغيير مبلغ الاشتراك يغيّر المستحقات — أبطلها وأعد جلبها قبل الرسم. */
+      var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
+      Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncAudit(); return w8Invalidate('subscribers'); })]).then(function(){ render(); });
+    }).catch(function(e){ w4Err(e); });
+  };
+  w2AskModelChange(oldModel, newModel, b.name, run);
 };
 </script>
 <script>
@@ -29961,7 +30360,7 @@ function adminSubscribers(){
   /* R8/D1: إن مرّ أكثر من 15 ثانية على آخر تحميل، أبطل الكاش وأعد الجلب */
   if(W6.subsLoaded && W6.subsAt && Date.now() - W6.subsAt > 15000){ W6.subsLoaded = false; W6.subsData = null; }
   if(!W6.subsLoaded && !W6.subsLoading) w6LoadSubscribers();
-  var h = '<p class="muted" style="margin-top:0">كل مشترك بتفاصيله من المنصة: نشاطه وقسمه ومبلغه الشهري وحالته ونمط اشتراكه وما دفعه طوال اشتراكه وعمولاته وما عليه من مستحقات — مع إجمالي مجمّع أسفل القائمة. البحث حر وبالتاريخ وبالاسم والنشاط.</p>'
+  var h = '<p class="muted" style="margin-top:0">كل مشترك بتفاصيله من المنصة: نشاطه وقسمه ونموذج إيراده (اشتراك فقط / عمولة فقط / الاتنين) ومبلغه الشهري وحالته ونمط اشتراكه وما دفعه طوال اشتراكه وعمولاته وما عليه من مستحقات — مع إجمالي مجمّع أسفل القائمة. البحث حر وبالتاريخ وبالاسم والنشاط.</p>'
     + '<section class="card form-card" style="margin-bottom:16px"><div class="form-grid">'
     + '<div class="field"><label for="w6-sub-q">بحث حر — اسم المشترك أو النشاط أو البريد أو الهاتف</label><input id="w6-sub-q" placeholder="مثال: اسم نشاط أو صاحب نشاط أو بريد…" value="' + esc(W6.subsQ) + '" /></div>'
     + '<div class="field"><label for="w6-sub-from">من تاريخ</label><input id="w6-sub-from" type="date" value="' + esc(W6.subsFrom) + '" /></div>'
@@ -30002,6 +30401,9 @@ function adminSubscribers(){
     + statCard('check', 'إجمالي المدفوع في الفترة', egp(tPaid), 'مجموع دفعات الفترة المحددة من المنصة')
     + statCard('bell', 'إجمالي المستحَق', egp(tArrears), 'مبالغ لم تُسدَّد بعد على كل المشتركين')
     + '</div>';
+  var _byModel = {subscription: 0, commission: 0, both: 0};
+  items.forEach(function(it){ var _m = 'subscription'; try{ _m = revNormModel(it.revenueModel || (bizOf(it.vendorId) ? bizRevenueModel(bizOf(it.vendorId)) : 'subscription')); }catch(e){} _byModel[_m] = (_byModel[_m] || 0) + 1; });
+  h += '<p class="small muted" style="margin:0 0 16px">حسب نموذج الإيراد: اشتراك فقط <b>' + _byModel.subscription + '</b> — عمولة فقط <b>' + _byModel.commission + '</b> — الاتنين <b>' + _byModel.both + '</b>.</p>';
   if(!items.length){
     return h + '<div class="empty">لا يوجد مشتركون مطابقون لعوامل البحث الحالية.</div>';
   }
@@ -30009,6 +30411,8 @@ function adminSubscribers(){
   h += '<div class="grid" style="gap:10px">';
   items.forEach(function(it, idx){
     var key = String(it.vendorId || it.id || idx);
+    var _rb = null; try{ _rb = bizOf(it.vendorId); }catch(e){}
+    var _rModel = revNormModel(it.revenueModel || (_rb ? _rb.revenueModel : null));
     var monthly = Number(w6SubField(it, ['monthlyAmount', 'amountMonthly', 'amount'], 0)) || 0;
     var totalPaid = w6SubField(it, ['totalPaid', 'totalPaidAllTime', 'paidTotal'], null);
     var totalComm = w6SubField(it, ['totalCommissions', 'commissionsTotal', 'totalCommission'], null);
@@ -30016,9 +30420,10 @@ function adminSubscribers(){
     var arrAmount = w6SubField(it, ['arrearsAmount', 'dueAmount', 'owedAmount'], null);
     var started = w6SubField(it, ['startedAt', 'startDate', 'createdAt'], '');
     var pays = w6SubPayments(it);
-    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w6SubName(it)) + '</b> <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
+    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w6SubName(it)) + '</b> ' + revModelBadge(_rb || _rModel) + ' <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
       + '<span class="small muted">النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ((it.status === 'grace' && it.graceUntil) ? ' حتى ' + w4ShortDate(it.graceUntil) : '') + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
-      + '<div class="kv"><span>المبلغ الشهري</span><b class="price">' + egp(monthly) + '</b></div>'
+      + '<div class="kv"><span>نموذج الإيراد</span><b>' + revModelLabel(_rModel) + '</b></div>'
+      + (revHasSub(_rb || _rModel) ? '<div class="kv"><span>المبلغ الشهري</span><b class="price">' + egp(monthly) + '</b></div>' : '')
       + '<div class="kv"><span>إجمالي المدفوع طوال الاشتراك</span><b>' + (totalPaid === null ? '—' : egp(Number(totalPaid) || 0)) + '</b></div>'
       + '<div class="kv"><span>إجمالي العمولات</span><b>' + (totalComm === null ? '—' : egp(Number(totalComm) || 0)) + '</b></div>'
       + '<div class="kv"><span>المستحَق عليه</span><b>' + ((arrMonths === null && arrAmount === null) ? '—' : ((arrMonths !== null ? esc(arrMonths) + ' شهر' : '') + (arrAmount !== null ? ' — ' + egp(Number(arrAmount) || 0) : ''))) + '</b></div>'
@@ -30753,6 +31158,9 @@ adminSubscribers = function(){
       + statCard('wallet', 'إجمالي العمولات (الفترة)', egp(tComm), 'عمولات الأنشطة في الفترة المحددة')
       + statCard('users', 'أصحاب الاشتراكات', fmt(tOwners !== null ? tOwners : tCount), 'أصحاب مميزون — ' + fmt(tActivities !== null ? tActivities : items.length) + ' نشاط')
       + '</div>';
+    var _byModel7 = {subscription: 0, commission: 0, both: 0};
+    items.forEach(function(it){ var _m = 'subscription'; try{ _m = revNormModel(it.revenueModel || (bizOf(it.vendorId) ? bizRevenueModel(bizOf(it.vendorId)) : 'subscription')); }catch(e){} _byModel7[_m] = (_byModel7[_m] || 0) + 1; });
+    h += '<p class="small muted" style="margin:0 0 16px">حسب نموذج الإيراد: اشتراك فقط <b>' + _byModel7.subscription + '</b> — عمولة فقط <b>' + _byModel7.commission + '</b> — الاتنين <b>' + _byModel7.both + '</b>.</p>';
   } else if(!items.length){
     return h + '<div class="empty">لا يوجد مشتركون مطابقون لعوامل البحث الحالية.</div>';
   } else {
@@ -30760,6 +31168,8 @@ adminSubscribers = function(){
     h += '<div class="grid" style="gap:10px">';
     items.forEach(function(it, idx){
       var key = String(it.vendorId || it.id || idx);
+    var _rb = null; try{ _rb = bizOf(it.vendorId); }catch(e){}
+    var _rModel = revNormModel(it.revenueModel || (_rb ? _rb.revenueModel : null));
       var monthly = Number(w6SubField(it, ['monthlyAmount', 'amountMonthly', 'amount'], 0)) || 0;
       var lifetime = w6SubField(it, ['totalPaidLifetime', 'totalPaid', 'totalPaidAllTime', 'paidTotal'], null);
       var totalComm = w6SubField(it, ['totalCommissionLifetime', 'totalCommissions', 'commissionsTotal', 'totalCommission'], null);
@@ -30793,10 +31203,11 @@ adminSubscribers = function(){
       try{ if(w17OwnerId && typeof w14OwnerId === 'function' && w14OwnerId() && w17OwnerId === String(w14OwnerId())) w17IsSelfOrOwner = true; }catch(e){}
       try{ if(w17OwnerId && typeof W4 !== 'undefined' && W4 && W4.users && W4.users[w17OwnerId] && W4.users[w17OwnerId].role === 'admin') w17IsSelfOrOwner = true; }catch(e){}
       var w17CanDeleteUser = !!(w17OwnerId && !w17IsSelfOrOwner && typeof w7EffectiveOwner === 'function' && w7EffectiveOwner());
-      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w7SubBizName(it)) + '</b> <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w7SubBizName(it)) + '</b> ' + revModelBadge(_rb || _rModel) + ' <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
         + '<span class="small muted">' + (ownerName ? 'صاحب الاشتراك: <b>' + esc(ownerName) + '</b> — ' : '') + 'النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ((it.status === 'grace' && it.graceUntil) ? ' حتى ' + w4ShortDate(it.graceUntil) : '') + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
         + '<span class="small muted">الباقة: ' + esc(planName || '—') + ' — ينتهي: ' + esc(endsAt ? w4ShortDate(endsAt) : '—') + ' — آخر دفع: ' + esc(lastPaidAt ? w4ShortDate(lastPaidAt) : '—') + (methodAr ? ' (' + esc(methodAr) + ')' : '') + (pendDeduct ? ' — خصومات معلّقة: ' + egp(pendDeduct) : '') + (ownerEmail ? ' — البريد: ' + esc(ownerEmail) : '') + (ownerPhone ? ' — الهاتف: ' + esc(ownerPhone) : '') + (actCount > 1 ? ' — أنشطة هذا الصاحب: ' + actCount : '') + '</span>'
-        + '<div class="kv"><span>المبلغ الشهري</span><b class="price">' + egp(monthly) + '</b></div>'
+        + '<div class="kv"><span>نموذج الإيراد</span><b>' + revModelLabel(_rModel) + '</b></div>'
+      + (revHasSub(_rb || _rModel) ? '<div class="kv"><span>المبلغ الشهري</span><b class="price">' + egp(monthly) + '</b></div>' : '')
         + '<div class="kv"><span>إجمالي المدفوع طوال الاشتراك</span><b>' + (lifetime === null ? '—' : egp(Number(lifetime) || 0)) + '</b></div>'
         + '<div class="kv"><span>إجمالي العمولات</span><b>' + (totalComm === null ? '—' : egp(Number(totalComm) || 0)) + '</b></div>'
         + '<div class="kv"><span>المستحَق عليه</span><b>' + ((arrMonths === null && arrAmount === null) ? '—' : ((arrMonths !== null ? esc(arrMonths) + ' شهر' : '') + (arrAmount !== null ? ' — ' + egp(Number(arrAmount) || 0) : ''))) + '</b></div>'
@@ -30812,8 +31223,8 @@ adminSubscribers = function(){
            w4SubSuspend). زر الاعتماد للصفوف المعلّقة احتياطي فقط —
            الصفوف المعلّقة مستبعَدة من القائمة أصلًا (D-15) ويُعتمد
            الطلب من تبويب طلبات الانضمام. */
-        + (it.subscriptionId ? '<button class="btn btn-gold btn-sm" onclick="w6SubCashPaidMonths(\'' + esc(it.subscriptionId) + '\')">تأكيد دفع كاش</button><input id="w6-cash-months-' + esc(it.subscriptionId) + '" type="number" min="1" max="24" value="1" title="عدد الأشهر المُسدَّدة" style="width:56px" />' : '')
-        + (it.subscriptionId ? '<input id="w4-grace-' + esc(it.subscriptionId) + '" type="number" min="1" max="60" value="7" title="أيام فترة السماح" style="width:56px" /><button class="btn btn-soft btn-sm" onclick="w4SubExtendGrace(\'' + esc(it.subscriptionId) + '\')">تمديد سماح</button>' : '')
+        + (it.subscriptionId && revHasSub(_rb || _rModel) ? '<button class="btn btn-gold btn-sm" onclick="w6SubCashPaidMonths(\'' + esc(it.subscriptionId) + '\')">تأكيد دفع كاش</button><input id="w6-cash-months-' + esc(it.subscriptionId) + '" type="number" min="1" max="24" value="1" title="عدد الأشهر المُسدَّدة" style="width:56px" />' : '')
+        + (it.subscriptionId && revHasSub(_rb || _rModel) ? '<input id="w4-grace-' + esc(it.subscriptionId) + '" type="number" min="1" max="60" value="7" title="أيام فترة السماح" style="width:56px" /><button class="btn btn-soft btn-sm" onclick="w4SubExtendGrace(\'' + esc(it.subscriptionId) + '\')">تمديد سماح</button>' : '')
         + (it.vendorId ? '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + esc(it.vendorId) + '\')">إيقاف مؤقت</button>' : '')
         + ((it.vendorStatus === 'pending') ? '<button class="btn btn-green btn-sm" onclick="w6SubGoJoinRequests()">اعتماد الطلب</button>' : '')
         + (w17CanDeleteUser ? '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteUser(\'' + esc(w17OwnerId) + '\')">حذف حساب صاحب الاشتراك</button>' : '') + '</div></div>';
@@ -34014,6 +34425,7 @@ function w15FillSubsByVendor(){
           vendorId: row.vendorId,
           planId: (function(){ try{ return w16PlanIdForSubRow(row); }catch(e){ return null; } })(),
           planName: row.planName || '',
+          revenueModel: row.revenueModel || null,
           status: row.subscriptionRowStatus || row.status || 'none',
           amountMonthly: (row.amountMonthly !== undefined && row.amountMonthly !== null) ? (Number(row.amountMonthly) || 0) : null,
           startsAt: row.startsAt || null,
@@ -34099,6 +34511,7 @@ function w14SaveVendorSub(bizId){
   var sv = el ? parseFloat(el.value) : NaN;
   if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة (صفر أو أكثر).', true); return; }
   var b = null; try{ b = bizOf(bizId); }catch(e){}
+  if(b && !revHasSub(b)){ toast('هذا النشاط بنموذج «' + revModelLabel(bizRevenueModel(b)) + '» — لا اشتراك عليه.', true); return; }
   apiPatch('/vendors/' + bizId + '/terms', {amountMonthly: sv}).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
     try{ addLog('عدّل المالك اشتراك «' + (b ? b.name : bizId) + '» إلى ' + egp(sv) + '/شهر.'); }catch(e){}
@@ -34113,15 +34526,23 @@ function w14SetVendorTerms(vendorId){
   if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('اعتماد الاشتراك والعمولة')) return;
   var sv = parseFloat((document.getElementById('gr-sub-' + vendorId) || {}).value);
   var cv = parseFloat((document.getElementById('gr-comm-' + vendorId) || {}).value);
-  if(isNaN(sv) || sv < 0){ toast('أدخل قيمة اشتراك صحيحة (صفر أو أكثر).', true); return; }
-  if(isNaN(cv) || cv < 0 || cv > 100){ toast('أدخل نسبة عمولة صحيحة (من 0 إلى 100).', true); return; }
   var b = null; try{ b = bizOf(vendorId); }catch(e){}
-  apiPatch('/vendors/' + vendorId + '/terms', {commissionPercent: cv, amountMonthly: sv}).then(function(res){
-    if(res && res.vendor) upsertBizFromServer(res.vendor);
-    try{ addLog('اعتمد المالك لنشاط «' + (b ? b.name : vendorId) + '» اشتراكًا شهريًا ' + egp(sv) + ' وعمولة شراء أونلاين ' + cv + '%.'); }catch(e){}
-    toast('تم اعتماد المبلغ والعمولة لهذا النشاط وسُجّل القرار باسمك.');
-    w14AfterMutation('subs');
-  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.'), true); });
+  var newModel = revForceModelForCats(revReadModel('gr', vendorId), b ? [b.cat] : []);
+  var pl = revApprovePayload({model: newModel, subAmt: sv, commRate: cv, cats: b ? [b.cat] : []});
+  if(!pl.ok && pl.error === 'sub'){ toast('أدخل قيمة اشتراك صحيحة (صفر أو أكثر).', true); return; }
+  if(!pl.ok && pl.error === 'comm'){ toast('أدخل نسبة عمولة صحيحة (من 0 إلى 100).', true); return; }
+  newModel = pl.model; sv = pl.body.amountMonthly; cv = pl.body.commissionPercent;
+  var oldModel = b ? bizRevenueModel(b) : 'subscription';
+  var run = function(){
+    apiPatch('/vendors/' + vendorId + '/terms', {commissionPercent: cv, amountMonthly: sv, revenueModel: newModel}).then(function(res){
+      if(res && res.vendor) upsertBizFromServer(res.vendor);
+      try{ if(b) b.revenueModel = newModel; if(S.subs && S.subs[vendorId]) S.subs[vendorId].revenueModel = newModel; }catch(e){}
+      try{ addLog('اعتمد المالك لنشاط «' + (b ? b.name : vendorId) + '» — ' + revTermsText(b || {revenueModel: newModel, subscriptionAmount: sv, commissionPercent: cv, cat: b ? b.cat : ''}) + ' — نموذج الإيراد: «' + revModelLabel(newModel) + '».'); }catch(e){}
+      toast('تم اعتماد ' + revTermsText(b || {revenueModel: newModel, subscriptionAmount: sv, commissionPercent: cv}) + ' لهذا النشاط وسُجّل القرار باسمك.');
+      w14AfterMutation('subs');
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.'), true); });
+  };
+  w2AskModelChange(oldModel, newModel, b ? b.name : vendorId, run);
 }
 /* تغيير قسم نشاط بعينه بمعرّف النشاط (النموذج متعدد الأنشطة) */
 function ownerVendorCatChange(vendorId, catId){
@@ -34189,7 +34610,7 @@ function w14ReportsDetailsHTML(r){
     refunds: Number(t.refunds || 0) || 0
   };
   var h = '<div class="sec-head" style="margin-top:16px"><h2>التفاصيل حسب النشاط وصاحبه</h2><span class="line"></span></div>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>اسم النشاط</th><th>صاحب النشاط</th><th>القسم</th><th>الحجوزات</th><th>الطلبات</th><th>الإيرادات (ج.م)</th><th>العمولات (ج.م)</th><th>الاستردادات (ج.م)</th></tr></thead><tbody>';
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>اسم النشاط</th><th>صاحب النشاط</th><th>القسم</th><th>نموذج الإيراد</th><th>الحجوزات</th><th>الطلبات</th><th>الإيرادات (ج.م)</th><th>العمولات (ج.م)</th><th>الاستردادات (ج.م)</th></tr></thead><tbody>';
   rows.forEach(function(row){
     var vName = row.vendorName || '';
     var oName = row.ownerName || '';
@@ -34198,9 +34619,10 @@ function w14ReportsDetailsHTML(r){
     if(!vName && bb) vName = bb.name || '';
     if(!oName && bb){ try{ oName = (typeof w4BizOwnerName === 'function') ? (w4BizOwnerName(bb) || '') : ''; }catch(e){} }
     var actName = row.categoryName || w4CatName(w4LocalCat(row.category || ''));
-    h += '<tr><td>' + w14RowTitle(vName || 'نشاط غير معروف', actName, '') + '</td><td>' + esc(oName || '—') + '</td><td>' + esc(actName) + '</td><td>' + fmt(row.bookings || 0) + '</td><td>' + fmt(row.orders || 0) + '</td><td>' + egp(Number(row.revenue || 0) || 0) + '</td><td>' + egp(Number(row.commissions || 0) || 0) + '</td><td>' + egp(Number(row.refunds || 0) || 0) + '</td></tr>';
+    h += '<tr><td>' + w14RowTitle(vName || 'نشاط غير معروف', actName, '') + '</td><td>' + esc(oName || '—') + '</td><td>' + esc(actName) + '</td><td>' + revModelLabel(row.revenueModel || (bb ? bizRevenueModel(bb) : 'subscription')) + '</td><td>' + fmt(row.bookings || 0) + '</td><td>' + fmt(row.orders || 0) + '</td><td>' + egp(Number(row.revenue || 0) || 0) + '</td><td>' + egp(Number(row.commissions || 0) || 0) + '</td><td>' + egp(Number(row.refunds || 0) || 0) + '</td></tr>';
   });
-  h += '</tbody><tfoot><tr><td colspan="3"><b>الإجمالي (TOTAL)</b></td><td><b>' + fmt(tot.bookings) + '</b></td><td><b>' + fmt(tot.orders) + '</b></td><td><b>' + egp(tot.revenue) + '</b></td><td><b>' + egp(tot.commissions) + '</b></td><td><b>' + egp(tot.refunds) + '</b></td></tr></tfoot></table></div>';
+  h += '</tbody><tfoot><tr><td colspan="4"><b>الإجمالي (TOTAL)</b></td><td><b>' + fmt(tot.bookings) + '</b></td><td><b>' + fmt(tot.orders) + '</b></td><td><b>' + egp(tot.revenue) + '</b></td><td><b>' + egp(tot.commissions) + '</b></td><td><b>' + egp(tot.refunds) + '</b></td></tr></tfoot></table></div>';
+  (function(){ var _c = {subscription: 0, commission: 0, both: 0}; rows.forEach(function(_rw){ var _bb2 = null; try{ if(_rw.vendorId) _bb2 = bizOf(_rw.vendorId); }catch(e){} var _mm = revNormModel(_rw.revenueModel || (_bb2 ? bizRevenueModel(_bb2) : 'subscription')); _c[_mm] = (_c[_mm] || 0) + 1; }); h += '<p class="small muted" style="margin:8px 0 0">حسب نموذج الإيراد: اشتراك فقط <b>' + _c.subscription + '</b> نشاط — عمولة فقط <b>' + _c.commission + '</b> — الاتنين <b>' + _c.both + '</b>.</p>'; })();
   if(!rows.length) h += '<div class="empty" style="margin-top:10px">لا توجد بيانات مطابقة للفلاتر</div>';
   return h;
 }
@@ -34402,6 +34824,7 @@ function w8LoadVendorSubComm(bizId){
   return apiGet('/subscriptions/vendor/' + id).then(function(sub){
     if(!sub) return null;
     if(!S.subs[bizId]) S.subs[bizId] = {};
+    if(sub.revenueModel){ try{ S.subs[bizId].revenueModel = revNormModel(sub.revenueModel); var _bb2 = bizOf(bizId); if(_bb2) _bb2.revenueModel = S.subs[bizId].revenueModel; }catch(e){} }
     if(sub.commissionOwed !== undefined && sub.commissionOwed !== null){
       S.subs[bizId].commissionOwed = Number(sub.commissionOwed) || 0;
       S.subs[bizId].commissionAccrued = Number(sub.commissionAccrued) || 0;

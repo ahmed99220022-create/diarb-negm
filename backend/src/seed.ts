@@ -24,6 +24,7 @@ import {
   VendorTeamMember, VendorVerification, VendorViolation, Department,
 } from './entities';
 import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
+import { ORDER_CATEGORY_SLUGS } from './commission';
 import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
 
 export const CATEGORIES_18: [string, string, string][] = [
@@ -93,6 +94,52 @@ export async function seedDefaultDepartments(ds: DataSource) {
     await deps.save(deps.create({ nameAr }));
   }
   return { seeded: true, names: [...DEFAULT_DEPARTMENTS] };
+}
+
+/** R65 — one-time revenue-model backfill (Ahmed 2026-12-06: subscription
+ *  AND commission both exist, owner chooses per vendor). The new
+ *  `revenueModel` column defaults every pre-existing vendor to
+ *  'subscription' on synchronize — but vendors that were DE FACTO
+ *  accruing commission (a stored % above 0 on a buy-online section)
+ *  were subscription+commission in the old world, and silently
+ *  dropping their commission accrual on deploy would be a behaviour
+ *  change the owner never asked for. This heal flips exactly those
+ *  rows to 'both' (stored % > 0 + one of the six order sections).
+ *  Vendors with a stored 0 stay 'subscription': their reports used
+ *  to show the global rate, but the subscribers list accrued 0 and
+ *  nothing was ever collected — the owner sets their model (and the
+ *  % is written by setVendorTerms when he does). Guarded by the
+ *  AppConfig key below, so it runs ONCE ever: a later owner decision
+ *  to set a vendor back to 'subscription' is never re-flipped by a
+ *  reboot. A failure here must never fail the boot (see main.ts). */
+export const REVENUE_MODEL_BACKFILL_KEY = 'revenue_model_backfill_v1';
+export async function backfillRevenueModels(ds: DataSource) {
+  const cfg = ds.getRepository(AppConfig);
+  const done = await cfg.findOne({ where: { key: REVENUE_MODEL_BACKFILL_KEY } });
+  if (done) return { backfilled: false, reason: 'already done', flipped: 0 };
+  const cats = ds.getRepository(Category);
+  const orderCats = await cats.find({ where: { slug: In(ORDER_CATEGORY_SLUGS as unknown as string[]) } });
+  const orderCatIds = orderCats.map((c) => c.id);
+  let flipped = 0;
+  if (orderCatIds.length) {
+    const vendors = ds.getRepository(Vendor);
+    const rows = await vendors
+      .createQueryBuilder('v')
+      .where('v.revenueModel = :m', { m: 'subscription' })
+      .andWhere('v.commissionPercent > 0')
+      .andWhere('v.categoryId IN (:...ids)', { ids: orderCatIds })
+      .getMany();
+    for (const v of rows) {
+      v.revenueModel = 'both';
+      await vendors.save(v);
+      flipped++;
+    }
+  }
+  await cfg.save(cfg.create({
+    key: REVENUE_MODEL_BACKFILL_KEY,
+    value: { doneAt: new Date().toISOString(), flipped },
+  }));
+  return { backfilled: true, flipped };
 }
 
 export async function healMergedAdsActivity(ds: DataSource) {

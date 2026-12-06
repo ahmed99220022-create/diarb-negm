@@ -2447,7 +2447,7 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
 // fake) or every reset 502s. The bucket-failure tests toggle
 // `fakeStorageFail` below; the main API (3103) and the second API
 // (3104, $API_BASE_FAIL) both point SUPABASE_URL at this server.
-const FAKE_STORAGE_PORT = 3999;
+const FAKE_STORAGE_PORT = Number(process.env.FAKE_STORAGE_PORT ?? 3999);
 let fakeStorageFail = false;
 const fakeStorageDeletes: string[] = [];
 let fakeStorageServer: http.Server | null = null;

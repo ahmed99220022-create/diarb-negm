@@ -38,7 +38,7 @@ import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
-import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug } from '../commission';
+import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 
@@ -89,6 +89,8 @@ export class OwnerVendorDto extends VendorDto {
   @IsString() ownerId!: string;
   @IsOptional() @IsNumber() amountMonthly?: number;
   @IsOptional() @IsNumber() commissionPercent?: number;
+  /** R65 — the per-vendor revenue model (see VendorTermsDto). */
+  @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
 }
 /** Owner-only terms for a vendor (step 2 of the join approval):
  *  commission % on online-buy sections + the monthly subscription.
@@ -104,6 +106,13 @@ export class VendorTermsDto {
   @IsOptional() @IsString() planId?: string;
   @IsOptional() @IsNumber() amountMonthly?: number;
   @IsOptional() @IsString() categoryId?: string;
+  /** R65 — the per-vendor revenue model (Ahmed 2026-12-06): the
+   *  owner chooses per vendor 'subscription' | 'commission' | 'both'.
+   *  'commission' takes NO subscription terms (amountMonthly/planId
+   *  with it is 400); 'commission'/'both' on a booking section is 400
+   *  (booking sections must be 'subscription', commission % forced 0).
+   *  Omitted = keep the vendor's current model. */
+  @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
 }
 /** Fix round 5, H6 — one-call join approval (atomic): approve the
  *  pending vendor AND set its terms in a single owner call, optionally
@@ -124,6 +133,11 @@ export class VendorApproveDto {
    *  approval — applied BEFORE the status flip, so the auto-terms
    *  (G1) are built for the CHOSEN section, not the requested one. */
   @IsOptional() @IsString() categoryId?: string;
+  /** R65 — the per-vendor revenue model chosen at approval (same
+   *  rules as VendorTermsDto: 'commission' creates NO subscription
+   *  row — amountMonthly/planId with it is 400 — and booking
+   *  sections must be 'subscription'). */
+  @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
   /** R35 F-Ads (N46): the owner may approve a vendor for SEVERAL
    *  publishing sections at once (2-3 activities). `categoryIds`
    *  lists them; when present it wins over the single `categoryId`.
@@ -311,6 +325,12 @@ async function enrichVendor(
     // fallback needs it to tell an approved 0% from "never set". A
     // boolean flag, not money, so it rides on every read.
     commissionExplicit: !!(v as Vendor).commissionExplicit,
+    // R65 — the per-vendor revenue model ('subscription' | 'commission'
+    // | 'both'). A model flag, not money, so it rides on every read
+    // like commissionExplicit above — the frontend needs it to show
+    // the right terms and to know which money accrues. Legacy rows
+    // read 'subscription' (the column default).
+    revenueModel: (v as Vendor).revenueModel ?? 'subscription',
     // R35 — money fields only on a full read (see above).
     ...(full ? {
       commissionPercent: Number(v.commissionPercent),
@@ -643,12 +663,16 @@ export class CatalogService {
     if (!owner) throw new NotFoundException('Owner user not found');
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
     if (!cat) throw new NotFoundException('Category not found');
-    const { ownerId: _oid, amountMonthly, commissionPercent, ...business } = dto as OwnerVendorDto & { ownerId: string };
+    const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, ...business } = dto as OwnerVendorDto & { ownerId: string };
     // R43 — owner-created rows are approved immediately, so the twin
     // guard belongs here too (same rule as the join-request path).
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
     const saved = await this.vendors.save(this.vendors.create({
       ...business, ownerId: dto.ownerId, status: 'approved' as Vendor['status'],
+      // R65 — the model rides on the created row (default
+      // 'subscription' when omitted); a commission-only row gets NO
+      // subscription terms below (ensureTermsForVendor skips it).
+      revenueModel: (revenueModel ?? 'subscription') as Vendor['revenueModel'],
       // R35 (sections item 8 / D-48): no details passed -> {} — offer
       // ONLY explicitly registered details (see createVendor above).
       paymentDetails: hasPaymentDetail(dto.paymentDetails)
@@ -659,8 +683,8 @@ export class CatalogService {
       owner.role = 'vendor';
       await this.users.save(owner);
     }
-    if (amountMonthly !== undefined || commissionPercent !== undefined) {
-      await this.setVendorTerms(saved.id, { amountMonthly, commissionPercent }, admin);
+    if (amountMonthly !== undefined || commissionPercent !== undefined || revenueModel !== undefined) {
+      await this.setVendorTerms(saved.id, { amountMonthly, commissionPercent, revenueModel }, admin);
     } else {
       await this.people.ensureTermsForVendor(saved.id);
       // R35 (Ordering D5) — owner-created with no terms typed: same
@@ -669,7 +693,7 @@ export class CatalogService {
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.owner_created', resourceType: 'vendor',
-      resourceId: saved.id, details: { nameAr: saved.nameAr, ownerId: dto.ownerId, amountMonthly: amountMonthly ?? null },
+      resourceId: saved.id, details: { nameAr: saved.nameAr, ownerId: dto.ownerId, amountMonthly: amountMonthly ?? null, revenueModel: revenueModel ?? 'subscription' },
     }));
     const fresh = (await this.vendors.findOne({ where: { id: saved.id } }))!;
     return enrichVendor(this.subs, this.plans, fresh, true, await this.summaryFor(saved.id), this.users);
@@ -1162,6 +1186,31 @@ export class CatalogService {
         resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
       }));
     }
+    // R65 — validate the revenue model BEFORE the status flip, so a
+    // contradictory approve (commission-only + subscription terms, or
+    // commission on a booking section) 400s while the vendor is still
+    // pending instead of leaving an approved vendor with no terms.
+    // setVendorTerms re-checks the same rules; this is the early gate.
+    if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
+      throw new BadRequestException(`revenueModel must be one of: ${REVENUE_MODELS.join(', ')}`);
+    }
+    if (dto.revenueModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
+      throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
+    }
+    if (dto.revenueModel === 'commission' || dto.revenueModel === 'both') {
+      const checkCats = [dto.categoryId ?? v.categoryId, ...((dto.categoryIds ?? []).map((c) => String(c)).filter(Boolean))];
+      for (const catId of [...new Set(checkCats)]) {
+        // R55: a non-UUID category id must 404, never reach Postgres
+        // as a uuid cast and 500.
+        if (!UUID_RE.test(catId)) throw new NotFoundException('Category not found');
+        const cat = await this.cats.findOne({ where: { id: catId } });
+        if (!cat || !isOrderCategorySlug(cat.slug)) {
+          throw new BadRequestException(
+            `Revenue model «${dto.revenueModel}» needs an online product section — the «${cat?.nameAr ?? catId}» section takes bookings/listings, not orders, so commission can never accrue here and the model must stay 'subscription'`,
+          );
+        }
+      }
+    }
     // Fix round 34 (R34) — this path was the live 15–20 s spinner:
     // the ledger summary + vendor enrich were computed THREE times
     // (inside setVendorStatus, inside setVendorTerms, and the final
@@ -1175,11 +1224,16 @@ export class CatalogService {
     // only set when the terms call will actually create a row
     // (amountMonthly or planId): a commission-only approve creates no
     // row, so G1 must still run there.
-    const willCreateSub = dto.amountMonthly !== undefined || !!dto.planId;
+    const willCreateSub = (dto.amountMonthly !== undefined || !!dto.planId) && dto.revenueModel !== 'commission';
+    // R65 — a commission-only approve creates NO subscription row at
+    // all, so G1 must be skipped there too: setVendorStatus runs
+    // BEFORE setVendorTerms writes the model onto the row, so the
+    // G1 heal cannot see 'commission' yet and would materialise a
+    // subscription row for a vendor that must never have one.
     const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId, undefined,
-      { skipEnrich: true, skipEnsureTerms: willCreateSub });
+      { skipEnrich: true, skipEnsureTerms: willCreateSub || dto.revenueModel === 'commission' });
     let terms: { subscription: Subscription | null; plan: SubscriptionPlan | null } = { subscription: null, plan: null };
-    if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.planId) {
+    if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.planId || dto.revenueModel !== undefined) {
       // Fix round 34 (R34) — G1 only materialises a row for a tier>0
       // category (government/news are tier 0: G1 creates nothing and
       // setVendorTerms dates the new row from today). The G1-dates flag
@@ -1196,6 +1250,7 @@ export class CatalogService {
         commissionPercent: dto.commissionPercent,
         amountMonthly: dto.amountMonthly,
         planId: dto.planId,
+        revenueModel: dto.revenueModel,
       }, admin, { skipEnrich: true, useVendorCreatedAtForNewSub: g1WouldCreate });
       terms = { subscription: t.subscription, plan: t.plan };
     } else {
@@ -1233,8 +1288,8 @@ export class CatalogService {
           ownerId: vendor.ownerId, nameAr: v.nameAr, categoryId: catId,
           phone: v.phone ?? undefined, city: v.city ?? 'ديرب نجم',
         } as any);
-        if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined) {
-          await this.setVendorTerms(created.id, { commissionPercent: dto.commissionPercent, amountMonthly: dto.amountMonthly, planId: dto.planId }, admin, { skipEnrich: true });
+        if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.revenueModel !== undefined) {
+          await this.setVendorTerms(created.id, { commissionPercent: dto.commissionPercent, amountMonthly: dto.amountMonthly, planId: dto.planId, revenueModel: dto.revenueModel }, admin, { skipEnrich: true });
         }
         extraVendorIds.push(created.id);
       }
@@ -1373,6 +1428,38 @@ export class CatalogService {
         resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
       }));
     }
+    // R65 — per-vendor revenue model (Ahmed 2026-12-06). The service
+    // re-validates here (not just the DTO): setVendorTerms is also
+    // called directly by approveVendorJoin / createVendorByOwner,
+    // which bypass the controller's ValidationPipe.
+    // - 'commission' takes NO subscription terms: an amountMonthly
+    //   or planId with it is a contradiction (400).
+    // - 'commission' / 'both' need a buy-online section: booking
+    //   sections MUST be 'subscription' (400 otherwise — the same
+    //   rule the D-8 gate below applies to a % above 0). The category
+    //   above already landed on `v`, so this reads the final section.
+    // - 'subscription' keeps the STORED commission % as-is: the
+    //   effective % is 0 via the model gate (reports / owed), so
+    //   switching back to 'both' later restores the owner's last %.
+    if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
+      throw new BadRequestException(`revenueModel must be one of: ${REVENUE_MODELS.join(', ')}`);
+    }
+    const effectiveModel = dto.revenueModel ?? (v as Vendor).revenueModel ?? 'subscription';
+    const modelIncludesCommission = effectiveModel === 'commission' || effectiveModel === 'both';
+    if (effectiveModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
+      throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
+    }
+    if (effectiveModel === 'commission' || effectiveModel === 'both') {
+      const cat = await this.cats.findOne({ where: { id: v.categoryId } });
+      if (!cat || !isOrderCategorySlug(cat.slug)) {
+        throw new BadRequestException(
+          `Revenue model «${effectiveModel}» needs an online product section — the «${cat?.nameAr ?? v.categoryId}» section takes bookings/listings, not orders, so commission can never accrue here and the model must stay 'subscription'`,
+        );
+      }
+    }
+    if (dto.revenueModel !== undefined) {
+      v.revenueModel = dto.revenueModel as Vendor['revenueModel'];
+    }
     if (dto.commissionPercent !== undefined) {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
         throw new BadRequestException('Commission percent must be 0–100');
@@ -1401,7 +1488,7 @@ export class CatalogService {
       // this flag a 0% approval would be indistinguishable from "never
       // set" (the column default is 0) and the global rate would apply.
       v.commissionExplicit = true;
-    } else if (!hadSubscription) {
+    } else if (!hadSubscription || (modelIncludesCommission && !v.commissionExplicit && Number(v.commissionPercent) === 0)) {
       // R35 (Ordering D5 / C-D2 / sections 21) — FIRST terms assignment
       // with no % typed: apply the server-side default instead of
       // leaving the column default (0). A buy-online vendor gets the
@@ -1411,6 +1498,12 @@ export class CatalogService {
       // a FIRST-assignment default only: a later terms EDIT that omits
       // the % must never overwrite the vendor's stored % (an explicit
       // owner-set 0 included).
+      // R65 reconciliation: the same default applies when the owner
+      // flips a vendor INTO a commission model without typing a % —
+      // a stored 0 that was never set explicitly is "no rate", not
+      // "0%". Without this, the flip showed the global rate in
+      // reports while the endpoint accrued 0. An explicitly set 0%
+      // (commissionExplicit) is a real 0 and is never overwritten.
       await this.applyCommissionDefault(v);
     }
     await this.vendors.save(v);
@@ -1505,6 +1598,7 @@ export class CatalogService {
       actorId: admin.id, action: 'vendor.terms_set', resourceType: 'vendor',
       resourceId: id, details: {
         commissionPercent: Number(v.commissionPercent),
+        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
         planId: plan?.id ?? null, amountMonthly: plan ? Number(plan.priceMonthly) : null,
         categoryId: v.categoryId, categoryChanged,
       },

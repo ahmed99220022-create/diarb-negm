@@ -381,6 +381,16 @@ export class Vendor {
    *  is 0), so the global commission rate applies only to the latter.
    *  Added by synchronize (default false for all pre-existing rows). */
   @Column({ default: false }) commissionExplicit!: boolean;
+  /** R65 — the per-vendor revenue model (Ahmed 2026-12-06: subscription
+   *  AND commission both exist; the OWNER chooses per vendor):
+   *  'subscription' (dues accrue, commission never), 'commission'
+   *  (no subscription row/dues/reminders/suspension, commission
+   *  accrues on buy-online orders only), or 'both' (both accrue).
+   *  Booking sections must be 'subscription' (enforced in
+   *  setVendorTerms / approveVendorJoin). Default 'subscription' =
+   *  today's behaviour for every existing vendor. Added by
+   *  synchronize (default for all pre-existing rows). */
+  @Column({ type: 'varchar', default: 'subscription' }) revenueModel!: 'subscription' | 'commission' | 'both';
   /** Real coordinates, collected later at REAL vendor registration.
    *  Ahmed 2026-11-25 21:50 («مش هادخل بطاقات خالص»): Google Maps is
    *  REJECTED entirely — no Maps key field/setting anywhere in this backend
@@ -955,6 +965,15 @@ export class SubscriptionPaymentReceipt {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
   @Column({ type: 'varchar', nullable: true }) subscriptionId?: string | null;
+  /** R65 — which money this receipt is evidence for: 'subscription'
+   *  (a monthly subscription fee — the original R35 flow) or
+   *  'commission' (commission owed to the owner). A confirmed
+   *  commission receipt writes a ledger row kind='commission' with
+   *  NO subscription-month binding and NO reactivation. One pending
+   *  receipt per vendor PER KIND (a pending commission receipt never
+   *  blocks a subscription receipt, and vice versa). Default
+   *  'subscription' = every pre-existing row. Added by synchronize. */
+  @Column({ type: 'varchar', default: 'subscription' }) kind!: 'subscription' | 'commission';
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
   /** cash | wallet | instapay | bank_transfer — the four real methods. */
   @Column({ type: 'varchar' }) method!: string;
