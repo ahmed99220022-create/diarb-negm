@@ -1748,19 +1748,28 @@ export class CatalogService {
    *  the vendor in ?vendorId=, the approved-only filter is dropped, so
    *  the merchant's own panel can read his own pending products through
    *  this list too (the reload re-sync path). Any other caller — another
-   *  user, or logged out — still sees approved-only rows. */
-  async listProducts(vendorId?: string, callerId?: string) {
+   *  user, or logged out — still sees approved-only rows.
+   *  R64f-W2 (issue 3): the platform owner (DB role admin) sees ALL
+   *  products here too — the reset preview counts every Product row
+   *  (R(Product).find()), so an admin list that hid a rejected /
+   *  suspended vendor's rows would disagree with the preview by
+   *  exactly those rows (live, 2026-12-06: the one rejected vendor
+   *  holds 0 products, so the gap hid 0 rows — but the query
+   *  definitions still diverged; getProduct/listVendorProducts
+   *  already treat admin as privileged, this list was the outlier). */
+  async listProducts(vendorId?: string, caller?: AuthedUser) {
     // R55: a non-UUID vendorId can match no product (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (vendorId && !UUID_RE.test(vendorId)) return [];
+    const isAdmin = caller?.role === 'admin';
     let ownVendor = false;
-    if (vendorId && callerId) {
+    if (vendorId && caller) {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
-      ownVendor = !!v && v.ownerId === callerId;
+      ownVendor = !!v && v.ownerId === caller.id;
     }
     const qb = this.products.createQueryBuilder('p')
       .leftJoin('p.vendor', 'v');
-    if (!ownVendor) qb.where('v.status = :approved', { approved: 'approved' });
+    if (!ownVendor && !isAdmin) qb.where('v.status = :approved', { approved: 'approved' });
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
     return qb.orderBy('p.createdAt', 'DESC').getMany();
   }
@@ -2423,7 +2432,7 @@ export class ProductsController {
   // the approved-only filter for the vendor's owner); guests and other
   // users still get the approved-only public list.
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('vendorId') vendorId?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u?.id); }
+  @Get() list(@Query('vendorId') vendorId?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u); }
   @Get('compare') compare(@Query('nameAr') nameAr: string) { return this.svc.comparePrices(nameAr ?? ''); }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin still
   // read a pending vendor's product by id; the public gets a 404.

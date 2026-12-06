@@ -1711,6 +1711,118 @@ describe('Round 63 — per-vendor payment methods', () => {
   });
 });
 
+// R64 follow-up W2 — issue 3 (owner sees ALL products in GET
+// /products) + issue 4 (bookingsCounts ordersCancelled). Runs on the
+// main API ($API_BASE) BEFORE the R64 describe: it creates a vendor /
+// product / order but wipes nothing, so the seed fixtures stay intact
+// for the suites after it.
+describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
+  async function makeW2Vendor(owner: { id: string; token: string }, tag: string) {
+    const cats = await get('/categories');
+    expect(cats.status).toBe(200);
+    const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+    expect(rest).toBeTruthy();
+    const name = `نشاط R64f-W2 ${tag} ` + Date.now();
+    const { status, body } = await req('POST', '/vendors', owner.token, {
+      nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
+    });
+    expect([200, 201]).toContain(status);
+    const vendorId = body.id as string;
+    const admin = await ownerToken();
+    const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
+      amountMonthly: 500, commissionPercent: 10,
+    });
+    expect([200, 201]).toContain(ap.status);
+    const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
+      nameAr: 'منتج اختبار R64f-W2', categoryId: rest.id, price: 50, stock: 100000,
+    });
+    expect([200, 201]).toContain(prod.status);
+    return { vendorId, productId: prod.body.id as string, categoryId: rest.id as string };
+  }
+
+  it('(issue 3) a rejected vendor’s product is hidden publicly but visible to the owner', async () => {
+    const owner = await freshCustomer();
+    const { vendorId, productId } = await makeW2Vendor(owner, 'rej');
+    const admin = await ownerToken();
+    // Reject the vendor (owner-only status flip); the product row stays.
+    const rej = await req('PATCH', `/vendors/${vendorId}/status`, admin, { status: 'rejected' });
+    expect(rej.status).toBe(200);
+    const v = await req('GET', `/vendors/${vendorId}`, admin);
+    expect(v.status).toBe(200);
+    expect((v.body as any).status).toBe('rejected');
+    const inList = (arr: any[]) => (arr as any[]).some((p) => p.id === productId);
+    // Public (logged out) and a stranger still see approved-only.
+    const pub = await get('/products');
+    expect(pub.status).toBe(200);
+    expect(inList(pub.body as any[])).toBe(false);
+    const stranger = await freshCustomer();
+    const asStranger = await req('GET', '/products', stranger.token);
+    expect(asStranger.status).toBe(200);
+    expect(inList(asStranger.body as any[])).toBe(false);
+    // The vendor's owner still sees his own pending/rejected product…
+    const asOwner = await req('GET', `/products?vendorId=${vendorId}`, owner.token);
+    expect(asOwner.status).toBe(200);
+    expect(inList(asOwner.body as any[])).toBe(true);
+    // …and the platform owner now sees it too (the fix: before, the
+    // admin list applied the same approved-only filter as the public).
+    const asAdmin = await req('GET', '/products', admin);
+    expect(asAdmin.status).toBe(200);
+    expect(inList(asAdmin.body as any[])).toBe(true);
+    const asAdminFiltered = await req('GET', `/products?vendorId=${vendorId}`, admin);
+    expect(asAdminFiltered.status).toBe(200);
+    expect(inList(asAdminFiltered.body as any[])).toBe(true);
+    // The per-vendor and by-id reads already treated admin as
+    // privileged — unchanged behaviour, asserted so a regression shows.
+    const byVendor = await req('GET', `/vendors/${vendorId}/products`, admin);
+    expect(byVendor.status).toBe(200);
+    expect(inList(byVendor.body as any[])).toBe(true);
+    const byId = await req('GET', `/products/${productId}`, admin);
+    expect(byId.status).toBe(200);
+    expect((byId.body as any).id).toBe(productId);
+    const byIdPublic = await get(`/products/${productId}`);
+    expect(byIdPublic.status).toBe(404);
+  });
+
+  it('(issue 4) bookingsCounts returns ordersCancelled; total + cancelled == every order', async () => {
+    const admin = await ownerToken();
+    const counts = await req('GET', '/admin/reports/bookings-counts', admin);
+    expect(counts.status).toBe(200);
+    expect(typeof (counts.body as any).ordersTotal).toBe('number');
+    expect(typeof (counts.body as any).ordersCancelled).toBe('number');
+    const orders = await req('GET', '/orders', admin);
+    expect(orders.status).toBe(200);
+    expect((counts.body as any).ordersTotal + (counts.body as any).ordersCancelled)
+      .toBe((orders.body as any[]).length);
+    // Cancelling one order moves exactly one row from ordersTotal to
+    // ordersCancelled; the sum (the dashboard headline) does not move.
+    const owner = await freshCustomer();
+    const { vendorId, productId } = await makeW2Vendor(owner, 'cx');
+    const buyer = await freshCustomer();
+    const created = await req('POST', '/orders', buyer.token, {
+      vendorId, items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(created.status);
+    expect((created.body as any).status).not.toBe('cancelled');
+    const afterCreate = await req('GET', '/admin/reports/bookings-counts', admin);
+    expect((afterCreate.body as any).ordersTotal).toBe((counts.body as any).ordersTotal + 1);
+    expect((afterCreate.body as any).ordersCancelled).toBe((counts.body as any).ordersCancelled);
+    const cx = await req('POST', `/orders/${(created.body as any).id}/cancel`, buyer.token, { reason: 'إلغاء اختبار W2' });
+    expect([200, 201]).toContain(cx.status);
+    const afterCancel = await req('GET', '/admin/reports/bookings-counts', admin);
+    expect((afterCancel.body as any).ordersTotal).toBe((counts.body as any).ordersTotal);
+    expect((afterCancel.body as any).ordersCancelled).toBe((counts.body as any).ordersCancelled + 1);
+    expect((afterCancel.body as any).ordersTotal + (afterCancel.body as any).ordersCancelled)
+      .toBe((counts.body as any).ordersTotal + (counts.body as any).ordersCancelled + 1);
+    // X1 consistency is untouched: ordersTotal still equals the
+    // details-table TOTAL and windows.all.orders.
+    expect((afterCancel.body as any).ordersTotal)
+      .toBe(((afterCancel.body as any).totals || {}).orders);
+    expect((afterCancel.body as any).ordersTotal)
+      .toBe((((afterCancel.body as any).windows || {}).all || {}).orders);
+  });
+});
+
 // Round 64 — owner deletes (D0–D5) + reset modes (D25–D33).
 // Runs LAST in this file: the reset-modes describe WIPES the test
 // DB (demo re-seeds, factory empties it) — nothing after it may

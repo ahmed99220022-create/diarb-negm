@@ -5384,13 +5384,21 @@ function adminDash(){
   /* R31 (U1): لمن يحمل admin.reports لا تُعرض مرآة S.orders المحلية قبل
      وصول التقرير — المرآة تعدّ الملغاة أيضًا بينما التقرير يستبعدها،
      فكانت البطاقة تومض برقم المرآة ثم تستقر على رقم التقرير أثناء التحميل. */
-  var dashOrders = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersTotal !== undefined && W4.reports.ordersTotal !== null) ? W4.reports.ordersTotal : (((typeof w19HasReportsPerm === 'function' && w19HasReportsPerm()) && !(typeof W4 !== 'undefined' && W4 && W4.reportsLoaded)) ? '…' : (w3Synced ? S.orders.length : '…'));
+  /* R64f-W2 (issue 4): the dashboard headline «الطلبات» must match
+     the orders list (every order, cancelled included). The report's
+     `ordersTotal` still excludes cancelled rows (fix round 28 X1 —
+     it must agree with the details table, and the reports-tab card
+     labels it «الطلبات غير الملغاة»), so the headline adds the new
+     `ordersCancelled` field. The no-report fallback (S.orders.length)
+     already counted every order, so only the report path changed. */
+  var dashOrdersCancelled = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersCancelled !== undefined && W4.reports.ordersCancelled !== null) ? Number(W4.reports.ordersCancelled) : null;
+  var dashOrders = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersTotal !== undefined && W4.reports.ordersTotal !== null) ? (Number(W4.reports.ordersTotal) + (dashOrdersCancelled || 0)) : (((typeof w19HasReportsPerm === 'function' && w19HasReportsPerm()) && !(typeof W4 !== 'undefined' && W4 && W4.reportsLoaded)) ? '…' : (w3Synced ? S.orders.length : '…'));
   var dashBookings = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.total !== undefined && W4.reports.total !== null) ? W4.reports.total : (w3Synced ? bookingSectionsTotal() : '…');
   var overdue = (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.overdueCount !== undefined && W11.dues.overdueCount !== null) ? (Number(W11.dues.overdueCount) || 0) : '…';
   var h = '<div class="grid stat-grid">'
     + statCard('users','مستخدمون مسجلون', (usersCount === '…' ? '…' : fmt(usersCount)), 'إجمالي الحسابات المسجلة على المنصة')
     + statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' نشط حاليًا' : 'جارٍ تحميل الأنشطة من المنصة…'))
-    + statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), (typeof W4 !== 'undefined' && W4 && W4.reports) ? 'حسب تقرير الطلبات والحجوزات من المنصة' : (w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…'))
+    + statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), (typeof W4 !== 'undefined' && W4 && W4.reports) ? ('حسب تقرير الطلبات والحجوزات من المنصة' + (dashOrdersCancelled === null ? '' : ' — منها '+fmt(dashOrdersCancelled)+' ملغاة')) : (w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…'))
     + statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : fmt(dashBookings)), 'إجمالي الحجوزات غير الملغاة (ملاعب + قاعات + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
     + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? egp(Number(W11.dues.totalPaidInPeriod) || 0) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? egp(Number(W6.subsData.totals.totalPaidInRange) || 0) : '…'), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? egp(Number(W11.dues.totalOwed) || 0) : '…')) : '')
     + (canNow('subs','r') ? statCard('bell','اشتراكات تحتاج متابعة', overdue, 'متأخر أو موقوف مؤقتًا') : '')
