@@ -2562,3 +2562,37 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
     expect((await freq('GET', `/vendors/${v.body.id}`, admin)).status).toBe(404);
   });
 });
+
+describe('W3 audit — owner directory search by registration dates (note 47)', () => {
+  it('(a) text search finds the seed customer; a future from-date finds nobody', async () => {
+    const admin = await ownerToken();
+    const all = await req('GET', '/admin/users/search?q=%D9%85%D8%B3%D8%AA%D8%AE%D8%AF%D9%85', admin);
+    expect(all.status).toBe(200);
+    expect(Array.isArray(all.body)).toBe(true);
+    expect((all.body as any[]).some((u: any) => u.phone === '01000000003')).toBe(true);
+    const future = await req('GET', '/admin/users/search?q=%D9%85%D8%B3%D8%AA%D8%AE%D8%AF%D9%85&from=2100-01-01', admin);
+    expect(future.status).toBe(200);
+    expect(future.body).toEqual([]);
+  });
+
+  it('(b) a past to-date excludes today-seeded users; a wide window includes them', async () => {
+    const admin = await ownerToken();
+    const past = await req('GET', '/admin/users/search?q=%D9%85%D8%B3%D8%AA%D8%AE%D8%AF%D9%85&to=2000-01-01', admin);
+    expect(past.status).toBe(200);
+    expect(past.body).toEqual([]);
+    const wide = await req('GET', '/admin/users/search?q=%D9%85%D8%B3%D8%AA%D8%AE%D8%AF%D9%85&from=2000-01-01&to=2100-01-01', admin);
+    expect(wide.status).toBe(200);
+    expect((wide.body as any[]).some((u: any) => u.phone === '01000000003')).toBe(true);
+  });
+
+  it('(c) malformed dates are ignored, not 400s; non-owner gets 403', async () => {
+    const admin = await ownerToken();
+    const bad = await req('GET', '/admin/users/search?q=%D9%85%D8%B3%D8%AA%D8%AE%D8%AF%D9%85&from=banana&to=also-bad', admin);
+    expect(bad.status).toBe(200);
+    expect((bad.body as any[]).some((u: any) => u.phone === '01000000003')).toBe(true);
+    const cust = await req('POST', '/auth/login', undefined, { phone: '01000000003', password: seedPassword() });
+    expect([200, 201]).toContain(cust.status);
+    const denied = await req('GET', '/admin/users/search?q=%D9%85%D8%B3%D8%AA%D8%AE%D8%AF%D9%85', cust.body.token);
+    expect(denied.status).toBe(403);
+  });
+});

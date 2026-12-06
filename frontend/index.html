@@ -12149,10 +12149,10 @@ function opsLateOrders(){
 function opsOpenIssues(){
   var out = [];
   (S.complaints||[]).forEach(function(c){
-    if(c.status==='new' || c.status==='processing') out.push({kind:'complaint', id:c.id, no:c.no, title:c.subject, status:c.status, time:c.time});
+    if(c.status==='new' || c.status==='processing') out.push({kind:'complaint', id:c.id, no:c.no, title:c.subject, status:c.status, time:c.time, sender:(c.customer || c.senderName || '')});
   });
   (S.reports||[]).forEach(function(r){
-    if(r.status==='new') out.push({kind:'report', id:r.id, no:(r.no||r.id), title:(r.title||r.text||'بلاغ عن محتوى مخالف'), status:r.status, time:(r.time||'')});
+    if(r.status==='new') out.push({kind:'report', id:r.id, no:(r.no||r.id), title:(r.title||r.text||'بلاغ عن محتوى مخالف'), status:r.status, time:(r.time||''), sender:(r.reporterName || r.by || r.senderName || '')});
   });
   return out;
 }
@@ -12285,6 +12285,7 @@ function adminOps(){
     h += '<div class="grid" style="gap:10px">';
     d.issues.forEach(function(s){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(s.title)+'</b> <span class="pill '+(s.status==='new'?'pill-new':'pill-conf')+'">'+(s.status==='new'?'جديدة':'قيد المعالجة')+'</span> <span class="demo-badge">'+esc(s.no)+' — '+(s.kind==='complaint'?'شكوى':'بلاغ')+'</span><br />'
+        + '<span class="small"><b>صاحب '+(s.kind==='complaint'?'الشكوى':'البلاغ')+':</b> '+esc(s.sender || '—')+'</span><br />'
         + '<span class="small muted">'+esc(s.time||'')+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="opsOpenTicket(\''+s.kind+'\',\''+s.id+'\')">فتح '+(s.kind==='complaint'?'الشكوى':'البلاغ')+'</button><button class="btn btn-gold btn-sm" onclick="opsConvertToTask(\''+s.kind+'\',\''+s.id+'\')">تحويل إلى مهمة</button></div></div>';
     });
@@ -25290,8 +25291,8 @@ adminRoles = function(){
      للشخص: بياناته + دوره وصلاحياته + سجل الموظف + أنشطته التجارية (الاشتراك
      والعمولة) + نشاطه (طلبات/حجوزات/تذاكر/إعلانات). */
   h += '<div class="sec-head"><h2>دليل الأعضاء والتجار والموظفين — بحث وملف كامل</h2><span class="demo-badge">مالك المنصة فقط</span><span class="line"></span></div>'
-    + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">كل حسابات المنصة في مكان واحد. ابحث بالاسم أو الإيميل أو رقم الموبايل، ثم اضغط «عرض الملف الكامل» لترى بيانات الشخص وصلاحياته وأنشطته واشتراكه وعمولته (لأصحاب الأنشطة).</p>'
-    + '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="w4-dir-q" placeholder="ابحث بالاسم أو الإيميل أو رقم الموبايل… (حرفان على الأقل)" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" onkeydown="if(event.key===\'Enter\'){w4DirSearch();}" /><button class="btn btn-green" data-enter-action onclick="w4DirSearch()">بحث</button><button class="btn btn-ghost" onclick="w4DirSearch(true)">عرض الكل</button></div>'
+    + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">كل حسابات المنصة في مكان واحد. ابحث بالاسم أو الإيميل أو رقم الموبايل، وقيّد بنطاق تاريخ التسجيل (من/إلى) إن أردت، ثم اضغط «عرض الملف الكامل» لترى بيانات الشخص وصلاحياته وأنشطته واشتراكه وعمولته (لأصحاب الأنشطة).</p>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="w4-dir-q" placeholder="ابحث بالاسم أو الإيميل أو رقم الموبايل… (حرفان على الأقل)" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" onkeydown="if(event.key===\'Enter\'){w4DirSearch();}" /><label class="small muted" style="display:inline-flex;gap:6px;align-items:center">من <input id="w4-dir-from" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label><label class="small muted" style="display:inline-flex;gap:6px;align-items:center">إلى <input id="w4-dir-to" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label><button class="btn btn-green" data-enter-action onclick="w4DirSearch()">بحث</button><button class="btn btn-ghost" onclick="w4DirSearch(true)">عرض الكل</button></div>'
     + '<div id="w4-dir-results" style="margin-top:12px">' + w4DirListHTML() + '</div></section>';
   return h + '</div>';
 };
@@ -26892,6 +26893,9 @@ function w4DirSearch(showAll){
     if(el) el.innerHTML = w4DirListHTML();
     var q = document.getElementById('w4-dir-q');
     if(q) q.value = '';
+    /* W3 audit (note 47): «عرض الكل» يمسح التاريخين مع النص. */
+    var df = document.getElementById('w4-dir-from'); if(df) df.value = '';
+    var dt = document.getElementById('w4-dir-to'); if(dt) dt.value = '';
     /* R38: نفس فئة R37-U2 — احذف مسودة R15 للاستعلام وإلا أعاد أول
        رسم لاحق حقن النص القديم في الصندوق بينما النتائج «عرض الكل». */
     if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w4-dir-q']);
@@ -26901,7 +26905,14 @@ function w4DirSearch(showAll){
   if(term.length < 2){ toast('اكتب حرفين على الأقل للبحث.', true); return; }
   var box = document.getElementById('w4-dir-results');
   if(box) box.innerHTML = '<p class="small muted">جارٍ البحث…</p>';
-  apiGet('/admin/users/search?q=' + encodeURIComponent(term)).then(function(list){
+  /* W3 audit (note 47): نطاق تاريخ التسجيل (من/إلى) — يُرسَل للخادم
+     فيضيّق نتائج البحث بدل توسيعها؛ فارغ = بلا قيد تاريخي. */
+  var w4From = ((document.getElementById('w4-dir-from') || {}).value || '').trim();
+  var w4To = ((document.getElementById('w4-dir-to') || {}).value || '').trim();
+  var w4Url = '/admin/users/search?q=' + encodeURIComponent(term)
+    + (w4From ? '&from=' + encodeURIComponent(w4From) : '')
+    + (w4To ? '&to=' + encodeURIComponent(w4To) : '');
+  apiGet(w4Url).then(function(list){
     var arr = Array.isArray(list) ? list : [];
     try{ if(typeof W4 !== 'undefined' && W4){ if(!W4.users) W4.users = {}; arr.forEach(function(u){ if(u && u.id) W4.users[u.id] = u; }); } }catch(e){}
     if(!box) return;
