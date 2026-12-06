@@ -14075,8 +14075,11 @@ function joinStatusPill(st){
 /* ================= أداة رفع الصور الحقيقية =================
    زر «ارفع صورة» يفتح منتقي ملفات الجهاز نفسه (كاميرا/معرض على الموبايل،
    اختيار ملف على الحاسوب). تُعاين الصورة فورًا، وتُصغَّر عبر Canvas
-   (بحد أقصى 880px) ثم تُحفظ كـ Data URL داخل بيانات النموذج على الجهاز —
-   تجريبي حتى ربط تخزين حقيقي في الباك إند. لا روابط صور جاهزة بديلًا عن الرفع. */
+   (بحد أقصى 880px) ثم تُحفظ كـ Data URL في IMG_TMP للمعاينة فقط.
+   R56: عند الحفظ تُرفع الصورة أولًا إلى POST /uploads/photo (انظر
+   resolvePhotoValue/uploadPhotoFile بالأسفل) ويُرسَل رابطها العام إلى
+   الخادم — لا Data URL ولا imageUrl '' صامتًا بعد الآن. لا روابط صور
+   جاهزة بديلًا عن الرفع. */
 var IMG_TMP = {};
 var IMG_CTX = {};
 function imgCtxSwitch(key, ctx){ if(IMG_CTX[key] !== ctx){ IMG_CTX[key] = ctx; delete IMG_TMP[key]; } }
@@ -14127,6 +14130,88 @@ function clearImg(key){
   if(cl) cl.style.display = 'none';
   var fi = document.getElementById('imgfile-' + key);
   if(fi) fi.value = '';
+}
+/* ================= R56 (Defect 1): رفع الصور إلى الخادم =================
+   الخلل: الصورة المختارة تُحفظ في IMG_TMP كـ data: URL، وكل نموذج يرسلها
+   إلى الخادم كان يمسحها إلى '' (saveProduct: imageUrl: (img.indexOf('data:')
+   !== 0) ? img : '') — فالمنتج يُحفظ بلا صورة وتضيع الصورة عند إعادة التحميل.
+   الإصلاح: قبل أي حفظ يرسل صورة إلى الخادم، تُرفع الصورة أولًا إلى
+   POST /uploads/photo (مصادقة JWT، multipart: file + kind من
+   product/vendor/ad/rx/avatar) وتُرسَل قيمة imageUrl هي الرابط العام الذي
+   يرجعه الخادم. تُرفع بايتات النسخة المصغّرة (JPEG حتى 880px من
+   onImgPicked) لا الملف الأصلي. رابط http(s) موجود يبقى كما هو؛ وفشل
+   الرفع يوقف الحفظ برسالة عربية صادقة ولا يحفظ أبدًا بـ imageUrl '' صامتًا. */
+function dataUrlToBlob(dataUrl){
+  try{
+    var m = /^data:([^;,]+)?(;base64)?,(.*)$/.exec(String(dataUrl || ''));
+    if(!m) return null;
+    var mime = m[1] || 'image/jpeg';
+    var raw = m[3] || '';
+    var bytes;
+    if(m[2]){
+      var bin = atob(raw);
+      bytes = new Uint8Array(bin.length);
+      for(var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else {
+      var dec = decodeURIComponent(raw);
+      bytes = new Uint8Array(dec.length);
+      for(var j = 0; j < dec.length; j++) bytes[j] = dec.charCodeAt(j);
+    }
+    var blob = new Blob([bytes], {type: mime});
+    var ext = (mime === 'image/png') ? 'png' : (mime === 'image/webp') ? 'webp' : 'jpg';
+    try{ blob.name = 'photo.' + ext; }catch(e){}
+    return blob;
+  }catch(e){ return null; }
+}
+function uploadPhotoFile(blob, kind){
+  var fd = new FormData();
+  fd.append('file', blob, blob.name || 'photo.jpg');
+  fd.append('kind', kind);
+  var headers = {};
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  if(tok) headers['Authorization'] = 'Bearer ' + tok;
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = null;
+  if(ctrl) timer = setTimeout(function(){ try{ ctrl.abort(); }catch(e){} }, 60000);
+  var clear = function(){ if(timer){ clearTimeout(timer); timer = null; } };
+  /* لا Content-Type هنا عمدًا: المتصفح يضبط multipart boundary بنفسه. */
+  return fetch(API_BASE + '/uploads/photo', {method: 'POST', headers: headers, body: fd, signal: ctrl ? ctrl.signal : undefined}).then(function(res){
+    clear();
+    return res.text().then(function(txt){
+      var data = null;
+      try{ data = txt ? JSON.parse(txt) : null; }catch(e){ data = null; }
+      if(!res.ok){
+        var msg = (data && data.message) ? String(data.message) : ('خطأ من المنصة (' + res.status + ')');
+        var err = new Error(msg);
+        err.status = res.status;
+        throw err;
+      }
+      if(!data || !data.url) throw new Error('لم يُرجع الخادم رابطًا للصورة');
+      return data.url;
+    });
+  }).catch(function(e){
+    clear();
+    if(e && e.name === 'AbortError'){
+      var ae = new Error('انتهت مهلة رفع الصورة — تحقق من الاتصال وحاول مجددًا.');
+      ae.isNetwork = true;
+      throw ae;
+    }
+    throw e;
+  });
+}
+/* يحوّل قيمة صورة واحدة إلى ما يُرسَل للخادم: '' بلا صورة، ورابط http(s)/
+   نسبي كما هو، وdata: URL تُرفع أولًا ويُرجَع رابطها العام. يرفض الوعد
+   عند فشل الرفع — على المتصل إيقاف الحفظ وإظهار الخطأ، لا الحفظ بلا صورة. */
+function resolvePhotoValue(v, kind){
+  if(!v) return Promise.resolve('');
+  if(String(v).indexOf('data:') !== 0) return Promise.resolve(v);
+  var blob = dataUrlToBlob(v);
+  if(!blob) return Promise.reject(new Error('تعذّرت قراءة الصورة المرفوعة — أعد رفعها.'));
+  return uploadPhotoFile(blob, kind);
+}
+function resolvePhotoUrl(key, kind){
+  var v = (typeof imgVal === 'function') ? imgVal(key, '') : '';
+  return resolvePhotoValue(v, kind);
 }
 
 /* ================= صفحة «الانضمام للمنصة» في حسابي ================= */
@@ -18188,7 +18273,12 @@ function submitListing(kind){
     var adBody = {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
     if(myBiz) adBody.vendorId = myBiz.id;
     if(size && size > 0) adBody.sizeSqm = size;
-    if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }    try{ var __li = (typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : ''; if(__li) adBody.imageUrl = __li; }catch(e){}
+    if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }    /* R56 (Defect 1): صورة الإعلان data: URL كانت تُرسَل كما هي إلى الخادم
+       (بلا مسح ولا رفع) فتُحفظ base64 ضخمة في قاعدة البيانات. تُرفع أولًا
+       إلى POST /uploads/photo (kind 'ad') ويُرسَل رابطها العام كـ imageUrl؛
+       فشل الرفع يوقف الإرسال برسالة صادقة مع فك قفل الإرسال المزدوج. */
+    resolvePhotoValue((typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : '', 'ad').then(function(upUrl){
+    if(upUrl) adBody.imageUrl = upUrl;
     dnCreatePost('/ads', adBody).then(function(ad){
       if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
       W8_LISTING_GATE = '';
@@ -18196,7 +18286,8 @@ function submitListing(kind){
       addLog('نشر مستخدم إعلانًا جديدًا ('+(kind==='estate'?'عقارات':'مبوبة')+'): «'+title+'» — أُرسل إلى المنصة وبانتظار مراجعة الإدارة.');
       ownerInbox('إعلان جديد بانتظار مراجعتك: «'+title+'» ('+(kind==='estate'?'عقارات':'مبوبة')+' — '+egp(price)+') من «'+l.owner+'» — مش هيظهر للناس غير بعد اعتمادك.', 'adsreview', 'مراجعة الإعلان واعتماده');
       saveState(); render();      toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.' + ((kind==='estate' && l.listingFee != null && l.listingFee > 0) ? ' رسم النشر ' + egp(l.listingFee) + ': حوّل المبلغ وأرسل رقم الإيصال من «إعلاناتي في هذا القسم».' : ''));
-    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });    return;
+    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('تعذّر رفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول مجددًا.'), true); });    return;
   }
   var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
   S.listings.unshift(l);
@@ -18283,7 +18374,11 @@ function submitCarListing(){
   if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
   var secUuid = (S.catUuid && S.catUuid['cars']) || '';  var carBody = {package: adPkgServerId(carPay.pkg.id), titleAr: title, price: carPay.pkg.price, paidAmount: carPay.pkg.price, receiptNumber: carPay.receipt, paymentMethod: carPay.method, startsAt: carPay.startsAt, endsAt: carPay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
   if(myBiz) carBody.vendorId = myBiz.id;
-  try{ var __ci = (typeof imgVal === 'function') ? imgVal('car', '') : ''; if(__ci) carBody.imageUrl = __ci; }catch(e){}
+  /* R56 (Defect 1): نفس إصلاح إعلان العقارات/المبوبة — صورة السيارة data: URL
+     كانت تُرسَل كما هي؛ تُرفع أولًا إلى POST /uploads/photo (kind 'ad')
+     ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يوقف الإرسال مع فك القفل. */
+  resolvePhotoValue((typeof imgVal === 'function') ? imgVal('car', '') : '', 'ad').then(function(upUrl){
+  if(upUrl) carBody.imageUrl = upUrl;
   dnCreatePost('/ads', carBody).then(function(ad){
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();    W8_LISTING_GATE = '';
     var l = {id:'lst'+Date.now(), kind:'cars', type:carType, title:title, price:price, size:null, areaName:(carArea||'الكل'), desc:desc||'—', features:feat, contact:contact, img: (carBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color:'#4a5a6a', rejectReason:'', time: nowStr()};
@@ -18293,6 +18388,7 @@ function submitCarListing(){
     saveState(); render();
     toast('تم إرسال إعلان سيارتك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.');
   }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('تعذّر رفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول مجددًا.'), true); });
 }
 /* ---------- ربط الأزرار الجديدة + التهيئة ---------- */
 __bridge('trackContact',function(){return trackContact;},function(v){trackContact=v;});
@@ -18959,7 +19055,16 @@ saveProduct = function(ev){
      منتجاته، فلا يُحظر هنا إلا الموقوف فعليًا. */
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending')){ toast('نشاطك موقوف حاليًا — لا يمكنك إضافة منتجات أو تعديلها حتى يعيد مالك المنصة تفعيله.', true); return; }
   if(b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); return; }
-  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: (img && img.indexOf('data:') !== 0) ? img : '', sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product'), unit: unitVal};
+  /* R56 (Defect 1): الصورة المختارة data: URL كانت تُمسح إلى imageUrl ''
+     فيُحفظ المنتج بلا صورة. تُرفع الصورة أولًا إلى POST /uploads/photo
+     ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يوقف الحفظ برسالة صادقة
+     ولا يحفظ المنتج بلا صورة. حارس إرسال واحد يمنع حفظًا مكررًا أثناء الرفع. */
+  if(window.__savingProduct){ return; }
+  window.__savingProduct = true;
+  var __doneSaving = function(){ window.__savingProduct = false; };
+  resolvePhotoValue(img, 'product').then(function(uploadedUrl){
+  img = uploadedUrl || '';
+  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: img, sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product'), unit: unitVal};
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;  if(editingProd){
     var pid = editingProd;
     apiPatch('/products/' + pid, payload).then(function(){
@@ -18969,15 +19074,19 @@ saveProduct = function(ev){
       if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
       refreshServerProducts(b.id).then(function(){ render(); });
       toast('تم حفظ تعديلات المنتج.');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ المنتج — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ المنتج — حاول مرة أخرى.'), true); }).then(__doneSaving, __doneSaving);
   } else {
     dnCreatePost('/vendors/' + b.id + '/products', payload).then(function(sp){
       if(sp && sp.id){ var lp = srvProductToLocal(sp); lp.img = img || lp.img; lp.color = color; lp.sizes = sizesArr; lp.kind = kind; lp.unit = unitVal; var exLp = prodOf(lp.id); if(exLp){ exLp.sizes = sizesArr; exLp.unit = unitVal; } else S.products.unshift(lp); }
       addLog('أضاف صاحب نشاط «' + b.name + '» منتجًا جديدًا «' + name + '» — حُفظ على المنصة ويظهر في صفحة نشاطه وقسمه والبحث.');      if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
       refreshServerProducts(b.id).then(function(){ render(); });
       toast('تمت إضافة المنتج — يظهر الآن في صفحة نشاطك وقسمه والبحث.');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إضافة المنتج — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إضافة المنتج — حاول مرة أخرى.'), true); }).then(__doneSaving, __doneSaving);
   }
+  }).catch(function(err){
+    __doneSaving();
+    toast('تعذّر رفع صورة المنتج — لم يُحفظ المنتج. ' + (err && err.message ? err.message : 'حاول مجددًا.'), true);
+  });
 };
 deleteProduct = function(pid){
   if(!prodOf(pid)){ toast('تعذّر العثور على هذا المنتج — قد يكون محذوفًا بالفعل.', true); return; }
@@ -19080,7 +19189,13 @@ finishOnboarding = function(){
       /* منتج حُفظ فعلًا في محاولة سابقة (أعيد فتح الإنهاء بعد فشل جزئي)
          لا يُرسَل مرة ثانية — وإلا تكرر في القائمة. */
       if(p._savedId) return Promise.resolve();
-      return dnCreatePost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), kind: p.kind || ((['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')}).then(function(sp){        if(sp && sp.id) p._savedId = sp.id;      }).catch(function(err){ failed.push({p: p, err: err}); });
+      /* R56 (Defect 1): صورة منتج الإعداد تُرفع أولًا إلى POST /uploads/photo
+         ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يسقط المنتج في failed[]
+         فيُسقط الإنهاء كله برسالة تسمّي المنتج (الآلية القائمة) — لا حفظ
+         صامت بلا صورة، والناجح محفوظ في p._savedId فلا يتكرر عند إعادة المحاولة. */
+      return resolvePhotoValue(p.img || '', 'product').then(function(uploadedUrl){
+        return dnCreatePost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: uploadedUrl || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), kind: p.kind || ((['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')}).then(function(sp){        if(sp && sp.id) p._savedId = sp.id;      });
+      }).catch(function(err){ failed.push({p: p, err: err}); });
     }
     var chain = Promise.resolve();
     prods.forEach(function(p){
