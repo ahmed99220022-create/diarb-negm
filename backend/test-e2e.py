@@ -10092,6 +10092,51 @@ check("R64 (b) courier 01000000004 listed", _r64_courier_row is not None)
 if _r64_courier_row:
     s, _r64_cdel = call("DELETE", f"/admin/users/{_r64_courier_row['id']}", admin)
     check("R64 (b) owner cannot delete courier 01000000004 -> 403", s == 403, _r64_cdel)
+# R64-followup W1: 01000000007 never existed as a live account — a
+# fresh account on that phone is ORDINARY and the owner CAN delete it.
+s, _r64_seven = call("POST", "/auth/register", body={"fullName": "عميل عادي اختبار سبعة", "phone": "01000000007", "password": "TestPass2026!"})
+_r64_seven_id = None
+if s == 201 and _r64_seven.get("code"):
+    s, _r64_seven_v = call("POST", "/auth/verify-phone", body={"phone": "01000000007", "code": _r64_seven["code"]})
+    _r64_seven_id = _r64_seven.get("id")
+else:
+    s, _r64_u7 = call("GET", "/admin/users", admin)
+    _r64_ul7 = (_r64_u7.get("users") if isinstance(_r64_u7, dict) else _r64_u7) or []
+    _r64_seven_row = next((u for u in _r64_ul7 if u.get("phone") == "01000000007"), None)
+    _r64_seven_id = _r64_seven_row["id"] if _r64_seven_row else None
+check("R64 (b) 01000000007 account found for the delete check", _r64_seven_id is not None)
+if _r64_seven_id:
+    s, _r64_seven_del = call("DELETE", f"/admin/users/{_r64_seven_id}", admin)
+    check("R64 (b) owner CAN delete a 01000000007 account -> 200 (not protected)", s == 200 and _r64_seven_del.get("deleted") is True, _r64_seven_del)
+
+# --- (b2) R64-followup W1: protected courier via the delivery-team path; vendor owned by a named protected identity ---
+s, _r64_couriers = call("GET", "/couriers", admin)
+_r64_clist = _r64_couriers if isinstance(_r64_couriers, list) else (_r64_couriers.get("couriers") or [])
+_r64_ahmed_c = next((c for c in _r64_clist if c.get("phone") == "01000000004"), None)
+check("R64 (b2) delivery-team list shows Ahmed's courier 01000000004", _r64_ahmed_c is not None, _r64_clist)
+if _r64_ahmed_c:
+    s, _r64_cdel2 = call("DELETE", f"/couriers/{_r64_ahmed_c['id']}", admin)
+    check("R64 (b2) protected courier delete via delivery-team path -> 403", s == 403, _r64_cdel2)
+    s, _r64_cstill = call("GET", "/couriers", admin)
+    _r64_clist2 = _r64_cstill if isinstance(_r64_cstill, list) else (_r64_cstill.get("couriers") or [])
+    check("R64 (b2) protected courier row survives the refused delete",
+          any(c.get("id") == _r64_ahmed_c["id"] for c in _r64_clist2))
+s, _r64_b2_cats = call("GET", "/categories", admin)
+_r64_b2_rest = next((c for c in (_r64_b2_cats or []) if c.get("slug") == "restaurants"), None)
+check("R64 (b2) restaurants category found", _r64_b2_rest is not None)
+if _r64_b2_rest and _r64_courier_row:
+    s, _r64_pv = call("POST", "/vendors/owner", admin, {"nameAr": f"نشاط محمي R64f {int(time.time())}", "categoryId": _r64_b2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r64_courier_row["id"]})
+    check("R64 (b2) vendor owned by 01000000004 created", s in (200, 201) and _r64_pv.get("id"), _r64_pv)
+    if _r64_pv.get("id"):
+        s, _r64_pv403 = call("DELETE", f"/vendors/{_r64_pv['id']}", admin)
+        check("R64 (b2) vendor owned by named protected identity -> 403", s == 403, _r64_pv403)
+        s, _r64_pvstill = call("GET", f"/vendors/{_r64_pv['id']}", admin)
+        check("R64 (b2) protected vendor still readable after refused delete", s == 200, _r64_pvstill)
+    s, _r64_sv = call("POST", "/vendors/owner", admin, {"nameAr": f"نشاط اختبار مالك R64f {int(time.time())}", "categoryId": _r64_b2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r64_admin_id})
+    check("R64 (b2) admin-owned scratch vendor created", s in (200, 201) and _r64_sv.get("id"), _r64_sv)
+    if _r64_sv.get("id"):
+        s, _r64_sv200 = call("DELETE", f"/vendors/{_r64_sv['id']}", admin)
+        check("R64 (b2) admin-owned scratch vendor still deletable -> 200 (R11)", s == 200 and _r64_sv200.get("deleted") is True, _r64_sv200)
 
 # --- (c) delivery in-flight -> 409, pending -> 200 ---
 _r64_o1 = _r64_mk_order(); s, _r64_p1 = pay_order(_r64_o1, vendor, customer)
