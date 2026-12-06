@@ -998,8 +998,8 @@ export class AdminService {
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     // R64 (D0) — الحسابات المحمية (المالك نفسه، وحسابات أحمد
-    // 01000000004 / aaa@aaa.com / 01000000007) لا تُحذف أبدًا — لا
-    // بالخطأ ولا عمدًا. حارس واحد مشترك (common.ts).
+    // 01000000004 / aaa@aaa.com) لا تُحذف أبدًا — لا بالخطأ ولا
+    // عمدًا. حارس واحد مشترك (common.ts).
     if (isProtectedUser(u, admin.id)) throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
     const fullName = u.fullName;
     const role = u.role;

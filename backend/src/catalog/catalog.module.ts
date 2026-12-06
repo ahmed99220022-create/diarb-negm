@@ -30,7 +30,7 @@ import {
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import type { PaymentDetails, PaymentMethod } from '../entities';
-import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
@@ -1540,16 +1540,25 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     const nameAr = v.nameAr;
     const ownerId = v.ownerId;
-    // R64 (D0) — ملاحظة: لا حارس حسابات محمية هنا عمدًا. حذف
-    // النشاط لا يمس صف المستخدم المالك أبدًا (الحذف المتتالي
-    // يمسح بيانات النشاط فقط ويُفرغ scopeVendorId)، فلا حساب
-    // محمي في خطر. وحارسٌ على المالك كان سيمنع حذف أي نشاط
-    // يملكه المالك — ومنها نشاط الاختبار الذي ينشئه المالك
-    // نفسه ويحذفه في R11. النشاط المملوك للمالك والمحمي بنيويًا
+    // R64-followup W1 — حارس الهوية المحمية المسماة فقط: نشاط
+    // يملكه أحمد نفسه (هاتف 01000000004 أو بريد aaa@aaa.com) لا
+    // يُحذف — حذفه يمحو بيانات أحمد الخاصة. role === 'admin' و
+    // self مستثنيان عمدًا: حارسٌ عليهما كان سيمنع حذف أي نشاط
+    // يملكه المالك — ومنها نشاط الاختبار الذي ينشئه المالك نفسه
+    // ويحذفه في R11. وحذف النشاط نفسه لا يمس صف المستخدم المالك
+    // أبدًا (الحذف المتتالي يمسح بيانات النشاط فقط ويُفرغ
+    // scopeVendorId) — الحارس هنا يحمي بيانات أحمد لا صف حسابه.
+    // نشاط «عربيات» لا يغطيه هذا الحارس: مالكه الحي — بحسب الجرد
+    // الحي inventory.md §3 — هو حساب البذرة 01000000001 (بائع
+    // البذرة)، لا هوية محمية مسماة ولا `admin`؛ حمايته تبقى
+    // بالاسم في مجموعة استثناءات إعادة التعيين (RESET_SPARE) لا
+    // بالحذف الفردي. النشاط المملوك للمالك والمحمي بنيويًا
     // («الإعلانات المبوبة») يحميه شفاء الإقلاع/القائمة الكسول
-    // الذي يعيد إنشاءه، لا هذا الحارس. الحارس يبقى على
-    // deleteUser (يحذف صف المستخدم) وdeleteCourier (يحذف سجل
-    // التوصيل ويُسقط الدور — جزء من حساب المندوب نفسه).
+    // الذي يعيد إنشاءه، لا هذا الحارس.
+    const ownerUser = ownerId ? await this.users.findOne({ where: { id: ownerId } }) : null;
+    if (ownerUser && isNamedProtectedIdentity(ownerUser)) {
+      throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
+    }
     await this.ds.transaction(async (tx) => {
       // Fix round 26 (W3) — live-order guard, the same rule as the
       // account-delete guard in AdminService.deleteUser (also first

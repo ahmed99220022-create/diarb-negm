@@ -1856,7 +1856,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(row.details.stars).toBe(5);
   });
 
-  it('(b) protected identities: owner self / courier 01000000004 / 01000000007 -> 403', async () => {
+  it('(b) protected identities: owner self / courier 01000000004 -> 403; 01000000007 is NOT protected -> 200', async () => {
     const admin = await ownerTokenB();
     const adminId = (await reqB('POST', '/auth/login', undefined, { phone: '01000000000', password: process.env.OWNER_PASSWORD })).body.id as string;
     expect((await reqB('DELETE', `/admin/users/${adminId}`, admin)).status).toBe(403);
@@ -1867,22 +1867,27 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const courier = (list as any[]).find((u: any) => u.phone === '01000000004');
     expect(courier).toBeTruthy();
     expect((await reqB('DELETE', `/admin/users/${courier.id}`, admin)).status).toBe(403);
-    // A fresh account on the protected phone 01000000007 (not in
-    // seed — register + verify it, then the delete must 403).
+    // R64-followup W1: 01000000007 never existed as a live account —
+    // a fresh account on that phone is an ORDINARY account and the
+    // owner CAN delete it (register + verify it, then delete -> 200).
     const reg = await reqB('POST', '/auth/register', undefined, {
-      phone: '01000000007', password: 'TestPass2026!', fullName: 'عميل محمي اختبار واحد',
+      phone: '01000000007', password: 'TestPass2026!', fullName: 'عميل عادي اختبار سبعة',
     });
+    let sevenId: string;
     if (reg.status === 201) {
       await reqB('POST', '/auth/verify-phone', undefined, { phone: '01000000007', code: reg.body.code });
-      expect((await reqB('DELETE', `/admin/users/${reg.body.id}`, admin)).status).toBe(403);
+      sevenId = reg.body.id as string;
     } else {
-      // Already registered by an earlier run — find + try the delete.
+      // Already registered by an earlier run — find it.
       const u2 = await reqB('GET', '/admin/users', admin);
       const l2 = (u2.body as any).users ?? u2.body;
       const found = (l2 as any[]).find((u: any) => u.phone === '01000000007');
       expect(found).toBeTruthy();
-      expect((await reqB('DELETE', `/admin/users/${found.id}`, admin)).status).toBe(403);
+      sevenId = found.id as string;
     }
+    const delSeven = await reqB('DELETE', `/admin/users/${sevenId}`, admin);
+    expect(delSeven.status).toBe(200);
+    expect(delSeven.body.deleted).toBe(true);
   });
 
   it('(c) delivery in-flight -> 409, pending delivery -> 200; refund unsettled -> 409, approved -> 200', async () => {
@@ -2090,6 +2095,68 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(del.status).toBe(200);
     expect(del.body.deleted).toBe(true);
     expect((await auditRows(admin)).some((r) => r.action === 'user.deleted' && r.resourceId === victim.id)).toBe(true);
+  });
+
+  it('(j) R64-followup W1: protected courier delete via the delivery-team path -> 403; ordinary courier -> 200', async () => {
+    const admin = await ownerTokenB();
+    // The delivery-team list (GET /couriers, enriched with phone/email)
+    // is the same row the frontend delete button reads.
+    const rows = await reqB('GET', '/couriers', admin);
+    expect(rows.status).toBe(200);
+    const list = (rows.body as any[]).length ? (rows.body as any[]) : ((rows.body as any).couriers ?? []);
+    const ahmed = (list as any[]).find((c: any) => c.phone === '01000000004');
+    expect(ahmed).toBeTruthy();
+    const refused = await reqB('DELETE', `/couriers/${ahmed.id}`, admin);
+    expect(refused.status).toBe(403);
+    expect(String((refused.body as any).message ?? '')).toContain('محمي');
+    // The courier row survives the refusal.
+    const stillThere = (await reqB('GET', '/couriers', admin)).body as any[];
+    expect((stillThere as any[]).some((c: any) => c.id === ahmed.id)).toBe(true);
+    // An ordinary courier deletes cleanly (the guard is identity-based).
+    const fresh = await freshCustomerB();
+    const reg = await reqB('POST', '/couriers/register', fresh.token, {
+      gpsAcknowledged: true, vehicleType: 'motorcycle',
+    });
+    expect([200, 201]).toContain(reg.status);
+    const rowId = (reg.body as any).id as string;
+    expect(rowId).toBeTruthy();
+    const del = await reqB('DELETE', `/couriers/${rowId}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+  });
+
+  it('(k) R64-followup W1: vendor owned by a named protected identity -> 403; admin-owned scratch vendor still deletable (R11)', async () => {
+    const admin = await ownerTokenB();
+    const cats = await getB('/categories');
+    const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+    expect(rest).toBeTruthy();
+    const users = await reqB('GET', '/admin/users', admin);
+    const list = (users.body as any).users ?? users.body;
+    const courierUser = (list as any[]).find((u: any) => u.phone === '01000000004');
+    expect(courierUser).toBeTruthy();
+    const adminUser = (list as any[]).find((u: any) => u.phone === '01000000000');
+    expect(adminUser).toBeTruthy();
+    // Vendor owned by Ahmed's courier account (01000000004): refused.
+    const prot = await reqB('POST', '/vendors/owner', admin, {
+      nameAr: `نشاط محمي R64f ${Date.now()}`, categoryId: rest.id,
+      city: 'ديرب نجم', area: 'وسط البلد', ownerId: courierUser.id,
+    });
+    expect([200, 201]).toContain(prot.status);
+    const protId = (prot.body as any).id as string;
+    expect((await reqB('DELETE', `/vendors/${protId}`, admin)).status).toBe(403);
+    expect((await reqB('GET', `/vendors/${protId}`, admin)).status).toBe(200);
+    // Vendor owned by the admin user himself: still deletable (R11 —
+    // the guard is named-identity only, never role=admin/self).
+    const scratch = await reqB('POST', '/vendors/owner', admin, {
+      nameAr: `نشاط اختبار مالك R64f ${Date.now()}`, categoryId: rest.id,
+      city: 'ديرب نجم', area: 'وسط البلد', ownerId: adminUser.id,
+    });
+    expect([200, 201]).toContain(scratch.status);
+    const scratchId = (scratch.body as any).id as string;
+    const del = await reqB('DELETE', `/vendors/${scratchId}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+    expect((await reqB('GET', `/vendors/${scratchId}`, admin)).status).toBe(404);
   });
 });
 

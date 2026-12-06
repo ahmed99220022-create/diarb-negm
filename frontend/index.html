@@ -22542,7 +22542,7 @@ adminDelivery = function(){
       + ((S.isOwner || w4CanSeeServerCouriers()) ? '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+((c.availability==='busy' || c.available===false) ? 'جعله متاحًا' : 'جعله مشغولًا')+'</button>'
       + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
       + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
-      + '<button class="btn btn-soft btn-sm" onclick="w8EditCourierCompany(\''+c.id+'\')">تعديل الانتماء</button>' + ((S.isOwner && typeof w6AskDeleteCourier==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '') + '</div>' : '')
+      + '<button class="btn btn-soft btn-sm" onclick="w8EditCourierCompany(\''+c.id+'\')">تعديل الانتماء</button>' + ((S.isOwner && !actingAs && typeof w6AskDeleteCourier==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '') + '</div>' : '')
       + '</div>';
   });
   h += '</div>';
@@ -28694,6 +28694,11 @@ function w6AskDeleteCourier(id){
   if(typeof w4IsOwner === 'function' && !w4IsOwner()){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
   var c = null;
   (W3.srvCouriers || []).forEach(function(x){ if(x.id === id) c = x; });
+  /* R64-followup W1: حسابات أحمد المحمية (01000000004 / aaa@aaa.com)
+     تُرفض قبل فتح حوار الحذف — مثل رفض حذف الحساب تمامًا؛ الهاتف
+     والإيميل ظاهران في صف فريق التوصيل نفسه. الخادم هو الحكم
+     النهائي (deleteCourier يفحص المستخدم المرتبط). */
+  if(c && ((c.phone && String(c.phone).trim() === '01000000004') || (c.email && String(c.email).trim().toLowerCase() === 'aaa@aaa.com'))){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
   w6ConfirmDo('حذف مسؤول التوصيل نهائيًا', 'سيُحذف «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائيًا من فريق التوصيل. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', function(){
     apiDelete('/couriers/' + id).then(function(){
       toast('تم حذف مسؤول التوصيل نهائيًا.');
@@ -31615,6 +31620,11 @@ w6AskDeleteCourier = function(id){
   try{ (W3.srvCouriers || []).forEach(function(x){ if(x.id === id) c = x; }); }catch(e){}
   if(!c && Array.isArray(S.couriers)) S.couriers.forEach(function(x){ if(x.id === id) c = x; });
   if(!c){ toast('لم يعد مسؤول التوصيل هذا موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  /* R64-followup W1: حسابات أحمد المحمية (01000000004 / aaa@aaa.com)
+     تُرفض قبل فتح حوار الحذف — مثل رفض حذف الحساب تمامًا؛ الهاتف
+     والإيميل ظاهران في صف فريق التوصيل نفسه. الخادم هو الحكم
+     النهائي (deleteCourier يفحص المستخدم المرتبط). */
+  if((c.phone && String(c.phone).trim() === '01000000004') || (c.email && String(c.email).trim().toLowerCase() === 'aaa@aaa.com')){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
   w6ConfirmDo('حذف مسؤول التوصيل نهائيًا', 'سيُحذف «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائيًا من فريق التوصيل. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'courier', id: id, name: c ? (c.name || '') : '', run: function(){
     w9Tombstone('courier', id);
     var snapSrv = (typeof W3 !== 'undefined' && W3 && Array.isArray(W3.srvCouriers)) ? W3.srvCouriers.slice() : null;
@@ -31762,7 +31772,7 @@ w7AskDeleteUser = function(userId){
   /* R64 (D9): حسابات أحمد نفسه محمية من أي حذف — الخادم هو الحكم
      النهائي، وهذا الرفض المبكر في الواجهة دفاع إضافي فقط. الهاتف
      والإيميل ظاهران في صف المستخدم نفسه. */
-  if(u && ((u.phone && String(u.phone).trim() === '01000000004') || (u.email && String(u.email).trim().toLowerCase() === 'aaa@aaa.com') || (u.phone && String(u.phone).trim() === '01000000007'))){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
+  if(u && ((u.phone && String(u.phone).trim() === '01000000004') || (u.email && String(u.email).trim().toLowerCase() === 'aaa@aaa.com'))){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
   if(meId && String(meId) === String(userId)){ toast('لا يمكنك حذف الحساب المسجّل دخوله حاليًا.', true); return; }
   if(!u){ toast('لم يعد هذا الحساب موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   /* R-17 (P17-D1c): the modal must show WHO is being deleted and WHAT goes

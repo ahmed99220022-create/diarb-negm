@@ -209,16 +209,15 @@ export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted,
 /** R64 (D0) — الحسابات المحمية من الحذف نهائيًا (تعليم صريح من أحمد،
  *  2026-12-06): حسابات أحمد نفسه، لا يجوز للمالك نفسه حذفها — لا
  *  بالخطأ ولا عمدًا. حارس واحد مشترك تستدعيه كل مسارات الحذف
- *  (deleteUser / deleteCourier / deleteVendor)؛ السيرفر هو المرجع،
- *  والواجهة تعكس الرفض فقط.
+ *  (deleteUser / deleteCourier)؛ السيرفر هو المرجع، والواجهة تعكس
+ *  الرفض فقط. (أُزيل 01000000007 من القائمة في R64-followup W1:
+ *  ثبت أنه لا يوجد حساب حي بذلك الرقم إطلاقًا — انظر REPORT-w1.)
  *  - role === 'admin': حساب مالك المنصة نفسه.
  *  - self: المالك يحاول حذف حسابه هو (نفس id المتصل).
  *  - '01000000004': حساب التوصيل الخاص بأحمد نفسه.
- *  - 'aaa@aaa.com': حساب أحمد بذلك البريد.
- *  - '01000000007': حساب أحمد بذلك الرقم. */
+ *  - 'aaa@aaa.com': حساب أحمد بذلك البريد. */
 export const PROTECTED_COURIER_PHONE = '01000000004';
 export const PROTECTED_EMAIL = 'aaa@aaa.com';
-export const PROTECTED_PHONE = '01000000007';
 /** رسالة الرفض الموحدة عند محاولة حذف حساب محمي. */
 export const PROTECTED_ACCOUNT_MESSAGE = 'هذا الحساب محمي ولا يمكن حذفه';
 export function isProtectedUser(
@@ -235,8 +234,22 @@ export function isProtectedUser(
   if (phone === PROTECTED_COURIER_PHONE) return true;
   // حساب أحمد بذلك البريد.
   if ((target.email ?? '').trim().toLowerCase() === PROTECTED_EMAIL) return true;
-  // حساب أحمد بذلك الرقم.
-  if (phone === PROTECTED_PHONE) return true;
+  return false;
+}
+
+/** R64-followup W1 — الهوية المحمية المسماة فقط (الهاتف/البريد،
+ *  بلا دور وبلا self): لحارس حذف النشاط. حذف النشاط لا يمس صف
+ *  المستخدم المالك أبدًا، لكن نشاطًا يملكه أحمد نفسه (هاتفه
+ *  01000000004 أو بريده aaa@aaa.com) هو بيانات أحمد الخاصة —
+ *  حذفه يمحو نشاطه. role === 'admin' و self مستثنيان عمدًا هنا:
+ *  حارسٌ عليهما كان سيمنع حذف أي نشاط يملكه المالك — ومنها نشاط
+ *  الاختبار الذي ينشئه المالك نفسه ويحذفه في R11. */
+export function isNamedProtectedIdentity(
+  target: { phone?: string | null; email?: string | null } | null | undefined,
+): boolean {
+  if (!target) return false;
+  if (normalizeEgyptianPhone(target.phone ?? '') === PROTECTED_COURIER_PHONE) return true;
+  if ((target.email ?? '').trim().toLowerCase() === PROTECTED_EMAIL) return true;
   return false;
 }
 

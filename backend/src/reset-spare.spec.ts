@@ -22,7 +22,9 @@ describe('RESET_SPARE (R64 Path A D16/D18)', () => {
     expect(isSparedUserRow({ role: 'admin' })).toBe(true);
     expect(isSparedUserRow({ phone: '01000000000', role: 'customer' })).toBe(true);
     expect(isSparedUserRow({ phone: '01000000004', role: 'courier' })).toBe(true); // Ahmed's courier
-    expect(isSparedUserRow({ phone: '01000000007', role: 'customer' })).toBe(true);
+    // R64-followup W1: 01000000007 never existed as a live account —
+    // it is NOT spared by the reset (an ordinary phone, deletable).
+    expect(isSparedUserRow({ phone: '01000000007', role: 'customer' })).toBe(false);
     expect(isSparedUserRow({ email: 'aaa@aaa.com', role: 'customer' })).toBe(true);
     expect(isSparedUserRow({ email: 'AAA@AAA.COM', role: 'customer' })).toBe(true); // case-insensitive
     expect(isSparedUserRow({ email: 'ahmed99220022+r50live@gmail.com' })).toBe(true);
@@ -40,6 +42,9 @@ describe('RESET_SPARE (R64 Path A D16/D18)', () => {
 
   it('spared phone/email sets are normalised (lower-cased emails)', () => {
     expect(SPARED_PHONES.has('01000000004')).toBe(true);
+    // R64-followup W1: 01000000007 is gone from the protected set.
+    expect(SPARED_PHONES.has('01000000007')).toBe(false);
+    expect(RESET_SPARE.protectedPhones).toEqual(['01000000004']);
     expect(SPARED_EMAILS.has('AAA@AAA.COM')).toBe(false); // set stores lower-case only
     expect(SPARED_EMAILS.has('aaa@aaa.com')).toBe(true);
   });

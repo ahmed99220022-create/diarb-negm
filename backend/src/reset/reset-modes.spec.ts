@@ -7,7 +7,10 @@ import { ResetService } from './reset.module';
 const ADMIN = { id: 'u-admin', role: 'admin', phone: '01000000000', email: null, fullName: 'المالك' };
 const COURIER = { id: 'u-courier', role: 'courier', phone: '01000000004', email: null, fullName: 'مسؤول توصيل' };
 const AAA = { id: 'u-aaa', role: 'customer', phone: null, email: 'aaa@aaa.com', fullName: 'عميل اختبار' };
-const SEVEN = { id: 'u-7', role: 'customer', phone: '01000000007', email: null, fullName: 'عميل اختبار' };
+// R64-followup W1: 01000000007 is an ORDINARY user now — the number
+// never existed as a live account, so it is neither protected nor
+// spared; demo reset deletes it like any other ordinary account.
+const SEVEN = { id: 'u-7', role: 'customer', phone: '01000000007', email: null, fullName: 'عميل عادي' };
 const SEED_VENDOR = { id: 'u-seed-vendor', role: 'vendor', phone: '01000000001', email: null, fullName: 'بائع البذرة' };
 const FIXTURE = { id: 'u-fix', role: 'customer', phone: null, email: 'ahmed99220022+r50live@gmail.com', fullName: 'عميل اختبار' };
 const EMPLOYEE = { id: 'u-emp', role: 'employee', phone: '01000000200', email: null, fullName: 'منى عبد الله' };
@@ -31,9 +34,9 @@ const ROWS: Record<string, unknown[]> = {
   Booking: [B_SPARED, B_REGULAR],
 };
 
-function stubRepo(entityName: string) {
+function stubRepo(entityName: string, rows: Record<string, unknown[]>) {
   return {
-    find: async () => (ROWS[entityName] ?? []) as never,
+    find: async () => (rows[entityName] ?? []) as never,
     findOne: async () => null,
     save: async (x: unknown) => x,
     create: (x: unknown) => x,
@@ -43,8 +46,8 @@ function stubRepo(entityName: string) {
   };
 }
 
-function makeService() {
-  const ds = { getRepository: (c: { name: string }) => stubRepo(c.name), transaction: async () => undefined } as never;
+function makeService(rows: Record<string, unknown[]> = ROWS) {
+  const ds = { getRepository: (c: { name: string }) => stubRepo(c.name, rows), transaction: async () => undefined } as never;
   return new ResetService(ds, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
 }
 
@@ -52,10 +55,12 @@ describe('R64 reset modes (D25–D26)', () => {
   it('demo mode spares the D16 set by default (no keepIds needed)', async () => {
     const svc = makeService();
     const plan = await svc.computeResetPlan({ mode: 'demo' });
-    expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-admin', 'u-courier', 'u-aaa', 'u-7', 'u-seed-vendor', 'u-fix', 'u-emp']));
+    expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-admin', 'u-courier', 'u-aaa', 'u-seed-vendor', 'u-fix', 'u-emp']));
     // u-regular ليس في D16 لكنه مالك «عربيات» المستثناة —
     // الاستكمال المرجعي يستثنيه أيضًا (وإلا كُسر مفتاح ownerId).
-    expect(plan.deletedUserIds).toEqual([]);
+    // R64-followup W1: u-7 (01000000007) مستخدم عادي الآن —
+    // يُحذف في demo كأي حساب عادي (لا حماية ولا استثناء).
+    expect(plan.deletedUserIds).toEqual(['u-7']);
     expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-regular']));
     expect(plan.sparedVendors.map((v) => v.nameAr)).toEqual(expect.arrayContaining(['عربيات', 'سوبر ماركت الخير', 'ملعب النجوم الخماسي', 'الإعلانات المبوبة']));
     expect(plan.deletedVendorIds).toEqual(['v-demo']);
@@ -65,8 +70,12 @@ describe('R64 reset modes (D25–D26)', () => {
     expect(plan.deletedBookingIds).toEqual(['b-regular']);
     expect(plan.spareCandidates.map((c) => c.id)).toEqual(expect.arrayContaining([
       'order:DN-MX22B4JM-BM0R', 'booking:BK-MX24JDYP-7ZVQ', 'vendor:v-arabiyat',
-      'user:01000000004', 'user:aaa@aaa.com', 'user:01000000007',
+      'user:01000000004', 'user:aaa@aaa.com',
     ]));
+    // R64-followup W1: 01000000007 ليس مرشحًا أصلًا — لا يُستثنى
+    // ولا يُبلَّغ غيابه كمفقود.
+    expect(plan.spareCandidates.map((c) => c.id)).not.toContain('user:01000000007');
+    expect(plan.sparedMissing).not.toContain('user:01000000007');
     expect(plan.spareCandidates.every((c) => c.checkedByDefault)).toBe(true);
     expect(plan.standingAccountsRule).toBe('kept');
     expect(plan.standingAccountsCount).toBe(3);
@@ -76,10 +85,27 @@ describe('R64 reset modes (D25–D26)', () => {
     expect(plan.sparedMissing).toEqual(expect.arrayContaining(['user:01000000002', 'user:01000000003']));
   });
 
+  it('demo mode: a missing named keep-item is flagged in sparedMissing, never silently assumed (D18)', async () => {
+    // الصفوف بلا الطلب المستثنى — المعاينة يجب أن تُبلِّغ غيابه.
+    const rowsWithoutOrder: Record<string, unknown[]> = {
+      ...ROWS,
+      Order: [O_REGULAR],
+    };
+    const svc = makeService(rowsWithoutOrder);
+    const plan = await svc.computeResetPlan({ mode: 'demo' });
+    expect(plan.sparedMissing).toContain('order:DN-MX22B4JM-BM0R');
+    expect(plan.sparedOrders).toEqual([]);
+    // والباقي كما هو: الحجز والنشاطان والحسابان المحميان موجودون.
+    expect(plan.sparedMissing).not.toContain('booking:BK-MX24JDYP-7ZVQ');
+    expect(plan.sparedMissing).not.toContain('user:01000000004');
+    expect(plan.sparedMissing).not.toContain('user:aaa@aaa.com');
+  });
+
   it('demo mode with keepIds: unchecked named items are deleted, checked ones spared (merge fix, D26)', async () => {
     const svc = makeService();
-    // كل المرشحين محددون إلا «عربيات» و01000000007 — إلغاء
-    // تحديدهما الصريح يجب أن يحذفهما، لا أن يُبقيهما افتراضي demo.
+    // كل المرشحين محددون إلا «عربيات» — إلغاء تحديدها الصريح
+    // يجب أن يحذفها، لا أن يُبقيها افتراضي demo. (01000000007
+    // لم يعد مرشحًا أصلًا — يُحذف كحساب عادي في كل الأحوال.)
     const plan = await svc.computeResetPlan({
       mode: 'demo',
       keepIds: ['order:DN-MX22B4JM-BM0R', 'booking:BK-MX24JDYP-7ZVQ', 'user:01000000004', 'user:aaa@aaa.com'],
@@ -92,7 +118,8 @@ describe('R64 reset modes (D25–D26)', () => {
     expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-admin', 'u-courier', 'u-aaa', 'u-seed-vendor', 'u-fix', 'u-emp']));
     expect(plan.deletedUserIds).toEqual(['u-7']);
     // غير المحددَين حُذفا قصدًا — لا يُبلَّغ غيابهما كمفقود (D18).
-    expect(plan.sparedMissing).not.toEqual(expect.arrayContaining(['vendor:عربيات', 'user:01000000007', 'order:DN-MX22B4JM-BM0R']));
+    expect(plan.sparedMissing).not.toEqual(expect.arrayContaining(['vendor:عربيات', 'order:DN-MX22B4JM-BM0R']));
+    expect(plan.sparedMissing).not.toContain('user:01000000007');
     expect(plan.sparedMissing).toEqual(expect.arrayContaining(['user:01000000002']));
   });
 
@@ -100,7 +127,7 @@ describe('R64 reset modes (D25–D26)', () => {
     const svc = makeService();
     const plan = await svc.computeResetPlan({
       mode: 'demo',
-      keepIds: ['booking:BK-MX24JDYP-7ZVQ', 'vendor:v-arabiyat', 'user:01000000004', 'user:aaa@aaa.com', 'user:01000000007'],
+      keepIds: ['booking:BK-MX24JDYP-7ZVQ', 'vendor:v-arabiyat', 'user:01000000004', 'user:aaa@aaa.com'],
     });
     expect(plan.sparedOrders).toEqual([]);
     expect(plan.deletedOrderIds).toEqual(expect.arrayContaining(['o-spared']));
