@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '672bcd6';
+var DN_BUILD = 'a5a0de5';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1276,6 +1276,8 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       /* مبلغ الاشتراك الوحيد المعتمد: القادم من الخادم في كائن النشاط نفسه */
       subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
       paymentMethods: v.paymentMethods || [],
+      /* R63: القائمة الصريحة للطرق المفعّلة — null تعني «وضع قديم» (اشتقاق من الأرقام + الكاش). */
+      enabledPaymentMethods: Array.isArray(v.enabledPaymentMethods) ? v.enabledPaymentMethods.slice() : null,
       /* بيانات الدفع الحقيقية لا تأتي إلا من الخادم (للمالك/الإدارة فقط) — لا تُشتق محليًا أبدًا */
       paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : {},
       reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))    };
@@ -4277,41 +4279,160 @@ function migrateVendorTeam(){
     ];
   }
 }
+/* ================= R63: طرق الدفع المفعّلة لكل نشاط ================= */
+/* جدول الطرق الست (أكواد الخادم) — يُستخدم في تبويب بيانات الدفع
+   ونافذة تعديل المالك معًا؛ فأي تغيير في التسمية أو الصيغة هنا يسري
+   على السطحين. الكاش بلا رقم تحويل، وباقي الطرق برقم واحد لكل طريقة. */
+var R63_METHODS = [
+  {code:'vodafone_cash', input:'vodafone', label:'فودافون كاش', kind:'wallet', ph:'01xxxxxxxxx'},
+  {code:'etisalat_cash', input:'etisalat', label:'اتصالات كاش', kind:'wallet', ph:'01xxxxxxxxx'},
+  {code:'orange_cash', input:'orange', label:'أورنج كاش', kind:'wallet', ph:'01xxxxxxxxx'},
+  {code:'instapay', input:'instapay', label:'إنستا باي', kind:'instapay', ph:'رقم إنستا باي'},
+  {code:'bank_transfer', input:'bank', label:'تحويل بنكي', kind:'bank', ph:'رقم الحساب البنكي'},
+  {code:'cash_on_delivery', input:null, label:'الدفع عند الاستلام', kind:'cash', ph:''}
+];
+/* تسمية طريقة بالعربية من كود الخادم. */
+function r63MethodLabelAr(code){
+  if(typeof w3MethodLabelAr === 'function') return w3MethodLabelAr(code);
+  if(typeof W3_METHOD_AR !== 'undefined' && W3_METHOD_AR[code]) return W3_METHOD_AR[code];
+  var local = null;
+  R63_METHODS.forEach(function(m){ if(m.code === code) local = m.label; });
+  return local || code;
+}
+/* القائمة المفعّلة لنشاط — من enabledPaymentMethods الصريحة إن وُجدت،
+   وإلا من الاشتقاق القديم (الكاش دائمًا + كل طريقة لها رقم مسجّل).
+   القائمة null على الخادم تعني «وضع قديم» — لا قائمة صريحة بعد. */
+function r63EnabledForBiz(b){
+  if(b && Array.isArray(b.enabledPaymentMethods)) return b.enabledPaymentMethods.slice();
+  var out = ['cash_on_delivery'];
+  var d = (b && b.paymentDetails) || {};
+  var w = d.wallets || {};
+  if(w.vodafone) out.push('vodafone_cash');
+  if(w.etisalat) out.push('etisalat_cash');
+  if(w.orange) out.push('orange_cash');
+  if(d.instapay) out.push('instapay');
+  if(d.bankAccount) out.push('bank_transfer');
+  return out;
+}
+/* الرقم المسجّل لطريقة رقمية من paymentDetails. */
+function r63StoredValue(b, input){
+  var d = (b && b.paymentDetails) || {};
+  var w = d.wallets || {};
+  if(input === 'bank') return d.bankAccount || '';
+  if(input === 'instapay') return d.instapay || '';
+  return w[input] || '';
+}
+/* حقول طرق الدفع الست (مربع تفعيل + رقم) — تُستخدم في تبويب بيانات
+   الدفع (prefix 'vpd') ونافذة تعديل المالك (prefix 'w45') بالقيم
+   نفسها. الطريقة المقفولة: حقلها معطّل (رمادي) لكن الرقم المحفوظ
+   يبقى ظاهرًا فيه مع تلميح «محفوظ — فعّله لعرضه». */
+function r63PayFieldsHTML(b, prefix){
+  var enabled = r63EnabledForBiz(b);
+  return R63_METHODS.map(function(m){
+    var on = enabled.indexOf(m.code) > -1;
+    var cb = '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="' + prefix + '-en-' + m.code + '"' + (on ? ' checked' : '') + ' onchange="r63OnPayToggle(\'' + prefix + '\',\'' + m.code + '\',this)" style="width:17px;height:17px;accent-color:var(--green-700)" /> ' + m.label + '</label>';
+    if(!m.input) return '<div class="field">' + cb + '<span class="small muted">يُحصَّل نقدًا عند التسليم — بلا رقم تحويل.</span></div>';
+    var val = r63StoredValue(b, m.input);
+    var hintShow = (!on && val) ? '' : 'none';
+    return '<div class="field">' + cb
+      + '<input id="' + prefix + '-' + m.input + '" dir="ltr" value="' + esc(val) + '" placeholder="' + m.ph + '"' + (on ? '' : ' disabled') + ' />'
+      + '<span class="small muted" id="' + prefix + '-hint-' + m.code + '" style="display:' + hintShow + '">محفوظ — فعّله لعرضه</span></div>';
+  }).join('');
+}
+/* مزامنة حقل رقم مع مربع تفعيله (تفعيل/تعطيل + إظهار التلميح). */
+function r63SyncPayInput(prefix, code){
+  var m = null;
+  R63_METHODS.forEach(function(x){ if(x.code === code) m = x; });
+  if(!m || !m.input) return;
+  var cb = document.getElementById(prefix + '-en-' + code);
+  var inp = document.getElementById(prefix + '-' + m.input);
+  var hint = document.getElementById(prefix + '-hint-' + code);
+  var on = !!(cb && cb.checked);
+  if(inp) inp.disabled = !on;
+  if(hint) hint.style.display = (!on && inp && inp.value.trim()) ? '' : 'none';
+}
+/* تغيير مربع تفعيل: إلغاء تفعيل آخر طريقة مفعّلة مرفوض — لازم تفضل
+   طريقة واحدة على الأقل (D3). */
+function r63OnPayToggle(prefix, code, el){
+  if(!el.checked){
+    var anyOther = false;
+    R63_METHODS.forEach(function(m){
+      if(m.code !== code){ var o = document.getElementById(prefix + '-en-' + m.code); if(o && o.checked) anyOther = true; }
+    });
+    if(!anyOther){ el.checked = true; toast('لازم تفضل طريقة دفع واحدة مفعّلة على الأقل.', true); return; }
+  }
+  r63SyncPayInput(prefix, code);
+}
+/* قراءة نموذج طرق الدفع: الأرقام تُقرأ كلها — حتى أرقام الطرق المقفولة
+   — فتُرسَل كما هي ولا يمسح التعطيل رقمًا محفوظًا (D2)؛ أما الحقل
+   الممسوح (فارغ) فيُحذف من pd فيحذفه الخادم كما كان. */
+function r63ReadPayForm(prefix){
+  var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  var bank = v(prefix + '-bank'), vf = v(prefix + '-vodafone'), et = v(prefix + '-etisalat'), orr = v(prefix + '-orange'), ip = v(prefix + '-instapay');
+  var pd = {};
+  if(bank) pd.bankAccount = bank;
+  if(vf || et || orr) pd.wallets = {};
+  if(vf) pd.wallets.vodafone = vf;
+  if(et) pd.wallets.etisalat = et;
+  if(orr) pd.wallets.orange = orr;
+  if(ip) pd.instapay = ip;
+  var enabled = [];
+  R63_METHODS.forEach(function(m){ var cb = document.getElementById(prefix + '-en-' + m.code); if(cb && cb.checked) enabled.push(m.code); });
+  return {pd: pd, enabled: enabled, vals: {bank: bank, vodafone: vf, etisalat: et, orange: orr, instapay: ip}};
+}
+/* تحقق قبل أي طلب للخادم (نمط saveAddressForm): طريقة مفعّلة لازم
+   يكون لها رقم صحيح الشكل؛ رسالة لكل حقل والتبويب/النافذة يفضلان مكانهما. */
+function r63ValidatePayForm(f){
+  if(!f.enabled.length){ toast('لازم تفضل طريقة دفع واحدة مفعّلة على الأقل.', true); return false; }
+  /* R63 (D6) — نفس صيغ الخادم حرفيًا (paymentMethodValueValid):
+     المحفظة 11 رقمًا تبدأ بـ 01 بلا مسافات؛ إنستا باي موبايل أو اسم
+     مستخدم (3–64 حرفًا، @ اختيارية — منها شكل name@instapay)؛
+     الحساب البنكي 8–34 حرفًا أو رقمًا. الخادم هو الحكم النهائي. */
+  var walletRe = /^01[0-9]{9}$/;
+  var checks = [
+    {code:'vodafone_cash', val: f.vals.vodafone, label:'فودافون كاش', ok: function(x){ return walletRe.test(x); }, msg:'رقم فودافون كاش لازم يكون 11 رقم ويبدأ بـ 01.'},
+    {code:'etisalat_cash', val: f.vals.etisalat, label:'اتصالات كاش', ok: function(x){ return walletRe.test(x); }, msg:'رقم اتصالات كاش لازم يكون 11 رقم ويبدأ بـ 01.'},
+    {code:'orange_cash', val: f.vals.orange, label:'أورنج كاش', ok: function(x){ return walletRe.test(x); }, msg:'رقم أورنج كاش لازم يكون 11 رقم ويبدأ بـ 01.'},
+    {code:'instapay', val: f.vals.instapay, label:'إنستا باي', ok: function(x){ return x.length >= 3 && x.length <= 64 && /^@?[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$/.test(x); }, msg:'إنستا باي لازم يكون رقم موبايل أو اسم مستخدم (3 لـ 64 حرف — حروف وأرقام ونقطة و _ و -، وممكن @).'},
+    {code:'bank_transfer', val: f.vals.bank, label:'الحساب البنكي', ok: function(x){ return /^[A-Za-z0-9]{8,34}$/.test(x); }, msg:'رقم الحساب البنكي لازم يكون من 8 لـ 34 حرف أو رقم (من غير مسافات).'}
+  ];
+  for(var i = 0; i < checks.length; i++){
+    var c = checks[i];
+    if(f.enabled.indexOf(c.code) === -1) continue;
+    if(!c.val){ toast('فعّلت «' + c.label + '» من غير ما تكتب رقمه — اكتب الرقم أو ألغِ التفعيل.', true); return false; }
+    if(!c.ok(c.val)){ toast(c.msg, true); return false; }
+  }
+  return true;
+}
+/* نص توست النجاح بعد حفظ طرق الدفع من القائمة المفعّلة. */
+function r63PaySavedToast(f, onServer){
+  var labels = f.enabled.map(function(m){ return r63MethodLabelAr(m); }).join('، ');
+  var dig = f.enabled.filter(function(m){ return m !== 'cash_on_delivery'; }).length;
+  if(dig) return 'تم حفظ بيانات دفعك' + (onServer ? ' على المنصة' : '') + ' — يستطيع المستخدمين الآن الدفع إليك عبر: ' + labels + '.';
+  return 'تم الحفظ — مفعّل عندك «الدفع عند الاستلام» بس؛ المستخدمين مش هيقدروا يدفعوا مسبقًا لحد ما تفعّل طريقة رقمية.';
+}
 function vendorPayDetailsTab(b){
-  var d = vendorPayDetails(b.id);
-  var methods = vendorDirectMethods(b.id);
+  vendorPayDetails(b.id);
+  var enabled = r63EnabledForBiz(b);
+  var dig = enabled.filter(function(m){ return m !== 'cash_on_delivery'; });
   var h = '<section class="card form-card"><h3 style="margin:0 0 4px">بيانات الدفع الخاصة بي <span class="demo-badge">تظهر للمستخدم فقط في سياق الدفع لطلبك</span></h3>'
-    + '<p class="small muted" style="margin:0 0 12px">سجّل فقط ما تملكه — كل حقل اختياري. ما تسجله هنا هو ما يظهر للمستخدم في شاشة «الدفع المباشر لصاحب النشاط» عند طلبه منك، ويحوّل إليه مباشرة من تطبيقه، ثم تؤكد أنت استلام الدفع من تبويب «مدفوعات نشاطي». المنصة لا تستلم الأموال ولا تحتفظ بها؛ إيراد المنصة الاشتراك الشهري فقط. بياناتك لا تظهر للعامة ولا لأي صاحب نشاط آخر.</p>'
-    + '<div class="notice '+(methods.length ? 'notice-green' : 'notice-red')+'" style="margin-bottom:12px">'+icon('info')+'<span>'+(methods.length ? 'طرق الدفع المسجلة لديك الآن: <b>'+methods.map(function(m){return methodLabel(m);}).join('، ')+'</b> — يستطيع المستخدمين الدفع المسبق عبر أي منها.' : '<b>لم تسجّل أي طريقة دفع رقمية بعد</b> — لن يستطيع المستخدمين إتمام أي دفع مسبق إليك (حجوزات وأدوية وطلبات مدفوعة) حتى تضيف طريقة واحدة على الأقل أدناه. يبقى «الدفع عند الاستلام» متاحًا لطلبات المنتجات غير المسبقة فقط.')+'</span></div>'
+    + '<p class="small muted" style="margin:0 0 12px">سجّل فقط ما تملكه، وفعّل بس الطرق اللي تناسبك — الطريقة المقفولة مش هتظهر للمستخدمين عند الدفع، ورقمها بيفضل محفوظ عندك تقدر تفعّلها تاني في أي وقت من غير ما تكتبه من جديد. ما تسجله هنا هو ما يظهر للمستخدم في شاشة «الدفع المباشر لصاحب النشاط» عند طلبه منك، ويحوّل إليه مباشرة من تطبيقه، ثم تؤكد أنت استلام الدفع من تبويب «مدفوعات نشاطي». المنصة لا تستلم الأموال ولا تحتفظ بها؛ إيراد المنصة الاشتراك الشهري فقط. بياناتك لا تظهر للعامة ولا لأي صاحب نشاط آخر.</p>'
+    + '<div class="notice '+(dig.length ? 'notice-green' : 'notice-red')+' style="margin-bottom:12px">'+icon('info')+'<span>'+(dig.length ? 'طرق الدفع المفعّلة عندك الآن: <b>'+enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'</b> — يستطيع المستخدمين الدفع المسبق عبر أي طريقة رقمية منها.' : (enabled.indexOf('cash_on_delivery') > -1 ? '<b>مفعّل عندك «الدفع عند الاستلام» بس</b> — لن يستطيع المستخدمين إتمام أي دفع مسبق إليك (حجوزات وأدوية وطلبات مدفوعة) حتى تفعّل طريقة رقمية واحدة على الأقل أدناه.' : '<b>مفيش طريقة دفع مفعّلة</b> — فعّل طريقة واحدة على الأقل أدناه.'))+'</span></div>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="vpd-bank">رقم الحساب البنكي (اختياري)</label><input id="vpd-bank" dir="ltr" value="'+esc(d.bankAccount||'')+'" placeholder="رقم الحساب البنكي" /></div>'
-    + '<div class="field"><label for="vpd-vodafone">فودافون كاش (اختياري)</label><input id="vpd-vodafone" dir="ltr" value="'+esc((d.wallets&&d.wallets.vodafone)||'')+'" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="vpd-etisalat">اتصالات كاش (اختياري)</label><input id="vpd-etisalat" dir="ltr" value="'+esc((d.wallets&&d.wallets.etisalat)||'')+'" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="vpd-orange">أورنج كاش (اختياري)</label><input id="vpd-orange" dir="ltr" value="'+esc((d.wallets&&d.wallets.orange)||'')+'" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="vpd-instapay">إنستا باي (اختياري)</label><input id="vpd-instapay" dir="ltr" value="'+esc(d.instapay||'')+'" placeholder="رقم إنستا باي" /></div>'
+    + r63PayFieldsHTML(b, 'vpd')
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveVendorPayDetails()">حفظ بيانات الدفع</button></div></section>';
   return h;
 }
 function saveVendorPayDetails(){
   var b = bizOf(VENDOR_BIZ); if(!b) return;
-  var pd = {};
-  var _bank = (document.getElementById('vpd-bank')||{value:''}).value.trim();
-  var _vf = (document.getElementById('vpd-vodafone')||{value:''}).value.trim();
-  var _et = (document.getElementById('vpd-etisalat')||{value:''}).value.trim();
-  var _or = (document.getElementById('vpd-orange')||{value:''}).value.trim();
-  var _ip = (document.getElementById('vpd-instapay')||{value:''}).value.trim();
-  if(_bank) pd.bankAccount = _bank;
-  if(_vf || _et || _or) pd.wallets = {};
-  if(_vf) pd.wallets.vodafone = _vf;
-  if(_et) pd.wallets.etisalat = _et;
-  if(_or) pd.wallets.orange = _or;
-  if(_ip) pd.instapay = _ip;
-  b.paymentDetails = pd;
-  var n = vendorDirectMethods(b.id).length;
-  addLog('حدّث صاحب النشاط «'+b.name+'» بيانات دفعه المباشر — الطرق المسجلة الآن: '+(n ? vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ') : 'لا شيء')+'.');
+  var f = r63ReadPayForm('vpd');
+  if(!r63ValidatePayForm(f)) return;
+  b.paymentDetails = f.pd;
+  b.enabledPaymentMethods = f.enabled.slice();
+  addLog('حدّث صاحب النشاط «'+b.name+'» بيانات دفعه المباشر — الطرق المفعّلة الآن: '+f.enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'.');
   saveState(); render();
-  toast(n ? 'تم حفظ بيانات دفعك — يستطيع المستخدمين الآن الدفع إليك عبر: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'.' : 'تم الحفظ — لم تسجّل أي طريقة دفع رقمية؛ لن يستطيع المستخدمين إتمام دفع مسبق إليك حتى تضيف واحدة.');
+  toast(r63PaySavedToast(f, false));
 }
 function switchVendorBiz(id){
   w15SwitchVendorBiz(id);
@@ -12644,19 +12765,19 @@ function vendorPayDetails(bizId){
 }
 function vendorDirectMethods(bizId){
   var b = bizOf(bizId);
-  /* R35 (item 1) — the public vendor list now carries method NAMES only
-     (paymentDetails values are owner/admin/live-customer only), so the
-     method list is read from the server `paymentMethods` names first;
-     the values path below stays as the fallback for the vendor's own
-     panel (whose mirror holds his full details) and legacy local rows. */
-  if(b && Array.isArray(b.paymentMethods) && b.paymentMethods.length){
+  /* R63 — قائمة الخادم (paymentMethods) هي المصدر الوحيد: إن وُجدت
+     كمصفوفة — حتى لو فيها الكاش بس أو فاضية — فلا رجوع أبدًا لاشتقاق
+     الطرق من وجود الأرقام في paymentDetails، وإلا عادت طريقة مقفولة
+     تظهر للمستخدمين (بطاقة المالك، إشعار التبويب، اكتمال الإعداد).
+     الصفوف المحلية التجريبية بس (بلا paymentMethods) تحتفظ بالاشتقاق القديم. */
+  if(b && Array.isArray(b.paymentMethods)){
     var map = {vodafone_cash:'vodafone', etisalat_cash:'etisalat', orange_cash:'orange', instapay:'instapay', bank_transfer:'bank'};
     var out = [];
     b.paymentMethods.forEach(function(m){
       var id = map[m] || m;
       if(id && id !== 'cash_on_delivery' && out.indexOf(id) === -1) out.push(id);
     });
-    if(out.length) return out;
+    return out;
   }
   var d = vendorPayDetails(bizId), out2 = [];
   if(d.bankAccount) out2.push('bank');
@@ -18643,6 +18764,8 @@ function srvVendorToBiz(v){
     commissionExplicit: !!v.commissionExplicit,
     subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
     paymentMethods: v.paymentMethods || [],
+    /* R63: القائمة الصريحة — إن غابت من الرد يُحفَظ ما في المرآة (ردود PATCH لا تحملها دائمًا). */
+    enabledPaymentMethods: Array.isArray(v.enabledPaymentMethods) ? v.enabledPaymentMethods.slice() : (((bizOf(v.id) || {}).enabledPaymentMethods) || null),
     paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : ((bizOf(v.id) || {}).paymentDetails || {}),
       reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))  };
 }
@@ -19294,24 +19417,30 @@ toggleProductActive = function(pid){
 /* ---------- ٥) طرق دفع صاحب النشاط على الخادم ---------- */
 saveVendorPayDetails = function(){
   var b = bizOf(VENDOR_BIZ); if(!b) return;
-  var pd = {};
-  var _bank = (document.getElementById('vpd-bank') || {value:''}).value.trim();
-  var _vf = (document.getElementById('vpd-vodafone') || {value:''}).value.trim();
-  var _et = (document.getElementById('vpd-etisalat') || {value:''}).value.trim();
-  var _or = (document.getElementById('vpd-orange') || {value:''}).value.trim();
-  var _ip = (document.getElementById('vpd-instapay') || {value:''}).value.trim();
-  if(_bank) pd.bankAccount = _bank;
-  if(_vf || _et || _or) pd.wallets = {};
-  if(_vf) pd.wallets.vodafone = _vf;
-  if(_et) pd.wallets.etisalat = _et;
-  if(_or) pd.wallets.orange = _or;
-  if(_ip) pd.instapay = _ip;
-  apiPatch('/vendors/' + b.id + '/payment-details', {paymentDetails: pd}).then(function(){
-    b.paymentDetails = pd;
-    var n = vendorDirectMethods(b.id).length;
-    addLog('حدّث صاحب النشاط «' + b.name + '» بيانات دفعه المباشر — الطرق المسجلة الآن: ' + (n ? vendorDirectMethods(b.id).map(function(m){ return methodLabel(m); }).join('، ') : 'لا شيء') + '.');
-    render();
-    toast(n ? 'تم حفظ بيانات دفعك — يستطيع المستخدمين الآن الدفع إليك عبر: ' + vendorDirectMethods(b.id).map(function(m){ return methodLabel(m); }).join('، ') + '.' : 'تم الحفظ — لم تسجّل أي طريقة دفع رقمية؛ لن يستطيع المستخدمين إتمام دفع مسبق إليك حتى تضيف واحدة.');
+  var f = r63ReadPayForm('vpd');
+  if(!r63ValidatePayForm(f)) return;
+  /* نشاط محلي تجريبي بلا معرّف خادم: احفظ محليًا كما كان. */
+  if(!w4IsUuid(b.id)){
+    b.paymentDetails = f.pd;
+    b.enabledPaymentMethods = f.enabled.slice();
+    addLog('حدّث صاحب النشاط «' + b.name + '» بيانات دفعه المباشر — الطرق المفعّلة الآن: ' + f.enabled.map(function(m){ return r63MethodLabelAr(m); }).join('، ') + '.');
+    saveState(); render();
+    toast(r63PaySavedToast(f, false));
+    return;
+  }
+  /* نشاط خادم (خاصتك فقط): الحفظ عبر الخادم — والخدمة ترفض 403 إن لم يكن
+     النشاط ملكًا لك. لا تُحدَّث المرآة المحلية إلا بعد نجاح الخادم. */
+  apiPatch('/vendors/' + b.id + '/payment-details', {paymentDetails: f.pd, enabledPaymentMethods: f.enabled}).then(function(res){
+    b.paymentDetails = f.pd;
+    b.enabledPaymentMethods = f.enabled.slice();
+    /* R63: حدّث المرآة من ردّ الخادم (paymentMethods + القائمة الصريحة)،
+       وأبطل كاش طرق السلة وعلامة مزامنة التبويب حتى تُقرأ القائمة الجديدة. */
+    try{ if(res && res.id && typeof upsertBizFromServer === 'function') upsertBizFromServer(res); }catch(e){}
+    try{ if(typeof W3 !== 'undefined' && W3 && W3.vendorMethods) delete W3.vendorMethods[b.id]; }catch(e){}
+    try{ if(typeof W4 !== 'undefined' && W4 && W4._pdSynced) delete W4._pdSynced[b.id]; }catch(e){}
+    addLog('حدّث صاحب النشاط «' + b.name + '» بيانات دفعه المباشر — الطرق المفعّلة الآن: ' + f.enabled.map(function(m){ return r63MethodLabelAr(m); }).join('، ') + '.');
+    saveState(); render();
+    toast(r63PaySavedToast(f, true));
   }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ بيانات الدفع — حاول مرة أخرى.'), true); });
 };
 /* ---------- إكمال إعداد النشاط: كل خطوة تُحفظ على الخادم ---------- */
@@ -20330,8 +20459,10 @@ function w3VendorMethods(bizId){
 }
 /* D7: تسمية طرق الدفع في شرح السلة = اتحاد الطرق المسجلة فعليًا لدى
    أنشطة السلة (من الخادم عبر w3VendorMethods، محفوظة في W3.vendorMethods).
-   أثناء التحميل «…» — لا قائمة ثابتة أبدًا. النقدي خيار حقيقي دائمًا:
-   نشاط بلا أي طريقة رقمية مسجلة يساهم بـ«نقدي» وحده. */
+   أثناء التحميل «…» — لا قائمة ثابتة أبدًا. R63: النقدي يُذكر فقط إن كان
+   في قائمة الخادم فعلًا — نشاط خادم بلا طرق في قائمته لا يساهم بشيء
+   (الكاش نفسه ممكن يكون مقفول)؛ الصفوف المحلية التجريبية بس تحتفظ
+   بالافتراض القديم «بلا طرق رقمية = نقدي». */
 function w3CartMethodsLabel(){
   if(typeof W3==='undefined' || !W3) return '…';
   if(!W3.vendorMethods) W3.vendorMethods = {};
@@ -20362,10 +20493,10 @@ function w3CartMethodsLabel(){
       if(m==='cash_on_delivery' || m==='cash_on_site' || m==='cod' || m==='cash_site'){ pushLabel('نقدي'); return; }
       pushLabel(w3MethodLabelAr(m));
     });
-    if(!ms.length) pushLabel('نقدي');
+    if(!ms.length && !(typeof w4IsUuid === 'function' && w4IsUuid(bid))) pushLabel('نقدي');
   });
   if(loading) return '…';
-  return labels.length ? labels.join('، ') : 'نقدي';
+  return labels.length ? labels.join('، ') : '—';
 }
 function w3PickedMethod(radioName){
   var sel = document.querySelector('input[name="'+radioName+'"]:checked');
@@ -26878,6 +27009,7 @@ vendorPayDetailsTab = function(b){
       apiGet('/vendors/' + b.id).then(function(v){
         if(v && v.paymentDetails){
           b.paymentDetails = v.paymentDetails;
+          if(Array.isArray(v.enabledPaymentMethods)) b.enabledPaymentMethods = v.enabledPaymentMethods.slice();
           saveState();
           if(typeof vendorTab !== 'undefined' && vendorTab === 'paydetails') render();
         }
@@ -26889,28 +27021,24 @@ vendorPayDetailsTab = function(b){
 var __w4orig_saveVendorPayDetails = (typeof saveVendorPayDetails === 'function') ? saveVendorPayDetails : null;
 saveVendorPayDetails = function(){
   var b = bizOf(VENDOR_BIZ); if(!b) return;
-  var pd = {};
-  var _bank = (document.getElementById('vpd-bank') || {value: ''}).value.trim();
-  var _vf = (document.getElementById('vpd-vodafone') || {value: ''}).value.trim();
-  var _et = (document.getElementById('vpd-etisalat') || {value: ''}).value.trim();
-  var _or = (document.getElementById('vpd-orange') || {value: ''}).value.trim();
-  var _ip = (document.getElementById('vpd-instapay') || {value: ''}).value.trim();
-  if(_bank) pd.bankAccount = _bank;
-  if(_vf || _et || _or) pd.wallets = {};
-  if(_vf) pd.wallets.vodafone = _vf;
-  if(_et) pd.wallets.etisalat = _et;
-  if(_or) pd.wallets.orange = _or;
-  if(_ip) pd.instapay = _ip;
   /* نشاط محلي تجريبي بلا معرّف خادم: احفظ محليًا كما كان. */
   if(!w4IsUuid(b.id)){ __w4orig_saveVendorPayDetails(); return; }
   /* نشاط خادم (خاصتك فقط): الحفظ عبر الخادم — والخدمة ترفض 403 إن لم يكن
      النشاط ملكًا لك. لا تُحدَّث المرآة المحلية إلا بعد نجاح الخادم. */
-  apiPatch('/vendors/' + b.id + '/payment-details', {paymentDetails: pd}).then(function(){
-    b.paymentDetails = pd;
-    var n = vendorDirectMethods(b.id).length;
-    addLog('حدّث صاحب النشاط «' + b.name + '» بيانات دفعه المباشر على المنصة — الطرق المسجلة الآن: ' + (n ? vendorDirectMethods(b.id).map(function(m){ return methodLabel(m); }).join('، ') : 'لا شيء') + '.');
+  var f = (typeof r63ReadPayForm === 'function') ? r63ReadPayForm('vpd') : null;
+  if(!f){ __w4orig_saveVendorPayDetails(); return; }
+  if(!r63ValidatePayForm(f)) return;
+  apiPatch('/vendors/' + b.id + '/payment-details', {paymentDetails: f.pd, enabledPaymentMethods: f.enabled}).then(function(res){
+    b.paymentDetails = f.pd;
+    b.enabledPaymentMethods = f.enabled.slice();
+    /* R63: حدّث المرآة من ردّ الخادم (paymentMethods + القائمة الصريحة)،
+       وأبطل كاش طرق السلة وعلامة مزامنة التبويب حتى تُقرأ القائمة الجديدة. */
+    try{ if(res && res.id && typeof upsertBizFromServer === 'function') upsertBizFromServer(res); }catch(e){}
+    try{ if(typeof W3 !== 'undefined' && W3 && W3.vendorMethods) delete W3.vendorMethods[b.id]; }catch(e){}
+    try{ if(typeof W4 !== 'undefined' && W4 && W4._pdSynced) delete W4._pdSynced[b.id]; }catch(e){}
+    addLog('حدّث صاحب النشاط «' + b.name + '» بيانات دفعه المباشر على المنصة — الطرق المفعّلة الآن: ' + f.enabled.map(function(m){ return r63MethodLabelAr(m); }).join('، ') + '.');
     saveState(); render();
-    toast(n ? 'تم حفظ بيانات دفعك على المنصة — يستطيع المستخدمين الآن الدفع إليك عبر: ' + vendorDirectMethods(b.id).map(function(m){ return methodLabel(m); }).join('، ') + '.' : 'تم الحفظ — لم تسجّل أي طريقة دفع رقمية؛ لن يستطيع المستخدمين إتمام دفع مسبق إليك حتى تضيف واحدة.');
+    toast(r63PaySavedToast(f, true));
   }).catch(function(e){ w4Err(e); });
 };
 </script>
@@ -33271,6 +33399,18 @@ function w45EditVendor(bizId){
   if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل بيانات النشاط')) return;
   var b = (typeof bizOf === 'function') ? bizOf(bizId) : null;
   if(!b){ toast('النشاط غير موجود.', true); return; }
+  /* R63: اقرأ النشاط من الخادم أولًا — المالك يرى قيم الدفع الكاملة
+     عبر GET /vendors/:id — فتتعبأ حقول الدفع بالقيم الحالية لا بمرآة قديمة. */
+  if(b.uuid && typeof apiGet === 'function' && typeof getToken === 'function' && getToken()){
+    apiGet('/vendors/' + b.uuid).then(function(v){
+      if(v && v.id){ try{ if(typeof upsertBizFromServer === 'function') upsertBizFromServer(v); }catch(e){} }
+      w45EditVendorForm(bizOf(bizId) || b);
+    }).catch(function(){ w45EditVendorForm(b); });
+    return;
+  }
+  w45EditVendorForm(b);
+}
+function w45EditVendorForm(b){
   openModal('<div class="modal-head"><h3>تعديل بيانات النشاط «' + esc(b.name || '') + '»</h3></div>'
     + '<div class="field"><label>اسم النشاط</label><input id="w45-v-name" value="' + esc(b.name || '') + '" /></div>'
     + '<div class="field"><label>رقم الهاتف</label><input id="w45-v-phone" value="' + esc(b.phone || '') + '" dir="ltr" /></div>'
@@ -33278,8 +33418,8 @@ function w45EditVendor(bizId){
     + '<div class="field"><label>المدينة</label><input id="w45-v-city" value="' + esc(b.city || '') + '" /></div>'
     + '<div class="field"><label>ساعات العمل</label><input id="w45-v-hours" value="' + esc(b.hours || '') + '" placeholder="مثال: 9ص — 11م" /></div>'
     + '<div class="field"><label>وصف النشاط</label><textarea id="w45-v-desc" rows="3">' + esc(b.desc || '') + '</textarea></div>'
-    + '<p class="muted small">بيانات الدفع يعدّلها صاحب النشاط نفسه من «إدارة نشاطي» — مسار الدفع مقصور على صاحب النشاط على المنصة.</p>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveVendor(\'' + bizId + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+    + '<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px"><b>طرق الدفع المتاحة للنشاط</b><p class="small muted" style="margin:4px 0 10px">فعّل بس الطرق اللي تناسب النشاط — الطريقة المقفولة مش هتظهر للمستخدمين عند الدفع، ورقمها بيفضل محفوظ وتقدر تفعّلها تاني في أي وقت. التعديل هنا يصل صاحب النشاط فورًا.</p><div class="form-grid">' + r63PayFieldsHTML(b, 'w45') + '</div></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveVendor(\'' + b.id + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function w45SaveVendor(bizId){
   var b = (typeof bizOf === 'function') ? bizOf(bizId) : null;
@@ -33287,21 +33427,43 @@ function w45SaveVendor(bizId){
   var gv = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   var name = gv('w45-v-name');
   if(!name){ toast('اسم النشاط مطلوب.', true); return; }
+  /* R63: تحقق من طرق الدفع قبل أي طلب للخادم — طريقة مفعّلة بلا رقم
+     صحيح توقف الحفظ والنافذة تفضل مفتوحة. */
+  var f = (typeof r63ReadPayForm === 'function') ? r63ReadPayForm('w45') : null;
+  if(f && !r63ValidatePayForm(f)) return;
   var payload = {nameAr: name, phone: gv('w45-v-phone'), area: gv('w45-v-area'), city: gv('w45-v-city'), hours: gv('w45-v-hours'), description: gv('w45-v-desc')};
   var done = function(){
     closeModal(); toast('تم حفظ بيانات النشاط على المنصة.'); render();
     try{ w14AfterMutation('vendors'); }catch(e){}
   };
-  if(b.uuid && typeof apiPatch === 'function' && typeof getToken === 'function' && getToken()){
-    apiPatch('/vendors/' + b.uuid, payload).then(function(upd){
-      try{ if(upd && typeof upsertBizFromServer === 'function') upsertBizFromServer(upd); }catch(e){}
-      done();
-    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ بيانات النشاط.') : ((e && e.message) || 'تعذّر حفظ بيانات النشاط.')), true); });
+  var saveProfile = function(){
+    if(b.uuid && typeof apiPatch === 'function' && typeof getToken === 'function' && getToken()){
+      apiPatch('/vendors/' + b.uuid, payload).then(function(upd){
+        try{ if(upd && typeof upsertBizFromServer === 'function') upsertBizFromServer(upd); }catch(e){}
+        done();
+      }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ بيانات النشاط.') : ((e && e.message) || 'تعذّر حفظ بيانات النشاط.')), true); });
+      return;
+    }
+    b.name = name; b.phone = payload.phone; b.area = payload.area; b.city = payload.city; b.hours = payload.hours; b.desc = payload.description;
+    if(f){ b.paymentDetails = f.pd; b.enabledPaymentMethods = f.enabled.slice(); }
+    try{ saveState(); }catch(e){}
+    done();
+  };
+  /* R63: بيانات الدفع أولًا عبر PATCH /vendors/:id/payment-details
+     (الخادم صار يقبل المالك) ثم بيانات النشاط؛ أي فشل يوقف السلسلة
+     والنافذة تفضل مفتوحة. النشاط المحلي بلا معرّف خادم يُحفظ محليًا. */
+  if(b.uuid && f && typeof apiPatch === 'function' && typeof getToken === 'function' && getToken()){
+    apiPatch('/vendors/' + b.uuid + '/payment-details', {paymentDetails: f.pd, enabledPaymentMethods: f.enabled}).then(function(res){
+      b.paymentDetails = f.pd;
+      b.enabledPaymentMethods = f.enabled.slice();
+      try{ if(res && res.id && typeof upsertBizFromServer === 'function') upsertBizFromServer(res); }catch(e){}
+      try{ if(typeof W3 !== 'undefined' && W3 && W3.vendorMethods) delete W3.vendorMethods[b.id]; }catch(e){}
+      try{ if(typeof W4 !== 'undefined' && W4 && W4._pdSynced) delete W4._pdSynced[b.id]; }catch(e){}
+      saveProfile();
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حفظ طرق الدفع.') : ((e && e.message) || 'تعذّر حفظ طرق الدفع.')), true); });
     return;
   }
-  b.name = name; b.phone = payload.phone; b.area = payload.area; b.city = payload.city; b.hours = payload.hours; b.desc = payload.description;
-  try{ saveState(); }catch(e){}
-  done();
+  saveProfile();
 }
 
 /* --- F3: owner cancel + status control (orders / bookings) --- */
