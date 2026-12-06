@@ -12175,7 +12175,7 @@ function adminComplaints(){
   S.complaints.forEach(function(c){
     var nextBtns = (TICKET_NEXT[c.status]||[]).map(function(st){ return '<button class="btn '+(st==='resolved' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setTicketStatus(\''+c.id+'\',\''+st+'\')">'+TICKET_LABELS[st]+' + حفظ الرد</button>'; }).join('');
     h += '<section class="card" style="padding:15px 17px"><b>'+esc(c.subject)+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+esc(c.no)+' — '+esc(c.type)+' — '+esc(TICKET_KINDS[c.kind||'other'])+'</span><br />'
-      + '<span class="small muted">من: '+esc(c.customer)+' — '+esc(c.time)+' — المسؤول: '+esc(ticketAssignee(c))+(c.refId ? ' — مرتبطة بـ: '+esc(c.refId) : '')+(c.reopenCount ? ' — أُعيد فتحها '+c.reopenCount+' مرة' : '')+'</span><p style="margin:6px 0;color:var(--ink-2)">'+esc(c.details)+'</p>'
+      + '<span class="small muted">صاحب الشكوى: '+esc(c.customer || '—')+' — '+esc(c.time)+' — المسؤول: '+esc(ticketAssignee(c))+(c.refId ? ' — مرتبطة بـ: '+esc(c.refId) : '')+(c.reopenCount ? ' — أُعيد فتحها '+c.reopenCount+' مرة' : '')+'</span><p style="margin:6px 0;color:var(--ink-2)">'+esc(c.details)+'</p>'
       + ((c.attachments||[]).length ? '<p class="small muted" style="margin:4px 0">المرفقات (أسماء ملفات فقط): '+c.attachments.map(function(a){ return esc(a.name)+(a.note ? ' — '+esc(a.note) : ''); }).join('، ')+'</p>' : '')
       + '<div class="field"><label for="tka-'+c.id+'">تعيين موظف مسؤول</label><select id="tka-'+c.id+'"><option value="">— غير مُسندة —</option>'+(S.employees||[]).map(function(e){ return '<option value="'+e.id+'"'+(c.assignee===e.id ? ' selected' : '')+'>'+esc(e.name)+'</option>'; }).join('')+'</select></div>'
       + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="assignTicket(\''+c.id+'\')">تعيين الموظف</button></div>'
@@ -13968,7 +13968,6 @@ function adminStats(){
     + '<tr><td><b>طاولات مطاعم</b></td><td>'+fmt(a.today.sections.tables)+'</td><td>'+fmt(a.week.sections.tables)+'</td><td>'+fmt(a.month.sections.tables)+'</td></tr>'
     + '<tr><td><b>خدمات منزلية وعامة</b></td><td>'+fmt(a.today.sections.svc)+'</td><td>'+fmt(a.week.sections.svc)+'</td><td>'+fmt(a.month.sections.svc)+'</td></tr>'
     + '<tr><td><b>أطباء</b></td><td>'+fmt(a.today.sections.med)+'</td><td>'+fmt(a.week.sections.med)+'</td><td>'+fmt(a.month.sections.med)+'</td></tr>'
-    + '<tr><td><b>قاعات مناسبات</b></td><td>'+fmt(a.today.sections.halls)+'</td><td>'+fmt(a.week.sections.halls)+'</td><td>'+fmt(a.month.sections.halls)+'</td></tr>'
     + '<tr><td><b>دروس تعليمية</b></td><td>'+fmt(a.today.sections.lessons)+'</td><td>'+fmt(a.week.sections.lessons)+'</td><td>'+fmt(a.month.sections.lessons)+'</td></tr>'
     + '<tr><td><b>صيدلية (طلبات أدوية)</b></td><td>'+fmt(a.today.sections.rx)+'</td><td>'+fmt(a.week.sections.rx)+'</td><td>'+fmt(a.month.sections.rx)+'</td></tr>'
     + '<tr><td><b>الإجمالي (مجموع أقسام الحجوزات)</b></td><td><b>'+fmt(w26SecSum(a.today.sections))+'</b></td><td><b>'+fmt(w26SecSum(a.week.sections))+'</b></td><td><b>'+fmt(w26SecSum(a.month.sections))+'</b></td></tr>'
@@ -13986,7 +13985,7 @@ function adminStats(){
         return '<tr><td><b>'+esc(b.name)+'</b></td><td>'+egp(payGrossBiz(b.id))+'</td><td>'+S.orders.filter(function(o){return o.biz===b.id;}).length+'</td><td>'+egp(vendorDue(b.id))+'</td></tr>';
       }).join('')
     + '</tbody></table></div>'
-    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات يوم القاهرة الحالي، وأعمدة «آخر 7 أيام» من آخر 7 أيام تقويمية بتوقيت القاهرة بما فيها اليوم الحالي (حسب يوم إنشاء السجل)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الطلبات والحجوزات الملغاة من كل العدّادات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الخمسة</b> (ملاعب + قاعات + طاولات + خدمات + أطباء)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
+    + '<p class="small muted" style="margin-top:10px">ملاحظة: يُخزَّن مع كل سجل طابع زمني حقيقي (ISO) وقت إنشائه؛ لذلك تُحسب أعمدة «اليوم» من سجلات يوم القاهرة الحالي، وأعمدة «آخر 7 أيام» من آخر 7 أيام تقويمية بتوقيت القاهرة بما فيها اليوم الحالي (حسب يوم إنشاء السجل)، بينما «كل الفترة» تشمل كل السجلات. وتُستبعد الطلبات والحجوزات الملغاة من كل العدّادات هنا كما في لوحة المعلومات الرئيسية. <b>الإجمالي هو مجموع أقسام الحجوزات الستة</b> (ملاعب + قاعات + طاولات + خدمات + أطباء + دروس)؛ طلبات الصيدلية (أدوية وروشتات) تُعدّ ضمن «الطلبات» وليس ضمن الحجوزات، مطابقةً لتقرير الحجوزات من المنصة؛ وبطاقة «الحجوزات» في لوحة المعلومات تستخدم نفس القاعدة ونفس المجموع.</p>';
   return h;
 }
 function exportStatsCSV(){
@@ -14946,16 +14945,42 @@ function adminGrants(){
     }catch(e){}
     h += '<div class="empty">جارٍ تحميل المستخدمين من المنصة…</div>';
   }
-  (w15UsersReady ? w15GrantRows() : []).forEach(function(cu){
+  /* Audit-followup-1 (N47): نطاق تاريخ اللوحة (من/إلى) يقيّد قائمة المستخدمين
+     هنا بتاريخ التسجيل — قبل هذا كان النطاق لا يمسّ هذه القائمة إطلاقًا
+     فبقي كل المستخدمين ظاهرين مهما ضُيّق النطاق. بلا نطاق تُعرض القائمة
+     كاملة كما كانت. المستخدم بلا تاريخ تسجيل يُستبعد أثناء تفعيل النطاق. */
+  var w15AllGrantRows = (w15UsersReady ? w15GrantRows() : []);
+  var w15GrantFrom = (typeof W6 !== 'undefined' && W6) ? (W6.panelFrom || '') : '';
+  var w15GrantTo = (typeof W6 !== 'undefined' && W6) ? (W6.panelTo || '') : '';
+  var w15GrantRangeOn = !!(w15GrantFrom || w15GrantTo);
+  function w15GrantDateOk(cu){
+    if(!w15GrantRangeOn) return true;
+    var d = String((cu && cu.createdAt) || '').slice(0, 10);
+    if(!d) return false;
+    if(w15GrantFrom && d < w15GrantFrom) return false;
+    if(w15GrantTo && d > w15GrantTo) return false;
+    return true;
+  }
+  var w15GrantRowsShown = w15AllGrantRows.filter(w15GrantDateOk);
+  function w15RegTxt(cu){
+    if(!cu || !cu.createdAt) return '';
+    var d = '';
+    try{ d = (typeof w3FmtCairoDate === 'function') ? w3FmtCairoDate(cu.createdAt) : String(cu.createdAt).slice(0, 10); }catch(e){ d = String(cu.createdAt).slice(0, 10); }
+    return ' — مسجَّل: ' + esc(d);
+  }
+  if(w15GrantRangeOn && w15UsersReady){
+    h += '<div class="notice notice-gold">' + icon('info') + '<span><b>نطاق تاريخ التسجيل مفعَّل:</b> معروض ' + w15GrantRowsShown.length + ' من أصل ' + w15AllGrantRows.length + ' مستخدم — المسجَّلون من ' + esc(w15GrantFrom || '…') + ' إلى ' + esc(w15GrantTo || '…') + ' فقط.</span> <button class="btn btn-ghost btn-sm" onclick="w6PanelClearDates()">مسح التاريخ — عرض الكل</button></div>';
+  }
+  w15GrantRowsShown.forEach(function(cu){
     var w14OwnerRow = false;
     try{ w14OwnerRow = (!!(typeof w14OwnerId === 'function' && w14OwnerId()) && String(cu.id) === String(w14OwnerId())) || (!!(typeof S !== 'undefined' && S.isOwner) && !!(S.account && S.account.customerId) && String(cu.id) === String(S.account.customerId)); }catch(e){}
     if(w14OwnerRow){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> <span class="pill pill-paid">مالك المنصة</span><br /><span class="small muted">'+esc(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+'</span><br /><span class="small">نطاق النشر: <b>الكل</b> — مالك المنصة — النشر في كل الأقسام</span></div><div class="row-actions"><span class="small muted">صلاحيات كاملة دائمًا — بلا قسم نشر محدد</span></div></div>';
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> <span class="pill pill-paid">مالك المنصة</span><br /><span class="small muted">'+esc(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+w15RegTxt(cu)+'</span><br /><span class="small">نطاق النشر: <b>الكل</b> — مالك المنصة — النشر في كل الأقسام</span></div><div class="row-actions"><span class="small muted">صلاحيات كاملة دائمًا — بلا قسم نشر محدد</span></div></div>';
       return;
     }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '
       + (cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>'))
-      + '<br /><span class="small muted">'+esc(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+'</span><br />'
+      + '<br /><span class="small muted">'+esc(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+w15RegTxt(cu)+'</span><br />'
       + '<span class="small">إمكانية البيع: '+(cu.sellerGrant ? '<b>ممنوحة</b>' : 'غير ممنوحة')+(cu.sellerGrant && cu.sellerCat && catOf(cu.sellerCat) ? ' — قسم النشر المفتوح: <b>'+esc(catOf(cu.sellerCat).name)+'</b>' : '')+' — إمكانية التوصيل: '+(cu.courierGrant ? '<b>ممنوحة</b>' : 'غير ممنوحة')+'</span></div>'
       + '<div class="row-actions">'
       + '<label class="small" style="font-weight:800">قسم النشر <select id="gr-cat-'+cu.id+'" onchange="ownerSellerCatChange(\''+cu.id+'\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)"><option value=""'+((cu.sellerCat||'')==='' ? ' selected' : '')+'>— اختر قسم النشر —</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((cu.sellerCat||'')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>'
@@ -17627,7 +17652,7 @@ function renderAdmin(){
       : '<p class="muted" style="margin-top:0">تحكم كامل في المنصة: الأقسام، أصحاب الأنشطة، الاشتراكات والعمولات، ومراجعة كل إضافة قبل ظهورها. كل إجراء هنا يُحفظ ويُسجَّل ويظهر أثره فورًا في باقي الواجهات — وكل حدث في التطبيق بيوصلك في الإشعارات.</p>')
     + actAsBarHTML()
     + '<div class="admin-search"><label for="panel-search">بحث داخل اللوحة</label><input id="panel-search" type="search" placeholder="ابحث عن مشترك، نشاط، طلب، حجز، إعلان، موظف، مسؤول توصيل، مستخدم، استرداد، بلاغ، شكوى، مهمة، كوبون، عملية مالية…" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelQ||'') : '')+'" oninput="w6PanelSearch(this.value)" autocomplete="off" />'
-    + '<div class="admin-search-dates"><label>من <input id="panel-search-from" type="date" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelFrom||'') : '')+'" onchange="w6PanelDate()" /></label><label>إلى <input id="panel-search-to" type="date" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelTo||'') : '')+'" onchange="w6PanelDate()" /></label><button type="button" class="btn btn-ghost btn-sm" onclick="w6PanelClearDates()">مسح التاريخ</button><span class="small muted">مع تحديد تاريخ، تُعرض فقط الطلبات والحجوزات ذات التاريخ ضمن النطاق.</span></div>'
+    + '<div class="admin-search-dates"><label>من <input id="panel-search-from" type="date" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelFrom||'') : '')+'" onchange="w6PanelDate()" /></label><label>إلى <input id="panel-search-to" type="date" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelTo||'') : '')+'" onchange="w6PanelDate()" /></label><button type="button" class="btn btn-ghost btn-sm" onclick="w6PanelClearDates()">مسح التاريخ — عرض الكل</button><span class="small muted">مع تحديد تاريخ، تُعرض فقط الطلبات والحجوزات ذات التاريخ ضمن النطاق، والمستخدمون المسجَّلون ضمن النطاق.</span></div>'
     + '<div id="panel-search-results"></div></div>'    + '<div class="admin-picker"><label for="admin-tab-select">قسم اللوحة</label>'
     + '<div class="admin-picker-box"><select id="admin-tab-select" onchange="adminTab=this.value;render()">'+adminOpts+'</select>'
     + '<span class="admin-picker-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l7 7 7-7"/></svg></span></div></div>';
@@ -25722,7 +25747,7 @@ function w4TicketListHTML(withActions){
     var notes = c.notes || [];
     var notesLoaded = !!W4.ticketNotes[c.id];
     h += '<section class="card"' + ' data-w4-ticket="' + c.id + '"' + ' style="padding:15px 17px' + (focus ? ';border:2px solid var(--green-700)' : '') + '"><b>' + esc(c.subject) + '</b> ' + ticketPill(c.status) + ' ' + ticketPriorityPill(c.priority || 'normal') + ' <span class="demo-badge">' + esc(c.no) + ' — ' + esc(c.type) + ' — ' + esc(TICKET_KINDS[c.kind || 'other']) + '</span><br />'
-      + '<span class="small muted">من: ' + esc(c.customer || 'مستخدم') + ' — ' + esc(c.time) + ' — المسؤول: ' + esc(ticketAssignee(c)) + (c.refCode ? ' — مرتبطة بـ: ' + esc(c.refCode) : (c.refId && !(typeof w4IsUuid === 'function' && w4IsUuid(c.refId)) ? ' — مرتبطة بـ: ' + esc(c.refId) : '')) + (c.reopenCount ? ' — أُعيد فتحها ' + c.reopenCount + ' مرة' : '') + '</span><p style="margin:6px 0;color:var(--ink-2)">' + esc(c.details) + '</p>'
+      + '<span class="small muted">' + ((typeof w4IsViewingTicket === 'function' && w4IsViewingTicket(c)) ? 'صاحب طلب المعاينة: ' : 'صاحب الشكوى: ') + esc(c.customer || '—') + ' — ' + esc(c.time) + ' — المسؤول: ' + esc(ticketAssignee(c)) + (c.refCode ? ' — مرتبطة بـ: ' + esc(c.refCode) : (c.refId && !(typeof w4IsUuid === 'function' && w4IsUuid(c.refId)) ? ' — مرتبطة بـ: ' + esc(c.refId) : '')) + (c.reopenCount ? ' — أُعيد فتحها ' + c.reopenCount + ' مرة' : '') + '</span><p style="margin:6px 0;color:var(--ink-2)">' + esc(c.details) + '</p>'
       + ((c.replies || []).length ? '<div class="small" style="margin:4px 0 8px"><b>الردود:</b>' + c.replies.map(function(r){ return '<div style="border-right:3px solid var(--green-700);padding:4px 8px;margin:4px 0"><b>' + esc(r.by) + '</b> <span class="muted">' + esc(r.time) + '</span><br />' + esc(r.text) + '</div>'; }).join('') + '</div>' : '')
       + (withActions ? ('<div class="field"><label for="tka-' + c.id + '">تعيين موظف مسؤول</label><select id="tka-' + c.id + '"><option value="">— غير مُسندة —</option>'
       + (W4.employees || []).map(function(e){ var uid = e.userId || (e.user && e.user.id) || ''; return '<option value="' + uid + '"' + (c.assignee === uid ? ' selected' : '') + '>' + esc(w4EmpNameOf(e)) + '</option>'; }).join('')
@@ -26022,8 +26047,15 @@ function w4OpsMapped(){
     return {id: x.id, no: x.orderNumber, biz: (_m ? _m.biz : ''), customer: ((_m && _m.customer) || x.customerName || ''), items: (_m ? (_m.items || '') : ''), total: (_m ? (_m.total || 0) : 0), zone: (_m ? (_m.zone || 'z-city') : 'z-city'), time: x.createdAt ? w3FmtCairo(x.createdAt) : '', ts: x.createdAt || '', status: x.status};
   }) : [];
   var issues = (o.openIssues && o.openIssues.tickets) ? o.openIssues.tickets.map(function(t){
+    /* Audit-followup-1 (N49): اسم المرسِل من الخادم أولًا (customerName
+       المخصَّب في /ops/center) — الاعتماد على S.complaints وحده كان يُسقط
+       الاسم لتذاكر المعاينة (مفصولة في W4.viewingTickets، لا في
+       S.complaints) ولكل تذكرة لم تكتمل مزامنتها بعد، فظهر «مرسِل غير
+       معروف». ترتيب المصادر: الخادم، ثم الشكاوى، ثم تذاكر المعاينة. */
     var _c = null; (S.complaints || []).forEach(function(cc){ if(cc.id === t.id) _c = cc; });
-    return {kind: 'complaint', id: t.id, no: t.ticketNumber, title: t.subject, status: t.status, customer: (_c ? (_c.customer || '') : ''), time: (_c ? (_c.time || '') : '')};
+    var _v = null; try{ ((typeof W4 !== 'undefined' && W4 && W4.viewingTickets) || []).forEach(function(vc){ if(vc.id === t.id) _v = vc; }); }catch(e){}
+    var _sender = t.customerName || (_c ? (_c.customer || '') : '') || (_v ? (_v.customer || '') : '') || t.senderName || '';
+    return {kind: 'complaint', id: t.id, no: t.ticketNumber, title: t.subject, status: t.status, customer: _sender, sender: _sender, time: ((_c ? (_c.time || '') : '') || (_v ? (_v.time || '') : ''))};
   }) : [];
   var cs = o.courierStatus || {};
   var approved = cs.approved || 0, avail = cs.available || 0, busy = cs.busy || 0;
@@ -26084,8 +26116,9 @@ adminOps = function(){
   else{
     h += '<div class="grid" style="gap:10px">';
     d.issues.forEach(function(s){
-      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(s.title) + '</b> <span class="pill ' + (s.status === 'new' ? 'pill-new' : 'pill-conf') + '">' + (s.status === 'new' ? 'جديدة' : 'قيد المعالجة') + '</span> <span class="demo-badge">' + esc(s.no) + ' — شكوى</span><br />'
-        + '<span class="small muted">من: <b>' + esc(s.customer || 'مرسِل غير معروف') + '</b>' + (s.time ? ' — ' + esc(s.time) : '') + '</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(s.title) + '</b> <span class="pill ' + (s.status === 'new' ? 'pill-new' : 'pill-conf') + '">' + (s.status === 'new' ? 'جديدة' : 'قيد المعالجة') + '</span> <span class="demo-badge">' + esc(s.no) + ' — ' + (s.kind === 'report' ? 'بلاغ' : 'شكوى') + '</span><br />'
+        + '<span class="small"><b>صاحب ' + (s.kind === 'report' ? 'البلاغ' : 'الشكوى') + ':</b> ' + esc(s.sender || s.customer || '—') + '</span><br />'
+        + '<span class="small muted">' + esc(s.time || '') + '</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w4OpsOpenTicket(\'' + s.id + '\')">فتح التذكرة</button><button class="btn btn-gold btn-sm" onclick="w4OpsTicketToTask(\'' + s.id + '\')">تحويل إلى مهمة</button></div></div>';
     });
     h += '</div>';
@@ -29989,10 +30022,13 @@ function w6SearchAll(q, from, to){
   if(!hasRange){ (typeof W3 !== 'undefined' && W3 ? (W3.srvCouriers || []) : []).forEach(function(c){ if(w6Match(c.name, q) || w6Match(c.phone, q)) crs.push({title: c.name || '', sub: 'مسؤول توصيل', hl: c.name || ''}); });
   (S.couriers || []).forEach(function(c){ if(w6Match(c.name, q) || w6Match(c.phone, q)) crs.push({title: c.name, sub: 'مسؤول توصيل', hl: c.name}); }); }
   add('مسؤولو التوصيل', 'delivery', crs);
-  /* المستخدمون */
+  /* المستخدمون — Audit-followup-1 (N47): مع نطاق تاريخ، يُقيَّدون بتاريخ
+     التسجيل (createdAt من /admin/users) بدل إسقاط المجموعة كلها كما كان؛
+     بلا نطاق يسلك dateOk الصحيح دائمًا فلا يتغير شيء. سجل بلا تاريخ
+     يُستبعد أثناء تفعيل النطاق (نفس قاعدة الطلبات والحجوزات). */
   var usrs = [];
-  if(!hasRange){ Object.keys(typeof W4 !== 'undefined' && W4 && W4.users ? W4.users : {}).forEach(function(uid){ var u = W4.users[uid]; if(w6Match(u.fullName, q) || w6Match(u.email, q) || w6Match(u.phone, q)) usrs.push({title: u.fullName || '—', sub: u.email || u.phone || '', hl: u.fullName || ''}); });
-  (S.customers || []).forEach(function(c){ if(w6Match(c.name, q) || w6Match(c.email, q) || w6Match(c.phone, q)) usrs.push({title: c.name, sub: c.email || c.phone || '', hl: c.name}); }); }
+  Object.keys(typeof W4 !== 'undefined' && W4 && W4.users ? W4.users : {}).forEach(function(uid){ var u = W4.users[uid]; if(dateOk(u) && (w6Match(u.fullName, q) || w6Match(u.email, q) || w6Match(u.phone, q))) usrs.push({title: u.fullName || '—', sub: (u.email || u.phone || '') + (hasRange && u.createdAt ? ' — مسجَّل: ' + String(u.createdAt).slice(0, 10) : ''), hl: u.fullName || ''}); });
+  (S.customers || []).forEach(function(c){ if(dateOk(c) && (w6Match(c.name, q) || w6Match(c.email, q) || w6Match(c.phone, q))) usrs.push({title: c.name, sub: c.email || c.phone || '', hl: c.name}); });
   add('المستخدمون', 'grants', usrs);
   /* الاسترداد — محتوى الطلبات: رقم الطلب، العميل، النشاط، السبب */
   var rfs = [];
@@ -30058,6 +30094,10 @@ function w6PanelDate(){
   var t = document.getElementById('panel-search-to');
   W6.panelFrom = f ? f.value : '';
   W6.panelTo = t ? t.value : '';
+  /* Audit-followup-1 (N47): النطاق يقيّد قائمة المستخدمين في تبويب
+     «منح الصلاحيات» أيضًا — أعد رسم اللوحة إن كان مفتوحًا، وإلا بقيت
+     القائمة القديمة ظاهرة حتى تبديل التبويب. */
+  try{ if(typeof adminTab !== 'undefined' && adminTab === 'grants') render(); }catch(e){}
   w6PanelSearch(W6.panelQ || '');
 }
 function w6PanelClearDates(){
@@ -30067,6 +30107,9 @@ function w6PanelClearDates(){
   if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['panel-search-from', 'panel-search-to']);
   var f = document.getElementById('panel-search-from'); if(f) f.value = '';
   var t = document.getElementById('panel-search-to'); if(t) t.value = '';
+  /* Audit-followup-1 (N47): مسح النطاق يعيد قائمة المستخدمين كاملة —
+     أعد الرسم إن كان تبويب المنح مفتوحًا. */
+  try{ if(typeof adminTab !== 'undefined' && adminTab === 'grants') render(); }catch(e){}
   w6PanelSearch(W6.panelQ || '');
 }
 function w6SearchGo(tab, hl){
@@ -33548,6 +33591,9 @@ function w15GrantRows(){
         name: u.fullName || '',
         email: u.email || '',
         phone: u.phone || '',
+        /* Audit-followup-1 (N47): تاريخ التسجيل من الخادم (GET /admin/users
+           يردّ createdAt) — به يقيَّد تبويب المنح بنطاق التاريخ. */
+        createdAt: u.createdAt || '',
         status: u.status || 'active',
         sellerGrant: !!firstAppr,
         sellerCat: firstAppr ? (firstAppr.cat || '') : '',
@@ -34726,7 +34772,21 @@ function w45OwnerOps(){
   h += '<div class="sec-head"><h2>طلبات الخدمة (' + __w45.svcReq.length + ')</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-sr-q">بحث داخل طلبات الخدمة</label><input id="w45-oo-sr-q" placeholder="ابحث باسم العميل أو نوع الخدمة أو المنطقة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-sr\')" /></div></section>'
     + '<div id="w45-oo-sr">' + (__w45.loaded.all && !__w45.svcReq.length ? '<div class="empty">لا توجد طلبات خدمة.</div>' : '') + __w45.svcReq.map(function(r){
-      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.customerName || r.customer || '') + '</b><br /><span class="small muted">' + esc(r.kind || r.type || '') + ' — ' + esc(r.area || '') + ' — الحالة: ' + esc(srLabels[r.status] || r.status || '') + '</span>' + (r.description ? '<br /><span class="small">' + esc(r.description) + '</span>' : '') + '</div>'
+      /* Audit-followup-1 (4.11): رقم الطلب (SR-…) + عروض الأسعار على الصف
+         نفسه — بدونهما كان صفّا سباكة مفتوحان متطابقين ولا يُفرَّق بينهما،
+         والبحث عن الرقم لا يصيب شيئًا. العروض من الخادم أصلًا (present()
+         يردّ no + offers + quotes)؛ الصف كان يتجاهلها. عروض المقدِّمين
+         أولًا، ثم عروض الكتالوج؛ ولا عروض إطلاقًا تُقال صراحة. */
+      var _srNo = r.no || r.requestNumber || r.id || '';
+      var _srQuotes = (r.quotes || []).filter(function(q){ return q.status === 'open'; });
+      var _srOffers = r.offers || [];
+      var _srQuotesHtml = '';
+      if(!_srQuotes.length && !_srOffers.length) _srQuotesHtml = '<br /><span class="small muted">لا توجد عروض أسعار بعد.</span>';
+      else{
+        _srQuotes.forEach(function(q){ _srQuotesHtml += '<br /><span class="small">عرض سعر: <b>' + esc(q.vendorName || '') + '</b>' + (q.productName ? ' — ' + esc(q.productName) : '') + ' — <b>' + egp(q.price) + '</b>' + (q.note ? ' — ' + esc(q.note) : '') + '</span>'; });
+        _srOffers.forEach(function(of){ _srQuotesHtml += '<br /><span class="small muted">عرض من الكتالوج: <b>' + esc(of.name || '') + '</b>' + (of.vendorName ? ' — ' + esc(of.vendorName) : '') + ' — <b>' + egp(of.price) + '</b></span>'; });
+      }
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.customerName || r.customer || '') + '</b> <span class="demo-badge">' + esc(_srNo) + '</span><br /><span class="small muted">' + esc(r.kind || r.type || '') + ' — ' + esc(r.area || '') + ' — الحالة: ' + esc(srLabels[r.status] || r.status || '') + '</span>' + (r.description ? '<br /><span class="small">' + esc(r.description) + '</span>' : '') + _srQuotesHtml + '</div>'
         + '<div class="row-actions"><select onchange="w45SetSvcReqStatus(\'' + r.id + '\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 7px;background:var(--surface);font-size:12px" aria-label="حالة طلب الخدمة">'
         + Object.keys(srLabels).map(function(k){ return '<option value="' + k + '"' + (k === r.status ? ' selected' : '') + '>' + srLabels[k] + '</option>'; }).join('') + '</select>'
         /* R64: حذف طلب الخدمة — التبويب __owner__ أصلًا، والمعالج يحرسه
@@ -34738,7 +34798,7 @@ function w45OwnerOps(){
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-vw-q">بحث داخل طلبات المعاينة</label><input id="w45-oo-vw-q" placeholder="ابحث باسم العميل أو النشاط…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-vw\')" /></div></section>'
     + '<div id="w45-oo-vw">' + (__w45.loaded.all && !__w45.viewing.length ? '<div class="empty">لا توجد طلبات معاينة.</div>' : '') + __w45.viewing.map(function(v){
       return '<div class="card row-card"><div class="grow"><b class="t">' + esc(v.customerName || v.customer || '') + '</b><br /><span class="small muted">' + esc(v.vendorName || '') + ' — ' + esc(v.date || (v.createdAt || '').slice(0, 10)) + ' ' + esc(v.startTime || '') + ' — الحالة: ' + esc(v.status || '') + '</span></div>'
-        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button><button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button><button class="btn btn-danger btn-sm" onclick="w45DeleteViewing(\'' + v.id + '\')">حذف</button></div></div>';
+        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button><button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button>' + (((v.status === 'pending' || v.status === 'confirmed')) ? '<button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'cancelled\')">إلغاء</button>' : '') + '</div></div>';
     }).join('') + '</div>';
   /* doctors */
   h += '<div class="sec-head"><h2>الأطباء (' + __w45.doctors.length + ')</h2><span class="line"></span></div>'
@@ -34826,7 +34886,7 @@ function w45SetSvcReqStatus(id, st){
 function w45SetViewingStatus(id, st){
   apiPatch('/viewing-requests/' + id + '/status', {status: st}).then(function(){
     __w45.viewing.forEach(function(v){ if(v.id === id) v.status = st; });
-    toast(st === 'confirmed' ? 'تم اعتماد طلب المعاينة.' : 'تم رفض طلب المعاينة.'); render();
+    toast(st === 'confirmed' ? 'تم اعتماد طلب المعاينة.' : (st === 'cancelled' ? 'تم إلغاء طلب المعاينة.' : 'تم رفض طلب المعاينة.')); render();
   }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تغيير حالة طلب المعاينة.') : ((e && e.message) || 'تعذّر تغيير حالة طلب المعاينة.')), true); render(); });
 }
 /* R46 (owner-options) — reschedule a viewing request's date/time
@@ -34859,16 +34919,9 @@ function w46SaveViewing(id){
     toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تغيير موعد المعاينة.') : ((e && e.message) || 'تعذّر تغيير موعد المعاينة.')), true);
   });
 }
-function w45DeleteViewing(id){
-  var doDelete = function(){
-    apiDelete('/viewing-requests/' + id).then(function(){
-      __w45.viewing = __w45.viewing.filter(function(x){ return x.id !== id; });
-      toast('تم حذف طلب المعاينة.'); render();
-    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف طلب المعاينة.') : ((e && e.message) || 'تعذّر حذف طلب المعاينة.')), true); });
-  };
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف طلب المعاينة', 'سيُحذف طلب المعاينة نهائيًا. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
-  else doDelete();
-}
+/* Audit-followup-1: w45DeleteViewing حُذف — طلب المعاينة يُلغى ولا يُحذف
+   (زر «إلغاء» في الصف يستدعي w45SetViewingStatus(…,'cancelled')؛ الحذف
+   النهائي من الخادم باقٍ في الـ API للمالك فقط إن احتاجه منسّق التنظيف). */
 function w45EditDoctor(id){
   var d = null; __w45.doctors.forEach(function(x){ if(x.id === id) d = x; });
   if(!d){ toast('الطبيب غير موجود.', true); return; }
@@ -34942,8 +34995,15 @@ if(__w45orig_w6SearchAll){
       if(vw.length) groups.push({label: 'طلبات المعاينة', tab: 'ownerops', items: vw.map(function(x){ return {text: (x.customerName || '') + ' — ' + (x.vendorName || '') + ' — ' + (x.status || ''), go: 'ownerops'}; })});
       var jb = (__w45.jobs || []).filter(function(x){ return hits(x.title, q) || hits(x.companyName, q); });
       if(jb.length) groups.push({label: 'الوظائف', tab: 'ownerops', items: jb.map(function(x){ return {text: (x.title || '') + ' — ' + (x.companyName || ''), go: 'ownerops'}; })});
-      var sr = (__w45.svcReq || []).filter(function(x){ return hits(x.customerName, q) || hits(x.kind, q) || hits(x.type, q) || hits(x.area, q); });
-      if(sr.length) groups.push({label: 'طلبات الخدمة', tab: 'ownerops', items: sr.map(function(x){ return {text: (x.customerName || '') + ' — ' + (x.kind || x.type || '') + ' — ' + (x.area || ''), go: 'ownerops'}; })});
+      /* Audit-followup-1 (4.11): البحث برقم الطلب (SR-…) — كان الفلتر
+         يطابق الاسم/النوع/المنطقة فقط فلم يجد «SR-3JIIPA» أبدًا. الرقم
+         في نص العنصر أيضًا ليظهر في النتيجة. نطاق التاريخ (إن حُدّد)
+         يقيّد بتاريخ الطلب كما في باقي المجموعات المؤرَّخة. */
+      var sr = (__w45.svcReq || []).filter(function(x){
+        if(from || to){ var _sd = String(x.date || x.createdAt || '').slice(0, 10); if(!_sd) return false; if(from && _sd < from) return false; if(to && _sd > to) return false; }
+        return hits(x.no, q) || hits(x.requestNumber, q) || hits(x.customerName, q) || hits(x.kind, q) || hits(x.type, q) || hits(x.area, q);
+      });
+      if(sr.length) groups.push({label: 'طلبات الخدمة', tab: 'ownerops', items: sr.map(function(x){ return {text: ((x.no || x.requestNumber || '') + ' — ' + (x.customerName || '') + ' — ' + (x.kind || x.type || '') + ' — ' + (x.area || '')), go: 'ownerops'}; })});
     }
     return groups;
   };
