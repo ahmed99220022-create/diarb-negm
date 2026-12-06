@@ -853,15 +853,20 @@ export class AuthController {
         // not survive a restart — fine for dev); any other boot without
         // JWT_SECRET fails loudly instead of signing with a published
         // literal.
+        // R59 (Ahmed, 2026-12-06): a signed-in session stays open on the
+        // user's device until THAT user taps logout — no expiry. Revocation
+        // is by tokenVersion (R56): POST /auth/logout bumps the user's live
+        // version and the guard rejects the old token. Tokens therefore
+        // carry no `exp` claim; signOptions has no expiresIn.
         const secret = process.env.JWT_SECRET;
-        if (secret) return { secret, signOptions: { expiresIn: '30d' } };
+        if (secret) return { secret, signOptions: {} };
         const isLocalDev = process.env.NODE_ENV === 'development'
           || process.env.NODE_ENV === 'test' || process.env.LOCAL_DEV === 'true';
         if (!isLocalDev) {
           throw new Error('JWT_SECRET is not set — refusing to sign tokens with a fallback secret');
         }
         console.warn('[auth] JWT_SECRET not set — using a random per-boot secret (local dev only)');
-        return { secret: crypto.randomBytes(32).toString('hex'), signOptions: { expiresIn: '30d' } };
+        return { secret: crypto.randomBytes(32).toString('hex'), signOptions: {} };
       },
     }),
   ],
