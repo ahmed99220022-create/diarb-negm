@@ -3176,7 +3176,7 @@ function showBookingReceipt(bk){
     + '<div class="kv"><span>حالة الدفع</span><b>'+w3PayStatusLabel(bk)+'</b></div>'
     + '<div class="kv"><span>حالة الحجز</span><b>'+esc(ORDER_LABELS[bk.serverStatus||bk.status] || bk.serverStatus || bk.status || '—')+'</b></div>'
     + '<p class="small muted" style="margin:8px 0 0">يظهر هذا الحجز في «حجوزاتي» لديك وفي لوحة صاحب الملعب. سياسة الإلغاء: استرداد كامل قبل أكثر من 48 ساعة، 50% قبل 48 ساعة وأكثر من 24 ساعة، ولا استرداد قبل 24 ساعة أو أقل.</p>'+nextStepLine('booking')
-    + (bk.receiptNumber ? '<div class="kv"><span>رقم الإيصال المُرسل</span><b dir="ltr">'+esc(bk.receiptNumber)+'</b></div>' : '')+'</div>'
+    + w3SentReceiptKV(bk) +'</div>'
     + ((bk.serverId && (bk.paymentStatus==='awaiting_payment_confirmation' || bk.paymentStatus==='pending_payment')) ? '<div class="form-actions" style="margin-top:10px"><button class="btn btn-gold" onclick="closeModal();w3ShowPayDetail(\'booking\',\''+bk.id+'\')">عرض بيانات الدفع وإدخال رقم الإيصال</button></div>' : '')
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض حجوزاتي</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>';
   openModal(h);
@@ -3268,7 +3268,7 @@ function showTableReceipt(tb){
     + '<div class="kv"><span>حالة الدفع</span><b>'+w3PayStatusLabel(tb)+'</b></div>'
     + '<div class="kv"><span>حالة الحجز</span><b>'+esc(ORDER_LABELS[tb.serverStatus||tb.status] || tb.serverStatus || tb.status || '—')+'</b></div>'
     + '<p class="small muted" style="margin:8px 0 0">يُخصم العربون من فاتورتك عند الحضور، ويظهر الحجز في «حجوزاتي» وفي لوحة المطعم.</p>'+nextStepLine('table')
-    + (tb.receiptNumber ? '<div class="kv"><span>رقم الإيصال المُرسل</span><b dir="ltr">'+esc(tb.receiptNumber)+'</b></div>' : '')+'</div>'
+    + w3SentReceiptKV(tb) +'</div>'
     + ((tb.serverId && (tb.paymentStatus==='awaiting_payment_confirmation' || tb.paymentStatus==='pending_payment')) ? '<div class="form-actions" style="margin-top:10px"><button class="btn btn-gold" onclick="closeModal();w3ShowPayDetail(\'table\',\''+tb.id+'\')">عرض بيانات الدفع وإدخال رقم الإيصال</button></div>' : '')
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض حجوزاتي</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>';
   openModal(h);
@@ -3663,7 +3663,7 @@ function openOrderTimeline(kind, id){
     + (found.fee ? '<div class="kv"><span>رسوم التوصيل — نقدًا عند الاستلام</span><b class="price">'+egp(found.fee)+'</b></div>' : '')
     + '<div class="kv"><span>وسيلة الدفع</span><b>'+esc(found.payMethod ? methodLabel(found.payMethod) : 'لم تُختَر بعد')+'</b></div>'
     + '<div class="kv"><span>الدفع</span><b>'+w3PayStatusLabel(found)+'</b></div>'
-    + (found.ent && found.ent.receiptNumber ? '<div class="kv"><span>رقم الإيصال المُرسل</span><b dir="ltr">'+esc(found.ent.receiptNumber)+'</b></div><div class="kv"><span>حالة الإيصال</span><b>'+(found.ent.receiptStatus==='confirmed' ? 'مؤكد — تم تأكيد استلام الدفع' : (found.ent.receiptStatus==='rejected' ? 'مرفوض — أرسل رقمًا صحيحًا من «طلباتي»' : 'بانتظار تأكيد صاحب النشاط'))+'</b></div>' : '')
+    + (found.ent && w3HasReceipt(found.ent) ? w3SentReceiptKV(found.ent)+'<div class="kv"><span>حالة الإيصال</span><b>'+(found.ent.receiptStatus==='confirmed' ? 'مؤكد — تم تأكيد استلام الدفع' : (found.ent.receiptStatus==='rejected' ? 'مرفوض — أرسل رقمًا صحيحًا من «طلباتي»' : 'بانتظار تأكيد صاحب النشاط'))+'</b></div>' : '')
     + '<div class="kv"><span>الحالة الحالية</span><b>'+esc(orderStatusLabel(found.status))+'</b></div>'
     + '<div class="kv"><span>وقت الإنشاء</span><b>'+esc(found.created||'—')+'</b></div>'
     + (found.refundRec ? '<div class="kv"><span>الاسترداد '+esc(found.refundRec.no)+'</span><b>'+({pending:'قيد مراجعة الإدارة',approved:'اعتُمد',rejected:'مرفوض'})[found.refundRec.status]+' — '+egp(found.refundRec.amount)+(found.refundRec.rejectReason ? ' — السبب: '+esc(found.refundRec.rejectReason) : '')+'</b></div>' : (found.refund ? '<div class="kv"><span>الاسترداد وفق السياسة</span><b>'+egp(found.refund)+'</b></div>' : ''))
@@ -4290,7 +4290,7 @@ function vendorBookings(b, isField){
         + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">الدفع: '+(bk.paid? 'مدفوع — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من صاحب النشاط — الفترة غير محجوبة حتى التأكيد' : (bk.status==='pending_payment' ? 'بانتظار الدفع المسبق — الفترة غير محجوبة حتى الدفع' : 'غير مدفوع بعد')))+' — أُنشئ: '+esc(bk.created)+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (bk.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تأكيد استلام الدفع — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -4315,7 +4315,7 @@ function vendorBookings(b, isField){
         + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">العربون: '+egp(bk.deposit||0)+' — المدفوع منه: '+egp(bk.depositPaid||0)+' — المتبقي من الإجمالي: '+egp(bal)+'</span>'
         + '<br /><span class="small muted">الدفع: '+(bk.paid ? 'مدفوع بالكامل — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفعة الحالية من صاحب النشاط' : (bk.paymentStatus==='partially_paid' ? 'العربون مدفوع — الباقي '+egp(bal)+' بانتظار تحويل العميل' : 'غير مدفوع بعد')))+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (bk.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تأكيد استلام الدفع — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -4330,7 +4330,7 @@ function vendorBookings(b, isField){
       + '<span>'+esc(tb.date)+' — '+fmtHour(tb.time)+' — '+tb.guests+' أشخاص — العربون: </span><b class="price">'+egp(tb.deposit)+'</b>'
       + w47BookingContactHTML(tb)
       + '</div>'
-      + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (tb.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تأكيد استلام العربون — '+esc(tb.no||'')+' — '+egp(tb.deposit)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : (tb.status==='confirmed' ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : ''))
+      + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(tb) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تم استلام المبلغ — '+esc(tb.no||'')+' — '+egp(tb.deposit)+'</button>' + w3ReceiptPhotoThumb(tb.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : (tb.status==='confirmed' ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : ''))
       + '</div>';
   });
   return h + '</div>';
@@ -4721,12 +4721,12 @@ function vendorOrders(myOrders){
   h += '<div class="grid" style="gap:10px">';
   myOrders.forEach(function(o){
     h += '<div class="card row-card"><div class="grow"><b class="t">طلب '+esc(o.no||'')+' — '+esc(o.customer||'صاحب الطلب')+'</b> '+orderPill(o.status)+'<br />'
-      + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+(o.customerPhone ? ' — هاتف صاحب الطلب: <b dir="ltr">'+esc(o.customerPhone)+'</b>' : '')+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+'</span><br />'
+      + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+(o.customerPhone ? ' — هاتف صاحب الطلب: <b dir="ltr">'+esc(o.customerPhone)+'</b>' : '')+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(o.receiptPhotoUrl ? ' — <a href="'+esc(o.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+'</span><br />'
       + '<span>'+esc(o.items)+'</span><br />'
       + (o.flow==='v2' ? '<span class="muted small">العنوان: '+esc(o.address||'—')+'</span><br />' : '')
       + '<span class="muted small">حالة الدفع: </span>'+(o.paid? '<span class="pill pill-paid">مدفوع — '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+'</span>' : (o.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-conf">غير مدفوع بعد</span>'))+'<br />'
-      + (o.status==='awaiting_payment_confirmation' && o.receiptNumber ? '<span class="small">إيصال صاحب الطلب رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b> — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — طابق هذا الرقم مع تحويلك قبل التأكيد.</span><br />' : '')
-      + (o.status==='awaiting_payment_confirmation' && !o.receiptNumber ? '<span class="small muted">لم يرسل صاحب الطلب رقم الإيصال بعد — اطلب منه إرساله من «طلباتي وحجوزاتي» قبل تأكيد الاستلام.</span><br />' : '')
+      + (o.status==='awaiting_payment_confirmation' && w3HasReceipt(o) ? '<span class="small">'+(o.receiptNumber ? 'إيصال صاحب الطلب رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b> — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — طابق هذا الرقم مع تحويلك قبل التأكيد.' : 'أرسل صاحب الطلب صورة الإيصال — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — افتحها وطابقها مع تحويلك قبل التأكيد.')+'</span>' + (o.receiptPhotoUrl ? w3ReceiptPhotoThumb(o.receiptPhotoUrl) : '') + '<br />' : '')
+      + (o.status==='awaiting_payment_confirmation' && !w3HasReceipt(o) ? '<span class="small muted">لم يرسل صاحب الطلب رقم الإيصال أو صورة الإيصال بعد — اطلب منه إرساله من «طلباتي وحجوزاتي» قبل تأكيد الاستلام.</span><br />' : '')
       + '<span class="muted small">'+esc(o.time)+' — قيمة الطلب: </span><b class="price">'+egp(o.total)+'</b>'
       + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على الشراء الأونلاين): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — صافي مستحق النشاط من الطلب: </span><b class="price">'+egp(Math.round((o.total-commForOrder(o))*100)/100)+'</b>' : '')
       + (o.fee? '<span class="muted small"> + رسوم توصيل (نقدًا لمسؤول التوصيل عند الاستلام) </span><b class="price">'+egp(o.fee)+'</b>' : '')
@@ -4741,7 +4741,7 @@ function vendorOrders(myOrders){
 function orderActions(o){
   if(o.flow==='v2'){
     var btns = '';
-    if(o.status==='awaiting_payment_confirmation') btns = (o.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'order\',\''+o.id+'\')">تأكيد استلام الدفع — '+esc(o.no||'')+' — '+egp(w3OnlineTotalOf(o))+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>')+(o.fee? '<span class="small muted">+ توصيل '+egp(o.fee)+' نقدًا لمسؤول التوصيل عند الاستلام (ليست من مبلغ التحويل)</span>':'')+'<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'order\',\''+o.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>';
+    if(o.status==='awaiting_payment_confirmation') btns = (w3HasReceipt(o) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'order\',\''+o.id+'\')">تم استلام المبلغ — '+esc(o.no||'')+' — '+egp(w3OnlineTotalOf(o))+'</button>' : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>')+(o.fee? '<span class="small muted">+ توصيل '+egp(o.fee)+' نقدًا لمسؤول التوصيل عند الاستلام (ليست من مبلغ التحويل)</span>':'')+'<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'order\',\''+o.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>';
     else if(o.status==='received') btns = '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'preparing\')">قبول وبدء التحضير</button><button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>';
     else if(o.status==='preparing') btns = '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'with_courier\')">تسليم الطلب لمسؤول التوصيل</button>';
     else if(o.status==='with_courier') btns = '<button class="btn btn-gold btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'delivered\')">تأكيد التسليم للمستخدم</button>';
@@ -6596,14 +6596,14 @@ function receiptRow(p, actions){
   var h = '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.label||('عملية دفع '+p.txn))+'</b> '+payStatusPill(p.status)+'<br /><span class="muted small">رقم العملية: <b dir="ltr">'+esc(p.txn)+'</b></span><br />'
     + '<span>'+esc(p.label)+'</span><br />'
     + '<span class="muted small">'+(b? esc(b.name)+' — ' : '')+'طريقة الدفع: '+esc((typeof w3MethodLabelAr==='function') ? w3MethodLabelAr(p.method) : methodLabel(p.method))+' — المستخدم: '+esc(p.customer||((S.account&&S.account.name)||'أنت'))+' — '+esc(p.time)+'</span><br />'
-    + '<span class="muted small">المبلغ: </span><b class="price">'+egp(p.amount)+'</b>' + (p.status==='awaiting_confirmation' ? '<br /><span class="small">بانتظار تأكيد صاحب النشاط لاستلام هذا التحويل — يُؤكد الطلب فور تأكيده من لوحته.</span>' : '') + (p.receiptNumber ? '<br /><span class="small">رقم الإيصال: <b dir="ltr">'+esc(p.receiptNumber)+'</b></span>' : '') + '</div>';
+    + '<span class="muted small">المبلغ: </span><b class="price">'+egp(p.amount)+'</b>' + (p.status==='awaiting_confirmation' ? '<br /><span class="small">بانتظار تأكيد صاحب النشاط لاستلام هذا التحويل — يُؤكد الطلب فور تأكيده من لوحته.</span>' : '') + (w3HasReceipt(p) ? ((p.receiptNumber ? '<br /><span class="small">رقم الإيصال: <b dir="ltr">'+esc(p.receiptNumber)+'</b></span>' : '') + (p.receiptPhotoUrl ? w3ReceiptPhotoThumb(p.receiptPhotoUrl) : '')) : '') + '</div>';
   if(actions){
     var btns = '';
     /* R14: زر إدخال رقم الإيصال لصفوف الحجوزات بانتظار الدفع — فقط إن حُلّ الصف إلى مرآة خادمية بانتظار الدفع (لا زر ميت أبدًا) */
     if(p.status==='awaiting_confirmation' && (p.refType==='booking'||p.refType==='table'||p.refType==='med')){
       var _mir = null;
       try{ _mir = (typeof w3FindMirror==='function') ? w3FindMirror(p.refType, p.refId || (p.refIds||[])[0]) : null; }catch(e){}
-      if(_mir && _mir.serverId && !_mir.receiptNumber && (_mir.paymentStatus==='awaiting_payment_confirmation' || _mir.paymentStatus==='pending_payment')) btns += '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetail(\''+p.refType+'\',\''+_mir.id+'\')">أدخل رقم الإيصال</button>';
+      if(_mir && _mir.serverId && !w3HasReceipt(_mir) && (_mir.paymentStatus==='awaiting_payment_confirmation' || _mir.paymentStatus==='pending_payment')) btns += '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetail(\''+p.refType+'\',\''+_mir.id+'\')">أدخل رقم الإيصال</button>';
     }
     if(p.status==='failed') btns += '<button class="btn btn-gold btn-sm" onclick="retryPayment(\''+p.id+'\')">إعادة محاولة الدفع</button>';
     if(p.status==='refunded') btns += '<span class="small muted">استُرد هذا المبلغ إلى محفظة المستخدم بعد اعتماد الإدارة.</span>';
@@ -6990,8 +6990,8 @@ function adminPendingReceipts(){
       var srvId = (r.kind==='order' ? r.orderId : r.bookingId) || '';
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(r.customerName||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+'<br />'
         + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
-        + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(r.customerName||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b> — أُرسل: '+esc(w3FmtCairo(r.submittedAt))+'</span></div>'
-        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">تأكيد استلام الدفع</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button></div>'
+        + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(r.customerName||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.receiptPhotoUrl ? ' — <a href="'+esc(r.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+' — أُرسل: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
+        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button></div>'
         + '</div>';
     });
     h += '</div>';
@@ -7502,8 +7502,8 @@ function vendorPaymentsTab(b){
     var label = (r.kind==='order' ? 'طلب ' : 'حجز ') + (r.orderNumber||r.bookingNumber||'');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(r.customerName||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+'<br />'
       + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
-      + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(r.customerName||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b> — أُرسل: '+esc(w3FmtCairo(r.submittedAt))+'</span></div>'
-      + (mir ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">تأكيد استلام الدفع</button><button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">لم يصلني الدفع</button></div>'
+      + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(r.customerName||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.receiptPhotoUrl ? ' — <a href="'+esc(r.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+' — أُرسل: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
+      + (mir ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">لم يصلني الدفع</button></div>'
              : '<div class="row-actions"><span class="small muted">جارٍ تحميل بيانات الطلب/الحجز…</span></div>')
       + '</div>';
   }); h += '</div>'; }
@@ -8853,7 +8853,7 @@ function showMedReceipt(a){
     + '<div class="kv"><span>'+(a.visitReason==='followup' ? 'قيمة الإعادة المدفوعة' : 'قيمة الكشف المدفوعة')+'</span><b class="price">'+egp(a.fee)+'</b></div>'
     + ((a.visitReason==='followup' && a.followupAllowed!=null) ? '<div class="kv"><span>الإعادات المتبقية بعد هذه الزيارة</span><b>'+Math.max(0, a.followupAllowed - (a.followupUsed||0))+' من '+a.followupAllowed+'</b></div>' : '')
     + '<p class="small muted" style="margin:8px 0 0">بيانات المريض وسبب الزيارة تظهر للطبيب المعني فقط؛ والإدارة ترى أعداد الحجوزات فقط دون أسماء. يظهر الموعد في «حجوزاتي» وفي لوحة الطبيب.</p>'+nextStepLine('med')+'</div>'
-    + (a.receiptNumber ? '<div class="kv"><span>رقم الإيصال المُرسل</span><b dir="ltr">'+esc(a.receiptNumber)+'</b></div>' : '')
+    + w3SentReceiptKV(a)
     + ((a.serverId && (a.paymentStatus==='awaiting_payment_confirmation' || a.paymentStatus==='pending_payment')) ? '<div class="form-actions" style="margin-top:10px"><button class="btn btn-gold" onclick="closeModal();w3ShowPayDetail(\'med\',\''+a.id+'\')">عرض بيانات الدفع وإدخال رقم الإيصال</button></div>' : '')
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض حجوزاتي</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
@@ -10615,7 +10615,7 @@ function vendorDoctorTab(b){
           + '<span class="small muted">' + esc(a.date) + ' — ' + fmtHour(a.time) + ' — ' + (a.visitReason==='followup' ? 'سعر الإعادة' : 'الكشف') + ': ' + egp(a.fee) + ' — الدفع: ' + (a.paid?'مدفوع ('+(a.payMethod?methodLabel(a.payMethod):'')+')':(a.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من الطبيب':'غير مدفوع بعد')) + '</span>'
           + w47BookingContactHTML(a)
           + '</div>'
-          + (a.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (a.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'med\',\''+a.id+'\')">تأكيد استلام الدفع — '+esc(a.no||'')+' — '+egp(a.fee)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'med\',\''+a.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : (a.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : ''))
+          + (a.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(a) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'med\',\''+a.id+'\')">تم استلام المبلغ — '+esc(a.no||'')+' — '+egp(a.fee)+'</button>' + w3ReceiptPhotoThumb(a.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'med\',\''+a.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : (a.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : ''))
           + '</div>';
       });
       h += '</div>';
@@ -10844,7 +10844,7 @@ function vendorRxTab(b){
       + '<div class="row-actions">'
       + (r.kind==='rx' ? '<label class="small muted">سعر الروشتة (ج.م) <input id="rxp-'+r.id+'" type="number" min="1" step="any" value="'+(r.price||'')+'" placeholder="حدّد السعر" style="width:96px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label><button class="btn btn-gold btn-sm" onclick="setRxPrice(\''+r.id+'\')">حفظ السعر وإشعار المستخدم</button>' : '')
       + vendorRxCourierBox(r)
-      + (r.status==='awaiting_payment_confirmation' ? (r.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'rx\',\''+r.id+'\')">تأكيد استلام الدفع — '+esc(r.no||'')+' — '+egp(r.price||0)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'rx\',\''+r.id+'\')">لم يصلني الدفع</button>' : (r.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع المستخدم المسبق</span>' : (next ? '<button class="btn btn-green btn-sm" onclick="setRxStatus(\''+r.id+'\',\''+next[0]+'\')">'+next[1]+'</button>' : '<span class="pill pill-done">مكتمل</span>')))
+      + (r.status==='awaiting_payment_confirmation' ? (w3HasReceipt(r) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'rx\',\''+r.id+'\')">تم استلام المبلغ — '+esc(r.no||'')+' — '+egp(r.price||0)+'</button>' + w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'rx\',\''+r.id+'\')">لم يصلني الدفع</button>' : (r.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع المستخدم المسبق</span>' : (next ? '<button class="btn btn-green btn-sm" onclick="setRxStatus(\''+r.id+'\',\''+next[0]+'\')">'+next[1]+'</button>' : '<span class="pill pill-done">مكتمل</span>')))
       + '</div></div>';
   });
   return h + '</div>';
@@ -11053,7 +11053,7 @@ function vendorSvcTab(b){
       + w47BookingContactHTML(sv)
       + '<span class="small muted"> — الدفع: '+(sv.paid?'مدفوع ('+(sv.payMethod?methodLabel(sv.payMethod):'')+')':(sv.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من النشاط':'غير مدفوع بعد'))+(sv.note?' — '+esc(sv.note):'')+'</span></div>'
       + '<div class="row-actions">'
-      + (sv.status==='awaiting_payment_confirmation' ? (sv.receiptNumber ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'svc\',\''+sv.id+'\')">تأكيد استلام الدفع — '+esc(sv.no||'')+' — '+egp(sv.price)+'</button>' : '<span class="small muted">بانتظار رقم الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'svc\',\''+sv.id+'\')">لم يصلني الدفع</button>' : (sv.status==='confirmed' ? '<button class="btn btn-green btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'done\')">تم التنفيذ</button>' : ''))
+      + (sv.status==='awaiting_payment_confirmation' ? (w3HasReceipt(sv) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'svc\',\''+sv.id+'\')">تم استلام المبلغ — '+esc(sv.no||'')+' — '+egp(sv.price)+'</button>' + w3ReceiptPhotoThumb(sv.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'svc\',\''+sv.id+'\')">لم يصلني الدفع</button>' : (sv.status==='confirmed' ? '<button class="btn btn-green btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'done\')">تم التنفيذ</button>' : ''))
       + ((sv.status==='confirmed' || sv.status==='pending_payment' || sv.status==='awaiting_payment_confirmation') ? '<button class="btn btn-danger btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'cancelled\')">إلغاء الحجز</button>' : '')
       + '</div></div>';
   });
@@ -19914,6 +19914,7 @@ function w3MirrorOrder(o){
        so the pharmacist's tab can show the real image. */
     rxImage:(o.rxImageDataUrl||null),
     receiptNumber:(o.receiptNumber||null),
+    receiptPhotoUrl:(o.receiptPhotoUrl||null),
     receiptStatus:(o.receiptStatus||null),
     itemsRaw: (o.items || []).slice(), items:w3OrderItemsText(o), total:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0)))), fee:Number(o.deliveryFee||0),
     cashOnDeliveryFee:(o.cashOnDeliveryFee!=null ? Number(o.cashOnDeliveryFee) : Number(o.deliveryFee||0)),
@@ -19984,6 +19985,7 @@ function w3MirrorRxOrder(o){
        so the pharmacist's tab can show the real image. */
     rxImage:(o.rxImageDataUrl||null),
     receiptNumber:(o.receiptNumber||null),
+    receiptPhotoUrl:(o.receiptPhotoUrl||null),
     receiptStatus:(o.receiptStatus||null),
     time:w3FmtCairo(o.createdAt), ts:o.createdAt||new Date().toISOString(),
     vendorPaymentDetail:o.vendorPaymentDetail||null, serverStatus:o.status,
@@ -20046,7 +20048,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
     var ex=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
     if(ex){ var id=ex.id; for(var k in bk) ex[k]=bk[k]; ex.id=id; return ex; }
     S.bookings.unshift(bk); return bk;
@@ -20064,7 +20066,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
     var ex2=null; S.tableBookings.forEach(function(x){ if(x.serverId===b.id) ex2=x; });
     if(ex2){ var id2=ex2.id; for(var k2 in tb) ex2[k2]=tb[k2]; ex2.id=id2; return ex2; }
     S.tableBookings.unshift(tb); return tb;
@@ -20080,7 +20082,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
     var ex3=null; S.medAppts.forEach(function(x){ if(x.serverId===b.id) ex3=x; });
     if(ex3){ var id3=ex3.id; for(var k3 in a) ex3[k3]=a[k3]; ex3.id=id3; return ex3; }
     S.medAppts.unshift(a); return a;
@@ -20104,7 +20106,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
     var exH=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) exH=x; });
     if(exH){ var idH=exH.id; for(var kH in hal) exH[kH]=hal[kH]; exH.id=idH; return exH; }
     S.bookings.unshift(hal); return hal;
@@ -20131,7 +20133,7 @@ function w3MirrorServiceBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in sv) ex[k]=sv[k]; ex.id=id; return ex; }
   S.svcBookings.unshift(sv); return sv;
@@ -20368,6 +20370,32 @@ function w3ValidReceiptNo(v){
   var s = String(v||'').trim();
   return s.length>=4 && s.length<=64 && /^[0-9A-Za-z\-]+$/.test(s) ? s : null;
 }
+/* R60: رقم الإيصال أو صورة الإيصال — أيٌّ منهما دليل دفع كافٍ. */
+function w3HasReceipt(ent){ return !!(ent && (ent.receiptNumber || ent.receiptPhotoUrl)); }
+function w3ReceiptPhotoThumb(url){
+  if(!url) return '';
+  return '<a href="'+esc(url)+'" target="_blank" rel="noopener"><img src="'+esc(url)+'" alt="صورة الإيصال" style="max-width:120px;max-height:120px;border-radius:8px;border:1px solid var(--line);display:block;margin-top:6px" /></a>';
+}
+/* R60: نص «الإيصال المُرسل» لشاشات التفاصيل — الرقم و/أو الصورة. */
+function w3SentReceiptKV(ent){
+  if(!w3HasReceipt(ent)) return '';
+  var h = '';
+  if(ent.receiptNumber) h += '<div class="kv"><span>رقم الإيصال المُرسل</span><b dir="ltr">'+esc(ent.receiptNumber)+'</b></div>';
+  if(ent.receiptPhotoUrl) h += '<div class="kv"><span>صورة الإيصال المُرسل</span><span><a href="'+esc(ent.receiptPhotoUrl)+'" target="_blank" rel="noopener">عرض الصورة</a></span></div>' + w3ReceiptPhotoThumb(ent.receiptPhotoUrl);
+  return h;
+}
+function w3ReceiptHasPhoto(){ try{ return !!imgVal('w3-receipt-photo', ''); }catch(e){ return false; } }
+function w3RefreshReceiptSubmit(){
+  var b = document.getElementById('w3-receipt-submit');
+  var inp = document.getElementById('w3-receipt-no');
+  if(!b) return;
+  b.disabled = !((inp && w3ValidReceiptNo(inp.value)) || w3ReceiptHasPhoto());
+}
+/* R60: اختيار صورة الإيصال أو إزالتها يعيد تقييم زر الإرسال فورًا. */
+var __r60orig_onImgPicked = onImgPicked;
+onImgPicked = function(key, input){ __r60orig_onImgPicked(key, input); try{ w3RefreshReceiptSubmit(); }catch(e){} };
+var __r60orig_clearImg = clearImg;
+clearImg = function(key){ __r60orig_clearImg(key); try{ w3RefreshReceiptSubmit(); }catch(e){} };
 function w3KindOf(ent){
   if(!ent) return 'order';
   if(ent.doctorId || ent.patient) return 'med';
@@ -20482,37 +20510,50 @@ function w3PayDetailHTML(ent, title){
   return h;
 }
 /* R14: نموذج رقم الإيصال — يظهر فقط لحجز/طلب بانتظار الدفع ولم يُرسَل إيصاله بعد. */
+/* R14: نموذج الإيصال — رقم و/أو صورة. R60: يظهر فقط لحجز/طلب بانتظار
+   الدفع ولم يُرسَل إيصاله بعد؛ يقبل رقم الإيصال أو صورة الإيصال أو كليهما. */
 function w3ReceiptFormHTML(ent){
   if(!ent || !ent.serverId) return '';
+  /* R60: بداية نظيفة لكل نموذج — لا تتسرب صورة إيصال طلب سابق إلى طلب آخر. */
+  try{ IMG_TMP['w3-receipt-photo']=''; }catch(e){}
   /* R15 (R-01/R-06): لا مبلغ مستحق (إعادة طبية مجانية مثلًا) — لا تحويل
      ولا إيصال؛ الخادم يرفض amount=0 أصلًا. */
   if(ent && w3ReceiptAmountOf(ent)<=0) return '<div class="notice notice-green">'+icon('check')+'<span>لا يوجد مبلغ مستحق لهذا الحجز — لا حاجة لتحويل أو إيصال.</span></div>';
-  /* R16 (R-09): إيصال مرفوض = إعادة إرسال برقم صحيح — الخادم يبقي الرقم
-     المرفوض على السجل (receiptStatus='rejected') ويرجع الحالة إلى بانتظار
-     الدفع؛ إشعار «أُرسل إيصالك» يُعرض للمعلّق فقط، لا للمرفوض. */
-  if(ent.receiptNumber && ent.receiptStatus==='rejected'){
-    return '<div class="notice notice-red">'+icon('x')+'<span>رُفض الإيصال رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b> — راجع الرقم والمبلغ وأرسل إيصالًا صحيحًا أدناه.</span></div>'
-      + '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">أرسل رقم الإيصال الصحيح</h3>'
-      + '<p class="small muted" style="margin-top:0">بعد التحويل من تطبيقك، انسخ <b>رقم الإيصال / رقم العملية</b> الذي ظهر لك في تطبيق الدفع والصقه هنا — به يطابق صاحب النشاط تحويلك ويؤكد استلامه.</p>'
-      + '<div class="field"><label for="w3-receipt-no">رقم الإيصال *</label><input id="w3-receipt-no" dir="ltr" placeholder="مثال: 1234567890" oninput="var b=document.getElementById(\'w3-receipt-submit\'); if(b) b.disabled=!w3ValidReceiptNo(this.value);" /></div>'
-      + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">أرسل رقم الإيصال — '+egp(w3OnlineAmount(ent))+'</button></div>'
-      + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الرقم وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p>'
-    + '<p class="small muted">لديك <b>24 ساعة</b> من إنشاء الحجز لإتمام الدفع — بعدها تُحرَّر الفترة تلقائيًا ويمكن لغيرك حجزها.</p></section>';
+  /* R16 (R-09) + R60: إيصال مرفوض = إعادة إرسال برقم صحيح أو بصورة
+     صحيحة — الخادم يبقي الإيصال المرفوض على السجل (receiptStatus='rejected')
+     ويرجع الحالة إلى بانتظار الدفع؛ إشعار «أُرسل إيصالك» يُعرض للمعلّق فقط، لا للمرفوض. */
+  if(w3HasReceipt(ent) && ent.receiptStatus==='rejected'){
+    var _rej = ent.receiptNumber ? 'رُفض الإيصال رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b>' : 'رُفض الإيصال المُرسل';
+    return '<div class="notice notice-red">'+icon('x')+'<span>'+_rej+' — راجع المبلغ وأرسل إيصالًا صحيحًا أدناه.</span></div>'
+      + w3ReceiptFormInnerHTML(ent, 'أرسل الإيصال الصحيح');
   }
-  if(ent.receiptNumber && (ent.receiptStatus==='pending' || ent.paymentStatus==='receipt_submitted')) return '<div class="notice notice-green">'+icon('check')+'<span>أُرسل إيصالك رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b> — بانتظار تأكيد صاحب النشاط لاستلام الدفع.</span></div>';
+  if(w3HasReceipt(ent) && (ent.receiptStatus==='pending' || ent.paymentStatus==='receipt_submitted')){
+    var _sent = ent.receiptNumber ? 'أُرسل إيصالك رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b>' : 'أرسلت صورة الإيصال';
+    if(ent.receiptNumber && ent.receiptPhotoUrl) _sent += ' وصورة الإيصال';
+    return '<div class="notice notice-green">'+icon('check')+'<span>'+_sent+' — بانتظار تأكيد صاحب النشاط لاستلام الدفع.</span></div>'
+      + (ent.receiptPhotoUrl ? w3ReceiptPhotoThumb(ent.receiptPhotoUrl) : '');
+  }
   if(!(ent.paymentStatus==='awaiting_payment_confirmation' || ent.paymentStatus==='pending_payment')) return '';
-  var kind = w3KindOf(ent);
-  return '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">أرسل رقم الإيصال</h3>'
-    + '<p class="small muted" style="margin-top:0">بعد التحويل من تطبيقك، انسخ <b>رقم الإيصال / رقم العملية</b> الذي ظهر لك في تطبيق الدفع والصقه هنا — به يطابق صاحب النشاط تحويلك ويؤكد استلامه.</p>'
-    + '<div class="field"><label for="w3-receipt-no">رقم الإيصال *</label><input id="w3-receipt-no" dir="ltr" placeholder="مثال: 1234567890" oninput="var b=document.getElementById(\'w3-receipt-submit\'); if(b) b.disabled=!w3ValidReceiptNo(this.value);" /></div>'
-    + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+kind+'\')">أرسل رقم الإيصال — '+egp(w3OnlineAmount(ent))+'</button></div>'
-    + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الرقم وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p>'
+  return w3ReceiptFormInnerHTML(ent, 'أرسل رقم الإيصال أو صورة الإيصال');
+}
+/* R60: جسم نموذج الإيصال المشترك بين الإرسال الأول وإعادة الإرسال بعد
+   الرفض — رقم الإيصال (اختياري) + صورة الإيصال (اختيارية)؛ يكفي أحدهما. */
+function w3ReceiptFormInnerHTML(ent, title){
+  return '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">'+esc(title)+'</h3>'
+    + '<p class="small muted" style="margin-top:0">بعد التحويل من تطبيقك، انسخ <b>رقم الإيصال / رقم العملية</b> الذي ظهر لك في تطبيق الدفع والصقه هنا، <b>أو ارفع صورة الإيصال</b> — يكفي أحدهما، أو أرسلهما معًا؛ بهما يطابق صاحب النشاط تحويلك ويؤكد استلامه.</p>'
+    + '<div class="field"><label for="w3-receipt-no">رقم الإيصال (اختياري — أو صورة الإيصال)</label><input id="w3-receipt-no" dir="ltr" placeholder="مثال: 1234567890" oninput="w3RefreshReceiptSubmit()" /></div>'
+    + '<div class="field"><label>صورة الإيصال (اختياري — أو رقم الإيصال)</label>' + imgUploadHTML('w3-receipt-photo', '') + '</div>'
+    + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">أرسل الإيصال — '+egp(w3OnlineAmount(ent))+'</button></div>'
+    + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الإيصال وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p>'
     + '<p class="small muted">لديك <b>24 ساعة</b> من إنشاء الحجز لإتمام الدفع — بعدها تُحرَّر الفترة تلقائيًا ويمكن لغيرك حجزها.</p></section>';
 }
 function w3SubmitReceipt(serverId, kind){
   var input = document.getElementById('w3-receipt-no');
   var receiptNumber = input ? w3ValidReceiptNo(input.value) : null;
-  if(!receiptNumber){ toast('اكتب رقم إيصال صحيح (4 أحرف/أرقام على الأقل) قبل الإرسال.', true); return; }
+  /* R60: رقم الإيصال أو صورة الإيصال — يكفي أحدهما. */
+  var photoVal = '';
+  try{ photoVal = imgVal('w3-receipt-photo', ''); }catch(e){ photoVal = ''; }
+  if(!receiptNumber && !photoVal){ toast('أرسل رقم الإيصال أو صورة الإيصال قبل الإرسال.', true); return; }
   var btn = document.getElementById('w3-receipt-submit'); if(btn) btn.disabled = true;
   /* R15 (R-01): المساران الصحيحان — لا مسار قديم بعد اليوم. نوع الحجز
      (booking/table/med/svc/hall) يذهب كلّه إلى /bookings؛ الطلبات وحدها
@@ -20538,29 +20579,46 @@ function w3SubmitReceipt(serverId, kind){
     toast(amount>0 ? 'تعذّر تحديد طريقة الدفع المسجلة لهذا الطلب — أعد فتح شاشة الدفع وحاول مجددًا.' : 'لا يوجد مبلغ مستحق لهذا الحجز — لا حاجة لإرسال إيصال.', true);
     return;
   }
-  dnCreatePost(path, {method: method, receiptNumber: receiptNumber, amount: amount}).then(function(res){
-    var echoed = res && (res.receiptNumber || (res.order && res.order.receiptNumber) || (res.booking && res.booking.receiptNumber));
-    if(echoed !== receiptNumber){
-      if(btn) btn.disabled = false;
-      toast('تعذّر حفظ رقم الإيصال — المنصة لم تقبل الإرسال. احتفظ برقم الإيصال وحاول لاحقًا.', true);
-      return;
-    }
-    var mirror = isOrder ? w3MirrorOrder(res.order||res) : w3MirrorBooking(res.booking||res);
-    if(mirror){ mirror.receiptNumber = receiptNumber; }
-    toast('أُرسل رقم الإيصال '+receiptNumber+' — بانتظار تأكيد صاحب النشاط لاستلام الدفع.');
-    /* R15 (R-14): مسح أمان — إن كانت السلة لم تتغيّر منذ إنشاء هذا الطلب
-       (نفس جيل السلة) فأي صنف من أصنافه ما زال فيها هو بقايا مسح فائت
-       ويُزال الآن. إن تغيّرت السلة بعد إتمام الشراء (أصناف جديدة أضافها
-       المستخدم) فلا يُمسّ شيء. */
-    try{
-      if(mirror && mirror._checkoutPids && mirror._checkoutPids.length
-        && (mirror._cartGenAtCheckout==null || (window.__w3cartGen||0)===(mirror._cartGenAtCheckout||0))){
-        w3ClearCartForPids(mirror._checkoutPids);
+  /* R60: تُرفع صورة الإيصال أولًا (kind='receipt') ثم يُرسَل رابطها العام
+     مع الإيصال — بلا صورة مرفوعة لا يُرسَل data: URL أبدًا. */
+  resolvePhotoValue(photoVal, 'receipt').then(function(photoUrl){
+    var body = {method: method, amount: amount};
+    if(receiptNumber) body.receiptNumber = receiptNumber;
+    if(photoUrl) body.receiptPhotoUrl = photoUrl;
+    return dnCreatePost(path, body).then(function(res){
+      /* R60: فحص الرد — برقم يُطابَق الرقم المُرسَل؛ بصورة وحدها يُقبل
+         ردٌّ يحمل رابط الصورة أو حالة receipt_submitted. */
+      var echoedNo = res && (res.receiptNumber || (res.order && res.order.receiptNumber) || (res.booking && res.booking.receiptNumber));
+      var echoedPhoto = res && (res.receiptPhotoUrl || (res.order && res.order.receiptPhotoUrl) || (res.booking && res.booking.receiptPhotoUrl));
+      var echoedSubmitted = res && ((res.order && res.order.paymentStatus==='receipt_submitted') || (res.booking && res.booking.paymentStatus==='receipt_submitted') || res.paymentStatus==='receipt_submitted');
+      if(receiptNumber && echoedNo !== receiptNumber){
+        if(btn) btn.disabled = false;
+        toast('تعذّر حفظ رقم الإيصال — المنصة لم تقبل الإرسال. احتفظ برقم الإيصال وحاول لاحقًا.', true);
+        return;
       }
-    }catch(e){}
-    if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
-    else w3RefreshAll().then(function(){ render(); });
-    if(mirror) openModal(w3PayDetailHTML(mirror, 'بيانات الدفع — '+(mirror.no||'')));
+      if(!receiptNumber && !echoedPhoto && !echoedSubmitted){
+        if(btn) btn.disabled = false;
+        toast('تعذّر حفظ صورة الإيصال — المنصة لم تقبل الإرسال. احتفظ بصورة الإيصال وحاول لاحقًا.', true);
+        return;
+      }
+      var mirror = isOrder ? w3MirrorOrder(res.order||res) : w3MirrorBooking(res.booking||res);
+      if(mirror){ if(receiptNumber) mirror.receiptNumber = receiptNumber; if(photoUrl) mirror.receiptPhotoUrl = photoUrl; }
+      try{ IMG_TMP['w3-receipt-photo']=''; }catch(e){}
+      toast(receiptNumber ? ('أُرسل رقم الإيصال '+receiptNumber+' — بانتظار تأكيد صاحب النشاط لاستلام الدفع.') : 'أُرسلت صورة الإيصال — بانتظار تأكيد صاحب النشاط لاستلام الدفع.');
+      /* R15 (R-14): مسح أمان — إن كانت السلة لم تتغيّر منذ إنشاء هذا الطلب
+         (نفس جيل السلة) فأي صنف من أصنافه ما زال فيها هو بقايا مسح فائت
+         ويُزال الآن. إن تغيّرت السلة بعد إتمام الشراء (أصناف جديدة أضافها
+         المستخدم) فلا يُمسّ شيء. */
+      try{
+        if(mirror && mirror._checkoutPids && mirror._checkoutPids.length
+          && (mirror._cartGenAtCheckout==null || (window.__w3cartGen||0)===(mirror._cartGenAtCheckout||0))){
+          w3ClearCartForPids(mirror._checkoutPids);
+        }
+      }catch(e){}
+      if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
+      else w3RefreshAll().then(function(){ render(); });
+      if(mirror) openModal(w3PayDetailHTML(mirror, 'بيانات الدفع — '+(mirror.no||'')));
+    });
   }).catch(function(e){
     if(btn) btn.disabled = false;
     /* R16 (F3): ثلاث حالات 409 متميزة — لا تُخلط ولا تُعاد المحاولة أبدًا.
@@ -20569,7 +20627,7 @@ function w3SubmitReceipt(serverId, kind){
        (2) رقم مختلف أثناء انتظار إيصال: القرار بيد صاحب النشاط.
        (3) إعادة إرسال نفس الرقم لنفس السجل لا تصل هنا أصلًا — الخادم
        يعيد 200 (idempotent). */
-    var msg = (e && e.message) || 'تعذّر إرسال رقم الإيصال — حاول مجددًا.';
+    var msg = (e && e.message) || 'تعذّر إرسال الإيصال — حاول مجددًا.';
     if(e && e.status===409){
       if(e.data && e.data.error==='DUPLICATE_RECEIPT_NUMBER'){
         msg = 'رقم الإيصال هذا أُرسل من قبل لطلب/حجز آخر — كل رقم إيصال يُستخدم مرة واحدة فقط. تأكد أنك تنسخ رقم تحويلك أنت لهذا الطلب.';
@@ -20600,7 +20658,7 @@ function w3ShowPayDetail(kind, localId){
       if(m){ openModal(w3PayDetailHTML(m, 'بيانات الدفع — '+(m.no||''))); return; }
       /* تعذّر بناء المرآة من الرد — حدّث حقول الإيصال على المرآة المحلية
          من الرد نفسه حتى تظهر حالة الرفض/الانتظار كما قررها الخادم. */
-      if(res){ ent.receiptNumber = (res.receiptNumber!=null ? res.receiptNumber : ent.receiptNumber); ent.receiptStatus = (res.receiptStatus!=null ? res.receiptStatus : ent.receiptStatus); if(res.paymentStatus) ent.paymentStatus = res.paymentStatus; }
+      if(res){ ent.receiptNumber = (res.receiptNumber!=null ? res.receiptNumber : ent.receiptNumber); ent.receiptPhotoUrl = (res.receiptPhotoUrl!=null ? res.receiptPhotoUrl : ent.receiptPhotoUrl); ent.receiptStatus = (res.receiptStatus!=null ? res.receiptStatus : ent.receiptStatus); if(res.paymentStatus) ent.paymentStatus = res.paymentStatus; }
       openModal(w3PayDetailHTML(ent, 'بيانات الدفع — '+(ent.no||'')));
     }).catch(function(){ openModal(w3PayDetailHTML(ent, 'بيانات الدفع — '+(ent.no||''))); });
     return;
@@ -20840,7 +20898,7 @@ function w3SubmitCheckout(){
             kind: isBooking ? 'booking' : 'order',
             id: m.serverId, number: m.no || '',
             status: m.status || 'new', paymentStatus: m.paymentStatus || null,
-            receiptNumber: m.receiptNumber || null, receiptStatus: m.receiptStatus || null,
+            receiptNumber: m.receiptNumber || null, receiptPhotoUrl: m.receiptPhotoUrl || null, receiptStatus: m.receiptStatus || null,
             amount: Number(m.total != null ? m.total : (m.price != null ? m.price : 0)),
             onlinePayableTotal: Number(m.total != null ? m.total : (m.price != null ? m.price : 0)),
             createdAt: m.ts || new Date().toISOString(),
@@ -21035,9 +21093,9 @@ confirmPaymentReceived = function(refType, refId){
     /* R15 (R-30): لا تأكيد بلا إيصال — لا استدعاء شبكة أصلًا. الإيصال هو
        الدليل الوحيد الذي يطابقه صاحب النشاط؛ زر بلا إيصال كان يؤكد تحويلًا
        لم يحدث (مثبت في r14-test-pay.md §7). */
-    var receiptNo = ent.receiptNumber || null;
-    if(!receiptNo){
-      toast('لا يوجد رقم إيصال مرسَل لهذا الطلب بعد — لا يمكن تأكيد استلام دفع لم يصل إيصاله. انتظر حتى يرسل صاحب الطلب رقم الإيصال من «طلباتي وحجوزاتي».', true);
+    /* R60: رقم الإيصال أو صورة الإيصال — أيٌّ منهما دليل دفع كافٍ. */
+    if(!w3HasReceipt(ent)){
+      toast('لا يوجد إيصال مرسَل لهذا الطلب بعد — لا يمكن تأكيد استلام دفع لم يصل إيصاله. انتظر حتى يرسل صاحب الطلب رقم الإيصال أو صورة الإيصال من «طلباتي وحجوزاتي».', true);
       return;
     }
     /* طلبات الصيدلية طلبات — كانت تُرسَل خطأً إلى /bookings (مسار الحجوزات)
@@ -26124,7 +26182,7 @@ mineUnifiedList = function(){
     if(!history.length) history = [{st: mappedStatus, label: orderStatusLabel(mappedStatus), note: 'أُنشئ الطلب/الحجز', time: created, ts: it.createdAt || ''}];
     var ent = {
       id: it.id, no: it.number || '', status: mappedStatus, payMethod: payLocal, paid: paid, paymentStatus: it.paymentStatus || null,
-      receiptNumber: (it.receiptNumber || null), receiptStatus: (it.receiptStatus || null),
+      receiptNumber: (it.receiptNumber || null), receiptPhotoUrl: (it.receiptPhotoUrl || null), receiptStatus: (it.receiptStatus || null),
       /* R47 (f4) — the booking contact from GET /my-orders (same
          fallback as GET /bookings, resolved server-side). The unified
          list, tracking and timeline all render from this ent, NOT
@@ -26843,7 +26901,7 @@ function mineUnifiedHTML(){
         + (e.status==='delivered' ? '<br /><span class="pill pill-done">✓ استلمتها — تم التسليم</span>' : '')
         + (e.status==='cancelled' ? '<br /><span class="pill pill-late">ملغي — لا يظهر في التتبع النشط</span>' : '')
         + minePayLine(e) + mineRefundLine(e)
-        + ((e.ent && e.ent.receiptNumber) ? (function(){ var _rs = e.ent.receiptStatus || ''; if(_rs==='confirmed') return '<br /><span class="small muted">إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b> — تم تأكيد استلام الدفع.</span>'; if(_rs==='rejected') return '<br /><span class="small" style="color:#c0392b">رُفس الإيصال رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b> — أرسل رقم إيصال صحيح.</span>'; return '<br /><span class="small muted">إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b> — بانتظار تأكيد صاحب النشاط.</span>'; })() : '')
+        + ((e.ent && w3HasReceipt(e.ent)) ? (function(){ var _rs = e.ent.receiptStatus || ''; var _hasNo = !!e.ent.receiptNumber; var _hasPh = !!e.ent.receiptPhotoUrl; var _what = _hasNo ? ('إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>' + (_hasPh ? ' وصورة الإيصال' : '')) : 'أرسلت صورة الإيصال'; var _rej = _hasNo ? ('الإيصال رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>') : 'صورة الإيصال'; if(_rs==='confirmed') return '<br /><span class="small muted">'+_what+' — تم تأكيد استلام الدفع.</span>'; if(_rs==='rejected') return '<br /><span class="small" style="color:#c0392b">رُفس '+_rej+' — أرسل إيصالًا صحيحًا.</span>'; return '<br /><span class="small muted">'+_what+' — بانتظار تأكيد صاحب النشاط.</span>'; })() : '')
         + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="openOrderTimeline(\''+e.kind+'\',\''+e.id+'\')">السجل الزمني الكامل</button>' + w4CancelBtnHTML(e) + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && (e.paymentStatus==='awaiting_payment_confirmation' || e.paymentStatus==='pending_payment')) ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">أدخل رقم الإيصال</button>' : '') + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && e.paymentStatus==='receipt_submitted') ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">عرض الإيصال المُرسل</button>' : '') + '</div></div>';
     });
     h += '</div>';
@@ -32882,7 +32940,7 @@ function w8VendorPayToLocal(r){
     status: 'success', label: r.title || ('عملية دفع ' + (r.code || '')),
     txn: r.code || '', method: r.method || null,
     customer: r.customerName || '', time: (typeof w3FmtCairo === 'function' && r.date) ? w3FmtCairo(r.date) : (r.date || ''),
-    amount: Number(r.amount || 0), receiptNumber: r.receiptNumber || null
+    amount: Number(r.amount || 0), receiptNumber: r.receiptNumber || null, receiptPhotoUrl: r.receiptPhotoUrl || null
   };
 }
 /* R18 (A-03): مهام التوصيل للمالك من الخادم — S.tasks محلية لا تُزامَن أبدًا. */
