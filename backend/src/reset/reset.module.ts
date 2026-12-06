@@ -241,11 +241,16 @@ export class ResetService {
     const resourceById = new Map(resourcesEarly.map((r) => [r.id, r]));
     /** اسم العرض لحجز: اسم المورد نفسه (ملعب النجوم الخماسي / د.
      *  أحمد — أطفال / …) أولًا؛ فإن لم يكن له مورد (حجز خدمة)
-     *  فاسم نشاطه المباشر. */
+     *  فاسم نشاطه المباشر. AF1-W2 — حجز يتيم (resourceId يشير إلى
+     *  مورد حُذف بعد إلغاء الحجز، كما في تنظيف التدقيق): لا مورد
+     *  ولا نشاط مباشر، فلا يصح فراغ («حجز BK-… — — تاريخ») في شاشة
+     *  التأكيد — يُسمّى «مورد محذوف» صراحةً. */
     const bookingDisplayName = (b: Booking): string => {
       const r = b.resourceId ? resourceById.get(b.resourceId) : undefined;
       if (r) return r.nameAr;
-      return vendorById.get(b.vendorId ?? '')?.nameAr ?? '';
+      const v = vendorById.get(b.vendorId ?? '')?.nameAr;
+      if (v) return v;
+      return b.resourceId ? 'مورد محذوف' : '';
     };
     /** نشاط الحجز: vendorId المباشر (حجز خدمة)، وإلا نشاط مورده. */
     const bookingVendorId = (b: Booking): string | undefined => {
