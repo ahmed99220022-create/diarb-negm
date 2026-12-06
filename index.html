@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = 'c776a0d';
+var DN_BUILD = '672bcd6';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1401,7 +1401,7 @@ function applyMe(me){
   S.meRole = me.role || null;
   S.isOwner = (me.role === 'admin');
   S.currentCustomerId = me.id;
-  S.account = {status: 'active', name: me.fullName || '', email: me.email || '', code: '', customerId: me.id, canReview: (me.canReview !== false)};
+  S.account = {status: 'active', name: me.fullName || '', email: me.email || '', phone: me.phone || '', code: '', customerId: me.id, canReview: (me.canReview !== false)};
   upsertSessionCustomer(me);
   /* حقول الجلسة الجديدة التي يعيدها الخادم في كل رد مصادقة: سجل الموظف المرتبط
      بالحساب (أو null)، ونشاط صاحب النشاط وأنشطته، وسجل مسؤول التوصيل، والصلاحيات
@@ -4760,7 +4760,7 @@ function vendorOrders(myOrders){
   h += '<div class="grid" style="gap:10px">';
   myOrders.forEach(function(o){
     h += '<div class="card row-card"><div class="grow"><b class="t">طلب '+esc(o.no||'')+' — '+esc(o.customer||'صاحب الطلب')+'</b> '+orderPill(o.status)+'<br />'
-      + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+(o.customerPhone ? ' — هاتف صاحب الطلب: <b dir="ltr">'+esc(o.customerPhone)+'</b>' : '')+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(o.receiptPhotoUrl ? ' — <a href="'+esc(o.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+'</span><br />'
+      + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+w3OrderPhonesHTML(o)+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(o.receiptPhotoUrl ? ' — <a href="'+esc(o.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+'</span><br />'
       + '<span>'+esc(o.items)+'</span><br />'
       + (o.flow==='v2' ? '<span class="muted small">العنوان: '+esc(o.address||'—')+'</span><br />' : '')
       + '<span class="muted small">حالة الدفع: </span>'+(o.paid? '<span class="pill pill-paid">مدفوع — '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+'</span>' : (o.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-conf">غير مدفوع بعد</span>'))+'<br />'
@@ -8658,6 +8658,19 @@ function migrateTasks(){
 /* R14 doctors: four-part name + working days / days off + per-follow-up pricing. */
 function normPatientName(n){ return String(n||'').replace(/\s+/g,' ').trim(); }
 function isFourPartName(n){ var p = normPatientName(n).split(' ').filter(function(w){ return w.length>0; }); return p.length>=4; }
+/* R61 — رقم موبايل مصري: 11 رقمًا يبدأ بـ 010/011/012/015. */
+function isValidEgMobile(p){ return /^01[0125][0-9]{8}$/.test(String(p||'').trim()); }
+/* R61 — «01012345678» رقم وهمي قديم كانت العناوين تُزرع به عند غياب
+   الهاتف — يُعامل كأنه لا رقم أصلًا أينما فُحص هاتف. */
+var R61_PLACEHOLDER_PHONE = '01012345678';
+function isRealPhone(p){ p = String(p||'').trim(); return p !== '' && p !== R61_PLACEHOLDER_PHONE && isValidEgMobile(p); }
+/* R61 — الاسم الرباعي للتسجيل: أربعة أسماء على الأقل، وكل اسم حروف
+   عربية أو إنجليزية فقط (بلا أرقام أو رموز) — مطابقة قاعدة الخادم. */
+function isValidRegName(n){
+  var p = normPatientName(n).split(' ').filter(function(w){ return w.length>0; });
+  if(p.length < 4) return false;
+  return p.every(function(w){ return /^[\u0600-\u06FF]+$/.test(w) || /^[A-Za-z]+$/.test(w); });
+}
 function docWeekday(dateStr){ try{ return new Date(dateStr+'T12:00:00').getDay(); }catch(e){ return null; } }
 var DOC_DAY_NAMES = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
 function docDaysLabel(d){
@@ -9478,6 +9491,9 @@ function submitRx(){
   if(!img && !note){ toast('ارفع صورة الروشتة من جهازك أو اكتب تفاصيلها (أسماء الأدوية والجرعات) — الصيدلي يحتاج أحدهما ليحدد السعر.', true); return; }
   var addr = (addrEl && addrEl.value) ? addressById(addrEl.value) : defaultAddress();
   if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا ليتم التوصيل إليك.', true); openAddressForm(); return; }
+  /* R61: بلا رقم موبايل على الحساب يرفض الخادم إنشاء الطلب — احفظ
+     الرقم أولًا ثم يُعاد إرسال الروشتة (النموذج باقٍ في الصفحة). */
+  if(!w3AccountPhone()){ w3PromptAccountPhone(function(){ try{ closeModal(); }catch(e){} try{ submitRx(); }catch(e){} }); return; }
   var place = zoneName(addr.zone) || cityName();
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
@@ -10875,7 +10891,7 @@ function vendorRxTab(b){
     var sd = null;
     if(!t && r.serverId && typeof W3!=='undefined' && W3){ (W3.vendorDeliveries||[]).forEach(function(x){ if(x.orderId===r.serverId) sd=x; }); }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="demo-badge">'+esc(r.no)+'</span> '+rxPill(r.status)+'<br />'
-      + '<span class="small"><b>صاحب الطلب:</b> '+esc(r.customerName || r.customer || '—')+(r.customerPhone ? ' — '+esc(r.customerPhone) : '')+'</span><br />'
+      + '<span class="small"><b>صاحب الطلب:</b> '+esc(r.customerName || r.customer || '—')+w3OrderPhonesInline(r)+'</span><br />'
       + (r.rxImage ? '<a href="'+esc(r.rxImage)+'" target="_blank" rel="noopener"><img src="'+esc(r.rxImage)+'" alt="صورة الروشتة" style="max-width:150px;max-height:150px;border-radius:8px;margin-top:6px" /></a><br />' : '')
       + '<span class="small muted">'+(r.kind==='rx' ? 'طلب روشتة — راجع الأدوية وحدّد السعر مع المستخدم قبل الصرف (لا تُصرف أدوية الروشتات المقيدة إلا بوصفة سارية)' : 'طلب دواء مباشر')+(r.price? ' — '+egp(r.price) : ' — السعر لم يُحدد بعد')+(r.fee? ' + توصيل '+egp(r.fee) : '')+(r.address? ' — العنوان: '+esc(r.address) : '')+(r.note? ' — '+esc(r.note) : '')+' — '+esc(r.time)+'</span><br />'
       + '<span class="small muted">الدفع: '+(r.paid ? 'مدفوع ('+(r.payMethod?methodLabel(r.payMethod):'')+')' : (r.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من الصيدلي' : (r.price>0 ? 'غير مدفوع بعد — بانتظار دفع المستخدم المسبق' : 'بانتظار تحديد السعر')))+' — مسؤول التوصيل: '+(t ? (t.courier ? esc(courierName(t.courier))+' ('+taskPill(t.status).replace(/<[^>]+>/g,'')+')' : 'في المجمّع بانتظار قبول مسؤول توصيل') : (sd ? ('مهمة التوصيل في المجمّع ('+({pending:'بانتظار قبول مسؤول توصيل', accepted:'قبلها مسؤول توصيل', picked_up:'استلمها مسؤول التوصيل', on_way:'في الطريق', delivered:'تم التوصيل', cancelled:'ملغاة'})[sd.status]||sd.status+')') : 'لا مهمة بعد — تُنشأ عند الدفع'))+'</span>'
@@ -13286,6 +13302,9 @@ function confirmMedOrder(mid){
   var fee = w8FeeForZone(addr.zone); if(fee==null) fee = 0;
   var method = w3PickedMethod('med-method');
   if(!method){ toast('اختر طريقة الدفع أولًا.', true); return; }
+  /* R61: بلا رقم موبايل على الحساب يرفض الخادم إنشاء الطلب — احفظ
+     الرقم أولًا ثم تُعاد نافذة الدواء من جديد. */
+  if(!w3AccountPhone()){ w3PromptAccountPhone(function(){ try{ orderMed(mid); }catch(e){} }); return; }
   var place = zoneName(addr.zone) || cityName();
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
@@ -16555,9 +16574,10 @@ function regStep1HTML(msg){
   var a = S.account || {name:'', email:''};
   return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل حساب جديد</h3>'
     + (msg ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>'+esc(msg)+'</span></div>' : '')
-    + '<p class="small muted" style="margin-top:0">سجّل باسمك وإيميلك واعمل لك رقم سري — وسيصلك <b>كود تفعيل</b> على الإيميل، أدخله مرة واحدة ويعمل حسابك فورًا. بعد كده دخولك بيبقى بالإيميل والرقم السري.</p>'
+    + '<p class="small muted" style="margin-top:0">سجّل باسمك الرباعي وإيميلك ورقم موبايلك واعمل لك رقم سري — وسيصلك <b>كود تفعيل</b> على الإيميل، أدخله مرة واحدة ويعمل حسابك فورًا. بعد كده دخولك بيبقى بالإيميل والرقم السري.</p>'
     + '<div class="field"><label for="rg-name">الاسم الرباعي *</label><input id="rg-name" value="'+esc(a.name||'')+'" placeholder="مثال: أحمد محمد علي حسن — الاسم الرباعي كاملًا" autocomplete="name" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-email">الإيميل *</label><input id="rg-email" type="email" dir="ltr" value="'+esc(a.email||'')+'" placeholder="name@mail.com" autocomplete="email" /></div>'
+    + '<div class="field" style="margin-top:10px"><label for="rg-phone">رقم الموبايل *</label><input id="rg-phone" type="tel" inputmode="tel" dir="ltr" value="'+esc(a.phone||'')+'" placeholder="01xxxxxxxxx" autocomplete="tel" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-pass">الرقم السري *</label><input id="rg-pass" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="sendRegCode()">إرسال كود التفعيل إلى إيميلي</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small" style="margin:12px 0 0">عندك حساب بالفعل؟ <button class="btn btn-soft btn-sm" onclick="openLogin()">تسجيل الدخول بالإيميل والرقم السري</button></p>';
@@ -16565,14 +16585,19 @@ function regStep1HTML(msg){
 function sendRegCode(){
   var name = ((document.getElementById('rg-name')||{}).value || '').trim();
   var email = ((document.getElementById('rg-email')||{}).value || '').trim();
+  var phone = ((document.getElementById('rg-phone')||{}).value || '').trim();
   var pass = ((document.getElementById('rg-pass')||{}).value || '');
   if(!isFourPartName(name)){ toast('أدخل اسمك الرباعي كاملًا (أربعة أسماء على الأقل) — مثال: أحمد محمد علي حسن.', true); return; }
+  /* R61: كل اسم من الأربعة حروف عربية أو إنجليزية فقط — مطابقة الخادم. */
+  if(!isValidRegName(name)){ toast('كل اسم من أسمائك الأربعة لازم يكون حروف عربية أو إنجليزية بس — من غير أرقام أو رموز.', true); return; }
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ toast('أدخل إيميلًا صحيحًا ليصلك كود التفعيل.', true); return; }
+  /* R61: رقم الموبايل إلزامي في التسجيل — 11 رقمًا يبدأ بـ 010/011/012/015. */
+  if(!isValidEgMobile(phone)){ toast('اكتب رقم موبايل صحيح: 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015.', true); return; }
   if(pass.length<6){ toast('اعمل رقم سري من 6 أحرف أو أرقام على الأقل.', true); return; }
   /* التسجيل على الخادم: ينشئ الحساب ويرسل كود التفعيل إلى الإيميل (R35:
      إيميل حقيقي — الخادم لا يعيد الكود أبدًا ولا يظهر على الشاشة) */
-  apiPost('/auth/register-email', {fullName:name, email:email, password:pass}).then(function(res){
-    S.account = {status:'pending', name:name, email:email, code:'', customerId:''};
+  apiPost('/auth/register-email', {fullName:name, email:email, password:pass, phone:phone}).then(function(res){
+    S.account = {status:'pending', name:name, email:email, phone:phone, code:'', customerId:''};
     openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'});
     toast('تم إرسال كود التفعيل إلى إيميلك — أدخله لتفعيل حسابك.');
   }).catch(function(err){
@@ -16592,12 +16617,16 @@ function sendRegCode(){
        user can retry «إعادة إرسال الكود», and the owner can now
        activate the account by hand from the member directory. */
     if(err && (err.status === 503 || err.isNetwork)){
-      S.account = {status:'pending', name:name, email:email, code:'', customerId:''};
+      S.account = {status:'pending', name:name, email:email, phone:phone, code:'', customerId:''};
       openModal(regStep2HTML(), {title:'تفعيل الحساب — أدخل كود التفعيل'});
       toast('أُنشئ حسابك، لكن تعذّر إرسال كود التفعيل إلى إيميلك الآن — جرّب «إعادة إرسال الكود»، أو اطلب من مالك المنصة تفعيل حسابك.', true);
       return;
     }
-    toast((err && err.message) || 'تعذّر إنشاء الحساب — حاول مرة أخرى.', true);
+    /* R61: رقم موبايل مسجّل في حساب تاني — رسالة الخادم إنجليزية،
+       تُترجم لعربي واضح بدل عرضها كما هي. */
+    var __rgMsg = (err && err.message) || '';
+    if(/phone already registered/i.test(__rgMsg)) __rgMsg = 'رقم الموبايل ده مسجّل في حساب تاني — اتأكد من الرقم، أو سجّل دخولك بالحساب القديم.';
+    toast(__rgMsg || 'تعذّر إنشاء الحساب — حاول مرة أخرى.', true);
   });
 }
 function verifyRegCode(){
@@ -16620,7 +16649,7 @@ function verifyRegCode(){
     S.meRole = (res && res.role) || 'customer';
     S.isOwner = S.meRole === 'admin';
     S.currentCustomerId = (res && res.id) || '';
-    S.account = {status:'active', name:(res && res.fullName) || a.name, email:(res && res.email) || a.email, code:'', customerId:(res && res.id) || '', canReview: ((res && res.canReview) !== false)};
+    S.account = {status:'active', name:(res && res.fullName) || a.name, email:(res && res.email) || a.email, phone:(res && res.phone) || a.phone || '', code:'', customerId:(res && res.id) || '', canReview: ((res && res.canReview) !== false)};
     upsertSessionCustomer(res);
     if(res && res.employee) S.meEmployee = res.employee;
     if(res && res.vendorId !== undefined) S.meVendorId = res.vendorId || null;
@@ -20765,6 +20794,98 @@ function w3FindMirror(kind, localId){
 /* ============================================================
    الطلبات عبر الخادم
    ============================================================ */
+/* ============================================================
+   R61 — رقم موبايل الحساب والاستلام
+   - رقم الحساب مصدره سجل الجلسة (currentCustomer، من /auth/me) ثم
+     S.account.phone؛ الغائب أو الوهمي «01012345678» = لا رقم.
+   - الخادم يرفض إنشاء الطلب بلا رقم حساب، فالطلب لا يُرسَل أصلًا
+     قبل حفظ الرقم عبر PATCH /auth/me.
+   ============================================================ */
+function w3AccountPhone(){
+  var p = '';
+  try{ var cu = (typeof currentCustomer==='function') ? currentCustomer() : null; if(cu && cu.phone) p = cu.phone; }catch(e){}
+  if(!p){ try{ p = (S.account && S.account.phone) || ''; }catch(e){} }
+  return isRealPhone(p) ? String(p).trim() : '';
+}
+/* خطوة رقم الموبايل داخل نافذة تأكيد الطلب: إن كان للحساب رقم يظهر
+   مع سؤال «نفس الرقم ولا رقم تاني؟»، وإن لم يكن يظهر حقل حفظ الرقم
+   أولًا — بلا رقم لا زر تأكيد يشتغل (الحارس في w3SubmitCheckout). */
+function w3PhoneStepHTML(){
+  var ph = w3AccountPhone();
+  var h = '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">رقم الموبايل للتواصل عند التوصيل</h3>';
+  if(!ph){
+    h += '<div class="notice notice-red" style="margin-bottom:10px">'+icon('info')+'<span>حسابك لسه من غير رقم موبايل — والطلب مش هيتم من غيره، عشان صاحب النشاط ومسؤول التوصيل يقدروا يوصلوا لك. سجّل رقمك هنا الأول، وبعدها كمّل طلبك.</span></div>'
+      + '<div class="field"><label for="w3-acct-phone">رقم الموبايل *</label><input id="w3-acct-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w3SaveAccountPhone(\'w3-acct-phone\')">حفظ رقمي ومتابعة الطلب</button></div>';
+  } else {
+    h += '<div class="kv"><span>رقم موبايلك المسجّل</span><b dir="ltr">'+esc(ph)+'</b></div>'
+      + '<p class="small" style="margin:8px 0 6px">الطلب هيوصل على نفس الرقم ولا فيه رقم تاني؟</p>'
+      + '<label class="small" style="display:block;margin:4px 0"><input type="radio" name="w3-phone-mode" value="same" checked onchange="w3PhoneChoice(\'same\')" /> نفس الرقم — <b dir="ltr">'+esc(ph)+'</b></label>'
+      + '<label class="small" style="display:block;margin:4px 0"><input type="radio" name="w3-phone-mode" value="other" onchange="w3PhoneChoice(\'other\')" /> رقم تاني</label>'
+      + '<div class="field" id="w3-alt-wrap" style="display:none;margin-top:8px"><label for="w3-alt-phone">الرقم اللي هيستلم الطلب *</label><input id="w3-alt-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>';
+  }
+  return h + '</section>';
+}
+function w3PhoneChoice(mode){
+  try{
+    if(window.__w3checkout) window.__w3checkout.phoneMode = mode;
+    var w = document.getElementById('w3-alt-wrap');
+    if(w) w.style.display = (mode === 'other') ? '' : 'none';
+  }catch(e){}
+}
+/* حفظ رقم موبايل الحساب عبر PATCH /auth/me — يحدّث الجلسة المحلية
+   فورًا. بعد الحفظ: إن كان هناك متابعة معلّقة (__w3afterPhoneSave،
+   من مسارات الدواء/الروشتة) تُنفَّذ، وإلا تُعاد خطوة الهاتف في
+   نافذة الطلب نفسها بالرقم الجديد. */
+function w3SaveAccountPhone(inputId){
+  var el = document.getElementById(inputId || 'w3-acct-phone');
+  var ph = el ? String(el.value || '').trim() : '';
+  if(!isValidEgMobile(ph)){ toast('اكتب رقم موبايل صحيح: 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015.', true); return; }
+  if(typeof apiPatch !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لحفظ رقمك.', true); return; }
+  apiPatch('/auth/me', {phone: ph}).then(function(){
+    try{ if(S.account) S.account.phone = ph; }catch(e){}
+    try{ var cu = (typeof currentCustomer==='function') ? currentCustomer() : null; if(cu) cu.phone = ph; }catch(e){}
+    toast('تم حفظ رقم موبايلك — كمّل طلبك.');
+    var cb = window.__w3afterPhoneSave; window.__w3afterPhoneSave = null;
+    if(typeof cb === 'function'){ cb(); return; }
+    var box = document.getElementById('w3-phone-step');
+    if(box){ box.innerHTML = w3PhoneStepHTML(); }
+  }).catch(function(e){
+    var m = (e && e.message) || '';
+    if(/phone already registered/i.test(m)) m = 'رقم الموبايل ده مسجّل في حساب تاني — اتأكد من الرقم، أو سجّل دخولك بالحساب القديم.';
+    toast(m || 'تعذّر حفظ رقم موبايلك — حاول مرة أخرى.', true);
+  });
+}
+/* نافذة حفظ الرقم لمسارات بلا خطوة هاتف (طلب دواء / روشتة): بعد
+   الحفظ تُنفَّذ المتابعة المعلّقة بدل إعادة رسم خطوة غير موجودة. */
+function w3PromptAccountPhone(afterSave){
+  window.__w3afterPhoneSave = (typeof afterSave === 'function') ? afterSave : null;
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رقم موبايلك</h3>'
+    + '<p class="small" style="margin-top:0">محتاجين رقم موبايلك عشان صاحب النشاط ومسؤول التوصيل يقدروا يوصلوا لك — من غيره مش هنقدر نكمّل الطلب.</p>'
+    + '<div class="field"><label for="w3-acct-phone2">رقم الموبايل *</label><input id="w3-acct-phone2" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w3SaveAccountPhone(\'w3-acct-phone2\')">حفظ الرقم ومتابعة الطلب</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+/* أرقام الطلب لعرض صاحب النشاط: الرقمان معًا فقط إن وُجدا واختلفا،
+   وإلا الرقم الواحد كما كان — والرقم الوهمي القديم يُحذف. */
+function w3OrderPhones(o){
+  if(!o) return {both:false, delivery:'', customer:''};
+  var cp = String(o.customerPhone || '').trim();
+  var dp = String(o.deliveryPhone || '').trim();
+  if(cp === R61_PLACEHOLDER_PHONE) cp = '';
+  if(dp === R61_PLACEHOLDER_PHONE) dp = '';
+  if(cp && dp && cp !== dp) return {both:true, delivery:dp, customer:cp};
+  return {both:false, delivery:'', customer:(cp || dp)};
+}
+function w3OrderPhonesHTML(o){
+  var ph = w3OrderPhones(o);
+  if(ph.both) return ' — اللي هيستلم: <b dir="ltr">'+esc(ph.delivery)+'</b> — اللي عمل الطلب: <b dir="ltr">'+esc(ph.customer)+'</b>';
+  return ph.customer ? ' — هاتف صاحب الطلب: <b dir="ltr">'+esc(ph.customer)+'</b>' : '';
+}
+function w3OrderPhonesInline(o){
+  var ph = w3OrderPhones(o);
+  if(ph.both) return ' — اللي هيستلم: <b dir="ltr">'+esc(ph.delivery)+'</b> — اللي عمل الطلب: <b dir="ltr">'+esc(ph.customer)+'</b>';
+  return ph.customer ? ' — <b dir="ltr">'+esc(ph.customer)+'</b>' : '';
+}
 var __w3orig_placeOrder = placeOrder;
 placeOrder = function(){
   if(!S.cart.length) return;
@@ -20793,6 +20914,7 @@ placeOrder = function(){
       + (W3.feesLoaded ? w3PlaceOptionsHTML(placeName) : '<option value="'+esc(placeName)+'" selected>'+esc(placeName)+' — '+egp(feeNow)+'</option>')
       + '</select><p class="small muted" style="margin:4px 0 0">مكان التوصيل هو مكان عنوانك المختار أعلاه — لا يمكن تغييره هنا، لأن رسوم التوصيل تُحسب منه. لتغيير المكان، غيّر عنوان التوصيل.</p></div>'
       + '<div class="kv"><span>عنوان التوصيل</span><b>'+esc(addressText(addr))+'</b></div>'
+      + '<div id="w3-phone-step">' + w3PhoneStepHTML() + '</div>'
       + (S.cartCoupon ? '<div class="notice notice-gold">'+icon('info')+'<span>الكوبون «'+esc(S.cartCoupon)+'» غير مدعوم في الطلبات عبر المنصة — سيُحتسب السعر كاملًا دون خصم.</span></div>' : '');
     bizIds.forEach(function(bid, i){
       var items = groups[bid];
@@ -20844,6 +20966,16 @@ function w3SubmitCheckout(){
      الاحتياطي المحلي الموسوم عند فشل الطلب — الزر نفسه معطّل حتى
      ذلك الحين، وهذا حارس ثانٍ لمن وصل هنا بأي طريق آخر. */
   if(!window.__w3feeQuote && !window.__w3feeFailed){ toast('جارٍ تحميل رسوم التوصيل من المنصة — انتظر لحظة وحاول مجددًا.', true); return; }
+  /* R61 — رقم الاستلام: لازم رقم موبايل مسجّل على الحساب، وإلا لا طلب
+     (الخادم يرفض إنشاء الطلب بلا رقم). «رقم تاني» يُرسل deliveryPhone؛
+     «نفس الرقم» لا يرسل شيئًا فيعتمد الخادم على رقم الحساب. */
+  var acctPh = w3AccountPhone();
+  if(!acctPh){ toast('سجّل رقم موبايلك أولًا من خطوة «رقم الموبايل للتواصل عند التوصيل» فوق — من غيره مش هنقدر نوصّلك الطلب.', true); return; }
+  var delPh = null;
+  if(ctx.phoneMode === 'other'){
+    delPh = ((document.getElementById('w3-alt-phone')||{}).value || '').trim();
+    if(!isValidEgMobile(delPh)){ toast('اكتب رقم موبايل صحيح للاستلام: 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015.', true); return; }
+  }
   /* R35 (D-56/D4): مكان التوصيل مشتق من العنوان المختار نفسه، لا من
      قائمة الأماكن (المقفلة الآن) — والخادم يفرض الشيء نفسه. */
   var place = zoneName(ctx.addr.zone) || cityName();
@@ -20874,7 +21006,7 @@ function w3SubmitCheckout(){
         if(!serverAddrId){ failed.push({biz:bid, err:'تعذّر حفظ عنوان التوصيل على المنصة — أعد المحاولة.'}); return; }
         /* R14/F7: لا تُرسل رسوم توصيل محسوبة محليًا — الخادم يحسبها من place + vendorId
            (BD-4) ويعيدها في الرد (deliveryFee + cashOnDeliveryFee). */
-        var body = {vendorId:bid, items:items, deliveryType:'delivery', paymentMethod:method, place:place, notes:notesParts.join(' | ')||undefined, deliveryGroupId:groupId, addressId:serverAddrId};
+        var body = {vendorId:bid, items:items, deliveryType:'delivery', paymentMethod:method, place:place, notes:notesParts.join(' | ')||undefined, deliveryGroupId:groupId, addressId:serverAddrId, deliveryPhone:(delPh||undefined)};
         return dnCreatePost('/orders', body).then(function(o){
           /* R15 (R-14): مسح فوري بمجرّد نجاح الإنشاء — بمعرّف النشاط من
              الرد الخام نفسه، لا من المرآة؛ وبمعرّفات المنتجات من سياق
