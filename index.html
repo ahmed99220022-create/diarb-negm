@@ -562,6 +562,7 @@
           <button class="cart-btn" id="themeBtn" onclick="cycleTheme()" aria-label="تبديل المظهر (تلقائي/داكن/فاتح)">◐ تلقائي</button>
           <button class="cart-btn" id="cartBtn" onclick="openCart()"></button>
           <button class="reg-btn" id="regBtn" onclick="openRegister()">تسجيل حساب جديد</button>
+          <button class="reset-btn" id="loginBtn" onclick="openLogin()">تسجيل الدخول</button>
           <button class="reset-btn" id="mineBtn" onclick="goMine()">حسابي</button>
           <button class="reset-btn" id="logoutBtn" onclick="doLogout()" style="display:none">تسجيل الخروج</button>
         </div>
@@ -1072,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '369401c';
+var DN_BUILD = '9d32b86';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -15460,6 +15461,7 @@ try{ if(!window.__API_BOOT){ migrateCatalog(); saveState(); } render(); }catch(e
 function accountActive(){ return !!(S && S.account && S.account.status==='active'); }
 function renderRegBtn(){
   var b = document.getElementById('regBtn'); if(b) b.style.display = accountActive() ? 'none' : '';
+  var lg = document.getElementById('loginBtn'); if(lg) lg.style.display = accountActive() ? 'none' : '';
   var lo = document.getElementById('logoutBtn'); if(lo) lo.style.display = accountActive() ? '' : 'none';
 }
 function openRegister(msg, edit){
