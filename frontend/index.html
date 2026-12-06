@@ -8849,7 +8849,10 @@ function isValidRegName(n){
 function docWeekday(dateStr){ try{ return new Date(dateStr+'T12:00:00').getDay(); }catch(e){ return null; } }
 var DOC_DAY_NAMES = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
 function docDaysLabel(d){
-  if(!d || !d.workDays || !d.workDays.length) return (d && d.days) || '…';
+  /* AF1-W2: workingDays null = كل يوم (عقد الخادم) — لا '…' فارغة؛
+     [] تعني لا أيام عمل (لا تُقرأ «يوميًا»). */
+  if(!d || !d.workDays) return (d && d.days) || 'يوميًا';
+  if(!d.workDays.length) return 'لا أيام عمل محددة';
   if(d.workDays.length===7) return 'يوميًا';
   return d.workDays.slice().sort(function(a,b){return a-b;}).map(function(w){ return DOC_DAY_NAMES[w]; }).join('، ');
 }
@@ -20361,11 +20364,44 @@ function w47BookingContactHTML(x){
     + (ph ? 'هاتف: <b dir="ltr">'+esc(ph)+'</b>' : '')
     + '</span>';
 }
+/* مرآة حجز يتيم (بلا مورد: resourceId يشير إلى مورد محذوف) — يُبنى
+   من صف الحجز نفسه لا من مورد؛ نشاطه غير قابل للاشتقاق (vendorId
+   null على صف الحجز ومورده محذوف)، فيُعرض في مجموعة مستقلة
+   «حجوزات بلا مورد (مورد محذوف)» بدل إسقاطه صامتًا. */
+function w3MirrorOrphanBooking(b){
+  if(!b || w9IsDeleted('booking', b.id)) return null;
+  var mine = b.userId===w3MeId();
+  var st = W3_BK_STATUS[b.status]||b.status;
+  var paid = b.paymentStatus==='paid';
+  var pm = W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod;
+  var stParts = String(b.startTime||'0').split(':');
+  var hh = parseInt(stParts[0],10) || 0;
+  var startMin = hh*60 + (parseInt(stParts[1],10) || 0);
+  var ob = {id:'srvo-'+b.id, serverId:b.id, no:b.bookingNumber, biz:null, orphan:true,
+    title:'مورد محذوف',
+    customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز — مورد محذوف — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
+    date:b.date, start:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin/60)+(b.hoursCount||1)), hours:b.hoursCount||1, slotMinutes:(Number(b.slotMinutes || b.durationMinutes) || 0), total:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null),
+    status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
+    time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
+    vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
+    customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
+    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+  var ex=null; (S.orphanBookings||[]).forEach(function(x){ if(x.serverId===b.id) ex=x; });
+  if(ex){ var id=ex.id; for(var k in ob) ex[k]=ob[k]; ex.id=id; return ex; }
+  if(!S.orphanBookings) S.orphanBookings=[];
+  S.orphanBookings.unshift(ob); return ob;
+}
 function w3MirrorBooking(b){
   if(w9IsDeleted('booking', b.id)) return null;
   if(!b.resourceId) return w3MirrorServiceBooking(b);
   var r = W3.resourcesById[b.resourceId];
-  if(!r) return null;
+  /* AF1-W2 (audit-followup-1, item 4): a resource booking whose
+     resource was deleted (audit cleanup deletes the resource after
+     the booking is cancelled) must NOT vanish from the owner tab:
+     the reset preview counts the raw row, so a dropped mirror made
+     the panel read 15 while the preview read 21. Mirror it into
+     S.orphanBookings (own group «حجوزات بلا مورد») instead. */
+  if(!r) return w3MirrorOrphanBooking(b);
   var mine = b.userId===w3MeId();
   var st = W3_BK_STATUS[b.status]||b.status;
   var paid = b.paymentStatus==='paid';
@@ -20523,7 +20559,7 @@ function w3RefreshAll(){
   jobs.push(apiGet('/viewing-requests/mine').then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v); }catch(e){} }); }).catch(function(){}));
   if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) jobs.push(apiGet('/viewing-requests/vendor/' + encodeURIComponent(VENDOR_BIZ)).then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v, null, true); }catch(e){} }); }).catch(function(){}));
   jobs.push(apiGet('/orders').then(function(l){ W3.srvOrders=Array.isArray(l)?l:[]; w3SyncOrders(W3.srvOrders); w3SyncRxOrders(W3.srvOrders); /* تقليم: أي مرآة خادم لم تعد في قائمة هذا الحساب تُحذف — لا تُدمج طلبات حساب آخر كأنها للمستخدم الحالي */ var keepO={}; W3.srvOrders.forEach(function(o){ keepO[o.id]=1; }); S.orders = S.orders.filter(function(x){ return keepO[x.serverId] || (!window.__API_BOOT && !x.serverId); }); S.rxOrders = S.rxOrders.filter(function(x){ return !x.serverId || keepO[x.serverId]; }); }).catch(function(){}));
-  jobs.push(apiGet('/bookings').then(function(l){ W3.srvBookings=Array.isArray(l)?l:[]; w3SyncBookings(W3.srvBookings); var keepB={}; W3.srvBookings.forEach(function(b){ keepB[b.id]=1; }); var pruneB=function(x){ return keepB[x.serverId] || (!window.__API_BOOT && !x.serverId); }; S.bookings = S.bookings.filter(pruneB); S.tableBookings = S.tableBookings.filter(pruneB); S.medAppts = S.medAppts.filter(pruneB); S.svcBookings = S.svcBookings.filter(function(x){ return !x.serverId || keepB[x.serverId]; }); }).catch(function(){}));
+  jobs.push(apiGet('/bookings').then(function(l){ W3.srvBookings=Array.isArray(l)?l:[]; w3SyncBookings(W3.srvBookings); var keepB={}; W3.srvBookings.forEach(function(b){ keepB[b.id]=1; }); var pruneB=function(x){ return keepB[x.serverId] || (!window.__API_BOOT && !x.serverId); }; S.bookings = S.bookings.filter(pruneB); S.tableBookings = S.tableBookings.filter(pruneB); S.medAppts = S.medAppts.filter(pruneB); S.orphanBookings = (S.orphanBookings || []).filter(pruneB); S.svcBookings = S.svcBookings.filter(function(x){ return !x.serverId || keepB[x.serverId]; }); }).catch(function(){}));
   jobs.push(w3SyncSvcRequests());
   /* R35 (D-44): news from the server, like the other synced lists. */
   jobs.push(w4SyncNews().catch(function(){}));
@@ -26153,7 +26189,7 @@ function w4OpsShowOrder(orderId){
 }
 function w4OpsShowBooking(bookingId){
   var bk = null;
-  var lists = [S.bookings, S.tableBookings, S.medAppts, S.svcBookings];
+  var lists = [S.bookings, S.tableBookings, S.medAppts, S.svcBookings, S.orphanBookings];
   lists.forEach(function(l){ (l || []).forEach(function(x){ if(x.id === bookingId || x.serverId === bookingId) bk = x; }); });
   if(!bk){ toast('تعذّر العثور على هذا الحجز في المرايا المحلية.', true); return; }
   var bkFromH = parseHHMM(bk.start !== undefined && bk.start !== null && bk.start !== '' ? bk.start : (bk.from !== undefined && bk.from !== null && bk.from !== '' ? bk.from : (typeof bk.time === 'number' ? bk.time : undefined)));
@@ -26168,7 +26204,7 @@ function w4OpsShowBooking(bookingId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — ' + esc(bk.no || bk.id) + '</h3>'
     + '<div class="kv"><span>صاحب الحجز</span><b>' + esc(bk.customer || '—') + '</b></div>'
     + (bkWho ? '<div class="kv"><span>النشاط</span><b>' + esc(bkWho) + '</b></div>' : '')
-    + (bk.title ? '<div class="kv"><span>الدرس / الخدمة</span><b>' + esc(bk.title) + '</b></div>' : '')
+    + (bk.title ? '<div class="kv"><span>' + (bk.orphan ? 'المورد' : 'الدرس / الخدمة') + '</span><b>' + esc(bk.title) + '</b></div>' : '')
     + (bk.type ? '<div class="kv"><span>النوع</span><b>' + esc(svcTypeLabel(bk.type)) + '</b></div>' : '')
     + (bk.customerPhone ? '<div class="kv"><span>هاتف صاحب الحجز</span><b dir="ltr">' + esc(bk.customerPhone) + '</b></div>' : '')
     + (bk.customerAddress ? '<div class="kv"><span>عنوان صاحب الحجز</span><b>' + esc(bk.customerAddress) + '</b></div>' : '')
@@ -32116,7 +32152,9 @@ function w10OrdersBookingsCount(){
      العدّ رغم أن التبويب يسردها مجموعة رابعة — فقرأ الشريط 29
      بينما سرد التبويب 20 طلبًا + 10 حجوزات = 30 (حجز الخدمة الوحيد
      حيًا: BK-MX266H3D-FX6X — مركز التفوق التعليمي). */
-  try{ n = (S.orders || []).length + (S.bookings || []).length + (S.tableBookings || []).length + (S.medAppts || []).length + (S.svcBookings || []).length; }catch(e){}
+  /* AF1-W2: حجوزات بلا مورد (S.orphanBookings) تُعدّ هنا أيضًا — وإلا
+     عاد الشريط يقرأ أقل من مجموع مجموعات التبويب نفسه. */
+  try{ n = (S.orders || []).length + (S.bookings || []).length + (S.tableBookings || []).length + (S.medAppts || []).length + (S.svcBookings || []).length + (S.orphanBookings || []).length; }catch(e){}
   return n;
 }
 function adminOrdersBookings(){
@@ -32147,7 +32185,10 @@ function adminOrdersBookings(){
     {key: 'bookings', label: 'حجوزات الملاعب', kind: 'field'},
     {key: 'tableBookings', label: 'حجوزات الطاولات', kind: 'table'},
     {key: 'medAppts', label: 'مواعيد الأطباء', kind: 'med'},
-    {key: 'svcBookings', label: 'حجوزات الخدمات', kind: 'svc'}
+    {key: 'svcBookings', label: 'حجوزات الخدمات', kind: 'svc'},
+    /* AF1-W2: حجوزات يتيمة — موردها حُذف بعد إلغائها (تنظيف التدقيق)؛
+       تُعرض هنا بعدّها ورقم كل حجز بدل إخفائها عن المالك. */
+    {key: 'orphanBookings', label: 'حجوزات بلا مورد (مورد محذوف)', kind: 'orphan'}
   ];
   groups.forEach(function(g){
     var list = (typeof S !== 'undefined' && S && S[g.key]) || [];
@@ -32170,7 +32211,7 @@ function adminOrdersBookings(){
       }
       var when = (x.date || '') + (bkStartH !== undefined ? ' — من ' + fmtHour(bkStartH) + (bkEndH !== undefined && !isNaN(bkEndH) ? ' إلى ' + fmtHour(bkEndH) : '') : '');
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('booking', x.id) : (x.serverId || x.id);
-      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + (g.kind==='svc' && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
+      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + ((g.kind==='svc' || g.kind==='orphan') && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
         + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
         + w47BookingContactHTML(x)
         + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b>'
