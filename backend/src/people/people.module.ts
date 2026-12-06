@@ -388,6 +388,11 @@ export class PeopleService {
     const labelName = this.companyLabelName(company);
     return {
       ...c,
+      /* R56 (NEW-2): pg returns decimal lat/lng as strings — normalise
+         to numbers (or null) so GET /couriers/me carries the last known
+         position in the same shape as GET /couriers/me/location. */
+      lat: c.lat != null ? Number(c.lat) : null,
+      lng: c.lng != null ? Number(c.lng) : null,
       company,
       affiliationLabel: labelName ? `شركة ${labelName}` : 'حر',
       coverageAreas: c.coverageAreas ?? [],

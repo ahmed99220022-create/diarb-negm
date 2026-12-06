@@ -43,7 +43,10 @@ export interface SessionBinding {
   } | null;
   vendorId: string | null;
   vendorIds: string[];
-  courier: { id: string; status: string; availability: string } | null;
+  courier: { id: string; status: string; availability: string;
+    lat: number | null; lng: number | null; lastLocationAt: Date | null;
+    vehicleType: string | null; coverageAreas: string[]; company: string | null;
+    affiliationLabel: string } | null;
 }
 
 /** R35 (D-69): four-part name — ≥4 non-empty whitespace-separated
@@ -161,6 +164,19 @@ export class AuthService {
       vendorIds: mine.map((v) => v.id),
       courier: cour ? {
         id: cour.id, status: cour.status, availability: cour.availability,
+        /* R56 (NEW-2/NEW-4): the session courier used to carry only id/
+           status/availability, so the tasks panel could never show the
+           server's last known position and «حسابي» could never show the
+           courier's affiliation/vehicle/coverage without a second fetch.
+           Carry the same fields GET /couriers/me returns (courierView):
+           last known position + age inputs, and the profile fields. */
+        lat: cour.lat != null ? Number(cour.lat) : null,
+        lng: cour.lng != null ? Number(cour.lng) : null,
+        lastLocationAt: cour.lastLocationAt ?? null,
+        vehicleType: cour.vehicleType ?? null,
+        coverageAreas: cour.coverageAreas ?? [],
+        company: cour.company?.trim() ? cour.company.trim() : null,
+        affiliationLabel: cour.company?.trim() ? `شركة ${cour.company.trim()}` : 'حر',
       } : null,
     };
   }
