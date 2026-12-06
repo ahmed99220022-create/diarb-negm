@@ -2596,3 +2596,81 @@ describe('W3 audit — owner directory search by registration dates (note 47)', 
     expect(denied.status).toBe(403);
   });
 });
+
+// audit-followup-1 W1 — pins the exact server fields the five frontend
+// fixes now read. The fixes themselves are frontend-only; these tests
+// lock the backend contract underneath them so a future backend change
+// cannot silently re-break the renderers.
+describe('audit-followup-1 W1 — server fields behind the frontend fixes', () => {
+  it('(a) N47: GET /admin/users rows carry createdAt (grants-tab date filter source)', async () => {
+    const admin = await ownerToken();
+    const list = await req('GET', '/admin/users', admin);
+    expect(list.status).toBe(200);
+    expect(Array.isArray(list.body)).toBe(true);
+    expect((list.body as any[]).length).toBeGreaterThan(0);
+    expect((list.body as any[]).every((u: any) => typeof u.createdAt === 'string' && u.createdAt.length >= 10)).toBe(true);
+    expect((list.body as any[]).some((u: any) => u.phone === '01000000003')).toBe(true);
+  });
+
+  it('(b) N49: /ops/center open-issue tickets carry the enriched customerName', async () => {
+    const cust = await freshCustomer();
+    const created = await req('POST', '/tickets', cust.token, {
+      type: 'other', category: 'complaint', subject: 'AF1 N49 ops sender ticket',
+      description: 'Ticket whose sender the ops center must show.', priority: 'medium',
+    });
+    expect([200, 201]).toContain(created.status);
+    const admin = await ownerToken();
+    const ops = await req('GET', '/ops/center', admin);
+    expect(ops.status).toBe(200);
+    const found = ((ops.body as any).openIssues?.tickets as any[]).find((t) => t.id === (created.body as any).id);
+    expect(found).toBeTruthy();
+    expect(found.customerName).toBe('R11 test user عام');
+  });
+
+  it('(c) 4.11: owner service-request rows carry no (SR-…) + offers + quotes arrays', async () => {
+    const { status: cs, body: cb } = await req('POST', '/auth/login', undefined, { phone: '01000000003', password: seedPassword() });
+    expect([200, 201]).toContain(cs);
+    const date = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+    const sr = await req('POST', '/service-requests', cb.token, {
+      type: 'سباكة', area: 'وسط البلد', date, timeHour: 10, description: 'AF1 4.11 owner row',
+    });
+    expect([200, 201]).toContain(sr.status);
+    const srId = (sr.body as any).id as string;
+    expect(((sr.body as any).no as string) || '').toMatch(/^SR-/);
+    const admin = await ownerToken();
+    const all = await req('GET', '/service-requests?status=all', admin);
+    expect(all.status).toBe(200);
+    const row = (all.body as any[]).find((r) => r.id === srId);
+    expect(row).toBeTruthy();
+    expect(String(row.no || '')).toMatch(/^SR-/);
+    expect(Array.isArray(row.offers)).toBe(true);
+    expect(Array.isArray(row.quotes)).toBe(true);
+    expect(row.customerName).toBeTruthy();
+    const del = await req('DELETE', `/service-requests/${srId}`, admin);
+    expect(del.status).toBe(200);
+  });
+
+  it('(d) viewing: the owner cancels a request via PATCH status (the route the row «إلغاء» uses)', async () => {
+    const admin = await ownerToken();
+    const poster = await req('POST', '/auth/login', undefined, { phone: '01000000010', password: seedPassword() });
+    expect([200, 201]).toContain(poster.status);
+    const vendors = await get('/vendors');
+    const estateVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مكتب النجم للعقارات'));
+    expect(estateVendor).toBeTruthy();
+    const vendorId = estateVendor.id as string;
+    const hs = await req('PATCH', `/vendors/${vendorId}/viewing-hours`, poster.body.token, {
+      fromTime: '10:00', toTime: '18:00', days: [5, 6],
+    });
+    expect([200, 201]).toContain(hs.status);
+    const d = new Date(Date.now() + 30 * 86400000);
+    while (d.getUTCDay() !== 5) d.setUTCDate(d.getUTCDate() + 1);
+    const date = d.toISOString().slice(0, 10);
+    const customer = await freshCustomer();
+    const vr = await req('POST', '/viewing-requests', customer.token, { vendorId, date, startTime: '17:00' });
+    expect(vr.status).toBe(201);
+    expect((vr.body as any).status).toBe('pending');
+    const cx = await req('PATCH', `/viewing-requests/${(vr.body as any).id}/status`, admin, { status: 'cancelled' });
+    expect([200, 201]).toContain(cx.status);
+    expect((cx.body as any).status).toBe('cancelled');
+  });
+});
