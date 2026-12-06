@@ -25,7 +25,7 @@ import {
   ViewingRequest, ViewingHours, HallPricing, VendorTeamMember,
   VendorVerification, VerificationDocument, VendorViolation, Employee,
   EmployeeActivity, Address, OtpCode, AuditLog, Category, NewsItem,
-  Banner,
+  Banner, Settlement,
 } from '../entities';
 import type { AuthedUser } from '../common';
 import { isSparedUserRow, RESET_SPARE, demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST } from '../reset-spare';
@@ -119,6 +119,7 @@ export interface ResetPlan {
   deletedOtpIds: string[];
   deletedAdIds: string[];
   deletedAdPaymentIds: string[];
+  deletedSettlementIds: string[];
   deletedNewsIds: string[];
   deletedBannerIds: string[];
   deletedCourierIds: string[];
@@ -412,10 +413,17 @@ export class ResetService {
     const deletedAdIdSetEarly = new Set(
       adsEarly.filter((a) => deletedVendorIdSet.has(a.vendorId) || (a.createdById != null && deletedUserIdSet.has(a.createdById))).map((a) => a.id),
     );
+    // WGF1 — مجموعات الوجود الكاملة: إيصال يشير إلى طلب/حجز/إعلان
+    // لم يعد موجودًا إطلاقًا (يتيم من حذف سابق) يُحذف هو الآخر،
+    // لا الذي في مجموعة الحذف الحالية فقط. إيصال يشير إلى سجل
+    // موجود ومستثنًى يبقى (الوجود وحده لا يحذف).
+    const allOrderIdSet = new Set(orders.map((o) => o.id));
+    const allBookingIdSet = new Set(bookings.map((b) => b.id));
+    const allAdIdSet = new Set(adsEarly.map((a) => a.id));
     const deletedReceiptIds = receipts.filter((r) =>
-      (r.orderId && deletedOrderIdSet.has(r.orderId))
-      || (r.bookingId && deletedBookingIdSet.has(r.bookingId))
-      || (r.adId && deletedAdIdSetEarly.has(r.adId))
+      (r.orderId && (deletedOrderIdSet.has(r.orderId) || !allOrderIdSet.has(r.orderId)))
+      || (r.bookingId && (deletedBookingIdSet.has(r.bookingId) || !allBookingIdSet.has(r.bookingId)))
+      || (r.adId && (deletedAdIdSetEarly.has(r.adId) || !allAdIdSet.has(r.adId)))
       || (!r.orderId && !r.bookingId && !r.adId),
     ).map((r) => r.id);
     const refunds = await R(RefundRequest).find() as RefundRequest[];
@@ -485,7 +493,31 @@ export class ResetService {
     const deletedAdIds = [...deletedAdIdSetEarly];
     const deletedAdIdSet = deletedAdIdSetEarly;
     const adPayments = await R(AdPayment).find() as AdPayment[];
-    const deletedAdPaymentIds = adPayments.filter((a) => !!a.adId && deletedAdIdSet.has(a.adId)).map((a) => a.id);
+    // WGF1 — دفعة إعلان تشير إلى إعلان لم يعد موجودًا إطلاقًا
+    // (يتيم من حذف سابق) تُحذف هي الأخرى، لا التي في مجموعة الحذف
+    // الحالية فقط. ودفعة بلا adId أصلًا (null) يتيمة هي الأخرى:
+    // سجل الدفع لا يوجد إلا ما دام إعلانه موجودًا (قاعدة السجل في
+    // entities.ts)، ولا إعلان مستثنًى يحميها — فلا شيء تُنسب إليه
+    // أصلًا — فتُحذف في الوضعين.
+    const deletedAdPaymentIds = adPayments.filter((a) => !a.adId || deletedAdIdSet.has(a.adId) || !allAdIdSet.has(a.adId)).map((a) => a.id);
+    // WGF1 — التسويات (settlements) لم تكن في خطة المسح إطلاقًا:
+    // factory يحذفها كلها (لا يبقى إلا المالك + البنية، والتسوية
+    // سجل مالي لتاجر)؛ demo يحذف تسوية تاجرها أو منشئها/دافعها
+    // في مجموعة الحذف، وتسوية التاجر المستثنًى تبقى. ملاحظة:
+    // createdBy/paidBy هما عمليًا معرّف المالك (وحده ينشئ
+    // التسويات ويدفعها) فلا يطلقان الحذف إلا إن حُذف منشئ غير
+    // المالك. حذف التسوية هنا يتجاوز قاعدة الحذف المفرد (409
+    // للتسوية المدفوعة في settlements.module.ts) قصدًا: إعادة
+    // تعيين المنصة تمسح السجل المالي كاملًا، وصف التدقيق
+    // admin.reset يوثق المسح.
+    const settlements = await R(Settlement).find() as Settlement[];
+    const deletedSettlementIds = mode === 'factory'
+      ? settlements.map((s) => s.id)
+      : settlements.filter((s) =>
+        deletedVendorIdSet.has(s.vendorId)
+        || (s.createdBy != null && deletedUserIdSet.has(s.createdBy))
+        || (s.paidBy != null && deletedUserIdSet.has(s.paidBy)),
+      ).map((s) => s.id);
     const news = await R(NewsItem).find() as NewsItem[];
     const banners = await R(Banner).find() as Banner[];
     const couriers = couriersEarly;
@@ -493,14 +525,21 @@ export class ResetService {
     const wallet = await R(WalletLedgerEntry).find() as WalletLedgerEntry[];
     const deletedWalletIds = wallet.filter((w) => deletedUserIdSet.has(w.userId)).map((w) => w.id);
     const notifications = await R(Notification).find() as Notification[];
-    const deletedNotificationIds = notifications.filter((n) => {
-      const d = (n.data ?? {}) as Record<string, unknown>;
-      if (deletedUserIdSet.has(n.userId)) return true;
-      if (typeof d.orderId === 'string' && deletedOrderIdSet.has(d.orderId)) return true;
-      if (typeof d.bookingId === 'string' && deletedBookingIdSet.has(d.bookingId)) return true;
-      if (typeof d.vendorId === 'string' && deletedVendorIdSet.has(d.vendorId)) return true;
-      return false;
-    }).map((n) => n.id);
+    // WGF1 — في factory تُحذف كل الإشعارات: المالك هو المستخدم
+    // المستثنًى الوحيد، و«فارغ تمامًا» يشمل صندوق بريده — لا صف
+    // إشعار يجب أن يبقى في factory (الإشعار صف صندوق بريد لا
+    // يشير إليه شيء، وحذفه لا يكسر أي مرجع). في demo تبقى القاعدة
+    // الحالية: إشعارات المستخدمين المستثنين تبقى.
+    const deletedNotificationIds = mode === 'factory'
+      ? notifications.map((n) => n.id)
+      : notifications.filter((n) => {
+        const d = (n.data ?? {}) as Record<string, unknown>;
+        if (deletedUserIdSet.has(n.userId)) return true;
+        if (typeof d.orderId === 'string' && deletedOrderIdSet.has(d.orderId)) return true;
+        if (typeof d.bookingId === 'string' && deletedBookingIdSet.has(d.bookingId)) return true;
+        if (typeof d.vendorId === 'string' && deletedVendorIdSet.has(d.vendorId)) return true;
+        return false;
+      }).map((n) => n.id);
 
     // D18 — مستثنًى مفقود: يُبلَّغ ولا يُفترض. في demo: عناصر D16
     // غير الموجودة. في factory: عناصر keepIds التي اختفت بين
@@ -581,6 +620,7 @@ export class ResetService {
       otpCodes: otp.length,
       ads: deletedAdIds.length,
       adPayments: deletedAdPaymentIds.length,
+      settlements: deletedSettlementIds.length,
       newsItems: news.length,
       banners: banners.length,
       couriers: deletedCourierIds.length,
@@ -604,7 +644,7 @@ export class ResetService {
       deletedVerificationIds, deletedVerificationDocIds, deletedViolationIds,
       deletedEmployeeIds, deletedEmployeeActivityIds,
       deletedOtpIds: otp.map((o) => o.id),
-      deletedAdIds, deletedAdPaymentIds,
+      deletedAdIds, deletedAdPaymentIds, deletedSettlementIds,
       deletedNewsIds: news.map((n) => n.id),
       deletedBannerIds: banners.map((b) => b.id),
       deletedCourierIds, deletedResourceIds, deletedWalletIds,
@@ -842,6 +882,7 @@ export class ResetService {
       await del(VendorViolation, plan.deletedViolationIds);
       await del(EmployeeActivity, plan.deletedEmployeeActivityIds);
       await del(Employee, plan.deletedEmployeeIds);
+      await del(Settlement, plan.deletedSettlementIds);
       await del(AdPayment, plan.deletedAdPaymentIds);
       await del(AdCampaign, plan.deletedAdIds);
       await del(Product, plan.deletedProductIds);
