@@ -1,0 +1,123 @@
+// Final-audit W5 (§10 item 3 / 4.17) — unit tests for the owner-triggered
+// rating recompute (recomputeVendorRating + recomputeVendorRatingForOwner
+// in reviews.module.ts). Fake repos only — no DB boot (house rule for
+// unit specs). Proves the stale-aggregate correction the jest e2e spec
+// cannot reach (no API writes a stale aggregate): a stored 4.6 with
+// zero reviews recomputes to 0/0, and one 5-star review recomputes to
+// 5/1. The owner gate and the audit row are covered here too.
+import { ReviewsService } from './reviews.module';
+
+function makeSvc(opts: {
+  role?: string;
+  vendor?: any;
+  reviewAgg?: { count: string; avg: string };
+}) {
+  const vendorUpdate = jest.fn().mockResolvedValue(undefined);
+  const auditSave = jest.fn().mockImplementation(async (x: any) => x);
+  const qb = {
+    select: jest.fn().mockReturnThis(),
+    addSelect: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    getRawOne: jest.fn().mockResolvedValue(opts.reviewAgg ?? { count: '0', avg: '0' }),
+  };
+  const repos: Record<string, any> = {
+    reviews: { createQueryBuilder: jest.fn().mockReturnValue(qb) },
+    users: {
+      findOne: jest.fn().mockResolvedValue(
+        opts.role === undefined
+          ? null
+          : { id: 'admin-1', role: opts.role, fullName: 'مالك المنصة' },
+      ),
+    },
+    vendors: {
+      findOne: jest.fn().mockResolvedValue(opts.vendor ?? null),
+      update: vendorUpdate,
+    },
+    orders: {},
+    bookings: {},
+    audit: {
+      create: jest.fn().mockImplementation((x: any) => ({ ...x })),
+      save: auditSave,
+    },
+  };
+  const svc = new ReviewsService(
+    repos.reviews as any,
+    repos.users as any,
+    repos.vendors as any,
+    repos.orders as any,
+    repos.bookings as any,
+    repos.audit as any,
+  );
+  return { svc, repos, qb, vendorUpdate, auditSave };
+}
+
+const ADMIN = { id: 'admin-1', role: 'admin' } as any;
+const VENDOR = { id: '11111111-1111-1111-1111-111111111111', nameAr: 'أزياء الأميرة', ratingAvg: 4.6, ratingCount: 0 };
+
+describe('recomputeVendorRating (W5 §10 item 3)', () => {
+  it('stale 4.6 with zero reviews recomputes to 0/0', async () => {
+    const { svc, vendorUpdate } = makeSvc({ reviewAgg: { count: '0', avg: '0' } });
+    const r = await svc.recomputeVendorRating(VENDOR.id);
+    expect(r).toEqual({ ratingAvg: 0, ratingCount: 0 });
+    expect(vendorUpdate).toHaveBeenCalledWith(
+      { id: VENDOR.id },
+      { ratingCount: 0, ratingAvg: 0 },
+    );
+  });
+
+  it('one 5-star review recomputes to 5/1', async () => {
+    const { svc, vendorUpdate } = makeSvc({ reviewAgg: { count: '1', avg: '5' } });
+    const r = await svc.recomputeVendorRating(VENDOR.id);
+    expect(r).toEqual({ ratingAvg: 5, ratingCount: 1 });
+    expect(vendorUpdate).toHaveBeenCalledWith(
+      { id: VENDOR.id },
+      { ratingCount: 1, ratingAvg: 5 },
+    );
+  });
+
+  it('average is rounded to two decimals', async () => {
+    const { svc } = makeSvc({ reviewAgg: { count: '3', avg: '4.6666666667' } });
+    const r = await svc.recomputeVendorRating(VENDOR.id);
+    expect(r.ratingAvg).toBe(4.67);
+    expect(r.ratingCount).toBe(3);
+  });
+});
+
+describe('recomputeVendorRatingForOwner (W5 §10 item 3)', () => {
+  it('owner recompute returns the true values and audit-logs before/after', async () => {
+    const { svc, auditSave } = makeSvc({
+      role: 'admin',
+      vendor: VENDOR,
+      reviewAgg: { count: '0', avg: '0' },
+    });
+    const r = await svc.recomputeVendorRatingForOwner(ADMIN, VENDOR.id);
+    expect(r).toEqual({ vendorId: VENDOR.id, ratingAvg: 0, ratingCount: 0 });
+    expect(auditSave).toHaveBeenCalledTimes(1);
+    const row = auditSave.mock.calls[0][0];
+    expect(row.action).toBe('rating.recomputed');
+    expect(row.resourceId).toBe(VENDOR.id);
+    expect(row.details.before).toEqual({ ratingAvg: 4.6, ratingCount: 0 });
+    expect(row.details.after).toEqual({ ratingAvg: 0, ratingCount: 0 });
+  });
+
+  it('non-owner is refused (403)', async () => {
+    const { svc } = makeSvc({ role: 'customer', vendor: VENDOR });
+    await expect(
+      svc.recomputeVendorRatingForOwner({ id: 'u-1', role: 'customer' } as any, VENDOR.id),
+    ).rejects.toThrow('Only the owner can do this');
+  });
+
+  it('unknown vendor is 404', async () => {
+    const { svc } = makeSvc({ role: 'admin', vendor: null });
+    await expect(
+      svc.recomputeVendorRatingForOwner(ADMIN, '22222222-2222-2222-2222-222222222222'),
+    ).rejects.toThrow('Vendor not found');
+  });
+
+  it('non-UUID vendor id is 404, never a uuid cast', async () => {
+    const { svc } = makeSvc({ role: 'admin', vendor: VENDOR });
+    await expect(
+      svc.recomputeVendorRatingForOwner(ADMIN, 'not-a-uuid'),
+    ).rejects.toThrow('Vendor not found');
+  });
+});

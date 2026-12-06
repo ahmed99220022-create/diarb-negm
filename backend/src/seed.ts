@@ -366,7 +366,13 @@ export async function seed(ds: DataSource) {
       categoryId: catBySlug.get(slug)!.id, city: 'ديرب نجم', area,
       status: 'approved', description, hours,
       phone: cleanPhone === '—' ? undefined : cleanPhone,
-      ratingAvg: rating, ratingCount: 0,
+      // Final-audit W5 (§10 item 3 / 4.17): the seed used to write the
+      // display rating (4.x) with ratingCount 0 — a self-contradiction
+      // (an average of no reviews) that leaked to the live fashion
+      // vendor as 4.6/0. A vendor starts with NO rating until a real
+      // review exists; the `rating` value from the tuple below is
+      // intentionally not stored anymore.
+      ratingAvg: 0, ratingCount: 0,
       // R35 (sections item 8 / D-48) — NO payment details here: a
       // phone number is not proof of a Vodafone Cash wallet, so the
       // old phone-derived {wallets:{vodafone: phone}} is gone. These

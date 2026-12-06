@@ -128,6 +128,32 @@ export class ReviewsService {
     return { ratingAvg: avg, ratingCount: count };
   }
 
+  /** Final-audit W5 (§10 item 3 / 4.17) — owner-triggered recompute of
+   *  one vendor's displayed rating from the reviews table. The review
+   *  flow itself recomputes on every write, but a stale aggregate can
+   *  still sit in the row (the old seed wrote a 4.x average with zero
+   *  reviews, e.g. a live fashion vendor at 4.6/0): with no reviews
+   *  this writes 0/0, and the public read nulls the average for
+   *  zero-review vendors. Owner-only (DB role admin, same guard as
+   *  deleteReview — no route permission exists for this maintenance
+   *  action) and audit-logged with before/after values. */
+  async recomputeVendorRatingForOwner(admin: AuthedUser, vendorId: string) {
+    await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const before = { ratingAvg: Number(vendor.ratingAvg) || 0, ratingCount: vendor.ratingCount || 0 };
+    const rating = await this.recomputeVendorRating(vendorId);
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'rating.recomputed', resourceType: 'vendor', resourceId: vendorId,
+      resourceName: vendor.nameAr ?? null, details: { before, after: rating },
+    }));
+    return { vendorId, ...rating };
+  }
+
   async listReviews(vendorId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
@@ -220,6 +246,17 @@ export class ReviewsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('reviews.delete')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteReview(id, u);
+  }
+
+  /** Final-audit W5 (§10 item 3) — owner-only recompute of one
+   *  vendor's displayed rating from the reviews table (fixes a stale
+   *  aggregate such as 4.6 with 0 reviews). 200 like the submit route
+   *  (Nest's POST default is 201). */
+  @UseGuards(JwtAuthGuard)
+  @Post(':vendorId/recompute')
+  @HttpCode(200)
+  recompute(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.recomputeVendorRatingForOwner(u, vendorId);
   }
 }
 

@@ -291,4 +291,29 @@ describe('reviews (R35 D-23)', () => {
     const { status: unknownList } = await req('GET', '/reviews?vendorId=00000000-0000-0000-0000-000000000000');
     expect(unknownList).toBe(404);
   }, 60000);
+
+  test('owner recompute endpoint returns the table truth and is owner-only (W5 §10 item 3)', async () => {
+    // Ground truth from the public read (whatever earlier tests left).
+    const { status: gs0, body: before } = await req('GET', `/reviews?vendorId=${restId}`);
+    expect(gs0).toBe(200);
+    // A non-owner customer is refused.
+    const e = await freshCustomer('E');
+    const { status: denied } = await req('POST', `/reviews/${restId}/recompute`, e.token, {});
+    expect(denied).toBe(403);
+    // Unknown vendor / non-UUID are 404, never 500.
+    const { status: noVendor } = await req('POST', '/reviews/00000000-0000-0000-0000-000000000000/recompute', admin, {});
+    expect(noVendor).toBe(404);
+    const { status: badId } = await req('POST', '/reviews/not-a-uuid/recompute', admin, {});
+    expect(badId).toBe(404);
+    // Owner recompute returns exactly the table truth.
+    const { status: ok, body: rec } = await req('POST', `/reviews/${restId}/recompute`, admin, {});
+    expect(ok).toBe(200);
+    expect(rec.vendorId).toBe(restId);
+    expect(rec.ratingCount).toBe(before.ratingCount);
+    expect(rec.ratingAvg).toBe(before.ratingAvg);
+    const { status: gs1, body: after } = await req('GET', `/reviews?vendorId=${restId}`);
+    expect(gs1).toBe(200);
+    expect(after.ratingCount).toBe(before.ratingCount);
+    expect(after.ratingAvg).toBe(before.ratingAvg);
+  }, 60000);
 });

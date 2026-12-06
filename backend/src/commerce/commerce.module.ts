@@ -4733,6 +4733,23 @@ export class CommerceService {
     return this.viewingHours.save(row);
   }
 
+  /** Final-audit W5 (§10 item 5) — CLEAR (unset) a vendor's viewing
+   *  hours. There was no unset path: test hours left on a vendor could
+   *  only be overwritten, never removed. Deleting the row returns the
+   *  vendor to «no hours», which means NO viewing at all (D-20), and
+   *  GET answers set:false afterwards. Same guards as set: the vendor
+   *  owner or the platform owner. Clearing an already-unset vendor is
+   *  a no-op success (idempotent). */
+  async clearViewingHours(user: AuthedUser, vendorId: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    await this.assertVendorOwner(user, vendorId);
+    await this.viewingHours.delete({ vendorId });
+    return { vendorId, vendorName: v.nameAr, fromTime: null, toTime: null, slotMinutes: 60, days: [0, 1, 2, 3, 4, 5, 6], notes: null, set: false };
+  }
+
   /** Fix round 15 follow-up (BD-V1) — public booked viewing slots:
    *  the startTimes other customers already booked for this vendor
    *  on this Cairo date, so the frontend can mark them «محجوزة».
@@ -7305,6 +7322,13 @@ export class ViewingHoursController {
     @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: ViewingHoursDto) {
     return this.svc.setViewingHours(u, vendorId, dto);
+  }
+  /** Final-audit W5 (§10 item 5) — clear (unset) the vendor's viewing
+   *  hours. After this, GET answers set:false and no viewing slot is
+   *  offered (D-20). Same permission as set. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('viewing.manage')
+  @Delete() clear(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.clearViewingHours(u, vendorId);
   }
 }
 

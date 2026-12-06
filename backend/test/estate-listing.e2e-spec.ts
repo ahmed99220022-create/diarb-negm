@@ -262,4 +262,48 @@ describe('R35 estate paid-listing fee (D-01)', () => {
     expect([200, 201]).toContain(cx);
     void admin;
   });
+
+  it('viewing hours can be CLEARED (W5 §10 item 5): DELETE unsets, GET says set:false, viewing is refused', async () => {
+    const poster = await login('01000000010', seedPassword());
+    const customer = await freshCustomer();
+    const vendors = await get('/vendors');
+    const estateVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مكتب النجم للعقارات'));
+    const vendorId = estateVendor.id as string;
+    // Set hours first (order-independent: this test must not rely on
+    // the previous test having left hours set).
+    const { status: hs } = await req('PATCH', `/vendors/${vendorId}/viewing-hours`, poster, {
+      fromTime: '10:00', toTime: '18:00', days: [5, 6],
+    });
+    expect([200, 201]).toContain(hs);
+    const { status: gs1, body: set } = await get(`/vendors/${vendorId}/viewing-hours`);
+    expect(gs1).toBe(200);
+    expect(set.fromTime).toBe('10:00');
+    // A stranger (not the vendor owner, not the platform owner) cannot clear.
+    const { status: denied } = await req('DELETE', `/vendors/${vendorId}/viewing-hours`, customer.token);
+    expect(denied).toBe(403);
+    // The vendor owner clears; a second clear is a no-op success.
+    const { status: cl, body: cleared } = await req('DELETE', `/vendors/${vendorId}/viewing-hours`, poster);
+    expect(cl).toBe(200);
+    expect(cleared.set).toBe(false);
+    expect(cleared.fromTime).toBeNull();
+    const { status: cl2 } = await req('DELETE', `/vendors/${vendorId}/viewing-hours`, poster);
+    expect(cl2).toBe(200);
+    // GET now reports unset…
+    const { status: gs2, body: unset } = await get(`/vendors/${vendorId}/viewing-hours`);
+    expect(gs2).toBe(200);
+    expect(unset.set).toBe(false);
+    expect(unset.fromTime).toBeNull();
+    // …and no viewing slot is offered at all (D-20: unset = no viewing).
+    const date = viewingFriday();
+    const { status: noHours, body: noHoursBody } = await req('POST', '/viewing-requests', customer.token, {
+      vendorId, date, startTime: '17:00',
+    });
+    expect(noHours).toBe(400);
+    expect(String(noHoursBody.message || '')).toMatch(/Viewing hours are not set/);
+    // Unknown vendor / non-UUID are 404, never 500.
+    const { status: noVendor } = await req('DELETE', '/vendors/00000000-0000-0000-0000-000000000000/viewing-hours', poster);
+    expect(noVendor).toBe(404);
+    const { status: badId } = await req('DELETE', '/vendors/not-a-uuid/viewing-hours', poster);
+    expect(badId).toBe(404);
+  });
 });
