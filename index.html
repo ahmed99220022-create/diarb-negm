@@ -985,7 +985,7 @@ function defaultState(){
     policies: {
       fieldCancel:'حجوزات الملاعب: الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد. أما باقي الحجوزات (دكتور، طاولة، قاعة، خدمة): الإلغاء قبل أكثر من 24 ساعة = استرداد كامل؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
       tableCancel:'يُخصم العربون من قيمة فاتورتك عند الحضور في الموعد — يُسترد العربون كاملًا عند الإلغاء قبل 24 ساعة من الموعد — لا يُسترد العربون عند عدم الحضور (No-Show) أو الإلغاء قبل أقل من 24 ساعة.',
-      orderRefund:'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه شاملًا رسوم التوصيل، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد.'
+      orderRefund:'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه، شاملًا رسوم التوصيل إن كانت مدفوعة أونلاين فقط، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد.'
     },
     roles: [
       {id:'role-content', name:'مدير محتوى', perms:{cats:{r:1,w:1,a:0,d:0}, merchants:{r:1,w:0,a:0,d:0}, orders:{r:1,w:0,a:0,d:0}, bookings:{r:1,w:0,a:0,d:0}, payments:{r:1,w:0,a:0,d:0}, subs:{r:1,w:0,a:0,d:0}, ads:{r:1,w:1,a:1,d:0}}},
@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '353186f';
+var DN_BUILD = '8ee76ef';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1530,6 +1530,21 @@ function applyPublicSettings(ps){
     }
   }catch(e){}
 }
+/* W4 audit 2026-12-06 (4.27): the first render() used to run synchronously
+   from the init block below, while renderHome() (and other page renderers)
+   are declared in LATER script blocks — so the first render threw
+   ReferenceError and render() painted «تعذّر عرض هذه الصفحة» into #app
+   for ~300ms until the boot render replaced it. renderWhenReady() renders
+   at once when the page renderers exist, otherwise waits for
+   DOMContentLoaded (by then every classic script block has run). */
+function renderWhenReady(){
+  if(typeof render === 'function' && typeof renderHome === 'function'){ try{ render(); }catch(e){} return; }
+  if(document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', function(){ try{ render(); }catch(e2){} });
+  } else {
+    setTimeout(function(){ try{ render(); }catch(e3){} }, 0);
+  }
+}
 function bootFromApi(){
   window.__sessionRestoreDone = false;
   splashBootUI('loading');
@@ -1565,7 +1580,7 @@ function bootFromApi(){
     try{ if(typeof refreshServerJoinRequests === 'function' && typeof accountActive === 'function' && accountActive()) refreshServerJoinRequests(false); }catch(e){}
     try{ applyCitySettings(); }catch(e){}
     try{ renderRoleBar(); }catch(e){}
-    try{ render(); }catch(e){}
+    try{ renderWhenReady(); }catch(e){}
     try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
   }).catch(function(err){
     /* R8/D5: ثلاث محاولات تلقائية بفاصل متزايد قبل إظهار شاشة الخطأ —
@@ -2534,16 +2549,17 @@ function renderCustomer(){
 
   return renderHome();
 }
-/* شاشة «الخريطة»: SVG تخطيطي + منتقي منطقة المستخدم + فلتر قسم + قائمة الأماكن مرتبة «الأقرب أولًا».
-   القائمة تعرض أصحاب الأنشطة/الخدمات حسب المنطقة (من اسم المنطقة النصي) — وصاحب النشاط بلا إحداثيات يظهر
-   في القائمة فقط مع ملاحظة أن موقعه الدقيق يظهر بعد تسجيله لإحداثياته. بلا أي مسافة بالكيلومتر. */
+/* شاشة «الأماكن والمناطق»: منتقي منطقة المستخدم + فلتر قسم + جدول رسوم
+   التغطية + قائمة الأماكن مرتبة «الأقرب أولًا». (W4 audit 2026-12-06،
+   ملاحظة 14: الخريطة التخطيطية SVG أُزيلت من هذه الشاشة — المواقع
+   الحقيقية على جوجل مابس فقط، من locationLinkHTML.) */
 function renderMapPage(){
   var origin = mapOriginZone();
   var zones = S.zones || [];
   var cats = S.cats.filter(function(c){ return c.enabled; });
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>الخريطة</span></nav>';
-  h += '<div class="panel-head"><h1>الخريطة</h1><span class="demo-badge">خريطة تخطيطية</span></div>'
-     + '<p class="muted" style="margin-top:0">خريطة تخطيطية لمناطق تغطية ' + esc(cityName()) + ' وقراها — مرسومة داخل التطبيق، بلا أي مكتبة خرائط وبلا اتصال خارجي. مركزها وسط المدينة الحقيقي (' + mapCenter().lat + '، ' + mapCenter().lng + ').</p>';
+  h += '<div class="panel-head"><h1>الأماكن والمناطق</h1></div>'
+     + '<p class="muted" style="margin-top:0">مناطق تغطية ' + esc(cityName()) + ' وقراها ورسوم التوصيل فيها — والمواقع الحقيقية على جوجل مابس من صفحة كل نشاط والقائمة أسفله.</p>';
   h += '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span><b>الموقع الحقيقي:</b> زر «الموقع في جوجل مابس» في صفحة كل نشاط وفي القائمة أسفله يفتح جوجل مابس نفسه مباشرة (التطبيق على الموبايل أو الموقع) — بروابط خارجية رسمية لا تحتاج أي مفتاح API ولا بطاقة: بالإحداثيات إن سجّلها النشاط، وإلا بحثًا باسمه ومنطقته.</span></div>'
      + '<div style="margin-bottom:14px"><a class="btn btn-green" href="' + esc(cityCenterMapsUrl()) + '" target="_blank" rel="noopener">' + icon('pin') + ' افتح مركز ' + esc(cityName()) + ' في جوجل مابس</a></div>';
   /* منتقي منطقة المستخدم (مرجع «الأقرب») + فلتر القسم */
@@ -2561,8 +2577,9 @@ function renderMapPage(){
      + '<button class="btn btn-sm' + (mapZoneFilter === 'all' ? ' btn-green' : ' btn-soft') + '" onclick="mapZoneFilter=\'all\';render()">كل المناطق</button>'
      + zones.map(function(z){ return '<button class="btn btn-sm' + (mapZoneFilter === z.id ? ' btn-green' : ' btn-soft') + '" onclick="mapZoneFilter=\'' + esc(z.id) + '\';render()">' + esc(z.name) + '</button>'; }).join('')
      + '</div></section>';
-  /* الخريطة نفسها */
-  h += '<section class="card" style="padding:14px;margin-bottom:14px">' + mapSVGHTML() + '</section>';
+  /* W4 audit 2026-12-06 (4.21 / note 14): the schematic SVG map is gone —
+     only Google Maps location links remain. mapSVGHTML() below is kept
+     defined but no longer rendered anywhere. */
   /* جدول التغطية — التوصيل والخدمات المنزلية — من بيانات المناطق الحيّة (رسوم/وقت المالك مصدر الحقيقة) */
   h += '<div class="sec-head"><h2>مناطق التغطية والرسوم</h2><span class="demo-badge">رسوم ووقت من إعدادات المنصة</span><span class="line"></span></div>'
      + '<section class="card" style="padding:0;overflow-x:auto;margin-bottom:14px"><table style="width:100%;min-width:560px;border-collapse:collapse;font-size:.92rem">'
@@ -8628,10 +8645,10 @@ try{
   document.getElementById('brandMark').innerHTML = logoSVG();
   try{ bootFromApi(); }catch(bootErr){}
   if(typeof renderRoleBar==='function') renderRoleBar();
-  render();
+  renderWhenReady();
 }catch(initErr){
   try{ S = shellState(); bootFromApi(); }catch(e2){}
-  try{ if(typeof renderRoleBar==='function') renderRoleBar(); render(); }catch(e3){}
+  try{ if(typeof renderRoleBar==='function') renderRoleBar(); renderWhenReady(); }catch(e3){}
 }
 /* الشاشة الافتتاحية لا تختفي تلقائيًا أبدًا — تبقى حتى يضغط المستخدم زر «ابدأ» بنفسه. */
 </script>
@@ -9183,16 +9200,51 @@ function normAr(s){
     .replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي')
     .replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ـ/g,'').trim();
 }
+/* W4 audit 2026-12-06 (4.02): the search page promises typo tolerance
+   («يتحمّل الأخطاء الإملائية الشائعة») but matchAr was pure substring —
+   a one-letter typo («سوبر مركت») or an English word («pharmacy») found
+   nothing. Two additions, both conservative: (1) a word matches when it
+   is within Levenshtein distance 1 of a haystack word (words of 4+
+   letters only, so short words never fuzzy-match); (2) common English
+   section words are translated to their Arabic form before matching. */
+var SEARCH_EN_AR = {pharmacy:'صيدليه', restaurant:'مطعم', hospital:'مستشفي', clinic:'عياده', school:'مدرسه', hotel:'فندق', cafe:'كافيه', coffee:'كافيه', mobile:'موبايل', phone:'موبايل', car:'سياره', cars:'سيارات', clothes:'ملابس', shoes:'احذيه', job:'وظيفه', jobs:'وظائف', doctor:'دكتور', dentist:'اسنان', bakery:'مخبز', gym:'جيم', supermarket:'سوبر ماركت', market:'سوق', mall:'مول', field:'ملعب', hall:'قاعه'};
+function arLevLe1(a, b){
+  if(a===b) return true;
+  var la=a.length, lb=b.length;
+  if(Math.abs(la-lb)>1) return false;
+  var prev=[], cur=[], i, j, c;
+  for(j=0;j<=lb;j++) prev[j]=j;
+  for(i=1;i<=la;i++){
+    cur[0]=i; var mn=cur[0];
+    for(j=1;j<=lb;j++){
+      c = a.charAt(i-1)===b.charAt(j-1) ? 0 : 1;
+      cur[j]=Math.min(prev[j]+1, cur[j-1]+1, prev[j-1]+c);
+      if(cur[j]<mn) mn=cur[j];
+    }
+    if(mn>1) return false;
+    var tmp=prev; prev=cur; cur=tmp;
+  }
+  return prev[lb]<=1;
+}
 function matchAr(hay, q){
   var H = normAr(hay), Q = normAr(q);
   if(!Q) return false;
+  Q = Q.split(/\s+/).map(function(w){ return SEARCH_EN_AR[w] || w; }).join(' ');
   if(H.indexOf(Q)>-1) return true;
   var words = Q.split(/\s+/);
   var H2 = H.replace(/ال/g,' ');
+  var hwords = H.split(/\s+/).concat(H2.split(/\s+/));
   return words.every(function(w){
     if(w.length<2) return true;
     var w2 = w.replace(/^ال/,'');
-    return H.indexOf(w)>-1 || H2.indexOf(w2)>-1 || H.indexOf(w2)>-1;
+    if(H.indexOf(w)>-1 || H2.indexOf(w2)>-1 || H.indexOf(w2)>-1) return true;
+    if(w2.length>=4){
+      for(var i=0;i<hwords.length;i++){
+        var hw=hwords[i].replace(/^ال/,'');
+        if(hw.length>=4 && arLevLe1(w2,hw)) return true;
+      }
+    }
+    return false;
   });
 }
 function renderSearchPage(){
@@ -10771,7 +10823,7 @@ function w8RefundPolicyHTML(){
     + '<p><b>حجوزات الملاعب:</b> الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.</p>'
     + '<p><b>طلبات المنتجات — قبل الشحن:</b> استرداد كامل شامل رسوم التوصيل طالما الطلب ما زال قيد التجهيز (قبل الشحن).</p>'
     + '<p><b>طلبات المنتجات — بعد الشحن/الاستلام:</b> لا يوجد استرداد بعد الشحن أو الاستلام، إلا لو المنتج معيوب (استبدال).</p>'
-    + '<p><b>رفض صاحب النشاط للطلب:</b> الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه شاملًا رسوم التوصيل، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد.</p>'
+    + '<p><b>رفض صاحب النشاط للطلب:</b> الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه، شاملًا رسوم التوصيل إن كانت مدفوعة أونلاين فقط، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد.</p>'
     + '<p><b>الاسترداد النقدي:</b> صاحب النشاط يسلّم المبلغ نقدًا لصاحب الطلب ويرفق صورة (صاحب الطلب وهو يستلم الفلوس أو إيصال الدفع)، ولا يكتمل الاسترداد إلا بعد موافقة الإدارة على الإثبات.</p>'
     + '<p class="small muted">المحفظة للاستردادات فقط — لا يوجد شحن رصيد: الرصيد يزيد فقط باسترداد معتمد، وينقص فقط بالصرف في طلب تالٍ من نفس النشاط أو بالاسترداد النقدي المعتمد من الإدارة.</p>';
 }
@@ -12168,10 +12220,10 @@ function opsLateOrders(){
 function opsOpenIssues(){
   var out = [];
   (S.complaints||[]).forEach(function(c){
-    if(c.status==='new' || c.status==='processing') out.push({kind:'complaint', id:c.id, no:c.no, title:c.subject, status:c.status, time:c.time});
+    if(c.status==='new' || c.status==='processing') out.push({kind:'complaint', id:c.id, no:c.no, title:c.subject, status:c.status, time:c.time, sender:(c.customer || c.senderName || '')});
   });
   (S.reports||[]).forEach(function(r){
-    if(r.status==='new') out.push({kind:'report', id:r.id, no:(r.no||r.id), title:(r.title||r.text||'بلاغ عن محتوى مخالف'), status:r.status, time:(r.time||'')});
+    if(r.status==='new') out.push({kind:'report', id:r.id, no:(r.no||r.id), title:(r.title||r.text||'بلاغ عن محتوى مخالف'), status:r.status, time:(r.time||''), sender:(r.reporterName || r.by || r.senderName || '')});
   });
   return out;
 }
@@ -12304,6 +12356,7 @@ function adminOps(){
     h += '<div class="grid" style="gap:10px">';
     d.issues.forEach(function(s){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(s.title)+'</b> <span class="pill '+(s.status==='new'?'pill-new':'pill-conf')+'">'+(s.status==='new'?'جديدة':'قيد المعالجة')+'</span> <span class="demo-badge">'+esc(s.no)+' — '+(s.kind==='complaint'?'شكوى':'بلاغ')+'</span><br />'
+        + '<span class="small"><b>صاحب '+(s.kind==='complaint'?'الشكوى':'البلاغ')+':</b> '+esc(s.sender || '—')+'</span><br />'
         + '<span class="small muted">'+esc(s.time||'')+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="opsOpenTicket(\''+s.kind+'\',\''+s.id+'\')">فتح '+(s.kind==='complaint'?'الشكوى':'البلاغ')+'</button><button class="btn btn-gold btn-sm" onclick="opsConvertToTask(\''+s.kind+'\',\''+s.id+'\')">تحويل إلى مهمة</button></div></div>';
     });
@@ -25338,8 +25391,8 @@ adminRoles = function(){
      للشخص: بياناته + دوره وصلاحياته + سجل الموظف + أنشطته التجارية (الاشتراك
      والعمولة) + نشاطه (طلبات/حجوزات/تذاكر/إعلانات). */
   h += '<div class="sec-head"><h2>دليل الأعضاء والتجار والموظفين — بحث وملف كامل</h2><span class="demo-badge">مالك المنصة فقط</span><span class="line"></span></div>'
-    + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">كل حسابات المنصة في مكان واحد. ابحث بالاسم أو الإيميل أو رقم الموبايل، ثم اضغط «عرض الملف الكامل» لترى بيانات الشخص وصلاحياته وأنشطته واشتراكه وعمولته (لأصحاب الأنشطة).</p>'
-    + '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="w4-dir-q" placeholder="ابحث بالاسم أو الإيميل أو رقم الموبايل… (حرفان على الأقل)" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" onkeydown="if(event.key===\'Enter\'){w4DirSearch();}" /><button class="btn btn-green" data-enter-action onclick="w4DirSearch()">بحث</button><button class="btn btn-ghost" onclick="w4DirSearch(true)">عرض الكل</button></div>'
+    + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">كل حسابات المنصة في مكان واحد. ابحث بالاسم أو الإيميل أو رقم الموبايل، وقيّد بنطاق تاريخ التسجيل (من/إلى) إن أردت، ثم اضغط «عرض الملف الكامل» لترى بيانات الشخص وصلاحياته وأنشطته واشتراكه وعمولته (لأصحاب الأنشطة).</p>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="w4-dir-q" placeholder="ابحث بالاسم أو الإيميل أو رقم الموبايل… (حرفان على الأقل)" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" onkeydown="if(event.key===\'Enter\'){w4DirSearch();}" /><label class="small muted" style="display:inline-flex;gap:6px;align-items:center">من <input id="w4-dir-from" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label><label class="small muted" style="display:inline-flex;gap:6px;align-items:center">إلى <input id="w4-dir-to" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label><button class="btn btn-green" data-enter-action onclick="w4DirSearch()">بحث</button><button class="btn btn-ghost" onclick="w4DirSearch(true)">عرض الكل</button></div>'
     + '<div id="w4-dir-results" style="margin-top:12px">' + w4DirListHTML() + '</div></section>';
   return h + '</div>';
 };
@@ -26950,6 +27003,9 @@ function w4DirSearch(showAll){
     if(el) el.innerHTML = w4DirListHTML();
     var q = document.getElementById('w4-dir-q');
     if(q) q.value = '';
+    /* W3 audit (note 47): «عرض الكل» يمسح التاريخين مع النص. */
+    var df = document.getElementById('w4-dir-from'); if(df) df.value = '';
+    var dt = document.getElementById('w4-dir-to'); if(dt) dt.value = '';
     /* R38: نفس فئة R37-U2 — احذف مسودة R15 للاستعلام وإلا أعاد أول
        رسم لاحق حقن النص القديم في الصندوق بينما النتائج «عرض الكل». */
     if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w4-dir-q']);
@@ -26959,7 +27015,14 @@ function w4DirSearch(showAll){
   if(term.length < 2){ toast('اكتب حرفين على الأقل للبحث.', true); return; }
   var box = document.getElementById('w4-dir-results');
   if(box) box.innerHTML = '<p class="small muted">جارٍ البحث…</p>';
-  apiGet('/admin/users/search?q=' + encodeURIComponent(term)).then(function(list){
+  /* W3 audit (note 47): نطاق تاريخ التسجيل (من/إلى) — يُرسَل للخادم
+     فيضيّق نتائج البحث بدل توسيعها؛ فارغ = بلا قيد تاريخي. */
+  var w4From = ((document.getElementById('w4-dir-from') || {}).value || '').trim();
+  var w4To = ((document.getElementById('w4-dir-to') || {}).value || '').trim();
+  var w4Url = '/admin/users/search?q=' + encodeURIComponent(term)
+    + (w4From ? '&from=' + encodeURIComponent(w4From) : '')
+    + (w4To ? '&to=' + encodeURIComponent(w4To) : '');
+  apiGet(w4Url).then(function(list){
     var arr = Array.isArray(list) ? list : [];
     try{ if(typeof W4 !== 'undefined' && W4){ if(!W4.users) W4.users = {}; arr.forEach(function(u){ if(u && u.id) W4.users[u.id] = u; }); } }catch(e){}
     if(!box) return;
