@@ -1968,6 +1968,27 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(row.details.stars).toBe(5);
   });
 
+  it('(a2) audit-followup-4 W2 (RP-101): owner deletes a user report -> {deleted:true}, row gone, audit row; non-owner -> 403', async () => {
+    const owner = await freshCustomerB();
+    const { vendorId } = await makeR64Vendor(owner, 'rep');
+    const customer = await customerToken();
+    const admin = await ownerTokenB();
+    const rep = await reqB('POST', '/reports', customer, { kind: 'content', targetId: vendorId, reason: 'محتوى مخالف — اختبار RP-101' });
+    expect([200, 201]).toContain(rep.status);
+    const reportId = (rep.body as any).id as string;
+    expect(reportId).toBeTruthy();
+    expect((await reqB('DELETE', `/admin/user-reports/${reportId}`, customer)).status).toBe(403);
+    const del = await reqB('DELETE', `/admin/user-reports/${reportId}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+    expect((await reqB('DELETE', `/admin/user-reports/${reportId}`, admin)).status).toBe(404);
+    const listed = await reqB('GET', '/reports', admin);
+    expect(listed.status).toBe(200);
+    expect((listed.body as any[]).some((r: any) => r.id === reportId)).toBe(false);
+    const row = (await auditRows(admin)).find((r) => r.action === 'user_report.deleted' && r.resourceId === reportId);
+    expect(row).toBeTruthy();
+  });
+
   it('(b) protected identities: owner self / courier 01000000004 -> 403; 01000000007 is NOT protected -> 200', async () => {
     const admin = await ownerTokenB();
     const adminId = (await reqB('POST', '/auth/login', undefined, { phone: '01000000000', password: process.env.OWNER_PASSWORD })).body.id as string;
