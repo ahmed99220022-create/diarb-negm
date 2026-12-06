@@ -1000,8 +1000,14 @@ export class CommerceService {
     // is MANDATORY: a push failure — including unconfigured VAPID
     // (sendToUser throws 503 push-not-configured) — must NEVER fail
     // the order transition that called notify. Swallow everything.
+    // R60+R62 — same-order/booking updates share one tag (order-<id> /
+    // booking-<id>) so a newer one replaces the older on the device;
+    // events with no order/booking get R62's fresh unique tag.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/' });
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
