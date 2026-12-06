@@ -3857,6 +3857,25 @@ function w44PickDefaultVendorBiz(myBiz){
   if(last){ var lb = null; pool.forEach(function(b){ if(b.id === last) lb = b; }); if(lb) return lb; }
   return pool[0];
 }
+/* R64-followup-4 — تبويب «حجوزات الخدمات الواردة» كان مقصورًا على
+   أقسام edu/events/cars/doctors، فلم يظهر لمطعم يحمل حجز درس (مورد
+   lesson تحت نشاط مطعم — حصة اختبار R64F3 تحت «مطعم الشيف»). يظهر
+   الآن لأي نشاط لديه حجوزات خدمات واردة غير ملغاة أو موارد دروس،
+   مع بقاء البوابة الأصلية: نشاط من تلك الأقسام يراه دائمًا، ونشاط
+   بلا حجوزات وبلا موارد دروس لا يراه (سلوك الأقسام الأخرى unchanged). */
+function w64VendorHasSvc(bizId){
+  var has = false;
+  try{
+    (S.svcBookings||[]).forEach(function(x){ if(x.biz===bizId && x.status!=='cancelled') has = true; });
+    if(!has) (W3.resources||[]).forEach(function(r){ if(r.vendorId===bizId && r.type==='lesson') has = true; });
+  }catch(e){}
+  return has;
+}
+function w64VendorSvcTabVisible(b){
+  if(!b) return false;
+  if(['edu','events','cars','doctors'].indexOf(b.cat)>-1) return vendorVis('svc');
+  return vendorVis('svc') && w64VendorHasSvc(b.id);
+}
 function renderVendor(){
   /* حساب حقيقي (جلسة خادم): نشاط صاحب النشاط يُشتق حصرًا من ملكية الحساب
      الحالي (ownerId) أو من vendorId القادم من الخادم في /auth/me — لا مبدّل
@@ -3984,7 +4003,7 @@ function renderVendor(){
     + ((b.cat==='doctors' && vendorVis('doctor')) ? '<button class="tab-btn'+(vendorTab==='doctor'?' active':'')+'" onclick="vendorTab=\'doctor\';render()">مواعيدي وحجوزات المرضى</button>' : '')
     + ((b.cat==='pharmacy' && vendorVis('rx')) ? '<button class="tab-btn'+(vendorTab==='rx'?' active':'')+'" onclick="vendorTab=\'rx\';render()">طلبات الأدوية والروشتات ('+S.rxOrders.filter(function(x){return x.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + (((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) ? '<button class="tab-btn'+(vendorTab==='jobs'?' active':'')+'" onclick="vendorTab=\'jobs\';render()">وظائفي والتقديمات ('+S.jobsList.filter(function(j){ return j.biz===VENDOR_BIZ; }).length+')</button>' : '')
-    + ((['edu','events','cars','doctors'].indexOf(b.cat)>-1 && vendorVis('svc')) ? '<button class="tab-btn'+(vendorTab==='svc'?' active':'')+'" onclick="vendorTab=\'svc\';render()">حجوزات الخدمات الواردة ('+S.svcBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length+')</button>' : '')
+    + ((w64VendorSvcTabVisible(b)) ? '<button class="tab-btn'+(vendorTab==='svc'?' active':'')+'" onclick="vendorTab=\'svc\';render()">حجوزات الخدمات الواردة ('+S.svcBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length+')</button>' : '')
     + (((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) ? '<button class="tab-btn'+(vendorTab==='svcreq'?' active':'')+'" onclick="vendorTab=\'svcreq\';w3FetchVendorSvcReqs();render()">طلبات واردة ('+((typeof W8_VENDOR_SVC_REQS!=='undefined' && W8_VENDOR_SVC_REQS ? W8_VENDOR_SVC_REQS : []).filter(function(x){return x.status==='open';}).length)+')</button>' : '')
     + (vendorVis('sub') ? '<button class="tab-btn'+(vendorTab==='sub'?' active':'')+'" onclick="vendorTab=\'sub\';render()">الاشتراك الشهري</button>' : '')
     + (vendorVis('paydetails') ? '<button class="tab-btn'+(vendorTab==='paydetails'?' active':'')+'" onclick="vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
@@ -4004,7 +4023,7 @@ function renderVendor(){
   if(b.cat==='doctors' && vendorVis('doctor')) _vtAllowed.push('doctor');
   if(b.cat==='pharmacy' && vendorVis('rx')) _vtAllowed.push('rx');
   if((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) _vtAllowed.push('jobs');
-  if(['edu','events','cars','doctors'].indexOf(b.cat)>-1 && vendorVis('svc')) _vtAllowed.push('svc');
+  if(w64VendorSvcTabVisible(b)) _vtAllowed.push('svc');
   if((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) _vtAllowed.push('svcreq');
   if(vendorVis('paydetails')) _vtAllowed.push('paydetails');
   if(vendorVis('ads')) _vtAllowed.push('ads');
@@ -12445,6 +12464,9 @@ function opsOpenBooking(refKind, refId){
   var when = (r.date||'') + (r.start!==undefined ? ' — من '+fmtHour(r.start)+' إلى '+fmtHour(bkEndHour(r)) : '') + (r.time!==undefined && r.from===undefined ? ' — الساعة '+fmtHour(r.time) : '') + (r.from!==undefined ? ' — من '+fmtHour(r.from)+' إلى '+fmtHour(bkEndHour(r)) : '');
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز '+(esc(r.no)||esc(r.id))+'</h3>'
     + '<p><b>'+esc(who)+'</b> — الحالة: '+esc(orderStatusLabel(r.status))+' — '+(r.paid ? 'مدفوع' : 'غير مدفوع')+'</p>'
+    /* R64-followup-4 — نفس فجوة حوار المالك: حجز الخدمة/الدرس بلا
+       عنوان وبلا نوع هنا أيضًا (يُفتح من قفزة البحث برقم الحجز). */
+    + (r.title ? '<p><b>'+esc(r.title)+'</b>'+(r.type ? ' — '+esc(svcTypeLabel(r.type)) : '')+'</p>' : '')
     + '<p class="small muted">'+esc(when)+' — المبلغ: '+egp(r.total||r.fee||r.price||0)+'</p>'
     + '<div class="form-actions">'
     + ((r.status==='pending_payment' || r.status==='awaiting_payment_confirmation') ? '<button class="btn btn-gold" onclick="closeModal();opsRemindBooking(\''+refKind+'\',\''+refId+'\')">تذكير المستخدم بالدفع</button>' : '')
@@ -26050,10 +26072,20 @@ function w4OpsShowBooking(bookingId){
   if(!bk){ toast('تعذّر العثور على هذا الحجز في المرايا المحلية.', true); return; }
   var bkFromH = parseHHMM(bk.start !== undefined && bk.start !== null && bk.start !== '' ? bk.start : (bk.from !== undefined && bk.from !== null && bk.from !== '' ? bk.from : (typeof bk.time === 'number' ? bk.time : undefined)));
   var bkToH = (typeof bkEndHour === 'function') ? bkEndHour(bk) : undefined;
+  /* R64-followup-4 — الحوار كان بلا عنوان الدرس/الخدمة وبلا النشاط
+     وبلا النوع، فبدا حجز الدرس حجز خدمة عامًا؛ وصفّا الهاتف والعنوان
+     كانا يعرضان «—» حين لا تصل بياناتهما من الخادم (حجز الدرس الحي
+     BK-MXC3717S-VHQS بلا عنوان أصلًا — العميل سُجّل بالاسم والهاتف
+     فقط — فالصفّ الفارغ يُخفى بدل عرضه فارغًا). */
+  var bkWho = '';
+  try{ var _bkB = bizOf(bk.biz); bkWho = _bkB ? _bkB.name : ''; }catch(e){}
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — ' + esc(bk.no || bk.id) + '</h3>'
     + '<div class="kv"><span>صاحب الحجز</span><b>' + esc(bk.customer || '—') + '</b></div>'
-    + '<div class="kv"><span>هاتف صاحب الحجز</span><b dir="ltr">' + esc(bk.customerPhone || '—') + '</b></div>'
-    + '<div class="kv"><span>عنوان صاحب الحجز</span><b>' + esc(bk.customerAddress || '—') + '</b></div>'
+    + (bkWho ? '<div class="kv"><span>النشاط</span><b>' + esc(bkWho) + '</b></div>' : '')
+    + (bk.title ? '<div class="kv"><span>الدرس / الخدمة</span><b>' + esc(bk.title) + '</b></div>' : '')
+    + (bk.type ? '<div class="kv"><span>النوع</span><b>' + esc(svcTypeLabel(bk.type)) + '</b></div>' : '')
+    + (bk.customerPhone ? '<div class="kv"><span>هاتف صاحب الحجز</span><b dir="ltr">' + esc(bk.customerPhone) + '</b></div>' : '')
+    + (bk.customerAddress ? '<div class="kv"><span>عنوان صاحب الحجز</span><b>' + esc(bk.customerAddress) + '</b></div>' : '')
     + '<div class="kv"><span>التاريخ</span><b>' + esc(bk.date || '') + '</b></div>'
     + (bkFromH !== undefined ? '<div class="kv"><span>الوقت</span><b>من ' + fmtHour(bkFromH) + (bkToH !== undefined && bkToH !== null && !isNaN(bkToH) ? ' إلى ' + fmtHour(bkToH) : '') + '</b></div>' : '')
     + '<div class="kv"><span>الحالة</span><b>' + esc(orderStatusLabel(bk.status)) + '</b></div>'
@@ -32032,7 +32064,7 @@ function adminOrdersBookings(){
       }
       var when = (x.date || '') + (bkStartH !== undefined ? ' — من ' + fmtHour(bkStartH) + (bkEndH !== undefined && !isNaN(bkEndH) ? ' إلى ' + fmtHour(bkEndH) : '') : '');
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('booking', x.id) : (x.serverId || x.id);
-      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
+      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + (g.kind==='svc' && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
         + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
         + w47BookingContactHTML(x)
         + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b>'
@@ -34814,13 +34846,18 @@ if(__w45orig_w6SearchAll){
   w6SearchAll = function(q, from, to){
     var groups = __w45orig_w6SearchAll(q, from, to);
     var tabOk = function(t){ try{ return typeof adminTabVisible === 'function' ? adminTabVisible(t) : true; }catch(e){ return true; } };
-    var hits = function(hay, needle){ return (hay || '').toLowerCase().indexOf(needle) !== -1; };
-    /* services bookings (svcBookings was missing from the bookings loop) */
+    var hits = function(hay, needle){ return (hay || '').toLowerCase().indexOf(String(needle || '').toLowerCase()) !== -1; };
+    /* services bookings (svcBookings was missing from the bookings loop)
+       R64-followup-4 — المرآة لا تضع `service`/`bizName` أبدًا (الحقل
+       الكنسي هو `title` + `type`)، فكان البحث عن عنوان درس أو عن
+       «تعليم» لا يصيب شيئًا ونص المجموعة يترك خانة الخدمة فارغة. */
     if(tabOk('ops')){
       var sb = (typeof S !== 'undefined' && S && S.svcBookings ? S.svcBookings : []).filter(function(x){
-        return hits(x.no, q) || hits(x.customer, q) || hits(x.service, q) || hits(x.bizName, q);
+        var vn = '';
+        try{ var _vb = bizOf(x.biz); vn = _vb ? _vb.name : ''; }catch(e){}
+        return hits(x.no, q) || hits(x.customer, q) || hits(x.title, q) || hits(x.service, q) || hits(vn, q) || (x.type ? hits(svcTypeLabel(x.type), q) : false);
       });
-      if(sb.length) groups.push({label: 'حجوزات الخدمات', tab: 'ops', items: sb.map(function(x){ return {text: (x.no || '') + ' — ' + (x.customer || '') + ' — ' + (x.service || ''), go: 'ops'}; })});
+      if(sb.length) groups.push({label: 'حجوزات الخدمات', tab: 'ops', items: sb.map(function(x){ return {text: (x.no || '') + ' — ' + (x.customer || '') + ' — ' + (x.title || x.service || '') + (x.type ? ' — ' + svcTypeLabel(x.type) : ''), go: 'ops'}; })});
       var rx = (typeof S !== 'undefined' && S && S.rxOrders ? S.rxOrders : []).filter(function(x){
         return hits(x.no, q) || hits(x.customer, q) || hits(x.pharmacy, q);
       });
