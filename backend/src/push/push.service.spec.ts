@@ -137,6 +137,36 @@ describe('PushService (R55 VAPID web push)', () => {
     expect(opts.TTL).toBe(24 * 3600);
   });
 
+  it('sendToUser() passes an explicit tag through to the payload and the FCM topic', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const sender = jest.fn(async () => ({ statusCode: 201 }));
+    const { svc } = service(sender);
+    const res = await svc.sendToUser('u1', { title: 't', body: 'b', tag: 'order-123' });
+    expect(res.sent).toBe(1);
+    const [sub, payload, opts] = sender.mock.calls[0] as unknown as [any, any, any];
+    expect(sub.endpoint).toBe(SUB.endpoint);
+    expect(JSON.parse(payload as string).tag).toBe('order-123');
+    // Same order → same FCM topic, so a newer update replaces the older in transit.
+    expect(opts.topic).toBe('order-123');
+  });
+
+  it('sendToUser() gives each untagged send its own tag so distinct pushes stack', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const sender = jest.fn(async () => ({ statusCode: 201 }));
+    const { svc } = service(sender);
+    await svc.sendToUser('u1', { title: 't1', body: 'b1' });
+    await svc.sendToUser('u1', { title: 't2', body: 'b2' });
+    expect(sender).toHaveBeenCalledTimes(2);
+    const [, payload1] = sender.mock.calls[0] as unknown as [any, any, any];
+    const [, payload2, opts2] = sender.mock.calls[1] as unknown as [any, any, any];
+    const tag1 = JSON.parse(payload1 as string).tag as string;
+    const tag2 = JSON.parse(payload2 as string).tag as string;
+    expect(typeof tag1).toBe('string');
+    expect(tag1.length).toBeGreaterThan(0);
+    expect(tag2).not.toBe(tag1);
+    expect(opts2.topic).toBe(tag2);
+  });
+
   it('sendToUser() prunes a subscription the push service reports gone (410)', async () => {
     fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
     const err: any = new Error('gone');

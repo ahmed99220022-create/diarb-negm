@@ -27,6 +27,7 @@ self.addEventListener('push', function (event) {
         if (parsed.title) data.title = String(parsed.title).slice(0, 100);
         if (parsed.body) data.body = String(parsed.body).slice(0, 200);
         if (parsed.url) data.url = String(parsed.url).slice(0, 500);
+        if (parsed.tag) data.tag = String(parsed.tag).slice(0, 100);
       }
     }
   } catch (e) { /* malformed payload: show the default title */ }
@@ -36,7 +37,13 @@ self.addEventListener('push', function (event) {
     // empty data: favicon); a dangling icon URL would only 404.
     dir: 'rtl',
     lang: 'ar',
-    tag: 'diarb-negm',
+    // R62 — per-event tag: a single shared tag ('diarb-negm') made every
+    // notification replace the previous one, so 3 test pushes showed as
+    // one. The backend sends a tag per order/event (order-<id>); when no
+    // tag arrives, use a fresh unique one so distinct pushes stack
+    // instead of collapsing. Same-order updates share a tag and still
+    // replace each other, which is the wanted behaviour.
+    tag: data.tag || ('dn-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36)),
     renotify: true,
     data: { url: data.url },
   };

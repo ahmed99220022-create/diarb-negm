@@ -77,7 +77,9 @@ export class JwtAuthGuard implements CanActivate {
     try {
       payload = this.jwt.verify<JwtPayload>(auth.slice(7));
     } catch {
-      throw new UnauthorizedException('Invalid or expired token');
+      // R62 (D4) — sessions never expire (R59): a token can be invalid
+      // or revoked, never expired.
+      throw new UnauthorizedException('Invalid or revoked token');
     }
     const path = String(req.path ?? req.url ?? '').split('?')[0];
     const method = String(req.method ?? '').toUpperCase();

@@ -71,6 +71,25 @@ export interface PushPayload {
   body: string;
   /** Path inside the app opened on tap (default '/'). */
   url?: string;
+  /** Notification tag (see sendToUser): updates about the SAME order
+   *  share one tag (`order-<id>`) so a newer one replaces the older;
+   *  distinct orders/events use different tags so they stack. */
+  tag?: string;
+}
+
+/** A fresh unique tag for a send that carries no explicit one (e.g. the
+ *  test push): two such sends must never share a tag, or the second
+ *  notification would replace the first on the device. */
+function uniqueTag(): string {
+  return 'dn-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+/** FCM collapse key for the send: mirrors the notification tag when it
+ *  is safe for FCM, so same-order messages also collapse in transit
+ *  while different orders do not. Falls back to no topic (no
+ *  collapsing) for tags with characters FCM rejects. */
+function fcmTopic(tag: string): string | undefined {
+  return /^[A-Za-z0-9\-_.~%]{1,64}$/.test(tag) ? tag : undefined;
 }
 
 export interface PushSendResult {
@@ -176,18 +195,29 @@ export class PushService {
     const rows = await this.subs.find({ where: { userId } });
     if (rows.length === 0) return { subscriptions: 0, sent: 0, failed: 0, results: [] };
     const sender = this.getSender();
+    // R62 — per-event tag: every notification used to share the single
+    // tag 'diarb-negm' (and the single FCM topic), so distinct pushes
+    // replaced each other on the device — Ahmed received 1 of 3 test
+    // pushes. An explicit tag (order-<id>) lets updates to the SAME
+    // order replace each other while different orders stack; with no
+    // explicit tag each send gets a fresh unique one.
+    const tag = payload.tag?.trim() ? payload.tag.trim().slice(0, 100) : uniqueTag();
     const body = JSON.stringify({
       title: payload.title.slice(0, 100),
       body: payload.body.slice(0, 200),
       url: payload.url ?? '/',
+      tag,
     });
     const results: PushSendResult[] = [];
     for (const row of rows) {
       try {
+        const options: webpush.RequestOptions = { TTL: 24 * 3600, urgency: 'normal' };
+        const topic = fcmTopic(tag);
+        if (topic) options.topic = topic;
         const res = await sender(
           { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } },
           body,
-          { TTL: 24 * 3600, urgency: 'normal', topic: 'diarb-negm' },
+          options,
         );
         results.push({ endpoint: row.endpoint, ok: true, statusCode: res.statusCode });
       } catch (e) {
