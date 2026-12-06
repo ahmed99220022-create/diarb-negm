@@ -24940,7 +24940,7 @@ adminSettings = function(){
   if(S.isOwner && !actingAs){
     h += '<section class="card form-card" style="max-width:760px;margin-top:16px;border:2px solid var(--danger)">'
       + '<h3 style="margin:0 0 4px;color:var(--danger)">بيانات المنصة — منطقة خطر</h3>'
-      + '<p class="small muted" style="margin:0 0 12px">إعادة تعيين بيانات المنصة تحذف كل البيانات التشغيلية القديمة من الخادم (طلبات، حجوزات، أنشطة، منتجات، إشعارات…) وتُبقي حساباتك والحسابات المحمية وإعدادات المنصة وسجل التدقيق. الخطوة الأولى تعرض معاينة دقيقة بما سيُحذف وما سيُبقى قبل أي حذف.</p>'
+      + '<p class="small muted" style="margin:0 0 12px">إعادة تعيين بيانات المنصة تحذف كل البيانات التشغيلية القديمة من الخادم — بوضعين: إعادة تعيين مع داتا تجريبية جديدة، أو مسح شامل يسيب السيستم فاضي خالص. التنفيذ يتطلب كتابة «احذف» وكلمة سر حساب المالك. الخطوة الأولى تعرض معاينة دقيقة بما سيُحذف وما سيُبقى قبل أي حذف.</p>'
       + '<div class="form-actions"><button class="btn btn-danger" onclick="w45AskServerReset()">إعادة تعيين بيانات المنصة</button></div></section>';
   }
   return h;
@@ -28993,25 +28993,31 @@ function w45AskDeleteServiceRequest(reqId){
 try{ window.w6AskDeleteSubscription = w6AskDeleteSubscription; window.w6AskDeleteDelivery = w6AskDeleteDelivery; window.w6AskDeleteRefund = w6AskDeleteRefund; window.w6AskDeleteReceipt = w6AskDeleteReceipt; window.w6AskDeleteSettlement = w6AskDeleteSettlement; window.w6AskDeleteCourierCompany = w6AskDeleteCourierCompany; window.w45AskDeleteServiceRequest = w45AskDeleteServiceRequest; }catch(e){}
 
 /* ============================================================================
-   R64 — Path A (F5): إعادة تعيين بيانات المنصة على الخادم + داتا تجريبية.
+   R64 — Path A (F5) + D25–D29 (W6): إعادة تعيين بيانات المنصة على الخادم —
+   وضعان + عناصر مسماة + كلمة سر + مفتاح عدم تكرار.
    ليست «إعادة تعيين البيانات» المحلية (askReset/doReset) — تلك تعيد
    حالة هذا الجهاز فقط ولا تنادي الخادم إطلاقًا. أسماء المعالجات هنا
    مميزة عمدًا (w45AskServerReset / w45DoServerReset) حتى لا يختلط
    الأمران أبدًا.
    التدفق: الزر (منطقة الخطر في تبويب الإعدادات) → w45AskServerReset
-   يجلب GET /admin/reset-preview ويعرض خطوة 1 (ما سيُحذف بالأعداد +
-   ما سيُبقى بالاسم) → خطوة 2 تتطلب كتابة «احذف» حرفيًا في حقل تأكيد
-   (زر التنفيذ معطّل حتى تُكتب الكلمة بالضبط) + خانة «اعمل داتا
-   تجريبية جديدة بعد الحذف» (مفعّلة افتراضيًا؛ إلغاؤها ⇒ seedDemo:
-   false) → POST /admin/reset بمهلة 300 ثانية وبلا إعادة محاولة
-   (الخادم متزامن؛ المهلة القياسية 15 ثانية لا تكفي، وإعادة تنفيذ
-   الحذف خطر) → نجاح: toast + ملخص النتائج (أعداد المحذوف + المزروع)
-   وإغلاق الملخص يحدّث الصفحة كاملة لأن كل مرايا الواجهة قديمة بعد
-   إعادة التعيين؛ 409: إعادة تعيين جارية بالفعل (toast لاصق بالسبب).
-   المعاينة والنتائج تُبنيان من رد الخادم فقط — لا أعداد مخترعة.
+   يجلب GET /admin/reset-preview للوضع الافتراضي (demo) ويعرض خطوة 1:
+   راديو الوضع (تجريبي / مسح شامل) + ما سيُحذف بالأعداد + ما سيُبقى
+   بالاسم، ويولّد requestId عند فتح الحوار. تغيير الوضع يعيد جلب
+   المعاينة لأن الأعداد خاصة بالوضع المختار → خطوة 2 (w45ResetStep2)
+   تعرض العناصر الشخصية المسماة من المعاينة بخانات للإبقاء عليها
+   (تجريبي: كلها متعلّمة؛ مسح شامل: ولا واحدة متعلّمة) + حقل كلمة سر
+   المالك (type=password) + كتابة «احذف» حرفيًا؛ زر التنفيذ معطّل حتى
+   تُكتب الكلمة وتُملأ كلمة السر → POST /admin/reset بالجسم
+   {mode, password, keepIds, requestId} بمهلة 300 ثانية وبلا إعادة
+   محاولة (الضغطة الثانية أثناء طلب جارٍ لا تفعل شيئًا) → نجاح: toast
+   + ملخص النتائج، وإغلاق الملخص (بأي زر فيه، حتى «رجوع») يحدّث
+   الصفحة كاملة لأن كل مرايا الواجهة قديمة بعد إعادة التعيين؛ 409:
+   إعادة تعيين جارية بالفعل (toast لاصق)؛ كلمة سر خاطئة: toast لاصق
+   ولا يُحذف شيء. كلمة السر تُمسح من الحقل فور الإرسال وعند إغلاق
+   الحوار، ولا تُحفظ ولا تُسجَّل في أي مكان. المعاينة والنتائج
+   تُبنيان من رد الخادم فقط — لا أعداد مخترعة، وأشكال الرد المختلفة
+   تُحتمل دفاعيًا (أسماء حقول بديلة لقائمة العناصر المسماة).
    ============================================================================ */
-/* فحص المالك الفعّال — يرفض أيضًا أثناء انتحال شخصية موظف (actingAs)،
-   مثل بوابة الصف S.isOwner && !actingAs. */
 function w45IsEffectiveOwner(){
   if(typeof w7EffectiveOwner === 'function') return !!w7EffectiveOwner();
   return (typeof w4IsOwner === 'function' && !!w4IsOwner());
@@ -29061,92 +29067,275 @@ function w45ResetSparedHtml(spared){
   parts.push('<p class="small muted" style="margin:8px 0 0">تبقى دائمًا أيضًا: إعدادات المنصة (المدينة، الرسوم، الاشتراكات، العمولة) وسجل التدقيق بالكامل.</p>');
   return parts.join('');
 }
+/* حالة إعادة التعيين (W6 — D25–D29): الوضع المختار + آخر معاينة جُلبت +
+   مفتاح عدم التكرار + علَم الطلب الجاري. لا تُحفظ كلمة السر هنا أبدًا. */
+var w45ResetState = {mode: 'demo', preview: null, requestId: null, inFlight: false};
+/* مفتاح عدم تكرار (D29): UUID يولَّد عند فتح حوار إعادة التعيين ويُرسل
+   مع جسم POST /admin/reset؛ تكراره يمنع تنفيذ مسح مكرر. */
+function w45NewRequestId(){
+  try{ if(window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID(); }catch(e){}
+  var hx = '0123456789abcdef';
+  var s = '';
+  for(var i = 0; i < 36; i++){
+    if(i === 8 || i === 13 || i === 18 || i === 23){ s += '-'; continue; }
+    var r = Math.floor(Math.random() * 16);
+    if(i === 14){ s += '4'; continue; }
+    if(i === 19){ s += hx[8 + (r % 4)]; continue; }
+    s += hx[r];
+  }
+  return s;
+}
+/* إغلاق حوار إعادة التعيين (W6 — D27): يمسح حقل كلمة السر أولًا إن وُجد،
+   ثم يغلق الحوار. يُستخدم لزر ✕ و«إلغاء» وزر «رجوع» في خطوتي المعاينة
+   والتأكيد — فلا تبقى كلمة السر في الصفحة بعد إغلاق الحوار. */
+function w45ResetClose(){
+  try{ var p = document.getElementById('w45-reset-password'); if(p) p.value = ''; }catch(e){}
+  try{ closeModal(); }catch(e){}
+}
+/* يعيد توجيه زر «رجوع» في شريط الحوار (openModal يضعه دائمًا على
+   closeModal) إلى معالج إعادة التعيين المطلوب — لملخص النتائج يكون
+   w45ResetResultsClose (يحدّث الصفحة)، وللخطوتين w45ResetClose. */
+function w45ResetRewireBack(fnName){
+  try{ var b = document.querySelector('#modalZone .sheet-back'); if(b) b.setAttribute('onclick', fnName + '()'); }catch(e){}
+}
+/* اسم الوضع بالعربي. */
+function w45ResetModeLabel(mode){ return mode === 'factory' ? 'مسح شامل — السيستم فاضي خالص' : 'إعادة تعيين مع داتا تجريبية'; }
+/* تحذير المسح الشامل (D25/D26) — النص الحرفي المطلوب في التصميم. */
+function w45ResetFactoryWarnHtml(){
+  return '<div class=\"notice notice-red\" style=\"margin:10px 0\">تنبيه: <b>السيستم هيبقى فاضي خالص — مفيش داتا لأي حاجة</b> — كل البيانات والحسابات هتتحذف، ومش هيبقى غير حساب المالك وإعدادات المنصة الأساسية.</div>';
+}
+/* راديو الوضع (W6 — D25): يحل محل خانة «اعمل داتا تجريبية» القديمة.
+   تغيير الاختيار يعيد جلب المعاينة (w45ResetModeChange). */
+function w45ResetModeRadioHtml(){
+  var m = w45ResetState.mode;
+  return '<div class=\"field\"><label style=\"display:block;margin:0 0 6px\"><b>اختار وضع إعادة التعيين:</b></label>'
+    + '<label style=\"display:flex;gap:8px;align-items:flex-start;margin:0 0 6px\"><input type=\"radio\" name=\"w45-reset-mode\" value=\"demo\"' + (m === 'demo' ? ' checked' : '') + ' onchange=\"w45ResetModeChange()\" style=\"margin-top:4px\" /><span><b>إعادة تعيين مع داتا تجريبية</b><br /><span class=\"small muted\">مسح البيانات القديمة وإنشاء داتا تجريبية جديدة (طلبان تقريبًا في كل قسم).</span></span></label>'
+    + '<label style=\"display:flex;gap:8px;align-items:flex-start\"><input type=\"radio\" name=\"w45-reset-mode\" value=\"factory\"' + (m === 'factory' ? ' checked' : '') + ' onchange=\"w45ResetModeChange()\" style=\"margin-top:4px\" /><span><b>مسح شامل — السيستم فاضي خالص</b><br /><span class=\"small muted\">مسح كل حاجة من غير داتا تجريبية — للاستخدام وقت تفعيل السيستم فقط.</span></span></label></div>';
+}
+/* قائمة العناصر المسماة القابلة للإبقاء عليها (W6 — D26) من رد المعاينة.
+   الخادم يبنيها بالتوازي، فتُحتمل عدة أسماء للحقل وشكل العنصر: كائن
+   {id, label|name|displayName|title} أو نصًا (المعرّف هو النص نفسه).
+   لا عناصر مخترعة هنا — إن لم يرجع الخادم قائمة تُعرض ملاحظة بذلك. */
+function w45ResetCandidates(d){
+  var raw = null;
+  if(d && typeof d === 'object'){
+    raw = d.spareCandidates || d.candidates || d.namedItems || d.spareItems || null;
+    if(!raw && d.spared && typeof d.spared === 'object') raw = d.spared.candidates || d.spared.items || null;
+  }
+  if(!raw || typeof raw.length !== 'number' || !raw.length) return [];
+  var out = [];
+  raw.forEach(function(it){
+    if(typeof it === 'string'){ if(it) out.push({id: it, label: it}); return; }
+    if(it && typeof it === 'object'){
+      var id = it.id || it.keepId || it.key || '';
+      var label = it.label || it.name || it.displayName || it.title || '';
+      if(id) out.push({id: String(id), label: String(label || id)});
+    }
+  });
+  return out;
+}
+/* جسم المعاينة للوضع المختار (W6 — D25/D26): الأعداد + ما سيُبقى +
+   تنبيه العناصر المفقودة + سطر قاعدة حسابات الاختبار حسب الوضع
+   (أو ملاحظة الخادم نفسها إن أرسلها). */
+function w45ResetPreviewBodyHtml(d){
+  var deleted = (d && d.deleted) || {};
+  var spared = (d && d.spared) || {};
+  var missing = (d && d.sparedMissing) || [];
+  var missingHtml = (missing.length ? '<div class=\"notice notice-red\" style=\"margin:10px 0\">تنبيه: عناصر كان يُفترض بقاؤها لم تُوجد على الخادم: ' + missing.map(function(x){ return esc(String(x)); }).join('، ') + ' — سيستمر الحذف وسيُسجَّل ذلك في سجل التدقيق.</div>' : '');
+  var note = (d && (d.fixtureNote || d.sparedNote)) || '';
+  var fixtureHtml = note
+    ? '<p class=\"small muted\" style=\"margin:8px 0 0\">' + esc(String(note)) + '</p>'
+    : '<p class=\"small muted\" style=\"margin:8px 0 0\">حسابات الاختبار: ' + (w45ResetState.mode === 'factory' ? 'تُحذف في وضع المسح الشامل.' : 'تُحفظ في الوضع التجريبي.') + '</p>';
+  return missingHtml
+    + '<h4 style=\"margin:10px 0 4px\">سيُحذف نهائيًا:</h4>' + w45ResetCountsHtml(deleted)
+    + '<h4 style=\"margin:10px 0 4px\">سيُبقى (لا يُحذف):</h4>' + w45ResetSparedHtml(spared)
+    + fixtureHtml;
+}
+function w45ResetFetchPreview(mode){
+  return apiGet('/admin/reset-preview?mode=' + encodeURIComponent(mode), {timeoutMs: 60000, retries: 0});
+}
 function w45AskServerReset(){
-  /* R64 — Path A (F5): الخطوة 1 — معاينة ما سيُحذف وما سيُبقى من الخادم.
-     إن فشل جلب المعاينة لا يُفتح أي حوار ولا يحدث أي حذف — تنبيه فقط. */
+  /* R64 — Path A (F5) + W6 (D25–D29): الخطوة 1 — معاينة ما سيُحذف وما
+     سيُبقى من الخادم للوضع الافتراضي (demo) + راديو الوضع. إن فشل جلب
+     المعاينة لا يُفتح أي حوار ولا يحدث أي حذف — تنبيه فقط. مفتاح عدم
+     التكرار requestId يولَّد عند فتح الحوار. */
   if(!w45IsEffectiveOwner()){ toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true); return; }
   if(typeof apiGet !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('تعذّر جلب معاينة إعادة التعيين — أعد تسجيل الدخول وحاول مرة أخرى.', true); return; }
-  apiGet('/admin/reset-preview', {timeoutMs: 60000, retries: 0}).then(function(d){
-    var deleted = (d && d.deleted) || {};
-    var spared = (d && d.spared) || {};
-    var missing = (d && d.sparedMissing) || [];
-    var missingHtml = (missing.length ? '<div class="notice notice-red" style="margin:10px 0">تنبيه: عناصر كان يُفترض بقاؤها لم تُوجد على الخادم: ' + missing.map(function(x){ return esc(String(x)); }).join('، ') + ' — سيستمر الحذف وسيُسجَّل ذلك في سجل التدقيق.</div>' : '');
-    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>'
+  w45ResetState.mode = 'demo';
+  w45ResetState.preview = null;
+  w45ResetState.requestId = null;
+  w45ResetState.inFlight = false;
+  w45ResetFetchPreview('demo').then(function(d){
+    w45ResetState.preview = d;
+    w45ResetState.requestId = w45NewRequestId();
+    openModal('<button class=\"x\" onclick=\"w45ResetClose()\" aria-label=\"إغلاق\">✕</button>'
       + '<h3>إعادة تعيين بيانات المنصة — معاينة</h3>'
-      + '<div class="notice notice-red" style="margin:8px 0">هذا الإجراء نهائي: سيحذف كل البيانات التشغيلية القديمة من الخادم. اقرأ المعاينة كاملة قبل المتابعة.</div>'
-      + missingHtml
-      + '<h4 style="margin:10px 0 4px">سيُحذف نهائيًا:</h4>' + w45ResetCountsHtml(deleted)
-      + '<h4 style="margin:10px 0 4px">سيُبقى (لا يُحذف):</h4>' + w45ResetSparedHtml(spared)
-      + '<div class="form-actions"><button class="btn btn-danger" onclick="w45ResetStep2()">متابعة إلى التأكيد</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+      + '<div class=\"notice notice-red\" style=\"margin:8px 0\">هذا الإجراء نهائي: سيحذف كل البيانات التشغيلية القديمة من الخادم. اقرأ المعاينة كاملة قبل المتابعة.</div>'
+      + w45ResetModeRadioHtml()
+      + '<div id=\"w45-reset-factory-warn\" style=\"display:none\">' + w45ResetFactoryWarnHtml() + '</div>'
+      + '<div id=\"w45-reset-preview-body\">' + w45ResetPreviewBodyHtml(d) + '</div>'
+      + '<div class=\"form-actions\"><button class=\"btn btn-danger\" onclick=\"w45ResetStep2()\">متابعة إلى التأكيد</button><button class=\"btn btn-ghost\" onclick=\"w45ResetClose()\">إلغاء</button></div>');
+    w45ResetRewireBack('w45ResetClose');
   }).catch(function(){
     /* F5: إن فشل جلب المعاينة لا يُفتح حوار ولا يحدث حذف — تنبيه فقط. */
     toast('تعذّر جلب معاينة إعادة التعيين — تأكد من الاتصال وحاول مرة أخرى.', true);
   });
 }
+function w45ResetModeChange(){
+  /* W6 — D25: تغيير الوضع يعيد جلب المعاينة لأن الأعداد خاصة بالوضع
+     المختار. أثناء الجلب تُعطَّل اختيارات الراديو حتى لا تتسابق
+     الطلبات؛ وإن فشل الجلب يعود الاختيار للوضع السابق بمعاينته. */
+  if(!w45IsEffectiveOwner()){ toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true); return; }
+  var sel = null;
+  try{ var rq = document.querySelector('input[name=\"w45-reset-mode\"]:checked'); sel = rq ? String(rq.value) : null; }catch(e){}
+  if(!sel || (sel !== 'demo' && sel !== 'factory') || sel === w45ResetState.mode) return;
+  var prevMode = w45ResetState.mode;
+  var prevPreview = w45ResetState.preview;
+  w45ResetState.mode = sel;
+  var warn = document.getElementById('w45-reset-factory-warn');
+  if(warn) warn.style.display = (sel === 'factory' ? '' : 'none');
+  var body = document.getElementById('w45-reset-preview-body');
+  if(body) body.innerHTML = '<p class=\"small muted\">جارٍ تحميل معاينة الوضع الجديد…</p>';
+  Array.prototype.forEach.call(document.querySelectorAll('input[name=\"w45-reset-mode\"]'), function(x){ x.disabled = true; });
+  w45ResetFetchPreview(sel).then(function(d){
+    w45ResetState.preview = d;
+    var b2 = document.getElementById('w45-reset-preview-body');
+    if(b2) b2.innerHTML = w45ResetPreviewBodyHtml(d);
+    Array.prototype.forEach.call(document.querySelectorAll('input[name=\"w45-reset-mode\"]'), function(x){ x.disabled = false; });
+  }).catch(function(){
+    w45ResetState.mode = prevMode;
+    w45ResetState.preview = prevPreview;
+    var w2 = document.getElementById('w45-reset-factory-warn');
+    if(w2) w2.style.display = (prevMode === 'factory' ? '' : 'none');
+    var b3 = document.getElementById('w45-reset-preview-body');
+    if(b3 && prevPreview) b3.innerHTML = w45ResetPreviewBodyHtml(prevPreview);
+    Array.prototype.forEach.call(document.querySelectorAll('input[name=\"w45-reset-mode\"]'), function(x){
+      x.disabled = false;
+      try{ x.checked = (x.value === prevMode); }catch(e){}
+    });
+    toast('تعذّر جلب معاينة الوضع الجديد — رجعنا للوضع السابق.', true);
+  });
+}
+/* خانات الإبقاء على العناصر المسماة (W6 — D26): آخر فرصة للإبقاء على
+   عنصر قبل الحذف. الافتراضي حسب الوضع: تجريبي — كلها متعلّمة (تُبقى)؛
+   مسح شامل — ولا واحدة متعلّمة (تُحذف). كل عنصر سيُحذف لا بد أن يكون
+   قد ظهر في هذه القائمة. */
+function w45ResetNamedItemsHtml(){
+  var items = w45ResetCandidates(w45ResetState.preview);
+  if(!items.length) return '<p class=\"small muted\">المعاينة لم تُرجع عناصر شخصية مسماة — لن يُستبقى أي عنصر شخصي في هذا التنفيذ.</p>';
+  var allChecked = (w45ResetState.mode === 'demo');
+  var rows = items.map(function(it){
+    return '<label style=\"display:flex;gap:8px;align-items:flex-start;margin:0 0 6px\"><input class=\"w45-reset-keep\" type=\"checkbox\" value=\"' + esc(it.id) + '\"' + (allChecked ? ' checked' : '') + ' style=\"margin-top:4px\" /><span>' + esc(it.label) + '</span></label>';
+  }).join('');
+  return '<div class=\"field\"><label style=\"display:block;margin:0 0 6px\"><b>عناصر شخصية — آخر فرصة للإبقاء عليها:</b></label>'
+    + '<p class=\"small muted\" style=\"margin:0 0 8px\">علّم على أي عنصر عايز تسيبه زي ما هو — أي عنصر مش متعلّم هيتحذف نهائيًا.</p>' + rows + '</div>';
+}
 function w45ResetStep2(){
-  /* R64 — Path A (F5): الخطوة 2 — كتابة «احذف» حرفيًا + خانة الداتا
-     التجريبية. زر التنفيذ معطّل حتى تُكتب الكلمة بالضبط
+  /* R64 — Path A (F5) + W6 (D26/D27): الخطوة 2 — التأكيد النهائي:
+     العناصر المسماة بخانات الإبقاء + كلمة سر المالك + كتابة «احذف».
+     زر التنفيذ معطّل حتى تُكتب الكلمة وتُملأ كلمة السر
      (w45ResetTypeCheck). */
   if(!w45IsEffectiveOwner()){ toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true); return; }
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>'
+  if(!w45ResetState.preview){ toast('تعذّر جلب معاينة إعادة التعيين — أعد المحاولة من البداية.', true); return; }
+  var modeLine = '<p>الوضع المختار: <b>' + esc(w45ResetModeLabel(w45ResetState.mode)) + '</b></p>';
+  var factoryWarn = (w45ResetState.mode === 'factory') ? w45ResetFactoryWarnHtml() : '';
+  openModal('<button class=\"x\" onclick=\"w45ResetClose()\" aria-label=\"إغلاق\">✕</button>'
     + '<h3>تأكيد نهائي — إعادة تعيين بيانات المنصة</h3>'
+    + modeLine + factoryWarn
     + '<p>اكتب كلمة <b>احذف</b> في الحقل أدناه لتأكيد الحذف النهائي لكل البيانات التشغيلية القديمة. لا يمكن التراجع عن هذا الإجراء.</p>'
-    + '<div class="field"><label for="w45-reset-word">اكتب «احذف» للتأكيد</label><input id="w45-reset-word" autocomplete="off" placeholder="احذف" oninput="w45ResetTypeCheck()" /></div>'
-    + '<div class="field"><label style="display:flex;gap:8px;align-items:flex-start"><input id="w45-reset-seed" type="checkbox" checked style="margin-top:4px" /><span>اعمل داتا تجريبية جديدة بعد الحذف (طلبان تقريبًا في كل قسم)</span></label></div>'
-    + '<div class="form-actions"><button id="w45-reset-go" class="btn btn-danger" disabled onclick="w45DoServerReset()">نعم، احذف كل البيانات القديمة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+    + w45ResetNamedItemsHtml()
+    + '<div class=\"field\"><label for=\"w45-reset-password\">كلمة سر حساب المالك</label><input id=\"w45-reset-password\" type=\"password\" autocomplete=\"current-password\" placeholder=\"كلمة سر حساب المالك\" oninput=\"w45ResetTypeCheck()\" /></div>'
+    + '<div class=\"field\"><label for=\"w45-reset-word\">اكتب «احذف» للتأكيد</label><input id=\"w45-reset-word\" autocomplete=\"off\" placeholder=\"احذف\" oninput=\"w45ResetTypeCheck()\" /></div>'
+    + '<div class=\"form-actions\"><button id=\"w45-reset-go\" class=\"btn btn-danger\" disabled onclick=\"w45DoServerReset()\">نعم، احذف كل البيانات القديمة</button><button class=\"btn btn-ghost\" onclick=\"w45ResetClose()\">إلغاء</button></div>');
+  w45ResetRewireBack('w45ResetClose');
 }
 function w45ResetTypeCheck(){
-  /* R64 — Path A (F5): زر التنفيذ يعمل فقط عند كتابة «احذف» بالضبط
-     (بعد إزالة المسافات من الطرفين). */
+  /* R64 — Path A (F5) + W6 (D27): زر التنفيذ يعمل فقط عند كتابة
+     «احذف» بالضبط (بعد إزالة المسافات من الطرفين) وعند إدخال كلمة
+     سر غير فارغة. */
   var inp = document.getElementById('w45-reset-word');
+  var pw = document.getElementById('w45-reset-password');
   var go = document.getElementById('w45-reset-go');
   if(!inp || !go) return;
-  go.disabled = (String(inp.value || '').trim() !== 'احذف');
+  var wordOk = (String(inp.value || '').trim() === 'احذف');
+  var pwOk = !!pw && String(pw.value || '').length > 0;
+  go.disabled = !(wordOk && pwOk);
 }
 function w45DoServerReset(){
-  /* R64 — Path A (F5): تنفيذ إعادة التعيين — POST /admin/reset بمهلة
-     300 ثانية وبلا إعادة محاولة (الخادم متزامن؛ المهلة القياسية 15
-     ثانية لا تكفي، وإعادة تنفيذ الحذف خطر). الكلمة تُفحص مرة أخرى
-     هنا حتى لو استُدعي المعالج مباشرة. */
+  /* R64 — Path A (F5) + W6 (D27/D29): تنفيذ إعادة التعيين —
+     POST /admin/reset بالجسم {mode, password, keepIds, requestId}
+     بمهلة 300 ثانية وبلا إعادة محاولة. الضغطة الثانية أثناء طلب
+     جارٍ لا تفعل شيئًا (علَم inFlight + تعطيل الزر فور الضغط)؛
+     كلمة السر تُمسح من الحقل فور قراءتها ولا تُحفظ ولا تُسجَّل. */
+  if(w45ResetState.inFlight){ return; }
   if(!w45IsEffectiveOwner()){ toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true); return; }
   var inp = document.getElementById('w45-reset-word');
   if(!inp || String(inp.value || '').trim() !== 'احذف'){ toast('اكتب «احذف» في حقل التأكيد أولًا.', true); return; }
-  var seedEl = document.getElementById('w45-reset-seed');
-  var seedDemo = seedEl ? !!seedEl.checked : true;
+  var pwEl = document.getElementById('w45-reset-password');
+  var password = pwEl ? String(pwEl.value || '') : '';
+  if(!password){ toast('اكتب كلمة سر حساب المالك أولًا.', true); return; }
+  /* D27: امسح كلمة السر من الحقل فورًا — لا تبقى في الصفحة بعد الإرسال. */
+  try{ if(pwEl) pwEl.value = ''; }catch(e){}
+  var keepIds = [];
+  try{ Array.prototype.forEach.call(document.querySelectorAll('.w45-reset-keep:checked'), function(cb){ keepIds.push(String(cb.value)); }); }catch(e){}
   var go = document.getElementById('w45-reset-go');
   if(go) go.disabled = true;
-  apiPost('/admin/reset', {seedDemo: seedDemo}, {timeoutMs: 300000, retries: 0}).then(function(res){
+  w45ResetState.inFlight = true;
+  var body = {mode: w45ResetState.mode, password: password, keepIds: keepIds, requestId: w45ResetState.requestId || w45NewRequestId()};
+  apiPost('/admin/reset', body, {timeoutMs: 300000, retries: 0}).then(function(res){
+    w45ResetState.inFlight = false;
+    password = '';
     var deleted = (res && res.deleted) || {};
     var seeded = (res && res.seeded) || null;
     var missing = (res && res.sparedMissing) || [];
     var storage = (res && res.storage) || null;
+    var sparedRes = (res && (res.spared || res.kept)) || null;
     var seededHtml = '';
     if(seeded){
       var sCounts = {};
       ['vendors', 'products', 'orders', 'bookings', 'customers'].forEach(function(k){ if(seeded[k] != null) sCounts[k] = seeded[k]; });
-      seededHtml = '<h4 style="margin:10px 0 4px">الداتا التجريبية الجديدة:</h4>' + w45ResetCountsHtml(sCounts);
+      seededHtml = '<h4 style=\"margin:10px 0 4px\">الداتا التجريبية الجديدة:</h4>' + w45ResetCountsHtml(sCounts);
+    } else if(w45ResetState.mode === 'factory'){
+      seededHtml = '<p class=\"small muted\" style=\"margin:10px 0 0\">لم تُنشأ داتا تجريبية — وضع المسح الشامل لا ينشئ داتا.</p>';
     } else {
-      seededHtml = '<p class="small muted" style="margin:10px 0 0">لم تُنشأ داتا تجريبية (الخانة كانت غير مفعّلة).</p>';
+      seededHtml = '<p class=\"small muted\" style=\"margin:10px 0 0\">لم تُنشأ داتا تجريبية.</p>';
     }
     var storageHtml = '';
     if(storage){
-      storageHtml = '<p class="small" style="margin:10px 0 0">ملفات الصور: حُذف ' + Number(storage.deleted || 0) + ' ملفًا من التخزين' + ((storage.failed && storage.failed.length) ? ' — تعذّر حذف ' + storage.failed.length + ' ملفًا (ستُعاد محاولة تنظيفها لاحقًا، ولا تؤثر على البيانات).' : '.') + '</p>';
+      storageHtml = '<p class=\"small\" style=\"margin:10px 0 0\">ملفات الصور: حُذف ' + Number(storage.deleted || 0) + ' ملفًا من التخزين' + ((storage.failed && storage.failed.length) ? ' — تعذّر حذف ' + storage.failed.length + ' ملفًا (ستُعاد محاولة تنظيفها لاحقًا، ولا تؤثر على البيانات).' : '.') + '</p>';
     }
-    var missingHtml = (missing.length ? '<div class="notice notice-red" style="margin:10px 0">تنبيه: عناصر كان يُفترض بقاؤها لم تُوجد وقت التنفيذ: ' + missing.map(function(x){ return esc(String(x)); }).join('، ') + ' — سُجّل ذلك في سجل التدقيق.</div>' : '');
+    var missingHtml = (missing.length ? '<div class=\"notice notice-red\" style=\"margin:10px 0\">تنبيه: عناصر كان يُفترض بقاؤها لم تُوجد وقت التنفيذ: ' + missing.map(function(x){ return esc(String(x)); }).join('، ') + ' — سُجّل ذلك في سجل التدقيق.</div>' : '');
+    var sparedHtml = sparedRes ? '<h4 style=\"margin:10px 0 4px\">ما بقي:</h4>' + w45ResetSparedHtml(sparedRes) : '';
     toast('تمت إعادة تعيين بيانات المنصة بنجاح.');
-    openModal('<button class="x" onclick="w45ResetResultsClose()" aria-label="إغلاق">✕</button>'
+    openModal('<button class=\"x\" onclick=\"w45ResetResultsClose()\" aria-label=\"إغلاق\">✕</button>'
       + '<h3>تمت إعادة تعيين بيانات المنصة</h3>'
+      + '<p>الوضع: <b>' + esc(w45ResetModeLabel(w45ResetState.mode)) + '</b></p>'
       + missingHtml
-      + '<h4 style="margin:10px 0 4px">ما حُذف:</h4>' + w45ResetCountsHtml(deleted)
+      + '<h4 style=\"margin:10px 0 4px\">ما حُذف:</h4>' + w45ResetCountsHtml(deleted)
+      + sparedHtml
       + seededHtml + storageHtml
-      + '<div class="form-actions"><button class="btn btn-green" onclick="w45ResetResultsClose()">تم — تحديث الصفحة</button></div>');
+      + '<div class=\"form-actions\"><button class=\"btn btn-green\" onclick=\"w45ResetResultsClose()\">تم — تحديث الصفحة</button></div>');
+    /* W6 — إصلاح فجوة W4: زر «رجوع» في شريط الحوار كان يغلق الملخص
+       بلا تحديث فيبقى المالك على مرايا قديمة؛ الآن يحدّث الصفحة مثل
+       زر «تم — تحديث الصفحة» تمامًا. */
+    w45ResetRewireBack('w45ResetResultsClose');
   }).catch(function(e){
-    if(go) go.disabled = false;
+    w45ResetState.inFlight = false;
+    password = '';
+    if(go){ go.disabled = false; w45ResetTypeCheck(); }
     if(e && e.status === 409){
       /* F5: إعادة تعيين جارية بالفعل — toast لاصق يبقى حتى يغلقه المالك. */
       toastSticky('إعادة تعيين بيانات المنصة جارية بالفعل على الخادم — انتظر انتهاءها ثم حاول مرة أخرى.');
+    } else if(e && e.status === 401){
+      /* D27: كلمة سر خاطئة — رفض لاصق، ولم يُحذف شيء. */
+      toastSticky('كلمة السر غير صحيحة — لم يُحذف شيء. تأكد من كلمة سر حساب المالك وحاول مرة أخرى.');
     } else if(e && e.status === 403){
-      toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true);
+      var m = (e && e.message) || '';
+      if(/كلمة السر|password/i.test(m)){
+        toastSticky('كلمة السر غير صحيحة — لم يُحذف شيء. تأكد من كلمة سر حساب المالك وحاول مرة أخرى.');
+      } else {
+        toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true);
+      }
     } else {
       toast(srvErrMsg(e, 'تعذّرت إعادة تعيين بيانات المنصة — لم يُحذف شيء. حاول مرة أخرى.'), true);
     }
@@ -29155,10 +29344,11 @@ function w45DoServerReset(){
 function w45ResetResultsClose(){
   /* R64 — Path A (F5): بعد إعادة التعيين كل مرايا الواجهة قديمة —
      إغلاق ملخص النتائج يحدّث الصفحة كاملة بدل رسم بيانات قديمة. */
+  try{ var p = document.getElementById('w45-reset-password'); if(p) p.value = ''; }catch(e){}
   closeModal();
   try{ location.reload(); }catch(e){}
 }
-try{ window.w45AskServerReset = w45AskServerReset; window.w45DoServerReset = w45DoServerReset; window.w45ResetStep2 = w45ResetStep2; window.w45ResetTypeCheck = w45ResetTypeCheck; window.w45ResetResultsClose = w45ResetResultsClose; }catch(e){}
+try{ window.w45AskServerReset = w45AskServerReset; window.w45DoServerReset = w45DoServerReset; window.w45ResetStep2 = w45ResetStep2; window.w45ResetTypeCheck = w45ResetTypeCheck; window.w45ResetResultsClose = w45ResetResultsClose; window.w45ResetModeChange = w45ResetModeChange; window.w45ResetClose = w45ResetClose; }catch(e){}
 
 /* ---------- R9: مراجعة الإعلانات — من الخادم مدموجًا مع المحلي بلا تكرار ---------- */
 function w6ReviewSrvAd(serverAdId, status){
