@@ -3460,20 +3460,20 @@ async function refreshPushCard(){
       return;
     }
     if(window.Notification && Notification.permission === 'denied'){
-      body.textContent = 'منعت الإشعارات من إعدادات المتصفح — فعّلها من إعدادات الموقع ثم أعد المحاولة.';
-      if(btn) btn.style.display = 'none';
+      body.innerHTML = 'الإشعارات مقفولة للموقع ده. فعّلها كده:<br>1) دوس علامة القفل اللي جنب عنوان الموقع فوق<br>2) اختار «إعدادات الموقع»<br>3) الإشعارات ← «سماح»<br>4) ارجع هنا ودوس «أعد فحص الإذن» (أو حدّث الصفحة)، وبعدين دوس «تفعيل الإشعارات».';
+      if(btn){ btn.style.display = ''; btn.textContent = 'أعد فحص الإذن'; btn.onclick = function(){ refreshPushCard(); }; }
       return;
     }
     var reg = await pushSW();
     var sub = reg ? await reg.pushManager.getSubscription() : null;
     if(sub){
       body.innerHTML = '<b>الإشعارات مفعّلة على هذا الجهاز.</b>';
-      if(btn) btn.textContent = 'إيقاف الإشعارات على هذا الجهاز';
+      if(btn){ btn.style.display = ''; btn.textContent = 'إيقاف الإشعارات على هذا الجهاز'; btn.onclick = togglePush; }
     } else {
       body.textContent = (isIOS && !standalone)
         ? 'على آيفون: أضف التطبيق إلى الشاشة الرئيسية أولًا (مشاركة ← إضافة إلى الشاشة الرئيسية)، ثم افتحه من الأيقونة وفعّل الإشعارات من هنا.'
         : 'اضغط «تفعيل الإشعارات» وسيطلب منك المتصفح الإذن مرة واحدة.';
-      if(btn) btn.textContent = 'تفعيل الإشعارات';
+      if(btn){ btn.style.display = ''; btn.textContent = 'تفعيل الإشعارات'; btn.onclick = togglePush; }
     }
   }catch(e){
     body.textContent = 'تعذّر فحص الإشعارات الآن — تحقق من الاتصال وحاول لاحقًا.';
