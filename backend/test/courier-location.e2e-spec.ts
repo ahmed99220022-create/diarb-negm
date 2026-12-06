@@ -96,6 +96,36 @@ describe('courier live GPS (R53)', () => {
     expect(Number(back.body.lng)).toBe(31.4574);
   }, 60000);
 
+  it('GET /couriers/me carries the last known position as numbers (R56 NEW-2)', async () => {
+    const courier = await loginSeed('01000000004');
+    const posted = await req('POST', '/couriers/me/location', courier, { lat: 30.7515, lng: 31.4574 });
+    expect([200, 201]).toContain(posted.status);
+    const { status, body } = await req('GET', '/couriers/me', courier);
+    expect(status).toBe(200);
+    expect(typeof body.lat).toBe('number');
+    expect(typeof body.lng).toBe('number');
+    expect(body.lat).toBe(30.7515);
+    expect(body.lng).toBe(31.4574);
+    expect(body.lastLocationAt).toBeTruthy();
+  }, 60000);
+
+  it('session courier (/auth/me) carries position + profile fields (R56 NEW-2/NEW-4)', async () => {
+    const courier = await loginSeed('01000000004');
+    await req('POST', '/couriers/me/location', courier, { lat: 30.7515, lng: 31.4574 });
+    const { status, body } = await req('POST', '/auth/login', undefined, {
+      phone: '01000000004', password: seedPassword(),
+    });
+    expect([200, 201]).toContain(status);
+    const c = body.courier;
+    expect(c).toBeTruthy();
+    expect(typeof c.lat).toBe('number');
+    expect(typeof c.lng).toBe('number');
+    expect(c.lastLocationAt).toBeTruthy();
+    expect(c.vehicleType).toBe('motorcycle');
+    expect(c.coverageAreas).toEqual(['ديرب نجم', 'قرية بهنيا', 'عزبة النور']);
+    expect(c.affiliationLabel).toBe('حر');
+  }, 60000);
+
   it('non-courier GET /couriers/me/location returns the documented empty state', async () => {
     const { token } = await freshCustomer();
     const { status, body } = await req('GET', '/couriers/me/location', token);

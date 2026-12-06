@@ -181,6 +181,16 @@ export class User {
   /** True while a temporary password (employee temp password or an admin
    *  reset) is in force — the user MUST change it on next login. */
   @Column({ default: false }) mustChangePassword!: boolean;
+  /** R56 (NEW-3) — token version: bumped by POST /auth/logout so the
+   *  JWTs of the ended session stop working. Every issued JWT carries
+   *  `tv` = this value at sign time; JwtAuthGuard rejects a token whose
+   *  `tv` no longer matches (a token without `tv` — issued before this
+   *  change — counts as version 0, so pre-existing sessions survive the
+   *  deploy untouched and are still killed by their next logout). One
+   *  integer column, no revocation table, no per-token rows to clean up.
+   *  A logout revokes ALL of the user's sessions at once (all devices),
+   *  which matches the spec's single-session-per-account logout model. */
+  @Column({ default: 0 }) tokenVersion!: number;
   /** R35 F-Ads — owner toggle for one user's right to post classified/
    *  estate/car ads (PATCH /admin/users/:id/can-ads). Mirrors
    *  F-Reviews' User.canReview pattern exactly. Default true; the

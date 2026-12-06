@@ -43,7 +43,10 @@ export interface SessionBinding {
   } | null;
   vendorId: string | null;
   vendorIds: string[];
-  courier: { id: string; status: string; availability: string } | null;
+  courier: { id: string; status: string; availability: string;
+    lat: number | null; lng: number | null; lastLocationAt: Date | null;
+    vehicleType: string | null; coverageAreas: string[]; company: string | null;
+    affiliationLabel: string } | null;
 }
 
 /** R35 (D-69): four-part name — ≥4 non-empty whitespace-separated
@@ -161,6 +164,19 @@ export class AuthService {
       vendorIds: mine.map((v) => v.id),
       courier: cour ? {
         id: cour.id, status: cour.status, availability: cour.availability,
+        /* R56 (NEW-2/NEW-4): the session courier used to carry only id/
+           status/availability, so the tasks panel could never show the
+           server's last known position and «حسابي» could never show the
+           courier's affiliation/vehicle/coverage without a second fetch.
+           Carry the same fields GET /couriers/me returns (courierView):
+           last known position + age inputs, and the profile fields. */
+        lat: cour.lat != null ? Number(cour.lat) : null,
+        lng: cour.lng != null ? Number(cour.lng) : null,
+        lastLocationAt: cour.lastLocationAt ?? null,
+        vehicleType: cour.vehicleType ?? null,
+        coverageAreas: cour.coverageAreas ?? [],
+        company: cour.company?.trim() ? cour.company.trim() : null,
+        affiliationLabel: cour.company?.trim() ? `شركة ${cour.company.trim()}` : 'حر',
       } : null,
     };
   }
@@ -169,6 +185,9 @@ export class AuthService {
     const b = await this.sessionBinding(u.id);
     return this.jwt.sign({
       sub: u.id, phone: u.phone ?? null, role: u.role,
+      // R56 (NEW-3): token version — the guard rejects this token once
+      // POST /auth/logout bumps the user's live version.
+      tv: u.tokenVersion ?? 0,
       employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
     });
   }
@@ -462,6 +481,19 @@ export class AuthService {
     return { changed: true };
   }
 
+  /** R56 (NEW-3) — server-side logout: bump the user's token version
+   *  so every JWT issued before this call (this session on this device
+   *  AND any other device/session of the same account) stops passing
+   *  the guard. Atomic single-statement increment — no read-modify-write
+   *  race between two concurrent logouts, and a repeated logout with an
+   *  already-dead token never reaches here (the guard 401s it first).
+   *  The next sign-in issues a token with the NEW version, so re-login
+   *  works immediately; other users' versions are untouched. */
+  async logout(userId: string) {
+    await this.users.increment({ id: userId }, 'tokenVersion', 1);
+    return { loggedOut: true };
+  }
+
   async me(userId: string) {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('User not found');
@@ -753,6 +785,18 @@ export class AuthController {
   @Post('change-password')
   changePassword(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ChangePasswordDto) {
     return this.svc.changePassword(u.id, dto);
+  }
+
+  /** R56 (NEW-3) — server-side logout (see AuthService.logout). The
+   *  frontend calls this from doLogout()/empLogout() BEFORE clearing
+   *  local state, fire-and-forget: local logout always proceeds even
+   *  if the call fails (offline), the token is already dead server-side
+   *  only when this call lands. Allowlisted in the guard so a
+   *  mustChangePassword / unactivated account can still log out. */
+  @UseGuards(JwtAuthGuard)
+  @Post('logout')
+  logout(@CurrentUser() u: AuthedUser) {
+    return this.svc.logout(u.id);
   }
 
   @Post('employee-login')

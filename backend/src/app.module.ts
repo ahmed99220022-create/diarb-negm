@@ -18,11 +18,37 @@ import { SettlementsModule } from './settlements/settlements.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { PushModule } from './push/push.module';
 import { UploadsModule } from './uploads/uploads.module';
+/** R56-F2b: identify the running build in /health. Railway injects
+ *  RAILWAY_GIT_COMMIT_SHA on GitHub-triggered deploys and always
+ *  RAILWAY_DEPLOYMENT_ID (docs.railway.com/variables/reference);
+ *  without these, live /health answers a static "0.1.0" and no probe
+ *  can tell which code — or which env-var generation — a deployment is
+ *  actually running. That was the blind spot in the R56 Defect-2
+ *  re-check: the key was corrected and redeployed, yet nothing in any
+ *  response could confirm the new deployment was serving. The commit is
+ *  truncated to 12 chars; no secret is ever exposed here. */
+export function healthBuildInfo(): {
+  commit: string; branch?: string; deployment?: string; environment?: string;
+} {
+  const sha =
+    process.env.RAILWAY_GIT_COMMIT_SHA ??
+    process.env.BUILD_COMMIT_SHA ??
+    process.env.GIT_COMMIT_SHA ??
+    '';
+  const info: {
+    commit: string; branch?: string; deployment?: string; environment?: string;
+  } = { commit: sha ? sha.slice(0, 12) : 'unknown' };
+  if (process.env.RAILWAY_GIT_BRANCH) info.branch = process.env.RAILWAY_GIT_BRANCH;
+  if (process.env.RAILWAY_DEPLOYMENT_ID) info.deployment = process.env.RAILWAY_DEPLOYMENT_ID;
+  if (process.env.RAILWAY_ENVIRONMENT_NAME) info.environment = process.env.RAILWAY_ENVIRONMENT_NAME;
+  return info;
+}
+
 @Controller()
 export class HealthController {
   @Get('health')
   health() {
-    return { status: 'ok', app: 'diarb-negm-backend', version: '0.1.0', db: 'postgresql' };
+    return { status: 'ok', app: 'diarb-negm-backend', version: '0.1.0', db: 'postgresql', ...healthBuildInfo() };
   }
   @Get()
   root() {
