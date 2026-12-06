@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = 'a5a0de5';
+var DN_BUILD = '01e6014';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -6894,8 +6894,14 @@ function w8RefundRowHTML(r, who){
     + '</div>';
   var acts = '';
   if(who==='owner'){
-    if(r.status==='pending') acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveRefund(\''+r.id+'\')">اعتماد الاسترداد</button><button class="btn btn-danger btn-sm" onclick="openRejectRefund(\''+r.id+'\')">رفض مع سبب</button></div>';
-    else if(r.status==='cash_pending_admin') acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveCashRefund(\''+r.id+'\')">اعتماد الإثبات النقدي</button></div>';
+    /* R64: حذف طلب الاسترداد — «owner» هنا عرض الإدارة لا المالك
+       بالضرورة (التبويب payments)، فالزر خلف بوابة مالك inline
+       والمعالج يفحص المالك أولًا. يظهر لكل الحالات؛ الخادم يرفض
+       409 غير المحسوم برسالة ثابتة. */
+    var rfDelBtn = ((typeof S !== 'undefined' && S && S.isOwner && !actingAs && typeof w6AskDeleteRefund === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteRefund(\''+r.id+'\')">حذف نهائيًا</button>' : '');
+    if(r.status==='pending') acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveRefund(\''+r.id+'\')">اعتماد الاسترداد</button><button class="btn btn-danger btn-sm" onclick="openRejectRefund(\''+r.id+'\')">رفض مع سبب</button>' + rfDelBtn + '</div>';
+    else if(r.status==='cash_pending_admin') acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveCashRefund(\''+r.id+'\')">اعتماد الإثبات النقدي</button>' + rfDelBtn + '</div>';
+    else if(rfDelBtn) acts = '<div class="row-actions">' + rfDelBtn + '</div>';
   }
   if(who==='vendor'){
     /* R35 (D-04 / item 6) — cash first needs a HOLD: while the credit
@@ -7125,7 +7131,8 @@ function adminFinance(){
         + '<span class="small muted">أُنشئت بواسطة: '+esc(s.by)+' — '+esc(s.created)+'</span>'
         + (s.status==='paid' ? '<br /><span class="small">سُجّلت مدفوعة بواسطة: <b>'+esc(s.paidBy)+'</b> — '+esc(s.paidDate)+'</span>' : '')
         + '</div>'
-        + (s.status!=='paid' ? '<div class="row-actions"><button class="btn btn-gold btn-sm" onclick="markSettlementPaid(\''+s.id+'\')">تسجيل التسوية كمدفوعة</button></div>' : '')
+        /* R64: حذف التسوية — التبويب payments لا __owner__، فالزر خلف بوابة مالك inline والمعالج يفحص المالك أولًا؛ الخادم يرفض 409 التسوية المدفوعة. */
+        + '<div class="row-actions">' + (s.status!=='paid' ? '<button class="btn btn-gold btn-sm" onclick="markSettlementPaid(\''+s.id+'\')">تسجيل التسوية كمدفوعة</button>' : '') + ((S.isOwner && !actingAs && typeof w6AskDeleteSettlement === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteSettlement(\''+s.id+'\')">حذف نهائيًا</button>' : '') + '</div>'
         + '</div>';
     });
     h += '</div>';
@@ -7151,7 +7158,10 @@ function adminPendingReceipts(){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(r.customerName||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+'<br />'
         + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
         + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(r.customerName||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.receiptPhotoUrl ? ' — <a href="'+esc(r.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+' — أُرسل: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
-        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button></div>'
+        /* R64: حذف الإيصال — التبويب payments لا __owner__، فالزر خلف
+           بوابة مالك inline والمعالج يفحص المالك أولًا. معرّف الإيصال
+           r.id (صف GET /payments/pending-receipts) لا معرّف الطلب. */
+        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button>' + ((S.isOwner && !actingAs && typeof w6AskDeleteReceipt === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteReceipt(\''+esc(r.id)+'\')">حذف نهائيًا</button>' : '') + '</div>'
         + '</div>';
     });
     h += '</div>';
@@ -14902,6 +14912,10 @@ function adminGrants(){
       + (c.status!=='approved' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">اعتماد</button>' : '')
       + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
       + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
+      /* R64: حذف مسؤول التوصيل من لوحة المالك — نفس المعالج المربوط
+         في تبويب التوصيل. التبويب __owner__ أصلًا؛ البوابة هنا دفاع
+         إضافي والمعالج يفحص المالك أولًا. */
+      + ((S.isOwner && !actingAs && typeof w6AskDeleteCourier === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourier(\''+c.id+'\')">حذف نهائي</button>' : '')
       + '</div></div>';
   });
   h += '</div>';
@@ -17433,7 +17447,10 @@ function adminProdReview(){
     pp.forEach(function(p){
       var b = bizOf(p.biz);
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.name)+'</b> <span class="pill pill-conf">قيد المراجعة</span><br /><span class="small muted">النشاط: '+esc(b?b.name:'')+' — '+esc(b&&catOf(b.cat)?catOf(b.cat).name:'')+'</span> <b class="price">'+egp(p.price)+'</b><br /><span class="small">'+esc(p.desc||'')+'</span></div>'
-        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveReview(\'prod\',\''+p.id+'\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="rejectReview(\'prod\',\''+p.id+'\')">رفض</button></div></div>';
+        /* R64: حذف المنتج من قائمة المراجعة — نفس معالج حذف المنتج في
+           تبويب العروض. التبويب للمراجعين (merchants) لا للمالك فقط،
+           فالزر خلف بوابة مالك inline والمعالج يحرسه guardOwnerOnly. */
+        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveReview(\'prod\',\''+p.id+'\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="rejectReview(\'prod\',\''+p.id+'\')">رفض</button>' + ((S.isOwner && !actingAs && typeof w45AskDeleteProduct === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w45AskDeleteProduct(\''+p.id+'\')">حذف نهائيًا</button>' : '') + '</div></div>';
     });
     h += '</div>';
   }
@@ -17442,7 +17459,7 @@ function adminProdReview(){
     rj.forEach(function(x){
       var isBiz = !!x.cat && !x.price && x.price!==0;
       var _rjBiz = x.biz ? bizOf(x.biz) : null;
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(x.name)+'</b> <span class="pill pill-late">مرفوض</span><br /><span class="small muted">'+(x.biz ? 'النشاط: <b>'+esc(_rjBiz?_rjBiz.name:'')+'</b>' : (w4BizOwnerName(x) ? 'صاحب النشاط: <b>'+esc(w4BizOwnerName(x))+'</b>' : ''))+'</span></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveReview(\''+(x.biz?'prod':'biz')+'\',\''+x.id+'\')">إعادة اعتماد ونشر</button></div></div>';
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(x.name)+'</b> <span class="pill pill-late">مرفوض</span><br /><span class="small muted">'+(x.biz ? 'النشاط: <b>'+esc(_rjBiz?_rjBiz.name:'')+'</b>' : (w4BizOwnerName(x) ? 'صاحب النشاط: <b>'+esc(w4BizOwnerName(x))+'</b>' : ''))+'</span></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveReview(\''+(x.biz?'prod':'biz')+'\',\''+x.id+'\')">إعادة اعتماد ونشر</button>' + ((x.biz && S.isOwner && !actingAs && typeof w45AskDeleteProduct === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w45AskDeleteProduct(\''+x.id+'\')">حذف نهائيًا</button>' : '') + '</div></div>';
     });
     h += '</div>';
   }
@@ -17662,6 +17679,8 @@ function adminSubs(){
       + (amt>0 && s.status!=='paid' ? '<button class="btn btn-gold btn-sm" onclick="confirmCash(\''+b.id+'\')\">تأكيد دفع كاش</button>' : '')
       + (amt>0 && s.status!=='paid' && s.serverSub && s.serverSub.id ? '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تسجيل دفعة مستلمة <select id="w4-rec-method-'+b.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 6px;background:var(--surface)"><option value="cash">نقدي</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank_transfer">تحويل بنكي</option></select><button class="btn btn-green btn-sm" onclick="w4SubRecordPayment(\''+s.serverSub.id+'\',\''+b.id+'\')">تسجيل</button></label>' : '')
       + (s.status!=='suspended' && amt>0 ? '<button class="btn btn-danger btn-sm" onclick="suspendBiz(\''+b.id+'\')\">تعطيل مؤقت</button>' : '')
+      /* R64: حذف الاشتراك نفسه (سجل الفوترة فقط — النشاط يبقى). التبويب subs لا __owner__، فالزر خلف بوابة مالك inline والمعالج يفحص المالك أولًا؛ يظهر فقط عند وجود اشتراك خادمي. */
+      + ((s.serverSub && s.serverSub.id && S.isOwner && !actingAs && typeof w6AskDeleteSubscription === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteSubscription(\''+s.serverSub.id+'\')\">حذف الاشتراك نهائيًا</button>' : '')
       + (s.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="unsuspendBiz(\''+b.id+'\')\">إلغاء التعطيل</button>' : '')
       + '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="grace-'+b.id+'" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="extendGrace(\''+b.id+'\')\">تمديد</button></label>'
       + '</div></div>';
@@ -22527,6 +22546,20 @@ adminDelivery = function(){
       + '</div>';
   });
   h += '</div>';
+  /* R64: شركات التوصيل — تجميع من انتماء كل مسؤول (company)؛ حذف
+     شركة يحوّل مسؤوليها إلى «حر» ولا يحذف أي مسؤول. القسم للمالك
+     فقط (S.isOwner)؛ المعالج يفحص المالك أولًا. */
+  var w64Companies = {};
+  (W3.srvCouriers||[]).forEach(function(c){ var co = ''; try{ co = w8CourierCompany(c); }catch(e){ co = ''; } if(co && co !== 'حر'){ w64Companies[co] = (w64Companies[co] || 0) + 1; } });
+  var w64CompanyNames = Object.keys(w64Companies);
+  if(w64CompanyNames.length && S.isOwner && !actingAs){
+    h += '<div class="sec-head"><h2>شركات التوصيل</h2><span class="line"></span></div><div class="grid" style="gap:10px;margin-bottom:14px">';
+    w64CompanyNames.forEach(function(co){
+      h += '<div class="card row-card"><div class="grow"><b class="t">شركة ' + esc(co) + '</b><br /><span class="small muted">' + w64Companies[co] + ' مسؤول توصيل — حذف الشركة يحوّلهم إلى «حر» (بلا انتماء) ولا يحذف أي حساب.</span></div>'
+        + '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w6AskDeleteCourierCompany(\'' + encodeURIComponent(co) + '\')">حذف الشركة</button></div></div>';
+    });
+    h += '</div>';
+  }
   h += '<div class="sec-head"><h2>مسؤولو التوصيل ومستحقاتهم</h2><span class="line"></span></div><div class="grid stat-grid">';
   (W3.srvCouriers||[]).forEach(function(c){
     var doneT = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && d.status==='delivered'; });
@@ -22557,7 +22590,8 @@ adminDelivery = function(){
   h += '<div class="sec-head"><h2>كل مهام التوصيل</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
   (W4.ownerDeliveries||[]).forEach(function(d){
-    var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'</div>';  });  return h + '</div>';};
+    /* R64: حذف مهمة التوصيل — زر المالك في «كل مهام التوصيل»؛ الخادم يرفض 409 الجارية والمجمّعة. */
+    var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'<div class="row-actions">' + ((S.isOwner && !actingAs && typeof w6AskDeleteDelivery === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteDelivery(\''+d.id+'\')">حذف نهائي</button>' : '') + '</div></div>';  });  return h + '</div>';};
 function w3LoadFreeCouriersAdmin(deliveryId){
   var _dv = null; (W4.ownerDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv = x; });
   /* R53: أرسل deliveryId دائمًا (انظر w3LoadFreeCouriers) — الخادم
@@ -24897,6 +24931,18 @@ adminSettings = function(){
     + '<div class="field"><label for="w4-opd-etis">محفظة اتصالات كاش</label><input id="w4-opd-etis" dir="ltr" value="'+esc(typeof opdW.etisalat === 'string' ? opdW.etisalat : '')+'" /></div>'
     + '<div class="field"><label for="w4-opd-orange">محفظة أورنج كاش</label><input id="w4-opd-orange" dir="ltr" value="'+esc(typeof opdW.orange === 'string' ? opdW.orange : '')+'" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="w4SaveOwnerPay()">حفظ بيانات الاستلام</button></div></section>';
+  /* R64 — Path A (F5): منطقة خطر — إعادة تعيين بيانات المنصة على الخادم.
+     تبويب «الإعدادات» __owner__ أصلًا، والزر خلف بوابة مالك inline
+     أيضًا (S.isOwner && !actingAs)؛ المعالجات تفحص المالك الفعّال
+     أولًا (w45IsEffectiveOwner). هذا ليس زر «إعادة تعيين البيانات»
+     المحلي (askReset/doReset) — ذاك يعيد حالة هذا الجهاز فقط ولا
+     يلمس الخادم إطلاقًا، لذلك الأسماء هنا مميزة عمدًا. */
+  if(S.isOwner && !actingAs){
+    h += '<section class="card form-card" style="max-width:760px;margin-top:16px;border:2px solid var(--danger)">'
+      + '<h3 style="margin:0 0 4px;color:var(--danger)">بيانات المنصة — منطقة خطر</h3>'
+      + '<p class="small muted" style="margin:0 0 12px">إعادة تعيين بيانات المنصة تحذف كل البيانات التشغيلية القديمة من الخادم — بوضعين: إعادة تعيين مع داتا تجريبية جديدة، أو مسح شامل يسيب السيستم فاضي خالص. التنفيذ يتطلب كتابة «احذف» وكلمة سر حساب المالك. الخطوة الأولى تعرض معاينة دقيقة بما سيُحذف وما سيُبقى قبل أي حذف.</p>'
+      + '<div class="form-actions"><button class="btn btn-danger" onclick="w45AskServerReset()">إعادة تعيين بيانات المنصة</button></div></section>';
+  }
   return h;
 };
 function w4SaveConfig(){
@@ -28500,6 +28546,32 @@ function w6ResolveDelRecord(kind, id){
      plan renamed between opening the modal and confirming cancels safely,
      like every other kind. */
   if(kind === 'plan'){ var pl = (typeof W4 !== 'undefined' && W4 && W4.plansById) ? W4.plansById[id] : null; return pl ? {name: String(pl.nameAr || '')} : null; }
+  /* R64: أنواع الحذف الجديدة — كل نوع يُحلّ من المرآة التي تعرضه
+     اللوحة، وإلا ألغى w6ConfirmRun الحذف وقت التأكيد. الاسم المُرجع
+     هنا هو نفسه الاسم الذي يمرّره المعالج في spec، حتى يطابق فحص
+     الاسم وقت التأكيد دائمًا. */
+  if(kind === 'product'){ var pd = null; (S.products || []).forEach(function(x){ if(x.id === id) pd = x; }); return pd ? {name: String(pd.name || pd.id || '')} : null; }
+  if(kind === 'subscription'){
+    var sb = null;
+    try{ (typeof w6SubsItems === 'function' ? w6SubsItems() : []).forEach(function(x){ if(x && (x.subscriptionId === id || x.id === id)) sb = x; }); }catch(e){}
+    if(!sb){ (S.businesses || []).forEach(function(b){ var s2 = (S.subs && S.subs[b.id]) || null; if(s2 && s2.serverSub && s2.serverSub.id === id) sb = {__bizName: b.name}; }); }
+    if(!sb) return null;
+    if(sb.__bizName) return {name: String(sb.__bizName || '')};
+    var sbBiz = null; try{ sbBiz = bizOf(sb.vendorId); }catch(e){}
+    return {name: String(sbBiz ? sbBiz.name : (sb.businessName || sb.vendorName || ''))};
+  }
+  if(kind === 'delivery'){ var dv = null; ((typeof W4 !== 'undefined' && W4 && W4.ownerDeliveries) || []).forEach(function(x){ if(x.id === id) dv = x; }); return dv ? {name: String(dv.orderNumber || dv.id || '')} : null; }
+  if(kind === 'refund'){ var rf = null; ((typeof W4 !== 'undefined' && W4 && W4.refundsSrv) || []).forEach(function(x){ if(x.id === id) rf = x; }); return rf ? {name: String(rf.requestNumber || rf.id || '')} : null; }
+  if(kind === 'receipt'){ var rc = null; ((typeof W4 !== 'undefined' && W4 && W4.pendingReceipts) || []).forEach(function(x){ if(x.id === id) rc = x; }); return rc ? {name: String(rc.orderNumber || rc.bookingNumber || rc.id || '')} : null; }
+  if(kind === 'service-request'){ var sr = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.svcReq) || []).forEach(function(x){ if(x.id === id) sr = x; }); }catch(e){} return sr ? {name: String(sr.customerName || sr.customer || '')} : null; }
+  if(kind === 'settlement'){ var st = null; (S.settlements || []).forEach(function(x){ if(x.id === id) st = x; }); return st ? {name: String(st.no || '')} : null; }
+  if(kind === 'courier-company'){
+    /* الشركة اسم نصي لا معرّف — تُحلّ بوجود أي مسؤول توصيل يحمل
+       هذا الانتماء في المرآة (w8CourierCompany: companyName ثم company). */
+    var coFound = false;
+    try{ (W3.srvCouriers || []).forEach(function(x){ var v = String((x && (x.companyName || x.company)) || '').trim(); if(v && v === id) coFound = true; }); }catch(e){}
+    return coFound ? {name: String(id)} : null;
+  }
   }catch(e){}
   return null;
 }
@@ -28659,6 +28731,624 @@ function w6DeleteLocalListing(id){
     toast('تم حذف الإعلان نهائيًا.');
   }});
 }
+
+/* ============================================================================
+   R64 — حذف المالك النهائي: الأنواع الجديدة (اشتراك، مهمة توصيل،
+   استرداد، إيصال، تسوية، شركة توصيل، طلب خدمة)
+   النمط القانوني نفسه لكل نوع: زر btn-danger في صفٍ داخل لوحة المالك
+   فقط → معالج w6AskDelete* / w45AskDelete* (فحص مالك أولًا) →
+   w6ConfirmDo بصيغة الكائن {kind, id, name, run} (النوع مسجَّل في
+   w6ResolveDelRecord أعلاه، وإلا ألغى التأكيد) → apiDelete →
+   تقليم متفائل للمرآة + w9Tombstone + toast + إعادة جلب ورسم؛
+   ورفض الخادم (409 حارس / 403 محمي) يُسترد من اللقطة ويُعرض
+   toastSticky(w9DeleteRefusalMsg(...)) — لا يُبتلع أبدًا.
+   ========================================================================== */
+/* R64 (F2): صياغة عدد عربي — 1 مفرد، 2 مثنى، 3–10 جمع، 11+ تمييز منصوب. */
+function w64ArCount(n, one, two, few, many){
+  if(n === 1) return one;
+  if(n === 2) return two;
+  if(n >= 3 && n <= 10) return n + ' ' + few;
+  return n + ' ' + many;
+}
+/* R64 (F2): سطر أعداد الحذف لحساب مستخدم — من نشاط تفاصيله
+   (GET /admin/users/:id/details): طلباته وحجوزاته وتذاكره وإعلاناته
+   وأنشطته. يُعرض فقط ما له عدد أكبر من صفر؛ وإن لم يكن شيء يُرجع ''. */
+function w64UserCountsLine(d){
+  var a = (d && d.activity) || {};
+  var parts = [];
+  var nOrders = Number((a.orders && a.orders.count) || 0) || 0;
+  var nBookings = Number((a.bookings && a.bookings.count) || 0) || 0;
+  var nTickets = Number((a.tickets && a.tickets.count) || 0) || 0;
+  var nAds = Number((a.ads && a.ads.count) || 0) || 0;
+  var nVendors = (d && Array.isArray(d.vendors)) ? d.vendors.length : 0;
+  if(nOrders > 0) parts.push(w64ArCount(nOrders, 'طلب واحد', 'طلبان', 'طلبات', 'طلبًا'));
+  if(nBookings > 0) parts.push(w64ArCount(nBookings, 'حجز واحد', 'حجزان', 'حجوزات', 'حجزًا'));
+  if(nTickets > 0) parts.push(w64ArCount(nTickets, 'تذكرة واحدة', 'تذكرتان', 'تذاكر', 'تذكرة'));
+  if(nAds > 0) parts.push(w64ArCount(nAds, 'إعلان واحد', 'إعلانان', 'إعلانات', 'إعلانًا'));
+  if(nVendors > 0) parts.push(w64ArCount(nVendors, 'نشاط واحد', 'نشاطان', 'أنشطة', 'نشاطًا'));
+  if(!parts.length) return '';
+  return 'سيُحذف معه: ' + parts.join('، ') + '.';
+}
+/* R64: حذف اشتراك نشاط — سجل الفوترة فقط، النشاط نفسه يبقى. الزر في
+   تبويب «إدارة الاشتراكات» (adminSubs) عند وجود serverSub. */
+function w6AskDeleteSubscription(subId){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('subscription', subId) : null;
+  if(!rec){ toast('لم يعد هذا الاشتراك موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  /* النشاط صاحب الاشتراك — من S.subs (serverSub) أو من صف المشتركين. */
+  var bizId = '';
+  try{
+    (S.businesses || []).forEach(function(b){ var s2 = (S.subs && S.subs[b.id]) || null; if(s2 && s2.serverSub && s2.serverSub.id === subId) bizId = b.id; });
+    if(!bizId && typeof w6SubsItems === 'function') w6SubsItems().forEach(function(x){ if(x && x.subscriptionId === subId && x.vendorId) bizId = x.vendorId; });
+  }catch(e){}
+  w6ConfirmDo('حذف الاشتراك نهائيًا', 'سيُحذف اشتراك النشاط «<b>' + esc(nm) + '</b>» نهائيًا من المنصة — سجل الفوترة ودفعاته فقط، والنشاط نفسه يبقى كما هو. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'subscription', id: subId, name: nm, run: function(){
+    /* اللقطة قيمة لا مرجع: serverSub كائن يُحذف مفتاحه من S.subs،
+       فتُحفظ القيمة نفسها لا مرجع الكائن المُعدَّل. */
+    var snapServerSub = (bizId && S.subs && S.subs[bizId]) ? S.subs[bizId].serverSub : undefined;
+    var snapByVendor = (typeof W4 !== 'undefined' && W4 && W4.subsByVendor) ? W4.subsByVendor[bizId] : undefined;
+    var snapSubsData = (typeof W6 !== 'undefined' && W6 && Array.isArray(W6.subsData)) ? W6.subsData.slice() : null;
+    try{ if(bizId && S.subs && S.subs[bizId]) delete S.subs[bizId].serverSub; }catch(e){}
+    try{ if(typeof W4 !== 'undefined' && W4 && W4.subsByVendor) delete W4.subsByVendor[bizId]; }catch(e){}
+    try{ if(typeof W6 !== 'undefined' && W6 && Array.isArray(W6.subsData)) W6.subsData = W6.subsData.filter(function(x){ return !x || x.subscriptionId !== subId; }); }catch(e){}
+    w9Tombstone('subscription', subId);
+    try{ saveState(); }catch(e){}
+    closeModal();
+    try{ render(); }catch(e){}
+    apiDelete('/subscriptions/' + subId).then(function(){
+      toast('تم حذف الاشتراك نهائيًا.');
+      var done = (typeof w4SyncSubs === 'function') ? w4SyncSubs() : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('subscription', subId);
+      if(snapServerSub !== undefined && bizId && S.subs && S.subs[bizId]) S.subs[bizId].serverSub = snapServerSub;
+      if(snapByVendor !== undefined && typeof W4 !== 'undefined' && W4){ if(!W4.subsByVendor) W4.subsByVendor = {}; W4.subsByVendor[bizId] = snapByVendor; }
+      if(snapSubsData && typeof W6 !== 'undefined' && W6) W6.subsData = snapSubsData;
+      try{ saveState(); }catch(e){}
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'الاشتراك', nm));
+    });
+  }});
+}
+/* R64: حذف مهمة توصيل — الخادم يرفض 409 المهمة الجارية
+   (accepted/picked_up/on_way) والمهمة المجمّعة مع أكثر من طلب. الزر
+   في «كل مهام التوصيل» بتبويب التوصيل (النسخة الخادمية الحيّة). */
+function w6AskDeleteDelivery(deliveryId){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('delivery', deliveryId) : null;
+  if(!rec){ toast('لم تعد مهمة التوصيل هذه موجودة — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  var dv = null; try{ (W4.ownerDeliveries || []).forEach(function(x){ if(x.id === deliveryId) dv = x; }); }catch(e){}
+  var dvWho = dv ? ((dv.courierName || '') ? ' — مسؤول التوصيل: <b>' + esc(dv.courierName) + '</b>' : ' — غير مسندة بعد') : '';
+  w6ConfirmDo('حذف مهمة التوصيل نهائيًا', 'سيُحذف مهمة التوصيل لطلب «<b>' + esc(nm) + '</b>»' + dvWho + ' نهائيًا من المنصة. إن كانت المهمة جارية الآن أو مجمّعة مع طلبات أخرى، سيرفض الخادم الحذف. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'delivery', id: deliveryId, name: nm, run: function(){
+    var snap = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.ownerDeliveries)) ? W4.ownerDeliveries.slice() : null;
+    try{ if(snap) W4.ownerDeliveries = W4.ownerDeliveries.filter(function(x){ return x.id !== deliveryId; }); }catch(e){}
+    w9Tombstone('delivery', deliveryId);
+    closeModal();
+    try{ render(); }catch(e){}
+    apiDelete('/deliveries/' + deliveryId).then(function(){
+      toast('تم حذف مهمة التوصيل نهائيًا.');
+      var done = (typeof w4LoadOwnerDeliveries === 'function') ? w4LoadOwnerDeliveries(true) : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('delivery', deliveryId);
+      if(snap && typeof W4 !== 'undefined' && W4) W4.ownerDeliveries = snap;
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'مهمة التوصيل', nm));
+    });
+  }});
+}
+/* R64: حذف طلب استرداد — الخادم يرفض 409 الطلب غير المحسوم
+   (pending/cash_pending_admin)؛ المنتهي (معتمد/مرفوض/مسوّى) يُحذف
+   وقيود المحفظة تبقى. الزر في صفوف تبويب «الاستردادات». */
+function w6AskDeleteRefund(refundId){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('refund', refundId) : null;
+  if(!rec){ toast('لم يعد طلب الاسترداد هذا موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  var rf = null; try{ (W4.refundsSrv || []).forEach(function(x){ if(x.id === refundId) rf = x; }); }catch(e){}
+  var rfLine = rf ? ' — ' + esc(rf.customerName || '') + ' — ' + egp(rf.amount || 0) : '';
+  w6ConfirmDo('حذف طلب الاسترداد نهائيًا', 'سيُحذف طلب الاسترداد «<b>' + esc(nm) + '</b>»' + rfLine + ' نهائيًا من المنصة. إن كان الطلب لم يُحسم بعد، سيرفض الخادم الحذف. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'refund', id: refundId, name: nm, run: function(){
+    var snap = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.refundsSrv)) ? W4.refundsSrv.slice() : null;
+    try{ if(snap) W4.refundsSrv = W4.refundsSrv.filter(function(x){ return x.id !== refundId; }); }catch(e){}
+    w9Tombstone('refund', refundId);
+    closeModal();
+    try{ render(); }catch(e){}
+    apiDelete('/refunds/' + refundId).then(function(){
+      toast('تم حذف طلب الاسترداد نهائيًا.');
+      var done = (typeof w8LoadRefundsSrv === 'function') ? w8LoadRefundsSrv(true) : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('refund', refundId);
+      if(snap && typeof W4 !== 'undefined' && W4) W4.refundsSrv = snap;
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'طلب الاسترداد', nm));
+    });
+  }});
+}
+/* R64: حذف إيصال دفع — الخادم يرفض 409 الإيصال الذي ما زال دليلًا
+   حيًا على دفع جارٍ (طلب/حجز حي)؛ المرفوض أو المنتهي أبوه يُحذف.
+   الزر في صفوف «تحويلات بانتظار تأكيدي». */
+function w6AskDeleteReceipt(receiptId){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('receipt', receiptId) : null;
+  if(!rec){ toast('لم يعد هذا الإيصال موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  var rc = null; try{ (W4.pendingReceipts || []).forEach(function(x){ if(x.id === receiptId) rc = x; }); }catch(e){}
+  var rcLine = rc ? ' — ' + esc(rc.customerName || '') + ' — ' + egp(rc.amount || 0) : '';
+  w6ConfirmDo('حذف الإيصال نهائيًا', 'سيُحذف إيصال ' + (rc && rc.kind === 'booking' ? 'الحجز' : 'الطلب') + ' «<b>' + esc(nm) + '</b>»' + rcLine + ' نهائيًا من المنصة. إن كان الإيصال دليلًا على دفع ما زال جاريًا، سيرفض الخادم الحذف. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'receipt', id: receiptId, name: nm, run: function(){
+    var snap = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.pendingReceipts)) ? W4.pendingReceipts.slice() : null;
+    try{ if(snap) W4.pendingReceipts = W4.pendingReceipts.filter(function(x){ return x.id !== receiptId; }); }catch(e){}
+    w9Tombstone('receipt', receiptId);
+    closeModal();
+    try{ render(); }catch(e){}
+    apiDelete('/receipts/' + receiptId).then(function(){
+      toast('تم حذف الإيصال نهائيًا.');
+      var done = (typeof w8LoadPendingReceipts === 'function') ? w8LoadPendingReceipts(true) : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('receipt', receiptId);
+      if(snap && typeof W4 !== 'undefined' && W4) W4.pendingReceipts = snap;
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'الإيصال', nm));
+    });
+  }});
+}
+/* R64: حذف تسوية — الخادم يقرر: الملخص المشتق يُحذف، وسجل الصرف
+   المكتمل يُرفض 409 (تاريخ الصرف لا يُحذف). الزر في صفوف التسويات
+   بتبويب «القسم المالي والتسويات». */
+function w6AskDeleteSettlement(settlementId){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('settlement', settlementId) : null;
+  if(!rec){ toast('لم تعد هذه التسوية موجودة — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  var st = null; (S.settlements || []).forEach(function(x){ if(x.id === settlementId) st = x; });
+  var stBiz = st ? bizOf(st.biz) : null;
+  var stLine = st ? ' — ' + esc(stBiz ? stBiz.name : '') + ' — الفترة: ' + esc(st.period || '') + ' — الصافي: ' + egp(st.net || 0) : '';
+  w6ConfirmDo('حذف التسوية نهائيًا', 'سيُحذف التسوية «<b>' + esc(nm) + '</b>»' + stLine + ' نهائيًا من المنصة. إن كانت التسوية مسجَّلة كمدفوعة، سيرفض الخادم الحذف. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'settlement', id: settlementId, name: nm, run: function(){
+    var snap = Array.isArray(S.settlements) ? S.settlements.slice() : null;
+    if(snap) S.settlements = S.settlements.filter(function(x){ return x.id !== settlementId; });
+    w9Tombstone('settlement', settlementId);
+    try{ saveState(); }catch(e){}
+    closeModal();
+    try{ render(); }catch(e){}
+    apiDelete('/settlements/' + settlementId).then(function(){
+      toast('تم حذف التسوية نهائيًا.');
+      var done = (typeof w35RefreshSettlements === 'function') ? w35RefreshSettlements() : Promise.resolve();
+      Promise.resolve(done).catch(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('settlement', settlementId);
+      if(snap) S.settlements = snap;
+      try{ saveState(); }catch(e){}
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'التسوية', nm));
+    });
+  }});
+}
+/* R64: حذف شركة توصيل — لا كيان لها: الحذف يعني تعيين company إلى
+   null لكل مسؤوليها فيصبحون «حر». الزر في قسم «شركات التوصيل»
+   بتبويب التوصيل (تجميع من انتماء المسؤولين). */
+function w6AskDeleteCourierCompany(company){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  try{ company = decodeURIComponent(company); }catch(e){}
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('courier-company', company) : null;
+  if(!rec){ toast('لم تعد شركة التوصيل هذه موجودة — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  var count = 0;
+  try{ (W3.srvCouriers || []).forEach(function(x){ var v = String((x && (x.companyName || x.company)) || '').trim(); if(v && v === company) count++; }); }catch(e){}
+  w6ConfirmDo('حذف شركة التوصيل نهائيًا', 'سيُحذف شركة التوصيل «<b>' + esc(nm) + '</b>» نهائيًا من المنصة — سيصبح مسؤولو التوصيل التابعون لها (' + count + ') «حر» (بلا انتماء)، ولا يُحذف أي حساب مسؤول. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'courier-company', id: company, name: nm, run: function(){
+    /* اللقطة حقول لا مراجع: التقليم يعدّل حقول الانتماء في كائنات
+       المرآة نفسها، فتُحفظ القيم القديمة حقلًا حقلًا لا نسخة مصفوفة. */
+    var snapSrv = null, snapLocal = null;
+    try{ if(typeof W3 !== 'undefined' && W3 && Array.isArray(W3.srvCouriers)) snapSrv = W3.srvCouriers.map(function(x){ return {id: x.id, company: x.company, companyName: x.companyName}; }); }catch(e){}
+    try{ if(Array.isArray(S.couriers)) snapLocal = S.couriers.map(function(x){ return {id: x.id, company: x.company, companyName: x.companyName}; }); }catch(e){}
+    var clearCo = function(x){ var v = String((x && (x.companyName || x.company)) || '').trim(); if(v && v === company){ x.company = null; x.companyName = null; } };
+    try{ if(typeof W3 !== 'undefined' && W3 && Array.isArray(W3.srvCouriers)) W3.srvCouriers.forEach(clearCo); }catch(e){}
+    try{ if(Array.isArray(S.couriers)) S.couriers.forEach(clearCo); }catch(e){}
+    w9Tombstone('courier-company', company);
+    try{ saveState(); }catch(e){}
+    closeModal();
+    try{ render(); }catch(e){}
+    apiDelete('/admin/courier-companies/' + encodeURIComponent(company)).then(function(){
+      toast('تم حذف شركة التوصيل «' + nm + '» نهائيًا — أصبح مسؤولوها «حر».');
+      var done = (typeof w3RefreshCouriers === 'function') ? w3RefreshCouriers() : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('courier-company', company);
+      try{ if(snapSrv) snapSrv.forEach(function(s){ (W3.srvCouriers || []).forEach(function(x){ if(x.id === s.id){ x.company = s.company; x.companyName = s.companyName; } }); }); }catch(e){}
+      try{ if(snapLocal) snapLocal.forEach(function(s){ (S.couriers || []).forEach(function(x){ if(x.id === s.id){ x.company = s.company; x.companyName = s.companyName; } }); }); }catch(e){}
+      try{ saveState(); }catch(e){}
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'شركة التوصيل', nm));
+    });
+  }});
+}
+/* R64: حذف طلب خدمة — بلا حارس حالة؛ عروض الأسعار المرتبطة تُحذف
+   معه خادمًا. الزر في صفوف «طلبات الخدمة» بتبويب ownerops. */
+function w45AskDeleteServiceRequest(reqId){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('حذف طلبات الخدمة')) return;
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('service-request', reqId) : null;
+  if(!rec){ toast('لم يعد طلب الخدمة هذا موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  var rq = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.svcReq) || []).forEach(function(x){ if(x.id === reqId) rq = x; }); }catch(e){}
+  var rqLine = rq ? ' — ' + esc(rq.kind || rq.type || '') + ' — ' + esc(rq.area || '') : '';
+  w6ConfirmDo('حذف طلب الخدمة نهائيًا', 'سيُحذف طلب الخدمة من «<b>' + esc(nm) + '</b>»' + rqLine + ' نهائيًا من المنصة مع عروض الأسعار المرتبطة به. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'service-request', id: reqId, name: nm, run: function(){
+    var snap = null;
+    try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.svcReq)) snap = window.__w45.svcReq.slice(); }catch(e){}
+    try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.svcReq)) window.__w45.svcReq = window.__w45.svcReq.filter(function(x){ return x.id !== reqId; }); }catch(e){}
+    w9Tombstone('service-request', reqId);
+    closeModal();
+    try{ render(); }catch(e){}
+    apiDelete('/service-requests/' + reqId).then(function(){
+      toast('تم حذف طلب الخدمة نهائيًا.');
+      try{ render(); }catch(e){}
+    }).catch(function(e){
+      w9Untombstone('service-request', reqId);
+      try{ if(snap && typeof window !== 'undefined' && window.__w45) window.__w45.svcReq = snap; }catch(e){}
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'طلب الخدمة', nm));
+    });
+  }});
+}
+try{ window.w6AskDeleteSubscription = w6AskDeleteSubscription; window.w6AskDeleteDelivery = w6AskDeleteDelivery; window.w6AskDeleteRefund = w6AskDeleteRefund; window.w6AskDeleteReceipt = w6AskDeleteReceipt; window.w6AskDeleteSettlement = w6AskDeleteSettlement; window.w6AskDeleteCourierCompany = w6AskDeleteCourierCompany; window.w45AskDeleteServiceRequest = w45AskDeleteServiceRequest; }catch(e){}
+
+/* ============================================================================
+   R64 — Path A (F5) + D25–D29 (W6): إعادة تعيين بيانات المنصة على الخادم —
+   وضعان + عناصر مسماة + كلمة سر + مفتاح عدم تكرار.
+   ليست «إعادة تعيين البيانات» المحلية (askReset/doReset) — تلك تعيد
+   حالة هذا الجهاز فقط ولا تنادي الخادم إطلاقًا. أسماء المعالجات هنا
+   مميزة عمدًا (w45AskServerReset / w45DoServerReset) حتى لا يختلط
+   الأمران أبدًا.
+   التدفق: الزر (منطقة الخطر في تبويب الإعدادات) → w45AskServerReset
+   يجلب GET /admin/reset-preview للوضع الافتراضي (demo) ويعرض خطوة 1:
+   راديو الوضع (تجريبي / مسح شامل) + ما سيُحذف بالأعداد + ما سيُبقى
+   بالاسم، ويولّد requestId عند فتح الحوار. تغيير الوضع يعيد جلب
+   المعاينة لأن الأعداد خاصة بالوضع المختار → خطوة 2 (w45ResetStep2)
+   تعرض العناصر الشخصية المسماة من المعاينة بخانات للإبقاء عليها
+   (تجريبي: كلها متعلّمة؛ مسح شامل: ولا واحدة متعلّمة) + حقل كلمة سر
+   المالك (type=password) + كتابة «احذف» حرفيًا؛ زر التنفيذ معطّل حتى
+   تُكتب الكلمة وتُملأ كلمة السر → POST /admin/reset بالجسم
+   {mode, password, keepIds, requestId} بمهلة 300 ثانية وبلا إعادة
+   محاولة (الضغطة الثانية أثناء طلب جارٍ لا تفعل شيئًا) → نجاح: toast
+   + ملخص النتائج، وإغلاق الملخص (بأي زر فيه، حتى «رجوع») يحدّث
+   الصفحة كاملة لأن كل مرايا الواجهة قديمة بعد إعادة التعيين؛ 409:
+   إعادة تعيين جارية بالفعل (toast لاصق)؛ كلمة سر خاطئة: toast لاصق
+   ولا يُحذف شيء. كلمة السر تُمسح من الحقل فور الإرسال وعند إغلاق
+   الحوار، ولا تُحفظ ولا تُسجَّل في أي مكان. المعاينة والنتائج
+   تُبنيان من رد الخادم فقط — لا أعداد مخترعة، وأشكال الرد المختلفة
+   تُحتمل دفاعيًا (أسماء حقول بديلة لقائمة العناصر المسماة).
+   ============================================================================ */
+function w45IsEffectiveOwner(){
+  if(typeof w7EffectiveOwner === 'function') return !!w7EffectiveOwner();
+  return (typeof w4IsOwner === 'function' && !!w4IsOwner());
+}
+/* خريطة أسماء أنواع المعاينة/النتائج إلى عربي — أي مفتاح غير معروف
+   يُعرض كما هو بدل إسقاطه من القائمة. */
+var w45ResetKindLabels = {
+  orders: 'الطلبات', bookings: 'الحجوزات', deliveries: 'مهام التوصيل',
+  vendors: 'الأنشطة', products: 'المنتجات', resources: 'الموارد',
+  customers: 'العملاء', users: 'المستخدمون', notifications: 'الإشعارات',
+  receipts: 'إيصالات الدفع', refunds: 'طلبات الاسترداد', reviews: 'التقييمات',
+  ads: 'الإعلانات', jobs: 'الوظائف', tickets: 'التذاكر', addresses: 'العناوين',
+  subscriptions: 'الاشتراكات', subscriptionPayments: 'دفعات الاشتراك',
+  serviceRequests: 'طلبات الخدمة', settlements: 'التسويات',
+  companyTasks: 'مهام الشركات', userReports: 'بلاغات المستخدمين',
+  pushSubscriptions: 'اشتراكات الإشعارات', storage: 'ملفات الصور'
+};
+function w45ResetKindLabel(k){ return w45ResetKindLabels[k] || String(k); }
+/* يحوّل كائن {نوع: عدد} إلى قائمة HTML — يتخطى الأصفار والقيم غير
+   العددية (مثل كائن التخزين) ولا يرمي خطأ على شكل غير متوقع. */
+function w45ResetCountsHtml(obj){
+  var rows = [];
+  if(obj && typeof obj === 'object'){
+    Object.keys(obj).forEach(function(k){
+      var n = Number(obj[k]);
+      if(!isNaN(n) && n > 0) rows.push('<li>' + esc(w45ResetKindLabel(k)) + ': <b>' + n + '</b></li>');
+    });
+  }
+  return rows.length ? '<ul style="margin:6px 0;padding-inline-start:20px">' + rows.join('') + '</ul>' : '<p class="small muted">لا شيء من هذا النوع.</p>';
+}
+/* يحوّل كائن {users:[أسماء], vendors:[...], orders:[...], bookings:[...]}
+   إلى قائمة HTML — يقبل الأسماء أو الأعداد إن أرسل الخادم عددًا بدل الاسم. */
+function w45ResetSparedHtml(spared){
+  var parts = [];
+  if(spared && typeof spared === 'object'){
+    ['users', 'vendors', 'orders', 'bookings'].forEach(function(k){
+      var v = spared[k];
+      if(typeof v === 'number' && v > 0){
+        var cl = {users: 'حسابات محمية ومحفوظة', vendors: 'أنشطة تُبقى كاملة', orders: 'طلبات تُبقى', bookings: 'حجوزات تُبقى'}[k];
+        parts.push('<p style="margin:8px 0 2px"><b>' + esc(cl) + ':</b> ' + v + '</p>');
+      } else if(v && v.length){
+        var label = {users: 'حسابات محمية ومحفوظة', vendors: 'أنشطة تُبقى كاملة', orders: 'طلبات تُبقى', bookings: 'حجوزات تُبقى'}[k];
+        parts.push('<p style="margin:8px 0 2px"><b>' + esc(label) + ':</b></p><ul style="margin:2px 0;padding-inline-start:20px">' + v.map(function(x){ return '<li>' + esc(String(x)) + '</li>'; }).join('') + '</ul>');
+      }
+    });
+  }
+  parts.push('<p class="small muted" style="margin:8px 0 0">تبقى دائمًا أيضًا: إعدادات المنصة (المدينة، الرسوم، الاشتراكات، العمولة) وسجل التدقيق بالكامل.</p>');
+  return parts.join('');
+}
+/* حالة إعادة التعيين (W6 — D25–D29): الوضع المختار + آخر معاينة جُلبت +
+   مفتاح عدم التكرار + علَم الطلب الجاري. لا تُحفظ كلمة السر هنا أبدًا. */
+var w45ResetState = {mode: 'demo', preview: null, requestId: null, inFlight: false};
+/* مفتاح عدم تكرار (D29): UUID يولَّد عند فتح حوار إعادة التعيين ويُرسل
+   مع جسم POST /admin/reset؛ تكراره يمنع تنفيذ مسح مكرر. */
+function w45NewRequestId(){
+  try{ if(window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID(); }catch(e){}
+  var hx = '0123456789abcdef';
+  var s = '';
+  for(var i = 0; i < 36; i++){
+    if(i === 8 || i === 13 || i === 18 || i === 23){ s += '-'; continue; }
+    var r = Math.floor(Math.random() * 16);
+    if(i === 14){ s += '4'; continue; }
+    if(i === 19){ s += hx[8 + (r % 4)]; continue; }
+    s += hx[r];
+  }
+  return s;
+}
+/* إغلاق حوار إعادة التعيين (W6 — D27): يمسح حقل كلمة السر أولًا إن وُجد،
+   ثم يغلق الحوار. يُستخدم لزر ✕ و«إلغاء» وزر «رجوع» في خطوتي المعاينة
+   والتأكيد — فلا تبقى كلمة السر في الصفحة بعد إغلاق الحوار. */
+function w45ResetClose(){
+  try{ var p = document.getElementById('w45-reset-password'); if(p) p.value = ''; }catch(e){}
+  try{ closeModal(); }catch(e){}
+}
+/* يعيد توجيه زر «رجوع» في شريط الحوار (openModal يضعه دائمًا على
+   closeModal) إلى معالج إعادة التعيين المطلوب — لملخص النتائج يكون
+   w45ResetResultsClose (يحدّث الصفحة)، وللخطوتين w45ResetClose. */
+function w45ResetRewireBack(fnName){
+  try{ var b = document.querySelector('#modalZone .sheet-back'); if(b) b.setAttribute('onclick', fnName + '()'); }catch(e){}
+}
+/* اسم الوضع بالعربي. */
+function w45ResetModeLabel(mode){ return mode === 'factory' ? 'مسح شامل — السيستم فاضي خالص' : 'إعادة تعيين مع داتا تجريبية'; }
+/* تحذير المسح الشامل (D25/D26) — النص الحرفي المطلوب في التصميم. */
+function w45ResetFactoryWarnHtml(){
+  return '<div class=\"notice notice-red\" style=\"margin:10px 0\">تنبيه: <b>السيستم هيبقى فاضي خالص — مفيش داتا لأي حاجة</b> — كل البيانات والحسابات هتتحذف، ومش هيبقى غير حساب المالك وإعدادات المنصة الأساسية.</div>';
+}
+/* راديو الوضع (W6 — D25): يحل محل خانة «اعمل داتا تجريبية» القديمة.
+   تغيير الاختيار يعيد جلب المعاينة (w45ResetModeChange). */
+function w45ResetModeRadioHtml(){
+  var m = w45ResetState.mode;
+  return '<div class=\"field\"><label style=\"display:block;margin:0 0 6px\"><b>اختار وضع إعادة التعيين:</b></label>'
+    + '<label style=\"display:flex;gap:8px;align-items:flex-start;margin:0 0 6px\"><input type=\"radio\" name=\"w45-reset-mode\" value=\"demo\"' + (m === 'demo' ? ' checked' : '') + ' onchange=\"w45ResetModeChange()\" style=\"margin-top:4px\" /><span><b>إعادة تعيين مع داتا تجريبية</b><br /><span class=\"small muted\">مسح البيانات القديمة وإنشاء داتا تجريبية جديدة (طلبان تقريبًا في كل قسم).</span></span></label>'
+    + '<label style=\"display:flex;gap:8px;align-items:flex-start\"><input type=\"radio\" name=\"w45-reset-mode\" value=\"factory\"' + (m === 'factory' ? ' checked' : '') + ' onchange=\"w45ResetModeChange()\" style=\"margin-top:4px\" /><span><b>مسح شامل — السيستم فاضي خالص</b><br /><span class=\"small muted\">مسح كل حاجة من غير داتا تجريبية — للاستخدام وقت تفعيل السيستم فقط.</span></span></label></div>';
+}
+/* قائمة العناصر المسماة القابلة للإبقاء عليها (W6 — D26) من رد المعاينة.
+   الخادم يبنيها بالتوازي، فتُحتمل عدة أسماء للحقل وشكل العنصر: كائن
+   {id, label|name|displayName|title} أو نصًا (المعرّف هو النص نفسه).
+   لا عناصر مخترعة هنا — إن لم يرجع الخادم قائمة تُعرض ملاحظة بذلك. */
+function w45ResetCandidates(d){
+  var raw = null;
+  if(d && typeof d === 'object'){
+    raw = d.spareCandidates || d.candidates || d.namedItems || d.spareItems || null;
+    if(!raw && d.spared && typeof d.spared === 'object') raw = d.spared.candidates || d.spared.items || null;
+  }
+  if(!raw || typeof raw.length !== 'number' || !raw.length) return [];
+  var out = [];
+  raw.forEach(function(it){
+    if(typeof it === 'string'){ if(it) out.push({id: it, label: it}); return; }
+    if(it && typeof it === 'object'){
+      var id = it.id || it.keepId || it.key || '';
+      var label = it.label || it.name || it.displayName || it.title || '';
+      if(id) out.push({id: String(id), label: String(label || id)});
+    }
+  });
+  return out;
+}
+/* جسم المعاينة للوضع المختار (W6 — D25/D26): الأعداد + ما سيُبقى +
+   تنبيه العناصر المفقودة + سطر قاعدة حسابات الاختبار حسب الوضع
+   (أو ملاحظة الخادم نفسها إن أرسلها). */
+function w45ResetPreviewBodyHtml(d){
+  var deleted = (d && d.deleted) || {};
+  var spared = (d && d.spared) || {};
+  var missing = (d && d.sparedMissing) || [];
+  var missingHtml = (missing.length ? '<div class=\"notice notice-red\" style=\"margin:10px 0\">تنبيه: عناصر كان يُفترض بقاؤها لم تُوجد على الخادم: ' + missing.map(function(x){ return esc(String(x)); }).join('، ') + ' — سيستمر الحذف وسيُسجَّل ذلك في سجل التدقيق.</div>' : '');
+  var note = (d && (d.fixtureNote || d.sparedNote)) || '';
+  var fixtureHtml = note
+    ? '<p class=\"small muted\" style=\"margin:8px 0 0\">' + esc(String(note)) + '</p>'
+    : '<p class=\"small muted\" style=\"margin:8px 0 0\">حسابات الاختبار: ' + (w45ResetState.mode === 'factory' ? 'تُحذف في وضع المسح الشامل.' : 'تُحفظ في الوضع التجريبي.') + '</p>';
+  return missingHtml
+    + '<h4 style=\"margin:10px 0 4px\">سيُحذف نهائيًا:</h4>' + w45ResetCountsHtml(deleted)
+    + '<h4 style=\"margin:10px 0 4px\">سيُبقى (لا يُحذف):</h4>' + w45ResetSparedHtml(spared)
+    + fixtureHtml;
+}
+function w45ResetFetchPreview(mode){
+  return apiGet('/admin/reset-preview?mode=' + encodeURIComponent(mode), {timeoutMs: 60000, retries: 0});
+}
+function w45AskServerReset(){
+  /* R64 — Path A (F5) + W6 (D25–D29): الخطوة 1 — معاينة ما سيُحذف وما
+     سيُبقى من الخادم للوضع الافتراضي (demo) + راديو الوضع. إن فشل جلب
+     المعاينة لا يُفتح أي حوار ولا يحدث أي حذف — تنبيه فقط. مفتاح عدم
+     التكرار requestId يولَّد عند فتح الحوار. */
+  if(!w45IsEffectiveOwner()){ toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true); return; }
+  if(typeof apiGet !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('تعذّر جلب معاينة إعادة التعيين — أعد تسجيل الدخول وحاول مرة أخرى.', true); return; }
+  w45ResetState.mode = 'demo';
+  w45ResetState.preview = null;
+  w45ResetState.requestId = null;
+  w45ResetState.inFlight = false;
+  w45ResetFetchPreview('demo').then(function(d){
+    w45ResetState.preview = d;
+    w45ResetState.requestId = w45NewRequestId();
+    openModal('<button class=\"x\" onclick=\"w45ResetClose()\" aria-label=\"إغلاق\">✕</button>'
+      + '<h3>إعادة تعيين بيانات المنصة — معاينة</h3>'
+      + '<div class=\"notice notice-red\" style=\"margin:8px 0\">هذا الإجراء نهائي: سيحذف كل البيانات التشغيلية القديمة من الخادم. اقرأ المعاينة كاملة قبل المتابعة.</div>'
+      + w45ResetModeRadioHtml()
+      + '<div id=\"w45-reset-factory-warn\" style=\"display:none\">' + w45ResetFactoryWarnHtml() + '</div>'
+      + '<div id=\"w45-reset-preview-body\">' + w45ResetPreviewBodyHtml(d) + '</div>'
+      + '<div class=\"form-actions\"><button class=\"btn btn-danger\" onclick=\"w45ResetStep2()\">متابعة إلى التأكيد</button><button class=\"btn btn-ghost\" onclick=\"w45ResetClose()\">إلغاء</button></div>');
+    w45ResetRewireBack('w45ResetClose');
+  }).catch(function(){
+    /* F5: إن فشل جلب المعاينة لا يُفتح حوار ولا يحدث حذف — تنبيه فقط. */
+    toast('تعذّر جلب معاينة إعادة التعيين — تأكد من الاتصال وحاول مرة أخرى.', true);
+  });
+}
+function w45ResetModeChange(){
+  /* W6 — D25: تغيير الوضع يعيد جلب المعاينة لأن الأعداد خاصة بالوضع
+     المختار. أثناء الجلب تُعطَّل اختيارات الراديو حتى لا تتسابق
+     الطلبات؛ وإن فشل الجلب يعود الاختيار للوضع السابق بمعاينته. */
+  if(!w45IsEffectiveOwner()){ toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true); return; }
+  var sel = null;
+  try{ var rq = document.querySelector('input[name=\"w45-reset-mode\"]:checked'); sel = rq ? String(rq.value) : null; }catch(e){}
+  if(!sel || (sel !== 'demo' && sel !== 'factory') || sel === w45ResetState.mode) return;
+  var prevMode = w45ResetState.mode;
+  var prevPreview = w45ResetState.preview;
+  w45ResetState.mode = sel;
+  var warn = document.getElementById('w45-reset-factory-warn');
+  if(warn) warn.style.display = (sel === 'factory' ? '' : 'none');
+  var body = document.getElementById('w45-reset-preview-body');
+  if(body) body.innerHTML = '<p class=\"small muted\">جارٍ تحميل معاينة الوضع الجديد…</p>';
+  Array.prototype.forEach.call(document.querySelectorAll('input[name=\"w45-reset-mode\"]'), function(x){ x.disabled = true; });
+  w45ResetFetchPreview(sel).then(function(d){
+    w45ResetState.preview = d;
+    var b2 = document.getElementById('w45-reset-preview-body');
+    if(b2) b2.innerHTML = w45ResetPreviewBodyHtml(d);
+    Array.prototype.forEach.call(document.querySelectorAll('input[name=\"w45-reset-mode\"]'), function(x){ x.disabled = false; });
+  }).catch(function(){
+    w45ResetState.mode = prevMode;
+    w45ResetState.preview = prevPreview;
+    var w2 = document.getElementById('w45-reset-factory-warn');
+    if(w2) w2.style.display = (prevMode === 'factory' ? '' : 'none');
+    var b3 = document.getElementById('w45-reset-preview-body');
+    if(b3 && prevPreview) b3.innerHTML = w45ResetPreviewBodyHtml(prevPreview);
+    Array.prototype.forEach.call(document.querySelectorAll('input[name=\"w45-reset-mode\"]'), function(x){
+      x.disabled = false;
+      try{ x.checked = (x.value === prevMode); }catch(e){}
+    });
+    toast('تعذّر جلب معاينة الوضع الجديد — رجعنا للوضع السابق.', true);
+  });
+}
+/* خانات الإبقاء على العناصر المسماة (W6 — D26): آخر فرصة للإبقاء على
+   عنصر قبل الحذف. الافتراضي حسب الوضع: تجريبي — كلها متعلّمة (تُبقى)؛
+   مسح شامل — ولا واحدة متعلّمة (تُحذف). كل عنصر سيُحذف لا بد أن يكون
+   قد ظهر في هذه القائمة. */
+function w45ResetNamedItemsHtml(){
+  var items = w45ResetCandidates(w45ResetState.preview);
+  if(!items.length) return '<p class=\"small muted\">المعاينة لم تُرجع عناصر شخصية مسماة — لن يُستبقى أي عنصر شخصي في هذا التنفيذ.</p>';
+  var allChecked = (w45ResetState.mode === 'demo');
+  var rows = items.map(function(it){
+    return '<label style=\"display:flex;gap:8px;align-items:flex-start;margin:0 0 6px\"><input class=\"w45-reset-keep\" type=\"checkbox\" value=\"' + esc(it.id) + '\"' + (allChecked ? ' checked' : '') + ' style=\"margin-top:4px\" /><span>' + esc(it.label) + '</span></label>';
+  }).join('');
+  return '<div class=\"field\"><label style=\"display:block;margin:0 0 6px\"><b>عناصر شخصية — آخر فرصة للإبقاء عليها:</b></label>'
+    + '<p class=\"small muted\" style=\"margin:0 0 8px\">علّم على أي عنصر عايز تسيبه زي ما هو — أي عنصر مش متعلّم هيتحذف نهائيًا.</p>' + rows + '</div>';
+}
+function w45ResetStep2(){
+  /* R64 — Path A (F5) + W6 (D26/D27): الخطوة 2 — التأكيد النهائي:
+     العناصر المسماة بخانات الإبقاء + كلمة سر المالك + كتابة «احذف».
+     زر التنفيذ معطّل حتى تُكتب الكلمة وتُملأ كلمة السر
+     (w45ResetTypeCheck). */
+  if(!w45IsEffectiveOwner()){ toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true); return; }
+  if(!w45ResetState.preview){ toast('تعذّر جلب معاينة إعادة التعيين — أعد المحاولة من البداية.', true); return; }
+  var modeLine = '<p>الوضع المختار: <b>' + esc(w45ResetModeLabel(w45ResetState.mode)) + '</b></p>';
+  var factoryWarn = (w45ResetState.mode === 'factory') ? w45ResetFactoryWarnHtml() : '';
+  openModal('<button class=\"x\" onclick=\"w45ResetClose()\" aria-label=\"إغلاق\">✕</button>'
+    + '<h3>تأكيد نهائي — إعادة تعيين بيانات المنصة</h3>'
+    + modeLine + factoryWarn
+    + '<p>اكتب كلمة <b>احذف</b> في الحقل أدناه لتأكيد الحذف النهائي لكل البيانات التشغيلية القديمة. لا يمكن التراجع عن هذا الإجراء.</p>'
+    + w45ResetNamedItemsHtml()
+    + '<div class=\"field\"><label for=\"w45-reset-password\">كلمة سر حساب المالك</label><input id=\"w45-reset-password\" type=\"password\" autocomplete=\"current-password\" placeholder=\"كلمة سر حساب المالك\" oninput=\"w45ResetTypeCheck()\" /></div>'
+    + '<div class=\"field\"><label for=\"w45-reset-word\">اكتب «احذف» للتأكيد</label><input id=\"w45-reset-word\" autocomplete=\"off\" placeholder=\"احذف\" oninput=\"w45ResetTypeCheck()\" /></div>'
+    + '<div class=\"form-actions\"><button id=\"w45-reset-go\" class=\"btn btn-danger\" disabled onclick=\"w45DoServerReset()\">نعم، احذف كل البيانات القديمة</button><button class=\"btn btn-ghost\" onclick=\"w45ResetClose()\">إلغاء</button></div>');
+  w45ResetRewireBack('w45ResetClose');
+}
+function w45ResetTypeCheck(){
+  /* R64 — Path A (F5) + W6 (D27): زر التنفيذ يعمل فقط عند كتابة
+     «احذف» بالضبط (بعد إزالة المسافات من الطرفين) وعند إدخال كلمة
+     سر غير فارغة. */
+  var inp = document.getElementById('w45-reset-word');
+  var pw = document.getElementById('w45-reset-password');
+  var go = document.getElementById('w45-reset-go');
+  if(!inp || !go) return;
+  var wordOk = (String(inp.value || '').trim() === 'احذف');
+  var pwOk = !!pw && String(pw.value || '').length > 0;
+  go.disabled = !(wordOk && pwOk);
+}
+function w45DoServerReset(){
+  /* R64 — Path A (F5) + W6 (D27/D29): تنفيذ إعادة التعيين —
+     POST /admin/reset بالجسم {mode, password, keepIds, requestId}
+     بمهلة 300 ثانية وبلا إعادة محاولة. الضغطة الثانية أثناء طلب
+     جارٍ لا تفعل شيئًا (علَم inFlight + تعطيل الزر فور الضغط)؛
+     كلمة السر تُمسح من الحقل فور قراءتها ولا تُحفظ ولا تُسجَّل. */
+  if(w45ResetState.inFlight){ return; }
+  if(!w45IsEffectiveOwner()){ toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true); return; }
+  var inp = document.getElementById('w45-reset-word');
+  if(!inp || String(inp.value || '').trim() !== 'احذف'){ toast('اكتب «احذف» في حقل التأكيد أولًا.', true); return; }
+  var pwEl = document.getElementById('w45-reset-password');
+  var password = pwEl ? String(pwEl.value || '') : '';
+  if(!password){ toast('اكتب كلمة سر حساب المالك أولًا.', true); return; }
+  /* D27: امسح كلمة السر من الحقل فورًا — لا تبقى في الصفحة بعد الإرسال. */
+  try{ if(pwEl) pwEl.value = ''; }catch(e){}
+  var keepIds = [];
+  try{ Array.prototype.forEach.call(document.querySelectorAll('.w45-reset-keep:checked'), function(cb){ keepIds.push(String(cb.value)); }); }catch(e){}
+  var go = document.getElementById('w45-reset-go');
+  if(go) go.disabled = true;
+  w45ResetState.inFlight = true;
+  var body = {mode: w45ResetState.mode, password: password, keepIds: keepIds, requestId: w45ResetState.requestId || w45NewRequestId()};
+  apiPost('/admin/reset', body, {timeoutMs: 300000, retries: 0}).then(function(res){
+    w45ResetState.inFlight = false;
+    password = '';
+    var deleted = (res && res.deleted) || {};
+    var seeded = (res && res.seeded) || null;
+    var missing = (res && res.sparedMissing) || [];
+    var storage = (res && res.storage) || null;
+    var sparedRes = (res && (res.spared || res.kept)) || null;
+    var seededHtml = '';
+    if(seeded){
+      var sCounts = {};
+      ['vendors', 'products', 'orders', 'bookings', 'customers'].forEach(function(k){ if(seeded[k] != null) sCounts[k] = seeded[k]; });
+      seededHtml = '<h4 style=\"margin:10px 0 4px\">الداتا التجريبية الجديدة:</h4>' + w45ResetCountsHtml(sCounts);
+    } else if(w45ResetState.mode === 'factory'){
+      seededHtml = '<p class=\"small muted\" style=\"margin:10px 0 0\">لم تُنشأ داتا تجريبية — وضع المسح الشامل لا ينشئ داتا.</p>';
+    } else {
+      seededHtml = '<p class=\"small muted\" style=\"margin:10px 0 0\">لم تُنشأ داتا تجريبية.</p>';
+    }
+    var storageHtml = '';
+    if(storage){
+      storageHtml = '<p class=\"small\" style=\"margin:10px 0 0\">ملفات الصور: حُذف ' + Number(storage.deleted || 0) + ' ملفًا من التخزين' + ((storage.failed && storage.failed.length) ? ' — تعذّر حذف ' + storage.failed.length + ' ملفًا (ستُعاد محاولة تنظيفها لاحقًا، ولا تؤثر على البيانات).' : '.') + '</p>';
+    }
+    var missingHtml = (missing.length ? '<div class=\"notice notice-red\" style=\"margin:10px 0\">تنبيه: عناصر كان يُفترض بقاؤها لم تُوجد وقت التنفيذ: ' + missing.map(function(x){ return esc(String(x)); }).join('، ') + ' — سُجّل ذلك في سجل التدقيق.</div>' : '');
+    var sparedHtml = sparedRes ? '<h4 style=\"margin:10px 0 4px\">ما بقي:</h4>' + w45ResetSparedHtml(sparedRes) : '';
+    toast('تمت إعادة تعيين بيانات المنصة بنجاح.');
+    openModal('<button class=\"x\" onclick=\"w45ResetResultsClose()\" aria-label=\"إغلاق\">✕</button>'
+      + '<h3>تمت إعادة تعيين بيانات المنصة</h3>'
+      + '<p>الوضع: <b>' + esc(w45ResetModeLabel(w45ResetState.mode)) + '</b></p>'
+      + missingHtml
+      + '<h4 style=\"margin:10px 0 4px\">ما حُذف:</h4>' + w45ResetCountsHtml(deleted)
+      + sparedHtml
+      + seededHtml + storageHtml
+      + '<div class=\"form-actions\"><button class=\"btn btn-green\" onclick=\"w45ResetResultsClose()\">تم — تحديث الصفحة</button></div>');
+    /* W6 — إصلاح فجوة W4: زر «رجوع» في شريط الحوار كان يغلق الملخص
+       بلا تحديث فيبقى المالك على مرايا قديمة؛ الآن يحدّث الصفحة مثل
+       زر «تم — تحديث الصفحة» تمامًا. */
+    w45ResetRewireBack('w45ResetResultsClose');
+  }).catch(function(e){
+    w45ResetState.inFlight = false;
+    password = '';
+    if(go){ go.disabled = false; w45ResetTypeCheck(); }
+    if(e && e.status === 409){
+      /* F5: إعادة تعيين جارية بالفعل — toast لاصق يبقى حتى يغلقه المالك. */
+      toastSticky('إعادة تعيين بيانات المنصة جارية بالفعل على الخادم — انتظر انتهاءها ثم حاول مرة أخرى.');
+    } else if(e && e.status === 401){
+      /* D27: كلمة سر خاطئة — رفض لاصق، ولم يُحذف شيء. */
+      toastSticky('كلمة السر غير صحيحة — لم يُحذف شيء. تأكد من كلمة سر حساب المالك وحاول مرة أخرى.');
+    } else if(e && e.status === 403){
+      var m = (e && e.message) || '';
+      if(/كلمة السر|password/i.test(m)){
+        toastSticky('كلمة السر غير صحيحة — لم يُحذف شيء. تأكد من كلمة سر حساب المالك وحاول مرة أخرى.');
+      } else {
+        toast('إعادة تعيين بيانات المنصة متاحة لمالك المنصة فقط.', true);
+      }
+    } else {
+      toast(srvErrMsg(e, 'تعذّرت إعادة تعيين بيانات المنصة — لم يُحذف شيء. حاول مرة أخرى.'), true);
+    }
+  });
+}
+function w45ResetResultsClose(){
+  /* R64 — Path A (F5): بعد إعادة التعيين كل مرايا الواجهة قديمة —
+     إغلاق ملخص النتائج يحدّث الصفحة كاملة بدل رسم بيانات قديمة. */
+  try{ var p = document.getElementById('w45-reset-password'); if(p) p.value = ''; }catch(e){}
+  closeModal();
+  try{ location.reload(); }catch(e){}
+}
+try{ window.w45AskServerReset = w45AskServerReset; window.w45DoServerReset = w45DoServerReset; window.w45ResetStep2 = w45ResetStep2; window.w45ResetTypeCheck = w45ResetTypeCheck; window.w45ResetResultsClose = w45ResetResultsClose; window.w45ResetModeChange = w45ResetModeChange; window.w45ResetClose = w45ResetClose; }catch(e){}
 
 /* ---------- R9: مراجعة الإعلانات — من الخادم مدموجًا مع المحلي بلا تكرار ---------- */
 function w6ReviewSrvAd(serverAdId, status){
@@ -29054,7 +29744,12 @@ function adminSubscribers(){
             return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
           }).join('') : '<p class="small muted" style="margin:4px 0 0">لا توجد دفعات مسجلة في الفترة المحددة.</p>')
         + '</div>' : '')
-      + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button></div></div>';
+      + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>'
+      /* R64: حذف المشترك = حذف نشاطه التجاري (الصف نشاط) — نفس معالج
+         حذف النشاط في تبويب الأنشطة. التبويب نفسه __owner__ فلا حاجة
+         لبوابة inline هنا؛ المعالج يفحص المالك أولًا. */
+      + ((it.vendorId && typeof w6AskDeleteVendor === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\'' + esc(String(it.vendorId)) + '\')">حذف النشاط نهائيًا</button>' : '')
+      + '</div></div>';
   });
   h += '</div>';
   /* صف الإجماليات أسفل القائمة */
@@ -30834,7 +31529,10 @@ w6AskDeleteVendor = function(id){
     }catch(e){ toast('حذف نشاط آخر جارٍ — انتظر اكتماله قبل حذف نشاط آخر.', true); }
     return;
   }
-  w6ConfirmDo('حذف النشاط نهائيًا', 'سيُحذف النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'vendor', id: id, name: b ? (b.name || '') : '', run: function(){
+  /* R64 (F2): الحوار يسمّي ما سيُحذف مع النشاط — GET /vendors/:id لا
+     يحمل أعدادًا، فتُذكر التبعيات المباشرة بالاسم بدل اختراع أعداد
+     من مرآة قد تكون ناقصة (قاعدة التصميم F2). */
+  w6ConfirmDo('حذف النشاط نهائيًا', 'سيُحذف النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائيًا من المنصة — سيُحذف معه: منتجاته وحجوزاته وطلباته واشتراكاته ودفعاتها وحملاته الإعلانية وفريق عمله. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'vendor', id: id, name: b ? (b.name || '') : '', run: function(){
     w9Tombstone('vendor', id);
     /* حذف فوري من المرآة المحلية + عرض الآن — لا انتظار لرحلة الخادم؛
        طلب الحذف يعمل في الخلفية، وإن فشل يُعاد الصف مع رسالة خطأ */
@@ -31061,14 +31759,24 @@ w7AskDeleteUser = function(userId){
   try{ meId = (S.account && S.account.customerId) || S.currentCustomerId || ''; }catch(e){}
   var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : null;
   if(u && u.role === 'admin'){ toast('لا يمكن حذف حساب مالك المنصة.', true); return; }
+  /* R64 (D9): حسابات أحمد نفسه محمية من أي حذف — الخادم هو الحكم
+     النهائي، وهذا الرفض المبكر في الواجهة دفاع إضافي فقط. الهاتف
+     والإيميل ظاهران في صف المستخدم نفسه. */
+  if(u && ((u.phone && String(u.phone).trim() === '01000000004') || (u.email && String(u.email).trim().toLowerCase() === 'aaa@aaa.com') || (u.phone && String(u.phone).trim() === '01000000007'))){ toast('هذا الحساب محمي ولا يمكن حذفه.', true); return; }
   if(meId && String(meId) === String(userId)){ toast('لا يمكنك حذف الحساب المسجّل دخوله حاليًا.', true); return; }
   if(!u){ toast('لم يعد هذا الحساب موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   /* R-17 (P17-D1c): the modal must show WHO is being deleted and WHAT goes
      with him, and warn about the two blocks — the counts themselves are only
      known after the delete succeeds (API.md §13.44), so they go in the
      success toast (below), never here. */
-  var w17DelText = 'سيُحذف حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>»' + (u && u.email ? ' (<span dir="ltr">' + esc(u.email) + '</span>)' : '') + ' نهائيًا من المنصة مع كل بياناته الخاصة: طلباته وحجوزاته وعناوينه، وأنشطته التجارية بمنتجاتها واشتراكاتها وإعلاناتها، وسجل توصيله ومهامه. بيانات زبائن آخرين لا تُحذف معه أبدًا — إن كان يملك نشاطًا عليه طلبات حيّة أو استردادات غير محسومة لزبائن آخرين، سيرفض الخادم الحذف حتى تُلغى تلك الطلبات أو تُستكمل. هذا الإجراء لا يمكن التراجع عنه.';
-  w6ConfirmDo('حذف الحساب نهائيًا', w17DelText, 'حذف نهائيًا', {kind: 'user', id: userId, name: u ? (u.fullName || '') : '', run: function(){
+  var w17DelTextBase = 'سيُحذف حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>»' + (u && u.email ? ' (<span dir="ltr">' + esc(u.email) + '</span>)' : '') + ' نهائيًا من المنصة مع كل بياناته الخاصة: طلباته وحجوزاته وعناوينه، وأنشطته التجارية بمنتجاتها واشتراكاتها وإعلاناتها، وسجل توصيله ومهامه. بيانات زبائن آخرين لا تُحذف معه أبدًا — إن كان يملك نشاطًا عليه طلبات حيّة أو استردادات غير محسومة لزبائن آخرين، سيرفض الخادم الحذف حتى تُلغى تلك الطلبات أو تُستكمل. هذا الإجراء لا يمكن التراجع عنه.';
+  /* R64 (F2): سطر الأعداد في الحوار — يُجلب من تفاصيل المستخدم التي
+     تعرضها اللوحة أصلًا (GET /admin/users/:id/details — نشاطه: طلباته
+     وحجوزاته وتذاكره وإعلاناته وأنشطته). يُفتح الحوار بعد وصول الرد؛
+     وإن فشل الجلب يُفتح بالنص الحالي بلا أعداد — لا أعداد مخترعة ولا
+     نقطة معاينة جديدة. */
+  var w64OpenUserDeleteConfirm = function(w17CountsLine){
+    w6ConfirmDo('حذف الحساب نهائيًا', w17DelTextBase + (w17CountsLine ? '<br />' + w17CountsLine : ''), 'حذف نهائيًا', {kind: 'user', id: userId, name: u ? (u.fullName || '') : '', run: function(){
     /* إزالة فورية من الدليل وسجل الموظفين + عرض الآن — طلب الخادم في
        الخلفية، وإن فشل يُعاد الحساب مع رسالة خطأ */
     var snapUser = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : undefined;
@@ -31194,6 +31902,14 @@ w7AskDeleteUser = function(userId){
       else toast('تعذّر حذف الحساب على المنصة — أُعيد إلى القائمة كما كان.', true);
     });
   }});
+  };
+  /* R64 (F2): اجلب تفاصيل المستخدم أولًا ثم افتح الحوار — الأعداد من
+     نشاطه على الخادم (w64UserCountsLine)، والفشل يفتح الحوار بلا أعداد. */
+  if(typeof apiGet === 'function' && typeof getToken === 'function' && getToken()){
+    apiGet('/admin/users/' + userId + '/details').then(function(d){ w64OpenUserDeleteConfirm(w64UserCountsLine(d)); }).catch(function(){ w64OpenUserDeleteConfirm(''); });
+  } else {
+    w64OpenUserDeleteConfirm('');
+  }
 };
 try{ window.w7AskDeleteUser = w7AskDeleteUser; }catch(e){}
 
@@ -33605,18 +34321,34 @@ function w45AskDeleteProduct(pid){
   var isUuid = /^[0-9a-f-]{36}$/i.test(pid);
   var doDelete = function(){
     if(isUuid && typeof apiDelete === 'function' && typeof getToken === 'function' && getToken()){
+      /* R64: تقليم متفائل + مقبرة — يمنعان عودة المنتج عبر إعادة جلب
+         قديمة، والرفض يُسترد من اللقطة مع رسالة ثابتة تسمّي السبب. */
+      var snap = (S.products || []).slice();
+      S.products = (S.products || []).filter(function(x){ return x.id !== pid; });
+      w9Tombstone('product', pid);
+      try{ saveState(); }catch(e){}
+      closeModal();
+      try{ render(); }catch(e){}
       apiDelete('/products/' + pid).then(function(){
-        S.products = (S.products || []).filter(function(x){ return x.id !== pid; });
+        toast('تم حذف المنتج «' + nm + '» من المنصة نهائيًا.');
+        try{ render(); }catch(e){}
+      }).catch(function(e){
+        w9Untombstone('product', pid);
+        S.products = snap;
         try{ saveState(); }catch(e){}
-        toast('تم حذف المنتج «' + nm + '» من المنصة.'); render();
-      }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر حذف المنتج.') : ((e && e.message) || 'تعذّر حذف المنتج.')), true); });
+        try{ render(); }catch(e){}
+        toastSticky(w9DeleteRefusalMsg(e, 'المنتج', nm));
+      });
       return;
     }
     S.products = (S.products || []).filter(function(x){ return x.id !== pid; });
     try{ saveState(); }catch(e){}
     toast('تم حذف المنتج «' + nm + '».'); render();
   };
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف المنتج', 'سيُحذف المنتج «<b>' + esc(nm) + '</b>» نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', doDelete);
+  /* R64: صيغة الكائن {kind, id, name, run} بدل الدالة العارية — يتحقق
+     w6ConfirmRun وقت التأكيد من وجود المنتج واسمه (نوع product مسجَّل
+     في w6ResolveDelRecord). */
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('حذف المنتج', 'سيُحذف المنتج «<b>' + esc(nm) + '</b>» نهائيًا من المنصة. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'product', id: pid, name: nm, run: doDelete});
   else doDelete();
 }
 
@@ -33843,7 +34575,10 @@ function w45OwnerOps(){
     + '<div id="w45-oo-sr">' + (__w45.loaded.all && !__w45.svcReq.length ? '<div class="empty">لا توجد طلبات خدمة.</div>' : '') + __w45.svcReq.map(function(r){
       return '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.customerName || r.customer || '') + '</b><br /><span class="small muted">' + esc(r.kind || r.type || '') + ' — ' + esc(r.area || '') + ' — الحالة: ' + esc(srLabels[r.status] || r.status || '') + '</span>' + (r.description ? '<br /><span class="small">' + esc(r.description) + '</span>' : '') + '</div>'
         + '<div class="row-actions"><select onchange="w45SetSvcReqStatus(\'' + r.id + '\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 7px;background:var(--surface);font-size:12px" aria-label="حالة طلب الخدمة">'
-        + Object.keys(srLabels).map(function(k){ return '<option value="' + k + '"' + (k === r.status ? ' selected' : '') + '>' + srLabels[k] + '</option>'; }).join('') + '</select></div></div>';
+        + Object.keys(srLabels).map(function(k){ return '<option value="' + k + '"' + (k === r.status ? ' selected' : '') + '>' + srLabels[k] + '</option>'; }).join('') + '</select>'
+        /* R64: حذف طلب الخدمة — التبويب __owner__ أصلًا، والمعالج يحرسه
+           guardOwnerOnly. */
+        + '<button class="btn btn-danger btn-sm" onclick="w45AskDeleteServiceRequest(\'' + r.id + '\')">حذف</button></div></div>';
     }).join('') + '</div>';
   /* viewing requests */
   h += '<div class="sec-head"><h2>طلبات المعاينة (' + __w45.viewing.length + ')</h2><span class="line"></span></div>'
