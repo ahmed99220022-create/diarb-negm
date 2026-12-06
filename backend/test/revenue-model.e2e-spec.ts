@@ -1,0 +1,406 @@
+// R65 — per-vendor revenue-model choice (e2e over HTTP).
+//
+// Ahmed 2026-12-06: subscription AND commission both exist; the OWNER
+// chooses per vendor: subscription only, commission only, or both.
+// Tests the REAL built API over HTTP (same harness as
+// app.e2e-spec.ts): fresh vendors per model, real orders, the receipt
+// flow, the owed cap, and the report gates.
+const BASE = process.env.API_BASE || 'http://localhost:3000';
+
+async function get(path: string) {
+  const res = await fetch(BASE + path);
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+
+async function req(method: string, path: string, token?: string, payload?: unknown) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+
+async function ownerToken(): Promise<string> {
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000',
+    password: ownerPassword,
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+
+let phoneSeq = 0;
+async function freshUser() {
+  // Unique 11-digit phone per run (ms clock + sequence, no collisions
+  // across re-runs on the same DB).
+  const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
+  const { status, body } = await req('POST', '/auth/register', undefined, {
+    phone, password: 'TestPass2026!', fullName: 'R65 test user عام',
+  });
+  expect(status).toBe(201);
+  expect(body.code).toBeTruthy();
+  expect(body.id).toBeTruthy();
+  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  expect([200, 201]).toContain(v.status);
+  expect(v.body.token).toBeTruthy();
+  return { id: body.id as string, phone, token: v.body.token as string };
+}
+
+async function login(phone: string): Promise<string> {
+  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: 'TestPass2026!' });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+
+let nameSeq = 0;
+const uniqName = (base: string) => `${base} R65 ${Date.now()}-${nameSeq++}`;
+
+describe('R65 — per-vendor revenue-model choice', () => {
+  let admin: string;
+  let restCat: any;
+  let doctorsCat: any;
+  let customer: { token: string };
+  // One fresh vendor per model, created in the approve tests below.
+  let comm: { id: string; owner: any; ownerToken: string; orderTotal?: number };
+  let sub: { id: string; owner: any; ownerToken: string; orderTotal?: number };
+  let both: { id: string; owner: any; ownerToken: string; orderTotal?: number };
+
+  beforeAll(async () => {
+    admin = await ownerToken();
+    const cats = await get('/categories');
+    expect(cats.status).toBe(200);
+    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    doctorsCat = (cats.body as any[]).find((c) => c.slug === 'doctors');
+    expect(restCat).toBeTruthy();
+    expect(doctorsCat).toBeTruthy();
+    customer = await freshUser();
+  });
+
+  async function makePendingVendor(owner: any, categoryId: string, nameAr: string) {
+    const { status, body } = await req('POST', '/vendors', owner.token, {
+      nameAr, categoryId, city: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.status).toBe('pending');
+    return body;
+  }
+
+  async function approveVendor(vendorId: string, ownerId: string, body: any) {
+    return req('POST', `/vendors/${vendorId}/approve`, admin, { ownerId, ...body });
+  }
+
+  async function makeProduct(ownerToken: string, vendorId: string, price: number) {
+    const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, {
+      // Stock MUST be set: a product without stock defaults to 0 and
+      // every order 400s with "Not enough stock".
+      nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price, stock: 100000,
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.id).toBeTruthy();
+    return body;
+  }
+
+  async function registerInstapay(ownerToken: string, vendorId: string) {
+    const { status } = await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerToken, {
+      paymentDetails: { instapay: 'r65@instapay', wallets: { vodafone: '01001234567' } },
+    });
+    expect(status).toBe(200);
+  }
+
+  async function makeOrder(vendorId: string, productId: string) {
+    const { status, body } = await req('POST', '/orders', customer.token, {
+      vendorId, items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.id).toBeTruthy();
+    expect(body.status).not.toBe('cancelled');
+    return body;
+  }
+
+  it('commission-only approve creates NO subscription row and reports the model', async () => {
+    const owner = await freshUser();
+    const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم عمولة فقط'));
+    const { status, body } = await approveVendor(pending.id, owner.id, {
+      revenueModel: 'commission', commissionPercent: 10, categoryId: restCat.id,
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.vendor.revenueModel).toBe('commission');
+    expect(body.subscription).toBeNull();
+    expect(Number(body.vendor.commissionPercent)).toBe(10);
+    const view = await req('GET', `/subscriptions/vendor/${pending.id}`, admin);
+    expect(view.status).toBe(200);
+    expect(view.body.subscription).toBeNull();
+    expect(view.body.standing).toBe('none');
+    expect(view.body.revenueModel).toBe('commission');
+    expect(Number(view.body.commissionPercent)).toBe(10);
+    comm = { id: pending.id, owner, ownerToken: await login(owner.phone) };
+  });
+
+  it('commission-only approve with subscription terms is 400 and leaves the vendor pending', async () => {
+    const owner = await freshUser();
+    const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم عمولة متناقض'));
+    const bad = await approveVendor(pending.id, owner.id, {
+      revenueModel: 'commission', commissionPercent: 10, amountMonthly: 500, categoryId: restCat.id,
+    });
+    expect(bad.status).toBe(400);
+    const still = await req('GET', `/vendors/${pending.id}`, admin);
+    expect(still.status).toBe(200);
+    expect(still.body.status).toBe('pending');
+  });
+
+  it('booking-section vendors must stay subscription: commission/both approve is 400', async () => {
+    const owner = await freshUser();
+    const pending = await makePendingVendor(owner, doctorsCat.id, uniqName('عيادة عمولة'));
+    for (const model of ['commission', 'both']) {
+      const bad = await approveVendor(pending.id, owner.id, {
+        revenueModel: model, commissionPercent: 10, categoryId: doctorsCat.id,
+      });
+      expect(bad.status).toBe(400);
+    }
+    // The same vendor approves fine as subscription-only.
+    const ok = await approveVendor(pending.id, owner.id, { categoryId: doctorsCat.id });
+    expect([200, 201]).toContain(ok.status);
+    expect(ok.body.vendor.revenueModel).toBe('subscription');
+    // ...and setVendorTerms cannot flip a booking vendor to 'both' either.
+    const badTerms = await req('PATCH', `/vendors/${pending.id}/terms`, admin, { revenueModel: 'both' });
+    expect(badTerms.status).toBe(400);
+  });
+
+  it('commission accrues on orders; the vendor is absent from subscribers/dues', async () => {
+    await registerInstapay(comm.ownerToken, comm.id);
+    const product = await makeProduct(comm.ownerToken, comm.id, 100);
+    const order = await makeOrder(comm.id, product.id);
+    comm.orderTotal = Number(order.total);
+    const expected = Math.round(comm.orderTotal * 10) / 100;
+    const detail = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin);
+    expect(detail.status).toBe(200);
+    expect(detail.body.revenueModel).toBe('commission');
+    expect(Number(detail.body.commissionPercent)).toBe(10);
+    expect(Number(detail.body.accrued)).toBeCloseTo(expected, 2);
+    expect(Number(detail.body.owed)).toBeCloseTo(expected, 2);
+    expect(Number(detail.body.paid)).toBe(0);
+    const row = (detail.body.orders as any[]).find((o) => o.orderId === order.id);
+    expect(row).toBeTruthy();
+    expect(row.orderNumber).toBe(order.orderNumber);
+    expect(Number(row.total)).toBeCloseTo(comm.orderTotal, 2);
+    expect(Number(row.commission)).toBeCloseTo(expected, 2);
+    // The vendor himself can read his own commission detail.
+    const own = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, comm.ownerToken);
+    expect(own.status).toBe(200);
+    expect(Number(own.body.owed)).toBeCloseTo(expected, 2);
+    // A stranger cannot.
+    const stranger = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, customer.token);
+    expect(stranger.status).toBe(403);
+    // Subscribers + dues skip commission-only vendors entirely.
+    const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
+    expect(subs.status).toBe(200);
+    expect((subs.body.subscribers as any[]).some((r) => r.vendorId === comm.id)).toBe(false);
+    const dues = await req('GET', '/subscriptions/admin/dues', admin);
+    expect(dues.status).toBe(200);
+    expect((dues.body.overdue as any[]).some((r) => r.vendorId === comm.id)).toBe(false);
+  });
+
+  it('commission receipt: over-owed 400, second pending 409, confirm writes the ledger, cash-paid caps at owed', async () => {
+    const owed = Number((await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin)).body.owed);
+    expect(owed).toBeGreaterThan(0);
+    const over = await req('POST', `/subscriptions/vendor/${comm.id}/submit-commission-receipt`, comm.ownerToken, {
+      method: 'cash', amount: owed + 1,
+    });
+    expect(over.status).toBe(400);
+    const submitted = await req('POST', `/subscriptions/vendor/${comm.id}/submit-commission-receipt`, comm.ownerToken, {
+      method: 'cash', amount: owed,
+    });
+    expect([200, 201]).toContain(submitted.status);
+    expect(submitted.body.kind).toBe('commission');
+    expect(submitted.body.status).toBe('pending');
+    const second = await req('POST', `/subscriptions/vendor/${comm.id}/submit-commission-receipt`, comm.ownerToken, {
+      method: 'cash', amount: 1,
+    });
+    expect(second.status).toBe(409);
+    // A pending COMMISSION receipt does not block a SUBSCRIPTION receipt
+    // path (kind-scoped pending guard) — the vendor has no subscription,
+    // so the subscription submit 400s on "no subscription", not 409.
+    const subSubmit = await req('POST', `/subscriptions/vendor/${comm.id}/submit-receipt`, comm.ownerToken, {
+      method: 'cash', amount: 100,
+    });
+    expect(subSubmit.status).toBe(400);
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    expect([200, 201]).toContain(confirmed.status);
+    expect(confirmed.body.status).toBe('confirmed');
+    const after = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin);
+    expect(Number(after.body.owed)).toBe(0);
+    expect(Number(after.body.paid)).toBeCloseTo(owed, 2);
+    // Confirming again is 409; with nothing owed, any cash-paid is 400.
+    const reconfirm = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    expect(reconfirm.status).toBe(409);
+    const overpaid = await req('POST', `/subscriptions/vendor/${comm.id}/commission-cash-paid`, admin, {
+      amount: 1, method: 'cash',
+    });
+    expect(overpaid.status).toBe(400);
+  });
+
+  it('commission receipt reject moves no money', async () => {
+    // One more order accrues fresh commission to reject against.
+    const product = await makeProduct(comm.ownerToken, comm.id, 50);
+    const order = await makeOrder(comm.id, product.id);
+    const detail = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin);
+    const owed = Number(detail.body.owed);
+    // `paid` is cumulative across tests (the confirm test already paid
+    // the first order's commission) — the reject must leave it UNCHANGED.
+    const paidBefore = Number(detail.body.paid);
+    expect(owed).toBeGreaterThan(0);
+    const submitted = await req('POST', `/subscriptions/vendor/${comm.id}/submit-commission-receipt`, comm.ownerToken, {
+      method: 'instapay', receiptNumber: `R65-${Date.now()}`, amount: owed,
+    });
+    expect([200, 201]).toContain(submitted.status);
+    const rejected = await req('POST', `/subscriptions/receipts/${submitted.body.id}/reject`, admin, { reason: 'رقم غير واضح' });
+    expect([200, 201]).toContain(rejected.status);
+    expect(rejected.body.status).toBe('rejected');
+    const after = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin);
+    expect(Number(after.body.owed)).toBeCloseTo(owed, 2);
+    expect(Number(after.body.paid)).toBeCloseTo(paidBefore, 2);
+    void order;
+  });
+
+  it('subscription-only vendor: commission never accrues (effective % 0) while dues accrue', async () => {
+    const owner = await freshUser();
+    const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم اشتراك فقط'));
+    const { status, body } = await approveVendor(pending.id, owner.id, {
+      amountMonthly: 500, commissionPercent: 10, categoryId: restCat.id,
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.vendor.revenueModel).toBe('subscription');
+    const ownerTok = await login(owner.phone);
+    sub = { id: pending.id, owner, ownerToken: ownerTok };
+    await registerInstapay(ownerTok, sub.id);
+    const product = await makeProduct(ownerTok, sub.id, 200);
+    const order = await makeOrder(sub.id, product.id);
+    sub.orderTotal = Number(order.total);
+    const detail = await req('GET', `/subscriptions/vendor/${sub.id}/commission`, admin);
+    expect(detail.status).toBe(200);
+    expect(detail.body.revenueModel).toBe('subscription');
+    expect(Number(detail.body.commissionPercent)).toBe(0);
+    expect(Number(detail.body.accrued)).toBe(0);
+    expect(Number(detail.body.owed)).toBe(0);
+    // ...but the subscription dues DID accrue (first month, 500).
+    const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
+    const row = (subs.body.subscribers as any[]).find((r) => r.vendorId === sub.id);
+    expect(row).toBeTruthy();
+    expect(row.revenueModel).toBe('subscription');
+    expect(Number(row.commissionOwed)).toBe(0);
+    expect(Number(row.owedAmount)).toBe(500);
+    // A commission receipt submit is 400 for a subscription-only vendor.
+    const badReceipt = await req('POST', `/subscriptions/vendor/${sub.id}/submit-commission-receipt`, ownerTok, {
+      method: 'cash', amount: 1,
+    });
+    expect(badReceipt.status).toBe(400);
+  });
+
+  it('both vendor: subscription dues AND commission accrue', async () => {
+    const owner = await freshUser();
+    const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم الاثنين'));
+    const { status, body } = await approveVendor(pending.id, owner.id, {
+      revenueModel: 'both', amountMonthly: 500, commissionPercent: 10, categoryId: restCat.id,
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.vendor.revenueModel).toBe('both');
+    expect(body.subscription).toBeTruthy();
+    const ownerTok = await login(owner.phone);
+    both = { id: pending.id, owner, ownerToken: ownerTok };
+    await registerInstapay(ownerTok, both.id);
+    const product = await makeProduct(ownerTok, both.id, 100);
+    const order = await makeOrder(both.id, product.id);
+    both.orderTotal = Number(order.total);
+    const expected = Math.round(both.orderTotal * 10) / 100;
+    const detail = await req('GET', `/subscriptions/vendor/${both.id}/commission`, admin);
+    expect(Number(detail.body.accrued)).toBeCloseTo(expected, 2);
+    const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
+    const row = (subs.body.subscribers as any[]).find((r) => r.vendorId === both.id);
+    expect(row).toBeTruthy();
+    expect(row.revenueModel).toBe('both');
+    expect(Number(row.owedAmount)).toBe(500);
+    expect(Number(row.commissionOwed)).toBeCloseTo(expected, 2);
+    const dues = await req('GET', '/subscriptions/admin/dues', admin);
+    expect(dues.body.byModel).toBeTruthy();
+    expect(Number(dues.body.byModel.both.vendorCount)).toBeGreaterThanOrEqual(1);
+    expect(Number(dues.body.byModel.subscription.vendorCount)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('terms switch flips the gate both ways', async () => {
+    // subscription -> commission: dues stop, commission starts.
+    const toComm = await req('PATCH', `/vendors/${sub.id}/terms`, admin, { revenueModel: 'commission' });
+    expect(toComm.status).toBe(200);
+    expect(toComm.body.vendor.revenueModel).toBe('commission');
+    const detail = await req('GET', `/subscriptions/vendor/${sub.id}/commission`, admin);
+    const expected = Math.round((sub.orderTotal ?? 0) * 10) / 100;
+    expect(Number(detail.body.accrued)).toBeCloseTo(expected, 2);
+    const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
+    expect((subs.body.subscribers as any[]).some((r) => r.vendorId === sub.id)).toBe(false);
+    // commission -> both: dues resume, commission keeps accruing.
+    const toBoth = await req('PATCH', `/vendors/${sub.id}/terms`, admin, { revenueModel: 'both' });
+    expect(toBoth.status).toBe(200);
+    expect(toBoth.body.vendor.revenueModel).toBe('both');
+    const subs2 = await req('GET', '/subscriptions/admin/subscribers', admin);
+    const row = (subs2.body.subscribers as any[]).find((r) => r.vendorId === sub.id);
+    expect(row).toBeTruthy();
+    expect(Number(row.owedAmount)).toBe(500);
+    expect(Number(row.commissionOwed)).toBeCloseTo(expected, 2);
+    // ...and back to subscription-only: commission is 0 again.
+    const toSub = await req('PATCH', `/vendors/${sub.id}/terms`, admin, { revenueModel: 'subscription' });
+    expect(toSub.status).toBe(200);
+    const detail2 = await req('GET', `/subscriptions/vendor/${sub.id}/commission`, admin);
+    expect(Number(detail2.body.accrued)).toBe(0);
+    expect(Number(detail2.body.commissionPercent)).toBe(0);
+  });
+
+  it('revenue report: per-vendor revenueModel, model-gated commissions, byModel sums', async () => {
+    const rep = await req('GET', `/admin/reports/revenue?vendorId=${comm.id}`, admin);
+    expect(rep.status).toBe(200);
+    const commRow = (rep.body.byVendor as any[]).find((r) => r.vendorId === comm.id);
+    expect(commRow).toBeTruthy();
+    expect(commRow.revenueModel).toBe('commission');
+    expect(Number(commRow.commissions)).toBeGreaterThan(0);
+    const subRep = await req('GET', `/admin/reports/revenue?vendorId=${sub.id}`, admin);
+    const subRow = (subRep.body.byVendor as any[]).find((r) => r.vendorId === sub.id);
+    expect(subRow).toBeTruthy();
+    expect(subRow.revenueModel).toBe('subscription');
+    expect(Number(subRow.commissions)).toBe(0);
+    const bothRep = await req('GET', `/admin/reports/revenue?vendorId=${both.id}`, admin);
+    const bothRow = (bothRep.body.byVendor as any[]).find((r) => r.vendorId === both.id);
+    expect(bothRow).toBeTruthy();
+    expect(bothRow.revenueModel).toBe('both');
+    expect(Number(bothRow.commissions)).toBeGreaterThan(0);
+    // byModel: every vendor counted once, sums agree with totals.
+    const all = await req('GET', '/admin/reports/revenue', admin);
+    expect(all.status).toBe(200);
+    expect(all.body.byModel).toBeTruthy();
+    const byModel = all.body.byModel;
+    const sumCounts = byModel.subscription.vendorCount + byModel.commission.vendorCount + byModel.both.vendorCount;
+    expect(sumCounts).toBe((all.body.byVendor as any[]).length);
+    const sumComm = byModel.subscription.commissions + byModel.commission.commissions + byModel.both.commissions;
+    expect(sumComm).toBeCloseTo(Number(all.body.totals.commissions), 2);
+    expect(Number(byModel.subscription.commissions)).toBe(0);
+  });
+
+  it('terms audit rows carry the revenueModel', async () => {
+    const audit = await req('GET', '/admin/audit-log', admin);
+    expect(audit.status).toBe(200);
+    const rows = (audit.body as any[]).filter(
+      (a) => a.action === 'vendor.terms_set' && (a.resourceId === comm.id || a.resourceId === both.id),
+    );
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows.some((a) => a.details?.revenueModel === 'commission')).toBe(true);
+    expect(rows.some((a) => a.details?.revenueModel === 'both')).toBe(true);
+  });
+});

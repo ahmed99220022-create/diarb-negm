@@ -20,7 +20,7 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT } from './subscription-math';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
-import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate } from '../commission';
+import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues } from '../commission';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -1001,6 +1001,12 @@ export class PeopleService {
   async ensureTermsForVendor(vendorId: string) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || v.status !== 'approved') return { created: false, reason: 'not approved' };
+    // R65 — a commission-only vendor takes NO subscription terms by
+    // design: no row, no dues, no reminders, no suspension. The
+    // approve path skips G1 before the model lands (see
+    // approveVendorJoin), and this is the backstop for every other
+    // caller (boot heal, lazy heal, owner-create).
+    if ((v as Vendor).revenueModel === 'commission') return { created: false, reason: 'commission-only (no subscription terms)' };
     const existing = await this.subs.findOne({ where: { vendorId } });
     if (existing) return { created: false, reason: 'has subscription' };
     const cat = v.categoryId
@@ -1063,6 +1069,9 @@ export class PeopleService {
     let created = 0;
     for (const v of vendors) {
       if (hasSub.has(v.id)) continue;
+      // R65 — commission-only vendors never get terms (see
+      // ensureTermsForVendor above).
+      if ((v as Vendor).revenueModel === 'commission') continue;
       const slug = (catById.get(v.categoryId) as any)?.slug as string | undefined;
       const tier = slug ? await this.getTierAmount(slug) : 0;
       if (!tier || tier <= 0) continue;
@@ -1446,15 +1455,20 @@ export class PeopleService {
     if (!v) throw new NotFoundException('Vendor not found');
     const raw = await this.vendorSubscription(vendorId);
     if (!raw) {
+      // R65 — no subscription row does NOT mean no commission: a
+      // commission-only vendor accrues commission with no row at all.
+      // The summary (the same function the subscribers list reads)
+      // is the one truth for the commission figures here.
+      const s0 = await this.subscriptionSummary(v, null, null);
       return {
         vendorId, subscription: null, amountMonthly: null, planName: null,
         standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
-        totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
+        totalPaidLifetime: 0, totalCommissionLifetime: s0.totalCommissionLifetime, paidThisMonth: 0,
         owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
-        // R35 (settings C-D1) — no subscription, no orders: nothing accrued.
-        commissionPercent: Number(v.commissionPercent ?? 0),
-        commissionAccrued: 0, commissionPaid: 0, commissionOwed: 0,
+        revenueModel: s0.revenueModel ?? 'subscription',
+        commissionPercent: s0.commissionPercent,
+        commissionAccrued: s0.commissionAccrued, commissionPaid: s0.commissionPaid, commissionOwed: s0.commissionOwed,
       };
     }
     const s = await this.subscriptionSummary(v, null, null);
@@ -1477,6 +1491,7 @@ export class PeopleService {
       lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
       // R35 (settings C-D1) — accrued commission owed, same row as the
       // subscribers list (the vendor's own payments tab reads these).
+      revenueModel: s.revenueModel ?? 'subscription',
       commissionPercent: s.commissionPercent,
       commissionAccrued: s.commissionAccrued,
       commissionPaid: s.commissionPaid,
@@ -1530,17 +1545,23 @@ export class PeopleService {
     const planById = new Map(plans.map((p) => [p.id, p]));
     return vendors.map((v) => {
       const raw = latestByVendor.get(v.id);
+      const s = summaries[v.id];
       if (!raw) {
         return {
           vendorId: v.id, subscription: null, amountMonthly: null, planName: null,
           standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
           pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
-          totalPaidLifetime: 0, totalCommissionLifetime: 0, paidThisMonth: 0,
-          owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
+          totalPaidLifetime: 0, totalCommissionLifetime: s.totalCommissionLifetime, paidThisMonth: 0,
+          owedMonths: 0, owedAmount: 0, pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount, lastPaidAt: null, lastPaymentMethod: null,
+          // R65 — same rule as vendorSubscriptionView: a commission-only
+          // vendor accrues commission with no subscription row, so the
+          // commission figures come from the summary, never hardcoded 0.
+          revenueModel: s.revenueModel ?? 'subscription',
+          commissionPercent: s.commissionPercent,
+          commissionAccrued: s.commissionAccrued, commissionPaid: s.commissionPaid, commissionOwed: s.commissionOwed,
         };
       }
       const plan = planById.get(raw.planId);
-      const s = summaries[v.id];
       return {
         ...raw,
         amountMonthly: plan ? Number(plan.priceMonthly) : null,
@@ -1554,6 +1575,10 @@ export class PeopleService {
         owedMonths: s.owedMonths, owedAmount: s.owedAmount,
       pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount,
         lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
+        // R65 — the model + commission figures ride the batch view too.
+        revenueModel: s.revenueModel ?? 'subscription',
+        commissionPercent: s.commissionPercent,
+        commissionAccrued: s.commissionAccrued, commissionPaid: s.commissionPaid, commissionOwed: s.commissionOwed,
       };
     });
   }
@@ -1894,17 +1919,38 @@ export class PeopleService {
     else if (owedMonths > 0) status = 'owed';
     else if (amountMonthly != null && !paidMonths.includes(curMonth)) status = 'owed';
     else status = 'paid';
+    // R65 — the revenue-model gate (ONE place — every surface reads
+    // this row, so subscribers, dues, the single-vendor view, the
+    // join requests and the vendor objects can never disagree):
+    // a subscription-only vendor never accrues commission (effective
+    // % 0 — applied to commissionPercent / accrued / owed below);
+    // a commission-only vendor never accrues subscription dues (no
+    // owed months/amount, standing 'none', no monthly amount). The
+    // stored % and a subscription row that predates a model switch
+    // stay as history — the gate, not a delete, zeroes the accrual,
+    // so switching the model back restores the owner's last terms.
+    // KNOWN LIMIT: months that pass while a vendor is commission-only
+    // are not excluded from the unpaid-months window if he later
+    // switches back to 'subscription'/'both' — the owner cancels the
+    // old subscription explicitly when he wants a clean break.
+    const revenueModel = (v as Vendor).revenueModel ?? 'subscription';
+    const subAccrues = subscriptionAccrues(revenueModel);
+    const commAccrues = commissionAccrues(revenueModel);
+    if (!subAccrues) status = 'none';
     const row = {
       vendorId: v.id, businessName: v.nameAr, categoryId: v.categoryId, categoryName: catName,
       // Contract aliases: `category` (= category name) and `amount`
       // (= the approved monthly amount) are the field names the
       // subscribers tab reads; amountMonthly/categoryName stay for
       // backwards compatibility.
-      category: catName, amount: amountMonthly,
+      category: catName, amount: subAccrues ? amountMonthly : null,
       ownerId: v.ownerId, ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
       vendorStatus: v.status,
+      // R65 — the per-vendor revenue model, on every row so the
+      // subscribers/dues views and the reports can group by it.
+      revenueModel,
       subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
-      amountMonthly, status,
+      amountMonthly: subAccrues ? amountMonthly : null, status,
       // Fix round 5, H1 — `subscriptionStatus` is the LEDGER-derived
       // standing, exactly like `status` (they are the same value on
       // purpose: two names for the one truth, because different
@@ -1936,16 +1982,23 @@ export class PeopleService {
       // Floored at 0 — an overpaid vendor owes nothing; the surplus
       // is not a credit. The stored % itself rides along so the views
       // never fall back to a hardcoded 10%.
-      commissionPercent: Number(v.commissionPercent ?? 0),
-      commissionAccrued: ctx.commissionAccruedByVendor.get(v.id) ?? 0,
+      // R65 — the model gate: a subscription-only vendor accrues no
+      // commission at all (percent / accrued / owed all 0).
+      commissionPercent: commAccrues ? Number(v.commissionPercent ?? 0) : 0,
+      commissionAccrued: commAccrues ? (ctx.commissionAccruedByVendor.get(v.id) ?? 0) : 0,
       commissionPaid: totalCommissionLifetime,
-      commissionOwed: Math.max(0, Math.round(((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime) * 100) / 100),
+      commissionOwed: commAccrues
+        ? Math.max(0, Math.round(((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime) * 100) / 100)
+        : 0,
       paidThisMonth: subPayments
         .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
         .reduce((a, p) => a + Number(p.amount), 0),
       totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
       totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
-      owedMonths, owedAmount,
+      // R65 — the model gate: a commission-only vendor owes no
+      // subscription months/amount (see the status gate above).
+      owedMonths: subAccrues ? owedMonths : 0,
+      owedAmount: subAccrues ? owedAmount : 0,
       // Fix round 14 (note 5 — auto-deduct): approved refunds this
       // business still owes its customers (remaining EGP + count).
       // A separate obligation line — owedAmount (subscription to the
@@ -2050,6 +2103,7 @@ export class PeopleService {
     const rows: any[] = await this.subs.query(
       `SELECT
         (SELECT string_agg(DISTINCT c.slug, ',') FROM vendors v LEFT JOIN categories c ON c.id::text = v."categoryId" WHERE v.status = 'approved'
+          AND v."revenueModel" IS DISTINCT FROM 'commission'
           AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s."vendorId" = v.id::text)) AS "missingTermSlugs",
         (EXISTS (SELECT 1 FROM audit_log a
           WHERE a.action IN ('subscription.cash_paid', 'commission.cash_paid')
@@ -2116,7 +2170,37 @@ export class PeopleService {
    *  Shared by listSubscribers and duesSummary so the two surfaces
    *  can never disagree about who counts. */
   private subscriberRows(rows: any[]) {
-    return rows.filter((r) => r.subscriptionId && r.status !== 'none' && r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected');
+    // R65 — commission-only vendors are skipped ENTIRELY here (no
+    // subscription row/dues/reminders/suspension): the status 'none'
+    // gate below already excludes them (buildSubscriptionSummary
+    // reports 'none' for a commission-only vendor), and this explicit
+    // model check keeps them out even if a legacy subscription row
+    // predates a model switch.
+    return rows.filter((r) => r.subscriptionId && r.status !== 'none' && r.revenueModel !== 'commission' && r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected');
+  }
+  /** R65 — per-model breakdown shared by listSubscribers totals and
+   *  duesSummary: per-model vendor counts + subscription sums +
+   *  commission sums, over the SAME rows the surface lists, so the
+   *  breakdown can never disagree with the rows above it.
+   *  Commission-only vendors never reach this (subscriberRows skips
+   *  them entirely), so their `commission` bucket stays zero here —
+   *  their owed commission lives in the revenue report's byModel and
+   *  in GET /subscriptions/vendor/:vendorId/commission. */
+  private byModelBreakdown(rows: any[]) {
+    const blank = () => ({ vendorCount: 0, totalMonthly: 0, totalPaidLifetime: 0, totalPaidThisMonth: 0, totalOwed: 0, totalCommissionOwed: 0, totalCommissionPaid: 0 });
+    const out: Record<string, ReturnType<typeof blank>> = { subscription: blank(), commission: blank(), both: blank() };
+    for (const r of rows) {
+      const m = (r.revenueModel ?? 'subscription') as string;
+      const b = out[m] ?? (out[m] = blank());
+      b.vendorCount += 1;
+      b.totalMonthly += Number(r.amountMonthly ?? 0);
+      b.totalPaidLifetime += Number(r.totalPaidLifetime ?? 0);
+      b.totalPaidThisMonth += Number(r.paidThisMonth ?? 0);
+      b.totalOwed += Number(r.owedAmount ?? 0);
+      b.totalCommissionOwed += Number(r.commissionOwed ?? 0);
+      b.totalCommissionPaid += Number(r.commissionPaid ?? 0);
+    }
+    return out;
   }
   async listSubscribers(opts: { from?: string; to?: string; q?: string }) {
     // G1 — heal before reading: materialise missing tier terms, then
@@ -2203,6 +2287,8 @@ export class PeopleService {
       // over the same rows (subscription owed is totalOwed above;
       // this is the separate commission line).
       totalCommissionOwed: rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
+      // R65 — the same sums broken down per revenue model.
+      byModel: this.byModelBreakdown(rows),
     };
     return { subscribers: rows, totals, owners, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
   }
@@ -2231,7 +2317,10 @@ export class PeopleService {
     // the same set the subscribers tab lists — so the two surfaces
     // can never disagree. The no-subscription count is still read
     // from the unfiltered set (it is a coverage signal, not money).
-    const noSubscriptionCount = allRows.filter((r) => r.status === 'none').length;
+    // R65 — commission-only vendors are excluded from it too: they
+    // have no subscription BY DESIGN, so counting them would report
+    // a coverage gap that does not exist.
+    const noSubscriptionCount = allRows.filter((r) => r.status === 'none' && r.revenueModel !== 'commission').length;
     const rows = this.subscriberRows(allRows);
     // Fix round 5, H1 — totalPaidThisMonth is the LEDGER sum of
     // subscription payments actually received this month (per-row
@@ -2249,6 +2338,8 @@ export class PeopleService {
         amount: r.amountMonthly, status: r.status, pattern: r.pattern,
         owedMonths: r.owedMonths, owedAmount: r.owedAmount,
         totalPaidLifetime: r.totalPaidLifetime, startsAt: r.startsAt,
+        // R65 — the per-vendor revenue model, on every overdue row.
+        revenueModel: r.revenueModel ?? 'subscription',
         // R45 (follow-up 5) — the grace end date, so the dashboard
         // dues alert can name it wherever «في مهلة» appears.
         graceUntil: (r as any).graceUntil ?? null,
@@ -2280,6 +2371,8 @@ export class PeopleService {
       count: rows.length,
       ownerCount: new Set(rows.map((r) => r.ownerId).filter(Boolean)).size,
       allSettled: overdue.length === 0,
+      // R65 — the same sums broken down per revenue model.
+      byModel: this.byModelBreakdown(rows),
     };
   }
   /** Batched summaries for vendor objects (business management):
@@ -2326,10 +2419,66 @@ export class PeopleService {
     const row = this.buildSubscriptionSummary(v, ctx, null, null);
     return {
       vendorId: v.id, businessName: v.nameAr,
-      commissionPercent: Number(v.commissionPercent ?? 0),
+      revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+      // R65 — the EFFECTIVE % from the summary row (0 for a
+      // subscription-only vendor), not the raw stored %.
+      commissionPercent: row.commissionPercent,
       commissionAccrued: row.commissionAccrued,
       commissionPaid: row.commissionPaid,
       commissionOwed: row.commissionOwed,
+    };
+  }
+  /** R65 — the commission-owed READ (GET /subscriptions/vendor/:id/
+   *  commission): the owner + that vendor only (assertSubscription-
+   *  Reader — the same gate as the vendor's own subscription view).
+   *  Returns the model-gated figures plus the per-order breakdown, so
+   *  the owner can see WHICH orders the commission came from:
+   *  { vendorId, revenueModel, commissionPercent, accrued, paid,
+   *    owed, orders: [{ orderId, orderNumber, total, commission }] }.
+   *  - accrued = Σ non-cancelled buy-online order totals × the
+   *    vendor's STORED % (the SAME aggregate
+   *    loadSubscriptionContext computes, so this figure and the
+   *    subscribers/dues lists can never disagree); 0 for a
+   *    subscription-only vendor (the model gate).
+   *  - paid = ledger kind='commission' sum; owed = max(0, accrued −
+   *    paid). Orders carry every non-cancelled order (a vendor in an
+   *    order section only ever has buy-online orders); each order's
+   *    commission is its total × the effective % rounded to 2dp for
+   *    display — the per-order rows are display-rounded, so their sum
+   *    can differ from the aggregate `accrued` by a few piasters;
+   *    `accrued` is the figure the owner acts on.
+   *  - commissionPercent is the EFFECTIVE % used here: 0 for a
+   *    subscription-only vendor, the stored % otherwise. */
+  async commissionDetailFor(vendorId: string, caller?: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    await this.assertSubscriptionReader(vendorId, caller);
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const model = (v as Vendor).revenueModel ?? 'subscription';
+    const pct = commissionAccrues(model) ? Number(v.commissionPercent ?? 0) : 0;
+    const ctx = await this.loadSubscriptionContext([v]);
+    const row = this.buildSubscriptionSummary(v, ctx, null, null);
+    const orders = await this.vendors.manager.getRepository(Order).find({
+      where: { vendorId }, order: { createdAt: 'ASC' },
+    });
+    const orderRows = orders
+      .filter((o) => o.status !== 'cancelled')
+      .map((o) => ({
+        orderId: o.id,
+        orderNumber: o.orderNumber,
+        total: Number(o.total ?? 0),
+        commission: Math.round(Number(o.total ?? 0) * pct) / 100,
+      }));
+    return {
+      vendorId: v.id,
+      businessName: v.nameAr,
+      revenueModel: model,
+      commissionPercent: pct,
+      accrued: row.commissionAccrued,
+      paid: row.commissionPaid,
+      owed: row.commissionOwed,
+      orders: orderRows,
     };
   }
   /** Unified join requests (fix round 4, G7): vendor requests AND
@@ -2376,6 +2525,8 @@ export class PeopleService {
         subscriptionAmount: s?.amountMonthly ?? null,
         subscriptionStanding: s?.status ?? null,
         commissionPercent: Number(v.commissionPercent),
+        // R65 — the per-vendor revenue model.
+        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
         createdAt: v.createdAt,
       });
     }
@@ -2747,6 +2898,17 @@ export class PeopleService {
     if (!amount || amount <= 0) throw new BadRequestException('Amount must be > 0');
     const allowed = ['cash', 'wallet', 'instapay', 'bank_transfer'];
     if (!allowed.includes(method)) throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+    // R65 — cap the recorded payment at what the vendor actually
+    // owes: recording more than the accrued commission would invent
+    // a negative debt (the summary floors owed at 0, so the surplus
+    // would vanish from every view). A subscription-only vendor owes
+    // 0 commission, so any amount 400s here. All four methods share
+    // this cap — the method only names how the money arrived.
+    const summary = await this.subscriptionSummary(v, null, null);
+    const owed = Number((summary as any).commissionOwed ?? 0);
+    if (amount > owed + 0.009) {
+      throw new BadRequestException(`Amount ${amount} exceeds the commission owed (${owed})`);
+    }
     const paidAt = new Date();
     // R18: the commission payment ALSO goes to the ledger (it used to
     // exist only as an audit line).
@@ -2770,7 +2932,7 @@ export class PeopleService {
     await this.notifyAdmins('subscription', 'تم دفع عمولة نقدًا',
       `تم دفع عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
       { vendorId, merchantName: v.nameAr, amount, method });
-    return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent) };
+    return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription' };
   }
   // ---- R35 (D-1) — subscription payment: merchant -> Ahmed, real path ----
   /** Ahmed's registered payment details (AppConfig key
@@ -2856,7 +3018,7 @@ export class PeopleService {
     if (method !== 'cash' && !receiptNumber) {
       throw new BadRequestException('A receipt number is required for wallet / InstaPay / bank transfer');
     }
-    const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending' } });
+    const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'subscription' } });
     if (pending) throw new ConflictException('A subscription payment receipt is already pending confirmation for this vendor');
     const paidMonths = new Set((await this.payments.find({ where: { vendorId } }))
       .filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
@@ -2864,7 +3026,7 @@ export class PeopleService {
       throw new ConflictException('This month is already paid for this vendor');
     }
     const saved = await this.subReceipts.save(this.subReceipts.create({
-      vendorId, subscriptionId: (s as any).id ?? null, amount: amountMonthly, method,
+      vendorId, subscriptionId: (s as any).id ?? null, kind: 'subscription', amount: amountMonthly, method,
       receiptNumber: receiptNumber || null, status: 'pending', submittedBy: user.id,
     }));
     // Notify the owner (every active admin) — he must confirm it.
@@ -2874,6 +3036,63 @@ export class PeopleService {
         userId: a.id, type: 'subscription', titleAr: 'إيصال اشتراك جديد بانتظار تأكيدك',
         bodyAr: `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
         data: { vendorId, subscriptionReceiptId: saved.id, amount: amountMonthly, method, receiptNumber: receiptNumber || null },
+      }));
+    }
+    return { ...saved, vendorName: v.nameAr };
+  }
+  /** R65 — the merchant submits the evidence of a COMMISSION payment
+   *  he made outside the app (the same real path as the subscription
+   *  receipt above, but for commission money). NOTHING is written to
+   *  the money ledger here: the row stays 'pending' until the owner
+   *  confirms it (confirmSubscriptionReceipt branches on kind — the
+   *  confirm step is the only writer). Amount must be > 0 and at most
+   *  the commission currently owed (else 400); a non-cash method needs
+   *  a receipt number; cash has none. One pending receipt per vendor
+   *  PER KIND (a pending subscription receipt never blocks this, and
+   *  vice versa). A subscription-only vendor has no commission to pay
+   *  (400). */
+  async submitCommissionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (user.role !== 'admin' && v.ownerId !== user.id) {
+      throw new ForbiddenException('Not your vendor');
+    }
+    const method = String(dto?.method ?? '');
+    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
+      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+    }
+    // R65 — only a vendor whose model accrues commission can owe any.
+    if (!commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) {
+      throw new BadRequestException('This vendor is subscription-only — no commission accrues to pay');
+    }
+    const amount = Number(dto?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new BadRequestException('Amount must be > 0');
+    }
+    const summary = await this.subscriptionSummary(v, null, null);
+    const owed = Number((summary as any).commissionOwed ?? 0);
+    if (amount > owed + 0.009) {
+      throw new BadRequestException(`Amount ${amount} exceeds the commission owed (${owed})`);
+    }
+    const receiptNumber = String(dto?.receiptNumber ?? '').trim();
+    if (method !== 'cash' && !receiptNumber) {
+      throw new BadRequestException('A receipt number is required for wallet / InstaPay / bank transfer');
+    }
+    const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'commission' } });
+    if (pending) throw new ConflictException('A commission payment receipt is already pending confirmation for this vendor');
+    const saved = await this.subReceipts.save(this.subReceipts.create({
+      vendorId, subscriptionId: null, kind: 'commission', amount, method,
+      receiptNumber: receiptNumber || null, status: 'pending', submittedBy: user.id,
+    }));
+    // Notify the owner (every active admin) — he must confirm it.
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    for (const a of admins) {
+      await this.notifications.save(this.notifications.create({
+        userId: a.id, type: 'subscription', titleAr: 'إيصال عمولة جديد بانتظار تأكيدك',
+        bodyAr: `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع عمولة ${amount} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+        data: { vendorId, subscriptionReceiptId: saved.id, amount, method, receiptNumber: receiptNumber || null, kind: 'commission' },
       }));
     }
     return { ...saved, vendorName: v.nameAr };
@@ -2897,13 +3116,45 @@ export class PeopleService {
   /** Owner-only: confirm a pending receipt — THIS is the only step
    *  that writes money: the ledger row + paid subscription + vendor
    *  reactivation, all via finalizeSubscriptionPayment. Refuses when
-   *  the month is already paid (double-submit / double-confirm). */
+   *  the month is already paid (double-submit / double-confirm).
+   *  R65 — a COMMISSION receipt confirms into the commission ledger
+   *  ONLY: a ledger row kind='commission' with NO subscription-month
+   *  binding and NO reactivation (finalizeSubscriptionPayment is the
+   *  subscription path and must never run here). The amount is
+   *  re-checked against the CURRENT owed at confirm time: a cash
+   *  payment recorded after the submit could have shrunk the owed
+   *  below the receipt amount — confirming it would overpay. */
   async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Subscription receipt not found');
     if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
+    if ((r as SubscriptionPaymentReceipt).kind === 'commission') {
+      const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+      if (!v) throw new NotFoundException('Vendor not found');
+      const summary = await this.subscriptionSummary(v, null, null);
+      const owed = Number((summary as any).commissionOwed ?? 0);
+      if (Number(r.amount) > owed + 0.009) {
+        throw new ConflictException(`Receipt amount ${Number(r.amount)} exceeds the commission owed (${owed}) — part of it may have been paid already`);
+      }
+      r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
+      await this.subReceipts.save(r);
+      await this.recordPayment({
+        vendorId: r.vendorId, subscriptionId: null, kind: 'commission',
+        amount: Number(r.amount), method: r.method, paidAt: new Date(),
+      });
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'commission.receipt_confirmed', resourceType: 'subscription_payment_receipt',
+        resourceId: r.id, details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null },
+      }));
+      await this.notifications.save(this.notifications.create({
+        userId: v.ownerId, type: 'commission', titleAr: 'تم تأكيد إيصال عمولتك',
+        bodyAr: `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+        data: { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method },
+      }));
+      return { ...r };
+    }
     const paidMonths = new Set((await this.payments.find({ where: { vendorId: r.vendorId } }))
       .filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
     if (paidMonths.has(this.monthOf(new Date()))) {
@@ -2931,16 +3182,22 @@ export class PeopleService {
     if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
     r.status = 'rejected'; r.rejectReason = String(reason ?? '').trim() || null;
     await this.subReceipts.save(r);
+    // R65 — a commission receipt is rejected with commission wording
+    // and its own audit action (the money never moved either way).
+    const isCommission = (r as SubscriptionPaymentReceipt).kind === 'commission';
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (v) {
       await this.notifications.save(this.notifications.create({
-        userId: v.ownerId, type: 'subscription', titleAr: 'إيصال اشتراكك لم يُعتمد',
-        bodyAr: `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
+        userId: v.ownerId, type: isCommission ? 'commission' : 'subscription',
+        titleAr: isCommission ? 'إيصال عمولتك لم يُعتمد' : 'إيصال اشتراكك لم يُعتمد',
+        bodyAr: isCommission
+          ? `لم يعتمد المالك إيصال دفع عمولة «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`
+          : `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
         data: { vendorId: v.id, subscriptionReceiptId: r.id },
       }));
     }
     await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'subscription.receipt_rejected', resourceType: 'subscription_payment_receipt',
+      actorId: admin.id, action: isCommission ? 'commission.receipt_rejected' : 'subscription.receipt_rejected', resourceType: 'subscription_payment_receipt',
       resourceId: r.id, details: { vendorId: r.vendorId, reason: r.rejectReason },
     }));
     return { ...r };
@@ -3157,6 +3414,10 @@ export class PeopleService {
     if (!v) throw new NotFoundException('Vendor not found');
     const sub = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
     if (!sub) return { sent: false, reason: 'no_subscription', vendorId };
+    // R65 — a commission-only vendor gets no subscription reminders
+    // (no dues exist to remind about). A legacy subscription row does
+    // not change that — the model, not the row, decides.
+    if ((v as Vendor).revenueModel === 'commission') return { sent: false, reason: 'commission_only', vendorId };
     const summary = await this.subscriptionSummary(v, null, null);
     const today = dayStr(new Date())!;
     const endsAt = (summary as any).endsAt as string | null;
@@ -3308,6 +3569,9 @@ export class PeopleService {
     for (const v of vendors) {
       const s = summaryById.get(v.id);
       const sub = latestSub.get(v.id);
+      // R65 — commission-only vendors are skipped ENTIRELY: no dues,
+      // no reminders, no subscription suspension.
+      if ((v as Vendor).revenueModel === 'commission') continue;
       if (!s || !sub) continue;
       // R45 (owner-options G3-1): a cancelled subscription is terminal
       // — the sweep never reminds or re-suspends it.
@@ -3697,6 +3961,18 @@ export class SubscriptionsController {
   @Get('vendor/:vendorId/commission-owed') commissionOwed(@Param('vendorId') id: string) {
     return this.svc.commissionOwedFor(id);
   }
+  /** R65 — accrued commission owed for ONE vendor WITH the per-order
+   *  breakdown (GET /subscriptions/vendor/:vendorId/commission).
+   *  Owner + that vendor only (assertSubscriptionReader inside the
+   *  service — subscriptions.view alone would open every vendor's
+   *  commission debt, the same reason the subscription view is gated
+   *  that way). Response: { vendorId, businessName, revenueModel,
+   *  commissionPercent, accrued, paid, owed, orders: [{ orderId,
+   *  orderNumber, total, commission }] }. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
+  @Get('vendor/:vendorId/commission') commissionDetail(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.commissionDetailFor(id, u);
+  }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post('vendor/:vendorId') createSub(@Param('vendorId') id: string, @Body('planId') planId: string, @CurrentUser() u: AuthedUser) {
     return this.svc.createSubscription(id, planId, u);
@@ -3768,6 +4044,16 @@ export class SubscriptionsController {
     @Body(new ValidationPipe({ whitelist: true })) dto: SubmitSubscriptionReceiptDto,
   ) {
     return this.svc.submitSubscriptionReceipt(u, vendorId, dto);
+  }
+  /** R65 — the merchant submits his COMMISSION-payment receipt
+   *  (method + amount + receipt number). Creates a PENDING row only —
+   *  no ledger write until the owner confirms it (the confirm/reject
+   *  routes below branch on the receipt kind). */
+  @Post('vendor/:vendorId/submit-commission-receipt') submitCommissionReceipt(
+    @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: SubmitSubscriptionReceiptDto,
+  ) {
+    return this.svc.submitCommissionReceipt(u, vendorId, dto);
   }
   /** R35 (D-1) — owner-only queue of pending subscription receipts. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')

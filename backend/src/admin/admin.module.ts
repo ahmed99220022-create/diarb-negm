@@ -27,6 +27,7 @@ import {
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import { zoneIdFromPlaceType } from '../delivery-math';
+import { effectiveCommissionPercentForModel } from '../commission';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -736,6 +737,8 @@ export class AdminService {
       vendorDetails.push({
         id: v.id, nameAr: v.nameAr, status: v.status, categoryId: v.categoryId,
         phone: v.phone ?? null, commissionPercent: Number(v.commissionPercent),
+        // R65 — the per-vendor revenue model.
+        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
         paymentMethods: methods,
         subscription: sub ? {
           id: sub.id, planId: sub.planId, planName: plan?.nameAr ?? null,
@@ -1547,11 +1550,18 @@ export class AdminService {
    *  explicit rate falls back to the global %. Legacy rows: a
    *  commissionPercent > 0 also counts as explicit, because the
    *  seed/column default is 0, so a nonzero rate could only have come
-   *  from an explicit owner terms-set. No vendor => global %. */
+   *  from an explicit owner terms-set. No vendor => global %.
+   *  R65 — the model gate, via the shared pure helper: a
+   *  subscription-only vendor never accrues commission (effective
+   *  % 0), whatever % is stored. */
   effectiveCommissionPercent(v: Vendor | null | undefined, globalPct: number): number {
     if (!v) return globalPct;
-    if ((v as Vendor).commissionExplicit || Number(v.commissionPercent) > 0) return Number(v.commissionPercent) || 0;
-    return globalPct;
+    return effectiveCommissionPercentForModel(
+      (v as Vendor).revenueModel ?? 'subscription',
+      Number(v.commissionPercent ?? 0),
+      (v as Vendor).commissionExplicit,
+      globalPct,
+    );
   }
 
   // ---- audit log (read-only, never editable) ----
@@ -1830,7 +1840,7 @@ export class AdminService {
       if (allowedVendorIds.size && !allowedVendorIds.has(vendorId)) return false;
       return true;
     };
-    type Row = { vendorId: string; vendorName: string; ownerName: string | null; category: string; categoryName: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number; refundsOwed: number };
+    type Row = { vendorId: string; vendorName: string; ownerName: string | null; category: string; categoryName: string; revenueModel: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number; refundsOwed: number };
     const rows = new Map<string, Row>();
     const ensure = (vendorId: string, category: string): Row => {
       const key = `${vendorId}::${category}`;
@@ -1841,6 +1851,8 @@ export class AdminService {
           vendorId, vendorName: v?.nameAr ?? '—',
           ownerName: v ? (userById.get(v.ownerId)?.fullName ?? null) : null,
           category, categoryName: catName.get(category) ?? category,
+          // R65 — the per-vendor revenue model, on every row.
+          revenueModel: (v as Vendor)?.revenueModel ?? 'subscription',
           bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0,
         };
         rows.set(key, row);
@@ -2018,8 +2030,12 @@ export class AdminService {
    *  (?from=&to=&vendorId=&category=, plus ?ownerId=). Response:
    *  { today, week, all } each { revenue, orders, bookings }, plus
    *  `byVendor` (fix round 22, W3) — one row per matching vendor:
-   *  { vendorId, vendorName, category, categoryName, revenue, orders,
-   *  bookings, ordersAll, bookingsAll, commissions, refunds, netDue }.
+   *  { vendorId, vendorName, category, categoryName, revenueModel,
+   *  revenue, orders, bookings, ordersAll, bookingsAll, commissions,
+   *  refunds, netDue } — plus `byModel` (R65): the same sums broken
+   *  down per revenue model ({ subscription, commission, both } each
+   *  { vendorCount, revenue, orders, bookings, commissions, refunds,
+   *  refundsOwed, netDue }).
    *  - Fix round 23 (X1) — byVendor revenue/orders/bookings count ALL
    *    non-cancelled rows in range (same rule as bookingsCounts):
    *    orders (`total`, delivery fee excluded) + bookings
@@ -2035,7 +2051,9 @@ export class AdminService {
    *  - commissions = all-non-cancelled-order total x the EFFECTIVE
    *    commission % (R35, S12-D-03): the owner's explicit per-vendor %
    *    wins (any value incl. 0%); a vendor with no explicit rate falls
-   *    back to the owner-set global % (default 10%).
+   *    back to the owner-set global % (default 10%). R65 — model-gated:
+   *    a subscription-only vendor's commissions are 0 (effective % 0),
+   *    whatever % is stored.
    *  - R35 (D-3) — ONE refund definition across BOTH reports:
    *    `refunds` = money ALREADY refunded (refundedOrderAmount: a
    *    refunded order's refundAmount ?? total — the same number
@@ -2109,6 +2127,7 @@ export class AdminService {
     // «التفاصيل حسب النشاط» table showed real revenue.
     type VendorRow = {
       vendorId: string; vendorName: string; category: string; categoryName: string;
+      revenueModel: string;
       revenue: number; orders: number; bookings: number;
       ordersAll: number; bookingsAll: number;
       commissions: number; refunds: number; refundsOwed: number; netDue: number;
@@ -2123,6 +2142,8 @@ export class AdminService {
         row = {
           vendorId, vendorName: v?.nameAr ?? '—',
           category, categoryName: catName.get(category) ?? category,
+          // R65 — the per-vendor revenue model, on every row.
+          revenueModel: (v as Vendor)?.revenueModel ?? 'subscription',
           revenue: 0, orders: 0, bookings: 0,
           ordersAll: 0, bookingsAll: 0,
           commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0,
@@ -2245,7 +2266,21 @@ export class AdminService {
       refunds: t.refunds + r.refunds, refundsOwed: t.refundsOwed + r.refundsOwed,
       netDue: t.netDue + r.netDue,
     }), { revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 });
-    return { ...acc, byVendor: byVendorArr, totals };
+    // R65 — the same sums broken down per revenue model (per-model
+    // vendor counts + revenue + commission sums). Every vendor in the
+    // table is counted exactly once, so Σ byModel === totals.
+    const byModel: Record<string, { vendorCount: number; revenue: number; orders: number; bookings: number; commissions: number; refunds: number; refundsOwed: number; netDue: number }> = {
+      subscription: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 },
+      commission: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 },
+      both: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 },
+    };
+    for (const r of byVendorArr) {
+      const b = byModel[r.revenueModel] ?? (byModel[r.revenueModel] = { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 });
+      b.vendorCount += 1;
+      b.revenue += r.revenue; b.orders += r.orders; b.bookings += r.bookings;
+      b.commissions += r.commissions; b.refunds += r.refunds; b.refundsOwed += r.refundsOwed; b.netDue += r.netDue;
+    }
+    return { ...acc, byVendor: byVendorArr, totals, byModel };
   }
 
   /** Fix round 22 (W3) — count-only dashboard counters for roles that
