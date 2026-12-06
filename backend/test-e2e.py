@@ -23,6 +23,21 @@ FIELD_DATE = (_cairo_today() + datetime.timedelta(days=_OFF)).isoformat()
 DOC_DATE = (_cairo_today() + datetime.timedelta(days=_OFF + 1)).isoformat()
 MAIL = f"mailtest{int(time.time())}@example.com"
 EMP_PHONE = "0100000" + str(random.randint(1000, 9999))
+# R61 (W3): register-email now REQUIRES a unique Egyptian mobile per account.
+# One generator for every register-email call below (direct + the two
+# helpers): 015 + 3-digit per-run base + 5-digit sequence. 015 is unused by
+# every seed/suite fixture, and the per-run base keeps re-runs against the
+# same DB unique (same tolerance as the per-run emails above). Lock-guarded:
+# the R10 duplicate-email race calls it from two threads.
+import threading as _r61_threading
+_R61_PHONE_BASE = int(time.time()) % 1000
+_R61_PHONE_SEQ = [0]
+_R61_PHONE_LOCK = _r61_threading.Lock()
+def _r61_phone():
+    with _R61_PHONE_LOCK:
+        _R61_PHONE_SEQ[0] += 1
+        return "015" + str(_R61_PHONE_BASE).zfill(3) + str(_R61_PHONE_SEQ[0]).zfill(5)
+MAIL_PHONE = _r61_phone()
 IDEM = f"idem-{int(time.time())}"
 REF = f"ref-{int(time.time())}"
 
@@ -526,7 +541,7 @@ check("employee logs in with new password", s in (200, 201) and b.get("token"), 
 # ===== WIRING (2026-11-27): email auth + activation, vendor terms, GPS gate,
 # paid ads, employee temp passwords, owner notifications =====
 # email register -> login blocked until activation -> verify -> login works
-s, reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي اختبار عام", "email": MAIL, "password": "secret123"})
+s, reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي اختبار عام", "email": MAIL, "password": "secret123", "phone": MAIL_PHONE})
 check("R35 email register returns sent:true, NO code, no token", s in (200, 201) and reg.get("sent") is True and not reg.get("code") and not reg.get("token"), reg)
 s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret123"})
 check("email login rejected before activation", s == 401, b)
@@ -539,7 +554,7 @@ check("R35 resend-code returns sent:true, NO code", s in (200, 201) and b.get("s
 s, b = call("POST", "/auth/resend-code", body={"email": MAIL})
 check("R35-D9 immediate second resend is throttled (429, NO code)", s == 429 and not b.get("code"), b)
 time.sleep(61)
-s, b = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي اختبار عام", "email": MAIL, "password": "secret123"})
+s, b = call("POST", "/auth/register-email", body={"fullName": "مستخدم بريدي اختبار عام", "email": MAIL, "password": "secret123", "phone": MAIL_PHONE})
 check("R35 re-register unverified email re-issues code (no 400)", s in (200, 201) and b.get("sent") is True and b.get("reissued") is True and not b.get("code"), b)
 s, ver = call("POST", "/auth/verify-email", body={"email": MAIL, "code": get_code(MAIL)})
 check("email verify activates + returns token", s in (200, 201) and ver.get("token"), ver)
@@ -552,7 +567,7 @@ s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secre
 check("login works with new password", s in (200, 201) and b.get("token"), b)
 
 # ===== R48 — owner activation of pending accounts (live blocker 2026-12-04) =====
-# A NEW email-only customer registered but could never be activated:
+# A NEW email customer (R61: registered WITH a phone) could never be activated:
 # no activation email can be delivered while outbound mail is
 # suspended (Mailjet ticket 4366017), the owner panel had NO activate
 # control, and an owner password reset did NOT flip the flag for email
@@ -561,13 +576,14 @@ check("login works with new password", s in (200, 201) and b.get("token"), b)
 # activates email accounts too (parity).
 _r48_stamp = int(time.time())
 R48_MAIL_A = f"r48a-{_r48_stamp}@example.test"
-s, r48reg = call("POST", "/auth/register-email", body={"fullName": "عميل اختبار تفعيل عام", "email": R48_MAIL_A, "password": "TestPass2026!"})
-check("R48 email-only register pending (sent, no token)", s in (200, 201) and r48reg.get("sent") is True and not r48reg.get("token"), r48reg)
+R48_PHONE_A = _r61_phone()
+s, r48reg = call("POST", "/auth/register-email", body={"fullName": "عميل اختبار تفعيل عام", "email": R48_MAIL_A, "password": "TestPass2026!", "phone": R48_PHONE_A})
+check("R48 email register pending (R61: phone stored, sent, no token)", s in (200, 201) and r48reg.get("sent") is True and not r48reg.get("token"), r48reg)
 r48_id_a = r48reg.get("id")
 s, b = call("POST", "/auth/login-email", body={"email": R48_MAIL_A, "password": "TestPass2026!"})
 check("R48 email login refused before activation (401)", s == 401, b)
 s, pend = call("GET", "/admin/users?pending=true", admin)
-check("R48 pending filter lists the new email account", s == 200 and any(u.get("id") == r48_id_a and u.get("activationStatus") == "pending" and u.get("phone") is None for u in pend), len(pend) if isinstance(pend, list) else pend)
+check("R48 pending filter lists the new email account", s == 200 and any(u.get("id") == r48_id_a and u.get("activationStatus") == "pending" and u.get("phone") == R48_PHONE_A for u in pend), len(pend) if isinstance(pend, list) else pend)
 s, b = call("POST", f"/admin/users/{r48_id_a}/activate", customer, {})
 check("R48 activate is owner-only (customer 403)", s == 403, b)
 s, act = call("POST", f"/admin/users/{r48_id_a}/activate", admin, {})
@@ -578,10 +594,11 @@ s, act2 = call("POST", f"/admin/users/{r48_id_a}/activate", admin, {})
 check("R48 activate is idempotent (wasPending false second time)", s in (200, 201) and act2.get("activated") is True and act2.get("wasPending") is False, act2)
 s, audit = call("GET", "/admin/audit-log", admin)
 check("R48 activation audit-logged as user.activated", s == 200 and any(a.get("action") == "user.activated" and a.get("resourceId") == r48_id_a for a in audit), len(audit) if isinstance(audit, list) else audit)
-# Reset parity: a second email-only account, activated by owner reset alone.
+# Reset parity: a second email account, activated by owner reset alone.
 R48_MAIL_B = f"r48b-{_r48_stamp}@example.test"
-s, r48reg_b = call("POST", "/auth/register-email", body={"fullName": "عميل اختبار تفعيل عام", "email": R48_MAIL_B, "password": "TestPass2026!"})
-check("R48 second email-only register pending", s in (200, 201) and r48reg_b.get("sent") is True, r48reg_b)
+R48_PHONE_B = _r61_phone()
+s, r48reg_b = call("POST", "/auth/register-email", body={"fullName": "عميل اختبار تفعيل عام", "email": R48_MAIL_B, "password": "TestPass2026!", "phone": R48_PHONE_B})
+check("R48 second email register pending", s in (200, 201) and r48reg_b.get("sent") is True, r48reg_b)
 r48_id_b = r48reg_b.get("id")
 s, rst = call("POST", f"/admin/users/{r48_id_b}/reset-password", admin, {})
 check("R48 owner reset ALSO activates an email account", s in (200, 201) and rst.get("tempPassword") and rst.get("activated") is True, rst)
@@ -631,12 +648,12 @@ check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") 
 # R22 W5 (P22-2-backend): pending vendor may PATCH his own profile
 W5_MAIL = f"w5pending{int(time.time())}@example.com"
 W5_OTHER_MAIL = f"w5other{int(time.time())}@example.com"
-s, w5reg = call("POST", "/auth/register-email", body={"fullName": "بائع معلّق اختبار W5", "email": W5_MAIL, "password": "TestPass2026!"})
+s, w5reg = call("POST", "/auth/register-email", body={"fullName": "بائع معلّق اختبار دبليو خمسة", "email": W5_MAIL, "password": "TestPass2026!", "phone": _r61_phone()})
 check("R22 W5: pending-vendor test user registered", s in (200, 201) and w5reg.get("sent") is True, w5reg)
 s, w5ver = call("POST", "/auth/verify-email", body={"email": W5_MAIL, "code": get_code(W5_MAIL)})
 check("R22 W5: pending-vendor test user verified", s in (200, 201) and w5ver.get("token"), w5ver)
 w5_tok = w5ver["token"]
-s, w5oreg = call("POST", "/auth/register-email", body={"fullName": "عميل آخر اختبار W5", "email": W5_OTHER_MAIL, "password": "TestPass2026!"})
+s, w5oreg = call("POST", "/auth/register-email", body={"fullName": "عميل آخر اختبار دبليو خمسة", "email": W5_OTHER_MAIL, "password": "TestPass2026!", "phone": _r61_phone()})
 check("R22 W5: non-owner test user registered", s in (200, 201) and w5oreg.get("sent") is True, w5oreg)
 s, w5over = call("POST", "/auth/verify-email", body={"email": W5_OTHER_MAIL, "code": get_code(W5_OTHER_MAIL)})
 check("R22 W5: non-owner test user verified", s in (200, 201) and w5over.get("token"), w5over)
@@ -681,7 +698,7 @@ check("approval promotes join owner to vendor role", s == 200 and me2.get("role"
 # promotion itself is proven by the role check above. Probe the promotion
 # audit with a fresh user created in this run instead.
 PROMO_MAIL = f"promo{int(time.time())}@example.com"
-s, preg = call("POST", "/auth/register-email", body={"fullName": "مستخدم ترقية اختبار عام", "email": PROMO_MAIL, "password": "secret123"})
+s, preg = call("POST", "/auth/register-email", body={"fullName": "مستخدم ترقية اختبار عام", "email": PROMO_MAIL, "password": "secret123", "phone": _r61_phone()})
 check("promotion probe: fresh user registered", s in (200, 201) and preg.get("sent") is True, preg)
 s, pver = call("POST", "/auth/verify-email", body={"email": PROMO_MAIL, "code": get_code(PROMO_MAIL)})
 check("promotion probe: fresh user verified", s in (200, 201) and pver.get("token"), pver)
@@ -772,9 +789,13 @@ check("D1 vendor subscription carries amountMonthly 500", s == 200 and float(vs.
 # snippet), so it is safe in any order and re-runnable against the same DB.
 # S1 (join-request dialog draft) is localStorage-only and S3 (delete-queue
 # overlap timing) is frontend-only — neither is server-observable.
+# R61: the S2 tag (a/b/c/d/u1/...) lands in the name, and digits/hyphens
+# fail the letters-only name check — spell the tag out in letters.
+_S2_TAG_WORDS = {"a": "ألف", "b": "باء", "c": "جيم", "d": "دال",
+                "u1": "يو واحد", "u1b": "يو واحد باء", "u1c": "يو واحد جيم", "u1d": "يو واحد دال"}
 def _s2_user(tag):
     mail = f"s2{tag}{int(time.time())}@example.com"
-    s, reg = call("POST", "/auth/register-email", body={"fullName": f"بائع اختبار عام S2-{tag}", "email": mail, "password": "TestPass2026!"})
+    s, reg = call("POST", "/auth/register-email", body={"fullName": f"بائع اختبار عام إس اثنان {_S2_TAG_WORDS[tag]}", "email": mail, "password": "TestPass2026!", "phone": _r61_phone()})
     assert s in (200, 201) and reg.get("sent") is True, (s, reg)
     s, ver = call("POST", "/auth/verify-email", body={"email": mail, "code": get_code(mail)})
     assert s in (200, 201) and ver.get("token"), (s, ver)
@@ -1458,7 +1479,7 @@ s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DAT
 check("F6 deleted booking frees its slot", s == 200 and "16:00" not in (fav.get("bookedStartTimes") or []), fav.get("bookedStartTimes"))
 # user delete: fresh account, then owner deletes it; owner account itself is protected
 DEL_MAIL = f"deluser{int(time.time())}@example.com"
-s, dreg = call("POST", "/auth/register-email", body={"fullName": "مستخدم حذف اختبار عام", "email": DEL_MAIL, "password": "secret123"})
+s, dreg = call("POST", "/auth/register-email", body={"fullName": "مستخدم حذف اختبار عام", "email": DEL_MAIL, "password": "secret123", "phone": _r61_phone()})
 check("F6 delete-test user registered", s in (200, 201) and dreg.get("sent") is True, dreg)
 s, dver = call("POST", "/auth/verify-email", body={"email": DEL_MAIL, "code": get_code(DEL_MAIL)})
 check("F6 delete-test user verified", s in (200, 201) and dver.get("token"), dver)
@@ -1472,7 +1493,7 @@ s, b = call("DELETE", f"/admin/users/{admin_id}", admin)
 check("F6 owner account itself cannot be deleted (403)", s == 403, f"got {s}: {str(b)[:120]}")
 # user delete cascades to a business he owns
 DEL_MAIL2 = f"delbiz{int(time.time())}@example.com"
-s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نشاط حذف عام", "email": DEL_MAIL2, "password": "secret123"})
+s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نشاط حذف عام", "email": DEL_MAIL2, "password": "secret123", "phone": _r61_phone()})
 s, dver2 = call("POST", "/auth/verify-email", body={"email": DEL_MAIL2, "code": get_code(DEL_MAIL2)})
 biz_token = dver2["token"]
 biz_uid = dver2["id"]
@@ -1689,7 +1710,23 @@ def w2_call_long(method, path, token=None, body=None, timeout=60):
 # a prefix, so every substring check still passes. Defined here, before
 # its first use (w2_mk_email_user below; _mk_email_user further down) —
 # it MUST stay above both (a def placed after the first call crashes).
+_R61_DIGIT_WORDS = {"0": "صفر", "1": "واحد", "2": "اثنان", "3": "ثلاثة", "4": "أربعة",
+                    "5": "خمسة", "6": "ستة", "7": "سبعة", "8": "ثمانية", "9": "تسعة"}
+def _letters_only_name(n):
+    # R61: register-email rejects digits/symbols in names — spell digits
+    # out as Arabic words, turn hyphens/underscores into separators.
+    out = []
+    for ch in n:
+        if ch in _R61_DIGIT_WORDS:
+            out.append(" " + _R61_DIGIT_WORDS[ch] + " ")
+        elif ch in "-_":
+            out.append(" ")
+        else:
+            out.append(ch)
+    return " ".join("".join(out).split())
+
 def _pad_name(n):
+    n = _letters_only_name(n)
     parts = n.split()
     while len(parts) < 4:
         parts.append("عام")
@@ -1701,7 +1738,7 @@ def w2_mk_email_user(prefix, full_name):
     full_name = _pad_name(full_name)
     email = f"{prefix}{int(time.time())}@example.com"
     s, reg = call("POST", "/auth/register-email",
-                  body={"fullName": full_name, "email": email, "password": "secret123"})
+                  body={"fullName": full_name, "email": email, "password": "secret123", "phone": _r61_phone()})
     assert s in (200, 201) and reg.get("sent") is True, f"w2 register {email} -> {s} {reg}"
     s, ver = call("POST", "/auth/verify-email", body={"email": email, "code": get_code(email)})
     assert s in (200, 201) and ver.get("token"), f"w2 verify {email} -> {s} {ver}"
@@ -1956,7 +1993,7 @@ expect403("G1 plain customer cannot list join-requests", "GET", "/join-requests"
 
 # --- G7: courier join request reaches the owner, approval, task accept ---
 _G7_MAIL = f"g7courier{int(time.time())}@example.com"
-s, _greg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام G7", "email": _G7_MAIL, "password": "secret123"})
+s, _greg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام جي سبعة", "email": _G7_MAIL, "password": "secret123", "phone": _r61_phone()})
 check("G7 courier user registered", s in (200, 201) and _greg.get("sent") is True, _greg)
 s, _gver = call("POST", "/auth/verify-email", body={"email": _G7_MAIL, "code": get_code(_G7_MAIL)})
 _g7_token = _gver.get("token")
@@ -1994,7 +2031,7 @@ for _st in ("picked_up", "on_way", "delivered"):
 check("G7 courier delivers the task", s == 200 and _b.get("status") == "delivered", _b)
 # Rejected couriers can register again; a pending duplicate still 400s.
 _G7B_MAIL = f"g7courierb{int(time.time())}@example.com"
-s, _greg2 = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام G7ب", "email": _G7B_MAIL, "password": "secret123"})
+s, _greg2 = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام جي سبعة باء", "email": _G7B_MAIL, "password": "secret123", "phone": _r61_phone()})
 s, _gver2 = call("POST", "/auth/verify-email", body={"email": _G7B_MAIL, "code": get_code(_G7B_MAIL)})
 _g7b_token = _gver2.get("token")
 s, _rj = call("POST", "/couriers/register", _g7b_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
@@ -2105,7 +2142,7 @@ check("G1 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _
 def _mk_email_user(prefix, full_name):
     full_name = _pad_name(full_name)
     em = f"{prefix}{int(time.time())}{random.randint(100, 999)}@example.com"
-    s, reg = call("POST", "/auth/register-email", body={"fullName": full_name, "email": em, "password": "secret123"})
+    s, reg = call("POST", "/auth/register-email", body={"fullName": full_name, "email": em, "password": "secret123", "phone": _r61_phone()})
     assert s in (200, 201) and reg.get("sent") is True, f"register {em} -> {s} {reg}"
     s, ver = call("POST", "/auth/verify-email", body={"email": em, "code": get_code(em)})
     assert s in (200, 201) and ver.get("token"), f"verify {em} -> {s} {ver}"
@@ -2137,7 +2174,7 @@ check("H6 requester promoted to vendor; /auth/me carries vendorId",
       s == 200 and _me6.get("role") == "vendor" and _me6.get("vendorId") == _h6_vid, _me6)
 s, _gv = call("GET", f"/vendors/{_h6_vid}", _h6_tok)
 check("H6 vendor read: ownerId + ownerName + active true",
-      s == 200 and _gv.get("ownerId") == _h6_uid and _gv.get("ownerName") == "صاحب نشاط اختبار H6" and _gv.get("active") is True, _gv)
+      s == 200 and _gv.get("ownerId") == _h6_uid and _gv.get("ownerName") == _pad_name("صاحب نشاط اختبار H6") and _gv.get("active") is True, _gv)
 s, _ad6 = call("POST", "/ads", _h6_tok, {"vendorId": _h6_vid, "package": "monthly", "titleAr": "إعلان اختبار H6 مدفوع", "price": 500, "paidAmount": 500, "receiptNumber": "RC-H6", "paymentMethod": "cash"})
 check("H6 approved vendor creates a paid ad with his pre-promotion token (paidAmount 500)",
       s in (200, 201) and _ad6.get("status") == "pending" and float(_ad6.get("paidAmount") or 0) == 500, _ad6)
@@ -2218,10 +2255,15 @@ if _r5_rec and _r5_rec2 and _r5_rec.get("id") != _r5_rec2.get("id"):
 
 # --- H9: assign an EXISTING user as employee ---
 _h9_tok, _h9_uid, _h9_mail = _mk_email_user("h9emp", "موظف اختبار H9")
-s, _h9e = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": "01099999999", "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
+# R61: with-user by userId now verifies the phone matches the user's
+# ACCOUNT phone — read it back instead of inventing one.
+s, _h9me = call("GET", "/auth/me", _h9_tok)
+_h9_acct_phone = _h9me.get("phone") if s == 200 else None
+assert _h9_acct_phone, f"H9 account phone missing: {_h9me}"
+s, _h9e = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": _h9_acct_phone, "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
 check("H9 assign EXISTING user as employee by userId -> row exists, no temp password",
       s in (200, 201) and (_h9e.get("employee") or {}).get("userId") == _h9_uid and _h9e.get("tempPassword") is None and _h9e.get("existingUser") is True, _h9e)
-s, _b = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": "01099999999", "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
+s, _b = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": _h9_acct_phone, "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
 check("H9 second assign of the same user is 409 with a clear message",
       s == 409 and "already" in str(_b.get("message", "")).lower(), _b)
 _h9_phone = "0107777" + str(random.randint(1000, 9999))
@@ -2258,7 +2300,7 @@ check("H7 doctor booking: 60-min slot, endTime = start + 60m (R10 D-DOC-1)",
 
 # --- G7/F17 re-verify: courier join-request path + fresh-location ordering ---
 _h5c_mail = f"h5courier{int(time.time())}{random.randint(100, 999)}@example.com"
-s, _h5creg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام H5", "email": _h5c_mail, "password": "secret123"})
+s, _h5creg = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام إتش خمسة", "email": _h5c_mail, "password": "secret123", "phone": _r61_phone()})
 s, _h5cver = call("POST", "/auth/verify-email", body={"email": _h5c_mail, "code": get_code(_h5c_mail)})
 _h5c_tok = _h5cver["token"]
 s, _h5jr = call("POST", "/couriers/join-request", _h5c_tok, {"detail": "معايا موتوسيكل — H5", "gpsAcknowledged": True})
@@ -2805,7 +2847,7 @@ check("R8c no trial wording in any vendor ownerName",
 # register-email pattern as the promotion probe), keeping this check
 # re-runnable against a dirty DB.
 R8_MAIL = f"r8book{int(time.time())}@example.com"
-s, _r8reg = call("POST", "/auth/register-email", body={"fullName": "عميل الجولة رقم 8", "email": R8_MAIL, "password": "secret123"})
+s, _r8reg = call("POST", "/auth/register-email", body={"fullName": "عميل الجولة رقم ثمانية", "email": R8_MAIL, "password": "secret123", "phone": _r61_phone()})
 assert s in (200, 201) and _r8reg.get("sent") is True, f"R8 register -> {s} {_r8reg}"
 s, _r8ver = call("POST", "/auth/verify-email", body={"email": R8_MAIL, "code": get_code(R8_MAIL)})
 assert s in (200, 201) and _r8ver.get("token"), f"R8 verify -> {s} {_r8ver}"
@@ -3093,7 +3135,7 @@ if _r10sk_id:
 from concurrent.futures import ThreadPoolExecutor
 _r10race_mail = f"r10race{int(time.time())}@example.com"
 def _r10reg():
-    return call("POST", "/auth/register-email", body={"fullName": "سباق اختبار عام R10", "email": _r10race_mail, "password": "secret123"})
+    return call("POST", "/auth/register-email", body={"fullName": "سباق اختبار عام آر عشرة", "email": _r10race_mail, "password": "secret123", "phone": _r61_phone()})
 with ThreadPoolExecutor(max_workers=2) as _ex:
     _r10r1, _r10r2 = list(_ex.map(lambda _: _r10reg(), range(2)))
 _r10codes = sorted([_r10r1[0], _r10r2[0]])
@@ -3296,13 +3338,24 @@ s, _r14pool = call("GET", "/deliveries/pool", admin)
 check("R14 receipt-confirmed order is in the courier pool",
       s == 200 and any(d.get("orderId") == _r14oid for d in _r14pool), f"pool={len(_r14pool)}")
 
-# R44 (phone-lines): an EMAIL-ONLY requester (users.phone NULL — the
-# registerEmail shape) places an order with an address phone. The
+# R44 (phone-lines): a LEGACY phoneless requester (users.phone NULL —
+# R61: register-email ALWAYS stores a phone now, so this shape can no
+# longer be created through the API; it only exists for pre-R61 accounts,
+# created below by direct row insert, exactly like the R61 live probe).
+# He places an order with an address phone. The
 # vendor's order view/list must still carry a requester phone — the
 # address phone — so the «هاتف صاحب الطلب» card line renders. Live
 # case: DN-MX26V1VD-OKN8, customer «ششش ششش» (aaa@aaa.com, phone
 # NULL), address phone 01000400025.
-_r44_tok, _r44_uid, _r44_mail = _mk_email_user("r44phone", "عميل بريدي R44")
+_R44_MAIL = f"r44phone{int(time.time())}@example.test"
+_R44_HASH = "$2b$10$2eS.L0njcYp7OiFJONsDIuz0R/3AIqFhb14Jj.ThgnFnJTA7E1mS6"  # bcrypt(TestPass2026!)
+psql(f"INSERT INTO users (id, \"fullName\", email, phone, \"passwordHash\", role, status, \"emailVerified\", \"phoneVerified\") "
+     f"VALUES (gen_random_uuid(), 'عميل بريدي R44', '{_R44_MAIL}', NULL, '{_R44_HASH}', 'customer', 'active', true, false);")
+_r44_uid = psql(f"SELECT id FROM users WHERE email='{_R44_MAIL}';").strip()
+s, _r44ver = call("POST", "/auth/login-email", body={"email": _R44_MAIL, "password": "TestPass2026!"})
+assert s in (200, 201) and _r44ver.get("token"), f"R44 legacy login -> {s} {_r44ver}"
+_r44_tok = _r44ver["token"]
+_r44_mail = _R44_MAIL
 s, _r44me = call("GET", "/auth/me", _r44_tok)
 check("R44 email-only customer has no account phone",
       s == 200 and _r44me.get("phone") is None, _r44me)
@@ -3310,10 +3363,24 @@ s, _r44addr = call("POST", "/addresses", _r44_tok, {"label": "البيت", "stre
 check("R44 email-only customer: address with phone 01000400025 created",
       s in (200, 201) and _r44addr.get("phone") == "01000400025", _r44addr)
 _r44aid = _r44addr.get("id") if s in (200, 201) else None
+# R61 gate: a phoneless account cannot place an order at all — the server
+# refuses before any presenter runs, so the order fallback below can only
+# ever fire for PRE-R61 orders. Pin the gate first.
+s, _r44o_gate = call("POST", "/orders", _r44_tok, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "addressId": _r44aid})
+check("R44 phoneless legacy account cannot order (R61 gate: 400, Arabic)",
+      s == 400 and "موبايل" in str(_r44o_gate.get("message", "")), _r44o_gate)
+# The presenter fallback still matters for PRE-R61 orders (live case
+# DN-MX26V1VD-OKN8): build one through the real create-order path with a
+# temporary account phone, then remove the phone again so the account is
+# phoneless at read time, like a pre-R61 order's customer.
+_r44_tmp_phone = _r61_phone()
+s, _r44ph = call("PATCH", "/auth/me", _r44_tok, {"phone": _r44_tmp_phone})
+assert s == 200 and _r44ph.get("phone") == _r44_tmp_phone, f"R44 temp phone -> {s} {_r44ph}"
 s, _r44o = call("POST", "/orders", _r44_tok, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "addressId": _r44aid})
 _r44oid = _r44o.get("id") if s in (200, 201) else None
 check("R44 email-only customer: order placed on the address",
       s in (200, 201) and _r44oid, _r44o)
+psql(f"UPDATE users SET phone=NULL WHERE id='{_r44_uid}';")
 s, _r44view = call("GET", f"/orders/{_r44oid}", vendor)
 check("R44 vendor order view: customerPhone falls back to the address phone 01000400025 (email-only requester)",
       s == 200 and _r44view.get("customerPhone") == "01000400025"
@@ -4267,7 +4334,7 @@ check("B6 ticket detail opens with sender name + subject (not an empty page)",
 s, _b6notes = call("GET", "/notifications", admin)
 _b6tn = next((n for n in _b6notes if (n.get("data") or {}).get("ticketId") == _b6_tid), None) if s == 200 else None
 check("B6 ticket notification carries sender name + subject",
-      _b6tn is not None and (_b6tn.get("data") or {}).get("senderName") == _pad_name("عميل تذكرة B6") and "عميل تذكرة B6" in (_b6tn.get("bodyAr") or "") and (_b6tn.get("data") or {}).get("subject") == "تذكرة اختبار B6 — استفسار", _b6tn)
+      _b6tn is not None and (_b6tn.get("data") or {}).get("senderName") == _pad_name("عميل تذكرة B6") and _pad_name("عميل تذكرة B6") in (_b6tn.get("bodyAr") or "") and (_b6tn.get("data") or {}).get("subject") == "تذكرة اختبار B6 — استفسار", _b6tn)
 
 # B6-2 approval persistence + vendor-not-found (notes 39, 40)
 _b6_bad_uuid = "00000000-0000-0000-0000-000000000000"
@@ -5098,7 +5165,7 @@ if _r15_oid:
     _r15_on = next((n for n in _r15_vnotes if n.get("type") == "order" and (n.get("data") or {}).get("orderId") == _r15_oid), None)
     check("B03 order notification names the customer (body + data) and the merchant",
           _r15_on is not None and (_r15_on.get("data") or {}).get("customerName") == _pad_name("عميل اختبار R15")
-          and "عميل اختبار R15" in (_r15_on.get("bodyAr") or "")
+          and _pad_name("عميل اختبار R15") in (_r15_on.get("bodyAr") or "")
           and (_r15_on.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_on)
     s, _r15_conf = pay_order(_r15_order, vendor, _r15_cust_tok)
     check("R15 vendor confirms the named order payment", s in (200, 201) and _r15_conf.get("status") == "confirmed", _r15_conf)
@@ -5125,7 +5192,7 @@ if _r15_oid:
             _r15_dn = next((n for n in _r15_conotes if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r15_job["id"]), None)
             check("B03 delivery notification names the customer and the merchant (body + data)",
                   _r15_dn is not None and (_r15_dn.get("data") or {}).get("customerName") == _pad_name("عميل اختبار R15")
-                  and "عميل اختبار R15" in (_r15_dn.get("bodyAr") or "")
+                  and _pad_name("عميل اختبار R15") in (_r15_dn.get("bodyAr") or "")
                   and (_r15_dn.get("data") or {}).get("merchantName") == rest["nameAr"], _r15_dn)
             s, _r15_acc = call("POST", f"/deliveries/{_r15_job['id']}/accept", _r15_cour_tok)
             check("R15 courier accepts the job (busy for the ops-center check)", s in (200, 201), _r15_acc)
@@ -6580,7 +6647,7 @@ check("R16 R-18 merged ads vendor exists once, description has no old name",
 # --- server-only user: registered + activated via the API only, so the
 # frontend's local S.customers mirror never sees him (the N49 case) ---
 _R16_MAIL = f"r16suspend{int(time.time())}@example.com"
-s, _r16_reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم إيقاف اختبار عام", "email": _R16_MAIL, "password": "secret123"})
+s, _r16_reg = call("POST", "/auth/register-email", body={"fullName": "مستخدم إيقاف اختبار عام", "email": _R16_MAIL, "password": "secret123", "phone": _r61_phone()})
 check("R16 suspend fixture: server-only user registered", s in (200, 201) and _r16_reg.get("sent") is True, _r16_reg)
 s, _r16_ver = call("POST", "/auth/verify-email", body={"email": _R16_MAIL, "code": get_code(_R16_MAIL)})
 check("R16 suspend fixture: server-only user activated", s in (200, 201) and _r16_ver.get("token"), _r16_ver)
@@ -6862,7 +6929,7 @@ if _r16_creg.get("id"):
     check("R16 courier-join notification data carries the applicant name + userId (body too)",
           _r16_cn is not None and (_r16_cn.get("data") or {}).get("customerName") == _pad_name("مندوب اختبار R16")
           and (_r16_cn.get("data") or {}).get("userId") == _r16_cour_uid
-          and "مندوب اختبار R16" in (_r16_cn.get("bodyAr") or ""), _r16_cn)
+          and _pad_name("مندوب اختبار R16") in (_r16_cn.get("bodyAr") or ""), _r16_cn)
 _r16_cour2_tok, _r16_cour2_uid, _ = _mk_email_user("r16cour2", "مندوب طلب انضمام R16")
 s, _r16_cjr = call("POST", "/couriers/join-request", _r16_cour2_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
 check("R16 courier join-request submitted", s in (200, 201) and _r16_cjr.get("id"), _r16_cjr)
@@ -6872,7 +6939,7 @@ if _r16_cjr.get("id"):
     check("R16 join-request notification data carries the applicant name + userId (body too)",
           _r16_cn2 is not None and (_r16_cn2.get("data") or {}).get("customerName") == _pad_name("مندوب طلب انضمام R16")
           and (_r16_cn2.get("data") or {}).get("userId") == _r16_cour2_uid
-          and "مندوب طلب انضمام R16" in (_r16_cn2.get("bodyAr") or ""), _r16_cn2)
+          and _pad_name("مندوب طلب انضمام R16") in (_r16_cn2.get("bodyAr") or ""), _r16_cn2)
 # Refund: cancelling the paid R16 order must create a refund request whose
 # owner notification still carries the customer name (no regression).
 if _r16_oid:
@@ -8963,7 +9030,7 @@ check("R35 my-orders returns the customer's own delivery (S5-D6)", s == 200 and 
 check("R35 tracking row carries the courier's live coords (S5-D6)", s == 200 and _r35d4_row is not None and _r35d4_row.get("courierLat") is not None and abs(float(_r35d4_row["courierLat"]) - 30.7520) < 1e-6 and abs(float(_r35d4_row["courierLng"]) - 31.4580) < 1e-6 and _r35d4_row.get("courierHasFreshLocation") is True, (_r35d4_row or {}))
 s, _r35notes2 = call("GET", "/notifications", vendor)
 check("R35 vendor notified of the accept (D-58)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d4["id"] and "قَبِل" in (n.get("titleAr") or "") for n in _r35notes2), f"notes={len(_r35notes2)}")
-check("R35 accept notification names the REAL courier, not the fallback (D-58)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d4["id"] and "مندوب اختبار R35 a" in (n.get("bodyAr") or "") for n in _r35notes2), "")
+check("R35 accept notification names the REAL courier, not the fallback (D-58)", s == 200 and any(n.get("data", {}).get("deliveryId") == _r35d4["id"] and _pad_name("مندوب اختبار R35 a") in (n.get("bodyAr") or "") for n in _r35notes2), "")
 s, _r35asg3 = call("POST", f"/deliveries/{_r35d4['id']}/assign", vendor, {"courierId": _r35b_id})
 check("R35 assign to an already-accepted delivery rejected (D-38 sequential)", s == 400, _r35asg3)
 s, _r35acc5 = call("POST", f"/deliveries/{_r35d4['id']}/accept", _r35b_tok)
