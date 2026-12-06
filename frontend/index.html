@@ -1269,6 +1269,11 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       phone: v.phone || '', hours: v.hours || '', desc: v.description || '',
       active: (typeof v.active === 'boolean') ? v.active : (v.status === 'approved'), status: v.status || '',
       commissionPercent: parseFloat(v.commissionPercent) || 0,
+      /* Final-audit W6 (D-W4-2) — carry the server-computed ownerTitle
+         so bizCard can show the vendor's professional title (the
+         server is the authority; w4VendorTitleFor falls back to the
+         map + recorded gender only when this is absent). */
+      ownerTitle: v.ownerTitle || null,
       /* R47 (b): carry the server's explicit-rate flag — without it an
          owner-approved 0% reads as "never set" and falls back to the
          global 10% (see bizCommRate). */
@@ -2515,11 +2520,18 @@ function catCardHTML(c){
 }
 function bizCard(b){
   var c = catOf(b.cat);
+  /* Final-audit W6 (D-W4-2) — the professional title before the
+     business name, matching the vendor detail page: server ownerTitle
+     wins; else the map + recorded gender; unknown gender falls back
+     to the neutral «صاحب النشاط» (government / news show no title).
+     Gender is never inferred — w4VendorTitleLabel only uses the
+     server title or a recorded gender. */
+  var _t = (typeof w4VendorTitleLabel === 'function') ? w4VendorTitleLabel(b) : '';
   return '<article class="card biz-card" style="cursor:pointer" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
     + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '')
     + '<div class="biz-band" style="background:linear-gradient(140deg,'+b.colorFor+','+ shade(b.colorFor) +')">'
     + trustBadgeHTML(b.id)
-    + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+esc(b.name)+'</b></div>'
+    + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+esc(b.name)+'</b></div>'
     + '<div class="biz-body">'
     + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span></div>'
     + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(b.phone!=='—'?'<span>'+icon('tel')+esc(b.phone)+'</span>':'')+'</div>'
@@ -14649,7 +14661,7 @@ function homeNewBusinessesHTML(){
   }).slice(0,6);
   if(!list.length) return '';
   var h = '<div class="sec-head"><h2>أنشطة جديدة</h2><span class="line"></span><p>أحدث الأنشطة المعتمدة على المنصة</p></div><div class="grid prod-grid">';
-  list.forEach(function(b){ h += bizCard(b); });
+  list.forEach(function(b){ h += bizCard(withColor(b)); });
   return h + '</div>';
 }
 /* «ترشيحات مخصصة لك» — top products from the categories this customer
@@ -19072,6 +19084,9 @@ function bookEvent(bizId){
     var dep = (q.depositAmount != null ? Math.min(Number(q.depositAmount), q.price) : (pol.deposit == null ? null : Math.min(Number(pol.deposit), q.price)));
     var times = ''; for(var hr=10; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
     var openWithMethods = function(methods){
+      /* Final-audit W6 (D-W4-1) — same guard as w3BookResource: no
+         prepaid method registered, no enabled confirm button. */
+      var prepaid = (typeof w3PrepaidMethods === 'function') ? w3PrepaidMethods(methods) : [];
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إتمام حجز المناسبة — '+esc(b.name)+'</h3>'
         + '<div class="kv"><span>القاعة</span><b>'+esc(b.name)+'</b></div>'
         + '<div class="kv"><span>يوم المناسبة</span><b>'+esc(date)+' — '+(period==='night' ? 'فرح ليلي' : 'حفلة نهارية')+' — '+esc(q.seasonAr || hallSeasonLabel(q.season))+(q.isThursday ? ' — يوم خميس' : '')+'</b></div>'
@@ -19087,7 +19102,10 @@ function bookEvent(bizId){
         + w3MethodOptionsHTML(methods, 'w3bk-method', true)
         + '</div>'
         + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>في المقابلة هتتفق مع صاحب القاعة على كل الارتباطات والتجهيزات، وجدية التعاقد بتتخصم من الإجمالي. اختر طريقة الدفع التي ستحوّل بها جدية التعاقد مباشرة لصاحب القاعة.</span></div>'
-        + '<div class="form-actions"><button class="btn btn-gold" onclick="confirmEventBooking(\''+bizId+'\',\''+date+'\',\''+period+'\')">تأكيد والانتقال لدفع جدية التعاقد'+(dep != null ? ' — '+egp(dep) : '')+'</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+        + '<div class="form-actions">' + (prepaid.length
+          ? '<button class="btn btn-gold" onclick="confirmEventBooking(\''+bizId+'\',\''+date+'\',\''+period+'\')">تأكيد والانتقال لدفع جدية التعاقد'+(dep != null ? ' — '+egp(dep) : '')+'</button>'
+          : '<button class="btn btn-gold" disabled>لا توجد طريقة دفع مسبق متاحة</button>')
+        + '<button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
     };
     if(typeof w3VendorMethods === 'function') w3VendorMethods(bizId).then(openWithMethods).catch(function(){ openWithMethods([]); });
     else openWithMethods([]);
@@ -21429,13 +21447,29 @@ function w3EnsureServerAddress(addr){
   }).catch(function(){ return null; });
 }
 /* ---- نافذة اختيار طريقة الدفع (طرق النشاط المسجلة فقط) ---- */
-function w3MethodOptionsHTML(methods, radioName, prepaidOnly){
-  var list = (methods||[]).filter(function(m){
+/* Final-audit W6 (D-W4-1) — the prepaid-only subset, shared by the
+   picker and by the booking modals: a vendor with no prepaid method
+   registered must be stopped BEFORE checkout, not left with an enabled
+   «تأكيد الحجز» button that can only 400. */
+function w3PrepaidMethods(methods){
+  return (methods||[]).filter(function(m){
     if(m==='visa'||m==='mastercard') return false;
-    if(prepaidOnly && (m==='cash_on_delivery'||m==='cash_on_site')) return false;
+    if(m==='cash_on_delivery'||m==='cash_on_site') return false;
     return !!W3_METHOD_AR[m];
   });
-  if(!list.length) return '<div class="empty">لا توجد طرق دفع مسجلة لهذا النشاط بعد — أضف بيانات الدفع من لوحة صاحب النشاط أولًا.</div>';
+}
+function w3MethodOptionsHTML(methods, radioName, prepaidOnly){
+  var list = prepaidOnly ? w3PrepaidMethods(methods) : (methods||[]).filter(function(m){
+    if(m==='visa'||m==='mastercard') return false;
+    return !!W3_METHOD_AR[m];
+  });
+  /* Final-audit W6 (D-W4-1) — the prepaid empty state is shown to the
+     CUSTOMER, so it says plainly that this business has no prepaid
+     method yet and the booking cannot complete (the old wording told
+     the customer to add payment details from the vendor panel). */
+  if(!list.length) return '<div class="empty">' + (prepaidOnly
+    ? 'هذا النشاط لم يسجّل أي طريقة دفع مسبق بعد، فلا يمكن إتمام الحجز الآن — جرّب نشاطًا آخر أو تواصل مع صاحب النشاط.'
+    : 'لا توجد طرق دفع مسجلة لهذا النشاط بعد — أضف بيانات الدفع من لوحة صاحب النشاط أولًا.') + '</div>';
   return '<div class="pay-grid">' + list.map(function(m,i){
     return '<label class="pay-card"><input type="radio" name="'+radioName+'" value="'+m+'"'+(i===0?' checked':'')+' /><span>'+esc(W3_METHOD_AR[m])+'<small>'+(m==='cash_on_delivery'?'يُحصَّل نقدًا عند التسليم':(m==='cash_on_site'?'يُدفع نقدًا داخل النشاط':'تحويل مباشر لصاحب النشاط'))+'</small></span></label>';
   }).join('') + '</div>';
@@ -22771,6 +22805,11 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
       /* R14 doctors: سعر التأكيد للطبيب هو سعر سبب الزيارة (كشف/إعادة) لا سعر الكشف دائمًا */
       if(visit){ est = (visit.expectedPrice==null ? (dayP!==null ? dayP : 0) : Number(visit.expectedPrice)); }
       w3VendorMethods(biz.id).then(function(methods){
+        /* Final-audit W6 (D-W4-1) — no prepaid method registered: the
+           confirm button stays DISABLED, so the customer is stopped
+           here with the notice above instead of reaching a checkout
+           that can only 400 («اختر طريقة الدفع أولًا»). */
+        var prepaid = (typeof w3PrepaidMethods === 'function') ? w3PrepaidMethods(methods) : [];
         var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد الحجز — دفع مسبق مباشر لصاحب النشاط</h3>'
           + '<div class="kv"><span>النشاط</span><b>'+esc(biz.name)+'</b></div>'
           + '<div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+esc(startTime)+(hoursCount>1 ? ' ('+hoursCount+' ساعات)' : '')+'</b></div>'
@@ -22780,7 +22819,10 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
           + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label>'
           + w3MethodOptionsHTML(methods, 'w3bk-method', true)
           + '</div>'
-          + '<div class="form-actions"><button class="btn btn-green" onclick="w3SubmitBooking(\''+res.id+'\',\''+esc(date)+'\',\''+esc(startTime)+'\','+hoursCount+',\''+mirrorKind+'\',\''+esc(biz.id)+'\')">تأكيد الحجز — '+egp(est)+'</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
+          + '<div class="form-actions">' + (prepaid.length
+            ? '<button class="btn btn-green" onclick="w3SubmitBooking(\''+res.id+'\',\''+esc(date)+'\',\''+esc(startTime)+'\','+hoursCount+',\''+mirrorKind+'\',\''+esc(biz.id)+'\')">تأكيد الحجز — '+egp(est)+'</button>'
+            : '<button class="btn btn-green" disabled>لا توجد طريقة دفع مسبق متاحة</button>')
+          + '<button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
         window.__w3booking = {res:res, date:date, startTime:startTime, hoursCount:hoursCount, mirrorKind:mirrorKind, bizId:biz.id, onDone:onDone, visit:visit, est:est};
         openModal(h);
       });

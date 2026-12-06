@@ -2152,21 +2152,35 @@ export class AdminService {
     // rows read 0 for pharmacies and the restaurant while the
     // «التفاصيل حسب النشاط» table showed real revenue.
     type VendorRow = {
-      vendorId: string; vendorName: string; category: string; categoryName: string;
+      vendorId: string; vendorName: string; ownerName: string | null; ownerTitle: string | null;
+      category: string; categoryName: string;
       revenueModel: string;
       revenue: number; orders: number; bookings: number;
       ordersAll: number; bookingsAll: number;
       commissions: number; refunds: number; refundsOwed: number; netDue: number;
     };
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
+    // Final-audit W6 (D-W2-2 / D-W3-2) — revenue rows carry ownerName /
+    // ownerTitle like bookingsCounts rows do (same file, L1864-1888):
+    // the reports table owner cell needs the server title, not a
+    // frontend fallback that depends on the directory having loaded.
+    const revUsers = await this.users.find();
+    const revUserById = new Map(revUsers.map((u) => [u.id, u]));
+    const revCatSlug = new Map(cats.map((c) => [c.id, c.slug]));
     const byVendor = new Map<string, VendorRow>();
     const ensureVendor = (vendorId: string): VendorRow => {
       let row = byVendor.get(vendorId);
       if (!row) {
         const v = venById.get(vendorId);
         const category = v?.categoryId ?? 'unknown';
+        const _revOwner = v ? revUserById.get(v.ownerId) : null;
         row = {
           vendorId, vendorName: v?.nameAr ?? '—',
+          ownerName: _revOwner?.fullName ?? null,
+          // Vendor title for the reports table owner cell (null when
+          // gender unknown / no personal title — frontend falls back
+          // to the neutral «صاحب النشاط»).
+          ownerTitle: vendorTitleFor(revCatSlug.get(category) ?? null, normalizeGender(_revOwner?.gender)),
           category, categoryName: catName.get(category) ?? category,
           // R65 — the per-vendor revenue model, on every row.
           revenueModel: (v as Vendor)?.revenueModel ?? 'subscription',

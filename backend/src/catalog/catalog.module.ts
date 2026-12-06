@@ -1518,7 +1518,7 @@ export class CatalogService {
       // this flag a 0% approval would be indistinguishable from "never
       // set" (the column default is 0) and the global rate would apply.
       v.commissionExplicit = true;
-    } else if (!hadSubscription || (modelIncludesCommission && !v.commissionExplicit && Number(v.commissionPercent) === 0)) {
+    } else if ((!hadSubscription && !v.commissionExplicit) || (modelIncludesCommission && !v.commissionExplicit && Number(v.commissionPercent) === 0)) {
       // R35 (Ordering D5 / C-D2 / sections 21) — FIRST terms assignment
       // with no % typed: apply the server-side default instead of
       // leaving the column default (0). A buy-online vendor gets the
@@ -1528,6 +1528,12 @@ export class CatalogService {
       // a FIRST-assignment default only: a later terms EDIT that omits
       // the % must never overwrite the vendor's stored % (an explicit
       // owner-set 0 included).
+      // Final-audit W6 (D-W2-1) — the first arm ALSO needs the
+      // `!commissionExplicit` guard: a commission-only vendor NEVER
+      // has a subscription row, so `!hadSubscription` fired on EVERY
+      // terms edit and reset an explicit 0% (or 15%) to the global
+      // default. The default now applies only on a genuine first
+      // assignment (no subscription row AND never set explicitly).
       // R65 reconciliation: the same default applies when the owner
       // flips a vendor INTO a commission model without typing a % —
       // a stored 0 that was never set explicitly is "no rate", not

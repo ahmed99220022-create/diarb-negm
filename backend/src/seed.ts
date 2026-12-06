@@ -356,6 +356,28 @@ export async function seed(ds: DataSource) {
     ['b-nws1', 'أخبار ديرب نجم', 'news', 'أونلاين', 4.3, '—', 'على مدار الساعة', 'أخبار المدينة والقرى التابعة من مصادر معتمدة إداريًا قبل النشر.'],
     ['b-nws2', 'فعاليات ومناسبات الشرقية', 'news', 'أونلاين', 4.2, '—', 'على مدار الساعة', 'فعاليات رياضية وثقافية ومبادرات مجتمعية في ديرب نجم والشرقية.'],
   ];
+  // Final-audit W6 (D-W4-1) — the BOOKABLE demo vendors must offer at
+  // least one prepaid method: bookings are prepaid-only, and legacy
+  // derive mode offers COD only when paymentDetails is empty, so a
+  // lesson / hall / table / doctor / field vendor with `{}` refused
+  // EVERY payment method (prepaid → 400 «Vendor does not offer this
+  // payment method», COD → 400 «Bookings are prepaid only»). InstaPay
+  // handles ONLY — no wallet number is invented here (a phone number
+  // is not proof of a wallet, R35 D-48); the handles follow the
+  // standing fixture pattern of the four hand-built vendors below
+  // («chef@instapay» …) and are clearly fixtures, never a real
+  // person's handle. Non-bookable demo vendors keep `{}` (COD only
+  // until real details are registered).
+  const BOOKABLE_SEED_PAYMENTS: Record<string, { instapay: string }> = {
+    'b-sports2': { instapay: 'academy@instapay' },
+    'b-food1': { instapay: 'dar-al-diafa@instapay' },
+    'b-food2': { instapay: 'layali-deirb@instapay' },
+    'b-food3': { instapay: 'hag-mahmoud@instapay' },
+    'b-doc1': { instapay: 'dr-ahmed-samy@instapay' },
+    'b-doc2': { instapay: 'nour-medical@instapay' },
+    'b-edu1': { instapay: 'tafawoq@instapay' },
+    'b-evt1': { instapay: 'layalina-hall@instapay' },
+  };
   const vendors = ds.getRepository(Vendor);
   const vendorByBiz = new Map<string, Vendor>();
   for (const [bizId, nameAr, fcat, area, rating, phone, hours, description] of BIZ_SEED) {
@@ -378,8 +400,12 @@ export async function seed(ds: DataSource) {
       // old phone-derived {wallets:{vodafone: phone}} is gone. These
       // demo vendors offer cash-on-delivery only until real details
       // are registered; the four E2E fixtures below keep their
-      // explicit details.
-      paymentDetails: {},
+      // explicit details. Final-audit W6 (D-W4-1) — EXCEPT the
+      // bookable ones: a lesson / hall / table / doctor / field
+      // vendor with `{}` is unbookable (bookings are prepaid-only),
+      // so those eight carry a fixture InstaPay handle from
+      // BOOKABLE_SEED_PAYMENTS above.
+      paymentDetails: BOOKABLE_SEED_PAYMENTS[bizId] ?? {},
     }));
     vendorByBiz.set(bizId, v);
   }

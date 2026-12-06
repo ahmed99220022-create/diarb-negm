@@ -364,6 +364,51 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(Number(detail2.body.commissionPercent)).toBe(0);
   });
 
+  it('D-W2-1: explicit % on a commission-only vendor survives a bare terms edit and a model flip', async () => {
+    // A commission-only vendor NEVER has a subscription row, so the
+    // old `!hadSubscription` arm re-applied the global default (10%)
+    // on EVERY terms edit that omitted commissionPercent — clobbering
+    // an explicit 0% (and an explicit 15%), retroactively accruing
+    // commission on orders placed while the vendor was 0%.
+    // 0% explicit: order accrues 0; bare PATCH and flip-to-both
+    // without % must leave 0% and accrued 0.
+    const owner0 = await freshUser();
+    const pending0 = await makePendingVendor(owner0, restCat.id, uniqName('مطعم عمولة صفر'));
+    const ap0 = await approveVendor(pending0.id, owner0.id, {
+      revenueModel: 'commission', commissionPercent: 0, categoryId: restCat.id,
+    });
+    expect([200, 201]).toContain(ap0.status);
+    expect(Number(ap0.body.vendor.commissionPercent)).toBe(0);
+    const owner0Token = await login(owner0.phone);
+    await registerInstapay(owner0Token, pending0.id);
+    const prod0 = await makeProduct(owner0Token, pending0.id, 100);
+    await makeOrder(pending0.id, prod0.id);
+    const comm0a = await req('GET', `/subscriptions/vendor/${pending0.id}/commission`, admin);
+    expect(Number(comm0a.body.accrued)).toBe(0);
+    const bare0 = await req('PATCH', `/vendors/${pending0.id}/terms`, admin, {});
+    expect(bare0.status).toBe(200);
+    expect(Number(bare0.body.vendor.commissionPercent)).toBe(0);
+    const flip0 = await req('PATCH', `/vendors/${pending0.id}/terms`, admin, { revenueModel: 'both' });
+    expect(flip0.status).toBe(200);
+    expect(Number(flip0.body.vendor.commissionPercent)).toBe(0);
+    const comm0b = await req('GET', `/subscriptions/vendor/${pending0.id}/commission`, admin);
+    expect(Number(comm0b.body.accrued)).toBe(0);
+    // 15% explicit: same — bare edit and flip must keep 15%.
+    const owner15 = await freshUser();
+    const pending15 = await makePendingVendor(owner15, restCat.id, uniqName('مطعم عمولة 15'));
+    const ap15 = await approveVendor(pending15.id, owner15.id, {
+      revenueModel: 'commission', commissionPercent: 15, categoryId: restCat.id,
+    });
+    expect([200, 201]).toContain(ap15.status);
+    expect(Number(ap15.body.vendor.commissionPercent)).toBe(15);
+    const bare15 = await req('PATCH', `/vendors/${pending15.id}/terms`, admin, {});
+    expect(bare15.status).toBe(200);
+    expect(Number(bare15.body.vendor.commissionPercent)).toBe(15);
+    const flip15 = await req('PATCH', `/vendors/${pending15.id}/terms`, admin, { revenueModel: 'both' });
+    expect(flip15.status).toBe(200);
+    expect(Number(flip15.body.vendor.commissionPercent)).toBe(15);
+  });
+
   it('revenue report: per-vendor revenueModel, model-gated commissions, byModel sums', async () => {
     const rep = await req('GET', `/admin/reports/revenue?vendorId=${comm.id}`, admin);
     expect(rep.status).toBe(200);
@@ -391,6 +436,30 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const sumComm = byModel.subscription.commissions + byModel.commission.commissions + byModel.both.commissions;
     expect(sumComm).toBeCloseTo(Number(all.body.totals.commissions), 2);
     expect(Number(byModel.subscription.commissions)).toBe(0);
+  });
+
+  it('D-W2-2: revenue report rows carry ownerName/ownerTitle (like bookingsCounts)', async () => {
+    // Give the commission vendor's owner a recorded gender so the
+    // title is gendered, not null; the both-vendor owner keeps a null
+    // gender, so his row must still carry the keys with a null title.
+    const set = await req('PATCH', '/auth/me', comm.ownerToken, { gender: 'male' });
+    expect(set.status).toBe(200);
+    const rep = await req('GET', `/admin/reports/revenue?vendorId=${comm.id}`, admin);
+    expect(rep.status).toBe(200);
+    const row = (rep.body.byVendor as any[]).find((r) => r.vendorId === comm.id);
+    expect(row).toBeTruthy();
+    expect('ownerName' in row).toBe(true);
+    expect('ownerTitle' in row).toBe(true);
+    expect(row.ownerTitle).toBe('التاجر');
+    expect(row.ownerName).toBeTruthy();
+    const repBoth = await req('GET', `/admin/reports/revenue?vendorId=${both.id}`, admin);
+    const rowBoth = (repBoth.body.byVendor as any[]).find((r) => r.vendorId === both.id);
+    expect(rowBoth).toBeTruthy();
+    expect('ownerName' in rowBoth).toBe(true);
+    expect('ownerTitle' in rowBoth).toBe(true);
+    expect(rowBoth.ownerTitle).toBeNull();
+    // Restore the null gender so later specs see the prior state.
+    await req('PATCH', '/auth/me', comm.ownerToken, { gender: null });
   });
 
   it('submit-receipt kind=commission alias creates a COMMISSION receipt (R65 reconciliation)', async () => {
