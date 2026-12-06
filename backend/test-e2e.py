@@ -10042,6 +10042,267 @@ s, _r63_empty = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
                       "enabledPaymentMethods": []})
 check("R63 (b) empty enabled list -> 400", s == 400, _r63_empty)
 
+# ===== R64 — owner deletes (D0–D5) + reset modes (D25–D33) =====
+# Runs LAST: the reset tests WIPE this DB (demo re-seeds, factory
+# empties it). Nothing after this section may depend on seed data.
+import urllib.parse as _r64_up
+def _r64_audit(action):
+    s, log = call("GET", "/admin/audit-log", admin)
+    assert s == 200, (s, log)
+    return [r for r in log if r.get("action") == action]
+
+# --- (a) review delete: delivered order -> review -> owner deletes it ---
+# Self-contained address: the suite-global `addr` (line 173) is last
+# used ~line 2020 and may be gone by this late section — create a
+# fresh one for this section's orders instead of depending on it.
+s, _r64_addr = call("POST", "/addresses", customer, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
+assert s in (200, 201) and _r64_addr.get("id"), f"R64 address -> {s} {_r64_addr}"
+def _r64_mk_order():
+    s, o = call("POST", "/orders", customer, {
+        "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
+        "addressId": _r64_addr["id"], "deliveryType": "delivery",
+        "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+    assert s in (200, 201), f"_r64_mk_order -> {s} {o}"
+    return o
+_r64_o = _r64_mk_order()
+s, _r64_paid = pay_order(_r64_o, vendor, customer)
+check("R64 (a) paid order for review fixture", s in (200, 201) and _r64_paid.get("paymentStatus") == "paid", _r64_paid)
+s, _r64_del = call("PATCH", f"/orders/{_r64_o['id']}/status", admin, {"status": "delivered", "force": True})
+check("R64 (a) owner marks order delivered", s in (200, 201), _r64_del)
+s, _r64_rev = call("POST", "/reviews", customer, {"vendorId": rest["id"], "stars": 5, "comment": "ممتاز"})
+check("R64 (a) review created", s in (200, 201) and (_r64_rev.get("review") or {}).get("id"), _r64_rev)
+_r64_rev_id = (_r64_rev.get("review") or {}).get("id")
+s, _r64_rev403 = call("DELETE", f"/reviews/{_r64_rev_id}", customer)
+check("R64 (a) customer cannot delete a review -> 403", s == 403, _r64_rev403)
+s, _r64_revdel = call("DELETE", f"/reviews/{_r64_rev_id}", admin)
+check("R64 (a) owner deletes review -> {deleted:true}", s == 200 and _r64_revdel.get("deleted") is True, _r64_revdel)
+s, _r64_rev404 = call("DELETE", f"/reviews/{_r64_rev_id}", admin)
+check("R64 (a) repeat review delete -> 404", s == 404, _r64_rev404)
+check("R64 (a) audit row review.deleted", any(r.get("resourceId") == _r64_rev_id for r in _r64_audit("review.deleted")))
+
+# --- (b) protected identities -> 403 ---
+s, _r64_admin_id = call("POST", "/auth/login", body={"phone": "01000000000", "password": OWNER_PW})
+_r64_admin_id = _r64_admin_id.get("id")
+s, _r64_self = call("DELETE", f"/admin/users/{_r64_admin_id}", admin)
+check("R64 (b) owner cannot delete himself -> 403", s == 403, _r64_self)
+s, _r64_users = call("GET", "/admin/users", admin)
+_r64_ulist = (_r64_users.get("users") if isinstance(_r64_users, dict) else _r64_users) or []
+_r64_courier_row = next((u for u in _r64_ulist if u.get("phone") == "01000000004"), None)
+check("R64 (b) courier 01000000004 listed", _r64_courier_row is not None)
+if _r64_courier_row:
+    s, _r64_cdel = call("DELETE", f"/admin/users/{_r64_courier_row['id']}", admin)
+    check("R64 (b) owner cannot delete courier 01000000004 -> 403", s == 403, _r64_cdel)
+
+# --- (c) delivery in-flight -> 409, pending -> 200 ---
+_r64_o1 = _r64_mk_order(); s, _r64_p1 = pay_order(_r64_o1, vendor, customer)
+_r64_o2 = _r64_mk_order(); s, _r64_p2 = pay_order(_r64_o2, vendor, customer)
+s, _r64_dels = call("GET", f"/deliveries?vendorId={rest['id']}", admin)
+_r64_drows = (_r64_dels.get("deliveries") if isinstance(_r64_dels, dict) else _r64_dels) or []
+_r64_d1 = next((d for d in _r64_drows if d.get("orderId") == _r64_o1["id"]), None)
+_r64_d2 = next((d for d in _r64_drows if d.get("orderId") == _r64_o2["id"]), None)
+check("R64 (c) two delivery jobs exist", _r64_d1 is not None and _r64_d2 is not None, _r64_dels)
+if _r64_d1 and _r64_d2:
+    s, _r64_acc = call("POST", f"/deliveries/{_r64_d1['id']}/accept", courier)
+    check("R64 (c) courier accepts delivery 1", s in (200, 201), _r64_acc)
+    s, _r64_d409 = call("DELETE", f"/deliveries/{_r64_d1['id']}", admin)
+    check("R64 (c) in-flight delivery delete -> 409", s == 409, _r64_d409)
+    s, _r64_d403 = call("DELETE", f"/deliveries/{_r64_d1['id']}", customer)
+    check("R64 (c) customer delivery delete -> 403", s == 403, _r64_d403)
+    s, _r64_d200 = call("DELETE", f"/deliveries/{_r64_d2['id']}", admin)
+    check("R64 (c) pending delivery delete -> 200", s == 200 and _r64_d200.get("deleted") is True, _r64_d200)
+
+# --- (d) receipt on a live order -> 409, after cancel -> 200; refund unsettled -> 409, approved -> 200 ---
+_r64_o3 = _r64_mk_order()
+s, _r64_sub = call("POST", f"/orders/{_r64_o3['id']}/receipt", customer, {
+    "method": "vodafone_cash", "receiptNumber": f"RCPT-R64-{int(time.time())}", "amount": float(_r64_o3.get("total"))})
+check("R64 (d) receipt submitted", s in (200, 201), _r64_sub)
+s, _r64_pend = call("GET", "/payments/pending-receipts", vendor)
+_r64_prows = (_r64_pend if isinstance(_r64_pend, list) else _r64_pend.get("receipts", [])) or []
+_r64_rcpt = next((r for r in _r64_prows if r.get("orderId") == _r64_o3["id"]), None)
+check("R64 (d) pending receipt listed", _r64_rcpt is not None, _r64_pend)
+if _r64_rcpt:
+    s, _r64_r409 = call("DELETE", f"/receipts/{_r64_rcpt['id']}", admin)
+    check("R64 (d) receipt on live order -> 409", s == 409, _r64_r409)
+    s, _r64_cx = call("POST", f"/orders/{_r64_o3['id']}/cancel", customer, {"reason": "إلغاء"})
+    check("R64 (d) order cancelled", s in (200, 201), _r64_cx)
+    s, _r64_r200 = call("DELETE", f"/receipts/{_r64_rcpt['id']}", admin)
+    check("R64 (d) receipt on cancelled order -> 200", s == 200 and _r64_r200.get("deleted") is True, _r64_r200)
+_r64_o4 = _r64_mk_order(); s, _r64_p4 = pay_order(_r64_o4, vendor, customer)
+s, _r64_c4 = call("POST", f"/orders/{_r64_o4['id']}/cancel", customer, {"reason": "غيرت رأيي"})
+check("R64 (d) paid order cancelled", s in (200, 201), _r64_c4)
+_r64_refund_id = ((_r64_c4.get("refund") or {}).get("refundRequestId"))
+check("R64 (d) cancel created a pending refund request", bool(_r64_refund_id), _r64_c4)
+if _r64_refund_id:
+    s, _r64_f409 = call("DELETE", f"/refunds/{_r64_refund_id}", admin)
+    check("R64 (d) unsettled refund delete -> 409", s == 409, _r64_f409)
+    s, _r64_appr = call("POST", f"/refunds/{_r64_refund_id}/approve", admin)
+    check("R64 (d) refund approved", s in (200, 201), _r64_appr)
+    s, _r64_f200 = call("DELETE", f"/refunds/{_r64_refund_id}", admin)
+    check("R64 (d) settled refund delete -> 200", s == 200 and _r64_f200.get("deleted") is True, _r64_f200)
+
+# --- (e) service-request / subscription / settlement / courier-company deletes ---
+_r64_sr_date = (_cairo_today() + datetime.timedelta(days=2)).isoformat()
+s, _r64_sr = call("POST", "/service-requests", customer, {
+    "type": "سباكة", "area": "وسط البلد", "date": _r64_sr_date, "timeHour": 10, "description": "اختبار R64"})
+check("R64 (e) service request created", s in (200, 201) and _r64_sr.get("id"), _r64_sr)
+if _r64_sr.get("id"):
+    s, _r64_sr403 = call("DELETE", f"/service-requests/{_r64_sr['id']}", customer)
+    check("R64 (e) customer service-request delete -> 403", s == 403, _r64_sr403)
+    s, _r64_sr200 = call("DELETE", f"/service-requests/{_r64_sr['id']}", admin)
+    check("R64 (e) owner service-request delete -> 200", s == 200 and _r64_sr200.get("deleted") is True, _r64_sr200)
+    check("R64 (e) audit row service_request.deleted",
+          any(r.get("resourceId") == _r64_sr["id"] for r in _r64_audit("service_request.deleted")))
+s, _r64_plans = call("GET", "/subscriptions/plans", admin)
+_r64_plan = (_r64_plans[0] if isinstance(_r64_plans, list) else (_r64_plans.get("plans") or [None])[0])
+s, _r64_sub = call("POST", f"/subscriptions/vendor/{rest['id']}", admin, {"planId": _r64_plan["id"]})
+check("R64 (e) subscription created", s in (200, 201) and (_r64_sub.get("id") or (_r64_sub.get("subscription") or {}).get("id")), _r64_sub)
+_r64_sub_id = _r64_sub.get("id") or (_r64_sub.get("subscription") or {}).get("id")
+if _r64_sub_id:
+    s, _r64_sdel = call("DELETE", f"/subscriptions/{_r64_sub_id}", admin)
+    check("R64 (e) owner subscription delete -> 200", s == 200 and _r64_sdel.get("deleted") is True, _r64_sdel)
+s, _r64_st1 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-12", "sales": 1000, "net": 1000})
+check("R64 (e) review settlement created", s in (200, 201) and _r64_st1.get("id"), _r64_st1)
+if _r64_st1.get("id"):
+    s, _r64_stdel = call("DELETE", f"/settlements/{_r64_st1['id']}", admin)
+    check("R64 (e) review settlement delete -> 200", s == 200 and _r64_stdel.get("deleted") is True, _r64_stdel)
+s, _r64_st2 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-11", "sales": 800, "net": 800})
+if _r64_st2.get("id"):
+    s, _r64_paid2 = call("POST", f"/settlements/{_r64_st2['id']}/mark-paid", admin)
+    check("R64 (e) settlement marked paid", s in (200, 201), _r64_paid2)
+    s, _r64_st409 = call("DELETE", f"/settlements/{_r64_st2['id']}", admin)
+    check("R64 (e) paid settlement delete -> 409 (payout history is never deleted)", s == 409, _r64_st409)
+_r64_company = f"شركة اختبار R64 {int(time.time())}"
+s, _r64_creg = call("POST", "/couriers/register", customer, {"company": _r64_company, "gpsAcknowledged": True, "vehicleType": "motorcycle"})
+check("R64 (e) courier registered with a company", s in (200, 201), _r64_creg)
+s, _r64_cdel = call("DELETE", f"/admin/courier-companies/{_r64_up.quote(_r64_company)}", admin)
+check("R64 (e) owner courier-company delete -> 200", s == 200 and _r64_cdel.get("deleted") is True, _r64_cdel)
+s, _r64_c404 = call("DELETE", f"/admin/courier-companies/{_r64_up.quote(_r64_company)}", admin)
+check("R64 (e) repeat courier-company delete -> 404", s == 404, _r64_c404)
+
+# --- (f) D5 audits: product / category / news / department ---
+s, _r64_cats = call("GET", "/categories")
+_r64_rest_cat = next(c for c in _r64_cats if c.get("slug") == "restaurants")
+s, _r64_prod = call("POST", f"/vendors/{rest['id']}/products", vendor, {
+    "nameAr": "منتج للحذف R64", "categoryId": _r64_rest_cat["id"], "price": 10, "stock": 5})
+check("R64 (f) product created", s in (200, 201) and _r64_prod.get("id"), _r64_prod)
+if _r64_prod.get("id"):
+    s, _r64_pdel = call("DELETE", f"/products/{_r64_prod['id']}", vendor)
+    check("R64 (f) vendor product delete -> 200", s == 200, _r64_pdel)
+    _r64_prows = _r64_audit("product.deleted")
+    check("R64 (f) audit row product.deleted with editedBy vendor",
+          any(r.get("resourceId") == _r64_prod["id"] and (r.get("details") or {}).get("editedBy") == "vendor" for r in _r64_prows))
+s, _r64_cat = call("POST", "/categories", admin, {"nameAr": "قسم اختبار R64", "slug": f"r64-test-{int(time.time())}"})
+check("R64 (f) category created", s in (200, 201) and _r64_cat.get("id"), _r64_cat)
+if _r64_cat.get("id"):
+    s, _r64_cdel2 = call("DELETE", f"/categories/{_r64_cat['id']}", admin)
+    check("R64 (f) category delete -> 200", s == 200, _r64_cdel2)
+    check("R64 (f) audit row category.deleted",
+          any(r.get("resourceId") == _r64_cat["id"] for r in _r64_audit("category.deleted")))
+s, _r64_news = call("POST", "/news", admin, {"title": "خبر اختبار R64", "body": "نص الخبر", "source": "اختبار"})
+check("R64 (f) news created", s in (200, 201) and _r64_news.get("id"), _r64_news)
+if _r64_news.get("id"):
+    s, _r64_ndel = call("DELETE", f"/news/{_r64_news['id']}", admin)
+    check("R64 (f) news delete -> 200", s == 200, _r64_ndel)
+    check("R64 (f) audit row news.deleted",
+          any(r.get("resourceId") == _r64_news["id"] for r in _r64_audit("news.deleted")))
+s, _r64_dept = call("POST", "/admin/departments", admin, {"nameAr": "قسم إداري اختبار R64"})
+check("R64 (f) department created", s in (200, 201) and _r64_dept.get("id"), _r64_dept)
+if _r64_dept.get("id"):
+    s, _r64_ddel = call("DELETE", f"/admin/departments/{_r64_dept['id']}", admin)
+    check("R64 (f) department delete -> 200", s == 200, _r64_ddel)
+    check("R64 (f) audit row department.deleted",
+          any(r.get("resourceId") == _r64_dept["id"] for r in _r64_audit("department.deleted")))
+
+# --- (g) reset modes ---
+def _r64_preview(mode):
+    s, b = call("GET", f"/admin/reset-preview?mode={mode}", admin)
+    assert s == 200, (s, b)
+    return b
+def _r64_reset(body):
+    return call("POST", "/admin/reset", admin, body)
+_r64_req_n = [0]
+def _r64_reqid(tag):
+    _r64_req_n[0] += 1
+    return f"r64-py-{tag}-{int(time.time())}-{_r64_req_n[0]}"
+_r64_demo = _r64_preview("demo")
+_r64_factory = _r64_preview("factory")
+check("R64 (g) preview: factory deletes at least as much as demo",
+      _r64_factory["deleted"]["vendors"] >= _r64_demo["deleted"]["vendors"]
+      and _r64_factory["deleted"]["users"] > _r64_demo["deleted"]["users"], _r64_factory["deleted"])
+check("R64 (g) preview: demo candidates checked by default, factory unchecked",
+      all(c.get("checkedByDefault") for c in _r64_demo["spareCandidates"])
+      and all(not c.get("checkedByDefault") for c in _r64_factory["spareCandidates"])
+      and len(_r64_demo["spareCandidates"]) > 0, _r64_demo["spareCandidates"])
+check("R64 (g) preview: standing accounts kept in demo, deleted in factory",
+      _r64_demo["standingAccounts"]["rule"] == "kept" and _r64_factory["standingAccounts"]["rule"] == "deleted")
+s, _r64_nopw = _r64_reset({"mode": "demo", "requestId": _r64_reqid("nopw")})
+check("R64 (g) reset without password -> 400", s == 400, _r64_nopw)
+s, _r64_badmode = _r64_reset({"mode": "bogus", "password": OWNER_PW, "requestId": _r64_reqid("badmode")})
+check("R64 (g) reset with bad mode -> 400", s == 400, _r64_badmode)
+s, _r64_nokey = _r64_reset({"mode": "demo", "password": OWNER_PW})
+check("R64 (g) reset without requestId -> 400", s == 400, _r64_nokey)
+_r64_before = _r64_preview("demo")
+s, _r64_wrong = _r64_reset({"mode": "demo", "password": "definitely-wrong-password", "requestId": _r64_reqid("wrongpw")})
+check("R64 (g) wrong password -> 401, zero change", s == 401 and _r64_preview("demo")["deleted"] == _r64_before["deleted"], _r64_wrong)
+check("R64 (g) audit row admin.reset_password_failed without the password value",
+      any(r.get("action") == "admin.reset_password_failed" and "definitely-wrong-password" not in json.dumps(r)
+          for r in _r64_audit("admin.reset_password_failed")))
+s, _r64_nonowner = call("POST", "/admin/reset", vendor, {"mode": "demo", "password": OWNER_PW, "requestId": _r64_reqid("nonowner")})
+check("R64 (g) non-owner reset -> 403", s == 403, _r64_nonowner)
+# Demo happy path: build a named vendor (عربيات) first, then reset demo.
+_r64_tok, _r64_uid = _s2_user("u1d")
+s, _r64_v = call("POST", "/vendors", _r64_tok, {
+    "nameAr": "عربيات", "categoryId": _r64_rest_cat["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+check("R64 (g) عربيات vendor created", s in (200, 201) and _r64_v.get("id"), _r64_v)
+if _r64_v.get("id"):
+    s, _r64_ap = call("POST", f"/vendors/{_r64_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+    check("R64 (g) عربيات approved", s in (200, 201), _r64_ap)
+s, _r64_demo_reset = _r64_reset({"mode": "demo", "password": OWNER_PW, "requestId": _r64_reqid("demo")})
+check("R64 (g) demo reset -> 201 with seeded data", s == 201 and _r64_demo_reset.get("reset") is True
+      and (_r64_demo_reset.get("seeded") or {}).get("vendors", 0) > 0
+      and (_r64_demo_reset.get("seeded") or {}).get("orders", 0) > 0
+      and (_r64_demo_reset.get("seeded") or {}).get("errors") == []
+      and _r64_demo_reset.get("seedError") is None, _r64_demo_reset)
+check("R64 (g) demo reset spared عربيات", "عربيات" in (_r64_demo_reset.get("spared") or {}).get("vendors", []), _r64_demo_reset.get("spared"))
+check("R64 (g) password value absent from the demo reset response", OWNER_PW not in json.dumps(_r64_demo_reset))
+if _r64_v.get("id"):
+    s, _r64_still = call("GET", f"/vendors/{_r64_v['id']}", admin)
+    check("R64 (g) عربيات still readable after demo reset", s == 200, _r64_still)
+# Factory with keepIds: the checked vendor survives.
+_r64_fpre = _r64_preview("factory")
+_r64_cand = next((c for c in _r64_fpre.get("spareCandidates", []) if c.get("kind") == "vendor"), None)
+check("R64 (g) factory preview lists the عربيات candidate", _r64_cand is not None, _r64_fpre.get("spareCandidates"))
+if _r64_cand:
+    s, _r64_fkeep = _r64_reset({"mode": "factory", "password": OWNER_PW,
+                                "keepIds": [_r64_cand["id"]], "requestId": _r64_reqid("factory-keep")})
+    check("R64 (g) factory+keepIds -> 201, no seed", s == 201 and _r64_fkeep.get("reset") is True and _r64_fkeep.get("seeded") is None, _r64_fkeep)
+    check("R64 (g) factory+keepIds spared عربيات", "عربيات" in (_r64_fkeep.get("spared") or {}).get("vendors", []), _r64_fkeep.get("spared"))
+    s, _r64_kstill = call("GET", f"/vendors/{_r64_cand['id'].split(':', 1)[1]}", admin)
+    check("R64 (g) عربيات still readable after factory+keepIds", s == 200, _r64_kstill)
+# Factory full: empty, admin signs in, courier gone.
+s, _r64_ffull = _r64_reset({"mode": "factory", "password": OWNER_PW, "requestId": _r64_reqid("factory-full")})
+check("R64 (g) factory full -> 201", s == 201 and _r64_ffull.get("reset") is True, _r64_ffull)
+check("R64 (g) factory full spared only admin", _r64_ffull.get("spared", {}).get("users") == ["أحمد — مالك المنصة"]
+      and _r64_ffull.get("spared", {}).get("vendors") == [], _r64_ffull.get("spared"))
+_r64_post = _r64_preview("factory")
+check("R64 (g) factory full leaves zero orders/bookings/users/products/notifications",
+      _r64_post["deleted"]["orders"] == 0 and _r64_post["deleted"]["bookings"] == 0
+      and _r64_post["deleted"]["users"] == 0 and _r64_post["deleted"]["products"] == 0
+      and _r64_post["deleted"]["notifications"] == 0, _r64_post["deleted"])
+s, _r64_owner_ok = call("POST", "/auth/login", body={"phone": "01000000000", "password": OWNER_PW})
+check("R64 (g) owner still signs in after factory reset", s in (200, 201) and _r64_owner_ok.get("token"), _r64_owner_ok)
+s, _r64_courier_gone = call("POST", "/auth/login", body={"phone": "01000000004", "password": SEED_PW})
+check("R64 (g) courier 01000000004 login fails after factory reset", s == 401, _r64_courier_gone)
+# Reset twice: same requestId replays; a fresh key succeeds with zero counts.
+_r64_dup_key = _r64_reqid("dup")
+s, _r64_first = _r64_reset({"mode": "demo", "password": OWNER_PW, "requestId": _r64_dup_key})
+check("R64 (g) demo reset after factory -> 201", s == 201 and _r64_first.get("reset") is True, _r64_first)
+s, _r64_replay = _r64_reset({"mode": "demo", "password": OWNER_PW, "requestId": _r64_dup_key})
+check("R64 (g) same requestId replays the stored result",
+      s == 201 and _r64_replay.get("idempotentReplay") is True and _r64_replay.get("deleted") == _r64_first.get("deleted"), _r64_replay)
+check("R64 (g) password value absent from every admin.reset audit row",
+      all(OWNER_PW not in json.dumps(r) for r in _r64_audit("admin.reset")))
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

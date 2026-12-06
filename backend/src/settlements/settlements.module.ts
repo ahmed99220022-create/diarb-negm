@@ -10,15 +10,15 @@
 // exists and the no-duplicate rule — it does not recompute dues (dues
 // logic lives in the subscriptions ledger).
 import {
-  Module, Injectable, Controller, Get, Post, Param, Body,
+  Module, Injectable, Controller, Get, Post, Delete, Param, Body,
   UseGuards, NotFoundException, ConflictException, BadRequestException,
-  ValidationPipe,
+  ForbiddenException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { IsString, IsOptional, IsNumber, MinLength } from 'class-validator';
-import { Settlement, Vendor } from '../entities';
+import { Settlement, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -52,7 +52,16 @@ export class SettlementsService {
   constructor(
     @InjectRepository(Settlement) private settlements: Repository<Settlement>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
   ) {}
+
+  /** R64 (D1-7) — owner-only guard (F6): the DB role must be admin —
+   *  a route permission alone is not the check. */
+  private async assertOwner(user: AuthedUser) {
+    const db = await this.users.findOne({ where: { id: user.id } });
+    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
 
   list() {
     return this.settlements.find({ order: { createdAt: 'DESC' } })
@@ -98,6 +107,34 @@ export class SettlementsService {
     s.paidBy = u.id;
     return presentSettlement(await this.settlements.save(s));
   }
+
+  /** R64 (D1-7) — حذف تسوية واحدة (مالك فقط، نمط F6). القرار مشروط
+   *  بما تثبته الكيان واستخداماته (settlements.module.ts + entities.ts):
+   *  - status = 'review': ملخص مشتق لم يُدفع بعد (أرقام الفترة) —
+   *    يُحذف مباشرة؛ وحذفه يحرر قاعدة «تسوية واحدة لكل تاجر + فترة»
+   *    في create() فيُعاد إنشاؤها من جديد.
+   *  - status = 'paid': سجل دفع مكتمل (paidDate + paidBy يثبتان أن
+   *    المستحقات صُرفت فعلًا) — 409، تاريخ الدفع لا يُحذف أبدًا،
+   *    نفس مبدأ سجل المحفظة وسجل التدقيق (D7). */
+  async deleteSettlement(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Settlement not found');
+    const s = await this.settlements.findOne({ where: { id } });
+    if (!s) throw new NotFoundException('Settlement not found');
+    if (s.status === 'paid') {
+      throw new ConflictException('Cannot delete a paid settlement: it is the record of a completed payout — payout history is never deleted');
+    }
+    const { vendorId, period, status } = s;
+    await this.settlements.remove(s);
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'settlement.deleted', resourceType: 'settlement', resourceId: id,
+      resourceName: period, details: { vendorId, period, status },
+    }));
+    return { deleted: true, settlementId: id, vendorId, period };
+  }
 }
 
 @Controller('settlements')
@@ -114,10 +151,19 @@ export class SettlementsController {
   @Post(':id/mark-paid') markPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.markPaid(id, u);
   }
+
+  /** R64 (D1-7) — owner-only hard delete of one settlement. A 'review'
+   *  (unpaid) settlement deletes plainly; a 'paid' one 409s (payout
+   *  history is never deleted). The method-level permission overrides
+   *  the class-level 'subscriptions.manage'. */
+  @RequirePermissions('settlements.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteSettlement(id, u);
+  }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Settlement, Vendor])],
+  imports: [TypeOrmModule.forFeature([Settlement, Vendor, User, AuditLog])],
   providers: [SettlementsService],
   controllers: [SettlementsController],
   exports: [SettlementsService],

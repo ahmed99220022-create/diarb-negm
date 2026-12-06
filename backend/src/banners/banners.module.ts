@@ -8,13 +8,13 @@
 // owner-only writes. No payment, no fees.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body,
-  UseGuards, NotFoundException, ValidationPipe,
+  UseGuards, NotFoundException, ForbiddenException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, MinLength } from 'class-validator';
-import { Banner } from '../entities';
+import { Banner, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -42,7 +42,11 @@ function presentBanner(b: Banner) {
 
 @Injectable()
 export class BannersService {
-  constructor(@InjectRepository(Banner) private banners: Repository<Banner>) {}
+  constructor(
+    @InjectRepository(Banner) private banners: Repository<Banner>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+  ) {}
 
   /** Public home read: active banners only, in display order. */
   listActive() {
@@ -82,12 +86,21 @@ export class BannersService {
     return presentBanner(await this.banners.save(b));
   }
 
-  async remove(id: string) {
+  /** R64 (D4 + D5) — حذف البانر للمالك وحده (DB role أول سطر)، مع صف
+   *  تدقيق بعد الحذف (الأسماء فقط). */
+  async remove(id: string, user: AuthedUser) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Banner not found');
     const b = await this.banners.findOne({ where: { id } });
     if (!b) throw new NotFoundException('Banner not found');
     await this.banners.remove(b);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: dbUser.fullName ?? null,
+      action: 'banner.deleted', resourceType: 'banner', resourceId: id,
+      resourceName: b.title, details: { title: b.title },
+    }));
     return { deleted: true };
   }
 }
@@ -112,13 +125,13 @@ export class BannersController {
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() _u: AuthedUser) {
-    return this.svc.remove(id);
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.remove(id, u);
   }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Banner])],
+  imports: [TypeOrmModule.forFeature([Banner, User, AuditLog])],
   providers: [BannersService],
   controllers: [BannersController],
   exports: [BannersService],

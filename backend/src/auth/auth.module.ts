@@ -318,6 +318,26 @@ export class AuthService {
     return this.authPayload(u);
   }
 
+  /** R64 (D27) — بوابة كلمة المرور لإعادة تعيين المنصة: نفس مسار
+   *  التحقق في تسجيل الدخول تمامًا — مقارنة bcrypt نفسها + عداد
+   *  الإخفاق نفسه (5 إخفاقات في 15 دقيقة لنفس المعرّف ثم 429،
+   *  process-local؛ نجاح واحد يصفّر العداد). المفتاح هو هاتف المالك
+   *  `phone:<phone>` مثل login() بالضبط، فيُحسب إخفاق إعادة التعيين
+   *  مع إخفاقات الدخول والعكس. لا ينشئ جلسة ولا يغيّر كلمة المرور.
+   *  كلمة المرور نفسها لا تُسجَّل ولا تُعاد في أي رسالة خطأ. */
+  async verifyPasswordForReset(adminId: string, password: string): Promise<User> {
+    const u = await this.users.findOne({ where: { id: adminId } });
+    if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    const key = u.phone ? `phone:${u.phone}` : `id:${u.id}`;
+    this.checkLoginAttempts(key);
+    if (!password || !(await bcrypt.compare(password, u.passwordHash))) {
+      this.recordLoginFailure(key);
+      throw new UnauthorizedException('Invalid password');
+    }
+    this.clearLoginFailures(key);
+    return u;
+  }
+
   // ---- email signup + activation (the app's registration form) ----
   // R35: the code is sent by REAL email only (Brevo SMTP, see
   // backend/EMAIL.md). It is NEVER returned in an API response, and

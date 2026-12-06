@@ -175,6 +175,22 @@ export class MulterErrorFilter implements ExceptionFilter {
   }
 }
 
+/** R64 Path A (D19) — استخرج مسار التخزين من رابط عام في دلو
+ *  `photos` (الجزء بعد `/storage/v1/object/public/photos/` أو بعد
+ *  `/storage/v1/object/photos/`). أي رابط آخر (Unsplash، data:،
+ *  رابط خارجي) يعطي null — الصورة ليست في الدلو فلا تُحذف. */
+export function extractStoragePath(url: string | null | undefined): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const m = url.match(/\/storage\/v1\/object\/(?:public\/)?photos\/(.+)$/);
+  if (!m) return null;
+  const path = m[1].split('?')[0].split('#')[0].replace(/^\/+/, '');
+  if (!path || path.includes('..')) return null;
+  return path;
+}
+
+/** R64 Path A (D19) — بادئات الأنواع المسموح حذفها من الدلو. */
+export const STORAGE_KIND_PREFIXES = ['receipt/', 'product/', 'rx/', 'vendor/', 'ad/', 'avatar/'] as const;
+
 @Injectable()
 export class UploadsService {
   private readonly logger = new Logger(UploadsService.name);
@@ -322,6 +338,96 @@ export class UploadsService {
       url: `${cfg.url}/storage/v1/object/public/${PHOTO_BUCKET}/${path}`,
       path, bucket: PHOTO_BUCKET,
     };
+  }
+
+  /** R64 Path A (D19) — حذف كائن واحد من الدلو. مسار غير صالح
+   *  (خارج البادئات المعروفة أو فيه `..`) يُرفض 400 قبل أي طلب
+   *  شبكة. كائن غير موجود أصلًا (404) يُعامل كمحذوف (idempotent).
+   *  التخزين غير مهيأ (لا مفاتيح) يعطي 503 مثل الرفع — المتصل
+   *  يقرر: إعادة التعيين تكتفي بتسجيل الفشل، وحذف الإيصال/المنتج
+   *  يتجاهله بصمت. */
+  async removeObject(path: string): Promise<{ deleted: boolean; path: string }> {
+    if (!path || typeof path !== 'string' || path.includes('..') || path.startsWith('/')) {
+      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'Invalid storage path.' });
+    }
+    if (!STORAGE_KIND_PREFIXES.some((p) => path.startsWith(p))) {
+      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'Storage path must start with a known photo kind prefix.' });
+    }
+    const cfg = this.requireConfigured();
+    const res = await this.fetchImpl()(
+      `${cfg.url}/storage/v1/object/${PHOTO_BUCKET}/${path}`,
+      { method: 'DELETE', headers: this.storageHeaders(cfg) },
+    );
+    if (res.ok) return { deleted: true, path };
+    if (res.status === 404) return { deleted: true, path };
+    const bodyText = await this.readBodyText(res);
+    // R56-F2b: نفس العارض (400 على السلك + الحالة الحقيقية في
+    // الجسم) — «غير موجود» قد يصل 400 + NoSuchObject.
+    try {
+      const parsed = JSON.parse(bodyText);
+      if (parsed?.code === 'NoSuchObject' || parsed?.code === 'NotFound' || String(parsed?.statusCode) === '404') {
+        return { deleted: true, path };
+      }
+    } catch { /* ليس JSON — يسقط على خطأ التخزين أدناه */ }
+    this.logStorageErrorText('object delete', res.status, bodyText);
+    throw new BadGatewayException({
+      statusCode: 502, code: 'photo-storage-error',
+      message: `Photo delete failed (HTTP ${res.status}).`,
+    });
+  }
+
+  /** R64 Path A (D19) — حذف جماعي لإعادة التعيين: كل فشل يُسجَّل
+   *  ويُعاد في `failed` ولا يُلغي بقية الحذف داخل هذه الدفعة.
+   *  (D28: إعادة التعيين نفسها تُلغى عند أي فشل هنا — القرار
+   *  في خدمة إعادة التعيين قبل أي تغيير في قاعدة البيانات؛ هذه
+   *  الدالة تجمع الفشل فقط، لا تقرر.) التخزين غير المهيأ يعطي
+   *  كل المسارات فاشلة بالسبب نفسه. */
+  async removeObjects(paths: string[]): Promise<{ deleted: number; failed: { path: string; reason: string }[] }> {
+    const failed: { path: string; reason: string }[] = [];
+    let deleted = 0;
+    for (const p of [...new Set(paths)]) {
+      try {
+        await this.removeObject(p);
+        deleted++;
+      } catch (e) {
+        failed.push({ path: p, reason: e instanceof Error ? e.message : 'unknown error' });
+      }
+    }
+    return { deleted, failed };
+  }
+
+  /** R64 Path A (D19) — سرد كائنات الدلو تحت بادئة (recursive حتى
+   *  عمق مجلدين: `<kind>/<userId>/<file>`) — لإعادة التعيين: حذف
+   *  كائنات المستخدمين المحذوفين حتى لو لم يعد صفها في قاعدة
+   *  البيانات يحمل الرابط. يعيد المسارات الكاملة داخل الدلو. */
+  async listObjects(prefix: string): Promise<string[]> {
+    const cfg = this.requireConfigured();
+    const fetchFn = this.fetchImpl();
+    const out: string[] = [];
+    const walk = async (p: string, depth: number): Promise<void> => {
+      const res = await fetchFn(`${cfg.url}/storage/v1/object/list/${PHOTO_BUCKET}`, {
+        method: 'POST',
+        headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prefix: p, limit: 1000 }),
+      });
+      if (!res.ok) {
+        this.logStorageErrorText('object list', res.status, await this.readBodyText(res));
+        throw new BadGatewayException({
+          statusCode: 502, code: 'photo-storage-error',
+          message: `Photo list failed (HTTP ${res.status}).`,
+        });
+      }
+      const rows = (await res.json().catch(() => [])) as { name?: string; id?: string | null }[];
+      for (const row of rows) {
+        if (!row?.name) continue;
+        const full = `${p}${row.name}`;
+        // مجلد (id null) = انزل درجة أعمق؛ ملف (id موجود) = كائن.
+        if (row.id == null && depth < 2) await walk(`${full}/`, depth + 1);
+        else if (row.id != null) out.push(full);
+      }
+    };
+    await walk(prefix, 0);
+    return out;
   }
 }
 

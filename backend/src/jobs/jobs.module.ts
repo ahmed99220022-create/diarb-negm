@@ -12,7 +12,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, ILike } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
-import { Job, JobApplication, SeekerProfile, Vendor, User, Notification } from '../entities';import { JwtAuthGuard, CurrentUser } from '../common';
+import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog } from '../entities';import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
@@ -112,7 +112,19 @@ export class JobsService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
   ) {}
+
+  /** R64 (D5) — صف تدقيق واحد لكل حذف (الأسماء فقط، لا قيم)؛ اسم
+   *  الفاعل يُخزن وقت الكتابة حتى لا تظهر قائمة التدقيق بهوية عارية. */
+  private async log(actorId: string, action: string, resourceType: string, resourceId: string, details: Record<string, unknown> = {}) {
+    const actor = actorId ? await this.users.findOne({ where: { id: actorId } }) : null;
+    await this.audit.save(this.audit.create({
+      actorId, actorName: actor?.fullName ?? null,
+      action, resourceType, resourceId, details,
+      resourceName: (details.title as string) ?? (details.name as string) ?? null,
+    }));
+  }
 
   /** R35 (S11-D-04 / S4-D-07) — jobs had ZERO notify calls: a job
    *  application, a new job post, or a seeker profile never reached
@@ -225,6 +237,8 @@ export class JobsService {
       throw new ConflictException(`Cannot delete a job with ${appCount} application(s) — review them first`);
     }
     await this.jobs.remove(j);
+    // R64 (D5) — صف تدقيق بعد الحذف.
+    await this.log(user.id, 'job.deleted', 'job', id, { title: j.title, vendorId: j.vendorId, editedBy: user.role === 'admin' ? 'owner' : 'vendor' });
     return { deleted: true, jobId: id };
   }
 
@@ -417,6 +431,8 @@ export class JobsService {
       throw new ForbiddenException('Only the applicant or the owner can delete this application');
     }
     await this.apps.remove(a);
+    // R64 (D5) — صف تدقيق بعد الحذف.
+    await this.log(user.id, 'application.deleted', 'job_application', id, { jobId: a.jobId, name: a.name, editedBy: user.role === 'admin' ? 'owner' : 'applicant' });
     return { deleted: true, applicationId: id };
   }
 
@@ -432,6 +448,8 @@ export class JobsService {
       throw new ForbiddenException('Only the seeker or the owner can delete this profile');
     }
     await this.seekers.remove(s);
+    // R64 (D5) — صف تدقيق بعد الحذف.
+    await this.log(user.id, 'seeker.deleted', 'seeker_profile', id, { name: s.name, editedBy: user.role === 'admin' ? 'owner' : 'seeker' });
     return { deleted: true, seekerId: id };
   }
 }
@@ -511,7 +529,7 @@ export class JobsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User, Notification])],
+  imports: [TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog])],
   providers: [JobsService],
   controllers: [JobsController],
   exports: [JobsService],
