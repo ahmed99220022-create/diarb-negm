@@ -230,6 +230,29 @@ export class ResetService {
     const orders = await R(Order).find() as Order[];
     const bookings = await R(Booking).find() as Booking[];
     const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    // R64-followup-2 — موارد الحجز تُقرأ هنا (لا عند العدّ أدناه):
+    // حجوزات الموارد (ملعب/طاولة/طبيب/قاعة/حصة) تُنشأ بلا vendorId
+    // إطلاقًا — النشاط يُشتق من المورد (انظر تعليق Booking.vendorId
+    // في entities.ts) — فأي قراءة لـ vendorById وحدها على حجز مورد
+    // تُرجع فراغًا. حيّ: كل حجوزات الموارد التسع على الخادم
+    // vendorId=null (منها BK-MX24JDYP-7ZVQ)، وظهر اسم الملعب «—»
+    // فارغًا في شاشة تأكيد إعادة التعيين (الخطوتان، الوضعان).
+    const resourcesEarly = await R(BookableResource).find() as BookableResource[];
+    const resourceById = new Map(resourcesEarly.map((r) => [r.id, r]));
+    /** اسم العرض لحجز: اسم المورد نفسه (ملعب النجوم الخماسي / د.
+     *  أحمد — أطفال / …) أولًا؛ فإن لم يكن له مورد (حجز خدمة)
+     *  فاسم نشاطه المباشر. */
+    const bookingDisplayName = (b: Booking): string => {
+      const r = b.resourceId ? resourceById.get(b.resourceId) : undefined;
+      if (r) return r.nameAr;
+      return vendorById.get(b.vendorId ?? '')?.nameAr ?? '';
+    };
+    /** نشاط الحجز: vendorId المباشر (حجز خدمة)، وإلا نشاط مورده. */
+    const bookingVendorId = (b: Booking): string | undefined => {
+      if (b.vendorId) return b.vendorId;
+      const r = b.resourceId ? resourceById.get(b.resourceId) : undefined;
+      return r?.vendorId;
+    };
 
     // D26 — المرشحون المسمون (الموجودون فعلًا فقط): الطلب، الحجز،
     // نشاط «عربيات»، والحسابان المحميان. نشاطا الطلب/الحجز
@@ -245,7 +268,7 @@ export class ResetService {
     }
     for (const num of RESET_SPARE.bookingNumbers) {
       const b = bookings.find((x) => x.bookingNumber === num);
-      if (b) spareCandidates.push({ id: `booking:${num}`, kind: 'booking', label: `حجز ${num} — ${vendorById.get(b.vendorId ?? '')?.nameAr ?? ''} — ${b.date ?? ''}`, checkedByDefault });
+      if (b) spareCandidates.push({ id: `booking:${num}`, kind: 'booking', label: `حجز ${num} — ${bookingDisplayName(b)} — ${b.date ?? ''}`, checkedByDefault });
     }
     const arabiyat = vendors.find((v) => v.nameAr === 'عربيات');
     if (arabiyat) spareCandidates.push({ id: `vendor:${arabiyat.id}`, kind: 'vendor', label: 'نشاط عربيات', checkedByDefault });
@@ -305,7 +328,7 @@ export class ResetService {
         sparedBookings = bookings.filter((b) => keepBookingNums.has(b.bookingNumber));
         const keptVendorIds = new Set<string>(keepVendorIds);
         for (const o of sparedOrders) if (o.vendorId) keptVendorIds.add(o.vendorId);
-        for (const b of sparedBookings) if (b.vendorId) keptVendorIds.add(b.vendorId);
+        for (const b of sparedBookings) { const vid = bookingVendorId(b); if (vid) keptVendorIds.add(vid); }
         sparedVendors = vendors.filter((v) => v.nameAr === 'الإعلانات المبوبة' || keptVendorIds.has(v.id));
         sparedUsers = users.filter((u) => {
           if (u.role === 'admin') return true;
@@ -322,7 +345,7 @@ export class ResetService {
       sparedBookings = bookings.filter((b) => keepBookingNums.has(b.bookingNumber));
       const keptVendorIds = new Set<string>(keepVendorIds);
       for (const o of sparedOrders) if (o.vendorId) keptVendorIds.add(o.vendorId);
-      for (const b of sparedBookings) if (b.vendorId) keptVendorIds.add(b.vendorId);
+      for (const b of sparedBookings) { const vid = bookingVendorId(b); if (vid) keptVendorIds.add(vid); }
       sparedVendors = vendors.filter((v) => keptVendorIds.has(v.id));
       sparedUsers = users.filter((u) =>
         u.role === 'admin' || keepUserPhones.has(normPhone(u.phone)) || keepUserEmails.has(normEmail(u.email)));
@@ -367,7 +390,7 @@ export class ResetService {
 
     const products = await R(Product).find() as Product[];
     const deletedProductIds = products.filter((p) => deletedVendorIdSet.has(p.vendorId)).map((p) => p.id);
-    const resources = await R(BookableResource).find() as BookableResource[];
+    const resources = resourcesEarly;
     const deletedResourceIds = resources.filter((r) => deletedVendorIdSet.has(r.vendorId)).map((r) => r.id);
     const deletedResourceIdSet = new Set(deletedResourceIds);
     const orderItems = await R(OrderItem).find() as OrderItem[];
@@ -489,7 +512,7 @@ export class ResetService {
       const expectedVendorNames = keepIdsProvided
         ? ['الإعلانات المبوبة', ...vendors.filter((v) => keepVendorIds.has(v.id)).map((v) => v.nameAr),
             ...sparedOrders.map((o) => vendorById.get(o.vendorId ?? '')?.nameAr).filter((n): n is string => !!n),
-            ...sparedBookings.map((b) => vendorById.get(b.vendorId ?? '')?.nameAr).filter((n): n is string => !!n)]
+            ...sparedBookings.map((b) => vendorById.get(bookingVendorId(b) ?? '')?.nameAr).filter((n): n is string => !!n)]
         : [...RESET_SPARE.vendorNames];
       // الهواتف/البريدات المتوقعة: القائمة دائمًا؛ المحمية فقط إن
       // لم تُحكم بـ keepIds (عندها المُبقَى منها موجود بالبناء).

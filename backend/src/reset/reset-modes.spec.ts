@@ -24,14 +24,24 @@ const V_DEMO = { id: 'v-demo', nameAr: 'نشاط تجريبي', ownerId: 'u-regu
 
 const O_SPARED = { id: 'o-spared', orderNumber: 'DN-MX22B4JM-BM0R', vendorId: 'v-kheir', userId: 'u-regular' };
 const O_REGULAR = { id: 'o-regular', orderNumber: 'DN-OTHER-0001', vendorId: 'v-demo', userId: 'u-regular' };
-const B_SPARED = { id: 'b-spared', bookingNumber: 'BK-MX24JDYP-7ZVQ', vendorId: 'v-field', userId: 'u-regular', date: '2026-12-09' };
+// R64-followup-2 — الشكل الحي الحقيقي لحجز مورد: vendorId ‏null‏
+// إطلاقًا والنشاط يُشتق من المورد (resourceId)؛ هكذا تُنشأ كل
+// حجوزات الموارد عبر POST /bookings (انظر commerce.module.ts)،
+// وهكذا كان حجز أحمد الحي BK-MX24JDYP-7ZVQ وقت الفشل (vendorId
+// null على الخادم — تحقق حي 2026-12-06: كل حجوزات الموارد التسع
+// vendorId=null). الاختبارات القديمة وضعت vendorId مباشرةً فأخفت
+// العطل: اسم الملعب كان يأتي من vendorById لا من المورد.
+const B_SPARED = { id: 'b-spared', bookingNumber: 'BK-MX24JDYP-7ZVQ', vendorId: null, resourceId: 'r-field', userId: 'u-regular', date: '2026-12-09' };
 const B_REGULAR = { id: 'b-regular', bookingNumber: 'BK-OTHER-0001', vendorId: 'v-demo', userId: 'u-regular', date: '2026-12-10' };
+// مورد الملعب: اسمه هو ما يجب أن يظهر في شاشة التأكيد.
+const R_FIELD = { id: 'r-field', vendorId: 'v-field', type: 'field', nameAr: 'ملعب النجوم الخماسي' };
 
 const ROWS: Record<string, unknown[]> = {
   User: [ADMIN, COURIER, AAA, SEVEN, SEED_VENDOR, FIXTURE, EMPLOYEE, REGULAR],
   Vendor: [V_ARABIYAT, V_KHEIR, V_FIELD, V_CLASSIFIEDS, V_DEMO],
   Order: [O_SPARED, O_REGULAR],
   Booking: [B_SPARED, B_REGULAR],
+  BookableResource: [R_FIELD],
 };
 
 function stubRepo(entityName: string, rows: Record<string, unknown[]>) {
@@ -163,10 +173,24 @@ describe('R64 reset modes (D25–D26)', () => {
     expect(plan.sparedBookings).toEqual([]);
   });
 
+  it('booking candidate label resolves the field name when the booking has no vendorId (R64-followup-2)', async () => {
+    // الانحدار الحي: حجز مورد بلا vendorId كان يظهر في شاشة التأكيد
+    // «حجز BK-MX24JDYP-7ZVQ — — 2026-12-09» (الاسم فارغ) لأن التسمية
+    // قرأت vendorById فقط. الاسم الصحيح يأتي من مورد الحجز.
+    const svc = makeService();
+    for (const mode of ['demo', 'factory'] as const) {
+      const plan = await svc.computeResetPlan({ mode });
+      const cand = plan.spareCandidates.find((c) => c.id === 'booking:BK-MX24JDYP-7ZVQ');
+      expect(cand).toBeTruthy();
+      expect(cand!.label).toBe('حجز BK-MX24JDYP-7ZVQ — ملعب النجوم الخماسي — 2026-12-09');
+    }
+  });
+
   it('factory keepIds: keeping the booking spares its field vendor whole', async () => {
     const svc = makeService();
     const plan = await svc.computeResetPlan({ mode: 'factory', keepIds: ['booking:BK-MX24JDYP-7ZVQ'] });
     expect(plan.sparedBookings).toEqual(['BK-MX24JDYP-7ZVQ']);
+    // النشاط يُستثنى عبر مورد الحجز لا عبر vendorId المباشر (null حيًا).
     expect(plan.sparedVendors.map((v) => v.id)).toEqual(['v-field']);
     expect(plan.deletedOrderIds).toEqual(expect.arrayContaining(['o-spared']));
   });
