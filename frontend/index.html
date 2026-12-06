@@ -14983,13 +14983,31 @@ function adminGrants(){
     }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '
       + (cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>'))
+      /* Audit-followup-3 W1 — activation is a SECOND, separate pill:
+         «مفعّل» / «بانتظار التفعيل» (from emailVerified/phoneVerified via
+         w4ActivationLabel), never folded into the «نشط» status pill — a
+         pending account reads status 'active' on the server, so «نشط»
+         alone hid the pending state from the owner (followup-2 live
+         failure: the card showed only «نشط» and no activate control). */
+      + w4ActivationPill(cu)
       + '<br /><span class="small muted">'+esc(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+w15RegTxt(cu)+'</span><br />'
       + '<span class="small">إمكانية البيع: '+(cu.sellerGrant ? '<b>ممنوحة</b>' : 'غير ممنوحة')+(cu.sellerGrant && cu.sellerCat && catOf(cu.sellerCat) ? ' — قسم النشر المفتوح: <b>'+esc(catOf(cu.sellerCat).name)+'</b>' : '')+' — إمكانية التوصيل: '+(cu.courierGrant ? '<b>ممنوحة</b>' : 'غير ممنوحة')+'</span></div>'
       + '<div class="row-actions">'
       + '<label class="small" style="font-weight:800">قسم النشر <select id="gr-cat-'+cu.id+'" onchange="ownerSellerCatChange(\''+cu.id+'\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)"><option value=""'+((cu.sellerCat||'')==='' ? ' selected' : '')+'>— اختر قسم النشر —</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((cu.sellerCat||'')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>'
       + '<button class="btn '+(cu.sellerGrant ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerGrantToggle(\''+cu.id+'\',\'sell\')">'+(cu.sellerGrant ? 'سحب صلاحية النشر' : 'فتح صلاحية النشر')+'</button>'
       + '<button class="btn '+(cu.courierGrant ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerGrantToggle(\''+cu.id+'\',\'deliver\')">'+(cu.courierGrant ? 'سحب إمكانية التوصيل' : 'منح إمكانية التوصيل')+'</button>'
-      + (cu.status!=='banned' ? '<button class="btn btn-ghost btn-sm" onclick="ownerToggleCustomer(\''+cu.id+'\')">'+(cu.status==='active' ? 'إيقاف الحساب مؤقتًا' : 'إعادة تفعيل الحساب')+'</button>' : '')
+      /* Audit-followup-3 W1 — the owner-activate control (R48) on THIS
+         card, not only in the member directory: a pending account gets
+         «تفعيل الحساب» (POST /admin/users/:id/activate via
+         w4ActivateUser), shown only while pending. This is the control
+         the followup-2 re-check found missing here. */
+      + ((cu && w4ActivationLabel(cu) === 'بانتظار التفعيل') ? '<button class="btn btn-green btn-sm" onclick="w4ActivateUser(\''+cu.id+'\')">تفعيل الحساب</button>' : '')
+      /* Audit-followup-3 W1 — the unsuspend label was «إعادة تفعيل
+         الحساب», which collides with account activation («تفعيل
+         الحساب» above): «إلغاء الإيقاف» says what it does (lifts a
+         suspension) and can no longer be read as activating a pending
+         account. */
+      + (cu.status!=='banned' ? '<button class="btn btn-ghost btn-sm" onclick="ownerToggleCustomer(\''+cu.id+'\')">'+(cu.status==='active' ? 'إيقاف الحساب مؤقتًا' : 'إلغاء الإيقاف')+'</button>' : '')
       /* R-17 (P17-D1a): delete the account itself. Same row, same owner-only
          tab (adminGrants returns the owner-only empty state via
          guardOwnerOnly at L11848), same self-guard as the suspend button:
@@ -15095,10 +15113,13 @@ function ownerToggleCustomer(userId){
   apiPatch('/admin/users/' + userId + '/status', {status: next}).then(function(res){
     var st = (res && res.status) ? res.status : next;
     try{ if(W4.users[userId]) W4.users[userId].status = st; }catch(e){}
-    try{ addLog(st === 'active' ? 'أعاد المالك تفعيل حساب «' + uname + '».' : 'أوقف المالك حساب «' + uname + '» مؤقتًا.'); }catch(e){}
+    /* Audit-followup-3 W1 — «إلغاء الإيقاف»، لا «إعادة تفعيل»: lifting a
+       suspension is not account activation (تفعيل الحساب = flipping
+       emailVerified/phoneVerified), and the old wording collided with it. */
+    try{ addLog(st === 'active' ? 'ألغى المالك إيقاف حساب «' + uname + '».' : 'أوقف المالك حساب «' + uname + '» مؤقتًا.'); }catch(e){}
     try{ w14AfterMutation('users'); }catch(e){}
     try{ render(); }catch(e){}
-    toast(st === 'active' ? 'تمت إعادة تفعيل الحساب.' : 'تم إيقاف الحساب مؤقتًا.');
+    toast(st === 'active' ? 'تم إلغاء إيقاف الحساب.' : 'تم إيقاف الحساب مؤقتًا.');
   }).catch(function(e){ w4Err(e); });
 }
 function ownerSetBizCat(bizId, catId){
@@ -25436,14 +25457,20 @@ adminRoles = function(){
     + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا مع سبب. <b>الإيقاف يسري فورًا.</b></p><div class="grid" style="gap:10px">';
   /* كل المستخدمين من دليل الخادم (W4.users) — لا من S.customers الذي
      يحوي المستخدم الحالي فقط في وضع الخادم */
-  Object.keys(W4.users || {}).map(function(uid){ var u = W4.users[uid] || {}; return {id: u.id || uid, name: u.fullName || '—', phone: u.phone || '', status: u.status || 'active', reason: u.reason || '', canAds: u.canAds !== false, canReview: u.canReview !== false}; }).forEach(function(cu, idx){
+  Object.keys(W4.users || {}).map(function(uid){ var u = W4.users[uid] || {}; return {id: u.id || uid, name: u.fullName || '—', phone: u.phone || '', status: u.status || 'active', reason: u.reason || '', canAds: u.canAds !== false, canReview: u.canReview !== false, activationStatus: u.activationStatus || '', emailVerified: u.emailVerified, phoneVerified: u.phoneVerified}; }).forEach(function(cu, idx){
     var pill = cu.status === 'active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status === 'suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(cu.name) + '</b> ' + pill + '<br /><span class="small muted">' + esc(cu.phone) + (cu.reason ? ' — سبب الإجراء: ' + esc(cu.reason) : '') + '</span></div>'
+    /* Audit-followup-3 W1 — activation as its own pill beside the status
+       pill (same split as the grants card): «مفعّل» / «بانتظار التفعيل»,
+       never folded into «نشط». */
+    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(cu.name) + '</b> ' + pill + w4ActivationPill(cu) + '<br /><span class="small muted">' + esc(cu.phone) + (cu.reason ? ' — سبب الإجراء: ' + esc(cu.reason) : '') + '</span></div>'
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-' + cu.id + '" ' + (cu.canAds ? 'checked' : '') + ' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-' + cu.id + '" ' + (cu.canReview ? 'checked' : '') + ' /><span class="tr"></span></span>تقييمات</label>'
       + '<label class="small muted">الحالة <select id="cu-st-' + cu.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"' + (cu.status === 'active' ? ' selected' : '') + '>نشط</option><option value="suspended"' + (cu.status === 'suspended' ? ' selected' : '') + '>إيقاف مؤقت</option><option value="banned"'+(cu.status==='banned'?' selected':'')+'>محظور</option></select></label>'
       + '<label class="small muted">السبب <input id="cu-rs-' + cu.id + '" value="' + esc(cu.reason || '') + '" placeholder="سبب الإيقاف" style="width:170px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
+      /* Audit-followup-3 W1 — same owner-activate control as the grants
+         card and the directory: «تفعيل الحساب» while pending only. */
+      + ((cu && w4ActivationLabel(cu) === 'بانتظار التفعيل') ? '<button class="btn btn-green btn-sm" onclick="w4ActivateUser(\'' + cu.id + '\')">تفعيل الحساب</button>' : '')
       + '<button class="btn btn-green btn-sm" onclick="saveCustomerPerms(\'' + cu.id + '\')">حفظ</button>'
       + '</div></div>';
   });
@@ -27027,6 +27054,17 @@ function w4DirRolePill(u){
   var name = r ? r.name : (u.customRoleName || '');
   return '<span class="pill pill-new">' + esc(name || '') + '</span>';
 }
+/* Audit-followup-3 W1 — suspension state as its own Arabic label/pill,
+   separate from the activation pill: a row always shows BOTH («نشط» /
+   «موقوف مؤقتًا» / «محظور» AND «مفعّل» / «بانتظار التفعيل»), so a
+   pending account can never again read as simply «نشط», and a suspended
+   but activated account can never again read as merely «مفعّل». */
+function w4StatusLabelAr(st){
+  return st === 'suspended' ? 'موقوف مؤقتًا' : (st === 'banned' ? 'محظور' : 'نشط');
+}
+function w4StatusPill(st){
+  return st === 'suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : (st === 'banned' ? '<span class="pill pill-late">محظور</span>' : '<span class="pill pill-paid">نشط</span>');
+}
 function w4ActivationLabel(u){
   /* R44: activation is NOT the account status. 'pending' iff NEITHER
      activation path completed (not emailVerified and not phoneVerified)
@@ -27053,7 +27091,10 @@ function w4DirRowHTML(u){
      while pending; an active account has nothing to activate. */
   var actBtn = (uid && w4ActivationLabel(u) === 'بانتظار التفعيل')
     ? '<button class="btn btn-green btn-sm" onclick="w4ActivateUser(\'' + uid + '\')">تفعيل الحساب</button>' : '';
-  return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc((u && u.fullName) || '—') + '</b> ' + w4DirRolePill(u) + w4ActivationPill(u) + '<br />'
+  /* Audit-followup-3 W1 — the directory row showed the activation pill
+     but no suspension pill: a suspended-but-activated user looked
+     identical to an active one. Both pills now render, side by side. */
+  return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc((u && u.fullName) || '—') + '</b> ' + w4DirRolePill(u) + w4StatusPill(u && u.status) + w4ActivationPill(u) + '<br />'
     + '<span class="small muted">' + esc((u && u.phone) || '') + (u && u.email ? ' — <span dir="ltr">' + esc(u.email) + '</span>' : '') + '</span></div>'
     + (uid
       ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w4DirDetails(\'' + uid + '\')">عرض الملف الكامل</button>' + actBtn + '<button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + uid + '\')">إعادة تعيين كلمة المرور</button></div></div>'
@@ -27124,7 +27165,7 @@ function w4DirDetails(userId){
       + '<div class="kv"><span>الهاتف</span><b dir="ltr">' + esc(u.phone || '—') + '</b></div>'
       + '<div class="kv"><span>الإيميل</span><b dir="ltr">' + esc(u.email || '—') + '</b></div>'
       + '<div class="kv"><span>المدينة</span><b>' + esc(u.city || '—') + '</b></div>'
-      + '<div class="kv"><span>الحالة</span><b>' + esc(u.status || '') + '</b></div>'
+      + '<div class="kv"><span>الحالة</span><b>' + w4StatusLabelAr(u.status) + '</b></div>'
       + (w4ActivationLabel(u) ? '<div class="kv"><span>التفعيل</span><b>' + w4ActivationLabel(u) + '</b></div>' : '')
       + '<div class="kv"><span>نوع الحساب</span><b>' + esc(w4DirBaseRoleAr(u.role)) + '</b></div>'
       + '<div class="kv"><span>تاريخ التسجيل</span><b>' + esc(u.createdAt ? w3FmtCairoDate(u.createdAt) : '—') + '</b></div>';
@@ -33693,6 +33734,15 @@ function w15GrantRows(){
            يردّ createdAt) — به يقيَّد تبويب المنح بنطاق التاريخ. */
         createdAt: u.createdAt || '',
         status: u.status || 'active',
+        /* Audit-followup-3 W1: carry the activation state through —
+           the grants card must show «مفعّل / بانتظار التفعيل» distinctly
+           from the suspension state, and offer «تفعيل الحساب» while
+           pending (POST /admin/users/:id/activate). Without these fields
+           the card could only show the «نشط» status pill — which reads
+           'active' for a pending account too, exactly the live
+           followup-2 failure. */
+        activationStatus: u.activationStatus || '',
+        emailVerified: u.emailVerified, phoneVerified: u.phoneVerified,
         sellerGrant: !!firstAppr,
         sellerCat: firstAppr ? (firstAppr.cat || '') : '',
         sellerCats: appr.map(function(b){ return b.cat; }),
