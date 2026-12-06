@@ -414,6 +414,11 @@ export class Order {
    *  The full receipt row lives in `payment_receipts`; these columns
    *  are the order's snapshot so every order read carries them. */
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  /** R60 — receipt photo (Supabase public URL from POST /uploads/photo
+   *  kind 'receipt'): the customer may send a photo instead of, or in
+   *  addition to, the receipt number. Text column: a public URL is
+   *  short, but text costs nothing and matches the Rx photo precedent. */
+  @Column({ type: 'text', nullable: true }) receiptPhotoUrl?: string | null;
   @Column({ type: 'varchar', nullable: true }) receiptMethod?: PaymentMethod | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
   @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
@@ -626,6 +631,8 @@ export class Booking {
    *  booking, confirmed/rejected by the vendor. Bookings are
    *  prepaid-only, so `receiptAmount` must equal `totalPrice`. */
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  /** R60 — receipt photo, same shape as Order.receiptPhotoUrl. */
+  @Column({ type: 'text', nullable: true }) receiptPhotoUrl?: string | null;
   @Column({ type: 'varchar', nullable: true }) receiptMethod?: PaymentMethod | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
   @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
@@ -1483,7 +1490,14 @@ export class PaymentReceipt {
   @Column() userId!: string;
   @Column() vendorId!: string;
   @Column({ type: 'varchar' }) method!: PaymentMethod;
-  @Column() receiptNumber!: string;
+  /** R60 — nullable: a photo-only receipt evidences the payment with
+   *  receiptPhotoUrl and no number. The live-number partial unique
+   *  index above is unaffected: Postgres treats NULLs as distinct, so
+   *  NULL numbers never collide with each other or with a real number. */
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  /** R60 — receipt photo (Supabase public URL), same shape as the
+   *  Order/Booking snapshot columns. */
+  @Column({ type: 'text', nullable: true }) receiptPhotoUrl?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
   @Column({ nullable: true }) rejectReason?: string;

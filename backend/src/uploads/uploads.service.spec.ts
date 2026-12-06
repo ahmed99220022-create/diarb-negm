@@ -78,6 +78,17 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     await expect(svc.uploadPhoto('u1', file, 'nope' as any)).rejects.toMatchObject({ status: 400 });
   });
 
+  // R60 — 'receipt' is a real kind: a receipt photo uploads under
+  // receipt/<userId>/ and returns a public URL like every other kind.
+  it("uploadPhoto() accepts kind 'receipt' and stores it under the receipt/ prefix", async () => {
+    const { svc, calls } = serviceWithFakeStorage(true);
+    const res = await svc.uploadPhoto('user-42', file, 'receipt');
+    expect(res.bucket).toBe(PHOTO_BUCKET);
+    expect(res.url).toContain('/photos/receipt/user-42/');
+    expect(res.path.startsWith('receipt/user-42/')).toBe(true);
+    expect(calls.some((c) => c.url.includes('/object/photos/receipt/user-42/'))).toBe(true);
+  });
+
   it('uploadPhoto() rejects a file over 5 MB with 400', async () => {
     const { svc } = serviceWithFakeStorage(true);
     const big = { buffer: Buffer.alloc(6 * 1024 * 1024), mimetype: 'image/jpeg', size: 6 * 1024 * 1024, originalname: 'big.jpg' };
