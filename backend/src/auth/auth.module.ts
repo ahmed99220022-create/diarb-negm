@@ -17,6 +17,9 @@ import { IsString, IsOptional, MinLength, IsEmail, IsBoolean } from 'class-valid
 import { User, OtpCode, Employee, Vendor, Courier, Notification } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
+/** R61 — Egyptian mobile + name-script validation, shared with
+ *  commerce (see common.ts). */
+import { isEgyptianMobile, normalizeEgyptianPhone, isNameScriptValid } from '../common';
 import { effectivePermissions } from '../rbac';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError } from 'typeorm';
@@ -73,11 +76,16 @@ export class LoginDto {
 }
 /** Email signup (the app's form: name + email + password, no role choice).
  *  The account is created UNVERIFIED; a 6-digit activation code is issued
- *  (POST /auth/verify-email) and NO token is returned until it is verified. */
+ *  (POST /auth/verify-email) and NO token is returned until it is verified.
+ *  R61 — `phone` is REQUIRED here too (the app's signup form uses this
+ *  path, so email-only accounts with phone NULL can no longer be created):
+ *  an Egyptian mobile, unique across accounts. The frontend collects it
+ *  at signup; legacy email-only accounts add it via PATCH /auth/me. */
 export class RegisterEmailDto {
   @IsString() fullName!: string;
   @IsEmail() email!: string;
   @IsString() @MinLength(6) password!: string;
+  @IsString() phone!: string;
 }
 export class VerifyEmailDto {
   @IsEmail() email!: string;
@@ -108,7 +116,18 @@ export class ChangePasswordDto {
  *  it without re-verification could lock the account out of email codes.
  *  The frontend shows the email read-only. */
 export class UpdateMeDto {
-  @IsString() @MinLength(2) fullName!: string;
+  /** R61 — fullName is optional now: a legacy email-only account adds
+   *  its mobile via PATCH /auth/me with `{ phone }` alone, without
+   *  having to resend its name. When fullName IS sent it is still
+   *  trimmed and saved, exactly as before (no new name rule here —
+   *  the 4-part/script checks live on the register paths only, so a
+   *  legacy account is never blocked from adding its phone by its
+   *  existing name). */
+  @IsOptional() @IsString() @MinLength(2) fullName?: string;
+  /** R61 — optional mobile for legacy email-only accounts (and for
+   *  any account correcting its number). Same Egyptian-mobile format
+   *  + uniqueness rule as registration; validated in updateMe(). */
+  @IsOptional() @IsString() phone?: string;
 }
 /** Employee login (the app's «دخول الموظف» screen: name select + password).
  *  Resolved server-side via the employee record — no phone is exposed. */
@@ -375,18 +394,46 @@ export class AuthService {
     if (!isFourPartName(dto.fullName)) {
       throw new BadRequestException('Full name must have four parts');
     }
+    // R61 — name script: every part Arabic-script or Latin letters
+    // only (no digits/symbols); the 4-part rule above still applies.
+    if (!isNameScriptValid(dto.fullName)) {
+      throw new BadRequestException('الاسم يجب أن يتكوّن من حروف عربية أو إنجليزية فقط بدون أرقام أو رموز');
+    }
+    // R61 — phone is REQUIRED on the email path now and must be a
+    // valid Egyptian mobile, unique across accounts (same 400 message
+    // as the phone path on conflict). Stored canonical (normalised).
+    const phone = normalizeEgyptianPhone(dto.phone);
+    if (!isEgyptianMobile(phone)) {
+      throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+    }
     const email = dto.email.trim().toLowerCase();
     const existing = await this.users.findOne({ where: { email } });
     if (existing) {
+      // R61 — the supplied phone must not belong to a DIFFERENT
+      // account, even on the re-issue branch.
+      const phoneOwner = await this.users.findOne({ where: { phone } });
+      if (phoneOwner && phoneOwner.id !== existing.id) {
+        throw new BadRequestException('Phone already registered');
+      }
       if (existing.emailVerified) throw new BadRequestException('Email already registered');
       // Unverified account (e.g. the first activation email never
       // arrived / sending failed): re-issue a fresh code instead of
       // blocking the user with 'already registered'.
+      // R61 — the re-registering user supplied a phone and this
+      // account has none yet: store it, so the account does not stay
+      // a phoneless legacy account. A phone already on the account is
+      // left untouched (change it via PATCH /auth/me).
+      if (!existing.phone) {
+        existing.phone = phone;
+        await this.users.save(existing);
+      }
       const code = await this.issueEmailCode(email, 'activation', existing.fullName);
       return { ...code, id: existing.id, email: existing.email, fullName: existing.fullName, reissued: true };
     }
+    const phoneTaken = await this.users.findOne({ where: { phone } });
+    if (phoneTaken) throw new BadRequestException('Phone already registered');
     const u = this.users.create({
-      phone: null,
+      phone,
       email,
       passwordHash: await bcrypt.hash(dto.password, 10),
       fullName: dto.fullName,
@@ -399,10 +446,16 @@ export class AuthService {
     // (entities.ts) rejects the second insert with 23505; that maps
     // here to 400 'Email already registered', never a 500, and no
     // second account row is ever created.
+    // R61 — the same race exists for the phone (UNIQUE index on
+    // users.phone): a 23505 is disambiguated by re-reading which
+    // identity is taken, so a phone race reports 'Phone already
+    // registered' instead of misreporting the email.
     try {
       await this.users.save(u);
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        const phoneRace = await this.users.findOne({ where: { phone } });
+        if (phoneRace) throw new BadRequestException('Phone already registered');
         throw new BadRequestException('Email already registered');
       }
       throw e;
@@ -511,11 +564,27 @@ export class AuthService {
 
   /** R35 (F-LocalOnly, D-71): update the caller's own display name.
    *  Email is not editable here (see UpdateMeDto). Returns the same
-   *  shape as me() so the frontend can re-apply the session. */
+   *  shape as me() so the frontend can re-apply the session.
+   *  R61 — also the path for legacy email-only accounts to ADD their
+   *  mobile (`{ phone }`, fullName optional now): same Egyptian-mobile
+   *  format + uniqueness as registration, excluding the caller's own
+   *  row (re-saving your own number is fine). Arabic 400s on a bad
+   *  format or a number that belongs to another account. */
   async updateMe(userId: string, dto: UpdateMeDto) {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('User not found');
-    u.fullName = dto.fullName.trim();
+    if (dto.fullName !== undefined) u.fullName = dto.fullName.trim();
+    if (dto.phone !== undefined) {
+      const phone = normalizeEgyptianPhone(dto.phone);
+      if (!isEgyptianMobile(phone)) {
+        throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+      }
+      const owner = await this.users.findOne({ where: { phone } });
+      if (owner && owner.id !== u.id) {
+        throw new BadRequestException('رقم الموبايل مسجّل بالفعل لحساب آخر');
+      }
+      u.phone = phone;
+    }
     await this.users.save(u);
     return this.me(userId);
   }

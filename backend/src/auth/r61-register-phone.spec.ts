@@ -1,0 +1,200 @@
+// R61 — registration phone requirement + order delivery phone (backend).
+// Unit-level: no DB, no HTTP. The pure validators in common.ts are tested
+// directly; AuthService.registerEmail / register / updateMe are tested
+// with stub repositories (same pattern as logout.spec.ts).
+import { JwtService } from '@nestjs/jwt';
+import { AuthService } from './auth.module';
+import {
+  isEgyptianMobile, normalizeEgyptianPhone, realPhone, isNameScriptValid,
+  LEGACY_PLACEHOLDER_PHONE,
+} from '../common';
+
+function stubRepo(extra: Record<string, unknown> = {}) {
+  return {
+    findOne: jest.fn(),
+    find: jest.fn().mockResolvedValue([]),
+    create: jest.fn((x: unknown) => x),
+    save: jest.fn((x: unknown) => Promise.resolve(x)),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    ...extra,
+  };
+}
+
+function makeService(usersRepo: ReturnType<typeof stubRepo>, otpsRepo?: ReturnType<typeof stubRepo>) {
+  const jwt = new JwtService({ secret: 'r61-test-secret' });
+  const svc = new AuthService(
+    usersRepo as never,
+    (otpsRepo ?? stubRepo()) as never,
+    stubRepo() as never,
+    stubRepo() as never,
+    stubRepo() as never,
+    jwt,
+    { sendActivationCode: jest.fn().mockResolvedValue(undefined) } as never,
+  );
+  return svc;
+}
+
+describe('R61 Egyptian mobile validation', () => {
+  it.each(['01000000001', '01112345678', '01234567890', '01598765432'])(
+    'accepts %s', (p) => expect(isEgyptianMobile(p)).toBe(true),
+  );
+  it.each([
+    '0100000001', // 10 digits
+    '010000000011', // 12 digits
+    '01912345678', // 019 is not a mobile prefix
+    '02012345678', // landline-looking
+    '0101234567a', // letter
+    '', null, undefined,
+  ])('rejects %s', (p) => expect(isEgyptianMobile(p as string)).toBe(false));
+
+  it('normalises pasted numbers (spaces/dashes) before validating', () => {
+    expect(normalizeEgyptianPhone('0100 000 0001')).toBe('01000000001');
+    expect(normalizeEgyptianPhone('0100-000-0001')).toBe('01000000001');
+    expect(isEgyptianMobile('0100 000 0001')).toBe(true);
+  });
+
+  it('realPhone treats the legacy placeholder as missing', () => {
+    expect(LEGACY_PLACEHOLDER_PHONE).toBe('01012345678');
+    expect(realPhone('01012345678')).toBeNull();
+    expect(realPhone(null)).toBeNull();
+    expect(realPhone(undefined)).toBeNull();
+    expect(realPhone('')).toBeNull();
+    expect(realPhone('01000000001')).toBe('01000000001');
+    expect(realPhone('0100 000 0001')).toBe('01000000001');
+  });
+});
+
+describe('R61 full-name script rule', () => {
+  it('accepts all-Arabic and all-Latin four-part names', () => {
+    expect(isNameScriptValid('أحمد نجاح فرج عبد الله')).toBe(true);
+    expect(isNameScriptValid('Ahmed Nagah Farag Abdallah')).toBe(true);
+  });
+  it('accepts a mixed-script name when each part is one script', () => {
+    expect(isNameScriptValid('Ahmed نجاح فرج عبد الله')).toBe(true);
+  });
+  it.each([
+    'عميل الجولة رقم 8', // digit part
+    'مندوب اختبار عام G7', // digit inside a part
+    'بائع اختبار عام S2-x', // digit + symbol
+    'أحمد ٨ نجاح فرج', // Arabic-Indic digit
+    'أحمد! نجاح فرج عبد', // symbol
+    '', '   ',
+  ])('rejects %s', (n) => expect(isNameScriptValid(n)).toBe(false));
+});
+
+describe('R61 registerEmail', () => {
+  const base = {
+    fullName: 'عميل اختبار تفعيل عام',
+    email: 'r61-new@example.test',
+    password: 'TestPass2026!',
+    phone: '01000000001',
+  };
+
+  it('creates the account with the phone, still UNVERIFIED, no token', async () => {
+    const users = stubRepo();
+    const otps = stubRepo();
+    users.findOne.mockResolvedValue(null);
+    otps.findOne.mockResolvedValue(null); // no prior code → no resend cooldown
+    const svc = makeService(users, otps);
+    const r = await svc.registerEmail({ ...base });
+    expect(users.create).toHaveBeenCalledWith(expect.objectContaining({
+      phone: '01000000001', email: 'r61-new@example.test', emailVerified: false,
+    }));
+    expect(r).toMatchObject({ sent: true, email: 'r61-new@example.test' });
+    expect((r as Record<string, unknown>).token).toBeFalsy();
+  });
+
+  it('rejects a missing/invalid phone with a 400', async () => {
+    const users = stubRepo();
+    const svc = makeService(users);
+    await expect(svc.registerEmail({ ...base, phone: '01912345678' }))
+      .rejects.toThrow('رقم الموبايل غير صحيح');
+    await expect(svc.registerEmail({ ...base, phone: '' }))
+      .rejects.toThrow('رقم الموبايل غير صحيح');
+    expect(users.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a phone already on another account (same message as the phone path)', async () => {
+    const users = stubRepo();
+    users.findOne.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      (where.phone ? { id: 'other-user', phone: '01000000001' } : null));
+    const svc = makeService(users);
+    await expect(svc.registerEmail({ ...base })).rejects.toThrow('Phone already registered');
+  });
+
+  it('rejects a name with digits/symbols with an Arabic 400', async () => {
+    const users = stubRepo();
+    const svc = makeService(users);
+    await expect(svc.registerEmail({ ...base, fullName: 'عميل الجولة رقم 8' }))
+      .rejects.toThrow('حروف عربية أو إنجليزية');
+    expect(users.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the 4-part rule', async () => {
+    const users = stubRepo();
+    const svc = makeService(users);
+    await expect(svc.registerEmail({ ...base, fullName: 'أحمد نجاح فرج' }))
+      .rejects.toThrow('four parts');
+  });
+
+  it('re-issue branch stores the phone on a still-unverified account', async () => {
+    const users = stubRepo();
+    const otps = stubRepo();
+    const existing = { id: 'u1', email: 'r61-new@example.test', phone: null, emailVerified: false, fullName: base.fullName };
+    users.findOne.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      (where.email ? existing : null));
+    otps.findOne.mockResolvedValue(null);
+    const svc = makeService(users, otps);
+    const r = await svc.registerEmail({ ...base });
+    expect(r).toMatchObject({ reissued: true });
+    expect(users.save).toHaveBeenCalledWith(expect.objectContaining({ phone: '01000000001' }));
+  });
+});
+
+describe('R61 updateMe (PATCH /auth/me)', () => {
+  function meSetup(selfPhone: string | null = null) {
+    const users = stubRepo();
+    const self = { id: 'u1', phone: selfPhone, fullName: 'عميل اختبار تفعيل عام', role: 'customer', status: 'active', emailVerified: true };
+    users.findOne.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
+      if (where.id) return self;
+      if (where.phone === '01000000004') return { id: 'courier-user', phone: '01000000004' };
+      return null;
+    });
+    const employees = stubRepo();
+    const vendors = stubRepo();
+    const couriers = stubRepo();
+    const jwt = new JwtService({ secret: 'r61-test-secret' });
+    const svc = new AuthService(
+      users as never, stubRepo() as never, employees as never, vendors as never, couriers as never,
+      jwt, { sendActivationCode: jest.fn() } as never,
+    );
+    return { svc, users, self };
+  }
+
+  it('adds a phone with a phone-only body (no fullName required)', async () => {
+    const { svc, self } = meSetup(null);
+    const r = await svc.updateMe('u1', { phone: '0100 000 0001' } as never);
+    expect(self.phone).toBe('01000000001');
+    expect(r).toMatchObject({ phone: '01000000001' });
+  });
+
+  it('rejects a bad-format phone with an Arabic 400', async () => {
+    const { svc } = meSetup(null);
+    await expect(svc.updateMe('u1', { phone: '01912345678' } as never))
+      .rejects.toThrow('رقم الموبايل غير صحيح');
+  });
+
+  it('rejects a phone that belongs to another account with an Arabic 400', async () => {
+    const { svc } = meSetup(null);
+    await expect(svc.updateMe('u1', { phone: '01000000004' } as never))
+      .rejects.toThrow('مسجّل بالفعل');
+  });
+
+  it('re-saving your own number is fine, and fullName-only still works', async () => {
+    const { svc, self } = meSetup('01000000001');
+    const r = await svc.updateMe('u1', { phone: '01000000001' } as never);
+    expect(r).toMatchObject({ phone: '01000000001' });
+    await svc.updateMe('u1', { fullName: 'عميل اختبار تفعيل عام' } as never);
+    expect(self.fullName).toBe('عميل اختبار تفعيل عام');
+  });
+});

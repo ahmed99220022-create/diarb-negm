@@ -1299,21 +1299,28 @@ describe('Round 47 (a) — ticket category persisted on the server', () => {
 describe('Round 48 — owner activation of pending accounts (live blocker 2026-12-04)', () => {
   let emailSeq = 0;
   async function freshEmailAccount() {
-    // Email-only registration (name + email, phone NULL) — the exact
-    // account shape that could never be activated live: no activation
-    // email can be delivered while outbound mail is suspended, so the
-    // account stays pending until the owner vouches for it.
-    const email = `r48-${Date.now()}-${emailSeq++}@example.test`;
+    // R61: email registration now REQUIRES a phone (unique Egyptian mobile
+    // per account). The account still starts pending — no activation email
+    // can be delivered while outbound mail is suspended, so it stays
+    // pending until the owner vouches for it.
+    const stamp = Date.now();
+    const seq = emailSeq++;
+    const email = `r48-${stamp}-${seq}@example.test`;
+    // R61: phone must be unique per account AND per run (the suite is
+    // re-runnable against the same DB) — derive it from the same stamp as
+    // the email, with the per-call seq as the last digit. 015 is unused
+    // by every seed/suite fixture, so it can never hit a seed phone.
+    const phone = '015' + String(stamp % 10000000).padStart(7, '0') + String(seq);
     const reg = await req('POST', '/auth/register-email', undefined, {
-      fullName: 'عميل اختبار تفعيل عام', email, password: 'TestPass2026!',
+      fullName: 'عميل اختبار تفعيل عام', email, password: 'TestPass2026!', phone,
     });
     expect([200, 201]).toContain(reg.status);
     expect((reg.body as any).sent).toBe(true);
     expect((reg.body as any).token).toBeFalsy();
-    return { id: (reg.body as any).id as string, email };
+    return { id: (reg.body as any).id as string, email, phone };
   }
 
-  it('(a) email-only account is pending: login refused, directory + details show pending, NO activate control existed on base', async () => {
+  it('(a) email account with phone is pending: login refused, directory + details show pending, phone stored', async () => {
     const acc = await freshEmailAccount();
     const login = await req('POST', '/auth/login-email', undefined, { email: acc.email, password: 'TestPass2026!' });
     expect(login.status).toBe(401);
@@ -1324,7 +1331,7 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
     const row = (pending.body as any[]).find((u: any) => u.id === acc.id);
     expect(row).toBeTruthy();
     expect(row.activationStatus).toBe('pending');
-    expect(row.phone).toBeNull();
+    expect(row.phone).toBe(acc.phone);
     const det = await req('GET', `/admin/users/${acc.id}/details`, owner);
     expect(det.status).toBe(200);
     expect((det.body as any).user.activationStatus).toBe('pending');
