@@ -998,8 +998,8 @@ export class AdminService {
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
     // R64 (D0) — الحسابات المحمية (المالك نفسه، وحسابات أحمد
-    // 01000000004 / aaa@aaa.com / 01000000007) لا تُحذف أبدًا — لا
-    // بالخطأ ولا عمدًا. حارس واحد مشترك (common.ts).
+    // 01000000004 / aaa@aaa.com) لا تُحذف أبدًا — لا بالخطأ ولا
+    // عمدًا. حارس واحد مشترك (common.ts).
     if (isProtectedUser(u, admin.id)) throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
     const fullName = u.fullName;
     const role = u.role;
@@ -1768,6 +1768,15 @@ export class AdminService {
     // orders are cascade-deleted, so they leave BOTH counts together).
     // One counting rule for the whole response (API.md §bookings-counts).
     const ordersTotal = await this.orders.count({ where: { status: Not('cancelled') } });
+    // R64f-W2 (issue 4): the dashboard headline «الطلبات» must match
+    // the orders list (which shows every order, cancelled included),
+    // while `ordersTotal` above must NOT change — fix round 28 (X1)
+    // made it agree with the details table, and the reports-tab card
+    // labels it «الطلبات غير الملغاة». So the cancelled count rides
+    // alongside under its own name, same unfiltered-by-category /
+    // vendor / date scope as `ordersTotal`, and the dashboard adds
+    // the two (ordersTotal + ordersCancelled == every order row).
+    const ordersCancelled = await this.orders.count({ where: { status: 'cancelled' } });
     // Fix round 14, B6 (notes 41 + 46) — filtered detail rows + totals.
     // Filters are independent dimensions: a merchant holding TWO activities
     // appears as TWO rows (same vendorName/ownerName, different
@@ -1983,7 +1992,7 @@ export class AdminService {
       });
     }
     return {
-      total, bySection, byType, ordersTotal, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x effective commission % (explicit per-vendor % wins, else the owner-set global % — R35, S12-D-03); refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: rowsArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
+      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x effective commission % (explicit per-vendor % wins, else the owner-set global % — R35, S12-D-03); refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: rowsArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
   }
 
   /** Fix round 18 (B-06, A-02) — owner revenue from the SERVER (the

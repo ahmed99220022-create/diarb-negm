@@ -10042,6 +10042,69 @@ s, _r63_empty = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
                       "enabledPaymentMethods": []})
 check("R63 (b) empty enabled list -> 400", s == 400, _r63_empty)
 
+# ===== R64-followup W2 — issue 3 (admin sees ALL products in GET
+# /products) + issue 4 (bookingsCounts ordersCancelled) =====
+# Runs BEFORE the R64 section: the R64 reset tests WIPE this DB, so
+# nothing here may depend on seed data surviving, and nothing after
+# the R64 section may depend on what this section creates.
+_w2f_tok, _w2f_uid, _w2f_mail = w2_mk_email_user("r64fw2", "تاجر R64f-W2")
+_w2f_vid, _w2f_pid = w2_mk_vendor(_w2f_tok, "نشاط R64f-W2")
+# Issue 4 first (vendor still approved, so an order can be created
+# and cancelled on it); the vendor is rejected afterwards for issue 3.
+s, _w2f_bc0 = call("GET", "/admin/reports/bookings-counts", admin)
+check("R64f-W2 (4) bookingsCounts returns ordersCancelled (number)",
+      s == 200 and isinstance(_w2f_bc0.get("ordersCancelled"), int), _w2f_bc0.get("ordersCancelled"))
+s, _w2f_all0 = call("GET", "/orders", admin)
+check("R64f-W2 (4) ordersTotal + ordersCancelled == every order row",
+      s == 200 and _w2f_bc0.get("ordersTotal") + _w2f_bc0.get("ordersCancelled") == len(_w2f_all0),
+      {"ordersTotal": _w2f_bc0.get("ordersTotal"), "ordersCancelled": _w2f_bc0.get("ordersCancelled"), "orders": len(_w2f_all0)})
+check("R64f-W2 (4) ordersTotal unchanged (X1: == details totals.orders == windows.all.orders)",
+      _w2f_bc0.get("ordersTotal") == (_w2f_bc0.get("totals") or {}).get("orders")
+      and _w2f_bc0.get("ordersTotal") == ((_w2f_bc0.get("windows") or {}).get("all") or {}).get("orders"),
+      {"ordersTotal": _w2f_bc0.get("ordersTotal"), "totals": _w2f_bc0.get("totals")})
+s, _w2f_ord = call("POST", "/orders", customer, {
+    "vendorId": _w2f_vid, "items": [{"productId": _w2f_pid, "quantity": 1}],
+    "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+check("R64f-W2 (4) COD order created on the test vendor", s in (200, 201) and bool(_w2f_ord.get("id")), _w2f_ord)
+s, _w2f_bc1 = call("GET", "/admin/reports/bookings-counts", admin)
+check("R64f-W2 (4) new order -> ordersTotal +1, ordersCancelled unchanged",
+      _w2f_bc1.get("ordersTotal") == _w2f_bc0.get("ordersTotal") + 1
+      and _w2f_bc1.get("ordersCancelled") == _w2f_bc0.get("ordersCancelled"),
+      {"before": _w2f_bc0.get("ordersTotal"), "after": _w2f_bc1.get("ordersTotal")})
+s, _w2f_cx = call("POST", f"/orders/{_w2f_ord['id']}/cancel", customer, {"reason": "إلغاء اختبار W2"})
+check("R64f-W2 (4) order cancelled", s in (200, 201), _w2f_cx)
+s, _w2f_bc2 = call("GET", "/admin/reports/bookings-counts", admin)
+check("R64f-W2 (4) cancelled order -> ordersTotal back, ordersCancelled +1",
+      _w2f_bc2.get("ordersTotal") == _w2f_bc0.get("ordersTotal")
+      and _w2f_bc2.get("ordersCancelled") == _w2f_bc0.get("ordersCancelled") + 1,
+      {"ordersTotal": _w2f_bc2.get("ordersTotal"), "ordersCancelled": _w2f_bc2.get("ordersCancelled")})
+s, _w2f_all2 = call("GET", "/orders", admin)
+check("R64f-W2 (4) sum after cancel == every order row",
+      s == 200 and _w2f_bc2.get("ordersTotal") + _w2f_bc2.get("ordersCancelled") == len(_w2f_all2),
+      {"ordersTotal": _w2f_bc2.get("ordersTotal"), "ordersCancelled": _w2f_bc2.get("ordersCancelled"), "orders": len(_w2f_all2)})
+# Issue 3: reject the vendor (product row stays) and check who sees it.
+s, _w2f_rej = call("PATCH", f"/vendors/{_w2f_vid}/status", admin, {"status": "rejected"})
+check("R64f-W2 (3) owner rejects the vendor -> 200", s == 200, _w2f_rej)
+s, _w2f_pub = call("GET", "/products")
+check("R64f-W2 (3) public GET /products hides the rejected vendor's product",
+      s == 200 and not any(p.get("id") == _w2f_pid for p in _w2f_pub), len(_w2f_pub))
+s, _w2f_str = call("GET", "/products", customer)
+check("R64f-W2 (3) stranger GET /products hides the rejected vendor's product",
+      s == 200 and not any(p.get("id") == _w2f_pid for p in _w2f_str), len(_w2f_str))
+s, _w2f_own = call("GET", f"/products?vendorId={_w2f_vid}", _w2f_tok)
+check("R64f-W2 (3) vendor owner still sees his own product via ?vendorId=",
+      s == 200 and any(p.get("id") == _w2f_pid for p in _w2f_own), _w2f_own)
+s, _w2f_adm = call("GET", "/products", admin)
+check("R64f-W2 (3) owner GET /products sees the rejected vendor's product",
+      s == 200 and any(p.get("id") == _w2f_pid for p in _w2f_adm), len(_w2f_adm))
+s, _w2f_admf = call("GET", f"/products?vendorId={_w2f_vid}", admin)
+check("R64f-W2 (3) owner GET /products?vendorId= sees the rejected vendor's product",
+      s == 200 and any(p.get("id") == _w2f_pid for p in _w2f_admf), _w2f_admf)
+s, _w2f_byid = call("GET", f"/products/{_w2f_pid}", admin)
+check("R64f-W2 (3) owner GET /products/:id -> 200", s == 200 and _w2f_byid.get("id") == _w2f_pid, _w2f_byid)
+s, _w2f_byid_pub = call("GET", f"/products/{_w2f_pid}")
+check("R64f-W2 (3) public GET /products/:id -> 404", s == 404, _w2f_byid_pub)
+
 # ===== R64 — owner deletes (D0–D5) + reset modes (D25–D33) =====
 # Runs LAST: the reset tests WIPE this DB (demo re-seeds, factory
 # empties it). Nothing after this section may depend on seed data.
@@ -10092,6 +10155,51 @@ check("R64 (b) courier 01000000004 listed", _r64_courier_row is not None)
 if _r64_courier_row:
     s, _r64_cdel = call("DELETE", f"/admin/users/{_r64_courier_row['id']}", admin)
     check("R64 (b) owner cannot delete courier 01000000004 -> 403", s == 403, _r64_cdel)
+# R64-followup W1: 01000000007 never existed as a live account — a
+# fresh account on that phone is ORDINARY and the owner CAN delete it.
+s, _r64_seven = call("POST", "/auth/register", body={"fullName": "عميل عادي اختبار سبعة", "phone": "01000000007", "password": "TestPass2026!"})
+_r64_seven_id = None
+if s == 201 and _r64_seven.get("code"):
+    s, _r64_seven_v = call("POST", "/auth/verify-phone", body={"phone": "01000000007", "code": _r64_seven["code"]})
+    _r64_seven_id = _r64_seven.get("id")
+else:
+    s, _r64_u7 = call("GET", "/admin/users", admin)
+    _r64_ul7 = (_r64_u7.get("users") if isinstance(_r64_u7, dict) else _r64_u7) or []
+    _r64_seven_row = next((u for u in _r64_ul7 if u.get("phone") == "01000000007"), None)
+    _r64_seven_id = _r64_seven_row["id"] if _r64_seven_row else None
+check("R64 (b) 01000000007 account found for the delete check", _r64_seven_id is not None)
+if _r64_seven_id:
+    s, _r64_seven_del = call("DELETE", f"/admin/users/{_r64_seven_id}", admin)
+    check("R64 (b) owner CAN delete a 01000000007 account -> 200 (not protected)", s == 200 and _r64_seven_del.get("deleted") is True, _r64_seven_del)
+
+# --- (b2) R64-followup W1: protected courier via the delivery-team path; vendor owned by a named protected identity ---
+s, _r64_couriers = call("GET", "/couriers", admin)
+_r64_clist = _r64_couriers if isinstance(_r64_couriers, list) else (_r64_couriers.get("couriers") or [])
+_r64_ahmed_c = next((c for c in _r64_clist if c.get("phone") == "01000000004"), None)
+check("R64 (b2) delivery-team list shows Ahmed's courier 01000000004", _r64_ahmed_c is not None, _r64_clist)
+if _r64_ahmed_c:
+    s, _r64_cdel2 = call("DELETE", f"/couriers/{_r64_ahmed_c['id']}", admin)
+    check("R64 (b2) protected courier delete via delivery-team path -> 403", s == 403, _r64_cdel2)
+    s, _r64_cstill = call("GET", "/couriers", admin)
+    _r64_clist2 = _r64_cstill if isinstance(_r64_cstill, list) else (_r64_cstill.get("couriers") or [])
+    check("R64 (b2) protected courier row survives the refused delete",
+          any(c.get("id") == _r64_ahmed_c["id"] for c in _r64_clist2))
+s, _r64_b2_cats = call("GET", "/categories", admin)
+_r64_b2_rest = next((c for c in (_r64_b2_cats or []) if c.get("slug") == "restaurants"), None)
+check("R64 (b2) restaurants category found", _r64_b2_rest is not None)
+if _r64_b2_rest and _r64_courier_row:
+    s, _r64_pv = call("POST", "/vendors/owner", admin, {"nameAr": f"نشاط محمي R64f {int(time.time())}", "categoryId": _r64_b2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r64_courier_row["id"]})
+    check("R64 (b2) vendor owned by 01000000004 created", s in (200, 201) and _r64_pv.get("id"), _r64_pv)
+    if _r64_pv.get("id"):
+        s, _r64_pv403 = call("DELETE", f"/vendors/{_r64_pv['id']}", admin)
+        check("R64 (b2) vendor owned by named protected identity -> 403", s == 403, _r64_pv403)
+        s, _r64_pvstill = call("GET", f"/vendors/{_r64_pv['id']}", admin)
+        check("R64 (b2) protected vendor still readable after refused delete", s == 200, _r64_pvstill)
+    s, _r64_sv = call("POST", "/vendors/owner", admin, {"nameAr": f"نشاط اختبار مالك R64f {int(time.time())}", "categoryId": _r64_b2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r64_admin_id})
+    check("R64 (b2) admin-owned scratch vendor created", s in (200, 201) and _r64_sv.get("id"), _r64_sv)
+    if _r64_sv.get("id"):
+        s, _r64_sv200 = call("DELETE", f"/vendors/{_r64_sv['id']}", admin)
+        check("R64 (b2) admin-owned scratch vendor still deletable -> 200 (R11)", s == 200 and _r64_sv200.get("deleted") is True, _r64_sv200)
 
 # --- (c) delivery in-flight -> 409, pending -> 200 ---
 _r64_o1 = _r64_mk_order(); s, _r64_p1 = pay_order(_r64_o1, vendor, customer)
