@@ -151,6 +151,49 @@ describe('R61 registerEmail', () => {
   });
 });
 
+describe('W1 audit — register() phone path validates the number (D2)', () => {
+  const base = { phone: '01000000001', password: 'TestPass2026!', fullName: 'عميل اختبار تفعيل عام' };
+
+  it('rejects a non-Egyptian-mobile phone with an Arabic 400 (live: «12345» registered)', async () => {
+    const users = stubRepo();
+    const svc = makeService(users);
+    await expect(svc.register({ ...base, phone: '12345' })).rejects.toThrow('رقم الموبايل غير صحيح');
+    await expect(svc.register({ ...base, phone: '01912345678' })).rejects.toThrow('رقم الموبايل غير صحيح');
+    await expect(svc.register({ ...base, phone: '' })).rejects.toThrow('رقم الموبايل غير صحيح');
+    expect(users.create).not.toHaveBeenCalled();
+  });
+
+  it('stores the normalised number for a valid phone', async () => {
+    const users = stubRepo();
+    users.findOne.mockResolvedValue(null);
+    const svc = makeService(users);
+    const r = await svc.register({ ...base, phone: '0100 000 0001' });
+    expect(users.create).toHaveBeenCalledWith(expect.objectContaining({ phone: '01000000001' }));
+    expect(r).toMatchObject({ phone: '01000000001', role: 'customer' });
+  });
+});
+
+describe('W1 audit — phone activation code never leaks in production (D1)', () => {
+  const prevEnv = process.env.NODE_ENV;
+  afterEach(() => { process.env.NODE_ENV = prevEnv; });
+
+  it('returns the code outside production (dev/test harness path)', async () => {
+    process.env.NODE_ENV = 'test';
+    const svc = makeService(stubRepo());
+    const r = await svc.requestOtp('01000000001');
+    expect((r as Record<string, unknown>).code).toMatch(/^\d{6}$/);
+    expect(r).toMatchObject({ devOnly: true });
+  });
+
+  it('never returns the code when NODE_ENV is production', async () => {
+    process.env.NODE_ENV = 'production';
+    const svc = makeService(stubRepo());
+    const r = await svc.requestOtp('01000000001');
+    expect((r as Record<string, unknown>).code).toBeUndefined();
+    expect(r).toMatchObject({ devOnly: false, codeSent: false });
+  });
+});
+
 describe('R61 updateMe (PATCH /auth/me)', () => {
   function meSetup(selfPhone: string | null = null) {
     const users = stubRepo();

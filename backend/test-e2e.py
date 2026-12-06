@@ -1576,7 +1576,7 @@ check("R53 seed courier GPS acknowledgement is true", s == 200 and me_cour53.get
 s, loc53 = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574})
 check("R53 near courier posts live location", s in (200, 201) and float(loc53.get("lat")) == 30.7515, loc53)
 # Far courier = fresh user, ~6 km away, company typed with a leading «شركة».
-_r53_far_phone = f"0100053{int(time.time()) % 100000:05d}"
+_r53_far_phone = f"010053{int(time.time()) % 100000:05d}"
 s, _r53_far_reg = call("POST", "/auth/register", body={"fullName": "مندوب بعيد اختبار عام", "phone": _r53_far_phone, "password": "secret123"})
 check("R53 far courier user registered", s in (200, 201), _r53_far_reg)
 s, _r53_far_ver = call("POST", "/auth/verify-phone", body={"phone": _r53_far_phone, "code": _r53_far_reg.get("code")})
@@ -1609,7 +1609,7 @@ check("R53 deliveryId-only query resolves the vendor: distances computed", s == 
 # availableCouriers used to re-derive the caller's vendors from
 # ownership alone, so an employee who owns no vendor got 403 even
 # though the guard admitted him).
-_r53_emp_phone = f"0100055{int(time.time()) % 100000:05d}"
+_r53_emp_phone = f"010055{int(time.time()) % 100000:05d}"
 s, _r53_emp_reg = call("POST", "/auth/register", body={"fullName": "موظف توصيل اختبار عام", "phone": _r53_emp_phone, "password": "secret123"})
 s, _r53_emp_ver = call("POST", "/auth/verify-phone", body={"phone": _r53_emp_phone, "code": _r53_emp_reg.get("code")})
 _r53_emp_tok = _r53_emp_ver.get("token")
@@ -1625,7 +1625,7 @@ s, free53ed = call("GET", f"/deliveries/available-couriers?deliveryId={d53['id']
 _near53e = next((c for c in free53ed if c.get("userId") == me_cour53.get("userId")), None) if s == 200 else None
 check("R53 scoped employee deliveryId-only query gets distances", s == 200 and _near53e is not None and _near53e.get("distanceKm") is not None and _near53e.get("distanceKm") < 0.5, [(c.get("name"), c.get("distanceKm")) for c in free53ed[:3]] if s == 200 else free53ed)
 # Non-approved courier cannot post a location (403).
-_r53_pend_phone = f"0100054{int(time.time()) % 100000:05d}"
+_r53_pend_phone = f"010054{int(time.time()) % 100000:05d}"
 s, _r53_pend_reg = call("POST", "/auth/register", body={"fullName": "مندوب معلق اختبار عام", "phone": _r53_pend_phone, "password": "secret123"})
 s, _r53_pend_ver = call("POST", "/auth/verify-phone", body={"phone": _r53_pend_phone, "code": _r53_pend_reg.get("code")})
 _r53_pend_tok = _r53_pend_ver.get("token")
@@ -1648,8 +1648,11 @@ def psql(q):
     # ("relation orders does not exist", run 5). DB_NAME is the merge /
     # round harness variable; E2E_DB is the per-worker override.
     db = os.environ.get("DB_NAME") or os.environ.get("E2E_DB", "diarbnegm")
+    # W1: parallel waves run their own Postgres on other ports (W2 :5434,
+    # W4 :5432, W1 :5435). Honor PGPORT (default 5432 = upstream behavior).
+    port = os.environ.get("PGPORT", "5432")
     env = {"PGPASSWORD": "diarbnegm_dev", "PATH": "/usr/bin:/bin:/usr/local/bin"}
-    r = subprocess.run(["psql", "-h", "localhost", "-U", "diarbnegm", "-d", db,                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],                       capture_output=True, text=True, env=env)
+    r = subprocess.run(["psql", "-h", "localhost", "-p", port, "-U", "diarbnegm", "-d", db,                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],                       capture_output=True, text=True, env=env)
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
     return r.stdout.strip()
 

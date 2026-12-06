@@ -268,10 +268,18 @@ export class AuthService {
     if (!isFourPartName(dto.fullName)) {
       throw new BadRequestException('Full name must have four parts');
     }
-    const existing = await this.users.findOne({ where: { phone: dto.phone } });
+    // W1 audit (2026-12-06, D2): the phone path never validated the
+    // number — «12345» registered live (201) and got an activation
+    // code. Same Egyptian-mobile rule as registerEmail / updateMe
+    // (R61): 11 digits, 01[0125] + 8. Stored canonical (normalised).
+    const phone = normalizeEgyptianPhone(dto.phone);
+    if (!isEgyptianMobile(phone)) {
+      throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+    }
+    const existing = await this.users.findOne({ where: { phone } });
     if (existing) throw new BadRequestException('Phone already registered');
     const u = this.users.create({
-      phone: dto.phone,
+      phone,
       passwordHash: await bcrypt.hash(dto.password, 10),
       fullName: dto.fullName,
       // R35 (S7-D1): role is ALWAYS customer here — the caller cannot
@@ -295,7 +303,7 @@ export class AuthService {
       }
       throw e;
     }
-    const code = await this.issuePhoneCode(dto.phone, 'activation');
+    const code = await this.issuePhoneCode(phone, 'activation');
     return { id: u.id, fullName: u.fullName, role: u.role, ...code };
   }
 
@@ -697,6 +705,16 @@ export class AuthService {
     }));
     // DEV ONLY: no SMS provider connected yet — return the code so the flow
     // can be tested. Production must send it by SMS and never return it.
+    // W1 audit (2026-12-06, D1 — BLOCKER): the code was returned
+    // UNCONDITIONALLY, so live (production) POST /auth/register answered
+    // 201 with the activation code in the body — anyone could register
+    // ANY phone number and activate it without any SMS. The app itself
+    // never uses this path (the UI registers via /auth/register-email
+    // only), so gating the return on NODE_ENV breaks nothing live; the
+    // code is issued + stored either way and verified the same way.
+    if (process.env.NODE_ENV === 'production') {
+      return { phone, purpose, devOnly: false, codeSent: false, note: 'SMS provider not connected — activation code is not returned in production' };
+    }
     return { phone, purpose, devOnly: true, code, note: 'SMS provider not connected — code returned for dev testing only' };
   }
 
