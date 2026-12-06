@@ -104,9 +104,53 @@ function storageConfig(): { url: string; key: string } | null {
   return cfg;
 }
 
-/** Multer's LIMIT_FILE_SIZE would otherwise surface as a 500 (the
- *  global filter maps non-HttpExceptions to 500) — an oversized file
- *  is a client error, so translate it to 400 here. */
+/** R56-F2b: Supabase Storage sends most client errors with HTTP 400 on
+ *  the wire and keeps the real status in the body's `statusCode` string
+ *  (storage server `src/internal/errors/renderable.ts`: the
+ *  `userStatusCode` field that would put the real status on the wire is
+ *  optional and is never populated in `codes.ts`, so nothing overrides
+ *  the 400 default). A missing bucket therefore arrives as HTTP 400 +
+ *  body {"statusCode":"404","code":"NoSuchBucket","error":"Bucket not
+ *  found","message":"Bucket not found"} — NOT as HTTP 404. The R55 code
+ *  branched on the wire status alone, so "the bucket does not exist
+ *  yet" was treated as a hard upstream failure and the first upload of
+ *  a fresh project 502'd forever, with a perfectly valid key. (The live
+ *  project proves the renderer on its own host: GET
+ *  /object/public/photos/... for the not-yet-created bucket answers
+ *  outer HTTP 400 + inner "404"/NoSuchBucket, re-verified 2026-12-06.)
+ *  Classify on the BODY: NoSuchBucket / "Bucket not found" means the
+ *  bucket is missing and must be created; anything else (e.g. "Invalid
+ *  JWT") is a real failure. */
+export function isBucketNotFoundBody(bodyText: string): boolean {
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object') return false;
+  // `code` is the stable identifier Supabase docs tell you to branch on.
+  if (parsed.code === 'NoSuchBucket') return true;
+  const text = `${parsed.error ?? ''} ${parsed.message ?? ''}`;
+  return String(parsed.statusCode) === '404' && /bucket not found/i.test(text);
+}
+
+/** Same 400-on-the-wire renderer: creating a bucket that already exists
+ *  arrives as HTTP 400 + body {"statusCode":"409","code":
+ *  "BucketAlreadyExists",...}, not HTTP 409 — a boot race that created
+ *  the bucket a millisecond earlier must not 502. */
+export function isBucketAlreadyExistsBody(bodyText: string): boolean {
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (parsed.code === 'BucketAlreadyExists') return true;
+  const text = `${parsed.error ?? ''} ${parsed.message ?? ''}`;
+  return String(parsed.statusCode) === '409' && /already exists/i.test(text);
+}
 @Catch()
 export class MulterErrorFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
@@ -147,21 +191,31 @@ export class UploadsService {
     return this.fetchFn ?? fetch;
   }
 
+  /** R56-F2b: read a storage response body exactly once as text — a
+   *  fetch Response body is single-use, so the branch decision
+   *  (isBucketNotFoundBody) and the server-side log must share one read. */
+  private async readBodyText(res: Response): Promise<string> {
+    try {
+      if (typeof (res as any).text === 'function') return String(await (res as any).text());
+      return JSON.stringify(await (res as any).json?.().catch(() => ({})));
+    } catch {
+      return '';
+    }
+  }
+
+  private logStorageErrorText(step: string, status: number, body: string): void {
+    this.logger.error(
+      `Photo storage ${step} failed: HTTP ${status} — ${body.slice(0, 500) || '(empty body)'}`,
+    );
+  }
+
   /** R56: log a failed Storage call server-side (Railway logs) so a
    *  future 400/500 is identifiable — Supabase's body names the real
    *  cause ("Invalid JWT", "Bucket not found", ...). The body is NEVER
    *  put in the API response and never contains the key (Supabase
    *  error bodies do not echo credentials); truncate defensively. */
   private async logStorageError(step: string, res: Response): Promise<void> {
-    try {
-      const raw = typeof (res as any).text === 'function'
-        ? await (res as any).text()
-        : JSON.stringify(await (res as any).json?.().catch(() => ({})));
-      const body = String(raw ?? '').slice(0, 500);
-      this.logger.error(`Photo storage ${step} failed: HTTP ${res.status} — ${body}`);
-    } catch {
-      this.logger.error(`Photo storage ${step} failed: HTTP ${res.status} (unreadable body)`);
-    }
+    this.logStorageErrorText(step, res.status, await this.readBodyText(res));
   }
 
   private requireConfigured() {
@@ -180,7 +234,12 @@ export class UploadsService {
     return { apikey: cfg.key, Authorization: `Bearer ${cfg.key}` };
   }
 
-  /** Create the public `photos` bucket if it does not exist yet. */
+  /** Create the public `photos` bucket if it does not exist yet.
+   *  R56-F2b: a missing bucket arrives from real Supabase as HTTP 400 +
+   *  a NoSuchBucket body, NOT as HTTP 404 (see isBucketNotFoundBody) —
+   *  the branch MUST be decided on the body, or the first upload of a
+   *  fresh project 502s with a valid key. A literal HTTP 404 is still
+   *  accepted as "missing" (defence for any future renderer change). */
   async ensureBucket(): Promise<void> {
     const cfg = this.requireConfigured();
     const fetchFn = this.fetchImpl();
@@ -188,8 +247,9 @@ export class UploadsService {
       headers: this.storageHeaders(cfg),
     });
     if (get.ok) return;
-    if (get.status !== 404) {
-      await this.logStorageError('bucket check', get);
+    const bodyText = await this.readBodyText(get);
+    if (get.status !== 404 && !isBucketNotFoundBody(bodyText)) {
+      this.logStorageErrorText('bucket check', get.status, bodyText);
       throw new BadGatewayException({
         statusCode: 502, code: 'photo-storage-error',
         message: `Photo storage check failed (HTTP ${get.status}).`,
@@ -204,13 +264,16 @@ export class UploadsService {
         allowed_mime_types: Object.keys(MIME_TO_EXT),
       }),
     });
-    if (!created.ok && created.status !== 409) {
-      await this.logStorageError('bucket creation', created);
-      throw new BadGatewayException({
-        statusCode: 502, code: 'photo-storage-error',
-        message: `Photo storage bucket creation failed (HTTP ${created.status}).`,
-      });
-    }
+    if (created.ok) return;
+    const createBody = await this.readBodyText(created);
+    // R56-F2b: a racing boot may have created the bucket first — that
+    // arrives as HTTP 409, or as HTTP 400 + BucketAlreadyExists body.
+    if (created.status === 409 || isBucketAlreadyExistsBody(createBody)) return;
+    this.logStorageErrorText('bucket creation', created.status, createBody);
+    throw new BadGatewayException({
+      statusCode: 502, code: 'photo-storage-error',
+      message: `Photo storage bucket creation failed (HTTP ${created.status}).`,
+    });
   }
 
   async uploadPhoto(userId: string, file: UploadedPhotoFile, kind: PhotoKind) {

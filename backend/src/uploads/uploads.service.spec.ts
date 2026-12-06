@@ -1,11 +1,17 @@
 // R55 — UploadsService unit tests (no network, no DB).
 //
 // The "Supabase Storage server" is a fake fetch function: it records
-// every call and answers like the Storage REST API (GET bucket → 404
-// then POST bucket → 200, POST object → 200). No real credentials,
-// no real project — the point is the request shape, not the host.
+// every call and answers like the Storage REST API. R56-F2b: the fake
+// MUST mimic the REAL Supabase wire behaviour — a missing bucket
+// answers HTTP 400 + a NoSuchBucket body (statusCode "404" in the
+// body), NOT HTTP 404. The R55 fake (and the R55 code) assumed a
+// literal 404; that assumption is the Defect-2 root cause, so the
+// 400-body cases below are the load-bearing tests of this file.
+// No real credentials, no real project — the point is the request
+// shape, not the host.
+import * as http from 'http';
 import { Logger } from '@nestjs/common';
-import { UploadsService, PHOTO_BUCKET } from './uploads.module';
+import { UploadsService, PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody } from './uploads.module';
 
 const SUPABASE_URL = 'https://example-ref.supabase.co';
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
@@ -186,5 +192,158 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     await svc.uploadPhoto('u1', file, 'product');
     expect((calls[0].init?.headers as any).Authorization).toBe('Bearer test-service-role-key');
     expect((calls[0].init?.headers as any).apikey).toBe('test-service-role-key');
+  });
+
+  // ---- R56-F2b (Defect 2 root cause: real Supabase answers a missing
+  // bucket with HTTP 400 + NoSuchBucket body, not HTTP 404) ----
+  // The exact body real Supabase Storage sends for a missing bucket
+  // (outer HTTP 400, inner statusCode "404") — re-verified live on the
+  // project 2026-12-06 via the public-object route.
+  const NO_SUCH_BUCKET_BODY = {
+    statusCode: '404', error: 'Bucket not found',
+    message: 'Bucket not found', code: 'NoSuchBucket',
+  };
+
+  it('classifiers: NoSuchBucket / BucketAlreadyExists bodies, and the negatives', () => {
+    expect(isBucketNotFoundBody(JSON.stringify(NO_SUCH_BUCKET_BODY))).toBe(true);
+    expect(isBucketNotFoundBody(JSON.stringify({ message: 'Invalid JWT' }))).toBe(false);
+    expect(isBucketNotFoundBody('not json at all')).toBe(false);
+    expect(isBucketNotFoundBody(JSON.stringify({ statusCode: '404', error: 'Object not found', message: 'Object not found' }))).toBe(false);
+    expect(isBucketAlreadyExistsBody(JSON.stringify({ statusCode: '409', error: 'Bucket already exists', message: 'Bucket already exists', code: 'BucketAlreadyExists' }))).toBe(true);
+    expect(isBucketAlreadyExistsBody(JSON.stringify(NO_SUCH_BUCKET_BODY))).toBe(false);
+  });
+
+  it('ensureBucket() treats HTTP 400 + NoSuchBucket body as "bucket missing" and creates it', async () => {
+    const { svc, calls } = serviceWithBucketStatus(400, 200, NO_SUCH_BUCKET_BODY);
+    await expect(svc.ensureBucket()).resolves.toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe(`${SUPABASE_URL}/storage/v1/bucket/${PHOTO_BUCKET}`);
+    expect(calls[1].init?.method).toBe('POST');
+    expect(JSON.parse(calls[1].init?.body as string)).toMatchObject({ id: PHOTO_BUCKET, public: true });
+  });
+
+  it('uploadPhoto() succeeds end-to-end when the bucket check answers 400 + NoSuchBucket', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`) && !init?.method) {
+        return okResponse(400, NO_SUCH_BUCKET_BODY);
+      }
+      if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
+        return okResponse(200, { name: PHOTO_BUCKET });
+      }
+      if (url.includes(`/storage/v1/object/${PHOTO_BUCKET}/`)) {
+        return okResponse(200, { Key: 'x' });
+      }
+      return okResponse(404, {});
+    });
+    const svc = new UploadsService(fetchFn as any);
+    const res = await svc.uploadPhoto('user-42', file, 'product');
+    expect(res.bucket).toBe(PHOTO_BUCKET);
+    expect(res.url).toBe(`${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/${res.path}`);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('ensureBucket() still 502s on HTTP 400 with a non-JSON body (classifier never crashes)', async () => {
+    const badFetch = jest.fn(async (url: string) => {
+      if (url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)) {
+        return { ok: false, status: 400, text: async () => '<html>not json</html>' } as Response;
+      }
+      return okResponse(200, {});
+    });
+    const svc = new UploadsService(badFetch as any);
+    await expect(svc.ensureBucket()).rejects.toMatchObject({ status: 502 });
+    // And an empty-JSON body is equally not "bucket missing":
+    const { svc: svcEmpty } = serviceWithBucketStatus(400, 200, {});
+    await expect(svcEmpty.ensureBucket()).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('ensureBucket() still 502s on HTTP 400 + a 404 body for something else (Object not found)', async () => {
+    const { svc } = serviceWithBucketStatus(400, 200, {
+      statusCode: '404', error: 'Object not found', message: 'Object not found', code: 'NoSuchKey',
+    });
+    await expect(svc.ensureBucket()).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('ensureBucket() tolerates HTTP 400 + BucketAlreadyExists body from bucket creation (boot race)', async () => {
+    const raceFetch = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`) && !init?.method) {
+        return okResponse(400, NO_SUCH_BUCKET_BODY);
+      }
+      if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
+        return okResponse(400, { statusCode: '409', error: 'Bucket already exists', message: 'Bucket already exists', code: 'BucketAlreadyExists' });
+      }
+      return okResponse(404, {});
+    });
+    const svc = new UploadsService(raceFetch as any);
+    await expect(svc.ensureBucket()).resolves.toBeUndefined();
+    expect(raceFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends the exact Storage REST request shape over REAL fetch, and a 400/NoSuchBucket bucket check still uploads', async () => {
+    // A real node:http server that behaves like REAL Supabase Storage
+    // (missing bucket -> HTTP 400 + NoSuchBucket body) and records the
+    // raw method, path and headers of every request. No fake fetch is
+    // injected: the service uses the global fetch, exactly like prod.
+    const seen: { method?: string; url?: string; headers: Record<string, string | string[] | undefined> }[] = [];
+    let bucketExists = false;
+    const stored = new Map<string, Buffer>();
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c as Buffer));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks);
+        const u = new URL(req.url ?? '', 'http://127.0.0.1');
+        seen.push({ method: req.method, url: u.pathname, headers: { ...req.headers } });
+        const json = (code: number, obj: any) => {
+          res.writeHead(code, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(obj));
+        };
+        if (req.method === 'GET' && u.pathname === `/storage/v1/bucket/${PHOTO_BUCKET}`) {
+          if (bucketExists) return json(200, { id: PHOTO_BUCKET });
+          return json(400, NO_SUCH_BUCKET_BODY);
+        }
+        if (req.method === 'POST' && u.pathname === '/storage/v1/bucket') {
+          bucketExists = true;
+          return json(200, { id: PHOTO_BUCKET });
+        }
+        if (req.method === 'POST' && u.pathname.startsWith(`/storage/v1/object/${PHOTO_BUCKET}/`)) {
+          stored.set(u.pathname, body);
+          return json(200, { Key: 'x' });
+        }
+        if (req.method === 'GET' && u.pathname.startsWith(`/storage/v1/object/public/${PHOTO_BUCKET}/`)) {
+          const hit = stored.get(u.pathname.replace('/object/public/', '/object/'));
+          if (!hit) return json(400, { statusCode: '404', error: 'Object not found', message: 'Object not found', code: 'NoSuchKey' });
+          res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+          return res.end(hit);
+        }
+        return json(404, {});
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (server.address() as any).port;
+      process.env.SUPABASE_URL = `http://127.0.0.1:${port}`;
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'wire-test-service-role-key';
+      const svc = new UploadsService(); // real global fetch — no fake injected
+      const res = await svc.uploadPhoto('u1', file, 'product');
+      // Exact request shape on the wire (headers are lower-cased by Node):
+      expect(seen).toHaveLength(3);
+      expect(seen[0].method).toBe('GET');
+      expect(seen[0].url).toBe(`/storage/v1/bucket/${PHOTO_BUCKET}`);
+      expect(seen[0].headers['apikey']).toBe('wire-test-service-role-key');
+      expect(seen[0].headers['authorization']).toBe('Bearer wire-test-service-role-key');
+      expect(seen[1].method).toBe('POST');
+      expect(seen[1].url).toBe('/storage/v1/bucket');
+      expect(seen[2].method).toBe('POST');
+      expect(seen[2].url).toBe(`/storage/v1/object/${PHOTO_BUCKET}/${res.path}`);
+      expect(seen[2].headers['content-type']).toBe('image/jpeg');
+      // The returned public URL actually serves the uploaded bytes:
+      const got = await fetch(res.url);
+      expect(got.status).toBe(200);
+      expect(Buffer.from(await got.arrayBuffer()).equals(JPEG)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
