@@ -133,7 +133,14 @@ async function convertLegacyTimestamps() {
  *  human decision, never an automatic fix. A failure here (e.g. fresh
  *  DB, payment_receipts table not created yet) is logged and never
  *  fails the boot — the seed creates the table, and there are no
- *  duplicates to find on a fresh DB. */
+ *  duplicates to find on a fresh DB.
+ *  R60 — photo-only receipts carry receiptNumber NULL (number OR photo),
+ *  so the query MUST exclude NULLs: GROUP BY lumps every NULL into one
+ *  group, and N photo-only receipts would false-positive as "N live rows
+ *  sharing receipt number null" and kill every boot after the first
+ *  photo-only receipt (local R60 runs hit exactly this: 9 NULL rows).
+ *  The partial unique index itself is unaffected — Postgres treats NULLs
+ *  as distinct in unique indexes. */
 async function assertNoDuplicateLiveReceipts() {
   const config = process.env.DATABASE_URL
     ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
@@ -151,6 +158,7 @@ async function assertNoDuplicateLiveReceipts() {
       `SELECT "receiptNumber" AS receipt_number, count(*) AS live_rows,
               array_agg(id ORDER BY "createdAt", id) AS ids
          FROM payment_receipts WHERE status IN ('pending','confirmed')
+           AND "receiptNumber" IS NOT NULL
         GROUP BY "receiptNumber" HAVING count(*) > 1 ORDER BY "receiptNumber"`,
     );
     if (rows.length) {
