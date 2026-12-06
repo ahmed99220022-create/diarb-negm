@@ -11,7 +11,7 @@
 // shape, not the host.
 import * as http from 'http';
 import { Logger } from '@nestjs/common';
-import { UploadsService, PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody } from './uploads.module';
+import { UploadsService, PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody, extractStoragePath } from './uploads.module';
 
 const SUPABASE_URL = 'https://example-ref.supabase.co';
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
@@ -356,5 +356,96 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+// ---- R64 Path A (D19) — extractStoragePath / removeObject / removeObjects / listObjects ----
+
+describe('UploadsService — R64 Path A storage delete', () => {
+  const OLD_ENV = { ...process.env };
+
+  beforeEach(() => {
+    process.env.SUPABASE_URL = SUPABASE_URL;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
+  });
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it('extractStoragePath(): bucket URL ⇒ path; external/data URL ⇒ null', () => {
+    expect(extractStoragePath(`${SUPABASE_URL}/storage/v1/object/public/photos/receipt/u1/abc.jpg`)).toBe('receipt/u1/abc.jpg');
+    expect(extractStoragePath(`${SUPABASE_URL}/storage/v1/object/photos/product/u2/x.png?token=1`)).toBe('product/u2/x.png');
+    expect(extractStoragePath('https://images.unsplash.com/photo-123?w=640')).toBeNull();
+    expect(extractStoragePath('data:image/jpeg;base64,/9j/')).toBeNull();
+    expect(extractStoragePath(null)).toBeNull();
+    expect(extractStoragePath('')).toBeNull();
+    expect(extractStoragePath(`${SUPABASE_URL}/storage/v1/object/public/photos/../etc/passwd`)).toBeNull();
+  });
+
+  function serviceWithFakeDelete(deleteStatus: number, listRows: Record<string, { name: string; id: string | null }[]> = {}) {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.includes('/storage/v1/object/list/') && init?.method === 'POST') {
+        const prefix = JSON.parse(String(init.body)).prefix as string;
+        return okResponse(200, listRows[prefix] ?? []);
+      }
+      if (init?.method === 'DELETE' && url.includes(`/storage/v1/object/${PHOTO_BUCKET}/`)) {
+        return okResponse(deleteStatus, deleteStatus === 200 ? {} : { message: 'boom' });
+      }
+      return okResponse(404, {});
+    });
+    return { svc: new UploadsService(fetchFn as any), calls };
+  }
+
+  it('removeObject() DELETEs the object path and returns deleted:true', async () => {
+    const { svc, calls } = serviceWithFakeDelete(200);
+    await expect(svc.removeObject('receipt/u1/abc.jpg')).resolves.toEqual({ deleted: true, path: 'receipt/u1/abc.jpg' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init?.method).toBe('DELETE');
+    expect(calls[0].url).toBe(`${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/receipt/u1/abc.jpg`);
+  });
+
+  it('removeObject() treats a 404 as already-deleted (idempotent)', async () => {
+    const { svc } = serviceWithFakeDelete(404);
+    await expect(svc.removeObject('receipt/u1/abc.jpg')).resolves.toEqual({ deleted: true, path: 'receipt/u1/abc.jpg' });
+  });
+
+  it('removeObject() rejects unknown prefixes and ".." with 400 before any network call', async () => {
+    const { svc, calls } = serviceWithFakeDelete(200);
+    await expect(svc.removeObject('other/u1/x.jpg')).rejects.toMatchObject({ status: 400 });
+    await expect(svc.removeObject('receipt/../u1/x.jpg')).rejects.toMatchObject({ status: 400 });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('removeObject() maps a storage failure to 502', async () => {
+    const { svc } = serviceWithFakeDelete(500);
+    await expect(svc.removeObject('receipt/u1/abc.jpg')).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('removeObjects() is best-effort: one failure is reported, the rest still delete', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.includes('good.jpg')) return okResponse(200, {});
+      return okResponse(500, { message: 'boom' });
+    });
+    const svc = new UploadsService(fetchFn as any);
+    const res = await svc.removeObjects(['receipt/u1/good.jpg', 'receipt/u1/bad.jpg', 'receipt/u1/good.jpg']);
+    expect(res.deleted).toBe(1);
+    expect(res.failed).toHaveLength(1);
+    expect(res.failed[0].path).toBe('receipt/u1/bad.jpg');
+    expect(calls).toHaveLength(2); // de-duplicated
+  });
+
+  it('listObjects() walks kind/ and kind/userId/ folders and returns full paths', async () => {
+    const { svc } = serviceWithFakeDelete(200, {
+      'receipt/': [{ name: 'user-1', id: null }, { name: 'user-2', id: null }],
+      'receipt/user-1/': [{ name: 'a.jpg', id: 'x1' }, { name: 'b.jpg', id: 'x2' }],
+      'receipt/user-2/': [{ name: 'c.jpg', id: 'x3' }],
+    });
+    const out = await svc.listObjects('receipt/');
+    expect(out.sort()).toEqual(['receipt/user-1/a.jpg', 'receipt/user-1/b.jpg', 'receipt/user-2/c.jpg']);
   });
 });

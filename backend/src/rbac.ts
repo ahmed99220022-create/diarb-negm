@@ -128,6 +128,21 @@ export const ADMIN_PERMISSIONS = [
   'orders.delete', 'bookings.delete',
   // Fix round 4 (G2): owner-only support-ticket delete.
   'tickets.delete',
+  // R64 (D1): owner-only hard deletes for the kinds that had no
+  // delete route (reviews, subscriptions, deliveries, refund
+  // requests, payment receipts, service requests, settlements,
+  // delivery companies). Admin role only — like the F6 family, the
+  // service also re-checks the DB role (assertOwner), so a custom
+  // role granted one of these codes still cannot delete.
+  'reviews.delete', 'subscriptions.delete', 'deliveries.delete',
+  'refunds.delete', 'receipts.delete', 'service_requests.delete',
+  'settlements.delete', 'couriers.delete',
+  // R64 Path A (D17/D21/D19): the owner-only platform reset + demo
+  // seed, the single-object storage delete, and the two B7 per-entity
+  // deletes (company tasks, user reports). Same owner-only rule as
+  // the F6 family: the service re-checks the DB role (assertOwner).
+  'admin.reset', 'admin.seed_demo', 'admin.storage',
+  'company_tasks.delete', 'user_reports.delete',
 ];
 
 /** Resolve a user's effective permissions from the DB (single source of truth).

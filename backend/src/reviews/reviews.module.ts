@@ -16,7 +16,7 @@
 // instead of duplicating it, and the vendor's ratingAvg / ratingCount
 // are recomputed from the reviews table on every write.
 import {
-  Module, Injectable, Controller, Get, Post, Body, Query,
+  Module, Injectable, Controller, Get, Post, Delete, Param, Body, Query,
   UseGuards, HttpCode, NotFoundException, ForbiddenException,
   BadRequestException, ValidationPipe,
 } from '@nestjs/common';
@@ -24,9 +24,10 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { IsString, IsOptional, IsInt, Min, Max, MaxLength } from 'class-validator';
-import { Review, User, Vendor, Order, Booking, BookableResource } from '../entities';
+import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
+import { PermissionsGuard, RequirePermissions } from '../rbac';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -56,7 +57,38 @@ export class ReviewsService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Order) private orders: Repository<Order>,
     @InjectRepository(Booking) private bookings: Repository<Booking>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
   ) {}
+
+  /** R64 (D1-1) — owner-only guard (F6): the DB role must be admin —
+   *  a route permission alone is not the check. */
+  private async assertOwner(user: AuthedUser) {
+    const db = await this.users.findOne({ where: { id: user.id } });
+    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
+
+  /** R64 (D1-1) — owner-only hard delete of one review (no delete
+   *  route existed; reviews only went as cascade side effects).
+   *  Plain remove — reviews have no dependents. The vendor's rating
+   *  is recomputed afterwards, so a deleted review stops counting
+   *  at once. No status guard. */
+  async deleteReview(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Review not found');
+    const r = await this.reviews.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Review not found');
+    const { vendorId, userId, stars } = r;
+    await this.reviews.remove(r);
+    await this.recomputeVendorRating(vendorId);
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'review.deleted', resourceType: 'review', resourceId: id,
+      resourceName: null, details: { vendorId, userId, stars },
+    }));
+    return { deleted: true, reviewId: id, vendorId };
+  }
 
   /** Completed-transaction gate (mirrors the frontend's hasCompletedWith,
    *  server-side): a delivered order, or a paid + confirmed/completed
@@ -183,10 +215,16 @@ export class ReviewsController {
   ) {
     return this.svc.submitReview(u.id, dto);
   }
+
+  /** R64 (D1-1) — owner-only hard delete of one review. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('reviews.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteReview(id, u);
+  }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Review, User, Vendor, Order, Booking, BookableResource])],
+  imports: [TypeOrmModule.forFeature([Review, User, Vendor, Order, Booking, BookableResource, AuditLog])],
   controllers: [ReviewsController],
   providers: [ReviewsService],
   exports: [ReviewsService],

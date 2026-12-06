@@ -10,7 +10,8 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not, QueryFailedError } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn } from 'class-validator';
+import type { FindOptionsWhere } from 'typeorm';
+import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty } from 'class-validator';
 import {
   RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
   BookableResource, Category, Order, Employee, Vendor, Subscription,
@@ -21,19 +22,23 @@ import {
   VendorVerification, VerificationDocument, VendorViolation, Notification,
   JobApplication, SeekerProfile, Job, AdPayment, HallPricing,
   ViewingHours, ViewingRequest, ServiceRequest, PaymentReceipt,
-  RefundRequest, WalletLedgerEntry,
+  RefundRequest, WalletLedgerEntry, Review, Settlement,
+  PushSubscription, SubscriptionPaymentReceipt,
 } from '../entities';
-import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
+import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import { zoneIdFromPlaceType } from '../delivery-math';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
+import { ResetModule, ResetService } from '../reset/reset.module';
 // Fix round 15 follow-up (B15-6) — the permission map/array
 // conversion lives in a dependency-free module so the jest unit
 // suite can cover it (see src/role-permissions.ts).
 import { normalizeRolePermissions, rolePermissionsToMap } from '../role-permissions';
 import { userActivationStatus, ownerActivationFlags } from './activation';
+// R64 Path A (D17) — سجل التشغيل الواحد المشترك مع ResetService.
+import { inflightUserDeletes, resetFlight } from '../single-flight';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -81,6 +86,17 @@ export class ConfigDto {
   @IsObject() value!: unknown;
   @IsOptional() @IsString() description?: string;
 }
+/** R64 (D25–D27) — جسم POST /admin/reset: الوضع إجباري بلا
+ *  افتراضي (demo يمسح حسب D16 ثم يبذر؛ factory يمسح كل شيء إلا
+ *  المالك والبنية بلا بذرة)، كلمة مرور المالك إجبارية (تُتحقق
+ *  server-side بمسار الدخول نفسه)، keepIds قائمة الاستثناء
+ *  الصريحة من شاشة التأكيد، requestId مفتاح عدم التكرار. */
+export class ResetDto {
+  @IsIn(['demo', 'factory']) mode!: 'demo' | 'factory';
+  @IsString() @IsNotEmpty() password!: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) keepIds?: string[];
+  @IsString() @IsNotEmpty() requestId!: string;
+}
 
 // Fix round 22 (W2) — server-side in-flight delete registry. The
 // frontend delete queue is gated on one in-memory flag whose lifetime
@@ -95,7 +111,9 @@ export class ConfigDto {
 // single process-global entry is enough (one Railway instance);
 // the Map shape keeps the in-flight user's id + full name so the 409
 // body can carry them for the frontend's named queue toast.
-const inflightUserDeletes = new Map<string, { fullName: string; startedAt: number }>();
+// R64 Path A (D17) — الخريطة + علم إعادة التعيين يعيشان في
+// single-flight.ts لأن ResetService يشاركهما (إعادة تعيين جارية
+// تمنع حذف مستخدم، وحذف مستخدم جارٍ يمنع إعادة التعيين).
 
 @Injectable()
 export class AdminService {
@@ -979,8 +997,10 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('User not found');
-    if (u.role === 'admin') throw new ForbiddenException('The owner account cannot be deleted');
-    if (u.id === admin.id) throw new ForbiddenException('You cannot delete your own account');
+    // R64 (D0) — الحسابات المحمية (المالك نفسه، وحسابات أحمد
+    // 01000000004 / aaa@aaa.com / 01000000007) لا تُحذف أبدًا — لا
+    // بالخطأ ولا عمدًا. حارس واحد مشترك (common.ts).
+    if (isProtectedUser(u, admin.id)) throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
     const fullName = u.fullName;
     const role = u.role;
     const email = u.email;
@@ -1002,6 +1022,15 @@ export class AdminService {
         message: `A user delete is already in progress («${inflight.fullName}») — wait for it to finish before deleting another user`,
         inFlightUserId,
         inFlightName: inflight.fullName,
+      });
+    }
+    // R64 Path A (D17) — إعادة تعيين جارية تمنع حذف مستخدم (والعكس
+    // في ResetService): الحذف أثناء مسح جماعي قد يلغي صفًا تحسبه
+    // إعادة التعيين أو يعيد إنشاء يتيم.
+    if (resetFlight.running) {
+      throw new ConflictException({
+        code: 'RESET_IN_PROGRESS',
+        message: 'A platform reset is already in progress — wait for it to finish before deleting a user',
       });
     }
     inflightUserDeletes.set(id, { fullName, startedAt: Date.now() });
@@ -1045,6 +1074,28 @@ export class AdminService {
           if (unsettledOther > 0) {
             throw new ConflictException(
               `Cannot delete this user: their business «${v.nameAr}» has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
+            );
+          }
+          // R64 (D3) — القاعدة المتماثلة للحجوزات: حجز مؤكد أو بانتظار
+          // تأكيد الدفع لعميل آخر على هذا النشاط يمنع الحذف (حجوزاته
+          // هو لا تمنع أبدًا — مثل طلباته). التعريف الحي هو تعريف
+          // الكود نفسه (الفهرس الجزئي + عدّ التوافر: confirmed و
+          // awaiting_payment_confirmation فقط؛ completed و cancelled
+          // و no_show نهائية). حجز المورد يصل عبر vendorId مباشرة
+          // (حجز خدمة) أو عبر resourceId (حجز مورد من موارد النشاط).
+          const resIds = (await tx.getRepository(BookableResource).find({
+            where: { vendorId: v.id }, select: { id: true },
+          })).map((r) => r.id);
+          const liveBookingWhere: FindOptionsWhere<Booking>[] = [
+            { vendorId: v.id, userId: Not(id), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+          ];
+          if (resIds.length) {
+            liveBookingWhere.push({ resourceId: In(resIds), userId: Not(id), status: In(['confirmed', 'awaiting_payment_confirmation']) });
+          }
+          const liveBookingOther = await tx.getRepository(Booking).count({ where: liveBookingWhere });
+          if (liveBookingOther > 0) {
+            throw new ConflictException(
+              `Cannot delete this user: their business «${v.nameAr}» has ${liveBookingOther} confirmed booking(s) from other customers — cancel or complete those bookings first`,
             );
           }
         }
@@ -1095,8 +1146,17 @@ export class AdminService {
         bump('walletLedger', (await tx.getRepository(WalletLedgerEntry).delete({ userId: id })).affected);
         bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ userId: id })).affected);
         bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ userId: id })).affected);
+        // R64 Path A (D21-B7) — اشتراكات الدفع (Web Push) تموت مع
+        // حساب صاحبها: متصفح محذوف لا يجب أن يستقبل إشعارات أبدًا.
+        // وإيصالات دفع الاشتراك التي قدّمها هو (submittedBy) تذهب
+        // معه؛ إيصالات أنشطته تأتي في حلقة النشاط أدناه.
+        bump('pushSubscriptions', (await tx.getRepository(PushSubscription).delete({ userId: id })).affected);
+        bump('subscriptionPaymentReceipts', (await tx.getRepository(SubscriptionPaymentReceipt).delete({ submittedBy: id })).affected);
         bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ userId: id })).affected);
         bump('serviceRequests', (await tx.getRepository(ServiceRequest).delete({ userId: id })).affected);
+        // R64 (D2) — تقييماته هو تذهب مع حسابه (صف Review يحمل userId
+        // مباشرة؛ وإلا بقي يشير إلى مستخدم محذوف).
+        bump('reviews', (await tx.getRepository(Review).delete({ userId: id })).affected);
         // Businesses he owns — full vendor cascade (mirrors deleteVendor).
         const myVendors = await tx.getRepository(Vendor).find({ where: { ownerId: id } });
         for (const v of myVendors) {
@@ -1129,6 +1189,9 @@ export class AdminService {
           bump('bookableResources', (await tx.getRepository(BookableResource).delete({ vendorId: v.id })).affected);
           bump('subscriptionPayments', (await tx.getRepository(SubscriptionPayment).delete({ vendorId: v.id })).affected);
           bump('subscriptions', (await tx.getRepository(Subscription).delete({ vendorId: v.id })).affected);
+          // R64 Path A (D21-B7) — إيصالات دفع اشتراك النشاط تذهب معه
+          // (نفس قاعدة D1-2: إيصال الاشتراك يموت مع اشتراكه).
+          bump('subscriptionPaymentReceipts', (await tx.getRepository(SubscriptionPaymentReceipt).delete({ vendorId: v.id })).affected);
           bump('adCampaigns', (await tx.getRepository(AdCampaign).delete({ vendorId: v.id })).affected);
           bump('adPayments', (await tx.getRepository(AdPayment).delete({ vendorId: v.id })).affected);
           bump('vendorTeamMembers', (await tx.getRepository(VendorTeamMember).delete({ vendorId: v.id })).affected);
@@ -1155,6 +1218,16 @@ export class AdminService {
           // dies with it, exactly as the guard comment states.
           bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ vendorId: v.id })).affected);
           bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ vendorId: v.id })).affected);
+          // R64 (D2) — تقييمات النشاط وتسوياته «قيد المراجعة» تذهب معه.
+          // التسوية المدفوعة (paid) سجل دفع مكتمل فتبقى — نفس مبدأ سجل
+          // المحفظة: تاريخ المال لا يُحذف (انظر D1-7 في REPORT).
+          bump('reviews', (await tx.getRepository(Review).delete({ vendorId: v.id })).affected);
+          bump('settlements', (await tx.getRepository(Settlement).delete({ vendorId: v.id, status: 'review' })).affected);
+          // R64 (D2) — موظفون كان نطاقهم هذا النشاط (scopeVendorId)
+          // لا يبقى نطاقهم معلقًا على نشاط محذوف.
+          bump('scopeVendorCleared', (await tx.getRepository(User).createQueryBuilder()
+            .update().set({ scopeVendorId: () => 'NULL' })
+            .where('scopeVendorId = :id', { id: v.id }).execute()).affected ?? 0);
           bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ vendorId: v.id })).affected);
           bump('viewingHours', (await tx.getRepository(ViewingHours).delete({ vendorId: v.id })).affected);
           const vJobs = await tx.getRepository(Job).find({ where: { vendorId: v.id } });
@@ -1256,6 +1329,35 @@ export class AdminService {
       // failed delete never blocks the next one.
       inflightUserDeletes.delete(id);
     }
+  }
+
+  /** R64 (D1-8) — حذف «شركة توصيل» بالاسم: لا يوجد كيان
+   *  DeliveryCompany — الانتماء عمود nullable `Courier.company`
+   *  (null = حرّ). الحذف = تصفير company لكل مسؤول يحمل هذا الاسم في
+   *  معاملة واحدة فيصبحون أحرارًا (قابل للعكس بإعادة إسناد الشركة).
+   *  الاسم يصل URL-encoded من المسار. التفاصيل تحمل الاسم + العدد فقط
+   *  — لا هواتف مسؤولين أبدًا. */
+  async deleteCourierCompany(company: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const name = (company ?? '').trim();
+    if (!name) throw new NotFoundException('Courier company not found');
+    const all = await this.ds.getRepository(Courier).find();
+    const mine = all.filter((c) => (c.company ?? '').trim() === name);
+    if (!mine.length) throw new NotFoundException('Courier company not found');
+    const ids = mine.map((c) => c.id);
+    await this.ds.transaction(async (tx) => {
+      await tx.getRepository(Courier).createQueryBuilder()
+        .update().set({ company: () => 'NULL' })
+        .where('id IN (:...ids)', { ids }).execute();
+    });
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'courier_company.deleted', resourceType: 'courier_company',
+      resourceName: name,
+      details: { company: name, count: mine.length },
+    }));
+    return { deleted: true, company: name, count: mine.length };
   }
 
   // ---- delivery fees (fixed per place) ----
@@ -2261,7 +2363,7 @@ const ADMIN = [JwtAuthGuard, PermissionsGuard];
 @Controller('admin')
 @UseGuards(...ADMIN)
 export class AdminController {
-  constructor(private svc: AdminService) {}
+  constructor(private svc: AdminService, private resetSvc: ResetService) {}
 
   // roles
   @RequirePermissions('admin.roles') @Get('roles') roles() { return this.svc.listRoles(); }
@@ -2342,6 +2444,55 @@ export class AdminController {
   deleteUser(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteUser(id, u);
   }
+  /** R64 (D1-8) — owner-only delete of a delivery company by name:
+   *  every courier carrying that company becomes freelance («حر»).
+   *  The name is URL-encoded in the path. */
+  @RequirePermissions('couriers.delete') @Delete('courier-companies/:company')
+  deleteCourierCompany(@Param('company') company: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteCourierCompany(company, u);
+  }
+
+  // ---- R64 Path A (D17/D19/D20/D21) + وضعان/بوابة (D25–D29) ----
+  /** معاينة إعادة التعيين: نفس العدّ بلا حذف (حوار التأكيد) —
+   *  ?mode=demo (افتراضي) أو factory، مع قائمة المرشحين المسمين
+   *  وقاعدة الحسابات القائمة. بلا كلمة مرور (قراءة فقط). */
+  @RequirePermissions('admin.reset') @Get('reset-preview')
+  resetPreview(@Query('mode') mode: string, @CurrentUser() u: AuthedUser) {
+    return this.resetSvc.preview(u, mode as 'demo' | 'factory');
+  }
+  /** إعادة تعيين بيانات المنصة (مالك فقط؛ 409 أثناء تشغيل آخر؛
+   *  كلمة مرور إجبارية؛ requestId يعيد النتيجة المخزنة). */
+  @RequirePermissions('admin.reset') @Post('reset')
+  resetPlatform(@Body(new ValidationPipe({ whitelist: true })) dto: ResetDto, @CurrentUser() u: AuthedUser) {
+    return this.resetSvc.reset(u, dto);
+  }
+  /** بذرة ديمو مستقلة (مالك فقط) — نفس الروتين الذي تستدعيه
+   *  إعادة التعيين داخليًا. */
+  @RequirePermissions('admin.seed_demo') @Post('seed-demo')
+  seedDemo(@CurrentUser() u: AuthedUser) {
+    return this.resetSvc.demoSeed(u);
+  }
+  /** حذف كائن تخزين واحد (مالك فقط): المسار بعد `storage/` مثل
+   *  `receipt/<userId>/<file>.jpg` — بادئة معروفة فقط، بلا `..`.
+   *  ملاحظة Nest 11 / Express 5: معامل البدل `*path` يصل مقاطعه
+   *  مفصولة بفواصل (مصفوفة تُحوَّل إلى «a,b,c») لا بشرطات — يُعاد
+   *  وصلها هنا (مسارات الدلو مولّدة بصيغة uuid فلا فاصلة فيها
+   *  أصلًا). */
+  @RequirePermissions('admin.storage') @Delete('storage/*path')
+  deleteStorageObject(@Param('path') path: unknown, @CurrentUser() u: AuthedUser) {
+    const raw = Array.isArray(path) ? path.join('/') : String(path ?? '').split(',').join('/');
+    return this.resetSvc.deleteStorageObject(raw, u);
+  }
+  /** حذف مهمة شركة (D21-B7، D1 #9 — مالك فقط). */
+  @RequirePermissions('company_tasks.delete') @Delete('company-tasks/:id')
+  deleteCompanyTask(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.resetSvc.deleteCompanyTask(id, u);
+  }
+  /** حذف بلاغ مستخدم (D21-B7، D1 #10 — مالك فقط). */
+  @RequirePermissions('user_reports.delete') @Delete('user-reports/:id')
+  deleteUserReport(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.resetSvc.deleteUserReport(id, u);
+  }
 
   // delivery fees
   @RequirePermissions('admin.delivery_fees') @Get('delivery-fees') fees() { return this.svc.listFees(); }
@@ -2416,7 +2567,7 @@ export class AdminController {
 }
 
 @Module({
-  imports: [PeopleModule, CatalogModule, TypeOrmModule.forFeature([
+  imports: [PeopleModule, CatalogModule, ResetModule, TypeOrmModule.forFeature([
     RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
     BookableResource, Category, Order,
   ])],

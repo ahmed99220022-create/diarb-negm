@@ -24,7 +24,7 @@
 // transport, every other type matches home-services only — so a
 // «توصيل طلبات» request never reaches a home-services vendor.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Param, Body, Query,
+  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException, ConflictException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -34,7 +34,7 @@ import { IsString, IsOptional, IsNumber, IsIn } from 'class-validator';
 import {
   ServiceRequest, SERVICE_REQUEST_TYPES, TRANSPORT_REQUEST_TYPES,
   SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category, Notification,
-  ServiceRequestQuote,} from '../entities';
+  ServiceRequestQuote, AuditLog } from '../entities';
 import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -94,8 +94,16 @@ export class ServiceRequestsService {
     @InjectRepository(Product) private products: Repository<Product>,
     @InjectRepository(Category) private categories: Repository<Category>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectDataSource() private ds: DataSource,
   ) {}
+
+  /** R64 (D1-6) — owner-only guard (F6): the DB role must be admin —
+   *  a route permission alone is not the check. */
+  private async assertOwner(user: AuthedUser) {
+    const db = await this.users.findOne({ where: { id: user.id } });
+    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
 
 
   /** R35 (S11-D-05 / S4-D-13) — service requests had ZERO notify calls.
@@ -472,6 +480,32 @@ export class ServiceRequestsService {
     const saved = await this.requests.save(r);
     return this.present(saved);
   }
+
+  /** R64 (D1-6) — owner-only hard delete of one service request (no
+   *  delete route existed). The vendor quotes on it go first (by
+   *  requestId — ServiceRequestQuote.requestId, not serviceRequestId),
+   *  then the request itself, in one transaction. No status guard:
+   *  a chosen quote's booking (if one was created) survives — the
+   *  booking is its own record with its own delete. */
+  async deleteServiceRequest(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Service request not found');
+    const r = await this.requests.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Service request not found');
+    const { requestNumber, type, status } = r;
+    await this.ds.transaction(async (tx) => {
+      await tx.getRepository(ServiceRequestQuote).delete({ requestId: id });
+      await tx.getRepository(ServiceRequest).delete({ id });
+    });
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'service_request.deleted', resourceType: 'service_request', resourceId: id,
+      resourceName: requestNumber, details: { requestNumber, type, status },
+    }));
+    return { deleted: true, serviceRequestId: id, requestNumber };
+  }
 }
 
 @Controller('service-requests')
@@ -504,10 +538,15 @@ export class ServiceRequestsController {
     @Body(new ValidationPipe({ whitelist: true })) dto: CreateQuoteDto) {
     return this.svc.submitQuote(u, id, dto);
   }
+  /** R64 (D1-6) — owner-only hard delete of one service request. */
+  @RequirePermissions('service_requests.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteServiceRequest(id, u);
+  }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([ServiceRequest, ServiceRequestQuote, User, Vendor, Product, Category, Notification])],  providers: [ServiceRequestsService],
+  imports: [TypeOrmModule.forFeature([ServiceRequest, ServiceRequestQuote, User, Vendor, Product, Category, Notification, AuditLog])],  providers: [ServiceRequestsService],
   controllers: [ServiceRequestsController],
   exports: [ServiceRequestsService],
 })

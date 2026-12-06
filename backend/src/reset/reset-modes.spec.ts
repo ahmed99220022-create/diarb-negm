@@ -1,0 +1,175 @@
+// R64 (D25–D26) — وضعا إعادة التعيين: خريطة الوضع ← الاستثناء
+// الافتراضي، وقائمة المرشحين المسمين، وتحقق keepIds.
+// يبني ResetService بمستودعات وهمية (find() يرد صفوفًا جاهزة
+// حسب اسم الكيان) — لا قاعدة بيانات هنا.
+import { ResetService } from './reset.module';
+
+const ADMIN = { id: 'u-admin', role: 'admin', phone: '01000000000', email: null, fullName: 'المالك' };
+const COURIER = { id: 'u-courier', role: 'courier', phone: '01000000004', email: null, fullName: 'مسؤول توصيل' };
+const AAA = { id: 'u-aaa', role: 'customer', phone: null, email: 'aaa@aaa.com', fullName: 'عميل اختبار' };
+const SEVEN = { id: 'u-7', role: 'customer', phone: '01000000007', email: null, fullName: 'عميل اختبار' };
+const SEED_VENDOR = { id: 'u-seed-vendor', role: 'vendor', phone: '01000000001', email: null, fullName: 'بائع البذرة' };
+const FIXTURE = { id: 'u-fix', role: 'customer', phone: null, email: 'ahmed99220022+r50live@gmail.com', fullName: 'عميل اختبار' };
+const EMPLOYEE = { id: 'u-emp', role: 'employee', phone: '01000000200', email: null, fullName: 'منى عبد الله' };
+const REGULAR = { id: 'u-regular', role: 'customer', phone: '01012345678', email: null, fullName: 'عميل عادي' };
+
+const V_ARABIYAT = { id: 'v-arabiyat', nameAr: 'عربيات', ownerId: 'u-regular' };
+const V_KHEIR = { id: 'v-kheir', nameAr: 'سوبر ماركت الخير', ownerId: 'u-seed-vendor' };
+const V_FIELD = { id: 'v-field', nameAr: 'ملعب النجوم الخماسي', ownerId: 'u-seed-vendor' };
+const V_CLASSIFIEDS = { id: 'v-classifieds', nameAr: 'الإعلانات المبوبة', ownerId: 'u-admin' };
+const V_DEMO = { id: 'v-demo', nameAr: 'نشاط تجريبي', ownerId: 'u-regular' };
+
+const O_SPARED = { id: 'o-spared', orderNumber: 'DN-MX22B4JM-BM0R', vendorId: 'v-kheir', userId: 'u-regular' };
+const O_REGULAR = { id: 'o-regular', orderNumber: 'DN-OTHER-0001', vendorId: 'v-demo', userId: 'u-regular' };
+const B_SPARED = { id: 'b-spared', bookingNumber: 'BK-MX24JDYP-7ZVQ', vendorId: 'v-field', userId: 'u-regular', date: '2026-12-09' };
+const B_REGULAR = { id: 'b-regular', bookingNumber: 'BK-OTHER-0001', vendorId: 'v-demo', userId: 'u-regular', date: '2026-12-10' };
+
+const ROWS: Record<string, unknown[]> = {
+  User: [ADMIN, COURIER, AAA, SEVEN, SEED_VENDOR, FIXTURE, EMPLOYEE, REGULAR],
+  Vendor: [V_ARABIYAT, V_KHEIR, V_FIELD, V_CLASSIFIEDS, V_DEMO],
+  Order: [O_SPARED, O_REGULAR],
+  Booking: [B_SPARED, B_REGULAR],
+};
+
+function stubRepo(entityName: string) {
+  return {
+    find: async () => (ROWS[entityName] ?? []) as never,
+    findOne: async () => null,
+    save: async (x: unknown) => x,
+    create: (x: unknown) => x,
+    delete: async () => ({ affected: 0 }),
+    update: async () => ({}),
+    remove: async (x: unknown) => x,
+  };
+}
+
+function makeService() {
+  const ds = { getRepository: (c: { name: string }) => stubRepo(c.name), transaction: async () => undefined } as never;
+  return new ResetService(ds, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+}
+
+describe('R64 reset modes (D25–D26)', () => {
+  it('demo mode spares the D16 set by default (no keepIds needed)', async () => {
+    const svc = makeService();
+    const plan = await svc.computeResetPlan({ mode: 'demo' });
+    expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-admin', 'u-courier', 'u-aaa', 'u-7', 'u-seed-vendor', 'u-fix', 'u-emp']));
+    // u-regular ليس في D16 لكنه مالك «عربيات» المستثناة —
+    // الاستكمال المرجعي يستثنيه أيضًا (وإلا كُسر مفتاح ownerId).
+    expect(plan.deletedUserIds).toEqual([]);
+    expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-regular']));
+    expect(plan.sparedVendors.map((v) => v.nameAr)).toEqual(expect.arrayContaining(['عربيات', 'سوبر ماركت الخير', 'ملعب النجوم الخماسي', 'الإعلانات المبوبة']));
+    expect(plan.deletedVendorIds).toEqual(['v-demo']);
+    expect(plan.sparedOrders).toEqual(['DN-MX22B4JM-BM0R']);
+    expect(plan.deletedOrderIds).toEqual(['o-regular']);
+    expect(plan.sparedBookings).toEqual(['BK-MX24JDYP-7ZVQ']);
+    expect(plan.deletedBookingIds).toEqual(['b-regular']);
+    expect(plan.spareCandidates.map((c) => c.id)).toEqual(expect.arrayContaining([
+      'order:DN-MX22B4JM-BM0R', 'booking:BK-MX24JDYP-7ZVQ', 'vendor:v-arabiyat',
+      'user:01000000004', 'user:aaa@aaa.com', 'user:01000000007',
+    ]));
+    expect(plan.spareCandidates.every((c) => c.checkedByDefault)).toBe(true);
+    expect(plan.standingAccountsRule).toBe('kept');
+    expect(plan.standingAccountsCount).toBe(3);
+    // العناصر المسماة كلها موجودة؛ الغائب فقط حسابات بذرة/اختبار
+    // لم تُدرج في الصفوف الوهمية — تُبلَّغ ولا تُفترض (D18).
+    expect(plan.sparedMissing).not.toEqual(expect.arrayContaining(['order:DN-MX22B4JM-BM0R', 'booking:BK-MX24JDYP-7ZVQ', 'vendor:عربيات']));
+    expect(plan.sparedMissing).toEqual(expect.arrayContaining(['user:01000000002', 'user:01000000003']));
+  });
+
+  it('demo mode with keepIds: unchecked named items are deleted, checked ones spared (merge fix, D26)', async () => {
+    const svc = makeService();
+    // كل المرشحين محددون إلا «عربيات» و01000000007 — إلغاء
+    // تحديدهما الصريح يجب أن يحذفهما، لا أن يُبقيهما افتراضي demo.
+    const plan = await svc.computeResetPlan({
+      mode: 'demo',
+      keepIds: ['order:DN-MX22B4JM-BM0R', 'booking:BK-MX24JDYP-7ZVQ', 'user:01000000004', 'user:aaa@aaa.com'],
+    });
+    expect(plan.sparedOrders).toEqual(['DN-MX22B4JM-BM0R']);
+    expect(plan.sparedBookings).toEqual(['BK-MX24JDYP-7ZVQ']);
+    expect(plan.sparedVendors.map((v) => v.nameAr)).toEqual(expect.arrayContaining(['سوبر ماركت الخير', 'ملعب النجوم الخماسي', 'الإعلانات المبوبة']));
+    expect(plan.sparedVendors.map((v) => v.nameAr)).not.toContain('عربيات');
+    expect(plan.deletedVendorIds).toEqual(expect.arrayContaining(['v-arabiyat', 'v-demo']));
+    expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-admin', 'u-courier', 'u-aaa', 'u-seed-vendor', 'u-fix', 'u-emp']));
+    expect(plan.deletedUserIds).toEqual(['u-7']);
+    // غير المحددَين حُذفا قصدًا — لا يُبلَّغ غيابهما كمفقود (D18).
+    expect(plan.sparedMissing).not.toEqual(expect.arrayContaining(['vendor:عربيات', 'user:01000000007', 'order:DN-MX22B4JM-BM0R']));
+    expect(plan.sparedMissing).toEqual(expect.arrayContaining(['user:01000000002']));
+  });
+
+  it('demo mode with keepIds: unchecking the order deletes it and its vendor whole', async () => {
+    const svc = makeService();
+    const plan = await svc.computeResetPlan({
+      mode: 'demo',
+      keepIds: ['booking:BK-MX24JDYP-7ZVQ', 'vendor:v-arabiyat', 'user:01000000004', 'user:aaa@aaa.com', 'user:01000000007'],
+    });
+    expect(plan.sparedOrders).toEqual([]);
+    expect(plan.deletedOrderIds).toEqual(expect.arrayContaining(['o-spared']));
+    expect(plan.sparedVendors.map((v) => v.nameAr)).not.toContain('سوبر ماركت الخير');
+    expect(plan.deletedVendorIds).toEqual(expect.arrayContaining(['v-kheir']));
+    expect(plan.sparedBookings).toEqual(['BK-MX24JDYP-7ZVQ']);
+    expect(plan.sparedVendors.map((v) => v.nameAr)).toEqual(expect.arrayContaining(['ملعب النجوم الخماسي', 'عربيات', 'الإعلانات المبوبة']));
+    expect(plan.sparedMissing).not.toContain('order:DN-MX22B4JM-BM0R');
+  });
+
+  it('factory mode spares only admin + structural config (named items deleted)', async () => {
+    const svc = makeService();
+    const plan = await svc.computeResetPlan({ mode: 'factory' });
+    expect(plan.sparedUsers.map((u) => u.id)).toEqual(['u-admin']);
+    expect(plan.deletedUserIds).toEqual(expect.arrayContaining(['u-courier', 'u-aaa', 'u-7', 'u-seed-vendor', 'u-fix', 'u-emp', 'u-regular']));
+    expect(plan.sparedVendors).toEqual([]);
+    expect(plan.deletedVendorIds).toEqual(expect.arrayContaining(['v-arabiyat', 'v-kheir', 'v-field', 'v-classifieds', 'v-demo']));
+    expect(plan.sparedOrders).toEqual([]);
+    expect(plan.deletedOrderIds).toEqual(expect.arrayContaining(['o-spared', 'o-regular']));
+    expect(plan.sparedBookings).toEqual([]);
+    expect(plan.deletedBookingIds).toEqual(expect.arrayContaining(['b-spared', 'b-regular']));
+    expect(plan.spareCandidates.every((c) => !c.checkedByDefault)).toBe(true);
+    expect(plan.standingAccountsRule).toBe('deleted');
+    expect(plan.sparedMissing).toEqual([]);
+  });
+
+  it('factory keepIds: keeping the order spares its vendor whole', async () => {
+    const svc = makeService();
+    const plan = await svc.computeResetPlan({ mode: 'factory', keepIds: ['order:DN-MX22B4JM-BM0R'] });
+    expect(plan.sparedOrders).toEqual(['DN-MX22B4JM-BM0R']);
+    expect(plan.sparedVendors.map((v) => v.id)).toEqual(['v-kheir']);
+    expect(plan.deletedVendorIds).toEqual(expect.arrayContaining(['v-arabiyat', 'v-field', 'v-demo']));
+    expect(plan.sparedBookings).toEqual([]);
+  });
+
+  it('factory keepIds: keeping the booking spares its field vendor whole', async () => {
+    const svc = makeService();
+    const plan = await svc.computeResetPlan({ mode: 'factory', keepIds: ['booking:BK-MX24JDYP-7ZVQ'] });
+    expect(plan.sparedBookings).toEqual(['BK-MX24JDYP-7ZVQ']);
+    expect(plan.sparedVendors.map((v) => v.id)).toEqual(['v-field']);
+    expect(plan.deletedOrderIds).toEqual(expect.arrayContaining(['o-spared']));
+  });
+
+  it('factory keepIds: keeping a vendor / a protected account spares only it', async () => {
+    const svc = makeService();
+    const plan = await svc.computeResetPlan({ mode: 'factory', keepIds: ['vendor:v-arabiyat', 'user:01000000004'] });
+    expect(plan.sparedVendors.map((v) => v.id)).toEqual(['v-arabiyat']);
+    expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-admin', 'u-courier']));
+    expect(plan.deletedUserIds).toEqual(expect.arrayContaining(['u-aaa', 'u-7']));
+    expect(plan.sparedOrders).toEqual([]);
+  });
+
+  it('factory keepIds: keeping a vendor also spares its owner (FK ownerId→users)', async () => {
+    const svc = makeService();
+    // «عربيات» مالكه u-regular (مستخدم عادي) — إبقاء النشاط وحده
+    // كان يكسر مفتاح vendors الخارجي عند حذف مالكه.
+    const plan = await svc.computeResetPlan({ mode: 'factory', keepIds: ['vendor:v-arabiyat'] });
+    expect(plan.sparedVendors.map((v) => v.id)).toEqual(['v-arabiyat']);
+    expect(plan.sparedUsers.map((u) => u.id)).toEqual(expect.arrayContaining(['u-admin', 'u-regular']));
+    expect(plan.deletedUserIds).not.toContain('u-regular');
+  });
+
+  it('keepIds must come from the preview candidate list — anything else is 400', async () => {
+    const svc = makeService();
+    await expect(svc.computeResetPlan({ mode: 'factory', keepIds: ['user:01012345678'] }))
+      .rejects.toThrow('keepId is not a spare candidate');
+    await expect(svc.computeResetPlan({ mode: 'demo', keepIds: ['order:DN-NOPE-1'] }))
+      .rejects.toThrow('keepId is not a spare candidate');
+    await expect(svc.computeResetPlan({ mode: 'factory', keepIds: ['bogus'] }))
+      .rejects.toThrow('keepId is not a spare candidate');
+  });
+});

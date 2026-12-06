@@ -7,15 +7,15 @@ import {
   ConflictException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, LessThan } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource, In, LessThan } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty } from 'class-validator';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
-  Notification, Vendor, Category, Order,  AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+  Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
 } from '../entities';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey } from '../common';
+import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT } from './subscription-math';
@@ -237,6 +237,8 @@ export class PeopleService {
     @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
+    // R64 (D1-2) — deleteSubscription runs its cascade in one transaction.
+    @InjectDataSource() private ds: DataSource,
   ) {}
 
   /** R35 (D-56/D8) — the backend read of the city.* settings keys: the
@@ -634,10 +636,19 @@ export class PeopleService {
    *  if the user was promoted to role 'courier' by this record alone,
    *  the role falls back to 'customer'. */
   async deleteCourier(id: string, admin: AuthedUser) {
+    // R64 (D4) — حذف مسؤول التوصيل للمالك وحده (DB role أول سطر؛
+    // كان يعتمد على إذن المسار فقط).
+    await this.assertOwner(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
+    // R64 (D0) — الحساب المرتبط محمي؟ (حساب أحمد 01000000004
+    // مسؤول توصيل — لا يُحذف سجله أبدًا).
+    const linkedUser = await this.users.findOne({ where: { id: c.userId } });
+    if (linkedUser && isProtectedUser(linkedUser, admin.id)) {
+      throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
+    }
     const userId = c.userId;
     await this.deliveries.update({ courierId: id }, { courierId: null });
     await this.couriers.remove(c);
@@ -1361,6 +1372,32 @@ export class PeopleService {
       details: { nameAr: plan.nameAr, priceMonthly: Number(plan.priceMonthly), categoryId: plan.categoryId ?? null },
     }));
     return { deleted: true, planId: id, nameAr: plan.nameAr, priceMonthly: Number(plan.priceMonthly) };
+  }
+
+  /** R64 (D1-2) — حذف اشتراك واحد (مالك فقط، نمط F6). الاشتراك سجل
+   *  فوترة: مدفوعاته + إيصالات مدفوعاته تذهب معه أولًا (بواسطة
+   *  subscriptionId)، ثم الاشتراك نفسه. بلا حارس حالة — سجل النشاط
+   *  (التاجر) يبقى، وحالة الاشتراك تُشتق من السجل فلا يبقى خلفها
+   *  شيء معلّق. */
+  async deleteSubscription(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
+    const s = await this.subs.findOne({ where: { id } });
+    if (!s) throw new NotFoundException('Subscription not found');
+    const { vendorId, planId, status } = s;
+    await this.ds.transaction(async (tx) => {
+      await tx.getRepository(SubscriptionPayment).delete({ subscriptionId: id });
+      await tx.getRepository(SubscriptionPaymentReceipt).delete({ subscriptionId: id });
+      await tx.getRepository(Subscription).delete({ id });
+    });
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'subscription.deleted', resourceType: 'subscription', resourceId: id,
+      resourceName: null, details: { vendorId, planId, status },
+    }));
+    return { deleted: true, subscriptionId: id, vendorId };
   }
 
   async vendorSubscription(vendorId: string) {
@@ -3385,9 +3422,20 @@ export class PeopleService {
     const liveT = new Set(liveTickets.map((t) => t.id));
     const orphanV = all.filter((n) => (n.data as any)?.vendorId && !liveV.has((n.data as any).vendorId));
     const orphanT = all.filter((n) => (n.data as any)?.ticketId && !liveT.has((n.data as any).ticketId));
-    const ids = [...new Set([...orphanV, ...orphanT].map((n) => n.id))];
+    // R64 Path A (D21-B5) — نفس الكسح لإشعارات الطلبات والحجوزات:
+    // طلب/حجز حُذف (قبل R64 بلا تنظيف، أو بأي مسار) لا يبقى
+    // إشعاره يفتح صفحة فارغة.
+    const orderRefs = [...new Set(all.map((n) => (n.data as any)?.orderId).filter((x): x is string => !!x))];
+    const bookingRefs = [...new Set(all.map((n) => (n.data as any)?.bookingId).filter((x): x is string => !!x))];
+    const liveOrders = orderRefs.length ? await this.ds.getRepository(Order).findBy({ id: In(orderRefs) }) : [];
+    const liveBookings = bookingRefs.length ? await this.ds.getRepository(Booking).findBy({ id: In(bookingRefs) }) : [];
+    const liveO = new Set(liveOrders.map((o) => o.id));
+    const liveB = new Set(liveBookings.map((b) => b.id));
+    const orphanO = all.filter((n) => (n.data as any)?.orderId && !liveO.has((n.data as any).orderId));
+    const orphanB = all.filter((n) => (n.data as any)?.bookingId && !liveB.has((n.data as any).bookingId));
+    const ids = [...new Set([...orphanV, ...orphanT, ...orphanO, ...orphanB].map((n) => n.id))];
     if (ids.length) await this.notifications.delete({ id: In(ids) });
-    return { deleted: ids.length, deletedVendors: orphanV.length, deletedTickets: orphanT.length };
+    return { deleted: ids.length, deletedVendors: orphanV.length, deletedTickets: orphanT.length, deletedOrders: orphanO.length, deletedBookings: orphanB.length };
   }
 
   async listNotifications(user: AuthedUser, q: { limit?: string; before?: string } = {}) {
@@ -3588,6 +3636,13 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Delete('plans/:id') deletePlan(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deletePlan(id, u);
+  }
+  /** R64 (D1-2) — owner hard-delete of ONE subscription (a billing
+   *  record): its payments + payment receipts go with it, the vendor
+   *  row survives. Same owner-only guard shape as the plan routes. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.delete')
+  @Delete(':id') deleteSubscription(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteSubscription(id, u);
   }
   /** R35 (P1-6, D-06) — the tier table: monthly amount per category
    *  (+ optional size variant, default 'standard'). Owner-only.
