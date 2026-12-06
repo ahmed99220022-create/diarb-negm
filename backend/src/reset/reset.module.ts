@@ -53,10 +53,14 @@ export interface SpareCandidate {
 }
 
 /** D29 — نتائج إعادة التعيين حسب requestId: مفتاح مكرر يعيد
- *  النتيجة المخزنة ولا يعيد التنفيذ أبدًا. تُحفظ النجاحات والرفوضات
- *  النهائية (كلمة مرور خاطئة/قفل، فشل دلو، فشل قاعدة بيانات)؛
- *  أخطاء التحقق (400) و403 لا تُحفظ لأنها ليست تنفيذًا. تُمسح
- *  الإدخالات الأقدم من 24 ساعة عند كل إعادة تعيين جديدة. */
+ *  النتيجة المخزنة ولا يعيد التنفيذ أبدًا. تُحفظ النجاحات فقط؛
+ *  الفشل لا يُحفظ أبدًا (تعديل الدمج): رفض كلمة المرور (401/
+ *  429) أو فشل الدلو (502) أو فشل قاعدة البيانات (500) لم ينفّذ
+ *  شيئًا دائمًا (أو رُجع كل شيء)، فإعادة المحاولة بنفس المفتاح
+ *  — والواجهة تُبقي مفتاح النافذة المفتوحة بعد الرفض — يجب أن
+ *  تعيد التنفيذ لا أن تعيد الرفض المخزن. أخطاء التحقق (400)
+ *  و403 لا تُحفظ لأنها ليست تنفيذًا. تُمسح الإدخالات الأقدم من
+ *  24 ساعة عند كل إعادة تعيين جديدة. */
 const resetResults = new Map<string, { status: number; body: Record<string, unknown>; storedAt: number }>();
 const RESET_RESULT_TTL_MS = 24 * 60 * 60 * 1000;
 function pruneResetResults() {
@@ -206,7 +210,12 @@ export class ResetService {
   /** يحسب بالضبط ما ستحذفه إعادة التعيين — نفس مجموعات الـ ids
    *  تستخدمها المعاينة (بلا حذف) والحذف الفعلي، فلا يكذب الحوار
    *  على المالك أبدًا. وضع `demo`: الاستثناء حسب D16 (حسابات
-   *  محمية + بيانات أحمد + حسابات قائمة + بنية). وضع `factory`:
+   *  محمية + بيانات أحمد + حسابات قائمة + بنية) — ما لم تُرسَل
+   *  keepIds صراحةً، فعندها تحكم العناصر المسماة وحدها (تعديل
+   *  الدمج على D26: إلغاء تحديد عنصر مسمى في demo يجب أن يحذفه،
+   *  لا أن يُبقيه صامتًا)، بينما الحسابات القائمة والبنية تتبع
+   *  افتراضي demo. غياب keepIds تمامًا (undefined) يعني الافتراضي
+   *  الكامل D16. وضع `factory`:
    *  لا يستثني إلا المالك + البنية + ما ورد في keepIds صراحةً
    *  (D25–D26)؛ إبقاء طلب/حجز يستثني نشاطه كاملًا (قاعدة D16(ب)
    *  نفسها)، وإبقاء حساب يستثني صفوف محفظته. keepIds يُقبل فقط
@@ -253,6 +262,17 @@ export class ResetService {
       if (!candidateIds.has(k)) throw new BadRequestException(`keepId is not a spare candidate: ${k}`);
     }
 
+    // مجموعات keepIds المحلَّلة مرة واحدة (للوضعين): في factory
+    // تحكم كل الاستثناء؛ وفي demo — عند إرسالها صراحةً — تحكم
+    // العناصر المسماة فقط (تعديل الدمج على D26). غياب keepIds
+    // تمامًا (undefined) يعني الافتراضي الكامل D16.
+    const keepIdsProvided = opts.keepIds !== undefined;
+    const keepOrderNums = new Set(keepIds.filter((k) => k.startsWith('order:')).map((k) => k.slice('order:'.length)));
+    const keepBookingNums = new Set(keepIds.filter((k) => k.startsWith('booking:')).map((k) => k.slice('booking:'.length)));
+    const keepVendorIds = new Set(keepIds.filter((k) => k.startsWith('vendor:')).map((k) => k.slice('vendor:'.length)));
+    const keepUserPhones = new Set(keepIds.filter((k) => k.startsWith('user:')).map((k) => normPhone(k.slice('user:'.length))).filter((p) => p && /^\d+$/.test(p)));
+    const keepUserEmails = new Set(keepIds.filter((k) => k.startsWith('user:')).map((k) => normEmail(k.slice('user:'.length))).filter((e) => e.includes('@')));
+
     // الحسابات القائمة (بذرة/اختبار/موظفة) تتبع الوضع بلا واجهة
     // عناصر (D26): تُحفظ في demo وتُحذف في factory. العدد لسطر
     // المعاينة «حسابات الاختبار: تُحفظ / تُحذف حسب الوضع».
@@ -269,22 +289,38 @@ export class ResetService {
     let sparedOrders: Order[];
     let sparedBookings: Booking[];
     if (mode === 'demo') {
-      // D16 كما هي: محمي + بيانات أحمد + حسابات قائمة + بنية.
-      sparedUsers = users.filter(isSparedUserRow);
-      sparedVendors = vendors.filter((v) => (RESET_SPARE.vendorNames as readonly string[]).includes(v.nameAr));
-      sparedOrders = orders.filter((o) => (RESET_SPARE.orderNumbers as readonly string[]).includes(o.orderNumber));
-      sparedBookings = bookings.filter((b) => (RESET_SPARE.bookingNumbers as readonly string[]).includes(b.bookingNumber));
+      if (!keepIdsProvided) {
+        // D16 كما هي: محمي + بيانات أحمد + حسابات قائمة + بنية.
+        sparedUsers = users.filter(isSparedUserRow);
+        sparedVendors = vendors.filter((v) => (RESET_SPARE.vendorNames as readonly string[]).includes(v.nameAr));
+        sparedOrders = orders.filter((o) => (RESET_SPARE.orderNumbers as readonly string[]).includes(o.orderNumber));
+        sparedBookings = bookings.filter((b) => (RESET_SPARE.bookingNumbers as readonly string[]).includes(b.bookingNumber));
+      } else {
+        // تعديل الدمج (D26): keepIds المرسَلة تحكم العناصر المسماة
+        // — إلغاء تحديد عنصر يحذفه (اختيار صريح من المالك)، ولا
+        // يُبقيه الافتراضي صامتًا. الحسابات القائمة (بذرة/اختبار/
+        // موظفة) ونشاط «الإعلانات المبوبة» (بنية) تتبع افتراضي
+        // demo؛ نشاطا الطلب/الحجز يركبان مع سجلهما كالعادة.
+        sparedOrders = orders.filter((o) => keepOrderNums.has(o.orderNumber));
+        sparedBookings = bookings.filter((b) => keepBookingNums.has(b.bookingNumber));
+        const keptVendorIds = new Set<string>(keepVendorIds);
+        for (const o of sparedOrders) if (o.vendorId) keptVendorIds.add(o.vendorId);
+        for (const b of sparedBookings) if (b.vendorId) keptVendorIds.add(b.vendorId);
+        sparedVendors = vendors.filter((v) => v.nameAr === 'الإعلانات المبوبة' || keptVendorIds.has(v.id));
+        sparedUsers = users.filter((u) => {
+          if (u.role === 'admin') return true;
+          // حساب محمي مسمى (مرشح في الشاشة): يُستثنى فقط إن بقي
+          // محددًا في keepIds — حتى 01000000004 (بذرة ومحمي معًا).
+          if (isNamedProtected(u)) return keepUserPhones.has(normPhone(u.phone)) || keepUserEmails.has(normEmail(u.email));
+          return isSparedUserRow(u);
+        });
+      }
     } else {
       // factory: المالك دائمًا + ما في keepIds فقط. إبقاء طلب/حجز
       // يستثني نشاطه كاملًا؛ إبقاء نشاط يستثنيه كاملًا.
-      const keepOrderNums = new Set(keepIds.filter((k) => k.startsWith('order:')).map((k) => k.slice('order:'.length)));
-      const keepBookingNums = new Set(keepIds.filter((k) => k.startsWith('booking:')).map((k) => k.slice('booking:'.length)));
-      const keepUserPhones = new Set(keepIds.filter((k) => k.startsWith('user:')).map((k) => normPhone(k.slice('user:'.length))).filter((p) => p && /^\d+$/.test(p)));
-      const keepUserEmails = new Set(keepIds.filter((k) => k.startsWith('user:')).map((k) => normEmail(k.slice('user:'.length))).filter((e) => e.includes('@')));
       sparedOrders = orders.filter((o) => keepOrderNums.has(o.orderNumber));
       sparedBookings = bookings.filter((b) => keepBookingNums.has(b.bookingNumber));
-      const keptVendorIds = new Set<string>();
-      for (const k of keepIds) if (k.startsWith('vendor:')) keptVendorIds.add(k.slice('vendor:'.length));
+      const keptVendorIds = new Set<string>(keepVendorIds);
       for (const o of sparedOrders) if (o.vendorId) keptVendorIds.add(o.vendorId);
       for (const b of sparedBookings) if (b.vendorId) keptVendorIds.add(b.vendorId);
       sparedVendors = vendors.filter((v) => keptVendorIds.has(v.id));
@@ -444,13 +480,30 @@ export class ResetService {
     // فقدًا).
     const sparedMissing: string[] = [];
     if (mode === 'demo') {
-      for (const num of RESET_SPARE.orderNumbers) if (!sparedOrders.some((o) => o.orderNumber === num)) sparedMissing.push(`order:${num}`);
-      for (const num of RESET_SPARE.bookingNumbers) if (!sparedBookings.some((b) => b.bookingNumber === num)) sparedMissing.push(`booking:${num}`);
-      for (const name of RESET_SPARE.vendorNames) if (!sparedVendors.some((v) => v.nameAr === name)) sparedMissing.push(`vendor:${name}`);
-      for (const phone of [...RESET_SPARE.seedPhones, ...RESET_SPARE.protectedPhones]) {
+      // تعديل الدمج (D26): عند إرسال keepIds صراحةً يُتوقَّع فقط ما
+      // أُبقي منها + الحسابات القائمة — عنصر ألغى المالك تحديده
+      // حُذف قصدًا فغيابه ليس فقدًا (keepIds صُدّقت قبلًا مقابل
+      // المرشحين الموجودين، فالمُبقَى موجود بالبناء).
+      const expectedOrderNums = keepIdsProvided ? [...keepOrderNums] : [...RESET_SPARE.orderNumbers];
+      const expectedBookingNums = keepIdsProvided ? [...keepBookingNums] : [...RESET_SPARE.bookingNumbers];
+      const expectedVendorNames = keepIdsProvided
+        ? ['الإعلانات المبوبة', ...vendors.filter((v) => keepVendorIds.has(v.id)).map((v) => v.nameAr),
+            ...sparedOrders.map((o) => vendorById.get(o.vendorId ?? '')?.nameAr).filter((n): n is string => !!n),
+            ...sparedBookings.map((b) => vendorById.get(b.vendorId ?? '')?.nameAr).filter((n): n is string => !!n)]
+        : [...RESET_SPARE.vendorNames];
+      // الهواتف/البريدات المتوقعة: القائمة دائمًا؛ المحمية فقط إن
+      // لم تُحكم بـ keepIds (عندها المُبقَى منها موجود بالبناء).
+      const expectedPhones = keepIdsProvided
+        ? [...RESET_SPARE.seedPhones].filter((p) => !(RESET_SPARE.protectedPhones as readonly string[]).includes(p))
+        : [...RESET_SPARE.seedPhones, ...RESET_SPARE.protectedPhones];
+      const expectedEmails = keepIdsProvided ? [...RESET_SPARE.fixtureEmails] : [...RESET_SPARE.protectedEmails, ...RESET_SPARE.fixtureEmails];
+      for (const num of expectedOrderNums) if (!sparedOrders.some((o) => o.orderNumber === num)) sparedMissing.push(`order:${num}`);
+      for (const num of expectedBookingNums) if (!sparedBookings.some((b) => b.bookingNumber === num)) sparedMissing.push(`booking:${num}`);
+      for (const name of [...new Set(expectedVendorNames)]) if (!sparedVendors.some((v) => v.nameAr === name)) sparedMissing.push(`vendor:${name}`);
+      for (const phone of expectedPhones) {
         if (!users.some((u) => u.phone && u.phone.replace(/\s+/g, '') === phone)) sparedMissing.push(`user:${phone}`);
       }
-      for (const email of [...RESET_SPARE.protectedEmails, ...RESET_SPARE.fixtureEmails]) {
+      for (const email of expectedEmails) {
         if (!users.some((u) => u.email && u.email.trim().toLowerCase() === email)) sparedMissing.push(`user:${email}`);
       }
       if (!users.some((u) => u.phone && u.phone.replace(/\s+/g, '') === RESET_SPARE.employeePhone)) sparedMissing.push(`user:${RESET_SPARE.employeePhone}`);
@@ -618,8 +671,9 @@ export class ResetService {
       } catch (e) {
         const reason = e instanceof HttpException && e.getStatus() === HttpStatus.TOO_MANY_REQUESTS ? 'locked-out' : 'invalid-password';
         await this.audit(admin, 'admin.reset_password_failed', 'platform', null, null, { mode, reason });
-        const body = { reset: false, mode, error: reason === 'locked-out' ? 'Too many attempts — try again in 15 minutes' : 'Invalid password' };
-        storeResetResult(requestId, e instanceof HttpException ? e.getStatus() : HttpStatus.UNAUTHORIZED, body);
+        // تعديل الدمج (D29): الرفض لا يُحفظ — إعادة المحاولة بنفس
+        // المفتاح (وكلمة سر صحيحة هذه المرة) يجب أن تعيد التحقق
+        // لا أن تعيد رفض 401 المخزن.
         throw e;
       }
       const plan = await this.computeResetPlan({ mode, keepIds: dto.keepIds });
@@ -640,7 +694,8 @@ export class ResetService {
         const reason = `bucket delete failed for ${storageReport.failed.length} object(s)`;
         await this.audit(admin, 'admin.reset_failed', 'platform', null, null, { mode, reason, storageFailed: storageReport.failed.length });
         const body = { reset: false, mode, error: reason, storage: storageReport, dbChanged: false };
-        storeResetResult(requestId, HttpStatus.BAD_GATEWAY, body);
+        // تعديل الدمج (D29): الفشل لا يُحفظ — إعادة المحاولة بنفس
+        // المفتاح تعيد التنفيذ بدل إعادة 502 المخزنة.
         throw new HttpException(body, HttpStatus.BAD_GATEWAY);
       }
       // D28 — المسح في معاملة واحدة: أي فشل يرجع كل شيء.
@@ -653,7 +708,8 @@ export class ResetService {
           reset: false, mode, error: reason, dbRolledBack: true,
           storage: { deleted: storageReport.deleted, failed: [], affectedPhotoPaths: storagePaths },
         };
-        storeResetResult(requestId, HttpStatus.INTERNAL_SERVER_ERROR, body);
+        // تعديل الدمج (D29): الفشل لا يُحفظ — إعادة المحاولة بنفس
+        // المفتاح تعيد التنفيذ بدل إعادة 500 المخزنة.
         throw new HttpException(body, HttpStatus.INTERNAL_SERVER_ERROR);
       }
       // D20 + D25 — البذرة بعد تثبيت المسح، في وضع demo فقط،

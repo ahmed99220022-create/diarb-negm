@@ -150,6 +150,22 @@ describe('R64 reset atomicity + idempotency (D28–D29)', () => {
     expect(h.auditRows.some((r) => r.action === 'admin.reset')).toBe(false);
   });
 
+  it('a refused reset is NOT stored: retrying the same requestId with the correct password runs (merge fix, D29)', async () => {
+    const h = makeHarness();
+    h.auth.verifyPasswordForReset = jest.fn(async () => { throw new UnauthorizedException('Invalid password'); }) as never;
+    await expect(h.svc.reset(ADMIN, REQ('factory', 'req-retry-1'))).rejects.toThrow('Invalid password');
+    expect(h.txCalls).toBe(0);
+    // الواجهة تُبقي مفتاح النافذة المفتوحة بعد الرفض — إعادة
+    // المحاولة بنفس المفتاح وكلمة سر صحيحة يجب أن تنفّذ، لا أن
+    // تعيد رفض 401 المخزن.
+    h.auth.verifyPasswordForReset = jest.fn(async () => ADMIN_ROW) as never;
+    const out = await h.svc.reset(ADMIN, REQ('factory', 'req-retry-1')) as unknown as Record<string, unknown>;
+    expect(out.reset).toBe(true);
+    expect(out.idempotentReplay).toBeUndefined();
+    expect(h.txCalls).toBe(1);
+    expect(h.auditRows.some((r) => r.action === 'admin.reset')).toBe(true);
+  });
+
   it('missing mode / password / requestId are refused with 400 and never stored', async () => {
     const h = makeHarness();
     await expect(h.svc.reset(ADMIN, { mode: 'bogus', password: 'x', requestId: 'r1' } as never)).rejects.toThrow('mode must be demo or factory');
