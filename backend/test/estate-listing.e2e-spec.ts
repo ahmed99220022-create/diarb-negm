@@ -54,7 +54,7 @@ function seedPassword(): string {
 
 let phoneSeq = 0;
 async function freshCustomer() {
-  const phone = `010${String(Date.now()).slice(-8)}${phoneSeq++}`;
+  const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   // R35 D-01/D-69: register returns an activation code, NO token, and the
   // name must be 4 parts — verify the phone, then use the verify token
   // (same flow as app.e2e-spec.ts freshCustomer).

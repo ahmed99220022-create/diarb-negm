@@ -58,7 +58,7 @@ let phoneSeq = 0;
 async function freshCustomer() {
   // Unique 11-digit phone per run (ms clock + sequence, no collisions
   // across re-runs on the same DB).
-  const phone = `010${String(Date.now()).slice(-8)}${phoneSeq++}`;
+  const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   // R35 D-01/D-69: register returns an activation code, NO token, and the
   // name must be 4 parts — verify the phone, then use the verify token.
   const { status, body } = await req('POST', '/auth/register', undefined, {
@@ -1867,7 +1867,7 @@ async function ownerTokenB(): Promise<string> {
 }
 let phoneSeqB = 0;
 async function freshCustomerB() {
-  const phone = `010${String(Date.now()).slice(-8)}${phoneSeqB++}`;
+  const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeqB++ % 10}`;
   const { status, body } = await reqB('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: 'R11 test user عام',
   });
@@ -2514,7 +2514,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
     const pw = process.env.OWNER_PASSWORD as string;
     // Fixture: a vendor + product whose imageUrl is a bucket object.
     const owner = await (async () => {
-      const phone = `010${String(Date.now()).slice(-8)}9`;
+      const phone = `010${String(Date.now()).slice(-8, -1)}9`;
       const { status, body } = await freq('POST', '/auth/register', undefined, {
         phone, password: 'TestPass2026!', fullName: 'عميل دلو اختبار واحد',
       });
