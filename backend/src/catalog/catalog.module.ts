@@ -24,11 +24,11 @@ import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Mat
 import {
   Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
-  paymentDetailForMethod,
+  paymentDetailForMethod, validateVendorPaymentSave,
   BookableResource, Order, Booking, RefundRequest,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
-import type { PaymentDetails } from '../entities';
+import type { PaymentDetails, PaymentMethod } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import type { Response } from 'express';
@@ -138,6 +138,14 @@ export class VendorActiveDto {
 }
 export class PaymentDetailsDto {
   @IsObject() paymentDetails!: PaymentDetails;
+  /** R63 — the vendor's explicitly enabled methods (server codes).
+   *  Optional: omitted = preserve the existing list (or NULL legacy
+   *  mode) — this is what keeps the onboarding wizard's merge-not-
+   *  wipe rule safe; null = reset to legacy derive mode; an array =
+   *  the new explicit list (validated server-side: known enableable
+   *  codes only, ≥1 method, every enabled non-cash method needs a
+   *  number — see validateVendorPaymentSave). */
+  @IsOptional() @IsArray() @IsString({ each: true }) enabledPaymentMethods?: PaymentMethod[] | null;
 }
 export class ProductDto {
   @IsString() nameAr!: string;
@@ -187,10 +195,13 @@ export function normalizeSizes(input: unknown): string[] | null {
 function publicVendor(v: Vendor) {
   // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
   // with it — strip it explicitly: it is subscription money, full-read
-  // only (enrichVendor adds it back when `full` is true).
-  const { commissionPercent: _cp, ...rest } = v as Vendor & { commissionPercent?: unknown };
-  void _cp;
-  return { ...rest, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails) };
+  // only (enrichVendor adds it back when `full` is true). Same for
+  // `enabledPaymentMethods` (R63): the public shape carries the
+  // EFFECTIVE method names only (`paymentMethods`); the raw explicit
+  // list rides on the full read only.
+  const { commissionPercent: _cp, enabledPaymentMethods: _epm, ...rest } = v as Vendor & { commissionPercent?: unknown; enabledPaymentMethods?: unknown };
+  void _cp; void _epm;
+  return { ...rest, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods) };
 }
 /** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
  *  detail? An empty {} (the join/owner-create default) counts as none,
@@ -301,6 +312,12 @@ async function enrichVendor(
     ...(full ? {
       commissionPercent: Number(v.commissionPercent),
       subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
+      // R63 — the vendor's own full read carries the explicit
+      // enabled list (null = legacy derive mode) so the vendor tab /
+      // owner modal can prefill its checkboxes. The `{ ...v }`
+      // spread above already carries the column; this makes the
+      // contract explicit and normalises undefined to null.
+      enabledPaymentMethods: v.enabledPaymentMethods ?? null,
     } : {}),    // Fix round 7, N1 — when no summary was loaded (no caller does
     // that any more — listVendors always loads it), the standing is
     // null ("unknown"), NEVER the raw subscription-row status: the old
@@ -708,16 +725,61 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     return v;
   }
-  async updatePaymentDetails(vendorId: string, ownerId: string, dto: PaymentDetailsDto) {
+  /** R63 — vendor / owner payment-methods save (PATCH
+   *  /vendors/:id/payment-details). Auth mirrors updateVendorProfile:
+   *  the vendor's owner, OR the platform owner (DB role 'admin') —
+   *  the old ownerId-only check 403d Ahmed himself. The write stays
+   *  a whole-object replace for `paymentDetails` (existing behaviour),
+   *  plus the explicit enabled list when supplied: omitted = preserve
+   *  the existing list (or NULL), null = reset to legacy derive mode,
+   *  an array = the new explicit list. Validation runs on the MERGED
+   *  result (saved numbers + resulting list), server-side and
+   *  authoritative (see validateVendorPaymentSave): unknown/duplicate
+   *  codes, an empty list, an enabled method with no number, and bad
+   *  number formats are all 400s naming the method. Disabling a
+   *  method NEVER deletes its number (D2) — re-enabling is one tap.
+   *  Every save writes an audit row `vendor.payment_methods_updated`
+   *  with method NAMES + has-number booleans only — never the
+   *  numbers/values themselves (D8: values would leak via the audit
+   *  list). Returns the same enriched shape GET /vendors/:id returns. */
+  async updatePaymentDetails(vendorId: string, u: AuthedUser, dto: PaymentDetailsDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
+    const me = await this.users.findOne({ where: { id: u.id } });
+    const isAdmin = me?.role === 'admin';
+    if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('Not your vendor');
     // Fix round 14 — normalize on write (trim + drop blanks), so no
     // blank string ever counts as a registered method.
-    v.paymentDetails = sanitizePaymentDetails(dto.paymentDetails);
-    return enrichVendor(this.subs, this.plans, await this.vendors.save(v), true, await this.summaryFor(vendorId), this.users);
+    const details = sanitizePaymentDetails(dto.paymentDetails);
+    const enabled = dto.enabledPaymentMethods === undefined
+      ? (v.enabledPaymentMethods ?? null)
+      : dto.enabledPaymentMethods;
+    const problem = validateVendorPaymentSave(details, enabled);
+    if (problem) throw new BadRequestException(problem);
+    v.paymentDetails = details;
+    if (dto.enabledPaymentMethods !== undefined) {
+      v.enabledPaymentMethods = dto.enabledPaymentMethods;
+    }
+    const saved = await this.vendors.save(v);
+    const offered = availablePaymentMethods(saved.paymentDetails, saved.enabledPaymentMethods);
+    const hasNumber: Record<string, boolean> = {};
+    for (const m of offered) {
+      // Cash needs no number, so it is always ready; every direct
+      // method in the offered list has a number by construction.
+      hasNumber[m] = m === 'cash_on_delivery' ? true : !!paymentDetailForMethod(m, saved.paymentDetails);
+    }
+    await this.audit.save(this.audit.create({
+      actorId: u.id, action: 'vendor.payment_methods_updated', resourceType: 'vendor',
+      resourceId: vendorId,
+      details: {
+        enabled: offered,
+        hasNumber,
+        editedBy: isAdmin ? 'owner' : 'vendor',
+      },
+    }));
+    return enrichVendor(this.subs, this.plans, saved, true, await this.summaryFor(vendorId), this.users);
   }
   /** Fix round 19 (B-01, X7) — generic profile update for the
    *  onboarding wizard's APPROVED path: the wizard's step-1 fields
@@ -852,7 +914,9 @@ export class CatalogService {
   async getVendorPaymentMethods(vendorId: string, requester?: AuthedUser) {
     const v = await this.getVendorRaw(vendorId);
     const d: PaymentDetails = v.paymentDetails ?? {};
-    const methods = availablePaymentMethods(d);
+    // R63 — the offered list honours the vendor's explicit enabled
+    // list (NULL = legacy derive); values stay behind canSeeVendorFull.
+    const methods = availablePaymentMethods(d, v.enabledPaymentMethods);
     if (!(await this.canSeeVendorFull(v, requester))) {
       return {
         vendorId: v.id,
@@ -867,9 +931,13 @@ export class CatalogService {
       vendorName: v.nameAr,
       paymentMethods: methods,
       paymentDetails: d,
+      // R63 — the vendor's own full read additionally returns the
+      // explicit enabled list (null = legacy) for the vendor tab /
+      // owner modal prefill.
+      enabledPaymentMethods: v.enabledPaymentMethods ?? null,
       details: methods
         .filter((m) => m !== 'cash_on_delivery')
-        .map((m) => paymentDetailForMethod(m, d))
+        .map((m) => paymentDetailForMethod(m, d, v.enabledPaymentMethods))
         .filter((x): x is NonNullable<typeof x> => !!x),
     };
   }
@@ -2185,7 +2253,10 @@ export class VendorsController {
   @Patch(':id/payment-details')
   updatePd(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: PaymentDetailsDto) {
-    return this.svc.updatePaymentDetails(id, u.id, dto);
+    // R63 — the service allows the vendor's owner OR the platform
+    // owner (DB role 'admin'); the DTO carries the optional explicit
+    // enabled list alongside the payment numbers.
+    return this.svc.updatePaymentDetails(id, u, dto);
   }
   /** Fix round 19 (B-01, X7) — generic profile update (nameAr /
    *  description / hours / area / city / phone). Same guard as

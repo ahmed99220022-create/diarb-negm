@@ -1597,8 +1597,17 @@ export class CommerceService {
       }
     }
     const isDirect = !!dto.paymentMethod && DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
-    const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod!, vendor.paymentDetails) : null;
+    const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod!, vendor.paymentDetails, vendor.enabledPaymentMethods) : null;
     if (isDirect && !detail) {
+      throw new BadRequestException('Vendor does not offer this payment method');
+    }
+    // R63 — cash is toggleable per vendor: an explicit enabled list
+    // that omits cash takes COD off the menu (a disabled method 400s
+    // exactly like a missing number does for direct methods). Legacy
+    // (NULL) lists always offer cash, as before. `cash_on_site` is
+    // never in an explicit list, so it 400s there too (D12).
+    if ((dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site')
+      && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes(dto.paymentMethod)) {
       throw new BadRequestException('Vendor does not offer this payment method');
     }
     // R35 (D-13) — the prescription photo itself (resized data URL from
@@ -2008,7 +2017,7 @@ export class CommerceService {
     }
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    const detail = paymentDetailForMethod(paymentMethod as PaymentMethod, v.paymentDetails);
+    const detail = paymentDetailForMethod(paymentMethod as PaymentMethod, v.paymentDetails, v.enabledPaymentMethods);
     if (!detail) {
       throw new BadRequestException('Vendor does not offer this payment method');
     }
@@ -5249,7 +5258,7 @@ export class CommerceService {
         if (!_st.exhausted && _st.hasPriorConsultation && _st.price === 0) zeroTotalFollowup = true;
       }
     }
-    const detail = zeroTotalFollowup ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
+    const detail = zeroTotalFollowup ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
     if (!zeroTotalFollowup && !detail) throw new BadRequestException('Vendor does not offer this payment method');
 
     // Fix round 8 — optional productId: the product must belong to the
@@ -5616,7 +5625,7 @@ export class CommerceService {
     // R35 (D2) — a free service (price 0) owes nothing: no vendor
     // payment detail can be required for it.
     const zeroTotalService = Number(product.price) === 0;
-    const detail = zeroTotalService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails);
+    const detail = zeroTotalService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
     if (!zeroTotalService && !detail) throw new BadRequestException('Vendor does not offer this payment method');
     const endTime = addMinutes(startTime, 60);
     // R35 fix (Sections item 24 / D-43) — LESSON bookings (education-
