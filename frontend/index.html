@@ -4588,15 +4588,22 @@ function saveViewingHours(){
     toast('تم حفظ ساعات المعاينة — ستظهر فقط هذه الفترات.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ ساعات المعاينة على المنصة.', true); });
 }
-function vendorViewingListHTML(b){
-  var list = (S.viewingRequests||[]).filter(function(v){ return v.biz === b.id; });
-  var h = '<div class="sec-head" style="margin-top:16px"><h2>طلبات المعاينة الواردة</h2><span class="line"></span><p>'+list.length+' طلب</p></div>';
-  if(!list.length) return h + '<div class="empty">لا توجد طلبات معاينة واردة بعد — ستظهر هنا فور طلب مستخدم لمعاينة نشاطك.</div>';
-  h += '<div class="grid" style="gap:10px">';
-  list.forEach(function(v){
+/* R56 F7 (NEW-7): the card rows for a list of viewing requests, with NO
+   section header — the header belongs to the caller. The owner dashboard
+   used to call vendorViewingListHTML once per hall, which re-emitted the
+   «طلبات المعاينة الواردة» header (with its own per-hall count) for
+   every hall on the platform — 3× total with contradictory counts and
+   a false empty state for a hall with no requests. The dashboard now
+   renders one flat pending list through this helper; the hall tab keeps
+   its per-vendor header via vendorViewingListHTML below. */
+function vendorViewingCardsHTML(list){
+  var h = '<div class="grid" style="gap:10px">';
+  (list || []).forEach(function(v){
+    var b = (typeof bizOf === 'function') ? bizOf(v.biz) : null;
+    var bn = b ? b.name : ((v.title || '').replace(/^طلب معاينة — /, ''));
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.customer || 'صاحب الطلب')+' — طلب معاينة</b> <b>'+esc(v.no||'')+'</b> '
       + (v.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (v.status==='rejected' ? '<span class="pill pill-late">مرفوض</span>' : (v.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : (v.status==='resolved' || v.status==='closed' ? '<span class="pill pill-done">تم</span>' : '<span class="pill pill-conf">بانتظار التأكيد</span>'))))
-      + '<br /><span>'+esc(b.name)+' — '+esc(v.date||'')+' — '+esc(v.startTime||'')+'</span>'
+      + '<br /><span>'+esc(bn)+' — '+esc(v.date||'')+' — '+esc(v.startTime||'')+'</span>'
       + '<br /><span class="small muted">أُنشئ: '+esc(v.time||'—')+'</span></div>'
       + '<div class="row-actions">'
       + ((v.status==='pending' && v.serverId && !v.legacy) ? '<button class="btn btn-green btn-sm" onclick="w8ViewingSetStatus(\''+v.serverId+'\',\'confirmed\')">تأكيد الموعد</button>' : '')
@@ -4605,6 +4612,12 @@ function vendorViewingListHTML(b){
       + '</div></div>';
   });
   return h + '</div>';
+}
+function vendorViewingListHTML(b){
+  var list = (S.viewingRequests||[]).filter(function(v){ return v.biz === b.id; });
+  var h = '<div class="sec-head" style="margin-top:16px"><h2>طلبات المعاينة الواردة</h2><span class="line"></span><p>'+list.length+' طلب</p></div>';
+  if(!list.length) return h + '<div class="empty">لا توجد طلبات معاينة واردة بعد — ستظهر هنا فور طلب مستخدم لمعاينة نشاطك.</div>';
+  return h + vendorViewingCardsHTML(list);
 }
 function w8ViewingSetStatus(serverId, st){
   apiPatch('/viewing-requests/' + serverId + '/status', {status: st}).then(function(){
@@ -5255,9 +5268,11 @@ function adminDash(){
     else if(!(S.viewingRequests || []).length && W16_DASH_VIEW_LOADING){ h += '<div class="empty">جارٍ تحميل طلبات المعاينة من المنصة…</div>'; }
     else if(!w16Pending.length){ h += '<div class="empty">لا توجد طلبات معاينة بانتظار التأكيد — ستظهر هنا فور طلب مستخدم لمعاينة قاعة.</div>'; }
     else{
-      /* Reuse the hall tab's own list renderer per events vendor, so the rows
-         (name, date, time, confirm/reject/cancel) are identical in both places. */
-      w16Evts.forEach(function(b){ try{ h += vendorViewingListHTML(b); }catch(e){} });
+      /* R56 F7 (NEW-7): ONE flat list of the pending requests — never
+         one vendorViewingListHTML per hall, which re-emitted the section
+         header (with its own per-hall count) for every hall on the
+         platform. Header count == cards shown, both from w16Pending. */
+      try{ h += vendorViewingCardsHTML(w16Pending); }catch(e){}
     }
     h += '<div class="form-actions"><button class="btn btn-ghost btn-sm" onclick="w16LoadDashViewings();render()">تحديث طلبات المعاينة</button></div>';
   }
@@ -11766,7 +11781,7 @@ function createInternalTask(sourceType, sourceId, sourceLabel, title, assignee, 
 /* فتح نموذج «تحويل إلى مهمة» — يملأ العنوان والمصدر من السياق، والموظف يختار المسؤول والأولوية والموعد */
 function openTaskForm(sourceType, sourceId, title){
   var srcLabel = '';
-  if(sourceType==='ticket'){ var c = null; (S.complaints||[]).forEach(function(x){ if(x.id===sourceId) c=x; }); if(c) srcLabel = c.no+' — '+c.subject; }
+  if(sourceType==='ticket'){ var c = (typeof w4FindTicket === 'function') ? w4FindTicket(sourceId) : null; if(c) srcLabel = c.no+' — '+c.subject; }
   if(sourceType==='order'){ var o = null; (S.orders||[]).forEach(function(x){ if(x.id===sourceId) o=x; }); if(o){ var b = bizOf(o.biz); srcLabel = (o.no||o.id)+' — '+(b?b.name:'')+' — '+o.items; } }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تحويل إلى مهمة داخلية</h3>'
     + '<p class="muted small" style="margin-top:0">مهمة للموظفين فقط — لا يراها المستخدم ولا صاحب النشاط ولا مسؤول التوصيل. المصدر: <b>'+esc(srcLabel||'مشكلة تشغيلية')+'</b></p>'
@@ -16943,7 +16958,7 @@ function doLogout(){
   try{
     if(typeof W4 !== 'undefined' && W4){
       W4.notifs = null; W4.unreadCount = 0; W4.users = {}; W4.subsByVendor = {}; W4.subsLoaded = false; W4.subsLoadFailed = false; W4.opsLoaded = false; W4.reportsLoaded = false; W4.dueList = [];
-      W4.ads = []; W4.adReport = null; W4.tickets = []; W4.ticketKpis = null; W4.ticketNotes = {}; W4.ticketMeta = {};
+      W4.ads = []; W4.adReport = null; W4.tickets = []; W4.viewingTickets = []; W4.ticketKpis = null; W4.ticketNotes = {}; W4.ticketMeta = {};
       /* R56 (F3): الخروج يُصفّر طابع مزامنة التذاكر أيضًا — وإلا بقي
          W4.lastTicketSync > 0 من الجلسة السابقة فقرأت قائمة اللوحة رقمًا
          (صفرًا كاذبًا أو رقم الجلسة السابقة) بدل «…»، ومنع إعادة إطلاق
@@ -22314,6 +22329,14 @@ var W4 = {
   dueList: [], employees: [], roles: [], departments: [], departmentsLoaded: false,
   audit: null, reports: null, reportsLoaded: false, notifs: null, unreadCount: 0,
   ads: [], adReport: null, tickets: [], ticketKpis: null, ticketNotes: {},
+  /* R56 F7 (NEW-8): the mapped viewing-request tickets, kept as
+     complaint-shaped objects so the Support tab can render the FULL
+     ticket list. w4SyncTickets splits them out of S.complaints (they
+     also live as viewing recs in S.viewingRequests for the hall tab /
+     dashboard); without this second home they were invisible to every
+     S.complaints-based surface while the server KPI / ops center saw
+     all of them — the shared root cause of NEW-7 + NEW-8. */
+  viewingTickets: [],
   ticketRepliesLoaded: {}, tasks: [], ops: null, opsLoaded: false,
   myOrders: [], myOrdersLoaded: false, myOrdersLoading: false, myOrdersLoadFailed: false,
   badges: {}, badgeDetail: '', team: {}, teamLoaded: {},
@@ -23097,6 +23120,30 @@ function w4MapTicket(t){
     reopenCount: 0, lastReopenedTs: null, server: t
   };
 }
+/* R56 F7 (NEW-8) — the ticket list the Support tab renders, and the
+   finder every ticket action uses. The /tickets list is split by
+   w4SyncTickets into S.complaints (ordinary tickets) and
+   W4.viewingTickets (viewing-request tickets, also mirrored as viewing
+   recs in S.viewingRequests); the Support tab is the ONE surface that
+   must show both halves, newest first. The complaints tab, its menu
+   count, the ops-center local fallback and «تذاكري» keep using
+   S.complaints only, on purpose. */
+function w4FindTicket(id){
+  var c = null;
+  (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  if(c) return c;
+  ((typeof W4 !== 'undefined' && W4 && W4.viewingTickets) || []).forEach(function(x){ if(x.id === id) c = x; });
+  return c;
+}
+function w4SupportTickets(){
+  var all = (S.complaints || []).concat((typeof W4 !== 'undefined' && W4 && W4.viewingTickets) || []);
+  all.sort(function(a, b){
+    var ta = a && a.createdTs ? new Date(a.createdTs).getTime() : 0;
+    var tb = b && b.createdTs ? new Date(b.createdTs).getTime() : 0;
+    return tb - ta;
+  });
+  return all;
+}
 function w4SyncTickets(){
   if(!w4IsAuthed()) return Promise.resolve();
   /* R56 (F3): حارس الجلسة — ردّ أُطلق في جلسة سابقة (مثلًا جلسة بائع)
@@ -23117,6 +23164,12 @@ function w4SyncTickets(){
       var viewings = [], rest = [];
       mapped.forEach(function(c){ if(w4IsViewingTicket(c)) viewings.push(c); else rest.push(c); });
       S.complaints = rest;
+      /* R56 F7 (NEW-8): keep the split-out viewing tickets as
+         complaint-shaped objects too — the Support tab renders the union
+         (w4SupportTickets), so they are no longer invisible there while
+         the server KPI counts them. S.complaints stays viewing-free, so
+         the «الشكاوى والاقتراحات» tab/menu (3 جديدة) is unchanged. */
+      W4.viewingTickets = viewings;
       if(!Array.isArray(S.viewingRequests)) S.viewingRequests = [];
       viewings.forEach(function(c){
         var b = null; (S.businesses||[]).forEach(function(x){ if(c.details && c.details.indexOf(x.name) > -1) b = x; });
@@ -23130,8 +23183,10 @@ function w4SyncTickets(){
     W4.tickets = arr;
     var jobs = arr.slice(0, 20).map(function(t){
       return apiGet('/tickets/' + t.id).then(function(full){
-        var c = null;
-        (S.complaints || []).forEach(function(x){ if(x.id === t.id) c = x; });
+        /* R56 F7: replies enrich the union, not S.complaints only —
+           viewing tickets would otherwise render in the Support tab
+           with no replies ever attached. */
+        var c = w4FindTicket(t.id);
         if(!c || !full) return;
         var reps = Array.isArray(full.replies) ? full.replies : [];
         c.replies = reps.map(function(r){ return {by: 'الإدارة', text: r.body || '', time: r.createdAt ? w3FmtCairo(r.createdAt) : '', ts: r.createdAt || ''}; });
@@ -23156,8 +23211,9 @@ function w4LoadTicketNotes(id){
   return apiGet('/tickets/' + id + '/internal-notes').then(function(list){
     var arr = Array.isArray(list) ? list : [];
     W4.ticketNotes[id] = arr;
-    var c = null;
-    (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+    /* R56 F7: notes attach to the union member (a viewing ticket's
+       notes live on the same mapped object the Support tab renders). */
+    var c = w4FindTicket(id);
     if(c) c.notes = arr.map(function(n){ return {by: 'موظف', text: n.body || '', time: n.createdAt ? w3FmtCairo(n.createdAt) : '', ts: n.createdAt || ''}; });
     return arr;
   }).catch(function(e){ w4LogErr('ticket-notes', e); return []; });
@@ -25094,17 +25150,27 @@ supportKpis = function(){
     /* لا مؤشرات خادم ولا مزامنة تذاكر بعد: حالة تحميل «…» بدل عدّ قائمة محلية فارغة */
     return {open: '…', avgResponseHrs: null, avgResolutionHrs: null, respN: '…', resN: '…'};
   }
-  /* R56 (F3): «المفتوحة» من نفس مصدر قائمة اللوحة (w4OpenTicketCount) لا
-     من S.complaints وحدها — وإلا نقصت طلبات المعاينة هنا أيضًا. المتوسطات
-     تبقى من الحساب المحلي الأصلي. */
-  var orig = __w4orig_supportKpis ? __w4orig_supportKpis() : null;
-  return {open: w4OpenTicketCount(), avgResponseHrs: orig ? orig.avgResponseHrs : null, avgResolutionHrs: orig ? orig.avgResolutionHrs : null, respN: orig ? orig.respN : 0, resN: orig ? orig.resN : 0};
+  /* R56 merge (F3+F7): with no server KPI yet, the open count comes
+     from the SAME full list the Support tab renders (ordinary +
+     viewing tickets) — via w4SupportTickets(). This subsumes F3's
+     w4OpenTicketCount() over W4.tickets (same set, same count — the
+     menu keeps using w4OpenTicketCount()); exactly one fallback is
+     kept here. Averages stay the original's. */
+  var base = __w4orig_supportKpis ? __w4orig_supportKpis() : {open: 0, avgResponseHrs: null, avgResolutionHrs: null, respN: 0, resN: 0};
+  base.open = w4SupportTickets().filter(function(c){ return ['resolved', 'closed'].indexOf(c.status) === -1; }).length;
+  return base;
 };
 /* D-03: قائمة التذاكر المشتركة بين تبويبي «الدعم» و«الشكاوى والاقتراحات» —
    withActions=true تعرض أدوات الإدارة كاملة (تبويب «الدعم»)، وfalse تعرض
    الوارد فقط مع زر «فتح في الدعم» (تبويب «الشكاوى والاقتراحات»). */
 function w4TicketListHTML(withActions){
   var kpi = supportKpis();
+  /* R56 F7 (NEW-8): the Support tab (withActions=true) renders the FULL
+     ticket list — ordinary tickets + viewing-request tickets — while
+     the complaints tab (false) keeps S.complaints only. Before this,
+     both rendered S.complaints, so the 2 viewing tickets never appeared
+     in Support even though the header KPI (server) counted 5 open. */
+  var list = withActions ? w4SupportTickets() : (S.complaints || []);
   var h = (withActions
     ? '<p class="muted" style="margin-top:0">تذاكر دعم المستخدمين من «مركز المساعدة» — من المنصة. غيّر الحالة واكتب ردًا — يصل الرد والحالة الجديدة إلى المستخدم في «تذاكري» مع إشعار فوري. الملاحظات الداخلية لا يراها المستخدم أبدًا.</p>'
     : '<p class="muted" style="margin-top:0">شكاوى واقتراحات المستخدمين الواردة من «مركز المساعدة» — للرد والمعالجة افتح التذكرة في تبويب «الدعم».</p>')
@@ -25114,9 +25180,9 @@ function w4TicketListHTML(withActions){
     + '<div class="stat-card"><b>' + (kpi.avgResolutionHrs === null ? '—' : kpi.avgResolutionHrs + ' ساعة') + '</b><span>متوسط زمن الحل (' + kpi.resN + ' تذكرة)</span></div>'
     + '</div>';
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-tk-q">بحث داخل التذاكر</label><input id="w45-tk-q" placeholder="ابحث برقم التذكرة أو موضوعها أو اسم المرسِل…" oninput="w45FilterCards(this, \'section.card\', \'#w45-tk-list\')" /></div></section>';
-  if(!S.complaints.length) return h + '<div class="empty">' + ((W4.ticketKpis == null && !(W4.lastTicketSync > 0)) ? 'جارٍ تحميل تذاكر الدعم من المنصة…' : 'لا توجد تذاكر دعم بعد.') + '</div>';
+  if(!list.length) return h + '<div class="empty">' + ((W4.ticketKpis == null && !(W4.lastTicketSync > 0)) ? 'جارٍ تحميل تذاكر الدعم من المنصة…' : 'لا توجد تذاكر دعم بعد.') + '</div>';
   h += '<div class="grid" id="w45-tk-list" style="gap:12px">';
-  S.complaints.forEach(function(c){
+  list.forEach(function(c){
     var srvStatus = W4_TICKET_LOCAL_TO_SRV[c.status] || 'new';
     var nextSrv = W4_TICKET_NEXT_SRV[srvStatus] || [];
     var nextBtns = nextSrv.map(function(sst){
@@ -25167,7 +25233,7 @@ function w4ShowTicketNotes(id){
 }
 setTicketStatus = function(id, st){
   if(guardPerm('orders', 'w', 'تحديث حالة تذاكر الدعم')) return false;
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c){ toast('تعذّر العثور على هذه التذكرة.', true); return false; }
   if(TICKET_STATUSES.indexOf(st) === -1){ toast('حالة غير معروفة للتذكرة.', true); return false; }
   var srvSt = W4_TICKET_LOCAL_TO_SRV[st];
@@ -25188,7 +25254,7 @@ setTicketStatus = function(id, st){
 };
 assignTicket = function(id){
   if(guardPerm('orders', 'w', 'إسناد تذاكر الدعم لموظف')) return false;
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c) return false;
   var sel = document.getElementById('tka-' + id);
   var empUserId = sel ? sel.value : '';
@@ -25200,7 +25266,7 @@ assignTicket = function(id){
 };
 addTicketNote = function(id){
   if(guardPerm('orders', 'w', 'إضافة ملاحظات داخلية على التذاكر')) return false;
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c) return false;
   var el = document.getElementById('tkn-' + id);
   var text = el ? el.value.trim() : '';
@@ -25212,7 +25278,7 @@ addTicketNote = function(id){
   return true;
 };
 reopenTicket = function(id, who){
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c || c.status === 'closed'){
     if(c && c.status === 'closed') toast('التذكرة مغلقة نهائيًا على المنصة — افتح تذكرة جديدة وسيرد عليك فريق الدعم.', true);
     else toast('هذه التذكرة ليست مغلقة.', true);
@@ -25411,7 +25477,7 @@ openInternalTaskDetail = function(id){
     + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 };
 convertTicketToTask = function(id){
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c){ toast('تعذّر العثور على هذه التذكرة.', true); return; }
   openTaskForm('ticket', id, 'متابعة التذكرة ' + c.no + ' — ' + c.subject);
 };
@@ -31810,12 +31876,15 @@ if(__w11orig_adminComplaints){
 }
 function w11AskDeleteTicket(id){
   if(!(typeof w4IsOwner === 'function' && w4IsOwner())){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
-  var c = null;
-  (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  /* R56 F7: lookup + removal cover the union (a viewing ticket deleted
+     from the Support tab must vanish from W4.viewingTickets too). */
+  var c = (typeof w4FindTicket === 'function') ? w4FindTicket(id) : null;
   w6ConfirmDo('حذف التذكرة نهائيًا', 'سيُحذف تذكرة الدعم' + (c ? ' «<b>' + esc(c.subject || '') + '</b>» (' + esc(c.no || '') + ')' : '') + ' نهائيًا من المنصة بكل ردودها وملاحظاتها. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'ticket', id: id, name: c ? (c.subject || '') : '', no: c ? (c.no || '') : '', run: function(){
     var snapComplaints = (S.complaints || []).slice();
+    var snapViewingTickets = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.viewingTickets)) ? W4.viewingTickets.slice() : null;
     var snapTickets = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.tickets)) ? W4.tickets.slice() : null;
     S.complaints = (S.complaints || []).filter(function(x){ return x.id !== id; });
+    try{ if(snapViewingTickets) W4.viewingTickets = W4.viewingTickets.filter(function(x){ return x.id !== id; }); }catch(e){}
     try{ if(snapTickets) W4.tickets = W4.tickets.filter(function(t){ return t.id !== id; }); }catch(e){}
     try{ saveState(); }catch(e){}
     closeModal();
@@ -31825,6 +31894,7 @@ function w11AskDeleteTicket(id){
       if(typeof w4SyncTickets === 'function') w4SyncTickets().then(function(){ render(); }).catch(function(){});
     }).catch(function(e){
       S.complaints = snapComplaints;
+      if(snapViewingTickets) W4.viewingTickets = snapViewingTickets;
       if(snapTickets) W4.tickets = snapTickets;
       try{ saveState(); }catch(e){}
       render();
