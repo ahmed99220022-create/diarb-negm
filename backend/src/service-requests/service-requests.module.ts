@@ -37,6 +37,7 @@ import {
   ServiceRequestQuote, AuditLog } from '../entities';
 import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
+import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
@@ -194,10 +195,27 @@ export class ServiceRequestsService {
 
   private async present(r: ServiceRequest) {
     const customer = await this.users.findOne({ where: { id: r.userId } });
+    // Vendor title (V18): the targeted vendor's profession title
+    // (null for a broadcast request — no single provider — and when
+    // the owner's gender is unknown, e.g. home-services falls back
+    // to the neutral «مقدم الخدمة» on the frontend).
+    let providerTitle: string | null = null;
+    if (r.vendorId) {
+      const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+      if (v) {
+        const [owner, cat] = await Promise.all([
+          this.users.findOne({ where: { id: v.ownerId } }),
+          this.categories.findOne({ where: { id: v.categoryId } }),
+        ]);
+        providerTitle = vendorTitleFor(cat?.slug ?? null, normalizeGender(owner?.gender));
+      }
+    }
     return {
       ...r,
       no: r.requestNumber,
       customerName: customer?.fullName ?? null,
+      customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
+      providerTitle,
       offers: await this.offersFor(r.type, r.vendorId ?? null),
       // R35 (D-46): the vendor quotes on this request (server-side,
       // vendor-submitted — alongside the catalog offers above).
@@ -216,13 +234,20 @@ export class ServiceRequestsService {
     });
     const vById = new Map(vendors.map((v) => [v.id, v]));
     const pById = new Map(products.map((p) => [p.id, p]));
-    return rows.map((q) => ({
+    const _qOwners = await this.users.find({ where: [...new Set(vendors.map((v) => v.ownerId))].map((id) => ({ id })) });
+    const _qOwnerById = new Map(_qOwners.map((u) => [u.id, u]));
+    const _qCats = await this.categories.find();
+    const _qSlugById = new Map(_qCats.map((c) => [c.id, c.slug]));
+    return rows.map((q) => {
+      const _qv = vById.get(q.vendorId);
+      return {
       id: q.id, requestId: q.requestId, vendorId: q.vendorId,
-      vendorName: vById.get(q.vendorId)?.nameAr ?? null,
+      vendorName: _qv?.nameAr ?? null,
+      merchantTitle: _qv ? vendorTitleFor(_qSlugById.get(_qv.categoryId) ?? null, normalizeGender(_qOwnerById.get(_qv.ownerId)?.gender)) : null,
       productId: q.productId, productName: pById.get(q.productId)?.nameAr ?? null,
       price: Number(q.price), note: q.note ?? null, status: q.status,
       createdAt: q.createdAt,
-    }));
+    }; });
   }
   private async presentMany(rows: ServiceRequest[]) {
     const out: Array<Record<string, unknown>> = [];
@@ -282,10 +307,11 @@ export class ServiceRequestsService {
     const reqData = {
       serviceRequestId: saved.id, requestNumber: saved.requestNumber,
       customerId: user.id, customerName: customer?.fullName ?? null,
+      customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
       type: saved.type, area: saved.area,
     };
     await this.notifyAdmins('service_request', 'طلب خدمة منزلية جديد',
-      `طلب خدمة جديد (${saved.type}) من «${customer?.fullName ?? 'عميل'}» — ${saved.area} — ${saved.requestNumber}`,
+      `طلب خدمة جديد (${saved.type}) من «${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» — ${saved.area} — ${saved.requestNumber}`,
       reqData);
     // Type-matching vendors: same match as offersFor/listVendor — an
     // approved vendor in the request type's categories (home-services
@@ -306,7 +332,7 @@ export class ServiceRequestsService {
             if (notified.has(v.ownerId)) continue;
             notified.add(v.ownerId);
             await this.notify(v.ownerId, 'service_request', 'طلب خدمة جديد في تخصصك',
-              `طلب خدمة جديد (${saved.type}) من «${customer?.fullName ?? 'عميل'}» — ${saved.area} — ${saved.requestNumber}`,
+              `طلب خدمة جديد (${saved.type}) من «${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» — ${saved.area} — ${saved.requestNumber}`,
               reqData);
           }
         }

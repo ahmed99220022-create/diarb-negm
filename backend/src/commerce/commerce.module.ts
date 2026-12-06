@@ -42,6 +42,7 @@ import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
  *  the phone fallbacks (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, realPhone } from '../common';
+import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -1057,6 +1058,44 @@ export class CommerceService {
     const u = await this.users.findOne({ where: { id: userId } });
     return u?.fullName ?? null;
   }
+  /** Vendor titles + customer honorifics (Ahmed 2026-12-06): the
+   *  person behind a user id — name + RECORDED gender (null when
+   *  unknown; never inferred from the name). */
+  private async customerPersonOf(userId: string | null | undefined): Promise<{ name: string | null; gender: 'male' | 'female' | null }> {
+    if (!userId) return { name: null, gender: null };
+    const u = await this.users.findOne({ where: { id: userId } });
+    return { name: u?.fullName ?? null, gender: normalizeGender(u?.gender) };
+  }
+  /** Computed profession title for one vendor row (null when the
+   *  owner's gender is unknown, the slug is unmapped, or the section
+   *  has no personal title). */
+  private async vendorTitleOf(v: Vendor | null | undefined): Promise<string | null> {
+    if (!v) return null;
+    const [owner, cat] = await Promise.all([
+      this.users.findOne({ where: { id: v.ownerId } }),
+      this.categories.findOne({ where: { id: v.categoryId } }),
+    ]);
+    return vendorTitleFor(cat?.slug ?? null, normalizeGender(owner?.gender));
+  }
+  private async vendorTitleForVendorId(vendorId: string | null | undefined): Promise<string | null> {
+    if (!vendorId) return null;
+    return this.vendorTitleOf(await this.vendors.findOne({ where: { id: vendorId } }));
+  }
+  /** Bulk version for the list presenters (3 queries for the set). */
+  private async vendorTitlesById(vendorIds: string[]): Promise<Map<string, string | null>> {
+    const uniq = [...new Set(vendorIds.filter(Boolean))];
+    const out = new Map<string, string | null>();
+    if (!uniq.length) return out;
+    const vendors = await this.vendors.find({ where: uniq.map((id) => ({ id })) });
+    const owners = await this.users.find({ where: [...new Set(vendors.map((v) => v.ownerId))].map((id) => ({ id })) });
+    const cats = await this.categories.find();
+    const ownerById = new Map(owners.map((u) => [u.id, u]));
+    const slugById = new Map(cats.map((c) => [c.id, c.slug]));
+    for (const v of vendors) {
+      out.set(v.id, vendorTitleFor(slugById.get(v.categoryId) ?? null, normalizeGender(ownerById.get(v.ownerId)?.gender)));
+    }
+    return out;
+  }
   private async merchantNameOf(vendorId: string | null | undefined): Promise<string | null> {
     if (!vendorId) return null;
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -1470,7 +1509,7 @@ export class CommerceService {
    *  correct fallback; the account phone still wins when present
    *  (the R38/R42 fixture shape: account 01000000005, address
    *  01000000999 — unchanged). */
-  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null } | null, address?: Address | null) {
+  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null; gender?: string | null } | null, address?: Address | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
     // R35 (D-56/D3) + R36 (Decision 9): the vendor sees the FULL
@@ -1521,6 +1560,12 @@ export class CommerceService {
         ? `ادفع للمندوب ${fee} جنيه عند الاستلام`
         : null,
       customerName: customer?.fullName ?? null,
+      // Vendor titles / customer honorifics: the vendor sees the
+      // customer as «السيد/السيدة <name>» (bare name when gender is
+      // unknown — never guessed), and the merchant's own profession
+      // title for this vendor. Null when not computed for this read.
+      customerTitle: titles?.customerTitle ?? (customer ? titledCustomerName(normalizeGender((customer as { gender?: string | null }).gender), customer.fullName) : null),
+      merchantTitle: titles?.merchantTitle ?? null,
       // R44 (phone-lines): email-only requesters have no account phone
       // — fall back to the order's own delivery-contact phone so the
       // vendor card always shows a «هاتف صاحب الطلب» line.
@@ -1541,11 +1586,22 @@ export class CommerceService {
     const aIds = [...new Set(list.map((o) => o.addressId).filter((x): x is string => !!x))];
     const addrs = aIds.length ? await this.addresses.find({ where: aIds.map((id) => ({ id })) }) : [];
     const aById = new Map(addrs.map((a) => [a.id, a]));
-    return list.map((o) => this.presentOrder(o, byId.get(o.userId) ?? null, o.addressId ? aById.get(o.addressId) ?? null : null));  }
+    const _mt = await this.vendorTitlesById(list.map((o) => o.vendorId));
+    return list.map((o) => {
+      const _cu = byId.get(o.userId) ?? null;
+      return this.presentOrder(o, _cu, o.addressId ? aById.get(o.addressId) ?? null : null, {
+        customerTitle: _cu ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName) : null,
+        merchantTitle: _mt.get(o.vendorId) ?? null,
+      });
+    });  }
   private async presentOrderLoaded(o: Order) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
     const address = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
-    return this.presentOrder(o, customer ?? null, address);  }
+    const _mt = await this.vendorTitlesById([o.vendorId]);
+    return this.presentOrder(o, customer ?? null, address, {
+      customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
+      merchantTitle: _mt.get(o.vendorId) ?? null,
+    });  }
 
   // ---------------- ORDERS ----------------
   async createOrder(user: AuthedUser, dto: CreateOrderDto) {
@@ -1787,11 +1843,13 @@ export class CommerceService {
       await this.repriceGroupLegs(order);
     }
 
-    const _r15cust = await this.customerNameOf(order.userId);
-    await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' });
+    const _r15custP = await this.customerPersonOf(order.userId);
+    const _r15cust = _r15custP.name;
+    const _r15custT = titledCustomerName(_r15custP.gender, _r15cust);
+    await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${titledCustomerNameStandalone(_r15custP.gender, _r15cust)}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, customerTitle: _r15custT || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' });
     // Fix round 16 (R-33): the owner never saw orders — only the vendor
     // owner was notified. Same named notification to every admin.
-    await this.notifyAdmins('order', 'طلب جديد', `طلب جديد من «${_r15cust ?? 'عميل'}» ${order.orderNumber} بقيمة ${order.total} جنيه — النشاط: «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' }, [vendor.ownerId]);
+    await this.notifyAdmins('order', 'طلب جديد', `طلب جديد من «${titledCustomerNameStandalone(_r15custP.gender, _r15cust)}» ${order.orderNumber} بقيمة ${order.total} جنيه — النشاط: «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, customerTitle: _r15custT || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' }, [vendor.ownerId]);
     // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
     // == 0) has nothing left to transfer, so there is no receipt the
     // customer could ever submit for it; leaving it in
@@ -2095,7 +2153,7 @@ export class CommerceService {
     // the money AND the order is being prepared. The order itself
     // stays 'confirmed' (D1) — preparation is still a separate vendor
     // step; only the wording carries «وجاري تجهيز طلبك».
-    await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط «${v.nameAr}» استلم مبلغ الطلب ${o.orderNumber} وجاري تجهيز طلبك`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» استلم مبلغ الطلب ${o.orderNumber} وجاري تجهيز طلبك`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
   }
@@ -2794,12 +2852,12 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
     if (v) {
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
-        `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, actionKind: 'receipt_review' });
+        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): the owner never saw payment receipts either.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
-        `العميل «${customer?.fullName ?? 'عميل'}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, actionKind: 'receipt_review' }, [v.ownerId]);
+        `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»`,
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, actionKind: 'receipt_review' }, [v.ownerId]);
     }
     return this.presentOrderLoaded(o);
   }
@@ -2928,12 +2986,12 @@ export class CommerceService {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
       if (v) {
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
-          `العميل ${customer?.fullName ?? ''} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, actionKind: 'receipt_review' });
+          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, actionKind: 'receipt_review' });
         // Fix round 16 (R-33): the owner never saw booking receipts either.
         await this.notifyAdmins('payment', 'إيصال دفع جديد',
-          `العميل «${customer?.fullName ?? 'عميل'}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, actionKind: 'receipt_review' }, [v.ownerId]);
+          `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»`,
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, actionKind: 'receipt_review' }, [v.ownerId]);
       }
     }
     return this.presentBookingLoaded(bk);
@@ -3010,7 +3068,7 @@ export class CommerceService {
     await this.createDeliveryForOrder(o, v);
     // R60 (D2) — product orders: «استلم المبلغ وجاري تجهيز طلبك»
     // (same wording as the legacy confirmPayment alias above).
-    await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `صاحب النشاط «${v.nameAr}» استلم مبلغ الطلب ${o.orderNumber} وجاري تجهيز طلبك`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» استلم مبلغ الطلب ${o.orderNumber} وجاري تجهيز طلبك`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
   }
@@ -3051,7 +3109,7 @@ export class CommerceService {
       actorId: user.id, action: 'order.receipt_rejected', resourceType: 'order',
       resourceId: o.id, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, reason: reason ?? null },
     }));
-    await this.notify(o.userId, 'payment', 'الإيصال مرفوض', `صاحب النشاط «${v.nameAr}» رفض إيصال الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    await this.notify(o.userId, 'payment', 'الإيصال مرفوض', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» رفض إيصال الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
     return this.presentOrderLoaded(o);
   }
 
@@ -3119,7 +3177,7 @@ export class CommerceService {
     }));
     // R60 (D2) — bookings are neutral: never «التجهيز والتوصيل» for
     // a doctor / field / hall — a booking is confirmed, not prepared.
-    await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `صاحب النشاط «${v?.nameAr ?? 'النشاط'}» استلم المبلغ — حجزك ${b.bookingNumber} مؤكد`, { bookingId: b.id, merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null });
+    await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v?.nameAr ?? 'النشاط'}» استلم المبلغ — حجزك ${b.bookingNumber} مؤكد`, { bookingId: b.id, merchantName: v?.nameAr ?? null, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
     return this.presentBookingLoaded(b);
   }
 
@@ -3166,7 +3224,7 @@ export class CommerceService {
       actorId: user.id, action: 'booking.receipt_rejected', resourceType: 'booking',
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, reason: reason ?? null },
     }));
-    await this.notify(b.userId, 'booking', 'الإيصال مرفوض', `صاحب النشاط «${v?.nameAr ?? 'النشاط'}» رفض إيصال الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { bookingId: b.id, merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null });
+    await this.notify(b.userId, 'booking', 'الإيصال مرفوض', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v?.nameAr ?? 'النشاط'}» رفض إيصال الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { bookingId: b.id, merchantName: v?.nameAr ?? null, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
     return this.presentBookingLoaded(b);
   }
 
@@ -3213,6 +3271,7 @@ export class CommerceService {
       const prev = defaultAddrByUid.get(a.userId);
       if (!prev || a.isDefault) defaultAddrByUid.set(a.userId, a);
     }
+    const _mt = await this.vendorTitlesById([...vids]);
     return rows.map((r) => {
       const customer = byUid.get(r.userId);
       const o = r.orderId ? byOid.get(r.orderId) : undefined;
@@ -3223,8 +3282,10 @@ export class CommerceService {
         orderId: r.orderId ?? null, bookingId: r.bookingId ?? null,
         orderNumber: o?.orderNumber ?? null, bookingNumber: b?.bookingNumber ?? null,
         vendorId: r.vendorId, vendorName: byVid.get(r.vendorId)?.nameAr ?? null,
+        merchantTitle: _mt.get(r.vendorId) ?? null,
         customerId: r.userId,
         customerName: customer?.fullName ?? null,
+        customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
         // R45 (follow-up 1): email-only requesters have no account
         // phone — fall back to the receipt's own order address phone,
         // then the requester's default address phone, so the
@@ -3376,6 +3437,8 @@ export class CommerceService {
       // presentRefund, so it is covered too.)
       vendorName: r.vendorName ?? v?.nameAr ?? null,
       customerName: u?.fullName ?? null,
+      customerTitle: u ? titledCustomerName(normalizeGender(u.gender), u.fullName) : null,
+      merchantTitle: await this.vendorTitleOf(v),
       orderNumber: o?.orderNumber ?? null,
       bookingNumber: b?.bookingNumber ?? null,
       remainingBalance: remaining,
@@ -3458,18 +3521,20 @@ export class CommerceService {
     }
     const v = await this.vendors.findOne({ where: { id: input.vendorId } });
     if (v) {
-      const _r15cn = await this.customerNameOf(input.userId);
+      const _r15cnP = await this.customerPersonOf(input.userId);
+      const _r15cn = _r15cnP.name;
       await this.notify(v.ownerId, 'refund', 'طلب استرداد جديد',
-        `طلب استرداد من «${_r15cn ?? 'عميل'}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه — بانتظار مراجعة الإدارة`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn, merchantName: v.nameAr, vendorId: v.id });
+        `طلب استرداد من «${titledCustomerNameStandalone(_r15cnP.gender, _r15cn)}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه — بانتظار مراجعة الإدارة`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn, customerTitle: titledCustomerName(_r15cnP.gender, _r15cn) || null, merchantName: v.nameAr, vendorId: v.id });
     }
     // R35 (S11-D-07) — the old code notified only the FIRST admin row
     // (findOne) and carried no actionKind, so the bell showed no
     // approve button though owner approval is required. Now every
     // active admin is notified, with actionKind 'refund_review' for
     // the bell's approve/reject buttons.
-    const _r15cn2 = await this.customerNameOf(input.userId);
+    const _r15cn2P = await this.customerPersonOf(input.userId);
+    const _r15cn2 = _r15cn2P.name;
     await this.notifyAdmins('refund', 'طلب استرداد بانتظار الاعتماد',
-      `طلب استرداد من «${_r15cn2 ?? 'عميل'}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه (${input.comp.ruleLabelAr}) — النشاط: «${v?.nameAr ?? ''}»`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn2, merchantName: v?.nameAr ?? null, vendorId: input.vendorId }, v ? [v.ownerId] : []);
+      `طلب استرداد من «${titledCustomerNameStandalone(_r15cn2P.gender, _r15cn2)}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه (${input.comp.ruleLabelAr}) — النشاط: «${v?.nameAr ?? ''}»`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn2, customerTitle: titledCustomerName(_r15cn2P.gender, _r15cn2) || null, merchantName: v?.nameAr ?? null, vendorId: input.vendorId }, v ? [v.ownerId] : []);
     return { request, created: true };
   }
 
@@ -3953,9 +4018,10 @@ export class CommerceService {
       `اعتُمد استرداد ${Number(r.amount)} جنيه (${r.requestNumber}) من «${_r15mn2 ?? 'النشاط'}» — أُضيف إلى «محفظتي»`, { refundRequestId: r.id, merchantName: _r15mn2, vendorId: r.vendorId });
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (v) {
-      const _r15cn3 = await this.customerNameOf(r.userId);
+      const _r15cn3P = await this.customerPersonOf(r.userId);
+      const _r15cn3 = _r15cn3P.name;
       await this.notify(v.ownerId, 'refund', 'اعتُمد استرداد من نشاطك',
-        `اعتُمد الاسترداد ${r.requestNumber} للعميل «${_r15cn3 ?? 'عميل'}» بقيمة ${Number(r.amount)} جنيه — سيُخصم من تسويتك القادمة`, { refundRequestId: r.id, customerId: r.userId, customerName: _r15cn3, merchantName: v.nameAr, vendorId: v.id });
+        `اعتُمد الاسترداد ${r.requestNumber} لـ«${titledCustomerNameStandalone(_r15cn3P.gender, _r15cn3)}» بقيمة ${Number(r.amount)} جنيه — سيُخصم من تسويتك القادمة`, { refundRequestId: r.id, customerId: r.userId, customerName: _r15cn3, customerTitle: titledCustomerName(_r15cn3P.gender, _r15cn3) || null, merchantName: v.nameAr, vendorId: v.id });
     }
     return this.presentRefund(r);
   }
@@ -4022,10 +4088,11 @@ export class CommerceService {
     // R35 (S11-D-07) — same fix as the refund-request notify above:
     // every active admin (not just the first admin row), with the
     // 'refund_review' bell action.
-    const _r15cn4 = await this.customerNameOf(r.userId);
+    const _r15cn4P = await this.customerPersonOf(r.userId);
+    const _r15cn4 = _r15cn4P.name;
     const _r15mn4 = await this.merchantNameOf(r.vendorId);
     await this.notifyAdmins('refund', 'إثبات استرداد نقدي بانتظار الاعتماد',
-      `النشاط «${_r15mn4 ?? ''}» أرفق إثبات دفع نقدي للاسترداد ${r.requestNumber} للعميل «${_r15cn4 ?? 'عميل'}» بقيمة ${Number(r.amount)} جنيه`, { refundRequestId: r.id, actionKind: 'refund_review', customerId: r.userId, customerName: _r15cn4, merchantName: _r15mn4, vendorId: r.vendorId });
+      `النشاط «${_r15mn4 ?? ''}» أرفق إثبات دفع نقدي للاسترداد ${r.requestNumber} لـ«${titledCustomerNameStandalone(_r15cn4P.gender, _r15cn4)}» بقيمة ${Number(r.amount)} جنيه`, { refundRequestId: r.id, actionKind: 'refund_review', customerId: r.userId, customerName: _r15cn4, customerTitle: titledCustomerName(_r15cn4P.gender, _r15cn4) || null, merchantName: _r15mn4, vendorId: r.vendorId });
     return this.presentRefund(r);
   }
 
@@ -4819,18 +4886,19 @@ export class CommerceService {
         await tx.save(vr);
         return vr;
       });
-      const _r15vcn = await this.customerNameOf(user.id);
-      const _r35vTitle = purpose === 'meeting' ? 'طلب موعد مقابلة جديد' : 'طلب معاينة جديد';
+      const _r15vcnP = await this.customerPersonOf(user.id);
+      const _r15vcn = _r15vcnP.name;
       const _r35vBody = purpose === 'meeting'
-        ? `طلب موعد مقابلة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`
-        : `طلب معاينة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`;
+        ? `طلب موعد مقابلة جديد من «${titledCustomerNameStandalone(_r15vcnP.gender, _r15vcn)}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`
+        : `طلب معاينة جديد من «${titledCustomerNameStandalone(_r15vcnP.gender, _r15vcn)}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`;
+      const _r35vTitle = purpose === 'meeting' ? 'طلب موعد مقابلة جديد' : 'طلب معاينة جديد';
       await this.notify(v.ownerId, 'viewing', _r35vTitle, _r35vBody,
-        { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, merchantName: v.nameAr, vendorId: v.id });
+        { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, customerTitle: titledCustomerName(_r15vcnP.gender, _r15vcn) || null, merchantName: v.nameAr, vendorId: v.id });
       // R35 (S11-D-08) — the owner heard nothing: only the vendor owner
       // was notified. The platform owner is notified too (same action).
       await this.notifyAdmins('viewing', 'طلب معاينة جديد',
-        `طلب معاينة جديد من «${_r15vcn ?? 'عميل'}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`,
-        { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, merchantName: v.nameAr, vendorId: v.id }, [v.ownerId]);
+        `طلب معاينة جديد من «${titledCustomerNameStandalone(_r15vcnP.gender, _r15vcn)}» لـ«${v.nameAr}» — ${dto.date} الساعة ${dto.startTime}`,
+        { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, customerTitle: titledCustomerName(_r15vcnP.gender, _r15vcn) || null, merchantName: v.nameAr, vendorId: v.id }, [v.ownerId]);
       return this.presentViewingRequest(created, v.nameAr, resource?.nameAr ?? null);
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
@@ -5094,7 +5162,7 @@ export class CommerceService {
    *  `b.slotMinutes || b.durationMinutes`, got 0/undefined there, and
    *  its end-time arithmetic produced NaN. Verified by E2E on create,
    *  GET /bookings/:id and GET /bookings. */
-  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null, customerPhone?: string | null, customerAddressPhone?: string | null, customerAddress?: string | null) {
+  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null, customerPhone?: string | null, customerAddressPhone?: string | null, customerAddress?: string | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null) {
     const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
     const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
     // Fix round 6, I3 — HEAL: rows written before endTime was always
@@ -5121,6 +5189,9 @@ export class CommerceService {
       // record, bulk-loaded by presentBookings). The owner/vendor list
       // rendered a generic «صاحب الحجز» because no name was returned.
       customerName: customerName ?? null,
+      // Vendor titles / customer honorifics — see presentOrder.
+      customerTitle: titles?.customerTitle ?? null,
+      merchantTitle: titles?.merchantTitle ?? null,
       // Fix round 14 (receipt flow, note 1) — the vendor's view of the
       // booking («العميل (الاسم + الرقم) ... دفع بإيصال رقم كذا»):
       // customer phone + the receipt snapshot ride on the row, and the
@@ -5177,7 +5248,15 @@ export class CommerceService {
       const prev = defaultAddrByUid.get(a.userId);
       if (!prev || a.isDefault) defaultAddrByUid.set(a.userId, a);
     }
-    return list.map((b) => this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, byUid.get(b.userId)?.fullName ?? null, byUid.get(b.userId)?.phone ?? null, defaultAddrByUid.get(b.userId)?.phone ?? null, formatAddressAr(defaultAddrByUid.get(b.userId) ?? null)));
+    const _mt = await this.vendorTitlesById(list.map((b) => b.vendorId ?? byId.get(b.resourceId ?? '')?.vendorId ?? '').filter(Boolean));
+    return list.map((b) => {
+      const _cu = byUid.get(b.userId);
+      const _vid = b.vendorId ?? byId.get(b.resourceId ?? '')?.vendorId ?? '';
+      return this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, _cu?.fullName ?? null, _cu?.phone ?? null, defaultAddrByUid.get(b.userId)?.phone ?? null, formatAddressAr(defaultAddrByUid.get(b.userId) ?? null), {
+        customerTitle: _cu ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName) : null,
+        merchantTitle: _mt.get(_vid) ?? null,
+      });
+    });
   }
   /** Single-booking presenter (fix round 8): the list path batch-loads
    *  products, but the single reads (get / mark-paid / confirm / cancel)
@@ -5196,7 +5275,11 @@ export class CommerceService {
       ?? await this.addresses.findOne({ where: { userId: b.userId } });
     // R47 (f4): same default-address text as the list path, so the
     // single read carries customerAddress too.
-    return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null));
+    const _mt = await this.vendorTitlesById([b.vendorId ?? r?.vendorId ?? ''].filter(Boolean));
+    return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null), {
+      customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
+      merchantTitle: _mt.get(b.vendorId ?? r?.vendorId ?? '') ?? null,
+    });
   }
 
   /** Fix round 14 — follow-up state for one patient at one doctor.
@@ -5560,10 +5643,11 @@ export class CommerceService {
       // Fix round 16 (R-33): booking creation notified NOBODY — not the
       // vendor, not the owner — so 3 bookings created zero bell rows.
       // Both get the named notification (B-03 style: name in body + data).
-      const _r16bcn = await this.customerNameOf(user.id);
-      const _r16bkData = { bookingId: presented.id, customerId: user.id, customerName: _r16bcn, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
-      await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, _r16bkData);
-      await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${_r16bcn ?? 'عميل'}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
+      const _r16bcnP = await this.customerPersonOf(user.id);
+      const _r16bcn = _r16bcnP.name;
+      const _r16bkData = { bookingId: presented.id, customerId: user.id, customerName: _r16bcn, customerTitle: titledCustomerName(_r16bcnP.gender, _r16bcn) || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
+      await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${titledCustomerNameStandalone(_r16bcnP.gender, _r16bcn)}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, _r16bkData);
+      await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${titledCustomerNameStandalone(_r16bcnP.gender, _r16bcn)}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
       return { ...this.presentBooking(presented, r, product), unitPrice };    } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('This time slot is already booked (DB constraint)');
@@ -5711,10 +5795,11 @@ export class CommerceService {
     if (Number(created.totalPrice) === 0) {
       created = await this.autoConfirmZeroAmountBooking(created, vendor, user);
     }    // Fix round 16 (R-33): service bookings notified nobody either.
-    const _r16sbcn = await this.customerNameOf(user.id);
-    const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
-    await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
-    await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${_r16sbcn ?? 'عميل'}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
+    const _r16sbcnP = await this.customerPersonOf(user.id);
+    const _r16sbcn = _r16sbcnP.name;
+    const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, customerTitle: titledCustomerName(_r16sbcnP.gender, _r16sbcn) || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
+    await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${titledCustomerNameStandalone(_r16sbcnP.gender, _r16sbcn)}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
+    await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${titledCustomerNameStandalone(_r16sbcnP.gender, _r16sbcn)}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
     // R35 (D-46): a chosen quote closes the loop — the quote is spent
     // and the request is confirmed with this booking (the customer no
     // longer PATCHes it from the client).
@@ -6057,15 +6142,16 @@ export class CommerceService {
       resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, amount: Number(bk.totalPrice), paymentMethod: bk.paymentMethod, receiptNumber: bk.receiptNumber ?? receiptNumber },    }));
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (v) {
-      const _r15bcn = await this.customerNameOf(bk.userId);
+      const _r15bcnP = await this.customerPersonOf(bk.userId);
+      const _r15bcn = _r15bcnP.name;
       await this.notify(v.ownerId, 'booking', 'أكّد العميل تحويل مبلغ الحجز',
-        `أكّد العميل «${_r15bcn ?? 'عميل'}» تحويل ${declaredAmount} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
-        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, actionKind: 'receipt_review' });
+        `أكّد «${titledCustomerNameStandalone(_r15bcnP.gender, _r15bcn)}» تحويل ${declaredAmount} جنيه لحجز ${bk.bookingNumber} بإيصال رقم ${bk.receiptNumber ?? receiptNumber} — راجع استلام الدفع وأكّد الحجز من لوحتك`,
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, customerTitle: titledCustomerName(_r15bcnP.gender, _r15bcn) || null, merchantName: v.nameAr, vendorId: v.id, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): mark-paid is a receipt declaration too —
       // the owner never saw it. Same named notification to the admins.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
-        `العميل «${_r15bcn ?? 'عميل'}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${declaredAmount} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
-        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: declaredAmount, actionKind: 'receipt_review' }, [v.ownerId]);    }
+        `«${titledCustomerNameStandalone(_r15bcnP.gender, _r15bcn)}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${declaredAmount} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, customerTitle: titledCustomerName(_r15bcnP.gender, _r15bcn) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: declaredAmount, actionKind: 'receipt_review' }, [v.ownerId]);    }
     return this.presentBookingLoaded(bk);
   }
 
@@ -6118,7 +6204,7 @@ export class CommerceService {
     }));
     // R60 (D2) — bookings are neutral (same wording as
     // confirmBookingReceipt above): no «التجهيز والتوصيل».
-    await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `صاحب النشاط «${v.nameAr}» استلم المبلغ — حجزك ${b.bookingNumber} مؤكد`, { bookingId: b.id, merchantName: v.nameAr, vendorId: vendorId ?? null });
+    await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» استلم المبلغ — حجزك ${b.bookingNumber} مؤكد`, { bookingId: b.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
     // Fix round 6, I3 — the confirm response used to return the RAW row
     // (no endTime enrichment: no durationMinutes/slotMinutes/endHour),
     // while create/list/single all return the enriched shape.
@@ -6213,18 +6299,19 @@ export class CommerceService {
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId },
     }));
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    const _cmpltTitle = (await this.vendorTitleForVendorId(vendorId)) ?? 'صاحب النشاط';
     if (r?.type === 'table') {
       await this.notify(b.userId, 'booking', 'تم تأكيد حضورك',
-        `أكّد صاحب النشاط حضورك لحجز الطاولة ${b.bookingNumber} — يُخصم العربون ${Number(b.totalPrice)} جنيه من فاتورتك.`,
-        { bookingId: b.id, vendorId });
+        `أكّد ${_cmpltTitle} حضورك لحجز الطاولة ${b.bookingNumber} — يُخصم العربون ${Number(b.totalPrice)} جنيه من فاتورتك.`,
+        { bookingId: b.id, vendorId, merchantTitle: _cmpltTitle });
     } else if (!b.resourceId) {
       await this.notify(b.userId, 'booking', 'تم تنفيذ حجز الخدمة',
-        `أكّد صاحب النشاط تنفيذ حجز الخدمة ${b.bookingNumber} — شكرًا لثقتك.`,
-        { bookingId: b.id, vendorId });
+        `أكّد ${_cmpltTitle} تنفيذ حجز الخدمة ${b.bookingNumber} — شكرًا لثقتك.`,
+        { bookingId: b.id, vendorId, merchantTitle: _cmpltTitle });
     } else {
       await this.notify(b.userId, 'booking', 'اكتمل حجزك',
-        `أكّد صاحب النشاط اكتمال حجزك ${b.bookingNumber}.`,
-        { bookingId: b.id, vendorId });
+        `أكّد ${_cmpltTitle} اكتمال حجزك ${b.bookingNumber}.`,
+        { bookingId: b.id, vendorId, merchantTitle: _cmpltTitle });
     }
     return this.presentBookingLoaded(b);
   }
@@ -6818,10 +6905,11 @@ export class CommerceService {
     });
     // Notify AFTER the transaction commits (a rollback must not leave
     // a bell behind for an offer that never happened).
-    const _r15dcn = await this.customerNameOf(o?.userId);
+    const _r15dcnP = await this.customerPersonOf(o?.userId);
+    const _r15dcn = _r15dcnP.name;
     const cu = await this.couriers.findOne({ where: { id: courierId } });
     if (cu) {
-      await this.notify(cu.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — العميل «${_r15dcn ?? 'عميل'}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
+      await this.notify(cu.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — «${titledCustomerNameStandalone(_r15dcnP.gender, _r15dcn)}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, customerTitle: titledCustomerName(_r15dcnP.gender, _r15dcn) || null, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
     }
     return d;  }
 
@@ -6853,10 +6941,12 @@ export class CommerceService {
     const courier = d.courierId ? await this.couriers.findOne({ where: { id: d.courierId } }) : null;
     const courierName = courier ? await this.customerNameOf(courier.userId) : null;
     const merchantName = groupVendors[0]?.nameAr ?? null;
-    const customerName = o ? await this.customerNameOf(o.userId) : null;
+    const _custP = o ? await this.customerPersonOf(o.userId) : { name: null, gender: null };
+    const customerName = _custP.name;
     const data = {
       deliveryId: d.id, orderId: d.orderId, courierId: d.courierId,
       courierName, customerId: o?.userId ?? null, customerName,
+      customerTitle: titledCustomerName(_custP.gender, _custP.name) || null,
       merchantName, vendorId: groupVendors[0]?.id ?? null,
       actionKind: 'delivery_review',
     };

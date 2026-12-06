@@ -257,6 +257,14 @@ export class User {
   @Column({ type: 'varchar', nullable: true }) phone?: string | null;
   @Column() passwordHash!: string;
   @Column() fullName!: string;
+  /** Vendor titles + customer honorifics (Ahmed 2026-12-06): the
+   *  recorded gender of this person — 'male' | 'female' | null
+   *  (NULL = unknown, no backfill, NEVER inferred from a name).
+   *  Lives on User, not Vendor: one user can own several vendors
+   *  (different professions → different titles per vendor), and the
+   *  same field serves the customer honorific («السيد/السيدة»).
+   *  Added by synchronize (house style, no SQL migration). */
+  @Column({ type: 'varchar', nullable: true }) gender?: 'male' | 'female' | null;
   @Column({ type: 'varchar', default: 'customer' }) role!: Role;
   @Column({ type: 'varchar', default: 'active' }) status!: UserStatus;
   /** R35 (D-23) — owner toggle: may this user write reviews/ratings?

@@ -10,6 +10,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, LessThan } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty } from 'class-validator';
+import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
@@ -196,6 +197,9 @@ export class OwnerPaymentDetailsDto {
 export type SubscriptionContext = {
   owners: Map<string, User>;
   catNames: Map<string, string | null>;
+  /** Vendor titles: category slug by category id (the title needs
+   *  the slug; the vendor row carries only the UUID). */
+  catSlugs: Map<string, string | null>;
   subsByVendor: Map<string, Subscription[]>;
   plansById: Map<string, SubscriptionPlan>;
   paymentsByVendor: Map<string, SubscriptionPayment[]>;
@@ -1723,13 +1727,14 @@ export class PeopleService {
   private async loadSubscriptionContext(vendors: Vendor[]): Promise<SubscriptionContext> {
     const owners = new Map<string, User>();
     const catNames = new Map<string, string | null>();
+    const catSlugs = new Map<string, string | null>();
     const subsByVendor = new Map<string, Subscription[]>();
     const plansById = new Map<string, SubscriptionPlan>();
     const paymentsByVendor = new Map<string, SubscriptionPayment[]>();
     const pendingRefundsByVendor = new Map<string, { count: number; total: number }>();
     const priceHistoryByPlan = new Map<string, PlanPriceHistory[]>();
     const commissionAccruedByVendor = new Map<string, number>();
-    if (!vendors.length) return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };
+    if (!vendors.length) return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };
     const vendorIds = [...new Set(vendors.map((v) => v.id))];
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
@@ -1763,6 +1768,7 @@ export class PeopleService {
         .getRawMany(),    ]);
     users.forEach((u) => owners.set(u.id, u));
     (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
+    (cats as any[]).forEach((c: any) => catSlugs.set(c.id, c?.slug ?? null));
     plans.forEach((p) => plansById.set(p.id, p));
     for (const h of priceHist) {
       const arr = priceHistoryByPlan.get(h.planId) ?? [];
@@ -1791,7 +1797,7 @@ export class PeopleService {
     for (const row of accruedRows as { vendorId: string; accrued: string }[]) {
       commissionAccruedByVendor.set(row.vendorId, Math.round(Number(row.accrued ?? 0) * 100) / 100);
     }
-    return { owners, catNames, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };  }
+    return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };  }
   /** Pure per-vendor computation — the SAME math every surface reads
    *  (subscribers list, dues alert, single-vendor view, join requests,
    *  vendor objects). Inputs come from loadSubscriptionContext; this
@@ -1902,6 +1908,9 @@ export class PeopleService {
       // backwards compatibility.
       category: catName, amount: amountMonthly,
       ownerId: v.ownerId, ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
+      // Vendor title for the subscribers tab owner cell (null when
+      // gender unknown / no personal title — neutral fallback).
+      ownerTitle: vendorTitleFor(ctx.catSlugs.get(v.categoryId) ?? null, normalizeGender(owner?.gender)),
       vendorStatus: v.status,
       subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
       amountMonthly, status,
@@ -2350,6 +2359,8 @@ export class PeopleService {
     const summaries = await this.subscriptionSummariesFor(vendors.map((v) => v.id));
     const users = await this.users.find();
     const byId = new Map(users.map((u) => [u.id, u]));
+    const _jrCats = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
+    const _jrSlugById = new Map(_jrCats.map((c) => [c.id, c.slug]));
     const out: any[] = [];
     for (const v of vendors) {
       const s = summaries[v.id];
@@ -2369,8 +2380,11 @@ export class PeopleService {
         // the approval land on a row whose owner was someone else.
         ownerId: v.ownerId, userId: v.ownerId,
         name: v.nameAr, businessName: v.nameAr, ownerName: owner?.fullName ?? null,
+        // Vendor title for the join-request card (V4) — the pending
+        // vendor's category is known, so the title applies already.
+        ownerTitle: vendorTitleFor(_jrSlugById.get(v.categoryId) ?? null, normalizeGender(owner?.gender)),
         phone: v.phone ?? owner?.phone ?? null, email: owner?.email ?? null,
-        categoryId: v.categoryId, categoryName: s?.categoryName ?? null,
+        categoryId: v.categoryId, categorySlug: _jrSlugById.get(v.categoryId) ?? null, categoryName: s?.categoryName ?? null,
         detail: v.description ?? null,
         status: v.status,
         subscriptionAmount: s?.amountMonthly ?? null,
@@ -2443,6 +2457,8 @@ export class PeopleService {
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const owners = ownerIds.length ? await this.users.find({ where: ownerIds.map((id) => ({ id })) }) : [];
     const ownerById = new Map(owners.map((u) => [u.id, u]));
+    const _dueCats = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
+    const _dueSlugById = new Map(_dueCats.map((c) => [c.id, c.slug]));
     return rows.map((s) => {
       const v = vendorById.get(s.vendorId);
       const plan = planById.get(s.planId);
@@ -2452,6 +2468,7 @@ export class PeopleService {
         businessName: v?.nameAr ?? null,
         vendorName: v?.nameAr ?? null,
         ownerName: owner?.fullName ?? null,
+        ownerTitle: vendorTitleFor(_dueSlugById.get(v?.categoryId ?? '') ?? null, normalizeGender(owner?.gender)),
         ownerEmail: owner?.email ?? null,
         planName: plan?.nameAr ?? null,
         amountMonthly: plan ? Number(plan.priceMonthly) : null,
@@ -2887,12 +2904,21 @@ export class PeopleService {
     const venById = new Map(vendors.map((x) => [x.id, x]));
     const users = await this.users.find();
     const userById = new Map(users.map((u) => [u.id, u]));
-    return rows.map((r) => ({
-      ...r,
-      vendorName: venById.get(r.vendorId)?.nameAr ?? null,
-      ownerName: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.fullName ?? null,
-      ownerPhone: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.phone ?? null,
-    }));
+    // V5 receipt rows carry no category — resolve the slug here so the
+    // row can carry the computed ownerTitle.
+    const _rcCats = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
+    const _rcSlugById = new Map(_rcCats.map((c) => [c.id, c.slug]));
+    return rows.map((r) => {
+      const _rv = venById.get(r.vendorId);
+      const _ro = userById.get(_rv?.ownerId ?? '');
+      return {
+        ...r,
+        vendorName: _rv?.nameAr ?? null,
+        ownerName: _ro?.fullName ?? null,
+        ownerPhone: _ro?.phone ?? null,
+        ownerTitle: vendorTitleFor(_rcSlugById.get(_rv?.categoryId ?? '') ?? null, normalizeGender(_ro?.gender)),
+      };
+    });
   }
   /** Owner-only: confirm a pending receipt — THIS is the only step
    *  that writes money: the ledger row + paid subscription + vendor
