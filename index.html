@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = 'dbd18ed';
+var DN_BUILD = 'd167056';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -20344,6 +20344,32 @@ function w3MirrorBooking(b){
     var exH=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) exH=x; });
     if(exH){ var idH=exH.id; for(var kH in hal) exH[kH]=hal[kH]; exH.id=idH; return exH; }
     S.bookings.unshift(hal); return hal;
+  }
+  if(r.type==='lesson'){
+    /* R64-followup-3 — حجز حصة على مورد تعليم (POST /bookings بمورد
+       نوعه lesson): كان يُسقَط صامتًا (return null) فلا يظهر في تبويب
+       المالك ولا في لوحة البائع ولا في عدّاد w10OrdersBookingsCount.
+       يُمثَّل في S.svcBookings بنوع 'edu' (نفس شكل حجز الخدمة:
+       svcTypeLabel('edu') = 'تعليم')، وعنوانه اسم المورد نفسه
+       (r.nameAr — presentResource ينشر صف المورد كاملًا) مع التراجع
+       إلى resourceName/productName من الرد. vendorId الحجز نفسه null
+       (ككل حجوزات الموارد) فالنشاط من r.vendorId. */
+    var les = {id:'srvs-'+b.id, serverId:b.id, no:b.bookingNumber, type:'edu', biz:r.vendorId,
+      title:(r.nameAr||b.resourceName||b.productName||'حجز خدمة'),
+      date:b.date, time:parseHHMM(b.startTime), startTime:(b.startTime||null), endTime:(b.endTime||null),
+      slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null), fee:0,
+      /* نفس ترجمة حجوزات الخدمة (D-77): 'completed' على الخادم
+         تقرأ 'done' («مكتملة») في لوحة البائع. */
+      status:(b.status==='completed' ? 'done' : st), paid:paid, paymentStatus:b.paymentStatus||null,
+      payMethod:pm, mine:mine,
+      customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز '+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
+      ts:b.createdAt||new Date().toISOString(),
+      vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
+      customerName:(b.customerName||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+    var exL=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) exL=x; });
+    if(exL){ var idL=exL.id; for(var kL in les) exL[kL]=les[kL]; exL.id=idL; return exL; }
+    S.svcBookings.unshift(les); return les;
   }
   return null;
 }
