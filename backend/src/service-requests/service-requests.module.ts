@@ -435,14 +435,20 @@ export class ServiceRequestsService {
     }
     // Who may move it where: the owner anywhere legal; the customer
     // cancels his own or confirms it (offer chosen, bookingId
-    // attached); a matching vendor accepts/assigns it. A vendor
-    // confirming or a customer accepting someone else's request is a
-    // 403, never a silent no-op. REJECT (R35 D-22): a vendor may
-    // cancel — i.e. decline — ONLY a request targeted at him
-    // (r.vendorId is one of his vendors). A broadcast request has no
-    // per-vendor reject: one vendor cancelling it would close the job
-    // for every other matching vendor, so a vendor who will not take
-    // a broadcast job simply does not accept it.
+    // attached); a matching vendor accepts/assigns it — and marks it
+    // done once the work is finished (W4 audit 2026-12-06, 4.11:
+    // before this, NOBODY but the owner could set 'done', so a
+    // finished job stalled at 'accepted'/'confirmed' unless the
+    // owner closed it by hand. The F15 suite pins the rule as
+    // 'owner/vendor only' — the customer may NOT mark done — so the
+    // vendor, not the customer, closes the job). A vendor confirming
+    // or a customer accepting someone else's request is a 403, never
+    // a silent no-op. REJECT (R35 D-22): a vendor may cancel — i.e.
+    // decline — ONLY a request targeted at him (r.vendorId is one of
+    // his vendors). A broadcast request has no per-vendor reject:
+    // one vendor cancelling it would close the job for every other
+    // matching vendor, so a vendor who will not take a broadcast job
+    // simply does not accept it.
     if (!isOwner) {
       if (isMine) {
         if (!['cancelled', 'confirmed'].includes(dto.status)) {
@@ -458,11 +464,11 @@ export class ServiceRequestsService {
           if (!myIds.has(r.vendorId)) {
             throw new ForbiddenException('This request is addressed to another vendor');
           }
-          if (!['accepted', 'assigned', 'cancelled'].includes(dto.status)) {
-            throw new ForbiddenException('The targeted vendor may only accept, assign or decline the request');
+          if (!['accepted', 'assigned', 'done', 'cancelled'].includes(dto.status)) {
+            throw new ForbiddenException('The targeted vendor may only accept, assign, mark done or decline the request');
           }
         } else {
-          if (!['accepted', 'assigned'].includes(dto.status)) {
+          if (!['accepted', 'assigned', 'done'].includes(dto.status)) {
             throw new ForbiddenException('Only a matching vendor accepts a service request');
           }
           const serviceProducts = await this.products.find({ where: { kind: 'service' } });

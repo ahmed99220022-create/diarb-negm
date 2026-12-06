@@ -1530,6 +1530,21 @@ function applyPublicSettings(ps){
     }
   }catch(e){}
 }
+/* W4 audit 2026-12-06 (4.27): the first render() used to run synchronously
+   from the init block below, while renderHome() (and other page renderers)
+   are declared in LATER script blocks — so the first render threw
+   ReferenceError and render() painted «تعذّر عرض هذه الصفحة» into #app
+   for ~300ms until the boot render replaced it. renderWhenReady() renders
+   at once when the page renderers exist, otherwise waits for
+   DOMContentLoaded (by then every classic script block has run). */
+function renderWhenReady(){
+  if(typeof render === 'function' && typeof renderHome === 'function'){ try{ render(); }catch(e){} return; }
+  if(document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', function(){ try{ render(); }catch(e2){} });
+  } else {
+    setTimeout(function(){ try{ render(); }catch(e3){} }, 0);
+  }
+}
 function bootFromApi(){
   window.__sessionRestoreDone = false;
   splashBootUI('loading');
@@ -1565,7 +1580,7 @@ function bootFromApi(){
     try{ if(typeof refreshServerJoinRequests === 'function' && typeof accountActive === 'function' && accountActive()) refreshServerJoinRequests(false); }catch(e){}
     try{ applyCitySettings(); }catch(e){}
     try{ renderRoleBar(); }catch(e){}
-    try{ render(); }catch(e){}
+    try{ renderWhenReady(); }catch(e){}
     try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
   }).catch(function(err){
     /* R8/D5: ثلاث محاولات تلقائية بفاصل متزايد قبل إظهار شاشة الخطأ —
@@ -2534,16 +2549,17 @@ function renderCustomer(){
 
   return renderHome();
 }
-/* شاشة «الخريطة»: SVG تخطيطي + منتقي منطقة المستخدم + فلتر قسم + قائمة الأماكن مرتبة «الأقرب أولًا».
-   القائمة تعرض أصحاب الأنشطة/الخدمات حسب المنطقة (من اسم المنطقة النصي) — وصاحب النشاط بلا إحداثيات يظهر
-   في القائمة فقط مع ملاحظة أن موقعه الدقيق يظهر بعد تسجيله لإحداثياته. بلا أي مسافة بالكيلومتر. */
+/* شاشة «الأماكن والمناطق»: منتقي منطقة المستخدم + فلتر قسم + جدول رسوم
+   التغطية + قائمة الأماكن مرتبة «الأقرب أولًا». (W4 audit 2026-12-06،
+   ملاحظة 14: الخريطة التخطيطية SVG أُزيلت من هذه الشاشة — المواقع
+   الحقيقية على جوجل مابس فقط، من locationLinkHTML.) */
 function renderMapPage(){
   var origin = mapOriginZone();
   var zones = S.zones || [];
   var cats = S.cats.filter(function(c){ return c.enabled; });
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>الخريطة</span></nav>';
-  h += '<div class="panel-head"><h1>الخريطة</h1><span class="demo-badge">خريطة تخطيطية</span></div>'
-     + '<p class="muted" style="margin-top:0">خريطة تخطيطية لمناطق تغطية ' + esc(cityName()) + ' وقراها — مرسومة داخل التطبيق، بلا أي مكتبة خرائط وبلا اتصال خارجي. مركزها وسط المدينة الحقيقي (' + mapCenter().lat + '، ' + mapCenter().lng + ').</p>';
+  h += '<div class="panel-head"><h1>الأماكن والمناطق</h1></div>'
+     + '<p class="muted" style="margin-top:0">مناطق تغطية ' + esc(cityName()) + ' وقراها ورسوم التوصيل فيها — والمواقع الحقيقية على جوجل مابس من صفحة كل نشاط والقائمة أسفله.</p>';
   h += '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span><b>الموقع الحقيقي:</b> زر «الموقع في جوجل مابس» في صفحة كل نشاط وفي القائمة أسفله يفتح جوجل مابس نفسه مباشرة (التطبيق على الموبايل أو الموقع) — بروابط خارجية رسمية لا تحتاج أي مفتاح API ولا بطاقة: بالإحداثيات إن سجّلها النشاط، وإلا بحثًا باسمه ومنطقته.</span></div>'
      + '<div style="margin-bottom:14px"><a class="btn btn-green" href="' + esc(cityCenterMapsUrl()) + '" target="_blank" rel="noopener">' + icon('pin') + ' افتح مركز ' + esc(cityName()) + ' في جوجل مابس</a></div>';
   /* منتقي منطقة المستخدم (مرجع «الأقرب») + فلتر القسم */
@@ -2561,8 +2577,9 @@ function renderMapPage(){
      + '<button class="btn btn-sm' + (mapZoneFilter === 'all' ? ' btn-green' : ' btn-soft') + '" onclick="mapZoneFilter=\'all\';render()">كل المناطق</button>'
      + zones.map(function(z){ return '<button class="btn btn-sm' + (mapZoneFilter === z.id ? ' btn-green' : ' btn-soft') + '" onclick="mapZoneFilter=\'' + esc(z.id) + '\';render()">' + esc(z.name) + '</button>'; }).join('')
      + '</div></section>';
-  /* الخريطة نفسها */
-  h += '<section class="card" style="padding:14px;margin-bottom:14px">' + mapSVGHTML() + '</section>';
+  /* W4 audit 2026-12-06 (4.21 / note 14): the schematic SVG map is gone —
+     only Google Maps location links remain. mapSVGHTML() below is kept
+     defined but no longer rendered anywhere. */
   /* جدول التغطية — التوصيل والخدمات المنزلية — من بيانات المناطق الحيّة (رسوم/وقت المالك مصدر الحقيقة) */
   h += '<div class="sec-head"><h2>مناطق التغطية والرسوم</h2><span class="demo-badge">رسوم ووقت من إعدادات المنصة</span><span class="line"></span></div>'
      + '<section class="card" style="padding:0;overflow-x:auto;margin-bottom:14px"><table style="width:100%;min-width:560px;border-collapse:collapse;font-size:.92rem">'
@@ -8628,10 +8645,10 @@ try{
   document.getElementById('brandMark').innerHTML = logoSVG();
   try{ bootFromApi(); }catch(bootErr){}
   if(typeof renderRoleBar==='function') renderRoleBar();
-  render();
+  renderWhenReady();
 }catch(initErr){
   try{ S = shellState(); bootFromApi(); }catch(e2){}
-  try{ if(typeof renderRoleBar==='function') renderRoleBar(); render(); }catch(e3){}
+  try{ if(typeof renderRoleBar==='function') renderRoleBar(); renderWhenReady(); }catch(e3){}
 }
 /* الشاشة الافتتاحية لا تختفي تلقائيًا أبدًا — تبقى حتى يضغط المستخدم زر «ابدأ» بنفسه. */
 </script>
@@ -9183,16 +9200,51 @@ function normAr(s){
     .replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي')
     .replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ـ/g,'').trim();
 }
+/* W4 audit 2026-12-06 (4.02): the search page promises typo tolerance
+   («يتحمّل الأخطاء الإملائية الشائعة») but matchAr was pure substring —
+   a one-letter typo («سوبر مركت») or an English word («pharmacy») found
+   nothing. Two additions, both conservative: (1) a word matches when it
+   is within Levenshtein distance 1 of a haystack word (words of 4+
+   letters only, so short words never fuzzy-match); (2) common English
+   section words are translated to their Arabic form before matching. */
+var SEARCH_EN_AR = {pharmacy:'صيدليه', restaurant:'مطعم', hospital:'مستشفي', clinic:'عياده', school:'مدرسه', hotel:'فندق', cafe:'كافيه', coffee:'كافيه', mobile:'موبايل', phone:'موبايل', car:'سياره', cars:'سيارات', clothes:'ملابس', shoes:'احذيه', job:'وظيفه', jobs:'وظائف', doctor:'دكتور', dentist:'اسنان', bakery:'مخبز', gym:'جيم', supermarket:'سوبر ماركت', market:'سوق', mall:'مول', field:'ملعب', hall:'قاعه'};
+function arLevLe1(a, b){
+  if(a===b) return true;
+  var la=a.length, lb=b.length;
+  if(Math.abs(la-lb)>1) return false;
+  var prev=[], cur=[], i, j, c;
+  for(j=0;j<=lb;j++) prev[j]=j;
+  for(i=1;i<=la;i++){
+    cur[0]=i; var mn=cur[0];
+    for(j=1;j<=lb;j++){
+      c = a.charAt(i-1)===b.charAt(j-1) ? 0 : 1;
+      cur[j]=Math.min(prev[j]+1, cur[j-1]+1, prev[j-1]+c);
+      if(cur[j]<mn) mn=cur[j];
+    }
+    if(mn>1) return false;
+    var tmp=prev; prev=cur; cur=tmp;
+  }
+  return prev[lb]<=1;
+}
 function matchAr(hay, q){
   var H = normAr(hay), Q = normAr(q);
   if(!Q) return false;
+  Q = Q.split(/\s+/).map(function(w){ return SEARCH_EN_AR[w] || w; }).join(' ');
   if(H.indexOf(Q)>-1) return true;
   var words = Q.split(/\s+/);
   var H2 = H.replace(/ال/g,' ');
+  var hwords = H.split(/\s+/).concat(H2.split(/\s+/));
   return words.every(function(w){
     if(w.length<2) return true;
     var w2 = w.replace(/^ال/,'');
-    return H.indexOf(w)>-1 || H2.indexOf(w2)>-1 || H.indexOf(w2)>-1;
+    if(H.indexOf(w)>-1 || H2.indexOf(w2)>-1 || H.indexOf(w2)>-1) return true;
+    if(w2.length>=4){
+      for(var i=0;i<hwords.length;i++){
+        var hw=hwords[i].replace(/^ال/,'');
+        if(hw.length>=4 && arLevLe1(w2,hw)) return true;
+      }
+    }
+    return false;
   });
 }
 function renderSearchPage(){
