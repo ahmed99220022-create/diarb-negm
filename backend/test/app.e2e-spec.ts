@@ -1442,3 +1442,264 @@ describe('R56 F8 — vendor imageUrl (D-V1b-1)', () => {
     expect((cleared.body as any).imageUrl).toBeNull();
   });
 });
+
+// R63 — per-vendor payment methods (DESIGN.md, decisions D1–D12).
+// Fresh vendors per test (own numbers, own product) so no seeded
+// fixture is ever mutated — except (e)'s cash-only booking half,
+// which uses the seeded field vendor and restores it to legacy
+// derive mode (enabledPaymentMethods: null) in a finally, and
+// resets it first so a crashed earlier run cannot poison this one.
+describe('Round 63 — per-vendor payment methods', () => {
+  async function seedLogin(phone: string, password: string): Promise<string> {
+    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+    expect([200, 201]).toContain(status);
+    expect(body.token).toBeTruthy();
+    return body.token as string;
+  }
+  const customerToken = () => seedLogin('01000000003', seedPassword());
+  const fieldOwnerToken = () => seedLogin('01000000006', seedPassword());
+
+  const R63_DETAILS = {
+    bankAccount: 'EG001234567890123456789',
+    wallets: { vodafone: '01001234567', etisalat: '01111234567' },
+    instapay: 'chef@instapay',
+  };
+
+  async function makeR63Vendor(owner: { id: string; token: string }, tag: string) {
+    const cats = await get('/categories');
+    expect(cats.status).toBe(200);
+    const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+    expect(rest).toBeTruthy();
+    const name = `نشاط R63 ${tag} ` + Date.now();
+    const { status, body } = await req('POST', '/vendors', owner.token, {
+      nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
+    });
+    expect([200, 201]).toContain(status);
+    const vendorId = body.id as string;
+    const admin = await ownerToken();
+    const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
+      amountMonthly: 500, commissionPercent: 10,
+    });
+    expect([200, 201]).toContain(ap.status);
+    const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, {
+      paymentDetails: R63_DETAILS,
+    });
+    expect(pd.status).toBe(200);
+    const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
+      nameAr: 'منتج اختبار R63', categoryId: rest.id, price: 50, stock: 100000,
+    });
+    expect([200, 201]).toContain(prod.status);
+    return { vendorId, productId: prod.body.id as string };
+  }
+
+  async function setMethods(vendorId: string, token: string, enabled: string[] | null, details: any = R63_DETAILS) {
+    return req('PATCH', `/vendors/${vendorId}/payment-details`, token, {
+      paymentDetails: details,
+      ...(enabled === undefined ? {} : { enabledPaymentMethods: enabled }),
+    });
+  }
+  async function listMethods(vendorId: string, token: string) {
+    const r = await req('GET', `/vendors/${vendorId}/payment-methods`, token);
+    expect(r.status).toBe(200);
+    return r.body.paymentMethods as string[];
+  }
+  async function orderAs(token: string, vendorId: string, productId: string, method: string, groupId?: string) {
+    return req('POST', '/orders', token, {
+      vendorId, items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+      ...(groupId ? { deliveryGroupId: groupId } : {}),
+    });
+  }
+  let r63Seq = 0;
+  const r63ReceiptNo = () => `R63-${Date.now()}-${r63Seq++}`;
+
+  it('(a) enable/disable is reflected in the list; disabled method 400s, enabled method succeeds', async () => {
+    const owner = await freshCustomer();
+    const { vendorId, productId } = await makeR63Vendor(owner, 'a');
+    const customer = await customerToken();
+    // Legacy mode first: the vendor's own full read reports null.
+    const before = await req('GET', `/vendors/${vendorId}`, owner.token);
+    expect(before.status).toBe(200);
+    expect((before.body as any).enabledPaymentMethods).toBeNull();
+    const set = await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash', 'instapay']);
+    expect(set.status).toBe(200);
+    expect((set.body as any).enabledPaymentMethods).toEqual(['cash_on_delivery', 'vodafone_cash', 'instapay']);
+    const stranger = await freshCustomer();
+    expect(await listMethods(vendorId, stranger.token)).toEqual([
+      'cash_on_delivery', 'vodafone_cash', 'instapay',
+    ]);
+    // Disable InstaPay: the list drops it, orders with it 400.
+    const dis = await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash']);
+    expect(dis.status).toBe(200);
+    expect(await listMethods(vendorId, stranger.token)).toEqual(['cash_on_delivery', 'vodafone_cash']);
+    const bad = await orderAs(customer, vendorId, productId, 'instapay');
+    expect(bad.status).toBe(400);
+    expect(String((bad.body as any).message ?? '')).toMatch(/does not offer this payment method/);
+    const ok = await orderAs(customer, vendorId, productId, 'vodafone_cash');
+    expect([200, 201]).toContain(ok.status);
+    expect(ok.body.id).toBeTruthy();
+  });
+
+  it('(b) a method without a number cannot be enabled; save validation 400s (empty list, unknown code, duplicate, cash_on_site, bad format)', async () => {
+    const owner = await freshCustomer();
+    const { vendorId } = await makeR63Vendor(owner, 'b');
+    const noNumber = await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash', 'orange_cash']);
+    expect(noNumber.status).toBe(400);
+    expect(String((noNumber.body as any).message ?? '')).toMatch(/orange_cash.*requires a registered number/);
+    const stranger = await freshCustomer();
+    expect(await listMethods(vendorId, stranger.token)).not.toContain('orange_cash');
+    expect((await setMethods(vendorId, owner.token, [])).status).toBe(400);
+    expect((await setMethods(vendorId, owner.token, ['fawry'] as any)).status).toBe(400);
+    expect((await setMethods(vendorId, owner.token, ['visa'] as any)).status).toBe(400);
+    expect((await setMethods(vendorId, owner.token, ['cash_on_site'] as any)).status).toBe(400);
+    expect((await setMethods(vendorId, owner.token, ['vodafone_cash', 'vodafone_cash'])).status).toBe(400);
+    const badFormat = await setMethods(vendorId, owner.token, ['vodafone_cash'],
+      { wallets: { vodafone: '12345' } });
+    expect(badFormat.status).toBe(400);
+    expect(String((badFormat.body as any).message ?? '')).toMatch(/Invalid number.*vodafone_cash/);
+    // A valid save still works after the rejections.
+    const ok = await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash']);
+    expect(ok.status).toBe(200);
+  });
+
+  it('(c) owner edits another vendor’s methods (audit row, no values) while a vendor editing another vendor’s -> 403', async () => {
+    const owner = await freshCustomer();
+    const { vendorId } = await makeR63Vendor(owner, 'c');
+    const admin = await ownerToken();
+    const edited = await setMethods(vendorId, admin, ['cash_on_delivery', 'vodafone_cash']);
+    expect(edited.status).toBe(200);
+    // The audit row exists, carries names + editedBy, never the numbers.
+    const log = await req('GET', '/admin/audit-log', admin);
+    expect(log.status).toBe(200);
+    const row = (log.body as any[]).find((r) => r.action === 'vendor.payment_methods_updated' && r.resourceId === vendorId);
+    expect(row).toBeTruthy();
+    expect(row.details.enabled).toContain('vodafone_cash');
+    expect(row.details.editedBy).toBe('owner');
+    expect(JSON.stringify(row)).not.toContain('01001234567');
+    expect(JSON.stringify(row)).not.toContain('EG001234567890123456789');
+    // The vendor's own edit is audited as editedBy 'vendor'.
+    const own = await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash', 'instapay']);
+    expect(own.status).toBe(200);
+    const log2 = await req('GET', '/admin/audit-log', admin);
+    const row2 = (log2.body as any[]).find((r) => r.action === 'vendor.payment_methods_updated' && r.resourceId === vendorId);
+    expect(row2).toBeTruthy();
+    expect(row2.details.editedBy).toBe('vendor');
+    // A different vendor's owner — and a plain customer — both 403.
+    const otherVendorOwner = await fieldOwnerToken();
+    expect((await setMethods(vendorId, otherVendorOwner, ['cash_on_delivery'])).status).toBe(403);
+    const stranger = await freshCustomer();
+    expect((await setMethods(vendorId, stranger.token, ['cash_on_delivery'])).status).toBe(403);
+  });
+
+  it('(d) multi-vendor cart: shared deliveryGroupId, each vendor accepts only its own methods', async () => {
+    const owner1 = await freshCustomer();
+    const owner2 = await freshCustomer();
+    const v1 = await makeR63Vendor(owner1, 'd1');
+    const v2 = await makeR63Vendor(owner2, 'd2');
+    expect((await setMethods(v1.vendorId, owner1.token, ['cash_on_delivery', 'vodafone_cash'])).status).toBe(200);
+    expect((await setMethods(v2.vendorId, owner2.token, ['cash_on_delivery', 'instapay'])).status).toBe(200);
+    const customer = await customerToken();
+    const groupId = `r63-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    expect((await orderAs(customer, v1.vendorId, v1.productId, 'instapay', groupId)).status).toBe(400);
+    const leg1 = await orderAs(customer, v1.vendorId, v1.productId, 'vodafone_cash', groupId);
+    expect([200, 201]).toContain(leg1.status);
+    expect(leg1.body.deliveryGroupId).toBe(groupId);
+    expect((await orderAs(customer, v2.vendorId, v2.productId, 'vodafone_cash', groupId)).status).toBe(400);
+    const leg2 = await orderAs(customer, v2.vendorId, v2.productId, 'instapay', groupId);
+    expect([200, 201]).toContain(leg2.status);
+    expect(leg2.body.deliveryGroupId).toBe(groupId);
+    expect(leg2.body.vendorId).toBe(v2.vendorId);
+  });
+
+  it('(e) cash disabled -> COD 400, cash enabled -> success; cash-only vendor booking -> 400', async () => {
+    const owner = await freshCustomer();
+    const { vendorId, productId } = await makeR63Vendor(owner, 'e');
+    const customer = await customerToken();
+    expect((await setMethods(vendorId, owner.token, ['vodafone_cash'])).status).toBe(200);
+    expect((await orderAs(customer, vendorId, productId, 'cash_on_delivery')).status).toBe(400);
+    expect((await setMethods(vendorId, owner.token, ['vodafone_cash', 'cash_on_delivery'])).status).toBe(200);
+    const cod = await orderAs(customer, vendorId, productId, 'cash_on_delivery');
+    expect([200, 201]).toContain(cod.status);
+    // Cash-only field vendor: prepaid-only bookings refuse cash AND
+    // refuse the (disabled) direct method — both 400.
+    const fieldTok = await fieldOwnerToken();
+    const vendors = await get('/vendors');
+    const field = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('ملعب النجوم'));
+    expect(field).toBeTruthy();
+    const full = await req('GET', `/vendors/${field.id}/payment-methods`, fieldTok);
+    expect(full.status).toBe(200);
+    const fieldDetails = full.body.paymentDetails;
+    // Reset first: a crashed earlier run must not leave the field cash-only.
+    expect((await setMethods(field.id, fieldTok, null, fieldDetails)).status).toBe(200);
+    try {
+      expect((await setMethods(field.id, fieldTok, ['cash_on_delivery'], fieldDetails)).status).toBe(200);
+      const resources = await get('/resources?type=field');
+      expect(resources.status).toBe(200);
+      const res = (resources.body as any[])[0];
+      expect(res).toBeTruthy();
+      const date = new Date(Date.now() + 300 * 86400000).toISOString().slice(0, 10);
+      const cashBk = await req('POST', '/bookings', customer, {
+        resourceId: res.id, date, startTime: '10:00', hoursCount: 1, paymentMethod: 'cash_on_delivery',
+      });
+      expect(cashBk.status).toBe(400);
+      const directBk = await req('POST', '/bookings', customer, {
+        resourceId: res.id, date, startTime: '10:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
+      });
+      expect(directBk.status).toBe(400);
+      expect(String((directBk.body as any).message ?? '')).toMatch(/does not offer this payment method/);
+    } finally {
+      // Restore the seeded field vendor to legacy derive mode.
+      const back = await setMethods(field.id, fieldTok, null, fieldDetails);
+      expect(back.status).toBe(200);
+    }
+  });
+
+  it('(f) cash stays receipt-less: COD order receipt -> 400 (R60 regression)', async () => {
+    const owner = await freshCustomer();
+    const { vendorId, productId } = await makeR63Vendor(owner, 'f');
+    const customer = await customerToken();
+    const cod = await orderAs(customer, vendorId, productId, 'cash_on_delivery');
+    expect([200, 201]).toContain(cod.status);
+    const receipt = await req('POST', `/orders/${cod.body.id}/receipt`, customer, {
+      method: 'cash_on_delivery', receiptNumber: r63ReceiptNo(), amount: Number(cod.body.total),
+    });
+    expect(receipt.status).toBe(400);
+  });
+
+  it('(g) in-flight order survives disable: receipt + vendor confirm still succeed on the stored method', async () => {
+    const owner = await freshCustomer();
+    const { vendorId, productId } = await makeR63Vendor(owner, 'g');
+    const customer = await customerToken();
+    const order = await orderAs(customer, vendorId, productId, 'instapay');
+    expect([200, 201]).toContain(order.status);
+    expect(order.body.status).toBe('awaiting_payment_confirmation');
+    expect((await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash'])).status).toBe(200);
+    const rn = r63ReceiptNo();
+    const sub = await req('POST', `/orders/${order.body.id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: rn, amount: Number(order.body.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(sub.status);
+    expect(sub.body.paymentStatus).toBe('receipt_submitted');
+    const conf = await req('POST', `/orders/${order.body.id}/confirm-receipt`, owner.token);
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.paymentStatus).toBe('paid');
+  });
+
+  it('(h) disabling keeps the number: re-enable offers the method again without re-typing', async () => {
+    const owner = await freshCustomer();
+    const { vendorId, productId } = await makeR63Vendor(owner, 'h');
+    const customer = await customerToken();
+    expect((await setMethods(vendorId, owner.token, ['cash_on_delivery', 'instapay'])).status).toBe(200);
+    // The number is still stored (owner full read) but not offered.
+    const full = await req('GET', `/vendors/${vendorId}/payment-methods`, owner.token);
+    expect(full.status).toBe(200);
+    expect(full.body.paymentDetails?.wallets?.vodafone).toBe('01001234567');
+    expect(full.body.paymentMethods).not.toContain('vodafone_cash');
+    // Re-enable with the SAME paymentDetails — no re-typing.
+    expect((await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash', 'instapay'])).status).toBe(200);
+    const stranger = await freshCustomer();
+    expect(await listMethods(vendorId, stranger.token)).toContain('vodafone_cash');
+    const ok = await orderAs(customer, vendorId, productId, 'vodafone_cash');
+    expect([200, 201]).toContain(ok.status);
+  });
+});

@@ -9887,6 +9887,94 @@ if _r35_e4_id:
 s, _r35_ex3 = call("POST", "/bookings/expire-stale", customer)
 check("R35 D-S8 customer cannot trigger the expiry -> 403", s == 403, _r35_ex3)
 
+# ---- R63: per-vendor payment methods (DESIGN.md D1-D12) ----
+# Mirrors jest Round 63 (a), (c), (e) at minimum: a disabled method
+# 400s at order time, the owner can edit another vendor's methods
+# (audited, values never in the row), a stranger vendor 403s, and
+# cash can be switched off (COD 400) and back on (COD 201).
+_r63_tok, _r63_uid, _r63_mail = w2_mk_email_user("r63", "تاجر R63")
+_r63_vid, _r63_pid = w2_mk_vendor(_r63_tok, "نشاط R63")
+def _r63_order(method, group=None):
+    body = {"vendorId": _r63_vid, "items": [{"productId": _r63_pid, "quantity": 1}],
+            "deliveryType": "delivery", "paymentMethod": method, "place": "ديرب نجم",
+            "useWalletCredit": False}
+    if group:
+        body["deliveryGroupId"] = group
+    return call("POST", "/orders", customer, body)
+def _r63_methods(token=None):
+    s, r = call("GET", f"/vendors/{_r63_vid}/payment-methods", token or customer)
+    return s, (r.get("paymentMethods") or []) if s == 200 else []
+# (a) w2 vendor starts legacy: cash + vodafone offered.
+s, _r63_m0 = _r63_methods()
+check("R63 (a) legacy vendor offers cash + vodafone",
+      s == 200 and "cash_on_delivery" in _r63_m0 and "vodafone_cash" in _r63_m0, _r63_m0)
+# Disable vodafone (number kept in the payload): list drops it, order 400s.
+s, _r63_dis = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                    "enabledPaymentMethods": ["cash_on_delivery"]})
+check("R63 (a) vendor disables vodafone -> 200", s == 200, _r63_dis)
+s, _r63_m1 = _r63_methods()
+check("R63 (a) disabled vodafone leaves the offered list",
+      s == 200 and "vodafone_cash" not in _r63_m1 and "cash_on_delivery" in _r63_m1, _r63_m1)
+s, _r63_bad = _r63_order("vodafone_cash")
+check("R63 (a) order with disabled vodafone_cash -> 400", s == 400, _r63_bad)
+s, _r63_cod = _r63_order("cash_on_delivery")
+check("R63 (a) cash order still succeeds while vodafone is disabled",
+      s in (200, 201) and _r63_cod.get("id"), _r63_cod)
+# Re-enable without re-typing the number: offered again, order succeeds.
+s, _r63_re = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
+                  {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                   "enabledPaymentMethods": ["cash_on_delivery", "vodafone_cash"]})
+check("R63 (a/h) vendor re-enables vodafone -> 200", s == 200, _r63_re)
+s, _r63_m2 = _r63_methods()
+check("R63 (a/h) re-enabled vodafone is offered again without re-typing",
+      s == 200 and "vodafone_cash" in _r63_m2, _r63_m2)
+s, _r63_ok = _r63_order("vodafone_cash")
+check("R63 (a) order with re-enabled vodafone_cash -> 201",
+      s in (200, 201) and _r63_ok.get("id"), _r63_ok)
+# (c) owner edits another vendor's methods: 200 + audit row, values absent.
+s, _r63_own = call("PATCH", f"/vendors/{_r63_vid}/payment-details", admin,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                    "enabledPaymentMethods": ["cash_on_delivery", "vodafone_cash"]})
+check("R63 (c) owner edits another vendor's methods -> 200", s == 200, _r63_own)
+s, _r63_log = call("GET", "/admin/audit-log", admin)
+_r63_row = next((r for r in (_r63_log or []) if r.get("action") == "vendor.payment_methods_updated"
+                 and r.get("resourceId") == _r63_vid), None) if s == 200 else None
+check("R63 (c) audit row exists, names only — no wallet number in it",
+      bool(_r63_row) and "vodafone_cash" in ((_r63_row or {}).get("details") or {}).get("enabled", [])
+      and "01001234567" not in str(_r63_row)
+      and ((_r63_row or {}).get("details") or {}).get("editedBy") == "owner", _r63_row)
+# A stranger vendor's owner 403s on the same endpoint.
+_r63_str_tok, _r63_str_uid, _r63_str_mail = w2_mk_email_user("r63str", "تاجر غريب R63")
+_r63_str_vid, _r63_str_pid = w2_mk_vendor(_r63_str_tok, "نشاط غريب R63")
+s, _r63_forbid = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_str_tok,
+                      {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                       "enabledPaymentMethods": ["cash_on_delivery"]})
+check("R63 (c) stranger vendor editing another vendor's methods -> 403", s == 403, _r63_forbid)
+# (e) cash disabled -> COD 400; cash enabled -> COD 201.
+s, _r63_nocash = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
+                      {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                       "enabledPaymentMethods": ["vodafone_cash"]})
+check("R63 (e) vendor disables cash -> 200", s == 200, _r63_nocash)
+s, _r63_cod400 = _r63_order("cash_on_delivery")
+check("R63 (e) COD order with cash disabled -> 400", s == 400, _r63_cod400)
+s, _r63_cashback = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
+                        {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                         "enabledPaymentMethods": ["vodafone_cash", "cash_on_delivery"]})
+check("R63 (e) vendor re-enables cash -> 200", s == 200, _r63_cashback)
+s, _r63_cod201 = _r63_order("cash_on_delivery")
+check("R63 (e) COD order with cash enabled -> 201",
+      s in (200, 201) and _r63_cod201.get("id"), _r63_cod201)
+# (b) save-validation: unknown code + empty list both 400.
+s, _r63_unk = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                    "enabledPaymentMethods": ["fawry"]})
+check("R63 (b) enabling fawry -> 400", s == 400, _r63_unk)
+s, _r63_empty = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
+                     {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                      "enabledPaymentMethods": []})
+check("R63 (b) empty enabled list -> 400", s == 400, _r63_empty)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

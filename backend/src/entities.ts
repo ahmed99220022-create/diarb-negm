@@ -113,12 +113,26 @@ export const DIRECT_PAYMENT_METHODS: PaymentMethod[] = [
   'vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer',
 ];
 
+/** R63 — the methods a vendor may explicitly enable: the five direct
+ *  methods + cash on delivery. `cash_on_site` is never offered
+ *  (availablePaymentMethods never returns it) and is not enableable;
+ *  no card / Fawry code exists anywhere. */
+export const ENABLEABLE_PAYMENT_METHODS: PaymentMethod[] = [
+  ...DIRECT_PAYMENT_METHODS, 'cash_on_delivery',
+];
+
 /** Return ONLY the vendor payment detail for the chosen method — never the whole object. */
 export function paymentDetailForMethod(
   method: PaymentMethod,
   d: PaymentDetails | null | undefined,
+  /** R63 — the vendor's explicit enabled list (null/undefined =
+   *  legacy derive mode: no gate). A method that is explicitly
+   *  disabled returns null even when its number is still stored
+   *  (D2: disabling keeps the number). */
+  enabled?: PaymentMethod[] | null,
 ): { method: PaymentMethod; label: string; value: string } | null {
   if (!d) return null;
+  if (enabled && !enabled.includes(method)) return null;
   switch (method) {
     case 'vodafone_cash': return d.wallets?.vodafone ? { method, label: 'Vodafone Cash', value: d.wallets.vodafone } : null;
     case 'etisalat_cash': return d.wallets?.etisalat ? { method, label: 'Etisalat Cash', value: d.wallets.etisalat } : null;
@@ -129,7 +143,23 @@ export function paymentDetailForMethod(
   }
 }
 
-export function availablePaymentMethods(d: PaymentDetails | null | undefined): PaymentMethod[] {
+export function availablePaymentMethods(
+  d: PaymentDetails | null | undefined,
+  /** R63 — the vendor's explicit enabled list (null/undefined =
+   *  legacy derive mode: cash + every direct method with a number).
+   *  An explicit list returns enabled ∩ has-number, in canonical
+   *  order (cash first, then the DIRECT_PAYMENT_METHODS order), so a
+   *  kept number can never leak into checkout while disabled (D2). */
+  enabled?: PaymentMethod[] | null,
+): PaymentMethod[] {
+  if (enabled) {
+    const out: PaymentMethod[] = [];
+    if (enabled.includes('cash_on_delivery')) out.push('cash_on_delivery');
+    for (const m of DIRECT_PAYMENT_METHODS) {
+      if (enabled.includes(m) && paymentDetailForMethod(m, d)) out.push(m);
+    }
+    return out;
+  }
   const out: PaymentMethod[] = ['cash_on_delivery'];
   if (!d) return out;
   if (d.wallets?.vodafone) out.push('vodafone_cash');
@@ -138,6 +168,74 @@ export function availablePaymentMethods(d: PaymentDetails | null | undefined): P
   if (d.instapay) out.push('instapay');
   if (d.bankAccount) out.push('bank_transfer');
   return out;
+}
+
+/** R63 (D6) — payment-number formats, permissive: wallets are
+ *  Egyptian mobiles (01 + 9 digits); InstaPay is a mobile OR a
+ *  handle (3–64 chars, letters/digits/._-, optional @ — the seed's
+ *  `chef@instapay` shape); a bank account is 8–34 alphanumerics
+ *  (EG IBAN or account no.). */
+export const WALLET_NUMBER_RE = /^01[0-9]{9}$/;
+export const INSTAPAY_VALUE_RE = /^@?[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$/;
+export const BANK_ACCOUNT_RE = /^[A-Za-z0-9]{8,34}$/;
+
+/** R63 (D6) — is this value well-formed for the method? Cash has
+ *  no number and is never checked here. */
+export function paymentMethodValueValid(method: PaymentMethod, value: string): boolean {
+  const v = (value ?? '').trim();
+  switch (method) {
+    case 'vodafone_cash': case 'etisalat_cash': case 'orange_cash':
+      return WALLET_NUMBER_RE.test(v);
+    case 'instapay':
+      return v.length >= 3 && v.length <= 64 && INSTAPAY_VALUE_RE.test(v);
+    case 'bank_transfer':
+      return BANK_ACCOUNT_RE.test(v);
+    default:
+      return false;
+  }
+}
+
+/** R63 — validate a payment-details save (server, authoritative).
+ *  `enabled` is the explicit list when supplied (null/undefined =
+ *  legacy derive mode). Returns the first problem as a message, or
+ *  null when the save is valid. Checks, in order: the list is an
+ *  array of known enableable codes only (no cash_on_site / fawry /
+ *  card / duplicates); at least one method stays enabled (D3);
+ *  every enabled non-cash method has a number; every number that
+ *  will actually be offered is well-formed (D6). A number kept for
+ *  a DISABLED method is inert data and is never format-checked, so
+ *  disabling never forces a re-type (D2). */
+export function validateVendorPaymentSave(
+  d: PaymentDetails | null | undefined,
+  enabled?: PaymentMethod[] | null,
+): string | null {
+  const details = d ?? {};
+  if (enabled !== undefined && enabled !== null) {
+    if (!Array.isArray(enabled)) return 'enabledPaymentMethods must be an array';
+    const seen = new Set<string>();
+    for (const m of enabled) {
+      if (typeof m !== 'string' || !ENABLEABLE_PAYMENT_METHODS.includes(m as PaymentMethod)) {
+        return `Unknown payment method: ${String(m)}`;
+      }
+      if (seen.has(m)) return `Duplicate payment method: ${m}`;
+      seen.add(m);
+    }
+    if (enabled.length === 0) return 'At least one payment method must be enabled';
+    for (const m of enabled) {
+      if (m === 'cash_on_delivery') continue;
+      if (!paymentDetailForMethod(m as PaymentMethod, details)) {
+        return `Payment method '${m}' requires a registered number`;
+      }
+    }
+  }
+  for (const m of availablePaymentMethods(details, enabled ?? null)) {
+    if (m === 'cash_on_delivery') continue;
+    const detail = paymentDetailForMethod(m, details);
+    if (detail && !paymentMethodValueValid(m, detail.value)) {
+      return `Invalid number for payment method '${m}'`;
+    }
+  }
+  return null;
 }
 
 @Entity('users')
@@ -291,6 +389,17 @@ export class Vendor {
   @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lat?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?: number | null;
   @Column({ type: 'jsonb', default: {} }) paymentDetails!: PaymentDetails;
+  /** R63 — the vendor's EXPLICITLY enabled payment methods (server
+   *  codes), or NULL = legacy derive mode: cash always on + every
+   *  direct method with a stored number (exactly today's
+   *  availablePaymentMethods behaviour). A non-null array is the
+   *  explicit list; disabling a method NEVER deletes its number
+   *  (D2) — availablePaymentMethods is enabled ∩ has-number, so a
+   *  kept number can never leak into checkout while disabled.
+   *  Explicit `type: 'jsonb'` (R60 lesson: a typeless nullable
+   *  column makes TypeORM infer `Object` and refuse to boot).
+   *  No SQL migration (house style: synchronize: true). */
+  @Column({ type: 'jsonb', nullable: true }) enabledPaymentMethods!: PaymentMethod[] | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @Column({ default: 0 }) ratingCount!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
