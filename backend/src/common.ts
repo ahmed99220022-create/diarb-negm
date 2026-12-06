@@ -206,6 +206,40 @@ export function dayEnd(s: string): Date {
  *  here so existing callers keep importing from '../common'. */
 export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey, dayStrInTz } from './calendar';
 
+/** R64 (D0) — الحسابات المحمية من الحذف نهائيًا (تعليم صريح من أحمد،
+ *  2026-12-06): حسابات أحمد نفسه، لا يجوز للمالك نفسه حذفها — لا
+ *  بالخطأ ولا عمدًا. حارس واحد مشترك تستدعيه كل مسارات الحذف
+ *  (deleteUser / deleteCourier / deleteVendor)؛ السيرفر هو المرجع،
+ *  والواجهة تعكس الرفض فقط.
+ *  - role === 'admin': حساب مالك المنصة نفسه.
+ *  - self: المالك يحاول حذف حسابه هو (نفس id المتصل).
+ *  - '01000000004': حساب التوصيل الخاص بأحمد نفسه.
+ *  - 'aaa@aaa.com': حساب أحمد بذلك البريد.
+ *  - '01000000007': حساب أحمد بذلك الرقم. */
+export const PROTECTED_COURIER_PHONE = '01000000004';
+export const PROTECTED_EMAIL = 'aaa@aaa.com';
+export const PROTECTED_PHONE = '01000000007';
+/** رسالة الرفض الموحدة عند محاولة حذف حساب محمي. */
+export const PROTECTED_ACCOUNT_MESSAGE = 'هذا الحساب محمي ولا يمكن حذفه';
+export function isProtectedUser(
+  target: { id?: string; role?: string; phone?: string | null; email?: string | null } | null | undefined,
+  actorId?: string,
+): boolean {
+  if (!target) return false;
+  // حساب مالك المنصة نفسه.
+  if (target.role === 'admin') return true;
+  // المالك يحاول حذف حسابه هو.
+  if (actorId && target.id && target.id === actorId) return true;
+  const phone = normalizeEgyptianPhone(target.phone ?? '');
+  // حساب التوصيل الخاص بأحمد نفسه.
+  if (phone === PROTECTED_COURIER_PHONE) return true;
+  // حساب أحمد بذلك البريد.
+  if ((target.email ?? '').trim().toLowerCase() === PROTECTED_EMAIL) return true;
+  // حساب أحمد بذلك الرقم.
+  if (phone === PROTECTED_PHONE) return true;
+  return false;
+}
+
 /** R61 — Egyptian mobile numbers + full-name script rule, shared by
  *  auth (register / register-email / PATCH /auth/me) and commerce
  *  (createOrder deliveryPhone + the phone fallbacks in the presenters).

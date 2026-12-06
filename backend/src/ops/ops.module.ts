@@ -1287,12 +1287,17 @@ export class OpsService {
     if (dto.cat !== undefined) n.cat = dto.cat?.trim() || undefined;
     return this.news.save(n);
   }
-  async deleteNews(id: string) {
+  async deleteNews(id: string, user: AuthedUser) {
+    // R64 (D4) — حذف الخبر للمالك وحده (DB role أول سطر).
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('News not found');
     const n = await this.news.findOne({ where: { id } });
     if (!n) throw new NotFoundException('News not found');
     await this.news.remove(n);
+    // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
+    await this.log(user.id, 'news.deleted', 'news', id, { titleAr: n.title });
     return { deleted: true, id };
   }
   /** Public active ads — only approved, PAID campaigns inside
@@ -1531,6 +1536,10 @@ export class OpsService {
     return saved;
   }
   async deleteAd(id: string, user: AuthedUser) {
+    // R64 (D4) — حذف الإعلان للمالك وحده (DB role أول سطر؛ كان يعتمد
+    // على إذن المسار فقط).
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
@@ -1866,14 +1875,20 @@ export class OpsService {
     if (!d) throw new NotFoundException('Department not found');
     Object.assign(d, dto); return this.departments.save(d);
   }
-  async deleteDepartment(id: string) {
+  async deleteDepartment(id: string, user: AuthedUser) {
+    // R64 (D4) — حذف القسم للمالك وحده (DB role أول سطر).
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Department not found');
     const d = await this.departments.findOne({ where: { id } });
     if (!d) throw new NotFoundException('Department not found');
     const used = await this.employees.count({ where: { departmentId: id } });
     if (used > 0) throw new BadRequestException(`Department has ${used} employee(s) — reassign them first`);
-    await this.departments.remove(d); return { deleted: true };
+    await this.departments.remove(d);
+    // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
+    await this.log(user.id, 'department.deleted', 'department', id, { nameAr: d.nameAr });
+    return { deleted: true };
   }
 
   async createEmployee(user: AuthedUser, dto: EmployeeDto) {
@@ -2484,7 +2499,7 @@ export class NewsController {
     return this.svc.updateNews(id, dto);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Delete(':id') remove(@Param('id') id: string) { return this.svc.deleteNews(id); }
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteNews(id, u); }
 }
 
 @Controller('my-orders')
@@ -2505,7 +2520,7 @@ export class OpsAdminController {
   @RequirePermissions('departments.manage') @Patch('departments/:id')
   updateDep(@Param('id') id: string, @Body() dto: Partial<DepartmentDto> & { isActive?: boolean }) { return this.svc.updateDepartment(id, dto); }
   @RequirePermissions('departments.manage') @Delete('departments/:id')
-  deleteDep(@Param('id') id: string) { return this.svc.deleteDepartment(id); }
+  deleteDep(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteDepartment(id, u); }
 
   @RequirePermissions('employees.manage') @Get('employees')
   emps(@Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string) { return this.svc.listEmployees({ q, from, to }); }

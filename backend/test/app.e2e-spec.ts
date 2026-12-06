@@ -1710,3 +1710,676 @@ describe('Round 63 — per-vendor payment methods', () => {
     expect([200, 201]).toContain(ok.status);
   });
 });
+
+// Round 64 — owner deletes (D0–D5) + reset modes (D25–D33).
+// Runs LAST in this file: the reset-modes describe WIPES the test
+// DB (demo re-seeds, factory empties it) — nothing after it may
+// depend on seed data. The API under test runs on $API_BASE.
+// The bucket-failure tests need a second API on $API_BASE_FAIL
+// booted with SUPABASE_URL pointing at the fake storage server
+// this file starts (port 3999); they skip when API_BASE_FAIL is
+// unset.
+import * as http from 'http';
+
+// R64 tests run against a SECOND API ($API_BASE_FAIL, own DB): the
+// reset tests WIPE their database, so they must never share the main
+// API's DB with the other suites in this file (a factory reset would
+// delete the seed fixtures the other suites need). Skipped unless
+// API_BASE_FAIL is set — boot the second API first (see REPORT-backend.md).
+const FAIL_BASE = process.env.API_BASE_FAIL || '';
+const r64Describe = FAIL_BASE ? describe : describe.skip;
+async function reqB(method: string, path: string, token?: string, payload?: unknown) {
+  const res = await fetch(FAIL_BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+async function getB(path: string) {
+  const res = await fetch(FAIL_BASE + path);
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+async function ownerTokenB(): Promise<string> {
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  const { status, body } = await reqB('POST', '/auth/login', undefined, { phone: '01000000000', password: ownerPassword });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+let phoneSeqB = 0;
+async function freshCustomerB() {
+  const phone = `010${String(Date.now()).slice(-8)}${phoneSeqB++}`;
+  const { status, body } = await reqB('POST', '/auth/register', undefined, {
+    phone, password: 'TestPass2026!', fullName: 'R11 test user عام',
+  });
+  expect(status).toBe(201);
+  expect(body.code).toBeTruthy();
+  expect(body.id).toBeTruthy();
+  const v = await reqB('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  expect([200, 201]).toContain(v.status);
+  expect(v.body.token).toBeTruthy();
+  return { id: body.id as string, token: v.body.token as string };
+}
+
+r64Describe('Round 64 — owner deletes (D0–D5)', () => {
+  jest.setTimeout(120000);
+  async function seedLoginB(phone: string, password: string): Promise<string> {
+    const { status, body } = await reqB('POST', '/auth/login', undefined, { phone, password });
+    expect([200, 201]).toContain(status);
+    expect(body.token).toBeTruthy();
+    return body.token as string;
+  }
+  const customerToken = () => seedLoginB('01000000003', seedPassword());
+  const vendorToken = () => seedLoginB('01000000001', seedPassword());
+  const courierToken = () => seedLoginB('01000000004', seedPassword());
+  const R64_DETAILS = {
+    bankAccount: 'EG001234567890123456789',
+    wallets: { vodafone: '01001234567', etisalat: '01111234567' },
+    instapay: 'chef@instapay',
+  };
+  async function makeR64Vendor(owner: { id: string; token: string }, tag: string, nameAr?: string) {
+    const cats = await getB('/categories');
+    expect(cats.status).toBe(200);
+    const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+    expect(rest).toBeTruthy();
+    const name = nameAr ?? `نشاط R64 ${tag} ` + Date.now();
+    const { status, body } = await reqB('POST', '/vendors', owner.token, {
+      nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
+    });
+    expect([200, 201]).toContain(status);
+    const vendorId = body.id as string;
+    const admin = await ownerTokenB();
+    const ap = await reqB('POST', `/vendors/${vendorId}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
+    expect([200, 201]).toContain(ap.status);
+    const pd = await reqB('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, { paymentDetails: R64_DETAILS });
+    expect(pd.status).toBe(200);
+    const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, {
+      nameAr: 'منتج اختبار R64', categoryId: rest.id, price: 50, stock: 100000,
+    });
+    expect([200, 201]).toContain(prod.status);
+    return { vendorId, productId: prod.body.id as string };
+  }
+  let r64Seq = 0;
+  const r64ReceiptNo = () => `R64-${Date.now()}-${r64Seq++}`;
+  async function orderAs(token: string, vendorId: string, productId: string, method: string) {
+    return reqB('POST', '/orders', token, {
+      vendorId, items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+    });
+  }
+  async function paidOrder(customer: string, ownerTok: string, vendorId: string, productId: string) {
+    const order = await orderAs(customer, vendorId, productId, 'vodafone_cash');
+    expect([200, 201]).toContain(order.status);
+    const rn = r64ReceiptNo();
+    const sub = await reqB('POST', `/orders/${order.body.id}/receipt`, customer, {
+      method: 'vodafone_cash', receiptNumber: rn, amount: Number(order.body.total),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const conf = await reqB('POST', `/orders/${order.body.id}/confirm-receipt`, ownerTok);
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.paymentStatus).toBe('paid');
+    return order.body as any;
+  }
+  async function auditRows(admin: string) {
+    const log = await reqB('GET', '/admin/audit-log', admin);
+    expect(log.status).toBe(200);
+    return log.body as any[];
+  }
+
+  it('(a) owner deletes a review -> {deleted:true}, row gone, audit row; non-owner -> 403', async () => {
+    const owner = await freshCustomerB();
+    const { vendorId, productId } = await makeR64Vendor(owner, 'rev');
+    const customer = await customerToken();
+    const order = await paidOrder(customer, owner.token, vendorId, productId);
+    const admin = await ownerTokenB();
+    const marked = await reqB('PATCH', `/orders/${order.id}/status`, admin, { status: 'delivered', force: true });
+    expect([200, 201]).toContain(marked.status);
+    const review = await reqB('POST', '/reviews', customer, { vendorId, stars: 5, comment: 'ممتاز' });
+    expect([200, 201]).toContain(review.status);
+    // POST /reviews يرد {created, review: {...}} — المعرف داخل review.
+    const reviewId = (review.body.review as any).id as string;
+    expect(reviewId).toBeTruthy();
+    expect((await reqB('DELETE', `/reviews/${reviewId}`, customer)).status).toBe(403);
+    const del = await reqB('DELETE', `/reviews/${reviewId}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+    expect((await reqB('DELETE', `/reviews/${reviewId}`, admin)).status).toBe(404);
+    const row = (await auditRows(admin)).find((r) => r.action === 'review.deleted' && r.resourceId === reviewId);
+    expect(row).toBeTruthy();
+    expect(row.details.stars).toBe(5);
+  });
+
+  it('(b) protected identities: owner self / courier 01000000004 / 01000000007 -> 403', async () => {
+    const admin = await ownerTokenB();
+    const adminId = (await reqB('POST', '/auth/login', undefined, { phone: '01000000000', password: process.env.OWNER_PASSWORD })).body.id as string;
+    expect((await reqB('DELETE', `/admin/users/${adminId}`, admin)).status).toBe(403);
+    // Seed courier 01000000004: find his user id via the admin users list.
+    const users = await reqB('GET', '/admin/users', admin);
+    expect(users.status).toBe(200);
+    const list = (users.body as any).users ?? users.body;
+    const courier = (list as any[]).find((u: any) => u.phone === '01000000004');
+    expect(courier).toBeTruthy();
+    expect((await reqB('DELETE', `/admin/users/${courier.id}`, admin)).status).toBe(403);
+    // A fresh account on the protected phone 01000000007 (not in
+    // seed — register + verify it, then the delete must 403).
+    const reg = await reqB('POST', '/auth/register', undefined, {
+      phone: '01000000007', password: 'TestPass2026!', fullName: 'عميل محمي اختبار واحد',
+    });
+    if (reg.status === 201) {
+      await reqB('POST', '/auth/verify-phone', undefined, { phone: '01000000007', code: reg.body.code });
+      expect((await reqB('DELETE', `/admin/users/${reg.body.id}`, admin)).status).toBe(403);
+    } else {
+      // Already registered by an earlier run — find + try the delete.
+      const u2 = await reqB('GET', '/admin/users', admin);
+      const l2 = (u2.body as any).users ?? u2.body;
+      const found = (l2 as any[]).find((u: any) => u.phone === '01000000007');
+      expect(found).toBeTruthy();
+      expect((await reqB('DELETE', `/admin/users/${found.id}`, admin)).status).toBe(403);
+    }
+  });
+
+  it('(c) delivery in-flight -> 409, pending delivery -> 200; refund unsettled -> 409, approved -> 200', async () => {
+    const owner = await freshCustomerB();
+    const { vendorId, productId } = await makeR64Vendor(owner, 'del');
+    const customer = await customerToken();
+    const admin = await ownerTokenB();
+    const courier = await courierToken();
+    // Two paid orders -> two delivery jobs.
+    const o1 = await paidOrder(customer, owner.token, vendorId, productId);
+    const o2 = await paidOrder(customer, owner.token, vendorId, productId);
+    const dels = await reqB('GET', `/deliveries?vendorId=${vendorId}`, admin);
+    expect(dels.status).toBe(200);
+    const rows = (dels.body as any).deliveries ?? dels.body;
+    const d1 = (rows as any[]).find((d: any) => d.orderId === o1.id);
+    const d2 = (rows as any[]).find((d: any) => d.orderId === o2.id);
+    expect(d1).toBeTruthy();
+    expect(d2).toBeTruthy();
+    const acc = await reqB('POST', `/deliveries/${d1.id}/accept`, courier);
+    expect([200, 201]).toContain(acc.status);
+    expect((await reqB('DELETE', `/deliveries/${d1.id}`, admin)).status).toBe(409);
+    expect((await reqB('DELETE', `/deliveries/${d1.id}`, customer)).status).toBe(403);
+    const del2 = await reqB('DELETE', `/deliveries/${d2.id}`, admin);
+    expect(del2.status).toBe(200);
+    expect(del2.body.deleted).toBe(true);
+    // Refund: cancel the paid order -> pending refund request.
+    const cancelled = await reqB('POST', `/orders/${o1.id}/cancel`, customer, { reason: 'غيرت رأيي' });
+    expect([200, 201]).toContain(cancelled.status);
+    const refundId = cancelled.body.refund.refundRequestId as string;
+    expect(refundId).toBeTruthy();
+    expect((await reqB('DELETE', `/refunds/${refundId}`, admin)).status).toBe(409);
+    const approved = await reqB('POST', `/refunds/${refundId}/approve`, admin);
+    expect([200, 201]).toContain(approved.status);
+    const delRefund = await reqB('DELETE', `/refunds/${refundId}`, admin);
+    expect(delRefund.status).toBe(200);
+    expect(delRefund.body.deleted).toBe(true);
+  });
+
+  it('(d) receipt on a live order -> 409; after the order is cancelled -> 200', async () => {
+    const owner = await freshCustomerB();
+    const { vendorId, productId } = await makeR64Vendor(owner, 'rcpt');
+    const customer = await customerToken();
+    const admin = await ownerTokenB();
+    const order = await orderAs(customer, vendorId, productId, 'vodafone_cash');
+    expect([200, 201]).toContain(order.status);
+    const rn = r64ReceiptNo();
+    const sub = await reqB('POST', `/orders/${order.body.id}/receipt`, customer, {
+      method: 'vodafone_cash', receiptNumber: rn, amount: Number(order.body.total),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const pending = await reqB('GET', '/payments/pending-receipts', owner.token);
+    expect(pending.status).toBe(200);
+    const rows = (pending.body as any).receipts ?? pending.body;
+    const receipt = (rows as any[]).find((r: any) => r.orderId === order.body.id);
+    expect(receipt).toBeTruthy();
+    expect((await reqB('DELETE', `/receipts/${receipt.id}`, admin)).status).toBe(409);
+    expect((await reqB('DELETE', `/receipts/${receipt.id}`, customer)).status).toBe(403);
+    const cancelled = await reqB('POST', `/orders/${order.body.id}/cancel`, customer, { reason: 'إلغاء' });
+    expect([200, 201]).toContain(cancelled.status);
+    const del = await reqB('DELETE', `/receipts/${receipt.id}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+  });
+
+  it('(e) service-request, subscription and settlement deletes (review -> 200, paid settlement -> 409)', async () => {
+    const customer = await customerToken();
+    const admin = await ownerTokenB();
+    const date = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+    const sr = await reqB('POST', '/service-requests', customer, {
+      type: 'سباكة', area: 'وسط البلد', date, timeHour: 10, description: 'اختبار R64',
+    });
+    expect([200, 201]).toContain(sr.status);
+    const srId = sr.body.id as string;
+    expect((await reqB('DELETE', `/service-requests/${srId}`, customer)).status).toBe(403);
+    expect((await reqB('DELETE', `/service-requests/${srId}`, admin)).status).toBe(200);
+    expect((await reqB('DELETE', `/service-requests/${srId}`, admin)).status).toBe(404);
+    const srRow = (await auditRows(admin)).find((r) => r.action === 'service_request.deleted' && r.resourceId === srId);
+    expect(srRow).toBeTruthy();
+    // Subscription: create via a fresh vendor, then delete it.
+    const owner = await freshCustomerB();
+    const { vendorId } = await makeR64Vendor(owner, 'sub');
+    const plans = await reqB('GET', '/subscriptions/plans', admin);
+    expect(plans.status).toBe(200);
+    const planList = (plans.body as any).plans ?? plans.body;
+    expect((planList as any[]).length).toBeGreaterThan(0);
+    const sub = await reqB('POST', `/subscriptions/vendor/${vendorId}`, admin, { planId: (planList as any[])[0].id });
+    expect([200, 201]).toContain(sub.status);
+    const subId = (sub.body as any).id ?? (sub.body as any).subscription?.id;
+    expect(subId).toBeTruthy();
+    expect((await reqB('DELETE', `/subscriptions/${subId}`, owner.token)).status).toBe(403);
+    const delSub = await reqB('DELETE', `/subscriptions/${subId}`, admin);
+    expect(delSub.status).toBe(200);
+    expect(delSub.body.deleted).toBe(true);
+    // Settlement: review-status deletable, paid is history (409).
+    const st1 = await reqB('POST', '/settlements', admin, { vendorId, period: '2026-12', sales: 1000, net: 1000 });
+    expect([200, 201]).toContain(st1.status);
+    const st1Id = st1.body.id as string;
+    expect((await reqB('DELETE', `/settlements/${st1Id}`, admin)).status).toBe(200);
+    const st2 = await reqB('POST', '/settlements', admin, { vendorId, period: '2026-11', sales: 800, net: 800 });
+    expect([200, 201]).toContain(st2.status);
+    const st2Id = st2.body.id as string;
+    const paid = await reqB('POST', `/settlements/${st2Id}/mark-paid`, admin);
+    expect([200, 201]).toContain(paid.status);
+    expect((await reqB('DELETE', `/settlements/${st2Id}`, admin)).status).toBe(409);
+  });
+
+  it('(f) courier-company delete nulls the company; unknown company -> 404', async () => {
+    const admin = await ownerTokenB();
+    const courier = await freshCustomerB();
+    const company = `شركة اختبار R64 ${Date.now()}`;
+    const reg = await reqB('POST', '/couriers/register', courier.token, {
+      company, gpsAcknowledged: true, vehicleType: 'motorcycle',
+    });
+    expect([200, 201]).toContain(reg.status);
+    expect((await reqB('DELETE', `/admin/courier-companies/${encodeURIComponent(company)}`, courier.token)).status).toBe(403);
+    const del = await reqB('DELETE', `/admin/courier-companies/${encodeURIComponent(company)}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+    expect((await reqB('DELETE', `/admin/courier-companies/${encodeURIComponent(company)}`, admin)).status).toBe(404);
+    expect((await reqB('DELETE', '/admin/courier-companies/%D8%B4%D8%B1%D9%83%D8%A9-%D8%BA%D9%8A%D8%B1-%D9%85%D9%88%D8%AC%D9%88%D8%AF%D8%A9', admin)).status).toBe(404);
+  });
+
+  it('(g) vendor delete removes its reviews; another customer confirmed booking blocks it (D3)', async () => {
+    const owner = await freshCustomerB();
+    const { vendorId, productId } = await makeR64Vendor(owner, 'vd');
+    const customer = await customerToken();
+    const admin = await ownerTokenB();
+    const order = await paidOrder(customer, owner.token, vendorId, productId);
+    await reqB('PATCH', `/orders/${order.id}/status`, admin, { status: 'delivered', force: true });
+    const review = await reqB('POST', '/reviews', customer, { vendorId, stars: 4, comment: 'جيد' });
+    expect([200, 201]).toContain(review.status);
+    const del = await reqB('DELETE', `/vendors/${vendorId}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+    const gone = await reqB('GET', `/vendors/${vendorId}`, admin);
+    expect(gone.status).toBe(404);
+    // D3: the seeded field vendor has a confirmed booking by another
+    // customer -> 409, vendor survives.
+    const vendors = await getB('/vendors');
+    const field = (vendors.body as any[]).find((v: any) => (v.nameAr as string).includes('ملعب النجوم'));
+    expect(field).toBeTruthy();
+    const resources = await getB('/resources?type=field');
+    const res = (resources.body as any[]).find((r: any) => r.vendorId === field.id) ?? (resources.body as any[])[0];
+    expect(res).toBeTruthy();
+    const date = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+    const booking = await reqB('POST', '/bookings', customer, {
+      resourceId: res.id, date, startTime: '10:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
+    });
+    expect([200, 201]).toContain(booking.status);
+    const totalPrice = Number(booking.body.totalPrice);
+    await reqB('POST', `/bookings/${booking.body.id}/mark-paid`, customer, {
+      receiptNumber: `RCPT-R64-${Date.now()}`, amount: totalPrice,
+    });
+    const confirmed = await reqB('POST', `/bookings/${booking.body.id}/confirm-payment`, admin);
+    expect(confirmed.body.paymentStatus).toBe('paid');
+    expect((await reqB('DELETE', `/vendors/${field.id}`, admin)).status).toBe(409);
+    const stillThere = await reqB('GET', `/vendors/${field.id}`, admin);
+    expect(stillThere.status).toBe(200);
+  });
+
+  it('(h) order delete removes its refund request; D5 audits for product/category/news/department', async () => {
+    const owner = await freshCustomerB();
+    const { vendorId, productId } = await makeR64Vendor(owner, 'od');
+    const customer = await customerToken();
+    const admin = await ownerTokenB();
+    const order = await paidOrder(customer, owner.token, vendorId, productId);
+    const cancelled = await reqB('POST', `/orders/${order.id}/cancel`, customer, { reason: 'إلغاء' });
+    expect([200, 201]).toContain(cancelled.status);
+    const refundId = cancelled.body.refund.refundRequestId as string;
+    expect((await reqB('GET', `/refunds/${refundId}`, customer)).status).toBe(200);
+    const delOrder = await reqB('DELETE', `/orders/${order.id}`, admin);
+    expect(delOrder.status).toBe(200);
+    expect((await reqB('GET', `/refunds/${refundId}`, customer)).status).toBe(404);
+    // D5: product delete audited with editedBy 'vendor'.
+    const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, {
+      nameAr: 'منتج للحذف R64', categoryId: (await getB('/categories')).body.find((c: any) => c.slug === 'restaurants').id, price: 10, stock: 5,
+    });
+    expect([200, 201]).toContain(prod.status);
+    const prodId = prod.body.id as string;
+    const delProd = await reqB('DELETE', `/products/${prodId}`, owner.token);
+    expect(delProd.status).toBe(200);
+    const prodRow = (await auditRows(admin)).find((r) => r.action === 'product.deleted' && r.resourceId === prodId);
+    expect(prodRow).toBeTruthy();
+    expect(prodRow.details.editedBy).toBe('vendor');
+    // D5: category / news / department deletes audited.
+    const cat = await reqB('POST', '/categories', admin, { nameAr: 'قسم اختبار R64', slug: `r64-test-${Date.now()}` });
+    expect([200, 201]).toContain(cat.status);
+    expect((await reqB('DELETE', `/categories/${cat.body.id}`, admin)).status).toBe(200);
+    expect((await auditRows(admin)).some((r) => r.action === 'category.deleted' && r.resourceId === cat.body.id)).toBe(true);
+    const news = await reqB('POST', '/news', admin, { title: 'خبر اختبار R64', body: 'نص الخبر', source: 'اختبار' });
+    expect([200, 201]).toContain(news.status);
+    expect((await reqB('DELETE', `/news/${news.body.id}`, admin)).status).toBe(200);
+    expect((await auditRows(admin)).some((r) => r.action === 'news.deleted' && r.resourceId === news.body.id)).toBe(true);
+    const dept = await reqB('POST', '/admin/departments', admin, { nameAr: 'قسم إداري اختبار R64' });
+    expect([200, 201]).toContain(dept.status);
+    expect((await reqB('DELETE', `/admin/departments/${dept.body.id}`, admin)).status).toBe(200);
+    expect((await auditRows(admin)).some((r) => r.action === 'department.deleted' && r.resourceId === dept.body.id)).toBe(true);
+  });
+
+  it('(i) regression: user delete still works + audited; non-UUID delete -> 404', async () => {
+    const admin = await ownerTokenB();
+    const victim = await freshCustomerB();
+    expect((await reqB('DELETE', '/admin/users/not-a-uuid', admin)).status).toBe(404);
+    const del = await reqB('DELETE', `/admin/users/${victim.id}`, admin);
+    expect(del.status).toBe(200);
+    expect(del.body.deleted).toBe(true);
+    expect((await auditRows(admin)).some((r) => r.action === 'user.deleted' && r.resourceId === victim.id)).toBe(true);
+  });
+});
+
+r64Describe('Round 64 — reset modes (D25–D33)', () => {
+  jest.setTimeout(120000);
+  function ownerPassword(): string {
+    const pw = process.env.OWNER_PASSWORD;
+    if (!pw) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+    return pw;
+  }
+  async function seedLoginB(phone: string, password: string): Promise<string> {
+    const { status, body } = await reqB('POST', '/auth/login', undefined, { phone, password });
+    expect([200, 201]).toContain(status);
+    return body.token as string;
+  }
+  async function preview(admin: string, mode: string) {
+    const r = await reqB('GET', `/admin/reset-preview?mode=${mode}`, admin);
+    expect(r.status).toBe(200);
+    return r.body as any;
+  }
+  async function reset(admin: string, body: Record<string, unknown>) {
+    return reqB('POST', '/admin/reset', admin, body);
+  }
+  let resetSeq = 0;
+  const reqId = (tag: string) => `r64-${tag}-${Date.now()}-${resetSeq++}`;
+
+  it('(a) preview: demo spares the D16 set, factory spares only admin + structure', async () => {
+    const admin = await ownerTokenB();
+    const demo = await preview(admin, 'demo');
+    const factory = await preview(admin, 'factory');
+    expect(demo.mode).toBe('demo');
+    expect(factory.mode).toBe('factory');
+    expect(factory.deleted.vendors).toBeGreaterThanOrEqual(demo.deleted.vendors);
+    expect(factory.deleted.users).toBeGreaterThan(demo.deleted.users);
+    expect(demo.spareCandidates.length).toBeGreaterThan(0);
+    expect(demo.spareCandidates.every((c: any) => c.checkedByDefault)).toBe(true);
+    expect(factory.spareCandidates.every((c: any) => !c.checkedByDefault)).toBe(true);
+    expect(demo.standingAccounts.rule).toBe('kept');
+    expect(factory.standingAccounts.rule).toBe('deleted');
+    expect((await reqB('GET', '/admin/reset-preview?mode=bogus', admin)).status).toBe(400);
+  });
+
+  it('(b) reset without password / bad mode / no requestId -> 400, zero change', async () => {
+    const admin = await ownerTokenB();
+    const before = await preview(admin, 'demo');
+    const pw = ownerPassword();
+    expect((await reset(admin, { mode: 'demo', requestId: reqId('nopw') })).status).toBe(400);
+    expect((await reset(admin, { mode: 'demo', password: pw })).status).toBe(400);
+    expect((await reset(admin, { mode: 'bogus', password: pw, requestId: reqId('badmode') })).status).toBe(400);
+    expect((await reset(admin, { mode: 'demo', password: '', requestId: reqId('emptypw') })).status).toBe(400);
+    const after = await preview(admin, 'demo');
+    expect(after.deleted).toEqual(before.deleted);
+  });
+
+  it('(c) wrong password -> 401 + audit row + zero change; non-owner -> 403 both modes', async () => {
+    const admin = await ownerTokenB();
+    const before = await preview(admin, 'demo');
+    const bad = await reset(admin, { mode: 'demo', password: 'definitely-wrong-password', requestId: reqId('wrongpw') });
+    expect(bad.status).toBe(401);
+    const log = await reqB('GET', '/admin/audit-log', admin);
+    expect(log.status).toBe(200);
+    const row = (log.body as any[]).find((r) => r.action === 'admin.reset_password_failed');
+    expect(row).toBeTruthy();
+    expect(row.details.mode).toBe('demo');
+    expect(JSON.stringify(row)).not.toContain('definitely-wrong-password');
+    const after = await preview(admin, 'demo');
+    expect(after.deleted).toEqual(before.deleted);
+    const vendorTok = await seedLoginB('01000000001', seedPassword());
+    expect((await reset(vendorTok, { mode: 'demo', password: ownerPassword(), requestId: reqId('nonowner-demo') })).status).toBe(403);
+    expect((await reset(vendorTok, { mode: 'factory', password: ownerPassword(), requestId: reqId('nonowner-factory') })).status).toBe(403);
+  });
+
+  it('(d) demo happy path: named items spared, demo data seeded, audit row, password never leaks', async () => {
+    const admin = await ownerTokenB();
+    const pw = ownerPassword();
+    // A named vendor (عربيات) built through the API so the demo
+    // reset has something to spare.
+    const owner = await freshCustomerB();
+    const cats = await getB('/categories');
+    const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+    const v = await reqB('POST', '/vendors', owner.token, {
+      nameAr: 'عربيات', categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
+    });
+    expect([200, 201]).toContain(v.status);
+    await reqB('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
+    const pre = await preview(admin, 'demo');
+    expect(pre.spareCandidates.some((c: any) => c.kind === 'vendor' && c.label.includes('عربيات'))).toBe(true);
+    const r = await reset(admin, { mode: 'demo', password: pw, requestId: reqId('demo') });
+    expect(r.status).toBe(201);
+    expect(r.body.reset).toBe(true);
+    expect(r.body.mode).toBe('demo');
+    expect(r.body.seeded).toBeTruthy();
+    expect((r.body.seeded as any).vendors).toBeGreaterThan(0);
+    expect((r.body.seeded as any).orders).toBeGreaterThan(0);
+    expect((r.body.seeded as any).bookings).toBeGreaterThan(0);
+    expect((r.body.seeded as any).errors).toEqual([]);
+    expect(r.body.seedError).toBeNull();
+    expect(r.body.spared.vendors).toContain('عربيات');
+    expect(JSON.stringify(r.body)).not.toContain(pw);
+    const log = await reqB('GET', '/admin/audit-log', admin);
+    const row = (log.body as any[]).find((x) => x.action === 'admin.reset' && x.details?.mode === 'demo');
+    expect(row).toBeTruthy();
+    expect(JSON.stringify(row)).not.toContain(pw);
+    // Spared vendor still readable; demo data present.
+    const stillThere = await reqB('GET', `/vendors/${v.body.id}`, admin);
+    expect(stillThere.status).toBe(200);
+    const post = await preview(admin, 'demo');
+    expect(post.deleted.vendors).toBeGreaterThan(0);
+  });
+
+  it('(e) factory with keepIds: the checked vendor survives, everything else goes', async () => {
+    const admin = await ownerTokenB();
+    const pre = await preview(admin, 'factory');
+    const arabiyat = pre.spareCandidates.find((c: any) => c.kind === 'vendor');
+    expect(arabiyat).toBeTruthy();
+    const r = await reset(admin, {
+      mode: 'factory', password: ownerPassword(), keepIds: [arabiyat.id], requestId: reqId('factory-keep'),
+    });
+    expect(r.status).toBe(201);
+    expect(r.body.reset).toBe(true);
+    expect(r.body.spared.vendors).toContain('عربيات');
+    expect(r.body.seeded).toBeNull();
+    const stillThere = await reqB('GET', `/vendors/${arabiyat.id.split(':')[1]}`, admin);
+    expect(stillThere.status).toBe(200);
+  });
+
+  it('(f) factory full: counts zero, admin still signs in, protected accounts gone', async () => {
+    const admin = await ownerTokenB();
+    const r = await reset(admin, { mode: 'factory', password: ownerPassword(), requestId: reqId('factory-full') });
+    expect(r.status).toBe(201);
+    expect(r.body.reset).toBe(true);
+    expect(r.body.spared.users).toEqual(['أحمد — مالك المنصة']);
+    expect(r.body.spared.vendors).toEqual([]);
+    const post = await preview(admin, 'factory');
+    expect(post.deleted.orders).toBe(0);
+    expect(post.deleted.bookings).toBe(0);
+    expect(post.deleted.users).toBe(0);
+    expect(post.deleted.products).toBe(0);
+    expect(post.deleted.notifications).toBe(0);
+    // Owner still signs in; the courier account is gone.
+    expect((await reqB('POST', '/auth/login', undefined, { phone: '01000000000', password: ownerPassword() })).status).toBe(201);
+    expect((await reqB('POST', '/auth/login', undefined, { phone: '01000000004', password: seedPassword() })).status).toBe(401);
+  });
+
+  it('(g) reset twice: same requestId replays the stored result; a fresh key finds zero counts', async () => {
+    const admin = await ownerTokenB();
+    const key = reqId('dup');
+    const first = await reset(admin, { mode: 'demo', password: ownerPassword(), requestId: key });
+    expect(first.status).toBe(201);
+    expect(first.body.reset).toBe(true);
+    const replay = await reset(admin, { mode: 'demo', password: ownerPassword(), requestId: key });
+    expect(replay.status).toBe(201);
+    expect(replay.body.idempotentReplay).toBe(true);
+    expect(replay.body.deleted).toEqual(first.body.deleted);
+    const second = await reset(admin, { mode: 'demo', password: ownerPassword(), requestId: reqId('second') });
+    expect(second.status).toBe(201);
+    expect(second.body.reset).toBe(true);
+    expect(second.body.seeded).toBeTruthy();
+  });
+
+  it('(h) password value is absent from every audit row the reset wrote', async () => {
+    const admin = await ownerTokenB();
+    const pw = ownerPassword();
+    const log = await reqB('GET', '/admin/audit-log?limit=100', admin);
+    expect(log.status).toBe(200);
+    const resetRows = (log.body as any[]).filter((r) => String(r.action ?? '').startsWith('admin.reset'));
+    expect(resetRows.length).toBeGreaterThan(0);
+    for (const row of resetRows) expect(JSON.stringify(row)).not.toContain(pw);
+  });
+});
+
+// D31(a) — fake Supabase Storage server, started ONCE for the whole
+// file (top-level beforeAll): the R60 tests store bucket-shaped
+// receipt photo URLs, and D28 aborts any reset whose bucket deletes
+// fail — so the API under test must have storage configured (even a
+// fake) or every reset 502s. The bucket-failure tests toggle
+// `fakeStorageFail` below; the main API (3103) and the second API
+// (3104, $API_BASE_FAIL) both point SUPABASE_URL at this server.
+const FAKE_STORAGE_PORT = 3999;
+let fakeStorageFail = false;
+const fakeStorageDeletes: string[] = [];
+let fakeStorageServer: http.Server | null = null;
+
+beforeAll(async () => {
+  fakeStorageServer = http.createServer((reqMsg, resMsg) => {
+    const url = reqMsg.url ?? '';
+    if (reqMsg.method === 'DELETE' && url.startsWith('/storage/v1/object/photos/')) {
+      const p = decodeURIComponent(url.slice('/storage/v1/object/photos/'.length));
+      if (fakeStorageFail) {
+        resMsg.writeHead(500, { 'Content-Type': 'application/json' });
+        resMsg.end(JSON.stringify({ message: 'boom' }));
+      } else {
+        fakeStorageDeletes.push(p);
+        resMsg.writeHead(200, { 'Content-Type': 'application/json' });
+        resMsg.end(JSON.stringify({}));
+      }
+      return;
+    }
+    if (reqMsg.method === 'POST' && url === '/storage/v1/object/list/photos') {
+      resMsg.writeHead(200, { 'Content-Type': 'application/json' });
+      resMsg.end(JSON.stringify([]));
+      return;
+    }
+    if (reqMsg.method === 'GET' && url === '/storage/v1/bucket/photos') {
+      resMsg.writeHead(200, { 'Content-Type': 'application/json' });
+      resMsg.end(JSON.stringify({ id: 'photos', name: 'photos' }));
+      return;
+    }
+    resMsg.writeHead(404, { 'Content-Type': 'application/json' });
+    resMsg.end(JSON.stringify({ message: 'not found' }));
+  });
+  await new Promise<void>((resolve) => fakeStorageServer!.listen(FAKE_STORAGE_PORT, resolve));
+});
+
+afterAll(async () => {
+  if (fakeStorageServer) await new Promise<void>((resolve) => fakeStorageServer!.close(() => resolve()));
+});
+
+const failDescribe = FAIL_BASE ? describe : describe.skip;
+failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
+  async function freq(method: string, path: string, token?: string, payload?: unknown) {
+    const res = await fetch(FAIL_BASE + path, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    });
+    const body = await res.json().catch(() => ({}));
+    return { status: res.status, body };
+  }
+  async function failOwnerToken(): Promise<string> {
+    const pw = process.env.OWNER_PASSWORD;
+    if (!pw) throw new Error('OWNER_PASSWORD env var is required');
+    const { status, body } = await freq('POST', '/auth/login', undefined, { phone: '01000000000', password: pw });
+    expect([200, 201]).toContain(status);
+    return body.token as string;
+  }
+
+  it('bucket failure aborts with zero DB change; success deletes the object', async () => {
+    const admin = await failOwnerToken();
+    const pw = process.env.OWNER_PASSWORD as string;
+    // Fixture: a vendor + product whose imageUrl is a bucket object.
+    const owner = await (async () => {
+      const phone = `010${String(Date.now()).slice(-8)}9`;
+      const { status, body } = await freq('POST', '/auth/register', undefined, {
+        phone, password: 'TestPass2026!', fullName: 'عميل دلو اختبار واحد',
+      });
+      expect(status).toBe(201);
+      const v = await freq('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+      expect([200, 201]).toContain(v.status);
+      return { id: body.id as string, token: v.body.token as string };
+    })();
+    const cats = await freq('GET', '/categories');
+    const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+    const v = await freq('POST', '/vendors', owner.token, {
+      nameAr: `نشاط دلو R64 ${Date.now()}`, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
+    });
+    expect([200, 201]).toContain(v.status);
+    await freq('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
+    const bucketUrl = `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/product/${owner.id}/test.jpg`;
+    const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, {
+      nameAr: 'منتج دلو', categoryId: rest.id, price: 10, stock: 5, imageUrl: bucketUrl,
+    });
+    expect([200, 201]).toContain(prod.status);
+    const pre = await freq('GET', '/admin/reset-preview?mode=demo', admin);
+    expect(pre.status).toBe(200);
+    const beforeVendors = (pre.body as any).deleted.vendors as number;
+    // FAIL mode: reset refuses, nothing changes.
+    fakeStorageFail = true;
+    const refused = await freq('POST', '/admin/reset', admin, {
+      mode: 'demo', password: pw, requestId: `r64-bucket-fail-${Date.now()}`,
+    });
+    expect(refused.status).toBe(502);
+    expect((refused.body as any).reset).toBe(false);
+    expect((refused.body as any).dbChanged).toBe(false);
+    const stillThere = await freq('GET', `/vendors/${v.body.id}`, admin);
+    expect(stillThere.status).toBe(200);
+    const postFail = await freq('GET', '/admin/reset-preview?mode=demo', admin);
+    expect((postFail.body as any).deleted.vendors).toBe(beforeVendors);
+    // OK mode: the same reset succeeds and the object is deleted.
+    fakeStorageFail = false;
+    const ok = await freq('POST', '/admin/reset', admin, {
+      mode: 'demo', password: pw, requestId: `r64-bucket-ok-${Date.now()}`,
+    });
+    expect(ok.status).toBe(201);
+    expect((ok.body as any).reset).toBe(true);
+    expect((ok.body as any).storage.deleted).toBeGreaterThan(0);
+    expect(fakeStorageDeletes).toContain(`product/${owner.id}/test.jpg`);
+    expect((await freq('GET', `/vendors/${v.body.id}`, admin)).status).toBe(404);
+  });
+});

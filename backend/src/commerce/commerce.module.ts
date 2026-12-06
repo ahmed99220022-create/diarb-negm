@@ -30,7 +30,7 @@ import {
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
-  ServiceRequest, ServiceRequestQuote,
+  ServiceRequest, ServiceRequestQuote, AdCampaign,
 } from '../entities';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
@@ -46,6 +46,8 @@ import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../r
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { PushModule, PushService } from '../push/push.module';
+// R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
+import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
   AREA_ZONE_KEYWORDS, areaZoneId, normalizeArea, namesakeZoneId, zoneIdFromPlaceType,
@@ -867,6 +869,8 @@ export class CommerceService {
     // PushService throws 503 when VAPID is unconfigured; notify()
     // swallows that, so the push wiring can never break a transition.
     private push: PushService,
+    // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
+    private uploads: UploadsService,
   ) {}
 
   /** R35 (D-62) — scoped-employee read check for one vendor's rows.
@@ -2411,7 +2415,10 @@ export class CommerceService {
    *  payment-confirmation records go with it; reserved stock is
    *  returned; a courier on the delivery is freed if idle. Audit-log
    *  entries are NEVER deleted (they are the owner's permanent record).
-   *  Notifications are left alone (historical inbox). */
+   *  R64 (D2): refund requests pointing at the order go with it (their
+   *  lifecycle is void once the order is gone) and bell notifications
+   *  pointing at it go too (dead link) — other notifications stay,
+   *  the historical inbox is untouched. */
   async deleteOrder(orderId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
@@ -2466,6 +2473,13 @@ export class CommerceService {
       await tx.delete(OrderStatusHistory, { orderId });
       await tx.delete(PaymentConfirmation, { orderId });
       await tx.delete(PaymentReceipt, { orderId });
+      // R64 (D2) — طلبات الاسترداد المرتبطة بالطلب تنتهي معه (دورة
+      // حياتها باطلة بزوال الطلب؛ أرصدة المحفظة الصادرة فعلًا تبقى
+      // سطورًا في السجل ولا تُمس). وإشعارات الجرس التي تشير إلى الطلب
+      // تُحذف (رابط ميت — مثلما تفعل deleteUser)، بينما بقية
+      // الإشعارات التاريخية تبقى.
+      await tx.delete(RefundRequest, { orderId });
+      await tx.query("DELETE FROM notifications WHERE data ->> 'orderId' = $1", [orderId]);
       // Fix round 14 (B1 cross-worker restore): OrderStatusHistory rows
       // carry a FK to orders (no cascade) — the round-14 group-delivery
       // rewrite of this method dropped the history delete, so deleting
@@ -5012,21 +5026,27 @@ export class CommerceService {
     const enriched = await this.enrichViewingRequests(list);
     return enriched.map((vr) => ({ ...vr, customerName: uById.get(vr.userId) ?? null }));
   }
-  /** R45 (owner-options F4) — hard-delete a viewing request. No DELETE
-   *  route existed at all (POST/GET/PATCH only). Admin, or the vendor
-   *  who owns the activity. Deleting frees the slot (the unique index
-   *  covers pending/confirmed rows only); the requester is notified. */
+  /** R45 (owner-options F4) — hard-delete a viewing request.
+   *  R64 (D4): للمالك وحده الآن (DB role أول سطر) — لم يعد صاحب
+   *  النشاط يحذف طلبات المعاينة (D13 يستثني المنتج/المورد/الوظيفة
+   *  فقط). Deleting frees the slot (the unique index covers
+   *  pending/confirmed rows only); the requester is notified. */
   async deleteViewingRequest(user: AuthedUser, id: string) {
+    await this.assertOwner(user);
     if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
     const vr = await this.viewingRequests.findOne({ where: { id } });
     if (!vr) throw new NotFoundException('Viewing request not found');
-    const isVendor = user.role === 'admin' ||
-      await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
-    if (!isVendor) throw new ForbiddenException('Only the platform owner or the activity owner deletes a viewing request');
     await this.viewingRequests.remove(vr);
     await this.notify(vr.userId, 'viewing', 'تم حذف طلب المعاينة',
       `حذف مالك المنصة طلب معاينتك بتاريخ ${vr.date} الساعة ${vr.startTime}.`,
       { viewingRequestId: vr.id, vendorId: vr.vendorId });
+    // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: actor?.fullName ?? null,
+      action: 'viewing_request.deleted', resourceType: 'viewing_request', resourceId: id,
+      resourceName: null, details: { vendorId: vr.vendorId, date: vr.date, startTime: vr.startTime },
+    }));
     return { deleted: true };
   }
   /** R45 (owner-options F4) — hard-delete a resource (doctor profile,
@@ -5050,6 +5070,14 @@ export class CommerceService {
     if (liveNonCancelled > 0)
       throw new ConflictException('This resource still has live bookings — cancel them first');
     await this.resources.remove(r);
+    // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: actor?.fullName ?? null,
+      action: 'resource.deleted', resourceType: 'resource', resourceId: id,
+      resourceName: r.nameAr,
+      details: { nameAr: r.nameAr, vendorId: r.vendorId, editedBy: actor?.role === 'admin' ? 'owner' : 'vendor' },
+    }));
     return { deleted: true };
   }
 
@@ -6360,11 +6388,134 @@ export class CommerceService {
     // Fix round 14 — the booking's receipt rows go with it (same rule
     // as deleteOrder: receipt rows are the booking's, not history).
     await this.receipts.delete({ bookingId });
+    // R64 (D2) — طلبات الاسترداد المرتبطة بالحجز تنتهي معه (مثل
+    // الطلب)، وإشعارات الجرس التي تشير إليه تُحذف (رابط ميت).
+    await this.refunds.delete({ bookingId });
+    await this.notifications.createQueryBuilder().delete()
+      .where("data ->> 'bookingId' = :id", { id: bookingId }).execute();
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.deleted', resourceType: 'booking',
       resourceId: bookingId, details: { bookingNumber: b.bookingNumber, resourceId: b.resourceId, date: b.date, startTime: b.startTime },
     }));
     return { deleted: true, bookingId, bookingNumber: b.bookingNumber };
+  }
+
+  /** R64 (D1-3) — حذف مهمة توصيل واحدة (مالك فقط، نمط F6). 409 في
+   *  حالتين: المهمة في الطريق (accepted/picked_up/on_way — مسؤول
+   *  التوصيل يحملها الآن)، أو مهمة جماعية لأكثر من طلب (احذف الطلبات
+   *  أولًا حتى لا تنفك طلبات أخرى بصمت). المهمة المعلّقة أو المنتهية
+   *  أو الملغاة لطلب واحد تُحذف مباشرة. لا حاجة لتحرير مسؤول: المعلّقة
+   *  لم يُسند إليها أحد بعد (العرض لا يقلب التوافر)، والمنتهية
+   *  حرّرته أصلًا. */
+  async deleteDelivery(id: string, user: AuthedUser) {
+    await this.assertOwner(user);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery not found');
+    const d = await this.deliveries.findOne({ where: { id } });
+    if (!d) throw new NotFoundException('Delivery not found');
+    if (['accepted', 'picked_up', 'on_way'].includes(d.status)) {
+      throw new ConflictException('Cannot delete this delivery: a courier is carrying it — wait until it is delivered or cancelled');
+    }
+    const members = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+    if (members.length > 1) {
+      throw new ConflictException('Cannot delete this delivery: it carries multiple orders — delete the orders first');
+    }
+    await this.deliveries.remove(d);
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: actor?.fullName ?? null,
+      action: 'delivery.deleted', resourceType: 'delivery', resourceId: id,
+      resourceName: null, details: { orderId: d.orderId, status: d.status },
+    }));
+    return { deleted: true, deliveryId: id, orderId: d.orderId };
+  }
+
+  /** R64 (D1-4) — حذف طلب استرداد واحد (مالك فقط، نمط F6). 409 ما دام
+   *  القرار المالي مفتوحًا (pending / cash_pending_admin) — يُسوَّى
+   *  أو يُرفض أولًا، لا يُحذف. الحالات النهائية (approved / rejected /
+   *  settled_cash / settled_wallet) تُحذف مباشرة؛ سطور سجل المحفظة
+   *  تبقى (المال الذي تحرك فعلًا يظل مسجلًا — مبدأ D5). */
+  async deleteRefund(id: string, user: AuthedUser) {
+    await this.assertOwner(user);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    const r = await this.refunds.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Refund request not found');
+    if (['pending', 'cash_pending_admin'].includes(r.status)) {
+      throw new ConflictException('Cannot delete this refund request: it is still unsettled — approve, reject or settle it first');
+    }
+    await this.refunds.remove(r);
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: actor?.fullName ?? null,
+      action: 'refund.deleted', resourceType: 'refund_request', resourceId: id,
+      resourceName: r.requestNumber,
+      details: { requestNumber: r.requestNumber, kind: r.kind, status: r.status, vendorId: r.vendorId },
+    }));
+    return { deleted: true, refundId: id, requestNumber: r.requestNumber };
+  }
+
+  /** R64 (D1-5) — حذف إيصال دفع واحد (مالك فقط، نمط F6). الإيصال
+   *  دليل حي على دفع جارٍ: 409 ما دام الأب حيًا (طلب غير ملغًى/مسلَّم،
+   *  حجز مؤكد أو بانتظار تأكيد الدفع، إعلان معتمد أو قيد المراجعة) أو
+   *  ما دام الإيصال نفسه هو الدليل الحي على دفع بانتظار التأكيد
+   *  (paymentStatus = receipt_submitted). يُسمح بالحذف حين يكون
+   *  الإيصال مرفوضًا، أو حين يكون الأب منتهيًا (أو محذوفًا أصلًا —
+   *  تنظيف إيصال يتيم). التدقيق لا يحمل أرقام إيصالات ولا مبالغ أبدًا
+   *  (D12) — النوع والحالة والروابط فقط. */
+  async deleteReceipt(id: string, user: AuthedUser) {
+    await this.assertOwner(user);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Payment receipt not found');
+    const r = await this.receipts.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Payment receipt not found');
+    if (r.status !== 'rejected') {
+      if (r.orderId) {
+        const o = await this.orders.findOne({ where: { id: r.orderId } });
+        // الأب النهائي (ملغى/مسلَّم) يُحرَّر إيصاله؛ شرط «إيصال
+        // قيد المراجعة» ينطبق فقط ما دام الطلب حيًا — بعد الإلغاء
+        // تبقى paymentStatus على receipt_submitted فلا يجوز أن
+        // تمنع الحذف إلى الأبد (وجدها اختبار R64).
+        const orderLive = o && !['cancelled', 'delivered'].includes(o.status);
+        if (orderLive) {
+          throw new ConflictException('Cannot delete this receipt: its order is still live — cancel or complete the order first');
+        }
+        if (orderLive && o.paymentStatus === 'receipt_submitted') {
+          throw new ConflictException('Cannot delete this receipt: it is the live evidence of a payment awaiting confirmation');
+        }
+      }
+      if (r.bookingId) {
+        const b = await this.bookings.findOne({ where: { id: r.bookingId } });
+        const bookingLive = b && ['confirmed', 'awaiting_payment_confirmation'].includes(b.status);
+        if (bookingLive) {
+          throw new ConflictException('Cannot delete this receipt: its booking is still live — cancel or complete the booking first');
+        }
+        if (bookingLive && b.paymentStatus === 'receipt_submitted') {
+          throw new ConflictException('Cannot delete this receipt: it is the live evidence of a payment awaiting confirmation');
+        }
+      }
+      if (r.adId) {
+        const a = await this.ds.getRepository(AdCampaign).findOne({ where: { id: r.adId } });
+        if (a && !['rejected', 'stopped', 'banned'].includes(a.status)) {
+          throw new ConflictException('Cannot delete this receipt: its ad is still live');
+        }
+      }
+    }
+    await this.receipts.remove(r);
+    // R64 Path A (D19) — صورة الإيصال في الدلو تُحذف مع الإيصال
+    // (best-effort: فشل التخزين لا يمنع حذف الصف).
+    const receiptPhotoPath = extractStoragePath(r.receiptPhotoUrl);
+    if (receiptPhotoPath) {
+      try { await this.uploads.removeObject(receiptPhotoPath); } catch { /* best effort — لا يمنع الحذف */ }
+    }
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: actor?.fullName ?? null,
+      action: 'receipt.deleted', resourceType: 'payment_receipt', resourceId: id,
+      resourceName: null,
+      details: { kind: r.kind, status: r.status, orderId: r.orderId ?? null, bookingId: r.bookingId ?? null, adId: r.adId ?? null, vendorId: r.vendorId },
+    }));
+    return { deleted: true, receiptId: id };
   }
 
   // ---------------- DELIVERIES (courier pool) ----------------
@@ -7292,6 +7443,12 @@ export class DeliveriesController {
     @Body() b: { status: string; proofImageUrl?: string }) {
     return this.svc.setDeliveryStatus(id, u, b.status, b.proofImageUrl);
   }
+  /** R64 (D1-3) — owner-only hard delete of one delivery job.
+   *  409 while the job is in flight or carries multiple orders. */
+  @RequirePermissions('deliveries.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteDelivery(id, u);
+  }
 }
 
 @Controller('refunds')
@@ -7345,6 +7502,26 @@ export class RefundsController {
   @Post(':id/approve-cash') approveCash(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.approveCashPayout(id, u);
   }
+  /** R64 (D1-4) — owner-only hard delete of one refund request.
+   *  409 while the request is unsettled; wallet ledger rows survive. */
+  @RequirePermissions('refunds.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteRefund(id, u);
+  }
+}
+
+/** R64 (D1-5) — payment receipts had no delete route (they only went
+ *  as cascade side effects of order/booking deletes). Owner-only hard
+ *  delete of one receipt; 409 while it is the live evidence of a
+ *  payment in progress (see the service). */
+@Controller('receipts')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class ReceiptsController {
+  constructor(private svc: CommerceService) {}
+  @RequirePermissions('receipts.delete')
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteReceipt(id, u);
+  }
 }
 
 @Controller('wallet')
@@ -7360,13 +7537,13 @@ export class WalletController {
 }
 
 @Module({
-  imports: [PeopleModule, PushModule, TypeOrmModule.forFeature([
+  imports: [PeopleModule, PushModule, UploadsModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
     PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
     ServiceRequest, ServiceRequestQuote,  ])],
   providers: [CommerceService],
-  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, WalletController],
+  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, ReceiptsController, WalletController],
   exports: [CommerceService],
 })
 export class CommerceModule {}

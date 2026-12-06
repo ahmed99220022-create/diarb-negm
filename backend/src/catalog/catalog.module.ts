@@ -20,6 +20,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not } from 'typeorm';
+import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches } from 'class-validator';
 import {
   Category, Vendor, Product, User, Notification, AuditLog,
@@ -35,6 +36,8 @@ import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
+// R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
+import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
@@ -390,6 +393,8 @@ export class CatalogService {
     @InjectRepository(BookableResource) private resources: Repository<BookableResource>,
     @InjectDataSource() private ds: DataSource,
     private people: PeopleService,
+    // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
+    private uploads: UploadsService,
   ) {}
 
   /** R35 (D-65) — owner-only guard for vendor approve/suspend/terms:
@@ -497,7 +502,10 @@ export class CatalogService {
     if (!c) throw new NotFoundException('Category not found');
     Object.assign(c, dto); return this.cats.save(c);
   }
-  async deleteCategory(id: string) {
+  /** R64 (D4) — حذف التصنيف للمالك وحده (DB role، لا يكفي إذن
+   *  المسار). */
+  async deleteCategory(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const c = await this.cats.findOne({ where: { id } });
@@ -507,7 +515,15 @@ export class CatalogService {
     // vendors point at would orphan them. Same guard, server-side.
     const used = await this.vendors.count({ where: { categoryId: id } });
     if (used > 0) throw new ConflictException(`Category is used by ${used} vendor(s)`);
-    await this.cats.remove(c); return { deleted: true };
+    await this.cats.remove(c);
+    // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action: 'category.deleted', resourceType: 'category', resourceId: id,
+      resourceName: c.nameAr, details: { nameAr: c.nameAr },
+    }));
+    return { deleted: true };
   }
 
   // vendors
@@ -1524,6 +1540,16 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     const nameAr = v.nameAr;
     const ownerId = v.ownerId;
+    // R64 (D0) — ملاحظة: لا حارس حسابات محمية هنا عمدًا. حذف
+    // النشاط لا يمس صف المستخدم المالك أبدًا (الحذف المتتالي
+    // يمسح بيانات النشاط فقط ويُفرغ scopeVendorId)، فلا حساب
+    // محمي في خطر. وحارسٌ على المالك كان سيمنع حذف أي نشاط
+    // يملكه المالك — ومنها نشاط الاختبار الذي ينشئه المالك
+    // نفسه ويحذفه في R11. النشاط المملوك للمالك والمحمي بنيويًا
+    // («الإعلانات المبوبة») يحميه شفاء الإقلاع/القائمة الكسول
+    // الذي يعيد إنشاءه، لا هذا الحارس. الحارس يبقى على
+    // deleteUser (يحذف صف المستخدم) وdeleteCourier (يحذف سجل
+    // التوصيل ويُسقط الدور — جزء من حساب المندوب نفسه).
     await this.ds.transaction(async (tx) => {
       // Fix round 26 (W3) — live-order guard, the same rule as the
       // account-delete guard in AdminService.deleteUser (also first
@@ -1558,6 +1584,25 @@ export class CatalogService {
       if (unsettledOther > 0) {
         throw new ConflictException(
           `Cannot delete this business «${nameAr}»: it has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
+        );
+      }
+      // R64 (D3) — القاعدة المتماثلة للحجوزات (نفس تعريف deleteUser):
+      // حجز مؤكد أو بانتظار تأكيد الدفع لعميل آخر على هذا النشاط يمنع
+      // الحذف؛ حجوزات صاحب النشاط نفسه لا تمنع. حجز المورد يصل عبر
+      // vendorId مباشرة (حجز خدمة) أو عبر resourceId (حجز مورد).
+      const resIds = (await tx.getRepository(BookableResource).find({
+        where: { vendorId: id }, select: { id: true },
+      })).map((r) => r.id);
+      const liveBookingWhere: FindOptionsWhere<Booking>[] = [
+        { vendorId: id, userId: Not(ownerId), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+      ];
+      if (resIds.length) {
+        liveBookingWhere.push({ resourceId: In(resIds), userId: Not(ownerId), status: In(['confirmed', 'awaiting_payment_confirmation']) });
+      }
+      const liveBookingOther = await tx.getRepository(Booking).count({ where: liveBookingWhere });
+      if (liveBookingOther > 0) {
+        throw new ConflictException(
+          `Cannot delete this business «${nameAr}»: it has ${liveBookingOther} confirmed booking(s) from other customers — cancel or complete those bookings first`,
         );
       }
       // Round 33 (U1) — the cascade below used to be ~20 sequential
@@ -1607,12 +1652,24 @@ export class CatalogService {
         // /admin/users/:id already deleted both; now both paths agree.
         `DELETE FROM subscription_payments WHERE "vendorId" = '${vid}';` +
         `DELETE FROM subscriptions WHERE "vendorId" = '${vid}';` +
+        // R64 Path A (D21-B7) — إيصالات دفع اشتراك النشاط تذهب معه
+        // (نفس قاعدة D1-2: إيصال الاشتراك يموت مع اشتراكه).
+        `DELETE FROM subscription_payment_receipts WHERE "vendorId" = '${vid}';` +
+        // R64 (D2) — تقييمات النشاط تذهب معه (وإلا بقيت تشير إلى نشاط
+        // محذوف). تسويات «قيد المراجعة» تذهب معه أيضًا؛ أما المدفوعة
+        // (paid) فهي سجل دفع مكتمل وتبقى — نفس مبدأ سجل المحفظة
+        // (انظر D1-7 في REPORT).
+        `DELETE FROM reviews WHERE "vendorId" = '${vid}';` +
+        `DELETE FROM settlements WHERE "vendorId" = '${vid}' AND status = 'review';` +
         `DELETE FROM ad_campaigns WHERE "vendorId" = '${vid}';` +
         `DELETE FROM vendor_team_members WHERE "vendorId" = '${vid}';` +
         `DELETE FROM vendor_verifications WHERE "vendorId" = '${vid}';` +
         `DELETE FROM verification_documents WHERE "vendorId" = '${vid}';` +
         `DELETE FROM vendor_violations WHERE "vendorId" = '${vid}';` +
         `DELETE FROM vendors WHERE id = '${vid}';` +
+        // R64 (D2) — موظفون كان نطاقهم هذا النشاط (scopeVendorId) لا
+        // يبقى نطاقهم معلقًا على نشاط محذوف.
+        `UPDATE users SET "scopeVendorId" = NULL WHERE "scopeVendorId" = '${vid}';` +
         // Fix round 14, B6 (note 39) — the join-approval notifications
         // that pointed at this vendor must not survive it: the owner's
         // bell would otherwise open an empty page («الفيندور غير موجود»).
@@ -1751,7 +1808,24 @@ export class CatalogService {
       const me = await this.users.findOne({ where: { id: ownerId } });
       if (!me || me.role !== 'admin') throw new ForbiddenException('Not your product');
     }
-    await this.products.remove(p); return { deleted: true };
+    await this.products.remove(p);
+    // R64 Path A (D19) — صورة المنتج في الدلو تُحذف مع المنتج
+    // (best-effort: فشل التخزين لا يمنع حذف الصف).
+    const productPhotoPath = extractStoragePath(p.imageUrl);
+    if (productPhotoPath) {
+      try { await this.uploads.removeObject(productPhotoPath); } catch { /* best effort — لا يمنع الحذف */ }
+    }
+    // R64 (D5) — صف تدقيق بعد الحذف. editedBy يفرّق حذف التاجر لمنتجه
+    // عن حذف المالك (نمط R63): الدور يُقرأ من قاعدة البيانات لا من
+    // الـ JWT. التفاصيل: أسماء فقط.
+    const actor = await this.users.findOne({ where: { id: ownerId } });
+    await this.audit.save(this.audit.create({
+      actorId: ownerId, actorName: actor?.fullName ?? null,
+      action: 'product.deleted', resourceType: 'product', resourceId: id,
+      resourceName: p.nameAr,
+      details: { nameAr: p.nameAr, vendorId: p.vendorId, editedBy: actor?.role === 'admin' ? 'owner' : 'vendor' },
+    }));
+    return { deleted: true };
   }
   async comparePrices(nameAr: string) {
     if (!nameAr) throw new BadRequestException('nameAr query is required');
@@ -2160,7 +2234,7 @@ export class CategoriesController {
     return this.svc.updateCategory(id, dto);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Delete(':id') remove(@Param('id') id: string) { return this.svc.deleteCategory(id); }
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteCategory(id, u); }
 }
 
 /** Fix round 21, pass 2 (D1) — product creation on a vendor.
@@ -2357,7 +2431,7 @@ export class ProductsController {
 }
 
 @Module({
-  imports: [PeopleModule, TypeOrmModule.forFeature([
+  imports: [PeopleModule, UploadsModule, TypeOrmModule.forFeature([
     Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
     BookableResource,
   ])],

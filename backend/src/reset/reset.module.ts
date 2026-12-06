@@ -1,0 +1,1126 @@
+// R64 Path A (D16–D21) — إعادة تعيين المنصة + بذرة الديمو، للمالك وحده.
+// POST /admin/reset (+ GET /admin/reset-preview) و POST /admin/seed-demo
+// و DELETE /admin/storage/* و DELETE /admin/company-tasks/:id و
+// DELETE /admin/user-reports/:id — كلها في AdminController (هذا الملف
+// يملك الخدمة فقط). لا يمس seed.ts ولا بوابته (D22): البذرة العادية
+// تعمل على جدول مستخدمين فارغ فقط، وإعادة التعيين تُبقي المستخدمين
+// فلا تُطلقها أبدًا — بالتصميم.
+import {
+  Module, Injectable, NotFoundException, ForbiddenException,
+  BadRequestException, ConflictException, Logger,
+} from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource, In } from 'typeorm';
+import type { ObjectLiteral } from 'typeorm';
+import * as bcrypt from 'bcrypt';
+import { randomUUID } from 'crypto';
+import {
+  User, Vendor, Product, Order, OrderItem, OrderStatusHistory, Booking,
+  BookableResource, Delivery, Courier, Notification, PaymentReceipt,
+  PaymentConfirmation, RefundRequest, WalletLedgerEntry, Review,
+  CompanyTask, PushSubscription, Subscription, SubscriptionPayment,
+  SubscriptionPaymentReceipt, PlanPriceHistory, Report, AdCampaign,
+  AdPayment, SupportTicket, TicketReply, TicketInternalNote, Job,
+  JobApplication, SeekerProfile, ServiceRequest, ServiceRequestQuote,
+  ViewingRequest, ViewingHours, HallPricing, VendorTeamMember,
+  VendorVerification, VerificationDocument, VendorViolation, Employee,
+  EmployeeActivity, Address, OtpCode, AuditLog, Category, NewsItem,
+  Banner,
+} from '../entities';
+import type { AuthedUser } from '../common';
+import { isSparedUserRow, RESET_SPARE, demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST } from '../reset-spare';
+import { inflightUserDeletes, resetFlight } from '../single-flight';
+import { CatalogService, CatalogModule } from '../catalog/catalog.module';
+import { CommerceService, CommerceModule } from '../commerce/commerce.module';
+import { JobsService, JobsModule } from '../jobs/jobs.module';
+import { OpsService, OpsModule } from '../ops/ops.module';
+import { UploadsService, UploadsModule, extractStoragePath, STORAGE_KIND_PREFIXES } from '../uploads/uploads.module';
+import { AuthService, AuthModule } from '../auth/auth.module';
+import { HttpException, HttpStatus } from '@nestjs/common';
+
+/** R64 (D25) — وضعا إعادة التعيين: `demo` يمسح حسب D16 ثم يبذر
+ *  ديمو؛ `factory` يمسح كل شيء تجاري وكل الحسابات إلا المالك
+ *  والبنية، بلا بذرة. */
+export type ResetMode = 'demo' | 'factory';
+/** عنصر مسمى في شاشة التأكيد (D26): المالك يختار إبقاءه عبر
+ *  keepIds. المعرف `kind:value` (رقم طلب/حجز، uuid نشاط، هاتف/
+ *  بريد مستخدم) — يُبنى من البيانات الحية، فلا يُدرج إلا الموجود. */
+export interface SpareCandidate {
+  id: string;
+  kind: 'order' | 'booking' | 'vendor' | 'user';
+  label: string;
+  checkedByDefault: boolean;
+}
+
+/** D29 — نتائج إعادة التعيين حسب requestId: مفتاح مكرر يعيد
+ *  النتيجة المخزنة ولا يعيد التنفيذ أبدًا. تُحفظ النجاحات والرفوضات
+ *  النهائية (كلمة مرور خاطئة/قفل، فشل دلو، فشل قاعدة بيانات)؛
+ *  أخطاء التحقق (400) و403 لا تُحفظ لأنها ليست تنفيذًا. تُمسح
+ *  الإدخالات الأقدم من 24 ساعة عند كل إعادة تعيين جديدة. */
+const resetResults = new Map<string, { status: number; body: Record<string, unknown>; storedAt: number }>();
+const RESET_RESULT_TTL_MS = 24 * 60 * 60 * 1000;
+function pruneResetResults() {
+  const now = Date.now();
+  for (const [k, v] of resetResults) if (now - v.storedAt > RESET_RESULT_TTL_MS) resetResults.delete(k);
+}
+function storeResetResult(requestId: string, status: number, body: Record<string, unknown>) {
+  resetResults.set(requestId, { status, body, storedAt: Date.now() });
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** رقم محفظة فودافون كاش التجريبي الذي تسجله أنشطة الديمو (صيغة
+ *  موبايل مصري صالحة؛ رقم واحد لكل الأنشطة — أرقام الدفع لا يشترط
+ *  تفردها). */
+const DEMO_VODAFONE_NUMBER = '01500000100';
+
+export interface ResetPlan {
+  deletedUserIds: string[];
+  deletedVendorIds: string[];
+  deletedProductIds: string[];
+  deletedOrderIds: string[];
+  deletedOrderItemIds: string[];
+  deletedOrderHistoryIds: string[];
+  deletedBookingIds: string[];
+  deletedDeliveryIds: string[];
+  deletedNotificationIds: string[];
+  deletedReceiptIds: string[];
+  deletedPaymentConfirmationIds: string[];
+  deletedRefundIds: string[];
+  deletedReviewIds: string[];
+  deletedTaskIds: string[];
+  deletedPushIds: string[];
+  deletedSubReceiptIds: string[];
+  deletedSubscriptionIds: string[];
+  deletedSubPaymentIds: string[];
+  deletedPlanHistoryIds: string[];
+  deletedReportIds: string[];
+  deletedAddressIds: string[];
+  deletedJobIds: string[];
+  deletedApplicationIds: string[];
+  deletedSeekerIds: string[];
+  deletedServiceRequestIds: string[];
+  deletedQuoteIds: string[];
+  deletedTicketIds: string[];
+  deletedTicketReplyIds: string[];
+  deletedTicketNoteIds: string[];
+  deletedViewingRequestIds: string[];
+  deletedViewingHourIds: string[];
+  deletedHallPricingIds: string[];
+  deletedTeamMemberIds: string[];
+  deletedVerificationIds: string[];
+  deletedVerificationDocIds: string[];
+  deletedViolationIds: string[];
+  deletedEmployeeIds: string[];
+  deletedEmployeeActivityIds: string[];
+  deletedOtpIds: string[];
+  deletedAdIds: string[];
+  deletedAdPaymentIds: string[];
+  deletedNewsIds: string[];
+  deletedBannerIds: string[];
+  deletedCourierIds: string[];
+  deletedResourceIds: string[];
+  deletedWalletIds: string[];
+  deleted: Record<string, number>;
+  sparedUsers: { id: string; fullName: string }[];
+  sparedVendors: { id: string; nameAr: string }[];
+  sparedOrders: string[];
+  sparedBookings: string[];
+  sparedMissing: string[];
+  mode: ResetMode;
+  spareCandidates: SpareCandidate[];
+  standingAccountsRule: 'kept' | 'deleted';
+  standingAccountsCount: number;
+}
+
+/** R64 Path A (D20) — خريطة القسم ← نوع الديمو. تُقرأ من قائمة
+ *  الأقسام الحية (18 قسمًا): أقسام البيع ← طلبان؛ أقسام الحجز
+ *  (ملعب/طاولة/طبيب/قاعة/حصة) ← حجزان على مورد؛ خدمات (منزلية/نقل)
+ *  ← حجزا خدمة على منتج خدمة؛ وظائف/عقارات/مبوبة/أخبار/حكومة ←
+ *  سجل تمثيلي (لا مسار طلب/حجز لها). */
+type DemoKind = 'order' | 'booking' | 'service_booking' | 'job' | 'listing' | 'vendor' | 'news';
+interface DemoSection {
+  slug: string;
+  kind: DemoKind;
+  vendorName?: string;
+  products?: { nameAr: string; price: number; kind?: 'product' | 'service' }[];
+  resource?: { type: string; nameAr: string; pricePerUnit: number };
+  jobs?: { title: string }[];
+  listing?: { titleAr: string; adType: string; itemPrice: number };
+  news?: { title: string; body: string }[];
+}
+const DEMO_SECTIONS: DemoSection[] = [
+  { slug: 'sports', kind: 'booking', vendorName: 'ملعب تجريبي — ديرب نجم', resource: { type: 'field', nameAr: 'ملعب تجريبي خماسي', pricePerUnit: 150 } },
+  { slug: 'restaurants', kind: 'order', vendorName: 'مطعم تجريبي — ديرب نجم', products: [{ nameAr: 'وجبة تجريبية', price: 120 }, { nameAr: 'مشروب تجريبي', price: 30 }] },
+  { slug: 'fashion', kind: 'order', vendorName: 'محل تجريبي للملابس', products: [{ nameAr: 'تيشيرت تجريبي', price: 250 }, { nameAr: 'بنطلون تجريبي', price: 400 }] },
+  { slug: 'mobiles', kind: 'order', vendorName: 'محل تجريبي للموبايلات', products: [{ nameAr: 'جراب تجريبي', price: 150 }, { nameAr: 'شاحن تجريبي', price: 200 }] },
+  { slug: 'doctors', kind: 'booking', vendorName: 'عيادة تجريبية — ديرب نجم', resource: { type: 'doctor', nameAr: 'دكتور تجريبي — باطنة', pricePerUnit: 200 } },
+  { slug: 'pharmacies', kind: 'order', vendorName: 'صيدلية تجريبية', products: [{ nameAr: 'فيتامين تجريبي', price: 85 }, { nameAr: 'مسكن تجريبي', price: 45 }] },
+  { slug: 'supermarkets', kind: 'order', vendorName: 'سوبر ماركت تجريبي', products: [{ nameAr: 'أرز تجريبي (1 كجم)', price: 35 }, { nameAr: 'سكر تجريبي (1 كجم)', price: 30 }] },
+  { slug: 'real-estate', kind: 'listing', vendorName: 'مكتب تجريبي للعقارات', listing: { titleAr: 'شقة تجريبية للبيع — ديرب نجم', adType: 'شقة للبيع', itemPrice: 150000 } },
+  { slug: 'cars', kind: 'order', vendorName: 'معرض تجريبي للسيارات', products: [{ nameAr: 'سيارة تجريبية مستعملة', price: 150000 }, { nameAr: 'كاوتش تجريبي', price: 2500 }] },
+  { slug: 'jobs', kind: 'job', vendorName: 'شركة تجريبية للتوظيف', jobs: [{ title: 'مندوب مبيعات تجريبي' }, { title: 'محاسب تجريبي' }] },
+  { slug: 'education', kind: 'booking', vendorName: 'مركز تجريبي للتعليم', resource: { type: 'lesson', nameAr: 'حصة تجريبية — رياضيات', pricePerUnit: 100 } },
+  { slug: 'home-services', kind: 'service_booking', vendorName: 'شركة تجريبية للخدمات المنزلية', products: [{ nameAr: 'تنظيف تجريبي', price: 300, kind: 'service' }] },
+  { slug: 'events', kind: 'booking', vendorName: 'قاعة تجريبية للأفراح', resource: { type: 'hall', nameAr: 'قاعة تجريبية', pricePerUnit: 5000 } },
+  { slug: 'transport', kind: 'service_booking', vendorName: 'شركة تجريبية للنقل', products: [{ nameAr: 'نقل تجريبي', price: 150, kind: 'service' }] },
+  { slug: 'shops', kind: 'order', vendorName: 'مول تجريبي', products: [{ nameAr: 'حقيبة تجريبية', price: 350 }, { nameAr: 'ساعة تجريبية', price: 500 }] },
+  { slug: 'government', kind: 'vendor', vendorName: 'مكتب تجريبي حكومي' },
+  { slug: 'classifieds', kind: 'listing', listing: { titleAr: 'إعلان تجريبي — دراجة', adType: 'بيع', itemPrice: 3000 } },
+  { slug: 'news', kind: 'news', news: [
+    { title: 'خبر تجريبي — افتتاح سوق ديرب نجم', body: 'خبر تجريبي من بذرة الديمو: افتتاح سوق جديد في ديرب نجم.' },
+    { title: 'خبر تجريبي — حملة نظافة', body: 'خبر تجريبي من بذرة الديمو: حملة نظافة في شوارع المدينة.' },
+  ] },
+];
+
+@Injectable()
+export class ResetService {
+  private readonly logger = new Logger(ResetService.name);
+
+  constructor(
+    @InjectDataSource() private ds: DataSource,
+    private catalog: CatalogService,
+    private commerce: CommerceService,
+    private jobs: JobsService,
+    private ops: OpsService,
+    private uploads: UploadsService,
+    private auth: AuthService,
+  ) {}
+
+  /** DB-role check — نفس قاعدة AdminService.assertOwner: الدور في
+   *  قاعدة البيانات admin، لا ادعاء الـ JWT ولا صلاحية دور مخصص. */
+  private async assertOwner(admin: AuthedUser) {
+    const db = await this.ds.getRepository(User).findOne({ where: { id: admin.id } });
+    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
+
+  private async audit(admin: AuthedUser, action: string, resourceType: string, resourceId: string | null, resourceName: string | null, details: Record<string, unknown>) {
+    const actor = await this.ds.getRepository(User).findOne({ where: { id: admin.id } });
+    await this.ds.getRepository(AuditLog).save(this.ds.getRepository(AuditLog).create({
+      actorId: admin.id, actorName: actor?.fullName ?? null,
+      action, resourceType, resourceId: resourceId ?? undefined, resourceName,
+      details,
+    }));
+  }
+
+  // ---------- خطة إعادة التعيين (D17: عدّ مشترك للمعاينة والحذف) ----------
+  /** يحسب بالضبط ما ستحذفه إعادة التعيين — نفس مجموعات الـ ids
+   *  تستخدمها المعاينة (بلا حذف) والحذف الفعلي، فلا يكذب الحوار
+   *  على المالك أبدًا. وضع `demo`: الاستثناء حسب D16 (حسابات
+   *  محمية + بيانات أحمد + حسابات قائمة + بنية). وضع `factory`:
+   *  لا يستثني إلا المالك + البنية + ما ورد في keepIds صراحةً
+   *  (D25–D26)؛ إبقاء طلب/حجز يستثني نشاطه كاملًا (قاعدة D16(ب)
+   *  نفسها)، وإبقاء حساب يستثني صفوف محفظته. keepIds يُقبل فقط
+   *  إن كان من قائمة المرشحين (العناصر المسماة الموجودة فعلًا) —
+   *  غير ذلك 400، فلا يُستثنى شيء صامتًا أبدًا. */
+  async computeResetPlan(opts: { mode: ResetMode; keepIds?: string[] }): Promise<ResetPlan> {
+    const mode = opts.mode;
+    const keepIds = [...new Set((opts.keepIds ?? []).map((s) => String(s).trim()).filter(Boolean))];
+    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) => this.ds.getRepository<T>(c);
+    const users = await R(User).find() as User[];
+    const vendors = await R(Vendor).find() as Vendor[];
+    const orders = await R(Order).find() as Order[];
+    const bookings = await R(Booking).find() as Booking[];
+    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+
+    // D26 — المرشحون المسمون (الموجودون فعلًا فقط): الطلب، الحجز،
+    // نشاط «عربيات»، والحسابات الثلاثة المحمية. نشاطا الطلب/الحجز
+    // (سوبر ماركت الخير / ملعب النجوم الخماسي) ليسا مرشحين منفصلين
+    // لأنهما يُستثنيان ضمنًا مع الطلب/الحجز (النشاط كاملًا).
+    const normPhone = (p?: string | null) => (p ?? '').replace(/\s+/g, '');
+    const normEmail = (e?: string | null) => (e ?? '').trim().toLowerCase();
+    const checkedByDefault = mode === 'demo';
+    const spareCandidates: SpareCandidate[] = [];
+    for (const num of RESET_SPARE.orderNumbers) {
+      const o = orders.find((x) => x.orderNumber === num);
+      if (o) spareCandidates.push({ id: `order:${num}`, kind: 'order', label: `طلب ${num} — ${vendorById.get(o.vendorId ?? '')?.nameAr ?? ''}`, checkedByDefault });
+    }
+    for (const num of RESET_SPARE.bookingNumbers) {
+      const b = bookings.find((x) => x.bookingNumber === num);
+      if (b) spareCandidates.push({ id: `booking:${num}`, kind: 'booking', label: `حجز ${num} — ${vendorById.get(b.vendorId ?? '')?.nameAr ?? ''} — ${b.date ?? ''}`, checkedByDefault });
+    }
+    const arabiyat = vendors.find((v) => v.nameAr === 'عربيات');
+    if (arabiyat) spareCandidates.push({ id: `vendor:${arabiyat.id}`, kind: 'vendor', label: 'نشاط عربيات', checkedByDefault });
+    for (const phone of RESET_SPARE.protectedPhones) {
+      const u = users.find((x) => normPhone(x.phone) === phone);
+      if (u) spareCandidates.push({ id: `user:${phone}`, kind: 'user', label: `${u.fullName} — ${phone}`, checkedByDefault });
+    }
+    for (const email of RESET_SPARE.protectedEmails) {
+      const u = users.find((x) => normEmail(x.email) === email);
+      if (u) spareCandidates.push({ id: `user:${email}`, kind: 'user', label: `${u.fullName} — ${email}`, checkedByDefault });
+    }
+    const candidateIds = new Set(spareCandidates.map((c) => c.id));
+    for (const k of keepIds) {
+      if (!candidateIds.has(k)) throw new BadRequestException(`keepId is not a spare candidate: ${k}`);
+    }
+
+    // الحسابات القائمة (بذرة/اختبار/موظفة) تتبع الوضع بلا واجهة
+    // عناصر (D26): تُحفظ في demo وتُحذف في factory. العدد لسطر
+    // المعاينة «حسابات الاختبار: تُحفظ / تُحذف حسب الوضع».
+    const isNamedProtected = (u: User) =>
+      (RESET_SPARE.protectedPhones as readonly string[]).includes(normPhone(u.phone)) || (RESET_SPARE.protectedEmails as readonly string[]).includes(normEmail(u.email));
+    const standingUsers = users.filter((u) =>
+      u.role !== 'admin' && !isNamedProtected(u)
+      && ((RESET_SPARE.seedPhones as readonly string[]).includes(normPhone(u.phone))
+        || (RESET_SPARE.fixtureEmails as readonly string[]).includes(normEmail(u.email))
+        || normPhone(u.phone) === RESET_SPARE.employeePhone));
+
+    let sparedUsers: User[];
+    let sparedVendors: Vendor[];
+    let sparedOrders: Order[];
+    let sparedBookings: Booking[];
+    if (mode === 'demo') {
+      // D16 كما هي: محمي + بيانات أحمد + حسابات قائمة + بنية.
+      sparedUsers = users.filter(isSparedUserRow);
+      sparedVendors = vendors.filter((v) => (RESET_SPARE.vendorNames as readonly string[]).includes(v.nameAr));
+      sparedOrders = orders.filter((o) => (RESET_SPARE.orderNumbers as readonly string[]).includes(o.orderNumber));
+      sparedBookings = bookings.filter((b) => (RESET_SPARE.bookingNumbers as readonly string[]).includes(b.bookingNumber));
+    } else {
+      // factory: المالك دائمًا + ما في keepIds فقط. إبقاء طلب/حجز
+      // يستثني نشاطه كاملًا؛ إبقاء نشاط يستثنيه كاملًا.
+      const keepOrderNums = new Set(keepIds.filter((k) => k.startsWith('order:')).map((k) => k.slice('order:'.length)));
+      const keepBookingNums = new Set(keepIds.filter((k) => k.startsWith('booking:')).map((k) => k.slice('booking:'.length)));
+      const keepUserPhones = new Set(keepIds.filter((k) => k.startsWith('user:')).map((k) => normPhone(k.slice('user:'.length))).filter((p) => p && /^\d+$/.test(p)));
+      const keepUserEmails = new Set(keepIds.filter((k) => k.startsWith('user:')).map((k) => normEmail(k.slice('user:'.length))).filter((e) => e.includes('@')));
+      sparedOrders = orders.filter((o) => keepOrderNums.has(o.orderNumber));
+      sparedBookings = bookings.filter((b) => keepBookingNums.has(b.bookingNumber));
+      const keptVendorIds = new Set<string>();
+      for (const k of keepIds) if (k.startsWith('vendor:')) keptVendorIds.add(k.slice('vendor:'.length));
+      for (const o of sparedOrders) if (o.vendorId) keptVendorIds.add(o.vendorId);
+      for (const b of sparedBookings) if (b.vendorId) keptVendorIds.add(b.vendorId);
+      sparedVendors = vendors.filter((v) => keptVendorIds.has(v.id));
+      sparedUsers = users.filter((u) =>
+        u.role === 'admin' || keepUserPhones.has(normPhone(u.phone)) || keepUserEmails.has(normEmail(u.email)));
+    }
+    // استكمال الاستثناء بالضرورة المرجعية (وجدها اختبار factory
+    // مع keepIds: نشاط مستثنًى مالكه محذوف كسر مفتاح vendors
+    // الخارجي ownerId→users): نشاط مستثنًى لا يقوم بلا مالكه،
+    // وطلب/حجز مستثنًى لا يقوم بلا عميله، وتوصيلة طلب مستثنًى
+    // لا تقوم بلا مندوبها — فيُستثنى هؤلاء المستخدمون أيضًا.
+    // (هذا استكمال سلامة، لا تغيير سياسة: بيانات المعاملات لعميل
+    // قائم ما زالت تُمسح ما لم يطابق رقم الطلب/الحجز نفسه D16(ج).)
+    const deliveriesEarly = await R(Delivery).find() as Delivery[];
+    const couriersEarly = await R(Courier).find() as Courier[];
+    const courierById = new Map(couriersEarly.map((c) => [c.id, c]));
+    const sparedUserIdSetEarly = new Set(sparedUsers.map((u) => u.id));
+    const spareUser = (id?: string | null) => {
+      if (!id || sparedUserIdSetEarly.has(id)) return;
+      const u = users.find((x) => x.id === id);
+      if (u) { sparedUsers.push(u); sparedUserIdSetEarly.add(id); }
+    };
+    for (const v of sparedVendors) spareUser(v.ownerId);
+    for (const o of sparedOrders) spareUser(o.userId);
+    for (const b of sparedBookings) spareUser(b.userId);
+    for (const o of sparedOrders) {
+      for (const d of deliveriesEarly.filter((x) => x.orderId === o.id)) {
+        const c = d.courierId ? courierById.get(d.courierId) : undefined;
+        if (c) spareUser(c.userId);
+      }
+    }
+    const sparedUserIds = new Set(sparedUsers.map((u) => u.id));
+    const deletedUserIds = users.filter((u) => !sparedUserIds.has(u.id)).map((u) => u.id);
+    const sparedVendorIds = new Set(sparedVendors.map((v) => v.id));
+    const deletedVendorIds = vendors.filter((v) => !sparedVendorIds.has(v.id)).map((v) => v.id);
+    const sparedOrderIds = new Set(sparedOrders.map((o) => o.id));
+    const deletedOrderIds = orders.filter((o) => !sparedOrderIds.has(o.id)).map((o) => o.id);
+    const sparedBookingIds = new Set(sparedBookings.map((b) => b.id));
+    const deletedBookingIds = bookings.filter((b) => !sparedBookingIds.has(b.id)).map((b) => b.id);
+    const deletedOrderIdSet = new Set(deletedOrderIds);
+    const deletedBookingIdSet = new Set(deletedBookingIds);
+    const deletedVendorIdSet = new Set(deletedVendorIds);
+    const deletedUserIdSet = new Set(deletedUserIds);
+
+    const products = await R(Product).find() as Product[];
+    const deletedProductIds = products.filter((p) => deletedVendorIdSet.has(p.vendorId)).map((p) => p.id);
+    const resources = await R(BookableResource).find() as BookableResource[];
+    const deletedResourceIds = resources.filter((r) => deletedVendorIdSet.has(r.vendorId)).map((r) => r.id);
+    const deletedResourceIdSet = new Set(deletedResourceIds);
+    const orderItems = await R(OrderItem).find() as OrderItem[];
+    const deletedOrderItemIds = orderItems.filter((i) => deletedOrderIdSet.has(i.orderId)).map((i) => i.id);
+    const histories = await R(OrderStatusHistory).find() as OrderStatusHistory[];
+    const deletedOrderHistoryIds = histories.filter((h) => deletedOrderIdSet.has(h.orderId)).map((h) => h.id);
+    const confirmations = await R(PaymentConfirmation).find() as PaymentConfirmation[];
+    const deletedPaymentConfirmationIds = confirmations.filter((c) => deletedOrderIdSet.has(c.orderId)).map((c) => c.id);
+    const deliveries = deliveriesEarly;
+    const deletedDeliveryIds = deliveries.filter((d) => deletedOrderIdSet.has(d.orderId)).map((d) => d.id);
+    const receipts = await R(PaymentReceipt).find() as PaymentReceipt[];
+    // الإعلانات تُحسم أولًا: إيصال إعلان مستثنًى يبقى، وإلا يُحذف.
+    const adsEarly = await R(AdCampaign).find() as AdCampaign[];
+    const deletedAdIdSetEarly = new Set(
+      adsEarly.filter((a) => deletedVendorIdSet.has(a.vendorId) || (a.createdById != null && deletedUserIdSet.has(a.createdById))).map((a) => a.id),
+    );
+    const deletedReceiptIds = receipts.filter((r) =>
+      (r.orderId && deletedOrderIdSet.has(r.orderId))
+      || (r.bookingId && deletedBookingIdSet.has(r.bookingId))
+      || (r.adId && deletedAdIdSetEarly.has(r.adId))
+      || (!r.orderId && !r.bookingId && !r.adId),
+    ).map((r) => r.id);
+    const refunds = await R(RefundRequest).find() as RefundRequest[];
+    const deletedRefundIds = refunds.filter((r) =>
+      !(r.orderId && sparedOrderIds.has(r.orderId))
+      && !(r.bookingId && sparedBookingIds.has(r.bookingId))
+      && !((r.vendorId && sparedVendorIds.has(r.vendorId)) && (!r.userId || sparedUserIds.has(r.userId))),
+    ).map((r) => r.id);
+    const reviews = await R(Review).find() as Review[];
+    const deletedReviewIds = reviews.filter((r) => !(sparedVendorIds.has(r.vendorId) && sparedUserIds.has(r.userId))).map((r) => r.id);
+    const tasks = await R(CompanyTask).find() as CompanyTask[];
+    const push = await R(PushSubscription).find() as PushSubscription[];
+    const subReceipts = await R(SubscriptionPaymentReceipt).find() as SubscriptionPaymentReceipt[];
+    const deletedSubReceiptIds = subReceipts.filter((r) => deletedVendorIdSet.has(r.vendorId) || deletedUserIdSet.has(r.submittedBy)).map((r) => r.id);
+    const subs = await R(Subscription).find() as Subscription[];
+    const deletedSubscriptionIds = subs.filter((s) => deletedVendorIdSet.has(s.vendorId)).map((s) => s.id);
+    const subPayments = await R(SubscriptionPayment).find() as SubscriptionPayment[];
+    const deletedSubPaymentIds = subPayments.filter((s) => deletedVendorIdSet.has(s.vendorId)).map((s) => s.id);
+    const planHistory = await R(PlanPriceHistory).find() as PlanPriceHistory[];
+    const reports = await R(Report).find() as Report[];
+    const addresses = await R(Address).find() as Address[];
+    const deletedAddressIds = addresses.filter((a) => deletedUserIdSet.has(a.userId)).map((a) => a.id);
+    const jobs = await R(Job).find() as Job[];
+    const deletedJobIds = jobs.filter((j) => deletedVendorIdSet.has(j.vendorId)).map((j) => j.id);
+    const deletedJobIdSet = new Set(deletedJobIds);
+    const apps = await R(JobApplication).find() as JobApplication[];
+    const deletedApplicationIds = apps.filter((a) => deletedJobIdSet.has(a.jobId) || deletedUserIdSet.has(a.userId)).map((a) => a.id);
+    const seekers = await R(SeekerProfile).find() as SeekerProfile[];
+    const deletedSeekerIds = seekers.filter((s) => deletedUserIdSet.has(s.userId)).map((s) => s.id);
+    const svcReqs = await R(ServiceRequest).find() as ServiceRequest[];
+    const deletedServiceRequestIds = svcReqs.filter((s) => deletedUserIdSet.has(s.userId)).map((s) => s.id);
+    const deletedServiceRequestIdSet = new Set(deletedServiceRequestIds);
+    const quotes = await R(ServiceRequestQuote).find() as ServiceRequestQuote[];
+    const deletedQuoteIds = quotes.filter((q) => deletedServiceRequestIdSet.has(q.requestId) || deletedVendorIdSet.has(q.vendorId)).map((q) => q.id);
+    const tickets = await R(SupportTicket).find() as SupportTicket[];
+    const deletedTicketIds = tickets.filter((t) =>
+      deletedUserIdSet.has(t.createdById)
+      || (t.orderId && deletedOrderIdSet.has(t.orderId))
+      || (t.bookingId && deletedBookingIdSet.has(t.bookingId)),
+    ).map((t) => t.id);
+    const deletedTicketIdSet = new Set(deletedTicketIds);
+    const replies = await R(TicketReply).find() as TicketReply[];
+    const deletedTicketReplyIds = replies.filter((r) => deletedTicketIdSet.has(r.ticketId)).map((r) => r.id);
+    const notes = await R(TicketInternalNote).find() as TicketInternalNote[];
+    const deletedTicketNoteIds = notes.filter((n) => deletedTicketIdSet.has(n.ticketId)).map((n) => n.id);
+    const viewingReqs = await R(ViewingRequest).find() as ViewingRequest[];
+    const deletedViewingRequestIds = viewingReqs.filter((v) => deletedVendorIdSet.has(v.vendorId) || deletedUserIdSet.has(v.userId)).map((v) => v.id);
+    const viewingHours = await R(ViewingHours).find() as ViewingHours[];
+    const deletedViewingHourIds = viewingHours.filter((v) => deletedVendorIdSet.has(v.vendorId)).map((v) => v.id);
+    const hallPricing = await R(HallPricing).find() as HallPricing[];
+    const deletedHallPricingIds = hallPricing.filter((h) => deletedResourceIdSet.has(h.resourceId)).map((h) => h.id);
+    const team = await R(VendorTeamMember).find() as VendorTeamMember[];
+    const deletedTeamMemberIds = team.filter((m) => deletedVendorIdSet.has(m.vendorId) || deletedUserIdSet.has(m.userId)).map((m) => m.id);
+    const verifs = await R(VendorVerification).find() as VendorVerification[];
+    const deletedVerificationIds = verifs.filter((v) => deletedVendorIdSet.has(v.vendorId)).map((v) => v.id);
+    const verifDocs = await R(VerificationDocument).find() as VerificationDocument[];
+    const deletedVerificationDocIds = verifDocs.filter((v) => deletedVendorIdSet.has(v.vendorId)).map((v) => v.id);
+    const violations = await R(VendorViolation).find() as VendorViolation[];
+    const deletedViolationIds = violations.filter((v) => deletedVendorIdSet.has(v.vendorId)).map((v) => v.id);
+    const employees = await R(Employee).find() as Employee[];
+    const deletedEmployeeIds = employees.filter((e) => deletedUserIdSet.has(e.userId)).map((e) => e.id);
+    const deletedEmployeeIdSet = new Set(deletedEmployeeIds);
+    const empActivity = await R(EmployeeActivity).find() as EmployeeActivity[];
+    const deletedEmployeeActivityIds = empActivity.filter((a) => deletedEmployeeIdSet.has(a.employeeId)).map((a) => a.id);
+    const otp = await R(OtpCode).find() as OtpCode[];
+    const ads = adsEarly;
+    const deletedAdIds = [...deletedAdIdSetEarly];
+    const deletedAdIdSet = deletedAdIdSetEarly;
+    const adPayments = await R(AdPayment).find() as AdPayment[];
+    const deletedAdPaymentIds = adPayments.filter((a) => !!a.adId && deletedAdIdSet.has(a.adId)).map((a) => a.id);
+    const news = await R(NewsItem).find() as NewsItem[];
+    const banners = await R(Banner).find() as Banner[];
+    const couriers = couriersEarly;
+    const deletedCourierIds = couriers.filter((c) => deletedUserIdSet.has(c.userId)).map((c) => c.id);
+    const wallet = await R(WalletLedgerEntry).find() as WalletLedgerEntry[];
+    const deletedWalletIds = wallet.filter((w) => deletedUserIdSet.has(w.userId)).map((w) => w.id);
+    const notifications = await R(Notification).find() as Notification[];
+    const deletedNotificationIds = notifications.filter((n) => {
+      const d = (n.data ?? {}) as Record<string, unknown>;
+      if (deletedUserIdSet.has(n.userId)) return true;
+      if (typeof d.orderId === 'string' && deletedOrderIdSet.has(d.orderId)) return true;
+      if (typeof d.bookingId === 'string' && deletedBookingIdSet.has(d.bookingId)) return true;
+      if (typeof d.vendorId === 'string' && deletedVendorIdSet.has(d.vendorId)) return true;
+      return false;
+    }).map((n) => n.id);
+
+    // D18 — مستثنًى مفقود: يُبلَّغ ولا يُفترض. في demo: عناصر D16
+    // غير الموجودة. في factory: عناصر keepIds التي اختفت بين
+    // المعاينة والتنفيذ فقط (عناصر D16 تُحذف قصدًا فغيابها ليس
+    // فقدًا).
+    const sparedMissing: string[] = [];
+    if (mode === 'demo') {
+      for (const num of RESET_SPARE.orderNumbers) if (!sparedOrders.some((o) => o.orderNumber === num)) sparedMissing.push(`order:${num}`);
+      for (const num of RESET_SPARE.bookingNumbers) if (!sparedBookings.some((b) => b.bookingNumber === num)) sparedMissing.push(`booking:${num}`);
+      for (const name of RESET_SPARE.vendorNames) if (!sparedVendors.some((v) => v.nameAr === name)) sparedMissing.push(`vendor:${name}`);
+      for (const phone of [...RESET_SPARE.seedPhones, ...RESET_SPARE.protectedPhones]) {
+        if (!users.some((u) => u.phone && u.phone.replace(/\s+/g, '') === phone)) sparedMissing.push(`user:${phone}`);
+      }
+      for (const email of [...RESET_SPARE.protectedEmails, ...RESET_SPARE.fixtureEmails]) {
+        if (!users.some((u) => u.email && u.email.trim().toLowerCase() === email)) sparedMissing.push(`user:${email}`);
+      }
+      if (!users.some((u) => u.phone && u.phone.replace(/\s+/g, '') === RESET_SPARE.employeePhone)) sparedMissing.push(`user:${RESET_SPARE.employeePhone}`);
+    }
+    // factory: keepIds صُدّقت قبلًا مقابل المرشحين الموجودين،
+    // فلا مفقود هنا — عناصر D16 تُحذف قصدًا فغيابها ليس فقدًا.
+
+    const deleted: Record<string, number> = {
+      users: deletedUserIds.length,
+      vendors: deletedVendorIds.length,
+      products: deletedProductIds.length,
+      orders: deletedOrderIds.length,
+      orderItems: deletedOrderItemIds.length,
+      orderStatusHistory: deletedOrderHistoryIds.length,
+      bookings: deletedBookingIds.length,
+      deliveries: deletedDeliveryIds.length,
+      notifications: deletedNotificationIds.length,
+      paymentReceipts: deletedReceiptIds.length,
+      paymentConfirmations: deletedPaymentConfirmationIds.length,
+      refunds: deletedRefundIds.length,
+      reviews: deletedReviewIds.length,
+      companyTasks: tasks.length,
+      pushSubscriptions: push.length,
+      subscriptionPaymentReceipts: deletedSubReceiptIds.length,
+      subscriptions: deletedSubscriptionIds.length,
+      subscriptionPayments: deletedSubPaymentIds.length,
+      planPriceHistory: planHistory.length,
+      userReports: reports.length,
+      addresses: deletedAddressIds.length,
+      jobs: deletedJobIds.length,
+      jobApplications: deletedApplicationIds.length,
+      seekerProfiles: deletedSeekerIds.length,
+      serviceRequests: deletedServiceRequestIds.length,
+      serviceRequestQuotes: deletedQuoteIds.length,
+      tickets: deletedTicketIds.length,
+      ticketReplies: deletedTicketReplyIds.length,
+      ticketInternalNotes: deletedTicketNoteIds.length,
+      viewingRequests: deletedViewingRequestIds.length,
+      viewingHours: deletedViewingHourIds.length,
+      hallPricing: deletedHallPricingIds.length,
+      teamMembers: deletedTeamMemberIds.length,
+      verifications: deletedVerificationIds.length,
+      verificationDocuments: deletedVerificationDocIds.length,
+      violations: deletedViolationIds.length,
+      employees: deletedEmployeeIds.length,
+      employeeActivity: deletedEmployeeActivityIds.length,
+      otpCodes: otp.length,
+      ads: deletedAdIds.length,
+      adPayments: deletedAdPaymentIds.length,
+      newsItems: news.length,
+      banners: banners.length,
+      couriers: deletedCourierIds.length,
+      resources: deletedResourceIds.length,
+      walletLedger: deletedWalletIds.length,
+    };
+    return {
+      deletedUserIds, deletedVendorIds, deletedProductIds, deletedOrderIds,
+      deletedOrderItemIds, deletedOrderHistoryIds, deletedBookingIds,
+      deletedDeliveryIds, deletedNotificationIds, deletedReceiptIds,
+      deletedPaymentConfirmationIds, deletedRefundIds, deletedReviewIds,
+      deletedTaskIds: tasks.map((t) => t.id),
+      deletedPushIds: push.map((p) => p.id),
+      deletedSubReceiptIds, deletedSubscriptionIds, deletedSubPaymentIds,
+      deletedPlanHistoryIds: planHistory.map((p) => p.id),
+      deletedReportIds: reports.map((r) => r.id),
+      deletedAddressIds, deletedJobIds, deletedApplicationIds, deletedSeekerIds,
+      deletedServiceRequestIds, deletedQuoteIds, deletedTicketIds,
+      deletedTicketReplyIds, deletedTicketNoteIds, deletedViewingRequestIds,
+      deletedViewingHourIds, deletedHallPricingIds, deletedTeamMemberIds,
+      deletedVerificationIds, deletedVerificationDocIds, deletedViolationIds,
+      deletedEmployeeIds, deletedEmployeeActivityIds,
+      deletedOtpIds: otp.map((o) => o.id),
+      deletedAdIds, deletedAdPaymentIds,
+      deletedNewsIds: news.map((n) => n.id),
+      deletedBannerIds: banners.map((b) => b.id),
+      deletedCourierIds, deletedResourceIds, deletedWalletIds,
+      deleted,
+      sparedUsers: sparedUsers.map((u) => ({ id: u.id, fullName: u.fullName })),
+      sparedVendors: sparedVendors.map((v) => ({ id: v.id, nameAr: v.nameAr })),
+      sparedOrders: sparedOrders.map((o) => o.orderNumber),
+      sparedBookings: sparedBookings.map((b) => b.bookingNumber),
+      sparedMissing,
+      mode,
+      spareCandidates,
+      standingAccountsRule: mode === 'demo' ? 'kept' : 'deleted',
+      standingAccountsCount: standingUsers.length,
+    };
+  }
+
+  // ---------- المعاينة (D17 + D26: نفس العدّ، بلا حذف) ----------
+  /** عدّ للوضع المختار + قائمة المرشحين المسمين للشاشة (مع
+   *  التحديد الافتراضي حسب الوضع) + قاعدة الحسابات القائمة في
+   *  سطر واحد. بلا كلمة مرور (قراءة فقط). */
+  async preview(admin: AuthedUser, mode: ResetMode = 'demo') {
+    await this.assertOwner(admin);
+    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('mode must be demo or factory');
+    const plan = await this.computeResetPlan({ mode });
+    return {
+      mode,
+      deleted: plan.deleted,
+      spared: {
+        users: plan.sparedUsers.map((u) => u.fullName),
+        vendors: plan.sparedVendors.map((v) => v.nameAr),
+        orders: plan.sparedOrders,
+        bookings: plan.sparedBookings,
+      },
+      sparedMissing: plan.sparedMissing,
+      spareCandidates: plan.spareCandidates,
+      standingAccounts: { rule: plan.standingAccountsRule, count: plan.standingAccountsCount },
+    };
+  }
+
+  // ---------- إعادة التعيين (D17 + D25–D29) ----------
+  /** وضعان، كلمة مرور، مفتاح عدم تكرار، ذرية.
+   *  الترتيب: مالك (403) ← تحقق الحقول (400) ← مفتاح مكرر يعيد
+   *  النتيجة المخزنة ← تشغيل واحد (409) ← كلمة المرور (401/429
+   *  + صف تدقيق admin.reset_password_failed، بلا قيمة كلمة
+   *  المرور أبدًا) ← خطة ← الدلو أولًا (أي فشل يلغي قبل أي تغيير
+   *  في قاعدة البيانات، D28) ← معاملة مسح واحدة (أي فشل يرجع
+   *  كل شيء) ← بذرة الديمو في وضع demo فقط.
+   *  هيكل الذرية المحقَّق (D28 — البديل الموثَّق): المسح معاملة
+   *  واحدة فعلًا، لكن البذرة معاملة منفصلة بعد تثبيت المسح لأن
+   *  أساليب خدمات الإنشاء تستعمل مستودعاتها الخاصة ولا تستطيع
+   *  العمل داخل معاملة خارجية؛ فشل البذرة إذن يترك النظام
+   *  «ممسوحًا بلا بذرة» بثبات، مع seedError في الرد وصف التدقيق،
+   *  وقابل لإعادة البذر عبر POST /admin/seed-demo. */
+  async reset(admin: AuthedUser, dto: { mode: ResetMode; password: string; keepIds?: string[]; requestId: string }) {
+    await this.assertOwner(admin);
+    const mode = dto.mode;
+    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('mode must be demo or factory');
+    const requestId = String(dto.requestId ?? '').trim();
+    if (!requestId) throw new BadRequestException('requestId is required');
+    if (!dto.password) throw new BadRequestException('password is required');
+    pruneResetResults();
+    // D29 — مفتاح مكرر: النتيجة المخزنة نفسها، بلا إعادة تنفيذ.
+    const replay = resetResults.get(requestId);
+    if (replay) {
+      if (replay.status === HttpStatus.OK) return { ...replay.body, idempotentReplay: true };
+      throw new HttpException({ ...replay.body, idempotentReplay: true }, replay.status);
+    }
+    // تشغيل واحد: إعادة ثانية أو حذف مستخدم جارٍ يرفض 409.
+    if (resetFlight.running) {
+      throw new ConflictException({
+        code: 'RESET_IN_PROGRESS',
+        message: 'A platform reset is already in progress — wait for it to finish',
+      });
+    }
+    if (inflightUserDeletes.size > 0) {
+      const [inFlightUserId, inflight] = [...inflightUserDeletes.entries()][0];
+      throw new ConflictException({
+        code: 'DELETE_IN_PROGRESS',
+        message: `A user delete («${inflight.fullName}») is already in progress — wait for it to finish before resetting`,
+        inFlightUserId,
+        inFlightName: inflight.fullName,
+      });
+    }
+    resetFlight.running = true;
+    resetFlight.startedAt = Date.now();
+    try {
+      // D27 — بوابة كلمة المرور قبل لمس أي بيانات: نفس مسار
+      // الدخول (bcrypt + عداد القفل المشترك). القيمة لا تُسجَّل
+      // ولا تظهر في أي رد أو صف تدقيق.
+      try {
+        await this.auth.verifyPasswordForReset(admin.id, dto.password);
+      } catch (e) {
+        const reason = e instanceof HttpException && e.getStatus() === HttpStatus.TOO_MANY_REQUESTS ? 'locked-out' : 'invalid-password';
+        await this.audit(admin, 'admin.reset_password_failed', 'platform', null, null, { mode, reason });
+        const body = { reset: false, mode, error: reason === 'locked-out' ? 'Too many attempts — try again in 15 minutes' : 'Invalid password' };
+        storeResetResult(requestId, e instanceof HttpException ? e.getStatus() : HttpStatus.UNAUTHORIZED, body);
+        throw e;
+      }
+      const plan = await this.computeResetPlan({ mode, keepIds: dto.keepIds });
+      // D19 + D28 — مسارات الدلو تُجمع قبل الحذف (الصفوف لا تزال
+      // موجودة)، ثم تُحذف أولًا: أي فشل يلغي إعادة التعيين قبل
+      // أي تغيير في قاعدة البيانات.
+      const storagePaths = await this.collectStoragePaths(plan);
+      let storageReport: { deleted: number; failed: { path: string; reason: string }[] };
+      try {
+        storageReport = await this.uploads.removeObjects(storagePaths);
+      } catch (e) {
+        storageReport = {
+          deleted: 0,
+          failed: storagePaths.map((p) => ({ path: p, reason: e instanceof Error ? e.message : 'storage error' })),
+        };
+      }
+      if (storageReport.failed.length > 0) {
+        const reason = `bucket delete failed for ${storageReport.failed.length} object(s)`;
+        await this.audit(admin, 'admin.reset_failed', 'platform', null, null, { mode, reason, storageFailed: storageReport.failed.length });
+        const body = { reset: false, mode, error: reason, storage: storageReport, dbChanged: false };
+        storeResetResult(requestId, HttpStatus.BAD_GATEWAY, body);
+        throw new HttpException(body, HttpStatus.BAD_GATEWAY);
+      }
+      // D28 — المسح في معاملة واحدة: أي فشل يرجع كل شيء.
+      try {
+        await this.runDeleteTransaction(plan);
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : 'database reset failed';
+        await this.audit(admin, 'admin.reset_failed', 'platform', null, null, { mode, reason, storageDeleted: storageReport.deleted });
+        const body = {
+          reset: false, mode, error: reason, dbRolledBack: true,
+          storage: { deleted: storageReport.deleted, failed: [], affectedPhotoPaths: storagePaths },
+        };
+        storeResetResult(requestId, HttpStatus.INTERNAL_SERVER_ERROR, body);
+        throw new HttpException(body, HttpStatus.INTERNAL_SERVER_ERROR);
+      }
+      // D20 + D25 — البذرة بعد تثبيت المسح، في وضع demo فقط،
+      // في معاملتها الخاصة (بديل D28 الموثَّق): فشلها يترك النظام
+      // ممسوحًا بلا بذرة بثبات، لا يرجع المسح.
+      let seeded: Record<string, unknown> | null = null;
+      let seedError: string | null = null;
+      if (mode === 'demo') {
+        try {
+          seeded = await this.demoSeed(admin);
+        } catch (e) {
+          seedError = e instanceof Error ? e.message : 'demo seed failed';
+          this.logger.error(`Demo seed after reset failed: ${seedError}`);
+        }
+      }
+      await this.audit(admin, 'admin.reset', 'platform', null, null, {
+        mode,
+        deleted: plan.deleted,
+        sparedUsers: plan.sparedUsers.map((u) => u.fullName),
+        sparedVendors: plan.sparedVendors.map((v) => v.nameAr),
+        sparedOrders: plan.sparedOrders,
+        sparedBookings: plan.sparedBookings,
+        sparedMissing: plan.sparedMissing,
+        storageDeleted: storageReport.deleted,
+        storageFailed: storageReport.failed.length,
+        seeded: seeded != null,
+        seedError,
+      });
+      const body = {
+        reset: true,
+        mode,
+        deleted: plan.deleted,
+        spared: {
+          users: plan.sparedUsers.map((u) => u.fullName),
+          vendors: plan.sparedVendors.map((v) => v.nameAr),
+          orders: plan.sparedOrders,
+          bookings: plan.sparedBookings,
+        },
+        sparedMissing: plan.sparedMissing,
+        storage: storageReport,
+        seeded,
+        seedError,
+        seedFallback: mode === 'demo' ? 'wipe-then-seed (separate transactions; seed failure leaves the system wiped-but-unseeded)' : null,
+      };
+      storeResetResult(requestId, HttpStatus.OK, body);
+      return body;
+    } finally {
+      resetFlight.running = false;
+    }
+  }
+
+  /** حذف مجموعات الـ ids في معاملة واحدة، أبناء قبل آباء. */
+  private async runDeleteTransaction(plan: ResetPlan): Promise<void> {
+    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) => this.ds.getRepository<T>(c);
+    await this.ds.transaction(async (tx) => {
+      const del = async <T extends ObjectLiteral>(c: new (...a: never[]) => T, ids: string[]) => {
+        if (!ids.length) return;
+        const repo = tx.getRepository<T>(c);
+        for (let i = 0; i < ids.length; i += 500) {
+          await repo.delete({ id: In(ids.slice(i, i + 500)) } as never);
+        }
+      };
+      // مستقلة أولًا (لا مفاتيح أجنبية إليها من المحذوفات).
+      await del(Notification, plan.deletedNotificationIds);
+      await del(PushSubscription, plan.deletedPushIds);
+      await del(CompanyTask, plan.deletedTaskIds);
+      await del(Report, plan.deletedReportIds);
+      await del(OtpCode, plan.deletedOtpIds);
+      await del(PlanPriceHistory, plan.deletedPlanHistoryIds);
+      await del(NewsItem, plan.deletedNewsIds);
+      await del(Banner, plan.deletedBannerIds);
+      // أبناء الطلبات/الحجوزات.
+      await del(OrderItem, plan.deletedOrderItemIds);
+      await del(OrderStatusHistory, plan.deletedOrderHistoryIds);
+      await del(PaymentConfirmation, plan.deletedPaymentConfirmationIds);
+      await del(PaymentReceipt, plan.deletedReceiptIds);
+      await del(RefundRequest, plan.deletedRefundIds);
+      await del(Delivery, plan.deletedDeliveryIds);
+      await del(Order, plan.deletedOrderIds);
+      await del(Booking, plan.deletedBookingIds);
+      // أبناء الأنشطة/المستخدمين.
+      await del(Review, plan.deletedReviewIds);
+      await del(SubscriptionPaymentReceipt, plan.deletedSubReceiptIds);
+      await del(SubscriptionPayment, plan.deletedSubPaymentIds);
+      await del(Subscription, plan.deletedSubscriptionIds);
+      await del(WalletLedgerEntry, plan.deletedWalletIds);
+      await del(Address, plan.deletedAddressIds);
+      await del(JobApplication, plan.deletedApplicationIds);
+      await del(Job, plan.deletedJobIds);
+      await del(SeekerProfile, plan.deletedSeekerIds);
+      await del(ServiceRequestQuote, plan.deletedQuoteIds);
+      await del(ServiceRequest, plan.deletedServiceRequestIds);
+      await del(TicketReply, plan.deletedTicketReplyIds);
+      await del(TicketInternalNote, plan.deletedTicketNoteIds);
+      await del(SupportTicket, plan.deletedTicketIds);
+      await del(ViewingRequest, plan.deletedViewingRequestIds);
+      await del(ViewingHours, plan.deletedViewingHourIds);
+      await del(HallPricing, plan.deletedHallPricingIds);
+      await del(VendorTeamMember, plan.deletedTeamMemberIds);
+      await del(VerificationDocument, plan.deletedVerificationDocIds);
+      await del(VendorVerification, plan.deletedVerificationIds);
+      await del(VendorViolation, plan.deletedViolationIds);
+      await del(EmployeeActivity, plan.deletedEmployeeActivityIds);
+      await del(Employee, plan.deletedEmployeeIds);
+      await del(AdPayment, plan.deletedAdPaymentIds);
+      await del(AdCampaign, plan.deletedAdIds);
+      await del(Product, plan.deletedProductIds);
+      await del(BookableResource, plan.deletedResourceIds);
+      await del(Courier, plan.deletedCourierIds);
+      await del(Vendor, plan.deletedVendorIds);
+      // مستخدم مستثنًى يشير scopeVendorId إلى نشاط محذوف (مثلًا
+      // المالك بعد حذف نشاط «الإعلانات المبوبة» في factory): يُفرَّغ
+      // الإشارة قبل حذف المستخدمين حتى لا يبقى معلّقًا (D2).
+      const sparedUserIds = plan.sparedUsers.map((u) => u.id);
+      if (sparedUserIds.length && plan.deletedVendorIds.length) {
+        await tx.getRepository(User).update(
+          { id: In(sparedUserIds), scopeVendorId: In(plan.deletedVendorIds) } as never,
+          { scopeVendorId: null },
+        );
+      }
+      await del(User, plan.deletedUserIds);
+      // تقييمات الأنشطة المستثناة: إن حُذف تقييم لمستخدم محذوف على
+      // نشاط مستثنًى، أعد حساب المتوسط من الباقي فقط (إن وُجد باقٍ؛
+      // وإلا يُترك العرض كما هو — البذرة نفسها تعرض متوسطًا بعدد 0).
+      void R;
+      const sparedVendorIds = plan.sparedVendors.map((v) => v.id);
+      for (const vid of sparedVendorIds) {
+        const remaining = await tx.getRepository(Review).find({ where: { vendorId: vid } });
+        if (remaining.length) {
+          const avg = remaining.reduce((s, r) => s + Number(r.stars ?? 0), 0) / remaining.length;
+          await tx.getRepository(Vendor).update({ id: vid }, { ratingAvg: Math.round(avg * 10) / 10, ratingCount: remaining.length });
+        }
+      }
+    });
+  }
+
+  /** D19 — اجمع مسارات الدلو للصفوف المحذوفة: روابط الصور في
+   *  الإيصالات/المنتجات/الأنشطة/الإعلانات + سرد كل بادئة وحذف
+   *  كائنات المستخدمين المحذوفين (المقطع `<kind>/<userId>/`). */
+  private async collectStoragePaths(plan: ResetPlan): Promise<string[]> {
+    const paths = new Set<string>();
+    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) => this.ds.getRepository<T>(c);
+    const deletedReceipts = await R(PaymentReceipt).find({ where: { id: In(plan.deletedReceiptIds.length ? plan.deletedReceiptIds : ['00000000-0000-0000-0000-000000000000']) } }) as PaymentReceipt[];
+    for (const r of deletedReceipts) {
+      const p = extractStoragePath(r.receiptPhotoUrl);
+      if (p) paths.add(p);
+    }
+    const deletedProducts = await R(Product).find({ where: { id: In(plan.deletedProductIds.length ? plan.deletedProductIds : ['00000000-0000-0000-0000-000000000000']) } }) as Product[];
+    for (const p of deletedProducts) {
+      const path = extractStoragePath(p.imageUrl);
+      if (path) paths.add(path);
+    }
+    const deletedVendors = await R(Vendor).find({ where: { id: In(plan.deletedVendorIds.length ? plan.deletedVendorIds : ['00000000-0000-0000-0000-000000000000']) } }) as Vendor[];
+    for (const v of deletedVendors) {
+      const path = extractStoragePath(v.imageUrl);
+      if (path) paths.add(path);
+    }
+    const deletedAds = await R(AdCampaign).find({ where: { id: In(plan.deletedAdIds.length ? plan.deletedAdIds : ['00000000-0000-0000-0000-000000000000']) } }) as AdCampaign[];
+    for (const a of deletedAds) {
+      const path = extractStoragePath(a.imageUrl);
+      if (path) paths.add(path);
+    }
+    // سرد البادئات: كائن مستخدم محذوف يُحذف حتى بلا رابط محفوظ.
+    // (D28: التخزين غير المهيأ + وجود مسارات صفوف يعني فشل دلو
+    // يُلغي إعادة التعيين — تُجمع المسارات هنا ويُحسم الفشل في
+    // reset() عبر removeObjects قبل أي تغيير في قاعدة البيانات.)
+    if (!this.uploads.configured()) {
+      this.logger.warn('Photo storage is not configured — bucket listing skipped; row-derived paths (if any) will fail the reset per D28.');
+      return [...paths];
+    }
+    const deletedUserIdSet = new Set(plan.deletedUserIds);
+    for (const prefix of STORAGE_KIND_PREFIXES) {
+      let listed: string[] = [];
+      try {
+        listed = await this.uploads.listObjects(prefix);
+      } catch (e) {
+        this.logger.error(`Bucket list failed for prefix ${prefix}: ${e instanceof Error ? e.message : e}`);
+        continue;
+      }
+      for (const full of listed) {
+        const seg = full.split('/');
+        if (seg.length >= 2 && deletedUserIdSet.has(seg[1])) paths.add(full);
+      }
+    }
+    return [...paths];
+  }
+
+  // ---------- حذف كائن تخزين واحد (D19) ----------
+  async deleteStorageObject(path: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const clean = (path ?? '').trim().replace(/^\/+/, '');
+    if (!clean || clean.includes('..')) {
+      throw new BadRequestException('Invalid storage path.');
+    }
+    await this.uploads.removeObject(clean);
+    await this.audit(admin, 'admin.storage_deleted', 'storage_object', null, clean, { path: clean });
+    return { deleted: true, path: clean };
+  }
+
+  // ---------- حذف مهمة شركة (D21-B7، D1 #9) ----------
+  async deleteCompanyTask(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(id)) throw new NotFoundException('Company task not found');
+    const t = await this.ds.getRepository(CompanyTask).findOne({ where: { id } });
+    if (!t) throw new NotFoundException('Company task not found');
+    await this.ds.getRepository(CompanyTask).remove(t);
+    await this.audit(admin, 'company_task.deleted', 'company_task', id, t.titleAr, { titleAr: t.titleAr });
+    return { deleted: true, taskId: id };
+  }
+
+  // ---------- حذف بلاغ مستخدم (D21-B7، D1 #10) ----------
+  async deleteUserReport(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(id)) throw new NotFoundException('User report not found');
+    const r = await this.ds.getRepository(Report).findOne({ where: { id } });
+    if (!r) throw new NotFoundException('User report not found');
+    await this.ds.getRepository(Report).remove(r);
+    await this.audit(admin, 'user_report.deleted', 'user_report', id, r.no, { no: r.no, kind: r.kind });
+    return { deleted: true, reportId: id };
+  }
+
+  // ---------- بذرة الديمو (D20) ----------
+  /** تاريخ القاهرة بعد n يوم بصيغة YYYY-MM-DD (حجوزات الديمو
+   *  دائمًا الغد — لا حجز في الماضي أبدًا). */
+  private cairoDatePlus(days: number): string {
+    const d = new Date(Date.now() + days * 86400000);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(d);
+  }
+
+  /** عميل ديمو جديد مفعّل (D20): هاتف من النطاق المحجوز مع فحص
+   *  تصادم، اسم رباعي (حجوزات الأطباء تشترط الاسم الرباعي)،
+   *  كلمة مرور عشوائية لا تُسجَّل في أي مكان. */
+  private async createDemoCustomer(): Promise<AuthedUser> {
+    const users = this.ds.getRepository(User);
+    for (let n = DEMO_PHONE_FIRST; n <= DEMO_PHONE_LAST; n++) {
+      const phone = demoPhone(n);
+      const taken = await users.findOne({ where: { phone } });
+      if (taken) continue;
+      const saved = await users.save(users.create({
+        phone,
+        fullName: 'عميل تجريبي ديرب نجم',
+        passwordHash: await bcrypt.hash(randomUUID(), 10),
+        role: 'customer',
+        status: 'active',
+        phoneVerified: true,
+        emailVerified: true,
+      }));
+      return { id: saved.id, sub: saved.id, role: 'customer', phone } as AuthedUser;
+    }
+    throw new Error('Demo phone range exhausted (01500000001–01500000099) — free the range or widen it');
+  }
+
+  /** إنشاء نشاط ديمو معتمد مع شروط اشتراك (عبر createVendorByOwner
+   *  الحقيقية). عند إعادة التشغيل بلا مسح، الاسم المكرر يُعاد
+   *  بمحاولة بلاحقة رقمية (حارس التوأم يرفض الاسم نفسه في القسم). */
+  private async createDemoVendor(admin: AuthedUser, categoryId: string, baseName: string) {
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const nameAr = attempt === 0 ? baseName : `${baseName} ${attempt + 1}`;
+      try {
+        const v = await this.catalog.createVendorByOwner(admin, {
+          ownerId: admin.id, nameAr, categoryId, city: 'ديرب نجم', area: 'وسط البلد',
+        } as never);
+        return v as { id: string; nameAr: string };
+      } catch (e) {
+        lastErr = e;
+        if (e instanceof ConflictException && /نشاط آخر معتمد بالاسم نفسه/.test(e.message)) continue;
+        throw e;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Could not create demo vendor');
+  }
+
+  async demoSeed(admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const runId = Date.now().toString(36);
+    let receiptSeq = 0;
+    const receiptNo = () => `DEMO-${runId}-${++receiptSeq}`;
+    const categories = await this.ds.getRepository(Category).find() as Category[];
+    const catBySlug = new Map(categories.map((c) => [c.slug, c.id]));
+    const counts = { vendors: 0, products: 0, orders: 0, bookings: 0, customers: 0, jobs: 0, ads: 0, news: 0 };
+    const bySection: Record<string, Record<string, unknown>> = {};
+    const errors: { slug: string; error: string }[] = [];
+
+    for (const section of DEMO_SECTIONS) {
+      const entry: Record<string, unknown> = { kind: section.kind };
+      try {
+        const categoryId = catBySlug.get(section.slug);
+        if (!categoryId) throw new Error(`Category '${section.slug}' not found in the database`);
+        let vendor: { id: string; nameAr: string } | null = null;
+        if (section.vendorName) {
+          vendor = await this.createDemoVendor(admin, categoryId, section.vendorName);
+          counts.vendors++;
+          entry.vendor = vendor.nameAr;
+        }
+        // تفاصيل الدفع للأنشطة التي تأخذ طلبات/حجوزات مدفوعة مسبقًا.
+        const needsPayment = section.kind === 'order' || section.kind === 'booking' || section.kind === 'service_booking';
+        if (vendor && needsPayment) {
+          await this.catalog.updatePaymentDetails(vendor.id, admin, {
+            paymentDetails: { wallets: { vodafone: DEMO_VODAFONE_NUMBER } },
+            enabledPaymentMethods: ['vodafone_cash', 'cash_on_delivery'],
+          } as never);
+        }
+        if (section.kind === 'order' && vendor) {
+          const customer = await this.createDemoCustomer();
+          counts.customers++;
+          const createdProducts: { id: string }[] = [];
+          for (const p of section.products ?? []) {
+            const prod = await this.catalog.createProduct(vendor.id, admin.id, {
+              nameAr: p.nameAr, categoryId, price: p.price, stock: 20, unit: 'قطعة',
+            } as never) as { id: string };
+            createdProducts.push({ id: prod.id });
+            counts.products++;
+          }
+          const orderNumbers: string[] = [];
+          // طلب أول يُترك بانتظار تأكيد الدفع.
+          const orderA = await this.commerce.createOrder(customer, {
+            vendorId: vendor.id,
+            items: [{ productId: createdProducts[0].id, quantity: 1 }],
+            paymentMethod: 'vodafone_cash', deliveryType: 'pickup',
+          } as never) as { id: string; orderNumber: string };
+          counts.orders++;
+          orderNumbers.push(orderA.orderNumber);
+          // طلب ثانٍ يُؤكَّد عبر المسار الحقيقي: إيصال ثم تأكيد التاجر.
+          const orderB = await this.commerce.createOrder(customer, {
+            vendorId: vendor.id,
+            items: [{ productId: createdProducts[createdProducts.length - 1].id, quantity: 1 }],
+            paymentMethod: 'vodafone_cash', deliveryType: 'pickup',
+          } as never) as { id: string; orderNumber: string };
+          const freshB = await this.ds.getRepository(Order).findOne({ where: { id: orderB.id } });
+          await this.commerce.submitOrderReceipt(orderB.id, customer, {
+            method: 'vodafone_cash', receiptNumber: receiptNo(), amount: Number(freshB?.total ?? 0),
+          } as never);
+          await this.commerce.confirmPayment(orderB.id, admin);
+          counts.orders++;
+          orderNumbers.push(orderB.orderNumber);
+          entry.orders = orderNumbers;
+          entry.customerPhone = customer.phone;
+        } else if (section.kind === 'booking' && vendor && section.resource) {
+          const customer = await this.createDemoCustomer();
+          counts.customers++;
+          const resource = await this.commerce.createResource(vendor.id, admin, {
+            categoryId,
+            type: section.resource.type,
+            nameAr: section.resource.nameAr,
+            pricePerUnit: section.resource.pricePerUnit,
+            ...(section.resource.type === 'doctor'
+              ? { workingDays: [0, 1, 2, 3, 4, 5, 6], workingHours: { from: '09:00', to: '17:00', slotMinutes: 60 } }
+              : { workingHours: { from: '09:00', to: '23:00', slotMinutes: 60 } }),
+          } as never) as { id: string };
+          const date = this.cairoDatePlus(1);
+          const bookingNumbers: string[] = [];
+          const bookingA = await this.commerce.createBooking(customer, {
+            resourceId: resource.id, date, startTime: '10:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
+          } as never) as { id: string; bookingNumber: string };
+          counts.bookings++;
+          bookingNumbers.push(bookingA.bookingNumber);
+          // القاعة تُحجز باليوم كاملًا (حجز ثانٍ في اليوم نفسه يرفض
+          // «already booked for this date») — الحجز الثاني بعد غد.
+          const dateB = section.resource.type === 'hall' ? this.cairoDatePlus(2) : date;
+          const bookingB = await this.commerce.createBooking(customer, {
+            resourceId: resource.id, date: dateB, startTime: '12:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
+          } as never) as { id: string; bookingNumber: string };
+          const freshB = await this.ds.getRepository(Booking).findOne({ where: { id: bookingB.id } });
+          await this.commerce.markBookingPaid(bookingB.id, customer, {
+            receiptNumber: receiptNo(), amount: Number(freshB?.totalPrice ?? 0),
+          } as never);
+          await this.commerce.confirmBookingReceipt(bookingB.id, admin);
+          counts.bookings++;
+          bookingNumbers.push(bookingB.bookingNumber);
+          entry.bookings = bookingNumbers;
+          entry.customerPhone = customer.phone;
+        } else if (section.kind === 'service_booking' && vendor) {
+          const customer = await this.createDemoCustomer();
+          counts.customers++;
+          const prod = await this.catalog.createProduct(vendor.id, admin.id, {
+            nameAr: section.products![0].nameAr, categoryId, price: section.products![0].price,
+            stock: 20, unit: 'خدمة', kind: 'service',
+          } as never) as { id: string };
+          counts.products++;
+          const date = this.cairoDatePlus(1);
+          const bookingNumbers: string[] = [];
+          const sbA = await this.commerce.createServiceBooking(customer, {
+            vendorId: vendor.id, productId: prod.id, date, timeSlot: 'morning', paymentMethod: 'vodafone_cash',
+          } as never) as { id: string; bookingNumber: string };
+          counts.bookings++;
+          bookingNumbers.push(sbA.bookingNumber);
+          const sbB = await this.commerce.createServiceBooking(customer, {
+            vendorId: vendor.id, productId: prod.id, date, timeSlot: 'afternoon', paymentMethod: 'vodafone_cash',
+          } as never) as { id: string; bookingNumber: string };
+          const freshB = await this.ds.getRepository(Booking).findOne({ where: { id: sbB.id } });
+          await this.commerce.markBookingPaid(sbB.id, customer, {
+            receiptNumber: receiptNo(), amount: Number(freshB?.totalPrice ?? 0),
+          } as never);
+          await this.commerce.confirmBookingReceipt(sbB.id, admin);
+          counts.bookings++;
+          bookingNumbers.push(sbB.bookingNumber);
+          entry.bookings = bookingNumbers;
+          entry.customerPhone = customer.phone;
+        } else if (section.kind === 'job' && vendor) {
+          const titles: string[] = [];
+          for (const j of section.jobs ?? []) {
+            const job = await this.jobs.createJob(admin, {
+              vendorId: vendor.id, title: j.title, location: 'ديرب نجم',
+              type: 'دوام كامل', salaryText: '5000 جنيه', description: 'وظيفة تجريبية من بذرة الديمو.',
+            } as never) as { title: string };
+            counts.jobs++;
+            titles.push(job.title);
+          }
+          entry.jobs = titles;
+        } else if (section.kind === 'listing' && section.listing) {
+          // D-05: الإعلان غير العقاري مدفوع أثناء الإنشاء — المبلغ +
+          // رقم الإيصال + الطريقة (الوصلات العقارية معفاة D-80).
+          const isEstate = section.slug === 'real-estate';
+          const ad = await this.ops.createAd(admin, {
+            kind: 'listing', package: 'weekly', titleAr: section.listing.titleAr,
+            price: 150, adType: section.listing.adType, area: 'الكل',
+            itemPrice: section.listing.itemPrice,
+            ...(isEstate ? {} : { paidAmount: 150, receiptNumber: receiptNo(), paymentMethod: 'vodafone_cash' }),
+            ...(vendor ? { vendorId: vendor.id } : {}),
+          } as never) as { id: string; titleAr: string };
+          counts.ads++;
+          entry.ads = [ad.titleAr];
+        } else if (section.kind === 'news') {
+          const titles: string[] = [];
+          for (const n of section.news ?? []) {
+            const item = await this.ops.createNews(admin, {
+              title: n.title, body: n.body, source: 'إدارة المنصة',
+            } as never) as { title: string };
+            counts.news++;
+            titles.push(item.title);
+          }
+          entry.news = titles;
+        } else if (section.kind === 'vendor') {
+          // دليل حكومي: النشاط نفسه هو السجل التمثيلي — لا معاملة له.
+          entry.note = 'directory entry only — no order/booking path for this section';
+        }
+      } catch (e) {
+        const message = e instanceof Error ? e.message : 'unknown error';
+        errors.push({ slug: section.slug, error: message });
+        entry.error = message;
+        this.logger.error(`Demo seed failed for section ${section.slug}: ${message}`);
+      }
+      bySection[section.slug] = entry;
+    }
+    if (counts.vendors === 0 && counts.orders === 0 && counts.bookings === 0) {
+      throw new Error(`Demo seed created nothing — first error: ${errors[0]?.error ?? 'unknown'}`);
+    }
+    const summary = { seeded: true, ...counts, bySection, errors };
+    await this.audit(admin, 'admin.seed_demo', 'platform', null, null, {
+      vendors: counts.vendors, products: counts.products, orders: counts.orders,
+      bookings: counts.bookings, customers: counts.customers,
+      jobs: counts.jobs, ads: counts.ads, news: counts.news,
+      sectionsFailed: errors.map((e) => e.slug),
+    });
+    return summary;
+  }
+}
+
+@Module({
+  // AuthModule لبوابة كلمة المرور (D27): AuthService يحمل عداد
+  // قفل الدخول المشترك — لا دورة هنا (AuthModule لا يستورد
+  // ResetModule ولا AdminModule).
+  imports: [CatalogModule, CommerceModule, JobsModule, OpsModule, UploadsModule, AuthModule],
+  providers: [ResetService],
+  exports: [ResetService],
+})
+export class ResetModule {}
