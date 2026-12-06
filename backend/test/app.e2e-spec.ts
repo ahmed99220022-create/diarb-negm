@@ -1221,3 +1221,46 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
     expect(row).toBeTruthy();
   });
 });
+
+describe('R56 F8 — vendor imageUrl (D-V1b-1)', () => {
+  const IMG = 'https://example.com/r56-vendor-photo.jpg';
+
+  it('POST /vendors persists imageUrl (the whitelist must not strip it)', async () => {
+    const me = await freshCustomer();
+    const cats = await get('/categories');
+    expect(cats.status).toBe(200);
+    const food = (cats.body as any[]).find((c: any) => c.slug === 'food') || (cats.body as any[])[0];
+    expect(food).toBeTruthy();
+    const name = 'نشاط صورة R56 F8 ' + Date.now();
+    const { status, body } = await req('POST', '/vendors', me.token, {
+      nameAr: name, categoryId: food.id, imageUrl: IMG,
+    });
+    expect([200, 201]).toContain(status);
+    expect((body as any).imageUrl).toBe(IMG);
+    const again = await req('GET', `/vendors/${(body as any).id}`, me.token);
+    expect(again.status).toBe(200);
+    expect((again.body as any).imageUrl).toBe(IMG);
+  });
+
+  it('PATCH /vendors/:id persists imageUrl, and a later PATCH without it leaves it untouched', async () => {
+    const owner = await ownerToken();
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('أبو يوسف'));
+    expect(vendor).toBeTruthy();
+    const patched = await req('PATCH', `/vendors/${vendor.id}`, owner, { imageUrl: IMG });
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).imageUrl).toBe(IMG);
+    // A PATCH that does not mention imageUrl must not wipe it.
+    const untouched = await req('PATCH', `/vendors/${vendor.id}`, owner, {});
+    expect(untouched.status).toBe(200);
+    expect((untouched.body as any).imageUrl).toBe(IMG);
+    const again = await req('GET', `/vendors/${vendor.id}`, owner);
+    expect(again.status).toBe(200);
+    expect((again.body as any).imageUrl).toBe(IMG);
+    // Restore the shared e2e DB to its seed shape.
+    const cleared = await req('PATCH', `/vendors/${vendor.id}`, owner, { imageUrl: null });
+    expect(cleared.status).toBe(200);
+    expect((cleared.body as any).imageUrl).toBeNull();
+  });
+});

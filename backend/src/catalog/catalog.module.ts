@@ -66,6 +66,12 @@ export class VendorDto {
   @IsOptional() @IsString() area?: string;
   /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
   @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'phone must be an Egyptian mobile (01 + 9 digits)' }) phone?: string;
+  /** R56 (F8, D-V1b-1): business photo — public URL returned by
+   *  POST /uploads/photo (kind 'vendor'), set by the onboarding wizard.
+   *  The Vendor entity column already existed (seed heal only); the DTO
+   *  never exposed it, so ValidationPipe (whitelist) stripped it and
+   *  every picked vendor photo was silently lost. */
+  @IsOptional() @IsString() imageUrl?: string;
   @IsOptional() @IsNumber() lat?: number;
   @IsOptional() @IsNumber() lng?: number;
   @IsOptional() @IsObject() paymentDetails?: PaymentDetails;
@@ -721,7 +727,11 @@ export class CatalogService {
    *  update, all fields optional; unknown keys ignored; strings
    *  trimmed; '' is a legitimate clear for the nullable text fields
    *  (never a reject); nameAr, when present, must be non-empty after
-   *  trim (400). Phone reuses the VendorDto rule (Egyptian mobile,
+   *  trim (400). R56 (F8, D-V1b-1): `imageUrl` joins the same
+   *  trimmed-text loop — the wizard's picked business photo (public
+   *  URL from POST /uploads/photo, kind 'vendor') lands here on the
+   *  approved-vendor finish path; absent means "leave the stored
+   *  photo untouched", never a wipe. Phone reuses the VendorDto rule (Egyptian mobile,
    *  01 + 9 digits) — no stricter rule invented. status /
    *  commissionPercent / amountMonthly / paymentDetails /
    *  ownerId are NOT touchable here (their own endpoints / flows).
@@ -733,7 +743,7 @@ export class CatalogService {
   async updateVendorProfile(id: string, u: AuthedUser, b: {
     nameAr?: unknown; description?: unknown; hours?: unknown;
     area?: unknown; city?: unknown; phone?: unknown;
-    lat?: unknown; lng?: unknown; categoryId?: unknown;
+    lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
   }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
@@ -760,7 +770,7 @@ export class CatalogService {
       }
       v.nameAr = name;
     }
-    for (const key of ['description', 'hours', 'area', 'city'] as const) {
+    for (const key of ['description', 'hours', 'area', 'city', 'imageUrl'] as const) {
       if (b[key] !== undefined) (v as unknown as Record<string, unknown>)[key] = asText(key, b[key]);
     }
     if (b.phone !== undefined) {
@@ -2194,7 +2204,7 @@ export class VendorsController {
   updateProfile(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: {
     nameAr?: unknown; description?: unknown; hours?: unknown;
     area?: unknown; city?: unknown; phone?: unknown;
-    lat?: unknown; lng?: unknown; categoryId?: unknown;
+    lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
   }) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
   }
