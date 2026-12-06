@@ -563,7 +563,7 @@
           <button class="cart-btn" id="cartBtn" onclick="openCart()"></button>
           <button class="reg-btn" id="regBtn" onclick="openRegister()">تسجيل حساب جديد</button>
           <button class="reset-btn" id="loginBtn" onclick="openLogin()">تسجيل الدخول</button>
-          <button class="reset-btn" id="mineBtn" onclick="goMine()">حسابي</button>
+          <button class="reset-btn" id="mineBtn" onclick="goMine()" style="display:none">حسابي</button>
           <button class="reset-btn" id="logoutBtn" onclick="doLogout()" style="display:none">تسجيل الخروج</button>
         </div>
       </div>
@@ -2394,7 +2394,9 @@ function renderCartBtn(){
   try{ if(typeof accountActive==='function' && !accountActive()){ var _g = JSON.parse(localStorage.getItem(W9_GUEST_CART_KEY)||'[]'); if(Array.isArray(_g)) _g.forEach(function(x){ n += (x.qty||1); }); } }catch(e){}
   var btn = document.getElementById('cartBtn');
   btn.style.display = role==='customer' ? '' : 'none';
-  document.getElementById('mineBtn').style.display = role==='customer' ? '' : 'none';
+  /* Ahmed 2026-12-06: «حسابي» تظهر للمسجّل فقط — الضيف كان يراها جنب
+     «تسجيل الدخول» و«تسجيل جديد» رغم أنها لا تعمل له إلا برسالة. */
+  document.getElementById('mineBtn').style.display = (role==='customer' && typeof accountActive==='function' && accountActive()) ? '' : 'none';
   btn.innerHTML = icon('cart') + ' سلة الطلبات <span class="cart-count">'+n+'</span>';
   btn.querySelector('svg').style.cssText='width:19px;height:19px';
 }
@@ -15507,6 +15509,9 @@ function renderRegBtn(){
   var b = document.getElementById('regBtn'); if(b) b.style.display = (restorePending || accountActive()) ? 'none' : '';
   var lg = document.getElementById('loginBtn'); if(lg) lg.style.display = (restorePending || accountActive()) ? 'none' : '';
   var lo = document.getElementById('logoutBtn'); if(lo) lo.style.display = (!restorePending && accountActive()) ? '' : 'none';
+  /* Ahmed 2026-12-06: «حسابي» للمسجّل فقط — نفس قاعدة زر الخروج، مع
+     قيد الدور كي لا تظهر لصاحب نشاط/موظف يتصفح بدور غير العميل. */
+  var mn = document.getElementById('mineBtn'); if(mn) mn.style.display = (!restorePending && accountActive() && typeof role!=='undefined' && role==='customer') ? '' : 'none';
 }
 function openRegister(msg, edit){
   if(accountActive()){
