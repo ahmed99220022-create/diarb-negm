@@ -27060,7 +27060,14 @@ vendorPayDetailsTab = function(b){
     W4._pdSynced = W4._pdSynced || {};
     if(!W4._pdSynced[b.id]){
       W4._pdSynced[b.id] = true;
+      /* R64-followup-2 — جيل الجلب: هذا الجلب أُرسل قبل أي حفظ لاحق،
+         فإن وصل رده بعد حفظٍ ناجح كتب القائمة القديمة فوق الجديدة
+         وأعاد رسم السطر القديم — فبدا أن السطر لا يتحدث إلا بعد
+         إعادة تحميل الصفحة. الجيل يُبطل الرد القديم عند وصوله. */
+      W4._pdFetchGen = W4._pdFetchGen || {};
+      var __pdGen = (W4._pdFetchGen[b.id] = (W4._pdFetchGen[b.id] || 0) + 1);
       apiGet('/vendors/' + b.id).then(function(v){
+        if(W4._pdFetchGen[b.id] !== __pdGen) return;
         if(v && v.paymentDetails){
           b.paymentDetails = v.paymentDetails;
           if(Array.isArray(v.enabledPaymentMethods)) b.enabledPaymentMethods = v.enabledPaymentMethods.slice();
@@ -27085,6 +27092,9 @@ saveVendorPayDetails = function(){
   apiPatch('/vendors/' + b.id + '/payment-details', {paymentDetails: f.pd, enabledPaymentMethods: f.enabled}).then(function(res){
     b.paymentDetails = f.pd;
     b.enabledPaymentMethods = f.enabled.slice();
+    /* R64-followup-2 — أبطل أي جلب تبويب قديم ما زال في الطريق:
+       رده يحمل القائمة قبل هذا الحفظ، فإن طُبّق بعده أعاد السطر القديم. */
+    try{ W4._pdFetchGen = W4._pdFetchGen || {}; W4._pdFetchGen[b.id] = (W4._pdFetchGen[b.id] || 0) + 1; }catch(e){}
     /* R63: حدّث المرآة من ردّ الخادم (paymentMethods + القائمة الصريحة)،
        وأبطل كاش طرق السلة وعلامة مزامنة التبويب حتى تُقرأ القائمة الجديدة. */
     try{ if(res && res.id && typeof upsertBizFromServer === 'function') upsertBizFromServer(res); }catch(e){}
@@ -31938,7 +31948,11 @@ function w10OrdersBookingsCount(){
   /* R8/D1: لا عدّ قبل اكتمال دورة واحدة تجلب /orders و /bookings معًا */
   if(!(typeof W3 !== 'undefined' && W3 && W3.lastSync > 0 && W3.ordersBookingsCycle > 0)) return '…';
   var n = 0;
-  try{ n = (S.orders || []).length + (S.bookings || []).length + (S.tableBookings || []).length + (S.medAppts || []).length; }catch(e){}
+  /* R64-followup-2: حجوزات الخدمات (S.svcBookings) كانت غائبة من
+     العدّ رغم أن التبويب يسردها مجموعة رابعة — فقرأ الشريط 29
+     بينما سرد التبويب 20 طلبًا + 10 حجوزات = 30 (حجز الخدمة الوحيد
+     حيًا: BK-MX266H3D-FX6X — مركز التفوق التعليمي). */
+  try{ n = (S.orders || []).length + (S.bookings || []).length + (S.tableBookings || []).length + (S.medAppts || []).length + (S.svcBookings || []).length; }catch(e){}
   return n;
 }
 function adminOrdersBookings(){
