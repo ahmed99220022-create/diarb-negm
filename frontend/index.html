@@ -16884,6 +16884,11 @@ function doLogout(){
     if(typeof W4 !== 'undefined' && W4){
       W4.notifs = null; W4.unreadCount = 0; W4.users = {}; W4.subsByVendor = {}; W4.subsLoaded = false; W4.subsLoadFailed = false; W4.opsLoaded = false; W4.reportsLoaded = false; W4.dueList = [];
       W4.ads = []; W4.adReport = null; W4.tickets = []; W4.ticketKpis = null; W4.ticketNotes = {}; W4.ticketMeta = {};
+      /* R56 (F3): الخروج يُصفّر طابع مزامنة التذاكر أيضًا — وإلا بقي
+         W4.lastTicketSync > 0 من الجلسة السابقة فقرأت قائمة اللوحة رقمًا
+         (صفرًا كاذبًا أو رقم الجلسة السابقة) بدل «…»، ومنع إعادة إطلاق
+         المزامنة D-12 التي تشترط !lastTicketSync للدخول التالي. */
+      W4.lastTicketSync = 0; W4._tickKick = 0;
       W4.reports = null; W4.employees = []; W4.roles = []; W4.departments = []; W4.departmentsLoaded = false; W4.audit = null; W4.ops = null;
       W4.myOrders = []; W4.myOrdersLoaded = false; W4.orders = []; W4.bookings = [];
       W4.badges = {}; W4.team = {}; W4.teamLoaded = {}; W4.plans = []; W4.plansById = {}; W4.lastSync = 0;
@@ -17190,6 +17195,20 @@ function rejectReview(kind, id){
 /* لوحة تحكم المنصة: إضافة تبويب المراجعة */
 /* R9/5b: عدّاد قائمة مالك — «…» قبل اكتمال أول مزامنة لمصدره، لا صفر كاذب */
 function w9MenuCount(n, ready){ return ready ? String(n) : '…'; }
+/* R56 (F3): عدد التذاكر المفتوحة من مصدر واحد — القائمة الكاملة من
+   /tickets (W4.tickets) قبل فصل طلبات المعاينة عن S.complaints. عدّ
+   S.complaints وحدها كان ينقص طلبات المعاينة المفتوحة، فقرأت قائمة
+   اللوحة «3» بينما مؤشر الخادم (ticketKpis.open) يقرأ «5» — نفس التعريف
+   (غير محلولة/مغلقة) على نفس الصفوف، وبنفس القيمة. W4.tickets فارغة قبل
+   أول مزامنة فيُستخدم S.complaints كبديل (بيانات تجريبية قبل المزامنة). */
+function w4OpenTicketCount(){
+  var list = null;
+  try{ if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.tickets) && W4.tickets.length) list = W4.tickets; }catch(e){}
+  if(!list) list = (typeof S !== 'undefined' && S && S.complaints) || [];
+  var n = 0;
+  list.forEach(function(t){ if(t && ['resolved','closed'].indexOf(t.status)===-1) n++; });
+  return n;
+}
 function renderAdmin(){
   /* لا تُعرض اللوحة إطلاقًا قبل اكتمال جلب صلاحيات الجلسة من الخادم — حالة
      تحميل بدل اللوحة، حتى لا يرى أحد (ولو لحظيًا) أقسامًا ليست من صلاحياته */
@@ -17211,7 +17230,7 @@ function renderAdmin(){
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
     {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
-    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (S.complaints.filter(function(c){return ['resolved','closed'].indexOf(c.status)===-1;}).length+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
+    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
   adminGroups.forEach(function(gr){
@@ -22976,10 +22995,17 @@ function w4MapTicket(t){
 }
 function w4SyncTickets(){
   if(!w4IsAuthed()) return Promise.resolve();
+  /* R56 (F3): حارس الجلسة — ردّ أُطلق في جلسة سابقة (مثلًا جلسة بائع)
+     ووصل بعد تسجيل الخروج ودخول حساب آخر يجب تجاهله، وإلا كتبت بيانات
+     الجلسة السابقة فوق بيانات الجلسة الحالية وختمت lastTicketSync بطابع
+     جديد. التوكن هو هوية الجلسة: تغيّره يعني جلسة أخرى. */
+  var __sessTok = ''; try{ __sessTok = getToken() || ''; }catch(e){}
+  function __sameSession(){ try{ return (getToken() || '') === __sessTok; }catch(e){ return false; } }
   /* عدّادات الدعم تُجلب بالتوازي مع قائمة التذاكر — لا بعد طلبات التفاصيل —
      وعند وصولها تُحدَّث W4.ticketKpis ويُعاد الرسم */
-  var kpiJob = w4IsOwner() ? apiGet('/tickets/kpis').then(function(k){ W4.ticketKpis = k || null; return k; }).catch(function(){ return null; }) : Promise.resolve(null);
+  var kpiJob = w4IsOwner() ? apiGet('/tickets/kpis').then(function(k){ if(!__sameSession()) return null; W4.ticketKpis = k || null; return k; }).catch(function(){ return null; }) : Promise.resolve(null);
   return apiGet('/tickets').then(function(list){
+    if(!__sameSession()) return [];
     var arr = Array.isArray(list) ? list : [];
     W4.lastTicketSync = Date.now();
     try{
@@ -23015,7 +23041,12 @@ function w4SyncTickets(){
     return Promise.all(jobs);
   }).catch(function(e){ w4LogErr('tickets', e); return []; }).then(function(){
     return kpiJob;
-  }).then(function(){ try{ if(adminTab==='support'||adminTab==='complaints'||adminTab==='ordersbookings') render(); }catch(e){} });
+  /* R56 (F3): أعد الرسم عند اكتمال المزامنة في أي تبويب — لا في
+     «الدعم/الشكاوى/الطلبات» فقط — وإلا بقيت قائمة اللوحة على الرقم القديم
+     بعد وصول بيانات جديدة والمالك على تبويب آخر. w6SafeRender يؤجّل الرسم
+     أثناء تفاعل المستخدم (R35) ولا يضيف أي طلب شبكة: المزامنة نفسها
+     تُطلق مرة واحدة كما قبل. */
+  }).then(function(){ try{ if(!__sameSession()) return; if(typeof w6SafeRender === 'function') w6SafeRender(); else if(adminTab==='support'||adminTab==='complaints'||adminTab==='ordersbookings') render(); }catch(e){} });
 }
 function w4LoadTicketNotes(id){
   return apiGet('/tickets/' + id + '/internal-notes').then(function(list){
@@ -24959,7 +24990,11 @@ supportKpis = function(){
     /* لا مؤشرات خادم ولا مزامنة تذاكر بعد: حالة تحميل «…» بدل عدّ قائمة محلية فارغة */
     return {open: '…', avgResponseHrs: null, avgResolutionHrs: null, respN: '…', resN: '…'};
   }
-  return __w4orig_supportKpis ? __w4orig_supportKpis() : {open: 0, avgResponseHrs: null, avgResolutionHrs: null, respN: 0, resN: 0};
+  /* R56 (F3): «المفتوحة» من نفس مصدر قائمة اللوحة (w4OpenTicketCount) لا
+     من S.complaints وحدها — وإلا نقصت طلبات المعاينة هنا أيضًا. المتوسطات
+     تبقى من الحساب المحلي الأصلي. */
+  var orig = __w4orig_supportKpis ? __w4orig_supportKpis() : null;
+  return {open: w4OpenTicketCount(), avgResponseHrs: orig ? orig.avgResponseHrs : null, avgResolutionHrs: orig ? orig.avgResolutionHrs : null, respN: orig ? orig.respN : 0, resN: orig ? orig.resN : 0};
 };
 /* D-03: قائمة التذاكر المشتركة بين تبويبي «الدعم» و«الشكاوى والاقتراحات» —
    withActions=true تعرض أدوات الإدارة كاملة (تبويب «الدعم»)، وfalse تعرض
