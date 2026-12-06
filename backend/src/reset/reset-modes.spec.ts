@@ -186,6 +186,60 @@ describe('R64 reset modes (D25–D26)', () => {
     }
   });
 
+  it('booking candidate label names an orphaned booking «مورد محذوف», never blank (AF1-W2)', async () => {
+    // AF1-W2 — حجز مورد حُذف مورده بعد إلغائه (تنظيف التدقيق: إلغاء
+    // ثم حذف المورد يترك صف حجز بـ resourceId لا يشير إلى شيء).
+    // التسمية القديمة رجعت '' (لا مورد ولا vendorId مباشر) فظهر
+    // المرشح «حجز BK-… — — تاريخ» بلا اسم في شاشة التأكيد.
+    const rowsOrphanSpared: Record<string, unknown[]> = {
+      ...ROWS,
+      Booking: [{ ...B_SPARED, resourceId: 'r-gone' }, B_REGULAR],
+      BookableResource: [],
+    };
+    const svc = makeService(rowsOrphanSpared);
+    for (const mode of ['demo', 'factory'] as const) {
+      const plan = await svc.computeResetPlan({ mode });
+      const cand = plan.spareCandidates.find((c) => c.id === 'booking:BK-MX24JDYP-7ZVQ');
+      expect(cand).toBeTruthy();
+      expect(cand!.label).toBe('حجز BK-MX24JDYP-7ZVQ — مورد محذوف — 2026-12-09');
+    }
+  });
+
+  it('booking candidate label falls back to the vendor name when an orphan still carries a vendorId (AF1-W2)', async () => {
+    // الترتيب: اسم المورد أولًا، ثم اسم النشاط المباشر إن وُجد، ثم
+    // «مورد محذوف» فقط حين لا يُعرف شيء عن الحجز.
+    const rowsOrphanVendor: Record<string, unknown[]> = {
+      ...ROWS,
+      Booking: [{ ...B_SPARED, resourceId: 'r-gone', vendorId: 'v-demo' }, B_REGULAR],
+      BookableResource: [],
+    };
+    const svc = makeService(rowsOrphanVendor);
+    const plan = await svc.computeResetPlan({ mode: 'demo' });
+    const cand = plan.spareCandidates.find((c) => c.id === 'booking:BK-MX24JDYP-7ZVQ');
+    expect(cand).toBeTruthy();
+    expect(cand!.label).toBe('حجز BK-MX24JDYP-7ZVQ — نشاط تجريبي — 2026-12-09');
+  });
+
+  it('reset plan counts orphaned bookings in deleted.bookings — the preview is the true raw count (AF1-W2)', async () => {
+    // AF1-W2 — المعاينة تعدّ صفوف الحجز الخام كلها، ومنها اليتيم
+    // (مورده محذوف): حذف إعادة التعيين سيحذفه فعلًا، فاستثناؤه من
+    // العدّ كان سيكذب على المالك. تبويب المالك هو الذي كان يُخفيه
+    // (مرآة الواجهة — تُصلَح بملف التصحيح الأمامي المرفق)، لا الخطة.
+    const B_ORPHAN = { id: 'b-orphan', bookingNumber: 'BK-ORPH-0001', vendorId: null, resourceId: 'r-gone', userId: 'u-regular', date: '2026-12-11' };
+    const rowsWithOrphan: Record<string, unknown[]> = {
+      ...ROWS,
+      Booking: [B_SPARED, B_REGULAR, B_ORPHAN],
+    };
+    const svc = makeService(rowsWithOrphan);
+    const demo = await svc.computeResetPlan({ mode: 'demo' });
+    expect(demo.deletedBookingIds).toEqual(expect.arrayContaining(['b-regular', 'b-orphan']));
+    expect(demo.deleted.bookings).toBe(2);
+    expect(demo.sparedBookings).toEqual(['BK-MX24JDYP-7ZVQ']);
+    const factory = await svc.computeResetPlan({ mode: 'factory' });
+    expect(factory.deletedBookingIds).toEqual(expect.arrayContaining(['b-spared', 'b-regular', 'b-orphan']));
+    expect(factory.deleted.bookings).toBe(3);
+  });
+
   it('factory keepIds: keeping the booking spares its field vendor whole', async () => {
     const svc = makeService();
     const plan = await svc.computeResetPlan({ mode: 'factory', keepIds: ['booking:BK-MX24JDYP-7ZVQ'] });
