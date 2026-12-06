@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In, Not, QueryFailedError } from 'typeorm';
+import { Repository, DataSource, In, Not, QueryFailedError, Brackets } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty } from 'class-validator';
 import {
@@ -637,7 +637,7 @@ export class AdminService {
    *  often the only number Ahmed knows for a merchant. Returns the same
    *  safe user rows as listUsers, plus the custom-role name. Minimum 2
    *  characters. */
-  async searchUsers(admin: AuthedUser, q: string) {
+  async searchUsers(admin: AuthedUser, q: string, from?: string, to?: string) {
     // R35 (S7-D8): owner-only, like listUsers.
     await this.assertOwner(admin);
     const term = (q ?? '').trim();
@@ -648,11 +648,27 @@ export class AdminService {
       .where('v.phone ILIKE :q', { q: like })
       .getRawMany();
     const ownerIds = (vendorOwners || []).map((r) => r.ownerId).filter(Boolean);
+    // W3 audit (note 47): optional registration-date window (YYYY-MM-DD,
+    // inclusive both ends). The date filter ANDs with the whole text
+    // match, so it narrows instead of widening it — the text OR-group
+    // is bracketed first, then the range applies.
+    const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+    const fromDay = typeof from === 'string' && dayRe.test(from) ? from : null;
+    const toDay = typeof to === 'string' && dayRe.test(to) ? to : null;
     const qb = this.users.createQueryBuilder('u')
-      .where('u.fullName ILIKE :q', { q: like })
-      .orWhere('u.email ILIKE :q', { q: like })
-      .orWhere('u.phone ILIKE :q', { q: like });
-    if (ownerIds.length) qb.orWhere('u.id IN (:...ownerIds)', { ownerIds });
+      .where(new Brackets((b) => {
+        b.where('u.fullName ILIKE :q', { q: like })
+          .orWhere('u.email ILIKE :q', { q: like })
+          .orWhere('u.phone ILIKE :q', { q: like });
+        if (ownerIds.length) b.orWhere('u.id IN (:...ownerIds)', { ownerIds });
+      }));
+    if (fromDay) qb.andWhere('u.createdAt >= :from', { from: `${fromDay}T00:00:00.000Z` });
+    // W3 audit (note 47): `to` is inclusive — compare against the start
+    // of the following day (UTC) instead of the day itself.
+    if (toDay) {
+      const [y, m, d] = toDay.split('-').map(Number);
+      qb.andWhere('u.createdAt < :to', { to: new Date(Date.UTC(y, m - 1, d + 1)).toISOString() });
+    }
     const list = await qb.orderBy('u.createdAt', 'DESC').limit(50).getMany();
     const roles = await this.roles.find();
     const rById = new Map(roles.map((r) => [r.id, r.name]));
@@ -2405,8 +2421,8 @@ export class AdminController {
   revokeUser(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: GrantDto, @CurrentUser() u: AuthedUser) {
     return this.svc.revokeUser(id, dto, u);
   }
-  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@CurrentUser() u: AuthedUser, @Query('q') q?: string) {
-    return this.svc.searchUsers(u, q ?? '');
+  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@CurrentUser() u: AuthedUser, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.searchUsers(u, q ?? '', from, to);
   }
   @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.userDetails(u, id);
