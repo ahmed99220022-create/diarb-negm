@@ -1072,7 +1072,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '91266f8';
+var DN_BUILD = 'dfee0f5';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -3385,6 +3385,19 @@ function mineHead(){
       + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
       + '</section>';
   }
+  /* R56 (NEW-4): بيانات التوصيل على «حسابي» — الانتماء ووسيلة النقل
+     ومنطقة التغطية، بالقيم نفسها التي تعرضها لوحة مهام التوصيل.
+     المصدر W3.myCourier (GET /couriers/me) أولًا ثم S.meCourier
+     (جلسة /auth/me) — وكلاهما يحمل الحقول الآن، فلا جلب إضافي هنا. */
+  try{
+    var __mc = (typeof W3 !== 'undefined' && W3 && W3.myCourier) || (typeof S !== 'undefined' && S && S.meCourier) || null;
+    if(__mc && __mc.id){
+      h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>بيانات التوصيل الخاصة بك</b><br />'
+        + '<span class="small">منطقة تغطيتك: <b>'+esc((__mc.coverageAreas||[]).join('، ')||'—')+'</b> — وسيلة النقل: <b>'+w3VehicleLabelAr(__mc.vehicleType)+'</b> — الانتماء: <b>'+esc(w8CourierCompanyLabel(__mc))+'</b></span>'
+        + '<div class="form-actions" style="margin-top:10px"><button class="btn btn-green btn-sm" onclick="w15OpenPanel(\'courier\')">فتح مهام التوصيل</button></div>'
+        + '</section>';
+    }
+  }catch(e){}
   /* R55 — إشعارات المتصفح (Web Push عبر VAPID): بطاقة في «حسابي» تفعّل
      التنبيهات على هذا الجهاز وتوقفها، وتجرّب وصول إشعار. المحتوى يُملأ
      بواسطة refreshPushCard() بعد الرسم (setTimeout أدناه). */
@@ -4575,15 +4588,22 @@ function saveViewingHours(){
     toast('تم حفظ ساعات المعاينة — ستظهر فقط هذه الفترات.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ ساعات المعاينة على المنصة.', true); });
 }
-function vendorViewingListHTML(b){
-  var list = (S.viewingRequests||[]).filter(function(v){ return v.biz === b.id; });
-  var h = '<div class="sec-head" style="margin-top:16px"><h2>طلبات المعاينة الواردة</h2><span class="line"></span><p>'+list.length+' طلب</p></div>';
-  if(!list.length) return h + '<div class="empty">لا توجد طلبات معاينة واردة بعد — ستظهر هنا فور طلب مستخدم لمعاينة نشاطك.</div>';
-  h += '<div class="grid" style="gap:10px">';
-  list.forEach(function(v){
+/* R56 F7 (NEW-7): the card rows for a list of viewing requests, with NO
+   section header — the header belongs to the caller. The owner dashboard
+   used to call vendorViewingListHTML once per hall, which re-emitted the
+   «طلبات المعاينة الواردة» header (with its own per-hall count) for
+   every hall on the platform — 3× total with contradictory counts and
+   a false empty state for a hall with no requests. The dashboard now
+   renders one flat pending list through this helper; the hall tab keeps
+   its per-vendor header via vendorViewingListHTML below. */
+function vendorViewingCardsHTML(list){
+  var h = '<div class="grid" style="gap:10px">';
+  (list || []).forEach(function(v){
+    var b = (typeof bizOf === 'function') ? bizOf(v.biz) : null;
+    var bn = b ? b.name : ((v.title || '').replace(/^طلب معاينة — /, ''));
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.customer || 'صاحب الطلب')+' — طلب معاينة</b> <b>'+esc(v.no||'')+'</b> '
       + (v.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (v.status==='rejected' ? '<span class="pill pill-late">مرفوض</span>' : (v.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : (v.status==='resolved' || v.status==='closed' ? '<span class="pill pill-done">تم</span>' : '<span class="pill pill-conf">بانتظار التأكيد</span>'))))
-      + '<br /><span>'+esc(b.name)+' — '+esc(v.date||'')+' — '+esc(v.startTime||'')+'</span>'
+      + '<br /><span>'+esc(bn)+' — '+esc(v.date||'')+' — '+esc(v.startTime||'')+'</span>'
       + '<br /><span class="small muted">أُنشئ: '+esc(v.time||'—')+'</span></div>'
       + '<div class="row-actions">'
       + ((v.status==='pending' && v.serverId && !v.legacy) ? '<button class="btn btn-green btn-sm" onclick="w8ViewingSetStatus(\''+v.serverId+'\',\'confirmed\')">تأكيد الموعد</button>' : '')
@@ -4592,6 +4612,12 @@ function vendorViewingListHTML(b){
       + '</div></div>';
   });
   return h + '</div>';
+}
+function vendorViewingListHTML(b){
+  var list = (S.viewingRequests||[]).filter(function(v){ return v.biz === b.id; });
+  var h = '<div class="sec-head" style="margin-top:16px"><h2>طلبات المعاينة الواردة</h2><span class="line"></span><p>'+list.length+' طلب</p></div>';
+  if(!list.length) return h + '<div class="empty">لا توجد طلبات معاينة واردة بعد — ستظهر هنا فور طلب مستخدم لمعاينة نشاطك.</div>';
+  return h + vendorViewingCardsHTML(list);
 }
 function w8ViewingSetStatus(serverId, st){
   apiPatch('/viewing-requests/' + serverId + '/status', {status: st}).then(function(){
@@ -5242,9 +5268,11 @@ function adminDash(){
     else if(!(S.viewingRequests || []).length && W16_DASH_VIEW_LOADING){ h += '<div class="empty">جارٍ تحميل طلبات المعاينة من المنصة…</div>'; }
     else if(!w16Pending.length){ h += '<div class="empty">لا توجد طلبات معاينة بانتظار التأكيد — ستظهر هنا فور طلب مستخدم لمعاينة قاعة.</div>'; }
     else{
-      /* Reuse the hall tab's own list renderer per events vendor, so the rows
-         (name, date, time, confirm/reject/cancel) are identical in both places. */
-      w16Evts.forEach(function(b){ try{ h += vendorViewingListHTML(b); }catch(e){} });
+      /* R56 F7 (NEW-7): ONE flat list of the pending requests — never
+         one vendorViewingListHTML per hall, which re-emitted the section
+         header (with its own per-hall count) for every hall on the
+         platform. Header count == cards shown, both from w16Pending. */
+      try{ h += vendorViewingCardsHTML(w16Pending); }catch(e){}
     }
     h += '<div class="form-actions"><button class="btn btn-ghost btn-sm" onclick="w16LoadDashViewings();render()">تحديث طلبات المعاينة</button></div>';
   }
@@ -8963,15 +8991,20 @@ function renderSearchPage(){
   var q = (view.q||'').trim();
   var h = '<span id="resultsAnchor"></span><nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>البحث الذكي</span></nav>';
   h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:640px;margin-bottom:8px" onsubmit="doSearch();return false" role="search">'
-     + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث بالاسم أو المنطقة أو التخصص أو السعر…" aria-label="بحث ذكي شامل" />' + searchMicBtnHtml() + '<button type="submit">بحث</button></form>'
+     + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث بالاسم أو المنطقة أو التخصص…" aria-label="بحث ذكي شامل" />' + searchMicBtnHtml() + '<button type="submit">بحث</button></form>'
      + '<p class="small muted">بحث ذكي في كل الأقسام: الأنشطة والمنتجات والأطباء والوظائف والعقارات والإعلانات — يتحمّل الأخطاء الإملائية الشائعة (جرّب: «دكتور اطفال»). أو اسأل <button class="btn btn-soft btn-sm" onclick="openAssistant()">المساعد الذكي</button></p>';
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في كل بيانات التطبيق.</div>'; return h; }
-  var numQ = parseFloat(q.replace(/[^\d.]/g,''));
+  /* R56 NEW-5: the old price fallback is gone. It built numQ by stripping
+     every non-digit from the query (so «abc123» → 123, «xyz999» → 999) and
+     matched every product/listing priced ≤ numQ — a no-match digit query
+     therefore returned the whole cheap catalog (27 for «123», 79 for
+     «xyz999») instead of the 0-result empty state. Search is text-only
+     now: a term matches only by name/description/area/specialty text. */
   var bizRes = S.businesses.filter(function(b){ return b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (matchAr(b.name,q) || matchAr(b.desc,q) || matchAr(b.area,q) || (catOf(b.cat)&&matchAr(catOf(b.cat).name,q))); });
-  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!b || !b.active) return false; return (matchAr(p.name,q) || matchAr(p.desc,q) || (!isNaN(numQ) && numQ>0 && p.price<=numQ)); });
+  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!b || !b.active) return false; return (matchAr(p.name,q) || matchAr(p.desc,q)); });
   var docRes = S.doctors.filter(function(d){ return matchAr(d.name,q) || matchAr(d.spec,q) || matchAr('دكتور '+d.spec,q); });
   var jobRes = S.jobsList.filter(function(j){ return matchAr(j.title,q) || matchAr(j.spec,q) || matchAr(j.area,q); });
-  var lstRes = S.listings.filter(function(l){ return l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q) || (!isNaN(numQ) && numQ>0 && l.price<=numQ)); });
+  var lstRes = S.listings.filter(function(l){ return l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q)); });
   var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price}; });
   /* C4: المركبات المخزنة كإعلانات (S.listings — صفوف محلية وإعلانات خادم
      مدمجة عبر w6MergeServerListings بشكل kind:'cars') تُبحث هنا أيضًا
@@ -8981,7 +9014,25 @@ function renderSearchPage(){
   var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price}; });
   var newsRes = (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); });
   var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.text,q) || matchAr(a.type,q)); });
-  var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;  h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة</p></div>';
+  var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;
+  /* R56 NEW-6: the header used to show the bare cross-section total, which
+     reads as the count of the أنشطة section directly beneath it — «3 نتيجة»
+     for مشويات while only 2 business cards render (the 3rd hit is the
+     product مشويات مشكلة under منتجات وخدمات). The count side was wrong,
+     not the filter: exactly 2 businesses genuinely match مشويات. Show the
+     per-section breakdown so every number in the header equals the cards
+     rendered under its heading. */
+  var secParts = [];
+  if(bizRes.length) secParts.push(bizRes.length+' أنشطة');
+  if(docRes.length) secParts.push(docRes.length+' أطباء');
+  if(prodRes.length) secParts.push(prodRes.length+' منتجات وخدمات');
+  if(jobRes.length) secParts.push(jobRes.length+' وظائف');
+  if(lstRes.length) secParts.push(lstRes.length+' عقارات وإعلانات');
+  if(vehRes.length) secParts.push(vehRes.length+' سيارات ومركبات');
+  if(newsRes.length) secParts.push(newsRes.length+' أخبار وفعاليات');
+  if(adRes.length) secParts.push(adRes.length+' إعلانات ممولة');
+  if(tchRes.length) secParts.push(tchRes.length+' تعليم ودورات');
+  h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+total+' نتيجة'+(secParts.length ? ' ('+secParts.join('، ')+')' : '')+'</p></div>';
   if(!total){ h += '<div class="empty"><b>لا توجد نتيجة مطابقة</b> لكلمة «'+esc(q)+'». جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h; }
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
   if(docRes.length){
@@ -11730,7 +11781,7 @@ function createInternalTask(sourceType, sourceId, sourceLabel, title, assignee, 
 /* فتح نموذج «تحويل إلى مهمة» — يملأ العنوان والمصدر من السياق، والموظف يختار المسؤول والأولوية والموعد */
 function openTaskForm(sourceType, sourceId, title){
   var srcLabel = '';
-  if(sourceType==='ticket'){ var c = null; (S.complaints||[]).forEach(function(x){ if(x.id===sourceId) c=x; }); if(c) srcLabel = c.no+' — '+c.subject; }
+  if(sourceType==='ticket'){ var c = (typeof w4FindTicket === 'function') ? w4FindTicket(sourceId) : null; if(c) srcLabel = c.no+' — '+c.subject; }
   if(sourceType==='order'){ var o = null; (S.orders||[]).forEach(function(x){ if(x.id===sourceId) o=x; }); if(o){ var b = bizOf(o.biz); srcLabel = (o.no||o.id)+' — '+(b?b.name:'')+' — '+o.items; } }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تحويل إلى مهمة داخلية</h3>'
     + '<p class="muted small" style="margin-top:0">مهمة للموظفين فقط — لا يراها المستخدم ولا صاحب النشاط ولا مسؤول التوصيل. المصدر: <b>'+esc(srcLabel||'مشكلة تشغيلية')+'</b></p>'
@@ -14075,8 +14126,11 @@ function joinStatusPill(st){
 /* ================= أداة رفع الصور الحقيقية =================
    زر «ارفع صورة» يفتح منتقي ملفات الجهاز نفسه (كاميرا/معرض على الموبايل،
    اختيار ملف على الحاسوب). تُعاين الصورة فورًا، وتُصغَّر عبر Canvas
-   (بحد أقصى 880px) ثم تُحفظ كـ Data URL داخل بيانات النموذج على الجهاز —
-   تجريبي حتى ربط تخزين حقيقي في الباك إند. لا روابط صور جاهزة بديلًا عن الرفع. */
+   (بحد أقصى 880px) ثم تُحفظ كـ Data URL في IMG_TMP للمعاينة فقط.
+   R56: عند الحفظ تُرفع الصورة أولًا إلى POST /uploads/photo (انظر
+   resolvePhotoValue/uploadPhotoFile بالأسفل) ويُرسَل رابطها العام إلى
+   الخادم — لا Data URL ولا imageUrl '' صامتًا بعد الآن. لا روابط صور
+   جاهزة بديلًا عن الرفع. */
 var IMG_TMP = {};
 var IMG_CTX = {};
 function imgCtxSwitch(key, ctx){ if(IMG_CTX[key] !== ctx){ IMG_CTX[key] = ctx; delete IMG_TMP[key]; } }
@@ -14127,6 +14181,88 @@ function clearImg(key){
   if(cl) cl.style.display = 'none';
   var fi = document.getElementById('imgfile-' + key);
   if(fi) fi.value = '';
+}
+/* ================= R56 (Defect 1): رفع الصور إلى الخادم =================
+   الخلل: الصورة المختارة تُحفظ في IMG_TMP كـ data: URL، وكل نموذج يرسلها
+   إلى الخادم كان يمسحها إلى '' (saveProduct: imageUrl: (img.indexOf('data:')
+   !== 0) ? img : '') — فالمنتج يُحفظ بلا صورة وتضيع الصورة عند إعادة التحميل.
+   الإصلاح: قبل أي حفظ يرسل صورة إلى الخادم، تُرفع الصورة أولًا إلى
+   POST /uploads/photo (مصادقة JWT، multipart: file + kind من
+   product/vendor/ad/rx/avatar) وتُرسَل قيمة imageUrl هي الرابط العام الذي
+   يرجعه الخادم. تُرفع بايتات النسخة المصغّرة (JPEG حتى 880px من
+   onImgPicked) لا الملف الأصلي. رابط http(s) موجود يبقى كما هو؛ وفشل
+   الرفع يوقف الحفظ برسالة عربية صادقة ولا يحفظ أبدًا بـ imageUrl '' صامتًا. */
+function dataUrlToBlob(dataUrl){
+  try{
+    var m = /^data:([^;,]+)?(;base64)?,(.*)$/.exec(String(dataUrl || ''));
+    if(!m) return null;
+    var mime = m[1] || 'image/jpeg';
+    var raw = m[3] || '';
+    var bytes;
+    if(m[2]){
+      var bin = atob(raw);
+      bytes = new Uint8Array(bin.length);
+      for(var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else {
+      var dec = decodeURIComponent(raw);
+      bytes = new Uint8Array(dec.length);
+      for(var j = 0; j < dec.length; j++) bytes[j] = dec.charCodeAt(j);
+    }
+    var blob = new Blob([bytes], {type: mime});
+    var ext = (mime === 'image/png') ? 'png' : (mime === 'image/webp') ? 'webp' : 'jpg';
+    try{ blob.name = 'photo.' + ext; }catch(e){}
+    return blob;
+  }catch(e){ return null; }
+}
+function uploadPhotoFile(blob, kind){
+  var fd = new FormData();
+  fd.append('file', blob, blob.name || 'photo.jpg');
+  fd.append('kind', kind);
+  var headers = {};
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  if(tok) headers['Authorization'] = 'Bearer ' + tok;
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = null;
+  if(ctrl) timer = setTimeout(function(){ try{ ctrl.abort(); }catch(e){} }, 60000);
+  var clear = function(){ if(timer){ clearTimeout(timer); timer = null; } };
+  /* لا Content-Type هنا عمدًا: المتصفح يضبط multipart boundary بنفسه. */
+  return fetch(API_BASE + '/uploads/photo', {method: 'POST', headers: headers, body: fd, signal: ctrl ? ctrl.signal : undefined}).then(function(res){
+    clear();
+    return res.text().then(function(txt){
+      var data = null;
+      try{ data = txt ? JSON.parse(txt) : null; }catch(e){ data = null; }
+      if(!res.ok){
+        var msg = (data && data.message) ? String(data.message) : ('خطأ من المنصة (' + res.status + ')');
+        var err = new Error(msg);
+        err.status = res.status;
+        throw err;
+      }
+      if(!data || !data.url) throw new Error('لم يُرجع الخادم رابطًا للصورة');
+      return data.url;
+    });
+  }).catch(function(e){
+    clear();
+    if(e && e.name === 'AbortError'){
+      var ae = new Error('انتهت مهلة رفع الصورة — تحقق من الاتصال وحاول مجددًا.');
+      ae.isNetwork = true;
+      throw ae;
+    }
+    throw e;
+  });
+}
+/* يحوّل قيمة صورة واحدة إلى ما يُرسَل للخادم: '' بلا صورة، ورابط http(s)/
+   نسبي كما هو، وdata: URL تُرفع أولًا ويُرجَع رابطها العام. يرفض الوعد
+   عند فشل الرفع — على المتصل إيقاف الحفظ وإظهار الخطأ، لا الحفظ بلا صورة. */
+function resolvePhotoValue(v, kind){
+  if(!v) return Promise.resolve('');
+  if(String(v).indexOf('data:') !== 0) return Promise.resolve(v);
+  var blob = dataUrlToBlob(v);
+  if(!blob) return Promise.reject(new Error('تعذّرت قراءة الصورة المرفوعة — أعد رفعها.'));
+  return uploadPhotoFile(blob, kind);
+}
+function resolvePhotoUrl(key, kind){
+  var v = (typeof imgVal === 'function') ? imgVal(key, '') : '';
+  return resolvePhotoValue(v, kind);
 }
 
 /* ================= صفحة «الانضمام للمنصة» في حسابي ================= */
@@ -14366,6 +14502,11 @@ function renderJoinTab(){
   h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">عايز توصّل طلبات؟</h3>';
   if(cu.courierId){
     h += '<p class="small" style="margin:0 0 10px">بيانات التوصيل الخاصة بك مكتملة ومعتمدة — مهامك تظهر في «مهام التوصيل».</p>'
+      + (function(){ try{
+          var __jc = (typeof W3 !== 'undefined' && W3 && W3.myCourier) || (typeof S !== 'undefined' && S && S.meCourier) || null;
+          if(!__jc || !__jc.id) return '';
+          return '<p class="small" style="margin:0 0 10px">منطقة تغطيتك: <b>'+esc((__jc.coverageAreas||[]).join('، ')||'—')+'</b> — وسيلة النقل: <b>'+w3VehicleLabelAr(__jc.vehicleType)+'</b> — الانتماء: <b>'+esc(w8CourierCompanyLabel(__jc))+'</b></p>';
+        }catch(e){ return ''; } })()
       + '<div class="form-actions"><button class="btn btn-green" onclick="w15OpenPanel(\'courier\')">فتح مهام التوصيل</button></div>';
   } else if(cu.courierGrant){
     h += '<div class="notice notice-green" style="margin-bottom:10px">'+icon('check')+'<span><b>وافق مالك المنصة على طلبك.</b> أكمل بيانات التوصيل الخاصة بك (وسيلة النقل ومناطق التغطية وأوقات التوفر) لتظهر لك المهام.</span></div>'
@@ -14863,8 +15004,10 @@ function obBuildDraft(exBiz, cu){
    _savedId، محذوفات مسجلة). تُمسح المسودة عند الإنهاء الناجح فقط؛ فشل
    الحفظ يُبقيها لإعادة المحاولة. لا تُحفظ هنا أسرار دفع ولا بطاقات —
    الحقول هي نفسها التي تحفظها خطوة الدفع أصلًا (حساب بنكي / محفظة /
-   InstaPay)، وصور data: تُستثنى من الحفظ (قد تتجاوز حصة localStorage)
-   فيُعاد رفعها بعد إعادة التحميل. */
+   InstaPay)، وصور data: لمنتجات المسودة تُستثنى من الحفظ (قد تتجاوز حصة
+   localStorage) فيُعاد رفعها بعد إعادة التحميل؛ أما صورة النشاط الواحدة
+   (R56 F8، D-V1b-1) فتُحفظ كما هي — صورة واحدة مصغّرة (~7KB) لا تهدد
+   الحصة، ومسحها كان يضيّع الصورة المختارة عند إعادة التحميل منتصف الورقة. */
 var OB_DRAFT_KEY = 'diarb-wizard-draft-';
 function obDraftKey(){
   try{
@@ -14886,7 +15029,7 @@ function obSaveDraft(){
       prods.push({name: p.name, price: p.price, stock: p.stock, desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: obStripImg(p.img)});
     });
     var dp = OB.draftProd || {};
-    var snap = {step: OB.step, d: {name: d.name || '', cat: d.cat || '', phone: d.phone || '', area: d.area || '', hours: d.hours || '', desc: d.desc || '', img: obStripImg(d.img), bank: d.bank || '', wType: d.wType || 'vodafone', wallet: d.wallet || '', insta: d.insta || '', lat: (typeof d.lat === 'number' ? d.lat : null), lng: (typeof d.lng === 'number' ? d.lng : null)}, products: prods, draftProd: {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''}, _pending: !!OB._pending, _removedSaved: (OB._removedSaved || []).slice()};
+    var snap = {step: OB.step, d: {name: d.name || '', cat: d.cat || '', phone: d.phone || '', area: d.area || '', hours: d.hours || '', desc: d.desc || '', img: (d.img || ''), bank: d.bank || '', wType: d.wType || 'vodafone', wallet: d.wallet || '', insta: d.insta || '', lat: (typeof d.lat === 'number' ? d.lat : null), lng: (typeof d.lng === 'number' ? d.lng : null)}, products: prods, draftProd: {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''}, _pending: !!OB._pending, _removedSaved: (OB._removedSaved || []).slice()};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
 }
@@ -16753,15 +16896,32 @@ function empLogout(){
   S.wallet = {real:0, promo:0, points:0, txns:[]};
   S.addresses = [];
   try{ if(typeof W4 !== 'undefined' && W4){ W4.walletSrv = null; W4.refundsMine = null; W4.refundsSrv = null; } }catch(e){}  S.meEmployee = null; S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
+  /* R56 (NEW-3): إبطال التوكن على الخادم أيضًا قبل مسحه محليًا — خروج
+     الموظف يستخدم نفس التوكن، فلو بقي صالحًا على الخادم لظل يعمل بعد الخروج. */
+  try{ revokeServerSession(); }catch(e){}
   clearToken();
   S.serverPerms = null; S.meRole = null; S.isOwner = false;
   setRole('customer');
   toast('تم تسجيل خروج الموظف — أنت الآن تتصفح كزائر، ويمكنك الدخول بحسابك العادي أو كموظف من «تسجيل الدخول».');
 }
+/* R56 (NEW-3): إبطال التوكن على الخادم عند الخروج — POST /auth/logout
+   يرفع نسخة التوكن (tokenVersion) فيمنع التوكن القديم من العمل حتى لو
+   اتنسخ قبل الخروج. fire-and-forget: الخروج المحلي يتم دائمًا حتى لو فشل
+   الطلب (أوفلاين)؛ retries: 0 لأن الإبطال فعّال من أول مرة ولا داعي
+   لإعادة المحاولة. تُستدعى قبل clearToken() حتى يصل التوكن في الترويسة. */
+function revokeServerSession(){
+  if(!getToken()) return;
+  try{
+    apiPost('/auth/logout', {}, {retries: 0, timeoutMs: 5000}).catch(function(){});
+  }catch(e){}
+}
 /* تسجيل الخروج: يمسح جلسة الحساب الحالي فقط ويعيد المستخدم ضيفًا —
    بيانات التطبيق المحفوظة (الحسابات والطلبات وكل شيء) تبقى كما هي. */
 function doLogout(){
   if(!accountActive()){ toast('أنت تتصفح كضيف الآن — لا توجد جلسة مسجّلة للخروج منها.', true); return; }
+  /* R56 (NEW-3): أبطل التوكن على الخادم أولًا — قبل مسحه محليًا — حتى
+     لا يبقى صالحًا 30 يومًا بعد الخروج. */
+  try{ revokeServerSession(); }catch(e){}
   var nm = (S.account && S.account.name) || '';
   addLog('سجّل «'+nm+'» الخروج من حسابه وعاد للتصفح كضيف.');
   S.account = {status:'guest', name:'', email:'', code:'', customerId:''};
@@ -16798,7 +16958,12 @@ function doLogout(){
   try{
     if(typeof W4 !== 'undefined' && W4){
       W4.notifs = null; W4.unreadCount = 0; W4.users = {}; W4.subsByVendor = {}; W4.subsLoaded = false; W4.subsLoadFailed = false; W4.opsLoaded = false; W4.reportsLoaded = false; W4.dueList = [];
-      W4.ads = []; W4.adReport = null; W4.tickets = []; W4.ticketKpis = null; W4.ticketNotes = {}; W4.ticketMeta = {};
+      W4.ads = []; W4.adReport = null; W4.tickets = []; W4.viewingTickets = []; W4.ticketKpis = null; W4.ticketNotes = {}; W4.ticketMeta = {};
+      /* R56 (F3): الخروج يُصفّر طابع مزامنة التذاكر أيضًا — وإلا بقي
+         W4.lastTicketSync > 0 من الجلسة السابقة فقرأت قائمة اللوحة رقمًا
+         (صفرًا كاذبًا أو رقم الجلسة السابقة) بدل «…»، ومنع إعادة إطلاق
+         المزامنة D-12 التي تشترط !lastTicketSync للدخول التالي. */
+      W4.lastTicketSync = 0; W4._tickKick = 0;
       W4.reports = null; W4.employees = []; W4.roles = []; W4.departments = []; W4.departmentsLoaded = false; W4.audit = null; W4.ops = null;
       W4.myOrders = []; W4.myOrdersLoaded = false; W4.orders = []; W4.bookings = [];
       W4.badges = {}; W4.team = {}; W4.teamLoaded = {}; W4.plans = []; W4.plansById = {}; W4.lastSync = 0;
@@ -17105,6 +17270,20 @@ function rejectReview(kind, id){
 /* لوحة تحكم المنصة: إضافة تبويب المراجعة */
 /* R9/5b: عدّاد قائمة مالك — «…» قبل اكتمال أول مزامنة لمصدره، لا صفر كاذب */
 function w9MenuCount(n, ready){ return ready ? String(n) : '…'; }
+/* R56 (F3): عدد التذاكر المفتوحة من مصدر واحد — القائمة الكاملة من
+   /tickets (W4.tickets) قبل فصل طلبات المعاينة عن S.complaints. عدّ
+   S.complaints وحدها كان ينقص طلبات المعاينة المفتوحة، فقرأت قائمة
+   اللوحة «3» بينما مؤشر الخادم (ticketKpis.open) يقرأ «5» — نفس التعريف
+   (غير محلولة/مغلقة) على نفس الصفوف، وبنفس القيمة. W4.tickets فارغة قبل
+   أول مزامنة فيُستخدم S.complaints كبديل (بيانات تجريبية قبل المزامنة). */
+function w4OpenTicketCount(){
+  var list = null;
+  try{ if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.tickets) && W4.tickets.length) list = W4.tickets; }catch(e){}
+  if(!list) list = (typeof S !== 'undefined' && S && S.complaints) || [];
+  var n = 0;
+  list.forEach(function(t){ if(t && ['resolved','closed'].indexOf(t.status)===-1) n++; });
+  return n;
+}
 function renderAdmin(){
   /* لا تُعرض اللوحة إطلاقًا قبل اكتمال جلب صلاحيات الجلسة من الخادم — حالة
      تحميل بدل اللوحة، حتى لا يرى أحد (ولو لحظيًا) أقسامًا ليست من صلاحياته */
@@ -17126,7 +17305,7 @@ function renderAdmin(){
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
     {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
-    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (S.complaints.filter(function(c){return ['resolved','closed'].indexOf(c.status)===-1;}).length+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
+    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
   adminGroups.forEach(function(gr){
@@ -18188,7 +18367,12 @@ function submitListing(kind){
     var adBody = {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
     if(myBiz) adBody.vendorId = myBiz.id;
     if(size && size > 0) adBody.sizeSqm = size;
-    if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }    try{ var __li = (typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : ''; if(__li) adBody.imageUrl = __li; }catch(e){}
+    if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }    /* R56 (Defect 1): صورة الإعلان data: URL كانت تُرسَل كما هي إلى الخادم
+       (بلا مسح ولا رفع) فتُحفظ base64 ضخمة في قاعدة البيانات. تُرفع أولًا
+       إلى POST /uploads/photo (kind 'ad') ويُرسَل رابطها العام كـ imageUrl؛
+       فشل الرفع يوقف الإرسال برسالة صادقة مع فك قفل الإرسال المزدوج. */
+    resolvePhotoValue((typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : '', 'ad').then(function(upUrl){
+    if(upUrl) adBody.imageUrl = upUrl;
     dnCreatePost('/ads', adBody).then(function(ad){
       if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
       W8_LISTING_GATE = '';
@@ -18196,7 +18380,8 @@ function submitListing(kind){
       addLog('نشر مستخدم إعلانًا جديدًا ('+(kind==='estate'?'عقارات':'مبوبة')+'): «'+title+'» — أُرسل إلى المنصة وبانتظار مراجعة الإدارة.');
       ownerInbox('إعلان جديد بانتظار مراجعتك: «'+title+'» ('+(kind==='estate'?'عقارات':'مبوبة')+' — '+egp(price)+') من «'+l.owner+'» — مش هيظهر للناس غير بعد اعتمادك.', 'adsreview', 'مراجعة الإعلان واعتماده');
       saveState(); render();      toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.' + ((kind==='estate' && l.listingFee != null && l.listingFee > 0) ? ' رسم النشر ' + egp(l.listingFee) + ': حوّل المبلغ وأرسل رقم الإيصال من «إعلاناتي في هذا القسم».' : ''));
-    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });    return;
+    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('تعذّر رفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول مجددًا.'), true); });    return;
   }
   var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
   S.listings.unshift(l);
@@ -18234,7 +18419,7 @@ function carsExtraHTML(){
   h += '<div class="sec-head"><h2>عندك عربية للبيع؟ أضفها هنا</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">حط السعر والوصف والمميزات ورقم التواصل — إعلانك يروح للإدارة الأول ومش بيظهر غير بعد اعتمادها.</p>'
     + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر؛ إن كان لديك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. '+AD_PAY_NOTE+'</span></div>'
-    + '<div class="form-grid">';
+    + '<div class="form-grid">'
     + '<div class="field"><label for="car-title">العنوان *</label><input id="car-title" placeholder="مثال: هيونداي إلنترا 2018" /></div>'
     + '<div class="field"><label for="car-type">النوع *</label><select id="car-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option'+(t==='سيارات ومركبات'?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="car-area">المنطقة المستهدفة</label><select id="car-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
@@ -18283,7 +18468,11 @@ function submitCarListing(){
   if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
   var secUuid = (S.catUuid && S.catUuid['cars']) || '';  var carBody = {package: adPkgServerId(carPay.pkg.id), titleAr: title, price: carPay.pkg.price, paidAmount: carPay.pkg.price, receiptNumber: carPay.receipt, paymentMethod: carPay.method, startsAt: carPay.startsAt, endsAt: carPay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
   if(myBiz) carBody.vendorId = myBiz.id;
-  try{ var __ci = (typeof imgVal === 'function') ? imgVal('car', '') : ''; if(__ci) carBody.imageUrl = __ci; }catch(e){}
+  /* R56 (Defect 1): نفس إصلاح إعلان العقارات/المبوبة — صورة السيارة data: URL
+     كانت تُرسَل كما هي؛ تُرفع أولًا إلى POST /uploads/photo (kind 'ad')
+     ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يوقف الإرسال مع فك القفل. */
+  resolvePhotoValue((typeof imgVal === 'function') ? imgVal('car', '') : '', 'ad').then(function(upUrl){
+  if(upUrl) carBody.imageUrl = upUrl;
   dnCreatePost('/ads', carBody).then(function(ad){
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();    W8_LISTING_GATE = '';
     var l = {id:'lst'+Date.now(), kind:'cars', type:carType, title:title, price:price, size:null, areaName:(carArea||'الكل'), desc:desc||'—', features:feat, contact:contact, img: (carBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color:'#4a5a6a', rejectReason:'', time: nowStr()};
@@ -18293,6 +18482,7 @@ function submitCarListing(){
     saveState(); render();
     toast('تم إرسال إعلان سيارتك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.');
   }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'تعذّر إرسال الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('تعذّر رفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول مجددًا.'), true); });
 }
 /* ---------- ربط الأزرار الجديدة + التهيئة ---------- */
 __bridge('trackContact',function(){return trackContact;},function(v){trackContact=v;});
@@ -18959,7 +19149,16 @@ saveProduct = function(ev){
      منتجاته، فلا يُحظر هنا إلا الموقوف فعليًا. */
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending')){ toast('نشاطك موقوف حاليًا — لا يمكنك إضافة منتجات أو تعديلها حتى يعيد مالك المنصة تفعيله.', true); return; }
   if(b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); return; }
-  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: (img && img.indexOf('data:') !== 0) ? img : '', sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product'), unit: unitVal};
+  /* R56 (Defect 1): الصورة المختارة data: URL كانت تُمسح إلى imageUrl ''
+     فيُحفظ المنتج بلا صورة. تُرفع الصورة أولًا إلى POST /uploads/photo
+     ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يوقف الحفظ برسالة صادقة
+     ولا يحفظ المنتج بلا صورة. حارس إرسال واحد يمنع حفظًا مكررًا أثناء الرفع. */
+  if(window.__savingProduct){ return; }
+  window.__savingProduct = true;
+  var __doneSaving = function(){ window.__savingProduct = false; };
+  resolvePhotoValue(img, 'product').then(function(uploadedUrl){
+  img = uploadedUrl || '';
+  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, imageUrl: img, sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product'), unit: unitVal};
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;  if(editingProd){
     var pid = editingProd;
     apiPatch('/products/' + pid, payload).then(function(){
@@ -18969,15 +19168,19 @@ saveProduct = function(ev){
       if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
       refreshServerProducts(b.id).then(function(){ render(); });
       toast('تم حفظ تعديلات المنتج.');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ المنتج — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ المنتج — حاول مرة أخرى.'), true); }).then(__doneSaving, __doneSaving);
   } else {
     dnCreatePost('/vendors/' + b.id + '/products', payload).then(function(sp){
       if(sp && sp.id){ var lp = srvProductToLocal(sp); lp.img = img || lp.img; lp.color = color; lp.sizes = sizesArr; lp.kind = kind; lp.unit = unitVal; var exLp = prodOf(lp.id); if(exLp){ exLp.sizes = sizesArr; exLp.unit = unitVal; } else S.products.unshift(lp); }
       addLog('أضاف صاحب نشاط «' + b.name + '» منتجًا جديدًا «' + name + '» — حُفظ على المنصة ويظهر في صفحة نشاطه وقسمه والبحث.');      if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
       refreshServerProducts(b.id).then(function(){ render(); });
       toast('تمت إضافة المنتج — يظهر الآن في صفحة نشاطك وقسمه والبحث.');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إضافة المنتج — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إضافة المنتج — حاول مرة أخرى.'), true); }).then(__doneSaving, __doneSaving);
   }
+  }).catch(function(err){
+    __doneSaving();
+    toast('تعذّر رفع صورة المنتج — لم يُحفظ المنتج. ' + (err && err.message ? err.message : 'حاول مجددًا.'), true);
+  });
 };
 deleteProduct = function(pid){
   if(!prodOf(pid)){ toast('تعذّر العثور على هذا المنتج — قد يكون محذوفًا بالفعل.', true); return; }
@@ -19080,7 +19283,13 @@ finishOnboarding = function(){
       /* منتج حُفظ فعلًا في محاولة سابقة (أعيد فتح الإنهاء بعد فشل جزئي)
          لا يُرسَل مرة ثانية — وإلا تكرر في القائمة. */
       if(p._savedId) return Promise.resolve();
-      return dnCreatePost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: (p.img && p.img.indexOf('data:') !== 0) ? p.img : '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), kind: p.kind || ((['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')}).then(function(sp){        if(sp && sp.id) p._savedId = sp.id;      }).catch(function(err){ failed.push({p: p, err: err}); });
+      /* R56 (Defect 1): صورة منتج الإعداد تُرفع أولًا إلى POST /uploads/photo
+         ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يسقط المنتج في failed[]
+         فيُسقط الإنهاء كله برسالة تسمّي المنتج (الآلية القائمة) — لا حفظ
+         صامت بلا صورة، والناجح محفوظ في p._savedId فلا يتكرر عند إعادة المحاولة. */
+      return resolvePhotoValue(p.img || '', 'product').then(function(uploadedUrl){
+        return dnCreatePost('/vendors/' + bizId + '/products', {nameAr: p.name, description: p.desc || '', categoryId: catUuid, price: p.price, stock: p.stock, imageUrl: uploadedUrl || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), kind: p.kind || ((['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')}).then(function(sp){        if(sp && sp.id) p._savedId = sp.id;      });
+      }).catch(function(err){ failed.push({p: p, err: err}); });
     }
     var chain = Promise.resolve();
     prods.forEach(function(p){
@@ -19116,7 +19325,18 @@ finishOnboarding = function(){
      through to the local mirror (best effort) — never to a dead
      button: the P22-1 guard is released only by its existing release
      sites inside the branches. */
-  refreshServerJoinRequests(false).catch(function(){}).then(function(){
+  /* R56 (F8, D-V1b-1): صورة النشاط تُرفع أولًا إلى POST /uploads/photo
+     (kind 'vendor') ويُرسَل رابطها العام كـ imageUrl في جسم الإنشاء
+     (_nvBody) أو التعديل (_profBody)؛ رابط http(s) موجود يبقى كما هو
+     (resolvePhotoValue يمرّره دون رفع)، وفشل الرفع يوقف الإنهاء كله
+     برسالة عربية صادقة — لا حفظ صامت بلا صورة. */
+  if(typeof imgVal === 'function') OB.d.img = imgVal('ob-biz', OB.d.img || '');
+  var vendorImgUrl = '';
+  var __vendorImgErr = null;
+  resolvePhotoValue(OB.d.img || '', 'vendor').then(function(u){ vendorImgUrl = u || ''; }).catch(function(err){ __vendorImgErr = err; }).then(function(){
+    if(__vendorImgErr) throw __vendorImgErr;
+    return refreshServerJoinRequests(false).catch(function(){});
+  }).then(function(){
     /* R22 (W1/F1): reuse the merchant's EXISTING vendor for the
        sheet's CHOSEN category (any status) instead of POSTing a
        duplicate. This supersedes P22-2 Change 4(a)'s category-blind
@@ -19143,6 +19363,9 @@ finishOnboarding = function(){
          المعالج — ثم طرق الدفع ثم المنتجات، وأي فشل — بما فيه فشل إضافة منتج — يوقف السلسلة برسالة خطأ تسمّي المنتج، دون توست نجاح ودون فتح اللوحة؛ والمنتجات الناجحة لا تُعاد عند إعادة المحاولة. */
       var _profBody = {nameAr: OB.d.name, description: OB.d.desc, hours: OB.d.hours, area: OB.d.area, phone: OB.d.phone};
       if(typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){ _profBody.lat = OB.d.lat; _profBody.lng = OB.d.lng; }
+      /* R56 (F8, D-V1b-1): صورة النشاط المرفوعة — تُرسَل فقط عند وجود
+         رابط؛ غيابها يعني «اترك الصورة المحفوظة كما هي»، لا مسحها. */
+      if(vendorImgUrl) _profBody.imageUrl = vendorImgUrl;
       /* R54: مسح الحقلين بعد إحداثيات محفوظة يمسحها على الخادم أيضًا
          (قاعدة الخادم: null معًا للمسح) — بلا _hadGeo يُترك القديم. */
       else if(OB._hadGeo && OB.d.lat == null && OB.d.lng == null){ _profBody.lat = null; _profBody.lng = null; }
@@ -19218,6 +19441,8 @@ finishOnboarding = function(){
       var prodErr = null;
       var _nvBody = {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd};
       if(typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){ _nvBody.lat = OB.d.lat; _nvBody.lng = OB.d.lng; }
+      /* R56 (F8, D-V1b-1): صورة النشاط المرفوعة — تُرسَل فقط عند وجود رابط. */
+      if(vendorImgUrl) _nvBody.imageUrl = vendorImgUrl;
       dnCreatePost('/vendors', _nvBody).then(function(nv){        if(nv && nv.id) upsertBizFromServer(nv);
         /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
            كانت تُسقط بصمت لأن addProdsTo لم يُستدعَ إلا في فرع النشاط الموجود. */
@@ -19234,6 +19459,13 @@ finishOnboarding = function(){
         mineTab = 'join'; goMine();
       }).catch(function(err){ __obFinishDone(); toast(srvErrMsg(err, 'تعذّر إرسال النشاط — حاول مرة أخرى.'), true); });
     }
+  }).catch(function(err){
+    /* R56 (F8, D-V1b-1): لا يصل هنا إلا فشل رفع صورة النشاط نفسه —
+       سلاسل الفرعين الداخليتين تلتقطان أخطاءهما؛ وأي خطأ آخر متسرّب
+       يُعاد رميه كما كان قبل هذا الإصلاح. */
+    if(err !== __vendorImgErr) throw err;
+    __obFinishDone();
+    toast('تعذّر رفع صورة النشاط — لم يُحفظ نشاطك. ' + (__vendorImgErr && __vendorImgErr.message ? __vendorImgErr.message : 'حاول مجددًا.'), true);
   });
 };
 /* ---------- ٦) صفحة النشاط: تحديث فوري من الخادم عند الفتح ---------- */
@@ -21626,7 +21858,28 @@ function w3GeoStatusHTML(){
     : (g.status==='denied' ? '<span class="pill pill-late">الموقع مرفوض — فعّله من إعدادات المتصفح للعمل</span>'
     : '<span class="pill pill-conf">الموقع متوقف — فعّله لتصبح متاحًا وتقبل المهام</span>');
   return '<div class="kv"><span>حالة الموقع (GPS)</span><b>'+label+'</b></div>'
+    + (g.status!=='on' ? w3LastKnownLocationHTML() : '')
     + (g.status!=='on' ? '<div class="form-actions" style="margin-top:6px"><button class="btn btn-gold btn-sm" onclick="w3GeoEnable()">تفعيل الموقع الآن</button></div>' : '');
+}
+/* R56 (NEW-2): آخر موقع معروف من الخادم — يُعرض عندما لا تُشارَك
+   المشاركة الحية (إذن مرفوض/متوقف)، حتى يعرف المندوب متى أُرسل موقعه
+   آخر مرة؛ العمر بنفس صياغة «منذ X دقيقة» في وصف مسافة المندوب
+   (w3CourierDistanceLabel). المصدر W3.myCourier (GET /couriers/me)
+   أولًا ثم S.meCourier (جلسة /auth/me) — وكلاهما يحمل الآن
+   lat/lng/lastLocationAt. عند المشاركة الحية تُعرض الحالة الحية وحدها. */
+function w3LastKnownLocationHTML(){
+  var c = null;
+  try{ c = (typeof W3 !== 'undefined' && W3 && W3.myCourier) || (typeof S !== 'undefined' && S && S.meCourier) || null; }catch(e){}
+  if(!c || c.lat == null || c.lng == null || !c.lastLocationAt) return '';
+  var at = new Date(c.lastLocationAt).getTime();
+  if(!at) return '';
+  var mins = Math.max(0, Math.round((Date.now() - at) / 60000));
+  var age = mins === 0 ? 'الآن' : (mins < 60 ? 'منذ ' + mins + ' دقيقة' : 'منذ أكثر من ساعة');
+  var when = '';
+  try{ when = new Date(at).toLocaleString('ar-EG', {dateStyle:'medium', timeStyle:'short'}); }catch(e){ when = ''; }
+  return '<div class="kv" style="margin-top:6px"><span>آخر موقع معروف</span><b>'
+    + '<a href="https://www.google.com/maps/search/?api=1&query=' + Number(c.lat) + ',' + Number(c.lng) + '" target="_blank" rel="noopener">' + esc(when) + '</a>'
+    + ' <span class="small muted">(' + esc(age) + ')</span></b></div>';
 }
 function w3GeoEnable(){
   w3GeoRequest().then(function(ok){
@@ -22076,6 +22329,14 @@ var W4 = {
   dueList: [], employees: [], roles: [], departments: [], departmentsLoaded: false,
   audit: null, reports: null, reportsLoaded: false, notifs: null, unreadCount: 0,
   ads: [], adReport: null, tickets: [], ticketKpis: null, ticketNotes: {},
+  /* R56 F7 (NEW-8): the mapped viewing-request tickets, kept as
+     complaint-shaped objects so the Support tab can render the FULL
+     ticket list. w4SyncTickets splits them out of S.complaints (they
+     also live as viewing recs in S.viewingRequests for the hall tab /
+     dashboard); without this second home they were invisible to every
+     S.complaints-based surface while the server KPI / ops center saw
+     all of them — the shared root cause of NEW-7 + NEW-8. */
+  viewingTickets: [],
   ticketRepliesLoaded: {}, tasks: [], ops: null, opsLoaded: false,
   myOrders: [], myOrdersLoaded: false, myOrdersLoading: false, myOrdersLoadFailed: false,
   badges: {}, badgeDetail: '', team: {}, teamLoaded: {},
@@ -22859,12 +23120,43 @@ function w4MapTicket(t){
     reopenCount: 0, lastReopenedTs: null, server: t
   };
 }
+/* R56 F7 (NEW-8) — the ticket list the Support tab renders, and the
+   finder every ticket action uses. The /tickets list is split by
+   w4SyncTickets into S.complaints (ordinary tickets) and
+   W4.viewingTickets (viewing-request tickets, also mirrored as viewing
+   recs in S.viewingRequests); the Support tab is the ONE surface that
+   must show both halves, newest first. The complaints tab, its menu
+   count, the ops-center local fallback and «تذاكري» keep using
+   S.complaints only, on purpose. */
+function w4FindTicket(id){
+  var c = null;
+  (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  if(c) return c;
+  ((typeof W4 !== 'undefined' && W4 && W4.viewingTickets) || []).forEach(function(x){ if(x.id === id) c = x; });
+  return c;
+}
+function w4SupportTickets(){
+  var all = (S.complaints || []).concat((typeof W4 !== 'undefined' && W4 && W4.viewingTickets) || []);
+  all.sort(function(a, b){
+    var ta = a && a.createdTs ? new Date(a.createdTs).getTime() : 0;
+    var tb = b && b.createdTs ? new Date(b.createdTs).getTime() : 0;
+    return tb - ta;
+  });
+  return all;
+}
 function w4SyncTickets(){
   if(!w4IsAuthed()) return Promise.resolve();
+  /* R56 (F3): حارس الجلسة — ردّ أُطلق في جلسة سابقة (مثلًا جلسة بائع)
+     ووصل بعد تسجيل الخروج ودخول حساب آخر يجب تجاهله، وإلا كتبت بيانات
+     الجلسة السابقة فوق بيانات الجلسة الحالية وختمت lastTicketSync بطابع
+     جديد. التوكن هو هوية الجلسة: تغيّره يعني جلسة أخرى. */
+  var __sessTok = ''; try{ __sessTok = getToken() || ''; }catch(e){}
+  function __sameSession(){ try{ return (getToken() || '') === __sessTok; }catch(e){ return false; } }
   /* عدّادات الدعم تُجلب بالتوازي مع قائمة التذاكر — لا بعد طلبات التفاصيل —
      وعند وصولها تُحدَّث W4.ticketKpis ويُعاد الرسم */
-  var kpiJob = w4IsOwner() ? apiGet('/tickets/kpis').then(function(k){ W4.ticketKpis = k || null; return k; }).catch(function(){ return null; }) : Promise.resolve(null);
+  var kpiJob = w4IsOwner() ? apiGet('/tickets/kpis').then(function(k){ if(!__sameSession()) return null; W4.ticketKpis = k || null; return k; }).catch(function(){ return null; }) : Promise.resolve(null);
   return apiGet('/tickets').then(function(list){
+    if(!__sameSession()) return [];
     var arr = Array.isArray(list) ? list : [];
     W4.lastTicketSync = Date.now();
     try{
@@ -22872,6 +23164,12 @@ function w4SyncTickets(){
       var viewings = [], rest = [];
       mapped.forEach(function(c){ if(w4IsViewingTicket(c)) viewings.push(c); else rest.push(c); });
       S.complaints = rest;
+      /* R56 F7 (NEW-8): keep the split-out viewing tickets as
+         complaint-shaped objects too — the Support tab renders the union
+         (w4SupportTickets), so they are no longer invisible there while
+         the server KPI counts them. S.complaints stays viewing-free, so
+         the «الشكاوى والاقتراحات» tab/menu (3 جديدة) is unchanged. */
+      W4.viewingTickets = viewings;
       if(!Array.isArray(S.viewingRequests)) S.viewingRequests = [];
       viewings.forEach(function(c){
         var b = null; (S.businesses||[]).forEach(function(x){ if(c.details && c.details.indexOf(x.name) > -1) b = x; });
@@ -22885,8 +23183,10 @@ function w4SyncTickets(){
     W4.tickets = arr;
     var jobs = arr.slice(0, 20).map(function(t){
       return apiGet('/tickets/' + t.id).then(function(full){
-        var c = null;
-        (S.complaints || []).forEach(function(x){ if(x.id === t.id) c = x; });
+        /* R56 F7: replies enrich the union, not S.complaints only —
+           viewing tickets would otherwise render in the Support tab
+           with no replies ever attached. */
+        var c = w4FindTicket(t.id);
         if(!c || !full) return;
         var reps = Array.isArray(full.replies) ? full.replies : [];
         c.replies = reps.map(function(r){ return {by: 'الإدارة', text: r.body || '', time: r.createdAt ? w3FmtCairo(r.createdAt) : '', ts: r.createdAt || ''}; });
@@ -22900,14 +23200,20 @@ function w4SyncTickets(){
     return Promise.all(jobs);
   }).catch(function(e){ w4LogErr('tickets', e); return []; }).then(function(){
     return kpiJob;
-  }).then(function(){ try{ if(adminTab==='support'||adminTab==='complaints'||adminTab==='ordersbookings') render(); }catch(e){} });
+  /* R56 (F3): أعد الرسم عند اكتمال المزامنة في أي تبويب — لا في
+     «الدعم/الشكاوى/الطلبات» فقط — وإلا بقيت قائمة اللوحة على الرقم القديم
+     بعد وصول بيانات جديدة والمالك على تبويب آخر. w6SafeRender يؤجّل الرسم
+     أثناء تفاعل المستخدم (R35) ولا يضيف أي طلب شبكة: المزامنة نفسها
+     تُطلق مرة واحدة كما قبل. */
+  }).then(function(){ try{ if(!__sameSession()) return; if(typeof w6SafeRender === 'function') w6SafeRender(); else if(adminTab==='support'||adminTab==='complaints'||adminTab==='ordersbookings') render(); }catch(e){} });
 }
 function w4LoadTicketNotes(id){
   return apiGet('/tickets/' + id + '/internal-notes').then(function(list){
     var arr = Array.isArray(list) ? list : [];
     W4.ticketNotes[id] = arr;
-    var c = null;
-    (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+    /* R56 F7: notes attach to the union member (a viewing ticket's
+       notes live on the same mapped object the Support tab renders). */
+    var c = w4FindTicket(id);
     if(c) c.notes = arr.map(function(n){ return {by: 'موظف', text: n.body || '', time: n.createdAt ? w3FmtCairo(n.createdAt) : '', ts: n.createdAt || ''}; });
     return arr;
   }).catch(function(e){ w4LogErr('ticket-notes', e); return []; });
@@ -24844,13 +25150,27 @@ supportKpis = function(){
     /* لا مؤشرات خادم ولا مزامنة تذاكر بعد: حالة تحميل «…» بدل عدّ قائمة محلية فارغة */
     return {open: '…', avgResponseHrs: null, avgResolutionHrs: null, respN: '…', resN: '…'};
   }
-  return __w4orig_supportKpis ? __w4orig_supportKpis() : {open: 0, avgResponseHrs: null, avgResolutionHrs: null, respN: 0, resN: 0};
+  /* R56 merge (F3+F7): with no server KPI yet, the open count comes
+     from the SAME full list the Support tab renders (ordinary +
+     viewing tickets) — via w4SupportTickets(). This subsumes F3's
+     w4OpenTicketCount() over W4.tickets (same set, same count — the
+     menu keeps using w4OpenTicketCount()); exactly one fallback is
+     kept here. Averages stay the original's. */
+  var base = __w4orig_supportKpis ? __w4orig_supportKpis() : {open: 0, avgResponseHrs: null, avgResolutionHrs: null, respN: 0, resN: 0};
+  base.open = w4SupportTickets().filter(function(c){ return ['resolved', 'closed'].indexOf(c.status) === -1; }).length;
+  return base;
 };
 /* D-03: قائمة التذاكر المشتركة بين تبويبي «الدعم» و«الشكاوى والاقتراحات» —
    withActions=true تعرض أدوات الإدارة كاملة (تبويب «الدعم»)، وfalse تعرض
    الوارد فقط مع زر «فتح في الدعم» (تبويب «الشكاوى والاقتراحات»). */
 function w4TicketListHTML(withActions){
   var kpi = supportKpis();
+  /* R56 F7 (NEW-8): the Support tab (withActions=true) renders the FULL
+     ticket list — ordinary tickets + viewing-request tickets — while
+     the complaints tab (false) keeps S.complaints only. Before this,
+     both rendered S.complaints, so the 2 viewing tickets never appeared
+     in Support even though the header KPI (server) counted 5 open. */
+  var list = withActions ? w4SupportTickets() : (S.complaints || []);
   var h = (withActions
     ? '<p class="muted" style="margin-top:0">تذاكر دعم المستخدمين من «مركز المساعدة» — من المنصة. غيّر الحالة واكتب ردًا — يصل الرد والحالة الجديدة إلى المستخدم في «تذاكري» مع إشعار فوري. الملاحظات الداخلية لا يراها المستخدم أبدًا.</p>'
     : '<p class="muted" style="margin-top:0">شكاوى واقتراحات المستخدمين الواردة من «مركز المساعدة» — للرد والمعالجة افتح التذكرة في تبويب «الدعم».</p>')
@@ -24860,9 +25180,9 @@ function w4TicketListHTML(withActions){
     + '<div class="stat-card"><b>' + (kpi.avgResolutionHrs === null ? '—' : kpi.avgResolutionHrs + ' ساعة') + '</b><span>متوسط زمن الحل (' + kpi.resN + ' تذكرة)</span></div>'
     + '</div>';
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-tk-q">بحث داخل التذاكر</label><input id="w45-tk-q" placeholder="ابحث برقم التذكرة أو موضوعها أو اسم المرسِل…" oninput="w45FilterCards(this, \'section.card\', \'#w45-tk-list\')" /></div></section>';
-  if(!S.complaints.length) return h + '<div class="empty">' + ((W4.ticketKpis == null && !(W4.lastTicketSync > 0)) ? 'جارٍ تحميل تذاكر الدعم من المنصة…' : 'لا توجد تذاكر دعم بعد.') + '</div>';
+  if(!list.length) return h + '<div class="empty">' + ((W4.ticketKpis == null && !(W4.lastTicketSync > 0)) ? 'جارٍ تحميل تذاكر الدعم من المنصة…' : 'لا توجد تذاكر دعم بعد.') + '</div>';
   h += '<div class="grid" id="w45-tk-list" style="gap:12px">';
-  S.complaints.forEach(function(c){
+  list.forEach(function(c){
     var srvStatus = W4_TICKET_LOCAL_TO_SRV[c.status] || 'new';
     var nextSrv = W4_TICKET_NEXT_SRV[srvStatus] || [];
     var nextBtns = nextSrv.map(function(sst){
@@ -24913,7 +25233,7 @@ function w4ShowTicketNotes(id){
 }
 setTicketStatus = function(id, st){
   if(guardPerm('orders', 'w', 'تحديث حالة تذاكر الدعم')) return false;
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c){ toast('تعذّر العثور على هذه التذكرة.', true); return false; }
   if(TICKET_STATUSES.indexOf(st) === -1){ toast('حالة غير معروفة للتذكرة.', true); return false; }
   var srvSt = W4_TICKET_LOCAL_TO_SRV[st];
@@ -24934,7 +25254,7 @@ setTicketStatus = function(id, st){
 };
 assignTicket = function(id){
   if(guardPerm('orders', 'w', 'إسناد تذاكر الدعم لموظف')) return false;
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c) return false;
   var sel = document.getElementById('tka-' + id);
   var empUserId = sel ? sel.value : '';
@@ -24946,7 +25266,7 @@ assignTicket = function(id){
 };
 addTicketNote = function(id){
   if(guardPerm('orders', 'w', 'إضافة ملاحظات داخلية على التذاكر')) return false;
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c) return false;
   var el = document.getElementById('tkn-' + id);
   var text = el ? el.value.trim() : '';
@@ -24958,7 +25278,7 @@ addTicketNote = function(id){
   return true;
 };
 reopenTicket = function(id, who){
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c || c.status === 'closed'){
     if(c && c.status === 'closed') toast('التذكرة مغلقة نهائيًا على المنصة — افتح تذكرة جديدة وسيرد عليك فريق الدعم.', true);
     else toast('هذه التذكرة ليست مغلقة.', true);
@@ -25157,7 +25477,7 @@ openInternalTaskDetail = function(id){
     + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 };
 convertTicketToTask = function(id){
-  var c = null; (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  var c = w4FindTicket(id); /* R56 F7: the union — a viewing ticket's actions (status/assign/note/reopen) must find it too */
   if(!c){ toast('تعذّر العثور على هذه التذكرة.', true); return; }
   openTaskForm('ticket', id, 'متابعة التذكرة ' + c.no + ' — ' + c.subject);
 };
@@ -31556,12 +31876,15 @@ if(__w11orig_adminComplaints){
 }
 function w11AskDeleteTicket(id){
   if(!(typeof w4IsOwner === 'function' && w4IsOwner())){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
-  var c = null;
-  (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
+  /* R56 F7: lookup + removal cover the union (a viewing ticket deleted
+     from the Support tab must vanish from W4.viewingTickets too). */
+  var c = (typeof w4FindTicket === 'function') ? w4FindTicket(id) : null;
   w6ConfirmDo('حذف التذكرة نهائيًا', 'سيُحذف تذكرة الدعم' + (c ? ' «<b>' + esc(c.subject || '') + '</b>» (' + esc(c.no || '') + ')' : '') + ' نهائيًا من المنصة بكل ردودها وملاحظاتها. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'ticket', id: id, name: c ? (c.subject || '') : '', no: c ? (c.no || '') : '', run: function(){
     var snapComplaints = (S.complaints || []).slice();
+    var snapViewingTickets = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.viewingTickets)) ? W4.viewingTickets.slice() : null;
     var snapTickets = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.tickets)) ? W4.tickets.slice() : null;
     S.complaints = (S.complaints || []).filter(function(x){ return x.id !== id; });
+    try{ if(snapViewingTickets) W4.viewingTickets = W4.viewingTickets.filter(function(x){ return x.id !== id; }); }catch(e){}
     try{ if(snapTickets) W4.tickets = W4.tickets.filter(function(t){ return t.id !== id; }); }catch(e){}
     try{ saveState(); }catch(e){}
     closeModal();
@@ -31571,6 +31894,7 @@ function w11AskDeleteTicket(id){
       if(typeof w4SyncTickets === 'function') w4SyncTickets().then(function(){ render(); }).catch(function(){});
     }).catch(function(e){
       S.complaints = snapComplaints;
+      if(snapViewingTickets) W4.viewingTickets = snapViewingTickets;
       if(snapTickets) W4.tickets = snapTickets;
       try{ saveState(); }catch(e){}
       render();
