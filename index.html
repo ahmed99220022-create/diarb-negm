@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '9d32b86';
+var DN_BUILD = 'bd351c2';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1482,6 +1482,13 @@ function splashBootUI(state, msg){
    الجلسة بالتوكن المحفوظ إن وُجد. عند أي فشل: لا بيانات إطلاقًا — رسالة على
    شاشة البداية مع زر إعادة المحاولة. */
 var __bootAttempts = 0;
+/* R62 — header restore gate: true unless a session restore is actually
+   in flight (bootFromApi sets it false at start, true when the restore
+   settles). renderRegBtn() hides all three auth buttons while a stored
+   token's restore is pending, instead of flashing guest buttons to a
+   signed-in user. Default true is fail-safe: if boot never runs, the
+   header follows the normal rule. */
+window.__sessionRestoreDone = true;
 /* R35 (S12-D-01/D-05): apply the public settings the server returns on
    boot — news visibility (R11) + the owner-set city values + the
    owner-set ad packages. Only non-empty city strings override the
@@ -1522,6 +1529,7 @@ function applyPublicSettings(ps){
   }catch(e){}
 }
 function bootFromApi(){
+  window.__sessionRestoreDone = false;
   splashBootUI('loading');
   __bootAttempts++;
   return apiGet('/health').then(function(){    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/news').catch(function(){ return null; }), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })]);
@@ -1531,12 +1539,22 @@ function bootFromApi(){
     try{ applyPublicSettings(res[6]); }catch(e){}
     window.__bootDone = true;    var restore = getToken() ? apiGet('/auth/me').then(function(me){      applyMe(me);
       return fetchServerPerms();
-    }).catch(function(){
-      clearToken();
-      S.serverPerms = null; S.meRole = null; S.isOwner = false;
-      S.account = {status:'guest', name:'', email:'', code:'', customerId:''};
-      S.currentCustomerId = '';
+    }).catch(function(err){
+      /* R62 (D3) — only a real auth rejection (401/403) discards the
+         session. A transient network error (err.isNetwork, no status)
+         must NOT clear the stored token: since R59 the token lives
+         until the user logs out, so this catch was the main way a
+         session was lost without the user asking. On a network error
+         leave the token AND the account state alone — the app boots
+         as guest for now and the next boot restores the session. */
+      if(err && (err.status === 401 || err.status === 403)){
+        clearToken();
+        S.serverPerms = null; S.meRole = null; S.isOwner = false;
+        S.account = {status:'guest', name:'', email:'', code:'', customerId:''};
+        S.currentCustomerId = '';
+      }
     }) : Promise.resolve();
+    restore.then(function(){ window.__sessionRestoreDone = true; });
     return restore;
   }).then(function(){
     __bootAttempts = 0;
@@ -3461,7 +3479,7 @@ async function refreshPushCard(){
       return;
     }
     if(window.Notification && Notification.permission === 'denied'){
-      body.innerHTML = 'الإشعارات مقفولة للموقع ده. فعّلها كده:<br>1) دوس علامة القفل اللي جنب عنوان الموقع فوق<br>2) اختار «إعدادات الموقع»<br>3) الإشعارات ← «سماح»<br>4) ارجع هنا ودوس «أعد فحص الإذن» (أو حدّث الصفحة)، وبعدين دوس «تفعيل الإشعارات».';
+      body.innerHTML = 'الإشعارات مقفولة للموقع ده. فعّلها كده:<br>1) دوس أيقونة الضبط اللي جنب عنوان الموقع فوق<br>2) اختار «إعدادات الموقع»<br>3) الإشعارات ← «سماح»<br>4) ارجع هنا ودوس «أعد فحص الإذن» (أو حدّث الصفحة)، وبعدين دوس «تفعيل الإشعارات».<br>ولو لسه مفيش إشعارات بعد كده، اتأكد إن إشعارات تطبيق Chrome نفسه مفتوحة من إعدادات الموبايل (الإعدادات ← التطبيقات ← Chrome ← الإشعارات).';
       if(btn){ btn.style.display = ''; btn.textContent = 'أعد فحص الإذن'; btn.onclick = function(){ refreshPushCard(); }; }
       return;
     }
@@ -3470,10 +3488,16 @@ async function refreshPushCard(){
     if(sub){
       body.innerHTML = '<b>الإشعارات مفعّلة على هذا الجهاز.</b>';
       if(btn){ btn.style.display = ''; btn.textContent = 'إيقاف الإشعارات على هذا الجهاز'; btn.onclick = togglePush; }
+    } else if(isIOS && !standalone){
+      /* R62 (D2) — push cannot work on iOS until the app is added to the
+         Home Screen, so there is no «تفعيل» button here: it would promise
+         an activation the tap cannot deliver. The text tells the user
+         what to do; once opened from the Home Screen icon this branch no
+         longer applies and the button appears. */
+      body.textContent = 'على آيفون: أضف التطبيق إلى الشاشة الرئيسية أولًا (مشاركة ← إضافة إلى الشاشة الرئيسية)، ثم افتحه من الأيقونة وفعّل الإشعارات من هنا.';
+      if(btn) btn.style.display = 'none';
     } else {
-      body.textContent = (isIOS && !standalone)
-        ? 'على آيفون: أضف التطبيق إلى الشاشة الرئيسية أولًا (مشاركة ← إضافة إلى الشاشة الرئيسية)، ثم افتحه من الأيقونة وفعّل الإشعارات من هنا.'
-        : 'اضغط «تفعيل الإشعارات» وسيطلب منك المتصفح الإذن مرة واحدة.';
+      body.textContent = 'اضغط «تفعيل الإشعارات» وسيطلب منك المتصفح الإذن مرة واحدة.';
       if(btn){ btn.style.display = ''; btn.textContent = 'تفعيل الإشعارات'; btn.onclick = togglePush; }
     }
   }catch(e){
@@ -3493,10 +3517,23 @@ async function togglePush(){
       toast('تم إيقاف الإشعارات على هذا الجهاز.');
     } else {
       var perm = await Notification.requestPermission();
-      if(perm !== 'granted'){ toast('لم تمنح إذن الإشعارات.', true); return; }
-      var fresh = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64ToU8(cfg.publicKey) });
-      var plain = fresh.toJSON();
-      await apiPost('/push/subscriptions', { endpoint: plain.endpoint, keys: plain.keys, userAgent: navigator.userAgent || '' });
+      /* R62 (D1) — denying in the prompt is the most common way to become
+         denied: refresh the card so the R57 denied guidance appears at
+         once instead of waiting for the «حسابي» page to re-render (the
+         button would otherwise sit dead — Chrome never re-prompts). */
+      if(perm !== 'granted'){ toast('لم تمنح إذن الإشعارات.', true); refreshPushCard(); return; }
+      try{
+        var fresh = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64ToU8(cfg.publicKey) });
+        var plain = fresh.toJSON();
+        await apiPost('/push/subscriptions', { endpoint: plain.endpoint, keys: plain.keys, userAgent: navigator.userAgent || '' });
+      }catch(subErr){
+        /* R62 (B3) — a failed subscribe used to vanish into the generic
+           outer catch; tell the user plainly it did not activate and
+           refresh the card so it shows the true permission state. */
+        toast('تعذّر تفعيل الإشعارات على هذا الجهاز — تأكد من إذن الإشعارات وحاول مرة أخرى.', true);
+        refreshPushCard();
+        return;
+      }
       toast('تم تفعيل الإشعارات على هذا الجهاز.');
     }
     refreshPushCard();
@@ -15460,9 +15497,16 @@ try{ if(!window.__API_BOOT){ migrateCatalog(); saveState(); } render(); }catch(e
 /* ---------- التسجيل وتفعيل الحساب بالكود ---------- */
 function accountActive(){ return !!(S && S.account && S.account.status==='active'); }
 function renderRegBtn(){
-  var b = document.getElementById('regBtn'); if(b) b.style.display = accountActive() ? 'none' : '';
-  var lg = document.getElementById('loginBtn'); if(lg) lg.style.display = accountActive() ? 'none' : '';
-  var lo = document.getElementById('logoutBtn'); if(lo) lo.style.display = accountActive() ? '' : 'none';
+  /* R62 — while a stored token's session restore is still pending, the
+     signed-in state is unknown: hide all three auth buttons instead of
+     flashing guest buttons to a signed-in user for ~1.5 s while the app
+     connects. Guests with no token skip the gate (no restore to wait
+     for); once the restore settles the normal rule applies. */
+  var restorePending = false;
+  try{ restorePending = !!getToken() && !window.__sessionRestoreDone; }catch(e){}
+  var b = document.getElementById('regBtn'); if(b) b.style.display = (restorePending || accountActive()) ? 'none' : '';
+  var lg = document.getElementById('loginBtn'); if(lg) lg.style.display = (restorePending || accountActive()) ? 'none' : '';
+  var lo = document.getElementById('logoutBtn'); if(lo) lo.style.display = (!restorePending && accountActive()) ? '' : 'none';
 }
 function openRegister(msg, edit){
   if(accountActive()){
@@ -22380,7 +22424,9 @@ function w4Err(e){
        re-login instead of leaving the panel looking dead. Other statuses
        keep the existing behaviour (server message as-is). */
     if(e && (e.status === 401 || e.status === 403)){
-      toast('انتهت صلاحية جلستك أو تغيّر الحساب المسجّل دخوله — سجّل دخولك مرة أخرى ثم أعد المحاولة.', true);
+      /* R62 (D4) — sessions never expire (R59): a 401 means the session
+         was ended (logout / revocation / suspension), never an expiry. */
+      toast('تم إنهاء جلستك أو تغيّر الحساب المسجّل دخوله — سجّل دخولك مرة أخرى ثم أعد المحاولة.', true);
       try{ if(typeof openLogin === 'function') openLogin(); }catch(_){}
       return;
     }
