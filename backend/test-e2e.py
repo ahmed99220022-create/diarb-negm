@@ -1137,7 +1137,10 @@ expect403("D8b customer cannot reset another user's password", "POST", f"/admin/
 
 # D8c — cash in both directions
 # (cash order needs a product on the test vendor — create one first)
-s, jvp = call("POST", f"/vendors/{jv_id}/products", customer, {"nameAr": "منتج نقدي", "categoryId": cats[1]["id"], "price": 60, "stock": 10})
+# R65: the order must accrue >= 50 commission (10% of a 500 total) AND
+# the vendor must be a commission-accruing model ('both' keeps the 500
+# subscription too) — commission cash is capped at owed (400 if over).
+s, jvp = call("POST", f"/vendors/{jv_id}/products", customer, {"nameAr": "منتج نقدي", "categoryId": cats[1]["id"], "price": 500, "stock": 10})
 check("D8c test product on vendor", s in (200, 201) and jvp.get("id"), jvp)
 s, cash_order = call("POST", "/orders", customer, {
     "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
@@ -1146,6 +1149,8 @@ s, cash_order = call("POST", "/orders", customer, {
 check("D8c customer->merchant cash order created (COD)", s in (200, 201) and cash_order.get("paymentStatus") == "pending_cod", cash_order.get("paymentStatus"))
 s, b = call("PATCH", f"/orders/{cash_order['id']}/status", customer, {"status": "confirmed"})
 check("D8c vendor confirms cash order -> delivery task created", s == 200 and b.get("status") == "confirmed", b.get("status"))
+s, jv_both = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"revenueModel": "both"})
+check("D8c vendor flipped to both so commission accrues (R65)", s == 200 and (jv_both.get("vendor") or {}).get("revenueModel") == "both", jv_both)
 s, comm = call("POST", f"/subscriptions/vendor/{jv_id}/commission-cash-paid", admin, {"amount": 50, "method": "cash"})
 check("D8c merchant->owner commission cash recorded", s in (200, 201) and float(comm.get("amount")) == 50 and comm.get("method") == "cash", comm)
 
@@ -1321,7 +1326,7 @@ check("R18 scratch vendor created", s in (200, 201) and sv.get("id"), sv)
 sv_id = sv["id"]
 s, b = call("PATCH", f"/vendors/{sv_id}/status", admin, {"status": "approved"})
 check("R18 scratch vendor approved", s == 200 and b.get("status") == "approved", b.get("status"))
-s, terms = call("PATCH", f"/vendors/{sv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
+s, terms = call("PATCH", f"/vendors/{sv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500, "revenueModel": "both"})
 check("R18 scratch vendor terms set", s == 200 and terms.get("subscription", {}).get("status") == "active", terms)
 s, vsub = call("GET", f"/subscriptions/vendor/{sv_id}", admin)
 sub_id = vsub.get("id") if s == 200 else None
@@ -1329,6 +1334,16 @@ amt = float(vsub.get("amountMonthly") or 0) if s == 200 else 0
 check("R18 scratch subscription amount is 500", s == 200 and abs(amt - 500) < 0.01, vsub)
 s, b = call("POST", f"/subscriptions/{sub_id}/mark-cash-paid", admin, {})
 check("R18 mark-cash-paid records a ledger payment", s in (200, 201), b)
+# R65: commission cash is capped at owed, and a subscription-only vendor
+# owes 0 — so this vendor is 'both' (terms above) and accrues 100
+# commission first with a 1000 COD pickup order (10% of 1000).
+s, svp = call("POST", f"/vendors/{sv_id}/products", admin, {"nameAr": "منتج عمولة", "categoryId": cats[1]["id"], "price": 1000, "stock": 10})
+check("R18 scratch product for commission accrual", s in (200, 201) and svp.get("id"), svp)
+s, svo = call("POST", "/orders", customer, {
+    "vendorId": sv_id, "items": [{"productId": svp["id"], "quantity": 1}],
+    "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
+})
+check("R18 scratch order accrues 100 commission", s in (200, 201) and svo.get("id"), svo)
 s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
 mine = [x for x in (subs.get("subscribers") or []) if x["vendorId"] == sv_id] if s == 200 else []
 check("R18 subscribers endpoint lists the vendor", s == 200 and len(mine) == 1, f"status={s} count={len(mine)}")
@@ -1651,7 +1666,11 @@ def psql(q):
     # W1: parallel waves run their own Postgres on other ports (W2 :5434,
     # W4 :5432, W1 :5435). Honor PGPORT (default 5432 = upstream behavior).
     port = os.environ.get("PGPORT", "5432")
-    env = {"PGPASSWORD": "diarbnegm_dev", "PATH": "/usr/bin:/bin:/usr/local/bin"}
+    # R65: this VM's postgres is the per-worker pgw1 instance on :5435
+    # with binaries in /var/tmp/pgw1-bin/bin (no /usr/bin/psql, nothing
+    # on 5432). Honor the harness PGPASSWORD when set (run-all.sh
+    # exports it); fall back to the upstream dev password.
+    env = {"PGPASSWORD": os.environ.get("PGPASSWORD", "diarbnegm_dev"), "PATH": "/var/tmp/pgw1-bin/bin:/usr/bin:/bin:/usr/local/bin"}
     r = subprocess.run(["psql", "-h", "localhost", "-p", port, "-U", "diarbnegm", "-d", db,                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],                       capture_output=True, text=True, env=env)
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
     return r.stdout.strip()
@@ -10413,6 +10432,187 @@ check("R64 (g) same requestId replays the stored result",
       s == 201 and _r64_replay.get("idempotentReplay") is True and _r64_replay.get("deleted") == _r64_first.get("deleted"), _r64_replay)
 check("R64 (g) password value absent from every admin.reset audit row",
       all(OWNER_PW not in json.dumps(r) for r in _r64_audit("admin.reset")))
+
+# ===== R65 — per-vendor revenue-model choice (Ahmed 2026-12-06) =====
+# Subscription AND commission both exist; the OWNER chooses per vendor:
+# subscription only, commission only, or both. Runs AFTER the R64
+# factory/demo resets above, so it re-fetches categories and re-logs-in
+# (the resets re-seed with fresh ids; pre-reset tokens are dead).
+# Uses fresh email users (like the S2 section) so it is safe in any
+# order and re-runnable against the same DB.
+s, _r65_cats = call("GET", "/categories")
+check("R65 categories re-fetched after R64 resets", s == 200 and len(_r65_cats) == 18, len(_r65_cats) if isinstance(_r65_cats, list) else _r65_cats)
+_r65_rest = next((c for c in _r65_cats if c.get("slug") == "restaurants"), None)
+_r65_docs = next((c for c in _r65_cats if c.get("slug") == "doctors"), None)
+assert _r65_rest and _r65_docs, "restaurants/doctors categories missing"
+s, _r65_admin_b = call("POST", "/auth/login", body={"phone": "01000000000", "password": OWNER_PW})
+assert s in (200, 201) and _r65_admin_b.get("token"), (s, _r65_admin_b)
+_r65_admin = _r65_admin_b["token"]
+_R65_TAG_WORDS = {"a": "ألف", "b": "باء", "c": "جيم", "d": "دال", "e": "هاء", "f": "واو"}
+def _r65_user(tag):
+    mail = f"r65{tag}{int(time.time())}@example.com"
+    s, reg = call("POST", "/auth/register-email", body={"fullName": f"بائع اختبار عام نموذج {_R65_TAG_WORDS[tag]}", "email": mail, "password": "TestPass2026!", "phone": _r61_phone()})
+    assert s in (200, 201) and reg.get("sent") is True, (s, reg)
+    s, ver = call("POST", "/auth/verify-email", body={"email": mail, "code": get_code(mail)})
+    assert s in (200, 201) and ver.get("token"), (s, ver)
+    s, me = call("GET", "/auth/me", ver["token"])
+    assert s == 200 and me.get("id"), (s, me)
+    return ver["token"], me["id"]
+# The R64 demo reset wipes the seed phone customers (01000000003 does
+# NOT come back — the demo seed creates its own demo customers), so the
+# R65 ordering customer is a fresh registered user, not the seed one.
+_r65_customer, _r65_customer_id = _r65_user("f")
+def _r65_vendor(tok, cat, name, approve_body):
+    s, v = call("POST", "/vendors", tok, {"nameAr": name, "categoryId": cat["id"], "city": "ديرب نجم"})
+    assert s in (200, 201) and v.get("status") == "pending", (s, v)
+    return v
+def _r65_product(tok, vid, price):
+    s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج اختبار R65 {int(time.time())}", "categoryId": _r65_rest["id"], "price": price, "stock": 100000})  # stock MUST be set: no stock defaults to 0 and every order 400s with "Not enough stock"
+    assert s in (200, 201) and p.get("id"), (s, p)
+    return p
+def _r65_paydetails(tok, vid):
+    s, b = call("PATCH", f"/vendors/{vid}/payment-details", tok, {"paymentDetails": {"instapay": "r65@instapay", "wallets": {"vodafone": "01001234567"}}})
+    assert s == 200, (s, b)
+def _r65_order(vid, pid):
+    s, o = call("POST", "/orders", _r65_customer, {"vendorId": vid, "items": [{"productId": pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم"})
+    assert s in (200, 201) and o.get("id") and o.get("status") != "cancelled", (s, o)
+    return o
+# commission-only approve: NO subscription row, model reported everywhere.
+_r65_tok_a, _r65_uid_a = _r65_user("a")
+_r65_va = _r65_vendor(_r65_tok_a, _r65_rest, "مطعم عمولة فقط R65", None)
+s, _r65_ra = call("POST", f"/vendors/{_r65_va['id']}/approve", _r65_admin, {"ownerId": _r65_uid_a, "revenueModel": "commission", "commissionPercent": 10, "categoryId": _r65_rest["id"]})
+check("R65 commission-only approve: model commission, no subscription row", s in (200, 201) and (_r65_ra.get("vendor") or {}).get("revenueModel") == "commission" and _r65_ra.get("subscription") is None and float((_r65_ra.get("vendor") or {}).get("commissionPercent")) == 10, _r65_ra.get("vendor"))
+s, _r65_sub_a = call("GET", f"/subscriptions/vendor/{_r65_va['id']}", _r65_admin)
+check("R65 commission-only vendor view: subscription null, standing none", s == 200 and _r65_sub_a.get("subscription") is None and _r65_sub_a.get("standing") == "none" and _r65_sub_a.get("revenueModel") == "commission", _r65_sub_a)
+# commission-only + subscription terms is a contradiction -> 400, still pending.
+_r65_tok_b, _r65_uid_b = _r65_user("b")
+_r65_vb = _r65_vendor(_r65_tok_b, _r65_rest, "مطعم عمولة متناقض R65", None)
+s, _r65_rb = call("POST", f"/vendors/{_r65_vb['id']}/approve", _r65_admin, {"ownerId": _r65_uid_b, "revenueModel": "commission", "commissionPercent": 10, "amountMonthly": 500, "categoryId": _r65_rest["id"]})
+check("R65 commission-only + amountMonthly approve -> 400", s == 400, _r65_rb)
+s, _r65_vb2 = call("GET", f"/vendors/{_r65_vb['id']}", _r65_admin)
+check("R65 contradictory approve leaves vendor pending", s == 200 and _r65_vb2.get("status") == "pending", _r65_vb2.get("status"))
+# booking sections must stay subscription.
+_r65_tok_c, _r65_uid_c = _r65_user("c")
+_r65_vc = _r65_vendor(_r65_tok_c, _r65_docs, "عيادة عمولة R65", None)
+for _r65_m in ("commission", "both"):
+    s, _r65_rc = call("POST", f"/vendors/{_r65_vc['id']}/approve", _r65_admin, {"ownerId": _r65_uid_c, "revenueModel": _r65_m, "commissionPercent": 10, "categoryId": _r65_docs["id"]})
+    check(f"R65 booking section approve as {_r65_m} -> 400", s == 400, _r65_rc)
+s, _r65_rc2 = call("POST", f"/vendors/{_r65_vc['id']}/approve", _r65_admin, {"ownerId": _r65_uid_c, "categoryId": _r65_docs["id"]})
+check("R65 booking vendor approves fine as subscription", s in (200, 201) and (_r65_rc2.get("vendor") or {}).get("revenueModel") == "subscription", _r65_rc2.get("vendor"))
+s, _r65_rc3 = call("PATCH", f"/vendors/{_r65_vc['id']}/terms", _r65_admin, {"revenueModel": "both"})
+check("R65 setVendorTerms cannot flip a booking vendor to both -> 400", s == 400, _r65_rc3)
+# commission accrues on orders; absent from subscribers/dues.
+_r65_paydetails(_r65_tok_a, _r65_va["id"])
+_r65_pa = _r65_product(_r65_tok_a, _r65_va["id"], 100)
+_r65_oa = _r65_order(_r65_va["id"], _r65_pa["id"])
+_r65_exp_a = round(float(_r65_oa["total"]) * 10) / 100
+s, _r65_ca = call("GET", f"/subscriptions/vendor/{_r65_va['id']}/commission", _r65_admin)
+check("R65 commission endpoint: accrued/owed = 10% of the order, orders row matches", s == 200 and abs(float(_r65_ca.get("accrued")) - _r65_exp_a) < 0.01 and abs(float(_r65_ca.get("owed")) - _r65_exp_a) < 0.01 and float(_r65_ca.get("paid")) == 0 and any(o.get("orderId") == _r65_oa["id"] and o.get("orderNumber") == _r65_oa["orderNumber"] and abs(float(o.get("commission")) - _r65_exp_a) < 0.01 for o in (_r65_ca.get("orders") or [])), _r65_ca)
+s, _r65_ca_own = call("GET", f"/subscriptions/vendor/{_r65_va['id']}/commission", _r65_tok_a)
+check("R65 vendor reads his own commission detail", s == 200 and abs(float(_r65_ca_own.get("owed")) - _r65_exp_a) < 0.01, _r65_ca_own)
+s, _r65_ca_str = call("GET", f"/subscriptions/vendor/{_r65_va['id']}/commission", _r65_customer)
+check("R65 stranger cannot read another vendor's commission -> 403", s == 403, _r65_ca_str)
+s, _r65_subs = call("GET", "/subscriptions/admin/subscribers", _r65_admin)
+check("R65 commission-only vendor absent from subscribers", s == 200 and not any(r.get("vendorId") == _r65_va["id"] for r in (_r65_subs.get("subscribers") or [])), len(_r65_subs.get("subscribers") or []))
+s, _r65_dues = call("GET", "/subscriptions/admin/dues", _r65_admin)
+check("R65 commission-only vendor absent from dues overdue", s == 200 and not any(r.get("vendorId") == _r65_va["id"] for r in (_r65_dues.get("overdue") or [])), len(_r65_dues.get("overdue") or []))
+# commission receipt flow: over-owed 400, second pending 409, confirm, cap.
+s, _r65_over = call("POST", f"/subscriptions/vendor/{_r65_va['id']}/submit-commission-receipt", _r65_tok_a, {"method": "cash", "amount": _r65_exp_a + 1})
+check("R65 commission receipt over owed -> 400", s == 400, _r65_over)
+s, _r65_rec = call("POST", f"/subscriptions/vendor/{_r65_va['id']}/submit-commission-receipt", _r65_tok_a, {"method": "cash", "amount": _r65_exp_a})
+check("R65 commission receipt submitted pending, kind commission", s in (200, 201) and _r65_rec.get("kind") == "commission" and _r65_rec.get("status") == "pending", _r65_rec)
+s, _r65_rec2 = call("POST", f"/subscriptions/vendor/{_r65_va['id']}/submit-commission-receipt", _r65_tok_a, {"method": "cash", "amount": 1})
+check("R65 second pending commission receipt -> 409", s == 409, _r65_rec2)
+s, _r65_conf = call("POST", f"/subscriptions/receipts/{_r65_rec['id']}/confirm", _r65_admin, {})
+check("R65 commission receipt confirm -> confirmed", s in (200, 201) and _r65_conf.get("status") == "confirmed", _r65_conf)
+s, _r65_ca2 = call("GET", f"/subscriptions/vendor/{_r65_va['id']}/commission", _r65_admin)
+check("R65 after confirm: owed 0, paid = amount", s == 200 and float(_r65_ca2.get("owed")) == 0 and abs(float(_r65_ca2.get("paid")) - _r65_exp_a) < 0.01, _r65_ca2)
+s, _r65_reconf = call("POST", f"/subscriptions/receipts/{_r65_rec['id']}/confirm", _r65_admin, {})
+check("R65 re-confirm -> 409", s == 409, _r65_reconf)
+s, _r65_overpaid = call("POST", f"/subscriptions/vendor/{_r65_va['id']}/commission-cash-paid", _r65_admin, {"amount": 1, "method": "cash"})
+check("R65 cash-paid over owed (0) -> 400", s == 400, _r65_overpaid)
+# reject moves no money.
+_r65_pb = _r65_product(_r65_tok_a, _r65_va["id"], 50)
+_r65_ob = _r65_order(_r65_va["id"], _r65_pb["id"])
+s, _r65_cb = call("GET", f"/subscriptions/vendor/{_r65_va['id']}/commission", _r65_admin)
+_r65_owed_b = float(_r65_cb.get("owed"))
+_r65_paid_b = float(_r65_cb.get("paid"))  # cumulative: the confirm test already paid _r65_exp_a; reject must leave it unchanged
+check("R65 second order accrues fresh commission", s == 200 and _r65_owed_b > 0, _r65_cb)
+s, _r65_recb = call("POST", f"/subscriptions/vendor/{_r65_va['id']}/submit-commission-receipt", _r65_tok_a, {"method": "instapay", "receiptNumber": f"R65-{int(time.time())}", "amount": _r65_owed_b})
+assert s in (200, 201), (s, _r65_recb)
+s, _r65_rejb = call("POST", f"/subscriptions/receipts/{_r65_recb['id']}/reject", _r65_admin, {"reason": "رقم غير واضح"})
+check("R65 commission receipt reject -> rejected", s in (200, 201) and _r65_rejb.get("status") == "rejected", _r65_rejb)
+s, _r65_cb2 = call("GET", f"/subscriptions/vendor/{_r65_va['id']}/commission", _r65_admin)
+check("R65 after reject: owed unchanged, paid unchanged", s == 200 and abs(float(_r65_cb2.get("owed")) - _r65_owed_b) < 0.01 and abs(float(_r65_cb2.get("paid")) - _r65_paid_b) < 0.01, _r65_cb2)
+# subscription-only: commission never accrues, dues do.
+_r65_tok_d, _r65_uid_d = _r65_user("d")
+_r65_vd = _r65_vendor(_r65_tok_d, _r65_rest, "مطعم اشتراك فقط R65", None)
+s, _r65_rd = call("POST", f"/vendors/{_r65_vd['id']}/approve", _r65_admin, {"ownerId": _r65_uid_d, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _r65_rest["id"]})
+check("R65 subscription-only approve reports model subscription", s in (200, 201) and (_r65_rd.get("vendor") or {}).get("revenueModel") == "subscription", _r65_rd.get("vendor"))
+_r65_paydetails(_r65_tok_d, _r65_vd["id"])
+_r65_pd = _r65_product(_r65_tok_d, _r65_vd["id"], 200)
+_r65_od = _r65_order(_r65_vd["id"], _r65_pd["id"])
+s, _r65_cd = call("GET", f"/subscriptions/vendor/{_r65_vd['id']}/commission", _r65_admin)
+check("R65 subscription-only: commission 0 despite orders (effective % 0)", s == 200 and float(_r65_cd.get("commissionPercent")) == 0 and float(_r65_cd.get("accrued")) == 0 and float(_r65_cd.get("owed")) == 0, _r65_cd)
+s, _r65_subs2 = call("GET", "/subscriptions/admin/subscribers", _r65_admin)
+_r65_row_d = next((r for r in (_r65_subs2.get("subscribers") or []) if r.get("vendorId") == _r65_vd["id"]), None)
+check("R65 subscription-only row: dues 500, commissionOwed 0, model on row", _r65_row_d is not None and _r65_row_d.get("revenueModel") == "subscription" and float(_r65_row_d.get("commissionOwed")) == 0 and float(_r65_row_d.get("owedAmount")) == 500, _r65_row_d)
+s, _r65_badrec = call("POST", f"/subscriptions/vendor/{_r65_vd['id']}/submit-commission-receipt", _r65_tok_d, {"method": "cash", "amount": 1})
+check("R65 commission receipt for subscription-only vendor -> 400", s == 400, _r65_badrec)
+# both: dues AND commission accrue; all four cash-paid methods work.
+_r65_tok_e, _r65_uid_e = _r65_user("e")
+_r65_ve = _r65_vendor(_r65_tok_e, _r65_rest, "مطعم الاثنين R65", None)
+s, _r65_re = call("POST", f"/vendors/{_r65_ve['id']}/approve", _r65_admin, {"ownerId": _r65_uid_e, "revenueModel": "both", "amountMonthly": 500, "commissionPercent": 10, "categoryId": _r65_rest["id"]})
+check("R65 both approve: model both + subscription row exists", s in (200, 201) and (_r65_re.get("vendor") or {}).get("revenueModel") == "both" and _r65_re.get("subscription") is not None, _r65_re.get("vendor"))
+_r65_paydetails(_r65_tok_e, _r65_ve["id"])
+_r65_pe = _r65_product(_r65_tok_e, _r65_ve["id"], 100)
+_r65_oe = _r65_order(_r65_ve["id"], _r65_pe["id"])
+_r65_exp_e = round(float(_r65_oe["total"]) * 10) / 100
+s, _r65_ce = call("GET", f"/subscriptions/vendor/{_r65_ve['id']}/commission", _r65_admin)
+check("R65 both: commission accrues", s == 200 and abs(float(_r65_ce.get("accrued")) - _r65_exp_e) < 0.01, _r65_ce)
+s, _r65_subs3 = call("GET", "/subscriptions/admin/subscribers", _r65_admin)
+_r65_row_e = next((r for r in (_r65_subs3.get("subscribers") or []) if r.get("vendorId") == _r65_ve["id"]), None)
+check("R65 both row: dues 500 AND commissionOwed > 0", _r65_row_e is not None and float(_r65_row_e.get("owedAmount")) == 500 and abs(float(_r65_row_e.get("commissionOwed")) - _r65_exp_e) < 0.01, _r65_row_e)
+for _r65_meth in ("cash", "wallet", "instapay", "bank_transfer"):
+    s, _r65_mp = call("POST", f"/subscriptions/vendor/{_r65_ve['id']}/commission-cash-paid", _r65_admin, {"amount": 1, "method": _r65_meth})
+    check(f"R65 commission-cash-paid works via {_r65_meth}", s in (200, 201) and float(_r65_mp.get("amount")) == 1 and _r65_mp.get("method") == _r65_meth, _r65_mp)
+s, _r65_ce2 = call("GET", f"/subscriptions/vendor/{_r65_ve['id']}/commission", _r65_admin)
+check("R65 four method payments reduce owed by 4", s == 200 and abs(float(_r65_ce2.get("owed")) - (_r65_exp_e - 4)) < 0.01, _r65_ce2)
+s, _r65_dues2 = call("GET", "/subscriptions/admin/dues", _r65_admin)
+check("R65 dues byModel: both + subscription buckets populated", s == 200 and (_r65_dues2.get("byModel") or {}).get("both", {}).get("vendorCount", 0) >= 1 and (_r65_dues2.get("byModel") or {}).get("subscription", {}).get("vendorCount", 0) >= 1, _r65_dues2.get("byModel"))
+# terms switch flips the gate both ways (on the subscription-only vendor).
+s, _r65_sw1 = call("PATCH", f"/vendors/{_r65_vd['id']}/terms", _r65_admin, {"revenueModel": "commission"})
+check("R65 terms switch to commission", s == 200 and (_r65_sw1.get("vendor") or {}).get("revenueModel") == "commission", _r65_sw1.get("vendor"))
+_r65_exp_d = round(float(_r65_od["total"]) * 10) / 100
+s, _r65_cd2 = call("GET", f"/subscriptions/vendor/{_r65_vd['id']}/commission", _r65_admin)
+check("R65 after switch to commission: commission accrues from existing orders", s == 200 and abs(float(_r65_cd2.get("accrued")) - _r65_exp_d) < 0.01, _r65_cd2)
+s, _r65_subs4 = call("GET", "/subscriptions/admin/subscribers", _r65_admin)
+check("R65 after switch to commission: vendor leaves subscribers", s == 200 and not any(r.get("vendorId") == _r65_vd["id"] for r in (_r65_subs4.get("subscribers") or [])), len(_r65_subs4.get("subscribers") or []))
+s, _r65_sw2 = call("PATCH", f"/vendors/{_r65_vd['id']}/terms", _r65_admin, {"revenueModel": "both"})
+check("R65 terms switch to both", s == 200 and (_r65_sw2.get("vendor") or {}).get("revenueModel") == "both", _r65_sw2.get("vendor"))
+s, _r65_subs5 = call("GET", "/subscriptions/admin/subscribers", _r65_admin)
+_r65_row_d2 = next((r for r in (_r65_subs5.get("subscribers") or []) if r.get("vendorId") == _r65_vd["id"]), None)
+check("R65 after switch to both: dues 500 + commission back", _r65_row_d2 is not None and float(_r65_row_d2.get("owedAmount")) == 500 and abs(float(_r65_row_d2.get("commissionOwed")) - _r65_exp_d) < 0.01, _r65_row_d2)
+s, _r65_sw3 = call("PATCH", f"/vendors/{_r65_vd['id']}/terms", _r65_admin, {"revenueModel": "subscription"})
+check("R65 terms switch back to subscription", s == 200 and (_r65_sw3.get("vendor") or {}).get("revenueModel") == "subscription", _r65_sw3.get("vendor"))
+s, _r65_cd3 = call("GET", f"/subscriptions/vendor/{_r65_vd['id']}/commission", _r65_admin)
+check("R65 after switch back: commission 0 again", s == 200 and float(_r65_cd3.get("accrued")) == 0, _r65_cd3)
+# revenue report: per-vendor model, gated commissions, byModel sums agree.
+s, _r65_rep = call("GET", "/admin/reports/revenue", _r65_admin)
+_r65_rows = _r65_rep.get("byVendor") or []
+_r65_bym = _r65_rep.get("byModel") or {}
+_r65_ra_row = next((r for r in _r65_rows if r.get("vendorId") == _r65_va["id"]), None)
+_r65_rd_row = next((r for r in _r65_rows if r.get("vendorId") == _r65_vd["id"]), None)
+_r65_re_row = next((r for r in _r65_rows if r.get("vendorId") == _r65_ve["id"]), None)
+check("R65 revenue rows carry revenueModel", s == 200 and _r65_ra_row and _r65_ra_row.get("revenueModel") == "commission" and _r65_rd_row and _r65_rd_row.get("revenueModel") == "subscription" and _r65_re_row and _r65_re_row.get("revenueModel") == "both", (_r65_ra_row, _r65_rd_row, _r65_re_row))
+check("R65 revenue commissions gated: commission/both > 0, subscription 0", _r65_ra_row and float(_r65_ra_row.get("commissions")) > 0 and _r65_re_row and float(_r65_re_row.get("commissions")) > 0 and _r65_rd_row and float(_r65_rd_row.get("commissions")) == 0, (_r65_ra_row, _r65_rd_row, _r65_re_row))
+_r65_cnt = sum((_r65_bym.get(m) or {}).get("vendorCount", 0) for m in ("subscription", "commission", "both"))
+_r65_csum = sum(float((_r65_bym.get(m) or {}).get("commissions", 0)) for m in ("subscription", "commission", "both"))
+check("R65 revenue byModel: counts == rows, commissions == totals, subscription bucket 0", _r65_cnt == len(_r65_rows) and abs(_r65_csum - float((_r65_rep.get("totals") or {}).get("commissions", 0))) < 0.01 and float((_r65_bym.get("subscription") or {}).get("commissions", 0)) == 0, _r65_bym)
+# audit: terms_set rows carry the model.
+s, _r65_audit = call("GET", "/admin/audit-log", _r65_admin)
+_r65_trows = [a for a in (_r65_audit or []) if a.get("action") == "vendor.terms_set" and a.get("resourceId") in (_r65_va["id"], _r65_ve["id"])]
+check("R65 terms audit rows carry revenueModel", s == 200 and any((a.get("details") or {}).get("revenueModel") == "commission" for a in _r65_trows) and any((a.get("details") or {}).get("revenueModel") == "both" for a in _r65_trows), len(_r65_trows))
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

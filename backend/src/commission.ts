@@ -26,6 +26,54 @@ export const DEFAULT_GLOBAL_COMMISSION_RATE = 10;
 
 export const GLOBAL_COMMISSION_RATE_KEY = 'global_commission_rate';
 
+/** R65 — per-vendor revenue model (Ahmed 2026-12-06: subscription
+ *  AND commission both exist; the OWNER chooses per vendor). One
+ *  model per vendor row:
+ *  - 'subscription' — subscription dues accrue, commission NEVER
+ *    accrues (effective % = 0 in reports and in owed);
+ *  - 'commission' — NO subscription row / dues / reminders /
+ *    suspension; commission accrues on buy-online orders only;
+ *  - 'both' — both accrue.
+ *  Booking sections (non-order categories) MUST be 'subscription'
+ *  (the terms endpoints 400 anything else, commission % forced 0).
+ *  Default 'subscription' = today's behaviour for every existing
+ *  vendor (added by synchronize, no SQL migration). */
+export const REVENUE_MODELS = ['subscription', 'commission', 'both'] as const;
+export type RevenueModel = (typeof REVENUE_MODELS)[number];
+export const DEFAULT_REVENUE_MODEL: RevenueModel = 'subscription';
+
+export function isRevenueModel(v: unknown): v is RevenueModel {
+  return typeof v === 'string' && (REVENUE_MODELS as readonly string[]).includes(v);
+}
+
+/** True when subscription dues accrue under this model. */
+export function subscriptionAccrues(model: RevenueModel | string | null | undefined): boolean {
+  return model === 'subscription' || model === 'both' || model == null;
+}
+
+/** True when commission accrues under this model. */
+export function commissionAccrues(model: RevenueModel | string | null | undefined): boolean {
+  return model === 'commission' || model === 'both';
+}
+
+/** R65 — the effective commission % for one vendor under his model:
+ *  a subscription-only vendor never accrues commission (0), whatever
+ *  % is stored; otherwise the existing R35 rule — the owner's
+ *  explicit per-vendor % wins (any value incl. 0%), a vendor with no
+ *  explicit rate falls back to the global %. A stored % > 0 also
+ *  counts as explicit (the seed/column default is 0, so a nonzero
+ *  rate could only have come from an explicit owner terms-set). */
+export function effectiveCommissionPercentForModel(
+  model: RevenueModel | string | null | undefined,
+  storedPercent: number | null | undefined,
+  commissionExplicit: boolean | null | undefined,
+  globalPct: number,
+): number {
+  if (!commissionAccrues(model)) return 0;
+  if (commissionExplicit || Number(storedPercent) > 0) return Number(storedPercent) || 0;
+  return globalPct;
+}
+
 /** True when the section sells products online (commission can accrue). */
 export function isOrderCategorySlug(slug?: string | null): boolean {
   return !!slug && (ORDER_CATEGORY_SLUGS as readonly string[]).includes(slug);

@@ -142,7 +142,9 @@ export class SubscriptionSchedulerService {
         // the run started: the snapshot is taken before the loop, so
         // this set is exactly "suspended before this run did anything".
         for (const { vendor, summary } of snapshot) {
-          if (vendor.status === 'suspended' && !vendor.manuallySuspended) {
+          // R65 — a commission-only vendor is never an arrears
+          // suspension (no subscription dues exist for him).
+          if (vendor.status === 'suspended' && !vendor.manuallySuspended && vendor.revenueModel !== 'commission') {
             report.alreadySuspended.push({
               vendorId: vendor.id, businessName: vendor.nameAr,
               reason: `owed ${Number(summary?.owedMonths ?? 0)} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`,
@@ -153,6 +155,9 @@ export class SubscriptionSchedulerService {
           try {
             if (!subscription) continue;
             if (vendor.status === 'pending' || vendor.status === 'rejected') continue;
+            // R65 — commission-only vendors are skipped entirely: no
+            // subscription dues, reminders or suspension exist for them.
+            if (vendor.revenueModel === 'commission') continue;
             // A business the owner switched OFF himself is never
             // touched by the payment job (same rule as markCashPaid).
             if (vendor.status === 'suspended' && vendor.manuallySuspended) continue;
