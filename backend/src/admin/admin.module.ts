@@ -1060,6 +1060,7 @@ export class AdminService {
       };
       const allOrderIds: string[] = [];
       const allBookingIds: string[] = [];
+      const allViewingIds: string[] = [];
       await this.ds.transaction(async (tx) => {
         // Fix round 17 — the 409 guard, first inside the transaction:
         // another customer's LIVE order (any status except cancelled /
@@ -1159,6 +1160,13 @@ export class AdminService {
         // ledger (refunds-only balance), refund requests, payment
         // receipts, viewing requests and home-service requests all carry
         // his userId and orphaned on delete before this round.
+        // Audit-followup-4 (W1) — the viewing cascade covers ALL states
+        // (pending/confirmed/cancelled/rejected), like his own orders
+        // and bookings in this same cascade: a cancelled/rejected row is
+        // terminal history OF THIS USER, and keeping it would orphan it
+        // (its userId dangles; the owner list shows a nameless row —
+        // the live Phase C symptom). The ids are collected first so
+        // their notifications can go with them below.
         bump('walletLedger', (await tx.getRepository(WalletLedgerEntry).delete({ userId: id })).affected);
         bump('refundRequests', (await tx.getRepository(RefundRequest).delete({ userId: id })).affected);
         bump('paymentReceipts', (await tx.getRepository(PaymentReceipt).delete({ userId: id })).affected);
@@ -1168,6 +1176,8 @@ export class AdminService {
         // معه؛ إيصالات أنشطته تأتي في حلقة النشاط أدناه.
         bump('pushSubscriptions', (await tx.getRepository(PushSubscription).delete({ userId: id })).affected);
         bump('subscriptionPaymentReceipts', (await tx.getRepository(SubscriptionPaymentReceipt).delete({ submittedBy: id })).affected);
+        const myViewing = await tx.getRepository(ViewingRequest).find({ where: { userId: id }, select: { id: true } });
+        allViewingIds.push(...myViewing.map((v) => v.id));
         bump('viewingRequests', (await tx.getRepository(ViewingRequest).delete({ userId: id })).affected);
         bump('serviceRequests', (await tx.getRepository(ServiceRequest).delete({ userId: id })).affected);
         // R64 (D2) — تقييماته هو تذهب مع حسابه (صف Review يحمل userId
@@ -1309,6 +1319,15 @@ export class AdminService {
             "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds],
           ))?.[0]?.c ?? 0));
           await tx.query("DELETE FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds]);
+        }
+        // Audit-followup-4 (W1) — same rule for his viewing requests:
+        // a status/creation notice pointing at a deleted viewing row
+        // would otherwise open an empty page for its recipient.
+        if (allViewingIds.length) {
+          bump('notifications', Number((await tx.query(
+            "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'viewingRequestId' = ANY($1)", [allViewingIds],
+          ))?.[0]?.c ?? 0));
+          await tx.query("DELETE FROM notifications WHERE data ->> 'viewingRequestId' = ANY($1)", [allViewingIds]);
         }
         // Unlink (do not delete) tickets/tasks assigned to him.
         // (QueryBuilder: a plain .update() set of { assigneeId: null }
