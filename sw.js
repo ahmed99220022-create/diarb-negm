@@ -18,6 +18,20 @@
  * fires 'push' here → we show a notification. Tapping it opens (or
  * focuses) the URL carried in the payload (default: the app home).
  */
+/* R62-followup — activate updates immediately: without skipWaiting the
+ * new worker stays "waiting" until every tab controlled by the old
+ * worker is closed, so a phone that keeps the app open keeps running
+ * the OLD worker (and its old single shared tag) after a deploy. With
+ * skipWaiting + clients.claim the new worker takes over on the next
+ * navigation, even with the app open. Safe here: this worker only shows
+ * notifications, it caches nothing. */
+self.addEventListener('install', function (event) {
+  event.waitUntil(self.skipWaiting());
+});
+self.addEventListener('activate', function (event) {
+  event.waitUntil(self.clients.claim());
+});
+
 self.addEventListener('push', function (event) {
   var data = { title: 'ديرب نجم', body: '', url: '/' };
   try {
