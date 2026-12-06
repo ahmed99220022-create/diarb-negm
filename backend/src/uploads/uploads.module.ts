@@ -49,7 +49,7 @@ export type StorageFetchFn = (url: string, init?: RequestInit) => Promise<Respon
 
 export const PHOTO_BUCKET = 'photos';
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-export const PHOTO_KINDS = ['product', 'vendor', 'ad', 'rx', 'avatar'] as const;
+export const PHOTO_KINDS = ['product', 'vendor', 'ad', 'rx', 'avatar', 'receipt'] as const;
 export type PhotoKind = (typeof PHOTO_KINDS)[number];
 
 const MIME_TO_EXT: Record<string, string> = {
