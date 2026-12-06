@@ -3139,7 +3139,7 @@ function refreshBkZone(){
 function bookingHTML(b){
   var f = S.fields[b.id];
   var h = '<div class="form-grid">'
-    + '<div class="field"><label for="bk-date">تاريخ الحجز</label><input id="bk-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+BK.date+'" onchange="BK.date=this.value;BK.start=null;w1BkDateChanged()" /></div>'
+    + '<div class="field"><label for="bk-date">تاريخ الحجز</label><input id="bk-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+BK.date+'" onchange="BK.date=this.value;BK.start=null;w1BkDateChanged()" onblur="w2BkDateBlur(this)" /></div>'
     + '<div class="field"><label>عدد الساعات (1–3)</label><div class="radio-cards">'
     + [1,2,3].map(function(n){ return '<label class="radio-card"><input type="radio" name="bk-hours" value="'+n+'"'+(BK.hours===n?' checked':'')+' onchange="BK.hours='+n+';refreshBkZone()" /> '+n+(n===1?' ساعة':(n===2?' ساعتان':' ساعات'))+'</label>'; }).join('')
     + '</div></div>'
@@ -9528,7 +9528,7 @@ function doctorsExtraHTML(){
       + '<div class="kv"><span>الإعادات بعد الكشف</span><b>'+(docFollowupCount(d) ? (docFollowupCount(d) + ' — ' + docFollowupPrices(d).map(function(p,i){ return 'الإعادة '+(i+1)+': '+(Number(p)===0?'مجانية':egp(p)); }).join('، ')) : 'لا إعادات — كل زيارة كشف جديد')+'</b></div>'
       + ((d.daysOff && d.daysOff.length) ? '<p class="small muted" style="margin:4px 0 0">أيام إجازة قادمة (لا حجز فيها): '+esc(d.daysOff.slice().sort().slice(0,3).join('، '))+(d.daysOff.length>3 ? '…' : '')+'</p>' : '')
       + '<p class="small muted" style="margin:4px 0 0">الحجز بفترات زمنية (من ساعة إلى ساعة) داخل ساعات عمل الطبيب — ولا فترتان متداخلتان لنفس الطبيب في نفس اليوم.</p>'
-      + '<div class="field" style="margin-top:10px"><label for="doc-date-'+d.id+'">يوم الحجز — <span class="muted">' + esc(DOC_DAY_NAMES[docWeekday(DOC.id===d.id && DOC.date ? DOC.date : cairoToday(0))] || '') + ' — أيام العمل: ' + esc(docDaysLabel(d)) + '</span></label><input id="doc-date-'+d.id+'" type="date" min="'+cairoToday(0)+'" max="'+cairoToday(14)+'" value="'+(DOC.id===d.id && DOC.date ? DOC.date : cairoToday(0))+'" onchange="w1DocDateChanged(\''+d.id+'\', this.value)" style="max-width:260px" /></div>'
+      + '<div class="field" style="margin-top:10px"><label for="doc-date-'+d.id+'">يوم الحجز — <span class="muted">' + esc(DOC_DAY_NAMES[docWeekday(DOC.id===d.id && DOC.date ? DOC.date : cairoToday(0))] || '') + ' — أيام العمل: ' + esc(docDaysLabel(d)) + '</span></label><input id="doc-date-'+d.id+'" type="date" min="'+cairoToday(0)+'" max="'+cairoToday(14)+'" value="'+(DOC.id===d.id && DOC.date ? DOC.date : cairoToday(0))+'" onchange="w1DocDateChanged(\''+d.id+'\', this.value)" onblur="w2DocDateBlur(\''+d.id+'\', this)" style="max-width:260px" /></div>'
       + '<div class="field"><label>المواعيد المتاحة</label><div id="doc-slots-'+d.id+'">'+docSlotsHTMLFor(d)+'</div></div>';
     if(DOC.id===d.id && DOC.time!==null){
       var _st0 = doctorFollowupState(d, DOC.patientName||'');
@@ -14983,13 +14983,31 @@ function adminGrants(){
     }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '
       + (cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>'))
+      /* Audit-followup-3 W1 — activation is a SECOND, separate pill:
+         «مفعّل» / «بانتظار التفعيل» (from emailVerified/phoneVerified via
+         w4ActivationLabel), never folded into the «نشط» status pill — a
+         pending account reads status 'active' on the server, so «نشط»
+         alone hid the pending state from the owner (followup-2 live
+         failure: the card showed only «نشط» and no activate control). */
+      + w4ActivationPill(cu)
       + '<br /><span class="small muted">'+esc(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+w15RegTxt(cu)+'</span><br />'
       + '<span class="small">إمكانية البيع: '+(cu.sellerGrant ? '<b>ممنوحة</b>' : 'غير ممنوحة')+(cu.sellerGrant && cu.sellerCat && catOf(cu.sellerCat) ? ' — قسم النشر المفتوح: <b>'+esc(catOf(cu.sellerCat).name)+'</b>' : '')+' — إمكانية التوصيل: '+(cu.courierGrant ? '<b>ممنوحة</b>' : 'غير ممنوحة')+'</span></div>'
       + '<div class="row-actions">'
       + '<label class="small" style="font-weight:800">قسم النشر <select id="gr-cat-'+cu.id+'" onchange="ownerSellerCatChange(\''+cu.id+'\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)"><option value=""'+((cu.sellerCat||'')==='' ? ' selected' : '')+'>— اختر قسم النشر —</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+((cu.sellerCat||'')===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></label>'
       + '<button class="btn '+(cu.sellerGrant ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerGrantToggle(\''+cu.id+'\',\'sell\')">'+(cu.sellerGrant ? 'سحب صلاحية النشر' : 'فتح صلاحية النشر')+'</button>'
       + '<button class="btn '+(cu.courierGrant ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerGrantToggle(\''+cu.id+'\',\'deliver\')">'+(cu.courierGrant ? 'سحب إمكانية التوصيل' : 'منح إمكانية التوصيل')+'</button>'
-      + (cu.status!=='banned' ? '<button class="btn btn-ghost btn-sm" onclick="ownerToggleCustomer(\''+cu.id+'\')">'+(cu.status==='active' ? 'إيقاف الحساب مؤقتًا' : 'إعادة تفعيل الحساب')+'</button>' : '')
+      /* Audit-followup-3 W1 — the owner-activate control (R48) on THIS
+         card, not only in the member directory: a pending account gets
+         «تفعيل الحساب» (POST /admin/users/:id/activate via
+         w4ActivateUser), shown only while pending. This is the control
+         the followup-2 re-check found missing here. */
+      + ((cu && w4ActivationLabel(cu) === 'بانتظار التفعيل') ? '<button class="btn btn-green btn-sm" onclick="w4ActivateUser(\''+cu.id+'\')">تفعيل الحساب</button>' : '')
+      /* Audit-followup-3 W1 — the unsuspend label was «إعادة تفعيل
+         الحساب», which collides with account activation («تفعيل
+         الحساب» above): «إلغاء الإيقاف» says what it does (lifts a
+         suspension) and can no longer be read as activating a pending
+         account. */
+      + (cu.status!=='banned' ? '<button class="btn btn-ghost btn-sm" onclick="ownerToggleCustomer(\''+cu.id+'\')">'+(cu.status==='active' ? 'إيقاف الحساب مؤقتًا' : 'إلغاء الإيقاف')+'</button>' : '')
       /* R-17 (P17-D1a): delete the account itself. Same row, same owner-only
          tab (adminGrants returns the owner-only empty state via
          guardOwnerOnly at L11848), same self-guard as the suspend button:
@@ -15095,10 +15113,13 @@ function ownerToggleCustomer(userId){
   apiPatch('/admin/users/' + userId + '/status', {status: next}).then(function(res){
     var st = (res && res.status) ? res.status : next;
     try{ if(W4.users[userId]) W4.users[userId].status = st; }catch(e){}
-    try{ addLog(st === 'active' ? 'أعاد المالك تفعيل حساب «' + uname + '».' : 'أوقف المالك حساب «' + uname + '» مؤقتًا.'); }catch(e){}
+    /* Audit-followup-3 W1 — «إلغاء الإيقاف»، لا «إعادة تفعيل»: lifting a
+       suspension is not account activation (تفعيل الحساب = flipping
+       emailVerified/phoneVerified), and the old wording collided with it. */
+    try{ addLog(st === 'active' ? 'ألغى المالك إيقاف حساب «' + uname + '».' : 'أوقف المالك حساب «' + uname + '» مؤقتًا.'); }catch(e){}
     try{ w14AfterMutation('users'); }catch(e){}
     try{ render(); }catch(e){}
-    toast(st === 'active' ? 'تمت إعادة تفعيل الحساب.' : 'تم إيقاف الحساب مؤقتًا.');
+    toast(st === 'active' ? 'تم إلغاء إيقاف الحساب.' : 'تم إيقاف الحساب مؤقتًا.');
   }).catch(function(e){ w4Err(e); });
 }
 function ownerSetBizCat(bizId, catId){
@@ -21876,7 +21897,17 @@ function w3SyncFieldPrices(bizId, date){
       /* الأسعار المجلوبة هنا تُحفظ أيضًا في مخزن الأسعار الدائم */
       if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; }catch(e){} }
       if(w3ApplyFieldPrices(bizId, av)){
-        try{ if(typeof BK!=='undefined' && BK.biz===bizId && typeof refreshBkZone==='function') refreshBkZone(); }catch(e){}
+        /* Audit-followup-3 (W2): وصول أسعار الملعب كان يعيد بناء منطقة
+           الحجز فورًا بلا قيد — فإن صادف وصول الرد أثناء كتابة التاريخ
+           في bk-date هُدم الحقل وتناثرت أرقامه. الآن: إن كان المستخدم
+           يتفاعل تُؤجَّل إعادة البناء إلى ما بعد مغادرة التركيز
+           (w1DeferWhileFocused — نفس معاملة معالج change نفسه)، وإلا
+           تُنفَّذ فورًا كالسابق. الأسعار نفسها تُطبَّق على المرايا قبل
+           هذا السطر فلا يضيع وصول الرد إن تأجل الرسم. */
+        try{ if(typeof BK!=='undefined' && BK.biz===bizId && typeof refreshBkZone==='function'){
+          if((typeof userIsInteracting==='function' && userIsInteracting()) && typeof w1DeferWhileFocused==='function') w1DeferWhileFocused(['bk-date'], refreshBkZone);
+          else refreshBkZone();
+        } }catch(e){}
         try{ if(typeof view!=='undefined' && view==='home' && typeof render==='function') render(); }catch(e){}
       }
     });
@@ -25436,14 +25467,20 @@ adminRoles = function(){
     + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقتًا مع سبب. <b>الإيقاف يسري فورًا.</b></p><div class="grid" style="gap:10px">';
   /* كل المستخدمين من دليل الخادم (W4.users) — لا من S.customers الذي
      يحوي المستخدم الحالي فقط في وضع الخادم */
-  Object.keys(W4.users || {}).map(function(uid){ var u = W4.users[uid] || {}; return {id: u.id || uid, name: u.fullName || '—', phone: u.phone || '', status: u.status || 'active', reason: u.reason || '', canAds: u.canAds !== false, canReview: u.canReview !== false}; }).forEach(function(cu, idx){
+  Object.keys(W4.users || {}).map(function(uid){ var u = W4.users[uid] || {}; return {id: u.id || uid, name: u.fullName || '—', phone: u.phone || '', status: u.status || 'active', reason: u.reason || '', canAds: u.canAds !== false, canReview: u.canReview !== false, activationStatus: u.activationStatus || '', emailVerified: u.emailVerified, phoneVerified: u.phoneVerified}; }).forEach(function(cu, idx){
     var pill = cu.status === 'active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status === 'suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : '<span class="pill pill-late">محظور</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(cu.name) + '</b> ' + pill + '<br /><span class="small muted">' + esc(cu.phone) + (cu.reason ? ' — سبب الإجراء: ' + esc(cu.reason) : '') + '</span></div>'
+    /* Audit-followup-3 W1 — activation as its own pill beside the status
+       pill (same split as the grants card): «مفعّل» / «بانتظار التفعيل»,
+       never folded into «نشط». */
+    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(cu.name) + '</b> ' + pill + w4ActivationPill(cu) + '<br /><span class="small muted">' + esc(cu.phone) + (cu.reason ? ' — سبب الإجراء: ' + esc(cu.reason) : '') + '</span></div>'
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-' + cu.id + '" ' + (cu.canAds ? 'checked' : '') + ' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-' + cu.id + '" ' + (cu.canReview ? 'checked' : '') + ' /><span class="tr"></span></span>تقييمات</label>'
       + '<label class="small muted">الحالة <select id="cu-st-' + cu.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="active"' + (cu.status === 'active' ? ' selected' : '') + '>نشط</option><option value="suspended"' + (cu.status === 'suspended' ? ' selected' : '') + '>إيقاف مؤقت</option><option value="banned"'+(cu.status==='banned'?' selected':'')+'>محظور</option></select></label>'
       + '<label class="small muted">السبب <input id="cu-rs-' + cu.id + '" value="' + esc(cu.reason || '') + '" placeholder="سبب الإيقاف" style="width:170px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
+      /* Audit-followup-3 W1 — same owner-activate control as the grants
+         card and the directory: «تفعيل الحساب» while pending only. */
+      + ((cu && w4ActivationLabel(cu) === 'بانتظار التفعيل') ? '<button class="btn btn-green btn-sm" onclick="w4ActivateUser(\'' + cu.id + '\')">تفعيل الحساب</button>' : '')
       + '<button class="btn btn-green btn-sm" onclick="saveCustomerPerms(\'' + cu.id + '\')">حفظ</button>'
       + '</div></div>';
   });
@@ -27027,6 +27064,17 @@ function w4DirRolePill(u){
   var name = r ? r.name : (u.customRoleName || '');
   return '<span class="pill pill-new">' + esc(name || '') + '</span>';
 }
+/* Audit-followup-3 W1 — suspension state as its own Arabic label/pill,
+   separate from the activation pill: a row always shows BOTH («نشط» /
+   «موقوف مؤقتًا» / «محظور» AND «مفعّل» / «بانتظار التفعيل»), so a
+   pending account can never again read as simply «نشط», and a suspended
+   but activated account can never again read as merely «مفعّل». */
+function w4StatusLabelAr(st){
+  return st === 'suspended' ? 'موقوف مؤقتًا' : (st === 'banned' ? 'محظور' : 'نشط');
+}
+function w4StatusPill(st){
+  return st === 'suspended' ? '<span class="pill pill-conf">موقوف مؤقتًا</span>' : (st === 'banned' ? '<span class="pill pill-late">محظور</span>' : '<span class="pill pill-paid">نشط</span>');
+}
 function w4ActivationLabel(u){
   /* R44: activation is NOT the account status. 'pending' iff NEITHER
      activation path completed (not emailVerified and not phoneVerified)
@@ -27053,7 +27101,10 @@ function w4DirRowHTML(u){
      while pending; an active account has nothing to activate. */
   var actBtn = (uid && w4ActivationLabel(u) === 'بانتظار التفعيل')
     ? '<button class="btn btn-green btn-sm" onclick="w4ActivateUser(\'' + uid + '\')">تفعيل الحساب</button>' : '';
-  return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc((u && u.fullName) || '—') + '</b> ' + w4DirRolePill(u) + w4ActivationPill(u) + '<br />'
+  /* Audit-followup-3 W1 — the directory row showed the activation pill
+     but no suspension pill: a suspended-but-activated user looked
+     identical to an active one. Both pills now render, side by side. */
+  return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc((u && u.fullName) || '—') + '</b> ' + w4DirRolePill(u) + w4StatusPill(u && u.status) + w4ActivationPill(u) + '<br />'
     + '<span class="small muted">' + esc((u && u.phone) || '') + (u && u.email ? ' — <span dir="ltr">' + esc(u.email) + '</span>' : '') + '</span></div>'
     + (uid
       ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w4DirDetails(\'' + uid + '\')">عرض الملف الكامل</button>' + actBtn + '<button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + uid + '\')">إعادة تعيين كلمة المرور</button></div></div>'
@@ -27124,7 +27175,7 @@ function w4DirDetails(userId){
       + '<div class="kv"><span>الهاتف</span><b dir="ltr">' + esc(u.phone || '—') + '</b></div>'
       + '<div class="kv"><span>الإيميل</span><b dir="ltr">' + esc(u.email || '—') + '</b></div>'
       + '<div class="kv"><span>المدينة</span><b>' + esc(u.city || '—') + '</b></div>'
-      + '<div class="kv"><span>الحالة</span><b>' + esc(u.status || '') + '</b></div>'
+      + '<div class="kv"><span>الحالة</span><b>' + w4StatusLabelAr(u.status) + '</b></div>'
       + (w4ActivationLabel(u) ? '<div class="kv"><span>التفعيل</span><b>' + w4ActivationLabel(u) + '</b></div>' : '')
       + '<div class="kv"><span>نوع الحساب</span><b>' + esc(w4DirBaseRoleAr(u.role)) + '</b></div>'
       + '<div class="kv"><span>تاريخ التسجيل</span><b>' + esc(u.createdAt ? w3FmtCairoDate(u.createdAt) : '—') + '</b></div>';
@@ -28533,7 +28584,16 @@ if(__w6orig_refreshBkZone){
         w3ResourceFor(BK.biz, 'field').then(function(res){
           if(!res) return;
           w6FetchAvail(res.id, BK.date, function(entry, changed){
-            if(changed && !userIsInteracting() && document.getElementById('bkZone')) __w6orig_refreshBkZone();
+            /* Audit-followup-3 (W2): وصول التوافر كان يعيد بناء منطقة
+               الحجز فورًا ما دام تغيّر — فإن صادف وصول الرد أثناء كتابة
+               التاريخ هُدم الحقل وتناثرت أرقامه. الآن: إن كان المستخدم
+               يتفاعل تُؤجَّل إعادة البناء إلى ما بعد مغادرة التركيز
+               (w1DeferWhileFocused) بدل إسقاط التحديث نهائيًا — فالإسقاط
+               كان يُبقي الخانات قديمة حتى تغيير التاريخ. */
+            if(changed && document.getElementById('bkZone')){
+              if((typeof userIsInteracting==='function' && userIsInteracting()) && typeof w1DeferWhileFocused==='function') w1DeferWhileFocused(['bk-date'], __w6orig_refreshBkZone);
+              else __w6orig_refreshBkZone();
+            }
           });
         }).catch(function(){});
       }
@@ -28550,7 +28610,13 @@ if(__w6orig_bookingHTML){
         w3ResourceFor(b.id, 'field').then(function(res){
           if(!res) return;
           w6FetchAvail(res.id, BK.date, function(entry, changed){
-            if(changed && !userIsInteracting() && document.getElementById('bkZone') && typeof __w6orig_refreshBkZone === 'function') __w6orig_refreshBkZone();
+            /* Audit-followup-3 (W2): نفس معاملة المسار السابق — وصول
+               التوافر بعد أول رسم للشبكة كان يعيد بناءها فورًا ما دام
+               تغيّر؛ الآن يُؤجَّل إلى ما بعد مغادرة التركيز بدل الإسقاط. */
+            if(changed && document.getElementById('bkZone') && typeof __w6orig_refreshBkZone === 'function'){
+              if((typeof userIsInteracting==='function' && userIsInteracting()) && typeof w1DeferWhileFocused==='function') w1DeferWhileFocused(['bk-date'], __w6orig_refreshBkZone);
+              else __w6orig_refreshBkZone();
+            }
           });
         }).catch(function(){});
       }
@@ -28566,7 +28632,12 @@ if(__w6orig_docSlotsHTMLFor){
     var out = __w6orig_docSlotsHTMLFor(d);
     try{
       w6FetchAvail(d.id, date, function(entry, changed){
-        if(changed && !userIsInteracting() && document.getElementById('doc-slots-' + d.id)){ try{ render(); }catch(e){} }
+        /* Audit-followup-3 (W2): كان وصول التوافر أثناء الكتابة في
+           تاريخ الطبيب يُسقِط التحديث نهائيًا (شرط !userIsInteracting)
+           فتبقى المواعيد قديمة؛ الآن يُستدعى render() دائمًا، وحارس
+           الرسم W8 يؤجّله بنفسه ما دام أي حقل تاريخ مركّزًا، فيصل
+           التحديث بعد مغادرة التركيز بدل أن يضيع. */
+        if(changed && document.getElementById('doc-slots-' + d.id)){ try{ render(); }catch(e){} }
       });
     }catch(e){}
     return out;
@@ -30178,6 +30249,45 @@ function w1DocDateChanged(docId, dateVal){
   if(typeof w1DeferWhileFocused === 'function'){ w1DeferWhileFocused(['doc-date-' + docId], go); return; }
   go();
 }
+/* Audit-followup-3 (W2) — مزامنة احتياطية عند مغادرة حقل التاريخ:
+   change في Chrome يطلق عادةً مع كل ضغطة مفتاح، لكن إن فات حدث change
+   لسبب ما (إعادة رسم بين الضغطة والتأكيد، أو تعيين القيمة برمجيًا) بقيت
+   حالة BK/DOC على التاريخ القديم وبقي عنوان «الفترات المتاحة في …»
+   عالقًا على التاريخ القديم بعد blur — وهو النصف الثاني من عطل إعادة
+   الفحص. عند blur تُقارن القيمة الظاهرة بالحالة؛ وإن اختلفت تُزامَن
+   الحالة ويُجدوَل التحديث المؤجل نفسه. بلا تغيير: لا عمل إطلاقًا. */
+function w2BkDateBlur(el){
+  try{
+    if(!el || typeof BK === 'undefined' || !BK) return;
+    if(el.value !== BK.date){ BK.date = el.value; BK.start = null; if(typeof w1BkDateChanged === 'function') w1BkDateChanged(); }
+  }catch(e){}
+}
+function w2DocDateBlur(docId, el){
+  try{
+    if(!el || !el.value) return;
+    var cur = (typeof DOC !== 'undefined' && DOC && DOC.id === docId && DOC.date) ? DOC.date : cairoToday(0);
+    if(el.value !== cur && typeof w1DocDateChanged === 'function') w1DocDateChanged(docId, el.value);
+  }catch(e){}
+}
+/* Audit-followup-3 (W2) — تأجيل الرسم الكامل أثناء الكتابة في أي حقل
+   تاريخ: نفس نمط w1DeferWhileFocused (500ms بعد آخر جدولة، ويُنفَّذ فقط
+   بعد مغادرة التركيز، ويُعاد جدولته ما دام التركيز باقيًا) لكن بمؤقت
+   مستقل: مؤقتات w1 مفتاحها معرّف الحقل، فإن تشارك الرسم المؤجل مفتاح
+   bk-date مع تحديث التاريخ نفسه ألغى أحدهما الآخر — إما ضياع الرسم
+   الخلفي (منتجات/تقييمات) أو ضياع تحديث الخانات. هنا يُفحَص التركيز
+   مباشرة (أي حقل date مركَّز) بلا اعتماد على معرّف. */
+var __w2RenderTimer = null;
+function w2DeferRenderWhileDateFocused(fn){
+  if(__w2RenderTimer) clearTimeout(__w2RenderTimer);
+  var run = function(){
+    __w2RenderTimer = null;
+    var busy = false;
+    try{ var a = document.activeElement; if(a && a.tagName === 'INPUT' && a.type === 'date') busy = true; }catch(e){}
+    if(busy){ __w2RenderTimer = setTimeout(run, 500); return; }
+    try{ fn(); }catch(e){}
+  };
+  __w2RenderTimer = setTimeout(run, 500);
+}
 /* R35 (S12-D-10): the panel-search date range — changing either
    date re-runs the current query with the new range. */
 function w6PanelDate(){
@@ -30412,8 +30522,14 @@ if(__w7orig_w6FetchAvail){
           }
           if(res && res.type === 'field' && typeof w3ApplyFieldPrices === 'function'){
             var priceChanged = w3ApplyFieldPrices(res.vendorId, entry);
-            if(priceChanged && document.getElementById('bkZone') && typeof refreshBkZone === 'function' && !(typeof userIsInteracting === 'function' && userIsInteracting())){
-              refreshBkZone();
+            /* Audit-followup-3 (W2): تغيّر السعر كان يعيد بناء منطقة
+               الحجز فورًا — فإن صادف وصول الرد أثناء كتابة التاريخ هُدم
+               الحقل وتناثرت أرقامه. الآن: إن كان المستخدم يتفاعل تُؤجَّل
+               إعادة البناء إلى ما بعد مغادرة التركيز (w1DeferWhileFocused)
+               بدل إسقاطها؛ السعر نفسه مطبَّق على المرايا قبل هذا السطر. */
+            if(priceChanged && document.getElementById('bkZone') && typeof refreshBkZone === 'function'){
+              if((typeof userIsInteracting === 'function' && userIsInteracting()) && typeof w1DeferWhileFocused === 'function') w1DeferWhileFocused(['bk-date'], refreshBkZone);
+              else refreshBkZone();
             }
           }
           if(res && res.type === 'doctor' && entry.dayPricePerUnit != null && typeof doctorOf === 'function'){
@@ -31458,6 +31574,26 @@ if(typeof render === 'function' && !window.__w8renderWrapped){
   window.__w8renderWrapped = true;
   var __w8orig_render = render;
   render = function(){
+    /* Audit-followup-3 (W2): حارس عام لحقول التاريخ — أي render() كامل
+       (جلب منتجات النشاط عند فتح صفحته، جلب التقييمات، مزامنة التقارير
+       والمدفوعات والمحفظة، وكل مسار جلب-ثم-رسم آخر) كان يعيد بناء #app
+       كاملة فور وصول الرد بلا قيد؛ فإن صادف وصوله أثناء كتابة تاريخ
+       في أي حقل date هُدم الحقل وأعاد استعادة التركيز المؤشرَ إلى أول
+       مقطع (selectionStart لا يعمل في حقول التاريخ فلا تُستعاد مواضع
+       المؤشر) فتناثرت الأرقام المكتوبة — وهو عطل إعادة الفحص في حجز
+       الملعب (مسارا goBiz والمراجعات يرسمان فور وصولهما). الآن: إن كان
+       التركيز على حقل date يُؤجَّل الرسم إلى ما بعد مغادرة التركيز
+       (w2DeferRenderWhileDateFocused — مؤقت مستقل عن مؤقتات w1 حتى لا
+       يلغي أحدهما الآخر)، مع w8AfterRender مؤجلة معه. بلا حقل تاريخ
+       مركَّز: الرسم فوري كالسابق تمامًا. */
+    try{
+      var __ae = document.activeElement;
+      if(__ae && __ae.tagName === 'INPUT' && __ae.type === 'date' && typeof w2DeferRenderWhileDateFocused === 'function'){
+        var __self = this, __args = arguments;
+        w2DeferRenderWhileDateFocused(function(){ try{ __w8orig_render.apply(__self, __args); }catch(e){} try{ w8AfterRender(); }catch(e2){} });
+        return;
+      }
+    }catch(e){}
     var r = __w8orig_render.apply(this, arguments);
     try{ w8AfterRender(); }catch(e){}
     return r;
@@ -32541,7 +32677,17 @@ if(__w10orig_bookingHTML){
         out = out.replace(/<b class="price">[^<]*<\/b> \/ ساعة/g, '<b class="price">جارٍ تحميل السعر…<\/b>');
         out = out.replace(/<small>[^<]*\/ ساعة<\/small>/g, '<small>جارٍ تحميل السعر…<\/small>');
         out = out.replace(/<button class="btn btn-green" onclick="confirmBooking\(\)">[\s\S]*?<\/button>/, '<button class="btn btn-green" disabled>جارٍ تحميل السعر…<\/button>');
-        try{ if(typeof w3ResourceFor==='function' && typeof BK!=='undefined' && BK && BK.biz) w3ResourceFor(BK.biz, 'field').then(function(r){ if(r && typeof w6FetchAvail==='function') w6FetchAvail(r.id, (BK&&BK.date)||dateISO(0), function(){ if(document.getElementById('bkZone') && typeof refreshBkZone==='function') refreshBkZone(); }); }); }catch(e){}
+        /* Audit-followup-3 (W2): هذا الفرع (بلا مورد بعد) كان الوحيد في
+           شبكة الملعب الذي يطلق جلب التوافر بـ w6FetchAvail الخام ويعيد
+           بناء المنطقة فور وصول الرد بلا أي قيد — فإن تأخر الرد (شبكة
+           بطيئة/متعثرة، وشارة «تعذّر الاتصال» ظاهرة) ووصل أثناء كتابة
+           التاريخ هُدم حقل bk-date وتناثرت أرقامه، وهو بالضبط عطل
+           إعادة الفحص. الآن يمر الجلب عبر w10KickAvail كما في كل فروع
+           الشبكة الأخرى: يتحقق done() من userIsInteracting ويُؤجِّل
+           إعادة الرسم إلى ما بعد انتهاء التفاعل (W10.pendingLand) بدل
+           الهدم أثناء الكتابة. الرجوع إلى w6FetchAvail الخام محفوظ إن
+           غاب w10KickAvail. */
+        try{ if(typeof w3ResourceFor==='function' && typeof BK!=='undefined' && BK && BK.biz) w3ResourceFor(BK.biz, 'field').then(function(r){ if(!r) return; var __cb = function(){ if(document.getElementById('bkZone') && typeof refreshBkZone==='function') refreshBkZone(); }; if(typeof w10KickAvail==='function') w10KickAvail('field', r.id, (BK&&BK.date)||dateISO(0), __cb); else if(typeof w6FetchAvail==='function') w6FetchAvail(r.id, (BK&&BK.date)||dateISO(0), __cb); }); }catch(e){}
         return out;
       }
       var date = (typeof BK !== 'undefined' && BK && BK.date) ? BK.date : dateISO(0);
@@ -33693,6 +33839,15 @@ function w15GrantRows(){
            يردّ createdAt) — به يقيَّد تبويب المنح بنطاق التاريخ. */
         createdAt: u.createdAt || '',
         status: u.status || 'active',
+        /* Audit-followup-3 W1: carry the activation state through —
+           the grants card must show «مفعّل / بانتظار التفعيل» distinctly
+           from the suspension state, and offer «تفعيل الحساب» while
+           pending (POST /admin/users/:id/activate). Without these fields
+           the card could only show the «نشط» status pill — which reads
+           'active' for a pending account too, exactly the live
+           followup-2 failure. */
+        activationStatus: u.activationStatus || '',
+        emailVerified: u.emailVerified, phoneVerified: u.phoneVerified,
         sellerGrant: !!firstAppr,
         sellerCat: firstAppr ? (firstAppr.cat || '') : '',
         sellerCats: appr.map(function(b){ return b.cat; }),
