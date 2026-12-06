@@ -205,3 +205,55 @@ export function dayEnd(s: string): Date {
  *  pure subscription math can import them under jest); re-exported
  *  here so existing callers keep importing from '../common'. */
 export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey, dayStrInTz } from './calendar';
+
+/** R61 — Egyptian mobile numbers + full-name script rule, shared by
+ *  auth (register / register-email / PATCH /auth/me) and commerce
+ *  (createOrder deliveryPhone + the phone fallbacks in the presenters).
+ *  ONE definition so the server can never disagree with itself about
+ *  what counts as a valid number or name.
+ *
+ *  Egyptian mobile: 11 digits, 01[0125] + 8 digits (010/011/012/015).
+ *  Input is normalised first (spaces/dashes/parens stripped) so a
+ *  pasted «0100 000 0001» still validates and is stored canonical. */
+export const EGYPTIAN_MOBILE_RE = /^01[0125]\d{8}$/;
+export function normalizeEgyptianPhone(phone: unknown): string {
+  return typeof phone === 'string' ? phone.replace(/[\s\-()]/g, '').trim() : '';
+}
+export function isEgyptianMobile(phone: unknown): boolean {
+  return EGYPTIAN_MOBILE_RE.test(normalizeEgyptianPhone(phone));
+}
+
+/** R61 — the legacy placeholder the frontend used to seed old
+ *  addresses that had no phone («01012345678»). It is a LOOKING number,
+ *  not a real one: no customer can be reached on it, so every phone
+ *  fallback treats it as MISSING — a vendor/courier must see «no
+ *  number» rather than a fake number they would call in vain (and a
+ *  receipt-confirmation prompt must never point at it). realPhone()
+ *  is the single gate: null/empty/placeholder → null, anything else
+ *  → the normalised digits. */
+export const LEGACY_PLACEHOLDER_PHONE = '01012345678';
+export function realPhone(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  const n = normalizeEgyptianPhone(phone);
+  if (!n || n === LEGACY_PLACEHOLDER_PHONE) return null;
+  return n;
+}
+
+/** R61 — full-name script rule (register + register-email): every
+ *  whitespace-separated part must be letters ONLY — Arabic-script
+ *  letters or Latin letters, no digits, no symbols. The Arabic class
+ *  is letter-focused on purpose: the raw U+0600–U+06FF range also
+ *  contains Arabic-Indic digits (0660–0669, 06F0–06F9), punctuation
+ *  (060C ، / 061B ؛ / 061F ؟) and the tatweel (0640), all of which
+ *  the «no digits/symbols» clause excludes. Diacritics (064B–0652,
+ *  0670) are allowed inside an Arabic part so a vocalised name still
+ *  passes. A mixed-script part («G7ب», «أحمد1») fails — the whole
+ *  part must be one script's letters. */
+const ARABIC_LETTER_PART_RE = /^[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\u06FF\u064B-\u0652\u0670]+$/;
+const LATIN_LETTER_PART_RE = /^[A-Za-z]+$/;
+export function isNameScriptValid(name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return false;
+  return parts.every((p) => ARABIC_LETTER_PART_RE.test(p) || LATIN_LETTER_PART_RE.test(p));
+}

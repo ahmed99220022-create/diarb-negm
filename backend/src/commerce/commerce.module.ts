@@ -39,6 +39,9 @@ import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-ru
 import type { PaymentMethod, VisitReason, ViewingStatus } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
+/** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
+ *  the phone fallbacks (see common.ts). */
+import { isEgyptianMobile, normalizeEgyptianPhone, realPhone } from '../common';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -614,6 +617,11 @@ export class CreateOrderDto {
   @IsString() vendorId!: string;
   @IsArray() @ValidateNested({ each: true }) @Type(() => OrderItemDto) items!: OrderItemDto[];
   @IsOptional() @IsString() addressId?: string;
+  /** R61 — the recipient's mobile for THIS order (the customer may send
+   *  to a different person than the account holder, each time). Optional;
+   *  when present it must be an Egyptian mobile (validated in
+   *  createOrder) and is stored on the order, never on the address. */
+  @IsOptional() @IsString() deliveryPhone?: string;
   @IsOptional() @IsIn(['delivery', 'pickup']) deliveryType?: string;
   /** Fix round 10 follow-up (2026-11-29) — Rx prescription orders send
    *  EMPTY items and NO paymentMethod (the pharmacist prices the
@@ -909,7 +917,9 @@ export class CommerceService {
   private formatDeliveryAddress(addr: Address | null | undefined): string | undefined {
     if (!addr) return undefined;
     const base = formatAddressAr(addr) ?? '';
-    const phone = addr.phone ? ` — هاتف: ${addr.phone}` : '';
+    // R61 — the legacy placeholder is not a reachable number: never
+    // render it in the address line the vendor/courier reads.
+    const phone = realPhone(addr.phone) ? ` — هاتف: ${realPhone(addr.phone)}` : '';
     return base || phone ? `${base}${phone}` : undefined;
   }
 
@@ -956,8 +966,13 @@ export class CommerceService {
         city: addr.city ?? null, governorate: addr.governorate ?? null,
         phone: addr.phone ?? null,
       } : null,
-      customerPhone: orderUser?.phone ?? null,
-      deliveryPhone: d.deliveryPhone ?? addr?.phone ?? orderUser?.phone ?? null,      orderNumber: o?.orderNumber ?? null,
+      customerPhone: realPhone(orderUser?.phone) ?? null,
+      // R61 — deliveryPhone: the order's explicit recipient number
+      // first (covers jobs created before R61, whose stored delivery
+      // row predates it), then the job's stored phone, then the
+      // chosen address's phone, then the account phone. The legacy
+      // placeholder counts as missing at every step (realPhone).
+      deliveryPhone: realPhone(o?.deliveryPhone) ?? realPhone(d.deliveryPhone) ?? realPhone(addr?.phone) ?? realPhone(orderUser?.phone) ?? null,      orderNumber: o?.orderNumber ?? null,
       vendorName: v?.nameAr ?? null,
       vendorId: o?.vendorId ?? null,
       total: o ? Number(o.total) : null,
@@ -1135,8 +1150,13 @@ export class CommerceService {
     await this.repriceGroupLegs(o);
     const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
     const deliveryAddress = this.formatDeliveryAddress(addr);
-    const deliveryPhone = addr?.phone
-      ?? (await this.users.findOne({ where: { id: o.userId } }))?.phone ?? undefined;    if (o.deliveryGroupId) {
+    // R61 — the order's explicit recipient number wins; then the
+    // chosen address's phone, then the account phone. The legacy
+    // placeholder counts as missing at every step (realPhone) so a
+    // fake number is never stored on the delivery job.
+    const deliveryPhone = realPhone(o.deliveryPhone)
+      ?? realPhone(addr?.phone)
+      ?? realPhone((await this.users.findOne({ where: { id: o.userId } }))?.phone) ?? undefined;    if (o.deliveryGroupId) {
       const siblings = await this.orders.find({
         where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
       });
@@ -1466,7 +1486,11 @@ export class CommerceService {
         isDefault: address.isDefault, fullText: fullAddress,
       } : null,
       deliveryAddress: fullAddress ?? (o.place || null),
-      deliveryPhone: address?.phone ?? customer?.phone ?? null,
+      // R61 — deliveryPhone: the order's explicit recipient number
+      // first, then the chosen address's phone, then the account
+      // phone. The legacy placeholder counts as missing at every step
+      // (realPhone) — never show a fake number to a vendor/courier.
+      deliveryPhone: realPhone(o.deliveryPhone) ?? realPhone(address?.phone) ?? realPhone(customer?.phone) ?? null,
       subtotal: Number(o.subtotal),
       deliveryFee: Number(o.deliveryFee),
       cashOnDeliveryFee: fee,
@@ -1496,7 +1520,9 @@ export class CommerceService {
       // R44 (phone-lines): email-only requesters have no account phone
       // — fall back to the order's own delivery-contact phone so the
       // vendor card always shows a «هاتف صاحب الطلب» line.
-      customerPhone: customer?.phone ?? address?.phone ?? null,
+      // R61 — the legacy placeholder counts as missing here too
+      // (realPhone): the fallback must never surface a fake number.
+      customerPhone: realPhone(customer?.phone) ?? realPhone(address?.phone) ?? null,
     };
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
@@ -1527,6 +1553,28 @@ export class CommerceService {
     // Fix round 23 (X3): a PENDING vendor takes no orders either —
     // checkout is approved-vendors only, same as public discovery.
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    // R61 — an order needs a reachable mobile: the ACCOUNT phone must
+    // exist to create an order (legacy email-only accounts have none).
+    // The frontend prompts for it first and saves it via PATCH
+    // /auth/me; a direct API call gets this Arabic 400 instead of a
+    // phoneless order the vendor/courier could never follow up. The
+    // legacy placeholder counts as missing (realPhone). Applies to
+    // delivery AND pickup — the vendor still needs to reach the
+    // customer — and to Rx orders too.
+    const account = await this.users.findOne({ where: { id: user.id } });
+    if (!realPhone(account?.phone)) {
+      throw new BadRequestException('لا يوجد رقم موبايل مرتبط بحسابك — أضف رقم موبايل من بيانات حسابك ثم أعد المحاولة');
+    }
+    // R61 — explicit per-order recipient number: Egyptian mobile when
+    // supplied (400 on a bad format), stored on the order — never on
+    // the address, the recipient may differ every order.
+    let deliveryPhone: string | null = null;
+    if (dto.deliveryPhone !== undefined && dto.deliveryPhone !== null && String(dto.deliveryPhone).trim() !== '') {
+      deliveryPhone = normalizeEgyptianPhone(dto.deliveryPhone);
+      if (!isEgyptianMobile(deliveryPhone)) {
+        throw new BadRequestException('رقم موبايل المستلم غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+      }
+    }
     /** Fix round 10 follow-up (2026-11-29) — Rx prescription order:
      *  empty items + no paymentMethod yet (pharmacist prices it later).
      *  A normal order (items present) without a paymentMethod is still
@@ -1668,6 +1716,9 @@ export class CommerceService {
         orderNumber: orderNumber('DN'),
         userId: user.id, vendorId: vendor.id,
         addressId: address?.id,
+        // R61 — the explicit per-order recipient mobile (null = fall
+        // back to address/account phone in the presenters).
+        deliveryPhone,
         deliveryType: dto.deliveryType ?? 'delivery',
         paymentMethod: dto.paymentMethod ?? null,
         // Rx orders wait on the pharmacist to price the prescription
@@ -3156,7 +3207,9 @@ export class CommerceService {
         // then the requester's default address phone, so the
         // «تحويلات بانتظار تأكيدي» tab always shows a «هاتف» line.
         // The account phone still wins when present.
-        customerPhone: customer?.phone ?? oAddr?.phone ?? defaultAddrByUid.get(r.userId)?.phone ?? null,
+        // R61 — the legacy placeholder counts as missing at every
+        // step (realPhone): never show a fake number to the vendor.
+        customerPhone: realPhone(customer?.phone) ?? realPhone(oAddr?.phone) ?? realPhone(defaultAddrByUid.get(r.userId)?.phone) ?? null,
         method: r.method, receiptNumber: r.receiptNumber,
         // R60 — the mapper is explicit, so the photo URL does NOT
         // ride along automatically (unlike presentOrder's spread).

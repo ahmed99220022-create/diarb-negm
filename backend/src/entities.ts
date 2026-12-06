@@ -361,6 +361,14 @@ export class Order {
   @Column() userId!: string;
   @Column() vendorId!: string;
   @Column({ nullable: true }) addressId?: string;
+  /** R61 — the recipient's mobile for THIS order, supplied at checkout
+   *  (POST /orders `deliveryPhone`). Per-order, NOT on the address: a
+   *  customer may send each order to a different person. Nullable —
+   *  absent means the presenters fall back to the chosen address's
+   *  phone, then the account phone. Added by synchronize (NULL for all
+   *  pre-existing rows); backend/migrations/r61-order-delivery-phone.sql
+   *  is the backstop for a DB_SYNCHRONIZE=false deploy. */
+  @Column({ type: 'varchar', nullable: true }) deliveryPhone?: string | null;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: OrderStatus;
   @Column({ type: 'varchar', default: 'delivery' }) deliveryType!: string;
   /** Fix round 10 follow-up (2026-11-29) — Rx prescription orders have
