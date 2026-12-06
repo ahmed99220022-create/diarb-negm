@@ -3385,6 +3385,19 @@ function mineHead(){
       + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
       + '</section>';
   }
+  /* R56 (NEW-4): بيانات التوصيل على «حسابي» — الانتماء ووسيلة النقل
+     ومنطقة التغطية، بالقيم نفسها التي تعرضها لوحة مهام التوصيل.
+     المصدر W3.myCourier (GET /couriers/me) أولًا ثم S.meCourier
+     (جلسة /auth/me) — وكلاهما يحمل الحقول الآن، فلا جلب إضافي هنا. */
+  try{
+    var __mc = (typeof W3 !== 'undefined' && W3 && W3.myCourier) || (typeof S !== 'undefined' && S && S.meCourier) || null;
+    if(__mc && __mc.id){
+      h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>بيانات التوصيل الخاصة بك</b><br />'
+        + '<span class="small">منطقة تغطيتك: <b>'+esc((__mc.coverageAreas||[]).join('، ')||'—')+'</b> — وسيلة النقل: <b>'+w3VehicleLabelAr(__mc.vehicleType)+'</b> — الانتماء: <b>'+esc(w8CourierCompanyLabel(__mc))+'</b></span>'
+        + '<div class="form-actions" style="margin-top:10px"><button class="btn btn-green btn-sm" onclick="w15OpenPanel(\'courier\')">فتح مهام التوصيل</button></div>'
+        + '</section>';
+    }
+  }catch(e){}
   /* R55 — إشعارات المتصفح (Web Push عبر VAPID): بطاقة في «حسابي» تفعّل
      التنبيهات على هذا الجهاز وتوقفها، وتجرّب وصول إشعار. المحتوى يُملأ
      بواسطة refreshPushCard() بعد الرسم (setTimeout أدناه). */
@@ -14451,6 +14464,11 @@ function renderJoinTab(){
   h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">عايز توصّل طلبات؟</h3>';
   if(cu.courierId){
     h += '<p class="small" style="margin:0 0 10px">بيانات التوصيل الخاصة بك مكتملة ومعتمدة — مهامك تظهر في «مهام التوصيل».</p>'
+      + (function(){ try{
+          var __jc = (typeof W3 !== 'undefined' && W3 && W3.myCourier) || (typeof S !== 'undefined' && S && S.meCourier) || null;
+          if(!__jc || !__jc.id) return '';
+          return '<p class="small" style="margin:0 0 10px">منطقة تغطيتك: <b>'+esc((__jc.coverageAreas||[]).join('، ')||'—')+'</b> — وسيلة النقل: <b>'+w3VehicleLabelAr(__jc.vehicleType)+'</b> — الانتماء: <b>'+esc(w8CourierCompanyLabel(__jc))+'</b></p>';
+        }catch(e){ return ''; } })()
       + '<div class="form-actions"><button class="btn btn-green" onclick="w15OpenPanel(\'courier\')">فتح مهام التوصيل</button></div>';
   } else if(cu.courierGrant){
     h += '<div class="notice notice-green" style="margin-bottom:10px">'+icon('check')+'<span><b>وافق مالك المنصة على طلبك.</b> أكمل بيانات التوصيل الخاصة بك (وسيلة النقل ومناطق التغطية وأوقات التوفر) لتظهر لك المهام.</span></div>'
@@ -21802,7 +21820,28 @@ function w3GeoStatusHTML(){
     : (g.status==='denied' ? '<span class="pill pill-late">الموقع مرفوض — فعّله من إعدادات المتصفح للعمل</span>'
     : '<span class="pill pill-conf">الموقع متوقف — فعّله لتصبح متاحًا وتقبل المهام</span>');
   return '<div class="kv"><span>حالة الموقع (GPS)</span><b>'+label+'</b></div>'
+    + (g.status!=='on' ? w3LastKnownLocationHTML() : '')
     + (g.status!=='on' ? '<div class="form-actions" style="margin-top:6px"><button class="btn btn-gold btn-sm" onclick="w3GeoEnable()">تفعيل الموقع الآن</button></div>' : '');
+}
+/* R56 (NEW-2): آخر موقع معروف من الخادم — يُعرض عندما لا تُشارَك
+   المشاركة الحية (إذن مرفوض/متوقف)، حتى يعرف المندوب متى أُرسل موقعه
+   آخر مرة؛ العمر بنفس صياغة «منذ X دقيقة» في وصف مسافة المندوب
+   (w3CourierDistanceLabel). المصدر W3.myCourier (GET /couriers/me)
+   أولًا ثم S.meCourier (جلسة /auth/me) — وكلاهما يحمل الآن
+   lat/lng/lastLocationAt. عند المشاركة الحية تُعرض الحالة الحية وحدها. */
+function w3LastKnownLocationHTML(){
+  var c = null;
+  try{ c = (typeof W3 !== 'undefined' && W3 && W3.myCourier) || (typeof S !== 'undefined' && S && S.meCourier) || null; }catch(e){}
+  if(!c || c.lat == null || c.lng == null || !c.lastLocationAt) return '';
+  var at = new Date(c.lastLocationAt).getTime();
+  if(!at) return '';
+  var mins = Math.max(0, Math.round((Date.now() - at) / 60000));
+  var age = mins === 0 ? 'الآن' : (mins < 60 ? 'منذ ' + mins + ' دقيقة' : 'منذ أكثر من ساعة');
+  var when = '';
+  try{ when = new Date(at).toLocaleString('ar-EG', {dateStyle:'medium', timeStyle:'short'}); }catch(e){ when = ''; }
+  return '<div class="kv" style="margin-top:6px"><span>آخر موقع معروف</span><b>'
+    + '<a href="https://www.google.com/maps/search/?api=1&query=' + Number(c.lat) + ',' + Number(c.lng) + '" target="_blank" rel="noopener">' + esc(when) + '</a>'
+    + ' <span class="small muted">(' + esc(age) + ')</span></b></div>';
 }
 function w3GeoEnable(){
   w3GeoRequest().then(function(ok){
