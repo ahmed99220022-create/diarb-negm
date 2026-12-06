@@ -2673,4 +2673,60 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     expect([200, 201]).toContain(cx.status);
     expect((cx.body as any).status).toBe('cancelled');
   });
+
+  it('(e) viewing: status transition map — rejected only from pending, cancelled/rejected terminal', async () => {
+    /* Audit-followup-2 (W1): the owner-ops row gates its buttons by this
+       map — «رفض» only on pending rows, «إلغاء» on pending/confirmed,
+       nothing on cancelled/rejected. Locks the map server-side so a
+       future backend change breaks this test before it silently
+       re-enables dead buttons. */
+    const admin = await ownerToken();
+    const poster = await req('POST', '/auth/login', undefined, { phone: '01000000010', password: seedPassword() });
+    expect([200, 201]).toContain(poster.status);
+    const vendors = await get('/vendors');
+    const estateVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مكتب النجم للعقارات'));
+    expect(estateVendor).toBeTruthy();
+    const vendorId = estateVendor.id as string;
+    const hs = await req('PATCH', `/vendors/${vendorId}/viewing-hours`, poster.body.token, {
+      fromTime: '10:00', toTime: '18:00', days: [5, 6],
+    });
+    expect([200, 201]).toContain(hs.status);
+    // Three different Fridays, 11:00 (not the (d) test's 17:00 slot),
+    // so the overlap guard never interferes.
+    const fridays: string[] = [];
+    const d = new Date(Date.now() + 30 * 86400000);
+    while (d.getUTCDay() !== 5) d.setUTCDate(d.getUTCDate() + 1);
+    for (let i = 0; i < 3; i++) fridays.push(new Date(d.getTime() + i * 7 * 86400000).toISOString().slice(0, 10));
+    const customer = await freshCustomer();
+    const mk = async (date: string) => {
+      const vr = await req('POST', '/viewing-requests', customer.token, { vendorId, date, startTime: '11:00' });
+      expect(vr.status).toBe(201);
+      expect((vr.body as any).status).toBe('pending');
+      return (vr.body as any).id as string;
+    };
+    const setStatus = (id: string, status: string) =>
+      req('PATCH', `/viewing-requests/${id}/status`, admin, { status });
+    // pending -> rejected: the owner's «رفض» on a pending row.
+    const vr1 = await mk(fridays[0]);
+    const rj = await setStatus(vr1, 'rejected');
+    expect([200, 201]).toContain(rj.status);
+    expect((rj.body as any).status).toBe('rejected');
+    // confirmed -> rejected: 400 — no «رفض» on a confirmed row.
+    const vr2 = await mk(fridays[1]);
+    const cf = await setStatus(vr2, 'confirmed');
+    expect([200, 201]).toContain(cf.status);
+    expect((await setStatus(vr2, 'rejected')).status).toBe(400);
+    // confirmed -> cancelled: 200 — the «إلغاء» on a confirmed row.
+    const cx = await setStatus(vr2, 'cancelled');
+    expect([200, 201]).toContain(cx.status);
+    expect((cx.body as any).status).toBe('cancelled');
+    // cancelled is terminal: confirmed/rejected/reschedule all 400.
+    expect((await setStatus(vr2, 'confirmed')).status).toBe(400);
+    expect((await setStatus(vr2, 'rejected')).status).toBe(400);
+    const rs = await req('PATCH', `/viewing-requests/${vr2}`, admin, { date: fridays[2], startTime: '11:00' });
+    expect(rs.status).toBe(400);
+    // rejected is terminal too.
+    expect((await setStatus(vr1, 'confirmed')).status).toBe(400);
+    expect((await setStatus(vr1, 'cancelled')).status).toBe(400);
+  });
 });

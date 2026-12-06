@@ -3139,7 +3139,7 @@ function refreshBkZone(){
 function bookingHTML(b){
   var f = S.fields[b.id];
   var h = '<div class="form-grid">'
-    + '<div class="field"><label for="bk-date">تاريخ الحجز</label><input id="bk-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+BK.date+'" onchange="BK.date=this.value;BK.start=null;refreshBkZone()" /></div>'
+    + '<div class="field"><label for="bk-date">تاريخ الحجز</label><input id="bk-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+BK.date+'" onchange="BK.date=this.value;BK.start=null;w1BkDateChanged()" /></div>'
     + '<div class="field"><label>عدد الساعات (1–3)</label><div class="radio-cards">'
     + [1,2,3].map(function(n){ return '<label class="radio-card"><input type="radio" name="bk-hours" value="'+n+'"'+(BK.hours===n?' checked':'')+' onchange="BK.hours='+n+';refreshBkZone()" /> '+n+(n===1?' ساعة':(n===2?' ساعتان':' ساعات'))+'</label>'; }).join('')
     + '</div></div>'
@@ -5296,7 +5296,7 @@ function renderAdmin(){
   else if(adminTab==='banners') h += adminBanners();
   else if(adminTab==='roles') h += adminRoles();
   else if(adminTab==='joinreq' && typeof adminJoinRequests==='function') h += adminJoinRequests();
-  else if(adminTab==='grants' && typeof adminGrants==='function') h += adminGrants();
+  else if(adminTab==='grants' && typeof adminGrants==='function') h += '<div id="w1-grants-body">' + adminGrants() + '</div>';
   else if(adminTab==='adsreview' && typeof adminAdsReview==='function') h += adminAdsReview();
   else if(adminTab==='adscamp' && typeof adminAds==='function') h += adminAds();
   else if(adminTab==='reports' && typeof adminReports==='function') h += adminReports();
@@ -9528,7 +9528,7 @@ function doctorsExtraHTML(){
       + '<div class="kv"><span>الإعادات بعد الكشف</span><b>'+(docFollowupCount(d) ? (docFollowupCount(d) + ' — ' + docFollowupPrices(d).map(function(p,i){ return 'الإعادة '+(i+1)+': '+(Number(p)===0?'مجانية':egp(p)); }).join('، ')) : 'لا إعادات — كل زيارة كشف جديد')+'</b></div>'
       + ((d.daysOff && d.daysOff.length) ? '<p class="small muted" style="margin:4px 0 0">أيام إجازة قادمة (لا حجز فيها): '+esc(d.daysOff.slice().sort().slice(0,3).join('، '))+(d.daysOff.length>3 ? '…' : '')+'</p>' : '')
       + '<p class="small muted" style="margin:4px 0 0">الحجز بفترات زمنية (من ساعة إلى ساعة) داخل ساعات عمل الطبيب — ولا فترتان متداخلتان لنفس الطبيب في نفس اليوم.</p>'
-      + '<div class="field" style="margin-top:10px"><label for="doc-date-'+d.id+'">يوم الحجز — <span class="muted">' + esc(DOC_DAY_NAMES[docWeekday(DOC.id===d.id && DOC.date ? DOC.date : cairoToday(0))] || '') + ' — أيام العمل: ' + esc(docDaysLabel(d)) + '</span></label><input id="doc-date-'+d.id+'" type="date" min="'+cairoToday(0)+'" max="'+cairoToday(14)+'" value="'+(DOC.id===d.id && DOC.date ? DOC.date : cairoToday(0))+'" onchange="DOC={id:\''+d.id+'\',date:this.value,time:null,reason:(DOC.reason||\'new\'),patientName:(DOC.patientName||\'\')};if(typeof w3RefreshAll===\'function\'){w3RefreshAll().then(function(){try{render();}catch(e){}});}else{render();}" style="max-width:260px" /></div>'
+      + '<div class="field" style="margin-top:10px"><label for="doc-date-'+d.id+'">يوم الحجز — <span class="muted">' + esc(DOC_DAY_NAMES[docWeekday(DOC.id===d.id && DOC.date ? DOC.date : cairoToday(0))] || '') + ' — أيام العمل: ' + esc(docDaysLabel(d)) + '</span></label><input id="doc-date-'+d.id+'" type="date" min="'+cairoToday(0)+'" max="'+cairoToday(14)+'" value="'+(DOC.id===d.id && DOC.date ? DOC.date : cairoToday(0))+'" onchange="w1DocDateChanged(\''+d.id+'\', this.value)" style="max-width:260px" /></div>'
       + '<div class="field"><label>المواعيد المتاحة</label><div id="doc-slots-'+d.id+'">'+docSlotsHTMLFor(d)+'</div></div>';
     if(DOC.id===d.id && DOC.time!==null){
       var _st0 = doctorFollowupState(d, DOC.patientName||'');
@@ -17677,7 +17677,7 @@ function renderAdmin(){
   else if(adminTab==='banners') h += adminBanners();
   else if(adminTab==='roles') h += adminRoles();
   else if(adminTab==='joinreq' && typeof adminJoinRequests==='function') h += adminJoinRequests();
-  else if(adminTab==='grants' && typeof adminGrants==='function') h += adminGrants();
+  else if(adminTab==='grants' && typeof adminGrants==='function') h += '<div id="w1-grants-body">' + adminGrants() + '</div>';
   else if(adminTab==='adsreview' && typeof adminAdsReview==='function') h += adminAdsReview();
   else if(adminTab==='adscamp' && typeof adminAds==='function') h += adminAds();
   else if(adminTab==='reports' && typeof adminReports==='function') h += adminReports();
@@ -30123,6 +30123,61 @@ function w6PanelSearch(q){
   });
   box.innerHTML = h + '</div>';
 }
+/* Audit-followup-2 (W1) — الكتابة في حقول التاريخ:
+   Chrome يطلق `change` على <input type="date"> مع كل ضغطة مفتاح تقريبًا
+   تغيّر القيمة (مُثبت بمتصفح headless: كل input يتبعه change فورًا)،
+   فأي رسم كامل (أو إعادة بناء للحقل نفسه) داخل معالج change يهدم
+   الحقل أثناء الكتابة، والقيمة الجزئية — value === '' ما دام التاريخ
+   غير مكتمل — تضيع نهائيًا فتتناثر الأرقام المكتوبة. القاعدة: لا رسم
+   ولا إعادة بناء لحقل تاريخ ما دام عليه التركيز. لهذا:
+   (أ) بطاقة بحث اللوحة (من/إلى): تغيير التاريخ يحدّث قائمة المنح وحدها
+   داخل حاوية #w1-grants-body — البطاقة نفسها خارج الحاوية فلا تُمسّ
+   إطلاقًا (لا هدم ولا فقدان تركيز ولا قيمة جزئية)، والقائمة تتحدّث
+   فورًا مع كل change؛
+   (ب) حقول التاريخ التي يعيد معالجها بناء الحقل نفسه (bk-date عبر
+   refreshBkZone، وdoc-date عبر render الكامل): يُؤجَّل العمل 500ms
+   بعد آخر change ويُنفَّذ فقط بعد مغادرة التركيز، ويُعاد جدولته ما دام
+   التركيز باقيًا. */
+var __w1DateTimers = {};
+function w1DeferWhileFocused(ids, fn){
+  var key = ids.join('|');
+  if(__w1DateTimers[key]) clearTimeout(__w1DateTimers[key]);
+  var run = function(){
+    __w1DateTimers[key] = null;
+    var busy = false;
+    try{ ids.forEach(function(id){ var el = document.getElementById(id); if(el && document.activeElement === el) busy = true; }); }catch(e){}
+    if(busy){ __w1DateTimers[key] = setTimeout(run, 500); return; }
+    try{ fn(); }catch(e){}
+  };
+  __w1DateTimers[key] = setTimeout(run, 500);
+  return true;
+}
+/* إعادة رسم قائمة المنح وحدها (دون render() الكامل). تعيد false إن لم
+   تكن الحاوية في الصفحة فيلجأ المتصل إلى render() كالمعتاد. */
+function w1RefreshGrantsBody(){
+  var box = null;
+  try{ box = document.getElementById('w1-grants-body'); }catch(e){}
+  if(!box || typeof adminGrants !== 'function') return false;
+  try{ box.innerHTML = adminGrants(); }catch(e){ return false; }
+  return true;
+}
+/* تاريخ حجز الملعب: حدّث BK فورًا (رخيص، بلا DOM)، وأجّل إعادة بناء
+   منطقة الحجز — التي تحوي حقل التاريخ نفسه — إلى ما بعد مغادرة التركيز. */
+function w1BkDateChanged(){
+  if(typeof w1DeferWhileFocused === 'function'){ w1DeferWhileFocused(['bk-date'], refreshBkZone); return; }
+  refreshBkZone();
+}
+/* تاريخ الموعد الطبي: حدّث DOC فورًا، وأجّل المزامنة + الرسم الكامل إلى
+   ما بعد مغادرة التركيز (الرسم أثناء الكتابة كان يهدم الحقل). */
+function w1DocDateChanged(docId, dateVal){
+  DOC = {id: docId, date: dateVal, time: null, reason: (DOC.reason || 'new'), patientName: (DOC.patientName || '')};
+  var go = function(){
+    if(typeof w3RefreshAll === 'function'){ w3RefreshAll().then(function(){ try{ render(); }catch(e){} }); }
+    else { try{ render(); }catch(e){} }
+  };
+  if(typeof w1DeferWhileFocused === 'function'){ w1DeferWhileFocused(['doc-date-' + docId], go); return; }
+  go();
+}
 /* R35 (S12-D-10): the panel-search date range — changing either
    date re-runs the current query with the new range. */
 function w6PanelDate(){
@@ -30130,10 +30185,12 @@ function w6PanelDate(){
   var t = document.getElementById('panel-search-to');
   W6.panelFrom = f ? f.value : '';
   W6.panelTo = t ? t.value : '';
-  /* Audit-followup-1 (N47): النطاق يقيّد قائمة المستخدمين في تبويب
-     «منح الصلاحيات» أيضًا — أعد رسم اللوحة إن كان مفتوحًا، وإلا بقيت
-     القائمة القديمة ظاهرة حتى تبديل التبويب. */
-  try{ if(typeof adminTab !== 'undefined' && adminTab === 'grants') render(); }catch(e){}
+  /* Audit-followup-2 (W1): لا render() هنا — كان يعيد بناء بطاقة البحث
+     نفسها بعد كل change (وchange يطلق مع كل ضغطة مفتاح في حقول التاريخ)
+     فيهدم حقل التاريخ أثناء الكتابة وتضيع قيمته الجزئية. قائمة المنح
+     وحدها تُحدَّث داخل حاويتها؛ وإن غابت الحاوية (مسار رسم قديم) فالرجوع
+     إلى render() كالمعتاد. */
+  try{ if(typeof adminTab !== 'undefined' && adminTab === 'grants' && (typeof w1RefreshGrantsBody !== 'function' || !w1RefreshGrantsBody())) render(); }catch(e){}
   w6PanelSearch(W6.panelQ || '');
 }
 function w6PanelClearDates(){
@@ -30143,9 +30200,9 @@ function w6PanelClearDates(){
   if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['panel-search-from', 'panel-search-to']);
   var f = document.getElementById('panel-search-from'); if(f) f.value = '';
   var t = document.getElementById('panel-search-to'); if(t) t.value = '';
-  /* Audit-followup-1 (N47): مسح النطاق يعيد قائمة المستخدمين كاملة —
-     أعد الرسم إن كان تبويب المنح مفتوحًا. */
-  try{ if(typeof adminTab !== 'undefined' && adminTab === 'grants') render(); }catch(e){}
+  /* Audit-followup-2 (W1): مسح النطاق يعيد قائمة المستخدمين كاملة —
+     حدّث حاوية المنح وحدها (بلا render() كامل — بطاقة البحث خارجها). */
+  try{ if(typeof adminTab !== 'undefined' && adminTab === 'grants' && (typeof w1RefreshGrantsBody !== 'function' || !w1RefreshGrantsBody())) render(); }catch(e){}
   w6PanelSearch(W6.panelQ || '');
 }
 function w6SearchGo(tab, hl){
@@ -34838,8 +34895,22 @@ function w45OwnerOps(){
   h += '<div class="sec-head"><h2>طلبات المعاينة (' + __w45.viewing.length + ')</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-vw-q">بحث داخل طلبات المعاينة</label><input id="w45-oo-vw-q" placeholder="ابحث باسم العميل أو النشاط…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-vw\')" /></div></section>'
     + '<div id="w45-oo-vw">' + (__w45.loaded.all && !__w45.viewing.length ? '<div class="empty">لا توجد طلبات معاينة.</div>' : '') + __w45.viewing.map(function(v){
+      /* Audit-followup-2 (W1): أزرار الصف حسب الحالة — خريطة الانتقالات
+         على الخادم (setViewingRequestStatus) هي المرجع الوحيد: pending ←
+         confirmed/rejected/cancelled، وconfirmed ← cancelled فقط، أما
+         cancelled/rejected فنهائيتان (أي انتقال منهما 400). قبل هذا كانت
+         «اعتماد» و«رفض» و«تغيير الموعد» تظهر لكل الحالات بلا قيد، فالصف
+         الملغى (الحي: VW-MXC3IFVI-SIC2) كان يعرضها كلها ولا يعرض «إلغاء»
+         (المقيَّد أصلًا بـ pending/confirmed) — فبدا كأن «رفض» هو الإلغاء.
+         الفرق حقيقي لا لفظي: «رفض» = مالك النشاط يعتذر عن طلبٍ لم يُؤكَّد
+         بعد (pending فقط، وإشعار العميل «تم الاعتذار»)، و«إلغاء» = سحب
+         الطلب بعد تأكيده أو قبلها (pending/confirmed، وإشعار «تم الإلغاء»).
+         الصفوف: pending ← اعتماد، رفض، تغيير الموعد، إلغاء؛ confirmed ←
+         تغيير الموعد، إلغاء فقط؛ cancelled/rejected ← بلا أزرار إطلاقًا
+         (لا شيء يُفعل بطلب منتهٍ). نفس نموذج صفوف التاجر
+         (vendorViewingCardsHTML) الذي كان مقيَّدًا بالحالة أصلًا. */
       return '<div class="card row-card"><div class="grow"><b class="t">' + esc(v.customerName || v.customer || '') + '</b><br /><span class="small muted">' + esc(v.vendorName || '') + ' — ' + esc(v.date || (v.createdAt || '').slice(0, 10)) + ' ' + esc(v.startTime || '') + ' — الحالة: ' + esc(v.status || '') + '</span></div>'
-        + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button><button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button>' + (((v.status === 'pending' || v.status === 'confirmed')) ? '<button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'cancelled\')">إلغاء</button>' : '') + '</div></div>';
+        + '<div class="row-actions">' + (v.status === 'pending' ? '<button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button>' : '') + (((v.status === 'pending' || v.status === 'confirmed')) ? '<button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'cancelled\')">إلغاء</button>' : '') + '</div></div>';
     }).join('') + '</div>';
   /* doctors */
   h += '<div class="sec-head"><h2>الأطباء (' + __w45.doctors.length + ')</h2><span class="line"></span></div>'
