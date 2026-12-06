@@ -34,7 +34,7 @@ import {
   Module, Injectable, Controller, Post, Body, UseGuards, UseInterceptors,
   UploadedFile, BadRequestException, ServiceUnavailableException,
   BadGatewayException, Inject, Optional, Catch, ArgumentsHost,
-  ExceptionFilter, HttpException, UseFilters,
+  ExceptionFilter, HttpException, UseFilters, Logger,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsIn } from 'class-validator';
@@ -69,11 +69,39 @@ export interface UploadedPhotoFile {
   originalname: string;
 }
 
+function stripQuotes(v: string): string {
+  // R56: a key/URL pasted into Railway with surrounding quotes ("eyJ...")
+  // is not a valid JWT and Supabase answers 400 — trim() alone would
+  // not save it. A JWT/URL never legitimately starts or ends with a
+  // quote, so stripping one surrounding pair is safe.
+  return v.replace(/^["']/, '').replace(/["']$/, '');
+}
+
+/** R56: warn once per process when the configured key is not a legacy
+ *  JWT (three dot-separated segments). The new Supabase publishable /
+ *  secret keys (sb_publishable_… / sb_secret_…) are NOT JWTs and the
+ *  Storage REST API rejects them with HTTP 400 "Invalid JWT" — the
+ *  exact symptom of the live R55 502. The request is still attempted
+ *  (behaviour unchanged); this is a server-side hint only, never
+ *  returned to the client. */
+let warnedNonJwtKey = false;
+const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const keyLogger = new Logger('UploadsService');
+
 function storageConfig(): { url: string; key: string } | null {
   const url = process.env.SUPABASE_URL?.trim().replace(/\/$/, '');
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !key) return null;
-  return { url, key };
+  const cfg = { url: stripQuotes(url), key: stripQuotes(key) };
+  if (!warnedNonJwtKey && !JWT_SHAPE.test(cfg.key)) {
+    warnedNonJwtKey = true;
+    keyLogger.warn(
+      'SUPABASE_SERVICE_ROLE_KEY does not look like a legacy JWT service_role key — ' +
+      'paste the LEGACY service_role key from Supabase dashboard → Project Settings → API ' +
+      '(not a publishable/secret key, not the anon key). Storage calls will fail with HTTP 400.',
+    );
+  }
+  return cfg;
 }
 
 /** Multer's LIMIT_FILE_SIZE would otherwise surface as a 500 (the
@@ -105,6 +133,8 @@ export class MulterErrorFilter implements ExceptionFilter {
 
 @Injectable()
 export class UploadsService {
+  private readonly logger = new Logger(UploadsService.name);
+
   constructor(
     @Optional() @Inject(STORAGE_FETCH_TOKEN) private fetchFn?: StorageFetchFn,
   ) {}
@@ -115,6 +145,23 @@ export class UploadsService {
 
   private fetchImpl(): StorageFetchFn {
     return this.fetchFn ?? fetch;
+  }
+
+  /** R56: log a failed Storage call server-side (Railway logs) so a
+   *  future 400/500 is identifiable — Supabase's body names the real
+   *  cause ("Invalid JWT", "Bucket not found", ...). The body is NEVER
+   *  put in the API response and never contains the key (Supabase
+   *  error bodies do not echo credentials); truncate defensively. */
+  private async logStorageError(step: string, res: Response): Promise<void> {
+    try {
+      const raw = typeof (res as any).text === 'function'
+        ? await (res as any).text()
+        : JSON.stringify(await (res as any).json?.().catch(() => ({})));
+      const body = String(raw ?? '').slice(0, 500);
+      this.logger.error(`Photo storage ${step} failed: HTTP ${res.status} — ${body}`);
+    } catch {
+      this.logger.error(`Photo storage ${step} failed: HTTP ${res.status} (unreadable body)`);
+    }
   }
 
   private requireConfigured() {
@@ -142,6 +189,7 @@ export class UploadsService {
     });
     if (get.ok) return;
     if (get.status !== 404) {
+      await this.logStorageError('bucket check', get);
       throw new BadGatewayException({
         statusCode: 502, code: 'photo-storage-error',
         message: `Photo storage check failed (HTTP ${get.status}).`,
@@ -157,6 +205,7 @@ export class UploadsService {
       }),
     });
     if (!created.ok && created.status !== 409) {
+      await this.logStorageError('bucket creation', created);
       throw new BadGatewayException({
         statusCode: 502, code: 'photo-storage-error',
         message: `Photo storage bucket creation failed (HTTP ${created.status}).`,
@@ -200,6 +249,7 @@ export class UploadsService {
       },
     );
     if (!res.ok) {
+      await this.logStorageError('object upload', res);
       throw new BadGatewayException({
         statusCode: 502, code: 'photo-storage-error',
         message: `Photo upload failed (HTTP ${res.status}).`,
