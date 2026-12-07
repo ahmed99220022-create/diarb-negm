@@ -201,7 +201,14 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
   it('new order bell names the customer «السيدة»; receipt confirm names the vendor «التاجر»', async () => {
     const owner = await ownerToken();
     const bySlug = await seedVendorsBySlug();
-    const restaurant = bySlug.get('restaurants');
+    // W6: pick the SEEDED fixture by name, not the first restaurants
+    // row: listVendors is createdAt-DESC, so after another spec runs,
+    // the first row can be a spec-created vendor with no payment
+    // methods (or no products) and the vodafone_cash order below 400s.
+    // The fixture always carries products + a Vodafone wallet.
+    const allVendors = await get('/vendors');
+    const restaurant = (allVendors.body as any[]).find((v) => v.nameAr === 'مطعم الشيف — ديرب نجم')
+      ?? bySlug.get('restaurants');
     expect(restaurant).toBeTruthy();
     // Restaurant owner male -> «التاجر».
     await req('PATCH', `/admin/users/${restaurant.ownerId}`, owner, { gender: 'male' });

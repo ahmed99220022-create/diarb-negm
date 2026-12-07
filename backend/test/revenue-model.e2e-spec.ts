@@ -393,7 +393,12 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(Number(flip0.body.vendor.commissionPercent)).toBe(0);
     const comm0b = await req('GET', `/subscriptions/vendor/${pending0.id}/commission`, admin);
     expect(Number(comm0b.body.accrued)).toBe(0);
-    // 15% explicit: same — bare edit and flip must keep 15%.
+    // 15% explicit: same — bare edit and flip must keep 15% (and the
+    // order placed while commission-only keeps accruing 15%). The
+    // vendor gets a real product + order like the 0% one above: the
+    // suite looks vendors up in createdAt-DESC order, so a
+    // product-less newest restaurant vendor would break other specs
+    // that take the first restaurant vendor's first product.
     const owner15 = await freshUser();
     const pending15 = await makePendingVendor(owner15, restCat.id, uniqName('مطعم عمولة 15'));
     const ap15 = await approveVendor(pending15.id, owner15.id, {
@@ -401,12 +406,20 @@ describe('R65 — per-vendor revenue-model choice', () => {
     });
     expect([200, 201]).toContain(ap15.status);
     expect(Number(ap15.body.vendor.commissionPercent)).toBe(15);
+    const owner15Token = await login(owner15.phone);
+    await registerInstapay(owner15Token, pending15.id);
+    const prod15 = await makeProduct(owner15Token, pending15.id, 100);
+    await makeOrder(pending15.id, prod15.id);
+    const comm15a = await req('GET', `/subscriptions/vendor/${pending15.id}/commission`, admin);
+    expect(Number(comm15a.body.accrued)).toBeCloseTo(15, 2);
     const bare15 = await req('PATCH', `/vendors/${pending15.id}/terms`, admin, {});
     expect(bare15.status).toBe(200);
     expect(Number(bare15.body.vendor.commissionPercent)).toBe(15);
     const flip15 = await req('PATCH', `/vendors/${pending15.id}/terms`, admin, { revenueModel: 'both' });
     expect(flip15.status).toBe(200);
     expect(Number(flip15.body.vendor.commissionPercent)).toBe(15);
+    const comm15b = await req('GET', `/subscriptions/vendor/${pending15.id}/commission`, admin);
+    expect(Number(comm15b.body.accrued)).toBeCloseTo(15, 2);
   });
 
   it('revenue report: per-vendor revenueModel, model-gated commissions, byModel sums', async () => {
