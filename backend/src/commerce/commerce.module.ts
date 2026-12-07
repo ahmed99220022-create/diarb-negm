@@ -954,6 +954,13 @@ export class CommerceService {
     // every delivery listing (pool, courier's own tasks, vendor's list,
     // owner's list — all go through enrichDelivery) carries his name.
     const orderUser = o ? await this.users.findOne({ where: { id: o.userId } }) : null;
+    // جولة إصلاح تدقيق الأدوار (F17) — عرض الأجرة: مهمة مخزنة بأجرة 0
+    // (من طلب استلام قديم أو بذرة قديمة) تُعرض بأجرة طلبها
+    // (cashOnDeliveryFee/deliveryFee — 15 داخل المدينة) بدل الصفر،
+    // بلا تعديل للصف المخزن (لا هجرة بيانات بلا مراجعة).
+    const storedFee = Number(d.fee ?? 0);
+    const orderFee = o ? Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0) : 0;
+    const displayFee = storedFee > 0 ? storedFee : orderFee;
     // R35 courier fix (S10/S9-D8): the delivery row's stored address
     // used to be «street, area» only. Resolve the order's chosen
     // address fresh here so every listing carries the FULL address
@@ -963,6 +970,9 @@ export class CommerceService {
     const fullAddress = this.formatDeliveryAddress(addr) ?? d.deliveryAddress ?? null;
     return {
       ...d,
+      // F17 — الأجرة المعروضة (انظر أعلاه): المخزن 0 يُستبدل عرضًا
+      // بأجرة الطلب؛ الصف المخزن نفسه لا يُمس.
+      fee: displayFee,
       deliveryAddress: fullAddress,
       deliveryAddressDetails: addr ? {
         label: addr.label ?? null, street: addr.street ?? null,
@@ -1189,7 +1199,14 @@ export class CommerceService {
    *  group (ONE courier, ONE trip, ONE cash fee — the anchor order
    *  already carries it, so this order's cash fee drops to 0); a FAR
    *  merchant, or a first order, gets its own job with its own leg fee. */
-  private async createDeliveryForOrder(o: Order, vendor: Vendor): Promise<Delivery> {
+  private async createDeliveryForOrder(o: Order, vendor: Vendor): Promise<Delivery | null> {
+    // جولة إصلاح تدقيق الأدوار (F17/F32 — القاعدة موثقة في الكود):
+    // مهمة التوصيل تُنشأ عند تأكيد الطلب (دفع مؤكد، أو قبول COD)،
+    // لا عند إنشائه. وطلب الاستلام (pickup) لا يحتاج مندوبًا أصلًا —
+    // كان تأكيد طلب استلام ينشئ مهمة بأجرة 0 في المجمّع (وهذا مصدر
+    // مهام البذرة السبع بأجرة 0: طلبات استلام مؤكدة عبر المسار
+    // الحقيقي). لا مهمة هنا، وبلا إشعار — العميل يستلم بنفسه.
+    if (o.deliveryType === 'pickup') return null;
     await this.repriceGroupLegs(o);
     const addr = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
     const deliveryAddress = this.formatDeliveryAddress(addr);
@@ -1850,6 +1867,10 @@ export class CommerceService {
     // Fix round 16 (R-33): the owner never saw orders — only the vendor
     // owner was notified. Same named notification to every admin.
     await this.notifyAdmins('order', 'طلب جديد', `طلب جديد من «${titledCustomerNameStandalone(_r15custP.gender, _r15cust)}» ${order.orderNumber} بقيمة ${order.total} جنيه — النشاط: «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, customerTitle: _r15custT || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' }, [vendor.ownerId]);
+    // جولة إصلاح تدقيق الأدوار (F24): إنشاء الطلب نفسه حدثٌ للعميل —
+    // كان الإشعار يذهب للتاجر والمالك فقط، فبقي مركز إشعارات العميل
+    // فارغًا بعد إنشاء طلبه (أحد أسباب F24).
+    await this.notify(order.userId, 'order', 'تم استلام طلبك', `استلمنا طلبك ${order.orderNumber} من «${vendor.nameAr}» بقيمة ${order.total} جنيه — سنُعلمك فور تأكيده`, { orderId: order.id, customerId: order.userId, merchantName: vendor.nameAr, vendorId: vendor.id });
     // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
     // == 0) has nothing left to transfer, so there is no receipt the
     // customer could ever submit for it; leaving it in
@@ -2248,6 +2269,16 @@ export class CommerceService {
       const existing = await this.findDeliveryForOrder(o);
       if (!existing) await this.createDeliveryForOrder(o, v);
     }
+    // جولة إصلاح تدقيق الأدوار (F24): تأكيد الطلب عبر PATCH (قبول
+    // COD من التاجر، أو إجبار المالك) كان صامتًا تمامًا للعميل —
+    // مسارا confirmPayment/confirmReceipt يُشعرانه أصلًا، وهذا المسار
+    // لا يمر بهما فلا ازدواج. والإلغاء عبر PATCH كذلك يُشعِر العميل.
+    if (status === 'confirmed' && statusBefore !== 'confirmed') {
+      await this.notify(o.userId, 'order', 'تم تأكيد طلبك', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» أكّد طلبك ${o.orderNumber} — جارٍ تجهيزه`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
+    }
+    if (status === 'cancelled' && statusBefore !== 'cancelled') {
+      await this.notify(o.userId, 'order', 'تم إلغاء الطلب', `أُلغي طلبك ${o.orderNumber}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
   }
@@ -2453,6 +2484,9 @@ export class CommerceService {
     if (o.paymentStatus !== 'paid' && Number(o.walletCreditApplied) > 0) {
       await this.reverseWalletSpend(o);
     }
+    // جولة إصلاح تدقيق الأدوار (F24): إلغاء الطلب حدثٌ للعميل — كان
+    // بلا إشعار (إنشاء الاسترداد يُشعِر التاجر والمالك فقط).
+    await this.notify(o.userId, 'order', 'تم إلغاء الطلب', `أُلغي طلبك ${o.orderNumber}${opts.vendorRefused ? ' — رفضه صاحب النشاط' : ''}${refundRequest ? ` — طلب الاسترداد ${refundRequest.requestNumber} بقيمة ${Number(refundRequest.amount)} جنيه` : ''}`, { orderId: o.id, merchantName: await this.merchantNameOf(o.vendorId), vendorId: o.vendorId });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return {
       ...(await this.presentOrderLoaded(fresh ?? o)),
@@ -2531,12 +2565,15 @@ export class CommerceService {
       await tx.delete(OrderStatusHistory, { orderId });
       await tx.delete(PaymentConfirmation, { orderId });
       await tx.delete(PaymentReceipt, { orderId });
-      // R64 (D2) — طلبات الاسترداد المرتبطة بالطلب تنتهي معه (دورة
-      // حياتها باطلة بزوال الطلب؛ أرصدة المحفظة الصادرة فعلًا تبقى
-      // سطورًا في السجل ولا تُمس). وإشعارات الجرس التي تشير إلى الطلب
-      // تُحذف (رابط ميت — مثلما تفعل deleteUser)، بينما بقية
-      // الإشعارات التاريخية تبقى.
-      await tx.delete(RefundRequest, { orderId });
+      // جولة إصلاح تدقيق الأدوار (F18) — طلبات الاسترداد المرتبطة
+      // بالطلب تبقى بعد حذفه (كانت R64 D2 تحذفها، فاختفت 3 طلبات
+      // استرداد من القائمة وبقيت آثارها في سجل التدقيق فقط): المال
+      // الذي طُلب استرداده أثر مالي يجب أن يبقى قابلًا للتتبع، ورقم
+      // الطلب محفوظ في لقطة RefundRequest.orderNumber مع علامة
+      // orderDeleted في العرض. أرصدة المحفظة الصادرة فعلًا تبقى
+      // سطورًا في السجل ولا تُمس (كما قبل). وإشعارات الجرس التي
+      // تشير إلى الطلب تُحذف (رابط ميت — مثلما تفعل deleteUser)،
+      // بينما بقية الإشعارات التاريخية تبقى.
       await tx.query("DELETE FROM notifications WHERE data ->> 'orderId' = $1", [orderId]);
       // Fix round 14 (B1 cross-worker restore): OrderStatusHistory rows
       // carry a FK to orders (no cascade) — the round-14 group-delivery
@@ -3427,6 +3464,12 @@ export class CommerceService {
     ]);
     const remaining = ['approved', 'cash_pending_admin'].includes(r.status)
       ? await this.remainingForRequest(r.id) : 0;
+    // جولة إصلاح تدقيق الأدوار (F18): الطلب/الحجز المحذوف لا يُخفي
+    // الاسترداد — الرقم من اللقطة، وعلامة orderDeleted/bookingDeleted
+    // تقول للواجهة إن الأصل حُذف (الصفوف القديمة بلا لقطة تقرأ الرقم
+    // من الصف الحي، فإن غاب فالرقم null والعلامة true).
+    const orderGone = !!r.orderId && !o;
+    const bookingGone = !!r.bookingId && !b;
     return {
       ...r,
       amount: Number(r.amount),
@@ -3439,8 +3482,10 @@ export class CommerceService {
       customerName: u?.fullName ?? null,
       customerTitle: u ? titledCustomerName(normalizeGender(u.gender), u.fullName) : null,
       merchantTitle: await this.vendorTitleOf(v),
-      orderNumber: o?.orderNumber ?? null,
-      bookingNumber: b?.bookingNumber ?? null,
+      orderNumber: r.orderNumber ?? o?.orderNumber ?? null,
+      bookingNumber: r.bookingNumber ?? b?.bookingNumber ?? null,
+      orderDeleted: orderGone,
+      bookingDeleted: bookingGone,
       remainingBalance: remaining,
     };
   }
@@ -3467,6 +3512,13 @@ export class CommerceService {
     // order/booking row, serialising concurrent creates for the same
     // order/booking (different orders still run in parallel). The
     // notifications go out AFTER the commit, as before.
+    // جولة إصلاح تدقيق الأدوار (F18) — لقطة رقم الطلب/الحجز هنا، قبل
+    // المعاملة، حتى يبقى الرقم في الصف ولو حُذف الأصل لاحقًا.
+    const parentNumber = input.orderId
+      ? (await this.orders.findOne({ where: { id: input.orderId } }))?.orderNumber ?? null
+      : input.bookingId
+        ? (await this.bookings.findOne({ where: { id: input.bookingId } }))?.bookingNumber ?? null
+        : null;
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -3495,6 +3547,9 @@ export class CommerceService {
         // presentRefund reads this first (live join is the fallback).
         vendorName: await this.merchantNameOf(input.vendorId),
         orderId: input.orderId ?? null, bookingId: input.bookingId ?? null,
+        // جولة إصلاح تدقيق الأدوار (F18): لقطة رقم الطلب/الحجز.
+        orderNumber: input.kind === 'order' ? parentNumber : null,
+        bookingNumber: input.kind === 'booking' ? parentNumber : null,
         amount: round2(input.comp.amount),
         deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
         rule: input.comp.rule, ruleLabelAr: input.comp.ruleLabelAr,
@@ -5665,6 +5720,11 @@ export class CommerceService {
       const _r16bkData = { bookingId: presented.id, customerId: user.id, customerName: _r16bcn, customerTitle: titledCustomerName(_r16bcnP.gender, _r16bcn) || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
       await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${titledCustomerNameStandalone(_r16bcnP.gender, _r16bcn)}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, _r16bkData);
       await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${titledCustomerNameStandalone(_r16bcnP.gender, _r16bcn)}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
+      // جولة إصلاح تدقيق الأدوار (F24): إنشاء الحجز حدثٌ للعميل أيضًا —
+      // كان الإشعار يذهب للتاجر والمالك فقط (سبب فراغ مركز إشعارات
+      // العميل بعد إنشاء حجزه). التأكيد التلقائي للحجز المجاني
+      // (autoConfirmZeroAmountBooking) يُشعِر تأكيدًا مستقلًا — لا ازدواج.
+      await this.notify(user.id, 'booking', 'تم استلام حجزك', `استلمنا حجزك ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, { bookingId: presented.id, merchantName: vendor.nameAr, vendorId: vendor.id });
       return { ...this.presentBooking(presented, r, product), unitPrice };    } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('This time slot is already booked (DB constraint)');
@@ -5817,6 +5877,8 @@ export class CommerceService {
     const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, customerTitle: titledCustomerName(_r16sbcnP.gender, _r16sbcn) || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
     await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${titledCustomerNameStandalone(_r16sbcnP.gender, _r16sbcn)}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
     await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${titledCustomerNameStandalone(_r16sbcnP.gender, _r16sbcn)}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
+    // جولة إصلاح تدقيق الأدوار (F24): إنشاء حجز الخدمة حدثٌ للعميل أيضًا.
+    await this.notify(user.id, 'booking', 'تم استلام حجزك', `استلمنا حجزك ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, { bookingId: created.id, merchantName: vendor.nameAr, vendorId: vendor.id });
     // R35 (D-46): a chosen quote closes the loop — the quote is spent
     // and the request is confirmed with this booking (the customer no
     // longer PATCHes it from the client).
@@ -6492,9 +6554,10 @@ export class CommerceService {
     // Fix round 14 — the booking's receipt rows go with it (same rule
     // as deleteOrder: receipt rows are the booking's, not history).
     await this.receipts.delete({ bookingId });
-    // R64 (D2) — طلبات الاسترداد المرتبطة بالحجز تنتهي معه (مثل
-    // الطلب)، وإشعارات الجرس التي تشير إليه تُحذف (رابط ميت).
-    await this.refunds.delete({ bookingId });
+    // جولة إصلاح تدقيق الأدوار (F18) — طلبات الاسترداد المرتبطة
+    // بالحجز تبقى بعد حذفه (مثل الطلب): رقم الحجز في لقطة
+    // RefundRequest.bookingNumber مع علامة bookingDeleted في العرض.
+    // إشعارات الجرس التي تشير إليه تُحذف (رابط ميت).
     await this.notifications.createQueryBuilder().delete()
       .where("data ->> 'bookingId' = :id", { id: bookingId }).execute();
     await this.audit.save(this.audit.create({

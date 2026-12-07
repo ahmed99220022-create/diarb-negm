@@ -1757,6 +1757,13 @@ export class RefundRequest {
   @Column({ type: 'varchar' }) kind!: 'order' | 'booking';
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  /** جولة إصلاح تدقيق الأدوار (F18) — لقطة رقم الطلب/الحجز وقت
+   *  الإنشاء (نفس نمط vendorName في R26): حذف الطلب من المالك لا
+   *  يحذف طلب الاسترداد بعد اليوم، فيبقى الرقم ظاهرًا في القائمة
+   *  مع علامة أن الطلب حُذف — أما الصفوف القديمة (null) فتقرأ الرقم
+   *  من الصف الحي إن وُجد. */
+  @Column({ type: 'varchar', nullable: true }) orderNumber?: string | null;
+  @Column({ type: 'varchar', nullable: true }) bookingNumber?: string | null;
   /** Refundable amount per the rules engine (EGP, 2 decimals). 0 when
    *  the rule gives no refund (e.g. cancelled <24h before the
    *  appointment) — the row still exists so the outcome is VISIBLE. */
@@ -2052,6 +2059,22 @@ export class Settlement {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** تكاليف المنصة (جولة إصلاح تدقيق الأدوار 2026-12-07، S1) —
+ *  دفتر تكاليف يدخله المالك فقط (إيجار، إنترنت، ...)، لتظهر
+ *  التكلفة والربح في التقرير المالي. يُنشئه synchronize (بلا
+ *  هجرة SQL — نفس نمط باقي الكيانات). */
+@Entity('platform_costs')
+@Index(['date'])
+export class PlatformCost {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** يوم التكلفة (تقويم القاهرة YYYY-MM-DD — يوم وليس لحظة). */
+  @Column({ type: 'date' }) date!: string;
+  @Column() label!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -2067,4 +2090,4 @@ export const ALL_ENTITIES = [
   Banner, Settlement,
   Review,
   PushSubscription,
-  ServiceRequestQuote, NewsItem,];
+  ServiceRequestQuote, NewsItem, PlatformCost,];
