@@ -3098,3 +3098,244 @@ describe('S3 — owner-managed delivery fees', () => {
     expect(Number(ps.body.defaultDeliveryFee)).toBe(15);
   });
 });
+
+// Fix round 2 — D5 (verify-first) + D6 (address zone ignored).
+// D5: the fill test (build 4f75f0a, before S3) saw a new order use the old
+// 15 EGP fee after the owner raised it to 20 (cart 20, dialog 15). The
+// server half is verified here on the live fee table: default 15 -> 20
+// must move the quote AND the created order to 20; a zone-row change
+// must move new quotes while old orders keep their stored fee. The
+// dialog half (fee lines vs place select) is covered by the jsdom probe
+// work/d5-dialog.js — the quote returns the fresh fee table and the
+// dialog re-syncs from it.
+// D6: the address form built its zone select from the 4 local S.zones
+// slices and saveAddressForm NEVER sent the chosen zone; on reload
+// srvAddressToLocal re-derived it from the area text and fell back to
+// z-city, so «صفط زريق والقرى القريبة» 25 EGP saved as city 20 EGP,
+// and owner-added places were not selectable at all. The fix persists
+// the chosen zone/place on the address (zoneId + placeName) and prices
+// from the stored place. Runs after S3; restores every fee it touches
+// and deletes its test place + addresses, so a re-run starts clean.
+describe('Fix round 2 — D5 default fee + D6 address zone', () => {
+  const D6_PLACE = 'قرية اختبار D6';
+  const D6_NOWHERE = 'حي بلا كلمة مفتاحية D6';
+  const SAFAT = 'صفط زريق والقرى القريبة';
+  const FAR = 'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)';
+  const CITY = 'داخل مدينة ديرب نجم';
+
+  async function login(phone: string, password: string): Promise<string> {
+    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+    expect([200, 201]).toContain(status);
+    expect(body.token).toBeTruthy();
+    return body.token as string;
+  }
+  const ownerTok = () => login('01000000000', process.env.OWNER_PASSWORD as string);
+  const customerTok = () => login('01000000003', seedPassword());
+  const vendorTok = () => login('01000000001', seedPassword());
+
+  async function seededRestaurant() {
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+    expect(vendor).toBeTruthy();
+    const prods = await get(`/vendors/${vendor.id}/products`);
+    expect(prods.status).toBe(200);
+    const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+    expect(product).toBeTruthy();
+    return { vendor, product };
+  }
+  async function quoteFee(token: string, vendorId: string, place?: string, addressId?: string): Promise<number> {
+    const body: Record<string, unknown> = { vendorIds: [vendorId] };
+    if (place) body.place = place;
+    if (addressId) body.addressId = addressId;
+    const { status, body: res } = await req('POST', '/delivery-fees/calculate', token, body);
+    expect([200, 201]).toContain(status);
+    return Number((res as any).customerFee);
+  }
+  async function makeOrderAt(token: string, vendorId: string, productId: string, opts: { place?: string; addressId?: string }) {
+    const body: Record<string, unknown> = {
+      vendorId, items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay',
+    };
+    if (opts.place) body.place = opts.place;
+    if (opts.addressId) body.addressId = opts.addressId;
+    const { status, body: res } = await req('POST', '/orders', token, body);
+    expect([200, 201]).toContain(status);
+    expect((res as any).id).toBeTruthy();
+    return res as any;
+  }
+  async function feeRowId(admin: string, place: string): Promise<string | null> {
+    const { status, body } = await req('GET', '/admin/delivery-fees', admin);
+    expect(status).toBe(200);
+    const row = (body as any[]).find((f) => f.placeName === place);
+    return row ? (row.id as string) : null;
+  }
+  async function setFee(admin: string, place: string, fee: number) {
+    const rowId = await feeRowId(admin, place);
+    expect(rowId).toBeTruthy();
+    const { status, body } = await req('PATCH', `/admin/delivery-fees/${rowId}`, admin, { fee });
+    expect(status).toBe(200);
+    expect(Number((body as any).fee)).toBe(fee);
+  }
+  async function setDefaultFee(admin: string, fee: number) {
+    const { status } = await req('POST', '/admin/config', admin, {
+      key: 'default_delivery_fee', value: { fee },
+    });
+    expect([200, 201]).toContain(status);
+  }
+  async function myAddresses(token: string): Promise<any[]> {
+    const { status, body } = await req('GET', '/addresses', token);
+    expect(status).toBe(200);
+    return body as any[];
+  }
+
+  it('D5(a) default fee 15 -> 20 moves the quote AND the created order to 20', async () => {
+    const admin = await ownerTok();
+    const { vendor, product } = await seededRestaurant();
+    const customer = await customerTok();
+    await setDefaultFee(admin, 20);
+    expect(await quoteFee(customer, vendor.id, 'مكان بلا سعر D5')).toBe(20);
+    const order = await makeOrderAt(customer, vendor.id, product.id, { place: 'مكان بلا سعر D5' });
+    expect(Number(order.cashOnDeliveryFee)).toBe(20);
+    const ps = await get('/public-settings');
+    expect(Number(ps.body.defaultDeliveryFee)).toBe(20);
+    await setDefaultFee(admin, 15);
+    expect(await quoteFee(customer, vendor.id, 'مكان بلا سعر D5')).toBe(15);
+  });
+
+  it('D5(b) city row 15 -> 20 moves quote + orders (place and addressId); a later change leaves old orders at 20', async () => {
+    const admin = await ownerTok();
+    const { vendor, product } = await seededRestaurant();
+    const customer = await customerTok();
+    const vTok = await vendorTok();
+    await setFee(admin, CITY, 20);
+    expect(await quoteFee(customer, vendor.id, CITY)).toBe(20);
+    const oPlace = await makeOrderAt(customer, vendor.id, product.id, { place: CITY });
+    expect(Number(oPlace.cashOnDeliveryFee)).toBe(20);
+    const { status, body: addr } = await req('POST', '/addresses', customer, {
+      label: 'البيت', city: 'ديرب نجم', area: CITY, street: 'شارع النصر',
+      phone: '01000000003', isDefault: true,
+    });
+    expect([200, 201]).toContain(status);
+    const oAddr = await makeOrderAt(customer, vendor.id, product.id, { addressId: (addr as any).id });
+    expect(Number(oAddr.cashOnDeliveryFee)).toBe(20);
+    await setFee(admin, CITY, 30);
+    expect(await quoteFee(customer, vendor.id, CITY)).toBe(30);
+    const view = await req('GET', `/orders/${oPlace.id}`, vTok);
+    expect(view.status).toBe(200);
+    expect(Number((view.body as any).cashOnDeliveryFee)).toBe(20);
+    const view2 = await req('GET', `/orders/${oAddr.id}`, vTok);
+    expect(Number((view2.body as any).cashOnDeliveryFee)).toBe(20);
+    const oNew = await makeOrderAt(customer, vendor.id, product.id, { place: CITY });
+    expect(Number(oNew.cashOnDeliveryFee)).toBe(30);
+    await setFee(admin, CITY, 15);
+    expect(await quoteFee(customer, vendor.id, CITY)).toBe(15);
+    const del = await req('DELETE', `/addresses/${(addr as any).id}`, customer);
+    expect(del.status).toBe(200);
+  });
+
+  it('D6(a) owner-added place is listed live and an address can keep it as its stored place', async () => {
+    const admin = await ownerTok();
+    const { vendor } = await seededRestaurant();
+    const customer = await customerTok();
+    const created = await req('POST', '/admin/delivery-fees', admin, {
+      placeName: D6_PLACE, placeType: 'village', fee: 28, etaMin: 55,
+    });
+    expect([200, 201]).toContain(created.status);
+    const list = await get('/delivery-fees');
+    expect((list.body as any[]).some((f) => f.placeName === D6_PLACE && Number(f.fee) === 28)).toBe(true);
+    const { status, body: addr } = await req('POST', '/addresses', customer, {
+      label: 'بيت D6', city: 'ديرب نجم', area: D6_PLACE, street: 'شارع اختبار D6',
+      phone: '01000000003', placeName: D6_PLACE,
+    });
+    expect([200, 201]).toContain(status);
+    const saved = (await myAddresses(customer)).find((a) => a.id === (addr as any).id);
+    expect(saved).toBeTruthy();
+    expect(saved.placeName).toBe(D6_PLACE);
+    expect(await quoteFee(customer, vendor.id, undefined, (addr as any).id)).toBe(28);
+    (globalThis as any).__d6AddrId = (addr as any).id;
+    (globalThis as any).__d6Place = D6_PLACE;
+  });
+
+  it('D6(b) chosen tier zone survives the round-trip and prices with it even when the district text has no keyword', async () => {
+    const admin = await ownerTok();
+    const { vendor, product } = await seededRestaurant();
+    const customer = await customerTok();
+    // The fill-test repro: district text that no keyword maps to a zone,
+    // with the zone chosen explicitly in the form (Safat, 25 EGP).
+    const { status, body: addr } = await req('POST', '/addresses', customer, {
+      label: 'بيت صفط', city: 'ديرب نجم', area: D6_NOWHERE, street: 'شارع اختبار صفط',
+      phone: '01000000003', placeName: SAFAT, zoneId: 'z-near',
+    });
+    expect([200, 201]).toContain(status);
+    const saved = (await myAddresses(customer)).find((a) => a.id === (addr as any).id);
+    expect(saved).toBeTruthy();
+    expect(saved.placeName).toBe(SAFAT);
+    expect(saved.zoneId).toBe('z-near');
+    expect(saved.area).toBe(D6_NOWHERE);
+    expect(await quoteFee(customer, vendor.id, undefined, (addr as any).id)).toBe(25);
+    const order = await makeOrderAt(customer, vendor.id, product.id, { addressId: (addr as any).id });
+    expect(Number(order.cashOnDeliveryFee)).toBe(25);
+    (globalThis as any).__d6SafatAddrId = (addr as any).id;
+    (globalThis as any).__d6SafatOrderId = order.id;
+  });
+
+  it('D6(c) PATCH-ing the address to another zone moves the stored zone and the quote with it', async () => {
+    const { vendor } = await seededRestaurant();
+    const customer = await customerTok();
+    const addrId = (globalThis as any).__d6SafatAddrId as string;
+    expect(addrId).toBeTruthy();
+    const { status } = await req('PATCH', `/addresses/${addrId}`, customer, {
+      placeName: FAR, zoneId: 'z-far',
+    });
+    expect(status).toBe(200);
+    const saved = (await myAddresses(customer)).find((a) => a.id === addrId);
+    expect(saved.placeName).toBe(FAR);
+    expect(saved.zoneId).toBe('z-far');
+    expect(await quoteFee(customer, vendor.id, undefined, addrId)).toBe(35);
+  });
+
+  it('D6(d) a zone fee change after the save moves new quotes; the old order keeps its stored fee', async () => {
+    const admin = await ownerTok();
+    const { vendor } = await seededRestaurant();
+    const customer = await customerTok();
+    const vTok = await vendorTok();
+    await setFee(admin, SAFAT, 28);
+    // The D6(b) address now points at the far tier (see (c)); re-point
+    // a fresh address at Safat so this test prices the changed row.
+    const { status, body: addr } = await req('POST', '/addresses', customer, {
+      label: 'بيت صفط 2', city: 'ديرب نجم', area: D6_NOWHERE, street: 'شارع اختبار صفط 2',
+      phone: '01000000003', placeName: SAFAT, zoneId: 'z-near',
+    });
+    expect([200, 201]).toContain(status);
+    expect(await quoteFee(customer, vendor.id, undefined, (addr as any).id)).toBe(28);
+    const oldId = (globalThis as any).__d6SafatOrderId as string;
+    const view = await req('GET', `/orders/${oldId}`, vTok);
+    expect(view.status).toBe(200);
+    expect(Number((view.body as any).cashOnDeliveryFee)).toBe(25);
+    await setFee(admin, SAFAT, 25);
+    expect(await quoteFee(customer, vendor.id, undefined, (addr as any).id)).toBe(25);
+    (globalThis as any).__d6SafatAddr2Id = (addr as any).id;
+  });
+
+  it('D6(e) cleanup: test place + test addresses removed, fees restored', async () => {
+    const admin = await ownerTok();
+    const customer = await customerTok();
+    const rowId = await feeRowId(admin, D6_PLACE);
+    if (rowId) {
+      const del = await req('DELETE', `/admin/delivery-fees/${rowId}`, admin);
+      expect(del.status).toBe(200);
+    }
+    expect(await feeRowId(admin, D6_PLACE)).toBeNull();
+    for (const id of [(globalThis as any).__d6AddrId, (globalThis as any).__d6SafatAddrId, (globalThis as any).__d6SafatAddr2Id]) {
+      if (!id) continue;
+      const del = await req('DELETE', `/addresses/${id}`, customer);
+      expect([200, 404]).toContain(del.status);
+    }
+    await setFee(admin, CITY, 15);
+    await setFee(admin, SAFAT, 25);
+    await setDefaultFee(admin, 15);
+    const ps = await get('/public-settings');
+    expect(Number(ps.body.defaultDeliveryFee)).toBe(15);
+  });
+});

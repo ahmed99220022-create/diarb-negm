@@ -1470,7 +1470,11 @@ export class CommerceService {
     if (dto.addressId) {
       const address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
       if (!address) throw new NotFoundException('Address not found');
-      place = place ?? address.area ?? address.city ?? undefined;
+      // Fix round 2 (D6): the address's STORED place wins — it is the
+      // zone the customer chose in the form, not a re-derivation from
+      // the district text. A client-supplied place still rides along
+      // when the address stores none (legacy rows).
+      place = address.placeName?.trim() || place || address.area?.trim() || address.city?.trim() || undefined;
     }
     const customerFee = await this.deliveryFeeForPlace(place);
     const legs: Array<{
@@ -1522,7 +1526,7 @@ export class CommerceService {
     return {
       ...q,
       legs: q.legs.map((l) => ({ ...l, reason: q.singleTrip ? 'single-trip' : 'separate-leg' })),
-      fees: fees.map((f) => ({ placeName: f.placeName, placeType: f.placeType, fee: Number(f.fee) })),
+      fees: fees.map((f) => ({ placeName: f.placeName, placeType: f.placeType, fee: Number(f.fee), zoneId: f.zoneId ?? null, etaMin: f.etaMin ?? null })),
     };
   }
 
@@ -1569,6 +1573,11 @@ export class CommerceService {
         building: address.building ?? null, floor: address.floor ?? null,
         apartment: address.apartment ?? null, phone: address.phone ?? null,
         isDefault: address.isDefault, fullText: fullAddress,
+        // Fix round 2 (D6): the stored zone/place rides with the
+        // address so vendor/courier views can show what the customer
+        // actually chose, not a re-derived tier.
+        zoneId: address.zoneId ?? null,
+        placeName: address.placeName ?? null,
       } : null,
       deliveryAddress: fullAddress ?? (o.place || null),
       // R61 — deliveryPhone: the order's explicit recipient number
@@ -1744,21 +1753,24 @@ export class CommerceService {
     if (isDelivery && !address && !(dto.place?.trim())) {
       throw new BadRequestException('A delivery address is required — choose an address from your address book');
     }
-    // R35 (D-56/D4): the fee follows the CHOSEN ADDRESS, never an
-    // independent place picker. When an address is present the place is
-    // derived from it; a client-supplied place that maps to a different
-    // delivery zone than the address is rejected outright (e.g. an
-    // address in صفط زريق with place بهنيا). A place the zone lookup
-    // cannot map (unknown village) does not trip the check — the
-    // address still wins and the fee falls back to the city rate (D-70).
-    let effectivePlace = dto.place?.trim() || address?.area || undefined;
-    if (address?.area && dto.place?.trim()) {
-      const zAddr = areaZoneId(address.area);
+    // Fix round 2 (D6): the fee follows the address's STORED place —
+    // the zone the customer chose in the form — never the free-text
+    // district alone, and never an independent place picker. When an
+    // address is present the place is derived from it; a
+    // client-supplied place that maps to a different delivery zone
+    // than the address is rejected outright (e.g. an address in
+    // صفط زريق with place بهنيا). A place the zone lookup cannot map
+    // (unknown village) does not trip the check — the address still
+    // wins and the fee falls back to the city rate (D-70).
+    const addrPlace = address?.placeName?.trim() || address?.area || undefined;
+    let effectivePlace = dto.place?.trim() || addrPlace;
+    if (addrPlace && dto.place?.trim()) {
+      const zAddr = areaZoneId(addrPlace);
       const zPlace = areaZoneId(dto.place);
       if (zAddr && zPlace && zAddr !== zPlace) {
         throw new BadRequestException('The delivery place does not match the chosen address');
       }
-      effectivePlace = address.area;
+      effectivePlace = addrPlace;
     }
     const deliveryFee = dto.deliveryType === 'pickup' ? 0
       : await this.deliveryFeeFor(effectivePlace);

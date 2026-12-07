@@ -485,6 +485,20 @@ export class Address {
   @Column({ nullable: true }) apartment?: string;
   @Column({ nullable: true }) phone?: string;
   @Column({ default: false }) isDefault!: boolean;
+  /** Fix round 2 (D6) — the delivery zone/place the customer CHOSE in
+   *  the address form, stored verbatim so the choice survives reloads
+   *  instead of being re-derived from the free-text district (which
+   *  fell back to z-city and mis-priced the address). `zoneId` is the
+   *  tier id (z-city / z-near / z-far / z-hamlet); `placeName` is the
+   *  exact live fee-table place (e.g. «صفط زريق والقرى القريبة» or an
+   *  owner-added village) — pricing exact-matches it first. Both
+   *  nullable: legacy rows predate the columns and keep the old
+   *  keyword derivation as their fallback. Added by synchronize
+   *  (NULL for all pre-existing rows); backend/migrations/
+   *  fix-r2-fees-address-zone.sql is the backstop for a
+   *  DB_SYNCHRONIZE=false deploy. */
+  @Column({ type: 'varchar', nullable: true }) zoneId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) placeName?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
