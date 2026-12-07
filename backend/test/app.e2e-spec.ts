@@ -2463,11 +2463,12 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
 
 // D31(a) — fake Supabase Storage server, started ONCE for the whole
 // file (top-level beforeAll): the R60 tests store bucket-shaped
-// receipt photo URLs, and D28 aborts any reset whose bucket deletes
-// fail — so the API under test must have storage configured (even a
-// fake) or every reset 502s. The bucket-failure tests toggle
-// `fakeStorageFail` below; the main API (3103) and the second API
-// (3104, $API_BASE_FAIL) both point SUPABASE_URL at this server.
+// receipt photo URLs, and WGF2 deletes storage objects only AFTER the
+// DB transaction commits — so the API under test must have storage
+// configured (even a fake) or every reset records failed storage
+// deletes (the wipe itself still commits). The bucket-failure tests
+// toggle `fakeStorageFail` below; the main API (3103) and the second
+// API (3104, $API_BASE_FAIL) both point SUPABASE_URL at this server.
 const FAKE_STORAGE_PORT = Number(process.env.FAKE_STORAGE_PORT ?? 3999);
 let fakeStorageFail = false;
 const fakeStorageDeletes: string[] = [];
@@ -2530,57 +2531,64 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
     return body.token as string;
   }
 
-  it('bucket failure aborts with zero DB change; success deletes the object', async () => {
+  it('bucket failure no longer aborts the wipe: DB commits, failed paths are recorded; success deletes the object (WGF2 GAP-3)', async () => {
     const admin = await failOwnerToken();
     const pw = process.env.OWNER_PASSWORD as string;
     // Fixture: a vendor + product whose imageUrl is a bucket object.
-    const owner = await (async () => {
-      const phone = `010${String(Date.now()).slice(-8, -1)}9`;
-      const { status, body } = await freq('POST', '/auth/register', undefined, {
-        phone, password: 'TestPass2026!', fullName: 'عميل دلو اختبار واحد',
+    async function makeBucketFixture(tag: string) {
+      const owner = await (async () => {
+        const phone = `010${String(Date.now()).slice(-8, -1)}9`;
+        const { status, body } = await freq('POST', '/auth/register', undefined, {
+          phone, password: 'TestPass2026!', fullName: 'عميل دلو اختبار واحد',
+        });
+        expect(status).toBe(201);
+        const v = await freq('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+        expect([200, 201]).toContain(v.status);
+        return { id: body.id as string, token: v.body.token as string };
+      })();
+      const cats = await freq('GET', '/categories');
+      const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+      const v = await freq('POST', '/vendors', owner.token, {
+        nameAr: `نشاط دلو R64 ${tag} ${Date.now()}`, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
       });
-      expect(status).toBe(201);
-      const v = await freq('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
       expect([200, 201]).toContain(v.status);
-      return { id: body.id as string, token: v.body.token as string };
-    })();
-    const cats = await freq('GET', '/categories');
-    const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
-    const v = await freq('POST', '/vendors', owner.token, {
-      nameAr: `نشاط دلو R64 ${Date.now()}`, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
-    });
-    expect([200, 201]).toContain(v.status);
-    await freq('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
-    const bucketUrl = `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/product/${owner.id}/test.jpg`;
-    const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, {
-      nameAr: 'منتج دلو', categoryId: rest.id, price: 10, stock: 5, imageUrl: bucketUrl,
-    });
-    expect([200, 201]).toContain(prod.status);
-    const pre = await freq('GET', '/admin/reset-preview?mode=demo', admin);
-    expect(pre.status).toBe(200);
-    const beforeVendors = (pre.body as any).deleted.vendors as number;
-    // FAIL mode: reset refuses, nothing changes.
+      await freq('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
+      const bucketPath = `product/${owner.id}/test.jpg`;
+      const bucketUrl = `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/${bucketPath}`;
+      const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, {
+        nameAr: 'منتج دلو', categoryId: rest.id, price: 10, stock: 5, imageUrl: bucketUrl,
+      });
+      expect([200, 201]).toContain(prod.status);
+      return { owner, vendor: v.body, bucketPath };
+    }
+    // FAIL mode: the wipe COMMITS (vendor gone) and the failed bucket
+    // delete is recorded in the response and in the completion audit
+    // row as a durable pending-deletes log — no dangling row survives.
+    const f1 = await makeBucketFixture('fail');
     fakeStorageFail = true;
-    const refused = await freq('POST', '/admin/reset', admin, {
+    const failed = await freq('POST', '/admin/reset', admin, {
       mode: 'demo', password: pw, requestId: `r64-bucket-fail-${Date.now()}`,
     });
-    expect(refused.status).toBe(502);
-    expect((refused.body as any).reset).toBe(false);
-    expect((refused.body as any).dbChanged).toBe(false);
-    const stillThere = await freq('GET', `/vendors/${v.body.id}`, admin);
-    expect(stillThere.status).toBe(200);
-    const postFail = await freq('GET', '/admin/reset-preview?mode=demo', admin);
-    expect((postFail.body as any).deleted.vendors).toBe(beforeVendors);
-    // OK mode: the same reset succeeds and the object is deleted.
+    expect(failed.status).toBe(201);
+    expect((failed.body as any).reset).toBe(true);
+    expect(((failed.body as any).storage.failed as any[]).map((f: any) => f.path)).toContain(f1.bucketPath);
+    expect((await freq('GET', `/vendors/${f1.vendor.id}`, admin)).status).toBe(404);
+    const log = await freq('GET', '/admin/audit-log?limit=100', admin);
+    expect(log.status).toBe(200);
+    const row = (log.body as any[]).find((x) => x.action === 'admin.reset' && (x.details?.storageFailedPaths as string[] | undefined)?.includes(f1.bucketPath));
+    expect(row).toBeTruthy();
+    expect(row.details.storageFailed).toBeGreaterThan(0);
+    // OK mode: a fresh fixture's object is deleted after the commit.
     fakeStorageFail = false;
+    const f2 = await makeBucketFixture('ok');
     const ok = await freq('POST', '/admin/reset', admin, {
       mode: 'demo', password: pw, requestId: `r64-bucket-ok-${Date.now()}`,
     });
     expect(ok.status).toBe(201);
     expect((ok.body as any).reset).toBe(true);
     expect((ok.body as any).storage.deleted).toBeGreaterThan(0);
-    expect(fakeStorageDeletes).toContain(`product/${owner.id}/test.jpg`);
-    expect((await freq('GET', `/vendors/${v.body.id}`, admin)).status).toBe(404);
+    expect(fakeStorageDeletes).toContain(f2.bucketPath);
+    expect((await freq('GET', `/vendors/${f2.vendor.id}`, admin)).status).toBe(404);
   });
 });
 

@@ -278,3 +278,86 @@ describe('R64 reset modes (D25–D26)', () => {
       .rejects.toThrow('keepId is not a spare candidate');
   });
 });
+
+// WGF1 — the four "truly empty" gaps found by the wipe-test round
+// (§3.1): owner-inbox notifications, orphan payment receipts,
+// orphan ad payments, and settlements missing from the plan.
+const N_ADMIN = { id: 'n-admin', userId: 'u-admin', data: {} };
+const N_DELETED_USER = { id: 'n-7user', userId: 'u-7', data: {} };
+const N_DELETED_ORDER = { id: 'n-order', userId: 'u-admin', data: { orderId: 'o-regular' } };
+const N_SPARED_ORDER = { id: 'n-spared-order', userId: 'u-admin', data: { orderId: 'o-spared' } };
+const RCPT_SPARED_ORDER = { id: 'rc-spared-order', orderId: 'o-spared', bookingId: null, adId: null };
+const RCPT_REGULAR_ORDER = { id: 'rc-regular-order', orderId: 'o-regular', bookingId: null, adId: null };
+const RCPT_ORPHAN_ORDER = { id: 'rc-orphan-order', orderId: 'o-gone', bookingId: null, adId: null };
+const RCPT_SPARED_BOOKING = { id: 'rc-spared-booking', orderId: null, bookingId: 'b-spared', adId: null };
+const RCPT_ORPHAN_BOOKING = { id: 'rc-orphan-booking', orderId: null, bookingId: 'b-gone', adId: null };
+const RCPT_ORPHAN_AD = { id: 'rc-orphan-ad', orderId: null, bookingId: null, adId: 'a-gone' };
+const RCPT_NOREF = { id: 'rc-noref', orderId: null, bookingId: null, adId: null };
+const A_DEMO = { id: 'a-demo', vendorId: 'v-demo', createdById: null };
+const A_KHEIR = { id: 'a-kheir', vendorId: 'v-kheir', createdById: null };
+const AP_DELETED_AD = { id: 'ap-deleted-ad', adId: 'a-demo', vendorId: 'v-demo' };
+const AP_SPARED_AD = { id: 'ap-spared-ad', adId: 'a-kheir', vendorId: 'v-kheir' };
+const AP_ORPHAN = { id: 'ap-orphan', adId: 'a-gone', vendorId: 'v-demo' };
+const AP_NULL = { id: 'ap-null', adId: null, vendorId: 'v-demo' };
+const S_DEMO_VENDOR = { id: 's-demo-vendor', vendorId: 'v-demo', createdBy: 'u-admin', paidBy: null };
+const S_SPARED_VENDOR = { id: 's-spared-vendor', vendorId: 'v-kheir', createdBy: 'u-admin', paidBy: null };
+const S_SPARED_VENDOR_DELETED_CREATOR = { id: 's-deleted-creator', vendorId: 'v-kheir', createdBy: 'u-7', paidBy: null };
+
+const ROWS_GAPS: Record<string, unknown[]> = {
+  ...ROWS,
+  Notification: [N_ADMIN, N_DELETED_USER, N_DELETED_ORDER, N_SPARED_ORDER],
+  PaymentReceipt: [RCPT_SPARED_ORDER, RCPT_REGULAR_ORDER, RCPT_ORPHAN_ORDER, RCPT_SPARED_BOOKING, RCPT_ORPHAN_BOOKING, RCPT_ORPHAN_AD, RCPT_NOREF],
+  AdCampaign: [A_DEMO, A_KHEIR],
+  AdPayment: [AP_DELETED_AD, AP_SPARED_AD, AP_ORPHAN, AP_NULL],
+  Settlement: [S_DEMO_VENDOR, S_SPARED_VENDOR, S_SPARED_VENDOR_DELETED_CREATOR],
+};
+
+describe('WGF1 wipe gaps — notifications / orphan receipts / orphan ad payments / settlements', () => {
+  it('factory deletes ALL notifications incl. the owner inbox; demo keeps the spared users’ inbox', async () => {
+    const svc = makeService(ROWS_GAPS);
+    const factory = await svc.computeResetPlan({ mode: 'factory' });
+    expect(factory.deletedNotificationIds).toEqual(expect.arrayContaining(['n-admin', 'n-7user', 'n-order', 'n-spared-order']));
+    expect(factory.deleted.notifications).toBe(4);
+    const demo = await svc.computeResetPlan({ mode: 'demo' });
+    expect(demo.deletedNotificationIds).toEqual(expect.arrayContaining(['n-7user', 'n-order']));
+    expect(demo.deletedNotificationIds).not.toContain('n-admin');
+    expect(demo.deletedNotificationIds).not.toContain('n-spared-order');
+    expect(demo.deleted.notifications).toBe(2);
+  });
+
+  it('orphan payment receipts are deleted in both modes; receipts of spared orders/bookings survive demo', async () => {
+    const svc = makeService(ROWS_GAPS);
+    const demo = await svc.computeResetPlan({ mode: 'demo' });
+    expect(demo.deletedReceiptIds).toEqual(expect.arrayContaining([
+      'rc-regular-order', 'rc-orphan-order', 'rc-orphan-booking', 'rc-orphan-ad', 'rc-noref',
+    ]));
+    expect(demo.deletedReceiptIds).not.toContain('rc-spared-order');
+    expect(demo.deletedReceiptIds).not.toContain('rc-spared-booking');
+    expect(demo.deleted.paymentReceipts).toBe(5);
+    const factory = await svc.computeResetPlan({ mode: 'factory' });
+    expect(factory.deletedReceiptIds).toHaveLength(7);
+    expect(factory.deleted.paymentReceipts).toBe(7);
+  });
+
+  it('orphan ad payments are deleted in both modes, incl. a null adId row (no campaign to spare it)', async () => {
+    const svc = makeService(ROWS_GAPS);
+    const demo = await svc.computeResetPlan({ mode: 'demo' });
+    expect(demo.deletedAdPaymentIds).toEqual(expect.arrayContaining(['ap-deleted-ad', 'ap-orphan', 'ap-null']));
+    expect(demo.deletedAdPaymentIds).not.toContain('ap-spared-ad');
+    expect(demo.deleted.adPayments).toBe(3);
+    const factory = await svc.computeResetPlan({ mode: 'factory' });
+    expect(factory.deletedAdPaymentIds).toEqual(expect.arrayContaining(['ap-deleted-ad', 'ap-spared-ad', 'ap-orphan', 'ap-null']));
+    expect(factory.deleted.adPayments).toBe(4);
+  });
+
+  it('settlements: factory deletes ALL; demo deletes only the deleted vendor’s (or deleted user’s) rows', async () => {
+    const svc = makeService(ROWS_GAPS);
+    const factory = await svc.computeResetPlan({ mode: 'factory' });
+    expect(factory.deletedSettlementIds).toEqual(expect.arrayContaining(['s-demo-vendor', 's-spared-vendor', 's-deleted-creator']));
+    expect(factory.deleted.settlements).toBe(3);
+    const demo = await svc.computeResetPlan({ mode: 'demo' });
+    expect(demo.deletedSettlementIds).toEqual(expect.arrayContaining(['s-demo-vendor', 's-deleted-creator']));
+    expect(demo.deletedSettlementIds).not.toContain('s-spared-vendor');
+    expect(demo.deleted.settlements).toBe(2);
+  });
+});

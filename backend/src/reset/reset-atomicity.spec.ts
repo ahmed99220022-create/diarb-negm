@@ -1,9 +1,11 @@
-// R64 (D28–D29 + D27) — حقن الفشل في إعادة التعيين: فشل الدلو
-// يُلغي قبل أي تغيير في قاعدة البيانات؛ فشل قاعدة البيانات
-// منتصف المسح يرجع كل شيء ويكتب admin.reset_failed؛ فشل البذرة
-// يترك النظام ممسوحًا بلا بذرة (البديل الموثَّق في D28)؛ مفتاح
-// مكرر يعيد النتيجة المخزنة بلا إعادة تنفيذ؛ كلمة مرور خاطئة
-// ترفض قبل لمس أي بيانات وتكتب admin.reset_password_failed.
+// R64 (D28–D29 + D27) + WGF2 — حقن الفشل في إعادة التعيين: فشل
+// الدلو بعد تثبيت المسح لا يلغي شيئًا ويُسجَّل (WGF2 GAP-3 —
+// العقد القديم «الدلو أولًا يلغي قبل أي تغيير» استُبدل عمدًا)؛
+// فشل قاعدة البيانات منتصف المسح يرجع كل شيء ويكتب
+// admin.reset_failed مع بقاء سجل البدء؛ فشل البذرة يترك النظام
+// ممسوحًا بلا بذرة (البديل الموثَّق في D28، المحدَّث في WGF2)؛
+// مفتاح مكرر يعيد النتيجة المخزنة بلا إعادة تنفيذ؛ كلمة مرور
+// خاطئة ترفض قبل لمس أي بيانات وتكتب admin.reset_password_failed.
 // خدمة وهمية كاملة (لا قاعدة بيانات، لا شبكة).
 import { HttpException, UnauthorizedException } from '@nestjs/common';
 import { ResetService } from './reset.module';
@@ -55,6 +57,7 @@ function makeHarness(opts: { bucketFails?: boolean; txThrowsAt?: number } = {}):
       const tx = {
         getRepository: () => ({
           find: async () => [],
+          findOne: async () => null,
           delete: async () => {
             txDeleteCalls += 1;
             if (opts.txThrowsAt != null && txDeleteCalls >= opts.txThrowsAt) {
@@ -63,10 +66,12 @@ function makeHarness(opts: { bucketFails?: boolean; txThrowsAt?: number } = {}):
             return { affected: 0 };
           },
           update: async () => ({}),
+          count: async () => 0,
         }),
       };
       return cb(tx);
     },
+    query: async () => [],
   } as never;
   const uploads = {
     configured: jest.fn(() => false),
@@ -93,16 +98,42 @@ const ADMIN = { id: 'u-admin', role: 'admin' } as never;
 const REQ = (mode: 'demo' | 'factory', requestId: string) =>
   ({ mode, password: 'correct-password', requestId } as never);
 
-describe('R64 reset atomicity + idempotency (D28–D29)', () => {
-  it('bucket failure aborts before ANY database change (transaction never runs)', async () => {
+describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
+  it('bucket failure no longer aborts the wipe: DB commits, storage failure is recorded, nothing dangles (WGF2 GAP-3)', async () => {
+    // Old D28 contract (bucket-first aborts before any DB change) is
+    // deliberately replaced: storage is deleted AFTER the DB commit, so
+    // a bucket failure can no longer leave a deleted object with a
+    // surviving row — the wipe commits and the failed paths are recorded
+    // in the completion audit row as a durable pending-deletes log.
     const h = makeHarness({ bucketFails: true });
-    await expect(h.svc.reset(ADMIN, REQ('demo', 'req-bucket-1'))).rejects.toThrow(HttpException);
-    expect(h.txCalls).toBe(0);
-    expect(h.auditRows.some((r) => r.action === 'admin.reset_failed')).toBe(true);
-    expect(h.auditRows.some((r) => r.action === 'admin.reset')).toBe(false);
+    jest.spyOn(h.svc, 'demoSeed').mockResolvedValue({ seeded: true } as never);
+    const out = await h.svc.reset(ADMIN, REQ('demo', 'req-bucket-1')) as unknown as Record<string, unknown>;
+    expect(h.txCalls).toBe(1);
+    expect(out.reset).toBe(true);
+    const storage = out.storage as { deleted: number; failed: { path: string }[] };
+    expect(storage.deleted).toBe(0);
+    expect(storage.failed).toHaveLength(1);
+    expect(storage.failed[0].path).toBe('receipt/u1/x.jpg');
+    const row = h.auditRows.find((r) => r.action === 'admin.reset') as unknown as { details: { storageFailed: number; storageFailedPaths: string[] } };
+    expect(row).toBeTruthy();
+    expect(row.details.storageFailed).toBe(1);
+    expect(row.details.storageFailedPaths).toEqual(['receipt/u1/x.jpg']);
+    expect(h.auditRows.some((r) => r.action === 'admin.reset_failed')).toBe(false);
   });
 
-  it('DB failure mid-wipe rolls back: error surfaces, reset_failed audit, seed never runs', async () => {
+  it('audit trail: started -> deleted -> completion, all carrying the same requestId (WGF2 GAP-2)', async () => {
+    const h = makeHarness();
+    jest.spyOn(h.svc, 'demoSeed').mockResolvedValue({ seeded: true } as never);
+    const out = await h.svc.reset(ADMIN, REQ('demo', 'req-audit-1')) as unknown as Record<string, unknown>;
+    expect(out.reset).toBe(true);
+    const actions = h.auditRows.map((r) => r.action);
+    expect(actions).toEqual(['admin.reset_started', 'admin.reset_deleted', 'admin.reset']);
+    for (const r of h.auditRows) {
+      expect((r as unknown as { details: { requestId: string } }).details.requestId).toBe('req-audit-1');
+    }
+  });
+
+  it('DB failure mid-wipe: started row survives, no deleted/completion row, reset_failed audit, seed never runs (WGF2 GAP-2)', async () => {
     const h = makeHarness({ txThrowsAt: 3 });
     const seedSpy = jest.spyOn(h.svc, 'demoSeed').mockResolvedValue({ seeded: true } as never);
     let caught: unknown;
@@ -116,10 +147,13 @@ describe('R64 reset atomicity + idempotency (D28–D29)', () => {
     expect((caught as { response: { dbRolledBack: boolean } }).response.dbRolledBack).toBe(true);
     expect(h.txCalls).toBe(1);
     expect(seedSpy).not.toHaveBeenCalled();
+    expect(h.auditRows.some((r) => r.action === 'admin.reset_started')).toBe(true);
+    expect(h.auditRows.some((r) => r.action === 'admin.reset_deleted')).toBe(false);
+    expect(h.auditRows.some((r) => r.action === 'admin.reset')).toBe(false);
     expect(h.auditRows.some((r) => r.action === 'admin.reset_failed')).toBe(true);
   });
 
-  it('seed failure (demo) leaves the system wiped-but-unseeded: wipe committed, seedError reported', async () => {
+  it('seed failure (demo) leaves the system wiped-but-unseeded: wipe committed, seedError reported, audit trail complete (WGF2 GAP-1)', async () => {
     const h = makeHarness();
     jest.spyOn(h.svc, 'demoSeed').mockRejectedValue(new Error('seed boom'));
     const out = await h.svc.reset(ADMIN, REQ('demo', 'req-seed-1')) as unknown as Record<string, unknown>;
@@ -127,7 +161,10 @@ describe('R64 reset atomicity + idempotency (D28–D29)', () => {
     expect(out.reset).toBe(true);
     expect(out.seeded).toBeNull();
     expect(out.seedError).toBe('seed boom');
-    expect(h.auditRows.some((r) => r.action === 'admin.reset')).toBe(true);
+    expect(h.auditRows.map((r) => r.action)).toEqual(['admin.reset_started', 'admin.reset_deleted', 'admin.reset']);
+    const row = h.auditRows.find((r) => r.action === 'admin.reset') as unknown as { details: { seedError: string; seeded: boolean } };
+    expect(row.details.seedError).toBe('seed boom');
+    expect(row.details.seeded).toBe(false);
   });
 
   it('idempotency: same requestId twice runs once and replays the stored result', async () => {
@@ -140,13 +177,14 @@ describe('R64 reset atomicity + idempotency (D28–D29)', () => {
     expect(second.deleted).toEqual(first.deleted);
   });
 
-  it('wrong password refuses before touching any data + writes admin.reset_password_failed', async () => {
+  it('wrong password refuses before touching any data + writes admin.reset_password_failed, no started row', async () => {
     const h = makeHarness();
     h.auth.verifyPasswordForReset = jest.fn(async () => { throw new UnauthorizedException('Invalid password'); }) as never;
     await expect(h.svc.reset(ADMIN, REQ('factory', 'req-pw-1'))).rejects.toThrow('Invalid password');
     expect(h.txCalls).toBe(0);
     expect(h.uploads.removeObjects).not.toHaveBeenCalled();
     expect(h.auditRows.some((r) => r.action === 'admin.reset_password_failed')).toBe(true);
+    expect(h.auditRows.some((r) => r.action === 'admin.reset_started')).toBe(false);
     expect(h.auditRows.some((r) => r.action === 'admin.reset')).toBe(false);
   });
 
@@ -164,6 +202,17 @@ describe('R64 reset atomicity + idempotency (D28–D29)', () => {
     expect(out.idempotentReplay).toBeUndefined();
     expect(h.txCalls).toBe(1);
     expect(h.auditRows.some((r) => r.action === 'admin.reset')).toBe(true);
+  });
+
+  it('concurrent demoSeed: the second call is refused 409 while the first runs (WGF2 GAP-1 guard)', async () => {
+    const h = makeHarness();
+    const first = h.svc.demoSeed(ADMIN);
+    await expect(h.svc.demoSeed(ADMIN)).rejects.toThrow('already in progress');
+    // The first (mock-backed) seed fails for lack of categories — that
+    // is the harness, not the guard: the flag must clear so a later
+    // seed can run again.
+    await expect(first).rejects.toThrow('created nothing');
+    await expect(h.svc.demoSeed(ADMIN)).rejects.toThrow('created nothing');
   });
 
   it('missing mode / password / requestId are refused with 400 and never stored', async () => {

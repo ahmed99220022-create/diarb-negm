@@ -25,10 +25,11 @@ import {
   ViewingRequest, ViewingHours, HallPricing, VendorTeamMember,
   VendorVerification, VerificationDocument, VendorViolation, Employee,
   EmployeeActivity, Address, OtpCode, AuditLog, Category, NewsItem,
-  Banner,
+  Banner, Settlement,
 } from '../entities';
 import type { AuthedUser } from '../common';
 import { isSparedUserRow, RESET_SPARE, demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST } from '../reset-spare';
+import { healMergedAdsActivity } from '../seed';
 import { inflightUserDeletes, resetFlight } from '../single-flight';
 import { CatalogService, CatalogModule } from '../catalog/catalog.module';
 import { CommerceService, CommerceModule } from '../commerce/commerce.module';
@@ -70,6 +71,33 @@ function pruneResetResults() {
 function storeResetResult(requestId: string, status: number, body: Record<string, unknown>) {
   resetResults.set(requestId, { status, body, storedAt: Date.now() });
 }
+
+/** WGF2 — failure-injection harness (TEST ONLY, env-gated, never
+ *  active in production): `WIPE_TEST_PAUSE_<PHASE>_MS` sleeps at a
+ *  kill point so a test driver can SIGKILL the API there. Phases:
+ *  BEFORE_TX (after storage paths collected, before the delete tx),
+ *  IN_TX (inside the delete tx, after order/booking deletes),
+ *  BEFORE_STORAGE (after the delete commit + checkpoint, before
+ *  storage objects are deleted), BEFORE_SEED (delete committed,
+ *  before demoSeed), IN_SEED (inside demoSeed, after N sections —
+ *  see WIPE_TEST_PAUSE_IN_SEED_AFTER, default 1), BEFORE_AUDIT
+ *  (after the seed attempt, before the completion audit row). No
+ *  variable set → every call is an immediate no-op. */
+function testPause(phase: string): Promise<void> {
+  const ms = Number(process.env[`WIPE_TEST_PAUSE_${phase}_MS`] ?? 0);
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+/** WGF2 — after how many seeded sections IN_SEED pauses (default 1). */
+function testPauseInSeedAfter(): number {
+  const n = Number(process.env.WIPE_TEST_PAUSE_IN_SEED_AFTER ?? 1);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
+}
+/** WGF2 — demoSeed single-flight (in-process): two concurrent seeds
+ *  could delete each other's just-created sections (per-section
+ *  cleanup below), so the second is refused 409. Reset in
+ *  finally; a crash clears it with the process. */
+let demoSeedRunning = false;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** رقم محفظة فودافون كاش التجريبي الذي تسجله أنشطة الديمو (صيغة
@@ -119,6 +147,7 @@ export interface ResetPlan {
   deletedOtpIds: string[];
   deletedAdIds: string[];
   deletedAdPaymentIds: string[];
+  deletedSettlementIds: string[];
   deletedNewsIds: string[];
   deletedBannerIds: string[];
   deletedCourierIds: string[];
@@ -412,10 +441,17 @@ export class ResetService {
     const deletedAdIdSetEarly = new Set(
       adsEarly.filter((a) => deletedVendorIdSet.has(a.vendorId) || (a.createdById != null && deletedUserIdSet.has(a.createdById))).map((a) => a.id),
     );
+    // WGF1 — مجموعات الوجود الكاملة: إيصال يشير إلى طلب/حجز/إعلان
+    // لم يعد موجودًا إطلاقًا (يتيم من حذف سابق) يُحذف هو الآخر،
+    // لا الذي في مجموعة الحذف الحالية فقط. إيصال يشير إلى سجل
+    // موجود ومستثنًى يبقى (الوجود وحده لا يحذف).
+    const allOrderIdSet = new Set(orders.map((o) => o.id));
+    const allBookingIdSet = new Set(bookings.map((b) => b.id));
+    const allAdIdSet = new Set(adsEarly.map((a) => a.id));
     const deletedReceiptIds = receipts.filter((r) =>
-      (r.orderId && deletedOrderIdSet.has(r.orderId))
-      || (r.bookingId && deletedBookingIdSet.has(r.bookingId))
-      || (r.adId && deletedAdIdSetEarly.has(r.adId))
+      (r.orderId && (deletedOrderIdSet.has(r.orderId) || !allOrderIdSet.has(r.orderId)))
+      || (r.bookingId && (deletedBookingIdSet.has(r.bookingId) || !allBookingIdSet.has(r.bookingId)))
+      || (r.adId && (deletedAdIdSetEarly.has(r.adId) || !allAdIdSet.has(r.adId)))
       || (!r.orderId && !r.bookingId && !r.adId),
     ).map((r) => r.id);
     const refunds = await R(RefundRequest).find() as RefundRequest[];
@@ -485,7 +521,31 @@ export class ResetService {
     const deletedAdIds = [...deletedAdIdSetEarly];
     const deletedAdIdSet = deletedAdIdSetEarly;
     const adPayments = await R(AdPayment).find() as AdPayment[];
-    const deletedAdPaymentIds = adPayments.filter((a) => !!a.adId && deletedAdIdSet.has(a.adId)).map((a) => a.id);
+    // WGF1 — دفعة إعلان تشير إلى إعلان لم يعد موجودًا إطلاقًا
+    // (يتيم من حذف سابق) تُحذف هي الأخرى، لا التي في مجموعة الحذف
+    // الحالية فقط. ودفعة بلا adId أصلًا (null) يتيمة هي الأخرى:
+    // سجل الدفع لا يوجد إلا ما دام إعلانه موجودًا (قاعدة السجل في
+    // entities.ts)، ولا إعلان مستثنًى يحميها — فلا شيء تُنسب إليه
+    // أصلًا — فتُحذف في الوضعين.
+    const deletedAdPaymentIds = adPayments.filter((a) => !a.adId || deletedAdIdSet.has(a.adId) || !allAdIdSet.has(a.adId)).map((a) => a.id);
+    // WGF1 — التسويات (settlements) لم تكن في خطة المسح إطلاقًا:
+    // factory يحذفها كلها (لا يبقى إلا المالك + البنية، والتسوية
+    // سجل مالي لتاجر)؛ demo يحذف تسوية تاجرها أو منشئها/دافعها
+    // في مجموعة الحذف، وتسوية التاجر المستثنًى تبقى. ملاحظة:
+    // createdBy/paidBy هما عمليًا معرّف المالك (وحده ينشئ
+    // التسويات ويدفعها) فلا يطلقان الحذف إلا إن حُذف منشئ غير
+    // المالك. حذف التسوية هنا يتجاوز قاعدة الحذف المفرد (409
+    // للتسوية المدفوعة في settlements.module.ts) قصدًا: إعادة
+    // تعيين المنصة تمسح السجل المالي كاملًا، وصف التدقيق
+    // admin.reset يوثق المسح.
+    const settlements = await R(Settlement).find() as Settlement[];
+    const deletedSettlementIds = mode === 'factory'
+      ? settlements.map((s) => s.id)
+      : settlements.filter((s) =>
+        deletedVendorIdSet.has(s.vendorId)
+        || (s.createdBy != null && deletedUserIdSet.has(s.createdBy))
+        || (s.paidBy != null && deletedUserIdSet.has(s.paidBy)),
+      ).map((s) => s.id);
     const news = await R(NewsItem).find() as NewsItem[];
     const banners = await R(Banner).find() as Banner[];
     const couriers = couriersEarly;
@@ -493,14 +553,21 @@ export class ResetService {
     const wallet = await R(WalletLedgerEntry).find() as WalletLedgerEntry[];
     const deletedWalletIds = wallet.filter((w) => deletedUserIdSet.has(w.userId)).map((w) => w.id);
     const notifications = await R(Notification).find() as Notification[];
-    const deletedNotificationIds = notifications.filter((n) => {
-      const d = (n.data ?? {}) as Record<string, unknown>;
-      if (deletedUserIdSet.has(n.userId)) return true;
-      if (typeof d.orderId === 'string' && deletedOrderIdSet.has(d.orderId)) return true;
-      if (typeof d.bookingId === 'string' && deletedBookingIdSet.has(d.bookingId)) return true;
-      if (typeof d.vendorId === 'string' && deletedVendorIdSet.has(d.vendorId)) return true;
-      return false;
-    }).map((n) => n.id);
+    // WGF1 — في factory تُحذف كل الإشعارات: المالك هو المستخدم
+    // المستثنًى الوحيد، و«فارغ تمامًا» يشمل صندوق بريده — لا صف
+    // إشعار يجب أن يبقى في factory (الإشعار صف صندوق بريد لا
+    // يشير إليه شيء، وحذفه لا يكسر أي مرجع). في demo تبقى القاعدة
+    // الحالية: إشعارات المستخدمين المستثنين تبقى.
+    const deletedNotificationIds = mode === 'factory'
+      ? notifications.map((n) => n.id)
+      : notifications.filter((n) => {
+        const d = (n.data ?? {}) as Record<string, unknown>;
+        if (deletedUserIdSet.has(n.userId)) return true;
+        if (typeof d.orderId === 'string' && deletedOrderIdSet.has(d.orderId)) return true;
+        if (typeof d.bookingId === 'string' && deletedBookingIdSet.has(d.bookingId)) return true;
+        if (typeof d.vendorId === 'string' && deletedVendorIdSet.has(d.vendorId)) return true;
+        return false;
+      }).map((n) => n.id);
 
     // D18 — مستثنًى مفقود: يُبلَّغ ولا يُفترض. في demo: عناصر D16
     // غير الموجودة. في factory: عناصر keepIds التي اختفت بين
@@ -581,6 +648,7 @@ export class ResetService {
       otpCodes: otp.length,
       ads: deletedAdIds.length,
       adPayments: deletedAdPaymentIds.length,
+      settlements: deletedSettlementIds.length,
       newsItems: news.length,
       banners: banners.length,
       couriers: deletedCourierIds.length,
@@ -604,7 +672,7 @@ export class ResetService {
       deletedVerificationIds, deletedVerificationDocIds, deletedViolationIds,
       deletedEmployeeIds, deletedEmployeeActivityIds,
       deletedOtpIds: otp.map((o) => o.id),
-      deletedAdIds, deletedAdPaymentIds,
+      deletedAdIds, deletedAdPaymentIds, deletedSettlementIds,
       deletedNewsIds: news.map((n) => n.id),
       deletedBannerIds: banners.map((b) => b.id),
       deletedCourierIds, deletedResourceIds, deletedWalletIds,
@@ -644,20 +712,27 @@ export class ResetService {
     };
   }
 
-  // ---------- إعادة التعيين (D17 + D25–D29) ----------
+  // ---------- إعادة التعيين (D17 + D25–D29 + WGF2) ----------
   /** وضعان، كلمة مرور، مفتاح عدم تكرار، ذرية.
    *  الترتيب: مالك (403) ← تحقق الحقول (400) ← مفتاح مكرر يعيد
    *  النتيجة المخزنة ← تشغيل واحد (409) ← كلمة المرور (401/429
    *  + صف تدقيق admin.reset_password_failed، بلا قيمة كلمة
-   *  المرور أبدًا) ← خطة ← الدلو أولًا (أي فشل يلغي قبل أي تغيير
-   *  في قاعدة البيانات، D28) ← معاملة مسح واحدة (أي فشل يرجع
-   *  كل شيء) ← بذرة الديمو في وضع demo فقط.
-   *  هيكل الذرية المحقَّق (D28 — البديل الموثَّق): المسح معاملة
-   *  واحدة فعلًا، لكن البذرة معاملة منفصلة بعد تثبيت المسح لأن
-   *  أساليب خدمات الإنشاء تستعمل مستودعاتها الخاصة ولا تستطيع
-   *  العمل داخل معاملة خارجية؛ فشل البذرة إذن يترك النظام
-   *  «ممسوحًا بلا بذرة» بثبات، مع seedError في الرد وصف التدقيق،
-   *  وقابل لإعادة البذر عبر POST /admin/seed-demo. */
+   *  المرور أبدًا) ← خطة ← سجل بدء `admin.reset_started` (التزام
+   *  مستقل ينجو من قتل العملية) ← جمع مسارات الدلو ← معاملة مسح
+   *  واحدة (أي فشل يرجع كل شيء) ← سجل تثبيت `admin.reset_deleted`
+   *  ← حذف كائنات الدلو (بعد التثبيت، ففشله لا يلغي مسحًا مثبتًا
+   *  ولا يترك صفوفًا مشيرة إلى كائنات محذوفة) ← بذرة الديمو في
+   *  وضع demo فقط ← سجل إتمام `admin.reset`.
+   *  هيكل الذرية (WGF2 — بديل D28 الموثَّق، محدَّث): المسح معاملة
+   *  واحدة فعلًا، والبذرة طور ثانٍ مسجَّل لا معاملة واحدة مع
+   *  المسح — لأن أساليب خدمات الإنشاء تستعمل مستودعاتها الخاصة
+   *  (نحو 230 استدعاء مستودع في 14 أسلوبًا عبر 4 خدمات، وثلاثة
+   *  منها تفتح معاملتها الداخلية الخاصة) فلا تستطيع العمل داخل
+   *  معاملة خارجية. بدلًا من ذلك البذرة idempotent لكل قسم
+   *  (تنظيف القسم قبل إعادة إنشائه)، وحالتها غير المكتملة مسجَّلة
+   *  في التدقيق (started/deleted بلا completion) وقابلة للاسترداد
+   *  الآمن عبر POST /admin/seed-demo الذي يتقارب إلى خط الأساس
+   *  نفسه مهما أُعيد تشغيله. */
   async reset(admin: AuthedUser, dto: { mode: ResetMode; password: string; keepIds?: string[]; requestId: string }) {
     await this.assertOwner(admin);
     const mode = dto.mode;
@@ -698,17 +773,52 @@ export class ResetService {
         await this.auth.verifyPasswordForReset(admin.id, dto.password);
       } catch (e) {
         const reason = e instanceof HttpException && e.getStatus() === HttpStatus.TOO_MANY_REQUESTS ? 'locked-out' : 'invalid-password';
-        await this.audit(admin, 'admin.reset_password_failed', 'platform', null, null, { mode, reason });
+        await this.audit(admin, 'admin.reset_password_failed', 'platform', null, null, { requestId, mode, reason });
         // تعديل الدمج (D29): الرفض لا يُحفظ — إعادة المحاولة بنفس
         // المفتاح (وكلمة سر صحيحة هذه المرة) يجب أن تعيد التحقق
         // لا أن تعيد رفض 401 المخزن.
         throw e;
       }
       const plan = await this.computeResetPlan({ mode, keepIds: dto.keepIds });
-      // D19 + D28 — مسارات الدلو تُجمع قبل الحذف (الصفوف لا تزال
-      // موجودة)، ثم تُحذف أولًا: أي فشل يلغي إعادة التعيين قبل
-      // أي تغيير في قاعدة البيانات.
+      // WGF2 (GAP-2) — سجل البدء قبل أي حذف: التزام مستقل ينجو
+      // حتى من قتل العملية منتصف المسح؛ القارئ اللاحق يربطه بسجل
+      // الإتمام (أو غيابه) عبر requestId نفسه، فيُثبت أن مسحًا بدأ
+      // وما إن اكتمل أم لا.
+      await this.audit(admin, 'admin.reset_started', 'platform', null, null, {
+        requestId, mode, deleted: plan.deleted, sparedMissing: plan.sparedMissing,
+        keepIds: dto.keepIds ?? null,
+      });
+      // D19 + WGF2 (GAP-3) — مسارات الدلو تُجمع قبل الحذف (الصفوف
+      // لا تزال موجودة)، لكن حذف الكائنات نفسه يأتي بعد تثبيت
+      // معاملة قاعدة البيانات: فشل أو قتل قبل التثبيت لا يمس الدلو
+      // أبدًا، فلا صفوف مشيرة إلى كائنات محذوفة.
       const storagePaths = await this.collectStoragePaths(plan);
+      await testPause('BEFORE_TX');
+      // D28 — المسح في معاملة واحدة: أي فشل يرجع كل شيء.
+      try {
+        await this.runDeleteTransaction(plan);
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : 'database reset failed';
+        await this.audit(admin, 'admin.reset_failed', 'platform', null, null, { requestId, mode, reason, storageDeleted: 0 });
+        const body = {
+          reset: false, mode, error: reason, dbRolledBack: true,
+          storage: { deleted: 0, failed: [], affectedPhotoPaths: storagePaths },
+        };
+        // تعديل الدمج (D29): الفشل لا يُحفظ — إعادة المحاولة بنفس
+        // المفتاح تعيد التنفيذ بدل إعادة 500 المخزنة.
+        throw new HttpException(body, HttpStatus.INTERNAL_SERVER_ERROR);
+      }
+      // WGF2 (GAP-2) — نقطة تفتيش التثبيت: الحذف تم فعلًا؛ سجل
+      // مستقل قبل البذرة والتخزين، فالقتل بعده يترك أثرًا يثبت
+      // المسح حتى لو لم يصل سجل الإتمام أبدًا.
+      await this.audit(admin, 'admin.reset_deleted', 'platform', null, null, {
+        requestId, mode, deleted: plan.deleted,
+      });
+      await testPause('BEFORE_STORAGE');
+      // WGF2 (GAP-3) — حذف التخزين بعد التثبيت: فشله لا يلغي مسحًا
+      // مثبتًا؛ الصفوف ذهبت فلا مرجع معلّق — والكائنات الباقية
+      // يتيمة غير مرئية للمستخدم، ومساراتها الفاشلة تُسجَّل في صف
+      // تدقيق الإتمام (سجل معلقات دائم) ليُسوَّى لاحقًا.
       let storageReport: { deleted: number; failed: { path: string; reason: string }[] };
       try {
         storageReport = await this.uploads.removeObjects(storagePaths);
@@ -719,33 +829,16 @@ export class ResetService {
         };
       }
       if (storageReport.failed.length > 0) {
-        const reason = `bucket delete failed for ${storageReport.failed.length} object(s)`;
-        await this.audit(admin, 'admin.reset_failed', 'platform', null, null, { mode, reason, storageFailed: storageReport.failed.length });
-        const body = { reset: false, mode, error: reason, storage: storageReport, dbChanged: false };
-        // تعديل الدمج (D29): الفشل لا يُحفظ — إعادة المحاولة بنفس
-        // المفتاح تعيد التنفيذ بدل إعادة 502 المخزنة.
-        throw new HttpException(body, HttpStatus.BAD_GATEWAY);
-      }
-      // D28 — المسح في معاملة واحدة: أي فشل يرجع كل شيء.
-      try {
-        await this.runDeleteTransaction(plan);
-      } catch (e) {
-        const reason = e instanceof Error ? e.message : 'database reset failed';
-        await this.audit(admin, 'admin.reset_failed', 'platform', null, null, { mode, reason, storageDeleted: storageReport.deleted });
-        const body = {
-          reset: false, mode, error: reason, dbRolledBack: true,
-          storage: { deleted: storageReport.deleted, failed: [], affectedPhotoPaths: storagePaths },
-        };
-        // تعديل الدمج (D29): الفشل لا يُحفظ — إعادة المحاولة بنفس
-        // المفتاح تعيد التنفيذ بدل إعادة 500 المخزنة.
-        throw new HttpException(body, HttpStatus.INTERNAL_SERVER_ERROR);
+        this.logger.error(`Storage delete after reset left ${storageReport.failed.length} object(s): ${storageReport.failed.map((f) => f.path).join(', ')}`);
       }
       // D20 + D25 — البذرة بعد تثبيت المسح، في وضع demo فقط،
-      // في معاملتها الخاصة (بديل D28 الموثَّق): فشلها يترك النظام
-      // ممسوحًا بلا بذرة بثبات، لا يرجع المسح.
+      // idempotent لكل قسم (WGF2): فشلها أو قتلها منتصفها يترك
+      // حالة غير مكتملة مسجَّلة، قابلة للاسترداد الآمن عبر
+      // POST /admin/seed-demo — لا يرجع المسح.
       let seeded: Record<string, unknown> | null = null;
       let seedError: string | null = null;
       if (mode === 'demo') {
+        await testPause('BEFORE_SEED');
         try {
           seeded = await this.demoSeed(admin);
         } catch (e) {
@@ -753,7 +846,9 @@ export class ResetService {
           this.logger.error(`Demo seed after reset failed: ${seedError}`);
         }
       }
+      await testPause('BEFORE_AUDIT');
       await this.audit(admin, 'admin.reset', 'platform', null, null, {
+        requestId,
         mode,
         deleted: plan.deleted,
         sparedUsers: plan.sparedUsers.map((u) => u.fullName),
@@ -763,6 +858,7 @@ export class ResetService {
         sparedMissing: plan.sparedMissing,
         storageDeleted: storageReport.deleted,
         storageFailed: storageReport.failed.length,
+        storageFailedPaths: storageReport.failed.map((f) => f.path),
         seeded: seeded != null,
         seedError,
       });
@@ -780,7 +876,7 @@ export class ResetService {
         storage: storageReport,
         seeded,
         seedError,
-        seedFallback: mode === 'demo' ? 'wipe-then-seed (separate transactions; seed failure leaves the system wiped-but-unseeded)' : null,
+        seedFallback: mode === 'demo' ? 'wipe-then-seed (two-phase: delete commits first, then an idempotent per-section re-seed; a kill mid-seed leaves a recorded incomplete state — recover with POST /admin/seed-demo)' : null,
       };
       storeResetResult(requestId, HttpStatus.OK, body);
       return body;
@@ -818,6 +914,8 @@ export class ResetService {
       await del(Delivery, plan.deletedDeliveryIds);
       await del(Order, plan.deletedOrderIds);
       await del(Booking, plan.deletedBookingIds);
+      // WGF2 — نقطة حقن قتل داخل المعاملة (اختبار فقط).
+      await testPause('IN_TX');
       // أبناء الأنشطة/المستخدمين.
       await del(Review, plan.deletedReviewIds);
       await del(SubscriptionPaymentReceipt, plan.deletedSubReceiptIds);
@@ -842,6 +940,7 @@ export class ResetService {
       await del(VendorViolation, plan.deletedViolationIds);
       await del(EmployeeActivity, plan.deletedEmployeeActivityIds);
       await del(Employee, plan.deletedEmployeeIds);
+      await del(Settlement, plan.deletedSettlementIds);
       await del(AdPayment, plan.deletedAdPaymentIds);
       await del(AdCampaign, plan.deletedAdIds);
       await del(Product, plan.deletedProductIds);
@@ -901,11 +1000,12 @@ export class ResetService {
       if (path) paths.add(path);
     }
     // سرد البادئات: كائن مستخدم محذوف يُحذف حتى بلا رابط محفوظ.
-    // (D28: التخزين غير المهيأ + وجود مسارات صفوف يعني فشل دلو
-    // يُلغي إعادة التعيين — تُجمع المسارات هنا ويُحسم الفشل في
-    // reset() عبر removeObjects قبل أي تغيير في قاعدة البيانات.)
+    // (WGF2 GAP-3: تُجمع المسارات هنا فقط؛ حذفها في reset() يأتي
+    // بعد تثبيت معاملة قاعدة البيانات، ففشل الدلو لا يلغي مسحًا
+    // مثبتًا ولا يترك صفوفًا مشيرة إلى كائنات محذوفة — والمسارات
+    // الفاشلة تُسجَّل في صف تدقيق الإتمام.)
     if (!this.uploads.configured()) {
-      this.logger.warn('Photo storage is not configured — bucket listing skipped; row-derived paths (if any) will fail the reset per D28.');
+      this.logger.warn('Photo storage is not configured — bucket listing skipped; row-derived paths (if any) will be recorded as failed storage deletes after the reset (WGF2 GAP-3), not abort it.');
       return [...paths];
     }
     const deletedUserIdSet = new Set(plan.deletedUserIds);
@@ -1013,8 +1113,191 @@ export class ResetService {
     throw lastErr instanceof Error ? lastErr : new Error('Could not create demo vendor');
   }
 
+  /** WGF2 (GAP-1) — كنس يتامى الديمو: مستخدم في النطاق المحجوز
+   *  (01500000001–01500000099، مولَّد بـ demoPhone) بلا أي طلب أو
+   *  حجز هو بقايا قسم فشل بعد إنشاء عميله وقبل معاملته — يُحذف
+   *  (مع محفظته وإشعاراته) في معاملة واحدة قبل حلقة الأقسام، حتى
+   *  لا يتسرب عميل زائد عند إعادة البذر. النطاق محجوز للبذرة
+   *  (createDemoCustomer يفحص التصادم فيه) فلا حساب حقيقي
+   *  يُفترض فيه؛ وعميل مكتمل القسم له طلب/حجز فلا يُمس أبدًا. */
+  private async clearOrphanDemoCustomers(): Promise<number> {
+    const demoPhones: string[] = [];
+    for (let n = DEMO_PHONE_FIRST; n <= DEMO_PHONE_LAST; n++) demoPhones.push(demoPhone(n));
+    const orphans = await this.ds.query(
+      `SELECT id FROM users WHERE phone = ANY($1)
+       AND NOT EXISTS (SELECT 1 FROM orders WHERE "userId" = users.id::text)
+       AND NOT EXISTS (SELECT 1 FROM bookings WHERE "userId" = users.id::text)`,
+      [demoPhones],
+    ) as { id: string }[];
+    if (!orphans.length) return 0;
+    const ids = orphans.map((o) => o.id);
+    await this.ds.transaction(async (tx) => {
+      await tx.getRepository(WalletLedgerEntry).delete({ userId: In(ids) } as never);
+      await tx.getRepository(Notification).delete({ userId: In(ids) } as never);
+      await tx.getRepository(User).delete({ id: In(ids) } as never);
+    });
+    return ids.length;
+  }
+
+  /** WGF2 (GAP-1) — تنظيف قسم ديمو واحد قبل إعادة إنشائه، في
+   *  معاملة واحدة: إن وُجد نشاط القسم (بالاسم الدقيق في قسمه)
+   *  حُذف هو وكل ما أنشأته البذرة له — طلبات/حجوزات (+ إيصالاتها
+   *  وتأكيداتها وتوصيلاتها)، منتجات/موارد، وظائف، إعلانات
+   *  (+ مدفوعاتها)، اشتراكات، وإشعاراتها — ثم عميل القسم إن لم
+   *  يبقَ له أي طلب/حجز. أقسام بلا نشاط تُمسح بعناوينها الثابتة
+   *  (خبر/إعلان مبوب). قتل منتصف التنظيف يرجع المعاملة فيُعاد
+   *  التنظيف في المحاولة التالية؛ فإعادة البذر تتقارب دائمًا إلى
+   *  خط الأساس نفسه. صفوف التدقيق append-only فلا تُمس أبدًا.
+   *  الاسم بعد إعادة التشغيل: شفاء الإقلاع (cleanTrialWording،
+   *  main.ts) يجرد «تجريبي» من كل اسم نشاط عند كل boot، فنشاط
+   *  بُذر قبل إعادة التشغيل يجيب باسمه المجرد («ملعب تجريبي —
+   *  ديرب نجم» → «ملعب — ديرب نجم») — يُطابَق أي الصيغتين؛
+   *  والصيغة المجردة تُطابَق فقط على صف مملوك للمالك (أنشطة
+   *  الديمو مملوكة له دائمًا) حتى لا يُخلَط نشاط تاجر حقيقي
+   *  يحمل الاسم نفسه ببقايا الديمو. */
+  private async clearDemoSection(section: DemoSection, categoryId: string, ownerId: string): Promise<boolean> {
+    // أخبار: بلا نشاط — تُمسح بعناوينها الثابتة.
+    if (section.kind === 'news') {
+      const titles = (section.news ?? []).map((n) => n.title);
+      if (!titles.length) return false;
+      const gone = await this.ds.getRepository(NewsItem).delete({ title: In(titles) } as never);
+      return (gone.affected ?? 0) > 0;
+    }
+    // إعلان مبوب بلا نشاط: يُمسح بعنوانه الثابت (+ مدفوعته وإشعاره).
+    if (section.kind === 'listing' && !section.vendorName) {
+      const title = section.listing?.titleAr;
+      if (!title) return false;
+      let cleared = false;
+      await this.ds.transaction(async (tx) => {
+        const ads = await tx.getRepository(AdCampaign).find({ where: { titleAr: title } });
+        if (!ads.length) return;
+        const adIds = ads.map((a) => a.id);
+        await tx.getRepository(AdPayment).delete({ adId: In(adIds) } as never);
+        await tx.query(`DELETE FROM notifications WHERE data ->> 'adId' = ANY($1)`, [adIds]);
+        await tx.getRepository(AdCampaign).delete({ id: In(adIds) } as never);
+        cleared = true;
+      });
+      return cleared;
+    }
+    if (!section.vendorName) return false;
+    const vendorRepo = this.ds.getRepository(Vendor);
+    let vendor = await vendorRepo.findOne({
+      where: { nameAr: section.vendorName, categoryId },
+    });
+    if (!vendor) {
+      // الاسم المجرد بعد شفاء الإقلاع (انظر التعليق أعلاه).
+      const cleaned = this.catalog.cleanTrialText(section.vendorName);
+      if (typeof cleaned === 'string' && cleaned && cleaned !== section.vendorName) {
+        vendor = await vendorRepo.findOne({
+          where: { nameAr: cleaned, categoryId, ownerId },
+        });
+      }
+    }
+    if (!vendor) return false;
+    const vendorId = vendor.id;
+    await this.ds.transaction(async (tx) => {
+      const delIn = async <T extends ObjectLiteral>(c: new (...a: never[]) => T, key: string, ids: string[]) => {
+        if (!ids.length) return;
+        await tx.getRepository<T>(c).delete({ [key]: In(ids) } as never);
+      };
+      const resIds = (await tx.getRepository(BookableResource).find({ where: { vendorId } })).map((r) => r.id);
+      const orders = await tx.getRepository(Order).find({ where: { vendorId } });
+      const orderIds = orders.map((o) => o.id);
+      const bookingRows = await tx.getRepository(Booking).find({
+        where: [{ vendorId }, ...(resIds.length ? [{ resourceId: In(resIds) }] : [])],
+      });
+      const bookingIds = bookingRows.map((b) => b.id);
+      const jobIds = (await tx.getRepository(Job).find({ where: { vendorId } })).map((j) => j.id);
+      const adIds = (await tx.getRepository(AdCampaign).find({ where: { vendorId } })).map((a) => a.id);
+      const customerIds = [...new Set([
+        ...orders.map((o) => o.userId),
+        ...bookingRows.map((b) => b.userId),
+      ].filter((x): x is string => !!x))];
+      // الإشعارات أولًا (موجَّهة لعميل القسم أو مشيرة إلى صفوفه).
+      if (customerIds.length) await tx.getRepository(Notification).delete({ userId: In(customerIds) } as never);
+      await tx.query(`DELETE FROM notifications WHERE data ->> 'vendorId' = $1`, [vendorId]);
+      if (orderIds.length) await tx.query(`DELETE FROM notifications WHERE data ->> 'orderId' = ANY($1)`, [orderIds]);
+      if (bookingIds.length) await tx.query(`DELETE FROM notifications WHERE data ->> 'bookingId' = ANY($1)`, [bookingIds]);
+      if (jobIds.length) await tx.query(`DELETE FROM notifications WHERE data ->> 'jobId' = ANY($1)`, [jobIds]);
+      if (adIds.length) await tx.query(`DELETE FROM notifications WHERE data ->> 'adId' = ANY($1)`, [adIds]);
+      // أبناء الطلبات/الحجوزات، ثم الطلبات/الحجوزات نفسها.
+      await delIn(PaymentReceipt, 'orderId', orderIds);
+      await delIn(PaymentReceipt, 'bookingId', bookingIds);
+      await delIn(PaymentReceipt, 'adId', adIds);
+      await delIn(PaymentReceipt, 'vendorId', [vendorId]);
+      await delIn(PaymentConfirmation, 'orderId', orderIds);
+      await delIn(OrderStatusHistory, 'orderId', orderIds);
+      await delIn(Delivery, 'orderId', orderIds);
+      await delIn(OrderItem, 'orderId', orderIds);
+      await delIn(RefundRequest, 'orderId', orderIds);
+      await delIn(RefundRequest, 'bookingId', bookingIds);
+      await delIn(Order, 'id', orderIds);
+      await delIn(Booking, 'id', bookingIds);
+      // أبناء النشاط.
+      await delIn(JobApplication, 'jobId', jobIds);
+      await delIn(Job, 'id', jobIds);
+      await delIn(AdPayment, 'adId', adIds);
+      await delIn(AdCampaign, 'id', adIds);
+      await delIn(SubscriptionPaymentReceipt, 'vendorId', [vendorId]);
+      await delIn(SubscriptionPayment, 'vendorId', [vendorId]);
+      await delIn(Subscription, 'vendorId', [vendorId]);
+      await delIn(Review, 'vendorId', [vendorId]);
+      await delIn(HallPricing, 'resourceId', resIds);
+      await delIn(ViewingRequest, 'vendorId', [vendorId]);
+      await delIn(ViewingHours, 'vendorId', [vendorId]);
+      await delIn(VendorTeamMember, 'vendorId', [vendorId]);
+      await delIn(VerificationDocument, 'vendorId', [vendorId]);
+      await delIn(VendorVerification, 'vendorId', [vendorId]);
+      await delIn(VendorViolation, 'vendorId', [vendorId]);
+      await delIn(Product, 'vendorId', [vendorId]);
+      await delIn(BookableResource, 'vendorId', [vendorId]);
+      // عميل القسم: يُحذف إن لم يبقَ له أي طلب/حجز (عميل الديمو
+      // يُنشأ لكل قسم وحده، فهذا فحص أمان لا افتراض).
+      for (const uid of customerIds) {
+        const hasOrder = await tx.getRepository(Order).count({ where: { userId: uid } });
+        if (hasOrder) continue;
+        const hasBooking = await tx.getRepository(Booking).count({ where: { userId: uid } });
+        if (hasBooking) continue;
+        await tx.getRepository(WalletLedgerEntry).delete({ userId: uid } as never);
+        await tx.getRepository(Notification).delete({ userId: uid } as never);
+        await tx.getRepository(User).delete({ id: uid } as never);
+      }
+      await tx.getRepository(Vendor).delete({ id: vendorId });
+    });
+    return true;
+  }
+
+  /** بذرة الديمو (D20) — idempotent لكل قسم (WGF2 GAP-1): كل قسم
+   *  يُنظَّف أولًا (clearDemoSection) ثم يُعاد إنشاؤه، فإعادة
+   *  التشغيل فوق بذرة كاملة أو جزئية تتقارب إلى خط الأساس نفسه
+   *  (16 نشاطًا / 16 منتجًا / 14 طلبًا / 12 حجزًا / 13 عميلًا)
+   *  بدل تكرار الأقسام. تشغيل واحد فقط في العملية (409 إن كان
+   *  آخر جاريًا) لأن بذرتين متزامنتين قد تمسح إحداهما أقسام
+   *  الأخرى المنشأة للتو. */
   async demoSeed(admin: AuthedUser) {
     await this.assertOwner(admin);
+    if (demoSeedRunning) {
+      throw new ConflictException('A demo seed is already in progress — wait for it to finish');
+    }
+    demoSeedRunning = true;
+    try {
+      return await this.demoSeedInner(admin);
+    } finally {
+      demoSeedRunning = false;
+    }
+  }
+
+  private async demoSeedInner(admin: AuthedUser) {
+    // WGF2 — بعد مسح factory لا يوجد نشاط «الإعلانات المبوبة»
+    // (حذفه المسح) ولا boot/list أعاد إنشاءه بعد؛ قسم classifieds
+    // يحتاجه (createAd يرفض بدونه) — الشفاء هنا يجعل seed-demo
+    // مكتفيًا بذاته كمسار استرداد. لا-عملية إن وُجد أصلًا، ولا
+    // يمس أي نشاط حقيقي (اسمان قديمان دقيقان فقط).
+    await healMergedAdsActivity(this.ds).catch(() => undefined);
+    // WGF2 — كنس يتامى الديمو: عميل في النطاق المحجوز بلا أي
+    // طلب/حجز هو بقايا قسم فشل بعد إنشاء عميله — يُحذف قبل الحلقة
+    // حتى لا يتسرب عميل زائد عند إعادة البذر.
+    await this.clearOrphanDemoCustomers();
     const runId = Date.now().toString(36);
     let receiptSeq = 0;
     const receiptNo = () => `DEMO-${runId}-${++receiptSeq}`;
@@ -1029,6 +1312,9 @@ export class ResetService {
       try {
         const categoryId = catBySlug.get(section.slug);
         if (!categoryId) throw new Error(`Category '${section.slug}' not found in the database`);
+        // WGF2 (GAP-1) — تنظيف القسم قبل إعادة إنشائه: بذرة سابقة
+        // (كاملة أو جزئية) تُزال أولًا، فلا تكرار ولا بقايا.
+        await this.clearDemoSection(section, categoryId, admin.id);
         let vendor: { id: string; nameAr: string } | null = null;
         if (section.vendorName) {
           vendor = await this.createDemoVendor(admin, categoryId, section.vendorName);
@@ -1184,6 +1470,8 @@ export class ResetService {
         this.logger.error(`Demo seed failed for section ${section.slug}: ${message}`);
       }
       bySection[section.slug] = entry;
+      // WGF2 — نقطة حقن قتل داخل البذرة (اختبار فقط): بعد N أقسام.
+      if (Object.keys(bySection).length === testPauseInSeedAfter()) await testPause('IN_SEED');
     }
     if (counts.vendors === 0 && counts.orders === 0 && counts.bookings === 0) {
       throw new Error(`Demo seed created nothing — first error: ${errors[0]?.error ?? 'unknown'}`);
