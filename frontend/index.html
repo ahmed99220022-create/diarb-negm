@@ -18525,14 +18525,26 @@ function adminComm(){
       + '<button class="btn btn-gold btn-sm" onclick="saveBizTerms(\''+b.id+'\')">اعتماد</button></div></div>';
   });
   h += '</div>';
-  /* متابعة المبيعات: إيه اللي اتباع وإيه اللي لسه */
+  /* متابعة المبيعات: إيه اللي اتباع وإيه اللي لسه — جولة إصلاح تدقيق
+     الأدوار (F9): العدّاد المحلي p.orders لا يزيده الخادم أبدًا، فكان
+     يعرض صفرًا دائمًا. المصدر الآن byProduct من التقرير المالي للخادم
+     (GET /finance/report) — المباع من كل منتج من الطلبات المباعة فقط.
+     بلا بيانات تقرير بعد يُستخدم p.orders كبديل مؤقت ويُطلَب التقرير. */
   h += '<div class="sec-head"><h2>متابعة المبيعات — إيه اللي اتباع وإيه اللي لسه</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
-  var prods = S.products.slice().sort(function(a,b){ return (b.orders||0)-(a.orders||0); }).slice(0,30);
+  var _bpMap = {};
+  try{
+    var _bp = (typeof wfinState === 'function' && wfinState('owner').data && wfinState('owner').data.byProduct) || null;
+    if(_bp){ _bp.forEach(function(r){ if(r && r.id) _bpMap[r.id] = r; }); }
+    else if(typeof wfinLoad === 'function'){ wfinLoad('owner'); }
+  }catch(e){}
+  var prods = S.products.slice().sort(function(a,b){ var sa = _bpMap[a.id] ? _bpMap[a.id].sold : (a.orders||0), sb = _bpMap[b.id] ? _bpMap[b.id].sold : (b.orders||0); return sb-sa; }).slice(0,30);
   if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد.</div>';
   prods.forEach(function(p){
     var b = bizOf(p.biz);
-    var st = p.stock<=0 ? '<span class="pill pill-late">نفد — اتباع كله</span>' : ((p.orders||0)>0 ? '<span class="pill pill-paid">بيتباع</span>' : '<span class="pill pill-conf">لسه ما اتباعش</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.name)+'</b> '+st+'<br /><span class="small muted">'+esc(b?b.name:'')+' — السعر '+egp(p.price)+' — اتباع منه: <b>'+fmt(p.orders||0)+'</b> — المتبقي في المخزون: <b>'+p.stock+'</b></span></div></div>';
+    var soldN = _bpMap[p.id] ? _bpMap[p.id].sold : (p.orders||0);
+    var soldAmt = _bpMap[p.id] ? _bpMap[p.id].amount : null;
+    var st = p.stock<=0 ? '<span class="pill pill-late">نفد — اتباع كله</span>' : (soldN>0 ? '<span class="pill pill-paid">بيتباع</span>' : '<span class="pill pill-conf">لسه ما اتباعش</span>');
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.name)+'</b> '+st+'<br /><span class="small muted">'+esc(b?b.name:'')+' — السعر '+egp(p.price)+' — اتباع منه: <b>'+fmt(soldN)+'</b>'+(soldAmt!==null ? ' — قيمة المباع: <b>'+egp(soldAmt)+'</b>' : '')+' — المتبقي في المخزون: <b>'+p.stock+'</b></span></div></div>';
   });
   h += '</div>';
   /* سجل المتابعة: مشاهدات الإعلانات وضغطات أرقام التواصل */
@@ -21687,7 +21699,11 @@ function w8LoadRefundPolicy(force){
 function w8LoadPendingReceipts(force){
   if(!force && W4.pendingReceipts && Date.now()-W4.pendingReceiptsAt < 15000) return Promise.resolve(W4.pendingReceipts);
   return apiGet('/payments/pending-receipts').then(function(l){ W4.pendingReceipts = Array.isArray(l)?l:[]; W4.pendingReceiptsAt = Date.now(); return W4.pendingReceipts; })
-    .catch(function(){ return W4.pendingReceipts || []; });
+    /* جولة إصلاح تدقيق الأدوار (F10): الـcatch كان يعيد القيمة القديمة
+       دون تعيينها، فلو فشل الجلب بقي W4.pendingReceipts غير معرّف
+       وظل التبويب «جارٍ تحميل التحويلات…» إلى الأبد. الآن يُثبَّت
+       [] فيُعرض «لا توجد تحويلات» بدل الدوّار. */
+    .catch(function(){ W4.pendingReceipts = W4.pendingReceipts || []; W4.pendingReceiptsAt = Date.now(); return W4.pendingReceipts; });
 }
 function w8LoadSettlement(vendorId, force){
   if(!W4.settlementByVendor){ W4.settlementByVendor = {}; W4.settlementAt = {}; }
@@ -25418,7 +25434,7 @@ adminLog = function(){
     if(!w14ResName && a.resourceId){ var w14rb = null; try{ w14rb = bizOf(a.resourceId); }catch(e){} if(w14rb) w14ResName = w14rb.name || ''; }
     if(!w14ResName && a.resourceId){ (S.complaints || []).forEach(function(cc){ if(cc.id === a.resourceId) w14ResName = cc.subject || ''; }); }
     var w14ResLabel = w14ResName ? esc(w14ResName) : (esc(a.resourceType || 'سجل') + ' — المرجع: ' + esc(String(a.resourceId || '')));
-    h += '<div class="log-item"><time>' + esc(a.createdAt ? w3FmtCairo(a.createdAt) : '') + '</time><span><b>' + esc(a.action || '') + '</b> — ' + w14ResLabel + actor + esc(det) + '</span></div>';
+    h += '<div class="log-item"><time>' + esc(a.createdAtCairo ? a.createdAtCairo : (a.createdAt ? w3FmtCairo(a.createdAt) : '')) + '</time><span><b>' + esc(a.action || '') + '</b> — ' + w14ResLabel + actor + esc(det) + '</span></div>';
   });
   return h + '</div></section>';
 };
@@ -26620,7 +26636,7 @@ openEmpDetails = function(id){
     if(!el) return;
     var arr = Array.isArray(list) ? list : [];
     el.innerHTML = '<h4 style="margin:12px 0 4px">سجل نشاط الموظف</h4>'
-      + (arr.length ? '<div class="log-list">' + arr.map(function(a){ return '<div class="log-item"><time>' + esc(a.createdAt ? w3FmtCairo(a.createdAt) : '') + '</time><span><b>' + esc(a.action || '') + '</b>' + (a.details ? ' — ' + esc(JSON.stringify(a.details)) : '') + '</span></div>'; }).join('') + '</div>' : '<p class="small muted">لا توجد أنشطة مسجلة بعد.</p>');
+      + (arr.length ? '<div class="log-list">' + arr.map(function(a){ return '<div class="log-item"><time>' + esc(a.createdAtCairo ? a.createdAtCairo : (a.createdAt ? w3FmtCairo(a.createdAt) : '')) + '</time><span><b>' + esc(a.action || '') + '</b>' + (a.details ? ' — ' + esc(JSON.stringify(a.details)) : '') + '</span></div>'; }).join('') + '</div>' : '<p class="small muted">لا توجد أنشطة مسجلة بعد.</p>');
   }).catch(function(){ var el = document.getElementById('w4-emp-activity'); if(el) el.innerHTML = '<p class="small muted">تعذّر تحميل سجل النشاط.</p>'; });
 };
 resetEmpPassword = function(id){
