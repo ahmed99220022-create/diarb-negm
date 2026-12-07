@@ -10768,6 +10768,125 @@ _bn_pub_ids = {b.get("id") for b in (_bn_pub or [])}
 _bn_adm_ids = {b.get("id") for b in (_bn_adm or [])}
 check("F19 GET /banners/admin contains every public banner", s == 200 and _bn_pub_ids <= _bn_adm_ids, (len(_bn_pub_ids), len(_bn_adm_ids)))
 
+# ================= FIX ROUND 2 — FORMS (D7 coupons + D8 owner job form) =================
+# D7: the offers tab had no server coupon system at all (creation form
+# rendered only in the local demo mode; DIARB10/OLD20 were client-side
+# only). Coupons are now a real table + owner CRUD + server-computed
+# discount at order creation. D8: the owner Jobs tab had search/edit/
+# delete only — POST /jobs already existed, the form did not.
+# Runs AFTER the R64 factory/demo resets, so NOTHING seeded survives:
+# the resets re-seed with fresh ids, pre-reset tokens are dead, and the
+# seeded «الشيف» vendor itself is gone. Build the fixtures from scratch
+# (R65 pattern — fresh users, own vendor + product, own customer).
+_r2_suffix = str(int(time.time()) % 100000)
+s, _r2_cats = call("GET", "/categories")
+_r2_rest_cat = next((c for c in (_r2_cats or []) if c.get("slug") == "restaurants"), None)
+assert _r2_rest_cat, "restaurants category missing after R64 resets"
+_r2_vtok, _r2_vuid, _r2_vmail = _mk_email_user("r2vend", "صاحب نشاط اختبار الكوبونات")
+s, _r2_rest = call("POST", "/vendors", _r2_vtok, {"nameAr": f"مطعم اختبار الكوبونات R2 {_r2_suffix}", "categoryId": _r2_rest_cat["id"], "city": "ديرب نجم"})
+check("D7 own test vendor created (pending)", s in (200, 201) and _r2_rest.get("status") == "pending", _r2_rest)
+s, _r2_appr = call("POST", f"/vendors/{_r2_rest['id']}/approve", admin, {"ownerId": _r2_vuid, "revenueModel": "commission", "commissionPercent": 10, "categoryId": _r2_rest_cat["id"]})
+check("D7 own test vendor approved", s in (200, 201) and (_r2_appr.get("vendor") or {}).get("status") == "approved", _r2_appr)
+s, _r2_payd = call("PATCH", f"/vendors/{_r2_rest['id']}/payment-details", _r2_vtok, {"paymentDetails": {"instapay": "r2@instapay", "wallets": {"vodafone": "01001234567"}}})
+check("D7 vendor payment details set (vodafone cash)", s == 200, _r2_payd)
+s, _r2_p1 = call("POST", f"/vendors/{_r2_rest['id']}/products", _r2_vtok, {"nameAr": "وجبة فراخ مشوية R2", "categoryId": _r2_rest_cat["id"], "price": 120, "stock": 100})
+check("D7 own test product (120 EGP) created", s in (200, 201) and _r2_p1.get("id"), _r2_p1)
+_r2_cust, _r2_cust_id, _r2_cust_mail = _mk_email_user("r2forms", "عميل اختبار الكوبونات")
+s, _r2_me = call("GET", "/auth/me", _r2_cust)
+_r2_phone = (_r2_me or {}).get("phone") or "01000000003"
+s, _r2_addr = call("POST", "/addresses", _r2_cust, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": _r2_phone, "isDefault": True})
+check("D7 fresh post-reset customer + address ready", s in (200, 201) and _r2_addr.get("id"), _r2_addr)
+_r2_pct = f"R2PY{_r2_suffix}"
+_r2_fix = f"R2FX{_r2_suffix}"
+
+# D7: DIARB10 is seeded server-side (boot heal) and visible publicly.
+s, _r2_pub0 = call("GET", "/coupons")
+_r2_diarb = next((c for c in (_r2_pub0 or []) if c.get("code") == "DIARB10"), None)
+check("D7 DIARB10 seeded server-side, visible in GET /coupons", s == 200 and _r2_diarb is not None and _r2_diarb.get("type") == "pct" and float(_r2_diarb.get("value")) == 10 and _r2_diarb.get("active") is True, _r2_diarb)
+
+# D7: owner creates a pct coupon (lowercase code is stored uppercased).
+s, _r2_c1 = call("POST", "/coupons", admin, {"code": _r2_pct.lower(), "type": "pct", "value": 10, "description": "R2 python test coupon"})
+check("D7 owner creates pct coupon -> 201, code uppercased", s in (200, 201) and _r2_c1.get("code") == _r2_pct and _r2_c1.get("active") is True, _r2_c1)
+_r2_pct_id = _r2_c1.get("id")
+s, _r2_pub1 = call("GET", "/coupons")
+check("D7 new coupon visible in public list", s == 200 and any(c.get("code") == _r2_pct for c in (_r2_pub1 or [])), len(_r2_pub1 or []))
+s, _r2_adm1 = call("GET", "/coupons/admin", admin)
+check("D7 new coupon visible in admin list", s == 200 and any(c.get("code") == _r2_pct for c in (_r2_adm1 or [])), len(_r2_adm1 or []))
+s, _r2_dup = call("POST", "/coupons", admin, {"code": _r2_pct.lower(), "type": "pct", "value": 5})
+check("D7 duplicate code (any case) -> 409", s == 409, _r2_dup)
+s, _r2_nope = call("POST", "/coupons", _r2_cust, {"code": "R2PYNOPE", "type": "pct", "value": 5})
+check("D7 customer may not create coupons -> 403", s == 403, _r2_nope)
+
+# D7: validate previews the right discount (10% of 240 = 24).
+s, _r2_val = call("GET", f"/coupons/validate?code={_r2_pct}&subtotal=240", _r2_cust)
+check("D7 validate previews discount 24 on subtotal 240", s == 200 and float(_r2_val.get("discount")) == 24 and _r2_val.get("valid") is True, _r2_val)
+
+def _r2_order(coupon=None):
+    body = {"vendorId": _r2_rest["id"], "items": [{"productId": _r2_p1["id"], "quantity": 2}],
+            "addressId": _r2_addr["id"], "deliveryType": "delivery",
+            "paymentMethod": "vodafone_cash", "place": "ديرب نجم",
+            "useWalletCredit": False}
+    if coupon:
+        body["couponCode"] = coupon
+    return call("POST", "/orders", _r2_cust, body)
+
+# D7: the coupon applies at checkout, computed SERVER-side
+# (subtotal 240 - discount 24 = total 216; the 15 EGP fee stays cash).
+s, _r2_o1 = call("POST", "/orders", _r2_cust, {"vendorId": _r2_rest["id"], "items": [{"productId": _r2_p1["id"], "quantity": 2}], "addressId": _r2_addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False, "couponCode": _r2_pct})
+check("D7 coupon applies at checkout: total 240-24=216", s in (200, 201) and float(_r2_o1.get("subtotal")) == 240 and float(_r2_o1.get("discount")) == 24 and _r2_o1.get("couponCode") == _r2_pct and float(_r2_o1.get("total")) == 216 and float(_r2_o1.get("amountDueOnline")) == 216 and float(_r2_o1.get("cashOnDeliveryFee")) == 15, _r2_o1)
+# The receipt gate uses the DISCOUNTED total: 216 pays, 240 does not.
+# Guard on the order id so a failed order fails the check instead of
+# crashing the whole suite with a KeyError before the summary.
+if _r2_o1.get("id"):
+    s, _r2_rc1 = call("POST", f"/orders/{_r2_o1['id']}/receipt", _r2_cust, {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": 216})
+    check("D7 receipt for the discounted amount (216) accepted", s in (200, 201), _r2_rc1)
+else:
+    check("D7 receipt for the discounted amount (216) accepted", False, _r2_o1)
+s, _r2_o2 = call("POST", "/orders", _r2_cust, {"vendorId": _r2_rest["id"], "items": [{"productId": _r2_p1["id"], "quantity": 2}], "addressId": _r2_addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False, "couponCode": _r2_pct})
+if _r2_o2.get("id"):
+    s, _r2_rc2 = call("POST", f"/orders/{_r2_o2['id']}/receipt", _r2_cust, {"method": "vodafone_cash", "receiptNumber": _r15_receipt(), "amount": 240})
+    check("D7 receipt for the pre-discount amount (240) rejected", s == 400, _r2_rc2)
+else:
+    check("D7 receipt for the pre-discount amount (240) rejected", False, _r2_o2)
+
+# D7: unknown code at checkout -> 400.
+s, _r2_unk = _r2_order("NOPE99")
+check("D7 unknown coupon code at checkout -> 400", s == 400, _r2_unk)
+
+# D7: a disabled coupon is rejected at validate AND at checkout.
+s, _r2_off = call("PATCH", f"/coupons/{_r2_pct_id}", admin, {"active": False})
+check("D7 owner disables coupon -> 200", s == 200 and _r2_off.get("active") is False, _r2_off)
+s, _r2_val2 = call("GET", f"/coupons/validate?code={_r2_pct}&subtotal=240", _r2_cust)
+check("D7 disabled coupon rejected at validate -> 400", s == 400, _r2_val2)
+s, _r2_o3 = _r2_order(_r2_pct)
+check("D7 disabled coupon rejected at checkout -> 400", s == 400, _r2_o3)
+s, _r2_on = call("PATCH", f"/coupons/{_r2_pct_id}", admin, {"active": True})
+check("D7 owner re-enables coupon -> 200", s == 200 and _r2_on.get("active") is True, _r2_on)
+
+# D7: fixed coupon (50 off 240 = 50, total 190), then delete it.
+s, _r2_c2 = call("POST", "/coupons", admin, {"code": _r2_fix, "type": "fixed", "value": 50, "description": "R2 python fixed test"})
+check("D7 owner creates fixed coupon -> 201", s in (200, 201) and _r2_c2.get("code") == _r2_fix, _r2_c2)
+_r2_fix_id = _r2_c2.get("id")
+s, _r2_o4 = call("POST", "/orders", _r2_cust, {"vendorId": _r2_rest["id"], "items": [{"productId": _r2_p1["id"], "quantity": 2}], "addressId": _r2_addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False, "couponCode": _r2_fix})
+check("D7 fixed coupon at checkout: discount 50, total 190", s in (200, 201) and float(_r2_o4.get("discount")) == 50 and float(_r2_o4.get("total")) == 190, _r2_o4)
+s, _r2_del = call("DELETE", f"/coupons/{_r2_fix_id}", admin)
+check("D7 owner deletes coupon -> 200", s == 200, _r2_del)
+s, _r2_adm2 = call("GET", "/coupons/admin", admin)
+check("D7 deleted coupon gone from admin list", s == 200 and not any(c.get("code") == _r2_fix for c in (_r2_adm2 or [])), len(_r2_adm2 or []))
+call("DELETE", f"/coupons/{_r2_pct_id}", admin)
+
+# D8: owner creates a job (POST /jobs) -> visible in GET /jobs at once.
+_r2_job_title = f"R2 owner job {_r2_suffix}"
+s, _r2_job = call("POST", "/jobs", admin, {"vendorId": _r2_rest["id"], "title": _r2_job_title, "specialization": "مبيعات", "salaryText": "5000 جنيه", "location": "ديرب نجم", "type": "دوام كامل", "description": "R2 python test job"})
+check("D8 owner creates a job -> 201", s in (200, 201) and _r2_job.get("title") == _r2_job_title and _r2_job.get("vendorId") == _r2_rest["id"], _r2_job)
+_r2_job_id = _r2_job.get("id")
+s, _r2_jobs = call("GET", f"/jobs?q={_r2_job_title}")
+check("D8 new job appears in GET /jobs at once", s == 200 and any(j.get("id") == _r2_job_id for j in (_r2_jobs or [])), len(_r2_jobs or []))
+s, _r2_job_nope = call("POST", "/jobs", _r2_cust, {"vendorId": _r2_rest["id"], "title": "R2 customer job"})
+check("D8 customer may not create jobs -> 403", s == 403, _r2_job_nope)
+s, _r2_job_del = call("DELETE", f"/jobs/{_r2_job_id}", admin)
+check("D8 owner deletes the test job -> 200", s == 200, _r2_job_del)
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

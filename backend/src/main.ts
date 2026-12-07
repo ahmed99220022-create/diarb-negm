@@ -11,6 +11,7 @@ import { CommerceService } from './commerce/commerce.module';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
+import { CouponsService } from './coupons/coupons.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
 
@@ -438,6 +439,17 @@ async function bootstrap() {
     console.log('[round8-jobs]', JSON.stringify(r8j));
   } catch (e) {
     console.error('[round8-jobs] heal failed:', (e as Error).message);
+  }
+
+  // Fix round 2 (D7) — coupon seed heal: DIARB10 (10% off) must keep
+  // working — it was the local demo coupon customers already know.
+  // Idempotent; also runs lazily on every GET /coupons.
+  try {
+    const coupons = app.get(CouponsService);
+    const r2c = await coupons.healCouponsSeed();
+    console.log('[r2-coupons]', JSON.stringify(r2c));
+  } catch (e) {
+    console.error('[r2-coupons] heal failed:', (e as Error).message);
   }
 
   // Round-9 ad-ledger heal (fix round 9, N7): orphan ad_payments rows

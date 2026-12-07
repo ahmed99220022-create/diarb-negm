@@ -519,6 +519,14 @@ export class Order {
   /** Snapshot of ONLY the chosen method's vendor payment detail (audit + re-display). */
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
+  /** Fix round 2 (D7) — server-side coupons: the discount the server
+   *  computed at creation from the coupon code (never a client claim),
+   *  and the code itself. `total` is subtotal − discount. Added by
+   *  synchronize (0 / NULL for pre-existing rows); the migration
+   *  backend/migrations/r2-forms-coupons.sql is the backstop for a
+   *  DB_SYNCHRONIZE=false deploy. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) discount!: number;
+  @Column({ type: 'varchar', nullable: true }) couponCode?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) deliveryFee!: number;
   /** Fix round 14 (note 31, Ahmed 2026-11-29 21:50 — delivery fee is
    *  CASH on delivery, all sections): the delivery fee is NEVER part of
@@ -1551,6 +1559,31 @@ export class Job {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** Fix round 2 (D7) — server-side coupons. The offers tab used to be
+ *  local demo data only (DIARB10 / OLD20 applied client-side, and the
+ *  creation form was hidden in API mode behind a «not activated»
+ *  notice). A coupon is platform-wide (vendorId null) or scoped to
+ *  ONE vendor; expiresAt null means no expiry. Codes are stored
+ *  uppercased; the unique index plus normalize-on-write in
+ *  CouponsService makes a duplicate code a 409. The discount itself is
+ *  computed server-side at order creation (see CouponsService), never
+ *  trusted from the client. */
+@Entity('coupons')
+@Index(['code'], { unique: true })
+@Index(['vendorId'])
+export class Coupon {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() code!: string;
+  @Column({ type: 'varchar' }) type!: 'pct' | 'fixed';
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) value!: number;
+  @Column({ nullable: true }) description?: string;
+  @Column({ default: true }) active!: boolean;
+  @Column({ type: 'varchar', nullable: true }) vendorId?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** One application to a job. The (jobId, userId) unique index IS the
  *  duplicate guard: a second application by the same user is a 409.
  *  R35 (S4-D02/D03): `status` is the vendor-set review state the
@@ -2102,6 +2135,7 @@ export const ALL_ENTITIES = [
   Department, Employee, EmployeeActivity, PaymentConfirmation,
   Job, JobApplication, SeekerProfile,
   PaymentReceipt,
+  Coupon,
   RefundRequest, WalletLedgerEntry,
   HallPricing, ViewingHours, ViewingRequest, ServiceRequest,
   Banner, Settlement,
