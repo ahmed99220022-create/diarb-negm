@@ -259,6 +259,7 @@ export class FinanceService {
   }
 
   // ---- GET /finance/report ----
+  // التقرير المالي الشامل (S1): سطور مباعة/معلّقة/مستردة بتفصيل كل سطر + إجماليات الفترة + الربح؛ النطاق يُفرض من الخادم (المالك الكل، والتاجر/العميل/المندوب بياناته فقط).
   async report(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string }) {
     const scope = await this.resolveScope(user);
     const range = this.parseRange(q);
@@ -1030,6 +1031,7 @@ export class FinanceService {
     }
   }
 
+  // تكاليف المنصة المسجلة (ما يسجله المالك) — تُطرح من الربح.
   async listCosts(user: AuthedUser) {
     await this.assertOwner(user);
     const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
@@ -1039,6 +1041,7 @@ export class FinanceService {
     }));
   }
 
+  // سجّل تكلفة جديدة (المالك فقط) — تظهر في التقرير وتُطرح من الربح.
   async createCost(user: AuthedUser, dto: CreateCostDto) {
     await this.assertOwner(user);
     const label = dto.label.trim();
@@ -1193,6 +1196,7 @@ export class FinanceService {
     return out;
   }
 
+  // من وافق على ماذا ومتى: سجل الاعتمادات (اسم الموظف ودوره ووقته بتوقيت القاهرة) للفترة.
   async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string }) {
     return this.listApprovalsInternal(user, q);
   }

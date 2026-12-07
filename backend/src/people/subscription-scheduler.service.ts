@@ -78,14 +78,17 @@ export class SubscriptionSchedulerService {
   // module-eval time, so the reference is resolved lazily.
   constructor(@Inject(forwardRef(() => PeopleService)) private people: PeopleService) {}
 
+  // سجّل مهمة يومية أخرى في المؤقّت الوحيد للتطبيق (بدل مؤقّت لكل وحدة).
   /** D-19 hook: another module registers its daily work (e.g. the
    *  24h unpaid-booking expiry) so it rides this job's timer. */
   registerDailyTask(name: string, fn: DailyTask) {
     this.tasks.set(name, fn);
   }
+  // ألغِ تسجيل مهمة يومية.
   unregisterDailyTask(name: string) {
     this.tasks.delete(name);
   }
+  // تقرير آخر تشغيل للمهمة اليومية (أو null إن لم تعمل بعد).
   getLastRun(): DailyJobReport | null {
     return this.lastRun;
   }
@@ -98,6 +101,7 @@ export class SubscriptionSchedulerService {
    *  so the first suspension can only happen on a scheduled 24h run
    *  (or the manual owner trigger), after the vendor has been
    *  reminded. */
+  // ابدأ المهمة اليومية: تشغيل عند الإقلاع (بلا إيقاف) ثم كل 24 ساعة.
   start() {
     if (this.timer) return;
     this.runDailyJob(new Date(), { suspend: false }).catch((e: unknown) => {
@@ -111,6 +115,7 @@ export class SubscriptionSchedulerService {
     // Don't keep the process alive for the timer alone in tests.
     if (typeof (this.timer as any)?.unref === 'function') (this.timer as any).unref();
   }
+  // أوقف المؤقّت اليومي (للاختبارات والإغلاق النظيف).
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;

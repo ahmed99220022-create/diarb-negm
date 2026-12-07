@@ -17,20 +17,14 @@
 //   - phone-only accounts: phoneVerified (the flag phone login checks)
 //   - an account with both contacts: both flags.
 
-/** The activation state every directory read returns: 'pending' iff
- *  NEITHER activation path completed (not emailVerified and not
- *  phoneVerified), else 'active'. */
+/** حالة التفعيل التي تعرضها كل قراءة للدليل: «بانتظار التفعيل» إن لم يكتمل أي مسار تحقق (لا إيميل موثّق ولا هاتف موثّق)، وإلا «مفعّل». */
 export function userActivationStatus(u: {
   emailVerified?: boolean | null; phoneVerified?: boolean | null;
 }): 'pending' | 'active' {
   return !u.emailVerified && !u.phoneVerified ? 'pending' : 'active';
 }
 
-/** The flags an owner vouch sets: the verified flag matching each
- *  contact the account actually has. Flips the activation flag ONLY —
- *  it must not set a password, change the status, or bypass anything
- *  else. An account with neither contact gets no flag (nothing to
- *  verify against), so the caller can report activated: false. */
+/** ما يضبطه تفعيل المالك: علامة التحقق المطابقة لكل وسيلة اتصال يملكها الحساب فعلًا — يقلب علامة التفعيل فقط، لا يضبط كلمة مرور ولا يتجاوز أي شيء آخر. */
 export function ownerActivationFlags(u: {
   email?: string | null; phone?: string | null;
 }): { emailVerified: boolean; phoneVerified: boolean } {

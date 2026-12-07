@@ -12,10 +12,12 @@ function dateKey(d: Date): string {
 }
 
 /** 'YYYY-MM' key of the calendar month containing d. */
+// مفتاح شهر تقويمي بصيغة YYYY-MM لتاريخ ما.
 export function monthKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 /** First / last day ('YYYY-MM-DD') of the calendar month `yyyyMm`. */
+// أول وآخر يوم (YYYY-MM-DD) من شهر تقويمي ما.
 export function monthBoundsOf(yyyyMm: string): { first: string; last: string } {
   const [y, m] = yyyyMm.split('-').map(Number);
   const first = dateKey(new Date(y, m - 1, 1));
@@ -23,6 +25,7 @@ export function monthBoundsOf(yyyyMm: string): { first: string; last: string } {
   return { first, last };
 }
 /** Last day ('YYYY-MM-DD') of the calendar month containing d. */
+// آخر يوم من الشهر الذي فيه هذا التاريخ.
 export function endOfCalendarMonth(d: Date): string {
   return monthBoundsOf(monthKey(d)).last;
 }
@@ -36,6 +39,7 @@ export function endOfCalendarMonthShifted(d: Date, months: number): string {
   return monthBoundsOf(`${yy}-${String(mm).padStart(2, '0')}`).last;
 }
 /** Shift a 'YYYY-MM' key by n months (n may be negative). */
+// مفتاح الشهر بعد إزاحة N شهر (سالب للرجوع) — لتتبع الشهور غير المدفوعة.
 export function shiftMonthKey(yyyyMm: string, n: number): string {
   const [y, m] = yyyyMm.split('-').map(Number);
   const total = y * 12 + (m - 1) + n;

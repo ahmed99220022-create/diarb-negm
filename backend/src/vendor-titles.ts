@@ -59,6 +59,7 @@ export const VENDOR_TITLES: Readonly<Record<string, Readonly<{ male: string; fem
 
 /** Normalize a raw gender value. Accepts only 'male' | 'female' |
  *  null | undefined (anything else is a caller bug, not a gender). */
+// وحّد قيمة الجنس المخزنة (ذكر/أنثى)؛ أي قيمة أخرى تُعامل كغير محددة.
 export function normalizeGender(value: unknown): Gender {
   if (value === 'male' || value === 'female') return value;
   return null;
@@ -66,6 +67,7 @@ export function normalizeGender(value: unknown): Gender {
 
 /** Strict validation for write paths: 'male' | 'female' | null are
  *  valid; any other non-undefined value must be rejected with 400. */
+// هل قيمة الجنس هذه صالحة (ذكر/أنثى)؟
 export function isValidGender(value: unknown): boolean {
   return value === undefined || value === null || value === 'male' || value === 'female';
 }
@@ -73,6 +75,7 @@ export function isValidGender(value: unknown): boolean {
 /** Profession title for one (category slug, gender) pair, or null when
  *  no gendered title applies (unknown gender, unknown slug, or a
  *  section with no personal title). Never guesses. */
+// لقب التاجر الصحيح لمهنته وجنسه (أستاذ/أستاذة، دكتور/دكتورة، التاجر/التاجرة...) — لا لقب عام «التاجر» أبدًا.
 export function vendorTitleFor(categorySlug: string | null | undefined, gender: Gender): string | null {
   if (!categorySlug || (gender !== 'male' && gender !== 'female')) return null;
   const entry = VENDOR_TITLES[categorySlug];
@@ -82,6 +85,7 @@ export function vendorTitleFor(categorySlug: string | null | undefined, gender: 
 
 /** Title with the neutral fallback applied — what render sites show
  *  as the label before the owner's name. */
+// لقب التاجر، أو اللقب العام فقط إن لم تُعرف مهنته.
 export function vendorTitleOrFallback(categorySlug: string | null | undefined, gender: Gender): string {
   return vendorTitleFor(categorySlug, gender) ?? NEUTRAL_VENDOR_TITLE;
 }
