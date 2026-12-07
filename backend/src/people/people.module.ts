@@ -117,6 +117,24 @@ export function cleanCoverageAreas(a?: string[] | null): string[] | undefined {
   if (out.length > 50) throw new BadRequestException('At most 50 coverage areas');
   return out;
 }
+/** Finish-line onboarding — a courier's delivery profile is COMPLETE
+ *  only when he recorded HOW he delivers (vehicleType) and WHERE (at
+ *  least one coverage area). The join form collects neither (only an
+ *  optional note + the mandatory GPS ack); they are completed in
+ *  «بيانات التوصيل» after approval. Until then the courier sees no
+ *  pool tasks, accepts none, and never appears in a vendor's
+ *  free-courier list — the join page already promises exactly that
+ *  («تُكمل بيانات التوصيل الخاصة بك فتظهر لك المهام»). Shared by the
+ *  people service (approval notification) and the commerce service
+ *  (pool / accept / available-couriers / assign gates). */
+export const COURIER_PROFILE_INCOMPLETE_MSG =
+  'أكمل بيانات التوصيل أولًا — وسيلة النقل ومناطق التغطية — من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل.';
+export function courierProfileIncomplete(c: {
+  vehicleType?: string | null;
+  coverageAreas?: string[] | null;
+}): boolean {
+  return !c.vehicleType || !(c.coverageAreas ?? []).length;
+}
 export class CourierRegisterDto {
   @IsOptional() @IsString() vehicleType?: string;
   @IsOptional() @IsString() licenseNo?: string;
@@ -668,9 +686,15 @@ export class PeopleService {
           resourceId: u.id, details: { courierId: c.id },
         }));
       }
+      // Finish-line onboarding: the approval note must not promise
+      // open tasks to a courier whose delivery profile is still
+      // empty (no vehicle / no coverage areas) — his pool stays gated
+      // until he completes «بيانات التوصيل»; say so plainly instead.
       await this.notifications.save(this.notifications.create({
         userId: c.userId, type: 'courier', titleAr: 'تم اعتماد حساب التوصيل',
-        bodyAr: 'اعتمد مالك المنصة حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك الآن.',
+        bodyAr: courierProfileIncomplete(c)
+          ? 'اعتمد مالك المنصة حساب التوصيل الخاص بك — أكمل بيانات التوصيل (وسيلة النقل ومناطق التغطية) من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل.'
+          : 'اعتمد مالك المنصة حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك الآن.',
         data: { courierId: c.id },
       }));
     }

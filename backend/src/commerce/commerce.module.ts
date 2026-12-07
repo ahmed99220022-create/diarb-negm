@@ -45,7 +45,7 @@ import { isEgyptianMobile, normalizeEgyptianPhone, realPhone } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { AppConfig } from '../entities';
-import { PeopleModule, PeopleService } from '../people/people.module';
+import { PeopleModule, PeopleService, courierProfileIncomplete, COURIER_PROFILE_INCOMPLETE_MSG } from '../people/people.module';
 import { PushModule, PushService } from '../push/push.module';
 // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
@@ -71,7 +71,11 @@ export const SUPPORTED_PAYMENT_METHODS: PaymentMethod[] = [
 ];
 const UNSUPPORTED_METHOD = {
   error: 'UNSUPPORTED_PAYMENT_METHOD',
-  message: 'Payment methods are exactly: cash, wallet (Vodafone / Etisalat / Orange Cash), InstaPay, bank account. Card and gateway payments are not offered.',
+  // Finish-line onboarding: name the accepted API values, not the
+  // display names — the old text said «cash» is a method while
+  // rejecting the literal value 'cash' (the real value is
+  // 'cash_on_delivery' / 'cash_on_site').
+  message: 'Payment methods are exactly: cash_on_delivery, cash_on_site, vodafone_cash, etisalat_cash, orange_cash, instapay, bank_transfer. Card and gateway payments are not offered.',
 };
 
 function assertSupportedMethod(method: PaymentMethod) {
@@ -6879,6 +6883,11 @@ export class CommerceService {
     }
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c || c.status !== 'approved') throw new ForbiddenException('Courier not approved');
+    // Finish-line onboarding: an approved courier with no delivery
+    // profile yet (no vehicle / no coverage areas) sees no pool —
+    // the join page promises tasks appear only after he completes
+    // «بيانات التوصيل».
+    if (courierProfileIncomplete(c)) throw new ForbiddenException(COURIER_PROFILE_INCOMPLETE_MSG);
     // R35 courier fix (S10-D6) + W-GPS unified pool: the pool is scoped
     // to the requesting courier — unassigned jobs plus jobs offered to
     // ME only, from ALL sections. Jobs offered to another courier must
@@ -7064,6 +7073,10 @@ export class CommerceService {
     };
     const rows = all
       .filter((c) => eff.get(c.id)?.availability === 'available')
+      // Finish-line onboarding: a courier whose delivery profile is
+      // still empty (no vehicle / no coverage areas) cannot take a job
+      // yet — never offer him to a vendor.
+      .filter((c) => !courierProfileIncomplete(c))
       .filter((c) => !declinedForDelivery || !declinedForDelivery.has(c.id))
       .map((c) => ({
         ...c,
@@ -7131,6 +7144,9 @@ export class CommerceService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!c) throw new BadRequestException('Courier not available');
+      // Finish-line onboarding: never offer a job to a courier whose
+      // delivery profile is still empty — he cannot take it yet.
+      if (courierProfileIncomplete(c)) throw new BadRequestException(COURIER_PROFILE_INCOMPLETE_MSG);
       const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
       if (!row) throw new NotFoundException('Delivery not found');
       if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
@@ -7227,6 +7243,9 @@ export class CommerceService {
     const accepted = await this.ds.transaction(async (tx) => {
       const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
       if (!c) throw new ForbiddenException('Courier not approved');
+      // Finish-line onboarding: no accepting a job before the delivery
+      // profile (vehicle + coverage areas) is complete.
+      if (courierProfileIncomplete(c)) throw new ForbiddenException(COURIER_PROFILE_INCOMPLETE_MSG);
       // R35 courier fix (S10-D3): effective availability, healed
       // in-transaction — a stale delivery-driven 'busy' with no
       // active delivery no longer 409s an accept. Manual off-duty
