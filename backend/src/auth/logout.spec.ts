@@ -28,6 +28,8 @@ function makeService(usersRepo: ReturnType<typeof stubRepo>) {
     stubRepo() as never,
     stubRepo() as never,
     stubRepo() as never,
+    { create: (x: unknown) => x, save: jest.fn(async (x: unknown) => x) } as never,
+    { findOne: async () => null } as never,
     jwt,
     { sendMail: jest.fn() } as never,
   );

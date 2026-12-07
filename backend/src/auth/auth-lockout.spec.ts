@@ -10,7 +10,7 @@ const ADMIN_ROW = { id: 'u-admin', role: 'admin', phone: '01000000000', password
 
 function makeAuth() {
   const users = { findOne: async () => ADMIN_ROW };
-  return new AuthService(users as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+  return new AuthService(users as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
 }
 
 describe('R64 reset password gate (D27) — login lockout rule', () => {
@@ -34,7 +34,7 @@ describe('R64 reset password gate (D27) — login lockout rule', () => {
 
   it('non-admin cannot use the gate', async () => {
     const users = { findOne: async () => ({ ...ADMIN_ROW, role: 'vendor' }) };
-    const auth = new AuthService(users as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    const auth = new AuthService(users as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
     await expect(auth.verifyPasswordForReset('u-admin', 'OwnerPass2026!')).rejects.toThrow('Only the owner');
   });
 });

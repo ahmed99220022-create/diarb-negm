@@ -47,12 +47,19 @@ function makeService(usersByKey: Map<string, Row>, empsByUser: Map<string, Row |
     find: jest.fn(async ({ where }: { where: Row }) => vendorsByUser.get(where.ownerId as string) ?? []),
   };
   const couriers = { findOne: jest.fn(async () => null) };
+  // F12a — audit stub records the login rows the service writes.
+  const audit = {
+    create: jest.fn((x: unknown) => x),
+    save: jest.fn(async (x: unknown) => x),
+  };
+  const roles = { findOne: jest.fn(async () => null) };
   const jwt = new JwtService({ secret: 'unilogin-test-secret' });
   const svc = new AuthService(
     users as never, {} as never, employees as never, vendors as never,
-    couriers as never, jwt, { sendMail: jest.fn() } as never,
+    couriers as never, audit as never, roles as never,
+    jwt, { sendMail: jest.fn() } as never,
   );
-  return { svc, jwt };
+  return { svc, jwt, audit };
 }
 
 describe('unified login — employee signs in like everyone else', () => {
@@ -67,6 +74,37 @@ describe('unified login — employee signs in like everyone else', () => {
     expect(r.role).toBe('customer');
     expect(r.mustChangePassword).toBe(false);
     expect(jwt.decode(r.token)).toMatchObject({ sub: 'u-emp', employeeId: 'e-mona' });
+  });
+
+  it('F12a — a successful employee sign-in writes a user.login audit row with name + role', async () => {
+    const u = userRow({ id: 'u-emp', phone: '01000000200', fullName: 'منى عبد الله' });
+    const { svc, audit } = makeService(
+      new Map([[`phone:${u.phone as string}`, u]]),
+      new Map([['u-emp', empRow({ id: 'e-mona', userId: 'u-emp', jobTitle: 'موظفة استقبال' })]]),
+    );
+    await svc.login({ phone: '01000000200', password: PW });
+    expect(audit.save).toHaveBeenCalledTimes(1);
+    const row = audit.save.mock.calls[0][0] as Record<string, unknown>;
+    expect(row).toMatchObject({
+      action: 'user.login',
+      actorId: 'u-emp',
+      actorName: 'منى عبد الله',
+      actorRole: 'موظفة استقبال',
+      resourceType: 'user',
+      resourceId: 'u-emp',
+    });
+    expect(row.details).toMatchObject({ method: 'phone' });
+  });
+
+  it('F12a — a FAILED sign-in writes no login row', async () => {
+    const u = userRow({ id: 'u-emp', phone: '01000000200', fullName: 'منى عبد الله' });
+    const { svc, audit } = makeService(
+      new Map([[`phone:${u.phone as string}`, u]]),
+      new Map([['u-emp', empRow({ id: 'e-mona', userId: 'u-emp', jobTitle: 'موظفة استقبال' })]]),
+    );
+    await expect(svc.login({ phone: '01000000200', password: 'wrong' }))
+      .rejects.toThrow('Invalid phone or password');
+    expect(audit.save).not.toHaveBeenCalled();
   });
 
   it('phone login: TERMINATED employee does NOT vouch — the activation gate still applies', async () => {
