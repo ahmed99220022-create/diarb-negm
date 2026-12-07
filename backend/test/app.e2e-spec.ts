@@ -468,6 +468,44 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect([200, 201]).toContain(conf.status);
   });
 
+  // جولة إصلاح تدقيق الأدوار (F32): مهمة التوصيل تُنشأ عند تأكيد
+  // الطلب فقط، لا عند إنشائه؛ وطلب الاستلام (pickup) لا مهمة له أبدًا.
+  // (الحي: طلب DN-MXDESE7R-1POO بحالة «جديد» لم يظهر في المجمّع،
+  // بينما الطلب المؤكد DN-MXDDNXTB-AX92 ظهر — وهذا هو السلوك الصحيح.)
+  it('(F32) delivery task is created only on confirmation, never for pickup', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await customerToken();
+    const vTok = await vendorToken();
+    const admin = await ownerToken();
+    const inPool = async (orderId: string) => {
+      const pool = await req('GET', '/deliveries/pool', admin);
+      expect(pool.status).toBe(200);
+      return (pool.body as any[]).find((d) => d.orderId === orderId);
+    };
+    // 1) COD delivery order, still new: no task in the pool.
+    const cod = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
+    expect(cod.status).toBe('new');
+    expect(await inPool(cod.id)).toBeUndefined();
+    // 2) Vendor accepts it (confirmed): the task appears, fee 15.
+    const acc = await req('PATCH', `/orders/${cod.id}/status`, vTok, { status: 'confirmed' });
+    expect([200, 201]).toContain(acc.status);
+    expect(acc.body.status).toBe('confirmed');
+    const task = await inPool(cod.id);
+    expect(task).toBeTruthy();
+    expect(Number(task.fee)).toBe(15);
+    // 3) Pickup order, confirmed: still no task — the customer collects it.
+    const { status: pStatus, body: pick } = await req('POST', '/orders', customer, {
+      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'pickup', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(pStatus);
+    expect(pick.id).toBeTruthy();
+    expect(await inPool(pick.id)).toBeUndefined();
+    const pAcc = await req('PATCH', `/orders/${pick.id}/status`, vTok, { status: 'confirmed' });
+    expect([200, 201]).toContain(pAcc.status);
+    expect(await inPool(pick.id)).toBeUndefined();
+  });
+
   it('(d) vendor rejects a receipt -> order back to awaiting -> corrected resubmit -> confirm', async () => {
     const { vendor, product } = await seededRestaurant();
     const customer = await customerToken();
@@ -2757,5 +2795,25 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     // rejected is terminal too.
     expect((await setStatus(vr1, 'confirmed')).status).toBe(400);
     expect((await setStatus(vr1, 'cancelled')).status).toBe(400);
+  });
+});
+
+describe('F26 — mail transport status (admin-only, no mail sent)', () => {
+  it('GET /admin/mail-status as owner reports the transport without any secret', async () => {
+    const admin = await ownerToken();
+    const { status, body } = await req('GET', '/admin/mail-status', admin);
+    expect(status).toBe(200);
+    expect(['gmail-api', 'smtp', 'none']).toContain((body as any).transport);
+    expect(typeof (body as any).configured).toBe('boolean');
+    expect(typeof (body as any).reachable).toBe('boolean');
+    expect(['token-refresh', 'smtp-connect', 'not-configured']).toContain((body as any).stage);
+    // Never a credential, token or response body in the payload.
+    expect(JSON.stringify(body)).not.toMatch(/GMAIL|REFRESH|SECRET|PASSWORD|token/i);
+  });
+
+  it('GET /admin/mail-status as a plain customer is forbidden', async () => {
+    const customer = await freshCustomer();
+    const { status } = await req('GET', '/admin/mail-status', customer.token);
+    expect(status).toBe(403);
   });
 });

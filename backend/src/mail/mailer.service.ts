@@ -147,6 +147,45 @@ export class MailerService {
     return this.smtpHost !== undefined;
   }
 
+  /**
+   * جولة إصلاح تدقيق الأدوار (F26) — تشخيص نقل البريد بلا إرسال
+   * أي بريد. فشل إرسال كود التفعيل حيًا (3 مرات، عبر عناوين مختلفة)
+   * مصدره طبقة الاعتماد لا كود النقل نفسه: النقل سليم برمجيًا،
+   * والفشل الحتمي عبر كل العناوين يعني أن الـ refresh token المخزّن
+   * غير صالح/منتهٍ أو أن Gmail API غير مفعّل لمشروع OAuth — أي
+   * إعداد في Railway، لا عطل كود. هذا الفحص يميّز الحالات:
+   * - gmail-api: يجدّد التوكن قسرًا (بلا كاش) فيثبت صلاحية الاعتماد
+   *   المخزّن فعلًا؛ فشل التجديد = stage 'token-refresh'.
+   * - smtp: يتحقق من الاتصال فقط (verify) بلا إرسال.
+   * - لا شيء مهيأ: stage 'not-configured'.
+   * لا يُعاد أي سر أو توكن أو نص استجابة أبدًا — النقل والمرحلة فقط.
+   */
+  async checkTransport(): Promise<{
+    transport: 'gmail-api' | 'smtp' | 'none';
+    configured: boolean;
+    reachable: boolean;
+    stage: 'token-refresh' | 'smtp-connect' | 'not-configured';
+  }> {
+    if (this.isGmailApi()) {
+      try {
+        await this.getGmailAccessToken(true);
+        return { transport: 'gmail-api', configured: true, reachable: true, stage: 'token-refresh' };
+      } catch {
+        return { transport: 'gmail-api', configured: true, reachable: false, stage: 'token-refresh' };
+      }
+    }
+    if (this.smtpHost) {
+      try {
+        const transporter = await this.getTransporter();
+        await transporter.verify();
+        return { transport: 'smtp', configured: true, reachable: true, stage: 'smtp-connect' };
+      } catch {
+        return { transport: 'smtp', configured: true, reachable: false, stage: 'smtp-connect' };
+      }
+    }
+    return { transport: 'none', configured: false, reachable: false, stage: 'not-configured' };
+  }
+
   /** R50 — true when the Gmail API transport is fully configured. */
   isGmailApi(): boolean {
     return (
@@ -162,10 +201,14 @@ export class MailerService {
    * shortly before it expires so a registration burst does not
    * re-authenticate on every send. Only the HTTP status is ever put
    * in an error message — never a token, a code or a response body.
+   * forceRefresh (F26): the mail-status diagnostic must prove the
+   * STORED refresh token is still valid — a cached token would mask
+   * a revoked/expired refresh token until it expires.
    */
-  private async getGmailAccessToken(): Promise<string> {
+  private async getGmailAccessToken(forceRefresh = false): Promise<string> {
     const now = Date.now();
     if (
+      !forceRefresh &&
       this.gmailAccessToken &&
       this.gmailAccessToken.expiresAt > now + 60_000
     ) {
