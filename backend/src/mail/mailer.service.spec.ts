@@ -356,6 +356,61 @@ describe('MailerService (R50 Gmail API)', () => {
       jest.useRealTimers();
     }
   });
+
+  it('checkTransport reports reachable when the token refresh succeeds (F26)', async () => {
+    gmailEnv();
+    stubFetch();
+    const svc = new MailerService();
+    await expect(svc.checkTransport()).resolves.toEqual({
+      transport: 'gmail-api',
+      configured: true,
+      reachable: true,
+      stage: 'token-refresh',
+    });
+  });
+
+  it('checkTransport reports unreachable when the token refresh fails (F26)', async () => {
+    gmailEnv();
+    stubFetch({ tokenStatus: 400 });
+    const svc = new MailerService();
+    await expect(svc.checkTransport()).resolves.toEqual({
+      transport: 'gmail-api',
+      configured: true,
+      reachable: false,
+      stage: 'token-refresh',
+    });
+  });
+
+  it('checkTransport forces a fresh refresh and does not trust a cached token (F26)', async () => {
+    gmailEnv();
+    stubFetch();
+    const svc = new MailerService();
+    // First send caches a valid token…
+    await svc.sendActivationCode('a@example.test', '111111', 'ا ا');
+    // …then the stored refresh token goes bad: the diagnostic must
+    // prove it with a fresh refresh, not report the cached token.
+    stubFetch({ tokenStatus: 400 });
+    await expect(svc.checkTransport()).resolves.toEqual({
+      transport: 'gmail-api',
+      configured: true,
+      reachable: false,
+      stage: 'token-refresh',
+    });
+  });
+
+  it('checkTransport reports not-configured when no transport is set (F26)', async () => {
+    gmailEnv();
+    delete process.env.GMAIL_CLIENT_ID;
+    delete process.env.GMAIL_CLIENT_SECRET;
+    delete process.env.GMAIL_REFRESH_TOKEN;
+    const svc = new MailerService();
+    await expect(svc.checkTransport()).resolves.toEqual({
+      transport: 'none',
+      configured: false,
+      reachable: false,
+      stage: 'not-configured',
+    });
+  });
 });
 
   it('BASE behaviour fails under the same blocked-DNS condition', async () => {
@@ -393,4 +448,32 @@ describe('MailerService (R50 Gmail API)', () => {
       dns.Resolver.prototype.resolve6 = orig6;
     }
   }, 15000);
+
+  it('checkTransport reports reachable SMTP against the stub (F26)', async () => {
+    delete process.env.GMAIL_CLIENT_ID;
+    delete process.env.GMAIL_CLIENT_SECRET;
+    delete process.env.GMAIL_REFRESH_TOKEN;
+    const svc = new MailerService();
+    await expect(svc.checkTransport()).resolves.toEqual({
+      transport: 'smtp',
+      configured: true,
+      reachable: true,
+      stage: 'smtp-connect',
+    });
+  });
+
+  it('checkTransport reports unreachable SMTP on a dead port (F26)', async () => {
+    process.env.MAIL_HOST = '127.0.0.1';
+    process.env.MAIL_PORT = '1';
+    delete process.env.GMAIL_CLIENT_ID;
+    delete process.env.GMAIL_CLIENT_SECRET;
+    delete process.env.GMAIL_REFRESH_TOKEN;
+    const svc = new MailerService();
+    await expect(svc.checkTransport()).resolves.toEqual({
+      transport: 'smtp',
+      configured: true,
+      reachable: false,
+      stage: 'smtp-connect',
+    });
+  });
 });

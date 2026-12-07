@@ -20884,6 +20884,29 @@ function w3SaveCoverage(){
     w3RefreshAll().then(function(){ render(); });
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ مناطق التغطية.', true); });
 }
+/* F33 (role-audit): تعديل وسيلة التوصيل — كانت تُعرض للقراءة فقط
+   بلا أي طريق لتغييرها، والسجل الممنوح إداريًا (مثل مندوب التدقيق
+   01000000004) يبقى بلا وسيلة. الحفظ عبر PATCH /couriers/me
+   {vehicleType} (نفس مسار تعديل المناطق)؛ القيم رموز الخادم
+   (motorcycle/bicycle/car/on_foot/tuk_tuk) والتسميات عربية. */
+function w3EditVehicle(){
+  var box = document.getElementById('w3-vehicle-edit'); if(!box) return;
+  var cur = (W3.myCourier && W3.myCourier.vehicleType) || '';
+  var opts = [['motorcycle','موتوسيكل'],['bicycle','دراجة'],['car','سيارة'],['tuk_tuk','توكتوك'],['on_foot','على الأقدام']];
+  box.innerHTML = '<div class="field" style="margin-top:10px"><label for="w3-veh-sel">وسيلة التوصيل</label><select id="w3-veh-sel">'
+    + opts.map(function(o){ return '<option value="'+o[0]+'"'+(o[0]===cur?' selected':'')+'>'+o[1]+'</option>'; }).join('')
+    + '</select></div>'
+    + '<div class="form-actions"><button class="btn btn-gold btn-sm" onclick="w3SaveVehicle()">حفظ وسيلة التوصيل</button></div>';
+}
+function w3SaveVehicle(){
+  var sel = document.getElementById('w3-veh-sel'); if(!sel) return;
+  apiPatch('/couriers/me', {vehicleType: sel.value}).then(function(c){
+    W3.myCourier = c || W3.myCourier;
+    if(W3.myCourier) W3.myCourier.vehicleType = sel.value;
+    toast('تم حفظ وسيلة التوصيل.');
+    w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر حفظ وسيلة التوصيل.', true); });
+}
 /* R14/F7: place options grouped by type so a long per-village list stays usable. */
 function w3PlaceOptionsHTML(selected){
   var groups = {};
@@ -23158,6 +23181,8 @@ renderCourierSetup = function(){
       + '<section class="card form-card"><p>حالة طلبك: '+st+'</p>'
       + w3CourierStepsHTML(c)
       + '<div class="kv"><span>وسيلة التوصيل</span><b>'+w3VehicleLabelAr(c.vehicleType)+'</b></div>'
+      + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="w3EditVehicle()">تعديل وسيلة التوصيل</button></div>'
+      + '<div id="w3-vehicle-edit"></div>'
       + '<div class="kv"><span>مناطق التغطية</span><b>'+esc((c.coverageAreas||[]).join('، ')||'—')+'</b></div>'
       + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="w3EditCoverage()">تعديل مناطق التغطية</button></div>'
       + '<div id="w3-coverage-edit"></div>'
@@ -23212,19 +23237,27 @@ renderCourier = function(){
     }
     if(__cKnown && __cSynced && (__cSess || __cRole)){
       /* F31 (role-audit): أول فتح فشل عابرًا ثم نجح بإعادة التحميل —
-         الآن تُعاد المحاولة تلقائيًا مرة واحدة بعد ثانيتين بدل انتظار
-         ضغطة المستخدم. */
-      if(!window.__courierAutoRetry){
+         الآن تُعاد المحاولة تلقائيًا (حتى 3 مرات، كل ثانيتين) بدل
+         انتظار ضغطة المستخدم — وبعدها يتوقف التكرار ويبقى زر إعادة
+         التحميل اليدوي، حتى لا تدور مزامنة كل ثانيتين إلى الأبد إن
+         كان السجل غائبًا فعلًا. العدّاد يُصفَّر عند كل تحميل ناجح
+         لسجل المندوب (انظر renderCourier أدناه). */
+      var __cTries = window.__courierAutoRetries || 0;
+      if(__cTries < 3 && !window.__courierAutoRetry){
         window.__courierAutoRetry = true;
+        window.__courierAutoRetries = __cTries + 1;
         setTimeout(function(){ window.__courierAutoRetry = false; if(typeof w3RefreshAll === 'function'){ w3RefreshAll().then(function(){ try{ render(); }catch(e){} }); } }, 2000);
+        return __cHead + '<div class="empty">تعذّر تحميل بيانات التوصيل الخاصة بك — حسابك مسجّل كمسؤول توصيل، لكن سجله لم يصل بعد. جارٍ إعادة المحاولة تلقائيًا…</div>' + __cRetry;
       }
-      return __cHead + '<div class="empty">تعذّر تحميل بيانات التوصيل الخاصة بك — حسابك مسجّل كمسؤول توصيل، لكن سجله لم يصل بعد. جارٍ إعادة المحاولة تلقائيًا…</div>' + __cRetry;
+      return __cHead + '<div class="empty">تعذّر تحميل بيانات التوصيل الخاصة بك — حسابك مسجّل كمسؤول توصيل، لكن سجله لم يصل بعد. اضغط «إعادة تحميل مهام التوصيل» بالأسفل.</div>' + __cRetry;
     }
     return __cHead
       + '<div class="empty">لم تسجل بعد كمسؤول توصيل — أرسل طلبك من صفحة «حسابي — الانضمام للمنصة»، وستظهر لك المهام بعد اعتماد مالك المنصة.</div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="setRole(\'customer\');mineTab=\'join\';goMine()">الانتقال لصفحة الانضمام</button></div>';
   }
   var me = W3.myCourier;
+  /* F31: سجل المندوب وصل — صفّر عدّاد إعادة المحاولة التلقائية. */
+  try{ window.__courierAutoRetries = 0; }catch(e){}
   if(me.status!=='approved'){
     return '<div class="panel-head"><h1>مهام التوصيل</h1></div>'
     + '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span><b>حسابك واحد لكل شيء:</b> من هنا تدير مهام التوصيل، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCourierCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCourierCustomer(\'mine\')">عرض حسابي</button></span></div>'
@@ -28945,6 +28978,31 @@ function mineUnifiedHTML(){
   }
   window.__w5ApiWasUp = function(){ return w5HasHadContact(); };
   window.__w5RetryApi = w5RetryApi;
+  /* F35 (role-audit): الشريط الأحمر كان يظهر على أول خطأ شبكة في أي
+     طلب — ومهلة 15 ث لطلب بطيء واحد (مثل صفحة الأدوار) كانت تُظهره
+     رغم أن المنصة شغالة، ثم يختفي مع أول نجاح. الآن لا يظهر إلا بعد
+     تأكيد الانقطاع بمسبار /health خفيف عبر النسخة الأصلية من api
+     (بلا التفاف، حتى لا يعيد المسبار استدعاء نفسه): إن ردّ الخادم —
+     أو ردّ بخطأ HTTP أيًا كانت حالته، أي أنه حي — فهو مجرد طلب بطيء
+     ولا شريط. المسبار يُخنق: واحد جارٍ كحد أقصى، ولا مسبار جديد خلال
+     5 ثوانٍ من نجاح سابق. */
+  function w5ProbeOutage(){
+    if(window.__w5ProbeInFlight) return;
+    if(window.__w5ProbeOkAt && Date.now() - window.__w5ProbeOkAt < 5000) return;
+    window.__w5ProbeInFlight = true;
+    try{
+      __w5orig_api('/health', 'GET', undefined, {timeoutMs: 8000, retries: 0}).then(function(){
+        window.__w5ProbeOkAt = Date.now();
+        window.__w5ProbeInFlight = false;
+      }).catch(function(pe){
+        window.__w5ProbeInFlight = false;
+        /* ردّ HTTP (أي حالة) يعني الخادم حي — الانقطاع الحقيقي فقط
+           هو فشل الشبكة بلا رد. */
+        if(pe && pe.isNetwork) w5ShowApiBanner();
+        else window.__w5ProbeOkAt = Date.now();
+      });
+    }catch(e){ window.__w5ProbeInFlight = false; }
+  }
   try{
     var __w5orig_api = api;
     /* R33 (U1b): مرّر opts (الوسيط الرابع) — النسخة القديمة هنا كانت
@@ -28961,7 +29019,7 @@ function mineUnifiedHTML(){
         w5HideApiBanner();
         return res;
       }).catch(function(e){
-        if(e && e.isNetwork && w5HasHadContact()) w5ShowApiBanner();
+        if(e && e.isNetwork && w5HasHadContact()) w5ProbeOutage();
         throw e;
       });
     };
@@ -36828,7 +36886,8 @@ function wfinCourierProfileHTML(){
     + '<div class="kv"><span>منطقة التغطية</span><b>' + esc(areasTxt) + '</b></div>'
     + '<div class="kv"><span>وسيلة النقل</span><b>' + esc(vehicleTxt) + '</b></div>'
     + '<div class="kv"><span>الانتماء</span><b>' + esc(aff || '—') + '</b></div>'
-    + '<div class="kv"><span>الهاتف</span><b dir="ltr">' + esc(phone) + '</b></div></section>';
+    + '<div class="kv"><span>الهاتف</span><b dir="ltr">' + esc(phone) + '</b></div>'
+    + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="view={page:\'courier-setup\',cat:null,biz:null,q:\'\'};render();window.scrollTo(0,0)">تعديل بيانات التوصيل (الوسيلة والمناطق)</button></div></section>';
 }
 </script>
 
