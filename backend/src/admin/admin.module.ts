@@ -1478,8 +1478,20 @@ export class AdminService {
     // owner may write it (same hardening as deleteUser, R17).
     await this.assertOwner(admin);
     this.validateConfigValue(dto.key, dto.value);    const existing = await this.config.findOne({ where: { key: dto.key } });
-    if (existing) { existing.value = dto.value; return this.config.save(existing); }
-    return this.config.save(this.config.create(dto));
+    const saved = existing
+      ? await this.config.save(Object.assign(existing, { value: dto.value }))
+      : await this.config.save(this.config.create(dto));
+    // F21 (role-audit): news_visible and the news category's isActive
+    // are ONE key — writing the config must move the category too.
+    // (The reverse direction lives in CatalogService.updateCategory.)
+    if (dto.key === 'news_visible' && dto.value && typeof (dto.value as any).visible === 'boolean') {
+      const news = await this.categories.findOne({ where: { slug: 'news' } });
+      if (news && news.isActive !== !!(dto.value as any).visible) {
+        news.isActive = !!(dto.value as any).visible;
+        await this.categories.save(news);
+      }
+    }
+    return saved;
   }
 
   /** R35 (S12-D-03/D-04/D-05) — shape validation for the structured

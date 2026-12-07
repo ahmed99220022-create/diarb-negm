@@ -10708,6 +10708,66 @@ s, _r65_audit = call("GET", "/admin/audit-log", _r65_admin)
 _r65_trows = [a for a in (_r65_audit or []) if a.get("action") == "vendor.terms_set" and a.get("resourceId") in (_r65_va["id"], _r65_ve["id"])]
 check("R65 terms audit rows carry revenueModel", s == 200 and any((a.get("details") or {}).get("revenueModel") == "commission" for a in _r65_trows) and any((a.get("details") or {}).get("revenueModel") == "both" for a in _r65_trows), len(_r65_trows))
 
+# ================= ROLE-AUDIT FIX ROUND — ADMIN DATA (F19-F23) =================
+# F21: news category isActive <-> news_visible config are ONE key, synced
+# server-side in both directions (CatalogService.updateCategory +
+# AdminService.setConfig).
+s, _ad_cats = call("GET", "/categories", admin)
+_ad_news = next((c for c in (_ad_cats or []) if c.get("slug") == "news"), None)
+check("F21 news category exists in GET /categories", _ad_news is not None, _ad_news)
+if _ad_news:
+    _ad_news_id = _ad_news["id"]
+    _ad_news_orig = bool(_ad_news.get("isActive"))
+    def _ad_cfg_news():
+        s2, _cfg = call("GET", "/admin/config", admin)
+        _nv = next((c for c in (_cfg or []) if c.get("key") == "news_visible"), None)
+        return (_nv or {}).get("value", {}) if _nv else {}
+    try:
+        s, _p1 = call("PATCH", f"/categories/{_ad_news_id}", admin, {"isActive": False})
+        check("F21 PATCH news category isActive=false -> 200", s == 200, _p1)
+        check("F21 category toggle syncs news_visible=false", _ad_cfg_news().get("visible") is False, _ad_cfg_news())
+        s, _p2 = call("PATCH", f"/categories/{_ad_news_id}", admin, {"isActive": True})
+        check("F21 PATCH news category isActive=true -> 200", s == 200, _p2)
+        check("F21 category toggle syncs news_visible=true", _ad_cfg_news().get("visible") is True, _ad_cfg_news())
+        s, _p3 = call("POST", "/admin/config", admin, {"key": "news_visible", "value": {"visible": False}})
+        check("F21 POST news_visible=false -> 200", s in (200, 201), _p3)
+        s, _c3 = call("GET", "/categories", admin)
+        _n3 = next((c for c in (_c3 or []) if c.get("slug") == "news"), None)
+        check("F21 config write syncs news category isActive=false", _n3 is not None and _n3.get("isActive") is False, _n3)
+    finally:
+        # Restore the original state whichever way the checks went.
+        call("PATCH", f"/categories/{_ad_news_id}", admin, {"isActive": _ad_news_orig})
+        call("POST", "/admin/config", admin, {"key": "news_visible", "value": {"visible": _ad_news_orig}})
+
+# F20: owner payment details round-trip (both write paths share the
+# AppConfig key) + blanks are dropped, never stored. Values are
+# obviously-fake test values; the section restores blanks (seeded empty
+# by design — Ahmed fills his real details from the owner panel).
+try:
+    s, _opd1 = call("PATCH", "/subscriptions/owner-payment-details", admin, {"bankAccount": "EG-TEST-ACC-1", "bankName": "Test Bank", "instapay": "test@instapay", "wallets": {"vodafone": "01000000001", "etisalat": "", "orange": ""}})
+    check("F20 PATCH owner-payment-details -> 200 + configured", s == 200 and bool((_opd1 or {}).get("configured")), _opd1)
+    s, _opd2 = call("GET", "/subscriptions/owner-payment-details", admin)
+    check("F20 GET returns saved owner details", s == 200 and _opd2.get("bankAccount") == "EG-TEST-ACC-1" and _opd2.get("bankName") == "Test Bank" and _opd2.get("instapay") == "test@instapay" and (_opd2.get("wallets") or {}).get("vodafone") == "01000000001" and "etisalat" not in (_opd2.get("wallets") or {}), _opd2)
+    s, _opd3 = call("GET", "/admin/config", admin)
+    _opd_cfg = next((c for c in (_opd3 or []) if c.get("key") == "owner_payment_details"), None)
+    check("F20 Settings form source (GET /admin/config) shows saved details", _opd_cfg is not None and ((_opd_cfg.get("value") or {}).get("bankAccount") == "EG-TEST-ACC-1"), _opd_cfg)
+    s, _opd4 = call("POST", "/admin/config", admin, {"key": "owner_payment_details", "value": {"bankAccount": "EG-TEST-ACC-2", "bankName": "Test Bank", "wallets": {"vodafone": "01000000002"}, "instapay": "test2@instapay"}})
+    check("F20 POST /admin/config owner_payment_details -> 200", s in (200, 201), _opd4)
+    s, _opd5 = call("GET", "/subscriptions/owner-payment-details", admin)
+    check("F20 subs-tab read sees Settings-saved details", s == 200 and _opd5.get("bankAccount") == "EG-TEST-ACC-2" and (_opd5.get("wallets") or {}).get("vodafone") == "01000000002", _opd5)
+finally:
+    call("PATCH", "/subscriptions/owner-payment-details", admin, {"bankAccount": "", "bankName": "", "instapay": "", "wallets": {"vodafone": "", "etisalat": "", "orange": ""}})
+    s, _opd9 = call("GET", "/subscriptions/owner-payment-details", admin)
+    check("F20 owner details restored to blank", s == 200 and not bool((_opd9 or {}).get("configured")), _opd9)
+
+# F19: the admin banner list contains everything the public list shows
+# (the audit saw home=2, admin=0).
+s, _bn_pub = call("GET", "/banners")
+s, _bn_adm = call("GET", "/banners/admin", admin)
+_bn_pub_ids = {b.get("id") for b in (_bn_pub or [])}
+_bn_adm_ids = {b.get("id") for b in (_bn_adm or [])}
+check("F19 GET /banners/admin contains every public banner", s == 200 and _bn_pub_ids <= _bn_adm_ids, (len(_bn_pub_ids), len(_bn_adm_ids)))
+
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)
