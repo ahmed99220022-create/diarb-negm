@@ -8485,9 +8485,20 @@ if _w7f_emp_id:
     s, _w7f_term = call("PATCH", f"/admin/employees/{_w7f_emp_id}", admin, {"accountStatus": "terminated"})
     check("R26 W7-fix employee terminated via PATCH",
           s == 200 and _w7f_term.get("accountStatus") == "terminated", _w7f_term)
+    # Role-audit fix round: termination itself now auto-revokes the
+    # directly assigned custom role (the audit caveat — a terminated
+    # employee kept the role until the owner revoked it by hand). The
+    # directory must already show no role right after the terminate,
+    # BEFORE the record is deleted — so the record-delete below
+    # honestly reports roleCleared False (nothing left for it to clear).
+    s, _w7f_users_t = call("GET", "/admin/users", admin)
+    _w7f_row_t = next((u for u in (_w7f_users_t if isinstance(_w7f_users_t, list) else []) if u.get("id") == _w7f_uid), None)
+    check("R26 W7-fix termination already auto-revoked the custom role (directory clean before record-delete)",
+          s == 200 and _w7f_row_t is not None and _w7f_row_t.get("customRoleId") is None
+          and _w7f_row_t.get("scopeVendorId") is None, _w7f_row_t)
     s, _w7f_del = call("DELETE", f"/admin/employees/{_w7f_emp_id}", admin)
-    check("R26 W7-fix record-delete reports the role as cleared",
-          s == 200 and _w7f_del.get("deleted") is True and _w7f_del.get("roleCleared") is True, (_w7f_del, s))
+    check("R26 W7-fix record-delete reports roleCleared False (role was already auto-revoked at termination)",
+          s == 200 and _w7f_del.get("deleted") is True and _w7f_del.get("roleCleared") is False, (_w7f_del, s))
     s, _w7f_users2 = call("GET", "/admin/users", admin)
     _w7f_row2 = next((u for u in (_w7f_users2 if isinstance(_w7f_users2, list) else []) if u.get("id") == _w7f_uid), None)
     check("R26 W7-fix directory data no longer shows any custom role after the record-delete",
@@ -8502,6 +8513,30 @@ if _w7f_emp_id:
     s, _w7f_udel = call("DELETE", f"/admin/users/{_w7f_uid}", admin)
     check("R26 W7-fix probe user deleted in cleanup",
           s == 200 and _w7f_udel.get("deleted") is True, (_w7f_udel, s))
+    # Second probe — the record-delete path still clears a role of its
+    # own when one is present at delete time: terminate (auto-revokes),
+    # re-assign the role to the terminated record's user, then delete
+    # the record and expect roleCleared True from the delete itself.
+    _w7f2_phone, _w7f2_temp, _w7f2_uid = _r15_mk_employee("r26w7fix2", "محاسب")
+    s, _w7f2_emps = call("GET", "/admin/employees", admin)
+    _w7f2_emp = next((e for e in _w7f2_emps if e.get("userId") == _w7f2_uid), None) if s == 200 else None
+    _w7f2_emp_id = _w7f2_emp.get("id") if _w7f2_emp else None
+    check("R26 W7-fix second probe employee record created",
+          _w7f2_emp_id is not None, _w7f2_emp)
+    if _w7f2_emp_id:
+        s, _w7f2_term = call("PATCH", f"/admin/employees/{_w7f2_emp_id}", admin, {"accountStatus": "terminated"})
+        check("R26 W7-fix second probe employee terminated",
+              s == 200 and _w7f2_term.get("accountStatus") == "terminated", _w7f2_term)
+        s, _w7f2_asg = call("POST", f"/admin/users/{_w7f2_uid}/assign-role", admin,
+                           {"customRoleId": "role-accountant", "scopeVendorId": rest["id"]})
+        check("R26 W7-fix role re-assigned to the terminated record's user",
+              s in (200, 201) and _w7f2_asg.get("customRoleName") == "role-accountant", (_w7f2_asg, s))
+        s, _w7f2_del = call("DELETE", f"/admin/employees/{_w7f2_emp_id}", admin)
+        check("R26 W7-fix record-delete clears a role assigned after termination (roleCleared True)",
+              s == 200 and _w7f2_del.get("deleted") is True and _w7f2_del.get("roleCleared") is True, (_w7f2_del, s))
+        s, _w7f2_udel = call("DELETE", f"/admin/users/{_w7f2_uid}", admin)
+        check("R26 W7-fix second probe user deleted in cleanup",
+              s == 200 and _w7f2_udel.get("deleted") is True, (_w7f2_udel, s))
 
 # ================= FIX ROUND 28 — X1 + Z1-server =================
 # X1: GET /admin/reports/bookings-counts `ordersTotal` (the «إجمالي
