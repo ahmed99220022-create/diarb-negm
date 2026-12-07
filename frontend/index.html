@@ -12467,6 +12467,46 @@ function w6AskDeleteUserReport(reportId){
     });
   }});
 }
+/* GAPS — owner-only delete button for a company (internal) task: the
+   server route existed (DELETE /admin/company-tasks/:id, owner-only,
+   R64 D1 #9, audit user_report.deleted's sibling company_task.deleted)
+   but no UI button ever called it. Mirrors w6AskDeleteUserReport:
+   confirm dialog, optimistic removal + tombstone, server delete for
+   UUID rows, local-only delete for local demo rows (non-UUID id). */
+function itaskDeleteBtnHTML(t){
+  try{
+    if(typeof w4IsOwner !== 'function' || !w4IsOwner()) return '';
+  }catch(e){ return ''; }
+  return ' <button class="btn btn-danger btn-sm" onclick="w6AskDeleteCompanyTask(\''+t.id+'\')">حذف نهائيًا</button>';
+}
+function w6AskDeleteCompanyTask(taskId){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var rec = null; try{ (S.internalTasks||[]).forEach(function(x){ if(x.id===taskId) rec=x; }); }catch(e){}
+  if(!rec){ toast('لم تعد هذه المهمة موجودة — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var isSrv = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
+  w6ConfirmDo('حذف المهمة نهائيًا', 'سيُحذف «<b>' + esc(rec.title || rec.no || '') + '</b>» نهائيًا من المهام الداخلية. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'company-task', id: taskId, name: (rec.title || rec.no || ''), run: function(){
+    var snap = Array.isArray(S.internalTasks) ? S.internalTasks.slice() : null;
+    try{ if(snap) S.internalTasks = S.internalTasks.filter(function(x){ return x.id !== taskId; }); }catch(e){}
+    w9Tombstone('company-task', taskId);
+    closeModal();
+    try{ render(); }catch(e){}
+    if(!isSrv){
+      try{ saveState(); }catch(e){}
+      toast('تم حذف المهمة نهائيًا.');
+      return;
+    }
+    apiDelete('/admin/company-tasks/' + taskId).then(function(){
+      toast('تم حذف المهمة نهائيًا.');
+      var done = (typeof w4SyncTasks === 'function') ? w4SyncTasks() : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('company-task', taskId);
+      if(snap) S.internalTasks = snap;
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'المهمة', (rec.title || rec.no || '')));
+    });
+  }});
+}
 var editingNews = null;
 /* R35 (D-44): news from the server (GET /news), mirroring w4SyncAds.
    Before this, news lived only in localStorage — an owner-published
@@ -12886,7 +12926,7 @@ function adminInternalTasks(){
     var nextBtns = (ITASK_NEXT[t.status]||[]).map(function(st){ return '<button class="btn '+(st==='done' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setInternalTaskStatus(\''+t.id+'\',\''+st+'\')">'+(st==='done' ? 'إكمال المهمة' : ITASK_LABELS[st])+'</button>'; }).join('');
     h += '<section class="card" style="padding:14px 16px;'+(od ? 'border:2px solid #b3261e;' : '')+'"><b>'+esc(t.title)+'</b> '+itaskPill(t.status)+' '+itaskPriorityPill(t.priority||'normal')+(od ? ' <span class="pill pill-late">متأخرة</span>' : '')+' <span class="demo-badge">'+esc(t.no)+'</span><br />'
       + '<span class="small muted">المسؤول: '+esc(itaskAssignee(t))+' — الموعد النهائي: <b'+(od ? ' style="color:#b3261e"' : '')+'>'+esc(t.due||'بدون موعد')+'</b> — المصدر: '+esc(itaskSourceLabel(t))+'</span>'
-      + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="openInternalTaskDetail(\''+t.id+'\')">التفاصيل والمصدر</button>'+nextBtns+'</div></section>';
+      + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="openInternalTaskDetail(\''+t.id+'\')">التفاصيل والمصدر</button>'+nextBtns+itaskDeleteBtnHTML(t)+'</div></section>';
   });
   return h + '</div>';
 }
@@ -21953,7 +21993,19 @@ function w3MirrorServiceBooking(b){
 function w3SyncBookings(list){ (list||[]).forEach(function(b){ try{ w3MirrorBooking(b); }catch(e){} }); }
 /* ---- مزامنة عامة (بعد الدخول وبعد كل تغيير) ---- */
 function w3RefreshAll(){
-  if(!w3IsAuthed()){ return w3LoadFees(); }
+  if(!w3IsAuthed()){
+    /* GAPS (guest doctors-page render storm): the guest path used to
+       return w3LoadFees() without stamping W3.lastSync or setting
+       W3._refreshing — so w3RefreshSoon()'s 8 s throttle never fired
+       for guests, and every render() re-kicked a refresh that ended
+       in another render() (docSlotsHTMLFor calls w3RefreshSoon once
+       per doctor card, DURING render). Stamp + guard like the authed
+       path, so a guest refresh runs at most once per throttle window
+       and parallel cards share one in-flight fetch. */
+    if(W3._refreshing) return Promise.resolve();
+    W3._refreshing = true;
+    return w3LoadFees().then(function(r){ W3.lastSync = Date.now(); W3._refreshing = false; return r; }).catch(function(){ W3.lastSync = Date.now(); W3._refreshing = false; return []; });
+  }
   if(W3._refreshing || (window.__dnMutCount || 0) > 0) return Promise.resolve(); /* R35: no new burst during a create */
   W3._refreshing = true;
   var jobs = [w3LoadFees()];
@@ -27820,7 +27872,7 @@ adminInternalTasks = function(){
     var nextBtns = (W4_TASK_NEXT_LOCAL[t.status] || []).map(function(st){ return '<button class="btn ' + (st === 'done' ? 'btn-green' : 'btn-soft') + ' btn-sm" onclick="setInternalTaskStatus(\'' + t.id + '\',\'' + st + '\')">' + (st === 'done' ? 'إكمال المهمة' : ITASK_LABELS[st]) + '</button>'; }).join('');
     h += '<section class="card" style="padding:14px 16px;' + (od ? 'border:2px solid #b3261e;' : '') + '"><b>' + esc(t.title) + '</b> ' + itaskPill(t.status) + ' ' + itaskPriorityPill(t.priority || 'normal') + (od ? ' <span class="pill pill-late">متأخرة</span>' : '') + ' <span class="demo-badge">' + esc(t.no) + '</span><br />'
       + '<span class="small muted">المسؤول: ' + esc(itaskAssignee(t)) + ' — الموعد النهائي: <b' + (od ? ' style="color:#b3261e"' : '') + '>' + esc(t.due || 'بدون موعد') + '</b> — المصدر: ' + esc(itaskSourceLabel(t)) + '</span>'
-      + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="openInternalTaskDetail(\'' + t.id + '\')">التفاصيل والمصدر</button>' + nextBtns + '</div></section>';
+      + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="openInternalTaskDetail(\'' + t.id + '\')">التفاصيل والمصدر</button>' + nextBtns + itaskDeleteBtnHTML(t) + '</div></section>';
   });
   return h + '</div>';
 };
@@ -29223,8 +29275,11 @@ function w4CancelBtnHTML(e){
   try{
     if(!e || !e._w4) return '';
     if(typeof mineStatusGroup === 'function' && mineStatusGroup(e) !== 'active') return '';
-    if(['order','rx','field','table','med','svc'].indexOf(e.kind) === -1) return '';
-    var label = (e.kind === 'order' || e.kind === 'rx') ? 'إلغاء الطلب' : 'إلغاء الحجز';
+    /* GAPS: 'viewing' was missing here, so a customer's own viewing
+       request showed NO cancel button at all (the server route already
+       allows the owner to cancel his own pending/confirmed request). */
+    if(['order','rx','field','table','med','svc','viewing'].indexOf(e.kind) === -1) return '';
+    var label = (e.kind === 'order' || e.kind === 'rx') ? 'إلغاء الطلب' : (e.kind === 'viewing' ? 'إلغاء طلب المعاينة' : 'إلغاء الحجز');
     return ' <button class="btn btn-danger btn-sm" onclick="w4CancelUnified(\''+e.kind+'\',\''+esc(e.id||'')+'\')">'+label+'</button>';
   }catch(err){ return ''; }
 }
@@ -29263,6 +29318,20 @@ function w4CancelUnified(kind, id){
         + '<div class="form-actions"><button class="btn btn-danger" onclick="w4CancelRxGo(\''+esc(rx.serverId||'')+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
       return;
     }
+    /* GAPS: a viewing request is NOT a booking — resolve its server
+       id and open the viewing confirm dialog (never the booking
+       cancel path below, which would POST /bookings/:id/cancel). */
+    if(kind === 'viewing'){
+      var srvV = w4ServerIdForMine(kind, id);
+      if(!srvV){
+        var vr = null;
+        (S.viewingRequests||[]).forEach(function(x){ if(x.id===id || x.serverId===id) vr=x; });
+        if(vr && vr.serverId) srvV = vr.serverId;
+      }
+      if(!srvV){ toast('تعذّر العثور على طلب المعاينة — حدّث القائمة وحاول مجددًا.', true); return; }
+      w4AskCancelViewing(srvV);
+      return;
+    }
     var arr = (kind === 'table') ? (S.tableBookings||[]) : (kind === 'med' ? (S.medAppts||[]) : (S.bookings||[]));
     var bk = null;
     arr.forEach(function(x){ if(x.id===id || x.serverId===id) bk=x; });
@@ -29274,6 +29343,25 @@ function w4CancelUnified(kind, id){
     if(srvBk){ w4CancelDirect('booking', srvBk); return; }
     toast('تعذّر العثور على الحجز — حدّث القائمة وحاول مجددًا.', true);
   }catch(err){ toast('تعذّر الإلغاء.', true); }
+}
+/* GAPS — customer cancels his OWN viewing request: the server route
+   already allows it (PATCH /viewing-requests/:id/status {cancelled},
+   own customer, pending/confirmed only), but w4CancelUnified had no
+   'viewing' branch — it fell through to the booking cancel route
+   (POST /bookings/:id/cancel), which is the wrong endpoint entirely.
+   Confirm dialog, then the viewing status route. */
+function w4AskCancelViewing(serverId){
+  if(!serverId || String(serverId).indexOf('srv') === 0){ toast('تعذّر الإلغاء — معرّف غير صالح. حدّث القائمة وحاول مجددًا.', true); return; }
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء طلب المعاينة</h3><p>سيُلغى طلب المعاينة نهائيًا ولا يمكن التراجع — وستصبح الفترة متاحة مجددًا لغيرك.</p><div class="form-actions"><button class="btn btn-danger" onclick="w4CancelViewingGo(\''+serverId+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+}
+function w4CancelViewingGo(serverId){
+  apiPatch('/viewing-requests/' + serverId + '/status', {status: 'cancelled'}).then(function(){
+    closeModal();
+    if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
+    else if(typeof w3RefreshAll === 'function'){ w3RefreshAll().then(function(){ try{ render(); }catch(e){} }); }
+    else { try{ render(); }catch(e){} }
+    toast('تم إلغاء طلب المعاينة.');
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر إلغاء طلب المعاينة.', true); });
 }
 function w4ServerIdForMine(kind, id){
   try{
@@ -30501,14 +30589,33 @@ if(__w6orig_docSlotsHTMLFor){
     var date = (typeof DOC !== 'undefined' && DOC && DOC.id === d.id && DOC.date) ? DOC.date : dateISO(0);
     var out = __w6orig_docSlotsHTMLFor(d);
     try{
-      w6FetchAvail(d.id, date, function(entry, changed){
-        /* Audit-followup-3 (W2): كان وصول التوافر أثناء الكتابة في
-           تاريخ الطبيب يُسقِط التحديث نهائيًا (شرط !userIsInteracting)
-           فتبقى المواعيد قديمة؛ الآن يُستدعى render() دائمًا، وحارس
-           الرسم W8 يؤجّله بنفسه ما دام أي حقل تاريخ مركّزًا، فيصل
-           التحديث بعد مغادرة التركيز بدل أن يضيع. */
-        if(changed && document.getElementById('doc-slots-' + d.id)){ try{ render(); }catch(e){} }
-      });
+      /* GAPS (guest doctors-page render storm, second leg): this
+         wrapper used to call w6FetchAvail on EVERY render, re-registering
+         a fresh «changed → render()» callback for every still-pending
+         key — and w6FetchAvail appends EVERY callback to the pending
+         list, so each landing fired N renders (one per accumulated
+         callback) and each of those renders registered N more: an
+         exponential render storm (jsdom: 26+ renders before the probe
+         circuit-breaker, 175 /delivery-fees fetches on the unfixed
+         page). Guard: kick the fetch only when no fresh cache entry
+         exists AND no fetch is already pending for the key — the
+         already-registered callback re-renders on landing, so
+         re-registering is pure duplication. TTL mirrors w6FetchAvail
+         (20 s ok / 5 s failed). */
+      var _k = (typeof w6AvailKey === 'function') ? w6AvailKey(d.id, date) : null;
+      var _cur = (_k && typeof W3 !== 'undefined' && W3 && W3.availCache) ? W3.availCache[_k] : null;
+      var _cached = !!(_cur && (Date.now() - _cur.at < (_cur.failed ? 5000 : 20000)));
+      var _pending = !!(_k && typeof W3 !== 'undefined' && W3 && W3.availPending && W3.availPending[_k]);
+      if(!_cached && !_pending){
+        w6FetchAvail(d.id, date, function(entry, changed){
+          /* Audit-followup-3 (W2): كان وصول التوافر أثناء الكتابة في
+             تاريخ الطبيب يُسقِط التحديث نهائيًا (شرط !userIsInteracting)
+             فتبقى المواعيد قديمة؛ الآن يُستدعى render() دائمًا، وحارس
+             الرسم W8 يؤجّله بنفسه ما دام أي حقل تاريخ مركّزًا، فيصل
+             التحديث بعد مغادرة التركيز بدل أن يضيع. */
+          if(changed && document.getElementById('doc-slots-' + d.id)){ try{ render(); }catch(e){} }
+        });
+      }
     }catch(e){}
     return out;
   };

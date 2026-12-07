@@ -76,18 +76,38 @@ export const LEGACY_ADS_ACTIVITY_NAMES = ['سوق ديرب المستعمل', '�
  *  the seed row and both heal paths can never drift apart again. */
 export const MERGED_ADS_DESCRIPTION = 'الإعلانات المبوبة في ديرب نجم: بيع وشراء الأثاث والأجهزة المستعملة، إعلانات محلية، خدمات، مفقودات، ومنتجات منزلية.';
 
-/** Fix round 16 (D-ROL-6): the fresh seed planted ZERO company
- *  departments, so the owner's employee form was dead-ended out of
- *  the box — its save button is disabled while the department list
- *  is empty and `saveEmployeeForm` requires a department. The three
- *  starter departments are the ones the R15 re-test worker had to
- *  create by hand (المحتوى، المحاسبة، الدعم). Seeds ONLY when the
+/** Fix round 16 (D-ROL-6) + finish-line GAPS (item 4, «13 sections»):
+ *  the fresh seed planted ZERO company departments, so the owner's
+ *  employee form was dead-ended out of the box — its save button is
+ *  disabled while the department list is empty and `saveEmployeeForm`
+ *  requires a department. The starter departments are the SAME 13 the
+ *  spec (§employee records: «13 قسمًا تُدار من الإدارة») and the
+ *  frontend demo seed / migrateEmployees() already list — the seed
+ *  used to plant only 3 of them (المحتوى، المحاسبة، الدعم), so the
+ *  «13 sections» claim was NOT-VERIFIED on a fresh DB (full-audit
+ *  §3.16: «3 seed departments exist»). Seeds ONLY when the
  *  departments table is completely empty — never duplicates on
  *  re-boot, and never adds to a table the owner already manages
- *  (even if one of the three names is missing there). Called at the
- *  end of seed() AND from the boot heal in main.ts (a DB seeded
- *  before this round gets them on its next boot). */
-export const DEFAULT_DEPARTMENTS = ['المحتوى', 'المحاسبة', 'الدعم'];
+ *  (even if one of the thirteen names is missing there). Called at
+ *  the end of seed() AND from the boot heal in main.ts — but the heal
+ *  also only seeds an EMPTY table, so a DB seeded by an older build
+ *  keeps its existing departments by design and does NOT gain the
+ *  missing ten on boot; only a fresh DB gets all 13. */
+export const DEFAULT_DEPARTMENTS = [
+  'خدمة المستخدمين',
+  'المبيعات والأنشطة التجارية',
+  'متابعة الطلبات',
+  'العمليات والتشغيل',
+  'إدارة فريق التوصيل',
+  'الحسابات والمالية',
+  'التسويق والإعلانات',
+  'مراجعة وتوثيق الأنشطة',
+  'الدعم الفني',
+  'إدارة الشكاوى',
+  'إدارة الاشتراكات',
+  'إدارة البيانات',
+  'الموارد البشرية',
+];
 export async function seedDefaultDepartments(ds: DataSource) {
   const deps = ds.getRepository(Department);
   if (await deps.count()) return { seeded: false, reason: 'departments already exist' };
