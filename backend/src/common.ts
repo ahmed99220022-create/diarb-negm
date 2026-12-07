@@ -275,6 +275,17 @@ export const EGYPTIAN_MOBILE_RE = /^01[0125]\d{8}$/;
 export function normalizeEgyptianPhone(phone: unknown): string {
   return typeof phone === 'string' ? phone.replace(/[\s\-()]/g, '').trim() : '';
 }
+/** Fix round 2 (D10) — the canonical form a phone login must be looked
+ *  up by: registration stores normalizeEgyptianPhone() output, and the
+ *  sign-in form also folds +20/20 prefixes to the 01… form — an API
+ *  caller (or a pasted number) that sends either must match the same
+ *  row instead of 401ing with the right password. */
+export function canonicalLoginPhone(phone: unknown): string {
+  const digits = normalizeEgyptianPhone(phone);
+  if (/^\+201[0-9]{9}$/.test(digits)) return '0' + digits.slice(3);
+  if (/^201[0-9]{9}$/.test(digits)) return '0' + digits.slice(2);
+  return digits;
+}
 export function isEgyptianMobile(phone: unknown): boolean {
   return EGYPTIAN_MOBILE_RE.test(normalizeEgyptianPhone(phone));
 }
