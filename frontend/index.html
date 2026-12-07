@@ -5696,6 +5696,16 @@ function toggleMerchant(id, on, cbEl){
   if(guardPerm('merchants','w','تفعيل/تعطيل أصحاب الأنشطة')){ render(); return; }
   var b = bizOf(id);
   if(!b){ toast('تعذّر العثور على هذا النشاط — حدّث الصفحة وحاول مجددًا.', true); render(); return; }
+  /* REV-F1-W1 (defect 4): نفس تجاوز ownerToggleBiz — تشغيل نشاط لم
+     يُعتمد بعد من هنا كان يعتمده بالشروط الافتراضية (اشتراك فقط) بلا
+     اختيار للنموذج. يُوجَّه إلى نافذة الاعتماد ويُستعاد مربع الاختيار
+     حتى يقرر المالك. الموقوف بعد اعتماد يبقى على المفتاح المباشر. */
+  if(on && (b.status === 'pending' || b.status === 'rejected') && b.uuid && typeof w4BellVendorModal === 'function'){
+    if(cbEl) cbEl.checked = false;
+    toast('هذا النشاط لم يُعتمد بعد — حدّد نموذج الإيراد (اشتراك / عمولة / الاتنين) من نافذة الاعتماد أولًا.');
+    try{ w4BellVendorModal(id, null); }catch(e){}
+    return;
+  }
   /* علامة معلّقة لكل نشاط: نقرة ثانية أثناء استقرار الطلب لا ترسل تبديلًا
      معاكسًا، ومربع الاختيار يُعطَّل فور النقر حتى تعود قراءة الخادم */
   window.__vendorTogglePending = window.__vendorTogglePending || {};
@@ -7115,6 +7125,29 @@ function settledBiz(biz){
 }
 function vendorDue(biz){ return payGrossBiz(biz) - refundsBiz(biz) - settledBiz(biz); }
 var STL = {biz:null};
+/* REV-F1-W2 (D3): server subscription/commission ledger — «سجل العمليات
+   المالية» renders local-only S.payments, which is never synced from the
+   server in API mode, so a confirmed commission receipt / manual cash
+   settlement (both write a subscription_payments row via recordPayment)
+   never appeared and the ledger stayed «0 عملية». */
+var W4_SUB_LEDGER = undefined; /* undefined=loading, null=failed, []=loaded */
+var W4_SUB_LEDGER_AT = 0;
+function w4LoadSubLedger(){
+  return apiGet('/subscriptions/admin/payments').then(function(r){
+    W4_SUB_LEDGER = Array.isArray(r) ? r : [];
+    W4_SUB_LEDGER_AT = Date.now();
+  }).catch(function(){ W4_SUB_LEDGER = null; });
+}
+function w4SubLedgerToLocal(r){
+  if(!r) return null;
+  var isComm = r.kind === 'commission';
+  return {id: 'srv-' + r.id, txn: 'LEDGER-' + String(r.id || '').slice(0, 8).toUpperCase(),
+    refType: isComm ? 'commission' : 'sub',
+    label: (isComm ? 'عمولة — ' : 'اشتراك شهري — ') + (r.vendorName || 'نشاط'),
+    biz: r.vendorId, amount: Number(r.amount) || 0, method: r.method || null,
+    status: 'success', time: (typeof w3FmtCairo === 'function' && r.paidAt) ? w3FmtCairo(r.paidAt) : (r.paidAt || ''),
+    customer: r.ownerName || r.vendorName || 'صاحب نشاط', srvLedger: true, kind: r.kind};
+}
 function adminFinance(){
   /* R35 (F-LocalOnly, D-71): settlements are server rows — fetch the
      list once per session when the finance tab opens (the local list
@@ -7135,7 +7168,16 @@ function adminFinance(){
   var commAccrued = (_rev && _rev.totals && _rev.totals.commissions !== undefined && _rev.totals.commissions !== null) ? Number(_rev.totals.commissions) : null;  var custGross = S.payments.filter(function(p){ return p.refType!=='sub' && (p.status==='success' || p.status==='refunded'); }).reduce(function(a,p){ return a+p.amount; },0);
   var custRefunded = (W4.refundsSrv||[]).filter(function(r){ return r.status==='approved' || r.status==='cash_pending_admin'; }).reduce(function(a,r){ return a+Number(r.remainingBalance!=null?r.remainingBalance:r.amount||0); },0);
   var totalDue = S.businesses.reduce(function(a,b){ return a + Math.max(0, vendorDue(b.id)); },0);
-  var subIncome = S.payments.filter(function(p){ return p.refType==='sub' && p.status==='success'; }).reduce(function(a,p){ return a+p.amount; },0);
+  /* REV-F1-W2 (D3): merge the server subscription/commission ledger into
+     the displayed ledger (server rows first — the authoritative money
+     record; local S.payments rows follow). The 15 s re-fetch keeps the
+     ledger fresh after a confirm/cash-paid; w4ConfirmSubReceipt /
+     w4SubCommissionCash / w4SubRecordPayment also invalidate it outright. */
+  if(typeof W4 !== 'undefined' && W4 && W4_SUB_LEDGER && W4_SUB_LEDGER_AT && Date.now() - W4_SUB_LEDGER_AT > 15000){ W4_SUB_LEDGER = undefined; }
+  if(typeof W4 !== 'undefined' && W4 && W4_SUB_LEDGER === undefined && !W4._subLedgerSyncing){ W4._subLedgerSyncing = true; w4LoadSubLedger().then(function(){ W4._subLedgerSyncing = false; try{ render(); }catch(e){} }); }
+  var srvLedgerRows = Array.isArray(W4_SUB_LEDGER) ? W4_SUB_LEDGER.map(w4SubLedgerToLocal).filter(Boolean) : [];
+  var ledgerRows = srvLedgerRows.concat(S.payments);
+  var subIncome = ledgerRows.filter(function(p){ return p.refType==='sub' && p.status==='success'; }).reduce(function(a,p){ return a+p.amount; },0);
   var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span><b>فصل محاسبي كامل:</b> أموال المستخدمين منفصلة عن مستحقات أصحاب الأنشطة، وعمولات المنصة <b>محسوبة فعليًا</b> من الطلبات الأونلاين بنسبة كل نشاط (10% افتراضيًا) — تُدفع للمالك وتُسجَّل من لوحة المشتركين. كل الأرقام أدناه محسوبة فعليًا من سجل العمليات.</span></div>'
     + '<div class="grid bucket-grid">'
     + '<div class="card bucket"><h4>أموال المستخدمين (محتجزة بالمنصة)</h4><span class="amt">'+egp(custGross - custRefunded)+'</span><div class="small muted">إجمالي ما دفعه المستخدمين: '+egp(custGross)+'<br />منها مُسترد للمستخدمين: '+egp(custRefunded)+'</div></div>'
@@ -7143,13 +7185,13 @@ function adminFinance(){
     + '<div class="card bucket"><h4>عمولات المنصة</h4><span class="amt">'+(commAccrued===null?'…':egp(commAccrued))+'</span><div class="small muted">'+(commAccrued===null?'جارٍ تحميل تقرير الإيرادات…':'متراكمة من الطلبات الأونلاين بنسبة كل نشاط — المدفوع منها يُسجَّل من لوحة المشتركين.')+'</div></div>'
     + '<div class="card bucket"><h4>إيرادات اشتراكات المنصة</h4><span class="amt">'+egp(subIncome)+'</span><div class="small muted">اشتراكات شهرية مدفوعة فعليًا من أصحاب الأنشطة (عمليات «اشتراك» ناجحة)</div></div>'
     + '</div>';
-  h += '<div class="sec-head"><h2>سجل العمليات المالية</h2><span class="line"></span><p>'+S.payments.length+' عملية</p></div>';
-  if(!S.payments.length) h += '<div class="empty">لا توجد عمليات مالية بعد.</div>';
+  h += '<div class="sec-head"><h2>سجل العمليات المالية</h2><span class="line"></span><p>'+ledgerRows.length+' عملية</p></div>';
+  if(!ledgerRows.length) h += '<div class="empty">لا توجد عمليات مالية بعد.</div>';
   else{
     h += '<section class="card" style="padding:6px 10px;overflow-x:auto"><table class="fin-table"><thead><tr><th>رقم العملية</th><th>التاريخ والوقت</th><th>المرتبط</th><th>النشاط</th><th>المستخدم</th><th>طريقة الدفع</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>';
-    S.payments.forEach(function(p){
+    ledgerRows.forEach(function(p){
       var b = bizOf(p.biz);
-      h += '<tr><td><b>'+esc(p.txn)+'</b></td><td>'+esc(p.time)+'</td><td>'+esc(p.label)+'</td><td>'+esc(b?b.name:'—')+'</td><td>'+esc(p.customer)+'</td><td>'+esc(methodLabel(p.method))+'</td><td><b>'+egp(p.amount)+'</b></td><td>'+payStatusPill(p.status)+'</td></tr>';
+      h += '<tr><td><b>'+esc(p.txn)+'</b></td><td>'+esc(p.time)+'</td><td>'+esc(p.label)+(p.srvLedger ? ' <span class="pill '+(p.kind==='commission'?'pill-gold':'pill-conf')+'">'+(p.kind==='commission'?'عمولة':'اشتراك')+'</span>' : '')+'</td><td>'+esc(b?b.name:'—')+'</td><td>'+esc(p.customer)+'</td><td>'+esc(methodLabel(p.method))+'</td><td><b>'+egp(p.amount)+'</b></td><td>'+payStatusPill(p.status)+'</td></tr>';
     });
     h += '</tbody></table></section>';
   }
@@ -7192,12 +7234,24 @@ function adminFinance(){
    w8LoadPendingReceipts) ونفس شكل صفه؛ المالك يرى كل الأنشطة (الخادم يعيد
    الكل لدور المالك)، والتأكيد/الرفض عبر مساري الإيصال الخادميين اللذين
    يسمحان للمالك صراحةً. */
+/* REV-F1-W2 (D2): this queue used to show ONLY customer order/booking
+   receipts (GET /payments/pending-receipts) — a vendor's commission
+   receipt (kind='commission' in subscription_payment_receipts) never
+   appeared here, so the owner could not see or confirm it from the
+   queue tab; it lived only in the «إدارة الاشتراكات» tab's
+   w4PendingSubReceiptsHTML section. That same section is now embedded
+   here too (one component, two placements): commission rows carry the
+   «عمولة» pill and confirm via w4ConfirmSubReceipt, which settles
+   them into the commission ledger. */
 function adminPendingReceipts(){
   if(!W4.pendingReceipts) w8LoadPendingReceipts().then(function(){ try{ if(adminTab==='pendreceipts') render(); }catch(e){} });
   var list = W4.pendingReceipts || [];
-  var h = '<div class="sec-head"><h2>تحويلات بانتظار تأكيدي</h2><span class="line"></span><p>'+(W4.pendingReceipts ? list.length+' تحويل' : '…')+'</p></div>';
+  var subHtml = w4PendingSubReceiptsHTML();
+  var subLoaded = Array.isArray(W4_PENDING_SUB_RECEIPTS);
+  var subCount = subLoaded ? W4_PENDING_SUB_RECEIPTS.length : 0;
+  var h = '<div class="sec-head"><h2>تحويلات بانتظار تأكيدي</h2><span class="line"></span><p>'+(W4.pendingReceipts ? (list.length+subCount)+' تحويل' : '…')+'</p></div>';
   if(!W4.pendingReceipts) h += '<div class="empty">جارٍ تحميل التحويلات من المنصة…</div>';
-  else if(!list.length) h += '<div class="empty">لا توجد تحويلات بانتظار تأكيدك حاليًا — عندما يحوّل مستخدم إلى بيانات صاحب نشاط يظهر هنا لتؤكد استلام الدفع أو ترفض الإيصال.</div>';
+  else if(!list.length && subLoaded && subCount === 0) h += '<div class="empty">لا توجد تحويلات بانتظار تأكيدك حاليًا — عندما يحوّل مستخدم إلى بيانات صاحب نشاط يظهر هنا لتؤكد استلام الدفع أو ترفض الإيصال.</div>';
   else {
     h += '<div class="grid" style="gap:10px">';
     list.forEach(function(r){
@@ -7214,6 +7268,7 @@ function adminPendingReceipts(){
     });
     h += '</div>';
   }
+  if(!subLoaded || subCount > 0) h += subHtml;
   return h;
 }
 /* R16 (F2): تأكيد المالك لإيصال معلّق — عبر المسار الخادمي نفسه الذي
@@ -15033,7 +15088,7 @@ function adminGrants(){
       + '<div class="row-actions"><label class="small" style="font-weight:800">القسم <select onchange="ownerSetBizCat(\''+b.id+'\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
       + (S.cats||[]).map(function(c){ return '<option value="'+c.id+'"'+(b.cat===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')
       + '</select></label>'
-      + '<button class="btn '+(b.active ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerToggleBiz(\''+b.id+'\')">'+(b.active ? 'إيقاف النشاط' : 'تفعيل النشاط')+'</button></div></div>';
+      + '<button class="btn '+(b.active ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerToggleBiz(\''+b.id+'\')">'+(b.active ? 'إيقاف النشاط' : ((b.status === 'pending' || b.status === 'rejected') ? 'اعتماد وتفعيل' : 'تفعيل النشاط'))+'</button></div></div>';
   });
   h += '</div>';
   /* فريق التوصيل: الاعتماد والإيقاف */
@@ -15157,6 +15212,16 @@ function ownerSetBizCat(bizId, catId){
 function ownerToggleBiz(bizId){
   if(guardOwnerOnly('منح الصلاحيات وتغيير النشاط')) return;
   var b = bizOf(bizId); if(!b) return;
+  /* REV-F1-W1 (defect 4): نشاط لم يُعتمد بعد لا يُفعَّل بهذا المفتاح —
+     التفعيل المباشر يعتمده بالشروط الافتراضية (اشتراك فقط بقيمة شريحة
+     قسمه) بلا أي اختيار للنموذج. يُوجَّه إلى نافذة الاعتماد حيث يختار
+     المالك النموذج. الموقوف بعد اعتماد (شروطه موجودة) يبقى على المفتاح
+     المباشر كما هو. */
+  if(!b.active && (b.status === 'pending' || b.status === 'rejected') && b.uuid && typeof w4BellVendorModal === 'function'){
+    toast('هذا النشاط لم يُعتمد بعد — حدّد نموذج الإيراد (اشتراك / عمولة / الاتنين) من نافذة الاعتماد أولًا.');
+    try{ w4BellVendorModal(bizId, null); }catch(e){}
+    return;
+  }
   /* R45 (owner-options F1): same local-only flaw as ownerSetBizCat —
      the toggle now goes through PATCH /vendors/:id/active like
      toggleMerchant does. */
@@ -16450,6 +16515,16 @@ function revForceModelForCats(model, cats){
   var allBooking = cats.every(function(c){ return revIsBookingCat(c); });
   return allBooking ? 'subscription' : revNormModel(model);
 }
+/* REV-F1-W1: جسم الشروط الوحيد المعتمد — عمولة فقط لا تحمل أي حقل
+   اشتراك: لا amountMonthly ولا planId، حتى لو صفرًا. الخادم يرفض
+   (400) أي amountMonthly/planId مع revenueModel='commission'، حتى
+   amountMonthly: 0 — فالحقل يُحذف من الجسم لا يُصفَّر. كل مواقع
+   الإرسال (اعتماد/شروط) تبني جسمها من هنا. */
+function revTermsBody(model, subAmt, commRate){
+  var body = {revenueModel: model, commissionPercent: commRate};
+  if(model === 'subscription' || model === 'both') body.amountMonthly = subAmt;
+  return body;
+}
 /* باني حمولة الاعتماد/الشروط — نقي وقابل للاختبار: يفرض الحجز، ويتحقق
    مما يظهر فقط (اشتراك إن شمله النموذج، عمولة إن شملتها). */
 function revApprovePayload(o){
@@ -16458,7 +16533,7 @@ function revApprovePayload(o){
   var hasComm = (model === 'commission' || model === 'both');
   if(hasSub && (o.subAmt === null || o.subAmt === undefined || isNaN(o.subAmt) || o.subAmt < 0)) return {ok:false, error:'sub'};
   if(hasComm && (o.commRate === null || o.commRate === undefined || isNaN(o.commRate) || o.commRate < 0 || o.commRate > 100)) return {ok:false, error:'comm'};
-  return {ok:true, model:model, body:{revenueModel:model, amountMonthly: hasSub ? o.subAmt : 0, commissionPercent: hasComm ? o.commRate : 0}};
+  return {ok:true, model:model, body: revTermsBody(model, hasSub ? o.subAmt : undefined, hasComm ? o.commRate : 0)};
 }
 function revModelChangeText(oldM, newM, bizName){
   var t = 'سيتغيّر نموذج إيراد «' + esc(bizName || '') + '» من «' + revModelLabel(oldM) + '» إلى «' + revModelLabel(newM) + '». ';
@@ -16603,14 +16678,14 @@ function w2SetVendorModel(vendorId){
   var amt = bizSubAmount(b); if(amt === null || amt === undefined) amt = 0;
   var cv = bizCommRate(b);
   var run = function(){
-    apiPatch('/vendors/' + vendorId + '/terms', {commissionPercent: cv, amountMonthly: amt, revenueModel: newModel}).then(function(res){
+    apiPatch('/vendors/' + vendorId + '/terms', revTermsBody(newModel, amt, cv)).then(function(res){
       if(res && res.vendor) upsertBizFromServer(res.vendor);
       try{ b.revenueModel = newModel; if(S.subs && S.subs[vendorId]) S.subs[vendorId].revenueModel = newModel; }catch(e){}
       try{ addLog('غيّر المالك نموذج إيراد نشاط «' + b.name + '» إلى «' + revModelLabel(newModel) + '» — ' + revTermsText(b) + '.'); }catch(e){}
       toast('تم تغيير نموذج الإيراد إلى «' + revModelLabel(newModel) + '» وسُجّل القرار باسمك.');
       var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
       Promise.all([Promise.resolve(w33dp).catch(function(){}), w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); })]).then(function(){ render(); });
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر تغيير نموذج الإيراد — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ toastSticky(srvErrMsg(err, 'تعذّر تغيير نموذج الإيراد — حاول مرة أخرى.')); });
   };
   w2AskModelChange(oldModel, newModel, b.name, run);
 }
@@ -17790,7 +17865,7 @@ adminGrants = function(){
     var rate = bizCommRate(b);
     var grModel = bizRevenueModel(b);
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + (w14OwnerName ? ' — صاحب النشاط: <b>'+esc(w14OwnerName)+'</b>' : '')+' — النشاط: <b>'+esc(w4CatName(b.cat))+'</b><br /><span class="small muted">المعتمد حاليًا: '+revTermsText(b)+'</span></div>'
-      + '<div class="row-actions">' + revModelChoiceHTML('gr', b.id, grModel, revIsBookingCat(b.cat)) + '<span id="gr-sub-wrap-'+b.id+'"'+(revHasSub(grModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">الاشتراك (ج.م/شهر) <input id="gr-sub-'+b.id+'" type="number" min="0" step="10" value="'+amt+'" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+      + '<div class="row-actions">' + revModelChoiceHTML('gr', b.id, grModel, revIsBookingCat(b.cat)) + '<span id="gr-sub-wrap-'+b.id+'"'+(revHasSub(grModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">الاشتراك (ج.م/شهر) <input id="gr-sub-'+b.id+'" type="number" min="0" step="10" value="'+amt+'" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<span id="gr-comm-wrap-'+b.id+'"'+(revHasComm(grModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">العمولة (%) <input id="gr-comm-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+rate+'" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<button class="btn btn-gold btn-sm" onclick="w14SetVendorTerms(\''+b.id+'\')">اعتماد المبلغ والعمولة</button></div></div>';
   });
@@ -18098,7 +18173,7 @@ function adminComm(){
   S.businesses.forEach(function(b){
     var cmModel = bizRevenueModel(b);
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+'</span><br /><span class="small muted">المعتمد: '+revTermsText(b)+(revIsBookingCat(b.cat) ? ' (قسم حجوزات/تواصل — العمولة لا تُطبق عليه)' : '')+(w4BizOwnerName(b) ? ' — صاحب النشاط: <b>'+esc(w4BizOwnerName(b))+'</b>' : '')+'</span></div>'
-      + '<div class="row-actions">' + revModelChoiceHTML('cm', b.id, cmModel, revIsBookingCat(b.cat)) + '<span id="cm-sub-wrap-'+b.id+'"'+(revHasSub(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">اشتراك (ج.م) <input id="cm-sub-'+b.id+'" type="number" min="0" step="10" value="'+(bizSubAmount(b)===null?'':bizSubAmount(b))+'" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
+      + '<div class="row-actions">' + revModelChoiceHTML('cm', b.id, cmModel, revIsBookingCat(b.cat)) + '<span id="cm-sub-wrap-'+b.id+'"'+(revHasSub(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">اشتراك (ج.م) <input id="cm-sub-'+b.id+'" type="number" min="0" step="10" value="'+(bizSubAmount(b)===null?'':bizSubAmount(b))+'" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<span id="cm-comm-wrap-'+b.id+'"'+(revHasComm(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">عمولة (%) <input id="cm-rate-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+bizCommRate(b)+'" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<button class="btn btn-gold btn-sm" onclick="saveBizTerms(\''+b.id+'\')">اعتماد</button></div></div>';
   });
@@ -19238,6 +19313,10 @@ function srvErrMsg(err, fallback){
   if(/vendor not found/i.test(m) || (err && err.status === 404 && /not found/i.test(m))) return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
   if(err && err.status === 403 && /delete/i.test(m)) return 'لا يمكن حذف حساب مالك المنصة';
   if(err && err.status === 403) return 'ليس لديك صلاحية تنفيذ هذا الإجراء — إدارة المنتجات وبيانات الدفع مقصورة على صاحب النشاط نفسه.';
+  /* REV-F1-W1: رسالة الخادم الإنجليزية عن «عمولة فقط + شروط اشتراك»
+     كانت تظهر toast عابرًا 3.4 ثوانٍ بلا معنى للقارئ العربي — ترجمتها
+     هنا حتى يفهم المالك السبب فورًا إن ظهرت مجددًا. */
+  if(err && err.status === 400 && /commission-only vendor takes no subscription terms/i.test(m)) return 'نموذج «عمولة فقط» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — أُرسلت حقول اشتراك مع الطلب بالخطأ. حدّث الصفحة وحاول مرة أخرى.';
   if(err && err.status === 400 && m) return m;
   return m || fallback;
 }
@@ -19676,8 +19755,12 @@ approveJoinRequest = function(id){
      لا استدعاءان منفصلان للحالة والشروط بعد الآن */
   var ownerId = r.ownerId || r.userId || '';
   var plan = null;
-  try{ if(typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(chosenCat, {amount: subAmt}); }catch(e){}
-  var approveBody = {ownerId: ownerId, revenueModel: jrModel, amountMonthly: subAmt, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat, categoryIds: chosenCats.map(function(cc){ return (S.catUuid && S.catUuid[cc]) || cc; })};
+  /* REV-F1-W1: بلا بحث عن باقة لنموذج عمولة فقط — لا باقة ولا مبلغ هناك. */
+  try{ if(jrModel !== 'commission' && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(chosenCat, {amount: subAmt}); }catch(e){}
+  var approveBody = {ownerId: ownerId, revenueModel: jrModel, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat, categoryIds: chosenCats.map(function(cc){ return (S.catUuid && S.catUuid[cc]) || cc; })};
+  /* REV-F1-W1: عمولة فقط لا تحمل amountMonthly أبدًا — حتى 0 يرفضه
+     الخادم (400). يُضاف فقط لنموذج فيه اشتراك. */
+  if(jrModel !== 'commission') approveBody.amountMonthly = subAmt;
   if(r.planId) approveBody.planId = r.planId;
   else if(plan && plan.id) approveBody.planId = plan.id;
   if(jrModel === 'commission') delete approveBody.planId;
@@ -19752,7 +19835,7 @@ approveJoinRequest = function(id){
         toast('تعذّر التأكد من حالة الطلب على المنصة — حدّث القائمة وراجع حالة الطلب قبل إعادة المحاولة.', true);
       }
     });
-  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد الطلب — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ toastSticky(srvErrMsg(err, 'تعذّر اعتماد الطلب — حاول مرة أخرى.')); });
   };
   apiGet('/vendors/' + vendorId).then(function(){ w14DoApprove(); }).catch(function(gerr){
     if(gerr && gerr.status === 404){ toast('هذا الطلب غير موجود على المنصة — حُدّثت القائمة', true); refreshServerJoinRequests(true); return; }
@@ -19792,7 +19875,7 @@ ownerSetTerms = function(userId){
   newModel = pl.model; sv = pl.body.amountMonthly; cv = pl.body.commissionPercent;
   var oldModel = bizRevenueModel(b);
   var run = function(){
-    apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv, revenueModel: newModel}).then(function(res){
+    apiPatch('/vendors/' + bizId + '/terms', revTermsBody(newModel, sv, cv)).then(function(res){
       if(res && res.vendor) upsertBizFromServer(res.vendor);
       cu.subAmount = sv; cu.commRate = cv; cu.revenueModel = newModel;
       if(b) b.revenueModel = newModel;
@@ -19805,7 +19888,7 @@ ownerSetTerms = function(userId){
       var w33dp = null; try{ if(typeof w11RefreshDues === 'function') w33dp = w11RefreshDues(); }catch(e){}
       Promise.all([Promise.resolve(w33dp).catch(function(){}), w8Invalidate('subscribers')]).then(function(){ render(); });
       toast('تم اعتماد ' + revTermsText(b) + ' لـ«' + cu.name + '» وسُجّل القرار باسمك.');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ toastSticky(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.')); });
   };
   w2AskModelChange(oldModel, newModel, b ? b.name : cu.name, run);
 };
@@ -19826,7 +19909,7 @@ saveBizTerms = function(bizId){
   if(cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
   var oldModel = bizRevenueModel(b);
   var run = function(){
-    apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv, revenueModel: newModel}).then(function(res){
+    apiPatch('/vendors/' + bizId + '/terms', revTermsBody(newModel, sv, cv)).then(function(res){
       if(res && res.vendor) upsertBizFromServer(res.vendor);
       /* R47 (b): the rate just approved IS explicit (any value incl. 0%). */
       if(!S.subs[bizId]) S.subs[bizId] = {status: w6DerivedSubStatus(bizId), amount: sv, comm: cv, commExplicit: true, revenueModel: newModel, graceExtra:0, reminders:0, lastReminder:''};
@@ -19836,7 +19919,7 @@ saveBizTerms = function(bizId){
       addLog('اعتمد المالك لنشاط «' + b.name + '» — ' + revTermsText(b) + ' — نموذج الإيراد: «' + revModelLabel(newModel) + '» — قرار المالك وحده ولو صفر.');
       w8Invalidate('subscribers').then(function(){ render(); });
       toast('تم اعتماد ' + revTermsText(b) + ' لـ«' + b.name + '» وسُجّل القرار.');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد الاشتراك والعمولة — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ toastSticky(srvErrMsg(err, 'تعذّر اعتماد الاشتراك والعمولة — حاول مرة أخرى.')); });
   };
   w2AskModelChange(oldModel, newModel, b.name, run);
 };
@@ -24737,8 +24820,11 @@ function w4BellVendorApprove(vendorId, notifId){
   var b = null;
   try{ b = bizOf(vendorId); }catch(e){}
   var plan = null;
-  try{ if(b && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(b.cat, {amount: sv}); }catch(e){}
-  var approveBody = {ownerId: b ? (b.ownerId || b.userId || '') : '', revenueModel: bvModel, amountMonthly: sv, commissionPercent: cv};
+  /* REV-F1-W1: بلا بحث عن باقة لنموذج عمولة فقط — لا باقة ولا مبلغ هناك. */
+  try{ if(b && bvModel !== 'commission' && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(b.cat, {amount: sv}); }catch(e){}
+  var approveBody = {ownerId: b ? (b.ownerId || b.userId || '') : '', revenueModel: bvModel, commissionPercent: cv};
+  /* REV-F1-W1: عمولة فقط لا تحمل amountMonthly أبدًا — حتى 0 يرفضه الخادم (400). */
+  if(bvModel !== 'commission') approveBody.amountMonthly = sv;
   if(plan && plan.id) approveBody.planId = plan.id;
   if(bvModel === 'commission') delete approveBody.planId;
   apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0}).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(){
@@ -24751,7 +24837,7 @@ function w4BellVendorApprove(vendorId, notifId){
     } else {
       toast('لم يثبت الاعتماد على المنصة — الطلب ما زال معلّقًا، حاول مرة أخرى', true);
     }
-  }).catch(function(e){ w4Err(e); });
+  }).catch(function(e){ toastSticky(srvErrMsg(e, 'تعذّر اعتماد الطلب — حاول مرة أخرى.')); });
 }
 function w4BellVendorReject(vendorId, notifId){
   apiPatch('/vendors/' + vendorId + '/status', {status: 'rejected'}).then(function(){
@@ -25022,7 +25108,7 @@ function w4SubRow(b){
     + '<br /><span class="small muted">' + (revHasSub(w2Model) ? ('الاشتراك: ' + (hasTerms ? ((amt === null ? '…' : egp(amt)) + '/شهر — من ' + w4ShortDate(sub.startsAt) + ' إلى ' + w4ShortDate(sub.endsAt) + (sub.graceUntil ? ' — سماح حتى ' + w4ShortDate(sub.graceUntil) : '') + (sub.paidAt ? ' — آخر دفع: ' + w4ShortDate(sub.paidAt) + ' (' + esc(sub.paymentMethod || '') + ')' : '') + (sub.planName ? ' — الباقة: ' + esc(sub.planName) : '')) : ((amt !== null) ? (egp(amt) + '/شهر — من ' + w4ShortDate(b.subscriptionStartsAt) + ' إلى ' + w4ShortDate(b.subscriptionEndsAt) + (b.subscriptionPlanName ? ' — الباقة: ' + esc(b.subscriptionPlanName) : '')) : 'لم يُنشأ بعد'))) : 'لا اشتراك — النموذج: عمولة فقط')
     + (revHasComm(w2Model) ? (' — عمولة الشراء: ' + comm + '%' + w2CommOwedTxt) : '')
     + '</span></div>'
-    + '<div class="row-actions">';
+    + '<div class="row-actions">'
     + revModelChoiceHTML('w4', b.id, w2Model, revIsBookingCat(b.cat))
     + '<button class="btn btn-gold btn-sm" onclick="w2SetVendorModel(\'' + b.id + '\')">تغيير نموذج الإيراد</button>';
   if(hasTerms){
@@ -25232,6 +25318,7 @@ function w4ConfirmSubReceipt(receiptId){
     var _rc = null; try{ (W4_PENDING_SUB_RECEIPTS || []).forEach(function(_x){ if(_x && _x.id === receiptId) _rc = _x; }); }catch(e){}
     toast(_rc && _rc.kind === 'commission' ? 'تم تأكيد إيصال العمولة — سُجّل الدفع.' : 'تم تأكيد الإيصال — سُجّل الدفع ونُشّط الاشتراك.');
     W4_PENDING_SUB_RECEIPTS = undefined;
+    try{ if(typeof W4_SUB_LEDGER !== 'undefined') W4_SUB_LEDGER = undefined; }catch(e){}
     var p = refreshServerVendors();
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
     return Promise.all([Promise.resolve(p).catch(function(){}), Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]);
@@ -25302,6 +25389,7 @@ function w4SubRecordPayment(subId, bizId){
   if(guardOwnerOnly('تسجيل دفعة اشتراك')) return;
   var method = (document.getElementById('w4-rec-method-' + bizId) || {}).value || 'cash';
   apiPost('/subscriptions/' + subId + '/record-payment', {method: method}).then(function(){
+    try{ if(typeof W4_SUB_LEDGER !== 'undefined') W4_SUB_LEDGER = undefined; }catch(e){}
     toast('تم تسجيل الدفعة — الاشتراك نشط.');
     return refreshServerVendors();
   }).then(function(){
@@ -25316,6 +25404,7 @@ function w4SubCommissionCash(vendorId){
   var method = (document.getElementById('w4-comm-method-' + vendorId) || {}).value || 'cash';
   if(isNaN(amount) || amount < 0){ toast('أدخل مبلغ عمولة صحيحًا.', true); return; }
   apiPost('/subscriptions/vendor/' + vendorId + '/commission-cash-paid', {amount: amount, method: method}).then(function(){
+    try{ if(typeof W4_SUB_LEDGER !== 'undefined') W4_SUB_LEDGER = undefined; }catch(e){}
     toast('تم تعليم عمولة ' + egp(amount) + ' مدفوعة (' + ({cash:'نقدي', wallet:'محفظة', instapay:'إنستاباي', bank_transfer:'تحويل بنكي'})[method] + ') لهذا النشاط.');
     /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
@@ -25441,7 +25530,7 @@ saveBizTerms = function(bizId){
   if(cv > 0 && ['food','fashion','mobiles','pharmacy','grocery','shops'].indexOf(b.cat) === -1){ toast('هذا القسم حجوزات/دليل فقط — لا عمولة عليه.', true); return; }
   var oldModel = bizRevenueModel(b);
   var run = function(){
-    apiPatch('/vendors/' + bizId + '/terms', {commissionPercent: cv, amountMonthly: sv, revenueModel: newModel}).then(function(){
+    apiPatch('/vendors/' + bizId + '/terms', revTermsBody(newModel, sv, cv)).then(function(){
       try{
         b.commissionPercent = cv;
         b.commissionExplicit = true;
@@ -30283,6 +30372,20 @@ function w6SubPayments(it){
   var p = it.payments || it.paymentsInPeriod || it.paymentHistory || [];
   return Array.isArray(p) ? p : [];
 }
+/* REV-F1-W2 (D2): the detail list («عرض الدفعات») showed only
+   subscription payments (it.payments) — a commission-only vendor's
+   confirmed commission payment (it.commissionInRange, kind='commission')
+   never appeared, so the detail read «0 دفعات» after the settlement.
+   The merge is display-only here: w6SubPayments stays subscription-only
+   (pattern + totals fallbacks must not count commission months/money). */
+function w6SubDetailPays(it){
+  var pays = w6SubPayments(it);
+  var comm = Array.isArray(it.commissionInRange) ? it.commissionInRange : [];
+  if(!comm.length) return pays;
+  var all = pays.concat(comm.map(function(p){ return {id: p.id, kind: 'commission', amount: p.amount, method: p.method, paidAt: p.paidAt}; }));
+  all.sort(function(a, b){ return new Date(b.paidAt || b.date || 0).getTime() - new Date(a.paidAt || a.date || 0).getTime(); });
+  return all;
+}
 function w6SubPattern(it){
   var p = it.pattern || it.subscriptionPattern || '';
   var map = {continuous: 'مستمر', active: 'مستمر', stopped: 'اشترك ثم توقف', churned: 'اشترك ثم توقف', cancelled: 'اشترك ثم توقف', intermittent: 'متقطع', on_off: 'متقطع', never_paid: 'لم يدفع بعد', never: 'لم يدفع بعد'};
@@ -30419,7 +30522,7 @@ function adminSubscribers(){
     var arrMonths = w6SubField(it, ['arrearsMonths', 'dueMonths', 'owedMonths'], null);
     var arrAmount = w6SubField(it, ['arrearsAmount', 'dueAmount', 'owedAmount'], null);
     var started = w6SubField(it, ['startedAt', 'startDate', 'createdAt'], '');
-    var pays = w6SubPayments(it);
+    var pays = w6SubDetailPays(it);
     h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w6SubName(it)) + '</b> ' + revModelBadge(_rb || _rModel) + ' <span class="pill pill-new">' + esc(w6SubPattern(it)) + '</span><br />'
       + '<span class="small muted">النشاط/القسم: ' + esc(w6SubCat(it)) + ' — الحالة: ' + esc(w4SubStatusAr(it.status)) + ((it.status === 'grace' && it.graceUntil) ? ' حتى ' + w4ShortDate(it.graceUntil) : '') + ' — بداية الاشتراك: ' + esc(w4ShortDate(started)) + '</span>'
       + '<div class="kv"><span>نموذج الإيراد</span><b>' + revModelLabel(_rModel) + '</b></div>'
@@ -30430,7 +30533,7 @@ function adminSubscribers(){
       + (W6.subsOpen[key] ? '<div class="w6-sub-detail"><b class="small">دفعات الفترة (' + pays.length + ')</b>'
         + (pays.length ? pays.map(function(p){
             var mm = {cash: 'نقدي', wallet: 'محفظة', instapay: 'إنستا باي', bank_transfer: 'حساب بنكي', bank: 'حساب بنكي'}[p.method] || p.method || '';
-            return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
+            return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + (p.kind === 'commission' ? ' <span class="pill pill-gold">عمولة</span>' : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
           }).join('') : '<p class="small muted" style="margin:4px 0 0">لا توجد دفعات مسجلة في الفترة المحددة.</p>')
         + '</div>' : '')
       + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>'
@@ -31177,7 +31280,7 @@ adminSubscribers = function(){
       var arrAmount = w6SubField(it, ['arrearsAmount', 'dueAmount', 'owedAmount'], null);
       var started = w6SubField(it, ['startsAt', 'startedAt', 'startDate', 'createdAt'], '');
       var ownerName = w7SubOwnerName(it);
-      var pays = w6SubPayments(it);
+      var pays = w6SubDetailPays(it);
       /* R35 (B-D9/B-D10): الحقول التي يرسلها الخادم لكل صف — الباقة،
          نهاية الاشتراك، آخر دفع وطريقته، الخصومات المعلّقة، بريد
          الصاحب وهاتفه، وعدد أنشطة الصاحب. */
@@ -31214,7 +31317,7 @@ adminSubscribers = function(){
         + (W6.subsOpen[key] ? '<div class="w6-sub-detail"><b class="small">دفعات الفترة (' + pays.length + ')</b>'
           + (pays.length ? pays.map(function(p){
               var mm = {cash: 'نقدي', wallet: 'محفظة', instapay: 'إنستا باي', bank_transfer: 'حساب بنكي', bank: 'حساب بنكي'}[p.method] || p.method || '';
-              return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
+              return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + (p.kind === 'commission' ? ' <span class="pill pill-gold">عمولة</span>' : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
             }).join('') : '<p class="small muted" style="margin:4px 0 0">لا توجد دفعات مسجلة في الفترة المحددة.</p>')
           + '</div>' : '')
         + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>'
@@ -34534,13 +34637,13 @@ function w14SetVendorTerms(vendorId){
   newModel = pl.model; sv = pl.body.amountMonthly; cv = pl.body.commissionPercent;
   var oldModel = b ? bizRevenueModel(b) : 'subscription';
   var run = function(){
-    apiPatch('/vendors/' + vendorId + '/terms', {commissionPercent: cv, amountMonthly: sv, revenueModel: newModel}).then(function(res){
+    apiPatch('/vendors/' + vendorId + '/terms', revTermsBody(newModel, sv, cv)).then(function(res){
       if(res && res.vendor) upsertBizFromServer(res.vendor);
       try{ if(b) b.revenueModel = newModel; if(S.subs && S.subs[vendorId]) S.subs[vendorId].revenueModel = newModel; }catch(e){}
       try{ addLog('اعتمد المالك لنشاط «' + (b ? b.name : vendorId) + '» — ' + revTermsText(b || {revenueModel: newModel, subscriptionAmount: sv, commissionPercent: cv, cat: b ? b.cat : ''}) + ' — نموذج الإيراد: «' + revModelLabel(newModel) + '».'); }catch(e){}
       toast('تم اعتماد ' + revTermsText(b || {revenueModel: newModel, subscriptionAmount: sv, commissionPercent: cv}) + ' لهذا النشاط وسُجّل القرار باسمك.');
       w14AfterMutation('subs');
-    }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ toastSticky(srvErrMsg(err, 'تعذّر اعتماد المبلغ والعمولة — حاول مرة أخرى.')); });
   };
   w2AskModelChange(oldModel, newModel, b ? b.name : vendorId, run);
 }
