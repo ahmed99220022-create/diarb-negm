@@ -2258,6 +2258,20 @@ export class CommerceService {
       }));
     }
     const statusBefore = o.status;
+    // جولة إصلاح تدقيق الأدوار — فجوة إلغاء PATCH: إلغاء طلب مدفوع عبر
+    // PATCH كان لا يُنشئ طلب استرداد إطلاقًا (خلاف doCancelOrder الذي
+    // يُنشئه دائمًا) فكان المال يختفي بصمت. نحسب الاسترداد هنا قبل قلب
+    // الحالة — المحرك يحتاج الحالة قبل الإلغاء + إشارة الإرسال — تمامًا
+    // كما يفعل doCancelOrder، ونُنشئ الطلب بعد الحفظ.
+    const patchCancel = status === 'cancelled' && !['delivered', 'cancelled'].includes(statusBefore);
+    const patchCancelDispatched = patchCancel ? await this.orderWasDispatched(o) : false;
+    const patchCancelComp = patchCancel ? computeOrderRefund({
+      paid: o.paymentStatus === 'paid',
+      paidAmount: Number(o.total) - this.feePaidOnline(o),
+      deliveryFeePaidOnline: this.feePaidOnline(o),
+      orderStatus: statusBefore,
+      dispatched: patchCancelDispatched,
+    }) : null;
     o.status = status as Order['status'];
     await this.orders.save(o);
     // Fix round 21 (Z3): a vendor/owner PATCH that sets the order to
@@ -2267,6 +2281,25 @@ export class CommerceService {
     // restores twice (guarded by stockRestored as well).
     if (status === 'cancelled' && !['delivered', 'cancelled'].includes(statusBefore)) {
       await this.restoreOrderStock(o);
+    }
+    // جولة إصلاح تدقيق الأدوار (PATCH-cancel): أنشئ طلب الاسترداد —
+    // مدفوع → طلب معلّق بقيمة المبلغ المدفوع؛ غير مدفوع → النتيجة
+    // المرئية الصفرية المرفوضة (قاعدة 'not_paid') كما في doCancelOrder.
+    // createRefundRequest يمنع الازدواج (طلب حي أو مرفوض لنفس الطلب
+    // يُعاد كما هو)، فإلغاء PATCH بعد إلغاء عادي لا يصنع صفًا ثانيًا.
+    // طلب مُسلَّم يُلغى عبر PATCH لا يُنشئ استردادًا (البضاعة استُلمت)
+    // — نفس حارس استرجاع المخزون أعلاه.
+    let patchCancelRefund: RefundRequest | null = null;
+    if (patchCancel && patchCancelComp) {
+      patchCancelRefund = (await this.createRefundRequest({
+        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+        comp: patchCancelComp, actorId: user.id,
+      })).request;
+      // طلب غير مدفوع كان عليه رصيد محفظة مخصوم: أعد الرصيد كما يفعل
+      // doCancelOrder — الطلب لن يُدفع أبدًا.
+      if (o.paymentStatus !== 'paid' && Number(o.walletCreditApplied) > 0) {
+        await this.reverseWalletSpend(o);
+      }
     }
     await this.orders.manager.save(OrderStatusHistory, { orderId: o.id, status, changedBy: user.id });
     // D5: the vendor marking the order delivered also completes the
@@ -2309,10 +2342,26 @@ export class CommerceService {
       await this.notify(o.userId, 'order', 'تم تأكيد طلبك', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» أكّد طلبك ${o.orderNumber} — جارٍ تجهيزه`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
     }
     if (status === 'cancelled' && statusBefore !== 'cancelled') {
-      await this.notify(o.userId, 'order', 'تم إلغاء الطلب', `أُلغي طلبك ${o.orderNumber}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+      await this.notify(o.userId, 'order', 'تم إلغاء الطلب', `أُلغي طلبك ${o.orderNumber}${patchCancelRefund ? ` — طلب الاسترداد ${patchCancelRefund.requestNumber} بقيمة ${Number(patchCancelRefund.amount)} جنيه` : ''}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrderLoaded(fresh ?? o);
+    const presented = await this.presentOrderLoaded(fresh ?? o);
+    // جولة إصلاح تدقيق الأدوار (PATCH-cancel): أعد كتلة الاسترداد في
+    // الرد كما يفعل doCancelOrder — ليرى المُلغي فورًا أين ذهب المال.
+    if (patchCancel && patchCancelComp) {
+      return {
+        ...presented,
+        refund: {
+          amount: patchCancelComp.amount, rule: patchCancelComp.rule, ruleLabelAr: patchCancelComp.ruleLabelAr,
+          deliveryFeeIncluded: patchCancelComp.deliveryFeeIncluded,
+          refundRequestId: patchCancelRefund?.id ?? null,
+          requestNumber: patchCancelRefund?.requestNumber ?? null,
+          status: patchCancelRefund?.status ?? (o.paymentStatus === 'paid' ? 'rejected' : 'not_paid'),
+          request: patchCancelRefund ? await this.presentRefund(patchCancelRefund) : null,
+        },
+      };
+    }
+    return presented;
   }
 
   /** R35 fix (S1-D3, P1 — spec §3 «استبدال واسترجاع») — minimal
