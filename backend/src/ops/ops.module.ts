@@ -78,7 +78,7 @@ export class CreateTicketDto {
    *  rejected: `title` for subject, `message`/`details` for
    *  description, type synonyms ('general', 'technical', 'complaint',
    *  'suggestion', 'inquiry'), and booking/order CODES (BK-... /
-   *  ORD-...) the user typed in. All are accepted and normalised in
+   *  DN-...) the user typed in. All are accepted and normalised in
    *  createTicket; `type` defaults to 'other' when omitted. */
   @IsOptional() @IsString() type?: string;
   /** R47 (a) — the user's own category: 'complaint' | 'suggestion' |
@@ -419,25 +419,31 @@ export class OpsService {
 
   // ---------------- SUPPORT TICKETS (§17) ----------------
   /** Resolve an order reference: a UUID id, or an order NUMBER
-   *  (ORD-...). Anything else is a clear 400 — a BK- code or a random
+   *  (DN-... — the platform's own format — or the legacy ORD-...).
+   *  Anything else is a clear 400 — a BK- code or a random
    *  string used to reach Postgres as a uuid parameter and blow up with
-   *  a 500 (the live "submits and nothing happens"). */
+   *  a 500 (the live "submits and nothing happens"). Codes are matched
+   *  case-insensitively and normalised to upper case before lookup, so
+   *  a lower-case dn-... typed by the user still resolves. */
   private async resolveOrderRef(ref: string): Promise<string> {
     const v = ref.trim();
     if (UUID_RE.test(v)) return v;
-    if (/^ORD-/i.test(v)) {
-      const o = await this.orders.findOne({ where: { orderNumber: v } });
-      if (!o) throw new NotFoundException(`Order ${v} not found — check the order number`);
+    const code = v.toUpperCase();
+    if (/^(DN|ORD)-/.test(code)) {
+      const o = await this.orders.findOne({ where: { orderNumber: code } });
+      if (!o) throw new NotFoundException(`Order ${code} not found — check the order number`);
       return o.id;
     }
-    throw new BadRequestException('orderId must be an order id (UUID) or an order number (ORD-...)');
+    throw new BadRequestException('orderId must be an order id (UUID) or an order number (DN-...)');
   }
   private async resolveBookingRef(ref: string): Promise<string> {
     const v = ref.trim();
     if (UUID_RE.test(v)) return v;
-    if (/^BK-/i.test(v)) {
-      const b = await this.bookings.findOne({ where: { bookingNumber: v } });
-      if (!b) throw new NotFoundException(`Booking ${v} not found — check the booking number`);
+    // Fix round 2 (D4): a BK- code typed in lower case must resolve too.
+    const code = v.toUpperCase();
+    if (/^BK-/.test(code)) {
+      const b = await this.bookings.findOne({ where: { bookingNumber: code } });
+      if (!b) throw new NotFoundException(`Booking ${code} not found — check the booking number`);
       return b.id;
     }
     throw new BadRequestException('bookingId must be a booking id (UUID) or a booking number (BK-...)');
@@ -449,7 +455,7 @@ export class OpsService {
   async createTicket(user: AuthedUser, dto: CreateTicketDto) {
     // Fix round 6, I4 — normalise everything the Help Center forms
     // actually send (see CreateTicketDto): type synonyms, title/message
-    // aliases, BK-/ORD- codes. The old endpoint 400'd on synonyms and
+    // aliases, BK-/DN- codes (ORD- legacy). The old endpoint 400'd on synonyms and
     // 500'd on a BK- code passed as bookingId — the vendor submitted,
     // nothing was created, and no usable error surfaced. Every bad
     // reference here is a clear 4xx. Sender identity is always the JWT

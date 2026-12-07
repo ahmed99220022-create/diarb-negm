@@ -5298,6 +5298,12 @@ function vendorPay(){
    mirrored server-side (reject() in commerce.module.ts). Do NOT add
    new behaviour here — add it to the server path. */
 function renderCourier(){
+  /* Fix round 2 (D3): the courier setup page — the profile-card button
+     sets view.page==='courier-setup', and this function used to ignore
+     the page entirely, so the click just re-rendered the task panel.
+     Same guard as renderCustomer() above; the top-level render() also
+     intercepts the page before dispatch, this covers direct calls. */
+  if(typeof view !== 'undefined' && view && view.page==='courier-setup') return (typeof renderCourierSetup==='function' ? renderCourierSetup() : renderHome());
   var me = courierById(COURIER_ID) || S.couriers[0];
   var approved = S.couriers.filter(function(c){ return c.status==='approved'; });
   /* QA-fix C06/M15: the pool shows unassigned tasks (not declined by me) + my own tasks */
@@ -9089,6 +9095,18 @@ function render(){
     if(typeof renderRegBtn==='function') renderRegBtn();
     return;
   }
+  /* Fix round 2 (D3): a signed-in courier opening «بيانات التوصيل»
+     sets view.page==='courier-setup' — without this branch the role
+     dispatch below hands it to renderCourier(), which never checks the
+     page, so the button silently re-rendered the task panel instead of
+     opening the setup page. Same precedent as the 'mine' branch above;
+     renderCustomer() already handles the page for the customer role. */
+  if(typeof view !== 'undefined' && view && view.page==='courier-setup' && role!=='customer'){
+    try{ app.innerHTML = (typeof renderCourierSetup==='function' ? renderCourierSetup() : renderHome()); }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>تعذّر عرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
+    try{ window.scrollTo(0, _sy); }catch(e){}
+    if(typeof renderRegBtn==='function') renderRegBtn();
+    return;
+  }
   /* R46 (owner-options S9): the owner previewing a section page —
      view.page==='cat' with the preview flag set (goCat / w46PreviewCat)
      — renders the customer section page instead of the admin panel,
@@ -11219,7 +11237,7 @@ function renderHelpTab(){
     + '<div class="field"><label for="cmp-subject">الموضوع *</label><input id="cmp-subject" placeholder="عنوان مختصر" /></div></div>'
     + '<div class="form-grid" style="margin-top:10px">'
     + '<div class="field"><label for="cmp-kind">نوع المشكلة</label><select id="cmp-kind"><option value="order">طلب</option><option value="booking">حجز</option><option value="payment">دفع</option><option value="technical">فني</option><option value="other" selected>أخرى</option></select></div>'
-    + '<div class="field"><label for="cmp-ref">الطلب / الحجز المرتبط (اختياري)</label><input id="cmp-ref" placeholder="مثال: ORD-899 أو BK-999" /></div></div>'
+    + '<div class="field"><label for="cmp-ref">الطلب / الحجز المرتبط (اختياري)</label><input id="cmp-ref" placeholder="مثال: DN-XXXX أو BK-XXXX" /></div></div>'
     + '<div class="form-grid" style="margin-top:10px">'
     + '<div class="field"><label for="cmp-priority">الأولوية</label><select id="cmp-priority"><option value="urgent">عاجلة</option><option value="high">عالية</option><option value="normal" selected>عادية</option><option value="low">منخفضة</option></select></div>'
     + '<div class="field"><label for="cmp-att-name">اسم المرفق (اختياري — لا يوجد رفع ملفات)</label><input id="cmp-att-name" placeholder="مثال: صورة-الإيصال.jpg" /></div></div>'
@@ -17922,7 +17940,7 @@ function openLogin(){
      والرقم السري، والتطبيق يعرف من الحساب نفسه أن صاحبه من الفريق. */
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل الدخول</h3>'
     + '<p class="small muted" style="margin-top:0">ادخل بإيميلك أو رقم موبايلك والرقم السري — نفس الدخول للجميع: أعضاء فريق المنصة يدخلون من هنا أيضًا بإيميلهم أو رقم موبايلهم.</p>'
-    + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" type="email" dir="ltr" placeholder="name@mail.com أو 01xxxxxxxxx" autocomplete="email" /></div>'
+    + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" type="text" dir="ltr" placeholder="name@mail.com أو 01xxxxxxxxx" autocomplete="username" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" type="password" dir="ltr" autocomplete="current-password" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitLogin()">دخول</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p>');
@@ -23300,6 +23318,11 @@ function w3CourierRefreshIfStale(){
   }
 }
 renderCourier = function(){
+  /* Fix round 2 (D3): see the legacy renderCourier() guard above — the
+     W3 server-panel override must honour view.page==='courier-setup'
+     too, or the «تعديل بيانات التوصيل» button re-renders this panel
+     (w3EditVehicle/w3EditCoverage live on the setup page only). */
+  if(typeof view !== 'undefined' && view && view.page==='courier-setup') return (typeof renderCourierSetup==='function' ? renderCourierSetup() : renderHome());
   w3CourierRefreshIfStale();
   if(!w3IsAuthed()){
     return '<div class="panel-head"><h1>مهام التوصيل</h1></div>'
@@ -26800,9 +26823,25 @@ deleteDept = function(id){
 };
 
 /* ---------- إجراءات الموظفين (الخادم) ---------- */
+/* Fix round 2 (D10) — نسخ كلمة المرور المؤقتة من الشاشة نفسها بدل
+   إعادة كتابتها من لقطة شاشة (سبب محتمل لرفض أول محاولة: رقم يُقرأ
+   خطأً عند إعادة الكتابة): تقرأ القيمة المعروضة في #w4-tmp-pass
+   وتنسخها؛ عند غياب واجهة الحافظة تُرشد للنسخ اليدوي دون إظهار
+   القيمة في رسالة عابرة. window-scoped: تُستدعى من onclick داخل
+   نافذة منبثقة، من نطاقي سكربت مختلفين. */
+window.w4CopyTempPass = function(){
+  var el = document.getElementById('w4-tmp-pass');
+  var t = el ? (el.textContent || '') : '';
+  if(!t){ toast('لا توجد كلمة مرور مؤقتة لنسخها.', true); return; }
+  function done(){ toast('تم نسخ كلمة المرور المؤقتة — الصقها في شاشة الدخول.'); }
+  try{
+    if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(t).then(done, function(){ toast('تعذّر النسخ التلقائي — حدّد كلمة المرور من الشاشة وانسخها يدويًا.', true); }); }
+    else toast('تعذّر النسخ التلقائي — حدّد كلمة المرور من الشاشة وانسخها يدويًا.', true);
+  }catch(e){ toast('تعذّر النسخ التلقائي — حدّد كلمة المرور من الشاشة وانسخها يدويًا.', true); }
+};
 function w4ShowTempPassOnce(title, name, tempPass){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>' + esc(title) + '</h3>'
-    + '<div class="notice notice-green">' + icon('info') + '<span><b>' + esc(name) + '</b> — كلمة المرور المؤقتة (تُعرض مرة واحدة فقط):<br /><b dir="ltr" style="font-size:1.3rem">' + esc(tempPass) + '</b><br />أرسلها له الآن — لن تظهر مرة أخرى بهذه الشاشة؛ يمكنك إعادة تعيينها في أي وقت من بطاقة الموظف. عند أول دخول يُجبر على تغييرها.</span></div>'
+    + '<div class="notice notice-green">' + icon('info') + '<span><b>' + esc(name) + '</b> — كلمة المرور المؤقتة (تُعرض مرة واحدة فقط):<br /><b id="w4-tmp-pass" dir="ltr" style="font-size:1.3rem;font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.06em;user-select:all">' + esc(tempPass) + '</b> <button class="btn btn-ghost btn-sm" onclick="w4CopyTempPass()">نسخ كلمة المرور</button><br />أرسلها له الآن — لن تظهر مرة أخرى بهذه الشاشة؛ يمكنك إعادة تعيينها في أي وقت من بطاقة الموظف. عند أول دخول يُجبر على تغييرها.</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت — سأرسلها له الآن</button></div>');
 }
 saveEmployeeForm = function(){
@@ -27211,15 +27250,16 @@ submitComplaint = function(btn){
   var catMap = {'شكوى':'complaint','اقتراح':'suggestion','استفسار':'inquiry'};
   var body = {type: W4_TICKET_KIND_SRV[kind] || 'other', category: catMap[type] || 'complaint', subject: subject, description: details, priority: W4_TICKET_PRI_SRV[priority] || 'medium'};
   /* عقد الخادم: مرجع الحجز/الطلب يُرسَل كرمز كما كتبه المستخدم —
-     bookingCode للحجز (BK-…) وorderNumber للطلب (ORD-…) — فنقطة
-     POST /tickets تحلّ الرموز بنفسها وتعيد 400 برسالة واضحة للإدخال
-     السيئ؛ لا تُرسَل معرّفات uuid في bookingId/orderId بعد الآن */
+     bookingCode للحجز (BK-…) وorderNumber للطلب (DN-…، أو ORD-…
+     القديم) — فنقطة POST /tickets تحلّ الرموز بنفسها وتعيد 400 برسالة
+     واضحة للإدخال السيئ؛ لا تُرسَل معرّفات uuid في bookingId/orderId بعد الآن */
   if(refId){
     try{
       var refUp = refId.toUpperCase();
       var refKind = '';
       (W4.myOrders || []).forEach(function(it){ if(it.number === refId) refKind = it.kind || ''; });
       if(refUp.indexOf('BK-') === 0) body.bookingCode = refId;
+      else if(refUp.indexOf('DN-') === 0) body.orderNumber = refId;
       else if(refUp.indexOf('ORD-') === 0) body.orderNumber = refId;
       else if(refKind === 'booking' || (refKind === '' && kind === 'booking')) body.bookingCode = refId;
       else if(refKind === 'order' || (refKind === '' && kind === 'order')) body.orderNumber = refId;
@@ -29579,7 +29619,7 @@ function mineUnifiedHTML(){
       var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تمت إعادة تعيين كلمة المرور</h3>';
       if(tmp){
         h += '<div class="notice notice-gold">' + (typeof icon === 'function' ? icon('info') : '') + '<span><b>كلمة المرور المؤقتة الجديدة — تظهر مرة واحدة فقط، انسخها الآن وأعطها لصاحب الحساب:</b></span></div>'
-          + '<div class="kv" style="margin-top:10px"><span>كلمة المرور المؤقتة</span><b dir="ltr" style="font-size:1.2rem">' + esc(tmp) + '</b></div>'
+          + '<div class="kv" style="margin-top:10px"><span>كلمة المرور المؤقتة</span><b id="w4-tmp-pass" dir="ltr" style="font-size:1.2rem;font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.06em;user-select:all">' + esc(tmp) + '</b> <button class="btn btn-ghost btn-sm" onclick="w4CopyTempPass()">نسخ كلمة المرور</button></div>'
           + '<p class="small muted">لن تظهر هذه الكلمة مرة أخرى هنا — وعلى صاحب الحساب تغييرها فور أول دخول من «حسابي — تغيير كلمة المرور».</p>';
       } else {
         h += '<div class="notice notice-green">' + (typeof icon === 'function' ? icon('check') : '') + '<span>تمت إعادة تعيين كلمة المرور لهذا الحساب على المنصة.</span></div>';
@@ -37146,6 +37186,10 @@ var __finOrig_renderCourier = (typeof renderCourier === 'function') ? renderCour
 if(__finOrig_renderCourier){
   renderCourier = function(){
     var h = __finOrig_renderCourier();
+    /* Fix round 2 (D3): when the inner render returned the setup page
+       (view.page==='courier-setup'), return it alone — never append the
+       panel sections (profile card / my-tasks / earnings) underneath it. */
+    if(typeof view !== 'undefined' && view && view.page==='courier-setup') return h;
     try{
       var me = (typeof W3 !== 'undefined' && W3 && W3.myCourier) || null;
       if(me && me.status === 'approved'){

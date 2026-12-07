@@ -20,7 +20,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
  *  commerce (see common.ts). */
-import { isEgyptianMobile, normalizeEgyptianPhone, isNameScriptValid } from '../common';
+import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid } from '../common';
 import { effectivePermissions } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
@@ -375,9 +375,15 @@ export class AuthService {
   }
 
   async login(dto: LoginDto) {
-    const key = `phone:${dto.phone}`;
+    // Fix round 2 (D10): look the phone up in the same canonical form
+    // registration stores — the raw input was compared before, so a
+    // pasted «0100 000 0004» or «+201000000004» 401'd with the right
+    // password. The lockout key uses the canonical form too, so failures
+    // for one number count together however it was typed.
+    const phone = canonicalLoginPhone(dto.phone);
+    const key = `phone:${phone}`;
     this.checkLoginAttempts(key);
-    const u = await this.users.findOne({ where: { phone: dto.phone } });
+    const u = await this.users.findOne({ where: { phone } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
       this.recordLoginFailure(key);
       throw new UnauthorizedException('Invalid phone or password');
