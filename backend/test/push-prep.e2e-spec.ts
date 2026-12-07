@@ -58,6 +58,10 @@ function deadEndpoint(tag: string) {
 }
 
 describe('Push prep hooks (PUSH-PREP)', () => {
+  // Registration does bcrypt work; under a loaded 1.5-CPU VM the
+  // default 5 s jest timeout flakes (the flow test timed out at
+  // freshCustomer() in the first full run while asserting nothing).
+  jest.setTimeout(60000);
   let configured = false;
 
   beforeAll(async () => {
