@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = 'cbea432';
+var DN_BUILD = 'dfe36ab';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1269,6 +1269,11 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       phone: v.phone || '', hours: v.hours || '', desc: v.description || '',
       active: (typeof v.active === 'boolean') ? v.active : (v.status === 'approved'), status: v.status || '',
       commissionPercent: parseFloat(v.commissionPercent) || 0,
+      /* Final-audit W6 (D-W4-2) — carry the server-computed ownerTitle
+         so bizCard can show the vendor's professional title (the
+         server is the authority; w4VendorTitleFor falls back to the
+         map + recorded gender only when this is absent). */
+      ownerTitle: v.ownerTitle || null,
       /* R47 (b): carry the server's explicit-rate flag — without it an
          owner-approved 0% reads as "never set" and falls back to the
          global 10% (see bizCommRate). */
@@ -2515,11 +2520,18 @@ function catCardHTML(c){
 }
 function bizCard(b){
   var c = catOf(b.cat);
+  /* Final-audit W6 (D-W4-2) — the professional title before the
+     business name, matching the vendor detail page: server ownerTitle
+     wins; else the map + recorded gender; unknown gender falls back
+     to the neutral «صاحب النشاط» (government / news show no title).
+     Gender is never inferred — w4VendorTitleLabel only uses the
+     server title or a recorded gender. */
+  var _t = (typeof w4VendorTitleLabel === 'function') ? w4VendorTitleLabel(b) : '';
   return '<article class="card biz-card" style="cursor:pointer" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
     + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '')
     + '<div class="biz-band" style="background:linear-gradient(140deg,'+b.colorFor+','+ shade(b.colorFor) +')">'
     + trustBadgeHTML(b.id)
-    + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+esc(b.name)+'</b></div>'
+    + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+esc(b.name)+'</b></div>'
     + '<div class="biz-body">'
     + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span></div>'
     + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(b.phone!=='—'?'<span>'+icon('tel')+esc(b.phone)+'</span>':'')+'</div>'
@@ -3286,7 +3298,7 @@ function tableDepositScreen(bizId){
     + '<div class="kv"><span>المطعم</span><b>'+esc(b.name)+'</b></div>'
     + '<div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+fmtHour(time)+' — '+guests+' أشخاص</b></div>'
     + '<div class="kv"><span>قيمة العربون المطلوب</span><b class="price" style="font-size:1.15rem">'+egp(dep)+'</b></div>'
-    + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span><b>شروط العربون — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />'+esc(S.policies.tableCancel)+'<br />قيمة العربون الحالية ('+egp(dep)+') يحددها المالك من إعدادات المنصة وتنعكس هنا فورًا. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني فقط (لا نقدي).</span></div>'
+    + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span><b>شروط العربون — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />'+esc(S.policies.tableCancel)+'<br />قيمة العربون الحالية ('+egp(dep)+') يحددها مالك المنصة من إعدادات المنصة وتنعكس هنا فورًا. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستاباي، حساب بنكي — العربون إلكتروني فقط (لا نقدي).</span></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="confirmTableBooking(\''+bizId+'\',\''+date+'\','+time+','+guests+')">تأكيد والدفع المباشر لصاحب النشاط — عربون '+egp(dep)+'</button><button class="btn btn-ghost" onclick="openTableBooking(\''+bizId+'\')">رجوع</button></div>';
   openModal(h);
 }
@@ -4788,7 +4800,7 @@ function vendorHallSettings(b){
     + '<div class="field"><label for="vh-to">المعاينة إلى الساعة</label><select id="vh-to">'+[12,13,14,15,16,17,18,19,20,21,22].map(function(x){ return '<option value="'+x+'"'+(vhTo===x?' selected':'')+'>'+fmtHour(x)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="vh-slot">مدة موعد المعاينة</label><select id="vh-slot"><option value="30"'+(vhSlot===30?' selected':'')+'>30 دقيقة</option><option value="60"'+(vhSlot!==30?' selected':'')+'>60 دقيقة</option></select></div>'
     + '</div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="saveViewingHours()">حفظ ساعات المعاينة على المنصة</button></div></section>';
+    + '<div class="form-actions"><button class="btn btn-green" onclick="saveViewingHours()">حفظ ساعات المعاينة على المنصة</button> <button class="btn btn-ghost" onclick="clearViewingHours()">مسح ساعات المعاينة</button></div></section>';
   h += vendorViewingListHTML(b);
   return h;
 }
@@ -4860,6 +4872,22 @@ function saveViewingHours(){
     render();
     toast('تم حفظ ساعات المعاينة — ستظهر فقط هذه الفترات.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ ساعات المعاينة على المنصة.', true); });
+}
+/* Final-audit W5 (§10 item 5): clear (unset) the vendor's viewing hours.
+   After clearing, no viewing slot is offered at all (D-20) until the
+   vendor sets new hours — the hours can be re-set from this same form. */
+function clearViewingHours(){
+  var b = bizOf(VENDOR_BIZ); if(!b){ toast('تعذّر العثور على نشاطك — حدّث الصفحة وحاول مجددًا.', true); return; }
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد المسح — حدّث الصفحة وحاول مجددًا.', true); return; }
+  w6ConfirmDo('مسح ساعات المعاينة', 'سيتم مسح ساعات المعاينة لـ«<b>'+esc(b.name)+'</b>» نهائيًا — لن تظهر أي فترات معاينة للعملاء حتى تحدد ساعات جديدة من هنا.', 'مسح الساعات', function(){
+    apiDelete('/vendors/' + b.id + '/viewing-hours').then(function(){
+      EVENT_POLICIES[b.id] = EVENT_POLICIES[b.id] || {};
+      EVENT_POLICIES[b.id].viewingHours = {fromTime: null, toTime: null, days: [], slotMinutes: 60, set: false};
+      addLog('مسح صاحب «'+b.name+'» ساعات المعاينة — لا معاينة حتى يحدد ساعات جديدة.');
+      render();
+      toast('تم مسح ساعات المعاينة — لن تظهر أي فترات معاينة حتى تحدد ساعات جديدة.');
+    }).catch(function(e){ toast((e&&e.message)||'تعذّر مسح ساعات المعاينة على المنصة.', true); });
+  });
 }
 /* R56 F7 (NEW-7): the card rows for a list of viewing requests, with NO
    section header — the header belongs to the caller. The owner dashboard
@@ -5697,9 +5725,25 @@ function adminMerchants(){
       + '<div class="row-actions"><label style="display:inline-flex;gap:8px;align-items:center;font-weight:800;font-size:.88rem"><span class="switch"><input type="checkbox" '+(b.active?'checked':'')+' onchange="toggleMerchant(\''+b.id+'\',this.checked,this)" /><span class="tr"></span></span>'+(b.active?'الحساب نشط':'الحساب معطّل')+'</label>'
       + ((S.isOwner && !actingAs && typeof w6AskDeleteVendor==='function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\''+b.id+'\')">حذف النشاط نهائيًا</button>' : '')
       + ((S.isOwner && !actingAs) ? '<button class="btn btn-gold btn-sm" onclick="w45EditVendor(\''+b.id+'\')">تعديل بيانات النشاط</button>' : '')
+      + ((S.isOwner && !actingAs) ? '<button class="btn btn-ghost btn-sm" onclick="recomputeVendorRating(\''+b.id+'\')">إعادة حساب التقييم</button>' : '')
       + '</div></div>';
   });
   return h + '</div>';
+}
+/* Final-audit W5 (§10 item 3): owner-only recompute of one vendor's
+   displayed rating from the reviews table — fixes a stale aggregate
+   (e.g. 4.6 with 0 reviews). The corrected values come from the server
+   response and are written back onto the local business row. */
+function recomputeVendorRating(bizId){
+  var b = bizOf(bizId);
+  apiPost('/reviews/' + encodeURIComponent(bizId) + '/recompute', {}).then(function(r){
+    var n = (r && r.ratingCount != null) ? Number(r.ratingCount) : 0;
+    var avg = (r && r.ratingAvg != null) ? Number(r.ratingAvg) : 0;
+    if(b){ b.rating = avg; b.ratingCount = n; }
+    addLog('أعاد المالك حساب تقييم «'+(b?b.name:bizId)+'»: '+(n ? ('متوسط '+avg.toFixed(1)+' من '+n+' تقييم') : 'لا توجد تقييمات — التقييم الآن فارغ')+'.');
+    toast(n ? ('تمت إعادة حساب التقييم: متوسط '+avg.toFixed(1)+' من '+n+' تقييم.') : 'تمت إعادة حساب التقييم: لا توجد تقييمات لهذا النشاط — التقييم الآن فارغ.');
+    render();
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إعادة حساب التقييم.', true); });
 }
 function addMerchant(ev){
   ev.preventDefault();
@@ -14560,6 +14604,100 @@ function inProgressCardHTML(){
   }
   return h;
 }
+/* ---------- Final-audit W5 (§10 item 1 — home blocks): the spec's named
+   home blocks that were missing (full audit 4.28). Every block renders
+   ONLY from real server-synced data and hides itself when empty — never
+   invented content. NOT built here, by decision (see REPORT-w5 §1):
+   «متاجر قريبة» — deleted in the 2026-11-26 «صلح الكل» round, and no
+   real distances exist without a maps key (invented kilometres are
+   forbidden); «الأكثر استخدامًا» — the metric is undefined in the spec
+   (whose usage, over what window); «عروض موسمية» — no seasonal-offer
+   data source exists. ---------- */
+/* Cairo date (YYYY-MM-DD) for «upcoming» comparisons — the server pins
+   TZ=Africa/Cairo; toLocaleDateString with that zone is the honest
+   equivalent in the browser. */
+function w5CairoToday(){
+  try{ return new Date().toLocaleDateString('en-CA', {timeZone:'Africa/Cairo'}); }catch(e){ return new Date().toISOString().slice(0,10); }
+}
+/* «طلباتي الحالية» — in-progress product/pharmacy orders of the signed-in
+   customer (same source as the «طلباتي وحجوزاتي» tab). */
+function homeCurrentOrdersHTML(){
+  if(!(typeof accountActive === 'function' && accountActive())) return '';
+  if(typeof mineUnifiedList !== 'function' || typeof mineStatusGroup !== 'function') return '';
+  var items = mineUnifiedList().filter(function(e){ return (e.kind==='order' || e.kind==='rx') && mineStatusGroup(e)==='active'; }).slice(0,4);
+  if(!items.length) return '';
+  var h = '<div class="sec-head"><h2>طلباتي الحالية</h2><span class="line"></span><p>طلباتك الجارية الآن — اضغط «تتبع الطلب» لمتابعة أي طلب</p></div><div class="grid" style="gap:10px">';
+  items.forEach(function(e){
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.provider||'')+'</b> <span class="pill pill-new">'+esc((typeof ORDER_LABELS!=='undefined' && ORDER_LABELS[e.status])||e.status||'')+'</span><br /><span class="small muted">'+esc(e.no||'')+' — '+esc(e.details||'')+'</span></div>'
+      + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="mineTab=\'tracking\';goMine()">تتبع الطلب</button></div></div>';
+  });
+  return h + '</div>';
+}
+/* «حجوزاتي القادمة» — upcoming bookings (field/table/medical/service/
+   viewing) dated today or later with an active status. */
+function homeUpcomingBookingsHTML(){
+  if(!(typeof accountActive === 'function' && accountActive())) return '';
+  if(typeof mineUnifiedList !== 'function' || typeof mineStatusGroup !== 'function') return '';
+  var today = w5CairoToday();
+  var items = mineUnifiedList().filter(function(e){
+    if(['field','table','med','svc','viewing'].indexOf(e.kind)<0) return false;
+    if(mineStatusGroup(e)!=='active') return false;
+    var d = (e.ent && e.ent.date) || '';
+    return d && String(d).slice(0,10) >= today;
+  }).sort(function(a,b){ var da=(a.ent&&a.ent.date)||'', db=(b.ent&&b.ent.date)||''; return da<db?-1:(da>db?1:0); }).slice(0,4);
+  if(!items.length) return '';
+  var h = '<div class="sec-head"><h2>حجوزاتي القادمة</h2><span class="line"></span><p>مواعيدك القادمة — اضغط أي حجز لعرض تفاصيله في «طلباتي وحجوزاتي»</p></div><div class="grid" style="gap:10px">';
+  items.forEach(function(e){
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.typeLabel||'')+' — '+esc(e.provider||'')+'</b><br /><span class="small muted">'+esc(e.details||'')+'</span></div>'
+      + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="goMine()">عرض حجوزاتي</button></div></div>';
+  });
+  return h + '</div>';
+}
+/* «أنشطة جديدة» — newest approved, active businesses by server createdAt. */
+function homeNewBusinessesHTML(){
+  var list = (S.businesses||[]).filter(function(b){ return b && b.active; }).slice().sort(function(a,b){
+    var ca = String(a.createdAt||''), cb = String(b.createdAt||'');
+    return ca<cb?1:(ca>cb?-1:0);
+  }).slice(0,6);
+  if(!list.length) return '';
+  var h = '<div class="sec-head"><h2>أنشطة جديدة</h2><span class="line"></span><p>أحدث الأنشطة المعتمدة على المنصة</p></div><div class="grid prod-grid">';
+  list.forEach(function(b){ h += bizCard(withColor(b)); });
+  return h + '</div>';
+}
+/* «ترشيحات مخصصة لك» — top products from the categories this customer
+   has actually ordered from (same filters as «الأكثر طلبًا»: visible
+   products of active businesses only). Hidden with no order history. */
+function homeRecommendationsHTML(){
+  if(!(typeof accountActive === 'function' && accountActive())) return '';
+  if(typeof mineUnifiedList !== 'function') return '';
+  var cats = {};
+  mineUnifiedList().forEach(function(e){
+    if((e.kind==='order' || e.kind==='rx') && e.ent && e.ent.biz){ var b = bizOf(e.ent.biz); if(b && b.cat) cats[b.cat] = true; }
+  });
+  var catIds = Object.keys(cats);
+  if(!catIds.length) return '';
+  var recs = S.products.filter(function(p){
+    if(!prodVisible(p)) return false;
+    var b = bizOf(p.biz); if(!b || !b.active) return false;
+    return catIds.indexOf(b.cat)>-1;
+  }).slice().sort(function(a,b){ return (b.orders||0)-(a.orders||0); }).slice(0,8);
+  if(!recs.length) return '';
+  var h = '<div class="sec-head"><h2>ترشيحات مخصصة لك</h2><span class="line"></span><p>بناءً على طلباتك السابقة — منتجات من الأقسام التي طلبت منها</p></div><div class="grid prod-grid">';
+  recs.forEach(function(p){ h += prodCard(p, true); });
+  return h + '</div>';
+}
+/* «خدمات الطوارئ والدليل المحلي» — the real public emergency numbers
+   from the government directory + a link into the directory section. */
+function homeEmergencyHTML(){
+  var dir = (typeof w45GovDir === 'function') ? w45GovDir() : [];
+  var emg = null;
+  dir.forEach(function(x){ if(x && x.group==='أرقام طوارئ') emg = x; });
+  if(!emg) return '';
+  return '<div class="sec-head"><h2>خدمات الطوارئ والدليل المحلي</h2><span class="line"></span><p>أرقام الطوارئ العامة ودليل الجهات الحكومية في '+esc(cityName())+'</p></div>'
+    + '<section class="card" style="margin-top:0;padding:18px"><b style="font-size:1.08rem">'+esc(emg.name)+'</b>'
+    + '<p style="margin:6px 0 12px;color:var(--ink-2)">'+esc(emg.details)+'</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="goCat(\'gov\')">الدليل المحلي — مستشفيات ومكاتب وبنوك</button></div></section>';
+}
 /* ---- recent searches (U02) ---- */
 function saveRecentSearch(q){
   if(!q || q.length<2) return;
@@ -17195,6 +17333,13 @@ function renderHome(){
     top.forEach(function(p){ h += prodCard(p, true); });
     h += '</div>';
   }
+  /* Final-audit W5 (§10 item 1): the spec's named home blocks that were
+     missing — each renders only from real data and hides when empty. */
+  h += homeNewBusinessesHTML();
+  h += homeCurrentOrdersHTML();
+  h += homeUpcomingBookingsHTML();
+  h += homeRecommendationsHTML();
+  h += homeEmergencyHTML();
   return h;
 }
 /* بطاقة منتج بلا عدّاد «طلبات سابقة» — الأرقام التجريبية القديمة اتشالت بطلب المالك */
@@ -18939,6 +19084,9 @@ function bookEvent(bizId){
     var dep = (q.depositAmount != null ? Math.min(Number(q.depositAmount), q.price) : (pol.deposit == null ? null : Math.min(Number(pol.deposit), q.price)));
     var times = ''; for(var hr=10; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
     var openWithMethods = function(methods){
+      /* Final-audit W6 (D-W4-1) — same guard as w3BookResource: no
+         prepaid method registered, no enabled confirm button. */
+      var prepaid = (typeof w3PrepaidMethods === 'function') ? w3PrepaidMethods(methods) : [];
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إتمام حجز المناسبة — '+esc(b.name)+'</h3>'
         + '<div class="kv"><span>القاعة</span><b>'+esc(b.name)+'</b></div>'
         + '<div class="kv"><span>يوم المناسبة</span><b>'+esc(date)+' — '+(period==='night' ? 'فرح ليلي' : 'حفلة نهارية')+' — '+esc(q.seasonAr || hallSeasonLabel(q.season))+(q.isThursday ? ' — يوم خميس' : '')+'</b></div>'
@@ -18954,7 +19102,10 @@ function bookEvent(bizId){
         + w3MethodOptionsHTML(methods, 'w3bk-method', true)
         + '</div>'
         + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>في المقابلة هتتفق مع صاحب القاعة على كل الارتباطات والتجهيزات، وجدية التعاقد بتتخصم من الإجمالي. اختر طريقة الدفع التي ستحوّل بها جدية التعاقد مباشرة لصاحب القاعة.</span></div>'
-        + '<div class="form-actions"><button class="btn btn-gold" onclick="confirmEventBooking(\''+bizId+'\',\''+date+'\',\''+period+'\')">تأكيد والانتقال لدفع جدية التعاقد'+(dep != null ? ' — '+egp(dep) : '')+'</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+        + '<div class="form-actions">' + (prepaid.length
+          ? '<button class="btn btn-gold" onclick="confirmEventBooking(\''+bizId+'\',\''+date+'\',\''+period+'\')">تأكيد والانتقال لدفع جدية التعاقد'+(dep != null ? ' — '+egp(dep) : '')+'</button>'
+          : '<button class="btn btn-gold" disabled>لا توجد طريقة دفع مسبق متاحة</button>')
+        + '<button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
     };
     if(typeof w3VendorMethods === 'function') w3VendorMethods(bizId).then(openWithMethods).catch(function(){ openWithMethods([]); });
     else openWithMethods([]);
@@ -21296,13 +21447,29 @@ function w3EnsureServerAddress(addr){
   }).catch(function(){ return null; });
 }
 /* ---- نافذة اختيار طريقة الدفع (طرق النشاط المسجلة فقط) ---- */
-function w3MethodOptionsHTML(methods, radioName, prepaidOnly){
-  var list = (methods||[]).filter(function(m){
+/* Final-audit W6 (D-W4-1) — the prepaid-only subset, shared by the
+   picker and by the booking modals: a vendor with no prepaid method
+   registered must be stopped BEFORE checkout, not left with an enabled
+   «تأكيد الحجز» button that can only 400. */
+function w3PrepaidMethods(methods){
+  return (methods||[]).filter(function(m){
     if(m==='visa'||m==='mastercard') return false;
-    if(prepaidOnly && (m==='cash_on_delivery'||m==='cash_on_site')) return false;
+    if(m==='cash_on_delivery'||m==='cash_on_site') return false;
     return !!W3_METHOD_AR[m];
   });
-  if(!list.length) return '<div class="empty">لا توجد طرق دفع مسجلة لهذا النشاط بعد — أضف بيانات الدفع من لوحة صاحب النشاط أولًا.</div>';
+}
+function w3MethodOptionsHTML(methods, radioName, prepaidOnly){
+  var list = prepaidOnly ? w3PrepaidMethods(methods) : (methods||[]).filter(function(m){
+    if(m==='visa'||m==='mastercard') return false;
+    return !!W3_METHOD_AR[m];
+  });
+  /* Final-audit W6 (D-W4-1) — the prepaid empty state is shown to the
+     CUSTOMER, so it says plainly that this business has no prepaid
+     method yet and the booking cannot complete (the old wording told
+     the customer to add payment details from the vendor panel). */
+  if(!list.length) return '<div class="empty">' + (prepaidOnly
+    ? 'هذا النشاط لم يسجّل أي طريقة دفع مسبق بعد، فلا يمكن إتمام الحجز الآن — جرّب نشاطًا آخر أو تواصل مع صاحب النشاط.'
+    : 'لا توجد طرق دفع مسجلة لهذا النشاط بعد — أضف بيانات الدفع من لوحة صاحب النشاط أولًا.') + '</div>';
   return '<div class="pay-grid">' + list.map(function(m,i){
     return '<label class="pay-card"><input type="radio" name="'+radioName+'" value="'+m+'"'+(i===0?' checked':'')+' /><span>'+esc(W3_METHOD_AR[m])+'<small>'+(m==='cash_on_delivery'?'يُحصَّل نقدًا عند التسليم':(m==='cash_on_site'?'يُدفع نقدًا داخل النشاط':'تحويل مباشر لصاحب النشاط'))+'</small></span></label>';
   }).join('') + '</div>';
@@ -22638,6 +22805,11 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
       /* R14 doctors: سعر التأكيد للطبيب هو سعر سبب الزيارة (كشف/إعادة) لا سعر الكشف دائمًا */
       if(visit){ est = (visit.expectedPrice==null ? (dayP!==null ? dayP : 0) : Number(visit.expectedPrice)); }
       w3VendorMethods(biz.id).then(function(methods){
+        /* Final-audit W6 (D-W4-1) — no prepaid method registered: the
+           confirm button stays DISABLED, so the customer is stopped
+           here with the notice above instead of reaching a checkout
+           that can only 400 («اختر طريقة الدفع أولًا»). */
+        var prepaid = (typeof w3PrepaidMethods === 'function') ? w3PrepaidMethods(methods) : [];
         var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد الحجز — دفع مسبق مباشر لصاحب النشاط</h3>'
           + '<div class="kv"><span>النشاط</span><b>'+esc(biz.name)+'</b></div>'
           + '<div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+esc(startTime)+(hoursCount>1 ? ' ('+hoursCount+' ساعات)' : '')+'</b></div>'
@@ -22647,7 +22819,10 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
           + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label>'
           + w3MethodOptionsHTML(methods, 'w3bk-method', true)
           + '</div>'
-          + '<div class="form-actions"><button class="btn btn-green" onclick="w3SubmitBooking(\''+res.id+'\',\''+esc(date)+'\',\''+esc(startTime)+'\','+hoursCount+',\''+mirrorKind+'\',\''+esc(biz.id)+'\')">تأكيد الحجز — '+egp(est)+'</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
+          + '<div class="form-actions">' + (prepaid.length
+            ? '<button class="btn btn-green" onclick="w3SubmitBooking(\''+res.id+'\',\''+esc(date)+'\',\''+esc(startTime)+'\','+hoursCount+',\''+mirrorKind+'\',\''+esc(biz.id)+'\')">تأكيد الحجز — '+egp(est)+'</button>'
+            : '<button class="btn btn-green" disabled>لا توجد طريقة دفع مسبق متاحة</button>')
+          + '<button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
         window.__w3booking = {res:res, date:date, startTime:startTime, hoursCount:hoursCount, mirrorKind:mirrorKind, bizId:biz.id, onDone:onDone, visit:visit, est:est};
         openModal(h);
       });
@@ -32514,7 +32689,7 @@ if(__w9orig_tableDepositScreen){
           + '<div class="kv"><span>المطعم</span><b>' + esc(b.name) + '</b></div>'
           + '<div class="kv"><span>الموعد</span><b>' + esc(date) + ' — ' + fmtHour(time) + ' — ' + guests + ' أشخاص</b></div>'
           + '<div class="kv"><span>العربون المطلوب الآن (من المنصة — يُخصم من إجمالي الحجز)</span><b class="price" style="font-size:1.15rem">' + egp(price) + '</b></div>'
-          + '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span><b>شروط الحجز — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />' + esc(S.policies.tableCancel) + '<br />مبلغ التأكيد هو العربون المحدد من المنصة (' + egp(price) + ') ويُخصم من إجمالي الحجز. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستا باي، حساب بنكي — العربون إلكتروني فقط (لا نقدي).</span></div>'
+          + '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span><b>شروط الحجز — اقرأها قبل تأكيد الدفع (نص تديره الإدارة من لوحة تحكم المنصة):</b><br />' + esc(S.policies.tableCancel) + '<br />مبلغ التأكيد هو العربون الذي حدده صاحب النشاط (' + egp(price) + ') ويُخصم من إجمالي الحجز. الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستا باي، حساب بنكي — العربون إلكتروني فقط (لا نقدي).</span></div>'
           + '<div class="form-actions"><button class="btn btn-gold" onclick="confirmTableBooking(\'' + bizId + '\',\'' + date + '\',' + time + ',' + guests + ')">تأكيد ودفع العربون المباشر لصاحب النشاط — ' + egp(price) + '</button><button class="btn btn-ghost" onclick="openTableBooking(\'' + bizId + '\')">رجوع</button></div>';
         openModal(h);
       });
