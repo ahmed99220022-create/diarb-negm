@@ -251,6 +251,13 @@ export class PeopleService {
     @InjectDataSource() private ds: DataSource,
   ) {}
 
+  /** Fix round 2 (D9c) — نفس نمط commerce: صفوف تأكيد إيصالات
+   *  الاشتراكات/العمولات تُخزَّن بالاسم ورقم المورد وقت الكتابة. */
+  private async auditActorName(userId: string): Promise<string | null> {
+    const u = await this.users.findOne({ where: { id: userId } });
+    return u?.fullName ?? null;
+  }
+
   /** R35 (D-56/D8) — the backend read of the city.* settings keys: the
    *  city name / governorate an address is stored with come from the
    *  owner's city settings (POST /admin/config city.nameAr /
@@ -2886,8 +2893,10 @@ export class PeopleService {
       await this.vendors.save(v);
     }
     await this.audit.save(this.audit.create({
-      actorId: opts.admin.id, action: opts.auditAction, resourceType: 'subscription',
-      resourceId: s.id, details: { vendorId: s.vendorId, method: opts.method, ...(opts.auditDetails ?? {}) },
+      actorId: opts.admin.id, actorName: await this.auditActorName(opts.admin.id),
+      action: opts.auditAction, resourceType: 'subscription',
+      resourceId: s.id, resourceName: v?.nameAr ?? null,
+      details: { vendorId: s.vendorId, method: opts.method, ...(opts.auditDetails ?? {}) },
     }));
     if (v) {
       await this.notifications.save(this.notifications.create({
@@ -3243,8 +3252,9 @@ export class PeopleService {
         // mislabel a genuinely-paid receipt). The resolution gets its
         // own distinct action: 'commission.receipt_already_settled'.
         await this.audit.save(this.audit.create({
-          actorId: admin.id, action: 'commission.receipt_already_settled', resourceType: 'subscription_payment_receipt',
-          resourceId: r.id, details: {
+          actorId: admin.id, actorName: await this.auditActorName(admin.id),
+          action: 'commission.receipt_already_settled', resourceType: 'subscription_payment_receipt',
+          resourceId: r.id, resourceName: v?.nameAr ?? null, details: {
             vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
             settledVia: 'commission.cash_paid', paidSinceSubmit: Math.round(paidSinceSubmit * 100) / 100,
           },
@@ -3263,8 +3273,10 @@ export class PeopleService {
         amount: Number(r.amount), method: r.method, paidAt: new Date(),
       });
       await this.audit.save(this.audit.create({
-        actorId: admin.id, action: 'commission.receipt_confirmed', resourceType: 'subscription_payment_receipt',
-        resourceId: r.id, details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null },
+        actorId: admin.id, actorName: await this.auditActorName(admin.id),
+        action: 'commission.receipt_confirmed', resourceType: 'subscription_payment_receipt',
+        resourceId: r.id, resourceName: v?.nameAr ?? null,
+        details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null },
       }));
       await this.notifications.save(this.notifications.create({
         userId: v.ownerId, type: 'commission', titleAr: 'تم تأكيد إيصال عمولتك',
@@ -3307,8 +3319,9 @@ export class PeopleService {
       // distinct action, never 'subscription.receipt_confirmed' (the
       // money-settling confirm) and never 'subscription.receipt_rejected'.
       await this.audit.save(this.audit.create({
-        actorId: admin.id, action: 'subscription.receipt_already_settled', resourceType: 'subscription_payment_receipt',
-        resourceId: r.id, details: {
+        actorId: admin.id, actorName: await this.auditActorName(admin.id),
+        action: 'subscription.receipt_already_settled', resourceType: 'subscription_payment_receipt',
+        resourceId: r.id, resourceName: v?.nameAr ?? null, details: {
           vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
           receiptMonth, settledVia: 'manual',
         },

@@ -875,6 +875,15 @@ export class CommerceService {
     private uploads: UploadsService,
   ) {}
 
+  /** Fix round 2 (D9c) — صفوف التدقيق التي تكتبها مسارات التأكيد
+   *  كانت تخزّن actorId فقط بلا actorName/resourceName (نمط D8a):
+   *  أي قارئ لا يحلّ الاسم يعرض «—». يُخزَّن الاسم ورقم المورد
+   *  وقت الكتابة؛ والقارئ يبقى احتياطًا للصفوف القديمة. */
+  private async auditActorName(userId: string): Promise<string | null> {
+    const u = await this.users.findOne({ where: { id: userId } });
+    return u?.fullName ?? null;
+  }
+
   /** R35 (D-62) — scoped-employee read check for one vendor's rows.
    *  The employee's EFFECTIVE permissions (DB-resolved, never the JWT
    *  claim) must include the view permission AND his scopeVendorId must
@@ -1930,8 +1939,9 @@ export class CommerceService {
       note: 'Wallet credit covered the full order total — auto-confirmed, no online transfer due',
     });
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'order.payment_confirmed', resourceType: 'order',
-      resourceId: target.id, details: {
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'order.payment_confirmed', resourceType: 'order',
+      resourceId: target.id, resourceName: target.orderNumber, details: {
         orderNumber: target.orderNumber, amount: Number(target.total),
         walletCreditApplied: Number(target.walletCreditApplied ?? 0),
         autoConfirmed: true, reason: 'wallet_full_coverage',
@@ -1955,8 +1965,9 @@ export class CommerceService {
     if (!target.paidAt) target.paidAt = new Date();
     await this.bookings.save(target);
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'booking.payment_confirmed', resourceType: 'booking',
-      resourceId: target.id, details: {
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'booking.payment_confirmed', resourceType: 'booking',
+      resourceId: target.id, resourceName: target.bookingNumber, details: {
         bookingNumber: target.bookingNumber, amount: Number(target.totalPrice),
         autoConfirmed: true, reason: 'zero_total',
       },
@@ -2195,8 +2206,10 @@ export class CommerceService {
       orderId: o.id, status: 'confirmed', changedBy: user.id, note: 'Vendor confirmed payment receipt',
     });
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'order.payment_confirmed', resourceType: 'order',
-      resourceId: o.id, details: { orderNumber: o.orderNumber, amount: Number(o.total) },
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'order.payment_confirmed', resourceType: 'order',
+      resourceId: o.id, resourceName: o.orderNumber,
+      details: { orderNumber: o.orderNumber, amount: Number(o.total) },
     }));
     // Paid order goes straight to the vendor + courier pool — NO admin review.
     // Fix round 14: a NEAR multi-merchant group joins ONE job (one
@@ -3131,8 +3144,10 @@ export class CommerceService {
       note: `Vendor confirmed receipt ${o.receiptNumber ?? ''} (${o.receiptMethod ?? ''}, ${o.receiptAmount ?? ''} EGP)`,
     });
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'order.receipt_confirmed', resourceType: 'order',
-      resourceId: o.id, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total) },
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'order.receipt_confirmed', resourceType: 'order',
+      resourceId: o.id, resourceName: o.orderNumber,
+      details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total) },
     }));
     await this.createDeliveryForOrder(o, v);
     // R60 (D2) — product orders: «استلم المبلغ وجاري تجهيز طلبك»
@@ -3241,8 +3256,10 @@ export class CommerceService {
       { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
     );
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'booking.receipt_confirmed', resourceType: 'booking',
-      resourceId: b.id, details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, method: b.receiptMethod, amount: Number(b.receiptAmount ?? b.totalPrice) },
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'booking.receipt_confirmed', resourceType: 'booking',
+      resourceId: b.id, resourceName: b.bookingNumber,
+      details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, method: b.receiptMethod, amount: Number(b.receiptAmount ?? b.totalPrice) },
     }));
     // R60 (D2) — bookings are neutral: never «التجهيز والتوصيل» for
     // a doctor / field / hall — a booking is confirmed, not prepared.
@@ -6315,8 +6332,10 @@ export class CommerceService {
     );
     await this.bookings.save(b);
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'booking.payment_confirmed', resourceType: 'booking',
-      resourceId: b.id, details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice) },
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'booking.payment_confirmed', resourceType: 'booking',
+      resourceId: b.id, resourceName: b.bookingNumber,
+      details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice) },
     }));
     // R60 (D2) — bookings are neutral (same wording as
     // confirmBookingReceipt above): no «التجهيز والتوصيل».

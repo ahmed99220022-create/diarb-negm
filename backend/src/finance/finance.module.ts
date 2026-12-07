@@ -16,7 +16,8 @@ import { Repository, DataSource, Between, In } from 'typeorm';
 import { IsString, IsNumber, Min, IsNotEmpty, Matches } from 'class-validator';
 import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
-  PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor,
+  PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
+  AdPayment, AdCampaign, Vendor,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
@@ -643,63 +644,97 @@ export class FinanceService {
     });
 
     // ---- byVendor (F8 — النسبة الفعالة + النموذج في كل صف) ----
-    const byVendorMap = new Map<string, {
-      id: string; name: string; count: number; paid: number; supplied: number;
-      hold: number; refunded: number; commission: number;
+    // Fix round 2 (D9b) — قاعدة المطابقة: مجموع counts في byVendor
+    // يساوي totals.count دائمًا، ومجموع gross يساوي totals.gross.
+    // سطور الاشتراكات/الإعلانات تحمل مالها في gross فقط (paid صفر
+    // بالتصميم — المال في totals.subscription/adRevenue لا في paid)،
+    // فكانت أعمدة byVendor المالية تُظهر صفرًا لها رغم عدّها؛ الآن
+    // لكل صف أعمدة gross + subscription + adRevenue تظهر مالها.
+    // وسطر بلا نشاط قابل للحل (vendorId null أو نشاط محذوف) كان
+    // يُسقَط صامتًا بـ `if (!t || !v) continue` — الآن يذهب إلى صف
+    // «بلا نشاط محدد» الظاهر، فلا سطر يختفي من أي جدول.
+    type ByVendorRow = {
+      id: string | null; name: string; count: number; paid: number; supplied: number;
+      hold: number; refunded: number; commission: number; gross: number;
+      subscription: number; adRevenue: number;
       commissionRate: number; commissionModel: string; commissionReason: string;
-    }>();
+    };
+    const newByVendorRow = (id: string | null, name: string, rate: number, model: string, reason: string): ByVendorRow => ({
+      id, name, count: 0, paid: 0, supplied: 0, hold: 0,
+      refunded: 0, commission: 0, gross: 0, subscription: 0, adRevenue: 0,
+      commissionRate: rate, commissionModel: model, commissionReason: reason,
+    });
+    const byVendorMap = new Map<string, ByVendorRow>();
     for (const v of vendorRows) {
       const t = vendorTerms.get(v.id)!;
-      byVendorMap.set(v.id, {
-        id: v.id, name: v.nameAr, count: 0, paid: 0, supplied: 0, hold: 0,
-        refunded: 0, commission: 0,
-        commissionRate: t.rate, commissionModel: t.model, commissionReason: t.reason,
-      });
+      byVendorMap.set(v.id, newByVendorRow(v.id, v.nameAr, t.rate, t.model, t.reason));
     }
-    for (const l of lines) {
-      if (!l.vendorId) continue;
-      let row = byVendorMap.get(l.vendorId);
-      if (!row) {
-        // نطاق العميل/المندوب: النشاط ظهر في سطوره فقط (ليس في
-        // vendorRows) — يُنشأ صفه من شروطه المحملة أعلاه.
-        const t = vendorTerms.get(l.vendorId);
-        const v = vendorById.get(l.vendorId);
-        if (!t || !v) continue;
-        row = {
-          id: v.id, name: v.nameAr, count: 0, paid: 0, supplied: 0, hold: 0,
-          refunded: 0, commission: 0,
-          commissionRate: t.rate, commissionModel: t.model, commissionReason: t.reason,
-        };
-        byVendorMap.set(l.vendorId, row);
-      }
+    const unattributedVendor = newByVendorRow(null, 'بلا نشاط محدد', 0, 'subscription', 'سطر بلا نشاط قابل للحل — لا عمولة');
+    const addToByVendorRow = (row: ByVendorRow, l: ReportLine) => {
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
       row.supplied = round2(row.supplied + l.supplied);
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
       row.commission = round2(row.commission + l.commission);
+      row.gross = round2(row.gross + l.gross);
+      if (l.kind === 'subscription') row.subscription = round2(row.subscription + l.gross);
+      if (l.kind === 'ad') row.adRevenue = round2(row.adRevenue + l.gross);
+    };
+    for (const l of lines) {
+      if (!l.vendorId) { addToByVendorRow(unattributedVendor, l); continue; }
+      let row = byVendorMap.get(l.vendorId);
+      if (!row) {
+        // نطاق العميل/المندوب: النشاط ظهر في سطوره فقط (ليس في
+        // vendorRows) — يُنشأ صفه من شروطه المحملة أعلاه.
+        const t = vendorTerms.get(l.vendorId);
+        const v = vendorById.get(l.vendorId);
+        if (!t || !v) { addToByVendorRow(unattributedVendor, l); continue; }
+        row = newByVendorRow(v.id, v.nameAr, t.rate, t.model, t.reason);
+        byVendorMap.set(l.vendorId, row);
+      }
+      addToByVendorRow(row, l);
     }
-    const byVendor = [...byVendorMap.values()];
+    const byVendor: ByVendorRow[] = [...byVendorMap.values()];
+    if (unattributedVendor.count > 0) byVendor.push(unattributedVendor);
 
     // ---- byCustomer ----
+    // Fix round 2 (D9b) — سطور الاشتراكات/الإعلانات بلا عميل
+    // (customerId null) كانت تُستبعد من byCustomer صامتًا، فمجموعه
+    // أقل من العنوان. الآن الباقي غير المنسوب يظهر صراحةً في صف
+    // «بلا عميل محدد» آخر الجدول: مجموع counts يساوي totals.count.
     const byCustomerMap = new Map<string, {
-      id: string; name: string | null; phone: string | null; count: number;
-      paid: number; supplied: number; hold: number; refunded: number;
+      id: string | null; name: string | null; phone: string | null; count: number;
+      paid: number; supplied: number; hold: number; refunded: number; gross: number;
     }>();
+    const unattributedCustomer = {
+      id: null as string | null, name: 'بلا عميل محدد', phone: null as string | null,
+      count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0,
+    };
     for (const l of lines) {
-      if (!l.customerId) continue;
+      if (!l.customerId) {
+        unattributedCustomer.count += 1;
+        unattributedCustomer.paid = round2(unattributedCustomer.paid + l.paid);
+        unattributedCustomer.supplied = round2(unattributedCustomer.supplied + l.supplied);
+        unattributedCustomer.hold = round2(unattributedCustomer.hold + l.hold);
+        unattributedCustomer.refunded = round2(unattributedCustomer.refunded + l.refunded);
+        unattributedCustomer.gross = round2(unattributedCustomer.gross + l.gross);
+        continue;
+      }
       const row = byCustomerMap.get(l.customerId) ?? {
         id: l.customerId, name: l.customerName, phone: l.customerPhone,
-        count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0,
+        count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0,
       };
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
       row.supplied = round2(row.supplied + l.supplied);
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
+      row.gross = round2(row.gross + l.gross);
       byCustomerMap.set(l.customerId, row);
     }
     const byCustomer = [...byCustomerMap.values()];
+    if (unattributedCustomer.count > 0) byCustomer.push(unattributedCustomer);
 
     // ---- byProduct: المباع من كل منتج (F9 — مصدر خادمي لأرقام
     // «متابعة المبيعات» بدل العدّاد المحلي p.orders في الواجهة) ----
@@ -764,11 +799,25 @@ export class FinanceService {
       from: range.from ?? undefined, to: range.to ?? undefined, scope,
     });
 
+    // Fix round 2 (D9b) — إثبات المطابقة في الرد نفسه: كل جدول
+    // مجموعُه يساوي العنوان، وأي باقٍ غير منسوب يظهر صراحةً لا
+    // صامتًا. الواجهة تعرض هذه الأرقام تحت الإجماليات.
+    const reconciliation = {
+      lines: totals.count,
+      byVendor: byVendor.reduce((s, r) => s + r.count, 0),
+      byCustomer: byCustomer.reduce((s, r) => s + r.count, 0),
+      daily: daily.reduce((s, r) => s + r.count, 0),
+      unattributedVendor: unattributedVendor.count,
+      unattributedCustomer: unattributedCustomer.count,
+      gross: totals.gross,
+      byVendorGross: round2(byVendor.reduce((s, r) => s + r.gross, 0)),
+    };
     return {
       from: range.from, to: range.to,
       scope: scope.kind === 'all' ? 'all' : scope.kind,
       person,
       lines, totals, byVendor, byCustomer, byProduct, daily, approvals,
+      reconciliation,
     };
   }
 
@@ -786,6 +835,10 @@ export class FinanceService {
       return true;
     };
     type Row = {
+      // Fix round 2 (ledgers) — معرّف ثابت + نشاط الصف، حتى يعرض
+      // قسم «المالية والتسويات» الدفتر نفسه (GET /finance/ledger)
+      // بأعمدته كاملة (رقم العملية/النشاط) بدل مصدره القديم.
+      id: string; vendorId: string | null;
       date: string; time: string; kind: 'receipt' | 'subscription' | 'ad' | 'refund' | 'cost' | 'order';
       label: string; amount: number; direction: 'in' | 'out'; ref: string | null; actorName: string | null;
     };
@@ -821,6 +874,7 @@ export class FinanceService {
         const b = r.bookingId ? bById.get(r.bookingId) : undefined;
         const ref = o?.orderNumber ?? b?.bookingNumber ?? null;
         push({
+          id: r.id, vendorId: o?.vendorId ?? b?.vendorId ?? r.vendorId ?? null,
           date: dayStr(at) ?? '', time: timeStr(at), kind: 'receipt',
           label: `إيصال مؤكد ${r.receiptNumber ?? 'بدون رقم'} — ${ref ?? ''}`,
           amount: round2(Number(r.amount)), direction: 'in', ref,
@@ -844,6 +898,7 @@ export class FinanceService {
       for (const sp of spList) {
         if (!inRange(sp.paidAt)) continue;
         push({
+          id: sp.id, vendorId: sp.vendorId,
           date: dayStr(sp.paidAt) ?? '', time: timeStr(sp.paidAt),
           kind: 'subscription',
           label: sp.kind === 'commission'
@@ -868,6 +923,7 @@ export class FinanceService {
         if (!inRange(ap.paidAt)) continue;
         const camp = ap.adId ? campById.get(ap.adId) : undefined;
         push({
+          id: ap.id, vendorId: ap.vendorId,
           date: dayStr(ap.paidAt) ?? '', time: timeStr(ap.paidAt), kind: 'ad',
           label: `إعلان مدفوع — ${camp?.titleAr ?? ''}`,
           amount: round2(Number(ap.amount)), direction: 'in',
@@ -894,6 +950,7 @@ export class FinanceService {
         const at = r.reviewedAt ?? r.createdAt;
         if (!inRange(at)) continue;
         push({
+          id: r.id, vendorId: r.vendorId ?? null,
           date: dayStr(at) ?? '', time: timeStr(at), kind: 'refund',
           label: `استرداد معتمد ${r.requestNumber} — ${r.vendorName ?? ''}`,
           amount: round2(Number(r.amount)), direction: 'out', ref: r.requestNumber,
@@ -922,6 +979,7 @@ export class FinanceService {
         const at = dByOrder.get(o.id)?.deliveredAt ?? o.updatedAt;
         if (!inRange(at)) continue;
         push({
+          id: o.id, vendorId: o.vendorId,
           date: dayStr(at) ?? '', time: timeStr(at), kind: 'order',
           label: `تحصيل نقدي عند التسليم — ${o.orderNumber}`,
           amount: round2(Number(o.total)), direction: 'in',
@@ -942,6 +1000,7 @@ export class FinanceService {
         if (range.from && c.date < range.from) continue;
         if (range.to && c.date > range.to) continue;
         push({
+          id: c.id, vendorId: null,
           date: c.date, time: '', kind: 'cost', label: c.label,
           amount: round2(Number(c.amount)), direction: 'out', ref: null,
           actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
@@ -1006,7 +1065,10 @@ export class FinanceService {
       ? await this.users.find({ where: actorIds.map((id) => ({ id })) })
       : [];
     const actorById = new Map(actors.map((u) => [u.id, u]));
-    const roleIds = [...new Set(actors.map((u) => u.customRoleId).filter((x): x is string => !!x))];
+    // Fix round 2 (D9c) — customRoleId قديمًا كان يحمل اسم الدور لا
+    // UUID؛ وصول اسمٍ إلى استعلام uuid كان يكسر القائمة كلها (500).
+    // مثل listAudit: الـ UUID فقط يصل إلى الاستعلام.
+    const roleIds = [...new Set(actors.map((u) => u.customRoleId).filter((x): x is string => !!x && UUID_RE.test(x)))];
     // أسماء الأدوار المخصصة — تُقرأ من جدول الأدوار مباشرة (بلا وحدة
     // أدوار كاملة هنا؛ الاسم فقط للعرض).
     const roleNames = new Map<string, string>();
@@ -1015,6 +1077,60 @@ export class FinanceService {
         'SELECT id, name FROM roles WHERE id = ANY($1)', [roleIds],
       ) as { id: string; name: string }[];
       for (const r of roleRows) roleNames.set(r.id, r.name);
+    }
+    // Fix round 2 (D9c) — حلّ اسم المورد لكل صف اعتماد: التفاصيل
+    // أولًا (رقم الطلب/الحجز/الطلب، ثم العناوين)، ثم بحث مجمّع حسب
+    // نوع المورد ومعرّفه — فصفوف تأكيد الإيصالات (order/booking
+    // receipt_confirmed و payment_confirmed) وصفوف الاشتراكات/
+    // العمولات كانت تُخزَّن بلا resourceName، فظهر «المورد» فارغًا
+    // رغم أن الرقم موجود في التفاصيل أو في الصف الأب.
+    const detailsOf = (r: (typeof rows)[number]): Record<string, unknown> => {
+      const d = r.details as unknown;
+      if (d && typeof d === 'object') return d as Record<string, unknown>;
+      if (typeof d === 'string') {
+        try { return JSON.parse(d) as Record<string, unknown>; } catch { return {}; }
+      }
+      return {};
+    };
+    const resNameById = new Map<string, string>();
+    const collectIds = (type: string) => [...new Set(
+      rows.filter((r) => r.resourceType === type && r.resourceId && UUID_RE.test(r.resourceId)).map((r) => r.resourceId!),
+    )];
+    const orderIds = collectIds('order');
+    if (orderIds.length) {
+      for (const o of await this.orders.findBy({ id: In(orderIds) })) resNameById.set(o.id, o.orderNumber);
+    }
+    const bookingIds = collectIds('booking');
+    if (bookingIds.length) {
+      for (const b of await this.bookings.findBy({ id: In(bookingIds) })) resNameById.set(b.id, b.bookingNumber);
+    }
+    const vendorResIds = collectIds('vendor');
+    if (vendorResIds.length) {
+      for (const v of await this.vendors.findBy({ id: In(vendorResIds) })) resNameById.set(v.id, v.nameAr);
+    }
+    const userResIds = collectIds('user');
+    if (userResIds.length) {
+      for (const u of await this.users.findBy({ id: In(userResIds) })) resNameById.set(u.id, u.fullName);
+    }
+    const adIds = collectIds('ad_campaign');
+    if (adIds.length) {
+      for (const a of await this.ads.findBy({ id: In(adIds) })) resNameById.set(a.id, a.titleAr);
+    }
+    const subReceiptIds = collectIds('subscription_payment_receipt');
+    if (subReceiptIds.length) {
+      const recs = await this.ds.getRepository(SubscriptionPaymentReceipt).findBy({ id: In(subReceiptIds) });
+      const vIds = [...new Set(recs.map((x) => x.vendorId))];
+      const vById = new Map((await this.vendors.findBy({ id: In(vIds) })).map((v) => [v.id, v.nameAr]));
+      for (const x of recs) {
+        resNameById.set(x.id, `إيصال ${x.receiptNumber ?? ''} — ${vById.get(x.vendorId) ?? ''}`.trim());
+      }
+    }
+    const subIds = collectIds('subscription');
+    if (subIds.length) {
+      const subs = await this.ds.getRepository(Subscription).findBy({ id: In(subIds) });
+      const vIds = [...new Set(subs.map((x) => x.vendorId))];
+      const vById = new Map((await this.vendors.findBy({ id: In(vIds) })).map((v) => [v.id, v.nameAr]));
+      for (const x of subs) resNameById.set(x.id, vById.get(x.vendorId) ?? x.id);
     }
     const out: {
       action: string; actorName: string | null; actorRole: string | null;
@@ -1028,7 +1144,7 @@ export class FinanceService {
       // نطاق الموظف/التاجر/العميل: الاعتماد يخص نطاقه فقط — الاعتماد
       // بلا مورد معروف (مثل منح دور) يظهر للمالك/الموظف فقط.
       if (scope.kind === 'vendor' && scope.vendorIds) {
-        const vId = (r.details as Record<string, unknown>)?.vendorId as string | undefined;
+        const vId = detailsOf(r)?.vendorId as string | undefined;
         if (vId && !scope.vendorIds.includes(vId)) continue;
         if (!vId && r.resourceType === 'vendor' && r.resourceId && !scope.vendorIds.includes(r.resourceId)) continue;
       }
@@ -1036,9 +1152,11 @@ export class FinanceService {
         if (r.actorId !== scope.customerId) continue;
       }
       if (scope.kind === 'courier') continue;
+      const det = detailsOf(r);
+      const storedActor = (r.actorName ?? '').trim();
       out.push({
         action: r.action,
-        actorName: r.actorName ?? actor?.fullName ?? null,
+        actorName: storedActor ? storedActor : (actor?.fullName ?? null),
         actorRole: actor
           ? actor.role === 'admin'
             ? 'مالك المنصة'
@@ -1047,11 +1165,18 @@ export class FinanceService {
               : actor.role === 'vendor' ? 'صاحب نشاط' : actor.role === 'courier' ? 'مندوب توصيل' : 'عميل'
           : null,
         time: r.createdAt ? new Date(r.createdAt).toISOString() : '',
-        resourceName: r.resourceName
-          ?? (r.details as Record<string, unknown>)?.orderNumber as string
-          ?? (r.details as Record<string, unknown>)?.bookingNumber as string
-          ?? (r.details as Record<string, unknown>)?.requestNumber as string
-          ?? null,
+        resourceName: (r.resourceName ?? '').trim()
+          || (det.orderNumber as string | undefined)
+          || (det.bookingNumber as string | undefined)
+          || (det.requestNumber as string | undefined)
+          || (det.titleAr as string | undefined)
+          || (det.nameAr as string | undefined)
+          || (det.vendorName as string | undefined)
+          || (det.userName as string | undefined)
+          || (det.name as string | undefined)
+          || (det.receiptNumber as string | undefined)
+          || (r.resourceId ? (resNameById.get(r.resourceId) ?? null) : null)
+          || null,
         details: r.details ?? {},
       });
     }
