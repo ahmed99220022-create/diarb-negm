@@ -1487,8 +1487,9 @@ export class AdminService {
    *  A corrupt value here would break every boot (public-settings) or
    *  every report (global commission), so bad shapes are rejected 400
    *  instead of stored. Unknown keys keep the old behaviour (any
-   *  object value) — city.*, table_deposit, news_visible,
-   *  default_delivery_fee are unaffected. */
+   *  object value) — city.*, table_deposit, news_visible are
+   *  unaffected. S3: `default_delivery_fee` is validated too ({fee}
+   *  number >= 0) — it prices every unmatched place. */
   private validateConfigValue(key: string, value: unknown): void {
     const bad = (msg: string): never => { throw new BadRequestException(`Invalid config ${key}: ${msg}`); };
     const asObj = (v: unknown, what: string): Record<string, unknown> => {
@@ -1499,6 +1500,14 @@ export class AdminService {
     if (key === 'commission_global' || key === 'global_commission_rate') {
       const o = asObj(value, 'expected {percent: 0..100}');
       if (!numIn(o.percent, 0, 100)) bad('expected {percent: 0..100}');
+    } else if (key === 'default_delivery_fee') {
+      // S3 (2026-12-07) — the owner-set default delivery fee ({fee}):
+      // the value every unmatched place quotes, so a corrupt row
+      // (string, negative, missing fee) is rejected 400 instead of
+      // stored and pricing quotes NaN. 0 is a real price (free
+      // delivery for unmatched places); the ceiling is a sanity cap.
+      const o = asObj(value, 'expected {fee: number >= 0}');
+      if (!numIn(o.fee, 0, 1e6)) bad('expected {fee: number >= 0}');
     } else if (key === 'ad_packages') {
       const o = asObj(value, 'expected {packages: [...]} with at least one package');
       if (!Array.isArray(o.packages) || !o.packages.length) bad('expected {packages: [...]} with at least one package');

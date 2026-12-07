@@ -52,6 +52,7 @@ import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/up
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
   AREA_ZONE_KEYWORDS, areaZoneId, normalizeArea, namesakeZoneId, zoneIdFromPlaceType,
+  defaultDeliveryFeeOf,
   FRESH_LOCATION_MINUTES, sortCouriersForVendor,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
@@ -1384,8 +1385,11 @@ export class CommerceService {
       // never 10, which matches no published tier (15/25/35/45). A
       // missing config row must not invent a fee tier of its own. This
       // is the ONE shared fallback — every fee quote (orders, courier
-      // legs) funnels through deliveryFeeForPlace.
-      return Number((cfg?.value as { fee?: number })?.fee ?? 15);
+      // legs) funnels through deliveryFeeForPlace. S3: the value itself
+      // is the owner's setting (POST /admin/config), read here through
+      // the shared pure helper — a corrupt row falls back to the city
+      // rate instead of pricing NaN.
+      return defaultDeliveryFeeOf(cfg?.value);
     };
     if (place) {      const exact = await this.fees.findOne({ where: { placeName: place, isActive: true } });
       if (exact) return { fee: Number(exact.fee), source: 'village', matchedPlace: exact.placeName };

@@ -27,6 +27,9 @@ import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
+/** S3 — the owner-set default delivery fee, shared with the quote
+ *  funnel (delivery-math): public price info, like the ad packages. */
+import { defaultDeliveryFeeOf } from '../delivery-math';
 
 function ref(prefix: string) {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
@@ -2423,8 +2426,13 @@ export class PublicSettingsController {
     // read — the vendor panel needs it before any owner sync runs.
     const visRow = await this.config.findOne({ where: { key: 'vendor_visibility' } });
     const vis = visRow?.value as Record<string, boolean> | null | undefined;
+    // S3 (2026-12-07) — the owner-set default delivery fee: a public
+    // price (every unmatched place quotes it), so guests get it on
+    // boot and the UI never falls back to a hardcoded 15.
+    const defaultDeliveryFee = defaultDeliveryFeeOf(byKey.get('default_delivery_fee'));
     return {
       newsVisible: news?.visible === true,
+      defaultDeliveryFee,
       vendorVisibility: vis ?? null,
       city: {
         nameAr: cityStr('city.nameAr', 'nameAr'),

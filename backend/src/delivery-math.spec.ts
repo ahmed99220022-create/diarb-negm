@@ -5,7 +5,8 @@
 import {
   NEAR_MERCHANT_KM, haversineKm, merchantsAreNear, allMerchantsNear,
   maxPairwiseKm, normalizeArea, areaZoneId, namesakeZoneId, courierDistanceKm,
-  sortCouriersForVendor, numCoord, FRESH_LOCATION_MINUTES,} from './delivery-math';
+  sortCouriersForVendor, numCoord, FRESH_LOCATION_MINUTES,
+  DEFAULT_DELIVERY_FEE, defaultDeliveryFeeOf,} from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
 const CITY = { lat: 30.751545, lng: 31.457491, area: 'ديرب نجم' };
@@ -254,5 +255,23 @@ describe('delivery-math (round 35 — courier distance order)', () => {
     const out = sortCouriersForVendor(CITY, [noLoc, justStale, atCutoff], NOW);
     // Exactly at the cutoff counts as fresh (>=); 1 ms older is stale.
     expect(out.map((c) => c.id)).toEqual(['atCutoff', 'justStale', 'noLoc']);
+  });
+});
+
+describe('defaultDeliveryFeeOf (S3 — owner-set default delivery fee)', () => {
+  it('the seeded city rate is 15', () => {
+    expect(DEFAULT_DELIVERY_FEE).toBe(15);
+  });
+  it('reads the owner-set {fee} value', () => {
+    expect(defaultDeliveryFeeOf({ fee: 22 })).toBe(22);
+    expect(defaultDeliveryFeeOf({ fee: 0 })).toBe(0);
+  });
+  it('a missing or corrupt row falls back to the city rate, never NaN', () => {
+    expect(defaultDeliveryFeeOf(undefined)).toBe(15);
+    expect(defaultDeliveryFeeOf(null)).toBe(15);
+    expect(defaultDeliveryFeeOf({})).toBe(15);
+    expect(defaultDeliveryFeeOf({ fee: '22' })).toBe(15);
+    expect(defaultDeliveryFeeOf({ fee: NaN })).toBe(15);
+    expect(defaultDeliveryFeeOf({ fee: -5 })).toBe(15);
   });
 });

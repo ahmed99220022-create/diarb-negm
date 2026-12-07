@@ -2930,3 +2930,171 @@ describe('F26 — mail transport status (admin-only, no mail sent)', () => {
     expect(status).toBe(403);
   });
 });
+
+// S3 (2026-12-07, Ahmed: «أجور التوصيل أنا اللي بحددها — أقدر
+// أغيّرها في أي وقت وأضيف أماكن جديدة»): delivery fees are
+// owner-managed settings in the server fee table + the default city
+// fee — never hardcoded. The owner adds a place -> the checkout quote
+// prices it; changes a fee -> new quotes follow, old orders keep
+// their stored fee; changes the default -> unmatched places quote
+// the new default; deletes/deactivates a place -> it falls back to
+// the default. Runs last in declaration order; restores the default
+// fee (15) and deletes the test place at the end, so a re-run on the
+// same DB starts clean.
+describe('S3 — owner-managed delivery fees', () => {
+  const S3_PLACE = 'قرية اختبار S3';
+  const S3_NOWHERE = 'مكان بلا سعر S3';
+  let receiptSeq = 0;
+  const receiptNo = () => `S3-${Date.now()}-${receiptSeq++}`;
+
+  async function login(phone: string, password: string): Promise<string> {
+    const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+    expect([200, 201]).toContain(status);
+    expect(body.token).toBeTruthy();
+    return body.token as string;
+  }
+  const ownerTok = () => login('01000000000', process.env.OWNER_PASSWORD as string);
+  const customerTok = () => login('01000000003', seedPassword());
+  const vendorTok = () => login('01000000001', seedPassword());
+
+  async function seededRestaurant() {
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+    expect(vendor).toBeTruthy();
+    const prods = await get(`/vendors/${vendor.id}/products`);
+    expect(prods.status).toBe(200);
+    const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+    expect(product).toBeTruthy();
+    return { vendor, product };
+  }
+  async function makeOrderAt(token: string, vendorId: string, productId: string, place: string) {
+    const { status, body } = await req('POST', '/orders', token, {
+      vendorId, items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place,
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.id).toBeTruthy();
+    return body;
+  }
+  async function quoteFee(token: string, vendorId: string, place: string): Promise<number> {
+    const { status, body } = await req('POST', '/delivery-fees/calculate', token, {
+      vendorIds: [vendorId], place,
+    });
+    expect([200, 201]).toContain(status);
+    return Number(body.customerFee);
+  }
+  async function feeRowId(admin: string, place: string): Promise<string | null> {
+    const { status, body } = await req('GET', '/admin/delivery-fees', admin);
+    expect(status).toBe(200);
+    const row = (body as any[]).find((f) => f.placeName === place);
+    return row ? (row.id as string) : null;
+  }
+  async function setDefaultFee(admin: string, fee: number) {
+    const { status } = await req('POST', '/admin/config', admin, {
+      key: 'default_delivery_fee', value: { fee },
+    });
+    expect([200, 201]).toContain(status);
+  }
+
+  it('(a) owner adds a new place -> the public list shows it and the quote prices it', async () => {
+    const admin = await ownerTok();
+    const { vendor } = await seededRestaurant();
+    const customer = await customerTok();
+    const created = await req('POST', '/admin/delivery-fees', admin, {
+      placeName: S3_PLACE, placeType: 'village', fee: 20, etaMin: 50,
+    });
+    expect([200, 201]).toContain(created.status);
+    expect(created.body.placeName).toBe(S3_PLACE);
+    expect(Number(created.body.fee)).toBe(20);
+    const list = await get('/delivery-fees');
+    expect(list.status).toBe(200);
+    const row = (list.body as any[]).find((f) => f.placeName === S3_PLACE);
+    expect(row).toBeTruthy();
+    expect(Number(row.fee)).toBe(20);
+    expect(await quoteFee(customer, vendor.id, S3_PLACE)).toBe(20);
+  });
+
+  it('(e) a confirmed order for the new place creates a delivery task with its fee', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await customerTok();
+    const vTok = await vendorTok();
+    const admin = await ownerTok();
+    const order = await makeOrderAt(customer, vendor.id, product.id, S3_PLACE);
+    expect(Number(order.cashOnDeliveryFee)).toBe(20);
+    const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('confirmed');
+    const pool = await req('GET', '/deliveries/pool', admin);
+    expect(pool.status).toBe(200);
+    const task = (pool.body as any[]).find((d) => d.orderId === order.id);
+    expect(task).toBeTruthy();
+    expect(Number(task.fee)).toBe(20);
+    // Keep the order id for (b): the stored fee must not move.
+    (globalThis as any).__s3OrderId = order.id;
+  });
+
+  it('(b) owner changes the fee -> new quotes follow, the old order keeps its stored fee', async () => {
+    const admin = await ownerTok();
+    const { vendor } = await seededRestaurant();
+    const customer = await customerTok();
+    const vTok = await vendorTok();
+    const rowId = await feeRowId(admin, S3_PLACE);
+    expect(rowId).toBeTruthy();
+    const patched = await req('PATCH', `/admin/delivery-fees/${rowId}`, admin, { fee: 30 });
+    expect(patched.status).toBe(200);
+    expect(Number(patched.body.fee)).toBe(30);
+    expect(await quoteFee(customer, vendor.id, S3_PLACE)).toBe(30);
+    const orderId = (globalThis as any).__s3OrderId as string;
+    expect(orderId).toBeTruthy();
+    const view = await req('GET', `/orders/${orderId}`, vTok);
+    expect(view.status).toBe(200);
+    expect(Number(view.body.cashOnDeliveryFee)).toBe(20);
+  });
+
+  it('(c) owner changes the default fee -> unmatched places quote it; a corrupt default is rejected', async () => {
+    const admin = await ownerTok();
+    const { vendor } = await seededRestaurant();
+    const customer = await customerTok();
+    await setDefaultFee(admin, 22);
+    expect(await quoteFee(customer, vendor.id, S3_NOWHERE)).toBe(22);
+    const ps = await get('/public-settings');
+    expect(ps.status).toBe(200);
+    expect(Number(ps.body.defaultDeliveryFee)).toBe(22);
+    const bad = await req('POST', '/admin/config', admin, {
+      key: 'default_delivery_fee', value: { fee: '22' },
+    });
+    expect(bad.status).toBe(400);
+    // The rejected write changed nothing: the default is still 22.
+    expect(await quoteFee(customer, vendor.id, S3_NOWHERE)).toBe(22);
+  });
+
+  it('(d) deactivating falls back to the default, reactivating restores it, deleting falls back again', async () => {
+    const admin = await ownerTok();
+    const { vendor } = await seededRestaurant();
+    const customer = await customerTok();
+    const rowId = await feeRowId(admin, S3_PLACE);
+    expect(rowId).toBeTruthy();
+    const off = await req('PATCH', `/admin/delivery-fees/${rowId}`, admin, { isActive: false });
+    expect(off.status).toBe(200);
+    expect(await quoteFee(customer, vendor.id, S3_PLACE)).toBe(22);
+    const listOff = await get('/delivery-fees');
+    expect((listOff.body as any[]).some((f) => f.placeName === S3_PLACE)).toBe(false);
+    const on = await req('PATCH', `/admin/delivery-fees/${rowId}`, admin, { isActive: true });
+    expect(on.status).toBe(200);
+    expect(await quoteFee(customer, vendor.id, S3_PLACE)).toBe(30);
+    const del = await req('DELETE', `/admin/delivery-fees/${rowId}`, admin);
+    expect(del.status).toBe(200);
+    expect(await feeRowId(admin, S3_PLACE)).toBeNull();
+    expect(await quoteFee(customer, vendor.id, S3_PLACE)).toBe(22);
+    // Restore the seeded default so later suites see the city rate.
+    await setDefaultFee(admin, 15);
+    expect(await quoteFee(customer, vendor.id, S3_NOWHERE)).toBe(15);
+    const ps = await get('/public-settings');
+    expect(Number(ps.body.defaultDeliveryFee)).toBe(15);
+  });
+});
