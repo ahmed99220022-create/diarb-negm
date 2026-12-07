@@ -1996,7 +1996,8 @@ function subPill(st){
   if(st==='owed') return '<span class="pill pill-late">مستحق</span>';
   if(st==='late') return '<span class="pill pill-late">متأخر</span>';
   if(st==='grace') return '<span class="pill pill-grace">في فترة السماح</span>';
-  if(st==='suspended') return '<span class="pill pill-susp">موقوف</span>';
+  /* F23 (role-audit): نفس كلمة w4SubStatusAr — «موقوف مؤقتًا» في كل العروض. */
+  if(st==='suspended') return '<span class="pill pill-susp">موقوف مؤقتًا</span>';
   if(st==='none') return '<span class="pill pill-late">لا يوجد اشتراك</span>';
   if(st==='loading') return '<span class="pill">…</span>';
   return '<span class="pill">—</span>';
@@ -5673,17 +5674,21 @@ function toggleCat(id, on){
   if(id === 'news'){
     if(!S.settings) S.settings = {};
     S.settings.newsVisible = !!on;
-    if(typeof getToken === 'function' && getToken()) apiPost('/admin/config', {key: 'news_visible', value: {visible: !!on}}).catch(function(){});
   }
   if(c.uuid && typeof getToken === 'function' && getToken()){
     apiPatch('/categories/' + c.uuid, {isActive: !!on}).then(function(){
       c.enabled = !!on;
+      /* F21: مزامنة مفتاح الظهور بعد تأكيد الخادم لتغيير القسم — لا
+         تُبتلع أخطاؤها صامتةً وإلا عاد المفتاحان مختلفين. */
+      if(id === 'news' && typeof getToken === 'function' && getToken()) apiPost('/admin/config', {key: 'news_visible', value: {visible: !!on}}).catch(function(){ toast('تم تغيير حالة القسم، لكن مزامنة إعداد ظهور الأخبار فشلت — أعد تحميل الصفحة.', true); });
       addLog((on?'فعّل':'عطّل')+' المالك قسم «'+c.name+'».');
       saveState(); render();
       toast(on? 'تم تفعيل قسم «'+c.name+'» — يظهر الآن للمستخدمين.' : 'تم تعطيل قسم «'+c.name+'» — اختفى من الصفحة الرئيسية للمستخدم.');
     }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر تغيير حالة القسم — حاول مرة أخرى.'), true); render(); });
     return;
   }
+  /* F21: بلا خادم — زامن المفتاح محليًا فقط، وأظهر فشل المزامنة. */
+  if(id === 'news' && typeof getToken === 'function' && getToken()) apiPost('/admin/config', {key: 'news_visible', value: {visible: !!on}}).catch(function(){ toast('تم تغيير حالة القسم، لكن مزامنة إعداد ظهور الأخبار فشلت — أعد تحميل الصفحة.', true); });
   c.enabled = on;
   addLog((on?'فعّل':'عطّل')+' المالك قسم «'+c.name+'».');
   saveState(); render();
@@ -8344,7 +8349,8 @@ function adminBanners(){
      — fetch it once per session and re-render. */
   if(typeof w4IsOwner === 'function' && w4IsOwner() && !window.__w35BannersSynced && typeof getToken === 'function' && getToken()){
     window.__w35BannersSynced = true;
-    w35RefreshBanners(true).catch(function(){ try{ window.__w35BannersSynced = false; }catch(e){} });
+    try{ window.__w35BannersLoading = true; }catch(e){}
+    w35RefreshBanners(true).catch(function(){ try{ window.__w35BannersSynced = false; window.__w35BannersLoading = false; }catch(e){} });
   }
   var h = '<p class="muted" style="margin-top:0">البنرات تظهر في الصفحة الرئيسية لواجهة المستخدم مباشرة تحت شريط البحث. أضف بنرًا أو عدّله أو عطّله أو احذفه — دون أي تدخل برمجي.</p>'
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إضافة بنر جديد</h3><div class="form-grid">'
@@ -8353,7 +8359,12 @@ function adminBanners(){
     + '</div><div class="field" style="margin-top:10px"><label for="bn-text">نص البنر *</label><textarea id="bn-text" rows="2" placeholder="نص قصير يظهر للمستخدم داخل البنر…"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="addBanner()">'+icon('plus')+' إضافة البنر</button></div></section>'
     + '<div class="grid" style="gap:10px">';
-  if(!S.banners.length) h += '<div class="empty">لا توجد بنرات — أضف أول بنر من النموذج بالأعلى.</div>';
+  /* F19 (role-audit): لا تعرض «لا توجد بنرات» كاذبة أثناء أول مزامنة —
+     أثناء التحميل تُعرض حالة تحميل، والقائمة الفارغة تُعرض فقط بعد
+     مزامنة مكتملة فعلًا. */
+  if(!S.banners.length && window.__w35BannersLoading) h += '<div class="empty">جارٍ تحميل البنرات من المنصة…</div>';
+  else if(!S.banners.length) h += '<div class="empty">لا توجد بنرات — أضف أول بنر من النموذج بالأعلى.</div>';
+  if(window.__w35BannersFallback) h += '<div class="notice notice-gold" style="margin-bottom:10px">' + icon('info') + '<span>تعذّر قراءة القائمة الكاملة من المنصة — تُعرض هنا البنرات الظاهرة للجمهور فقط (المخفية لا تظهر). <button class="btn btn-ghost btn-sm" onclick="try{ window.__w35BannersSynced=false; window.__w35BannersFallback=false; }catch(e){} render()">إعادة المحاولة</button></span></div>';
   S.banners.forEach(function(bn){
     h += '<div class="card row-card"><span style="width:14px;align-self:stretch;border-radius:8px;background:'+esc(bn.color)+'"></span>'
       + '<div class="grow"><div class="field"><label>العنوان</label><input id="bnt-'+bn.id+'" value="'+esc(bn.title)+'" /></div>'
@@ -8380,28 +8391,34 @@ function w35RefreshBanners(admin){
     if(rows && typeof rows === 'object') return rows.items || rows.banners || rows.rows || rows.data || [];
     return [];
   }
-  return apiGet(url).then(function(rows){
-    var list = __unwrap(rows);
-    /* F19 (role-audit): الرئيسية أظهرت بنرين والإدارة 0 — إن رجع
-       /banners/admin فارغًا رغم وجود بنرات ظاهرة للجمهور، يُقرأ
-       القائم العام كاحتياط بدل عرض قائمة فارغة كاذبة. */
-    if(admin && !list.length){
-      return apiGet('/banners').then(function(pub){
-        S.banners = __unwrap(pub).map(w35BannerFromServer);
-        try{ window.__w35BannersSynced = true; }catch(e){}
-        saveState(); render();
-        return S.banners;
-      }).catch(function(){
-        S.banners = [];
-        try{ window.__w35BannersSynced = true; }catch(e){}
-        saveState(); render();
-        return S.banners;
-      });
-    }
+  function __apply(list){
     S.banners = (list || []).map(w35BannerFromServer);
-    try{ window.__w35BannersSynced = true; }catch(e){}
+    try{ window.__w35BannersSynced = true; window.__w35BannersLoading = false; }catch(e){}
     saveState(); render();
     return S.banners;
+  }
+  /* F19 (role-audit): الرئيسية أظهرت بنرين والإدارة 0 — إن رجع
+     /banners/admin فارغًا أو فشل، يُقرأ القائم العام كاحتياط بدل
+     عرض قائمة فارغة كاذبة. القائمة الاحتياطية لا تشمل البنرات
+     المخفية، فيُعلَّم ذلك في التبويب. وإن فشل القائم العام أيضًا،
+     تُبقي القائمة الحالية ولا تُمسح بقائمة فارغة. */
+  function __publicFallback(){
+    return apiGet('/banners').then(function(pub){
+      var pl = __unwrap(pub);
+      try{ window.__w35BannersFallback = pl.length > 0; }catch(e){}
+      return __apply(pl);
+    });
+  }
+  var __triedFallback = false;
+  return apiGet(url).then(function(rows){
+    var list = __unwrap(rows);
+    if(admin && !list.length){ __triedFallback = true; return __publicFallback(); }
+    try{ window.__w35BannersFallback = false; }catch(e){}
+    return __apply(list);
+  }).catch(function(err){
+    if(!admin || __triedFallback) throw err;
+    __triedFallback = true;
+    return __publicFallback();
   });
 }
 function addBanner(){
@@ -14409,6 +14426,10 @@ function w35RefreshCats(){
       return {id: local, uuid: c.id, slug: c.slug, name: c.nameAr || seed.name || c.slug, icon: c.icon || seed.icon || 'box', color: seed.color || '#11603f', enabled: c.isActive !== false};
     });
     S.slugToLocal = slugMap; S.catUuid = uuidMap; S.catByUuid = byUuid;
+    /* F21 (role-audit): إعادة تحميل الأقسام من الخادم يجب ألا تعيد
+       الخلاف بين مفتاحي الأخبار — إن كان مفتاح الظهور محمّلًا، حالة
+       قسم الأخبار تتبعه. */
+    try{ if(S.settings && typeof S.settings.newsVisible === 'boolean'){ S.cats.forEach(function(c){ if(c.id === 'news') c.enabled = !!S.settings.newsVisible; }); } }catch(e){}
     saveState(); render();
     return S.cats;
   });
@@ -25776,6 +25797,10 @@ function w4SaveOwnerPayDetails(){
     wallets: { vodafone: v('opd-w-vodafone'), etisalat: v('opd-w-etisalat'), orange: v('opd-w-orange') },
   }).then(function(d){
     W4_OWNER_PAY_DETAILS = d || {};
+    /* F20 (role-audit): الحفظ من تبويب الاشتراكات يجب أن ينعكس في
+       نموذج الإعدادات أيضًا — حدّث نسخة الإعدادات المحلية بالقيمة
+       المحفوظة نفسها. */
+    try{ if(W4.config) W4.config.owner_payment_details = d || {}; }catch(e){}
     /* The vendor modal caches its own copy — drop it so the next
        payment shows the new details. */
     try{ if(typeof SUB_PAY_DETAILS !== 'undefined') SUB_PAY_DETAILS = undefined; }catch(e){}
@@ -25954,6 +25979,12 @@ saveBizTerms = function(bizId){
 var __w4orig_adminSettings = (typeof adminSettings === 'function') ? adminSettings : null;
 var __w4orig_saveSettings = (typeof saveSettings === 'function') ? saveSettings : null;
 adminSettings = function(){
+  /* F20 (role-audit): لا تعرض حقول بيانات الدفع فارغةً قبل تحميل
+     الإعدادات من المنصة — إن لم تكن محمّلة بعد، اجلبها وأعد الرسم. */
+  if(typeof w4IsOwner === 'function' && w4IsOwner() && !W4.configLoaded && typeof w4SyncConfig === 'function' && !W4._opdConfigLoading){
+    W4._opdConfigLoading = true;
+    w4SyncConfig().then(function(){ W4._opdConfigLoading = false; try{ render(); }catch(e){} });
+  }
   var h = __w4orig_adminSettings ? __w4orig_adminSettings() : '';
   var city = {};
   try{ city = citySettings() || {}; }catch(e){}
@@ -26080,8 +26111,14 @@ function w4SaveFee(feeId){
 function w4SaveOwnerPay(){
   if(guardOwnerOnly('تعديل بيانات استلام الاشتراكات والعمولات')) return;
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  var val = {bankAccount: v('w4-opd-bank'), wallets: {vodafone: v('w4-opd-voda'), etisalat: v('w4-opd-etis'), orange: v('w4-opd-orange')}, instapay: v('w4-opd-insta')};
+  /* F20 (role-audit): نموذج الإعدادات بلا حقل «البنك» — احتفظ باسم البنك
+     المحفوظ سابقًا وإلا مسحه الحفظ من الإعدادات. */
+  var __prev = (typeof W4_OWNER_PAY_DETAILS === 'object' && W4_OWNER_PAY_DETAILS) || ((W4.config && W4.config.owner_payment_details) || {});
+  var val = {bankAccount: v('w4-opd-bank'), bankName: (typeof __prev.bankName === 'string' ? __prev.bankName : ''), wallets: {vodafone: v('w4-opd-voda'), etisalat: v('w4-opd-etis'), orange: v('w4-opd-orange')}, instapay: v('w4-opd-insta')};
   apiPost('/admin/config', {key: 'owner_payment_details', value: val}).then(function(){
+    /* F20: الحفظ من الإعدادات يجب أن ينعكس في تبويب الاشتراكات ونافذة
+       دفع التاجر أيضًا — أسقط نسخهما المخزنة. */
+    try{ W4_OWNER_PAY_DETAILS = undefined; if(typeof SUB_PAY_DETAILS !== 'undefined') SUB_PAY_DETAILS = undefined; }catch(e){}
     toast('تم حفظ بيانات استلام الاشتراكات والعمولات.');
     w4SyncConfig().then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
@@ -26108,7 +26145,9 @@ saveSettings = function(){
       (S.cats || []).forEach(function(c){ if(c.id === 'news') __nc = c; });
       if(__nc){
         __nc.enabled = __nv;
-        if(__nc.uuid && typeof getToken === 'function' && getToken()) apiPatch('/categories/' + __nc.uuid, {isActive: __nv}).catch(function(){});
+        /* F21: لا تُبتلع أخطاء مزامنة القسم صامتةً — وإلا عاد المفتاحان
+           مختلفين دون أن يدري المالك. */
+        if(__nc.uuid && typeof getToken === 'function' && getToken()) apiPatch('/categories/' + __nc.uuid, {isActive: __nv}).catch(function(){ toast('تم حفظ إعداد ظهور الأخبار، لكن مزامنة حالة القسم فشلت — أعد تحميل الصفحة.', true); });
       }
     }catch(e){}
   })();
@@ -27546,6 +27585,13 @@ adminTrust = function(){
   }
   var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>قاعدة ملزِمة: لا تُمنح أي شارة مقابل دفع اشتراك أو إعلان — أبدًا.</b> الشارة تُمنح فقط بعد استيفاء معايير التحقق الموضّحة لكل صاحب نشاط أدناه ومراجعة الإدارة، وتُسحب تلقائيًا فور تسجيل مخالفة مثبَتة. كل منح أو سحب يُسجَّل في سجل التدقيق.</span></div>'
     + (W4._badgesAllLoading ? '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span>جارٍ تحميل بيانات التوثيق لكل الأنشطة من المنصة…</span></div>' : '');
+  /* F22 (role-audit): التحميل الجماعي كان يعلّم «اكتمل» حتى لو فشل جلب
+     بعض الأنشطة، فبقيت صفوفها «لم تُحمَّل بعد» بلا إعادة محاولة —
+     تُعرض إعادة المحاولة عند وجود صفوف بلا بيانات بعد اكتمال التحميل. */
+  if(W4._badgesAllLoaded && !W4._badgesAllLoading){
+    var __missingTrust = (S.businesses || []).filter(function(b){ return !W4.badges[b.id]; });
+    if(__missingTrust.length) h += '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span>تعذّر تحميل بيانات التوثيق لـ ' + __missingTrust.length + ' من الأنشطة. <button class="btn btn-ghost btn-sm" onclick="try{ W4._badgesAllLoaded=false; W4._badgesAllLoading=false; }catch(e){} render()">إعادة تحميل بيانات التوثيق</button></span></div>';
+  }
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">معايير الشارات (ظاهرة لصاحب النشاط أيضًا)</h3>'
     + trustBadgeDefs().map(function(d){ return '<div class="kv"><span><b>' + esc(d.label) + '</b></span><span class="small">' + esc(d.criteria.join(' + ')) + '</span></div>'; }).join('')
     + '</section>';

@@ -23,7 +23,7 @@ import { Repository, DataSource, In, Not } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches } from 'class-validator';
 import {
-  Category, Vendor, Product, User, Notification, AuditLog,
+  AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
   paymentDetailForMethod, validateVendorPaymentSave,
   BookableResource, Order, Booking, RefundRequest,
@@ -549,7 +549,21 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const c = await this.cats.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Category not found');
-    Object.assign(c, dto); return this.cats.save(c);
+    Object.assign(c, dto);
+    const saved = await this.cats.save(c);
+    // F21 (role-audit): the news category's isActive and the
+    // news_visible config are ONE key — toggling the category must
+    // move the config too, server-side, so they can never diverge
+    // whichever client path writes. (The reverse direction lives in
+    // AdminService.setConfig.)
+    if (c.slug === 'news' && typeof (dto as any).isActive === 'boolean') {
+      const cfg = this.ds.getRepository(AppConfig);
+      const row = await cfg.findOne({ where: { key: 'news_visible' } });
+      const value = { visible: !!(dto as any).isActive };
+      if (row) { row.value = value; await cfg.save(row); }
+      else await cfg.save(cfg.create({ key: 'news_visible', value, description: 'News section visibility (mirrors the news category isActive).' }));
+    }
+    return saved;
   }
   /** R64 (D4) — حذف التصنيف للمالك وحده (DB role، لا يكفي إذن
    *  المسار). */
