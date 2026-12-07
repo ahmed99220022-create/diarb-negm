@@ -32271,7 +32271,14 @@ function w4NotifPersonName(n){
   /* 1) server-enriched name (B-03) — any alias it lands under */
   /* R16 (R-33): BD-16-3 — اسم المتقدم لطلب انضمام مسؤول توصيل يصل في
      data كـ applicantName (مع applicantUserId). */
-  var name = n.applicantName || n.actorName || n.customerName || n.userName || d.applicantName || d.actorName || d.customerName || d.senderName || d.userName || '';
+  /* FINISH-LINE (notifications-audit — fill-test sender labels):
+     data.senderName is the AUTHORITATIVE sender the server derived
+     at send time (merchant for a notice to the customer, customer for
+     a notice to the vendor/owner, courier for accept/reject) — it
+     must win over every other alias AND over the mirror lookups
+     below, which used to name the recipient himself (a customer's own
+     order notice read «من: <his own name>»). */
+  var name = d.senderName || n.senderName || n.applicantName || n.actorName || n.customerName || n.userName || d.applicantName || d.actorName || d.customerName || d.userName || '';
   name = String(name || '').trim();
   /* 2) local mirror lookup by the ids carried in data */
   if(!name || w4NotifIsGenericName(name)){

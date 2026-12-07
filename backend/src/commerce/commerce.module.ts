@@ -1073,7 +1073,36 @@ export class CommerceService {
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+    // FINISH-LINE (notifications-audit — fill-test sender labels):
+    // the bell's «من:» line is rendered from data, and the old
+    // call sites never named the SENDER — so the frontend fell back
+    // to mirror lookups that named the WRONG person (a customer's own
+    // order notice read «من: <his own name>», a booking notice read
+    // «من: <the vendor owner>» for the same kind of event). Derive
+    // the sender here, once, from data the call sites already carry:
+    // a notice TO the customer is FROM the merchant; any other notice
+    // carrying a customerName is FROM that customer. An explicit
+    // data.senderName (courier accept, ticket, …) always wins.
+    const d: Record<string, unknown> = { ...data };
+    if (d.senderName == null) {
+      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      else if (d.customerName) d.senderName = d.customerName;
+      // Many customer notices carry merchantName but no customerId
+      // (booking created, payment confirmed, refund approved, …) —
+      // the customerId rule above cannot fire for them. Fall back to
+      // the vendor row: anyone who is NOT the vendor owner hears the
+      // notice FROM the merchant (the customer, and the admins).
+      // Best-effort: a failed lookup leaves the row sender-less and
+      // the frontend falls back as before — it must never fail the
+      // order transition that called notify.
+      else if (d.merchantName && d.vendorId) {
+        try {
+          const _snV = await this.vendors.findOne({ where: { id: String(d.vendorId) } });
+          if (_snV && String(_snV.ownerId) !== String(userId)) d.senderName = d.merchantName;
+        } catch { /* sender stays unset; frontend fallback applies */ }
+      }
+    }
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
     // R60 (D3) — every bell row ALSO gets a best-effort web push, so
     // the vendor/customer is pinged outside the app. Failure isolation
     // is MANDATORY: a push failure — including unconfigured VAPID
@@ -1104,6 +1133,27 @@ export class CommerceService {
       if (skip.includes(a.id)) continue;
       await this.notify(a.id, type, titleAr, bodyAr, data);
     }
+  }
+
+  /** FINISH-LINE (notifications-audit): a delivered order told NOBODY
+   *  — the customer waiting for it, the vendor, and the owner all
+   *  learned nothing (setOrderStatus 'delivered' and the courier's
+   *  setDeliveryStatus both flipped the status silently). One notice
+   *  per delivered order: the customer (always), the vendor owner
+   *  (unless he marked it delivered himself), every active admin
+   *  (unless an admin marked it, or the vendor owner is also admin). */
+  private async notifyOrderDelivered(o: Order, actor?: AuthedUser) {
+    const merchantName = await this.merchantNameOf(o.vendorId);
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const data = { orderId: o.id, customerId: o.userId, merchantName, vendorId: o.vendorId };
+    await this.notify(o.userId, 'order', 'تم توصيل طلبك', `وصل طلبك ${o.orderNumber} من «${merchantName ?? 'النشاط'}» — شكرًا لثقتك`, data);
+    if (v && actor?.id !== v.ownerId) {
+      await this.notify(v.ownerId, 'order', 'تم توصيل الطلب', `تم توصيل الطلب ${o.orderNumber} للعميل — اكتمل التوصيل`, data);
+    }
+    await this.notifyAdmins('order', 'تم توصيل طلب', `تم توصيل الطلب ${o.orderNumber} — النشاط: «${merchantName ?? ''}»`, data, [
+      ...(v ? [v.ownerId] : []),
+      ...(actor?.role === 'admin' ? [actor.id] : []),
+    ]);
   }
 
   /** Fix round 15 (B-03 — same pattern as the round-14 B6 ticket fix):
@@ -2004,7 +2054,7 @@ export class CommerceService {
       },
     }));
     await this.createDeliveryForOrder(target, vendor);
-    await this.notify(target.userId, 'payment', 'تم تأكيد الدفع', `تم تأكيد طلبك ${target.orderNumber} — رصيد الاسترداد غطّى المبلغ كاملًا`, { orderId: target.id });
+    await this.notify(target.userId, 'payment', 'تم تأكيد الدفع', `تم تأكيد طلبك ${target.orderNumber} — رصيد الاسترداد غطّى المبلغ كاملًا`, { orderId: target.id, merchantName: vendor.nameAr, vendorId: vendor.id });
   }
 
   /** R35 (D2) — system-side confirmation of a zero-total booking (a
@@ -2028,7 +2078,7 @@ export class CommerceService {
         autoConfirmed: true, reason: 'zero_total',
       },
     }));
-    await this.notify(target.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${target.bookingNumber} — لا يوجد مبلغ مستحق`, { bookingId: target.id });
+    await this.notify(target.userId, 'booking', 'تم تأكيد الحجز', `تم تأكيد حجزك ${target.bookingNumber} — لا يوجد مبلغ مستحق`, { bookingId: target.id, merchantName: vendor.nameAr, vendorId: vendor.id });
     return target;
   }
 
@@ -2416,6 +2466,14 @@ export class CommerceService {
         }
       }
       if (d?.courierId) await this.freeCourierIfIdle(d.courierId);
+      // FINISH-LINE (notifications-audit): the delivery is complete —
+      // tell the customer(s), the vendor(s) and the owner. A group job
+      // delivers every member order, so every member is notified.
+      const deliveredIds = d ? (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]) : [o.id];
+      const deliveredOrders = deliveredIds.length > 1
+        ? await this.orders.find({ where: deliveredIds.map((id) => ({ id })) })
+        : [o];
+      for (const dOrder of deliveredOrders) await this.notifyOrderDelivered(dOrder, user);
     }
     // COD orders have no payment-confirmation step, so no delivery exists
     // yet: the vendor accepting the order (confirmed/preparing) is what
@@ -2434,6 +2492,19 @@ export class CommerceService {
     }
     if (status === 'cancelled' && statusBefore !== 'cancelled') {
       await this.notify(o.userId, 'order', 'تم إلغاء الطلب', `أُلغي طلبك ${o.orderNumber}${patchCancelRefund ? ` — طلب الاسترداد ${patchCancelRefund.requestNumber} بقيمة ${Number(patchCancelRefund.amount)} جنيه` : ''}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+      // FINISH-LINE (notifications-audit): PATCH-cancel told the
+      // vendor/owner nothing (same gap as doCancelOrder — the refund
+      // bell alone does not say the order was cancelled, and a deduped
+      // request may not send one at all).
+      const _pcCustomer = await this.customerNameOf(o.userId);
+      const _pcData = { orderId: o.id, customerId: o.userId, customerName: _pcCustomer, merchantName: v.nameAr, vendorId: v.id };
+      if (user.id !== v.ownerId) {
+        await this.notify(v.ownerId, 'order', 'تم إلغاء طلب', `أُلغي الطلب ${o.orderNumber}${patchCancelRefund ? ` — طلب الاسترداد ${patchCancelRefund.requestNumber} بقيمة ${Number(patchCancelRefund.amount)} جنيه` : ''}`, _pcData);
+      }
+      await this.notifyAdmins('order', 'تم إلغاء طلب', `أُلغي الطلب ${o.orderNumber} — العميل: «${_pcCustomer ?? ''}» — النشاط: «${v.nameAr}»`, _pcData, [
+        v.ownerId,
+        ...(user.role === 'admin' ? [user.id] : []),
+      ]);
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     const presented = await this.presentOrderLoaded(fresh ?? o);
@@ -2659,6 +2730,22 @@ export class CommerceService {
     // جولة إصلاح تدقيق الأدوار (F24): إلغاء الطلب حدثٌ للعميل — كان
     // بلا إشعار (إنشاء الاسترداد يُشعِر التاجر والمالك فقط).
     await this.notify(o.userId, 'order', 'تم إلغاء الطلب', `أُلغي طلبك ${o.orderNumber}${opts.vendorRefused ? ' — رفضه صاحب النشاط' : ''}${refundRequest ? ` — طلب الاسترداد ${refundRequest.requestNumber} بقيمة ${Number(refundRequest.amount)} جنيه` : ''}`, { orderId: o.id, merchantName: await this.merchantNameOf(o.vendorId), vendorId: o.vendorId });
+    // FINISH-LINE (notifications-audit): the cancel itself told the
+    // vendor/owner nothing — they only got the refund-request bell
+    // (which a deduped request may not even send). Dedicated cancel
+    // notices: the vendor (unless he refused it himself or cancelled
+    // it) and every active admin (unless an admin cancelled it).
+    const _cxMerchant = await this.merchantNameOf(o.vendorId);
+    const _cxVendor = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const _cxCustomer = await this.customerNameOf(o.userId);
+    const _cxData = { orderId: o.id, customerId: o.userId, customerName: _cxCustomer, merchantName: _cxMerchant, vendorId: o.vendorId };
+    if (_cxVendor && !opts.vendorRefused && user.id !== _cxVendor.ownerId) {
+      await this.notify(_cxVendor.ownerId, 'order', 'تم إلغاء طلب', `أُلغي الطلب ${o.orderNumber}${refundRequest ? ` — طلب الاسترداد ${refundRequest.requestNumber} بقيمة ${Number(refundRequest.amount)} جنيه` : ''}`, _cxData);
+    }
+    await this.notifyAdmins('order', 'تم إلغاء طلب', `أُلغي الطلب ${o.orderNumber} — العميل: «${_cxCustomer ?? ''}» — النشاط: «${_cxMerchant ?? ''}»`, _cxData, [
+      ...(_cxVendor ? [_cxVendor.ownerId] : []),
+      ...(user.role === 'admin' ? [user.id] : []),
+    ]);
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return {
       ...(await this.presentOrderLoaded(fresh ?? o)),
@@ -2851,6 +2938,14 @@ export class CommerceService {
     }
     const _r15mn = await this.merchantNameOf(o.vendorId);
     await this.notify(o.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للطلب ${o.orderNumber} من «${_r15mn ?? 'النشاط'}» — راجعه في «محفظتي»`, { orderId: o.id, merchantName: _r15mn, vendorId: o.vendorId });
+    // FINISH-LINE (notifications-audit): the direct admin refund told
+    // the vendor nothing, although it is his money (and it cancels a
+    // non-delivered order) — the vendor learned of it nowhere.
+    const _drV = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (_drV) {
+      const _drCn = await this.customerNameOf(o.userId);
+      await this.notify(_drV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد مباشر ${refundAmount} جنيه للطلب ${o.orderNumber} لـ«${_drCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة`, { orderId: o.id, customerId: o.userId, customerName: _drCn, merchantName: _r15mn, vendorId: o.vendorId });
+    }
     return this.presentOrderLoaded(o);
   }
 
@@ -4279,6 +4374,14 @@ export class CommerceService {
     const _r15mn3 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'رُفض طلب الاسترداد',
       `رُفض طلب الاسترداد ${r.requestNumber} من «${_r15mn3 ?? 'النشاط'}» — ${r.rejectReason}`, { refundRequestId: r.id, merchantName: _r15mn3, vendorId: r.vendorId });
+    // FINISH-LINE (notifications-audit): the rejection told the vendor
+    // nothing, although the request is money out of his settlement —
+    // he only learned of the request itself, never its outcome.
+    const _rjV = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (_rjV) {
+      const _rjCnP = await this.customerPersonOf(r.userId);
+      await this.notify(_rjV.ownerId, 'refund', 'رُفض طلب استرداد من نشاطك', `رُفض طلب الاسترداد ${r.requestNumber} لـ«${titledCustomerNameStandalone(_rjCnP.gender, _rjCnP.name)}» — ${r.rejectReason}`, { refundRequestId: r.id, customerId: r.userId, customerName: _rjCnP.name, customerTitle: titledCustomerName(_rjCnP.gender, _rjCnP.name) || null, merchantName: _r15mn3, vendorId: r.vendorId });
+    }
     return this.presentRefund(r);
   }
 
@@ -4455,6 +4558,15 @@ export class CommerceService {
     const _r15mn5 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'تم الاسترداد نقدًا',
       `تم تأكيد استلامك ${remaining} جنيه نقدًا للاسترداد ${r.requestNumber} من «${_r15mn5 ?? 'النشاط'}» — رصيدك من هذا النشاط عاد إلى صفر`, { refundRequestId: r.id, merchantName: _r15mn5, vendorId: r.vendorId });
+    // FINISH-LINE (notifications-audit): the cash settlement told the
+    // vendor nothing, although he paid the cash and the customer's
+    // balance zeroed — the proof he submitted was approved with no
+    // confirmation back to him.
+    const _cpV = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (_cpV) {
+      const _cpCn = await this.customerNameOf(r.userId);
+      await this.notify(_cpV.ownerId, 'refund', 'تم الاسترداد النقدي', `تم تأكيد استلام العميل ${remaining} جنيه نقدًا للاسترداد ${r.requestNumber} — رصيد العميل من نشاطك عاد إلى صفر`, { refundRequestId: r.id, customerId: r.userId, customerName: _cpCn, merchantName: _r15mn5, vendorId: r.vendorId });
+    }
     return this.presentRefund(r);
   }
 
@@ -6508,6 +6620,26 @@ export class CommerceService {
         comp, actorId: user.id,
       })).request;
     }
+    // FINISH-LINE (notifications-audit): cancelling a booking told
+    // NOBODY — the customer never learned his booking was gone (the
+    // vendor/admin who cancelled it just saw the API response). The
+    // refund-request bell does not say the booking was cancelled
+    // either. Dedicated cancel notices: customer (unless he cancelled
+    // it), vendor owner (unless he cancelled it), every active admin
+    // (unless an admin cancelled it).
+    const _cbCustomer = await this.customerNameOf(b.userId);
+    const _cbData = { bookingId: b.id, customerId: b.userId, customerName: _cbCustomer, merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null };
+    const _cbRefund = refundRequest ? ` — طلب الاسترداد ${refundRequest.requestNumber} بقيمة ${Number(refundRequest.amount)} جنيه` : '';
+    if (user.id !== b.userId) {
+      await this.notify(b.userId, 'booking', 'تم إلغاء الحجز', `أُلغي حجزك ${b.bookingNumber}${_cbRefund}`, _cbData);
+    }
+    if (v && user.id !== v.ownerId) {
+      await this.notify(v.ownerId, 'booking', 'تم إلغاء حجز', `أُلغي الحجز ${b.bookingNumber}${_cbRefund}`, _cbData);
+    }
+    await this.notifyAdmins('booking', 'تم إلغاء حجز', `أُلغي الحجز ${b.bookingNumber} — العميل: «${_cbCustomer ?? ''}» — النشاط: «${v?.nameAr ?? ''}»`, _cbData, [
+      ...(v ? [v.ownerId] : []),
+      ...(user.role === 'admin' ? [user.id] : []),
+    ]);
     const presented = await this.presentBookingLoaded(b);
     return {
       ...presented,
@@ -6565,15 +6697,15 @@ export class CommerceService {
     if (r?.type === 'table') {
       await this.notify(b.userId, 'booking', 'تم تأكيد حضورك',
         `أكّد ${_cmpltTitle} حضورك لحجز الطاولة ${b.bookingNumber} — يُخصم العربون ${Number(b.totalPrice)} جنيه من فاتورتك.`,
-        { bookingId: b.id, vendorId, merchantTitle: _cmpltTitle });
+        { bookingId: b.id, vendorId, merchantName: v.nameAr, merchantTitle: _cmpltTitle });
     } else if (!b.resourceId) {
       await this.notify(b.userId, 'booking', 'تم تنفيذ حجز الخدمة',
         `أكّد ${_cmpltTitle} تنفيذ حجز الخدمة ${b.bookingNumber} — شكرًا لثقتك.`,
-        { bookingId: b.id, vendorId, merchantTitle: _cmpltTitle });
+        { bookingId: b.id, vendorId, merchantName: v.nameAr, merchantTitle: _cmpltTitle });
     } else {
       await this.notify(b.userId, 'booking', 'اكتمل حجزك',
         `أكّد ${_cmpltTitle} اكتمال حجزك ${b.bookingNumber}.`,
-        { bookingId: b.id, vendorId, merchantTitle: _cmpltTitle });
+        { bookingId: b.id, vendorId, merchantName: v.nameAr, merchantTitle: _cmpltTitle });
     }
     return this.presentBookingLoaded(b);
   }
@@ -6639,7 +6771,16 @@ export class CommerceService {
       }));
       await this.notify(row.userId, 'booking', 'انتهت مهلة الدفع لحجزك',
         `انتهت مهلة الـ 24 ساعة لدفع حجزك ${row.bookingNumber} دون تأكيد الدفع، فأُلغي الحجز وتحرّرت فترته — يمكنك الحجز من جديد في أي وقت.`,
-        { bookingId: row.id, vendorId: row.vendorId });
+        { bookingId: row.id, merchantName: (await this.merchantNameOf(row.vendorId)), vendorId: row.vendorId });
+      // FINISH-LINE (notifications-audit): the expiry freed the
+      // vendor's slot but told him nothing — and the owner never saw
+      // the auto-cancel either.
+      const _exV = row.vendorId ? await this.vendors.findOne({ where: { id: row.vendorId } }) : null;
+      const _exData = { bookingId: row.id, merchantName: _exV?.nameAr ?? null, vendorId: row.vendorId };
+      if (_exV) {
+        await this.notify(_exV.ownerId, 'booking', 'أُلغي حجز منتهي المهلة', `انتهت مهلة الدفع للحجز ${row.bookingNumber} دون تأكيد، فأُلغي الحجز وتحرّرت فترته`, _exData);
+      }
+      await this.notifyAdmins('booking', 'أُلغي حجز منتهي المهلة', `انتهت مهلة الدفع للحجز ${row.bookingNumber} دون تأكيد، فأُلغي وتحرّرت فترته — النشاط: «${_exV?.nameAr ?? ''}»`, _exData, _exV ? [_exV.ownerId] : []);
     }
     return { expired: claimed.length, bookingIds: claimed.map((r) => r.id), expiredAt: new Date().toISOString() };
   }
@@ -6718,6 +6859,16 @@ export class CommerceService {
     }
     const _r15bmn = await this.merchantNameOf(vendorId);
     await this.notify(b.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للحجز ${b.bookingNumber} من «${_r15bmn ?? 'النشاط'}» — راجعه في «محفظتي»`, { bookingId: b.id, merchantName: _r15bmn, vendorId: vendorId ?? null });
+    // FINISH-LINE (notifications-audit): the direct admin refund told
+    // the vendor nothing, although it is his money (and it cancels a
+    // non-completed booking) — same gap as refundOrder for orders.
+    if (vendorId) {
+      const _rbV = await this.vendors.findOne({ where: { id: vendorId } });
+      if (_rbV) {
+        const _rbCn = await this.customerNameOf(b.userId);
+        await this.notify(_rbV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد مباشر ${refundAmount} جنيه للحجز ${b.bookingNumber} لـ«${_rbCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة`, { bookingId: b.id, customerId: b.userId, customerName: _rbCn, merchantName: _r15bmn, vendorId });
+      }
+    }
     const presented = await this.presentBookingLoaded(b);
     return { ...presented, refund: { amount: refundAmount, rule: 'admin_direct', ruleLabelAr: 'استرداد مباشر معتمد من الإدارة', deliveryFeeIncluded: false } };
   }
@@ -7184,7 +7335,7 @@ export class CommerceService {
     const _r15dcn = _r15dcnP.name;
     const cu = await this.couriers.findOne({ where: { id: courierId } });
     if (cu) {
-      await this.notify(cu.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — «${titledCustomerNameStandalone(_r15dcnP.gender, _r15dcn)}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, customerTitle: titledCustomerName(_r15dcnP.gender, _r15dcn) || null, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null });
+      await this.notify(cu.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — «${titledCustomerNameStandalone(_r15dcnP.gender, _r15dcn)}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, customerTitle: titledCustomerName(_r15dcnP.gender, _r15dcn) || null, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null, senderName: v?.nameAr ?? null });
     }
     return d;  }
 
@@ -7224,6 +7375,9 @@ export class CommerceService {
       customerTitle: titledCustomerName(_custP.gender, _custP.name) || null,
       merchantName, vendorId: groupVendors[0]?.id ?? null,
       actionKind: 'delivery_review',
+      // FINISH-LINE: the actor here is the courier, not the customer —
+      // say so explicitly so the bell's «من:» line names him.
+      senderName: courierName,
     };
     const title = verb === 'accepted' ? 'قَبِل مسؤول التوصيل مهمة التوصيل' : 'اعتذر مسؤول التوصيل عن مهمة التوصيل';
     const body = verb === 'accepted'
@@ -7234,6 +7388,17 @@ export class CommerceService {
       await this.notify(ownerId, 'delivery', title, body, data);
     }
     await this.notifyAdmins('delivery', title, `${body} — النشاط: «${merchantName ?? ''}»`, data, ownerIds);
+    // FINISH-LINE (notifications-audit): the customer never learned
+    // his order was on its way (or back in the pool) — the shared body
+    // even says «الطلب في طريقه إليك», but only the vendor/owner
+    // received it. The customer gets his own wording (the rejected
+    // body tells the vendor to pick another courier — not the customer).
+    if (o) {
+      const customerBody = verb === 'accepted'
+        ? `قَبِل مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» مهمة توصيل طلبك ${o.orderNumber} — الطلب في طريقه إليك`
+        : `اعتذر مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» عن توصيل طلبك ${o.orderNumber} — سنسند طلبك إلى مسؤول توصيل آخر`;
+      await this.notify(o.userId, 'delivery', title, customerBody, data);
+    }
   }
 
   async accept(deliveryId: string, user: AuthedUser) {
@@ -7347,12 +7512,18 @@ export class CommerceService {
       // Fix round 14: delivering a group job delivers ALL its orders.
       const ids = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
       const groupOrders = await this.orders.find({ where: ids.map((id) => ({ id })) });
+      const justDelivered: Order[] = [];
       for (const o of groupOrders) {
         if (o.status !== 'delivered') {
           o.status = 'delivered';
           await this.orders.save(o);
+          justDelivered.push(o);
         }
       }
+      // FINISH-LINE (notifications-audit): the courier marking the
+      // delivery done used to tell nobody — notify each order that
+      // flipped to delivered in this call (customer + vendor + owner).
+      for (const o of justDelivered) await this.notifyOrderDelivered(o, user);
       return d;
     }
     await this.deliveries.save(d);
