@@ -1350,10 +1350,16 @@ export class ResetService {
           counts.orders++;
           orderNumbers.push(orderA.orderNumber);
           // طلب ثانٍ يُؤكَّد عبر المسار الحقيقي: إيصال ثم تأكيد التاجر.
+          // جولة إصلاح تدقيق الأدوار (F17): الطلب المؤكد هنا طلب
+          // توصيل (لا استلام) — داخل مدينة ديرب نجم فأجرته 15 (صف
+          // «ديرب نجم» في جدول رسوم التوصيل)، فينشئ تأكيده مهمة
+          // توصيل بأجرة 15 في المجمّع بدل مهمة استلام بأجرة 0 (طلب
+          // الاستلام لا ينشئ مهمة أصلًا بعد إصلاح F17).
           const orderB = await this.commerce.createOrder(customer, {
             vendorId: vendor.id,
             items: [{ productId: createdProducts[createdProducts.length - 1].id, quantity: 1 }],
-            paymentMethod: 'vodafone_cash', deliveryType: 'pickup',
+            paymentMethod: 'vodafone_cash', deliveryType: 'delivery',
+            place: 'ديرب نجم',
           } as never) as { id: string; orderNumber: string };
           const freshB = await this.ds.getRepository(Order).findOne({ where: { id: orderB.id } });
           await this.commerce.submitOrderReceipt(orderB.id, customer, {

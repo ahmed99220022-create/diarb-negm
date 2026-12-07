@@ -339,8 +339,22 @@ export class MailerService {
     // "code sent" toast with no email behind it. (R51: Render is out
     // — card-gated — and production is Railway, where SMTP is blocked
     // too; the Gmail API is the production transport on Railway.)
+    // جولة إصلاح تدقيق الأدوار (F26): أي فشل نقل (تجديد توكن Gmail،
+    // إرسال Gmail API، اتصال SMTP، مهلة) كان يُرمى كـ Error عادي
+    // فيتحول في الفلتر العام إلى 500 «Internal server error» بلا أي
+    // معنى — والعميل يرى فشلًا مبهمًا رغم أن حسابه أُنشئ بنجاح وأن
+    // إعادة الإرسال ممكنة. الفشل هنا 503 صريح برسالة واضحة (بلا أي
+    // سر أو كود أو نص استجابة)، والحساب يبقى قائمًا لإعادة الإرسال
+    // عبر POST /auth/resend-code أو التفعيل اليدوي من المالك.
     if (this.isGmailApi()) {
-      await this.sendViaGmailApi(email, subject, text, html);
+      try {
+        await this.sendViaGmailApi(email, subject, text, html);
+      } catch (e) {
+        this.log.warn(`activation email via Gmail API failed for ${email}: ${(e as Error)?.message ?? 'unknown error'}`);
+        throw new ServiceUnavailableException(
+          'تعذّر إرسال كود التفعيل — خدمة البريد غير متاحة حاليًا؛ حسابك أُنشئ ويمكنك طلب كود جديد من «إعادة إرسال الكود»',
+        );
+      }
       // Log the recipient only — never the code.
       this.log.log(`activation email sent via Gmail API to ${email}`);
       return { sent: true, transport: 'gmail-api' };
@@ -348,14 +362,21 @@ export class MailerService {
 
     if (this.smtpHost) {
       // R49: resolve IPv4 fresh for this send (see getTransporter).
-      const transporter = await this.getTransporter();
-      await transporter.sendMail({
-        from: this.from,
-        to: email,
-        subject,
-        text,
-        html,
-      });
+      try {
+        const transporter = await this.getTransporter();
+        await transporter.sendMail({
+          from: this.from,
+          to: email,
+          subject,
+          text,
+          html,
+        });
+      } catch (e) {
+        this.log.warn(`activation email via SMTP failed for ${email}: ${(e as Error)?.message ?? 'unknown error'}`);
+        throw new ServiceUnavailableException(
+          'تعذّر إرسال كود التفعيل — خدمة البريد غير متاحة حاليًا؛ حسابك أُنشئ ويمكنك طلب كود جديد من «إعادة إرسال الكود»',
+        );
+      }
       // Log the recipient only — never the code.
       this.log.log(`activation email sent via SMTP to ${email}`);
       return { sent: true, transport: 'smtp' };

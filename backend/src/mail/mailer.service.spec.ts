@@ -23,7 +23,23 @@
 import * as net from 'net';
 import * as dns from 'dns';
 import * as nodemailer from 'nodemailer';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { MailerService } from './mailer.service';
+
+/** جولة إصلاح تدقيق الأدوار (F26): فشل إرسال كود التفعيل يجب أن
+ *  يكون 503 صريحًا برسالة واضحة — لا Error عاديًا يتحول إلى 500
+ *  «Internal server error» مبهمة. */
+async function expect503(p: Promise<unknown>): Promise<void> {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(ServiceUnavailableException);
+    expect((e as ServiceUnavailableException).getStatus()).toBe(503);
+    expect((e as Error).message).toContain('تعذّر إرسال كود التفعيل');
+    return;
+  }
+  throw new Error('expected the send to fail with 503');
+}
 
 /** Minimal SMTP stub: 220 / EHLO / AUTH LOGIN / MAIL / RCPT / DATA / QUIT. */
 class SmtpStub {
@@ -121,6 +137,20 @@ describe('MailerService (R49 IPv4)', () => {
   it('resolveSmtpIpv4 returns a literal IP unchanged', async () => {
     const svc = new MailerService();
     await expect(svc.resolveSmtpIpv4('127.0.0.1')).resolves.toBe('127.0.0.1');
+  });
+
+  it('SMTP failure is a 503, not a bare 500 (F26)', async () => {
+    // Dead port on localhost: connection refused, fast and local.
+    process.env.MAIL_HOST = '127.0.0.1';
+    process.env.MAIL_PORT = '1';
+    process.env.MAIL_SECURE = 'false';
+    delete process.env.GMAIL_CLIENT_ID;
+    delete process.env.GMAIL_CLIENT_SECRET;
+    delete process.env.GMAIL_REFRESH_TOKEN;
+    const svc = new MailerService();
+    await expect503(
+      svc.sendActivationCode('f26-test@example.test', '123456', 'اختبار اختبار'),
+    );
   });
 
   it('sends via the IPv4 stub when nodemailer raw DNS is blocked', async () => {
@@ -251,13 +281,13 @@ describe('MailerService (R50 Gmail API)', () => {
     );
   });
 
-  it('token refresh failure fails closed (no file outbox)', async () => {
+  it('token refresh failure fails closed with 503, not a bare 500 (F26)', async () => {
     gmailEnv();
     stubFetch({ tokenStatus: 400 });
     const svc = new MailerService();
-    await expect(
+    await expect503(
       svc.sendActivationCode('r50-test@example.test', '444444', 'ا ا'),
-    ).rejects.toThrow('token refresh failed');
+    );
     const fs = require('fs');
     const path = require('path');
     expect(
@@ -265,13 +295,13 @@ describe('MailerService (R50 Gmail API)', () => {
     ).toBe(false);
   });
 
-  it('Gmail send failure throws and does not fall through to SMTP/file', async () => {
+  it('Gmail send failure is a 503, not a bare 500, and does not fall through to SMTP/file (F26)', async () => {
     gmailEnv();
     stubFetch({ sendStatus: 403 });
     const svc = new MailerService();
-    await expect(
+    await expect503(
       svc.sendActivationCode('r50-test@example.test', '555555', 'ا ا'),
-    ).rejects.toThrow('Gmail API send failed: HTTP 403');
+    );
   });
 
   it('isGmailApi is false when any Gmail var is missing', () => {
@@ -292,7 +322,7 @@ describe('MailerService (R50 Gmail API)', () => {
     }
   });
 
-  it('a hung Gmail API send fails fast with a timeout error (R51)', async () => {
+  it('a hung Gmail API send fails fast with a 503 timeout error (R51 + F26)', async () => {
     gmailEnv();
     jest.useFakeTimers();
     try {
@@ -319,9 +349,7 @@ describe('MailerService (R50 Gmail API)', () => {
         '666666',
         'ا ا',
       );
-      const assertion = expect(p).rejects.toThrow(
-        'Gmail API request timed out',
-      );
+      const assertion = expect503(p);
       await jest.advanceTimersByTimeAsync(15_000);
       await assertion;
     } finally {
