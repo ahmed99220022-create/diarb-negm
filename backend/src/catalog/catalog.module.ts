@@ -11,6 +11,13 @@
 // CHOSEN method's detail on the order/booking itself
 // (presentOrderLoaded / presentBookingLoaded), and the prepaid gate
 // reads method names, so checkout is unaffected.
+// S4b (N1/N5, fix-s4-n1): a live customer is NOT the vendor himself —
+// the full read gives him the payment NUMBERS (he pays to them) but
+// NEVER the registered account-holder NAMES (walletNames /
+// instapayName / bankAccountName) and NEVER the subscription money
+// (commissionPercent / subscriptionAmount / owed totals). Names and
+// money are for the vendor himself and the platform owner only (see
+// seesVendorPrivate).
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, Res, NotFoundException, ForbiddenException, BadRequestException,
@@ -256,6 +263,20 @@ function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
   return out;
 }
 
+/** S4b (N1, fix-s4-n1) — strip the REGISTERED account-holder names
+ *  from a PaymentDetails object, keeping the numbers: a live customer
+ *  pays TO these numbers but must never see the names (Ahmed: «العميل
+ *  ميشوفش الاسم أبدًا، الرقم بس»). Returns a NEW object; the input is
+ *  never mutated (the vendor row's nested object must stay intact). */
+function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetails {
+  if (!d) return {};
+  const out: PaymentDetails = {};
+  if (d.wallets) out.wallets = d.wallets;
+  if (d.instapay) out.instapay = d.instapay;
+  if (d.bankAccount) out.bankAccount = d.bankAccount;
+  return out;
+}
+
 /** D1 — the vendor object carries the APPROVED subscription amount as the
  *  single source of truth: subscriptionAmount = the latest subscription's
  *  plan priceMonthly (what the owner approved, e.g. 500 EGP/mo), plus
@@ -293,6 +314,12 @@ async function enrichVendor(
    *  (enrichVendors loads all three once for the whole list instead of
    *  3 queries per vendor). Single reads omit it and load as before. */
   preload?: { sub?: Subscription | null; plan?: SubscriptionPlan | null; owner?: User | null; categorySlug?: string | null },
+  /** S4b (N1/N5, fix-s4-n1) — visibility of the PRIVATE parts of a
+   *  full read: the registered account-holder names and the
+   *  subscription money. Defaults to true (every pre-existing caller
+   *  keeps its shape); getVendor / listVendors pass false for a live
+   *  customer, who sees the payment NUMBERS only. */
+  visibility?: { namesVisible?: boolean; moneyVisible?: boolean },
 ) {
   // R35 — `full` is the ONLY path to payment values and subscription
   // money: the vendor's owner, the platform owner, or a customer with
@@ -301,7 +328,23 @@ async function enrichVendor(
   // fields: no commissionPercent, no subscriptionAmount, no owed /
   // paid totals. Status words (subscriptionStatus / standing / plan
   // name) and the owner's public name stay — they are storefront data.
+  // S4b (N1/N5) — a live customer is full but NOT private: he sees
+  // the payment NUMBERS (he pays to them) but never the registered
+  // account-holder names and never the subscription money.
+  const namesVisible = visibility?.namesVisible !== false;
+  const moneyVisible = visibility?.moneyVisible !== false;
   const base = full ? { ...v } : publicVendor(v);
+  if (full && !namesVisible && (base as Vendor).paymentDetails) {
+    (base as Vendor).paymentDetails = stripPaymentDetailNames((base as Vendor).paymentDetails);
+  }
+  // S4b (N5) — commissionPercent is a real COLUMN, so the `{ ...v }`
+  // spread above carries it: delete it from the base when the money
+  // half is private (the block below only re-adds it for private
+  // readers). subscriptionAmount is computed, not a column, so the
+  // block gate alone covers it.
+  if (full && !moneyVisible) {
+    delete (base as any).commissionPercent;
+  }
   const sub = preload?.sub !== undefined
     ? preload.sub
     : await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
@@ -351,9 +394,15 @@ async function enrichVendor(
     // read 'subscription' (the column default).
     revenueModel: (v as Vendor).revenueModel ?? 'subscription',
     // R35 — money fields only on a full read (see above).
+    // S4b (N5) — the money half is private: only the vendor himself
+    // and the platform owner see it; a live customer sees the payment
+    // numbers only. `enabledPaymentMethods` is NOT money (the pay
+    // flow needs the explicit list), so it stays on every full read.
     ...(full ? {
-      commissionPercent: Number(v.commissionPercent),
-      subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
+      ...(moneyVisible ? {
+        commissionPercent: Number(v.commissionPercent),
+        subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
+      } : {}),
       // R63 — the vendor's own full read carries the explicit
       // enabled list (null = legacy derive mode) so the vendor tab /
       // owner modal can prefill its checkboxes. The `{ ...v }`
@@ -376,7 +425,9 @@ async function enrichVendor(
       subscriptionStanding: summary.status ?? null,
       subscriptionStartsAt: summary.startsAt ?? null,
       subscriptionPattern: summary.pattern ?? null,
-      ...(full ? {
+      // S4b (N5) — the money half of the summary is private too (see
+      // above); the standing words stay public.
+      ...(full && moneyVisible ? {
         subscriptionTotalPaid: summary.totalPaidLifetime ?? 0,
         subscriptionPaidThisMonth: summary.paidThisMonth ?? 0,
         subscriptionOwedMonths: summary.owedMonths ?? 0,
@@ -394,6 +445,12 @@ async function enrichVendors(
   /** Category slug by category UUID — the title needs the slug, and
    *  the vendor row carries only the UUID. */
   slugByCategoryId?: Map<string, string>,
+  /** S4b (N1/N5, fix-s4-n1) — per-row PRIVATE visibility (registered
+   *  names + subscription money): null = every row private-visible
+   *  (platform owner); a set = only the vendor ids in it (the
+   *  requester's OWN businesses); undefined = keep the old shape
+   *  (every row visible — internal callers only). */
+  privateIds?: Set<string> | null,
 ) {
   if (!list.length) return [];
   // Fix round 6, I8 — bulk-load the three per-vendor lookups ONCE for
@@ -414,11 +471,14 @@ async function enrichVendors(
   return Promise.all(list.map((v) => {
     const sub = latestByVendor.get(v.id) ?? null;
     const full = fullIds === null ? true : !!fullIds?.has(v.id);
+    // S4b (N1/N5) — a live customer is full but NOT private: numbers
+    // yes, names and subscription money no.
+    const priv = privateIds === undefined ? true : privateIds === null ? true : privateIds.has(v.id);
     return enrichVendor(subs, plans, v, full, summaries?.[v.id], users, {
       sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
       owner: userById.get(v.ownerId) ?? null,
       categorySlug: slugByCategoryId?.get(v.categoryId) ?? null,
-    });
+    }, { namesVisible: priv, moneyVisible: priv });
   }));
 }
 
@@ -465,11 +525,11 @@ export class CatalogService {
     const cats = await this.cats.find({ where: uniq.map((id) => ({ id })) });
     return new Map(cats.map((c) => [c.id, c.slug]));
   }
-  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any) {
+  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean }) {
     const slugs = await this.categorySlugMap([v.categoryId]);
     return enrichVendor(this.subs, this.plans, v, full, summary ?? (await this.summaryFor(v.id)), this.users, {
       categorySlug: slugs.get(v.categoryId) ?? null,
-    });
+    }, visibility);
   }
 
   /** R35 — the vendors this requester may read IN FULL (payment values
@@ -512,12 +572,26 @@ export class CatalogService {
     return out;
   }
   /** R35 — may this requester see this vendor's FULL values? Owner,
-   *  platform owner, or a live order/booking with the vendor. */
-  private async canSeeVendorFull(v: Vendor, requester?: AuthedUser): Promise<boolean> {
+   *  platform owner, or a live order/booking with the vendor.
+   *  `fullIds` is the precomputed fullVendorIdsFor result (N4: the
+   *  payment-methods path used to compute it twice per call). */
+  private async canSeeVendorFull(v: Vendor, requester?: AuthedUser, fullIds?: Set<string> | null): Promise<boolean> {
     if (!requester) return false;
     if (requester.id === v.ownerId) return true;
-    const full = await this.fullVendorIdsFor(requester);
+    const full = fullIds !== undefined ? fullIds : await this.fullVendorIdsFor(requester);
     return full === null || full.has(v.id);
+  }
+  /** S4b (N1/N5, fix-s4-n1) — may this requester see this vendor's
+   *  PRIVATE values: the registered account-holder names and the
+   *  subscription money? ONLY the vendor himself and the platform
+   *  owner (fullVendorIdsFor === null). A live customer is full but
+   *  NOT private: he sees the payment NUMBERS (he pays to them) but
+   *  never the names and never the money. */
+  private async seesVendorPrivate(v: Vendor, requester?: AuthedUser, fullIds?: Set<string> | null): Promise<boolean> {
+    if (!requester) return false;
+    if (requester.id === v.ownerId) return true;
+    const full = fullIds !== undefined ? fullIds : await this.fullVendorIdsFor(requester);
+    return full === null;
   }
 
   /** Ledger-derived summaries for vendor objects (fix round 4, G1):
@@ -796,7 +870,13 @@ export class CatalogService {
         return true;
       });
     }
-    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, await this.fullVendorIdsFor(requester), await this.categorySlugMap(out.map((v) => v.categoryId)));
+    // S4b (N1/N5) — private visibility is per-row: the platform owner
+    // (fullIds === null) sees names + money on every row; anyone else
+    // only on the rows he OWNS. A live customer is full on his rows
+    // but never private.
+    const fullIds = await this.fullVendorIdsFor(requester);
+    const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
+    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds);
   }
   async getVendor(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -808,8 +888,13 @@ export class CatalogService {
     // other reader (including guests) gets method names only and no
     // subscription money — the round-10 rule that carried the full
     // paymentDetails on every read is reversed here.
-    const full = await this.canSeeVendorFull(v, requester);
-    return this.enrichVendorRow(v, full, await this.summaryFor(v.id));
+    // S4b (N1/N5) — a live customer is full but NOT private: numbers
+    // yes, registered names and subscription money no (one
+    // fullVendorIdsFor call serves both checks — N4).
+    const fullIds = await this.fullVendorIdsFor(requester);
+    const full = await this.canSeeVendorFull(v, requester, fullIds);
+    const priv = await this.seesVendorPrivate(v, requester, fullIds);
+    return this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv });
   }
   /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {
@@ -1010,8 +1095,11 @@ export class CatalogService {
     const d: PaymentDetails = v.paymentDetails ?? {};
     // R63 — the offered list honours the vendor's explicit enabled
     // list (NULL = legacy derive); values stay behind canSeeVendorFull.
+    // N4 (fix-s4-n1) — fullVendorIdsFor is computed ONCE and shared by
+    // both checks below (it used to run twice per call).
     const methods = availablePaymentMethods(d, v.enabledPaymentMethods);
-    if (!(await this.canSeeVendorFull(v, requester))) {
+    const fullIds = await this.fullVendorIdsFor(requester);
+    if (!(await this.canSeeVendorFull(v, requester, fullIds))) {
       return {
         vendorId: v.id,
         vendorName: v.nameAr,
@@ -1025,12 +1113,8 @@ export class CatalogService {
     // booking with this vendor) sees the NUMBERS — he pays to them —
     // but never the registered name. canSeeVendorFull is true for him,
     // so strip the name fields from his copy of the details.
-    const namesVisible = requester?.id === v.ownerId || (await this.fullVendorIdsFor(requester)) === null;
-    const visible: PaymentDetails = namesVisible ? d : {
-      ...(d.wallets ? { wallets: d.wallets } : {}),
-      ...(d.instapay ? { instapay: d.instapay } : {}),
-      ...(d.bankAccount ? { bankAccount: d.bankAccount } : {}),
-    };
+    const namesVisible = await this.seesVendorPrivate(v, requester, fullIds);
+    const visible: PaymentDetails = namesVisible ? d : stripPaymentDetailNames(d);
     return {
       vendorId: v.id,
       vendorName: v.nameAr,

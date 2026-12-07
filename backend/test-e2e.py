@@ -10985,7 +10985,25 @@ check("S4b.8 register account-holder names on vendor payment details", s in (200
 s, _b = call("GET", f"/vendors/{_s4_rest['id']}/payment-methods", _s4_cust)
 check("S4b.8 customer sees numbers only — registered name never leaks", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False), _b)
 _o15 = _s4_mk_order(_s4_cust)
-s, _b = _s4_submit(_s4_cust, _o15, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o15), "ocrText": "To: M A A H", "ocrPayeeName": "M A A H", "ocrPayeeNumber": "01001234567"})
+# N1/N3 (fix-s4-n1): the same privacy checks WITH a live order — the
+# customer now holds a live order with this vendor, so canSeeVendorFull
+# is true; the name must still not leak on any of the three reads,
+# numbers stay visible, and the subscription money stays hidden too.
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}/payment-methods", _s4_cust)
+check("N1 live order: payment-methods still hides the name", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "01001234567" in json.dumps(_b, ensure_ascii=False), _b)
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}", _s4_cust)
+check("N1 live order: single vendor read still hides the name", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "01001234567" in json.dumps(_b, ensure_ascii=False), _b)
+check("N5 live order: single vendor read hides subscription money", s == 200 and "commissionPercent" not in _b and "subscriptionAmount" not in _b and "subscriptionOwedAmount" not in _b, _b)
+s, _b = call("GET", "/vendors", _s4_cust)
+_row = next((v for v in _b if v.get("id") == _s4_rest["id"]), None)
+check("N1 live order: vendor list still hides the name", s == 200 and bool(_row) and "محمد أحمد علي حسن" not in json.dumps(_row, ensure_ascii=False) and "commissionPercent" not in _row and "subscriptionAmount" not in _row, _row)
+# The vendor himself and the owner still see the names + money.
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}", admin)
+check("N1 owner still sees the name + money", s == 200 and "محمد أحمد علي حسن" in json.dumps(_b, ensure_ascii=False) and "commissionPercent" in _b, _b)
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}", _s4_vtok)
+check("N1 vendor himself still sees the name + money", s == 200 and "محمد أحمد علي حسن" in json.dumps(_b, ensure_ascii=False) and "commissionPercent" in _b, _b)
+_rn15 = _s4_receipt()
+s, _b = _s4_submit(_s4_cust, _o15, {"method": "vodafone_cash", "receiptNumber": _rn15, "amount": _s4_amount(_o15), "ocrText": "To: M A A H", "ocrPayeeName": "M A A H", "ocrPayeeNumber": "01001234567"})
 check("S4b.8 initials match (M A A H = محمد أحمد علي حسن) submits", s in (200, 201), _b)
 _row = _s4_pending_row(_s4_vtok, _o15["id"])
 check("S4b.8 initials match -> no payee warning", bool(_row) and _row.get("payeeMismatch") is False, _row)
@@ -10997,6 +11015,14 @@ check("S4b.8 different name -> strong payee warning on the row", bool(_row) and 
 s, _b = call("POST", f"/orders/{_o15['id']}/confirm-receipt", _s4_vtok)
 s, _b = call("POST", f"/orders/{_o16['id']}/confirm-receipt", _s4_vtok)
 check("S4b.8 cleanup: both confirmed", s in (200, 201), _b)
+# G4 (fix-s4-n1): the refund is pinned to the original method/reference.
+s, _b = call("POST", "/refunds", _s4_cust, {"orderId": _o15["id"], "reason": "أريد استرداد المبلغ"})
+check("G4 refund request carries the pinned destination", s in (200, 201) and _b.get("refundDestination") == {"method": "vodafone_cash", "reference": _rn15}, _b)
+_rf15 = _b.get("id")
+s, _b = call("GET", f"/refunds/{_rf15}", _s4_vtok)
+check("G4 vendor sees the pinned destination", s == 200 and _b.get("refundDestination") == {"method": "vodafone_cash", "reference": _rn15}, _b)
+s, _b = call("POST", f"/refunds/{_rf15}/approve", admin)
+check("G4 approval keeps the pin", s in (200, 201) and _b.get("refundDestination") == {"method": "vodafone_cash", "reference": _rn15}, _b)
 # S4b.9: 3 fake-reject strikes lock online payment (cash only); owner unlock restores it
 _s4_cust3, _s4_cust3_phone = _s4_fresh_customer()
 _s4_cust3_id = None

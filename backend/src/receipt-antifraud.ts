@@ -29,6 +29,11 @@ import { isIP } from 'net';
  *  on a payment confirmation is ONE HOUR. Env-overridable for tests;
  *  Ahmed can change the number any time. */
 export const RECEIPT_ESCALATION_HOURS = Number(process.env.RECEIPT_ESCALATION_HOURS ?? 1) || 1;
+/** G2 (fix-s4-n1) — how often the escalation sweep runs: the deadline
+ *  is 1 hour, so the sweep must run well INSIDE the hour, not once a
+ *  day. Default 15 minutes (env-overridable). The sweep is idempotent
+ *  (escalationNotifiedAt guard), so a short cadence is safe. */
+export const RECEIPT_ESCALATION_SWEEP_MINUTES = Number(process.env.RECEIPT_ESCALATION_SWEEP_MINUTES ?? 15) || 15;
 /** S4b — fake-receipt strikes on a customer: 2 → flagged for the owner;
  *  3rd → online payment locked (cash only) until the owner reviews.
  *  Owner-changeable numbers (Ahmed: «الافتراضات الرقمية اختياري»). */

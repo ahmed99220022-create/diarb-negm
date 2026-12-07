@@ -70,6 +70,14 @@ export class SubscriptionSchedulerService {
   private timer: ReturnType<typeof setInterval> | null = null;
   private currentRun: Promise<DailyJobReport> | null = null;
   private tasks = new Map<string, DailyTask>();
+  /** G2 (fix-s4-n1) — short-cadence tasks: the 1-hour receipt
+   *  escalation cannot ride the 24h daily timer (its owner
+   *  notification would land up to ~24h late). Interval tasks run
+   *  on their own timers, immediately at start() and then every
+   *  intervalMs; each is idempotent by construction (the escalation
+   *  sweep has its escalationNotifiedAt guard). */
+  private intervalTasks = new Map<string, { fn: DailyTask; ms: number }>();
+  private intervalTimers = new Map<string, ReturnType<typeof setInterval>>();
   private lastRun: DailyJobReport | null = null;
 
   // The scheduler lives in its own file but PeopleService lives in
@@ -85,6 +93,20 @@ export class SubscriptionSchedulerService {
   }
   unregisterDailyTask(name: string) {
     this.tasks.delete(name);
+  }
+  /** G2 (fix-s4-n1) — short-cadence hook: a task that must run well
+   *  inside the day (the 1-hour receipt escalation runs every 15
+   *  minutes). `start()` runs it immediately and then on its own
+   *  timer; a failure is logged, never fatal, and never stops the
+   *  other timers. */
+  registerIntervalTask(name: string, fn: DailyTask, intervalMs: number) {
+    this.intervalTasks.set(name, { fn, ms: intervalMs });
+  }
+  unregisterIntervalTask(name: string) {
+    this.intervalTasks.delete(name);
+    const t = this.intervalTimers.get(name);
+    if (t) clearInterval(t);
+    this.intervalTimers.delete(name);
   }
   getLastRun(): DailyJobReport | null {
     return this.lastRun;
@@ -110,10 +132,28 @@ export class SubscriptionSchedulerService {
     }, 24 * 60 * 60 * 1000);
     // Don't keep the process alive for the timer alone in tests.
     if (typeof (this.timer as any)?.unref === 'function') (this.timer as any).unref();
+    // G2 — interval tasks: one immediate run at boot, then their own
+    // cadence. A failed run is logged, never fatal, and never stops
+    // the timer (the next tick retries).
+    for (const [name, { fn, ms }] of this.intervalTasks) {
+      if (this.intervalTimers.has(name)) continue;
+      fn().catch((e: unknown) => {
+        console.error(`[interval-task ${name}] boot run failed:`, e instanceof Error ? e.message : String(e));
+      });
+      const t = setInterval(() => {
+        fn().catch((e: unknown) => {
+          console.error(`[interval-task ${name}] run failed:`, e instanceof Error ? e.message : String(e));
+        });
+      }, ms);
+      if (typeof (t as any)?.unref === 'function') (t as any).unref();
+      this.intervalTimers.set(name, t);
+    }
   }
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    for (const t of this.intervalTimers.values()) clearInterval(t);
+    this.intervalTimers.clear();
   }
 
   /** One full daily run. Concurrent callers share the in-flight run.

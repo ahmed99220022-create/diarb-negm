@@ -2969,6 +2969,12 @@ export class CommerceService {
   // The fetch FAILS OPEN: when the photo cannot be fetched (fake /
   // expired URL, storage down, non-public host) the hash is NULL and
   // the check is skipped — never block a paying customer on a fetch.
+  // G3 (fix-s4-n1) — the fail-open is LOUD, not silent: the submit is
+  // console-logged AND written to the audit log (action
+  // 'receipt.photo_unfetchable', actor = the submitting customer) so
+  // the owner can see a customer bypassing the image dedup with a
+  // dead URL. Only the URL's HOST is logged — never the full URL
+  // (a signed storage URL carries a token).
   private async checkReceiptPhotoHashFree(
     kind: 'order' | 'booking',
     recordId: string,
@@ -2977,7 +2983,16 @@ export class CommerceService {
   ): Promise<string | null> {
     if (!photoUrl) return null;
     const bytes = await fetchReceiptPhotoBytes(photoUrl);
-    if (!bytes) return null;
+    if (!bytes) {
+      let host = 'unparseable-url';
+      try { host = new URL(photoUrl).host || 'unparseable-url'; } catch { /* keep the fallback */ }
+      console.warn('[receipt-photo] unfetchable receipt photo — image dedup skipped (fail-open)', JSON.stringify({ kind, recordId, customerId, host }));
+      await this.audit.save(this.audit.create({
+        actorId: customerId, action: 'receipt.photo_unfetchable', resourceType: 'payment_receipt',
+        resourceId: recordId, details: { kind, host },
+      })).catch(() => undefined);
+      return null;
+    }
     const hash = sha256Hex(bytes);
     const rows = await this.receipts.find({ where: { receiptPhotoHash: hash } });
     const clash = rows.find((r) => r.status !== 'rejected'
@@ -3021,9 +3036,19 @@ export class CommerceService {
   ): Promise<{ mismatch: boolean; detail: 'name_mismatch' | 'number_mismatch' | null; nameMissing: boolean }> {
     const registeredName = paymentDetailNameForMethod(method, vendor.paymentDetails, vendor.enabledPaymentMethods);
     const registered = paymentDetailForMethod(method, vendor.paymentDetails, vendor.enabledPaymentMethods);
-    const payee = ocr.ocrPayeeName || ocr.ocrPayeeNumber
-      ? { name: ocr.ocrPayeeName ?? null, number: ocr.ocrPayeeNumber ?? null }
-      : (ocr.ocrText ? extractReceiptPayee(ocr.ocrText) : null);
+    // G7 (fix-s4-n1) — the payee evidence comes from the SERVER-side
+    // extraction of ocrText FIRST: ocrPayeeName/ocrPayeeNumber arrive
+    // from the browser and a malicious client could send a matching
+    // name to suppress the warning. The client-supplied fields are
+    // only a fallback when there is no OCR text (or it yields
+    // nothing). The warning stays advisory-only either way — no
+    // security decision depends on it.
+    const serverPayee = ocr.ocrText ? extractReceiptPayee(ocr.ocrText) : null;
+    const payee = (serverPayee && (serverPayee.name || serverPayee.number))
+      ? serverPayee
+      : (ocr.ocrPayeeName || ocr.ocrPayeeNumber
+        ? { name: ocr.ocrPayeeName ?? null, number: ocr.ocrPayeeNumber ?? null }
+        : null);
     if (!payee || (!payee.name && !payee.number)) {
       return { mismatch: false, detail: null, nameMissing: !registeredName };
     }
@@ -3861,6 +3886,13 @@ export class CommerceService {
     if (existing) throw new ConflictException('A dispute is already open for this payment confirmation');
     const num = `TKT-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const vendor = await this.vendors.findOne({ where: { id: receipt.vendorId } });
+    // G6 (fix-s4-n1) — the ticket text names the customer (name +
+    // phone), not a bare UUID: the owner reading the ticket must see
+    // WHO is disputing without chasing createdById.
+    const customer = await this.users.findOne({ where: { id: user.id } });
+    const customerLabel = customer
+      ? `${customer.fullName ?? 'عميل'} (${customer.phone ?? 'بدون رقم'})`
+      : user.id;
     const ticket = await this.tickets.save(this.tickets.create({
       ticketNumber: num, createdById: user.id, type: 'payment', category: 'complaint',
       orderId: kind === 'order' ? recordId : undefined,
@@ -3871,7 +3903,7 @@ export class CommerceService {
         `المبلغ: ${Number(receipt.amount)} جنيه — وسيلة الدفع: ${receipt.method}`,
         `رقم الإيصال/المرجع: ${receipt.receiptNumber ?? 'بدون رقم'} — صورة الإيصال: ${receipt.receiptPhotoUrl ?? 'بدون صورة'}`,
         `حالة التأكيد: ${receipt.status} — بُعت في: ${receipt.createdAt.toISOString()}`,
-        `النشاط: ${vendor?.nameAr ?? receipt.vendorId} — العميل: ${user.id}`,
+        `النشاط: ${vendor?.nameAr ?? receipt.vendorId} — العميل: ${customerLabel}`,
       ].filter(Boolean).join('\n'),
       priority: 'high', status: 'new',
     }));
@@ -4086,6 +4118,16 @@ export class CommerceService {
     return {
       ...r,
       amount: Number(r.amount),
+      // S4b (G4, fix-s4-n1) — the refund DESTINATION, pinned to the
+      // original payment: the refund goes back on the SAME method +
+      // reference only. Exposed explicitly (not just via the raw
+      // originalMethod/originalReference columns) so the owner,
+      // vendor and customer UIs can show it: null = the original
+      // payment was cash / no confirmed receipt exists, so there is
+      // no online destination to pin to.
+      refundDestination: r.originalMethod
+        ? { method: r.originalMethod, reference: r.originalReference ?? null }
+        : null,
       // Fix round 26 (W2): the name comes from the per-request
       // snapshot first — a deleted business has no live row to join
       // against. Pre-round-26 rows (snapshot null) still use the
@@ -4662,6 +4704,8 @@ export class CommerceService {
     await qr.connect();
     await qr.startTransaction();
     let r: RefundRequest;
+    // G4 — set inside the transaction when the pin is healed (see below).
+    let destinationHealed = false;
     try {
       const claimed = await qr.manager.createQueryBuilder()
         .update(RefundRequest)
@@ -4681,6 +4725,30 @@ export class CommerceService {
         throw new BadRequestException('Refund request was rejected');
       }
       r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
+      // G4 (fix-s4-n1) — ENFORCE the pin before money moves: the pin
+      // is snapshotted at request creation, but a receipt can be
+      // confirmed AFTER the request was created (e.g. the order was
+      // cancelled while the receipt was still pending), leaving a
+      // stale/empty pin. If a confirmed receipt now exists and the
+      // pin disagrees with it, heal the pin from the receipt inside
+      // this same transaction — the approval never credits a refund
+      // whose destination is wrong or unknown. The heal is
+      // audit-logged below (refund.destination_healed).
+      const confirmedReceipt = await qr.manager.findOne(PaymentReceipt, {
+        where: r.kind === 'order'
+          ? { kind: 'order', orderId: r.orderId!, status: 'confirmed' }
+          : { kind: 'booking', bookingId: r.bookingId!, status: 'confirmed' },
+        order: { confirmedAt: 'DESC' },
+      });
+      if (confirmedReceipt && (r.originalMethod !== confirmedReceipt.method || r.originalReference !== confirmedReceipt.receiptNumber)) {
+        await qr.manager.update(RefundRequest, { id: r.id }, {
+          originalMethod: confirmedReceipt.method,
+          originalReference: confirmedReceipt.receiptNumber,
+        });
+        r.originalMethod = confirmedReceipt.method;
+        r.originalReference = confirmedReceipt.receiptNumber;
+        destinationHealed = true;
+      }
       await this.creditWalletForApproved(r, admin, qr.manager);
       await qr.commitTransaction();
     } catch (e) {
@@ -4688,6 +4756,15 @@ export class CommerceService {
       throw e;
     } finally {
       await qr.release();
+    }
+    if (destinationHealed) {
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'refund.destination_healed', resourceType: 'refund_request',
+        resourceId: r.id, details: {
+          requestNumber: r.requestNumber,
+          originalMethod: r.originalMethod ?? null, originalReference: r.originalReference ?? null,
+        },
+      }));
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.approved', resourceType: 'refund_request',
@@ -4902,7 +4979,14 @@ export class CommerceService {
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.cash_payout_approved', resourceType: 'refund_request',
-      resourceId: r.id, details: { requestNumber: r.requestNumber, amount: remaining },
+      resourceId: r.id, details: {
+        requestNumber: r.requestNumber, amount: remaining,
+        // G4 (fix-s4-n1) — the payout is recorded against the PINNED
+        // destination (same method + reference as the original
+        // payment), so the owner can verify the cash went back on the
+        // original payment, not somewhere else.
+        originalMethod: r.originalMethod ?? null, originalReference: r.originalReference ?? null,
+      },
     }));
     const _r15mn5 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'تم الاسترداد نقدًا',

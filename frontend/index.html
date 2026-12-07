@@ -7227,6 +7227,11 @@ function w8RefundRowHTML(r, who){
     + (r.deliveryFeeIncluded ? '<span class="small muted"> (شامل رسوم التوصيل المدفوعة أونلاين)</span>' : '')
     + ((r.status==='approved' || r.status==='cash_pending_admin') && r.remainingBalance!=null ? '<span class="small muted"> — المتبقي منه: <b>'+egp(r.remainingBalance)+'</b></span>' : '')
     + '<br /><span class="small">القاعدة: '+esc(r.ruleLabelAr||'')+'</span>'
+    /* S4b (G4, fix-s4-n1) — the refund destination is PINNED to the
+       original payment: show the method + reference on every refund
+       row (owner, vendor, customer). No pin (null) = the original
+       payment was cash / no confirmed receipt exists. */
+    + (r.refundDestination ? '<br /><span class="small">يُرد على نفس وسيلة الدفع الأصلية: <b>'+esc(methodLabel(r.refundDestination.method))+'</b>'+(r.refundDestination.reference ? ' — المرجع <b dir="ltr">'+esc(r.refundDestination.reference)+'</b>' : '')+'</span>' : '')
     + (r.reason ? '<br /><span class="small muted">سبب المستخدم: '+esc(r.reason)+'</span>' : '')
     + (r.status==='rejected' ? '<br /><span class="small">سبب الرفض من الإدارة: <b>'+esc(r.rejectReason||'—')+'</b></span>' : '')
     + (r.proofImageUrl ? '<br /><span class="small">إثبات الدفع النقدي: <a href="'+esc(r.proofImageUrl)+'" target="_blank" rel="noopener">عرض الصورة</a>'+(r.proofNote ? ' — '+esc(r.proofNote) : '')+'</span>' : '')

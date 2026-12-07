@@ -52,7 +52,7 @@ ALTER TABLE refund_requests
 UPDATE payment_receipts
 SET "receiptNumberNorm" = upper(
   translate(
-    regexp_replace(trim("receiptNumber"), '[\s\-.]', '', 'g'),
+    regexp_replace(trim("receiptNumber"), '[\s\-–—_.]', '', 'g'),
     '٠١٢٣٤٥٦٧٨٩', '0123456789'))
 WHERE "receiptNumber" IS NOT NULL
   AND "receiptNumberNorm" IS NULL;
@@ -60,7 +60,7 @@ WHERE "receiptNumber" IS NOT NULL
 UPDATE subscription_payment_receipts
 SET "receiptNumberNorm" = upper(
   translate(
-    regexp_replace(trim("receiptNumber"), '[\s\-.]', '', 'g'),
+    regexp_replace(trim("receiptNumber"), '[\s\-–—_.]', '', 'g'),
     '٠١٢٣٤٥٦٧٨٩', '0123456789'))
 WHERE "receiptNumber" IS NOT NULL
   AND "receiptNumberNorm" IS NULL;

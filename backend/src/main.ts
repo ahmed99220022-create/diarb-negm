@@ -13,6 +13,7 @@ import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
+import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -516,11 +517,15 @@ async function bootstrap() {
     // run already includes it. Idempotent; safe to run daily.
     const commerce = app.get(CommerceService);
     sched.registerDailyTask('expire-stale-bookings', () => commerce.expireStaleAwaitingBookings());
-    // S4b — the 1-hour vendor reply deadline: the daily sweep
-    // escalates every still-pending receipt older than an hour
-    // (owner notification once per receipt + audit row). The owner
-    // can also force it from POST /payments/admin/escalate-stale-receipts.
-    sched.registerDailyTask('escalate-stale-receipts', () => commerce.escalateStaleReceipts());
+    // S4b — the 1-hour vendor reply deadline: the sweep escalates
+    // every still-pending receipt older than an hour (owner
+    // notification once per receipt + audit row). G2 (fix-s4-n1): it
+    // used to ride the DAILY task, so the notification could land
+    // ~24h late — it now runs as an INTERVAL task every
+    // RECEIPT_ESCALATION_SWEEP_MINUTES (15 min default), i.e. well
+    // inside the hour. The owner can also force it from POST
+    // /payments/admin/escalate-stale-receipts.
+    sched.registerIntervalTask('escalate-stale-receipts', () => commerce.escalateStaleReceipts(), RECEIPT_ESCALATION_SWEEP_MINUTES * 60 * 1000);
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + 24h interval)');
   } catch (e) {
