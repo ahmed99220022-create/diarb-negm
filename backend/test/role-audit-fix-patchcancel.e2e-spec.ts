@@ -23,6 +23,9 @@
 //   POST /cancel path — behaviour unchanged.
 // - PATCH-cancel an already-cancelled order -> no second request
 //   (createRefundRequest dedups; the already-cancelled guard skips).
+// - PATCH-cancel detaches the delivery task (coordinator follow-up
+//   on the adjacent gap): a confirmed COD order's pool job is
+//   cancelled and the courier freed, exactly like POST /cancel.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
@@ -220,5 +223,40 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const rows = mine.filter((r: any) => r.orderId === order.id);
     expect(rows.length).toBe(1);
     expect(rows[0].requestNumber).toBe(first.body.refund.requestNumber);
+  }, 30000);
+
+  it('PATCH-cancel detaches the delivery task (like POST /cancel), freeing the courier', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await freshCustomer();
+    const vTok = await vendorToken();
+    const admin = await ownerToken();
+    const order = await makeOrder(customer.token, vendor.id, product.id, 'cash_on_delivery');
+    // Confirming a COD order puts it into the courier pool — the
+    // delivery task is created by setOrderStatus itself.
+    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('confirmed');
+
+    async function taskForOrder() {
+      const r = await req('GET', '/deliveries', admin);
+      expect(r.status).toBe(200);
+      const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+      return list.find((d: any) => d.orderId === order.id
+        || (Array.isArray(d.groupOrderIds) && d.groupOrderIds.includes(order.id)));
+    }
+    const before = await taskForOrder();
+    expect(before).toBeTruthy();
+    expect(['pending', 'accepted', 'picked_up', 'on_way']).toContain(before.status);
+
+    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    expect([200, 201]).toContain(cancel.status);
+    expect(cancel.body.status).toBe('cancelled');
+
+    // Single-member job: the task is cancelled and the courier freed
+    // — it must NOT stay an active job in the pool.
+    const after = await taskForOrder();
+    expect(after).toBeTruthy();
+    expect(after.status).toBe('cancelled');
+    expect(after.courierId ?? null).toBeNull();
   }, 30000);
 });

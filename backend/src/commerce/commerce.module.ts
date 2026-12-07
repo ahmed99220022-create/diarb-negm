@@ -2346,6 +2346,28 @@ export class CommerceService {
     // restores twice (guarded by stockRestored as well).
     if (status === 'cancelled' && !['delivered', 'cancelled'].includes(statusBefore)) {
       await this.restoreOrderStock(o);
+      // جولة إصلاح تدقيق الأدوار — متابعة فجوة إلغاء PATCH: الإلغاء
+      // عبر PATCH كان يترك مهمة التوصيل معلّقة (الكوريير يبقى
+      // «مشغول» للأبد) خلاف doCancelOrder الذي يفصلها. نفصلها هنا
+      // بنفس المنطق تمامًا: مهمة وحيدة → تُلغى ويُحرَّر الكوريير؛
+      // عضو مجموعة → يُفصَل وتتحرك الرسوم للعضو التالي. ونفس نقل
+      // رسوم المجموعة إذا أُلغي المرسي قبل وجود مهمة.
+      const d = await this.findDeliveryForOrder(o);
+      if (d && ['pending', 'accepted', 'picked_up', 'on_way'].includes(d.status)) {
+        await this.detachFromGroupDelivery(d, o.id);
+      }
+      if (Number(o.deliveryFee ?? 0) > 0 && o.deliveryGroupId) {
+        const siblings = (await this.orders.find({
+          where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
+        })).filter((s) => s.id !== o.id && s.status !== 'cancelled')
+          .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+        if (siblings.length && !siblings.some((s) => Number(s.deliveryFee ?? 0) > 0)) {
+          const next = siblings[0];
+          next.deliveryFee = Number(o.deliveryFee);
+          next.cashOnDeliveryFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee);
+          await this.orders.save(next);
+        }
+      }
     }
     // جولة إصلاح تدقيق الأدوار (PATCH-cancel): أنشئ طلب الاسترداد —
     // مدفوع → طلب معلّق بقيمة المبلغ المدفوع؛ غير مدفوع → النتيجة
