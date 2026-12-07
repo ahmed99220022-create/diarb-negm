@@ -11951,7 +11951,7 @@ function adminReports(){
      the page (13+ min freeze, R53). Same loaded-flag pattern as
      adminSubs (R17/R18). */
   if(typeof w4SyncUserReports === 'function' && !W4._userReportsLoaded && !_userReportsSyncing) w4SyncUserReports().then(function(){ try{ W4._userReportsLoaded = true; }catch(e){} try{ render(); }catch(e){} });
-  var h = '<p class="muted" style="margin-top:0">بلاغات المستخدمين عن إعلانات وهمية أو مخالفة وعن محتوى مخالف في صفحات الأنشطة. راجع كل بلاغ واتخذ إجراءً: حظر الإعلان، تعطيل النشاط المخالف، أو تجاهل البلاغ.</p>';
+  var h = '<p class="muted" style="margin-top:0">بلاغات المستخدمين عن إعلانات وهمية أو مخالفة وعن محتوى مخالف في صفحات الأنشطة. راجع كل بلاغ واتخذ إجراءً: حظر الإعلان، تعطيل النشاط المخالف، أو تجاهل البلاغ. البلاغ الذي تمت مراجعته يمكن حذفه نهائيًا من القائمة (يبقى قرار المراجعة مسجلًا في سجل التدقيق).</p>';
   if(!S.reports.length) h += '<div class="empty">لا توجد بلاغات مسجلة بعد.</div>';
   else{
     h += '<div class="grid" style="gap:10px">';
@@ -11963,6 +11963,11 @@ function adminReports(){
         h += '<div class="row-actions">'
           + (r.kind==='ad' ? '<button class="btn btn-danger btn-sm" onclick="actionReport(\''+r.id+'\',\'ban\')">اعتماد البلاغ وحظر الإعلان</button>' : '<button class="btn btn-danger btn-sm" onclick="actionReport(\''+r.id+'\',\'disable\')">اعتماد البلاغ وتعطيل النشاط</button>')
           + '<button class="btn btn-ghost btn-sm" onclick="actionReport(\''+r.id+'\',\'dismiss\')">تجاهل البلاغ</button></div>';
+      } else if(typeof S !== 'undefined' && S && S.isOwner && !actingAs && typeof w6AskDeleteUserReport === 'function'){
+        /* audit-followup-4 W2 (RP-101): زر الحذف النهائي للبلاغات التي
+           تمت مراجعتها فقط — البلاغ الجديد يُراجَع أولًا ولا يُحذف
+           قبل القرار (حظر/تعطيل/تجاهل). */
+        h += '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w6AskDeleteUserReport(\''+r.id+'\')">حذف نهائيًا</button></div>';
       }
       h += '</div>';
     });
@@ -12039,6 +12044,45 @@ function actionReport(id, action){
   }
   saveState(); render();
   toast('تمت مراجعة البلاغ '+r.no+' واتخاذ الإجراء.');
+}
+/* audit-followup-4 W2 (RP-101): حذف بلاغ مستخدم نهائيًا — الخادم
+   يملك المسار أصلًا (DELETE /admin/user-reports/:id، R64 D1 #10،
+   مالك فقط، سجل تدقيق user_report.deleted) لكن اللوحة لم تعرض له
+   زرًا أبدًا. الزر يظهر فقط للبلاغات التي تمت مراجعتها — البلاغ
+   الجديد يُراجَع أولًا ولا يُحذف قبل القرار. الحذف يزيل الصف فقط؛
+   قرار المراجعة نفسه يبقى في سجل التدقيق. */
+function w6AskDeleteUserReport(reportId){
+  if(!(typeof w7EffectiveOwner === 'function' ? w7EffectiveOwner() : (typeof w4IsOwner === 'function' && w4IsOwner()))){ toast('الحذف النهائي متاح لمالك المنصة فقط.', true); return; }
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('user-report', reportId) : null;
+  if(!rec){ toast('لم يعد هذا البلاغ موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var nm = rec.name || '';
+  var rp = null; try{ (S.reports || []).forEach(function(x){ if(x.id === reportId) rp = x; }); }catch(e){}
+  var rpLine = rp ? ' — بلاغ عن «' + esc(rp.targetLabel || '') + '» — ' + (rp.status==='dismissed' ? 'تم تجاهله بعد المراجعة' : 'تم اتخاذ إجراء بشأنه') : '';
+  /* الصفوف المحلية (معرّف غير UUID مثل 'rep…') لا وجود لها على
+     الخادم — تُحذف محليًا فقط، مثلما يفعل actionReport للتجريبي. */
+  var isSrvReport = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reportId);
+  w6ConfirmDo('حذف البلاغ نهائيًا', 'سيُحذف البلاغ «<b>' + esc(nm) + '</b>»' + rpLine + ' نهائيًا من قائمة البلاغات. قرار المراجعة نفسه يبقى مسجلًا في سجل التدقيق. هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'user-report', id: reportId, name: nm, run: function(){
+    var snap = Array.isArray(S.reports) ? S.reports.slice() : null;
+    try{ if(snap) S.reports = S.reports.filter(function(x){ return x.id !== reportId; }); }catch(e){}
+    w9Tombstone('user-report', reportId);
+    closeModal();
+    try{ render(); }catch(e){}
+    if(!isSrvReport){
+      try{ saveState(); }catch(e){}
+      toast('تم حذف البلاغ نهائيًا.');
+      return;
+    }
+    apiDelete('/admin/user-reports/' + reportId).then(function(){
+      toast('تم حذف البلاغ نهائيًا.');
+      var done = (typeof w4SyncUserReports === 'function') ? w4SyncUserReports() : Promise.resolve();
+      Promise.resolve(done).catch(function(){}).then(function(){ try{ render(); }catch(e){} });
+    }).catch(function(e){
+      w9Untombstone('user-report', reportId);
+      if(snap) S.reports = snap;
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'البلاغ', nm));
+    });
+  }});
 }
 var editingNews = null;
 /* R35 (D-44): news from the server (GET /news), mirroring w4SyncAds.
@@ -29716,7 +29760,15 @@ function w6ResolveDelRecord(kind, id){
   if(kind === 'refund'){ var rf = null; ((typeof W4 !== 'undefined' && W4 && W4.refundsSrv) || []).forEach(function(x){ if(x.id === id) rf = x; }); return rf ? {name: String(rf.requestNumber || rf.id || '')} : null; }
   if(kind === 'receipt'){ var rc = null; ((typeof W4 !== 'undefined' && W4 && W4.pendingReceipts) || []).forEach(function(x){ if(x.id === id) rc = x; }); return rc ? {name: String(rc.orderNumber || rc.bookingNumber || rc.id || '')} : null; }
   if(kind === 'service-request'){ var sr = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.svcReq) || []).forEach(function(x){ if(x.id === id) sr = x; }); }catch(e){} return sr ? {name: String(sr.customerName || sr.customer || '')} : null; }
+  /* Audit-followup-4 (W1): طلب المعاينة يُحلّ من مرآة تبويب المالك
+     (__w45.viewing)؛ الاسم هو رقم الطلب (VW-…) — مثل الاسترداد
+     (requestNumber) والتوصيل (orderNumber) — حتى يطابق فحص الاسم وقت
+     التأكيد دائمًا ولو تشابهت أسماء العملاء. */
+  if(kind === 'viewing-request'){ var vw = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.viewing) || []).forEach(function(x){ if(x.id === id) vw = x; }); }catch(e){} return vw ? {name: String(vw.number || vw.requestNumber || vw.id || '')} : null; }
   if(kind === 'settlement'){ var st = null; (S.settlements || []).forEach(function(x){ if(x.id === id) st = x; }); return st ? {name: String(st.no || '')} : null; }
+  /* audit-followup-4 W2 (RP-101): بلاغ مستخدم — يُحلّ من مرآة
+     S.reports التي تعرضها اللوحة؛ الاسم هو رقم البلاغ (RP-…). */
+  if(kind === 'user-report'){ var rp = null; (S.reports || []).forEach(function(x){ if(x.id === id) rp = x; }); return rp ? {name: String(rp.no || rp.id || '')} : null; }
   if(kind === 'courier-company'){
     /* الشركة اسم نصي لا معرّف — تُحلّ بوجود أي مسؤول توصيل يحمل
        هذا الانتماء في المرآة (w8CourierCompany: companyName ثم company). */
@@ -30147,7 +30199,7 @@ function w45AskDeleteServiceRequest(reqId){
     });
   }});
 }
-try{ window.w6AskDeleteSubscription = w6AskDeleteSubscription; window.w6AskDeleteDelivery = w6AskDeleteDelivery; window.w6AskDeleteRefund = w6AskDeleteRefund; window.w6AskDeleteReceipt = w6AskDeleteReceipt; window.w6AskDeleteSettlement = w6AskDeleteSettlement; window.w6AskDeleteCourierCompany = w6AskDeleteCourierCompany; window.w45AskDeleteServiceRequest = w45AskDeleteServiceRequest; }catch(e){}
+try{ window.w6AskDeleteSubscription = w6AskDeleteSubscription; window.w6AskDeleteDelivery = w6AskDeleteDelivery; window.w6AskDeleteRefund = w6AskDeleteRefund; window.w6AskDeleteReceipt = w6AskDeleteReceipt; window.w6AskDeleteSettlement = w6AskDeleteSettlement; window.w6AskDeleteCourierCompany = w6AskDeleteCourierCompany; window.w45AskDeleteServiceRequest = w45AskDeleteServiceRequest; window.w45AskDeleteViewing = w45AskDeleteViewing; }catch(e){}
 
 /* ============================================================================
    R64 — Path A (F5) + D25–D29 (W6): إعادة تعيين بيانات المنصة على الخادم —
@@ -35976,11 +36028,18 @@ function w45OwnerOps(){
          بعد (pending فقط، وإشعار العميل «تم الاعتذار»)، و«إلغاء» = سحب
          الطلب بعد تأكيده أو قبلها (pending/confirmed، وإشعار «تم الإلغاء»).
          الصفوف: pending ← اعتماد، رفض، تغيير الموعد، إلغاء؛ confirmed ←
-         تغيير الموعد، إلغاء فقط؛ cancelled/rejected ← بلا أزرار إطلاقًا
-         (لا شيء يُفعل بطلب منتهٍ). نفس نموذج صفوف التاجر
-         (vendorViewingCardsHTML) الذي كان مقيَّدًا بالحالة أصلًا. */
-      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(v.customerName || v.customer || '') + '</b><br /><span class="small muted">' + esc(v.vendorName || '') + ' — ' + esc(v.date || (v.createdAt || '').slice(0, 10)) + ' ' + esc(v.startTime || '') + ' — الحالة: ' + esc(v.status || '') + '</span></div>'
-        + '<div class="row-actions">' + (v.status === 'pending' ? '<button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button>' : '') + (((v.status === 'pending' || v.status === 'confirmed')) ? '<button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'cancelled\')">إلغاء</button>' : '') + '</div></div>';
+         تغيير الموعد، إلغاء فقط؛ cancelled/rejected ← بلا أزرار حالة
+         إطلاقًا (لا شيء يُفعل بطلب منتهٍ). نفس نموذج صفوف التاجر
+         (vendorViewingCardsHTML) الذي كان مقيَّدًا بالحالة أصلًا.
+         Audit-followup-4 (W1): زر «حذف» على كل الحالات بلا استثناء —
+         ليس زر حالة بل حذف نهائي للمالك وحده (DELETE /viewing-requests/:id،
+         والخادم لا يقيّده بالحالة). بدونه صار الصف الملغى/المرفوض بلا أي
+         مسار إزالة، وبعد حذف عميل في Phase C بقي صفّاه (VW-MXCEA70F-T03Q
+         بانتظار، وVW-MXCEA8WG-I8WA مؤكد) يتيمين بلا زر يحذفهما. رقم الطلب
+         يظهر في الصف (شأن طلبات الخدمة) حتى يُميَّز الصف قبل حذفه. */
+      var _vwNo = v.number || v.requestNumber || '';
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(v.customerName || v.customer || '') + '</b>' + (_vwNo ? ' <span class="demo-badge">' + esc(_vwNo) + '</span>' : '') + '<br /><span class="small muted">' + esc(v.vendorName || '') + ' — ' + esc(v.date || (v.createdAt || '').slice(0, 10)) + ' ' + esc(v.startTime || '') + ' — الحالة: ' + esc(v.status || '') + '</span></div>'
+        + '<div class="row-actions">' + (v.status === 'pending' ? '<button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button>' : '') + (((v.status === 'pending' || v.status === 'confirmed')) ? '<button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'cancelled\')">إلغاء</button>' : '') + '<button class="btn btn-danger btn-sm" onclick="w45AskDeleteViewing(\'' + v.id + '\')">حذف</button></div></div>';
     }).join('') + '</div>';
   /* doctors */
   h += '<div class="sec-head"><h2>الأطباء (' + __w45.doctors.length + ')</h2><span class="line"></span></div>'
@@ -36101,9 +36160,43 @@ function w46SaveViewing(id){
     toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تغيير موعد المعاينة.') : ((e && e.message) || 'تعذّر تغيير موعد المعاينة.')), true);
   });
 }
-/* Audit-followup-1: w45DeleteViewing حُذف — طلب المعاينة يُلغى ولا يُحذف
-   (زر «إلغاء» في الصف يستدعي w45SetViewingStatus(…,'cancelled')؛ الحذف
-   النهائي من الخادم باقٍ في الـ API للمالك فقط إن احتاجه منسّق التنظيف). */
+/* Audit-followup-4 (W1): w45AskDeleteViewing — زر «حذف» في صف طلب
+   المعاينة (كل الحالات) يستدعي DELETE /viewing-requests/:id للمالك
+   وحده (الخادم: assertOwner + سجل تدقيق viewing_request.deleted + إشعار
+   الطالب). يعكس قرار followup-1 (الإلغاء بدل الحذف — حينها حُذف
+   w45DeleteViewing): بعد حذف عميل في Phase C بقي صفّاه
+   (VW-MXCEA70F-T03Q بانتظار، وVW-MXCEA8WG-I8WA مؤكد) بلا أي زر يزيلهما،
+   والصف الملغى/المرفوض أصلًا بلا أزرار إطلاقًا فصار يتيمًا بلا مسار حذف
+   نهائيًا. الحذف على كل الحالات عمدًا: الخادم لا يقيّد الحذف بالحالة،
+   والصف المنتهي لا يُلغى أصلًا. نفس نموذج w45AskDeleteServiceRequest
+   (حارس المالك + حلّ السجل + حوار تأكيد + إزالة متفائلة + مقبرة +
+   استرجاع عند الرفض). */
+function w45AskDeleteViewing(id){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('حذف طلبات المعاينة')) return;
+  var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('viewing-request', id) : null;
+  if(!rec){ toast('لم يعد طلب المعاينة هذا موجودًا — أُلغي الحذف وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
+  var rq = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.viewing) || []).forEach(function(x){ if(x.id === id) rq = x; }); }catch(e){}
+  var nm = rec.name || '';
+  var rqLine = rq ? ' من «' + esc(rq.customerName || rq.customer || '') + '» — ' + esc(rq.vendorName || '') + ' — ' + esc(rq.date || '') + ' ' + esc(rq.startTime || '') : '';
+  var frees = (rq && (rq.status === 'pending' || rq.status === 'confirmed')) ? ' وسيُحرَّر الموعد المحجوز.' : '';
+  w6ConfirmDo('حذف طلب المعاينة نهائيًا', 'سيُحذف طلب المعاينة <b>' + esc(nm) + '</b>' + rqLine + ' نهائيًا من المنصة.' + frees + ' هذا الإجراء لا يمكن التراجع عنه.', 'حذف نهائيًا', {kind: 'viewing-request', id: id, name: nm, run: function(){
+    var snap = null;
+    try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.viewing)) snap = window.__w45.viewing.slice(); }catch(e){}
+    try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.viewing)) window.__w45.viewing = window.__w45.viewing.filter(function(x){ return x.id !== id; }); }catch(e){}
+    w9Tombstone('viewing-request', id);
+    closeModal();
+    try{ render(); }catch(e){}
+    apiDelete('/viewing-requests/' + id).then(function(){
+      toast('تم حذف طلب المعاينة نهائيًا.');
+      try{ render(); }catch(e){}
+    }).catch(function(e){
+      w9Untombstone('viewing-request', id);
+      try{ if(snap && typeof window !== 'undefined' && window.__w45) window.__w45.viewing = snap; }catch(e){}
+      try{ render(); }catch(e){}
+      toastSticky(w9DeleteRefusalMsg(e, 'طلب المعاينة', nm));
+    });
+  }});
+}
 function w45EditDoctor(id){
   var d = null; __w45.doctors.forEach(function(x){ if(x.id === id) d = x; });
   if(!d){ toast('الطبيب غير موجود.', true); return; }
