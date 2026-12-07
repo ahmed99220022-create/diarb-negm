@@ -1086,6 +1086,12 @@ export class AuditLog {
    *  list never shows a bare id). The GET endpoint also resolves names
    *  for older rows that predate this column. */
   @Column({ type: 'varchar', nullable: true }) actorName?: string | null;
+  /** جولة إصلاح الأدوار (F12b) — دور الفاعل وقت الحدث (المسمى
+   *  الوظيفي للموظف أولًا، ثم اسم الدور المخصص، ثم الدور الأساسي)،
+   *  حتى يرى المالك «مين اللي ادى موافقة» بالاسم والدور والوقت.
+   *  تُحلّ وقت القراءة أيضًا للصفوف القديمة (listAudit)، مثل
+   *  actorName تمامًا. تُضاف بـ synchronize (لا هجرة SQL). */
+  @Column({ type: 'varchar', nullable: true }) actorRole?: string | null;
   @Column() action!: string;
   @Column() resourceType!: string;
   @Column({ nullable: true }) resourceId?: string;

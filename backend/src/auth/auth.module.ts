@@ -15,13 +15,15 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn } from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
-import { User, OtpCode, Employee, Vendor, Courier, Notification } from '../entities';
+import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
  *  commerce (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, isNameScriptValid } from '../common';
 import { effectivePermissions } from '../rbac';
+import { buildLoginAuditRow } from '../audit-format';
+import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError } from 'typeorm';
 import { MailerService } from '../mail/mailer.service';
@@ -152,6 +154,8 @@ export class AuthService {
     @InjectRepository(Employee) private employees: Repository<Employee>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Courier) private couriers: Repository<Courier>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(RoleEntity) private roles: Repository<RoleEntity>,
     private jwt: JwtService,
     private mailer: MailerService,
   ) {}
@@ -221,8 +225,16 @@ export class AuthService {
       employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
     });
   }
-  private async authPayload(u: User) {
+  private async authPayload(
+    u: User,
+    method: LoginAuditMethod = 'phone',
+    extra: { impersonatedBy?: string; impersonatedByName?: string } = {},
+  ) {
     const b = await this.sessionBinding(u.id);
+    // F12a — كل إصدار توكن ناجح هو دخول ناجح يُسجَّل في سجل
+    // التدقيق (user.login) بالاسم والدور والوقت. كل مسارات الدخول
+    // تمر من هنا (هاتف/إيميل/تفعيل برمز/انتحال)، فلا مسار يفلت.
+    await this.logLogin(u, b, method, extra);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role, token: await this.token(u),
@@ -230,6 +242,34 @@ export class AuthService {
       mustChangePassword: u.mustChangePassword ?? false,
       ...b,
     };
+  }
+
+  /** سجّل دخولًا ناجحًا واحدًا. أفضل جهد فقط: فشل كتابة السجل
+   *  (قاعدة بيانات متعثرة، عمود غير موجود بعد) لا يكسر الدخول
+   *  أبدًا — يُسجَّل في سجل الخادم ويكمل الدخول. لا كلمة مرور
+   *  ولا رمز ولا توكن في الصف أبدًا. */
+  private async logLogin(
+    u: User, b: SessionBinding, method: LoginAuditMethod,
+    extra: { impersonatedBy?: string; impersonatedByName?: string } = {},
+  ): Promise<void> {
+    try {
+      let customRoleName: string | null = null;
+      if (u.customRoleId) {
+        // نفس التسامح في rbac: قد يحمل الصف اسم الدور لا UUID.
+        const r = await this.roles.findOne({ where: { id: u.customRoleId } })
+          ?? await this.roles.findOne({ where: { name: u.customRoleId } });
+        customRoleName = r?.name ?? null;
+      }
+      await this.audit.save(this.audit.create(buildLoginAuditRow({
+        userId: u.id, fullName: u.fullName, role: u.role,
+        customRoleName, jobTitle: b.employee?.jobTitle ?? null,
+        method,
+        impersonatedBy: extra.impersonatedBy ?? null,
+        impersonatedByName: extra.impersonatedByName ?? null,
+      })));
+    } catch (e) {
+      console.error('[audit-login] failed:', (e as Error).message);
+    }
   }
   private makeCode() { return String(Math.floor(100000 + Math.random() * 900000)); }
 
@@ -351,7 +391,7 @@ export class AuthService {
     }
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
     this.clearLoginFailures(key);
-    return this.authPayload(u);
+    return this.authPayload(u, 'phone');
   }
 
   /** R64 (D27) — بوابة كلمة المرور لإعادة تعيين المنصة: نفس مسار
@@ -557,7 +597,7 @@ export class AuthService {
     if (!u) throw new BadRequestException('Email not registered');
     u.emailVerified = true;
     await this.users.save(u);
-    return this.authPayload(u);
+    return this.authPayload(u, 'verify-email');
   }
 
   async loginEmail(dto: LoginEmailDto) {
@@ -583,7 +623,7 @@ export class AuthService {
     }
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
     this.clearLoginFailures(key);
-    return this.authPayload(u);
+    return this.authPayload(u, 'email');
   }
 
   /** Self password change. Accepts the current password — which may be a
@@ -693,7 +733,9 @@ export class AuthService {
     // terminate/delete guards.
     if (u.role === 'admin') throw new ForbiddenException('The platform owner cannot be impersonated as an employee');
     if (u.status !== 'active') throw new BadRequestException('Account is ' + u.status);
-    const payload = await this.authPayload(u);
+    const payload = await this.authPayload(u, 'impersonate', {
+      impersonatedBy: admin.id, impersonatedByName: admin.fullName,
+    });
     return { ...payload, employeeId: e.id, jobTitle: e.jobTitle, impersonated: true, impersonatedBy: admin.id };
   }
 
@@ -754,7 +796,7 @@ export class AuthService {
     if (!u) throw new BadRequestException('Phone not registered');
     u.phoneVerified = true;
     await this.users.save(u);
-    return this.authPayload(u);
+    return this.authPayload(u, 'verify-phone');
   }
 
   /** R35 (S11-D-01) — re-issue the phone activation code. Without this
@@ -955,7 +997,7 @@ export class AuthController {
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier]),
+    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity]),
     MailModule,
     JwtModule.registerAsync({      global: true,
       useFactory: () => {

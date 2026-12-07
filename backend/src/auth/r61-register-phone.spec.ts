@@ -28,6 +28,8 @@ function makeService(usersRepo: ReturnType<typeof stubRepo>, otpsRepo?: ReturnTy
     stubRepo() as never,
     stubRepo() as never,
     stubRepo() as never,
+    { create: (x: unknown) => x, save: jest.fn(async (x: unknown) => x) } as never,
+    { findOne: async () => null } as never,
     jwt,
     { sendActivationCode: jest.fn().mockResolvedValue(undefined) } as never,
   );
@@ -209,6 +211,8 @@ describe('R61 updateMe (PATCH /auth/me)', () => {
     const jwt = new JwtService({ secret: 'r61-test-secret' });
     const svc = new AuthService(
       users as never, stubRepo() as never, employees as never, vendors as never, couriers as never,
+      { create: (x: unknown) => x, save: jest.fn(async (x: unknown) => x) } as never,
+      { findOne: async () => null } as never,
       jwt, { sendActivationCode: jest.fn() } as never,
     );
     return { svc, users, self };

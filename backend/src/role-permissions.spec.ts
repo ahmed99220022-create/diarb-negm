@@ -2,7 +2,9 @@
 // (fix round 15 follow-up, B15-6). Pure functions — no Nest, no DB.
 import {
   normalizeRolePermissions, rolePermissionsFromMap, rolePermissionsToMap,
-  isGrantablePermission,
+  isGrantablePermission, roleCan, roleMatrixTickCount,
+  dashboardCounterVisibility, mergeRolePermissionsFromMap,
+  STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
 } from './role-permissions';
 
 describe('role permissions — map to code array', () => {
@@ -59,6 +61,124 @@ describe('role permissions — code array to map (round-trip)', () => {
   });
 });
 
+describe('role permissions — F13/F14 can() from the stored arrays', () => {
+  const byName = new Map(STAFF_ROLE_DEFS.map((d) => [d.name, d.permissions]));
+  const content = byName.get('role-content')!;
+  const accountant = byName.get('role-accountant')!;
+  const support = byName.get('role-support')!;
+
+  it('the accountant may NOT approve payments (F14 contradiction)', () => {
+    expect(roleCan(accountant, 'payments', 'a')).toBe(false);
+    expect(roleCan(accountant, 'payments', 'approve')).toBe(false);
+    expect(accountant.some((c) => c.startsWith('payments.'))).toBe(false);
+  });
+  it('the content manager may NOT approve payments or edit categories', () => {
+    expect(roleCan(content, 'payments', 'a')).toBe(false);
+    // The live matrix shows cats read-only for role-content; the old
+    // local frontend seed wrongly said cats write — the stored array
+    // is the truth and it holds categories.view only.
+    expect(roleCan(content, 'cats', 'w')).toBe(false);
+    expect(roleCan(content, 'cats', 'r')).toBe(true);
+  });
+  it('manage expands to every action in its domain; view is read-only', () => {
+    expect(roleCan(content, 'ads', 'a')).toBe(true);
+    expect(roleCan(content, 'ads', 'd')).toBe(true);
+    expect(roleCan(content, 'ads', 'w')).toBe(true);
+    expect(roleCan(content, 'ads', 'r')).toBe(true);
+    // Codebase convention (serverCan / _rolePerms): x.manage implies
+    // every action in domain x — so tickets.manage also approves.
+    expect(roleCan(support, 'tickets', 'a')).toBe(true);
+    expect(roleCan(support, 'tickets', 'w')).toBe(true);
+    // …while a bare view grants nothing else.
+    expect(roleCan(support, 'orders', 'a')).toBe(false);
+    expect(roleCan(support, 'orders', 'w')).toBe(false);
+    expect(roleCan(support, 'orders', 'd')).toBe(false);
+  });
+  it('the owner wildcard allows everything; an empty set allows nothing', () => {
+    expect(roleCan(['*'], 'payments', 'a')).toBe(true);
+    expect(roleCan([], 'orders', 'r')).toBe(false);
+  });
+  it('payment approval needs a real confirmation code, never a payments.* tick', () => {
+    expect(roleCan(['orders.confirm_payment'], 'payments', 'a')).toBe(true);
+    expect(roleCan(['payments.approve'], 'payments', 'a')).toBe(true);
+    expect(roleCan(['payments.view'], 'payments', 'a')).toBe(false);
+  });
+});
+
+describe('role permissions — F13a matrix tick counts match the audit', () => {
+  it('stored length vs matrix ticks: 7/4, 15/8, 14/4, 14/3', () => {
+    expect(VENDOR_RECEPTIONIST_PERMISSIONS.length).toBe(7);
+    expect(roleMatrixTickCount(VENDOR_RECEPTIONIST_PERMISSIONS)).toBe(4);
+    const byName = new Map(STAFF_ROLE_DEFS.map((d) => [d.name, d.permissions]));
+    expect(byName.get('role-content')!.length).toBe(15);
+    expect(roleMatrixTickCount(byName.get('role-content')!)).toBe(8);
+    expect(byName.get('role-accountant')!.length).toBe(14);
+    expect(roleMatrixTickCount(byName.get('role-accountant')!)).toBe(4);
+    expect(byName.get('role-support')!.length).toBe(14);
+    expect(roleMatrixTickCount(byName.get('role-support')!)).toBe(3);
+  });
+  it('manage counts as four ticks, create+update as one write tick', () => {
+    expect(roleMatrixTickCount(['ads.manage'])).toBe(4);
+    expect(roleMatrixTickCount(['ads.create', 'ads.update'])).toBe(1);
+    expect(roleMatrixTickCount(['ads.view', 'ads.create', 'ads.approve', 'ads.delete'])).toBe(4);
+  });
+  it('codes outside the eight matrix domains add no ticks', () => {
+    expect(roleMatrixTickCount(['admin.reports', 'tickets.view', 'tasks.manage'])).toBe(0);
+    expect(roleMatrixTickCount(['*'])).toBe(32);
+  });
+});
+
+describe('role permissions — F16 dashboard counter visibility', () => {
+  it('orders/bookings view unlocks the true counts; users needs admin.reports', () => {
+    expect(dashboardCounterVisibility(VENDOR_RECEPTIONIST_PERMISSIONS))
+      .toEqual({ users: false, orders: true, bookings: true });
+    const accountant = STAFF_ROLE_DEFS.find((d) => d.name === 'role-accountant')!.permissions;
+    expect(dashboardCounterVisibility(accountant))
+      .toEqual({ users: true, orders: true, bookings: true });
+    expect(dashboardCounterVisibility([]))
+      .toEqual({ users: false, orders: false, bookings: false });
+    expect(dashboardCounterVisibility(['*']))
+      .toEqual({ users: true, orders: true, bookings: true });
+  });
+});
+
+describe('role permissions — matrix save must not strip invisible powers', () => {
+  it('a map save preserves codes the matrix cannot express', () => {
+    const accountant = STAFF_ROLE_DEFS.find((d) => d.name === 'role-accountant')!.permissions;
+    // The owner only toggles the orders read tick; admin.reports,
+    // refunds.view and the rest must survive untouched.
+    const merged = mergeRolePermissionsFromMap(accountant, {
+      orders: { r: 1, w: 0, a: 0, d: 0, m: 0 },
+    });
+    expect(merged).toContain('admin.reports');
+    expect(merged).toContain('refunds.view');
+    expect(merged).toContain('orders.view');
+    expect(merged).not.toContain('orders.create');
+  });
+  it('a map save re-expresses matrix-domain codes (untick drops them)', () => {
+    const merged = mergeRolePermissionsFromMap(
+      ['orders.view', 'bookings.view', 'tickets.view'],
+      { orders: { r: 0, w: 0, a: 0, d: 0, m: 0 }, bookings: { r: 1, w: 0, a: 0, d: 0, m: 0 } },
+    );
+    expect(merged).toEqual(['bookings.view', 'tickets.view']);
+  });
+  it('special-suffix codes survive even in matrix domains', () => {
+    const merged = mergeRolePermissionsFromMap(
+      ['orders.view', 'orders.confirm_payment'],
+      { orders: { r: 0, w: 0, a: 0, d: 0, m: 0 } },
+    );
+    expect(merged).toEqual(['orders.confirm_payment']);
+  });
+  it('an invalid map still throws instead of silently dropping', () => {
+    expect(() => mergeRolePermissionsFromMap([], { 'admin.users': { r: 1 } }))
+      .toThrow(/not grantable/);
+  });
+  it('an explicit empty map clears the role (same contract as permsOf)', () => {
+    expect(mergeRolePermissionsFromMap(
+      ['orders.view', 'admin.reports'], {},
+    )).toEqual([]);
+  });
+});
 describe('role permissions — R35 whitelist (D-65)', () => {
   it('owner-only admin.* codes and the * wildcard are not grantable', () => {
     for (const bad of [

@@ -24,6 +24,7 @@ import {
   VendorTeamMember, VendorVerification, VendorViolation, Department, Employee,
 } from './entities';
 import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
+import { STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS } from './role-permissions';
 import { ORDER_CATEGORY_SLUGS } from './commission';
 import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
 
@@ -281,19 +282,15 @@ export async function seed(ds: DataSource) {
   }
   await roles.save(roles.create({
     name: 'vendor_receptionist',
-    permissions: ['orders.view', 'bookings.view', 'products.view', 'vendors.view', 'categories.view', 'notifications.view', 'deliveries.view'],
+    permissions: [...VENDOR_RECEPTIONIST_PERMISSIONS],
     description: 'موظف استقبال: رؤية الطلبات والحجوزات فقط — بلا تأكيد دفع وبلا إيرادات',
   }));
   // Fix round 15 (R-10 / D-ROL-3) — the three staff roles the owner's
-  // employee form sends by name. The sets mirror
-  // AdminService.STAFF_ROLE_DEFS (the single source of truth — keep
-  // them in sync); listRoles() also heals them on read for DBs seeded
+  // employee form sends by name. The sets live in role-permissions.ts
+  // (STAFF_ROLE_DEFS — the single source of truth shared with
+  // AdminService); listRoles() also heals them on read for DBs seeded
   // before this round, so a live DB is never missing them.
-  for (const def of [
-    { name: 'role-content', description: 'مدير محتوى: إدارة الإعلانات والمحتوى والأقسام قراءةً — بلا مدفوعات وبلا إيرادات', permissions: ['orders.view', 'bookings.view', 'products.view', 'vendors.view', 'categories.view', 'ads.view', 'ads.manage', 'badges.view', 'tickets.view', 'notifications.view', 'myorders.view', 'deliveries.view', 'addresses.manage', 'hall-pricing.view', 'viewing.view'] },
-    { name: 'role-accountant', description: 'محاسب: قراءة الاشتراكات والاستردادات والتقارير المالية — بلا اعتماد وبلا تنفيذ دفع', permissions: ['orders.view', 'bookings.view', 'products.view', 'vendors.view', 'subscriptions.view', 'refunds.view', 'admin.reports', 'wallet.view', 'notifications.view', 'myorders.view', 'deliveries.view', 'addresses.manage', 'hall-pricing.view', 'viewing.view'] },
-    { name: 'role-support', description: 'موظف دعم فني: تذاكر الدعم والمهام ومركز العمليات — بلا مدفوعات وبلا إيرادات', permissions: ['tickets.view', 'tickets.manage', 'tickets.assign', 'tasks.manage', 'ops.view', 'orders.view', 'bookings.view', 'vendors.view', 'products.view', 'notifications.view', 'myorders.view', 'deliveries.view', 'addresses.manage', 'badges.view'] },
-  ]) {
+  for (const def of STAFF_ROLE_DEFS) {
     await roles.save(roles.create(def));
   }
   const staffRole = await roles.findOne({ where: { name: 'vendor_receptionist' } });
