@@ -58,7 +58,8 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // = 122. If this number moves, an instant column was added or
     // removed — update the count here deliberately, never by
     // weakening the rule above.
-    expect(timestamptz).toBe(122);
+    // + 2 for S4: User.onlinePayLockedAt + PaymentReceipt.escalationNotifiedAt = 124.
+    expect(timestamptz).toBe(124);
     await ds.destroy().catch(() => undefined);
   });
 });

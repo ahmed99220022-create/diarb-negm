@@ -10,8 +10,11 @@ import type { PaymentDetails, PaymentMethod } from './entities';
 
 const DETAILS: PaymentDetails = {
   bankAccount: 'EG001234567890123456789',
+  bankAccountName: 'محمد أحمد علي حسن',
   wallets: { vodafone: '01001234567', etisalat: '01111234567' },
+  walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
   instapay: 'chef@instapay',
+  instapayName: 'محمد أحمد علي حسن',
 };
 
 describe('R63 availablePaymentMethods', () => {
@@ -109,6 +112,19 @@ describe('R63 validateVendorPaymentSave', () => {
     expect(validateVendorPaymentSave(DETAILS, null)).toBeNull();
     expect(validateVendorPaymentSave(DETAILS)).toBeNull();
     expect(validateVendorPaymentSave({}, null)).toBeNull();
+  });
+
+  it('(S4b) enabled method with a number but no account-holder name -> 400 naming the method', () => {
+    const noName: PaymentDetails = {
+      bankAccount: 'EG001234567890123456789',
+      wallets: { vodafone: '01001234567' },
+      instapay: 'chef@instapay',
+    };
+    expect(validateVendorPaymentSave(noName, ['vodafone_cash', 'cash_on_delivery']))
+      .toMatch(/vodafone_cash.*requires the account-holder name/);
+    // A number for a DISABLED method without a name is inert (legacy
+    // rows without names skip payee matching quietly — no false warning).
+    expect(validateVendorPaymentSave(noName, ['cash_on_delivery'])).toBeNull();
   });
 });
 

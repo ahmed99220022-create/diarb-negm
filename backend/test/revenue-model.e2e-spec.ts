@@ -112,7 +112,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
 
   async function registerInstapay(ownerToken: string, vendorId: string) {
     const { status } = await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerToken, {
-      paymentDetails: { instapay: 'r65@instapay', wallets: { vodafone: '01001234567' } },
+      paymentDetails: { instapay: 'r65@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
     });
     expect(status).toBe(200);
   }

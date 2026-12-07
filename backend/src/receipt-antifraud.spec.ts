@@ -1,0 +1,153 @@
+// S4 + S4b — unit tests for the pure receipt anti-fraud helpers.
+// No DB, no network (except the fetch guard tests, which stub fetch).
+import {
+  normalizeReceiptRef,
+  extractReceiptReference,
+  extractReceiptPayee,
+  normalizePersonName,
+  initialsOf,
+  namesMatch,
+  escalationDeadline,
+  isReceiptEscalated,
+  sha256Hex,
+  fetchReceiptPhotoBytes,
+  RECEIPT_ESCALATION_HOURS,
+} from './receipt-antifraud';
+
+describe('normalizeReceiptRef', () => {
+  it('trims and strips spaces/dashes/dots, uppercases', () => {
+    expect(normalizeReceiptRef(' 123-456 ')).toBe('123456');
+    expect(normalizeReceiptRef('123 456 789')).toBe('123456789');
+    expect(normalizeReceiptRef('txn-abc.123')).toBe('TXNABC123');
+    expect(normalizeReceiptRef('١٢٣٤٥٦')).toBe('123456');
+  });
+  it('returns null for empty input', () => {
+    expect(normalizeReceiptRef('')).toBeNull();
+    expect(normalizeReceiptRef('   ')).toBeNull();
+    expect(normalizeReceiptRef(null)).toBeNull();
+    expect(normalizeReceiptRef(undefined)).toBeNull();
+  });
+  it('the fraud variants collide: spaced, dashed, plain', () => {
+    const a = normalizeReceiptRef('123 456 789');
+    const b = normalizeReceiptRef('123-456-789');
+    const c = normalizeReceiptRef('123456789');
+    expect(a).toBe(b);
+    expect(b).toBe(c);
+  });
+});
+
+describe('extractReceiptReference', () => {
+  it('finds the number after an Arabic label', () => {
+    expect(extractReceiptReference('رقم العملية: 1234567890\nالمبلغ: 150 جنيه')).toBe('1234567890');
+    expect(extractReceiptReference('تم التحويل بنجاح\nرقم التحويل 987654321')).toBe('987654321');
+    expect(extractReceiptReference('رقم المرجع: TXN-2026-1188')).toBe('TXN20261188');
+  });
+  it('finds the number after an English label', () => {
+    expect(extractReceiptReference('Transaction ID: 555666777')).toBe('555666777');
+    expect(extractReceiptReference('Reference No. 1122334455')).toBe('1122334455');
+  });
+  it('falls back to the longest digit run, skipping mobiles', () => {
+    expect(extractReceiptReference('إلى 01012345678\nالمبلغ 150\n12345678901')).toBe('12345678901');
+    expect(extractReceiptReference('01012345678 فقط')).toBeNull();
+  });
+  it('returns null when there is no number', () => {
+    expect(extractReceiptReference('تم التحويل بنجاح شكرًا')).toBeNull();
+    expect(extractReceiptReference('')).toBeNull();
+  });
+});
+
+describe('extractReceiptPayee', () => {
+  it('finds an Arabic recipient name + wallet number', () => {
+    const p = extractReceiptPayee('تم التحويل إلى محمد أحمد\nرقم المستلم: 01012345678');
+    expect(p?.name).toContain('محمد');
+    expect(p?.number).toBe('01012345678');
+  });
+  it('finds an InstaPay handle', () => {
+    const p = extractReceiptPayee('To: ahmed.nagah@instapay\nAmount 150');
+    expect(p?.number).toBe('ahmed.nagah@instapay');
+  });
+  it('returns null when nothing payee-like is present', () => {
+    expect(extractReceiptPayee('تم التحويل بنجاح')).toBeNull();
+  });
+});
+
+describe('normalizePersonName / initialsOf / namesMatch', () => {
+  it('normalises alef/teh/yeh + tashkeel + case', () => {
+    expect(normalizePersonName('أحمَد')).toBe('احمد');
+    expect(normalizePersonName('فاطمة')).toBe('فاطمه');
+    expect(normalizePersonName('  Ahmed  Mohamed ')).toBe('ahmed mohamed');
+  });
+  it('initials: Arabic name → Latin initials (Ahmed’s live example)', () => {
+    expect(initialsOf('محمد أحمد علي حسن')).toBe('MAAH');
+    expect(initialsOf('M A A H')).toBe('MAAH');
+    expect(initialsOf('M.A.A.H')).toBe('MAAH');
+    expect(initialsOf('MAAH')).toBe('MAAH');
+  });
+  it('namesMatch: registered Arabic vs OCR English initials = MATCH', () => {
+    expect(namesMatch('محمد أحمد علي حسن', 'M A A H')).toBe(true);
+    expect(namesMatch('محمد أحمد علي حسن', 'MAAH')).toBe(true);
+    expect(namesMatch('محمد أحمد علي حسن', 'M A')).toBe(true); // partial: first 2 of 4
+  });
+  it('namesMatch: unrelated initials = NO match', () => {
+    expect(namesMatch('محمد أحمد علي حسن', 'K S')).toBe(false);
+    expect(namesMatch('أحمد محمد', 'خالد علي')).toBe(false);
+  });
+  it('namesMatch: partial first/last name + common-name transliteration', () => {
+    expect(namesMatch('محمد أحمد علي حسن', 'Mohamed')).toBe(true);
+    expect(namesMatch('أحمد محمد', 'AHMED MOHAMED')).toBe(true);
+    expect(namesMatch('أحمد محمد', 'A. Mohamed')).toBe(true);
+    expect(namesMatch('منى عبد الله', 'Mona Abdallah')).toBe(true);
+  });
+});
+
+describe('escalation math', () => {
+  it('deadline is submittedAt + RECEIPT_ESCALATION_HOURS', () => {
+    expect(RECEIPT_ESCALATION_HOURS).toBe(1);
+    const submitted = new Date('2026-12-07T20:00:00Z');
+    expect(escalationDeadline(submitted).toISOString()).toBe('2026-12-07T21:00:00.000Z');
+  });
+  it('escalated only after the deadline', () => {
+    const submitted = new Date('2026-12-07T20:00:00Z');
+    expect(isReceiptEscalated(submitted, new Date('2026-12-07T20:59:59Z'))).toBe(false);
+    expect(isReceiptEscalated(submitted, new Date('2026-12-07T21:00:00Z'))).toBe(true);
+    expect(isReceiptEscalated(submitted, new Date('2026-12-07T23:00:00Z'))).toBe(true);
+  });
+});
+
+describe('sha256Hex', () => {
+  it('hashes deterministically; different bytes differ', () => {
+    const a = sha256Hex(Buffer.from('receipt-bytes-1'));
+    expect(a).toBe(sha256Hex(Buffer.from('receipt-bytes-1')));
+    expect(a).toHaveLength(64);
+    expect(a).not.toBe(sha256Hex(Buffer.from('receipt-bytes-2')));
+  });
+});
+
+describe('fetchReceiptPhotoBytes (SSRF guards)', () => {
+  const okFetch = async () => ({
+    ok: true,
+    headers: { get: () => null },
+    arrayBuffer: async () => new TextEncoder().encode('fake-image-bytes').buffer,
+  }) as unknown as Response;
+  it('refuses non-http(s) URLs', async () => {
+    await expect(fetchReceiptPhotoBytes('ftp://example.com/x.jpg', okFetch)).resolves.toBeNull();
+    await expect(fetchReceiptPhotoBytes('file:///etc/passwd', okFetch)).resolves.toBeNull();
+  });
+  it('refuses loopback/private IPs outside tests', async () => {
+    const prev = process.env.NODE_ENV;
+    const prevAllow = process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS;
+    process.env.NODE_ENV = 'production';
+    delete process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS;
+    await expect(fetchReceiptPhotoBytes('http://127.0.0.1:9999/x.jpg', okFetch)).resolves.toBeNull();
+    await expect(fetchReceiptPhotoBytes('http://10.0.0.5/x.jpg', okFetch)).resolves.toBeNull();
+    await expect(fetchReceiptPhotoBytes('http://192.168.1.1/x.jpg', okFetch)).resolves.toBeNull();
+    process.env.NODE_ENV = prev;
+    if (prevAllow !== undefined) process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS = prevAllow;
+  });
+  it('returns null when the fetch fails', async () => {
+    const failing = async () => { throw new Error('boom'); };
+    await expect(
+      fetchReceiptPhotoBytes('https://example.com/x.jpg', failing as never),
+    ).resolves.toBeNull();
+  });
+});

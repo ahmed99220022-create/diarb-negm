@@ -668,6 +668,13 @@ export class AuthService {
       gender: u.gender ?? null,
       canAds: u.canAds ?? true,
       emailVerified: u.emailVerified ?? false,
+      // S4b — online payment locked for this customer (3 fake-receipt
+      // strikes): the UI hides online methods and checkout offers
+      // cash only until the owner unlocks it.
+      onlinePayLocked: u.onlinePayLocked ?? false,
+      onlinePayLockedAt: u.onlinePayLockedAt ?? null,
+      onlinePayLockReason: u.onlinePayLockReason ?? null,
+      receiptFraudStrikes: u.receiptFraudStrikes ?? 0,
       // Role-audit fix round (F27): how the account was activated
       // ('code' | 'manual' | null) — the frontend labels the account
       // from this instead of always claiming «مفعّل بكود التفعيل».

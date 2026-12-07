@@ -166,7 +166,7 @@ export async function healMergedAdsActivity(ds: DataSource) {
       city: 'ديرب نجم', area: 'أونلاين', status: 'approved',
       description: MERGED_ADS_DESCRIPTION,
       hours: 'على مدار الساعة', phone: '01000001701',
-      paymentDetails: { wallets: { vodafone: '01000001701' } },
+      paymentDetails: { wallets: { vodafone: '01000001701' }, walletNames: { vodafone: 'نشاط الإعلانات المدمجة' } },
     }));
     return { healed: true, created: true, keptId: target.id, removed: 0 };
   }
@@ -382,16 +382,19 @@ export async function seed(ds: DataSource) {
   // standing fixture pattern of the four hand-built vendors below
   // («chef@instapay» …) and are clearly fixtures, never a real
   // person's handle. Non-bookable demo vendors keep `{}` (COD only
-  // until real details are registered).
-  const BOOKABLE_SEED_PAYMENTS: Record<string, { instapay: string }> = {
-    'b-sports2': { instapay: 'academy@instapay' },
-    'b-food1': { instapay: 'dar-al-diafa@instapay' },
-    'b-food2': { instapay: 'layali-deirb@instapay' },
-    'b-food3': { instapay: 'hag-mahmoud@instapay' },
-    'b-doc1': { instapay: 'dr-ahmed-samy@instapay' },
-    'b-doc2': { instapay: 'nour-medical@instapay' },
-    'b-edu1': { instapay: 'tafawoq@instapay' },
-    'b-evt1': { instapay: 'layalina-hall@instapay' },
+  // until real details are registered). S4b — each handle carries its
+  // fixture account-holder name too: a payment-details save now
+  // requires the name with the number, so a nameless seed row could
+  // never be re-saved (R63 (e) re-saves the field vendor's details).
+  const BOOKABLE_SEED_PAYMENTS: Record<string, { instapay: string; instapayName: string }> = {
+    'b-sports2': { instapay: 'academy@instapay', instapayName: 'أكاديمية النجوم' },
+    'b-food1': { instapay: 'dar-al-diafa@instapay', instapayName: 'دار الضيافة' },
+    'b-food2': { instapay: 'layali-deirb@instapay', instapayName: 'ليالي ديرب' },
+    'b-food3': { instapay: 'hag-mahmoud@instapay', instapayName: 'الحاج محمود' },
+    'b-doc1': { instapay: 'dr-ahmed-samy@instapay', instapayName: 'دكتور أحمد سامي' },
+    'b-doc2': { instapay: 'nour-medical@instapay', instapayName: 'مركز النور الطبي' },
+    'b-edu1': { instapay: 'tafawoq@instapay', instapayName: 'مركز التفوق' },
+    'b-evt1': { instapay: 'layalina-hall@instapay', instapayName: 'قاعة ليالينا' },
   };
   const vendors = ds.getRepository(Vendor);
   const vendorByBiz = new Map<string, Vendor>();
@@ -440,12 +443,12 @@ export async function seed(ds: DataSource) {
     // return a real distanceKm. Before this, ZERO seeded vendors had
     // coordinates and every distanceKm was null on a fresh seed.
     lat: 30.751545, lng: 31.457491,
-    paymentDetails: { bankAccount: 'EG001234567890123456789', wallets: { vodafone: '01001234567', etisalat: '01111234567' }, instapay: 'chef@instapay' },
+    paymentDetails: { bankAccount: 'EG001234567890123456789', bankAccountName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567', etisalat: '01111234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' }, instapay: 'chef@instapay', instapayName: 'محمد أحمد علي حسن' },
   }));
   const pharmacy = await vendors.save(vendors.create({
     ownerId: vendorOwner.id, nameAr: 'صيدلية النور', categoryId: catBySlug.get('pharmacies')!.id,
     city: 'ديرب نجم', area: 'وسط البلد', status: 'approved',
-    paymentDetails: { wallets: { vodafone: '01007654321' }, instapay: 'nour-pharmacy@instapay' },
+    paymentDetails: { wallets: { vodafone: '01007654321' }, walletNames: { vodafone: 'صيدلية النور' }, instapay: 'nour-pharmacy@instapay', instapayName: 'صيدلية النور' },
   }));
   const clinic = await vendors.save(vendors.create({
     ownerId: doctorOwner.id, nameAr: 'عيادة د. أحمد — أطفال', categoryId: catBySlug.get('doctors')!.id,
@@ -455,12 +458,12 @@ export async function seed(ds: DataSource) {
     // (09:00–17:00). No phone on record — left unset, never invented.
     description: 'عيادة أطفال — كشف ومتابعة للأطفال وحديثي الولادة.',
     hours: '9 صباحًا — 5 مساءً',
-    paymentDetails: { wallets: { orange: '01223456789' }, instapay: 'dr-ahmed@instapay' },
+    paymentDetails: { wallets: { orange: '01223456789' }, walletNames: { orange: 'دكتور أحمد' }, instapay: 'dr-ahmed@instapay', instapayName: 'دكتور أحمد' },
   }));
   const field = await vendors.save(vendors.create({
     ownerId: fieldOwner.id, nameAr: 'ملعب النجوم الخماسي', categoryId: catBySlug.get('sports')!.id,
     city: 'ديرب نجم', area: 'أطراف المدينة', status: 'approved',
-    paymentDetails: { wallets: { vodafone: '01009876543' } },
+    paymentDetails: { wallets: { vodafone: '01009876543' }, walletNames: { vodafone: 'ملعب النجوم' } },
   }));
 
   // Staff user is scoped to the restaurant with the limited role

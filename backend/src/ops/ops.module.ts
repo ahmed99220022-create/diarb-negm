@@ -23,6 +23,7 @@ import {
   EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
   ESTATE_AD_TYPES, DIRECT_PAYMENT_METHODS, NewsItem,} from '../entities';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod, PaymentDetails } from '../entities';
+import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
@@ -890,19 +891,34 @@ export class OpsService {
     }
     return { method: b.method as PaymentMethod, receiptNumber: b.receiptNumber.trim(), amount: b.amount };
   }
-  /** R35 (D-01) — GLOBAL receipt-number uniqueness, same rule as
-   *  CommerceService.assertReceiptNumberFree: one transfer receipt
-   *  number evidences exactly ONE payment, across orders, bookings
-   *  AND estate listing fees. */
-  private async assertAdReceiptNumberFree(adId: string, receiptNumber: string) {
-    const rows = await this.adReceipts.find({ where: { receiptNumber } });
-    const clash = rows.find((r) => r.status !== 'rejected' && r.adId !== adId);
+  /** S4 — per-method NORMALISED receipt-number uniqueness (replaces
+   *  the R35 global check), same rule as
+   *  CommerceService.assertReceiptNumberFree: the key is (method,
+   *  normalised reference); a live row under the same method is a 409
+   *  «رقم المرجع ده مستخدم قبل كده»; a rejected row frees the number
+   *  for the SAME customer only; the same number under a DIFFERENT
+   *  method does not reject — it returns { crossMethod: true } and
+   *  the row carries the soft warning flag for the owner. */
+  private async assertAdReceiptNumberFree(adId: string, receiptNumber: string, method: PaymentMethod, customerId: string): Promise<{ crossMethod: boolean }> {
+    const norm = normalizeReceiptRef(receiptNumber);
+    if (!norm) return { crossMethod: false };
+    const rows = await this.adReceipts.find({ where: { receiptNumberNorm: norm } });
+    const clash = rows.find((r) => r.method === method && r.status !== 'rejected' && r.adId !== adId);
     if (clash) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: `Receipt number ${receiptNumber} was already submitted for another ${clash.kind === 'ad' ? 'listing fee' : clash.kind} — each transfer receipt number can be used only once`,
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
+    const rejectedSameMethod = rows.find((r) => r.method === method && r.status === 'rejected' && r.adId !== adId);
+    if (rejectedSameMethod && rejectedSameMethod.userId !== customerId) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+    const crossMethod = rows.some((r) => r.method !== method && r.adId !== adId);
+    return { crossMethod };
   }
   private async assertOwner(user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
@@ -1158,14 +1174,18 @@ export class OpsService {
     }
     const pending = await this.adReceipts.findOne({ where: { kind: 'ad', adId, status: 'pending' } });
     if (pending) {
-      if (pending.receiptNumber === input.receiptNumber) return a;
+      // S4: the same-number test is NORMALISED.
+      if (pending.receiptNumber && normalizeReceiptRef(pending.receiptNumber) === normalizeReceiptRef(input.receiptNumber)) return a;
       throw new ConflictException('A receipt is already waiting for owner confirmation for this listing');
     }
-    await this.assertAdReceiptNumberFree(adId, input.receiptNumber);
+    const { crossMethod } = await this.assertAdReceiptNumberFree(adId, input.receiptNumber, input.method, user.id);
     const poster = await this.users.findOne({ where: { id: user.id } });
     await this.adReceipts.save(this.adReceipts.create({
       kind: 'ad', adId: a.id, userId: user.id, vendorId: a.vendorId,
-      method: input.method, receiptNumber: input.receiptNumber, amount: input.amount, status: 'pending',
+      method: input.method, receiptNumber: input.receiptNumber,
+      receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
+      crossMethodDuplicate: crossMethod,
+      amount: input.amount, status: 'pending',
     }));
     a.receiptNumber = input.receiptNumber;
     a.receiptMethod = input.method;

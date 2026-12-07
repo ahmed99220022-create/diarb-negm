@@ -121,7 +121,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
 
   async function registerInstapay(ownerToken: string, vendorId: string) {
     const { status } = await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerToken, {
-      paymentDetails: { instapay: 'rf2w1@instapay', wallets: { vodafone: '01001234567' } },
+      paymentDetails: { instapay: 'rf2w1@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
     });
     expect(status).toBe(200);
   }

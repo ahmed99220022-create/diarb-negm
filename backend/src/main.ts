@@ -121,19 +121,19 @@ async function convertLegacyTimestamps() {
   }
 }
 
-/** Fix round 35 (R15 duplicate receipt pair) — MUST run BEFORE
- *  NestFactory.create: TypeORM synchronize creates the partial unique
- *  index on payment_receipts.receiptNumber at DataSource init, and that
- *  creation FAILS (and the boot with it) if a duplicate live receipt
- *  number is still in the table. This detector fails the boot FAST with
- *  the offending numbers instead of a cryptic synchronize error — the
- *  cleanup in backend/migrations/r35-receipt-partial-unique-index.sql
- *  must run first (deploy order: cleanup, then code). It NEVER mutates
+/** S4 — replaces the R35 detector (same discipline, new key): the
+ *  live indexes are now (method, receiptNumberNorm) and
+ *  receiptPhotoHash, so the pre-boot detector groups by those keys
+ *  instead of the raw receiptNumber. A live pair sharing ONE number
+ *  under the SAME method, or one photo hash, still fails the boot
+ *  fast (cleanup: backend/migrations/s4-receipt-antifraud.sql);
+ *  the same digits under DIFFERENT methods are legal now and no
+ *  longer false-positive. NULL norms/hashes are excluded (photo-only
+ *  receipts carry NULL numbers — the R60 lesson). It NEVER mutates
  *  anything: receipts are financial evidence, so a duplicate is a
  *  human decision, never an automatic fix. A failure here (e.g. fresh
  *  DB, payment_receipts table not created yet) is logged and never
- *  fails the boot — the seed creates the table, and there are no
- *  duplicates to find on a fresh DB.
+ *  fails the boot.
  *  R60 — photo-only receipts carry receiptNumber NULL (number OR photo),
  *  so the query MUST exclude NULLs: GROUP BY lumps every NULL into one
  *  group, and N photo-only receipts would false-positive as "N live rows
@@ -155,14 +155,29 @@ async function assertNoDuplicateLiveReceipts() {
   try {
     await client.connect();
     const { rows } = await client.query(
-      `SELECT "receiptNumber" AS receipt_number, count(*) AS live_rows,
+      `SELECT method, "receiptNumberNorm" AS receipt_number_norm, count(*) AS live_rows,
               array_agg(id ORDER BY "createdAt", id) AS ids
          FROM payment_receipts WHERE status IN ('pending','confirmed')
-           AND "receiptNumber" IS NOT NULL
-        GROUP BY "receiptNumber" HAVING count(*) > 1 ORDER BY "receiptNumber"`,
+           AND "receiptNumberNorm" IS NOT NULL
+        GROUP BY method, "receiptNumberNorm" HAVING count(*) > 1 ORDER BY method, "receiptNumberNorm"`,
     );
-    if (rows.length) {
-      console.error('[duplicate-receipts] FATAL: live duplicate receipt numbers still present — run backend/migrations/r35-receipt-partial-unique-index.sql first:', JSON.stringify(rows));
+    const hashRows = await client.query(
+      `SELECT "receiptPhotoHash" AS receipt_photo_hash, count(*) AS live_rows,
+              array_agg(id ORDER BY "createdAt", id) AS ids
+         FROM payment_receipts WHERE status IN ('pending','confirmed')
+           AND "receiptPhotoHash" IS NOT NULL
+        GROUP BY "receiptPhotoHash" HAVING count(*) > 1 ORDER BY "receiptPhotoHash"`,
+    );
+    const subRows = await client.query(
+      `SELECT method, "receiptNumberNorm" AS receipt_number_norm, count(*) AS live_rows,
+              array_agg(id ORDER BY "createdAt", id) AS ids
+         FROM subscription_payment_receipts WHERE status IN ('pending','confirmed')
+           AND "receiptNumberNorm" IS NOT NULL
+        GROUP BY method, "receiptNumberNorm" HAVING count(*) > 1 ORDER BY method, "receiptNumberNorm"`,
+    ).catch(() => ({ rows: [] as never[] }));
+    const all = [...rows, ...hashRows.rows, ...subRows.rows];
+    if (all.length) {
+      console.error('[duplicate-receipts] FATAL: live duplicate receipt numbers/photo hashes still present — run backend/migrations/s4-receipt-antifraud.sql first:', JSON.stringify(all));
       await client.end().catch(() => undefined);
       process.exit(1);
     }
@@ -501,6 +516,11 @@ async function bootstrap() {
     // run already includes it. Idempotent; safe to run daily.
     const commerce = app.get(CommerceService);
     sched.registerDailyTask('expire-stale-bookings', () => commerce.expireStaleAwaitingBookings());
+    // S4b — the 1-hour vendor reply deadline: the daily sweep
+    // escalates every still-pending receipt older than an hour
+    // (owner notification once per receipt + audit row). The owner
+    // can also force it from POST /payments/admin/escalate-stale-receipts.
+    sched.registerDailyTask('escalate-stale-receipts', () => commerce.escalateStaleReceipts());
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + 24h interval)');
   } catch (e) {

@@ -104,7 +104,7 @@ async function registerServiceVendorWallet(vendorId: string) {
     const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
     if (status !== 200 && status !== 201) continue;
     const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, body.token, {
-      paymentDetails: { wallets: { vodafone: '01001234567' } },
+      paymentDetails: { wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
     });
     if (pd.status === 200) return;
   }
@@ -1504,10 +1504,15 @@ describe('Round 63 — per-vendor payment methods', () => {
   const customerToken = () => seedLogin('01000000003', seedPassword());
   const fieldOwnerToken = () => seedLogin('01000000006', seedPassword());
 
+  // S4b — a name is now mandatory with every number (the OCR payee
+  // check compares against it), so the fixture carries names too.
   const R63_DETAILS = {
     bankAccount: 'EG001234567890123456789',
+    bankAccountName: 'محمد أحمد علي حسن',
     wallets: { vodafone: '01001234567', etisalat: '01111234567' },
+    walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
     instapay: 'chef@instapay',
+    instapayName: 'محمد أحمد علي حسن',
   };
 
   async function makeR63Vendor(owner: { id: string; token: string }, tag: string) {
@@ -1929,10 +1934,14 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
   const customerToken = () => seedLoginB('01000000003', seedPassword());
   const vendorToken = () => seedLoginB('01000000001', seedPassword());
   const courierToken = () => seedLoginB('01000000004', seedPassword());
+  // S4b — names mandatory with numbers (see R63_DETAILS above).
   const R64_DETAILS = {
     bankAccount: 'EG001234567890123456789',
+    bankAccountName: 'محمد أحمد علي حسن',
     wallets: { vodafone: '01001234567', etisalat: '01111234567' },
+    walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
     instapay: 'chef@instapay',
+    instapayName: 'محمد أحمد علي حسن',
   };
   async function makeR64Vendor(owner: { id: string; token: string }, tag: string, nameAr?: string) {
     const cats = await getB('/categories');

@@ -239,10 +239,20 @@ function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
   if (trim(d?.wallets?.vodafone)) wallets.vodafone = trim(d?.wallets?.vodafone);
   if (trim(d?.wallets?.etisalat)) wallets.etisalat = trim(d?.wallets?.etisalat);
   if (trim(d?.wallets?.orange)) wallets.orange = trim(d?.wallets?.orange);
+  // S4b — the account-holder names ride along with the numbers (same
+  // trim/drop-blank rule); dropping them here would silently erase the
+  // names the OCR payee check compares against.
+  const walletNames: NonNullable<PaymentDetails['walletNames']> = {};
+  if (trim(d?.walletNames?.vodafone)) walletNames.vodafone = trim(d?.walletNames?.vodafone);
+  if (trim(d?.walletNames?.etisalat)) walletNames.etisalat = trim(d?.walletNames?.etisalat);
+  if (trim(d?.walletNames?.orange)) walletNames.orange = trim(d?.walletNames?.orange);
   const out: PaymentDetails = {};
   if (Object.keys(wallets).length) out.wallets = wallets;
+  if (Object.keys(walletNames).length) out.walletNames = walletNames;
   if (trim(d?.instapay)) out.instapay = trim(d?.instapay);
+  if (trim(d?.instapayName)) out.instapayName = trim(d?.instapayName);
   if (trim(d?.bankAccount)) out.bankAccount = trim(d?.bankAccount);
+  if (trim(d?.bankAccountName)) out.bankAccountName = trim(d?.bankAccountName);
   return out;
 }
 
@@ -1010,18 +1020,29 @@ export class CatalogService {
         details: [],
       };
     }
+    // S4b (privacy) — the account-holder NAMES are for the vendor
+    // himself and the platform owner only. A live customer (an order/
+    // booking with this vendor) sees the NUMBERS — he pays to them —
+    // but never the registered name. canSeeVendorFull is true for him,
+    // so strip the name fields from his copy of the details.
+    const namesVisible = requester?.id === v.ownerId || (await this.fullVendorIdsFor(requester)) === null;
+    const visible: PaymentDetails = namesVisible ? d : {
+      ...(d.wallets ? { wallets: d.wallets } : {}),
+      ...(d.instapay ? { instapay: d.instapay } : {}),
+      ...(d.bankAccount ? { bankAccount: d.bankAccount } : {}),
+    };
     return {
       vendorId: v.id,
       vendorName: v.nameAr,
       paymentMethods: methods,
-      paymentDetails: d,
+      paymentDetails: visible,
       // R63 — the vendor's own full read additionally returns the
       // explicit enabled list (null = legacy) for the vendor tab /
       // owner modal prefill.
       enabledPaymentMethods: v.enabledPaymentMethods ?? null,
       details: methods
         .filter((m) => m !== 'cash_on_delivery')
-        .map((m) => paymentDetailForMethod(m, d, v.enabledPaymentMethods))
+        .map((m) => paymentDetailForMethod(m, visible, v.enabledPaymentMethods))
         .filter((x): x is NonNullable<typeof x> => !!x),
     };
   }

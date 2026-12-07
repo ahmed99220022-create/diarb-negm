@@ -750,6 +750,10 @@ export class AdminService {
         phone: v.phone ?? null, commissionPercent: Number(v.commissionPercent),
         // R65 — the per-vendor revenue model.
         revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+        // S4b — wrongful-rejection strikes (the owner overturned this
+        // many of the vendor's receipt rejections as wrong; 2 =
+        // flagged for the owner).
+        wrongfulRejectStrikes: v.wrongfulRejectStrikes ?? 0,
         paymentMethods: methods,
         subscription: sub ? {
           id: sub.id, planId: sub.planId, planName: plan?.nameAr ?? null,
@@ -988,6 +992,40 @@ export class AdminService {
       resourceName: u.fullName, details: { from, to: canAds },
     }));
     return { id: u.id, fullName: u.fullName, canAds: u.canAds };  }
+
+  /** S4b — owner unlocks a customer's online payment after the
+   *  automatic 3-strike lock (POST /admin/users/:id/unlock-online-pay).
+   *  Owner-only (DB role), 403 for the owner account itself. Clears
+   *  the lock AND resets the strike count to 0 (the owner reviewed
+   *  the file — the customer starts clean), audit-logged, and the
+   *  customer is notified that online payment works again. A customer
+   *  who was never locked gets a harmless no-op success. */
+  async unlockOnlinePay(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('User not found');
+    if (u.role === 'admin') throw new ForbiddenException('The owner account is never locked');
+    const wasLocked = u.onlinePayLocked ?? false;
+    const strikes = u.receiptFraudStrikes ?? 0;
+    u.onlinePayLocked = false; u.onlinePayLockedAt = null; u.onlinePayLockReason = null;
+    u.receiptFraudStrikes = 0; await this.users.save(u);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'customer.online_pay_unlocked',
+      resourceType: 'user', resourceId: id,
+      resourceName: u.fullName, details: { wasLocked, strikesCleared: strikes },
+    }));
+    if (wasLocked) {
+      // No notifications repo in this service (house pattern here:
+      // directory reads go through the shared DataSource).
+      await this.ds.getRepository(Notification).save(this.ds.getRepository(Notification).create({
+        userId: id, type: 'payment', titleAr: 'الدفع أونلاين اتفتح تاني',
+        bodyAr: 'الإدارة راجعت حسابك وفتحت الدفع أونلاين تاني — تقدر تدفع أونلاين عادي',
+        data: { actionKind: 'online_pay_unlocked' },
+      }));
+    }
+    return { id: u.id, fullName: u.fullName, onlinePayLocked: false, receiptFraudStrikes: 0 };
+  }
 
   /** Owner hard-delete of a USER account (fix round 3, 2026-11-28, F6).
    *  Fix round 14, B6 (note 45) — refuses 403 for the owner admin account
@@ -2668,6 +2706,11 @@ export class AdminController {
   @RequirePermissions('admin.users') @Patch('users/:id/can-ads')
   setUserCanAds(@Param('id') id: string, @Body('canAds') canAds: boolean, @CurrentUser() u: AuthedUser) {
     return this.svc.setUserCanAds(id, canAds, u);  }
+  /** S4b — owner unlocks a customer's online payment after the
+   *  automatic 3-strike lock (clears the lock + resets strikes). */
+  @RequirePermissions('admin.users') @Post('users/:id/unlock-online-pay')
+  unlockOnlinePay(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.unlockOnlinePay(id, u);  }
   @RequirePermissions('admin.users') @Post('users/:id/reset-password')
   resetUserPassword(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.resetUserPassword(id, u);
