@@ -129,12 +129,6 @@ export class UpdateMeDto {
    *  + uniqueness rule as registration; validated in updateMe(). */
   @IsOptional() @IsString() phone?: string;
 }
-/** Employee login (the app's «دخول الموظف» screen: name select + password).
- *  Resolved server-side via the employee record — no phone is exposed. */
-export class EmployeeLoginDto {
-  @IsString() employeeId!: string;
-  @IsString() password!: string;
-}
 /** Owner impersonates an employee (fix round 3, F3 — «تصرّف كموظف»). */
 export class ImpersonateDto {
   @IsString() employeeId!: string;
@@ -162,7 +156,14 @@ export class AuthService {
    *  here used to make the frontend treat the owner as an impersonating
    *  employee and filter his bell against the employee id, emptying it
    *  (50 → 0). The employees row is therefore ignored for role
-   *  'admin'; the owner's vendor/courier links (if any) still resolve. */
+   *  'admin'; the owner's vendor/courier links (if any) still resolve.
+   *  Unified login: ONLY an 'active' employee record binds. A
+   *  suspended/terminated record binds nothing — the person keeps
+   *  signing in as whatever else they are (vendor/customer, roles are
+   *  NOT exclusive) and lands as a plain customer when there is no
+   *  other link; the employee session, the JWT employeeId claim and
+   *  the frontend's employee UI all derive from this one place, so
+   *  they can never disagree. */
   async sessionBinding(userId: string): Promise<SessionBinding> {
     const [user, emp, mine, cour] = await Promise.all([
       this.users.findOne({ where: { id: userId } }),
@@ -174,7 +175,7 @@ export class AuthService {
     const approved = mine.filter((v) => v.status === 'approved');
     const primary = approved[0] ?? mine[0] ?? null;
     return {
-      employee: !isOwner && emp ? {
+      employee: !isOwner && emp?.accountStatus === 'active' ? {
         id: emp.id, jobTitle: emp.jobTitle,
         departmentId: emp.departmentId ?? null,
         accountStatus: emp.accountStatus, hireDate: emp.hireDate ?? null,
@@ -307,6 +308,20 @@ export class AuthService {
     return { id: u.id, fullName: u.fullName, role: u.role, ...code };
   }
 
+  /** Unified login — an ACTIVE employee record vouches for the
+   *  account at the activation gate. Owner-created employee accounts
+   *  were never put through the 6-digit activation flow (the owner
+   *  creates them in person and hands over the temp password), and an
+   *  existing unverified account the owner later links as an employee
+   *  is vouched the same way. A suspended/terminated record never
+   *  vouches. Everyone else keeps the gate exactly as before. The
+   *  JwtAuthGuard mirrors this (common.ts) so a vouched token is
+   *  usable, not just issuable. */
+  private async hasActiveEmployee(userId: string): Promise<boolean> {
+    const emp = await this.employees.findOne({ where: { userId } });
+    return !!emp && emp.accountStatus === 'active';
+  }
+
   async login(dto: LoginDto) {
     const key = `phone:${dto.phone}`;
     this.checkLoginAttempts(key);
@@ -317,8 +332,9 @@ export class AuthService {
     }
     // R35 (S11-D-01): mirror loginEmail — a phone login is rejected
     // until the account is activated (phone code, or an email
-    // verification on the same account).
-    if (!u.phoneVerified && !u.emailVerified) {
+    // verification on the same account). Unified login: an ACTIVE
+    // employee record vouches for the account (see hasActiveEmployee).
+    if (!u.phoneVerified && !u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
       throw new UnauthorizedException('Account not activated — enter the 6-digit code sent to your phone');
     }
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
@@ -539,7 +555,11 @@ export class AuthService {
       this.recordLoginFailure(key);
       throw new UnauthorizedException('Invalid email or password');
     }
-    if (!u.emailVerified) {
+    // Unified login: an ACTIVE employee record vouches for the account
+    // (see hasActiveEmployee) — an employee created with an email
+    // never went through email activation either. Everyone else keeps
+    // the gate exactly as before.
+    if (!u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
       throw new UnauthorizedException('Account not activated — enter the 6-digit code sent to your email');
     }
     if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
@@ -617,33 +637,6 @@ export class AuthService {
     return this.me(userId);
   }
 
-  /** Employee login by employee-record id (the app's name-select screen). */
-  async employeeLogin(dto: EmployeeLoginDto) {
-    const key = `emp:${dto.employeeId}`;
-    this.checkLoginAttempts(key);
-    // R55: a non-UUID employeeId is an unknown employee — same 401 (and
-    // the same login-failure accounting) as an unknown UUID, never a 500.
-    if (!UUID_RE.test(dto.employeeId)) {
-      this.recordLoginFailure(key);
-      throw new UnauthorizedException('Invalid employee or password');
-    }
-    const e = await this.employees.findOne({ where: { id: dto.employeeId } });
-    if (!e) {
-      this.recordLoginFailure(key);
-      throw new UnauthorizedException('Invalid employee or password');
-    }
-    if (e.accountStatus !== 'active') throw new UnauthorizedException('Employee account is ' + e.accountStatus);
-    const u = await this.users.findOne({ where: { id: e.userId } });
-    if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
-      this.recordLoginFailure(key);
-      throw new UnauthorizedException('Invalid employee or password');
-    }
-    if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
-    this.clearLoginFailures(key);
-    const payload = await this.authPayload(u);
-    return { ...payload, employeeId: e.id, jobTitle: e.jobTitle };
-  }
-
   /** Owner impersonates an employee (fix round 3, F3 — «تصرّف كموظف»).
    *  Returns a token for the EMPLOYEE's own user (his own user id, his
    *  own employee record) — so GET /notifications and every other
@@ -676,17 +669,6 @@ export class AuthService {
     if (u.status !== 'active') throw new BadRequestException('Account is ' + u.status);
     const payload = await this.authPayload(u);
     return { ...payload, employeeId: e.id, jobTitle: e.jobTitle, impersonated: true, impersonatedBy: admin.id };
-  }
-
-  /** Public name list for the «دخول الموظف» select — names only, no
-   *  credentials, phones or emails. Only active employee accounts. */
-  async listPublicEmployees() {
-    const list = await this.employees.find({ where: { accountStatus: 'active' }, order: { createdAt: 'ASC' } });
-    const users = await this.users.find();
-    const uById = new Map(users.map((u) => [u.id, u.fullName]));
-    return list
-      .filter((e) => uById.has(e.userId))
-      .map((e) => ({ id: e.id, fullName: uById.get(e.userId)! }));
   }
 
   /** Issue a 6-digit phone code (hashed, 10-min expiry). Shared by the
@@ -906,20 +888,16 @@ export class AuthController {
     return this.svc.logout(u.id);
   }
 
-  @Post('employee-login')
-  employeeLogin(@Body(new ValidationPipe({ whitelist: true })) dto: EmployeeLoginDto) {
-    return this.svc.employeeLogin(dto);
-  }
-
+  /** Unified login: POST /auth/employee-login + GET /auth/employees
+   *  (the old name-select screen) were REMOVED — employees sign in
+   *  through POST /auth/login or /auth/login-email like everyone else
+   *  (the app knows a name belongs to the team from the account's own
+   *  employee record). Both now 404. POST /auth/impersonate (owner
+   *  act-as) and POST /auth/change-password are untouched. */
   @UseGuards(JwtAuthGuard)
   @Post('impersonate')
   impersonate(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ImpersonateDto) {
     return this.svc.impersonateEmployee(u.id, dto.employeeId);
-  }
-
-  @Get('employees')
-  publicEmployees() {
-    return this.svc.listPublicEmployees();
   }
 
   @UseGuards(JwtAuthGuard)

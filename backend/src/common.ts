@@ -98,23 +98,32 @@ export class JwtAuthGuard implements CanActivate {
     if ((payload.tv ?? 0) !== (u.tokenVersion ?? 0)) {
       throw new UnauthorizedException('Session ended — please sign in again');
     }
-    // R36 decision 10 (owner-first): the owner's session never derives
-    // from an employees row — an owner who holds one (the suite creates
-    // one for the owner user) must not be locked out, or demoted, by
-    // that row's status. The user-status check above is the owner's own
-    // gate (D-68); the employee-row check applies to genuine employees
-    // only.
-    if (u.role !== 'admin') {
-      const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
-      if (emp && emp.accountStatus !== 'active') {
-        throw new UnauthorizedException('Employee account is ' + emp.accountStatus);
-      }
-    }
+    // Unified login: the employees row NO LONGER gates the session.
+    // A suspended/terminated record binds no employee session
+    // (sessionBinding returns employee:null), so the person simply
+    // continues as whatever else they are — vendor/customer, roles
+    // are NOT exclusive — and lands as a plain customer when there
+    // is no other link. The old check 401'd every authenticated
+    // request for anyone holding a non-active record, which made
+    // "still sign in as that role" impossible. The User.status
+    // check above stays the account gate; a terminated employee
+    // holds only his underlying role's permissions, so every
+    // employee/admin endpoint still 403s for him.
     if (u.mustChangePassword && !allowlisted) {
       throw new ForbiddenException('Password change required — change your temporary password first');
     }
+    // Unified login: an ACTIVE employee record vouches for the
+    // account at the activation gate too (mirrors login() /
+    // loginEmail() — owner-created employee accounts never went
+    // through the 6-digit flow). The extra lookup runs ONLY for
+    // unverified users, i.e. the exceptional path, never for a
+    // normal verified session. A suspended/terminated record never
+    // vouches.
     if (!allowlisted && u.role !== 'admin' && !u.emailVerified && !u.phoneVerified) {
-      throw new ForbiddenException('Account not activated — complete the 6-digit activation code first');
+      const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
+      if (!emp || emp.accountStatus !== 'active') {
+        throw new ForbiddenException('Account not activated — complete the 6-digit activation code first');
+      }
     }
     req.user = { ...payload, id: payload.sub };
     return true;

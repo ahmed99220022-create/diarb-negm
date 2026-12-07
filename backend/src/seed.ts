@@ -21,7 +21,7 @@ import {
   User, Category, Vendor, Product, BookableResource, Courier,
   SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, Job, ALL_ENTITIES,
   AdCampaign, Subscription, SubscriptionPayment, Booking, Order,
-  VendorTeamMember, VendorVerification, VendorViolation, Department,
+  VendorTeamMember, VendorVerification, VendorViolation, Department, Employee,
 } from './entities';
 import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
 import { ORDER_CATEGORY_SLUGS } from './commission';
@@ -252,6 +252,22 @@ export async function seed(ds: DataSource) {
   const owner2 = await mkUser('01000000010', seedPw, 'صاحب نشاط 2', 'vendor');
   const owner3 = await mkUser('01000000011', seedPw, 'صاحب نشاط 3', 'vendor');
   const owner4 = await mkUser('01000000012', seedPw, 'صاحب نشاط 4', 'vendor');
+
+  // Unified login — the fixture employee منى عبد الله (live account,
+  // phone 01000000200, spared by platform reset as EMPLOYEE_PHONE in
+  // reset-spare.ts). Seeded here so a FRESH test DB can sign her in
+  // via POST /auth/login with the standing seed password, exactly like
+  // every other seed user. Role stays 'customer': User.role has no
+  // 'employee' value — the employee identity IS the Employee record
+  // (sessionBinding), and createEmployeeWithUser creates employee
+  // accounts with role 'customer' too. phoneVerified by construction
+  // (mkUser), mustChangePassword false, no temp password — she signs
+  // in directly with the seed password. Job title: none is recorded
+  // for her live account, so the neutral 'موظفة'.
+  const employeeUser = await mkUser('01000000200', seedPw, 'منى عبد الله', 'customer');
+  await ds.getRepository(Employee).save(ds.getRepository(Employee).create({
+    userId: employeeUser.id, jobTitle: 'موظفة', accountStatus: 'active',
+  }));
 
   // Roles table (single source of truth). Base roles mirror BASE_ROLE_PERMISSIONS;
   // staff role is LIMITED: view orders only — no payment confirmation, no revenue.

@@ -207,7 +207,7 @@ async function bootstrap() {
   // change-password and impersonate (all token-gated) are not counted.
   const AUTH_SENSITIVE = new Set([
     '/register', '/register-email', '/login', '/login-email',
-    '/employee-login', '/verify-phone', '/verify-email',
+    '/verify-phone', '/verify-email',
     '/otp/request', '/otp/verify', '/resend-phone-code', '/resend-code',
   ]);
   const authHits = new Map<string, number[]>();
