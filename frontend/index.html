@@ -24067,6 +24067,12 @@ var W4 = {
   myOrders: [], myOrdersLoaded: false, myOrdersLoading: false, myOrdersLoadFailed: false,
   badges: {}, badgeDetail: '', team: {}, teamLoaded: {},
   config: {}, deliveryFees: [], configLoaded: false,
+  /* F26 follow-up (fix round 2 — mail diagnostics): the last
+     GET /admin/mail-status result for the owner Settings tab.
+     mailDiag is null until the first check; mailDiagError is set
+     only when the call itself fails (never on an unhealthy
+     transport — that is a result, not an error). */
+  mailDiag: null, mailDiagError: false, mailDiagAt: 0, _mailDiagLoading: false,
   ticketMeta: {}, focusTicket: '', focusOrder: '',
   lastSync: 0, _refreshing: false, _subsSyncing: false
 };
@@ -26316,6 +26322,16 @@ adminSettings = function(){
       + '<p class="small muted" style="margin:0 0 12px">إعادة تعيين بيانات المنصة تحذف كل البيانات التشغيلية القديمة من الخادم — بوضعين: إعادة تعيين مع داتا تجريبية جديدة، أو مسح شامل يسيب السيستم فاضي خالص. التنفيذ يتطلب كتابة «احذف» وكلمة سر حساب المالك. الخطوة الأولى تعرض معاينة دقيقة بما سيُحذف وما سيُبقى قبل أي حذف.</p>'
       + '<div class="form-actions"><button class="btn btn-danger" onclick="w45AskServerReset()">إعادة تعيين بيانات المنصة</button></div></section>';
   }
+  /* F26 follow-up (fix round 2 — mail diagnostics): the owner-only
+     «تشخيص البريد» section lives at the end of the Settings tab
+     (the tab itself is __owner__ in ADMIN_TAB_DOMAINS, so no
+     employee ever reaches this code). First open triggers one
+     check; a failed call is NOT retried silently — the section
+     shows the error with a manual retry button instead. */
+  if(typeof w4IsOwner === 'function' && w4IsOwner() && !W4.mailDiag && !W4._mailDiagLoading && !W4.mailDiagError && typeof w4LoadMailDiag === 'function'){
+    w4LoadMailDiag();
+  }
+  h += mailDiagHTML();
   return h;
 };
 function w4SaveConfig(){
@@ -26377,6 +26393,77 @@ function w4SaveOwnerPay(){
     toast('تم حفظ بيانات استلام الاشتراكات والعمولات.');
     w4SyncConfig().then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
+}
+/* F26 follow-up (fix round 2 — mail diagnostics, owner Settings tab).
+   GET /admin/mail-status returns ONLY {transport, configured,
+   reachable, stage} — there is NO last-error field in the payload,
+   so the «التشخيص» line below is DERIVED from stage+reachable
+   (never an invented error string), and NO secret/token/password
+   value is ever rendered: the renderer reads exactly the four
+   fields above and nothing else. A failed call sets mailDiagError
+   (clear Arabic error + manual retry); an unhealthy transport is
+   a RESULT, not an error, and renders with its diagnosis. After
+   every check — success or failure — the section re-renders
+   immediately with the fresh result (stale-refresh discipline). */
+function w4LoadMailDiag(){
+  if(typeof w4IsOwner === 'function' && !w4IsOwner()) return;
+  W4.mailDiagError = false; W4._mailDiagLoading = true; W4.mailDiag = null;
+  try{ render(); }catch(e){}
+  apiGet('/admin/mail-status', {retries: 0}).then(function(d){
+    W4.mailDiag = (d && typeof d === 'object') ? d : null;
+    W4.mailDiagError = !W4.mailDiag;
+    W4.mailDiagAt = Date.now();
+    W4._mailDiagLoading = false;
+    try{ render(); }catch(e){}
+  }).catch(function(){
+    W4.mailDiag = null; W4.mailDiagError = true; W4.mailDiagAt = Date.now();
+    W4._mailDiagLoading = false;
+    try{ render(); }catch(e){}
+  });
+}
+function mailDiagHTML(){
+  var d = (typeof W4 !== 'undefined' && W4) ? W4.mailDiag : null;
+  var h = '<section id="mail-diag" class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تشخيص البريد <span class="demo-badge">للمالك فقط</span></h3>'
+    + '<p class="small muted" style="margin:0 0 12px">حالة نقل البريد الذي تُرسَل به أكواد التفعيل — الفحص لا يرسل أي بريد، ولا يعرض هنا أي سر أو توكن؛ النقل وحالته فقط.</p>';
+  if(typeof W4 !== 'undefined' && W4 && W4._mailDiagLoading && !d){
+    h += '<div class="empty">جارٍ فحص نقل البريد…</div>';
+  } else if(typeof W4 !== 'undefined' && W4 && W4.mailDiagError){
+    h += '<div class="notice notice-red">'+icon('x')+'<span><b>تعذّر فحص نقل البريد.</b><br />لم يصل رد من المنصة — تحقق من الاتصال ثم أعد المحاولة.</span></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w4LoadMailDiag()">إعادة المحاولة</button></div>';
+  } else if(d){
+    var transportAr = d.transport === 'gmail-api' ? 'Gmail API' : (d.transport === 'smtp' ? 'SMTP' : 'لا يوجد نقل مهيأ');
+    var diag = '';
+    var diagCls = 'notice-green';
+    if(!d.configured){
+      diag = 'لم يُهيَّأ أي نقل بريد بعد — أكواد التفعيل لن تُرسَل حتى يُهيَّأ Gmail API أو SMTP في إعدادات المنصة.';
+      diagCls = 'notice-red';
+    } else if(!d.reachable && d.stage === 'token-refresh'){
+      diag = 'تعذّر تجديد اعتماد Gmail — الـ refresh token المخزّن غير صالح أو منتهٍ، أو Gmail API غير مفعّل لمشروع OAuth. أعد إصدار التوكن في Railway ثم أعد الفحص.';
+      diagCls = 'notice-red';
+    } else if(!d.reachable && d.stage === 'smtp-connect'){
+      diag = 'تعذّر الاتصال بخادم SMTP — تحقق من إعدادات خادم البريد ثم أعد الفحص.';
+      diagCls = 'notice-red';
+    } else if(d.reachable){
+      diag = 'النقل يعمل — آخر فحص نجح، وأكواد التفعيل تُرسَل.';
+    } else {
+      diag = 'حالة غير معروفة — أعد الفحص.';
+      diagCls = 'notice-gold';
+    }
+    var at = '';
+    try{ if(W4.mailDiagAt) at = new Date(W4.mailDiagAt).toLocaleTimeString('ar-EG', {hour: '2-digit', minute: '2-digit'}); }catch(e){}
+    h += '<div style="display:grid;gap:6px;margin-bottom:12px">'
+      + '<div><b>النقل المستخدم:</b> ' + esc(transportAr) + '</div>'
+      + '<div><b>النقل مهيأ:</b> ' + (d.configured ? 'نعم' : 'لا') + '</div>'
+      + '<div><b>يمكن الوصول إليه:</b> ' + (d.reachable ? 'نعم' : 'لا') + '</div>'
+      + (at ? '<div class="small muted">آخر فحص: ' + esc(at) + '</div>' : '')
+      + '</div>'
+      + '<div class="notice ' + diagCls + '">' + icon(d.reachable ? 'check' : 'info') + '<span>' + esc(diag) + '</span></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w4LoadMailDiag()">إعادة الفحص</button></div>';
+  } else {
+    h += '<div class="empty">لم يُفحص نقل البريد بعد.</div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w4LoadMailDiag()">فحص نقل البريد</button></div>';
+  }
+  return h + '</section>';
 }
 saveSettings = function(){
   if(guardOwnerOnly('تعديل إعدادات المنصة')) return;
