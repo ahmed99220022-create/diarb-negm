@@ -79,6 +79,7 @@ export class CreateSeekerDto {
   @IsOptional() @IsString() notes?: string;
 }
 
+// شكل الوظيفة كما تُرسل للواجهة (بلا حقول داخلية).
 function presentJob(j: Job) {
   return {
     id: j.id, title: j.title, companyName: j.companyName, vendorId: j.vendorId,
@@ -92,6 +93,7 @@ function presentJob(j: Job) {
  *  (the frontend's field name) as well as the stored `notes` — the
  *  list used to return the raw row, so a stored note was only visible
  *  as `notes` while the form sends/reads `note`. */
+// شكل ملف الباحث عن عمل كما يُرسل للواجهة.
 function presentSeeker(s: SeekerProfile) {
   return {
     id: s.id, userId: s.userId, name: s.name, title: s.title,
@@ -145,6 +147,7 @@ export class JobsService {
    *  never touches existing rows). Runs on boot and lazily on the first
    *  GET /jobs, so the live DB gets them even if a boot heal was skipped.
    *  Vendor lookup is by nameAr (live ids are UUIDs, not biz ids). */
+  // بذرة الإصلاح: تأكد من وجود وظائف تجريبية دون تكرارها إن وُجدت.
   async healJobsSeed() {
     const count = await this.jobs.count();
     if (count > 0) return { seeded: false, reason: 'jobs already exist', count };
@@ -164,6 +167,7 @@ export class JobsService {
     return { seeded: true, inserted };
   }
 
+  // قائمة الوظائف (بفلترة التخصص والبحث) — للجميع.
   async listJobs(specialization?: string, q?: string) {
     await this.healJobsSeed();
     const where: Record<string, unknown> = {};
@@ -190,6 +194,7 @@ export class JobsService {
     return list.map(presentJob);
   }
 
+  // وظيفة واحدة بالتفصيل.
   async getJob(id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Job not found');
@@ -200,6 +205,7 @@ export class JobsService {
 
   /** R35 (S4-D04): a vendor edits ONE of his own jobs (admin: any).
    *  Only the fields the form sends are overwritten. */
+  // عدّل وظيفة (صاحبها أو المالك فقط).
   async updateJob(id: string, user: AuthedUser, dto: UpdateJobDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Job not found');
@@ -223,6 +229,7 @@ export class JobsService {
    *  A job with applications is never silently deleted — 409, the
    *  vendor must decide on the applications first (the frontend
    *  blocks the delete the same way). */
+  // احذف وظيفة (صاحبها أو المالك فقط).
   async deleteJob(id: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Job not found');
@@ -244,6 +251,7 @@ export class JobsService {
 
   /** A vendor posts a job for ONE of his own businesses (admin: any).
    *  companyName defaults to the vendor's nameAr. */
+  // أنشئ وظيفة جديدة (تاجر أو مالك — من نموذج الإنشاء في لوحة الإدارة/التاجر).
   async createJob(user: AuthedUser, dto: CreateJobDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
@@ -269,6 +277,7 @@ export class JobsService {
    *  on (jobId, userId) makes a second application a 409 — checked
    *  first for a clean message, and the DB constraint is the backstop
    *  against a race. */
+  // قدّم على وظيفة (سيرة ذاتية + بيانات)؛ التقديم المكرر من نفس المستخدم مرفوض.
   async applyJob(jobId: string, user: AuthedUser, dto: ApplyJobDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(jobId)) throw new NotFoundException('Job not found');
@@ -315,6 +324,7 @@ export class JobsService {
     }
   }
 
+  // طلبات التوظيف الخاصة بالمستخدم الحالي.
   async myApplications(user: AuthedUser) {
     const list = await this.apps.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
     if (!list.length) return [];
@@ -333,6 +343,7 @@ export class JobsService {
     }));
   }
 
+  // ملفات الباحثين عن عمل (لأصحاب الأنشطة والإدارة).
   async listSeekers(specialization?: string) {
     const list = await this.seekers.find({
       where: specialization ? { specialization } : {},
@@ -341,6 +352,7 @@ export class JobsService {
     return list.map(presentSeeker);
   }
 
+  // أنشئ ملف باحث عن عمل.
   async createSeeker(user: AuthedUser, dto: CreateSeekerDto) {
     // Fix round 10 (J-1): the frontend never sends `title` — derive
     // it from the specialization (the seeker's headline), so the
@@ -366,6 +378,7 @@ export class JobsService {
    *  every application; a vendor sees applications to his own jobs
    *  only; anyone else gets 403. Rows carry job title + company so
    *  the owner can act without a second round-trip. */
+  // كل طلبات التوظيف (لصاحب الوظيفة والإدارة) — ليست لكل المستخدمين.
   async listApplications(user: AuthedUser) {
     if (user.role === 'admin') {
       const list = await this.apps.find({ order: { createdAt: 'DESC' } });
@@ -400,6 +413,7 @@ export class JobsService {
   /** R35 (S4-D02): the employer of the job (or the owner) sets an
    *  application's review status — the applicant sees it at once
    *  from GET /jobs/applications/mine. Anyone else gets 403. */
+  // حدّث حالة طلب توظيف (قبول/رفض — صاحب الوظيفة أو المالك).
   async updateApplication(id: string, user: AuthedUser, dto: UpdateApplicationDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Application not found');
@@ -422,6 +436,7 @@ export class JobsService {
   /** Fix round 10 — DELETE /jobs/applications/:id. The applicant
    *  himself withdraws; the owner deletes any row (cleanup of test /
    *  orphaned applications). 404 when the row is already gone. */
+  // احذف طلب توظيف.
   async deleteApplication(id: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Application not found');
@@ -439,6 +454,7 @@ export class JobsService {
   /** Fix round 10 — DELETE /jobs/seekers/:id. The seeker himself or
    *  the owner (cleanup of orphaned rows, e.g. a seeker whose account
    *  was deleted before the deleteUser cascade covered seekers). */
+  // احذف ملف باحث عن عمل (صاحبه أو المالك).
   async deleteSeeker(id: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Seeker profile not found');

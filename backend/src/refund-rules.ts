@@ -139,12 +139,14 @@ export const REFUND_POLICY = [
   },
 ];
 
+// تقريب مبلغ لجنيهين عشريين — كل حسابات الاسترداد تمر من هنا.
 export function round2(n: number): number {
   return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 }
 
 /** Hours from `now` until the appointment. Null when the appointment
  *  cannot be parsed (caller treats it as 0 — no refund — never as full). */
+// كم ساعة حتى موعد ما (سالب إن فات الموعد)؛ null بلا موعد.
 export function hoursUntil(appointmentAt: string | Date | null | undefined, now: Date = new Date()): number | null {
   if (!appointmentAt) return null;
   const t = appointmentAt instanceof Date ? appointmentAt.getTime() : Date.parse(String(appointmentAt));
@@ -204,6 +206,7 @@ export const DEFAULT_REFUND_BANDS: RefundBands = {
  *  boundary. Anything unparseable (or a half boundary that is not
  *  below the full one) falls back to the seed's 7d/3d bands — the
  *  bands the hall page has always displayed. */
+// اقرأ نطاقي عربون القاعة من سياستها: استرداد كامل قبل X ساعة، ونصف قبل Y ساعة.
 export function parseHallDepositBands(policy?: string | null): { fullBeforeHours: number; halfBeforeHours: number } {
   const fallback = { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 };
   if (!policy) return fallback;
@@ -218,6 +221,7 @@ export function parseHallDepositBands(policy?: string | null): { fullBeforeHours
   return { fullBeforeHours: full, halfBeforeHours: half };
 }
 
+// احسب استرداد حجز (ملعب/قاعة/طبيب...): كامل أو نصف أو صفر حسب المدة المتبقية وسياسة العربون.
 export function computeBookingRefund(input: ComputeBookingRefundInput, bands: RefundBands = DEFAULT_REFUND_BANDS): RefundComputation {
   const paid = round2(input.paidAmount);  const hours = hoursUntil(input.appointmentAt, input.now);
   const h = hours ?? 0;
@@ -277,6 +281,7 @@ export interface ComputeOrderRefundInput {
 
 const DISPATCHED_STATUSES = new Set(['on_way', 'delivered']);
 
+// احسب استرداد طلب منتجات: قيمة المنتجات + رسوم التوصيل إن شملتها القاعدة؛ صفر لطلب لم يُدفع.
 export function computeOrderRefund(input: ComputeOrderRefundInput): RefundComputation {
   if (!input.paid) {
     return { amount: 0, rule: 'not_paid', ruleLabelAr: REFUND_RULE_LABELS.not_paid, deliveryFeeIncluded: false, hoursUntilAppointment: null };

@@ -21,6 +21,7 @@ export const SOLD_BOOKING_STATUSES = ['confirmed', 'completed'] as const;
 export function isSoldOrderStatus(status: string | null | undefined): boolean {
   return !!status && (SOLD_ORDER_STATUSES as readonly string[]).includes(status);
 }
+// هل حالة الحجز هذه تُعد «مباعة» (مدفوعة ومؤكدة) في التقارير؟
 export function isSoldBookingStatus(status: string | null | undefined): boolean {
   return !!status && (SOLD_BOOKING_STATUSES as readonly string[]).includes(status);
 }
@@ -92,10 +93,12 @@ export interface LineMoney {
   gross: number;
 }
 
+// تقريب مبلغ لجنيهين عشريين — كل أموال التقارير تمر من هنا حتى لا تختلف الإجماليات بالقروش.
 export function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
+// مال سطر طلب واحد: مدفوع/مورّد/معلّق/مسترد + عمولته — من حالته وطريقة دفعه.
 export function orderMoney(o: OrderMoneyInput): LineMoney {
   const total = round2(o.total);
   const subtotal = round2(o.subtotal);
@@ -139,6 +142,7 @@ export interface BookingMoneyInput {
   approvedRefundAmount: number;
 }
 
+// مال سطر حجز واحد: مدفوع/مورّد/معلّق/مسترد — الحجوزات اشتراك فقط بلا عمولة أبدًا.
 export function bookingMoney(b: BookingMoneyInput): LineMoney {
   const total = round2(b.totalPrice);
   const paidSoFar = round2(b.paidAmount);
@@ -187,6 +191,7 @@ export interface FinanceTotals {
 
 export const PROFIT_FORMULA = 'paid + subscription + adRevenue - commission - refunded - costs';
 
+// إجماليات الفترة من السطور: مدفوع + اشتراكات + إعلانات − عمولة − مسترد − تكاليف = الربح.
 export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBucket[] }): FinanceTotals {
   const sum = (pick: (l: LineMoney) => number) =>
     round2(input.lines.reduce((s, l) => s + pick(l), 0));
