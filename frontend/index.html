@@ -3897,6 +3897,8 @@ function openOrderTimeline(kind, id){
     + (found.status==='delivered' ? '<div class="kv"><span>الاستلام</span><b>✓ استلمتها — تم التسليم</b></div>' : '')
     + '<div class="kv"><span>قيمة الطلب (أونلاين)</span><b class="price">'+egp(found.amount)+'</b></div>'
     + (found.fee ? '<div class="kv"><span>رسوم التوصيل — نقدًا عند الاستلام</span><b class="price">'+egp(found.fee)+'</b></div>' : '')
+    + '<div class="kv"><span>الإجمالي المستحق (شامل التوصيل)</span><b class="price">'+egp(typeof orderPayable==='function' ? orderPayable(found.ent) : ((found.amount||0)+(found.fee||0)))+'</b></div>'
+    + ((found.ent && found.ent.discount) ? '<div class="kv"><span>الخصم (كوبون'+(found.ent.couponCode ? ' '+esc(found.ent.couponCode) : '')+')</span><b class="price">− '+egp(found.ent.discount)+'</b></div>' : '')
     + '<div class="kv"><span>وسيلة الدفع</span><b>'+esc(found.payMethod ? methodLabel(found.payMethod) : 'لم تُختَر بعد')+'</b></div>'
     + '<div class="kv"><span>الدفع</span><b>'+w3PayStatusLabel(found)+'</b></div>'
     + (found.ent && w3HasReceipt(found.ent) ? w3SentReceiptKV(found.ent)+'<div class="kv"><span>حالة الإيصال</span><b>'+(found.ent.receiptStatus==='confirmed' ? 'مؤكد — تم تأكيد استلام الدفع' : (found.ent.receiptStatus==='rejected' ? 'مرفوض — أرسل رقمًا صحيحًا من «طلباتي»' : 'بانتظار تأكيد صاحب النشاط'))+'</b></div>' : '')
@@ -3923,7 +3925,7 @@ function renderMineOrders(){
         + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
         + '<span>'+esc(o.items)+'</span><br />'
         + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — العنوان: '+esc(o.address||'—')+' — وسيلة الدفع: '+(o.payMethod? esc(methodLabel(o.payMethod)) : 'لم تُختَر بعد')+'</span><br />'
-        + '<span class="muted small">قيمة الطلب: </span><b class="price">'+egp(o.total)+'</b>'+(o.fee? '<span class="muted small"> + توصيل كاش عند التسليم '+egp(o.fee)+'</span>':'')
+        + '<span class="muted small">الإجمالي المستحق: </span><b class="price">'+egp(orderPayable(o))+'</b>'+(o.discount? ' <span class="muted small">(بعد خصم '+egp(o.discount)+')</span>':'')+(o.fee? '<span class="muted small"> — منها توصيل كاش عند التسليم '+egp(o.fee)+'</span>':'')
         + payLineOrder(o)
         + trackSteps(o.status)
         + '</div></div>';
@@ -5133,9 +5135,9 @@ function vendorOrders(myOrders){
       + '<span class="muted small">حالة الدفع: </span>'+(o.paid? '<span class="pill pill-paid">مدفوع — '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+'</span>' : (o.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-conf">غير مدفوع بعد</span>'))+'<br />'
       + (o.status==='awaiting_payment_confirmation' && w3HasReceipt(o) ? '<span class="small">'+(o.receiptNumber ? 'إيصال صاحب الطلب رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b> — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — طابق هذا الرقم مع تحويلك قبل التأكيد.' : 'أرسل صاحب الطلب صورة الإيصال — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — افتحها وطابقها مع تحويلك قبل التأكيد.')+'</span>' + (o.receiptPhotoUrl ? w3ReceiptPhotoThumb(o.receiptPhotoUrl) : '') + '<br />' : '')
       + (o.status==='awaiting_payment_confirmation' && !w3HasReceipt(o) ? '<span class="small muted">لم يرسل صاحب الطلب رقم الإيصال أو صورة الإيصال بعد — اطلب منه إرساله من «طلباتي وحجوزاتي» قبل تأكيد الاستلام.</span><br />' : '')
-      + '<span class="muted small">'+esc(o.time)+' — قيمة الطلب: </span><b class="price">'+egp(o.total)+'</b>'
+      + '<span class="muted small">'+esc(o.time)+' — الإجمالي المستحق: </span><b class="price">'+egp(orderPayable(o))+'</b>'+(o.discount? ' <span class="muted small">(بعد خصم '+egp(o.discount)+')</span>':'')
       + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على الشراء الأونلاين): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — صافي مستحق النشاط من الطلب: </span><b class="price">'+egp(Math.round((o.total-commForOrder(o))*100)/100)+'</b>' : '')
-      + (o.fee? '<span class="muted small"> + رسوم توصيل (نقدًا لمسؤول التوصيل عند الاستلام) </span><b class="price">'+egp(o.fee)+'</b>' : '')
+      + (o.fee? '<span class="muted small"> — منها رسوم توصيل (نقدًا لمسؤول التوصيل عند الاستلام) </span><b class="price">'+egp(o.fee)+'</b>' : '')
       + (o.flow==='v2' ? trackSteps(o.status) : '')
       + vendorCourierBox(o)
       + '</div>'
@@ -8127,7 +8129,7 @@ function renderTrackingTab(){
     h += '<div class="card row-card" style="display:block"><div class="grow" style="min-width:0"><b class="t">'+esc(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
       + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
       + '<span>'+esc(o.items)+'</span><br />'
-      + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — الإجمالي: </span><b class="price">'+egp((o.total||0)+(o.fee||0))+'</b>'
+      + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — الإجمالي: </span><b class="price">'+egp(orderPayable(o))+'</b>'
       + (o.status==='delivered' ? '<br /><span class="pill pill-done">✓ استلمتها — تم التسليم</span>' : '')
       + trackSteps(o.status)
       + (t ? '<div class="kv" style="margin-top:8px"><span>مسؤول التوصيل</span><b>'+esc(t.courier?courierName(t.courier):'بانتظار قبول مسؤول توصيل من المجمّع')+'</b></div><div class="kv"><span>الوقت المتوقع للتوصيل</span><b>'+(t.status==='delivered'?'تم التسليم':('~'+(t.etaMin||30)+' دقيقة من قبول مسؤول التوصيل — حسب منطقة عنوانك ('+esc(zoneName(t.zone||o.zone||'z-city'))+')'))+'</b></div>' : '')
@@ -8142,7 +8144,7 @@ function renderTrackingTab(){
       h += '<div class="card row-card"><div class="grow"><b class="t">طلب — '+esc(b2?b2.name:'')+'</b> <span class="pill pill-late">'+(o.status==='cancelled'?'ملغي':'مرفوض')+'</span> <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
         + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
         + '<span>'+esc(o.items)+'</span><br />'
-        + '<span class="muted small">الإجمالي: </span><b class="price">'+egp((o.total||0)+(o.fee||0))+'</b><span class="muted small"> — '+esc(o.time||'')+'</span></div></div>';
+        + '<span class="muted small">الإجمالي: </span><b class="price">'+egp(orderPayable(o))+'</b><span class="muted small"> — '+esc(o.time||'')+'</span></div></div>';
     });
     h += '</div>';
   }
@@ -21633,6 +21635,22 @@ function w3ExtractSizeText(o){
   }catch(e){}
   return parts.join('، ');
 }
+/* Finish-line DATA (35-vs-50) — ONE all-in payable for an order
+   mirror: items after discount (total) + cash delivery fee. The
+   server sends payableTotal (presentOrder); legacy mirrors fall back
+   to total+fee. The finance report's line `amount` is exactly this
+   number — every order card headlines it now, with the fee and any
+   coupon discount broken out next to it, instead of headlining
+   `total` alone (35) while finance showed 50. */
+function orderPayable(o){ if(!o) return 0; if(o.payableTotal!=null) return Number(o.payableTotal)||0; return (Number(o.total)||0)+(Number(o.fee)||0); }
+/* Finish-line DATA (F17 legacy rows) — label for a delivery row's fee:
+   a pickup job has no courier and no fee — render «استلام» instead
+   of «أجر 0». Delivery rows carry isPickup from enrichDelivery. */
+function deliveryFeeLabel(d){ if(!d) return ''; if(d.isPickup) return 'استلام من المتجر — بلا مهمة توصيل ولا أجر'; return 'أجر التوصيل '+egp(Number(d.fee||0)); }
+/* Finish-line DATA (35-vs-50) — the delivery row's all-in order value:
+   enrichDelivery.payableTotal (items after discount + cash fee), with a
+   total+fee fallback for rows that predate the field. */
+function deliveryPayable(d){ if(!d) return 0; if(d.payableTotal!=null) return Number(d.payableTotal)||0; return (Number(d.total)||0)+(Number(d.fee)||0); }
 function w3MirrorOrder(o){
   if(o && w9IsDeleted('order', o.id)) return null;
   var local = {
@@ -21646,6 +21664,10 @@ function w3MirrorOrder(o){
     receiptPhotoUrl:(o.receiptPhotoUrl||null),
     receiptStatus:(o.receiptStatus||null),
     itemsRaw: (o.items || []).slice(), items:w3OrderItemsText(o), total:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0)))), fee:Number(o.deliveryFee||0),
+    /* Finish-line DATA (35-vs-50): the server's canonical all-in
+       payable (presentOrder.payableTotal = total + cash fee); legacy
+       fallback is the server total + cash fee. */
+    payableTotal:(o.payableTotal!=null ? Number(o.payableTotal) : Math.max(0, Number(o.total||0)) + Number(o.cashOnDeliveryFee!=null ? o.cashOnDeliveryFee : (o.deliveryFee||0))),
     /* Fix round 2 (D7): the server-computed coupon discount + code. */
     discount:(o.discount!=null ? Number(o.discount) : 0), couponCode:(o.couponCode||null),
     cashOnDeliveryFee:(o.cashOnDeliveryFee!=null ? Number(o.cashOnDeliveryFee) : Number(o.deliveryFee||0)),
@@ -23790,7 +23812,7 @@ renderCourier = function(){
       /* R35 (D-56/D3): delivery contact phone — the courier can reach
          the customer at delivery (address phone, else account phone). */
       + ((d.deliveryPhone || d.customerPhone) ? '<span>هاتف التواصل عند التوصيل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b></span><br />' : '')
-      + '<span class="muted small">الطلب: </span><b>'+esc(d.orderNumber||'')+'</b><span class="muted small"> — قيمة الطلب: </span><b class="price">'+egp(Number(d.total||0))+'</b><span class="muted small"> — أجر التوصيل (كاش عند التسليم): </span><b>'+egp(Number(d.fee||0))+'</b>'
+      + '<span class="muted small">الطلب: </span><b>'+esc(d.orderNumber||'')+'</b><span class="muted small"> — قيمة الطلب: </span><b class="price">'+egp(deliveryPayable(d))+'</b><span class="muted small"> — أجر التوصيل (كاش عند التسليم): </span><b>'+egp(Number(d.fee||0))+'</b>'
       + '</div><div class="row-actions">'+w3CourierTaskActions(d, mineTask)+'</div></div>';
   });
   h += '</div>';
@@ -23798,7 +23820,7 @@ renderCourier = function(){
   if(!done.length) h += '<div class="empty">السجل فارغ.</div>';
   h += '<div class="grid" style="gap:10px">';
   done.forEach(function(d){
-    h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(Number(d.total||0))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span></div></div>';
+    h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(deliveryPayable(d))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span></div></div>';
   });
   h += '</div>';
   return h;
@@ -24064,7 +24086,7 @@ vendorCourierBox = function(o){
   if(!d){
     h += '<span class="small muted">مهمة التوصيل تُنشأ تلقائيًا عند تأكيد الطلب المدفوع (أو قبول الدفع عند الاستلام) — تظهر بعدها في مجمّع فريق التوصيل.</span>';
   } else {
-    h += '<span class="small"><b>مهمة التوصيل:</b> '+w3DeliveryPill(d.status).replace(/<[^>]+>/g,'')+' — '+(d.courierId?('مسؤول التوصيل: <b>'+esc(d.courierName||'')+'</b>' + ((['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')):'في المجمّع بانتظار قبول مسؤول توصيل')+' — أجر مسؤول التوصيل: <b>'+egp(Number(d.fee||0))+'</b></span><br />';
+    h += '<span class="small"><b>مهمة التوصيل:</b> '+w3DeliveryPill(d.status).replace(/<[^>]+>/g,'')+' — '+(d.courierId?('مسؤول التوصيل: <b>'+esc(d.courierName||'')+'</b>' + ((['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')):'في المجمّع بانتظار قبول مسؤول توصيل')+(d.isPickup ? ' — استلام من المتجر — بلا مهمة توصيل ولا أجر' : ' — أجر مسؤول التوصيل: <b>'+egp(Number(d.fee||0))+'</b>')+'</span><br />';
     if(!d.courierId && d.status==='pending'){
       h += '<span class="small muted">مسؤولو التوصيل المتاحون — اختر واحدًا لإسناد المهمة إليه (إن رفض، اختر آخر):</span><br /><span id="w3-vc-wrap-'+o.id+'"><button class="btn btn-gold btn-sm" onclick="w3LoadFreeCouriers(\''+o.id+'\',\''+d.id+'\')">عرض المتاحين</button></span>';
     } else if(d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1){
@@ -24192,7 +24214,7 @@ adminDelivery = function(){
     h += '<div class="grid" style="gap:10px">';
     unassigned.forEach(function(d){
       var _dc = w4DeliveryCustomerName(d);
-      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b> '+w3DeliveryPill(d.status)+'<br /><span>العميل: <b>'+esc(_dc)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="small muted">أجر التوصيل '+egp(Number(d.fee||0))+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b> '+w3DeliveryPill(d.status)+'<br /><span>العميل: <b>'+esc(_dc)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="small muted">'+deliveryFeeLabel(d)+'</span></div>'
         + (w4HasSrvPerm('deliveries.assign') ? '<div class="row-actions"><span id="w3-asg-wrap-'+d.id+'"><button class="btn btn-green btn-sm" onclick="w3LoadFreeCouriersAdmin(\''+d.id+'\')">عرض المتاحين وإسناد</button></span></div>' : '') + '</div>';    });    h += '</div>';  }
   h += '<div class="sec-head"><h2>إدارة فريق التوصيل — تسجيلات بانتظار الاعتماد</h2><span class="line"></span></div>';
   if(!pendingC.length) h += W3.lastCourierSync ? '<div class="empty">لا توجد طلبات تسجيل فريق التوصيل بانتظار الاعتماد.</div>' : '<div class="empty">جارٍ تحميل تسجيلات فريق التوصيل من المنصة…</div>';
@@ -24274,7 +24296,7 @@ adminDelivery = function(){
   if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
   (W4.ownerDeliveries||[]).forEach(function(d){
     /* R64: حذف مهمة التوصيل — زر المالك في «كل مهام التوصيل»؛ الخادم يرفض 409 الجارية والمجمّعة. */
-    var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — أجر '+egp(Number(d.fee||0))+'</span></div>'+w3DeliveryPill(d.status)+'<div class="row-actions">' + ((S.isOwner && !actingAs && typeof w6AskDeleteDelivery === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteDelivery(\''+d.id+'\')">حذف نهائي</button>' : '') + '</div></div>';  });  return h + '</div>';};
+    var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — '+(d.isPickup ? 'استلام — بلا أجر توصيل' : 'أجر '+egp(Number(d.fee||0)))+'</span></div>'+w3DeliveryPill(d.status)+'<div class="row-actions">' + ((S.isOwner && !actingAs && typeof w6AskDeleteDelivery === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteDelivery(\''+d.id+'\')">حذف نهائي</button>' : '') + '</div></div>';  });  return h + '</div>';};
 function w3LoadFreeCouriersAdmin(deliveryId){
   var _dv = null; (W4.ownerDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv = x; });
   /* R53: أرسل deliveryId دائمًا (انظر w3LoadFreeCouriers) — الخادم
@@ -37688,7 +37710,7 @@ function wfinCourierTasksHTML(){
     h += '<div class="card row-card"><div class="grow"><b class="t">توصيلة طلب — ' + esc(w4DeliveryCustomerName(d)) + '</b> ' + w3DeliveryPill(d.status) + '<br />'
       + '<span>استلام من: ' + esc(d.vendorName || d.pickupAddress || '') + '</span><br />'
       + '<span>' + icon('pin') + ' التسليم إلى: ' + esc(d.deliveryAddress || '—') + '</span><br />'
-      + '<span class="muted small">الطلب: </span><b>' + esc(d.orderNumber || '') + '</b><span class="muted small"> — قيمة الطلب: </span><b class="price">' + egp(Number(d.total || 0)) + '</b><span class="muted small"> — أجرك: </span><b>' + egp(Number(d.fee || 0)) + '</b></span>'
+      + '<span class="muted small">الطلب: </span><b>' + esc(d.orderNumber || '') + '</b><span class="muted small"> — قيمة الطلب: </span><b class="price">' + egp(deliveryPayable(d)) + '</b><span class="muted small"> — أجرك: </span><b>' + egp(Number(d.fee || 0)) + '</b></span>'
       + '</div><div class="row-actions">' + w3CourierTaskActions(d, true) + '</div></div>';
   });
   return h + '</div>';
