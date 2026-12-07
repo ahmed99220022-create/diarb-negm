@@ -2918,7 +2918,7 @@ function openCart(){
     var _coAddr = selectedCheckoutAddress() || defaultAddress();
     var _coBiz = {}; S.cart.forEach(function(c){ var p = prodOf(c.pid); if(p) _coBiz[p.biz] = true; });
     var _coIds = Object.keys(_coBiz);
-    if(_coIds.length && _coAddr && w3IsAuthed()) w3FetchFeeQuote(_coIds, zoneName(_coAddr.zone) || cityName(), w3ServerAddrId(_coAddr));
+    if(_coIds.length && _coAddr && w3IsAuthed()) w3FetchFeeQuote(_coIds, w3AddressPlace(_coAddr), w3ServerAddrId(_coAddr));
   }catch(e){}
   openModal(h);
 }
@@ -10216,7 +10216,7 @@ function submitRx(){
   /* R61: بلا رقم موبايل على الحساب يرفض الخادم إنشاء الطلب — احفظ
      الرقم أولًا ثم يُعاد إرسال الروشتة (النموذج باقٍ في الصفحة). */
   if(!w3AccountPhone()){ w3PromptAccountPhone(function(){ try{ closeModal(); }catch(e){} try{ submitRx(); }catch(e){} }); return; }
-  var place = zoneName(addr.zone) || cityName();
+  var place = w3AddressPlace(addr);
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the Rx anyway with no address at all. */
@@ -13721,10 +13721,10 @@ function composeAddressText(a){
   if(a.gov) parts.push(a.gov);
   return parts.length ? parts.join('، ') : (a.text || '');
 }
-function addressText(a){ return a ? ((a.label?a.label+' — ':'')+composeAddressText(a)+' ('+zoneName(a.zone)+') — هاتف: '+a.phone) : ''; }
+function addressText(a){ return a ? ((a.label?a.label+' — ':'')+composeAddressText(a)+' ('+(a.placeName || zoneName(a.zone))+') — هاتف: '+a.phone) : ''; }
 function addressOptionsHTML(){
   if(!(S.addresses||[]).length) return '<option value="">لا توجد عناوين محفوظة — أضف عنوانًا أولًا</option>';
-  return S.addresses.map(function(a){ return '<option value="'+a.id+'"'+(a.isDefault?' selected':'')+'>'+esc((a.label?a.label+' — ':'')+composeAddressText(a)+' — '+zoneName(a.zone)+' — رسوم '+egp(w3FeeForAddress(a)))+(a.isDefault?' (افتراضي)':'')+'</option>'; }).join('');}
+  return S.addresses.map(function(a){ return '<option value="'+a.id+'"'+(a.isDefault?' selected':'')+'>'+esc((a.label?a.label+' — ':'')+composeAddressText(a)+' — '+(a.placeName || zoneName(a.zone))+' — رسوم '+egp(w3FeeForAddress(a)))+(a.isDefault?' (افتراضي)':'')+'</option>'; }).join('');}
 function selectedCheckoutAddress(){
   var s = el('co-addr'); if(s && s.value) return addressById(s.value);
   var m = el('med-addr'); if(m && m.value) return addressById(m.value);
@@ -13743,11 +13743,14 @@ function selectedCheckoutAddress(){
 function w3DeliveryBreakdown(){
   var addr = selectedCheckoutAddress() || defaultAddress();
   if(!addr) return null;
-  if(window.__w3feeQuote && window.__w3feeQuote.place===(zoneName(addr.zone)||'ديرب نجم')) return window.__w3feeQuote;
+  if(window.__w3feeQuote && window.__w3feeQuote.place===w3AddressPlace(addr)) return window.__w3feeQuote;
   var vendors = {}; S.cart.forEach(function(c){ var p=prodOf(c.pid); if(p) vendors[p.biz]=true; });
   var ids = Object.keys(vendors);
-  var baseFee = w8FeeForZone(addr.zone);
-  if(baseFee==null) baseFee = zoneFee(addr.zone);
+  /* Fix round 2 (D6): the fallback base fee is the fee of the
+     address's STORED place first — a village place has no tier zone
+     to fall back on. */
+  var baseFee = w3FeeForAddress(addr);
+  if(baseFee==null){ baseFee = w8FeeForZone(addr.zone); if(baseFee==null) baseFee = zoneFee(addr.zone); }
   var zones = ids.map(function(bid){ var b = bizOf(bid); return b ? bizZoneId(b) : null; });
   var singleTrip = ids.length>0 && zones.every(function(z){ return z !== null && z === zones[0]; });
   if(!singleTrip && ids.length>1){
@@ -13767,11 +13770,88 @@ function w3DeliveryBreakdown(){
     legs[0].fee = baseFee; legs[0].reason = 'single-trip';
   }
   var total = legs.reduce(function(a,l){ return a+l.fee; },0);
-  return {legs:legs, totalFee:total, singleTrip:singleTrip, courierCount:(singleTrip?1:legs.length), source:'client-fallback', place:(zoneName(addr.zone)||'ديرب نجم')};
+  return {legs:legs, totalFee:total, singleTrip:singleTrip, courierCount:(singleTrip?1:legs.length), source:'client-fallback', place:w3AddressPlace(addr)};
 }
 function cartFeeTotal(){
   var bd = w3DeliveryBreakdown();
   return bd ? bd.totalFee : null;
+}
+/* Fix round 2 (D6): the address form's zone select is built from the
+   LIVE fee table (W3.fees — the same source as the cart fee table),
+   not the 4 local S.zones slices — so a place the owner just added
+   is selectable the moment it exists. Option value = the exact
+   fee-table placeName; the fee shown is the live row fee. Rows are
+   deduped by normalised name (the seed carries both «داخل مدينة
+   ديرب نجم» and «ديرب نجم» for the same city tier); the first
+   (cheapest) row wins. When the fee table has not loaded yet, the 4
+   S.zones slices are the fallback (their names ARE fee-table place
+   names) and the select is rebuilt in place the moment the table
+   lands. A stored place the live table no longer lists (deleted /
+   suspended since the address was saved) stays visible so an edit
+   does not silently lose it — priced at the live default. */
+function w3NormPlaceName(n){ return String(n||'').replace(/^\s*داخل\s+مدينة\s*/,'').replace(/^\s*مدينة\s*/,'').replace(/^\s*مركز\s*/,'').trim(); }
+function w3AddressZoneOptionsHTML(selectedPlace){
+  var seen = {}, opts = '';
+  var rows = (typeof W3 !== 'undefined' && W3 && W3.feesLoaded && W3.fees && W3.fees.length) ? W3.fees : null;
+  if(rows){
+    rows.forEach(function(f){
+      if(!f || !f.placeName) return;
+      var key = w3NormPlaceName(f.placeName);
+      if(seen[key]) return; seen[key] = 1;
+      opts += '<option value="'+esc(f.placeName)+'"'+(f.placeName===selectedPlace?' selected':'')+'>'+esc(f.placeName)+' — رسوم '+egp(Number(f.fee)||0)+'</option>';
+    });
+    if(selectedPlace){
+      var has = false;
+      rows.forEach(function(f){ if(f && f.placeName===selectedPlace) has = true; });
+      if(!has) opts = '<option value="'+esc(selectedPlace)+'" selected>'+esc(selectedPlace)+' — رسوم '+egp(defaultDeliveryFee())+'</option>' + opts;
+    }
+    return opts;
+  }
+  return (S.zones||[]).map(function(z){ return '<option value="'+esc(z.name)+'"'+(z.name===selectedPlace?' selected':'')+'>'+esc(z.name)+' — رسوم '+egp(z.fee)+'</option>'; }).join('');
+}
+/* the fee-table row (or zone slice) for a chosen place — the zone id
+   the save sends comes from here. */
+function w3AddressZoneRow(placeName){
+  var r = (typeof w3FeeRowForPlace === 'function') ? w3FeeRowForPlace(placeName) : null;
+  if(r) return r;
+  var z = null; (S.zones||[]).forEach(function(x){ if(x.name===placeName) z = x; });
+  return z ? {placeName: z.name, fee: z.fee, zoneId: z.id} : null;
+}
+/* the tier zone id for a place name: the fee row's own link, else its
+   placeType mapping, else the district keyword lookup. */
+function w3AddressZoneIdFor(placeName, district){
+  var r = w3AddressZoneRow(placeName);
+  if(r && r.zoneId) return r.zoneId;
+  if(r && r.placeType){ var m = {'center':'z-city','near':'z-near','far':'z-far','hamlet':'z-hamlet'}[r.placeType]; if(m) return m; }
+  var z = null;
+  try{ z = (typeof bizZoneId === 'function') ? bizZoneId({area: district || placeName}) : null; }catch(e){}
+  if(z) return z;
+  return null;
+}
+/* the fee-table place for a typed district: exact place name first,
+   else the tier row of its keyword zone, else null (leave the
+   customer's explicit choice alone). */
+function w3AddressZoneForDistrict(district){
+  if(!district) return null;
+  var rows = (typeof W3 !== 'undefined' && W3 && W3.feesLoaded && W3.fees) ? W3.fees : [];
+  var d = String(district).trim();
+  var i;
+  for(i=0;i<rows.length;i++){ if(rows[i] && rows[i].placeName===d) return rows[i].placeName; }
+  var z = null;
+  try{ z = (typeof bizZoneId === 'function') ? bizZoneId({area: d}) : null; }catch(e){}
+  if(z){
+    for(i=0;i<rows.length;i++){ if(rows[i] && rows[i].zoneId===z) return rows[i].placeName; }
+    var zs = (S.zones||[]);
+    for(i=0;i<zs.length;i++){ if(zs[i].id===z) return zs[i].name; }
+  }
+  return null;
+}
+/* rebuild the form's zone select in place (keeps the current choice)
+   — used when the live fee table lands after the form opened. */
+function w3RefreshAddressZoneSelect(){
+  var s = document.getElementById('af-zone'); if(!s) return;
+  var cur = s.value;
+  s.innerHTML = w3AddressZoneOptionsHTML(cur);
 }
 function openAddressForm(editId){
   var a = editId ? addressById(editId) : null;
@@ -13785,10 +13865,10 @@ function openAddressForm(editId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+(a?'تعديل عنوان':'إضافة عنوان جديد')+'</h3>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="af-label">العلامة</label><input id="af-label" list="af-label-list" placeholder="البيت" value="'+(a?esc(a.label||'البيت'):'البيت')+'" /><datalist id="af-label-list"><option value="البيت"></option><option value="الشغل"></option><option value="أخرى"></option></datalist></div>'
-    + '<div class="field"><label for="af-zone">المنطقة (رسوم التوصيل ثابتة حسب المنطقة)</label><select id="af-zone">'+S.zones.map(function(z){ return '<option value="'+z.id+'"'+(a&&a.zone===z.id?' selected':'')+'>'+esc(z.name)+' — رسوم '+egp(z.fee)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="af-zone">المنطقة (رسوم التوصيل ثابتة حسب المنطقة)</label><select id="af-zone">'+w3AddressZoneOptionsHTML(a ? (a.placeName || zoneName(a.zone)) : null)+'</select></div>'
     + '<div class="field"><label for="af-gov">المحافظة</label><input id="af-gov" value="'+esc(a&&a.gov?a.gov:cityGov())+'" /></div>'
     + '<div class="field"><label for="af-city">المدينة</label><input id="af-city" value="'+esc(a&&a.city?a.city:cityName())+'" /></div>'
-    + '<div class="field"><label for="af-district">الحي / القرية *</label><input id="af-district" placeholder="مثال: وسط البلد أو صفط زريق" value="'+(a?esc(a.district||''):'')+'" onchange="var z=null;try{z=bizZoneId({area:this.value});}catch(e){} if(z){var s=document.getElementById(\'af-zone\'); if(s) s.value=z;}" /></div>'
+    + '<div class="field"><label for="af-district">الحي / القرية *</label><input id="af-district" placeholder="مثال: وسط البلد أو صفط زريق" value="'+(a?esc(a.district||''):'')+'" onchange="var pn=null;try{pn=w3AddressZoneForDistrict(this.value);}catch(e){} if(pn){var s=document.getElementById(\'af-zone\'); if(s) s.value=pn;}" /></div>'
     + '<div class="field"><label for="af-street">الشارع *</label><input id="af-street" placeholder="مثال: شارع النصر" value="'+(a?esc(a.street||a.text||''):'')+'" /></div>'
     + '<div class="field"><label for="af-building">رقم العقار</label><input id="af-building" placeholder="مثال: 12" value="'+(a?esc(a.building||''):'')+'" /></div>'
     + '<div class="field"><label for="af-floor">الدور</label><input id="af-floor" placeholder="مثال: 2" value="'+(a?esc(a.floor||''):'')+'" /></div>'
@@ -13797,6 +13877,11 @@ function openAddressForm(editId){
     + '<div class="field"><label for="af-def"><input type="checkbox" id="af-def"'+((a&&a.isDefault)||(!a&&!(S.addresses||[]).length)?' checked':'')+' /> جعله العنوان الافتراضي</label></div>'
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveAddressForm(\''+(a?a.id:'')+'\')">حفظ العنوان</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+  /* Fix round 2 (D6): if the live fee table has not landed yet, the
+     select above was built from the zone slices — rebuild it in place
+     the moment the table arrives, so a place the owner just added
+     appears without reopening the form. */
+  try{ if(typeof w3LoadFees === 'function' && !(typeof W3 !== 'undefined' && W3 && W3.feesLoaded)) w3LoadFees().then(function(){ try{ w3RefreshAddressZoneSelect(); }catch(e){} }); }catch(e){}
 }
 /* ---------- العناوين على الخادم: القائمة المحلية مرآة لعناوين الخادم ----------
    بعد كل تسجيل دخول تُجلب العناوين من GET /addresses (مع isDefault)، وكل حفظ/
@@ -13804,37 +13889,64 @@ function openAddressForm(editId){
    المحلية — فتبقى العناوين بين الجلسات والأجهزة بدل أن تتبخر. */
 /* R35 (D-56/D2+D5): server -> local keeps EVERY structured field the
    backend already stores (governorate/city/district/street/building/
-   floor/apartment) — the old shape dropped them all on round-trip — and
-   the zone is found by KEYWORD lookup (bizZoneId, same table as the
-   backend areaZoneId), not exact name equality: a district name like
-   «صفط زريق» maps to z-near instead of falling back to z-city (15 EGP
-   instead of the correct 25). Exact zone-name match still wins first. */
+   floor/apartment) — the old shape dropped them all on round-trip.
+   Fix round 2 (D6): the STORED zone/place wins — it is what the
+   customer chose in the form. Only addresses that store neither
+   (legacy rows) fall back to the old derivation: exact zone-name
+   match, then keyword lookup (bizZoneId, same table as the backend
+   areaZoneId), then z-city. A stored zone is never re-derived from
+   the district text again. */
 function srvAddressToLocal(a){
   var zone = 'z-city';
   var area = a.area || '';
-  (S.zones || []).forEach(function(z){ if(z.name === area) zone = z.id; });
-  if(zone === 'z-city' && area){
-    try{ var zid = (typeof bizZoneId === 'function') ? bizZoneId({area: area}) : null; if(zid) zone = zid; }catch(e){}
+  var placeName = a.placeName || '';
+  if(a.zoneId && /^(z-city|z-near|z-far|z-hamlet)$/.test(String(a.zoneId))){
+    zone = a.zoneId;
+  } else if(placeName){
+    var pr = (typeof w3FeeRowForPlace === 'function') ? w3FeeRowForPlace(placeName) : null;
+    if(pr && pr.zoneId){ zone = pr.zoneId; }
+    else if(pr && pr.placeType){ var _m = {'center':'z-city','near':'z-near','far':'z-far','hamlet':'z-hamlet'}[pr.placeType]; if(_m) zone = _m; }
+    else { var _zn = (typeof w3ZoneIdForPlace === 'function') ? w3ZoneIdForPlace(placeName) : ''; if(_zn) zone = _zn; }
+  } else {
+    (S.zones || []).forEach(function(z){ if(z.name === area) zone = z.id; });
+    if(zone === 'z-city' && area){
+      try{ var zid = (typeof bizZoneId === 'function') ? bizZoneId({area: area}) : null; if(zid) zone = zid; }catch(e){}
+    }
   }
   var street = a.street || '';
   var district = area;
   var local = {id: a.id, serverId: a.id, label: a.label || 'البيت',
     gov: a.governorate || '', city: a.city || '', district: district,
     street: street, building: a.building || '', floor: a.floor || '', apt: a.apartment || '',
-    text: street, zone: zone, area: area, phone: a.phone || '', isDefault: !!a.isDefault};
+    text: street, zone: zone, placeName: placeName, area: area, phone: a.phone || '', isDefault: !!a.isDefault};
   local.text = composeAddressText(local) || street;
   return local;
 }
 /* R35 (F-D5): the fee shown for an address — the exact server row for
-   its place name first (per-village override), else its zone's fee. */
+   its place name first (per-village override), else its zone's fee.
+   Fix round 2 (D6): the address's STORED place first — the exact fee
+   row the customer chose — then the district text, then the zone. */
 function w3FeeForAddress(a){
   if(!a) return null;
+  if(a.placeName && typeof w3FeeForPlace === 'function'){
+    var pf = w3FeeForPlace(a.placeName);
+    if(pf != null) return pf;
+  }
   if(a.area && typeof w3FeeForPlace === 'function'){
     var f = w3FeeForPlace(a.area);
     if(f != null) return f;
   }
   if(typeof w8FeeForZone === 'function'){ var zf = w8FeeForZone(a.zone); if(zf != null) return zf; }
   return zoneFee(a.zone);}
+/* Fix round 2 (D6): the delivery place of an address is its STORED
+   fee-table place first — the zone the customer chose — else its tier
+   zone name, else the city. Every quote / checkout call uses this, so
+   a stored zone is never re-derived from the district text. */
+function w3AddressPlace(a){
+  if(!a) return cityName();
+  if(a.placeName) return a.placeName;
+  return zoneName(a.zone) || cityName();
+}
 function loadServerAddresses(){
   if(!(typeof getToken === 'function' && getToken())) return Promise.resolve();
   return apiGet('/addresses').then(function(list){
@@ -13867,7 +13979,18 @@ function saveAddressForm(editId){
   if(!phone){ toast('رقم الهاتف مطلوب.', true); return; }
   if(!/^01[0-9]{9}$/.test(phone)){ toast('أدخل رقم هاتف مصري صحيح من 11 رقمًا يبدأ بـ 01 للتواصل عند التوصيل.', true); return; }
   var label = (el('af-label') ? el('af-label').value.trim() : '') || 'البيت';
-  var zone = el('af-zone').value, isDef = el('af-def').checked;
+  /* Fix round 2 (D6): the zone select now carries the exact fee-table
+     placeName (not a zone id) — send it AND its tier zone id, so the
+     server stores the choice instead of re-deriving it from the
+     district text. The tier id is still computed for the offline
+     (guest) path, which keeps its own local zone. */
+  var placeName = el('af-zone') ? el('af-zone').value : '';
+  var zoneId = null;
+  try{ zoneId = w3AddressZoneIdFor(placeName, district); }catch(e){}
+  var zone = zoneId;
+  if(!zone){ try{ zone = (typeof bizZoneId === 'function') ? bizZoneId({area: district}) : null; }catch(e){} }
+  if(!zone) zone = 'z-city';
+  var isDef = el('af-def').checked;
   var gov = el('af-gov') ? el('af-gov').value.trim() : '';
   var city = el('af-city') ? el('af-city').value.trim() : '';
   var building = el('af-building') ? el('af-building').value.trim() : '';
@@ -13877,8 +14000,11 @@ function saveAddressForm(editId){
   if(typeof getToken === 'function' && getToken()){
     /* R35 (D-56/D2+D8): structured body — district is the fee place
        (a village name hits its own per-village row); the city name
-       comes from the form / city settings, never a hardcoded literal. */
-    var body = {label: label, governorate: gov || cityGov(), city: city || cityName(), area: district || ((typeof zoneName === 'function' ? zoneName(zone) : '') || cityName()), street: street, building: building || undefined, floor: floor || undefined, apartment: apt || undefined, phone: phone, isDefault: isDef};
+       comes from the form / city settings, never a hardcoded literal.
+       Fix round 2 (D6): the CHOSEN zone/place rides along — the
+       server stores it (see resolveAddressPlace) instead of
+       re-deriving the zone from the district text. */
+    var body = {label: label, governorate: gov || cityGov(), city: city || cityName(), area: district || ((typeof zoneName === 'function' ? zoneName(zone) : '') || cityName()), street: street, building: building || undefined, floor: floor || undefined, apartment: apt || undefined, phone: phone, isDefault: isDef, zoneId: zoneId || undefined, placeName: placeName || undefined};
     var exA = editId ? addressById(editId) : null;
     var req = (exA && exA.serverId) ? apiPatch('/addresses/' + exA.serverId, body) : dnCreatePost('/addresses', body);
     req.then(function(){ return loadServerAddresses(); }).then(function(){
@@ -13892,10 +14018,10 @@ function saveAddressForm(editId){
   if(editId){
     var a = addressById(editId); if(!a){ toast('تعذّر العثور على هذا العنوان.', true); return; }
     a.gov=gov; a.city=city; a.district=district; a.street=street; a.building=building; a.floor=floor; a.apt=apt;
-    a.text=composeAddressText(a); a.phone=phone; a.label=label; a.zone=zone; a.isDefault=isDef;
+    a.text=composeAddressText(a); a.phone=phone; a.label=label; a.zone=zone; a.placeName=placeName; a.isDefault=isDef;
   } else {
     S.addresses = S.addresses||[];
-    var na = {id:'ad'+Date.now(), label:label, gov:gov, city:city, district:district, street:street, building:building, floor:floor, apt:apt, text:'', zone:zone, phone:phone, isDefault:isDef};
+    var na = {id:'ad'+Date.now(), label:label, gov:gov, city:city, district:district, street:street, building:building, floor:floor, apt:apt, text:'', zone:zone, placeName:placeName, phone:phone, isDefault:isDef};
     na.text = composeAddressText(na);
     S.addresses.push(na);
   }
@@ -13953,7 +14079,7 @@ function renderAddressesTab(){
   if(!(S.addresses||[]).length) return h + emptyState('لا توجد عناوين محفوظة بعد — أضف عنوانك الأول ليتم التوصيل إليك.','إضافة عنوان جديد','openAddressForm()');
   S.addresses.forEach(function(a){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.label||'عنوان')+'</b> '+(a.isDefault?'<span class="pill pill-paid">افتراضي</span>':'')+'<br />'
-      + '<span class="small muted">'+esc(composeAddressText(a))+' — '+esc(zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(w3FeeForAddress(a))+'</b> — هاتف التواصل: <b>'+esc(a.phone)+'</b></span></div>'      + '<div class="row-actions">'
+      + '<span class="small muted">'+esc(composeAddressText(a))+' — '+esc(a.placeName || zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(w3FeeForAddress(a))+'</b> — هاتف التواصل: <b>'+esc(a.phone)+'</b></span></div>'      + '<div class="row-actions">'
       + (a.isDefault ? '' : '<button class="btn btn-gold btn-sm" onclick="setDefaultAddress(\''+a.id+'\')">تعيين افتراضيًا</button>')
       + '<button class="btn btn-soft btn-sm" onclick="openAddressForm(\''+a.id+'\')">تعديل</button>'
       + '<button class="btn btn-danger btn-sm" onclick="deleteAddress(\''+a.id+'\')">حذف</button></div></div>';
@@ -14091,13 +14217,16 @@ function confirmMedOrder(mid){
   var addr = (addrEl && addrEl.value) ? addressById(addrEl.value) : defaultAddress();
   if(!m){ toast('تعذّر العثور على هذا الدواء.', true); return; }
   if(!addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا.', true); openAddressForm(); return; }
-  var fee = w8FeeForZone(addr.zone); if(fee==null) fee = 0;
+  /* Fix round 2 (D6): the COD fee shown here is the fee of the
+     address's STORED place, not its re-derived zone. */
+  var fee = w3FeeForAddress(addr);
+  if(fee==null){ fee = w8FeeForZone(addr.zone); if(fee==null) fee = 0; }
   var method = w3PickedMethod('med-method');
   if(!method){ toast('اختر طريقة الدفع أولًا.', true); return; }
   /* R61: بلا رقم موبايل على الحساب يرفض الخادم إنشاء الطلب — احفظ
      الرقم أولًا ثم تُعاد نافذة الدواء من جديد. */
   if(!w3AccountPhone()){ w3PromptAccountPhone(function(){ try{ orderMed(mid); }catch(e){} }); return; }
-  var place = zoneName(addr.zone) || cityName();
+  var place = w3AddressPlace(addr);
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the medicine order anyway with no address. */
@@ -21083,6 +21212,29 @@ function w3FetchFeeQuote(bizIds, placeName, addressId){
   if(addressId) qBody.addressId = addressId;
   apiPost('/delivery-fees/calculate', qBody).then(function(q){
     if(!q || !Array.isArray(q.legs)) return;
+    /* Fix round 2 (D5): the quote carries the FRESH active fee table —
+       use it. The old code dropped q.fees, so a fee the owner changed
+       mid-session stayed stale in W3.fees / S.zones: the dialog's fee
+       lines showed the new fee (server quote) while the place select
+       still showed the old one. Merge by placeName, carrying a row's
+       zoneId / etaMin / id forward when the fresh row omits them;
+       rows absent from the fresh active list are gone (deleted or
+       suspended by the owner) and drop out. */
+    if(Array.isArray(q.fees) && q.fees.length){
+      try{
+        var _oldFees = {};
+        (W3.fees||[]).forEach(function(f){ if(f && f.placeName) _oldFees[f.placeName] = f; });
+        W3.fees = q.fees.map(function(f){
+          var o = _oldFees[f.placeName] || {};
+          return {placeName: f.placeName, placeType: f.placeType, fee: Number(f.fee),
+            zoneId: (f.zoneId !== undefined && f.zoneId !== null) ? f.zoneId : (o.zoneId || null),
+            etaMin: (f.etaMin !== undefined && f.etaMin !== null) ? f.etaMin : (o.etaMin != null ? o.etaMin : null),
+            isActive: true, id: o.id || f.id || null};
+        });
+        W3.feesLoaded = true;
+        if(typeof w5ApplyFeeList === 'function') w5ApplyFeeList(W3.fees);
+      }catch(e){}
+    }
     var legs = q.legs.map(function(l){ return {vendorId:l.vendorId, vendorName:l.vendorName, fee:Number(l.fee||0), reason:(l.reason || (q.singleTrip ? 'single-trip' : 'separate-leg'))}; });
     if(q.singleTrip && legs.length){ legs[0].fee = Number(q.totalFee||0); for(var i=1;i<legs.length;i++){ legs[i].fee = 0; } }
     window.__w3feeQuote = {legs:legs, totalFee:Number(q.totalFee||0), singleTrip:!!q.singleTrip, courierCount:Number(q.courierCount||legs.length), source:'server', place:placeName, messageAr:(q.messageAr||'')};
@@ -21154,6 +21306,27 @@ function w3RenderFeeLines(){
   try{ document.querySelectorAll('.w3-fees-table-title').forEach(function(el){ el.textContent = 'رسوم التوصيل — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها'); }); }catch(e){}
   try{ document.querySelectorAll('.w3-fees-table-note').forEach(function(el){ el.textContent = w3TierNoteText() + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? ' طلبك الحالي مشوار واحد بمسؤول توصيل واحد.' : ''); }); }catch(e){}
   try{ var _pl2 = document.getElementById('w3-place-label'); if(_pl2){ _pl2.textContent = 'مكان التوصيل — رسوم التوصيل ثابتة من المنصة (' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')'; } }catch(e){}
+  /* Fix round 2 (D5): a fresh quote refreshes the fee TABLE the dialog
+     shows, not just the fee lines — the place select is rebuilt from
+     the live W3.fees (selection kept) and the cart's fee-table section
+     is re-rendered, so no stale fee survives next to the new one. */
+  try{
+    var _pl = document.getElementById('w3-place');
+    if(_pl && typeof w3PlaceOptionsHTML === 'function'){
+      var _cur = _pl.value;
+      _pl.innerHTML = w3PlaceOptionsHTML(_cur);
+    }
+  }catch(e){}
+  try{
+    var _ft = document.querySelector('.w3-fees-table-title');
+    if(_ft){
+      var _sec = _ft.closest ? _ft.closest('section') : null;
+      if(_sec && typeof w3DeliveryFeesTableHTML === 'function'){
+        var _html = w3DeliveryFeesTableHTML();
+        if(_html) _sec.outerHTML = _html;
+      }
+    }
+  }catch(e){}
 }
 var W3_VEHICLE = {'موتوسيكل':'motorcycle', 'دراجة':'bicycle', 'سيارة':'car', 'سيرًا على الأقدام':'on_foot', 'توكتوك':'tuk_tuk', motorcycle:'motorcycle', bicycle:'bicycle', car:'car', on_foot:'on_foot', tuk_tuk:'tuk_tuk'};
 function w3IsAuthed(){ return !!getToken(); }
@@ -21663,7 +21836,11 @@ function w3EnsureServerAddress(addr){
     area: addr.district || zoneName(addr.zone) || cityName(),
     street: addr.street || addr.text || 'شارع غير محدد',
     building: addr.building || undefined, floor: addr.floor || undefined,
-    apartment: addr.apt || undefined, phone: addr.phone||''};
+    apartment: addr.apt || undefined, phone: addr.phone||'',
+    /* Fix round 2 (D6): the local address's chosen zone/place rides
+       along, so the server copy prices like the local one. */
+    zoneId: addr.zoneId || addr.zone || undefined,
+    placeName: addr.placeName || undefined};
   return dnCreatePost('/addresses', body).then(function(a){
     if(a && a.id) W3.addrMap[addr.id]=a.id;
     return a?a.id:null;
@@ -22284,7 +22461,7 @@ placeOrder = function(){
   var bizIds = Object.keys(groups);
   if(!bizIds.length) return;
   if(!w3IsAuthed()){ toast('سجّل دخولك أولًا لإتمام الطلب.', true); return; }
-  var placeName = zoneName(addr.zone) || cityName();
+  var placeName = w3AddressPlace(addr);
   var feeNow = W3.feesLoaded ? w3FeeForPlace(placeName) : null;
   if(feeNow===null) feeNow = zoneFee(addr.zone);
   /* R14/F7: اطلب عرض سعر التوصيل من الخادم (BD-4) قبل رسم التفصيل؛
@@ -22363,7 +22540,7 @@ function w3SubmitCheckout(){
   }
   /* R35 (D-56/D4): مكان التوصيل مشتق من العنوان المختار نفسه، لا من
      قائمة الأماكن (المقفلة الآن) — والخادم يفرض الشيء نفسه. */
-  var place = zoneName(ctx.addr.zone) || cityName();
+  var place = w3AddressPlace(ctx.addr);
   var failed = [];
   var done = [];
   var chain = w3EnsureServerAddress(ctx.addr);

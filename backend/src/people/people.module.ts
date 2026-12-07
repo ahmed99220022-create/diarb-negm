@@ -15,7 +15,9 @@ import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+  DeliveryFee,
 } from '../entities';
+import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS } from '../delivery-math';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -45,6 +47,14 @@ export class AddressDto {
   @IsOptional() @IsString() apartment?: string;
   @IsString() @IsNotEmpty() phone!: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
+  /** Fix round 2 (D6) — the zone/place the customer chose in the
+   *  address form (built from the LIVE fee table). `placeName` is the
+   *  exact fee-table place; `zoneId` is its tier (z-city / z-near /
+   *  z-far / z-hamlet). Both optional; the service resolves them
+   *  against the live fee table (see resolveAddressPlace) and stores
+   *  the resolved pair — never a stale/hardcoded tier. */
+  @IsOptional() @IsString() zoneId?: string;
+  @IsOptional() @IsString() placeName?: string;
 }
 /** R35 (D-56/D9) — PATCH /addresses/:id. Every field optional (a patch
  *  touches only what it sends), but any street/phone it DOES send must
@@ -63,6 +73,11 @@ export class UpdateAddressDto {
   @IsOptional() @IsString() @IsNotEmpty() apartment?: string;
   @IsOptional() @IsString() @IsNotEmpty() phone?: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
+  /** Fix round 2 (D6) — same chosen zone/place as AddressDto; an
+   *  empty string clears the stored place (falls back to the zone /
+   *  keyword derivation). */
+  @IsOptional() @IsString() zoneId?: string;
+  @IsOptional() @IsString() placeName?: string;
 }
 /** Fix round 14 (note 10) — delivery vehicles. Tuk-tuk joins motorcycle /
  *  bicycle / car / on foot. Stored values are the codes; the frontend
@@ -231,6 +246,7 @@ export type SubscriptionContext = {
 export class PeopleService {
   constructor(
     @InjectRepository(Address) private addresses: Repository<Address>,
+    @InjectRepository(DeliveryFee) private deliveryFees: Repository<DeliveryFee>,
     @InjectRepository(Courier) private couriers: Repository<Courier>,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
@@ -307,6 +323,37 @@ export class PeopleService {
     return out;
   }
 
+  /** Fix round 2 (D6) — resolve the zone/place a client sends with an
+   *  address against the LIVE fee table, so what is stored is always a
+   *  real place (or a real tier), never a stale label:
+   *  - placeName matches an ACTIVE fee row (exact name) -> the row's
+   *    place is stored, and zoneId is the row's own link (zoneId, else
+   *    placeType mapping), else the sent zoneId when it is a known tier.
+   *  - placeName matches NO active row (renamed/deleted mid-session,
+   *    stale client) -> the place is DROPPED (null), not stored as a
+   *    dead string: pricing falls back to the tier / keyword chain
+   *    instead of exact-matching nothing forever. The address save
+   *    itself never fails for fee-table drift.
+   *  - no placeName -> the sent zoneId is kept only when it is one of
+   *    the four known tiers; anything else is dropped.
+   *  An empty-string placeName clears a previously stored place. */
+  private async resolveAddressPlace(
+    placeName?: string | null,
+    zoneId?: string | null,
+  ): Promise<{ placeName: string | null; zoneId: string | null }> {
+    const knownZone = (z?: string | null): string | null =>
+      (z && Object.keys(AREA_ZONE_KEYWORDS).includes(z)) ? z : null;
+    const sentZone = knownZone(zoneId?.trim());
+    const name = placeName?.trim() ? placeName.trim() : null;
+    if (!name) return { placeName: null, zoneId: sentZone };
+    const row = await this.deliveryFees.findOne({ where: { placeName: name, isActive: true } });
+    if (!row) return { placeName: null, zoneId: sentZone };
+    return {
+      placeName: row.placeName,
+      zoneId: row.zoneId ?? zoneIdFromPlaceType(row.placeType) ?? sentZone,
+    };
+  }
+
   // ---- addresses ----
   async listAddresses(userId: string) {
     return this.addresses.find({ where: { userId }, order: { isDefault: 'DESC', createdAt: 'DESC' } });
@@ -324,8 +371,12 @@ export class PeopleService {
     // settings when the client sends none (see configuredCityName).
     const city = dto.city?.trim() ? dto.city.trim() : await this.configuredCityName();
     const governorate = dto.governorate?.trim() ? dto.governorate.trim() : await this.configuredGovernorate();
+    // Fix round 2 (D6): the chosen zone/place is resolved against the
+    // live fee table and stored — it is what the checkout prices from.
+    const place = await this.resolveAddressPlace(dto.placeName, dto.zoneId);
     return this.addresses.save(this.addresses.create({
       ...dto, userId, city, governorate, isDefault,
+      zoneId: place.zoneId, placeName: place.placeName,
     }));
   }
   /** R35 (D-56/D9+D10) — only the whitelisted address fields are ever
@@ -338,8 +389,24 @@ export class PeopleService {
     const a = await this.addresses.findOne({ where: { id, userId } });
     if (!a) throw new NotFoundException('Address not found');
     const patch: UpdateAddressDto = {};
-    (['label', 'governorate', 'city', 'area', 'street', 'building', 'floor', 'apartment', 'phone', 'isDefault'] as const)
+    (['label', 'governorate', 'city', 'area', 'street', 'building', 'floor', 'apartment', 'phone', 'isDefault', 'zoneId', 'placeName'] as const)
       .forEach((k) => { if ((dto as Record<string, unknown>)[k] !== undefined) (patch as Record<string, unknown>)[k] = (dto as Record<string, unknown>)[k]; });
+    /* Fix round 2 (D6): when the zone/place is touched, resolve it
+       against the live fee table (same rule as create) and write the
+       resolved pair straight onto the entity — a sent placeName that
+       no longer exists is dropped to NULL, never stored dead.
+       Untouched rows keep exactly what they had (an unrelated phone
+       edit must not re-resolve — and drop — a stored place). */
+    if (patch.zoneId !== undefined || patch.placeName !== undefined) {
+      const place = await this.resolveAddressPlace(
+        patch.placeName !== undefined ? patch.placeName : (a.placeName ?? undefined),
+        patch.zoneId !== undefined ? patch.zoneId : (a.zoneId ?? undefined),
+      );
+      a.zoneId = place.zoneId;
+      a.placeName = place.placeName;
+      delete (patch as Record<string, unknown>).zoneId;
+      delete (patch as Record<string, unknown>).placeName;
+    }
     if (patch.isDefault === false && a.isDefault) {
       const defaults = await this.addresses.count({ where: { userId, isDefault: true } });
       if (defaults <= 1) throw new BadRequestException('Cannot unset the only default address — set another address as default first');
@@ -4347,6 +4414,7 @@ export class NotificationsController {
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
     SubscriptionPaymentReceipt, AppConfig,
     Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+    DeliveryFee,
   ])],
   providers: [PeopleService, SubscriptionSchedulerService],
   controllers: [AddressesController, CouriersController, SubscriptionsController, JoinRequestsController, NotificationsController],
