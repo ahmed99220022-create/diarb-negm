@@ -165,3 +165,228 @@ export function normalizeRolePermissions(input: unknown): string[] {
   if (typeof input === 'object') return rolePermissionsFromMap(input);
   throw new Error('permissions must be an array of codes or a {domain: {r,w,a,d,m}} map');
 }
+
+// ---------------------------------------------------------------------------
+// جولة إصلاح الأدوار (F13/F14/F16) — مصفوفة الأدوار و can() من المصدر
+// نفسه الذي يفرضه الحارس: مصفوفة الأكواد المخزنة في جدول roles.
+// الواجهة كانت تقرأ نسخة محلية مُصلّبة (S.roles في defaultState) لا
+// تتحدث أبدًا من الخادم، فكذّب نص can() الحيّ المصفوفة («المحاسب ←
+// اعتماد المدفوعات: مسموح» بينما كل المدفوعات غير معلّمة في
+// المصفوفة ولا سطح دفع للموظف أصلًا). هذه الدوال هي الحقيقة
+// الخادمية التي يجب أن تقرأها الواجهة (عبر GET /admin/roles) بدل
+// النسخة المحلية — انظر التقرير.
+// ---------------------------------------------------------------------------
+
+/** مجالات المصفوفة الثمانية التي تعرضها شاشة الأدوار (PERM_DOMAINS
+ *  في الواجهة)، بمفاتيح الواجهة المحلية. أي كود خارجها لا يظهر في
+ *  المصفوفة — لكنه حقيقي ويفرضه الحارس (مثل admin.reports
+ *  للمحاسب و tickets.manage للدعم)؛ المصفوفة ناقصة لا الأدوار
+ *  زائدة. عدّاد القائمة المنسدلة يجب أن يقرأ matrixTickCount لا
+ *  طول المصفوفة (انظر roleMatrixTickCount). */
+export const ROLE_MATRIX_DOMAINS: Readonly<Record<string, string>> = {
+  cats: 'categories', merchants: 'vendors', orders: 'orders',
+  bookings: 'bookings', payments: 'payments', subs: 'subscriptions',
+  marketing: 'marketing', ads: 'ads',
+};
+/** نطاقات الخادم التي تغطيها المصفوفة (مفاتيحها بعد الترجمة). */
+const MATRIX_SERVER_DOMAINS: ReadonlySet<string> = new Set(
+  Object.values(ROLE_MATRIX_DOMAINS),
+);
+/** ترجمة نطاق الواجهة المحلي إلى نطاق الخادم (عكس _rolePerms في
+ *  الواجهة) — وتمر أسماء نطاقات الخادم كما هي. */
+function serverDomainOf(domain: string): string {
+  return ROLE_MATRIX_DOMAINS[domain] ?? domain;
+}
+
+/** can() الخادمية: هل تسمح مصفوفة الأكواد المخزنة بالفعل (domain,
+ *  action)؟ نفس إسقاط _rolePerms في الواجهة: manage تعني الكل في
+ *  نطاقها، و w تعني create/update، و a تعني approve. نطاق
+ *  'payments' بلا أكواد خادم مطابقة — اعتماد الدفع الحقيقي هو
+ *  orders/bookings.confirm_payment و refunds.execute، فلا دور
+ *  موظفين يحمل اعتماد مدفوعات ما لم يحمل أحدها صراحةً. */
+export function roleCan(codes: string[], domain: string, action: string): boolean {
+  if (!Array.isArray(codes)) return false;
+  if (codes.includes('*')) return true;
+  const dom = serverDomainOf(domain);
+  if (codes.includes(`${dom}.*`)) return true;
+  if (codes.includes(`${dom}.manage`)) return true;
+  // مفاتيح الإجراءات كما في PERM_ACT في الواجهة.
+  const ACTION_KEY: Record<string, string> = {
+    r: 'r', read: 'r', view: 'r',
+    w: 'w', write: 'w', edit: 'w',
+    a: 'a', approve: 'a',
+    d: 'd', del: 'd', delete: 'd',
+    m: 'm', manage: 'm',
+  };
+  const key = ACTION_KEY[action] ?? action;
+  const acts: string[] = key === 'r' ? ['view']
+    : key === 'w' ? ['create', 'update']
+    : key === 'a'
+      ? (dom === 'payments'
+        ? ['approve', 'confirm_payment', 'execute']
+        : ['approve'])
+      : key === 'd' ? ['delete']
+      : key === 'm' ? ['manage']
+      : [key];
+  // اعتماد الدفع عبر تأكيد الإيصالات يعيش تحت orders/bookings لا
+  // تحت payments — يُفحص مع نطاق payments أيضًا.
+  if (dom === 'payments' && key === 'a') {
+    for (const c of ['orders.confirm_payment', 'bookings.confirm_payment', 'refunds.execute']) {
+      if (codes.includes(c)) return true;
+    }
+  }
+  return acts.some((a) => codes.includes(`${dom}.${a}`));
+}
+
+/** عدد الخانات المعلّمة في مصفوفة الأدوار لمصفوفة أكواد مخزنة —
+ *  نفس إسقاط _rolePerms في الواجهة حرفيًا (manage ← 4 خانات،
+ *  create/update ← خانة w واحدة، والأكواد خارج المجالات الثمانية
+ *  لا تُحتسب). القائمة المنسدلة تعرض هذا العدد لا طول المصفوفة،
+ *  وإلا ظهر «7 مقابل 4» و «15 مقابل 8» كما في التدقيق. */
+export function roleMatrixTickCount(codes: string[]): number {
+  const ticks = new Set<string>();
+  const domMap: Record<string, string> = {
+    orders: 'orders', vendors: 'merchants', merchants: 'merchants',
+    categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs',
+    ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing',
+  };
+  const grant = (dom: string, keys: string[]) => {
+    for (const k of keys) ticks.add(`${dom}.${k}`);
+  };
+  for (const raw of codes) {
+    const s = String(raw ?? '').trim();
+    if (!s) continue;
+    if (s === '*') {
+      for (const d of Object.keys(ROLE_MATRIX_DOMAINS)) grant(d, ['r', 'w', 'a', 'd']);
+      continue;
+    }
+    const parts = s.split('.');
+    const dom = domMap[parts[0]] || null;
+    if (!dom) continue;
+    const act = parts[1] || '';
+    if (act === '*' || act === 'manage') grant(dom, ['r', 'w', 'a', 'd']);
+    else if (act === 'view' || act === 'read') grant(dom, ['r']);
+    else if (act === 'create' || act === 'edit' || act === 'update' || act === 'write') grant(dom, ['w']);
+    else if (act === 'approve') grant(dom, ['a']);
+    else if (act === 'delete' || act === 'del') grant(dom, ['d']);
+  }
+  return ticks.size;
+}
+
+/** أي عدّادات لوحة المعلومات يجوز لهذه الصلاحيات رؤيتها؟ عدّاد
+ *  يُحجب يعود null لا 0 خاطئًا (F16: منى رأت طلبات 0 / حجوزات 0
+ *  بينما المحاسب رأى 17 / 13 — مرآة محلية فارغة لا عدّاد حقيقي). */
+export function dashboardCounterVisibility(permissions: string[]): {
+  users: boolean; orders: boolean; bookings: boolean;
+} {
+  const has = (code: string) =>
+    permissions.includes('*') || permissions.includes(code);
+  return {
+    users: has('admin.reports'),
+    orders: has('orders.view'),
+    bookings: has('bookings.view'),
+  };
+}
+
+/** دمج حفظ المصفوفة (خريطة {domain: {r,w,a,d,m}}) مع الأكواد
+ *  الحالية للدور: الخريطة لا تعبّر إلا عن المجالات الثمانية،
+ *  فحفظها كان يحذف بصمت كل ما عداها (admin.reports للمحاسب،
+ *  tickets/tasks/ops للدعم…) — أول نقرة في المصفوفة كانت تسلب
+ *  الدور صلاحيات لا تراها الشاشة أصلًا. القاعدة: كود تُعيد
+ *  الخريطة التعبير عنه (نطاقه من الثمانية ولاحقته من
+ *  view/create/update/approve/delete/manage ونطاقه مذكور في
+ *  الخريطة) يستبدل بما في الخريطة؛ وما عداه يُحفظ كما هو. المصفوفة الكاملة (array)
+ *  تستبدل كل شيء كما قبل — فهي الحقيقة الكاملة الصريحة. */
+export function mergeRolePermissionsFromMap(existing: string[], map: unknown): string[] {
+  const fresh = rolePermissionsFromMap(map);
+  // خريطة فارغة صراحةً تعني «بلا صلاحيات» (نفس عقد permsOf) —
+  // لا دمج هنا وإلا استحال مسح دور من المصفوفة.
+  if (map && typeof map === 'object' && Object.keys(map as Record<string, unknown>).length === 0) {
+    return [];
+  }
+  // النطاقات التي تتحدث عنها الخريطة فعلًا (بمفاتيح المحرر وبعد
+  // ترجمتها لنطاقات الخادم) — نطاق غائب عن الخريطة لا تلمسه
+  // إطلاقًا، حتى لو كان من الثمانية.
+  const mapDomains = new Set<string>();
+  if (map && typeof map === 'object') {
+    for (const k of Object.keys(map as Record<string, unknown>)) {
+      mapDomains.add(k);
+      if (k === 'cats') mapDomains.add('categories');
+      else if (k === 'merchants') mapDomains.add('vendors');
+      else if (k === 'subs') mapDomains.add('subscriptions');
+    }
+  }
+  const MATRIX_ACTIONS: ReadonlySet<string> = new Set([
+    'view', 'create', 'update', 'approve', 'delete', 'manage',
+  ]);
+  const kept = (existing ?? []).filter((c) => {
+    if (typeof c !== 'string' || !c.trim()) return false;
+    const i = c.lastIndexOf('.');
+    if (i <= 0) return true;
+    const dom = c.slice(0, i);
+    const suffix = c.slice(i + 1);
+    // قابل للتعبير في الخريطة ⟺ نطاقه من الثمانية ولاحقته فعل
+    // مصفوفة ونطاقه مذكور في الخريطة — غير ذلك لا تستطيع
+    // الخريطة لمسه فيُحفظ.
+    const expressible = MATRIX_SERVER_DOMAINS.has(dom)
+      && MATRIX_ACTIONS.has(suffix)
+      && mapDomains.has(dom);
+    return !expressible;
+  });
+  return [...new Set([...kept, ...fresh])].sort();
+}
+
+// ---------------------------------------------------------------------------
+// الأدوار المبدئية (المصدر الوحيد للحقيقة — كان نسختان: واحدة في
+// AdminService وواحدة مضمّنة في seed.ts تطلب التعليقات «أبقهما
+// متزامنتين». الآن مصدر واحد يستورده الاثنان).
+//
+// تحقق F13c: كل مجموعة تطابق وصفها تمامًا — بلا admin.*، بلا
+// اعتماد دفع (orders/bookings.confirm_payment)، بلا تنفيذ استرداد
+// (refunds.execute)، بلا اعتماد أنشطة/مسؤولي توصيل، بلا إدارة
+// أقسام. الأكواد خارج مجالات المصفوفة الثمانية (مثل admin.reports
+// و tickets.manage) حقيقية ومقصودة وتفرضها الحرّاس — المصفوفة
+// هي التي لا تعرضها، لا الأدوار زائدة عنها.
+// ---------------------------------------------------------------------------
+
+/** «موظف استقبال» — 7 أكواد مخزنة = 4 خانات في المصفوفة (الأقسام،
+ *  أصحاب الأنشطة، الطلبات، الحجوزات) + products/notifications/
+ *  deliveries.view التي لا عمود لها في المصفوفة. */
+export const VENDOR_RECEPTIONIST_PERMISSIONS: string[] = [
+  'orders.view', 'bookings.view', 'products.view', 'vendors.view',
+  'categories.view', 'notifications.view', 'deliveries.view',
+];
+
+/** الأدوار الثلاثة التي يرسلها نموذج الموظف بالاسم. */
+export const STAFF_ROLE_DEFS: { name: string; description: string; permissions: string[] }[] = [
+  {
+    name: 'role-content',
+    description: 'مدير محتوى: إدارة الإعلانات والمحتوى والأقسام قراءةً — بلا مدفوعات وبلا إيرادات',
+    permissions: [
+      'orders.view', 'bookings.view', 'products.view', 'vendors.view',
+      'categories.view', 'ads.view', 'ads.manage', 'badges.view',
+      'tickets.view', 'notifications.view', 'myorders.view',
+      'deliveries.view', 'addresses.manage', 'hall-pricing.view', 'viewing.view',
+    ],
+  },
+  {
+    name: 'role-accountant',
+    description: 'محاسب: قراءة الاشتراكات والاستردادات والتقارير المالية — بلا اعتماد وبلا تنفيذ دفع',
+    permissions: [
+      'orders.view', 'bookings.view', 'products.view', 'vendors.view',
+      'subscriptions.view', 'refunds.view', 'admin.reports', 'wallet.view',
+      'notifications.view', 'myorders.view', 'deliveries.view',
+      'addresses.manage', 'hall-pricing.view', 'viewing.view',
+    ],
+  },
+  {
+    name: 'role-support',
+    description: 'موظف دعم فني: تذاكر الدعم والمهام ومركز العمليات — بلا مدفوعات وبلا إيرادات',
+    permissions: [
+      'tickets.view', 'tickets.manage', 'tickets.assign', 'tasks.manage',
+      'ops.view', 'orders.view', 'bookings.view', 'vendors.view',
+      'products.view', 'notifications.view', 'myorders.view',
+      'deliveries.view', 'addresses.manage', 'badges.view',
+    ],
+  },
+];

@@ -30,14 +30,20 @@ import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_M
 import { zoneIdFromPlaceType } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
 // Fix round 15 follow-up (B15-6) — the permission map/array
 // conversion lives in a dependency-free module so the jest unit
 // suite can cover it (see src/role-permissions.ts).
-import { normalizeRolePermissions, rolePermissionsToMap } from '../role-permissions';
+import {
+  normalizeRolePermissions, rolePermissionsToMap, roleMatrixTickCount,
+  mergeRolePermissionsFromMap, dashboardCounterVisibility,
+  STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
+} from '../role-permissions';
+// جولة إصلاح الأدوار (F12) — تنسيق وقت القاهرة وحلّ دور الفاعل.
+import { formatCairoDateTime, actorRoleLabel } from '../audit-format';
 import { userActivationStatus, ownerActivationFlags } from './activation';
 // R64 Path A (D17) — سجل التشغيل الواحد المشترك مع ResetService.
 import { inflightUserDeletes, resetFlight } from '../single-flight';
@@ -152,9 +158,18 @@ export class AdminService {
   }
   /** One role shape for every role read: the stored code array plus
    *  the editor's map view of it (additive — the array stays the
-   *  truth the guard enforces). */
+   *  truth the guard enforces). matrixTickCount is the number of
+   *  ticked cells the roles screen shows for this role (F13a) —
+   *  the dropdown must display THIS, not permissions.length: the
+   *  stored array also holds codes the eight-domain matrix cannot
+   *  show (admin.reports, tickets.*, …), so the raw length (7/15/
+   *  14/14) never equals the tick count (4/8/4/3). */
   private presentRole(r: RoleEntity) {
-    return { ...r, permissionsMap: rolePermissionsToMap(r.permissions ?? []) };
+    return {
+      ...r,
+      permissionsMap: rolePermissionsToMap(r.permissions ?? []),
+      matrixTickCount: roleMatrixTickCount(r.permissions ?? []),
+    };
   }
   /** Normalise a role's permissions (array or editor map) — a bad
    *  shape is a 400, never a silent drop. */
@@ -165,16 +180,23 @@ export class AdminService {
       throw new BadRequestException((e as Error).message);
     }
   }
+  /** ادمج خريطة محرر مع أكواد الدور الحالية (انظر
+   *  mergeRolePermissionsFromMap) — خطأ في الشكل 400، لا حذف صامت. */
+  private permsMergeOf(existing: string[], input: unknown): string[] {
+    try {
+      return mergeRolePermissionsFromMap(existing, input);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+  }
 
   // ---- roles (single source of truth for permissions) ----
   /** The canonical «موظف استقبال» (vendor receptionist) permission
    *  set — 7 read-only permissions, no payment confirmation, no
-   *  revenue. Single constant so the seed, the boot heal and the
-   *  tests can never drift apart. */
-  static readonly VENDOR_RECEPTIONIST_PERMISSIONS = [
-    'orders.view', 'bookings.view', 'products.view', 'vendors.view',
-    'categories.view', 'notifications.view', 'deliveries.view',
-  ];
+   *  revenue. Lives in role-permissions.ts (single source of truth
+   *  shared with the seed and the unit tests); this static is only
+   *  the historic access path. */
+  static readonly VENDOR_RECEPTIONIST_PERMISSIONS = VENDOR_RECEPTIONIST_PERMISSIONS;
   /** Fix round 5 — the `vendor_receptionist` role was added to the
    *  seed AFTER the live DB was first seeded, and the seed never
    *  re-runs on a non-empty DB, so the live roles table has no such
@@ -220,39 +242,11 @@ export class AdminService {
    *  `refunds.execute`, no `vendors.approve` / `couriers.approve`, no
    *  `employees.manage`, no `categories.manage`, no payment
    *  confirmation (`orders.confirm_payment` /
-   *  `bookings.confirm_payment`), no product writes. */
-  static readonly STAFF_ROLE_DEFS: { name: string; description: string; permissions: string[] }[] = [
-    {
-      name: 'role-content',
-      description: 'مدير محتوى: إدارة الإعلانات والمحتوى والأقسام قراءةً — بلا مدفوعات وبلا إيرادات',
-      permissions: [
-        'orders.view', 'bookings.view', 'products.view', 'vendors.view',
-        'categories.view', 'ads.view', 'ads.manage', 'badges.view',
-        'tickets.view', 'notifications.view', 'myorders.view',
-        'deliveries.view', 'addresses.manage', 'hall-pricing.view', 'viewing.view',
-      ],
-    },
-    {
-      name: 'role-accountant',
-      description: 'محاسب: قراءة الاشتراكات والاستردادات والتقارير المالية — بلا اعتماد وبلا تنفيذ دفع',
-      permissions: [
-        'orders.view', 'bookings.view', 'products.view', 'vendors.view',
-        'subscriptions.view', 'refunds.view', 'admin.reports', 'wallet.view',
-        'notifications.view', 'myorders.view', 'deliveries.view',
-        'addresses.manage', 'hall-pricing.view', 'viewing.view',
-      ],
-    },
-    {
-      name: 'role-support',
-      description: 'موظف دعم فني: تذاكر الدعم والمهام ومركز العمليات — بلا مدفوعات وبلا إيرادات',
-      permissions: [
-        'tickets.view', 'tickets.manage', 'tickets.assign', 'tasks.manage',
-        'ops.view', 'orders.view', 'bookings.view', 'vendors.view',
-        'products.view', 'notifications.view', 'myorders.view',
-        'deliveries.view', 'addresses.manage', 'badges.view',
-      ],
-    },
-  ];
+   *  `bookings.confirm_payment`), no product writes. The sets live
+   *  in role-permissions.ts (single source of truth shared with the
+   *  seed and the unit tests); this static is only the historic
+   *  access path. */
+  static readonly STAFF_ROLE_DEFS: { name: string; description: string; permissions: string[] }[] = STAFF_ROLE_DEFS;
   /** Fix round 15 (R-10) — ensure the three staff roles exist (see
    *  STAFF_ROLE_DEFS). Idempotent: an existing row — possibly edited
    *  by the owner — is never touched. Same race-safe pattern as
@@ -318,9 +312,17 @@ export class AdminService {
         r.name = name;
       }
     }
-    // The permissions map form is normalised here (see createRole);
-    // an explicit empty array/map clears the role's permissions.
-    if (dto.permissions !== undefined) r.permissions = this.permsOf(dto.permissions);
+    // The permissions map form is normalised here (see createRole).
+    // An ARRAY replaces the role wholesale (explicit full truth).
+    // A MAP only expresses the eight matrix domains — merging it
+    // preserves the codes the matrix cannot show (F13: a matrix
+    // save used to silently strip admin.reports / tickets.* / …).
+    // An explicit empty array/map clears the role's permissions.
+    if (dto.permissions !== undefined) {
+      r.permissions = Array.isArray(dto.permissions)
+        ? this.permsOf(dto.permissions)
+        : this.permsMergeOf(r.permissions ?? [], dto.permissions);
+    }
     if (dto.description !== undefined) r.description = dto.description ?? undefined;
     const saved = await this.roles.save(r);
     await this.audit.save(this.audit.create({
@@ -1609,16 +1611,51 @@ export class AdminService {
    *  Fix round 14, B6 (note 49) — the same for the RESOURCE name: every
    *  row also carries `resourceName` (stored at write time when known;
    *  resolved here from details, then from a vendor/user lookup) so the
-   *  audit list shows «subscriber name + title» instead of a bare code. */
+   *  audit list shows «subscriber name + title» instead of a bare code.
+   *  Roles fix round (F12b/F12c): every row also carries the actor's
+   *  ROLE (`actorRole`: job title, then custom role name, then base
+   *  role — resolved here for rows that predate the snapshot column,
+   *  same pattern as actorName) and `createdAtCairo` — the instant
+   *  formatted server-side in Africa/Cairo — so the owner sees WHO
+   *  approved WHAT and WHEN in wall-clock Cairo time, whatever the
+   *  viewer's browser timezone is. No audit action name is renamed
+   *  here: GET /finance/approvals reads these rows by action. */
   async listAudit() {
     const rows = await this.audit.find({ order: { createdAt: 'DESC' }, take: 200 });
-    const missing = rows.filter((r) => !r.actorName && r.actorId);
-    const byId = new Map<string, string>();
+    const missing = rows.filter((r) => (!r.actorName || !r.actorRole) && r.actorId);
+    const byId = new Map<string, { name: string; role: string; customRoleName: string | null; jobTitle: string | null }>();
     if (missing.length) {
       const users = await this.users.find({
         where: missing.map((r) => ({ id: r.actorId! })),
       });
-      for (const u of users) byId.set(u.id, u.fullName);
+      // Custom role ids are UUIDs — except legacy rows that stored the
+      // role NAME (see effectivePermissions). Only UUIDs may reach the
+      // uuid PK lookup; a name resolves as itself.
+      const customIds = [...new Set(
+        users.map((u) => u.customRoleId).filter((x): x is string => !!x && UUID_RE.test(x)),
+      )];
+      const roleById = new Map<string, string>();
+      if (customIds.length) {
+        for (const role of await this.roles.findBy({ id: In(customIds) })) roleById.set(role.id, role.name);
+      }
+      const empByUser = new Map<string, string>();
+      if (users.length) {
+        for (const e of await this.ds.getRepository(Employee).findBy({
+          userId: In(users.map((u) => u.id)),
+        })) {
+          if (e.accountStatus === 'active') empByUser.set(e.userId, e.jobTitle);
+        }
+      }
+      for (const u of users) {
+        byId.set(u.id, {
+          name: u.fullName,
+          role: u.role,
+          customRoleName: u.customRoleId
+            ? (roleById.get(u.customRoleId) ?? u.customRoleId)
+            : null,
+          jobTitle: empByUser.get(u.id) ?? null,
+        });
+      }
     }
     // Fix round 14, B6 (note 49) — resolve resource names for rows that
     // predate the resourceName column: details first, then a batched
@@ -1631,18 +1668,31 @@ export class AdminService {
       if (vIds.length) for (const v of await this.ds.getRepository(Vendor).findBy({ id: In(vIds) })) resById.set(v.id, v.nameAr);
       if (uIds.length) for (const u of await this.users.findBy({ id: In(uIds) })) resById.set(u.id, u.fullName);
     }
-    return rows.map((r) => ({
-      ...r,
-      actorName: r.actorName ?? (r.actorId ? (byId.get(r.actorId) ?? null) : null),
-      resourceName:
-        r.resourceName
-        ?? (r.details as any)?.nameAr
-        ?? (r.details as any)?.titleAr
-        ?? (r.details as any)?.vendorName
-        ?? (r.details as any)?.userName
-        ?? (r.details as any)?.name
-        ?? (r.resourceId ? (resById.get(r.resourceId) ?? null) : null),
-    }));
+    return rows.map((r) => {
+      const actor = r.actorId ? byId.get(r.actorId) : undefined;
+      return {
+        ...r,
+        actorName: r.actorName ?? (r.actorId ? (actor?.name ?? null) : null),
+        actorRole: r.actorRole ?? (actor
+          ? actorRoleLabel({
+            role: actor.role,
+            customRoleName: actor.customRoleName,
+            jobTitle: actor.jobTitle,
+          })
+          : null),
+        // Wall-clock Cairo time of the instant (F12c) — the display
+        // value; createdAt itself stays the UTC ISO instant.
+        createdAtCairo: formatCairoDateTime(r.createdAt),
+        resourceName:
+          r.resourceName
+          ?? (r.details as any)?.nameAr
+          ?? (r.details as any)?.titleAr
+          ?? (r.details as any)?.vendorName
+          ?? (r.details as any)?.userName
+          ?? (r.details as any)?.name
+          ?? (r.resourceId ? (resById.get(r.resourceId) ?? null) : null),
+      };
+    });
   }
 
   /** D8b — owner resets ANY user's password (vendor, customer, courier,
@@ -2342,14 +2392,38 @@ export class AdminService {
     return { ...acc, byVendor: byVendorArr, totals, byModel };
   }
 
-  /** Fix round 22 (W3) — count-only dashboard counters for roles that
-   *  hold admin.reports but NOT admin.users (the accountant): the
-   *  dashboard «مستخدمون مسجلون» card reads W4.users, which
-   *  w4SyncUsers() only fills for the owner, and GET /admin/users
-   *  403s without admin.users — so the counter stayed «…» forever.
-   *  Counts only, no user rows, no PII. */
-  async dashboardCounters() {
-    return { users: await this.users.count() };
+  /** جولة إصلاح الأدوار (F16) — عدّادات لوحة المعلومات الحقيقية
+   *  لكل من يحق له رؤيتها. المشكلة: العدّاد كان يعيد المستخدمين
+   *  فقط (ولحاملي admin.reports)، فكانت لوحة الموظف بلا
+   *  admin.reports تقرأ الطلبات/الحجوزات من مرآة محلية فارغة
+   *  فتعرض 0 كاذبًا بينما المحاسب يرى 17 / 13 في نفس الساق. الآن:
+   *  كل عدّاد يُحسب من قاعدة البيانات نفسها لمن يحمل صلاحية
+   *  قراءته، ويُحجب null لمن لا يحملها — لا 0 كاذبًا أبدًا.
+   *  users يبقى لحاملي admin.reports (كما قبل)؛ orders لكل حاملي
+   *  orders.view (الكل، والملغاة منفصلة مثل bookingsCounts)؛
+   *  bookings غير الملغاة لحاملي bookings.view. دور محدد بنطاق
+   *  نشاط (scopeVendorId) يُحسب داخل نطاقه فقط. */
+  async dashboardCounters(caller: AuthedUser) {
+    const eff = await effectivePermissions(this.ds, caller);
+    const vis = dashboardCounterVisibility(eff.permissions);
+    const scope = eff.scopeVendorId ?? null;
+    const [users, orders, ordersCancelled, bookings] = await Promise.all([
+      vis.users ? this.users.count() : Promise.resolve(null),
+      vis.orders
+        ? this.orders.count({ where: scope ? { vendorId: scope } : {} })
+        : Promise.resolve(null),
+      vis.orders
+        ? this.orders.count({ where: scope
+          ? { vendorId: scope, status: 'cancelled' }
+          : { status: 'cancelled' } })
+        : Promise.resolve(null),
+      vis.bookings
+        ? this.bookings.count({ where: scope
+          ? { vendorId: scope, status: Not('cancelled') }
+          : { status: Not('cancelled') } })
+        : Promise.resolve(null),
+    ]);
+    return { users, orders, ordersCancelled, bookings };
   }
 
   /** Fix round 22 (W3) — GET /admin/reports/dues: the exact
@@ -2647,9 +2721,15 @@ export class AdminController {
   /** Fix round 22 (W3) — count-only dashboard counters. Same
    *  permission as the other report endpoints (admin.reports), so the
    *  accountant — who holds admin.reports but not admin.users — can
-   *  read the users counter the dashboard card needs. */
-  @RequirePermissions('admin.reports') @Get('reports/dashboard-counters')
-  dashboardCounters() { return this.svc.dashboardCounters(); }
+   *  read the users counter the dashboard card needs.
+   *  Roles fix round (F16): NO @RequirePermissions here on purpose —
+   *  the endpoint also serves roles WITHOUT admin.reports (the
+   *  receptionist holds orders/bookings.view) and the service itself
+   *  hides every counter the caller may not see (null, never a false
+   *  0). The class-level guard still requires a valid signed-in
+   *  session; the counters are aggregates only, no rows, no PII. */
+  @Get('reports/dashboard-counters')
+  dashboardCounters(@CurrentUser() u: AuthedUser) { return this.svc.dashboardCounters(u); }
   /** Fix round 22 (W3) — the dues summary behind the dashboard
    *  subscription cards, for admin.reports holders. The frontend's
    *  cards read GET /subscriptions/admin/dues, which is (and stays)
