@@ -3194,8 +3194,9 @@ export class PeopleService {
         // toast below). A receipt is already-settled when the
         // commission paid AFTER it was submitted covers its amount:
         // confirm it WITHOUT a second ledger row (that would
-        // double-count the money), audit it as confirmed with
-        // alreadySettled, and tell the vendor. Only when the
+        // double-count the money), audit it under its own distinct
+        // action ('commission.receipt_already_settled'), and tell the
+        // vendor. Only when the
         // post-submit payments do NOT cover the amount is the receipt
         // genuinely over-owed — the owner rejects it or records the
         // remainder first. Note the check is money-arrived, not
@@ -3268,7 +3269,8 @@ export class PeopleService {
     // receipt's month necessarily landed after the receipt was filed.
     // Confirm it WITHOUT finalizeSubscriptionPayment (it would write
     // a SECOND ledger row for the same month and re-mark the
-    // subscription); audit it as confirmed with alreadySettled.
+    // subscription); audit it under its own distinct action
+    // ('subscription.receipt_already_settled').
     const receiptMonth = this.monthOf(new Date(r.createdAt));
     if (paidMonths.has(receiptMonth)) {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
