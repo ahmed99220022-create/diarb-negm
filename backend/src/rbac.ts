@@ -21,7 +21,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee } from './entities';
 import type { AuthedUser } from './common';
 
 export const PERMISSIONS_KEY = 'permissions';
@@ -185,6 +185,16 @@ export async function effectivePermissions(
   // user either (defence in depth; the frontend hides on this list).
   if (dbUser.status !== 'active') return { permissions: [], scopeVendorId: null };
   if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null };
+  // جولة إصلاح تدقيق الأدوار (فجوة الإيقاف المؤقت): موظف موقوف أو
+  // منتهٍ يحتفظ بـ customRoleId في صف المستخدم، لكن صلاحيات الدور
+  // يجب ألا تسري وهو غير نشط. الإيقاف مؤقت بطبيعته فلا يُمسح الدور
+  // (ليعود تلقائيًا عند إعادة التفعيل) — بل يُتجاهل هنا فقط مع
+  // نطاقه؛ أما الإنهاء فيمسحه updateEmployee نفسه. قدرات
+  // التاجر/الكوريير المكتسبة لا تتأثر (تُحسب من السجلات لا من الدور).
+  const empRow = await ds.getRepository(Employee).findOne({ where: { userId: user.id } });
+  const staffInactive = !!empRow && empRow.accountStatus !== 'active';
+  const customRoleId = staffInactive ? null : dbUser.customRoleId;
+  const scopeVendorId = staffInactive ? null : dbUser.scopeVendorId ?? null;
   // Held capacities, from the records themselves — never from the role column
   // alone. An APPROVED record always counts (that is the D1 fix: a
   // courier-role user who owns an approved business keeps the vendor
@@ -214,7 +224,7 @@ export async function effectivePermissions(
   // capacities still union in both cases: a receptionist who also owns
   // an approved business keeps the vendor base, and one who is also an
   // approved courier keeps the courier base (delivery D1).
-  const heldRoles = dbUser.customRoleId ? [] as string[] : ['customer'];
+  const heldRoles = customRoleId ? [] as string[] : ['customer'];
   if (hasVendorCapacity) heldRoles.push('vendor');
   if (hasCourierCapacity) heldRoles.push('courier');
   const perms = new Set<string>();
@@ -233,25 +243,25 @@ export async function effectivePermissions(
       })
     : [];
   for (const r of roleRows) for (const p of r.permissions ?? []) perms.add(p);
-  if (dbUser.customRoleId) {
-    let r = await ds.getRepository(RoleEntity).findOne({ where: { id: dbUser.customRoleId } });
+  if (customRoleId) {
+    let r = await ds.getRepository(RoleEntity).findOne({ where: { id: customRoleId } });
     if (!r) {
       // Fix round 15 (R-10) — defensive: a legacy row could carry a
       // role NAME instead of a UUID (the pre-fix assign path stored
       // whatever the caller sent). Resolve by name before giving up.
-      r = await ds.getRepository(RoleEntity).findOne({ where: { name: dbUser.customRoleId } });
+      r = await ds.getRepository(RoleEntity).findOne({ where: { name: customRoleId } });
     }
     // The custom role's permissions, plus the earned vendor/courier
     // bases above — never the customer base (see the note above).
     if (r) for (const p of r.permissions ?? []) perms.add(p);
     return {
       permissions: [...perms].sort(),
-      scopeVendorId: dbUser.scopeVendorId ?? null,
+      scopeVendorId,
     };
   }
   return {
     permissions: [...perms].sort(),
-    scopeVendorId: dbUser.scopeVendorId ?? null,
+    scopeVendorId,
   };
 }
 

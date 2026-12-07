@@ -2417,8 +2417,16 @@ export class AdminService {
    *  users يبقى لحاملي admin.reports (كما قبل)؛ orders لكل حاملي
    *  orders.view (الكل، والملغاة منفصلة مثل bookingsCounts)؛
    *  bookings غير الملغاة لحاملي bookings.view. دور محدد بنطاق
-   *  نشاط (scopeVendorId) يُحسب داخل نطاقه فقط. */
+   *  نشاط (scopeVendorId) يُحسب داخل نطاقه فقط.
+   *  قرار R22 (W3) — العدّادات سطح موظفين: المالك وحاملو الأدوار
+   *  المخصصة فقط. التاجر والعميل بلا دور مخصّص يأخذان 403 (توقع
+   *  اختبار R22)؛ الموظف بلا admin.reports يأخذ 200 مع null لما
+   *  لا يحق له رؤيته. */
   async dashboardCounters(caller: AuthedUser) {
+    const u = await this.users.findOne({ where: { id: caller.id } });
+    if (!u || (u.role !== 'admin' && !u.customRoleId)) {
+      throw new ForbiddenException('Dashboard counters are for staff only');
+    }
     const eff = await effectivePermissions(this.ds, caller);
     const vis = dashboardCounterVisibility(eff.permissions);
     const scope = eff.scopeVendorId ?? null;

@@ -294,9 +294,9 @@ export function dashboardCounterVisibility(permissions: string[]): {
  *  tickets/tasks/ops للدعم…) — أول نقرة في المصفوفة كانت تسلب
  *  الدور صلاحيات لا تراها الشاشة أصلًا. القاعدة: كود تُعيد
  *  الخريطة التعبير عنه (نطاقه من الثمانية ولاحقته من
- *  view/create/update/approve/delete/manage ونطاقه مذكور في
- *  الخريطة) يستبدل بما في الخريطة؛ وما عداه يُحفظ كما هو. المصفوفة الكاملة (array)
- *  تستبدل كل شيء كما قبل — فهي الحقيقة الكاملة الصريحة. */
+ *  view/create/update/approve/delete/manage) يستبدل بما في الخريطة
+ *  — والغائب من الثمانية عن الخريطة يُفرَّغ؛ وما عداه يُحفظ كما هو.
+ *  المصفوفة الكاملة (array) تستبدل كل شيء كما قبل — فهي الحقيقة الكاملة الصريحة. */
 export function mergeRolePermissionsFromMap(existing: string[], map: unknown): string[] {
   const fresh = rolePermissionsFromMap(map);
   // خريطة فارغة صراحةً تعني «بلا صلاحيات» (نفس عقد permsOf) —
@@ -304,18 +304,14 @@ export function mergeRolePermissionsFromMap(existing: string[], map: unknown): s
   if (map && typeof map === 'object' && Object.keys(map as Record<string, unknown>).length === 0) {
     return [];
   }
-  // النطاقات التي تتحدث عنها الخريطة فعلًا (بمفاتيح المحرر وبعد
-  // ترجمتها لنطاقات الخادم) — نطاق غائب عن الخريطة لا تلمسه
-  // إطلاقًا، حتى لو كان من الثمانية.
-  const mapDomains = new Set<string>();
-  if (map && typeof map === 'object') {
-    for (const k of Object.keys(map as Record<string, unknown>)) {
-      mapDomains.add(k);
-      if (k === 'cats') mapDomains.add('categories');
-      else if (k === 'merchants') mapDomains.add('vendors');
-      else if (k === 'subs') mapDomains.add('subscriptions');
-    }
-  }
+  // قرار جولة إصلاح تدقيق الأدوار (F15 B15-6): الخريطة بيان كامل
+  // عن المجالات الثمانية — نطاق من الثمانية غائب عن الخريطة
+  // يُفرَّغ (صفر خانات)، فيُزال كوده المخزن. أما الأكواد خارج
+  // الثمانية (admin.reports، tickets، tasks، ops، products،
+  // notifications، deliveries…) فلا تلمسها الخريطة إطلاقًا — هذا
+  // ما يحمي إصلاح الثغرة الأصلية (حفظ المصفوفة كان يحذفها بصمت).
+  // واجهة المالك ترسل دائمًا الخريطة كاملة من _rolePerms (كل نطاق
+  // يحمل فيه الدور أكوادًا مذكور)، فلا يمسح حفظها شيئًا بالخطأ.
   const MATRIX_ACTIONS: ReadonlySet<string> = new Set([
     'view', 'create', 'update', 'approve', 'delete', 'manage',
   ]);
@@ -326,11 +322,10 @@ export function mergeRolePermissionsFromMap(existing: string[], map: unknown): s
     const dom = c.slice(0, i);
     const suffix = c.slice(i + 1);
     // قابل للتعبير في الخريطة ⟺ نطاقه من الثمانية ولاحقته فعل
-    // مصفوفة ونطاقه مذكور في الخريطة — غير ذلك لا تستطيع
-    // الخريطة لمسه فيُحفظ.
+    // مصفوفة — مذكورًا كان في الخريطة أم غائبًا عنها (الغائب
+    // يُفرَّغ). غير ذلك لا تستطيع الخريطة لمسه فيُحفظ.
     const expressible = MATRIX_SERVER_DOMAINS.has(dom)
-      && MATRIX_ACTIONS.has(suffix)
-      && mapDomains.has(dom);
+      && MATRIX_ACTIONS.has(suffix);
     return !expressible;
   });
   return [...new Set([...kept, ...fresh])].sort();

@@ -184,6 +184,43 @@ describe('unified login — one login for everyone', () => {
     expect(again.body.role).toBe('customer');
   }, 60000);
 
+  it('suspended employee loses his custom role powers until re-activation (role-audit fix)', async () => {
+    const { phone, temp, employeeId } = await mkEmployee(admin, 'إيقاف-دور', 'محاسب');
+    const findByPhone = async () => {
+      const users = await req('GET', '/admin/users', admin);
+      expect(users.status).toBe(200);
+      return ((users.body as unknown as Record<string, unknown>[]) ?? [])
+        .find((u) => u.phone === phone) as Record<string, unknown> | undefined;
+    };
+    const row = await findByPhone();
+    expect(row?.id).toBeTruthy();
+    const userId = row!.id as string;
+    const asg = await req('POST', `/admin/users/${userId}/assign-role`, admin, { customRoleId: 'role-accountant' });
+    expect([200, 201]).toContain(asg.status);
+    expect(asg.body.customRoleId).toBeTruthy();
+    const login = await req('POST', '/auth/login', undefined, { phone, password: temp });
+    expect([200, 201]).toContain(login.status);
+    const ch = await req('POST', '/auth/change-password', login.body.token as string, {
+      currentPassword: temp, newPassword: 'RoleSusp123',
+    });
+    expect([200, 201]).toContain(ch.status);
+    const relogin = await req('POST', '/auth/login', undefined, { phone, password: 'RoleSusp123' });
+    expect([200, 201]).toContain(relogin.status);
+    const tok = relogin.body.token as string;
+    expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(200);
+    // Suspend: the role stays assigned in the directory, but its powers
+    // stop on the very next call with the same token.
+    const susp = await req('PATCH', `/admin/employees/${employeeId}`, admin, { accountStatus: 'suspended' });
+    expect(susp.status).toBe(200);
+    expect(susp.body.accountStatus).toBe('suspended');
+    expect((await findByPhone())?.customRoleId).toBeTruthy();
+    expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(403);
+    // Re-activate: the same role's powers return with no re-assignment.
+    const react = await req('PATCH', `/admin/employees/${employeeId}`, admin, { accountStatus: 'active' });
+    expect(react.status).toBe(200);
+    expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(200);
+  }, 60000);
+
   it('terminated employee who is ALSO a vendor keeps the vendor session — employee:null, vendorId kept', async () => {
     const { phone, temp, employeeId } = await mkEmployee(admin, 'بائع', 'كاشير');
     const ch = await req('POST', '/auth/login', undefined, { phone, password: temp });

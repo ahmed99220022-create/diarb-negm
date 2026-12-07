@@ -2878,6 +2878,10 @@ describe('F16 — unscoped platform staff read orders/bookings platform-wide', (
     const strangerOrders = await req('GET', '/orders', stranger.token);
     expect(strangerOrders.status).toBe(200);
     expect((strangerOrders.body as any[]).map((o: any) => o.id)).not.toContain(order.id);
+    // R22 (W3): a plain customer (no custom role) gets 403 on the
+    // counters — they are a staff surface, not a customer one.
+    const strangerCounters = await req('GET', '/admin/reports/dashboard-counters', stranger.token);
+    expect(strangerCounters.status).toBe(403);
 
     // Staff with a role holding no orders.view gets 403 from the guard,
     // and null counters for what they may not see.

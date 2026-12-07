@@ -162,6 +162,16 @@ describe('role permissions — matrix save must not strip invisible powers', () 
     );
     expect(merged).toEqual(['bookings.view', 'tickets.view']);
   });
+  it('a map patch drops a matrix domain it omits (F15 B15-6) while keeping non-matrix codes', () => {
+    // The map names orders only: bookings is a matrix domain, so its
+    // codes are emptied; admin.reports is outside the eight domains,
+    // so it survives untouched (the landmine fix still holds).
+    const merged = mergeRolePermissionsFromMap(
+      ['orders.view', 'orders.create', 'bookings.view', 'admin.reports'],
+      { orders: { r: 1, w: 1, a: 0, d: 0, m: 0 } },
+    );
+    expect(merged).toEqual(['admin.reports', 'orders.create', 'orders.update', 'orders.view']);
+  });
   it('special-suffix codes survive even in matrix domains', () => {
     const merged = mergeRolePermissionsFromMap(
       ['orders.view', 'orders.confirm_payment'],
