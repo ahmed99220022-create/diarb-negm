@@ -1998,10 +1998,38 @@ export class OpsService {
     }
     Object.assign(e, dto);
     const saved = await this.employees.save(e);
+    // Role-audit fix round (terminated-employee customRoleId) — a
+    // terminated employee kept his directly assigned custom role
+    // until the owner revoked it by hand: effectivePermissions()
+    // grants customRoleId powers with no look at the employee record,
+    // so the "terminated" person kept the staff role's permissions
+    // on every request (the record-delete path already cleared it —
+    // R26 W7 — but the terminate path did not). Termination now
+    // revokes the role automatically, clearing customRoleId AND its
+    // vendor scope together (the same pair assignRole revokes
+    // together). Enforced on EVERY terminate save, not only the first
+    // transition, so a role assigned before this fix (or re-assigned
+    // to a terminated record) is revoked too. The user account itself
+    // is untouched (password, base role, vendor/courier capacities
+    // stay) — the person simply continues as a plain customer/vendor,
+    // and a later re-hire needs an explicit new assignment. No
+    // tokenVersion bump is needed: the JWT only identifies the user,
+    // permissions resolve from the DB on every request, so the
+    // revocation bites on the very next call.
+    let roleCleared = false;
+    if (dto.accountStatus === 'terminated') {
+      const linked = await this.users.findOne({ where: { id: e.userId } });
+      if (linked && linked.customRoleId) {
+        roleCleared = true;
+        linked.customRoleId = null;
+        linked.scopeVendorId = null;
+        await this.users.save(linked);
+      }
+    }
     await this.empActivity.save(this.empActivity.create({
-      employeeId: id, action: 'employee.updated', details: { by: user.id, changes: dto },
+      employeeId: id, action: 'employee.updated', details: { by: user.id, changes: dto, ...(roleCleared ? { roleCleared: true } : {}) },
     }));
-    await this.log(user.id, 'employee.updated', 'employee', id, { changes: dto });
+    await this.log(user.id, 'employee.updated', 'employee', id, { changes: dto, ...(roleCleared ? { roleCleared: true } : {}) });
     return saved;
   }
   /** Fix round 23 (X4) — owner-only hard delete of a TERMINATED

@@ -138,6 +138,52 @@ describe('unified login — one login for everyone', () => {
     expect(emps.status).toBe(403);
   });
 
+  it('terminating an employee auto-revokes his directly assigned custom role (role-audit fix)', async () => {
+    const { phone, temp, employeeId } = await mkEmployee(admin, 'إلغاء-دور', 'محاسب');
+    const findByPhone = async () => {
+      const users = await req('GET', '/admin/users', admin);
+      expect(users.status).toBe(200);
+      return ((users.body as unknown as Record<string, unknown>[]) ?? [])
+        .find((u) => u.phone === phone) as Record<string, unknown> | undefined;
+    };
+    const row = await findByPhone();
+    expect(row?.id).toBeTruthy();
+    const userId = row!.id as string;
+    // Assign the accountant role (matrix: all المدفوعات unchecked, admin.reports held).
+    const asg = await req('POST', `/admin/users/${userId}/assign-role`, admin, { customRoleId: 'role-accountant' });
+    expect([200, 201]).toContain(asg.status);
+    expect(asg.body.customRoleId).toBeTruthy();
+    expect(asg.body.customRoleName).toBe('role-accountant');
+    // The employee signs in (temp password), changes it, then the
+    // accountant-only endpoint answers: the role is live before termination.
+    const login = await req('POST', '/auth/login', undefined, { phone, password: temp });
+    expect([200, 201]).toContain(login.status);
+    const ch = await req('POST', '/auth/change-password', login.body.token as string, {
+      currentPassword: temp, newPassword: 'RoleRevoke123',
+    });
+    expect([200, 201]).toContain(ch.status);
+    const relogin = await req('POST', '/auth/login', undefined, { phone, password: 'RoleRevoke123' });
+    expect([200, 201]).toContain(relogin.status);
+    const tok = relogin.body.token as string;
+    const duesBefore = await req('GET', '/admin/reports/dues', tok);
+    expect(duesBefore.status).toBe(200);
+    // Terminate the employee record.
+    const term = await req('PATCH', `/admin/employees/${employeeId}`, admin, { accountStatus: 'terminated' });
+    expect(term.status).toBe(200);
+    expect(term.body.accountStatus).toBe('terminated');
+    // The role is gone from the directory, and the same token loses the
+    // accountant-only surface on its very next call (no re-login needed).
+    const rowAfter = await findByPhone();
+    expect(rowAfter?.customRoleId).toBeNull();
+    const duesAfter = await req('GET', '/admin/reports/dues', tok);
+    expect(duesAfter.status).toBe(403);
+    // The account itself still signs in as a plain customer.
+    const again = await req('POST', '/auth/login', undefined, { phone, password: 'RoleRevoke123' });
+    expect([200, 201]).toContain(again.status);
+    expect(again.body.employee).toBeNull();
+    expect(again.body.role).toBe('customer');
+  }, 60000);
+
   it('terminated employee who is ALSO a vendor keeps the vendor session — employee:null, vendorId kept', async () => {
     const { phone, temp, employeeId } = await mkEmployee(admin, 'بائع', 'كاشير');
     const ch = await req('POST', '/auth/login', undefined, { phone, password: temp });
