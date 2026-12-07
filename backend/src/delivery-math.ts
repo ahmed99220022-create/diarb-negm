@@ -115,6 +115,24 @@ export function namesakeZoneId(area?: string | null, keywords: Record<string, st
   return null;
 }
 
+/** S3 (2026-12-07, Ahmed: «أجور التوصيل أنا اللي بحددها») — the
+ *  DEFAULT delivery fee (city rate) is an owner-managed setting, not a
+ *  hardcoded price: app_config `default_delivery_fee` ({fee}), seeded
+ *  15. `DEFAULT_DELIVERY_FEE` is only the last resort when the config
+ *  row is missing or corrupt — the one documented fallback every fee
+ *  quote funnels through (deliveryFeeForPlace, public-settings). */
+export const DEFAULT_DELIVERY_FEE = 15;
+
+/** Read the owner-set default fee out of an app_config value ({fee});
+ *  anything missing, non-numeric or negative falls back to the city
+ *  rate — a corrupt row must never price a quote NaN or negative. */
+export function defaultDeliveryFeeOf(value: unknown): number {
+  const fee = (value as { fee?: unknown } | null)?.fee;
+  return typeof fee === 'number' && Number.isFinite(fee) && fee >= 0
+    ? fee
+    : DEFAULT_DELIVERY_FEE;
+}
+
 /** R35 (S12/F-D6, D-08) — the explicit zone link for a delivery-fee
  *  row: the admin's place-type choice maps to a zone id. Per-village
  *  rows ('village') carry no link — the exact place-name match handles
