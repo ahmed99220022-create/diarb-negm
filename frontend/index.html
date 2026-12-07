@@ -368,6 +368,9 @@
       .fin-table{width:100%;border-collapse:collapse;font-size:.9rem}
       .fin-table th,.fin-table td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
       .fin-table th{color:var(--ink-2);font-size:.82rem;background:var(--surface-2)}
+      /* S1 (تقارير): الطباعة — تُخفى الأزرار وأشرطة التبويب وأزرار
+         الإجراءات فقط، ويبقى التقرير (الفلاتر والجداول والإجماليات). */
+      @media print{ .tabs,.tab-btn,.form-actions,button,.btn{display:none!important} body{background:#fff!important} .card{box-shadow:none!important} }
       .route-box{border:1.5px dashed var(--gold);border-radius:16px;padding:16px;background:var(--gold-bg)}
       .route-nodes{display:flex;align-items:flex-start;margin:14px 0 4px}
       .rnode{flex:1;text-align:center;font-size:.8rem;font-weight:800;color:var(--ink-3);position:relative;padding-top:20px}
@@ -14366,8 +14369,8 @@ function adminStats(){
   var st = wfinState('owner');
   if(!st.data && !st.loading && !st.err) wfinLoad('owner');
   var h = '<p class="muted" style="margin-top:0">التقارير المالية — مصدر واحد فقط: <b>GET /finance/report</b> (الخادم يفرض النطاق حسب دورك). الإيرادات هنا المدفوعات المؤكدة فقط — لا تُحتسب المبالغ غير المسددة إيرادًا أبدًا.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'owner\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="wfinLoad(\'owner\', true)">إعادة تحميل التقرير</button></div>';
-  h += wfinReportHTML('owner', {filters:true, person:true, costs:true, ledger:true, approvals:true});
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'owner\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'owner\', true)">إعادة تحميل التقرير</button></div>';
+  h += wfinReportHTML('owner', {filters:true, person:true, costs:true, ledger:true, approvals:true, byProduct:true});
   return h;
 }
 function exportStatsCSV(){
@@ -14376,7 +14379,7 @@ function exportStatsCSV(){
   var st = wfinState('owner');
   if(!st.data){ toast('التقرير لم يُحمَّل بعد — انتظر اكتمال التحميل ثم أعد المحاولة.', true); return; }
   var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','المبلغ (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد']];
-  (st.data.lines || []).forEach(function(l){
+  wfinBucketFilter(st.data.lines || [], st.bucket).forEach(function(l){
     rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0]);
   });
   var t = st.data.totals || {};
@@ -18525,16 +18528,38 @@ function adminComm(){
       + '<button class="btn btn-gold btn-sm" onclick="saveBizTerms(\''+b.id+'\')">اعتماد</button></div></div>';
   });
   h += '</div>';
-  /* متابعة المبيعات: إيه اللي اتباع وإيه اللي لسه */
-  h += '<div class="sec-head"><h2>متابعة المبيعات — إيه اللي اتباع وإيه اللي لسه</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
-  var prods = S.products.slice().sort(function(a,b){ return (b.orders||0)-(a.orders||0); }).slice(0,30);
-  if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد.</div>';
-  prods.forEach(function(p){
-    var b = bizOf(p.biz);
-    var st = p.stock<=0 ? '<span class="pill pill-late">نفد — اتباع كله</span>' : ((p.orders||0)>0 ? '<span class="pill pill-paid">بيتباع</span>' : '<span class="pill pill-conf">لسه ما اتباعش</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.name)+'</b> '+st+'<br /><span class="small muted">'+esc(b?b.name:'')+' — السعر '+egp(p.price)+' — اتباع منه: <b>'+fmt(p.orders||0)+'</b> — المتبقي في المخزون: <b>'+p.stock+'</b></span></div></div>';
-  });
-  h += '</div>';
+  /* متابعة المبيعات (F9): أرقام المباع من تقرير المنصة GET /finance/report
+     (byProduct) — العدّاد المحلي p.orders لا يتحرك أبدًا فلا يُعرض
+     كرقم إطلاقًا؛ قبل تحميل التقرير تُعرض حالة تحميل صادقة لا صفر كاذب. */
+  h += '<div class="sec-head"><h2>متابعة المبيعات — إيه اللي اتباع وإيه اللي لسه</h2><span class="line"></span></div>';
+  var wfinSales = null, wfinSalesLoaded = false;
+  try{ var _ws = (typeof wfinState === 'function') ? wfinState('owner') : null; if(_ws && _ws.data){ wfinSalesLoaded = true; wfinSales = _ws.data.byProduct || []; } }catch(e){}
+  if(!wfinSalesLoaded){
+    if(typeof wfinLoad === 'function'){ try{ wfinLoad('owner'); }catch(e){} }
+    h += '<div class="empty">جارٍ تحميل أرقام المبيعات من المنصة…</div>';
+  } else {
+    var soldByKey = {};
+    wfinSales.forEach(function(r){ soldByKey[(r.name || '') + '|' + (r.vendorName || '')] = r; });
+    var salesRows = S.products.map(function(p){
+      var b = bizOf(p.biz);
+      var r = soldByKey[(p.name || '') + '|' + (b ? b.name : '')] || null;
+      return {name: p.name, bizName: b ? b.name : '', price: p.price, stock: p.stock, sold: r ? Number(r.sold || 0) : 0, amount: r ? Number(r.amount || 0) : 0};
+    });
+    var salesSeen = {};
+    salesRows.forEach(function(x){ salesSeen[(x.name || '') + '|' + (x.bizName || '')] = 1; });
+    wfinSales.forEach(function(r){
+      var k = (r.name || '') + '|' + (r.vendorName || '');
+      if(!salesSeen[k]) salesRows.push({name: r.name, bizName: r.vendorName || '', price: null, stock: null, sold: Number(r.sold || 0), amount: Number(r.amount || 0)});
+    });
+    salesRows.sort(function(a, b){ return b.sold - a.sold; });
+    h += '<div class="grid" style="gap:10px">';
+    if(!salesRows.length) h += '<div class="empty">لا توجد منتجات بعد.</div>';
+    salesRows.slice(0, 30).forEach(function(x){
+      var st = (x.stock != null && x.stock <= 0) ? '<span class="pill pill-late">نفد — اتباع كله</span>' : (x.sold > 0 ? '<span class="pill pill-paid">بيتباع</span>' : '<span class="pill pill-conf">لسه ما اتباعش</span>');
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(x.name) + '</b> ' + st + '<br /><span class="small muted">' + esc(x.bizName || '') + (x.price != null ? ' — السعر ' + egp(x.price) : '') + ' — اتباع منه: <b>' + fmt(x.sold) + '</b> — قيمة المباع: <b>' + egp(x.amount) + '</b>' + (x.stock != null ? ' — المتبقي في المخزون: <b>' + x.stock + '</b>' : '') + '</span></div></div>';
+    });
+    h += '</div><p class="small muted" style="margin:6px 0 0">أرقام المباع من تقرير المنصة (GET /finance/report) — نفس مصدر صفحة «التقارير المالية».</p>';
+  }
   /* سجل المتابعة: مشاهدات الإعلانات وضغطات أرقام التواصل */
   h += '<div class="sec-head"><h2>سجل المتابعة — مشاهدات الإعلانات وأرقام التواصل</h2><span class="line"></span><p>'+(S.tracking||[]).length+' حدث</p></div>';
   if(!(S.tracking||[]).length) h += '<div class="empty">لسه محدش شاف إعلان أو ضغط رقم تواصل — الأحداث هتظهر هنا بتفاصيلها أول بأول، وبتوصلك كإشعارات كمان.</div>';
@@ -36394,7 +36419,7 @@ if(__w45orig_w6SearchAll){
    للمالك) ولا تحسب أي رقم مالي محليًا — كل الأرقام من الرد نفسه. */
 var WFIN_VIEWS = {};
 function wfinState(view){
-  if(!WFIN_VIEWS[view]) WFIN_VIEWS[view] = {data:null, loading:false, err:'', from:'', to:'', personType:'', personId:'', costs:null, costsErr:false, ledger:null, ledgerErr:false};
+  if(!WFIN_VIEWS[view]) WFIN_VIEWS[view] = {data:null, loading:false, err:'', from:'', to:'', personType:'', personId:'', bucket:'', costs:null, costsErr:false, ledger:null, ledgerErr:false};
   return WFIN_VIEWS[view];
 }
 /* F27 (role-audit): التسمية كانت «مفعّل بكود التفعيل» دائمًا حتى للحسابات
@@ -36421,7 +36446,11 @@ function wfinQS(st){
 }
 function wfinRerender(view){
   try{
-    if(view === 'owner' && typeof adminTab !== 'undefined' && adminTab === 'stats') render();
+    /* S1/F9: إعادة العرض بعد تحميل التقرير — صفحة «التقارير المالية»
+       (stats) وقسم «العمولات والمتابعة» (comm) يعرضان أرقامًا من الرد
+       نفسه (متابعة المبيعات من byProduct)، فإعادة العرض عند اكتمال
+       التحميل واجبة في الحالتين وإلا بقيت «جارٍ تحميل…» للأبد. */
+    if(view === 'owner' && typeof adminTab !== 'undefined' && (adminTab === 'stats' || adminTab === 'comm')) render();
     else if((view === 'customer' || view === 'vendor' || view === 'courier') && typeof render === 'function') render();
   }catch(e){}
 }
@@ -36454,8 +36483,19 @@ function wfinSet(view, field, value){
   if(field === 'personType'){ st.personId = ''; }
   wfinLoad(view, true);
 }
+/* S1: فلتر المسار (مباعة/بانتظار/مستردة/ملغاة) — تصفية عرض فقط على
+   السطور المحمّلة، بلا إعادة جلب؛ الإجماليات تبقى إجماليات الفترة. */
+function wfinSetBucket(view, value){
+  var st = wfinState(view);
+  st.bucket = value || '';
+  wfinRerender(view);
+}
+function wfinBucketFilter(lines, bucket){
+  if(!bucket) return lines || [];
+  return (lines || []).filter(function(l){ return l.bucket === bucket; });
+}
 function wfinBucketAr(b){
-  return {sold:'مباعة / مؤكدة', pending:'بانتظار الدفع', refunded:'مستردة'}[b] || (b || '—');
+  return {sold:'مباعة / مؤكدة', pending:'بانتظار الدفع', refunded:'مستردة', cancelled:'ملغاة'}[b] || (b || '—');
 }
 function wfinPersonOptions(st){
   /* محدد الشخص للمالك: من الرد نفسه (byVendor/byCustomer) أولًا،
@@ -36477,26 +36517,32 @@ function wfinPersonOptions(st){
 }
 function wfinLinesTableHTML(lines, opts){
   opts = opts || {};
-  if(!lines || !lines.length) return '<div class="empty">لا توجد سطور في هذه الفترة — جرّب توسيع الفترة أو إزالة الفلاتر.</div>';
-  var h = '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>المبلغ</th><th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
-  lines.forEach(function(l){
+  var total = (lines || []).length;
+  var shown = wfinBucketFilter(lines, opts.bucket);
+  if(!shown.length) return '<div class="empty">لا توجد سطور في هذه الفترة — جرّب توسيع الفترة أو إزالة الفلاتر.</div>';
+  var h = (opts.bucket ? '<p class="small muted" style="margin:0 0 8px">المعروض: ' + fmt(shown.length) + ' سطر (' + esc(wfinBucketAr(opts.bucket)) + ') من أصل ' + fmt(total) + ' — الإجماليات أعلاه لكل الفترة.</p>' : '')
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>المبلغ</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
+  shown.forEach(function(l){
     h += '<tr><td>' + esc((l.date || '') + (l.time ? ' ' + l.time : '')) + '</td><td><b>' + esc(l.no || '—') + '</b></td><td>' + esc(l.item || '—') + '</td>'
       + (opts.hideVendor ? '' : '<td>' + esc(l.vendorName || '—') + '</td>')
       + (opts.hideCustomer ? '' : '<td>' + esc((opts.vendorView ? (l.customerName || '') : (l.customerName || l.vendorName || ''))) + (l.customerPhone ? '<br /><span class="small muted" dir="ltr">' + esc(l.customerPhone) + '</span>' : '') + '</td>')
-      + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td><td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
+      + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
       + '<td>' + egp(Number(l.paid || 0)) + '</td><td>' + egp(Number(l.supplied || 0)) + '</td><td>' + egp(Number(l.hold || 0)) + '</td><td>' + egp(Number(l.refunded || 0)) + '</td></tr>';
   });
   h += '</tbody></table></div>';
   return h;
 }
-function wfinTotalsHTML(t){
-  t = t || {};
+function wfinTotalsHTML(t, opts){
+  t = t || {}; opts = opts || {};
   return '<div class="grid stat-grid">'
     + statCard('wallet', 'مدفوع (مؤكد)', egp(Number(t.paid || 0)), 'أموال مستلمة فعلًا في الفترة')
     + statCard('box', 'مورَّد (اتورد)', egp(Number(t.supplied || 0)), 'قيمة ما سُلّم فعلًا من سلع/خدمات')
     + statCard('clock', 'معلّق (Hold)', egp(Number(t.hold || 0)), 'بانتظار تأكيد الدفع — ليس إيرادًا بعد')
     + statCard('x', 'مسترد', egp(Number(t.refunded || 0)), 'استردادات معتمدة في الفترة')
     + statCard('users', 'سطور التقرير', fmt(Number(t.count || 0)), fmt(Number(t.soldCount || 0)) + ' مباعة — ' + fmt(Number(t.pendingCount || 0)) + ' بانتظار — ' + fmt(Number(t.refundedCount || 0)) + ' مستردة')
+    + (opts.extra ? statCard('chart', 'عمولة مستحقة', egp(Number(t.commission || 0)), 'عمولة المنصة على الطلبات الأونلاين المباعة في الفترة') : '')
+    + (opts.extra ? statCard('wallet', 'اشتراك مدفوع', egp(Number(t.subscription || 0)), 'مدفوعات اشتراكات مؤكدة في الفترة') : '')
+    + (opts.extra ? statCard('tag', 'إعلانات مدفوعة', egp(Number(t.adRevenue || 0)), 'إيراد الإعلانات المدفوعة المؤكدة في الفترة') : '')
     + statCard('wallet', 'الربح', egp(Number(t.profit || 0)), 'مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف')
     + '</div>'
     + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = مدفوع (' + egp(Number(t.paid || 0)) + ') + اشتراك (' + egp(Number(t.subscription || 0)) + ') + إعلانات (' + egp(Number(t.adRevenue || 0)) + ') − عمولة (' + egp(Number(t.commission || 0)) + ') − مسترد (' + egp(Number(t.refunded || 0)) + ') − تكاليف (' + egp(Number(t.costs || 0)) + ') = ' + egp(Number(t.profit || 0)) + '</b> — إجمالي المبالغ (قبل التصفية): ' + egp(Number(t.gross || 0)) + '.</p>';
@@ -36510,6 +36556,18 @@ function wfinAggTableHTML(title, rows, kind){
     h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (kind === 'vendor' ? '<td>' + egp(Number(r.commission || 0)) + '</td>' : '') + '</tr>';
   });
   h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b></td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b></td><td><b>' + egp(tr) + '</b></td>' + (kind === 'vendor' ? '<td><b>' + egp(tc) + '</b></td>' : '') + '</tr>';
+  return h + '</tbody></table></div>';
+}
+function wfinByProductHTML(rows){
+  var h = '<div class="sec-head"><h2>متابعة المبيعات — المباع من كل منتج</h2><span class="line"></span></div>';
+  if(!rows || !rows.length) return h + '<div class="empty">لا توجد مبيعات مسجلة في هذه الفترة.</div>';
+  var ts = 0, ta = 0;
+  h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>المنتج</th><th>النشاط</th><th>الكمية المباعة</th><th>قيمة المباع</th></tr></thead><tbody>';
+  rows.forEach(function(r){
+    ts += Number(r.sold || 0); ta += Number(r.amount || 0);
+    h += '<tr><td><b>' + esc(r.name || '—') + '</b></td><td>' + esc(r.vendorName || '—') + '</td><td>' + fmt(Number(r.sold || 0)) + '</td><td><b>' + egp(Number(r.amount || 0)) + '</b></td></tr>';
+  });
+  h += '<tr><td><b>الإجمالي</b></td><td></td><td><b>' + fmt(ts) + '</b></td><td><b>' + egp(ta) + '</b></td></tr>';
   return h + '</tbody></table></div>';
 }
 function wfinApprovalsHTML(approvals){
@@ -36531,11 +36589,17 @@ function wfinCostsHTML(view){
     st.costs.forEach(function(c){ h += '<tr><td>' + esc(c.date || '') + '</td><td>' + esc(c.label || '—') + '</td><td>' + egp(Number(c.amount || 0)) + '</td></tr>'; });
     h += '</tbody></table></div>';
   } else h += '<div class="empty">لا توجد تكاليف مسجلة في هذه الفترة.</div>';
-  h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 10px">تسجيل تكلفة جديدة (للمالك فقط)</h3><div class="form-grid">'
+  /* تسجيل التكاليف للمالك فقط — الموظف حامل admin.reports يرى الجدول
+     لكن النموذج لا يظهر له أصلًا (POST /finance/costs مالك فقط). */
+  if(typeof w4IsOwner === 'function' && w4IsOwner()){
+    h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 10px">تسجيل تكلفة جديدة (للمالك فقط)</h3><div class="form-grid">'
     + '<div class="field"><label for="wfin-cost-date">التاريخ *</label><input id="wfin-cost-date" type="date" value="' + dateISO(0) + '" /></div>'
     + '<div class="field"><label for="wfin-cost-label">البيان *</label><input id="wfin-cost-label" placeholder="مثال: إعلان ممول للمنصة" /></div>'
     + '<div class="field"><label for="wfin-cost-amount">المبلغ (ج.م) *</label><input id="wfin-cost-amount" type="number" min="1" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="wfinAddCost()">تسجيل التكلفة</button></div></section>';
+  } else {
+    h += '<p class="small muted" style="margin-top:12px">تسجيل التكاليف للمالك فقط.</p>';
+  }
   return h;
 }
 function wfinAddCost(){
@@ -36577,14 +36641,16 @@ function wfinReportHTML(view, opts){
       + '<div class="field"><label for="wfin-from-' + view + '">من تاريخ</label><input id="wfin-from-' + view + '" type="date" value="' + esc(st.from || '') + '" onchange="wfinSet(\'' + view + '\',\'from\',this.value)" /></div>'
       + '<div class="field"><label for="wfin-to-' + view + '">إلى تاريخ</label><input id="wfin-to-' + view + '" type="date" value="' + esc(st.to || '') + '" onchange="wfinSet(\'' + view + '\',\'to\',this.value)" /></div>'
       + (opts.person ? '<div class="field"><label for="wfin-person-' + view + '">تقرير شخص محدد (مالك/موظف فقط)</label><select id="wfin-person-' + view + '" onchange="wfinSetPerson(\'' + view + '\',this.value)">' + wfinPersonOptions(st).map(function(o){ return '<option value="' + esc(o.v) + '"' + (((st.personType && st.personId) ? (st.personType + ':' + st.personId) : '') === o.v ? ' selected' : '') + '>' + esc(o.t) + '</option>'; }).join('') + '</select></div>' : '')
+      + '<div class="field"><label for="wfin-bucket-' + view + '">المسار</label><select id="wfin-bucket-' + view + '" onchange="wfinSetBucket(\'' + view + '\',this.value)">' + [['', '— الكل —'], ['sold', 'مباعة / مؤكدة'], ['pending', 'بانتظار الدفع'], ['refunded', 'مستردة'], ['cancelled', 'ملغاة']].map(function(o){ return '<option value="' + o[0] + '"' + (st.bucket === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div>'
       + '</div><p class="small muted" style="margin:8px 0 0">الفترة: ' + esc(d.from || st.from || 'البداية') + ' → ' + esc(d.to || st.to || 'اليوم') + ' — النطاق: ' + esc(d.scope || view) + (d.person ? ' — ' + esc(d.person.name || '') : '') + '</p></section>';
   }
-  h += wfinTotalsHTML(t);
+  h += wfinTotalsHTML(t, {extra: view === 'owner' || view === 'employee'});
   h += wfinAggTableHTML('الإيرادات حسب النشاط', d.byVendor, 'vendor');
   h += wfinAggTableHTML('الإيرادات حسب العميل', d.byCustomer, 'customer');
   h += wfinAggTableHTML('التفصيل اليومي', d.daily, 'daily');
-  h += '<div class="sec-head"><h2>سطور التقرير — التفصيل الكامل</h2><span class="line"></span><p>' + (d.lines || []).length + ' سطر</p></div>';
-  h += wfinLinesTableHTML(d.lines || [], {hideVendor: opts.hideVendor, hideCustomer: opts.hideCustomer, vendorView: view === 'vendor'});
+  if(opts.byProduct) h += wfinByProductHTML(d.byProduct);
+  h += '<div class="sec-head"><h2>سطور التقرير — التفصيل الكامل</h2><span class="line"></span><p>' + wfinBucketFilter(d.lines || [], st.bucket).length + ' سطر' + (st.bucket ? ' (' + esc(wfinBucketAr(st.bucket)) + ')' : '') + '</p></div>';
+  h += wfinLinesTableHTML(d.lines || [], {hideVendor: opts.hideVendor, hideCustomer: opts.hideCustomer, vendorView: view === 'vendor', bucket: st.bucket, showFee: !!opts.showFee});
   if(opts.approvals) h += wfinApprovalsHTML(d.approvals);
   if(opts.costs) h += wfinCostsHTML(view);
   if(opts.ledger) h += wfinLedgerHTML(view);
@@ -36599,14 +36665,29 @@ function wfinSetPerson(view, value){
 function wfinExportCSV(view){
   var st = wfinState(view);
   if(!st.data){ toast('التقرير لم يُحمَّل بعد — انتظر اكتمال التحميل ثم أعد المحاولة.', true); return; }
-  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','المبلغ (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد']];
-  (st.data.lines || []).forEach(function(l){
-    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0]);
+  /* S1: التصدير يطابق ما تراه على الشاشة — فلتر المسار النشط يُطبَّق
+     على السطور المصدَّرة أيضًا (الإجماليات تبقى إجماليات الفترة). */
+  var expLines = wfinBucketFilter(st.data.lines || [], st.bucket);
+  var header = ['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','المبلغ (ج.م)'];
+  if(view === 'courier') header.push('أجر التوصيل (ج.م)');
+  header.push('الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد');
+  var rows = [header];
+  expLines.forEach(function(l){
+    var r = [l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.amount != null ? l.amount : ''];
+    if(view === 'courier') r.push(l.deliveryFee != null ? l.deliveryFee : '');
+    r.push(l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0);
+    rows.push(r);
   });
   var t = st.data.totals || {};
   rows.push([]);
-  rows.push(['الإجماليات','','','','','','','', '', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0]);
-  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
+  /* صف الإجماليات: الأعمدة قبل «مدفوع» فارغة — عددها يتبع وجود عمود
+     «أجر التوصيل» (المندوب) حتى لا تنزاح الأرقام. */
+  var pad = ['الإجماليات'];
+  while(pad.length < header.indexOf('مدفوع')) pad.push('');
+  rows.push(pad.concat([t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0]));
+  var pad2 = ['الربح (مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف)'];
+  while(pad2.length < header.indexOf('مدفوع')) pad2.push('');
+  rows.push(pad2.concat([t.profit != null ? t.profit : '']));
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
@@ -36622,7 +36703,7 @@ function wfinMyReportHTML(view, title){
   var st = wfinState(view);
   if(!st.data && !st.loading && !st.err) wfinLoad(view);
   var h = '<p class="muted" style="margin-top:0">' + esc(title || 'تقاريري') + ' — من المنصة مباشرة (GET /finance/report): المباعة والمؤكدة، والبانتظار، والمستردة، مع إجمالي كل عمود للفترة.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'' + view + '\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="wfinLoad(\'' + view + '\', true)">إعادة تحميل التقرير</button></div>';
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'' + view + '\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'' + view + '\', true)">إعادة تحميل التقرير</button></div>';
   return h + wfinReportHTML(view, {filters:true, hideVendor: view === 'vendor', hideCustomer: view === 'customer'});
 }
 /* F33: «مهامي» للمندوب — مهامه هو فقط (مسندة إليه أو أكملها)، بفلتر
@@ -36701,7 +36782,7 @@ if(__finOrig_renderCourier){
         if(!st.data && !st.loading && !st.err) wfinLoad('courier');
         h += '<div class="sec-head"><h2>أرباحي — تقرير التوصيل</h2><span class="line"></span></div>'
           + '<p class="muted" style="margin-top:0">أرباحك من التوصيلات المكتملة — من المنصة مباشرة (GET /finance/report): المبالغ المدفوعة والمستحقة لك عن كل توصيلة، مع فلتر التاريخ.</p>'
-          + wfinReportHTML('courier', {filters:true, hideVendor:true});
+          + wfinReportHTML('courier', {filters:true, hideVendor:false, showFee:true});
       }
     }catch(e){}
     return h;
