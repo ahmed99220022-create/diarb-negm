@@ -952,8 +952,14 @@ export class PeopleService {
     if (hit) return hit;
     const cat = await this.vendors.manager.getRepository(Category).findOne({ where: { slug } }).catch(() => null);
     const nameAr = cat ? `باقة ${cat.nameAr}` : `باقة ${slug}`;
+    // Finish-line DATA — the computed tier name must not collide with
+    // a live plan of the same name at a different price (see
+    // collisionFreePlanName); the tier lookup above already excluded
+    // that row by price, so without this the create below would add
+    // a second «باقة <category>» row.
+    const safeName = await this.collisionFreePlanName(nameAr, tier);
     const created = await this.plans.save(this.plans.create({
-      nameAr, priceMonthly: tier, features: { category: slug, size, defaultTier: true },
+      nameAr: safeName, priceMonthly: tier, features: { category: slug, size, defaultTier: true },
     }));
     // The batch reuses this list for the next vendor — keep it current.
     if (preloaded) preloaded.push(created);
@@ -999,8 +1005,12 @@ export class PeopleService {
     const nameAr = cat
       ? (tier !== null && Number(amount) === Number(tier) ? `باقة ${cat.nameAr}` : `باقة ${cat.nameAr} — ${Number(amount)} جنيه`)
       : `باقة ${amount} جنيه`;
+    // Finish-line DATA — same-name collision guard as tierPlanFor:
+    // a live plan already named this at a different price must not
+    // gain a twin (the price lookup above already excluded it).
+    const safeName = await this.collisionFreePlanName(nameAr, amount);
     return this.plans.save(this.plans.create({
-      nameAr, priceMonthly: amount, categoryId,
+      nameAr: safeName, priceMonthly: amount, categoryId,
       features: slug ? { category: slug } : {},
     }));
   }
@@ -1352,11 +1362,45 @@ export class PeopleService {
     return out;
   }
   listPlans() { return this.plans.find({ where: { isActive: true } }); }
+  /** Finish-line DATA (duplicate package names) — active plan names
+   *  are UNIQUE (normalised: trimmed, case-insensitive). The live
+   *  table held the same «باقة …» name at 0/300/500 EGP, so every
+   *  name/category lookup could bind a vendor to the wrong price.
+   *  A different price for the same category is a NEW plan with its
+   *  own name (planForCategoryAmount suffixes «— N جنيه»); it must
+   *  never reuse an existing live name. Inactive plans are retired
+   *  rows and do not block the name. */
+  private async assertPlanNameFree(nameAr: string, excludeId?: string): Promise<void> {
+    const norm = (nameAr ?? '').trim().toLowerCase();
+    if (!norm) throw new BadRequestException('Plan name is required');
+    const plans = await this.plans.find({ where: { isActive: true } });
+    const clash = plans.find((p) => p.id !== excludeId && (p.nameAr ?? '').trim().toLowerCase() === norm);
+    if (clash) {
+      throw new ConflictException(
+        `A subscription package named «${clash.nameAr}» already exists at ${Number(clash.priceMonthly)} EGP — use a different name, or edit that package's price instead of creating a duplicate`,
+      );
+    }
+  }
+  /** Finish-line DATA — collision-safe name for a plan the SYSTEM
+   *  creates (tierPlanFor / planForCategoryAmount, which bypass
+   *  createPlan): if a live plan already carries the computed name
+   *  at a DIFFERENT price, the new plan takes the amount-suffixed
+   *  name instead of creating a second row under the same name. */
+  private async collisionFreePlanName(baseName: string, amount: number): Promise<string> {
+    const norm = baseName.trim().toLowerCase();
+    const plans = await this.plans.find({ where: { isActive: true } });
+    const clash = plans.find((p) => (p.nameAr ?? '').trim().toLowerCase() === norm && Number(p.priceMonthly) !== Number(amount));
+    return clash ? `${baseName.trim()} — ${Number(amount)} جنيه` : baseName.trim();
+  }
   // R35 (D-65) — plan creation is a money setter (a plan price re-prices
   // every subscription on it): Ahmed-alone, like the sibling deletePlan.
   async createPlan(dto: PlanDto, admin: AuthedUser) {
     await this.assertOwner(admin);
-    return this.plans.save(this.plans.create(dto));
+    // Finish-line DATA — no new duplicate package names (see
+    // assertPlanNameFree): the same name at a different price used
+    // to be creatable from the owner panel with no check at all.
+    await this.assertPlanNameFree(dto.nameAr);
+    return this.plans.save(this.plans.create({ ...dto, nameAr: dto.nameAr.trim() }));
   }
 
   /** R35 (D-17) — ensure a plan has at least one price-history row
@@ -1395,6 +1439,10 @@ export class PeopleService {
     if (dto.priceMonthly !== undefined && (typeof dto.priceMonthly !== 'number' || !Number.isFinite(dto.priceMonthly) || dto.priceMonthly < 0)) {
       throw new BadRequestException('priceMonthly must be a non-negative number');
     }
+    // Finish-line DATA — renaming a package onto a live name is the
+    // same duplicate the createPlan guard blocks (see
+    // assertPlanNameFree); the plan itself is excluded from the check.
+    if (dto.nameAr !== undefined) await this.assertPlanNameFree(dto.nameAr, id);
     const before = Number(plan.priceMonthly);
     // R35 (D-17): the history work runs BEFORE the plan row is
     // mutated — ensurePlanPriceHistory seeds the first row from the
@@ -1412,7 +1460,7 @@ export class PeopleService {
         planId: plan.id, priceMonthly: Number(dto.priceMonthly), validFrom: now, validTo: null,
       }));
     }
-    if (dto.nameAr !== undefined) plan.nameAr = dto.nameAr;
+    if (dto.nameAr !== undefined) plan.nameAr = dto.nameAr.trim();
     if (dto.categoryId !== undefined) plan.categoryId = dto.categoryId;
     if (dto.priceMonthly !== undefined) plan.priceMonthly = dto.priceMonthly;
     if (dto.features !== undefined) plan.features = dto.features;
@@ -2750,6 +2798,15 @@ export class PeopleService {
     if (!UUID_RE.test(planId)) throw new NotFoundException('Plan not found');
     const plan = await this.plans.findOne({ where: { id: planId } });
     if (!plan) throw new NotFoundException('Plan not found');
+    // Finish-line DATA (orphan subscriptions) — the vendor must exist
+    // BEFORE any row is created or revived: the old code created the
+    // row for ANY uuid (see the R55 comment above), and a subscription
+    // whose vendorId points at no vendor survived every wipe (the
+    // wipe deletes subscriptions of vendors it deletes — an already
+    // orphaned row matches no vendor). 404 here, never a 201.
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
     const existing = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
     const now = new Date();
     // R35 (D-06/D-16): endsAt is the last day of the CURRENT calendar
@@ -2772,15 +2829,12 @@ export class PeopleService {
     }));
     // R35 (S11-D-06) — a brand-new subscription is owner-notified (the
     // update-in-place path above is a terms change on an existing row,
-    // already visible to the owner who made it).
-    // R55: vendorId is varchar on the subscription row (an unknown UUID
-    // still creates the row, 201) — but vendors.id is uuid, so skip the
-    // lookup for a non-UUID vendorId and use the raw id in the notice,
-    // exactly like the unknown-UUID path (v0 null -> fallback).
-    const v0 = UUID_RE.test(vendorId) ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
+    // already visible to the owner who made it). The vendor was already
+    // loaded + verified above (finish-line DATA orphan guard), so no
+    // second lookup is needed here.
     await this.notifyAdmins('subscription', 'اشتراك جديد',
-      `اشتراك جديد لنشاط «${v0?.nameAr ?? vendorId}» — خطة ${plan.nameAr ?? planId}`,
-      { subscriptionId: saved.id, vendorId, merchantName: v0?.nameAr ?? null });
+      `اشتراك جديد لنشاط «${vendor?.nameAr ?? vendorId}» — خطة ${plan.nameAr ?? planId}`,
+      { subscriptionId: saved.id, vendorId, merchantName: vendor?.nameAr ?? null });
     return saved;
   }
   /** Admin marks a subscription paid in CASH — one of the four real

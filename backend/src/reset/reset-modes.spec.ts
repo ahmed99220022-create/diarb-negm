@@ -302,6 +302,19 @@ const AP_NULL = { id: 'ap-null', adId: null, vendorId: 'v-demo' };
 const S_DEMO_VENDOR = { id: 's-demo-vendor', vendorId: 'v-demo', createdBy: 'u-admin', paidBy: null };
 const S_SPARED_VENDOR = { id: 's-spared-vendor', vendorId: 'v-kheir', createdBy: 'u-admin', paidBy: null };
 const S_SPARED_VENDOR_DELETED_CREATOR = { id: 's-deleted-creator', vendorId: 'v-kheir', createdBy: 'u-7', paidBy: null };
+// Finish-line DATA — orphan subscriptions (the known gap): a row whose
+// vendor is already gone (v-gone matches no vendor at all) survived
+// BOTH wipe modes, because the old filter only matched vendors deleted
+// in THIS wipe. Same WGF1 orphan rule for its payment + receipt rows.
+const SUB_SPARED = { id: 'sub-spared', vendorId: 'v-kheir', planId: 'p1' };
+const SUB_DELETED_VENDOR = { id: 'sub-demo-vendor', vendorId: 'v-demo', planId: 'p1' };
+const SUB_ORPHAN = { id: 'sub-orphan', vendorId: 'v-gone', planId: 'p1' };
+const SUBPAY_SPARED = { id: 'spay-spared', vendorId: 'v-kheir', subscriptionId: 'sub-spared' };
+const SUBPAY_DELETED_VENDOR = { id: 'spay-demo-vendor', vendorId: 'v-demo', subscriptionId: 'sub-demo-vendor' };
+const SUBPAY_ORPHAN = { id: 'spay-orphan', vendorId: 'v-gone', subscriptionId: 'sub-orphan' };
+const SUBRCPT_SPARED = { id: 'srcpt-spared', vendorId: 'v-kheir', subscriptionId: 'sub-spared', submittedBy: 'u-admin' };
+const SUBRCPT_DELETED_VENDOR = { id: 'srcpt-demo-vendor', vendorId: 'v-demo', subscriptionId: 'sub-demo-vendor', submittedBy: 'u-admin' };
+const SUBRCPT_ORPHAN = { id: 'srcpt-orphan', vendorId: 'v-gone', subscriptionId: 'sub-orphan', submittedBy: 'u-admin' };
 
 const ROWS_GAPS: Record<string, unknown[]> = {
   ...ROWS,
@@ -310,6 +323,9 @@ const ROWS_GAPS: Record<string, unknown[]> = {
   AdCampaign: [A_DEMO, A_KHEIR],
   AdPayment: [AP_DELETED_AD, AP_SPARED_AD, AP_ORPHAN, AP_NULL],
   Settlement: [S_DEMO_VENDOR, S_SPARED_VENDOR, S_SPARED_VENDOR_DELETED_CREATOR],
+  Subscription: [SUB_SPARED, SUB_DELETED_VENDOR, SUB_ORPHAN],
+  SubscriptionPayment: [SUBPAY_SPARED, SUBPAY_DELETED_VENDOR, SUBPAY_ORPHAN],
+  SubscriptionPaymentReceipt: [SUBRCPT_SPARED, SUBRCPT_DELETED_VENDOR, SUBRCPT_ORPHAN],
 };
 
 describe('WGF1 wipe gaps — notifications / orphan receipts / orphan ad payments / settlements', () => {
@@ -359,5 +375,26 @@ describe('WGF1 wipe gaps — notifications / orphan receipts / orphan ad payment
     expect(demo.deletedSettlementIds).toEqual(expect.arrayContaining(['s-demo-vendor', 's-deleted-creator']));
     expect(demo.deletedSettlementIds).not.toContain('s-spared-vendor');
     expect(demo.deleted.settlements).toBe(2);
+  });
+
+  it('finish-line DATA: orphan subscriptions/payments/receipts are deleted in BOTH modes; a spared vendor’s rows survive demo', async () => {
+    const svc = makeService(ROWS_GAPS);
+    const demo = await svc.computeResetPlan({ mode: 'demo' });
+    // The orphan (vendor v-gone exists nowhere) goes with the deleted
+    // vendor's rows — the old filter kept it in both modes.
+    expect(demo.deletedSubscriptionIds).toEqual(expect.arrayContaining(['sub-demo-vendor', 'sub-orphan']));
+    expect(demo.deletedSubscriptionIds).not.toContain('sub-spared');
+    expect(demo.deleted.subscriptions).toBe(2);
+    expect(demo.deletedSubPaymentIds).toEqual(expect.arrayContaining(['spay-demo-vendor', 'spay-orphan']));
+    expect(demo.deletedSubPaymentIds).not.toContain('spay-spared');
+    expect(demo.deleted.subscriptionPayments).toBe(2);
+    expect(demo.deletedSubReceiptIds).toEqual(expect.arrayContaining(['srcpt-demo-vendor', 'srcpt-orphan']));
+    expect(demo.deletedSubReceiptIds).not.toContain('srcpt-spared');
+    expect(demo.deleted.subscriptionPaymentReceipts).toBe(2);
+    const factory = await svc.computeResetPlan({ mode: 'factory' });
+    expect(factory.deletedSubscriptionIds).toEqual(expect.arrayContaining(['sub-spared', 'sub-demo-vendor', 'sub-orphan']));
+    expect(factory.deleted.subscriptions).toBe(3);
+    expect(factory.deletedSubPaymentIds).toHaveLength(3);
+    expect(factory.deletedSubReceiptIds).toHaveLength(3);
   });
 });
