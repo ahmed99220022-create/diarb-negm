@@ -2181,7 +2181,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(stillThere.status).toBe(200);
   });
 
-  it('(h) order delete removes its refund request; D5 audits for product/category/news/department', async () => {
+  it('(h) order delete KEEPS its refund request (traceable, orderDeleted); D5 audits for product/category/news/department', async () => {
     const owner = await freshCustomerB();
     const { vendorId, productId } = await makeR64Vendor(owner, 'od');
     const customer = await customerToken();
@@ -2193,7 +2193,14 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect((await reqB('GET', `/refunds/${refundId}`, customer)).status).toBe(200);
     const delOrder = await reqB('DELETE', `/orders/${order.id}`, admin);
     expect(delOrder.status).toBe(200);
-    expect((await reqB('GET', `/refunds/${refundId}`, customer)).status).toBe(404);
+    // جولة إصلاح تدقيق الأدوار (F18): طلب الاسترداد أثر مالي يجب أن
+    // يبقى قابلًا للتتبع بعد حذف الطلب — كان R64 D2 يحذفه فيختفي من
+    // القائمة (404) وتبقى آثاره في سجل التدقيق فقط. الآن يبقى الصف
+    // برقم الطلب من اللقطة وعلامة orderDeleted.
+    const kept = await reqB('GET', `/refunds/${refundId}`, customer);
+    expect(kept.status).toBe(200);
+    expect(kept.body.orderDeleted).toBe(true);
+    expect(kept.body.orderNumber).toBe(order.orderNumber);
     // D5: product delete audited with editedBy 'vendor'.
     const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, {
       nameAr: 'منتج للحذف R64', categoryId: (await getB('/categories')).body.find((c: any) => c.slug === 'restaurants').id, price: 10, stock: 5,
