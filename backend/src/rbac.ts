@@ -120,7 +120,7 @@ export const ADMIN_PERMISSIONS = [
   'admin.audit', 'admin.delivery_fees',
   // Friend-prompt expansion (2026-11-25): admin-only management perms.
   'badges.manage', 'tickets.manage', 'tickets.assign',
-  'tasks.manage', 'ops.view', 'ads.manage',
+  'tasks.manage', 'ops.view', 'ads.manage', 'coupons.manage',
   'employees.manage', 'departments.manage', 'refunds.execute',
   // Fix round 14 — refund review (approve/reject/cash) + wallet read.
   'refunds.view', 'refunds.create',

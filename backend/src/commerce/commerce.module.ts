@@ -49,6 +49,10 @@ import { PeopleModule, PeopleService } from '../people/people.module';
 import { PushModule, PushService } from '../push/push.module';
 // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
+// Fix round 2 (D7) — server-side coupons: discount validated +
+// computed here at order creation, never trusted from the client.
+import { CouponsModule, CouponsService, computeCouponDiscount } from '../coupons/coupons.module';
+import type { Coupon } from '../entities';
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
   AREA_ZONE_KEYWORDS, areaZoneId, normalizeArea, namesakeZoneId, zoneIdFromPlaceType,
@@ -638,6 +642,13 @@ export class CreateOrderDto {
    *  (max 880px JPEG from the client). Stored in the order's
    *  rxImageDataUrl text column; the pharmacist opens the real image. */
   @IsOptional() @IsString() rxImageDataUrl?: string;
+  /** Fix round 2 (D7) — server-side coupons: the customer sends only
+   *  the CODE; the discount is validated + computed server-side in
+   *  createOrder (CouponsService.resolveForOrder) and stored on the
+   *  order (discount + couponCode). A client-sent amount is never
+   *  trusted. Rx (empty-items) orders reject a coupon — there is no
+   *  subtotal to discount yet. */
+  @IsOptional() @IsString() couponCode?: string;
   /** Fix round 14 (notes 27 + 31): client-generated checkout-group id
    *  (one UUID per multi-merchant checkout). Orders sharing it are one
    *  checkout; near merchants share ONE delivery job and ONE courier. */
@@ -873,6 +884,9 @@ export class CommerceService {
     private push: PushService,
     // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
     private uploads: UploadsService,
+    // Fix round 2 (D7) — server-side coupons (discount validated +
+    // computed at order creation).
+    private coupons: CouponsService,
   ) {}
 
   /** R35 (D-62) — scoped-employee read check for one vendor's rows.
@@ -1586,6 +1600,12 @@ export class CommerceService {
       // (realPhone) — never show a fake number to a vendor/courier.
       deliveryPhone: realPhone(o.deliveryPhone) ?? realPhone(address?.phone) ?? realPhone(customer?.phone) ?? null,
       subtotal: Number(o.subtotal),
+      // Fix round 2 (D7): the server-computed coupon discount + code
+      // ride on every order read (the spread above already carries
+      // them; the explicit numbers keep the shape stable like
+      // subtotal/total).
+      discount: Number((o as Order).discount ?? 0),
+      couponCode: (o as Order).couponCode ?? null,
       deliveryFee: Number(o.deliveryFee),
       cashOnDeliveryFee: fee,
       total: Number(o.total),
@@ -1696,6 +1716,18 @@ export class CommerceService {
       throw new BadRequestException('paymentMethod is required for orders with items');
     }
     if (dto.paymentMethod) assertSupportedMethod(dto.paymentMethod);
+    // Fix round 2 (D7) — server-side coupon: only the CODE comes from
+    // the client. Existence / active / expiry / vendor scope are
+    // validated here, BEFORE any stock moves; the discount itself is
+    // recomputed inside the transaction from the real subtotal (a
+    // client-sent amount is never trusted). Rx orders have no subtotal
+    // yet, so a coupon on one is a 400.
+    let coupon: Coupon | null = null;
+    const couponCode = typeof dto.couponCode === 'string' ? dto.couponCode.trim() : '';
+    if (couponCode) {
+      if (isRx) throw new BadRequestException('الكوبون لا يسري على طلبات الروشتة — لا يوجد مبلغ يُخصم منه بعد');
+      coupon = (await this.coupons.resolveForOrder(couponCode, 0, vendor.id)).coupon;
+    }
     // R35 fix (S9-D2, P0) — pharmacy purchases are PREPAID ONLY (spec:
     // «الدفع المسبق إلزامي… الشراء من الصيدليات: دفع مسبق كامل قبل
     // تأكيد الطلب»): a pharmacy-category vendor takes no cash on
@@ -1857,7 +1889,13 @@ export class CommerceService {
         // (what the customer transfers online); `cashOnDeliveryFee` is
         // the cash handed to the courier on delivery (0 for pickup).
         cashOnDeliveryFee: finalDeliveryFee,
-        total: subtotal,
+        // Fix round 2 (D7): the discount is computed HERE from the
+        // real subtotal — never from a client-sent amount. `total` is
+        // subtotal − discount; the delivery fee stays cash and is
+        // never discounted.
+        discount: coupon ? computeCouponDiscount(coupon, subtotal) : 0,
+        couponCode: coupon ? coupon.code : null,
+        total: coupon ? subtotal - computeCouponDiscount(coupon, subtotal) : subtotal,
         deliveryGroupId: dto.deliveryGroupId?.trim() ? dto.deliveryGroupId.trim() : null,
         notes: dto.notes, place: effectivePlace,
         rxImageDataUrl,        items,
@@ -1873,8 +1911,10 @@ export class CommerceService {
       // automatically to his next invoice from that business (up to
       // the online total). Rx orders have no total yet — nothing to
       // apply against. `useWalletCredit: false` opts out.
+      // Fix round 2 (D7): the credit caps at the DISCOUNTED total —
+      // a coupon must not let wallet credit exceed what is owed.
       if (!isRx && dto.useWalletCredit !== false) {
-        const applied = await this.applyWalletCreditTx(tx, user.id, vendor.id, o.id, subtotal);
+        const applied = await this.applyWalletCreditTx(tx, user.id, vendor.id, o.id, Number(o.total));
         if (applied > 0) {
           o.walletCreditApplied = applied;
           await tx.save(o);
@@ -7763,7 +7803,7 @@ export class WalletController {
 }
 
 @Module({
-  imports: [PeopleModule, PushModule, UploadsModule, TypeOrmModule.forFeature([
+  imports: [PeopleModule, PushModule, UploadsModule, CouponsModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
     PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,

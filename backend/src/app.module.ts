@@ -12,6 +12,7 @@ import { AdminModule } from './admin/admin.module';
 import { OpsModule } from './ops/ops.module';
 import { ReportsModule } from './reports/reports.module';
 import { JobsModule } from './jobs/jobs.module';
+import { CouponsModule } from './coupons/coupons.module';
 import { ServiceRequestsModule } from './service-requests/service-requests.module';
 import { BannersModule } from './banners/banners.module';
 import { SettlementsModule } from './settlements/settlements.module';
@@ -124,6 +125,7 @@ export class HealthController {
     OpsModule,
     ReportsModule,
     JobsModule,
+    CouponsModule,
     ServiceRequestsModule,
     BannersModule,
     SettlementsModule,

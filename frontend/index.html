@@ -1685,6 +1685,9 @@ function migratePhase5(){
   if(!S.employees) S.employees = d.employees;
   if(!S.customers) S.customers = d.customers;
   if(S.cartCoupon===undefined) S.cartCoupon = null;
+  /* Fix round 2 (D7): the server-validated coupon discount preview
+     for the current cart (API mode) — 0 until applyCoupon validates. */
+  if(S.cartCouponDiscount===undefined) S.cartCouponDiscount = 0;
 }
 /* حفظ الحالة (المرحلة 1 من الربط بالخادم): الاسم باقٍ لأن مواضع كثيرة تستدعيه،
    لكنه لم يعد يكتب حالة التطبيق في localStorage إطلاقًا — البيانات كلها على الخادم،
@@ -2866,6 +2869,24 @@ function w9GuestCartQty(i, d){
 }
 function openCart(){
   if(role!=='customer'){ return; }
+  /* Fix round 2 (D7): a coupon restored from the saved cart has no
+     server-validated discount yet — re-validate it silently once per
+     code, so the cart never shows a stale «applied» code with a 0
+     discount; a code the server now rejects is dropped with a toast. */
+  if(window.__API_BOOT && S.cartCoupon && !(S.cartCouponDiscount > 0) && window.__w9couponValidatedFor !== S.cartCoupon){
+    window.__w9couponValidatedFor = S.cartCoupon;
+    (function(code){
+      apiGet('/coupons/validate?code='+encodeURIComponent(code)+'&subtotal='+cartSubtotal()).then(function(v){
+        S.cartCouponDiscount = Number(v.discount) || 0;
+        try{ openCart(); }catch(e){}
+      }).catch(function(){
+        S.cartCoupon = null; S.cartCouponDiscount = 0;
+        try{ w9SaveSignedCart(); }catch(e){}
+        toast('الكوبون «'+code+'» لم يعد صالحًا — أُزيل من السلة.', true);
+        try{ openCart(); }catch(e){}
+      });
+    })(S.cartCoupon);
+  }
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>سلة الطلبات وإتمام الطلب</h3><p class="muted small" style="margin-top:0">الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</p>';
   var _guestLines = (typeof accountActive==='function' && !accountActive()) ? w9GuestCartLines() : [];
   if(!S.cart.length && !_guestLines.length){ h += '<div class="empty">السلة فارغة — لم تضف أي منتج بعد.<br /><br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'food\')">تصفح المطاعم</button> <button class="btn btn-ghost btn-sm" onclick="closeModal();goCat(\'grocery\')">تصفح السوبر ماركت</button></div>'; }
@@ -2899,15 +2920,15 @@ function openCart(){
        + '</select></div>'
        + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-soft btn-sm" onclick="openAddressForm()">+ إضافة عنوان جديد / إدارة عناويني</button></div>'
        + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span>الخطوة التالية بعد تأكيد الطلب: <b>شاشة الدفع المباشر لصاحب النشاط</b> — تختار من الطرق المسجلة لدى كل صاحب نشاط (<span id="cart-methods-label">'+w3CartMethodsLabel()+'</span>) وتحوّل إليه مباشرة من تطبيقك، ثم يؤكد صاحب النشاط استلام الدفع؛ والدفع عند الاستلام يبقى متاحًا لطلبات المنتجات غير المسبقة.</span></div>'
-       + ((!window.__API_BOOT) ? '<div class="field" style="margin-top:12px"><label for="co-coupon">كوبون خصم (تديره الإدارة — جرّب DIARB10)</label><div style="display:flex;gap:8px"><input id="co-coupon" placeholder="أدخل كود الكوبون" value="'+esc(S.cartCoupon||'')+'" style="flex:1;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" />' + (S.cartCoupon ? '<button class="btn btn-danger btn-sm" onclick="clearCoupon()">إزالة الكوبون</button>' : '<button class="btn btn-soft btn-sm" onclick="applyCoupon()">تطبيق الكوبون</button>') + '</div>'+(S.cartCoupon ? '<span class="small">الكوبون المطبق: <b>'+esc(S.cartCoupon)+'</b> — خصم <b>'+egp(couponDiscount())+'</b></span>' : '')+'</div>' : '')
+       + '<div class="field" style="margin-top:12px"><label for="co-coupon">كوبون خصم (تديره الإدارة — جرّب DIARB10)</label><div style="display:flex;gap:8px"><input id="co-coupon" placeholder="أدخل كود الكوبون" value="'+esc(S.cartCoupon||'')+'" style="flex:1;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" />' + (S.cartCoupon ? '<button class="btn btn-danger btn-sm" onclick="clearCoupon()">إزالة الكوبون</button>' : '<button class="btn btn-soft btn-sm" onclick="applyCoupon()">تطبيق الكوبون</button>') + '</div>'+(S.cartCoupon ? '<span class="small">الكوبون المطبق: <b>'+esc(S.cartCoupon)+'</b> — خصم <b>'+egp(couponDiscount())+'</b></span>' : '')+'</div>'
        + '<div class="kv" style="margin-top:12px"><span>المجموع الفرعي</span><b>'+egp(cartSubtotal())+'</b></div>'
        + '<div class="kv"><span id="co-fee-label">رسوم التوصيل — نقدًا لمسؤول التوصيل عند الاستلام (من المنصة — لكل صاحب نشاط حسب منطقة عنوانك)</span><b id="co-fee">'+((selectedCheckoutAddress() || defaultAddress()) ? (window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…') : '—')+'</b></div>'
        + w3FeeBreakdownHTML()
        + '<p class="small muted" style="margin:4px 0 0">حاسب مسؤول التوصيل على التوصيل عند الاستلام — رسوم التوصيل لا تُدفع أونلاين ولا تدخل في الإجمالي أدناه.</p>'
        + (!((selectedCheckoutAddress() || defaultAddress())) ? '<p class="small muted" style="margin:4px 0 0">رسوم التوصيل تُحسب بعد اختيار العنوان.</p>' : '')
        + w3DeliveryFeesTableHTML()
-       + ((!window.__API_BOOT) ? '<div class="kv"><span>خصم الكوبون</span><b id="co-discount">− '+egp(couponDiscount())+'</b></div>' : '')
-       + '<div class="kv" style="font-size:1.08rem"><span>الإجمالي أونلاين (يُدفع الآن)</span><b class="price" id="co-total">'+egp(cartSubtotal())+'</b></div>'
+       + '<div class="kv"><span>خصم الكوبون</span><b id="co-discount">− '+egp(couponDiscount())+'</b></div>'
+       + '<div class="kv" style="font-size:1.08rem"><span>الإجمالي أونلاين (يُدفع الآن)</span><b class="price" id="co-total">'+egp(window.__API_BOOT ? Math.max(0, cartSubtotal() - couponDiscount()) : cartSubtotal())+'</b></div>'
        + '<div class="kv"><span>الإجمالي عند الاستلام (نقدًا لمسؤول التوصيل)</span><b class="price" id="co-cod-total">'+(window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…')+'</b></div>'
        + '<div class="form-actions"><button class="btn btn-green" onclick="placeOrder()">تأكيد الطلب والانتقال للدفع</button><button class="btn btn-ghost" onclick="closeModal()">متابعة التسوق</button></div>';
   }
@@ -8326,15 +8347,37 @@ function findCoupon(code){
   return c;
 }
 function couponDiscount(){
-  if(typeof window !== 'undefined' && window.__API_BOOT) return 0;
+  /* Fix round 2 (D7): in API mode the discount is the SERVER-validated
+     preview for the current cart (set by applyCoupon via
+     GET /coupons/validate) — never a local computation, and never a
+     client claim at checkout (the server recomputes it per order). */
+  if(typeof window !== 'undefined' && window.__API_BOOT) return (typeof S.cartCouponDiscount === 'number' && S.cartCouponDiscount > 0) ? S.cartCouponDiscount : 0;
   if(!S.cartCoupon) return 0;
   var c = findCoupon(S.cartCoupon);
   if(!c || !c.active) return 0;
   var st = cartSubtotal();
   return c.type==='pct' ? Math.round(st * c.value / 100) : Math.min(c.value, st);
 }
-function applyCoupon(){
-  var code = document.getElementById('co-coupon').value.trim();
+/* Fix round 2 (D7) — one shared validate path for the cart: the
+   coupon field's «تطبيق» button and «استخدام في السلة» from the
+   offers list both land here. The server is the authority — an
+   unknown / disabled / expired / out-of-scope code is a 400 with an
+   Arabic message, and the preview discount is stored for display
+   only (checkout recomputes per order). */
+function w9ApplyCouponCode(code){
+  code = String(code || '').trim().toUpperCase();
+  if(!code){ toast('أدخل كود الكوبون أولًا.', true); return; }
+  if(window.__API_BOOT){
+    var sub = cartSubtotal();
+    apiGet('/coupons/validate?code='+encodeURIComponent(code)+'&subtotal='+sub).then(function(v){
+      S.cartCoupon = v.code;
+      S.cartCouponDiscount = Number(v.discount) || 0;
+      saveState(); openCart();
+      try{ w9SaveSignedCart(); }catch(e){}
+      toast('طُبّق كوبون «'+v.code+'» — خصم '+egp(S.cartCouponDiscount)+' من طلبك.');
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر تطبيق الكوبون.', true); });
+    return;
+  }
   var c = findCoupon(code);
   if(!c){ toast('كوبون «'+code+'» غير موجود في كوبونات المنصة.', true); return; }
   if(!c.active){ toast('كوبون «'+c.code+'» معطّل حاليًا من الإدارة.', true); return; }
@@ -8343,24 +8386,62 @@ function applyCoupon(){
   try{ w9SaveSignedCart(); }catch(e){}
   toast('طُبّق كوبون «'+c.code+'» — خصم '+egp(couponDiscount())+' من طلبك.');
 }
+function applyCoupon(){
+  var code = document.getElementById('co-coupon').value.trim();
+  w9ApplyCouponCode(code);
+}
 function clearCoupon(){
-  S.cartCoupon = null; saveState(); openCart();
+  S.cartCoupon = null; S.cartCouponDiscount = 0; saveState(); openCart();
   try{ w9SaveSignedCart(); }catch(e){}
   toast('أُزيل الكوبون من السلة.');
 }
+/* Fix round 2 (D7) — server coupons in API mode: the list comes from
+   GET /coupons/admin (owner) or GET /coupons (customers); the local
+   seed list is demo-only and is replaced wholesale once the server
+   list arrives. Cached 30 s like the jobs list. */
+var W9_COUPONS = null; var W9_COUPONS_AT = 0;
+function w9MapCoupon(c){
+  return {id: c.id, code: c.code, type: c.type, value: Number(c.value),
+    desc: c.description || c.desc || '', description: c.description || c.desc || '',
+    active: c.active !== false, vendorId: c.vendorId || null,
+    expiresAt: c.expiresAt || null};
+}
+function w9LoadCoupons(admin){
+  if(!window.__API_BOOT) return Promise.resolve(S.coupons);
+  if(W9_COUPONS && Date.now() - W9_COUPONS_AT < 30000) return Promise.resolve(W9_COUPONS);
+  var path = admin ? '/coupons/admin' : '/coupons';
+  return apiGet(path).then(function(list){
+    var arr = Array.isArray(list) ? list : [];
+    W9_COUPONS = arr.map(w9MapCoupon);
+    W9_COUPONS_AT = Date.now();
+    S.coupons = W9_COUPONS.slice();
+    return W9_COUPONS;
+  }).catch(function(){ return W9_COUPONS || []; });
+}
+function w9RefreshCoupons(admin){
+  W9_COUPONS = null; W9_COUPONS_AT = 0;
+  return w9LoadCoupons(admin);
+}
 function adminOffers(){
   var h = '<p class="muted" style="margin-top:0">تحكم المالك الكامل في العروض والأسعار دون مبرمج: أنشئ كوبونات وعدّلها وعطّلها، وعدّل سعر أي منتج أو خدمة وسعر عرضه — كل تعديل ينعكس فورًا في واجهة المستخدم والسلة.</p>';
-  if(window.__API_BOOT){ h += '<div class="notice notice-gold">الكوبونات غير مفعّلة على المنصة بعد — إنشاؤها هنا لن يظهر للمستخدمين. (تحتاج نظام كوبونات على الخادم — بانتظار قرار مالك المنصة.)</div>'; } else {
+  /* Fix round 2 (D7): coupons ARE server-backed now — the creation
+     form + the list render in API mode too, from GET /coupons/admin.
+     While the list loads, a loading state (never the old «غير
+     مفعّلة» notice, never a stale local demo list). */
+  if(window.__API_BOOT && !W9_COUPONS){ w9LoadCoupons(true).then(function(){ try{ render(); }catch(e){} }); h += '<div class="empty">جارٍ تحميل الكوبونات من المنصة…</div>'; } else {
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إنشاء كوبون جديد</h3><div class="form-grid">'
     + '<div class="field"><label for="cp-code">كود الكوبون *</label><input id="cp-code" placeholder="مثال: DIARB15" dir="ltr" /></div>'
     + '<div class="field"><label for="cp-type">نوع الخصم</label><select id="cp-type"><option value="pct">نسبة مئوية %</option><option value="fixed">مبلغ ثابت (ج.م)</option></select></div>'
     + '<div class="field"><label for="cp-value">القيمة *</label><input id="cp-value" type="number" min="1" step="any" placeholder="10" /></div>'
     + '<div class="field"><label for="cp-desc">وصف الكوبون</label><input id="cp-desc" placeholder="مثال: خصم ترحيبي" /></div>'
+    + '<div class="field"><label for="cp-vendor">يسري على (اختياري)</label><select id="cp-vendor"><option value="">كل أنشطة المنصة</option>'
+    + (S.businesses || []).filter(function(b){ return b.status ? b.status === 'approved' : b.active !== false; }).map(function(b){ return '<option value="'+esc(b.id)+'">'+esc(b.name)+'</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="cp-exp">تاريخ انتهاء الصلاحية (اختياري)</label><input id="cp-exp" type="date" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="createCoupon()">'+icon('plus')+' إنشاء الكوبون</button></div></section>';
   h += '<div class="sec-head" style="margin-top:4px"><h2>كوبونات المنصة</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.coupons.forEach(function(c){
     h += '<div class="card row-card"><div class="grow"><b class="t" dir="ltr">'+esc(c.code)+'</b> '+(c.active?'<span class="pill pill-paid">مفعّل</span>':'<span class="pill pill-off">معطّل</span>')+'<br />'
-      + '<span class="small muted">'+esc(c.desc)+' — نوع الخصم: '+(c.type==='pct'?'نسبة مئوية':'مبلغ ثابت')+'</span></div>'
+      + '<span class="small muted">'+esc(c.desc)+' — نوع الخصم: '+(c.type==='pct'?'نسبة مئوية':'مبلغ ثابت')+(c.vendorId ? ' — يسري على: '+esc((bizOf(c.vendorId)||{}).name || c.vendorId) : ' — يسري على كل الأنشطة')+(c.expiresAt ? ' — ينتهي: '+esc(String(c.expiresAt).slice(0,10)) : '')+'</span></div>'
       + '<div class="row-actions"><label class="small muted">القيمة <input id="cpv-'+c.id+'" type="number" min="1" step="any" value="'+c.value+'" style="width:80px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveCouponValue(\''+c.id+'\')">حفظ القيمة</button>'
       + '<button class="btn btn-soft btn-sm" onclick="toggleCoupon(\''+c.id+'\')">'+(c.active?'تعطيل':'تفعيل')+'</button>'
@@ -8393,6 +8474,26 @@ function createCoupon(){
   if(!code || !(value>0)){ toast('أدخل كود الكوبون وقيمة صحيحة.', true); return; }
   if(type==='pct' && value>100){ toast('النسبة المئوية لا تتجاوز 100%.', true); return; }
   if(findCoupon(code)){ toast('هذا الكود مستخدم بالفعل — اختر كودًا آخر.', true); return; }
+  /* Fix round 2 (D7): API mode creates on the SERVER — the coupon
+     then exists for every device, and the list re-renders from the
+     server at once (no reopen needed). The server is the duplicate
+     authority (409) — the local check above is only a pre-check. */
+  if(window.__API_BOOT){
+    var vendorId = (el('cp-vendor') ? el('cp-vendor').value : '') || undefined;
+    var exp = (el('cp-exp') ? el('cp-exp').value : '') || undefined;
+    var body = {code: code, type: type, value: value, description: desc};
+    if(vendorId) body.vendorId = vendorId;
+    if(exp) body.expiresAt = exp;
+    dnCreatePost('/coupons', body).then(function(){
+      return w9RefreshCoupons(true);
+    }).then(function(){
+      addLog('أنشأ المالك كوبونًا جديدًا: «'+code+'» ('+(type==='pct'? value+'%' : egp(value))+') — على المنصة.');
+      if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['cp-code', 'cp-type', 'cp-value', 'cp-desc', 'cp-vendor', 'cp-exp']);
+      render();
+      toast('أُنشئ الكوبون «'+code+'» — يمكن للمستخدمين استخدامه في السلة فورًا.');
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر إنشاء الكوبون.', true); });
+    return;
+  }
   S.coupons.unshift({id:'cp'+Date.now(), code:code, type:type, value:value, desc:desc, active:true});
   addLog('أنشأ المالك كوبونًا جديدًا: «'+code+'» ('+(type==='pct'? value+'%' : egp(value))+').');
   /* R38: نفس فئة N1 — احذف مسودات R15 لحقول الكوبون وإلا أعاد أول رسم
@@ -8406,6 +8507,18 @@ function saveCouponValue(id){
   var v = parseFloat(document.getElementById('cpv-'+id).value);
   var c = null; S.coupons.forEach(function(x){ if(x.id===id) c=x; });
   if(!c || !(v>0) || (c.type==='pct' && v>100)){ toast('أدخل قيمة صحيحة (للنسبة: 1–100).', true); return; }
+  /* Fix round 2 (D7): API mode saves on the server, then re-renders
+     the list from the server at once. */
+  if(window.__API_BOOT){
+    apiPatch('/coupons/' + id, {value: v}).then(function(){
+      return w9RefreshCoupons(true);
+    }).then(function(){
+      addLog('عدّل المالك قيمة الكوبون «'+c.code+'» إلى '+(c.type==='pct'? v+'%' : egp(v))+' — على المنصة.');
+      render();
+      toast('تم حفظ قيمة الكوبون «'+c.code+'».');
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر حفظ قيمة الكوبون.', true); });
+    return;
+  }
   c.value = v;
   addLog('عدّل المالك قيمة الكوبون «'+c.code+'» إلى '+(c.type==='pct'? v+'%' : egp(v))+'.');
   saveState(); render();
@@ -8415,6 +8528,19 @@ function toggleCoupon(id){
   if(guardPerm('marketing','w','تفعيل/تعطيل الكوبونات')) return;
   var c = null; S.coupons.forEach(function(x){ if(x.id===id) c=x; });
   if(!c){ toast('تعذّر العثور على هذا الكوبون.', true); return; }
+  /* Fix round 2 (D7): API mode toggles on the server, then re-renders
+     the list from the server at once. */
+  if(window.__API_BOOT){
+    var next = !c.active;
+    apiPatch('/coupons/' + id, {active: next}).then(function(){
+      return w9RefreshCoupons(true);
+    }).then(function(){
+      addLog((next?'فعّل':'عطّل')+' المالك الكوبون «'+c.code+'» — على المنصة.');
+      render();
+      toast(next ? 'فُعّل الكوبون «'+c.code+'».' : 'عُطّل الكوبون «'+c.code+'» — لن يقبله نظام السلة.');
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر تحديث الكوبون.', true); });
+    return;
+  }
   c.active = !c.active;
   addLog((c.active?'فعّل':'عطّل')+' المالك الكوبون «'+c.code+'».');
   saveState(); render();
@@ -8423,6 +8549,20 @@ function toggleCoupon(id){
 function deleteCoupon(id){
   if(guardPerm('marketing','d','حذف الكوبونات')) return;
   var c = findCoupon((S.coupons.filter(function(x){return x.id===id;})[0]||{}).code);
+  /* Fix round 2 (D7): API mode deletes on the server, then re-renders
+     the list from the server at once. */
+  if(window.__API_BOOT){
+    apiDelete('/coupons/' + id).then(function(){
+      S.coupons = S.coupons.filter(function(x){ return x.id!==id; });
+      if(S.cartCoupon && c && S.cartCoupon===c.code){ S.cartCoupon = null; S.cartCouponDiscount = 0; }
+      addLog('حذف المالك الكوبون «'+(c?c.code:id)+'» — من المنصة.');
+      return w9RefreshCoupons(true);
+    }).then(function(){
+      render();
+      toast('حُذف الكوبون نهائيًا.');
+    }).catch(function(e){ toast((e && e.message) || 'تعذّر حذف الكوبون.', true); });
+    return;
+  }
   S.coupons = S.coupons.filter(function(x){ return x.id!==id; });
   if(S.cartCoupon && c && S.cartCoupon===c.code) S.cartCoupon = null;
   addLog('حذف المالك الكوبون «'+(c?c.code:id)+'».');
@@ -11155,7 +11295,12 @@ function renderLoyaltyTab(){
     + '<div class="card wallet-card"><span class="muted small">قيمة الاستبدال الحالية</span><span class="amt price">'+egp(Math.floor(w.points/100)*loyaltySettings().redeemRate)+'</span><span class="small muted">رصيد ترويجي عند الاستبدال الآن</span></div>'
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="redeemPoints()" '+(w.points<loyaltySettings().redeemMin ? 'disabled title="الحد الأدنى للاستبدال '+loyaltySettings().redeemMin+' نقطة"' : '')+'>استبدال نقاطي بخصم (100 نقطة = '+loyaltySettings().redeemRate+' ج.م)</button></div>';
+  /* Fix round 2 (D7): in API mode the coupons come from the server
+     (GET /coupons) — a loading state until they arrive, never a stale
+     local demo list. */
+  if(window.__API_BOOT && !W9_COUPONS){ w9LoadCoupons(false).then(function(){ try{ render(); }catch(e){} }); }
   h += '<div class="sec-head"><h2>كوبونات الخصم</h2><span class="demo-badge">تُخصم فعليًا من السلة</span><span class="line"></span></div><div class="grid" style="gap:10px">';
+  if(window.__API_BOOT && !W9_COUPONS){ h += '<div class="empty">جارٍ تحميل الكوبونات من المنصة…</div>'; }
   S.coupons.forEach(function(c){
     h += '<div class="card row-card"><div class="grow"><b class="t" dir="ltr">'+esc(c.code)+'</b> '+(c.active?'<span class="pill pill-paid">مفعّل</span>':'<span class="pill pill-off">معطّل من الإدارة</span>')+'<br /><span class="small muted">'+esc(c.desc)+' — الخصم: '+(c.type==='pct' ? c.value+'%' : egp(c.value))+'</span></div>'
       + '<div class="row-actions">'+(c.active ? '<button class="btn btn-green btn-sm" onclick="useCouponInCart(\''+c.id+'\')">استخدام في السلة</button>' : '<span class="small muted">غير متاح حاليًا</span>')+'</div></div>';
@@ -11177,6 +11322,10 @@ function renderLoyaltyTab(){
 function useCouponInCart(couponId){
   var c = null; S.coupons.forEach(function(x){ if(x.id===couponId) c=x; });
   if(!c || !c.active) return;
+  /* Fix round 2 (D7): in API mode the code is validated against the
+     server before it lands in the cart (w9ApplyCouponCode opens the
+     cart itself). */
+  if(window.__API_BOOT){ w9ApplyCouponCode(c.code); return; }
   S.cartCoupon = c.code;
   saveState();
   toast('تم تفعيل كوبون «'+c.code+'» — سيُخصم من إجمالي سلتك عند فتحها.');
@@ -16962,6 +17111,10 @@ __bridge('unbanListing',function(){return unbanListing;},function(v){unbanListin
 __bridge('unsuspendBiz',function(){return unsuspendBiz;},function(v){unsuspendBiz=v;});
 __bridge('useCouponInCart',function(){return useCouponInCart;},function(v){useCouponInCart=v;});
 __bridge('useReferral',function(){return useReferral;},function(v){useReferral=v;});
+__bridge('w45CreateJob',function(){return w45CreateJob;},function(v){w45CreateJob=v;});
+__bridge('w9ApplyCouponCode',function(){return w9ApplyCouponCode;},function(v){w9ApplyCouponCode=v;});
+__bridge('w9LoadCoupons',function(){return w9LoadCoupons;},function(v){w9LoadCoupons=v;});
+__bridge('w9RefreshCoupons',function(){return w9RefreshCoupons;},function(v){w9RefreshCoupons=v;});
 __bridge('vendorAssignCourier',function(){return vendorAssignCourier;},function(v){vendorAssignCourier=v;});
 __bridge('vendorAssignCourierRx',function(){return vendorAssignCourierRx;},function(v){vendorAssignCourierRx=v;});
 __bridge('vendorCancelBooking',function(){return vendorCancelBooking;},function(v){vendorCancelBooking=v;});
@@ -21472,6 +21625,8 @@ function w3MirrorOrder(o){
     receiptPhotoUrl:(o.receiptPhotoUrl||null),
     receiptStatus:(o.receiptStatus||null),
     itemsRaw: (o.items || []).slice(), items:w3OrderItemsText(o), total:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0)))), fee:Number(o.deliveryFee||0),
+    /* Fix round 2 (D7): the server-computed coupon discount + code. */
+    discount:(o.discount!=null ? Number(o.discount) : 0), couponCode:(o.couponCode||null),
     cashOnDeliveryFee:(o.cashOnDeliveryFee!=null ? Number(o.cashOnDeliveryFee) : Number(o.deliveryFee||0)),
     onlineTotal:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : (o.onlineTotal!=null ? Number(o.onlineTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0))))),
     subtotal:((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0)), status:W3_ORDER_STATUS[o.status]||o.status, flow:'v2',
@@ -22477,7 +22632,7 @@ placeOrder = function(){
       + '</select><p class="small muted" style="margin:4px 0 0">مكان التوصيل هو مكان عنوانك المختار أعلاه — لا يمكن تغييره هنا، لأن رسوم التوصيل تُحسب منه. لتغيير المكان، غيّر عنوان التوصيل.</p></div>'
       + '<div class="kv"><span>عنوان التوصيل</span><b>'+esc(addressText(addr))+'</b></div>'
       + '<div id="w3-phone-step">' + w3PhoneStepHTML() + '</div>'
-      + (S.cartCoupon ? '<div class="notice notice-gold">'+icon('info')+'<span>الكوبون «'+esc(S.cartCoupon)+'» غير مدعوم في الطلبات عبر المنصة — سيُحتسب السعر كاملًا دون خصم.</span></div>' : '');
+      + (S.cartCoupon ? '<div class="notice notice-gold">'+icon('info')+'<span>الكوبون «'+esc(S.cartCoupon)+'» — خصم '+egp(couponDiscount())+' يُحتسب على أول طلب عند الإنشاء (الخصم النهائي يُحسب على المنصة من قيمة ذلك الطلب).</span></div>' : '');
     bizIds.forEach(function(bid, i){
       var items = groups[bid];
       var sub = items.reduce(function(a,g){ return a + lineUnit(g.c)*g.c.qty; },0);
@@ -22486,7 +22641,8 @@ placeOrder = function(){
         + '<div class="small">'+items.map(function(g){ return esc(g.p.name)+' ×'+g.c.qty+(g.c.size ? ' (مقاس '+esc(g.c.size)+')' : ''); }).join(' + ')+'</div>'
         + '<div class="kv"><span>قيمة المنتجات</span><b class="price">'+egp(sub)+'</b></div>'
         + '<div class="kv"><span>رسوم التوصيل — نقدًا لمسؤول التوصيل عند الاستلام</span><b class="price w3-fee-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeLegText(bid)+'</b></div>'
-        + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp(sub)+'</b></div>'
+        + ((i===0 && S.cartCoupon) ? '<div class="kv"><span>خصم الكوبون «'+esc(S.cartCoupon)+'»</span><b class="price">− '+egp(couponDiscount())+'</b></div>' : '')
+        + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp((i===0 && S.cartCoupon) ? Math.max(0, sub - couponDiscount()) : sub)+'</b></div>'
         + '<div class="kv"><span>الإجمالي الكامل (أونلاين + توصيل نقدًا)</span><b class="price w3-grand-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeGrandText(bid, sub)+'</b></div>'
         + '<div class="field" style="margin-top:10px"><label>طريقة الدفع</label>'
         + w3MethodOptionsHTML(methodsList[i], 'w3m-'+bid, !!(b && b.cat === 'pharmacy'))
@@ -22494,7 +22650,7 @@ placeOrder = function(){
         + '</div></section>';
     });
     h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">ملخص الدفع</h3>'
-      + '<div class="kv"><span>إجمالي ما تحوّله لأصحاب الأنشطة (أونلاين)</span><b class="price" id="w3-grand-online">'+egp(cartSubtotal())+'</b></div>'
+      + '<div class="kv"><span>إجمالي ما تحوّله لأصحاب الأنشطة (أونلاين)</span><b class="price" id="w3-grand-online">'+egp(Math.max(0, cartSubtotal() - couponDiscount()))+'</b></div>'
       + '<div class="kv"><span>إجمالي أجرة التوصيل — كاش لمسؤول التوصيل عند التسليم</span><b class="price" id="w3-grand-cod">'+w3GrandCodText()+'</b></div>'
       + '<p class="small muted" style="margin:6px 0 0">تدفع أونلاين فلوس كل صاحب نشاط لوحده، وتدفع أجرة التوصيل كاش لمسؤول التوصيل لما يوصّل لك الطلب.</p></section>'
       + '<div class="form-actions"><button class="btn btn-green" id="w3-confirm-btn" onclick="w3SubmitCheckout()"'+((window.__w3feeQuote || window.__w3feeFailed) ? '' : ' disabled title="جارٍ تحميل رسوم التوصيل من المنصة…"')+'>تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
@@ -22523,6 +22679,9 @@ function w3SubmitCheckout(){
   var ctx = window.__w3checkout;
   /* R14/F7 (تكييف E): معرّف مجموعة توصيل واحد لكل عملية شراء — الطلبات التي تشاركه تُعد شراءً واحدًا ويشارك القريبون منها مشوارًا ومسؤول توصيل واحدًا على الخادم. */
   var groupId = 'dg-' + Date.now() + '-' + Math.floor(Math.random()*100000);
+  /* Fix round 2 (D7): the validated coupon rides on the first order
+     actually posted (reset per checkout attempt). */
+  window.__w3couponSent = false;
   if(!ctx){ closeModal(); return; }
   /* R35 (D-56/D6): لا تأكيد قبل وصول عرض رسوم المنصة أو ظهور
      الاحتياطي المحلي الموسوم عند فشل الطلب — الزر نفسه معطّل حتى
@@ -22569,6 +22728,12 @@ function w3SubmitCheckout(){
         /* R14/F7: لا تُرسل رسوم توصيل محسوبة محليًا — الخادم يحسبها من place + vendorId
            (BD-4) ويعيدها في الرد (deliveryFee + cashOnDeliveryFee). */
         var body = {vendorId:bid, items:items, deliveryType:'delivery', paymentMethod:method, place:place, notes:notesParts.join(' | ')||undefined, deliveryGroupId:groupId, addressId:serverAddrId, deliveryPhone:(delPh||undefined)};
+        /* Fix round 2 (D7): the validated coupon rides on the FIRST
+           order that is actually posted (a fixed coupon must not
+           multiply across vendors; a pct coupon is identical either
+           way). The server re-validates the code and computes the
+           discount from that order's own subtotal. */
+        if(!window.__w3couponSent && S.cartCoupon){ body.couponCode = S.cartCoupon; window.__w3couponSent = true; }
         return dnCreatePost('/orders', body).then(function(o){
           /* R15 (R-14): مسح فوري بمجرّد نجاح الإنشاء — بمعرّف النشاط من
              الرد الخام نفسه، لا من المرآة؛ وبمعرّفات المنتجات من سياق
@@ -22588,6 +22753,10 @@ function w3SubmitCheckout(){
             }catch(e2){ mirror = {id:'srv-'+(o&&o.id), serverId:(o&&o.id), no:'', biz:bid, total:0, fee:0, paymentStatus:null, vendorPaymentDetail:null}; }
           }
           if(mirror){ mirror._checkoutPids = orderedPids.slice(); mirror._cartGenAtCheckout = (window.__w3cartGen||0); }
+          /* Fix round 2 (D7): the fallback mirror also carries the
+             server-stored coupon, so the «coupon used» check below
+             sees it even when the full mirror failed. */
+          if(mirror && o && o.couponCode && !mirror.couponCode) mirror.couponCode = o.couponCode;
           if(mirror && !mirror.sizeText){
             var szs = [];
             ctx.groups[bid].forEach(function(g){ if(g.c.size) szs.push(g.p.name+': '+g.c.size); });
@@ -22607,7 +22776,12 @@ function w3SubmitCheckout(){
     var donePids = [];
     done.forEach(function(m){ if(m && m._checkoutPids) donePids = donePids.concat(m._checkoutPids); });
     w3ClearCartForPids(donePids);
-    S.cartCoupon = null;
+    /* Fix round 2 (D7): the coupon leaves the cart only when it
+       actually landed on a created order (the mirror carries the
+       server-stored couponCode) — a fully failed checkout keeps the
+       validated coupon for the retry. */
+    var _couponUsed = done.some(function(m){ return m && m.couponCode; });
+    if(_couponUsed){ S.cartCoupon = null; S.cartCouponDiscount = 0; }
     closeModal(); renderCartBtn();
     /* R16 (F5): أبطل 'mine' أيضًا — القائمة المعروضة مصدرها /my-orders لا المرايا.
        ثم تحقق: إن لم يظهر أي طلب أُنشئ الآن في القائمة بعد الإبطال، أعد
@@ -36679,6 +36853,24 @@ function w45OwnerOpsLoad(){
 function w45OwnerOps(){
   if(!__w45.loaded.all) setTimeout(w45OwnerOpsLoad, 0);
   var h = '<p class="muted" style="margin-top:0">المسارات التي لم يكن لها أي قائمة في اللوحة — الوظائف وطلباتها والباحثون عن عمل، وطلبات الخدمة، وطلبات المعاينة، والأطباء — كلها هنا للمالك فقط: بحث وتعديل وإلغاء وحذف.</p>';
+  /* Fix round 2 (D8) — the owner can POST a job, not only search /
+     edit / delete. Fields mirror CreateJobDto (title, vendor,
+     specialization, salary, location, type, description); the new job
+     is prepended to the list below at once (w45CreateJob). */
+  var _w45vendors = (typeof S !== 'undefined' && S.businesses ? S.businesses : []).filter(function(b){ return b.status ? b.status === 'approved' : b.active !== false; });
+  h += '<section class="card form-card" style="margin-bottom:12px"><h3 style="margin:0 0 10px">إضافة وظيفة جديدة <span class="demo-badge">تظهر فورًا في قسم الوظائف</span></h3>'
+    + '<div class="form-grid">'
+    + '<div class="field"><label for="w45-nj-title">عنوان الوظيفة *</label><input id="w45-nj-title" placeholder="مثال: كاشير" /></div>'
+    + '<div class="field"><label for="w45-nj-vendor">النشاط / صاحب العمل *</label><select id="w45-nj-vendor">'
+    + (_w45vendors.length ? _w45vendors.map(function(b){ return '<option value="'+esc(b.id)+'">'+esc(b.name)+'</option>'; }).join('') : '<option value="">لا توجد أنشطة معتمدة بعد</option>')
+    + '</select></div>'
+    + '<div class="field"><label for="w45-nj-spec">التخصص</label><input id="w45-nj-spec" placeholder="مثال: مبيعات" /></div>'
+    + '<div class="field"><label for="w45-nj-salary">الراتب الشهري (ج.م)</label><input id="w45-nj-salary" type="number" min="1" placeholder="5000" /></div>'
+    + '<div class="field"><label for="w45-nj-area">المنطقة</label><input id="w45-nj-area" placeholder="ديرب نجم" value="ديرب نجم" /></div>'
+    + '<div class="field"><label for="w45-nj-type">نوع الدوام</label><select id="w45-nj-type"><option value="">—</option><option value="دوام كامل">دوام كامل</option><option value="دوام جزئي">دوام جزئي</option><option value="مؤقت">مؤقت</option><option value="عن بعد">عن بعد</option></select></div>'
+    + '</div>'
+    + '<div class="field" style="margin-top:10px"><label for="w45-nj-desc">وصف الوظيفة ومتطلباتها</label><textarea id="w45-nj-desc" rows="2" placeholder="المهام والشروط…"></textarea></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w45CreateJob()">'+icon('plus')+' نشر الوظيفة</button></div></section>';
   /* jobs */
   h += '<div class="sec-head"><h2>الوظائف (' + __w45.jobs.length + ')</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-jobs-q">بحث داخل الوظائف</label><input id="w45-oo-jobs-q" placeholder="ابحث بعنوان الوظيفة أو اسم الشركة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-jobs\')" /></div></section>'
@@ -36778,6 +36970,35 @@ function w45OwnerOps(){
   return h;
 }
 /* ownerops row handlers */
+/* Fix round 2 (D8) — the OWNER posts a job (POST /jobs, the same
+   endpoint the vendor form uses). After creation the job appears in
+   the list above immediately — the server row is prepended, and the
+   public jobs cache is invalidated so the job board shows it too. */
+function w45CreateJob(){
+  if(guardOwnerOnly('إضافة وظيفة جديدة')) return;
+  var gv = function(i){ var el = document.getElementById(i); return el ? el.value.trim() : ''; };
+  var title = gv('w45-nj-title');
+  var vendorId = gv('w45-nj-vendor');
+  var spec = gv('w45-nj-spec') || 'عام';
+  var salary = parseFloat(gv('w45-nj-salary'));
+  var area = gv('w45-nj-area') || 'ديرب نجم';
+  var type = gv('w45-nj-type');
+  var desc = gv('w45-nj-desc');
+  if(!title){ toast('عنوان الوظيفة مطلوب.', true); return; }
+  if(!vendorId){ toast('اختر النشاط / صاحب العمل أولًا.', true); return; }
+  var body = {vendorId: vendorId, title: title, specialization: spec, location: area, description: desc || undefined};
+  if(type) body.type = type;
+  if(salary > 0) body.salaryText = salary + ' جنيه';
+  dnCreatePost('/jobs', body).then(function(created){
+    if(created && created.id) __w45.jobs.unshift(created);
+    W8_JOBS = null; W8_JOBS_AT = 0;
+    try{ w8LoadJobs(); }catch(e){}
+    if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w45-nj-title', 'w45-nj-spec', 'w45-nj-salary', 'w45-nj-area', 'w45-nj-type', 'w45-nj-desc']);
+    addLog('نشر المالك وظيفة جديدة: «'+title+'» — على المنصة.');
+    render();
+    toast('نُشرت وظيفة «'+title+'» — تظهر الآن في قسم «الوظائف والتوظيف» عند المستخدمين.');
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر نشر الوظيفة.') : ((e && e.message) || 'تعذّر نشر الوظيفة.')), true); });
+}
 function w45EditJob(id){
   var j = null; __w45.jobs.forEach(function(x){ if(x.id === id) j = x; });
   if(!j){ toast('الوظيفة غير موجودة.', true); return; }
