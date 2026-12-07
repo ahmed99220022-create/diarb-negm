@@ -1899,12 +1899,26 @@ export class AdminService {
     const bySection: Record<string, number> = {};
     const byType: Record<string, number> = {};
     let total = 0;
+    // Fix round 2 (D9d) — حجوزات الخدمات بلا مورد (resourceId NULL)
+    // كانت تُرمى كلها في «unknown» رغم أن نشاطها معروف من
+    // booking.vendorId مباشرةً. القسم يُحلّ الآن بالترتيب نفسه
+    // الذي تستعمله صفوف التفاصيل أدناه: مورد الحجز، ثم نشاطه، ثم
+    // نشاط منتج الحجز؛ وإن تعذّر كل ذلك فالمفتاح «غير مصنّف» لا
+    // الكلمة الإنجليزية unknown.
+    const vendorByIdForCounts = new Map(
+      (await this.ds.getRepository(Vendor).find()).map((v) => [v.id, v]),
+    );
+    const productByIdForCounts = new Map(
+      (await this.ds.getRepository(Product).find()).map((p) => [p.id, p]),
+    );
     for (const b of all) {
       if (b.status === 'cancelled') continue;
       total += 1;
       // Fix round 8 — service bookings have resourceId NULL (no resource).
       const r = b.resourceId ? resById.get(b.resourceId) : undefined;
-      const section = r ? (catName.get(r.categoryId) ?? r.categoryId) : 'unknown';
+      const vId = b.vendorId ?? r?.vendorId ?? (b.productId ? productByIdForCounts.get(b.productId)?.vendorId : undefined) ?? null;
+      const categoryId = r?.categoryId ?? (vId ? vendorByIdForCounts.get(vId)?.categoryId : undefined) ?? null;
+      const section = categoryId ? (catName.get(categoryId) ?? categoryId) : 'غير مصنّف';
       bySection[section] = (bySection[section] ?? 0) + 1;
       if (r) byType[r.type] = (byType[r.type] ?? 0) + 1;
     }

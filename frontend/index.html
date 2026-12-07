@@ -5059,11 +5059,21 @@ function vendorProducts(b){
   }
   h += '<section><div class="grid" style="gap:10px">';
   if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد — أضف أول منتج من النموذج بالأعلى.</div>';
+  /* Fix round 2 (F9) — «طلبات سابقة» كانت عدادًا محليًا (p.orders)
+     يُبنى من الخادم بصفر دائمًا، فأظهر 0 رغم وجود طلبات. العدد
+     الصحيح من الخادم: تقرير النشاط byProduct (مباعة لكل منتج،
+     بمعرف المنتج). إن لم يكن محمّلًا بعد يُطلَب تحميله وتُعرض
+     حالة تحميل صادقة بدل الصفر الكاذب. */
+  var _vfin = wfinState('vendor');
+  if(!_vfin.data && !_vfin.loading && !_vfin.err) wfinLoad('vendor');
+  var _soldByProduct = {};
+  if(_vfin.data && _vfin.data.byProduct) _vfin.data.byProduct.forEach(function(r){ if(r && r.id) _soldByProduct[r.id] = Number(r.sold || 0); });
   prods.forEach(function(p){
+    var _sold = (_vfin.data && Object.prototype.hasOwnProperty.call(_soldByProduct, p.id)) ? _soldByProduct[p.id] : null;
     h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px;background:'+(p.color||'#11603f')+';color:#fff;border:0">'+icon(p.icon||'food')+'</span>'
       + '<div class="grow"><b class="t">'+esc(p.name)+'</b> '+(p.kind==='service' ? '<span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+(p.active===false?'<span class="pill pill-off">موقوف — مخفي عن المستخدمين</span>':(typeof reviewPill==='function'?reviewPill(p):'<span class="pill pill-paid">ظاهر للمستخدمين</span>'))+'<br />'
       + '<span class="price">'+egp(p.price)+'</span>'+(p.oldPrice?' <span class="old-price">'+egp(p.oldPrice)+'</span>':'')
-      + ' <span class="muted small">— المخزون: '+p.stock+' — طلبات سابقة: '+fmt(p.orders)+'</span><br />'
+      + ' <span class="muted small">— المخزون: '+p.stock+' — طلبات سابقة: '+(_sold === null ? (_vfin.loading ? 'جارٍ تحميل…' : '—') : fmt(_sold))+'</span><br />'
       + '<span class="small muted">'+esc(p.desc)+'</span></div>'
       + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="editingProd=\''+p.id+'\';render();window.scrollTo(0,0)">'+icon('edit')+' تعديل</button>'
       + '<button class="btn '+(p.active===false?'btn-green':'btn-gold')+' btn-sm" onclick="toggleProductActive(\''+p.id+'\')">'+(p.active===false?'إعادة النشر':'إيقاف المنتج')+'</button>'
@@ -7405,28 +7415,34 @@ function settledBiz(biz){
 }
 function vendorDue(biz){ return payGrossBiz(biz) - refundsBiz(biz) - settledBiz(biz); }
 var STL = {biz:null};
-/* REV-F1-W2 (D3): server subscription/commission ledger — «سجل العمليات
-   المالية» renders local-only S.payments, which is never synced from the
-   server in API mode, so a confirmed commission receipt / manual cash
-   settlement (both write a subscription_payments row via recordPayment)
-   never appeared and the ledger stayed «0 عملية». */
-var W4_SUB_LEDGER = undefined; /* undefined=loading, null=failed, []=loaded */
-var W4_SUB_LEDGER_AT = 0;
-function w4LoadSubLedger(){
-  return apiGet('/subscriptions/admin/payments').then(function(r){
-    W4_SUB_LEDGER = Array.isArray(r) ? r : [];
-    W4_SUB_LEDGER_AT = Date.now();
-  }).catch(function(){ W4_SUB_LEDGER = null; });
+/* Fix round 2 (ledgers) — «سجل العمليات المالية» هنا كان يقرأ
+   GET /subscriptions/admin/payments فقط (اشتراكات/عمولات)، بينما
+   دفتر صفحة «التقارير المالية» يقرأ GET /finance/ledger (إيصالات
+   مؤكدة + اشتراكات + إعلانات + استردادات + تحصيل نقدي + تكاليف)،
+   فظهر دفتر بعملية واحدة (1 جنيه) مقابل ~14 صفًا في التقارير.
+   الآن المصدران واحد: GET /finance/ledger بنفس فترة تقرير المالك
+   (wfinState('owner')) — فالدفتران لا يمكن أن يختلفا أبدًا. */
+var W4_FIN_LEDGER = undefined; /* undefined=loading, null=failed, []=loaded */
+var W4_FIN_LEDGER_AT = 0;
+function w4LoadFinLedger(){
+  var q = '';
+  try{ var _st = (typeof wfinState === 'function') ? wfinState('owner') : null; if(_st) q = wfinQS(_st); }catch(e){}
+  return apiGet('/finance/ledger' + q).then(function(r){
+    W4_FIN_LEDGER = Array.isArray(r) ? r : [];
+    W4_FIN_LEDGER_AT = Date.now();
+  }).catch(function(){ W4_FIN_LEDGER = null; });
 }
-function w4SubLedgerToLocal(r){
+function w4FinLedgerToLocal(r){
   if(!r) return null;
-  var isComm = r.kind === 'commission';
-  return {id: 'srv-' + r.id, txn: 'LEDGER-' + String(r.id || '').slice(0, 8).toUpperCase(),
-    refType: isComm ? 'commission' : 'sub',
-    label: (isComm ? 'عمولة — ' : 'اشتراك شهري — ') + (r.vendorName || 'نشاط'),
-    biz: r.vendorId, amount: Number(r.amount) || 0, method: r.method || null,
-    status: 'success', time: (typeof w3FmtCairo === 'function' && r.paidAt) ? w3FmtCairo(r.paidAt) : (r.paidAt || ''),
-    customer: r.ownerName || r.vendorName || 'صاحب نشاط', srvLedger: true, kind: r.kind};
+  var kindAr = {receipt:'إيصال مؤكد', subscription:'اشتراك/عمولة', ad:'إعلان مدفوع', refund:'استرداد معتمد', cost:'تكلفة', order:'تحصيل نقدي'}[r.kind] || r.kind;
+  var isComm = (r.label || '').indexOf('عمولة') === 0;
+  return {id: 'fin-' + (r.id || ''), txn: 'LEDGER-' + String(r.id || '').slice(0, 8).toUpperCase(),
+    refType: r.kind === 'subscription' ? (isComm ? 'commission' : 'sub') : 'other',
+    label: r.label || kindAr,
+    biz: r.vendorId || null, amount: Number(r.amount) || 0, method: null,
+    status: r.direction === 'out' ? 'refunded' : 'success',
+    time: (r.date || '') + (r.time ? ' ' + r.time : ''),
+    customer: r.actorName || '—', srvLedger: true, kind: r.kind, direction: r.direction, kindAr: kindAr};
 }
 function adminFinance(){
   /* R35 (F-LocalOnly, D-71): settlements are server rows — fetch the
@@ -7453,10 +7469,12 @@ function adminFinance(){
      record; local S.payments rows follow). The 15 s re-fetch keeps the
      ledger fresh after a confirm/cash-paid; w4ConfirmSubReceipt /
      w4SubCommissionCash / w4SubRecordPayment also invalidate it outright. */
-  if(typeof W4 !== 'undefined' && W4 && W4_SUB_LEDGER && W4_SUB_LEDGER_AT && Date.now() - W4_SUB_LEDGER_AT > 15000){ W4_SUB_LEDGER = undefined; }
-  if(typeof W4 !== 'undefined' && W4 && W4_SUB_LEDGER === undefined && !W4._subLedgerSyncing){ W4._subLedgerSyncing = true; w4LoadSubLedger().then(function(){ W4._subLedgerSyncing = false; try{ render(); }catch(e){} }); }
-  var srvLedgerRows = Array.isArray(W4_SUB_LEDGER) ? W4_SUB_LEDGER.map(w4SubLedgerToLocal).filter(Boolean) : [];
-  var ledgerRows = srvLedgerRows.concat(S.payments);
+  if(typeof W4 !== 'undefined' && W4 && W4_FIN_LEDGER && W4_FIN_LEDGER_AT && Date.now() - W4_FIN_LEDGER_AT > 15000){ W4_FIN_LEDGER = undefined; }
+  if(typeof W4 !== 'undefined' && W4 && W4_FIN_LEDGER === undefined && !W4._finLedgerSyncing){ W4._finLedgerSyncing = true; w4LoadFinLedger().then(function(){ W4._finLedgerSyncing = false; try{ render(); }catch(e){} }); }
+  /* Fix round 2 (ledgers) — الدفتر من الخادم وحده؛ صفوف S.payments
+     المحلية لا تُدمج (كانت فارغة في وضع API، وكانت «0 عملية»). */
+  var srvLedgerRows = Array.isArray(W4_FIN_LEDGER) ? W4_FIN_LEDGER.map(w4FinLedgerToLocal).filter(Boolean) : [];
+  var ledgerRows = srvLedgerRows;
   var subIncome = ledgerRows.filter(function(p){ return p.refType==='sub' && p.status==='success'; }).reduce(function(a,p){ return a+p.amount; },0);
   var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span><b>فصل محاسبي كامل:</b> أموال المستخدمين منفصلة عن مستحقات أصحاب الأنشطة، وعمولات المنصة <b>محسوبة فعليًا</b> من الطلبات الأونلاين بنسبة كل نشاط (10% افتراضيًا) — تُدفع للمالك وتُسجَّل من لوحة المشتركين. كل الأرقام أدناه محسوبة فعليًا من سجل العمليات.</span></div>'
     + '<div class="grid bucket-grid">'
@@ -7466,12 +7484,15 @@ function adminFinance(){
     + '<div class="card bucket"><h4>إيرادات اشتراكات المنصة</h4><span class="amt">'+egp(subIncome)+'</span><div class="small muted">اشتراكات شهرية مدفوعة فعليًا من أصحاب الأنشطة (عمليات «اشتراك» ناجحة)</div></div>'
     + '</div>';
   h += '<div class="sec-head"><h2>سجل العمليات المالية</h2><span class="line"></span><p>'+ledgerRows.length+' عملية</p></div>';
-  if(!ledgerRows.length) h += '<div class="empty">لا توجد عمليات مالية بعد.</div>';
+  h += '<p class="small muted" style="margin:-6px 0 12px">نفس دفتر صفحة «التقارير المالية» — المصدر واحد (GET /finance/ledger) ونفس الفترة: إيصالات مؤكدة + اشتراكات + إعلانات + استردادات معتمدة + تحصيل نقدي + تكاليف.</p>';
+  if(W4_FIN_LEDGER === undefined) h += '<div class="empty">جارٍ تحميل الدفتر من المنصة…</div>';
+  else if(W4_FIN_LEDGER === null) h += '<div class="empty">تعذّر تحميل الدفتر من المنصة — جرّب إعادة فتح القسم.</div>';
+  else if(!ledgerRows.length) h += '<div class="empty">لا توجد عمليات مالية بعد.</div>';
   else{
-    h += '<section class="card" style="padding:6px 10px;overflow-x:auto"><table class="fin-table"><thead><tr><th>رقم العملية</th><th>التاريخ والوقت</th><th>المرتبط</th><th>النشاط</th><th>المستخدم</th><th>طريقة الدفع</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>';
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto"><table class="fin-table"><thead><tr><th>رقم العملية</th><th>التاريخ والوقت</th><th>المرتبط</th><th>النشاط</th><th>المستخدم</th><th>النوع</th><th>المبلغ</th><th>الاتجاه</th></tr></thead><tbody>';
     ledgerRows.forEach(function(p){
       var b = bizOf(p.biz);
-      h += '<tr><td><b>'+esc(p.txn)+'</b></td><td>'+esc(p.time)+'</td><td>'+esc(p.label)+(p.srvLedger ? ' <span class="pill '+(p.kind==='commission'?'pill-gold':'pill-conf')+'">'+(p.kind==='commission'?'عمولة':'اشتراك')+'</span>' : '')+'</td><td>'+esc(b?b.name:'—')+'</td><td>'+esc(p.customer)+'</td><td>'+esc(methodLabel(p.method))+'</td><td><b>'+egp(p.amount)+'</b></td><td>'+payStatusPill(p.status)+'</td></tr>';
+      h += '<tr><td><b>'+esc(p.txn)+'</b></td><td>'+esc(p.time)+'</td><td>'+esc(p.label)+(p.srvLedger ? ' <span class="pill pill-conf">'+esc(p.kindAr || p.kind)+'</span>' : '')+'</td><td>'+esc(b?b.name:'—')+'</td><td>'+esc(p.customer)+'</td><td>'+esc(p.kindAr || methodLabel(p.method))+'</td><td><b>'+egp(p.amount)+'</b></td><td>'+(p.direction === 'out' ? '<span class="pill pill-grace">خارج</span>' : '<span class="pill pill-paid">داخل</span>')+'</td></tr>';
     });
     h += '</tbody></table></section>';
   }
@@ -14819,14 +14840,14 @@ function exportStatsCSV(){
      لا مصدر ثانٍ، فلا يختلف الملف عن الصفوف والإجماليات على الشاشة. */
   var st = wfinState('owner');
   if(!st.data){ toast('التقرير لم يُحمَّل بعد — انتظر اكتمال التحميل ثم أعد المحاولة.', true); return; }
-  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','المبلغ (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد']];
+  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد']];
   wfinBucketFilter(st.data.lines || [], st.bucket).forEach(function(l){
-    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0]);
+    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0]);
   });
   var t = st.data.totals || {};
   rows.push([]);
-  rows.push(['الإجماليات','','','','','','','', '', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0]);
-  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
+  rows.push(['الإجماليات','','','','','','','','','','', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0]);
+  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
@@ -26085,8 +26106,10 @@ adminStats = function(){
     var r = W4.reports;
     var bySection = r.bySection || {};
     var rows = Object.keys(bySection).map(function(slug){
-      var local = w4LocalCat(slug);
-      return '<tr><td><b>' + esc(w4CatName(local)) + '</b></td><td>' + fmt(bySection[slug]) + '</td></tr>';
+      /* Fix round 2 (D9d) — الخادم الآن يحلّ قسم حجوزات الخدمات من
+         نشاطها؛ المفتاح القديم 'unknown' يُعرض «غير مصنّف» دفاعًا. */
+      var local = (slug === 'unknown') ? 'غير مصنّف' : w4LocalCat(slug);
+      return '<tr><td><b>' + esc(slug === 'unknown' ? 'غير مصنّف' : w4CatName(local)) + '</b></td><td>' + fmt(bySection[slug]) + '</td></tr>';
     }).join('');
     h += '<div class="sec-head"><h2>تقرير الحجوزات من المنصة (غير الملغاة)</h2><span class="line"></span></div>'
       + '<div class="grid stat-grid">'
@@ -26373,7 +26396,7 @@ function w4ConfirmSubReceipt(receiptId){
     var _rc = null; try{ (W4_PENDING_SUB_RECEIPTS || []).forEach(function(_x){ if(_x && _x.id === receiptId) _rc = _x; }); }catch(e){}
     toast(_rc && _rc.kind === 'commission' ? 'تم تأكيد إيصال العمولة — سُجّل الدفع.' : 'تم تأكيد الإيصال — سُجّل الدفع ونُشّط الاشتراك.');
     W4_PENDING_SUB_RECEIPTS = undefined;
-    try{ if(typeof W4_SUB_LEDGER !== 'undefined') W4_SUB_LEDGER = undefined; }catch(e){}
+    try{ if(typeof W4_FIN_LEDGER !== 'undefined') W4_FIN_LEDGER = undefined; }catch(e){}
     var p = refreshServerVendors();
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
     return Promise.all([Promise.resolve(p).catch(function(){}), Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]);
@@ -26448,7 +26471,7 @@ function w4SubRecordPayment(subId, bizId){
   if(guardOwnerOnly('تسجيل دفعة اشتراك')) return;
   var method = (document.getElementById('w4-rec-method-' + bizId) || {}).value || 'cash';
   apiPost('/subscriptions/' + subId + '/record-payment', {method: method}).then(function(){
-    try{ if(typeof W4_SUB_LEDGER !== 'undefined') W4_SUB_LEDGER = undefined; }catch(e){}
+    try{ if(typeof W4_FIN_LEDGER !== 'undefined') W4_FIN_LEDGER = undefined; }catch(e){}
     toast('تم تسجيل الدفعة — الاشتراك نشط.');
     return refreshServerVendors();
   }).then(function(){
@@ -26463,7 +26486,7 @@ function w4SubCommissionCash(vendorId){
   var method = (document.getElementById('w4-comm-method-' + vendorId) || {}).value || 'cash';
   if(isNaN(amount) || amount < 0){ toast('أدخل مبلغ عمولة صحيحًا.', true); return; }
   apiPost('/subscriptions/vendor/' + vendorId + '/commission-cash-paid', {amount: amount, method: method}).then(function(){
-    try{ if(typeof W4_SUB_LEDGER !== 'undefined') W4_SUB_LEDGER = undefined; }catch(e){}
+    try{ if(typeof W4_FIN_LEDGER !== 'undefined') W4_FIN_LEDGER = undefined; }catch(e){}
     toast('تم تعليم عمولة ' + egp(amount) + ' مدفوعة (' + ({cash:'نقدي', wallet:'محفظة', instapay:'إنستاباي', bank_transfer:'تحويل بنكي'})[method] + ') لهذا النشاط.');
     /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
@@ -37267,8 +37290,17 @@ function wfinRerender(view){
 function wfinLoad(view, force){
   var st = wfinState(view);
   if(st.loading && !force) return Promise.resolve(st.data);
+  /* Fix round 2 (D9a) — جلبان متزامنان لنفس التقرير (صفحة التقارير
+     + متابعة المبيعات، أو «إعادة تحميل» أثناء جلب جارٍ) كانا يكتبان
+     st.data بترتيب وصولهما لا بترتيب إصدارهما: رد أقدم بفترة أضيق
+     أو ببيانات أقدم يصل متأخرًا فيحل محل الأحدث، فيقفز العنوان
+     31 ← 32 بين تحميلين بلا تغيير بيانات. رقم تسلسلي لكل جلب؛
+     الرد المتأخر عن أحدث جلب يُتجاهل — الأحدث إصدارًا وحده يكتب. */
+  st._seq = (st._seq || 0) + 1;
+  var mySeq = st._seq;
   st.loading = true; st.err = '';
   var p = apiGet('/finance/report' + wfinQS(st)).then(function(d){
+    if(mySeq !== st._seq) return st.data;
     st.data = d || null; st.loading = false;
     if(!st.data) st.err = 'empty';
     /* تكاليف المنصة + دفتر العمليات — للمالك/الموظف فقط؛ فشلهما لا
@@ -37280,12 +37312,26 @@ function wfinLoad(view, force){
     wfinRerender(view);
     return st.data;
   }).catch(function(e){
+    if(mySeq !== st._seq) return null;
     st.loading = false;
     st.err = (e && e.status === 403) ? 'forbidden' : ((e && e.message) || 'تعذّر تحميل التقرير');
     wfinRerender(view);
     return null;
   });
   return p;
+}
+/* Fix round 2 (D9e) — أزرار فترة سريعة بدل كتابة التواريخ يدويًا
+   (إدخال التاريخ الأصلي يرفض التعبئة النصية والأرقام تقع في
+   المقطع الخطأ): اليوم / آخر 7 أيام / آخر 30 يومًا / الكل.
+   الإدخالان الأصليان يبقيان بديلًا يدويًا. */
+function wfinSetRange(view, preset){
+  var st = wfinState(view);
+  var today = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
+  if(preset === 'today'){ st.from = today; st.to = today; }
+  else if(preset === '7d'){ st.from = (typeof cairoToday === 'function') ? cairoToday(-6) : dateISO(-6); st.to = today; }
+  else if(preset === '30d'){ st.from = (typeof cairoToday === 'function') ? cairoToday(-29) : dateISO(-29); st.to = today; }
+  else { st.from = ''; st.to = ''; }
+  wfinLoad(view, true);
 }
 function wfinSet(view, field, value){
   var st = wfinState(view);
@@ -37331,12 +37377,16 @@ function wfinLinesTableHTML(lines, opts){
   var shown = wfinBucketFilter(lines, opts.bucket);
   if(!shown.length) return '<div class="empty">لا توجد سطور في هذه الفترة — جرّب توسيع الفترة أو إزالة الفلاتر.</div>';
   var h = (opts.bucket ? '<p class="small muted" style="margin:0 0 8px">المعروض: ' + fmt(shown.length) + ' سطر (' + esc(wfinBucketAr(opts.bucket)) + ') من أصل ' + fmt(total) + ' — الإجماليات أعلاه لكل الفترة.</p>' : '')
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>المبلغ</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
+    /* Fix round 2 (F9/35-vs-50) — «المبلغ» الواحد كان يجمع البضاعة
+       + رسم التوصيل (35 + 15 = 50) بلا تفصيل، فيختلف عن مبلغ
+       الطلب على صفحة العميل (35). الآن الأعمدة الثلاثة ظاهرة:
+       البضاعة + التوصيل = الإجمالي. */
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>البضاعة</th><th>التوصيل</th><th>الإجمالي</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
   shown.forEach(function(l){
     h += '<tr><td>' + esc((l.date || '') + (l.time ? ' ' + l.time : '')) + '</td><td><b>' + esc(l.no || '—') + '</b></td><td>' + esc(l.item || '—') + '</td>'
       + (opts.hideVendor ? '' : '<td>' + esc(l.vendorName || '—') + '</td>')
       + (opts.hideCustomer ? '' : '<td>' + esc((opts.vendorView ? (l.customerName || '') : (l.customerName || l.vendorName || ''))) + (l.customerPhone ? '<br /><span class="small muted" dir="ltr">' + esc(l.customerPhone) + '</span>' : '') + '</td>')
-      + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
+      + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td>' + egp(Number(l.itemsAmount != null ? l.itemsAmount : l.amount || 0)) + '</td><td>' + egp(Number(l.deliveryFee || 0)) + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
       + '<td>' + egp(Number(l.paid || 0)) + '</td><td>' + egp(Number(l.supplied || 0)) + '</td><td>' + egp(Number(l.hold || 0)) + '</td><td>' + egp(Number(l.refunded || 0)) + '</td></tr>';
   });
   h += '</tbody></table></div>';
@@ -37359,13 +37409,17 @@ function wfinTotalsHTML(t, opts){
 }
 function wfinAggTableHTML(title, rows, kind){
   if(!rows || !rows.length) return '';
-  var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : 'اليوم')) + '</th><th>السطور</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th>' + (kind === 'vendor' ? '<th>عمولة</th>' : '') + '</tr></thead><tbody>';
-  var tp = 0, ts = 0, th = 0, tr = 0, tc = 0;
+  /* Fix round 2 (D9b) — جدول النشاط يُظهر مال الاشتراكات/الإعلانات
+     في أعمدة «الإجمالي/اشتراك/إعلانات» (كانت صفرًا في أعمدة مدفوع/
+     مورَّد رغم عدّ السطور)؛ وصف «بلا عميل محدد» في جدول العميل
+     يجمع سطور الاشتراكات/الإعلانات بلا عميل. */
+  var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : 'اليوم')) + '</th><th>السطور</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th>' + (kind === 'vendor' ? '<th>عمولة</th><th>الإجمالي</th><th>اشتراك</th><th>إعلانات</th>' : '') + '</tr></thead><tbody>';
+  var tp = 0, ts = 0, th = 0, tr = 0, tc = 0, tg = 0, tsub = 0, tad = 0;
   rows.forEach(function(r){
-    tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tc += Number(r.commission || 0);
-    h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (kind === 'vendor' ? '<td>' + egp(Number(r.commission || 0)) + '</td>' : '') + '</tr>';
+    tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0);
+    h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (kind === 'vendor' ? '<td>' + egp(Number(r.commission || 0)) + '</td><td>' + egp(Number(r.gross || 0)) + '</td><td>' + egp(Number(r.subscription || 0)) + '</td><td>' + egp(Number(r.adRevenue || 0)) + '</td>' : '') + '</tr>';
   });
-  h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b></td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b></td><td><b>' + egp(tr) + '</b></td>' + (kind === 'vendor' ? '<td><b>' + egp(tc) + '</b></td>' : '') + '</tr>';
+  h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b></td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b></td><td><b>' + egp(tr) + '</b></td>' + (kind === 'vendor' ? '<td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
   return h + '</tbody></table></div>';
 }
 function wfinByProductHTML(rows){
@@ -37447,7 +37501,7 @@ function wfinReportHTML(view, opts){
   var d = st.data, t = d.totals || {};
   var h = '';
   if(opts.filters){
-    h += '<section class="card form-card" style="margin-bottom:14px"><div class="form-grid">'
+    h += '<section class="card form-card" style="margin-bottom:14px"><div class="form-actions" style="margin-bottom:10px"><span class="small muted">الفترة:</span> <button class="btn btn-soft btn-sm" onclick="wfinSetRange(\'' + view + '\',\'today\')">اليوم</button> <button class="btn btn-soft btn-sm" onclick="wfinSetRange(\'' + view + '\',\'7d\')">آخر 7 أيام</button> <button class="btn btn-soft btn-sm" onclick="wfinSetRange(\'' + view + '\',\'30d\')">آخر 30 يومًا</button> <button class="btn btn-soft btn-sm" onclick="wfinSetRange(\'' + view + '\',\'all\')">الكل</button></div><div class="form-grid">'
       + '<div class="field"><label for="wfin-from-' + view + '">من تاريخ</label><input id="wfin-from-' + view + '" type="date" value="' + esc(st.from || '') + '" onchange="wfinSet(\'' + view + '\',\'from\',this.value)" /></div>'
       + '<div class="field"><label for="wfin-to-' + view + '">إلى تاريخ</label><input id="wfin-to-' + view + '" type="date" value="' + esc(st.to || '') + '" onchange="wfinSet(\'' + view + '\',\'to\',this.value)" /></div>'
       + (opts.person ? '<div class="field"><label for="wfin-person-' + view + '">تقرير شخص محدد (مالك/موظف فقط)</label><select id="wfin-person-' + view + '" onchange="wfinSetPerson(\'' + view + '\',this.value)">' + wfinPersonOptions(st).map(function(o){ return '<option value="' + esc(o.v) + '"' + (((st.personType && st.personId) ? (st.personType + ':' + st.personId) : '') === o.v ? ' selected' : '') + '>' + esc(o.t) + '</option>'; }).join('') + '</select></div>' : '')
@@ -37455,6 +37509,12 @@ function wfinReportHTML(view, opts){
       + '</div><p class="small muted" style="margin:8px 0 0">الفترة: ' + esc(d.from || st.from || 'البداية') + ' → ' + esc(d.to || st.to || 'اليوم') + ' — النطاق: ' + esc(d.scope || view) + (d.person ? ' — ' + esc(d.person.name || '') : '') + '</p></section>';
   }
   h += wfinTotalsHTML(t, {extra: view === 'owner' || view === 'employee'});
+  /* Fix round 2 (D9b) — إثبات المطابقة على الشاشة: العنوان وكل
+     جدول من رد واحد، والباقي غير المنسوب ظاهر في صفه لا مخفيًا. */
+  if(d.reconciliation){
+    var _rc = d.reconciliation;
+    h += '<p class="small muted" style="margin:0 0 14px">المطابقة: سطور التقرير <b>' + fmt(_rc.lines) + '</b> = حسب النشاط <b>' + fmt(_rc.byVendor) + '</b> = حسب العميل <b>' + fmt(_rc.byCustomer) + '</b> = التفصيل اليومي <b>' + fmt(_rc.daily) + '</b>' + (_rc.unattributedVendor ? ' — منها بلا نشاط محدد: <b>' + fmt(_rc.unattributedVendor) + '</b>' : '') + (_rc.unattributedCustomer ? ' — منها بلا عميل محدد (اشتراكات/إعلانات): <b>' + fmt(_rc.unattributedCustomer) + '</b>' : '') + '.</p>';
+  }
   h += wfinAggTableHTML('الإيرادات حسب النشاط', d.byVendor, 'vendor');
   h += wfinAggTableHTML('الإيرادات حسب العميل', d.byCustomer, 'customer');
   h += wfinAggTableHTML('التفصيل اليومي', d.daily, 'daily');
@@ -37478,12 +37538,12 @@ function wfinExportCSV(view){
   /* S1: التصدير يطابق ما تراه على الشاشة — فلتر المسار النشط يُطبَّق
      على السطور المصدَّرة أيضًا (الإجماليات تبقى إجماليات الفترة). */
   var expLines = wfinBucketFilter(st.data.lines || [], st.bucket);
-  var header = ['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','المبلغ (ج.م)'];
+  var header = ['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','التوصيل (ج.م)','الإجمالي (ج.م)'];
   if(view === 'courier') header.push('أجر التوصيل (ج.م)');
   header.push('الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد');
   var rows = [header];
   expLines.forEach(function(l){
-    var r = [l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.amount != null ? l.amount : ''];
+    var r = [l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : ''];
     if(view === 'courier') r.push(l.deliveryFee != null ? l.deliveryFee : '');
     r.push(l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0);
     rows.push(r);
