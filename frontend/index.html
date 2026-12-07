@@ -5538,6 +5538,15 @@ function adminDash(){
     W4._usersCountSyncing = true;
     apiGet('/admin/reports/dashboard-counters').then(function(c){ W4.usersCount = (c && c.users != null) ? Number(c.users) : null; W4._usersCountSyncing = false; try{ render(); }catch(e){} }).catch(function(){ W4._usersCountSyncing = false; });
   }
+  /* F16: عدّادا الطلبات والحجوزات لمن بلا admin.reports (منى) — يُجلبان
+     مرة واحدة من نقطة العدّادات نفسها ويُحفظان في W4.dashCounters؛ بلا
+     تقرير كانت البطاقات تقرأ 0/0 من مرآة محلية فارغة ثم «…» بلا رقم،
+     والآن الرقم الحقيقي من الخادم (أو null فيُحجب الكارت أدناه). النقطة
+     بلا @RequirePermissions عمدًا وتُعيد null لما لا يحق له رؤيته. */
+  if(typeof w4IsOwner === 'function' && !w4IsOwner() && typeof w19HasReportsPerm === 'function' && !w19HasReportsPerm() && typeof W4 !== 'undefined' && W4 && W4.dashCounters === undefined && !W4._dashCountersSyncing && typeof apiGet === 'function'){
+    W4._dashCountersSyncing = true;
+    apiGet('/admin/reports/dashboard-counters').then(function(c){ W4.dashCounters = {orders: (c && c.orders != null) ? Number(c.orders) : null, ordersCancelled: (c && c.ordersCancelled != null) ? Number(c.ordersCancelled) : null, bookings: (c && c.bookings != null) ? Number(c.bookings) : null}; W4._dashCountersSyncing = false; try{ render(); }catch(e){} }).catch(function(){ W4._dashCountersSyncing = false; });
+  }
   var usersCount = (typeof W4 !== 'undefined' && W4.users && Object.keys(W4.users).length) ? Object.keys(W4.users).length : ((typeof W4 !== 'undefined' && W4 && W4.usersCount !== undefined && W4.usersCount !== null) ? W4.usersCount : '…');
   /* عدّادا الطلبات والحجوزات لا يُظهران رقمًا قبل أول مزامنة W3 — «…» بدل صفر أو مرآة قديمة */
   var w3Synced = (typeof W3 !== 'undefined' && W3 && W3.lastSync > 0);
@@ -5565,12 +5574,43 @@ function adminDash(){
   var dashNoReport = !(typeof w19HasReportsPerm === 'function' && w19HasReportsPerm());
   var dashOrders = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.ordersTotal !== undefined && W4.reports.ordersTotal !== null) ? (Number(W4.reports.ordersTotal) + (dashOrdersCancelled || 0)) : (((typeof w19HasReportsPerm === 'function' && w19HasReportsPerm()) && !(typeof W4 !== 'undefined' && W4 && W4.reportsLoaded)) ? '…' : ((dashNoReport && !w4IsOwner()) ? '…' : (w3Synced ? S.orders.length : '…')));
   var dashBookings = (typeof W4 !== 'undefined' && W4 && W4.reports && W4.reports.total !== undefined && W4.reports.total !== null) ? W4.reports.total : ((dashNoReport && !w4IsOwner()) ? '…' : (w3Synced ? bookingSectionsTotal() : '…'));
+  /* F16: عدّادات الخادم تحلّ محل «…» لمن بلا admin.reports — الرقم
+     الحقيقي لمن يحق له رؤيته، والكارت يُحجب كله (لا صفر ولا «…»)
+     لمن لا يحق له. مسار المالك وحاملي admin.reports لا يُمسّ إطلاقًا. */
+  var dc = (typeof W4 !== 'undefined' && W4 && W4.dashCounters) || null;
+  var dcStaff = !!(dc && (typeof w4IsOwner === 'function' && !w4IsOwner()) && dashNoReport);
+  var dashOrdersHidden = false, dashBookingsHidden = false;
+  if(dcStaff){
+    if(dc.orders != null){ dashOrders = dc.orders; dashOrdersCancelled = dc.ordersCancelled; }
+    else if(dc.orders === null){ dashOrdersHidden = true; }
+    if(dc.bookings != null){ dashBookings = dc.bookings; }
+    else if(dc.bookings === null){ dashBookingsHidden = true; }
+  }
+  var ordersSub, bookingsSub;
+  if(dcStaff && dc.orders != null){
+    ordersSub = 'حسب عدّادات المنصة' + (dashOrdersCancelled == null ? '' : ' — منها ' + fmt(dashOrdersCancelled) + ' ملغاة');
+  } else if(typeof W4 !== 'undefined' && W4 && W4.reports){
+    ordersSub = 'حسب تقرير الطلبات والحجوزات من المنصة' + (dashOrdersCancelled === null ? '' : ' — منها '+fmt(dashOrdersCancelled)+' ملغاة');
+  } else if(dashNoReport && !w4IsOwner()){
+    ordersSub = 'العدد الكامل للمنصة يتطلب صلاحية التقارير (admin.reports) — افتح قسم «الطلبات والحجوزات» للقائمة ضمن نطاق صلاحياتك';
+  } else if(w3Synced){
+    ordersSub = 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية';
+  } else {
+    ordersSub = 'جارٍ تحميل الطلبات من المنصة…';
+  }
+  if(dcStaff && dc.bookings != null){
+    bookingsSub = 'إجمالي الحجوزات غير الملغاة — حسب عدّادات المنصة';
+  } else if(dashNoReport && !w4IsOwner()){
+    bookingsSub = 'العدد الكامل للمنصة يتطلب صلاحية التقارير (admin.reports) — افتح قسم «الطلبات والحجوزات» للقائمة ضمن نطاق صلاحياتك';
+  } else {
+    bookingsSub = 'إجمالي الحجوزات غير الملغاة (ملاعب + قاعات + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات';
+  }
   var overdue = (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.overdueCount !== undefined && W11.dues.overdueCount !== null) ? (Number(W11.dues.overdueCount) || 0) : '…';
   var h = '<div class="grid stat-grid">'
     + statCard('users','مستخدمون مسجلون', (usersCount === '…' ? '…' : fmt(usersCount)), 'إجمالي الحسابات المسجلة على المنصة')
     + statCard('store','الأنشطة', ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.length : '…'), ((typeof W4!=='undefined' && W4 && W4.lastSync>0) ? S.businesses.filter(function(b){return b.active;}).length + ' نشط حاليًا' : 'جارٍ تحميل الأنشطة من المنصة…'))
-    + statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), (typeof W4 !== 'undefined' && W4 && W4.reports) ? ('حسب تقرير الطلبات والحجوزات من المنصة' + (dashOrdersCancelled === null ? '' : ' — منها '+fmt(dashOrdersCancelled)+' ملغاة')) : ((dashNoReport && !w4IsOwner()) ? 'العدد الكامل للمنصة يتطلب صلاحية التقارير (admin.reports) — افتح قسم «الطلبات والحجوزات» للقائمة ضمن نطاق صلاحياتك' : (w3Synced ? 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية' : 'جارٍ تحميل الطلبات من المنصة…')))
-    + statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : fmt(dashBookings)), (dashNoReport && !w4IsOwner()) ? 'العدد الكامل للمنصة يتطلب صلاحية التقارير (admin.reports) — افتح قسم «الطلبات والحجوزات» للقائمة ضمن نطاق صلاحياتك' : 'إجمالي الحجوزات غير الملغاة (ملاعب + قاعات + طاولات + خدمات + أطباء) — نفس قاعدة تقرير الحجوزات من المنصة؛ طلبات الصيدلية تُعدّ ضمن الطلبات')
+    + (dashOrdersHidden ? '' : statCard('box','الطلبات', (dashOrders === '…' ? '…' : fmt(dashOrders)), ordersSub))
+    + (dashBookingsHidden ? '' : statCard('cap','الحجوزات', (dashBookings === '…' ? '…' : fmt(dashBookings)), bookingsSub))
     + ((canNow('payments','r') || canNow('subs','r')) ? statCard('wallet','اشتراكات — المدفوع فعلًا هذا الشهر', (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalPaidInPeriod !== undefined && W11.dues.totalPaidInPeriod !== null) ? egp(Number(W11.dues.totalPaidInPeriod) || 0) : ((typeof W6 !== 'undefined' && W6 && W6.subsData && !Array.isArray(W6.subsData) && W6.subsData.totals && W6.subsData.totals.totalPaidInRange !== undefined && W6.subsData.totals.totalPaidInRange !== null) ? egp(Number(W6.subsData.totals.totalPaidInRange) || 0) : '…'), 'المستحق غير المسدد: ' + ((typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalOwed !== undefined && W11.dues.totalOwed !== null) ? egp(Number(W11.dues.totalOwed) || 0) : '…')) : '')
     + (canNow('subs','r') ? statCard('bell','اشتراكات تحتاج متابعة', overdue, 'متأخر أو موقوف مؤقتًا') : '')
     + '</div>';
@@ -13365,7 +13405,20 @@ function loyaltyVisibleForCustomer(){
   return false;
 }
 /* ---- Permissions & visibility ---- */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'orders', ops:'orders', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'orders', support:'orders', tasks:'orders', settings:'__owner__', comm:'__owner__', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders'};
+/* F15: كل تبويب يُقاس بنطاق بياناته هو لا بنطاق «orders» العام — كان
+   'orders' يفتح للتوصيل ومركز العمليات والشكاوى والدعم والمهام معًا،
+   فظهرت لمنى (orders.view) أقسام لا تملك قراءتها. القاعدة: التبويب
+   ظاهر لمن يحمل قراءة نطاقه (أو manage فيه، انظر adminTabVisible).
+   - ops: محتواه للمالك وحده أصلًا (adminOps يعرض «للمالك فقط» لغيره
+     لأن نقطة بياناته لا تخدم إلا المالك) — فظهوره «__owner__» يطابق
+     بوابة محتواه، لا نطاقًا وهميًا. نقطة بيانات مركز عمليات لمن يحمل
+     ops.view عملٌ لاحق، لا جزء من هذه الشريحة.
+   - complaints/support: تذاكر (tickets.view)؛ tasks: مهام (tasks)؛
+     delivery: توصيل (deliveries.view لا orders.view).
+   - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
+     في adminTabVisible أدناه، نفس حارس saveNews).
+   - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -13408,7 +13461,16 @@ function adminTabVisible(tab){
     }catch(e){ return false; }
   }
   if(tab === 'stats' && w18HasReportsPerm()) return true;
-  return canNow(d, 'r');
+  /* F15: «الطلبات والحجوزات» يُفتح بقراءة الطلبات أو قراءة الحجوزات —
+     دور بقراءة واحدة منهما فقط يرى التبويب (قائمتاه منفصلتان داخله). */
+  if(tab === 'ordersbookings') return canNow('orders','r') || canNow('bookings','r') || canNow('orders','m') || canNow('bookings','m');
+  /* F15: «إدارة الأخبار» منصة نشر لا قراءة — تُفتح لمن يستطيع النشر
+     (cats.write، نفس حارس saveNews) لا لكل قارئ أقسام. */
+  if(tab === 'newsadmin') return canNow('cats','w');
+  /* F15: manage يضمّ القراءة لغرض الظهور — دور يحمل tasks.manage
+     (الدعم) يرى تبويب المهام وإن لم يحمل tasks.view صراحةً؛ manage
+     خانة مستقلة في المصفوفة (F13) لكنها تعني عمليًا كل شيء في نطاقها. */
+  return canNow(d, 'r') || canNow(d, 'm');
 }
 function vendorVis(k){
   if(!S.settings) S.settings = {};

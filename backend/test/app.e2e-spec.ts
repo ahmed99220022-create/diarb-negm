@@ -2766,3 +2766,105 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     expect((await setStatus(vr1, 'cancelled')).status).toBe(400);
   });
 });
+
+describe('F16 — unscoped platform staff read orders/bookings platform-wide', () => {
+  const ROLE_PERMS = ['orders.view', 'bookings.view', 'vendors.view', 'categories.view', 'products.view', 'notifications.view', 'deliveries.view'];
+
+  async function createRole(token: string, name: string, permissions: string[]) {
+    const { status, body } = await req('POST', '/admin/roles', token, { name, permissions, description: 'F16 e2e role' });
+    expect(status).toBe(201);
+    expect((body as any).id).toBeTruthy();
+    return body as any;
+  }
+
+  async function assignRole(token: string, userId: string, customRoleId: string | null, scopeVendorId?: string | null) {
+    const { status } = await req('POST', `/admin/users/${userId}/assign-role`, token, { customRoleId, scopeVendorId: scopeVendorId ?? null });
+    expect([200, 201]).toContain(status);
+  }
+
+  async function firstVendorWithProduct() {
+    const vendors = await get('/vendors');
+    expect(vendors.status).toBe(200);
+    for (const v of vendors.body as any[]) {
+      const prods = await get(`/vendors/${v.id}/products`);
+      if (prods.status === 200 && Array.isArray(prods.body) && prods.body.length) {
+        return { vendorId: v.id as string, productId: prods.body[0].id as string };
+      }
+    }
+    throw new Error('no vendor with a product');
+  }
+
+  async function makeCashOrder(token: string, vendorId: string, productId: string) {
+    const { status, body } = await req('POST', '/orders', token, {
+      vendorId, items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(status);
+    expect((body as any).id).toBeTruthy();
+    return body as any;
+  }
+
+  it('unscoped staff with orders/bookings.view see all rows + true counters; scoped staff stay in scope; plain customers see only their own', async () => {
+    const admin = await ownerToken();
+    const { vendorId: v1, productId } = await firstVendorWithProduct();
+    const buyer = await freshCustomer();
+    const order = await makeCashOrder(buyer.token, v1, productId);
+
+    const ownerOrders = await req('GET', '/orders', admin);
+    expect(ownerOrders.status).toBe(200);
+    const ownerOrderIds = (ownerOrders.body as any[]).map((o: any) => o.id);
+    expect(ownerOrderIds).toContain(order.id);
+    const ownerBookings = await req('GET', '/bookings', admin);
+    expect(ownerBookings.status).toBe(200);
+
+    // Unscoped receptionist-role holder: platform-wide rows + counters.
+    const staff = await freshCustomer();
+    const role = await createRole(admin, `f16-receptionist-${Date.now()}`, ROLE_PERMS);
+    await assignRole(admin, staff.id, role.id);
+    const staffOrders = await req('GET', '/orders', staff.token);
+    expect(staffOrders.status).toBe(200);
+    expect((staffOrders.body as any[]).map((o: any) => o.id)).toEqual(ownerOrderIds);
+    expect((await req('GET', `/orders/${order.id}`, staff.token)).status).toBe(200);
+    const staffBookings = await req('GET', '/bookings', staff.token);
+    expect(staffBookings.status).toBe(200);
+    expect((staffBookings.body as any[]).length).toBe((ownerBookings.body as any[]).length);
+    const counters = await req('GET', '/admin/reports/dashboard-counters', staff.token);
+    expect(counters.status).toBe(200);
+    expect(typeof (counters.body as any).orders).toBe('number');
+    expect((counters.body as any).orders).toBe((staffOrders.body as any[]).length);
+    expect(typeof (counters.body as any).bookings).toBe('number');
+    expect((counters.body as any).users).toBeNull();
+
+    // Plain customer (no custom role) sees only their own orders.
+    const stranger = await freshCustomer();
+    const strangerOrders = await req('GET', '/orders', stranger.token);
+    expect(strangerOrders.status).toBe(200);
+    expect((strangerOrders.body as any[]).map((o: any) => o.id)).not.toContain(order.id);
+
+    // Staff with a role holding no orders.view gets 403 from the guard,
+    // and null counters for what they may not see.
+    const catsOnly = await freshCustomer();
+    const catsRole = await createRole(admin, `f16-cats-${Date.now()}`, ['categories.view']);
+    await assignRole(admin, catsOnly.id, catsRole.id);
+    expect((await req('GET', '/orders', catsOnly.token)).status).toBe(403);
+    const catsCounters = await req('GET', '/admin/reports/dashboard-counters', catsOnly.token);
+    expect(catsCounters.status).toBe(200);
+    expect((catsCounters.body as any).orders).toBeNull();
+    expect((catsCounters.body as any).bookings).toBeNull();
+
+    // Scoped staff: scope to another vendor -> the order disappears;
+    // scope to the order's vendor -> it reappears.
+    const vendors = await get('/vendors');
+    const v2 = (vendors.body as any[]).find((v: any) => v.id !== v1);
+    expect(v2).toBeTruthy();
+    const scoped = await freshCustomer();
+    await assignRole(admin, scoped.id, role.id, v2.id);
+    const scopedOut = await req('GET', '/orders', scoped.token);
+    expect(scopedOut.status).toBe(200);
+    expect((scopedOut.body as any[]).map((o: any) => o.id)).not.toContain(order.id);
+    await assignRole(admin, scoped.id, role.id, v1);
+    const scopedIn = await req('GET', '/orders', scoped.token);
+    expect(scopedIn.status).toBe(200);
+    expect((scopedIn.body as any[]).map((o: any) => o.id)).toContain(order.id);
+  });
+});

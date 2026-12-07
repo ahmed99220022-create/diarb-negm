@@ -884,8 +884,29 @@ export class CommerceService {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
     const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
-    return permissions.includes('*')
-      || (permissions.includes(viewPerm) && scopeVendorId === vendorId);
+    if (permissions.includes('*')) return true;
+    if (!permissions.includes(viewPerm)) return false;
+    if (scopeVendorId) return scopeVendorId === vendorId;
+    // F16: موظف منصة بلا نطاق يقرأ المنصة كلها إن حمل دورًا مخصّصًا —
+    // انظر unscopedStaffMayReadAll أدناه (نفس قاعدة العدّادات).
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    return !!dbUser?.customRoleId;
+  }
+  /** F16 — قراءة المنصة الكاملة لموظف بلا نطاق: حامل دور موظفين مخصّص
+   *  (customRoleId) بلا scopeVendorId، وصلاحياته الفعلية تشمل صلاحية
+   *  القراءة، يقرأ صفوف المنصة كلها — نفس قاعدة عدّادات لوحة المعلومات
+   *  (GET /admin/reports/dashboard-counters) التي تحسب «الكل» لحاملي
+   *  القراءة بلا نطاق، وإلا بقي تبويب «الطلبات والحجوزات» فارغًا لهم
+   *  بينما العدّاد يعرض أرقام المنصة. هذا مقيّد بالصلاحية وبالدور
+   *  المخصّص معًا، لا التفاف blanket مثل تجاوز employeeId الذي أزالته
+   *  R35 (D-62): بلا صلاحية القراءة لا يُقرأ شيء، وبلا دور مخصّص يبقى
+   *  العميل/التاجر على قاعدة صفوفه هو. ذو النطاق يبقى داخل نطاقه. */
+  private async unscopedStaffMayReadAll(user: AuthedUser, viewPerm: string): Promise<boolean> {
+    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    if (scopeVendorId) return false;
+    if (!permissions.includes('*') && !permissions.includes(viewPerm)) return false;
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    return !!dbUser?.customRoleId;
   }
   /** R35 (D-62) — vendor ids this caller may read business rows for:
    *  vendors he owns, plus his scope vendor when his effective
@@ -1969,6 +1990,13 @@ export class CommerceService {
 
   async listOrders(user: AuthedUser) {
     if (user.role === 'admin') {
+      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
+      return this.presentOrders(all);
+    }
+    // F16: موظف منصة بلا نطاق يحمل orders.view يقرأ طلبات المنصة كلها
+    // (انظر unscopedStaffMayReadAll) — وإلا بقي تبويب «الطلبات
+    // والحجوزات» فارغًا له بينما عدّاد اللوحة يعرض أرقام المنصة.
+    if (await this.unscopedStaffMayReadAll(user, 'orders.view')) {
       const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
       return this.presentOrders(all);
     }
@@ -5900,6 +5928,11 @@ export class CommerceService {
 
   async listBookings(user: AuthedUser) {
     if (user.role === 'admin') {
+      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
+    }
+    // F16: موظف منصة بلا نطاق يحمل bookings.view يقرأ حجوزات المنصة
+    // كلها (انظر unscopedStaffMayReadAll) — نفس قاعدة listOrders أعلاه.
+    if (await this.unscopedStaffMayReadAll(user, 'bookings.view')) {
       return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
     }
     // R35 — role-column free: a courier-role user who owns a business
