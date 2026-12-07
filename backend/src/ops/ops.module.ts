@@ -15,6 +15,7 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, Min } from 'class-validator';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import {
   Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
   Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
@@ -2092,10 +2093,14 @@ export class OpsService {
     return { deleted: true, employeeId: id, userId: e.userId, jobTitle: e.jobTitle, activityDeleted: activity.affected ?? 0, roleCleared };
   }
   /** Owner creates an employee + login account in one call. The temporary
-   *  password (`Diarb-Temp-####`) is returned ONCE — the owner shows it to
-   *  the employee, who must change it on first login. */
+   *  password is returned ONCE — the owner shows it to the employee, who
+   *  must change it on first login. Security finish-line (2026-12-07):
+   *  the old `Diarb-Temp-####` was 4 decimal digits from Math.random —
+   *  9,000 combinations, no expiry, guessable in days at the login
+   *  lockout rate and in minutes through the unmetered change-password
+   *  path. Now 8 chars from crypto.randomBytes (48 bits). */
   private makeTempPassword() {
-    return `Diarb-Temp-${String(Math.floor(1000 + Math.random() * 9000))}`;
+    return `Diarb-Temp-${crypto.randomBytes(6).toString('base64url')}`;
   }
   async createEmployeeWithUser(user: AuthedUser, dto: EmployeeWithUserDto) {
     // Fix round 5, H9 — resolve the person FIRST. The old code looked
@@ -2187,8 +2192,19 @@ export class OpsService {
     return { employee: e, tempPassword };
   }
   /** Owner re-issues a temporary password any time (old one stops working).
-   *  Returned ONCE; the employee must change it on next login. */
+   *  Returned ONCE; the employee must change it on next login.
+   *  Security finish-line (2026-12-07): resetting ANY user's password is
+   *  Ahmed-alone — the same rule R35 (D-66) enforced on
+   *  POST /admin/users/:id/reset-password. The old code gated this only
+   *  on the grantable `employees.manage` permission, so a staff member
+   *  holding it could reset any employee's password — including an
+   *  employee row linked to the owner's own account (such rows exist;
+   *  B6 only guards terminate/delete) — and take the account over.
+   *  The DB-role owner check closes that chain; the tokenVersion bump
+   *  kills every already-issued token for the account at once. */
   async tempPasswordForEmployee(id: string, user: AuthedUser) {
+    const caller = await this.users.findOne({ where: { id: user.id } });
+    if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
@@ -2199,6 +2215,9 @@ export class OpsService {
     u.passwordHash = await bcrypt.hash(tempPassword, 10);
     u.mustChangePassword = true;
     await this.users.save(u);
+    // Revoke every already-issued token: the old password's sessions
+    // must die with it, not linger behind the mustChangePassword gate.
+    await this.users.increment({ id: u.id }, 'tokenVersion', 1);
     await this.empActivity.save(this.empActivity.create({
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));
@@ -2207,6 +2226,11 @@ export class OpsService {
   }
   async resetEmployeePassword(id: string, user: AuthedUser, newPassword: string) {
     if (!newPassword || newPassword.length < 6) throw new BadRequestException('New password must be at least 6 characters');
+    // Security finish-line (2026-12-07): owner-only, like
+    // tempPasswordForEmployee above — a grantable `employees.manage`
+    // must never be enough to set another person's password.
+    const caller = await this.users.findOne({ where: { id: user.id } });
+    if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
@@ -2216,6 +2240,8 @@ export class OpsService {
     u.passwordHash = await bcrypt.hash(newPassword, 10);
     u.mustChangePassword = true;
     await this.users.save(u);
+    // Revoke every already-issued token (see tempPasswordForEmployee).
+    await this.users.increment({ id: u.id }, 'tokenVersion', 1);
     await this.empActivity.save(this.empActivity.create({
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));

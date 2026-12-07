@@ -32,6 +32,9 @@ function makeService(rowsById: Map<string, Row>) {
   const users = {
     findOne: jest.fn(async ({ where }: { where: Row }) => rowsById.get(where.id as string) ?? null),
     save: jest.fn(async (u: Row) => { saved.push({ ...u }); return u; }),
+    // Security finish-line: resetUserPassword bumps tokenVersion to
+    // revoke already-issued tokens.
+    increment: jest.fn(async () => ({})),
   };
   const audit = {
     create: jest.fn((x: unknown) => x),
