@@ -13,6 +13,86 @@ function makeAuth() {
   return new AuthService(users as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
 }
 
+describe('security finish-line — loginEmail alias, change-password limit, OTP cooldown', () => {
+  const OWNER_HASH = bcrypt.hashSync('OwnerPass2026!', 10);
+  const OWNER_EMAIL_ROW = {
+    id: 'u-admin', role: 'admin', phone: '01000000000',
+    email: 'ahmed99220022@gmail.com', passwordHash: OWNER_HASH,
+    fullName: 'المالك', emailVerified: true, phoneVerified: true,
+    status: 'active', tokenVersion: 0, mustChangePassword: false,
+  };
+
+  function makeFullAuth(otpLatest: any = null) {
+    const users = {
+      findOne: async () => ({ ...OWNER_EMAIL_ROW }),
+      save: async (u: any) => u,
+      increment: async () => ({}),
+    };
+    const otps = {
+      findOne: async () => otpLatest,
+      update: async () => ({}),
+      save: async (x: any) => x,
+      create: (x: any) => x,
+    };
+    const employees = { findOne: async () => null };
+    const vendors = { find: async () => [] };
+    const couriers = { findOne: async () => null };
+    const audit = { save: async (x: any) => x, create: (x: any) => x };
+    const roles = { findOne: async () => null };
+    const jwt = { sign: () => 'tok' };
+    return new AuthService(
+      users as never, otps as never, employees as never, vendors as never,
+      couriers as never, audit as never, roles as never, jwt as never, {} as never,
+    );
+  }
+
+  it("loginEmail: failures via the 'admin' alias and via the real owner email share one budget", async () => {
+    const auth = makeFullAuth();
+    for (let i = 1; i <= 3; i++) {
+      await expect(auth.loginEmail({ email: 'admin', password: `wrong-${i}` }))
+        .rejects.toThrow('Invalid email or password');
+    }
+    for (let i = 4; i <= 5; i++) {
+      await expect(auth.loginEmail({ email: 'ahmed99220022@gmail.com', password: `wrong-${i}` }))
+        .rejects.toThrow('Invalid email or password');
+    }
+    await expect(auth.loginEmail({ email: 'admin', password: 'OwnerPass2026!' }))
+      .rejects.toThrow('Too many login attempts');
+    await expect(auth.loginEmail({ email: 'ahmed99220022@gmail.com', password: 'OwnerPass2026!' }))
+      .rejects.toThrow('Too many login attempts');
+  });
+
+  it('changePassword: 5 wrong current passwords lock the user out; success clears the count', async () => {
+    const auth = makeFullAuth();
+    for (let i = 1; i <= 5; i++) {
+      await expect(auth.changePassword('u-admin', { currentPassword: `wrong-${i}`, newPassword: 'NewPass2026!' }))
+        .rejects.toThrow('Current password is incorrect');
+    }
+    await expect(auth.changePassword('u-admin', { currentPassword: 'OwnerPass2026!', newPassword: 'NewPass2026!' }))
+      .rejects.toThrow('Too many login attempts');
+
+    const fresh = makeFullAuth();
+    await expect(fresh.changePassword('u-admin', { currentPassword: 'wrong-1', newPassword: 'NewPass2026!' }))
+      .rejects.toThrow('Current password is incorrect');
+    const ok = await fresh.changePassword('u-admin', { currentPassword: 'OwnerPass2026!', newPassword: 'NewPass2026!' });
+    expect(ok.changed).toBe(true);
+    // After the success the counter is cleared: a new wrong guess is a
+    // plain 401, not a lockout.
+    await expect(fresh.changePassword('u-admin', { currentPassword: 'wrong-2', newPassword: 'NewPass2026!' }))
+      .rejects.toThrow('Current password is incorrect');
+  }, 30000);
+
+  it('requestOtp: a code issued within the last 60 s blocks a second request (429)', async () => {
+    const recent = { createdAt: new Date() };
+    const auth = makeFullAuth(recent);
+    await expect(auth.requestOtp('01000000001')).rejects.toThrow('Please wait a minute');
+    const free = makeFullAuth(null);
+    const r = await free.requestOtp('01000000001');
+    expect(r.phone).toBe('01000000001');
+    expect(r.code).toMatch(/^\d{6}$/);
+  });
+});
+
 describe('R64 reset password gate (D27) — login lockout rule', () => {
   it('correct password verifies and clears the failure count', async () => {
     const auth = makeAuth();

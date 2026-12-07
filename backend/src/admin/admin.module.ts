@@ -8,6 +8,7 @@ import {
   Header,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import * as crypto from 'crypto';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not, QueryFailedError, Brackets } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
@@ -1720,8 +1721,12 @@ export class AdminService {
    *  employee — not only employees). A temporary password is generated
    *  and returned ONCE; the user must change it on next login. Owner-only.
    *  The temp password value is never written to the audit log. */
+  /** Security finish-line (2026-12-07): the old `Diarb-Temp-####` was
+   *  4 decimal digits from Math.random — 9,000 combinations, no expiry.
+   *  Now 8 chars from crypto.randomBytes (48 bits). Same shape as the
+   *  employee temp password in ops.module.ts. */
   private makeTempPassword() {
-    return `Diarb-Temp-${String(Math.floor(1000 + Math.random() * 9000))}`;
+    return `Diarb-Temp-${crypto.randomBytes(6).toString('base64url')}`;
   }
   async resetUserPassword(id: string, admin: AuthedUser) {
     // R35 (D-66): resetting ANY user's password is Ahmed-alone, like
@@ -1770,6 +1775,12 @@ export class AdminService {
     // activation wins: never overwrite a method already recorded.
     if (wasPendingReset && (u.emailVerified || u.phoneVerified) && !u.activationMethod) u.activationMethod = 'manual';
     await this.users.save(u);
+    // Security finish-line (2026-12-07): a forced password reset must
+    // kill every already-issued token for the account at once — the
+    // mustChangePassword gate alone still left /auth/me, /auth/permissions
+    // and /auth/change-password reachable on a stolen token. (The owner
+    // resetting his own password logs himself out; that is intended.)
+    await this.users.increment({ id: u.id }, 'tokenVersion', 1);
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: actor?.fullName ?? null,
