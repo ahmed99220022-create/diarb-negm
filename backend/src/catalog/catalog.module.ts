@@ -757,25 +757,35 @@ export class CatalogService {
     // R55: a non-UUID ownerId can match no vendor (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (ownerId && !UUID_RE.test(ownerId)) return [];
-    const list = await this.vendors.find({
-      where: {
-        ...(categoryId ? { categoryId } : {}),
-        ...(status ? { status: status as Vendor['status'] } : {}),
-        ...(ownerId ? { ownerId } : {}),
-      },
-      order: { createdAt: 'DESC' },
-    });
-    let out = list;
+    let out: Vendor[];
     if (q?.trim()) {
+      // PERF — the search used to load EVERY vendor AND every user and
+      // filter in JS. Push it to the DB: vendor name/phone ILIKE, or the
+      // owner's name/phone via EXISTS. Same match semantics
+      // (case-insensitive substring on the name fields, plain substring
+      // on phones); % and _ in the query are escaped so they match
+      // literally.
       const needle = q.trim().toLowerCase();
-      const users = await this.users.find();
-      const byId = new Map(users.map((u) => [u.id, u]));
-      out = out.filter((v) => {
-        const owner = byId.get(v.ownerId);
-        return v.nameAr.toLowerCase().includes(needle)
-          || (v.phone ?? '').includes(needle)
-          || (owner?.fullName ?? '').toLowerCase().includes(needle)
-          || (owner?.phone ?? '').includes(needle);
+      const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const qb = this.vendors.createQueryBuilder('v');
+      if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
+      if (status) qb.andWhere('v.status = :st', { st: status });
+      if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
+      qb.andWhere(
+        `(v."nameAr" ILIKE :like OR v.phone LIKE :like OR EXISTS (
+           SELECT 1 FROM users u WHERE u.id = v."ownerId"
+             AND (u."fullName" ILIKE :like OR u.phone LIKE :like)))`,
+        { like },
+      );
+      out = await qb.orderBy('v."createdAt"', 'DESC').getMany();
+    } else {
+      out = await this.vendors.find({
+        where: {
+          ...(categoryId ? { categoryId } : {}),
+          ...(status ? { status: status as Vendor['status'] } : {}),
+          ...(ownerId ? { ownerId } : {}),
+        },
+        order: { createdAt: 'DESC' },
       });
     }
     if (from || to) {
