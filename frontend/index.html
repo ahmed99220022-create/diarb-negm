@@ -16292,7 +16292,7 @@ function openRegister(msg, edit){
   if(accountActive()){
     var cu = currentCustomer();
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حسابك مفعّل</h3>'
-      + '<div class="notice notice-green">'+icon('check')+'<span>حسابك مسجّل ومفعّل بكود التفعيل:<br /><b>'+esc(S.account.name||'')+'</b>'+(S.account.email ? ' — '+esc(S.account.email) : '')+'<br />يمكنك الآن الطلب والحجز واستخدام كل خدمات المنصة.</span></div>'
+      + '<div class="notice notice-green">'+icon('check')+'<span>حسابك مسجّل و'+esc(typeof wfinActivationLabel==='function'?wfinActivationLabel():'مفعّل')+':<br /><b>'+esc(S.account.name||'')+'</b>'+(S.account.email ? ' — '+esc(S.account.email) : '')+'<br />يمكنك الآن الطلب والحجز واستخدام كل خدمات المنصة.</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">فتح حسابي</button>'
       + ((cu) ? '<button class="btn btn-gold" onclick="closeModal();openAdvertise()">أنا صاحب نشاط — أريد الإعلان</button>' : '')
       + '<button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
@@ -36428,11 +36428,11 @@ function wfinState(view){
   return WFIN_VIEWS[view];
 }
 /* F27 (role-audit): التسمية كانت «مفعّل بكود التفعيل» دائمًا حتى للحسابات
-   التي فعّلها المالك يدويًا بعد فشل إرسال الكود. الخادم لا يرسل طريقة
-   التفعيل بعد (انظر تقرير الجولة — الحقل المطلوب: activationMethod على
-   /auth/me)، فلا تُدَّعى طريقة غير مثبَتة: «مفعّل بكود التفعيل» فقط إن
-   حمل السجل طريقة 'code' صراحةً، و«مفعّل من الإدارة» إن حمل 'manual'،
-   وإلا «مفعّل» وحدها. */
+   التي فعّلها المالك يدويًا بعد فشل إرسال الكود. الطريقة تأتي الآن من
+   الخادم (User.activationMethod على /auth/me وفي دليل الأعضاء):
+   «مفعّل بكود التفعيل» فقط إن حمل السجل طريقة 'code' صراحةً، و«مفعّل
+   من الإدارة» إن حمل 'manual'، وإلا «مفعّل» وحدها (طريقة غير مثبَتة
+   لا تُدَّعى). */
 function wfinActivationLabel(){
   var m = null;
   try{ if(S.account && S.account.activationMethod) m = S.account.activationMethod; }catch(e){}

@@ -1086,6 +1086,9 @@ export class ResetService {
         status: 'active',
         phoneVerified: true,
         emailVerified: true,
+        // Role-audit fix round (F27): demo-seed customers are
+        // platform-created (owner-vouched), never code-activated.
+        activationMethod: 'manual',
       }));
       return { id: saved.id, sub: saved.id, role: 'customer', phone } as AuthedUser;
     }

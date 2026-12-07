@@ -1737,8 +1737,17 @@ export class AdminService {
     // (live-era seed never set phoneVerified; the column defaulted to
     // false under R35).
     const flags = ownerActivationFlags(u);
+    // Role-audit fix round (F27): capture pending BEFORE the flags
+    // flip — userActivationStatus after the flip is 'active' by
+    // construction, so a post-flip check would never record the vouch.
+    const wasPendingReset = userActivationStatus(u) === 'pending';
     u.emailVerified = u.emailVerified || flags.emailVerified;
     u.phoneVerified = u.phoneVerified || flags.phoneVerified;
+    // Role-audit fix round (F27): an owner password reset that newly
+    // activates a pending account is a manual (owner) vouch — record
+    // it, so the UI never claims «مفعّل بكود التفعيل» for it. First
+    // activation wins: never overwrite a method already recorded.
+    if (wasPendingReset && (u.emailVerified || u.phoneVerified) && !u.activationMethod) u.activationMethod = 'manual';
     await this.users.save(u);
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
@@ -1779,6 +1788,12 @@ export class AdminService {
     const flags = ownerActivationFlags(u);
     u.emailVerified = u.emailVerified || flags.emailVerified;
     u.phoneVerified = u.phoneVerified || flags.phoneVerified;
+    // Role-audit fix round (F27): a manual activation that newly
+    // activates a pending account is an owner vouch — record it, so
+    // the UI says «مفعّل من الإدارة» instead of claiming the code
+    // flow. First activation wins: never overwrite a method already
+    // recorded (e.g. 'code' from an earlier code verification).
+    if (wasPending && (u.emailVerified || u.phoneVerified) && !u.activationMethod) u.activationMethod = 'manual';
     await this.users.save(u);
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
