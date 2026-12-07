@@ -215,7 +215,9 @@ export async function seed(ds: DataSource) {
       // R35 (S11-D-01): seeded fixture accounts are pre-verified by
       // construction (owner-seeded) — new phone registrations still
       // start unverified until POST /auth/verify-phone.
-      phoneVerified: true,
+      // Role-audit fix round (F27): owner-seeded = manual (owner)
+      // vouch, so the UI says «مفعّل من الإدارة», never «بكود التفعيل».
+      phoneVerified: true, activationMethod: 'manual',
     }));
 
   // R35 (D-40): seed passwords come ONLY from env vars, or are

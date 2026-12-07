@@ -2132,7 +2132,9 @@ export class OpsService {
       // — the owner created them in person and hands over the temp
       // password, so they count as activated (they must still change
       // the temp password on first use; the guard enforces that).
-      phoneVerified: true,
+      // Role-audit fix round (F27): record the vouch as the activation
+      // method, so the UI says «مفعّل من الإدارة», never «بكود التفعيل».
+      phoneVerified: true, activationMethod: 'manual',
     }));
     const e = await this.employees.save(this.employees.create({
       userId: u.id, jobTitle: dto.jobTitle, departmentId: dto.departmentId,

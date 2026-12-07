@@ -596,6 +596,10 @@ export class AuthService {
     const u = await this.users.findOne({ where: { email: em } });
     if (!u) throw new BadRequestException('Email not registered');
     u.emailVerified = true;
+    // Role-audit fix round (F27): the code flow is what activated this
+    // account — first activation wins, never overwrite a method already
+    // recorded (e.g. an earlier owner vouch).
+    if (!u.activationMethod) u.activationMethod = 'code';
     await this.users.save(u);
     return this.authPayload(u, 'verify-email');
   }
@@ -664,6 +668,10 @@ export class AuthService {
       gender: u.gender ?? null,
       canAds: u.canAds ?? true,
       emailVerified: u.emailVerified ?? false,
+      // Role-audit fix round (F27): how the account was activated
+      // ('code' | 'manual' | null) — the frontend labels the account
+      // from this instead of always claiming «مفعّل بكود التفعيل».
+      activationMethod: u.activationMethod ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
       canReview: u.canReview ?? true,
       ...b,
@@ -795,6 +803,10 @@ export class AuthService {
     const u = await this.users.findOne({ where: { phone } });
     if (!u) throw new BadRequestException('Phone not registered');
     u.phoneVerified = true;
+    // Role-audit fix round (F27): the code flow is what activated this
+    // account — first activation wins, never overwrite a method already
+    // recorded (e.g. an earlier owner vouch).
+    if (!u.activationMethod) u.activationMethod = 'code';
     await this.users.save(u);
     return this.authPayload(u, 'verify-phone');
   }

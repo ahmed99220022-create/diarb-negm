@@ -284,6 +284,17 @@ export class User {
    *  without ever activating. Owner-vouched accounts (seed fixtures,
    *  owner-created employee accounts) are created with this true. */
   @Column({ default: false }) phoneVerified!: boolean;
+  /** Role-audit fix round (F27) — HOW this account was activated, so the
+   *  UI never claims «مفعّل بكود التفعيل» for an account the owner
+   *  activated by hand. 'code' = the 6-digit email/phone code flow
+   *  (POST /auth/verify-email | verify-phone); 'manual' = an owner
+   *  vouch (manual activation, owner password reset, owner-seeded
+   *  fixture, owner-created employee account). NULL = unknown (rows
+   *  created before this column) — the UI then says just «مفعّل».
+   *  First activation wins: a later vouch/code never overwrites the
+   *  method that first activated the account. Added by synchronize
+   *  (house style, no SQL migration). */
+  @Column({ type: 'varchar', nullable: true }) activationMethod?: 'code' | 'manual' | null;
   /** True while a temporary password (employee temp password or an admin
    *  reset) is in force — the user MUST change it on next login. */
   @Column({ default: false }) mustChangePassword!: boolean;
