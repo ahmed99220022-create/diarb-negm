@@ -874,6 +874,12 @@ function defaultPaymentDetails(bizId, phone){
    ملاحظة: أسماء الأنشطة والوظائف والأخبار التجريبية بيانات عرض خاصة
    بمدينة ديرب نجم، وتُستبدل ببيانات المدينة الجديدة عند النسخ
    (كلها مجمّعة في بذور defaultState أدناه — انظر دليل رموز الكود).
+   S3 (2026-12-07): رسوم التوصيل والوقت المتوقع أدناه قيم إقلاع
+   احتياطية فقط — مصدر الحقيقة الوحيد هو جدول رسوم المنصة
+   (GET /delivery-fees)، وw5SyncZones يستبدلها بالقيم الحيّة عند كل
+   إقلاع؛ والرسوم الافتراضية لأي مكان بلا سعر خاص تأتي من إعداد
+   default_delivery_fee (GET /public-settings). لا تعتمد على هذه
+   الأرقام في أي حساب — zoneFee() وzoneEtaMin() يقرآن القيم الحيّة.
    ============================================================ */
 var CITY_CONFIG = {
   nameAr: 'ديرب نجم',            /* اسم المدينة بالعربية */
@@ -1534,6 +1540,10 @@ function applyPublicSettings(ps){
       if(Object.keys(c).length) S.settings.city = Object.assign({}, S.settings.city || {}, c);
     }
     if(Array.isArray(ps.adPackages) && ps.adPackages.length) S.settings.adPackages = ps.adPackages;
+    /* S3 (2026-12-07): الرسوم الافتراضية لأي مكان بلا سعر خاص —
+       قيمة حيّة من المنصة (إعداد المالك default_delivery_fee)،
+       يقرأها zoneFee() كاحتياطي بدل الرقم المُصلّب 15. */
+    if(typeof ps.defaultDeliveryFee === 'number' && isFinite(ps.defaultDeliveryFee) && ps.defaultDeliveryFee >= 0) S.defaultDeliveryFee = ps.defaultDeliveryFee;
     /* R35 (S12/T-D3): the booking-notice policy texts are public —
        guests get them on boot so booking screens show the live text. */
     if(ps.policyTexts && typeof ps.policyTexts === 'object'){
@@ -1999,7 +2009,8 @@ function subPill(st){
   if(st==='owed') return '<span class="pill pill-late">مستحق</span>';
   if(st==='late') return '<span class="pill pill-late">متأخر</span>';
   if(st==='grace') return '<span class="pill pill-grace">في فترة السماح</span>';
-  if(st==='suspended') return '<span class="pill pill-susp">موقوف</span>';
+  /* F23 (role-audit): نفس كلمة w4SubStatusAr — «موقوف مؤقتًا» في كل العروض. */
+  if(st==='suspended') return '<span class="pill pill-susp">موقوف مؤقتًا</span>';
   if(st==='none') return '<span class="pill pill-late">لا يوجد اشتراك</span>';
   if(st==='loading') return '<span class="pill">…</span>';
   return '<span class="pill">—</span>';
@@ -2582,6 +2593,33 @@ function renderCustomer(){
    التغطية + قائمة الأماكن مرتبة «الأقرب أولًا». (W4 audit 2026-12-06،
    ملاحظة 14: الخريطة التخطيطية SVG أُزيلت من هذه الشاشة — المواقع
    الحقيقية على جوجل مابس فقط، من locationLinkHTML.) */
+/* S3: صفوف التغطية للأماكن التي أضافها المالك — أي صف في جدول رسوم
+   المنصة ليس من أسماء الشرائح الأربع يظهر هنا برسومه ووقته الحيّين،
+   فمكان جديد برسومه يبان في الرئيسية فور إضافته. «ديرب نجم» و«داخل
+   مدينة ديرب نجم» شريحة واحدة (نفس توحيد w3DeliveryFeesTableHTML). */
+function w3ExtraCoverageRowsHTML(){
+  try{
+    var fees = (typeof W3 !== 'undefined' && W3 && W3.fees && W3.fees.length) ? W3.fees : [];
+    if(!fees.length) return '';
+    var norm = function(nm){ return String(nm || '').replace(/^\s*داخل\s+مدينة\s*/,'').replace(/^\s*مدينة\s*/,'').replace(/^\s*مركز\s*/,'').trim(); };
+    var tierNames = {};
+    (S.zones || []).forEach(function(z){ if(z && z.name) tierNames[norm(z.name)] = true; });
+    var seen = {}, out = '';
+    fees.forEach(function(f){
+      if(!f || !f.placeName) return;
+      var key = norm(f.placeName) + '|' + Number(f.fee || 0);
+      if(tierNames[norm(f.placeName)] || seen[key]) return;
+      seen[key] = true;
+      var eta = (f.etaMin != null && !isNaN(Number(f.etaMin))) ? Number(f.etaMin) : zoneEtaMin(bizZoneId({area: f.placeName}) || 'z-city');
+      out += '<tr style="border-top:1px solid var(--line)"><td style="padding:10px 12px">' + esc(f.placeName) + '</td>'
+        + '<td style="padding:10px 12px;text-align:center">' + egp(Number(f.fee)) + '</td>'
+        + '<td style="padding:10px 12px;text-align:center">≈ ' + eta + ' دقيقة</td>'
+        + '<td style="padding:10px 12px;text-align:center">متاح</td>'
+        + '<td style="padding:10px 12px;text-align:center">متاحة</td></tr>';
+    });
+    return out;
+  }catch(e){ return ''; }
+}
 function renderMapPage(){
   var origin = mapOriginZone();
   var zones = S.zones || [];
@@ -2620,6 +2658,7 @@ function renderMapPage(){
            + '<td style="padding:10px 12px;text-align:center">متاح</td>'
            + '<td style="padding:10px 12px;text-align:center">متاحة</td></tr>';
        }).join('')
+     + w3ExtraCoverageRowsHTML()
      + '</tbody></table></section>';
   /* قائمة الأماكن — مرتبة «الأقرب أولًا» بالنسبة لمنطقة المستخدم، ومفلترة بالمنطقة/القسم */
   var list = S.businesses.filter(function(b){ return b.active; });
@@ -2878,7 +2917,12 @@ function openCart(){
   }catch(e){}
   openModal(h);
 }
-function zoneFee(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].fee; /* R35 (D-56/D-70): unknown zone -> city rate 15, never 0 — 0 is not a fee and hides the charge. */ return 15; }
+/* S3 (2026-12-07): الرسوم الافتراضية الحيّة لأي مكان بلا سعر خاص —
+   من إعداد المالك default_delivery_fee (يصل عبر /public-settings
+   للجميع و/app-config للمالك)؛ 15 هو الملاذ الأخير فقط حين لم تصل
+   القيمة الحيّة بعد (قبل الإقلاع أو عند تعذّر الجلب)، لا سعر مُصلّب. */
+function defaultDeliveryFee(){ if(typeof S !== 'undefined' && S && typeof S.defaultDeliveryFee === 'number' && isFinite(S.defaultDeliveryFee) && S.defaultDeliveryFee >= 0) return S.defaultDeliveryFee; return 15; }
+function zoneFee(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].fee; /* R35 (D-56/D-70): unknown zone -> the LIVE default fee, never 0 — 0 is not a fee and hides the charge. S3: the default is the owner's setting, not a hardcoded 15. */ return defaultDeliveryFee(); }
 function zoneName(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].name; return '—'; }
 /* R14: تسمية منطقة الإعلان للعرض — القيمة الفارغة تعني «الكل»،
    واسم المكان النصي يُعرض كما هو، ومعرّف نطاق الرسوم يُترجم عبر zoneName. */
@@ -5716,17 +5760,21 @@ function toggleCat(id, on){
   if(id === 'news'){
     if(!S.settings) S.settings = {};
     S.settings.newsVisible = !!on;
-    if(typeof getToken === 'function' && getToken()) apiPost('/admin/config', {key: 'news_visible', value: {visible: !!on}}).catch(function(){});
   }
   if(c.uuid && typeof getToken === 'function' && getToken()){
     apiPatch('/categories/' + c.uuid, {isActive: !!on}).then(function(){
       c.enabled = !!on;
+      /* F21: مزامنة مفتاح الظهور بعد تأكيد الخادم لتغيير القسم — لا
+         تُبتلع أخطاؤها صامتةً وإلا عاد المفتاحان مختلفين. */
+      if(id === 'news' && typeof getToken === 'function' && getToken()) apiPost('/admin/config', {key: 'news_visible', value: {visible: !!on}}).catch(function(){ toast('تم تغيير حالة القسم، لكن مزامنة إعداد ظهور الأخبار فشلت — أعد تحميل الصفحة.', true); });
       addLog((on?'فعّل':'عطّل')+' المالك قسم «'+c.name+'».');
       saveState(); render();
       toast(on? 'تم تفعيل قسم «'+c.name+'» — يظهر الآن للمستخدمين.' : 'تم تعطيل قسم «'+c.name+'» — اختفى من الصفحة الرئيسية للمستخدم.');
     }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر تغيير حالة القسم — حاول مرة أخرى.'), true); render(); });
     return;
   }
+  /* F21: بلا خادم — زامن المفتاح محليًا فقط، وأظهر فشل المزامنة. */
+  if(id === 'news' && typeof getToken === 'function' && getToken()) apiPost('/admin/config', {key: 'news_visible', value: {visible: !!on}}).catch(function(){ toast('تم تغيير حالة القسم، لكن مزامنة إعداد ظهور الأخبار فشلت — أعد تحميل الصفحة.', true); });
   c.enabled = on;
   addLog((on?'فعّل':'عطّل')+' المالك قسم «'+c.name+'».');
   saveState(); render();
@@ -7844,6 +7892,7 @@ function adminDelivery(){
     + '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 10px">إضافة منطقة تغطية جديدة</h3><div class="form-grid">'
     + '<div class="field"><label for="zone-name">اسم المنطقة</label><input id="zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div>'
     + '<div class="field"><label for="zone-fee-new">رسوم التوصيل (ج.م)</label><input id="zone-fee-new" type="number" min="0" step="5" value="30" /></div>'
+    + '<div class="field"><label for="zone-eta-new">الوقت المتوقع (دقيقة)</label><input id="zone-eta-new" type="number" min="5" step="5" value="45" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="addZone()">'+icon('plus')+' إضافة المنطقة</button></div></section>';
   h += '<div class="sec-head"><h2>كل مهام التوصيل</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   if(!S.tasks.length) h += '<div class="empty">لا توجد مهام توصيل.</div>';
@@ -7866,24 +7915,37 @@ function assignTask(taskId){
     toast('أُسندت المهمة — تظهر الآن في واجهة مسؤول التوصيل لقبولها وتنفيذها.');
   }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
 }
+/* S3 (2026-12-07): رسوم التوصيل مصدرها جدول رسوم المنصة وحده —
+   لا حفظ محلي هنا أبدًا. التعديل يذهب PATCH إلى صف المنطقة
+   المطابق على الخادم؛ بلا صف مطابق يفشل برسالة واضحة (لا كتابة محلية
+   صامتة — كان الحفظ المحلي هو انقسام المصدر نفسه: الرقم يتغير على
+   هذا الجهاز فقط ولا يصل الخادم ولا باقي المستخدمين). */
 function saveZoneFee(zoneId){
   if(guardPerm('orders','w','تعديل مناطق ورسوم التوصيل')) return;
   var inp = document.getElementById('zone-fee-'+zoneId);
-  var fee = parseFloat(inp.value);
+  var fee = inp ? parseFloat(inp.value) : NaN;
   if(isNaN(fee) || fee<0){ toast('أدخل رسومًا صحيحة (صفر أو أكثر).', true); return; }
-  S.zones.forEach(function(z){ if(z.id===zoneId) z.fee = fee; });
-  addLog('حدّث المالك رسوم توصيل منطقة «'+zoneName(zoneId)+'» إلى '+egp(fee)+'.');
-  saveState(); render();
-  toast('تم حفظ رسوم «'+zoneName(zoneId)+'» — تظهر الآن في سلة المستخدم.');
+  var nm = zoneName(zoneId);
+  var row = (typeof w3FeeRowForPlace === 'function') ? w3FeeRowForPlace(nm) : null;
+  if(!row){ toast('تعذّر العثور على رسوم «'+nm+'» على المنصة — حدّث الصفحة وحاول مجددًا.', true); return; }
+  apiPatch('/admin/delivery-fees/'+row.id, {fee:fee}).then(function(){
+    addLog('حدّث المالك رسوم توصيل منطقة «'+nm+'» إلى '+egp(fee)+' — تسري فورًا على الطلبات الجديدة.');
+    w3LoadFees().then(function(){ render(); });
+    toast('تم حفظ رسوم «'+nm+'» — تسري فورًا على الطلبات الجديدة.');
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ الرسوم.', true); });
 }
 function addZone(){
   if(guardPerm('orders','w','إضافة مناطق التغطية')) return;
   var name = document.getElementById('zone-name').value.trim();
   var fee = parseFloat(document.getElementById('zone-fee-new').value);
   if(!name || isNaN(fee) || fee<0){ toast('أدخل اسم المنطقة ورسمًا صحيحًا.', true); return; }
-  dnCreatePost('/admin/delivery-fees', {placeName: name, placeType: 'village', fee: fee}).then(function(){
+  var body = {placeName: name, placeType: 'village', fee: fee};
+  var etaEl = document.getElementById('zone-eta-new');
+  var eta = etaEl ? parseInt(etaEl.value, 10) : NaN;
+  if(!isNaN(eta) && eta>0) body.etaMin = eta;
+  dnCreatePost('/admin/delivery-fees', body).then(function(){
     addLog('أضاف المالك منطقة تغطية جديدة: «'+name+'» برسوم '+egp(fee)+'.');
-    w3LoadFees().then(function(){ render(); });
+    try{ if(typeof w3ReloadFeeLists === 'function') w3ReloadFeeLists(); else w3LoadFees().then(function(){ render(); }); }catch(e){}
     toast('أُضيفت منطقة «'+name+'» — متاحة الآن في سلة المستخدم.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إضافة المنطقة.', true); });
 }
@@ -8387,7 +8449,8 @@ function adminBanners(){
      — fetch it once per session and re-render. */
   if(typeof w4IsOwner === 'function' && w4IsOwner() && !window.__w35BannersSynced && typeof getToken === 'function' && getToken()){
     window.__w35BannersSynced = true;
-    w35RefreshBanners(true).catch(function(){ try{ window.__w35BannersSynced = false; }catch(e){} });
+    try{ window.__w35BannersLoading = true; }catch(e){}
+    w35RefreshBanners(true).catch(function(){ try{ window.__w35BannersSynced = false; window.__w35BannersLoading = false; }catch(e){} });
   }
   var h = '<p class="muted" style="margin-top:0">البنرات تظهر في الصفحة الرئيسية لواجهة المستخدم مباشرة تحت شريط البحث. أضف بنرًا أو عدّله أو عطّله أو احذفه — دون أي تدخل برمجي.</p>'
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إضافة بنر جديد</h3><div class="form-grid">'
@@ -8396,7 +8459,12 @@ function adminBanners(){
     + '</div><div class="field" style="margin-top:10px"><label for="bn-text">نص البنر *</label><textarea id="bn-text" rows="2" placeholder="نص قصير يظهر للمستخدم داخل البنر…"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="addBanner()">'+icon('plus')+' إضافة البنر</button></div></section>'
     + '<div class="grid" style="gap:10px">';
-  if(!S.banners.length) h += '<div class="empty">لا توجد بنرات — أضف أول بنر من النموذج بالأعلى.</div>';
+  /* F19 (role-audit): لا تعرض «لا توجد بنرات» كاذبة أثناء أول مزامنة —
+     أثناء التحميل تُعرض حالة تحميل، والقائمة الفارغة تُعرض فقط بعد
+     مزامنة مكتملة فعلًا. */
+  if(!S.banners.length && window.__w35BannersLoading) h += '<div class="empty">جارٍ تحميل البنرات من المنصة…</div>';
+  else if(!S.banners.length) h += '<div class="empty">لا توجد بنرات — أضف أول بنر من النموذج بالأعلى.</div>';
+  if(window.__w35BannersFallback) h += '<div class="notice notice-gold" style="margin-bottom:10px">' + icon('info') + '<span>تعذّر قراءة القائمة الكاملة من المنصة — تُعرض هنا البنرات الظاهرة للجمهور فقط (المخفية لا تظهر). <button class="btn btn-ghost btn-sm" onclick="try{ window.__w35BannersSynced=false; window.__w35BannersFallback=false; }catch(e){} render()">إعادة المحاولة</button></span></div>';
   S.banners.forEach(function(bn){
     h += '<div class="card row-card"><span style="width:14px;align-self:stretch;border-radius:8px;background:'+esc(bn.color)+'"></span>'
       + '<div class="grow"><div class="field"><label>العنوان</label><input id="bnt-'+bn.id+'" value="'+esc(bn.title)+'" /></div>'
@@ -8423,28 +8491,34 @@ function w35RefreshBanners(admin){
     if(rows && typeof rows === 'object') return rows.items || rows.banners || rows.rows || rows.data || [];
     return [];
   }
-  return apiGet(url).then(function(rows){
-    var list = __unwrap(rows);
-    /* F19 (role-audit): الرئيسية أظهرت بنرين والإدارة 0 — إن رجع
-       /banners/admin فارغًا رغم وجود بنرات ظاهرة للجمهور، يُقرأ
-       القائم العام كاحتياط بدل عرض قائمة فارغة كاذبة. */
-    if(admin && !list.length){
-      return apiGet('/banners').then(function(pub){
-        S.banners = __unwrap(pub).map(w35BannerFromServer);
-        try{ window.__w35BannersSynced = true; }catch(e){}
-        saveState(); render();
-        return S.banners;
-      }).catch(function(){
-        S.banners = [];
-        try{ window.__w35BannersSynced = true; }catch(e){}
-        saveState(); render();
-        return S.banners;
-      });
-    }
+  function __apply(list){
     S.banners = (list || []).map(w35BannerFromServer);
-    try{ window.__w35BannersSynced = true; }catch(e){}
+    try{ window.__w35BannersSynced = true; window.__w35BannersLoading = false; }catch(e){}
     saveState(); render();
     return S.banners;
+  }
+  /* F19 (role-audit): الرئيسية أظهرت بنرين والإدارة 0 — إن رجع
+     /banners/admin فارغًا أو فشل، يُقرأ القائم العام كاحتياط بدل
+     عرض قائمة فارغة كاذبة. القائمة الاحتياطية لا تشمل البنرات
+     المخفية، فيُعلَّم ذلك في التبويب. وإن فشل القائم العام أيضًا،
+     تُبقي القائمة الحالية ولا تُمسح بقائمة فارغة. */
+  function __publicFallback(){
+    return apiGet('/banners').then(function(pub){
+      var pl = __unwrap(pub);
+      try{ window.__w35BannersFallback = pl.length > 0; }catch(e){}
+      return __apply(pl);
+    });
+  }
+  var __triedFallback = false;
+  return apiGet(url).then(function(rows){
+    var list = __unwrap(rows);
+    if(admin && !list.length){ __triedFallback = true; return __publicFallback(); }
+    try{ window.__w35BannersFallback = false; }catch(e){}
+    return __apply(list);
+  }).catch(function(err){
+    if(!admin || __triedFallback) throw err;
+    __triedFallback = true;
+    return __publicFallback();
   });
 }
 function addBanner(){
@@ -13576,7 +13650,7 @@ function availableCouriers(task){ return S.couriers.filter(function(c){
   if(task && (task.declinedBy||[]).indexOf(c.id)>-1) return false;
   return true;
 }); }
-function zoneEtaMin(z){ for(var i=0;i<(S.zones||[]).length;i++) if(S.zones[i].id===z && S.zones[i].etaMin) return S.zones[i].etaMin; return { 'z-city':30, 'z-near':45, 'z-far':60, 'z-hamlet':75 }[z]||45; }
+function zoneEtaMin(z){ for(var i=0;i<(S.zones||[]).length;i++) if(S.zones[i].id===z && S.zones[i].etaMin) return S.zones[i].etaMin; /* S3: الوقت المتوقع من صف الشريحة الحيّ في جدول رسوم المنصة (zoneId) — فتغيير المالك للوقت ينعكس هنا حتى قبل مزامنة S.zones. */ try{ var _fr = (typeof W3 !== 'undefined' && W3 && W3.fees) || []; for(var j=0;j<_fr.length;j++){ if(_fr[j] && _fr[j].zoneId === z && _fr[j].etaMin != null && !isNaN(Number(_fr[j].etaMin))) return Number(_fr[j].etaMin); } }catch(e){} return { 'z-city':30, 'z-near':45, 'z-far':60, 'z-hamlet':75 }[z]||45; }
 function taskBizId(t){ if(t.rxId){ var r=null; S.rxOrders.forEach(function(x){ if(x.id===t.rxId) r=x; }); return r?r.biz:null; } if(t.orderId){ var o=null; S.orders.forEach(function(x){ if(x.id===t.orderId) o=x; }); return o?o.biz:null; } return null; }
 function taskForOrder(oid){ var f=null; S.tasks.forEach(function(t){ if(t.orderId===oid) f=t; }); return f; }
 /* إنشاء مهمة توصيل: يضع الطلب المدفوع في مجمّع مهام فريق التوصيل ليلتقطه مسؤول توصيل متاح. */
@@ -14474,6 +14548,10 @@ function w35RefreshCats(){
       return {id: local, uuid: c.id, slug: c.slug, name: c.nameAr || seed.name || c.slug, icon: c.icon || seed.icon || 'box', color: seed.color || '#11603f', enabled: c.isActive !== false};
     });
     S.slugToLocal = slugMap; S.catUuid = uuidMap; S.catByUuid = byUuid;
+    /* F21 (role-audit): إعادة تحميل الأقسام من الخادم يجب ألا تعيد
+       الخلاف بين مفتاحي الأخبار — إن كان مفتاح الظهور محمّلًا، حالة
+       قسم الأخبار تتبعه. */
+    try{ if(S.settings && typeof S.settings.newsVisible === 'boolean'){ S.cats.forEach(function(c){ if(c.id === 'news') c.enabled = !!S.settings.newsVisible; }); } }catch(e){}
     saveState(); render();
     return S.cats;
   });
@@ -20823,8 +20901,9 @@ function w3FallbackFeeForType(placeType){
     var f = zoneFee(byZone);
     if(f != null && !isNaN(Number(f))) return Number(f);
   }
-  /* R35 (D-56/D-70): unknown place -> city rate 15, never 25. */
-  return W3_FALLBACK_FEES[placeType] || 15;
+  /* R35 (D-56/D-70): unknown place -> the LIVE default fee, never 25.
+     S3: the default is the owner's setting, not a hardcoded 15. */
+  return W3_FALLBACK_FEES[placeType] || ((typeof defaultDeliveryFee === 'function') ? defaultDeliveryFee() : 15);
 }
 /* R35 (F-D7): the customer-facing tier note, built from the LIVE zone
    fees (S.zones, synced from the server fee table) — never hardcoded
@@ -21072,6 +21151,9 @@ function w3LoadFees(){
   return apiGet('/delivery-fees').then(function(list){
     W3.fees = Array.isArray(list) ? list : [];
     W3.feesLoaded = true;
+    /* S3: كل جلب لجدول الرسوم يزامن S.zones فورًا — فتعديل المالك
+       رسمًا ينعكس في الرئيسية والتغطية والسلة بلا انتظار مزامنة أخرى. */
+    try{ if(typeof w5ApplyFeeList === 'function') w5ApplyFeeList(W3.fees); }catch(e){}
     return W3.fees;
   }).catch(function(){ W3.feesLoaded = false; return []; });
 }
@@ -21106,8 +21188,9 @@ function w8FeeForZone(zoneId){
     /* R14/F7: قرية بلا صف في جدول الخادم — الشريحة الاحتياطية حسب نوع المنطقة (15/25/35/45)، لا null. */
     var z = null; (S.zones||[]).forEach(function(x){ if(x.id===zoneId) z=x; });
     if(z) return w3FallbackFeeForType({ 'z-city':'center', 'z-near':'near', 'z-far':'far', 'z-hamlet':'hamlet' }[zoneId] || 'near');
-    /* R35 (D-56/D-70): unknown zone id -> city rate 15, never 25. */
-    return 15;
+    /* R35 (D-56/D-70): unknown zone id -> the LIVE default fee, never 25.
+       S3: the default is the owner's setting, not a hardcoded 15. */
+    return (typeof defaultDeliveryFee === 'function') ? defaultDeliveryFee() : 15;
   }
   return null;
 }
@@ -23691,6 +23774,10 @@ adminDelivery = function(){
   }
   w3RefreshSoon();
   w3RefreshCouriersIfStale();
+  /* S3: قائمة الرسوم الكاملة (بما فيها الموقوفة) تأتي من
+     /admin/delivery-fees — تُجلب مرة عند فتح التبويب إن لم تكن وصلت
+     بعد من w4RefreshAll؛ الحارس يمنع ركلة جديدة أثناء جلب جارٍ. */
+  try{ if(typeof w4IsOwner === 'function' && w4IsOwner() && typeof w4SyncDeliveryFees === 'function' && !W4.deliveryFeesLoaded && !W4._feesSyncing){ W4._feesSyncing = true; w4SyncDeliveryFees().then(function(){ W4._feesSyncing = false; try{ render(); }catch(e){} }).catch(function(){ W4._feesSyncing = false; }); } }catch(e){}
   var pendingC = (W3.srvCouriers||[]).filter(function(c){ return c.status==='pending_approval'; });
   try{ if(typeof w4LoadOwnerDeliveries === 'function') w4LoadOwnerDeliveries(); }catch(e){}
   var h = '<p class="muted" style="margin-top:0">إدارة التوصيل من المنصة: طلبات الانضمام لفريق التوصيل، وإسناد المهام غير المسندة، ورسوم التوصيل الثابتة حسب المكان.</p>';
@@ -23747,15 +23834,26 @@ adminDelivery = function(){
     h += statCard('bike', c.name+' — '+(c.phone||''), egp(doneT.reduce(function(a,d){ return a+Number(d.fee||0); },0)), 'مستحقات محققة من '+doneT.length+' توصيلة مكتملة — '+activeT.length+' مهمة نشطة الآن');
   });
   h += '</div>';
-  h += '<div class="sec-head"><h2>مناطق التغطية ورسوم التوصيل (من المنصة)</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
-  (W3.fees||[]).forEach(function(f){
+  h += '<div class="sec-head"><h2>مناطق التغطية ورسوم التوصيل (من المنصة)</h2><span class="line"></span></div>';
+  /* S3: بطاقة الرسوم الافتراضية هنا — حيث يعمل المالك على الرسوم —
+     أي مكان بلا سعر خاص يتحاسب بيها؛ نفس إعداد تبويب «الإعدادات»
+     (default_delivery_fee)، وتسري فورًا على الطلبات الجديدة. */
+  if(w4HasSrvPerm('admin.delivery_fees')){
+    var _ddf = (typeof defaultDeliveryFee === 'function') ? defaultDeliveryFee() : 15;
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">الرسوم الافتراضية لأي مكان بلا سعر خاص</h3>'
+      + '<p class="small muted" style="margin:0 0 12px">أي مكان مش موجود في الجدول تحت يتحاسب بالرسوم دي — غيّرها في أي وقت وتسري فورًا على الطلبات الجديدة (الطلبات القديمة رسومها محفوظة زي ما هي).</p>'
+      + '<div class="form-grid"><div class="field"><label for="w3-default-fee">الرسوم الافتراضية (ج.م)</label><input id="w3-default-fee" type="number" min="0" step="1" value="'+_ddf+'" /></div></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w3SaveDefaultFee()">حفظ الرسوم الافتراضية</button></div></section>';
+  }
+  h += '<div class="grid" style="gap:10px">';
+  w3OwnerFeeRows().forEach(function(f){
     var fEta = (f.etaMin != null && !isNaN(Number(f.etaMin))) ? Number(f.etaMin) : zoneEtaMin(bizZoneId({area: f.placeName}) || 'z-city');
     var canFee = w4HasSrvPerm('admin.delivery_fees');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(f.placeName)+'</b><br /><span class="small muted">رسوم التوصيل الحالية: '+egp(Number(f.fee))+(canFee ? '' : ' — الوقت المتوقع: ~'+fEta+' دقيقة')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(f.placeName)+'</b>'+(f.isActive === false ? ' <span class="pill pill-late">موقوف</span>' : '')+'<br /><span class="small muted">رسوم التوصيل الحالية: '+egp(Number(f.fee))+(canFee ? '' : ' — الوقت المتوقع: ~'+fEta+' دقيقة')+'</span></div>'
       + (canFee
         ? '<div class="row-actions"><label class="small muted">الرسوم (ج.م) <input id="w3-fee-'+f.id+'" type="number" min="0" step="5" value="'+Number(f.fee)+'" style="width:84px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
         + '<label class="small muted">الوقت المتوقع (دقيقة) <input id="w3-fee-eta-'+f.id+'" type="number" min="5" step="5" value="'+fEta+'" style="width:70px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
-        + '<button class="btn btn-green btn-sm" onclick="w3SaveFee(\''+f.id+'\')">حفظ الرسوم</button><button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\''+f.id+'\')">حذف المنطقة</button></div>'
+        + '<button class="btn btn-green btn-sm" onclick="w3SaveFee(\''+f.id+'\')">حفظ الرسوم</button><button class="btn btn-soft btn-sm" onclick="w3ToggleFee(\''+f.id+'\','+(f.isActive === false ? 'true' : 'false')+')">'+(f.isActive === false ? 'تفعيل' : 'إيقاف مؤقت')+'</button><button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\''+f.id+'\')">حذف المنطقة</button></div>'
         : '')
       + '</div>';
   });
@@ -23764,6 +23862,7 @@ adminDelivery = function(){
       ? '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 10px">إضافة منطقة تغطية جديدة</h3><div class="form-grid">'
       + '<div class="field"><label for="w3-zone-name">اسم المنطقة</label><input id="w3-zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div>'
       + '<div class="field"><label for="w3-zone-fee">رسوم التوصيل (ج.م)</label><input id="w3-zone-fee" type="number" min="0" step="5" value="30" /></div>'
+      + '<div class="field"><label for="w3-zone-eta">الوقت المتوقع (دقيقة)</label><input id="w3-zone-eta" type="number" min="5" step="5" value="45" /></div>'
       + '<div class="field"><label for="w3-zone-type">نوع المكان</label><select id="w3-zone-type"><option value="village">قرية</option><option value="hamlet">عزبة / تجمع</option><option value="center">مدينة</option></select></div>'
       + '</div><div class="form-actions"><button class="btn btn-green" onclick="w3AddFee()">إضافة المنطقة</button></div></section>'
       : '');
@@ -23834,6 +23933,44 @@ doRejectCourier = function(cid){
   if((W3.srvCouriers||[]).some(function(c){ return c.id===cid; })){ w3RejectCourier(cid); closeModal(); return; }
   return __w3orig_doRejectCourier(cid);
 };
+/* S3: صفوف رسوم تبويب التوصيل — قائمة المالك الكاملة
+   (/admin/delivery-fees، بما فيها الموقوفة) متى وصلت من
+   w4SyncDeliveryFees، وإلا القائمة العامة (النشطة فقط). */
+function w3OwnerFeeRows(){
+  try{
+    if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.deliveryFees) && W4.deliveryFees.length) return W4.deliveryFees.slice();
+  }catch(e){}
+  return (typeof W3 !== 'undefined' && W3 && W3.fees) ? W3.fees.slice() : [];
+}
+/* S3: إعادة جلب قائمتي الرسوم معًا (العامة + قائمة المالك) بعد أي
+   تعديل — فلا يبقى أي تبويب يعرض قيمة قديمة. */
+function w3ReloadFeeLists(){
+  var jobs = [w3LoadFees()];
+  try{ if(typeof w4IsOwner === 'function' && w4IsOwner() && typeof w4SyncDeliveryFees === 'function') jobs.push(w4SyncDeliveryFees()); }catch(e){}
+  return Promise.all(jobs).then(function(){ try{ render(); }catch(e){} });
+}
+/* S3: حفظ الرسوم الافتراضية لأي مكان بلا سعر خاص — إعداد المالك
+   default_delivery_fee عبر /admin/config (نفس إعداد تبويب
+   «الإعدادات»)؛ تسري فورًا على الطلبات الجديدة. */
+function w3SaveDefaultFee(){
+  var elx = document.getElementById('w3-default-fee');
+  var fee = elx ? parseFloat(elx.value) : NaN;
+  if(isNaN(fee) || fee<0){ toast('أدخل رسمًا افتراضيًا صحيحًا.', true); return; }
+  apiPost('/admin/config', {key: 'default_delivery_fee', value: {fee: fee}}).then(function(){
+    toast('تم حفظ الرسوم الافتراضية — تسري فورًا على أي مكان بلا سعر خاص.');
+    try{ if(typeof S !== 'undefined' && S) S.defaultDeliveryFee = fee; }catch(e){}
+    try{ if(typeof w4SyncConfig === 'function') w4SyncConfig().then(function(){ render(); }); else render(); }catch(e){}
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ الرسوم الافتراضية.', true); });
+}
+/* S3: إيقاف/تفعيل مكان مؤقتًا — الموقوف يختفي من القائمة العامة
+   ويُحاسَب بالرسوم الافتراضية، ويبقى صفه هنا لإعادة تفعيله. */
+function w3ToggleFee(feeId, activate){
+  if(!feeId) return;
+  apiPatch('/admin/delivery-fees/'+feeId, {isActive: !!activate}).then(function(){
+    toast(activate ? 'تم تفعيل المكان — عاد لسعره الخاص.' : 'تم إيقاف المكان مؤقتًا — يُحاسَب الآن بالرسوم الافتراضية.');
+    w3ReloadFeeLists();
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر تغيير حالة المكان.', true); });
+}
 function w3SaveFee(feeId){
   var elx = document.getElementById('w3-fee-'+feeId);
   var fee = elx ? parseFloat(elx.value) : NaN;
@@ -23844,37 +23981,40 @@ function w3SaveFee(feeId){
   if(!isNaN(eta) && eta>0) body.etaMin = eta;
   apiPatch('/admin/delivery-fees/'+feeId, body).then(function(){
     toast('تم حفظ رسوم التوصيل — تسري فورًا على الطلبات الجديدة.');
-    w3LoadFees().then(function(){ render(); });
+    w3ReloadFeeLists();
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ الرسوم.', true); });
 }
 function w3AddFee(){
   var nameEl = document.getElementById('w3-zone-name');
   var feeEl = document.getElementById('w3-zone-fee');
   var typeEl = document.getElementById('w3-zone-type');
+  var etaEl = document.getElementById('w3-zone-eta');
   var name = nameEl ? nameEl.value.trim() : '';
   var fee = feeEl ? parseFloat(feeEl.value) : NaN;
   if(!name){ toast('اكتب اسم المنطقة.', true); return; }
   if(isNaN(fee) || fee<0){ toast('أدخل رسمًا صحيحًا.', true); return; }
-  dnCreatePost('/admin/delivery-fees', {placeName:name, placeType:typeEl?typeEl.value:'village', fee:fee}).then(function(){
+  var body = {placeName:name, placeType:typeEl?typeEl.value:'village', fee:fee};
+  var eta = etaEl ? parseInt(etaEl.value, 10) : NaN;
+  if(!isNaN(eta) && eta>0) body.etaMin = eta;
+  dnCreatePost('/admin/delivery-fees', body).then(function(){
     toast('تمت إضافة المنطقة برسوم '+egp(fee)+'.');
-    w3LoadFees().then(function(){ render(); });
+    w3ReloadFeeLists();
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إضافة المنطقة.', true); });
 }
-var __w3orig_saveZoneFee = saveZoneFee;
+/* S3: بلا احتياطي محلي — كان الغلاف يعود للحفظ المحلي الأصلي عند
+   غياب صف المنطقة على الخادم (انقسام المصدر)؛ الآن بلا صف مطابق
+   يفشل برسالة واضحة ولا يُكتب شيء محليًا. */
 saveZoneFee = function(zoneId){
   var z = null; (S.zones||[]).forEach(function(x){ if(x.id===zoneId) z=x; });
   var row = z ? w3FeeRowForPlace(z.name) : null;
-  if(row){
-    var elx = document.getElementById('zone-fee-'+zoneId);
-    var fee = elx ? parseFloat(elx.value) : NaN;
-    if(isNaN(fee) || fee<0){ toast('أدخل رسمًا صحيحًا.', true); return; }
-    apiPatch('/admin/delivery-fees/'+row.id, {fee:fee}).then(function(){
-      toast('تم حفظ رسوم التوصيل — تسري فورًا على الطلبات الجديدة.');
-      w3LoadFees().then(function(){ render(); });
-    }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ الرسوم.', true); });
-    return;
-  }
-  return __w3orig_saveZoneFee(zoneId);
+  if(!row){ toast('تعذّر العثور على رسوم هذه المنطقة على المنصة — حدّث الصفحة وحاول مجددًا.', true); return; }
+  var elx = document.getElementById('zone-fee-'+zoneId);
+  var fee = elx ? parseFloat(elx.value) : NaN;
+  if(isNaN(fee) || fee<0){ toast('أدخل رسمًا صحيحًا.', true); return; }
+  apiPatch('/admin/delivery-fees/'+row.id, {fee:fee}).then(function(){
+    toast('تم حفظ رسوم التوصيل — تسري فورًا على الطلبات الجديدة.');
+    w3LoadFees().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ الرسوم.', true); });
 };
 /* ---- إقلاع الطبقة: بعد bootFromApi وبعد كل دخول ---- */
 var __w3orig_bootFromApi = bootFromApi;
@@ -24160,6 +24300,11 @@ function w4SyncConfig(){
         if(__ok2) __city.zoneKeywords = __kw2;
       }
       if(Object.keys(__city).length) S.settings.city = Object.assign({}, S.settings.city || {}, __city);
+      /* S3 (2026-12-07): الرسوم الافتراضية لأي مكان بلا سعر خاص —
+         إعداد المالك (default_delivery_fee) يصل هنا للمالك عبر
+         /admin/config، فيقرأه zoneFee() كاحتياطي حيّ بدل 15 المُصلّبة. */
+      var __ddf = W4.config.default_delivery_fee;
+      if(__ddf && typeof __ddf.fee === 'number' && isFinite(__ddf.fee) && __ddf.fee >= 0) S.defaultDeliveryFee = __ddf.fee;
       /* R35 (S12/T-D3): the booking-notice policy texts (server-backed). */
       var __pt = W4.config.policy_texts;
       if(__pt && typeof __pt === 'object'){
@@ -24220,6 +24365,7 @@ function w4SyncDeliveryFees(){
   if(!w4IsOwner()) return Promise.resolve();
   return apiGet('/admin/delivery-fees').then(function(list){
     W4.deliveryFees = Array.isArray(list) ? list : [];
+    W4.deliveryFeesLoaded = true;
     return W4.deliveryFees;
   }).catch(function(e){ w4LogErr('delivery-fees', e); return []; });
 }
@@ -25901,6 +26047,10 @@ function w4SaveOwnerPayDetails(){
     wallets: { vodafone: v('opd-w-vodafone'), etisalat: v('opd-w-etisalat'), orange: v('opd-w-orange') },
   }).then(function(d){
     W4_OWNER_PAY_DETAILS = d || {};
+    /* F20 (role-audit): الحفظ من تبويب الاشتراكات يجب أن ينعكس في
+       نموذج الإعدادات أيضًا — حدّث نسخة الإعدادات المحلية بالقيمة
+       المحفوظة نفسها. */
+    try{ if(W4.config) W4.config.owner_payment_details = d || {}; }catch(e){}
     /* The vendor modal caches its own copy — drop it so the next
        payment shows the new details. */
     try{ if(typeof SUB_PAY_DETAILS !== 'undefined') SUB_PAY_DETAILS = undefined; }catch(e){}
@@ -26079,6 +26229,12 @@ saveBizTerms = function(bizId){
 var __w4orig_adminSettings = (typeof adminSettings === 'function') ? adminSettings : null;
 var __w4orig_saveSettings = (typeof saveSettings === 'function') ? saveSettings : null;
 adminSettings = function(){
+  /* F20 (role-audit): لا تعرض حقول بيانات الدفع فارغةً قبل تحميل
+     الإعدادات من المنصة — إن لم تكن محمّلة بعد، اجلبها وأعد الرسم. */
+  if(typeof w4IsOwner === 'function' && w4IsOwner() && !W4.configLoaded && typeof w4SyncConfig === 'function' && !W4._opdConfigLoading){
+    W4._opdConfigLoading = true;
+    w4SyncConfig().then(function(){ W4._opdConfigLoading = false; try{ render(); }catch(e){} });
+  }
   var h = __w4orig_adminSettings ? __w4orig_adminSettings() : '';
   var city = {};
   try{ city = citySettings() || {}; }catch(e){}
@@ -26088,7 +26244,7 @@ adminSettings = function(){
   var cSlogan = (cfg['city.slogan'] && cfg['city.slogan'].slogan) || cfg['city.slogan'] || city.slogan || '';
   var cGov = (cfg['city.governorate'] && cfg['city.governorate'].governorate) || cfg['city.governorate'] || city.governorate || '';
   var cCov = (cfg['city.coverage'] && cfg['city.coverage'].coverage) || cfg['city.coverage'] || city.coverage || '';
-  var defFee = (cfg['default_delivery_fee'] && cfg['default_delivery_fee'].fee != null) ? cfg['default_delivery_fee'].fee : 15;  /* R35 (S12/F-D8): the map centre + zone keywords live in the same
+  var defFee = (cfg['default_delivery_fee'] && cfg['default_delivery_fee'].fee != null) ? cfg['default_delivery_fee'].fee : ((typeof defaultDeliveryFee === 'function') ? defaultDeliveryFee() : 15);  /* R35 (S12/F-D8): the map centre + zone keywords live in the same
      server settings block — prefilled from the effective values
      (server config wins, CITY_CONFIG is the fallback). */
   var mc0 = (city.mapCenter && typeof city.mapCenter === 'object') ? city.mapCenter : {};
@@ -26121,15 +26277,17 @@ adminSettings = function(){
     + '<p class="small muted" style="margin:0 0 12px">رسوم ثابتة لكل مكان (مدينة/قرية/عزبة) يحددها مالك المنصة — تُحسب منها رسوم أي طلب.</p>';
   if(!(W4.deliveryFees || []).length) h += '<div class="empty">جارٍ تحميل رسوم التوصيل من المنصة…</div>';
   else{
-    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>المكان</th><th>النوع</th><th>الرسوم (ج.م)</th><th></th></tr></thead><tbody>'
+    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>المكان</th><th>النوع</th><th>الرسوم (ج.م)</th><th>الوقت المتوقع (دقيقة)</th><th></th></tr></thead><tbody>'
       + W4.deliveryFees.map(function(f){
-          return '<tr><td><b>' + esc(f.placeName) + '</b></td><td>' + esc(w3PlaceTypeAr(f.placeType)) + '</td>'
+          var _eta = (f.etaMin != null && !isNaN(Number(f.etaMin))) ? Number(f.etaMin) : zoneEtaMin(bizZoneId({area: f.placeName}) || 'z-city');
+          return '<tr><td><b>' + esc(f.placeName) + '</b>' + (f.isActive === false ? ' <span class="pill pill-late">موقوف</span>' : '') + '</td><td>' + esc(w3PlaceTypeAr(f.placeType)) + '</td>'
             + '<td><input id="w4-fee-' + f.id + '" type="number" min="0" step="1" value="' + Number(f.fee || 0) + '" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></td>'
-            + '<td><button class="btn btn-green btn-sm" onclick="w4SaveFee(\'' + f.id + '\')">حفظ</button> <button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\'' + f.id + '\')">حذف المكان</button></td></tr>';
+            + '<td><input id="w4-fee-eta-' + f.id + '" type="number" min="5" step="5" value="' + _eta + '" style="width:70px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></td>'
+            + '<td><button class="btn btn-green btn-sm" onclick="w4SaveFee(\'' + f.id + '\')">حفظ</button> <button class="btn btn-soft btn-sm" onclick="w3ToggleFee(\'' + f.id + '\',' + (f.isActive === false ? 'true' : 'false') + ')">' + (f.isActive === false ? 'تفعيل' : 'إيقاف مؤقت') + '</button> <button class="btn btn-danger btn-sm" onclick="w3DeleteFee(\'' + f.id + '\')">حذف المكان</button></td></tr>';
         }).join('')
       + '</tbody></table></div>';
   }
-  h += '<div class="form-grid" style="margin-top:12px"><div class="field"><label for="w3-zone-name">اسم قرية / مكان جديد</label><input id="w3-zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div><div class="field"><label for="w3-zone-type">النوع</label><select id="w3-zone-type"><option value="village">قرية</option><option value="near">قرية قريبة</option><option value="far">قرية بعيدة</option><option value="hamlet">عزبة</option><option value="center">مدينة</option></select></div><div class="field"><label for="w3-zone-fee">رسوم التوصيل (ج.م)</label><input id="w3-zone-fee" type="number" min="0" step="1" value="25" /></div></div><div class="form-actions"><button class="btn btn-green" onclick="w3AddFee()">إضافة المكان برسومه</button></div></section>';
+  h += '<div class="form-grid" style="margin-top:12px"><div class="field"><label for="w3-zone-name">اسم قرية / مكان جديد</label><input id="w3-zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div><div class="field"><label for="w3-zone-type">النوع</label><select id="w3-zone-type"><option value="village">قرية</option><option value="near">قرية قريبة</option><option value="far">قرية بعيدة</option><option value="hamlet">عزبة</option><option value="center">مدينة</option></select></div><div class="field"><label for="w3-zone-fee">رسوم التوصيل (ج.م)</label><input id="w3-zone-fee" type="number" min="0" step="1" value="25" /></div><div class="field"><label for="w3-zone-eta">الوقت المتوقع (دقيقة)</label><input id="w3-zone-eta" type="number" min="5" step="5" value="45" /></div></div><div class="form-actions"><button class="btn btn-green" onclick="w3AddFee()">إضافة المكان برسومه</button></div></section>';
   /* R35 (S12/T-D6, D-61): the owner's own receiving details — the
      account merchants pay subscriptions/commissions TO. Stored under
      AppConfig key `owner_payment_details` (exact key — F-Money reads
@@ -26193,9 +26351,12 @@ function w4SaveFee(feeId){
   if(guardOwnerOnly('تعديل رسوم التوصيل')) return;
   var fv = parseFloat((document.getElementById('w4-fee-' + feeId) || {}).value);
   if(isNaN(fv) || fv < 0){ toast('أدخل رسمًا صحيحًا.', true); return; }
-  apiPatch('/admin/delivery-fees/' + feeId, {fee: fv}).then(function(){
+  var body = {fee: fv};
+  var ev = parseInt(((document.getElementById('w4-fee-eta-' + feeId) || {}).value || ''), 10);
+  if(!isNaN(ev) && ev > 0) body.etaMin = ev;
+  apiPatch('/admin/delivery-fees/' + feeId, body).then(function(){
     toast('تم حفظ رسم التوصيل الجديد.');
-    w4SyncDeliveryFees().then(function(){ render(); });
+    try{ if(typeof w3ReloadFeeLists === 'function') w3ReloadFeeLists(); else w4SyncDeliveryFees().then(function(){ render(); }); }catch(e){}
   }).catch(function(e){ w4Err(e); });
 }
 /* R35 (S12/T-D6, D-61): save the owner's receiving details under the
@@ -26205,8 +26366,14 @@ function w4SaveFee(feeId){
 function w4SaveOwnerPay(){
   if(guardOwnerOnly('تعديل بيانات استلام الاشتراكات والعمولات')) return;
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  var val = {bankAccount: v('w4-opd-bank'), wallets: {vodafone: v('w4-opd-voda'), etisalat: v('w4-opd-etis'), orange: v('w4-opd-orange')}, instapay: v('w4-opd-insta')};
+  /* F20 (role-audit): نموذج الإعدادات بلا حقل «البنك» — احتفظ باسم البنك
+     المحفوظ سابقًا وإلا مسحه الحفظ من الإعدادات. */
+  var __prev = (typeof W4_OWNER_PAY_DETAILS === 'object' && W4_OWNER_PAY_DETAILS) || ((W4.config && W4.config.owner_payment_details) || {});
+  var val = {bankAccount: v('w4-opd-bank'), bankName: (typeof __prev.bankName === 'string' ? __prev.bankName : ''), wallets: {vodafone: v('w4-opd-voda'), etisalat: v('w4-opd-etis'), orange: v('w4-opd-orange')}, instapay: v('w4-opd-insta')};
   apiPost('/admin/config', {key: 'owner_payment_details', value: val}).then(function(){
+    /* F20: الحفظ من الإعدادات يجب أن ينعكس في تبويب الاشتراكات ونافذة
+       دفع التاجر أيضًا — أسقط نسخهما المخزنة. */
+    try{ W4_OWNER_PAY_DETAILS = undefined; if(typeof SUB_PAY_DETAILS !== 'undefined') SUB_PAY_DETAILS = undefined; }catch(e){}
     toast('تم حفظ بيانات استلام الاشتراكات والعمولات.');
     w4SyncConfig().then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
@@ -26233,7 +26400,9 @@ saveSettings = function(){
       (S.cats || []).forEach(function(c){ if(c.id === 'news') __nc = c; });
       if(__nc){
         __nc.enabled = __nv;
-        if(__nc.uuid && typeof getToken === 'function' && getToken()) apiPatch('/categories/' + __nc.uuid, {isActive: __nv}).catch(function(){});
+        /* F21: لا تُبتلع أخطاء مزامنة القسم صامتةً — وإلا عاد المفتاحان
+           مختلفين دون أن يدري المالك. */
+        if(__nc.uuid && typeof getToken === 'function' && getToken()) apiPatch('/categories/' + __nc.uuid, {isActive: __nv}).catch(function(){ toast('تم حفظ إعداد ظهور الأخبار، لكن مزامنة حالة القسم فشلت — أعد تحميل الصفحة.', true); });
       }
     }catch(e){}
   })();
@@ -27671,6 +27840,13 @@ adminTrust = function(){
   }
   var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>قاعدة ملزِمة: لا تُمنح أي شارة مقابل دفع اشتراك أو إعلان — أبدًا.</b> الشارة تُمنح فقط بعد استيفاء معايير التحقق الموضّحة لكل صاحب نشاط أدناه ومراجعة الإدارة، وتُسحب تلقائيًا فور تسجيل مخالفة مثبَتة. كل منح أو سحب يُسجَّل في سجل التدقيق.</span></div>'
     + (W4._badgesAllLoading ? '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span>جارٍ تحميل بيانات التوثيق لكل الأنشطة من المنصة…</span></div>' : '');
+  /* F22 (role-audit): التحميل الجماعي كان يعلّم «اكتمل» حتى لو فشل جلب
+     بعض الأنشطة، فبقيت صفوفها «لم تُحمَّل بعد» بلا إعادة محاولة —
+     تُعرض إعادة المحاولة عند وجود صفوف بلا بيانات بعد اكتمال التحميل. */
+  if(W4._badgesAllLoaded && !W4._badgesAllLoading){
+    var __missingTrust = (S.businesses || []).filter(function(b){ return !W4.badges[b.id]; });
+    if(__missingTrust.length) h += '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span>تعذّر تحميل بيانات التوثيق لـ ' + __missingTrust.length + ' من الأنشطة. <button class="btn btn-ghost btn-sm" onclick="try{ W4._badgesAllLoaded=false; W4._badgesAllLoading=false; }catch(e){} render()">إعادة تحميل بيانات التوثيق</button></span></div>';
+  }
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">معايير الشارات (ظاهرة لصاحب النشاط أيضًا)</h3>'
     + trustBadgeDefs().map(function(d){ return '<div class="kv"><span><b>' + esc(d.label) + '</b></span><span class="small">' + esc(d.criteria.join(' + ')) + '</span></div>'; }).join('')
     + '</section>';
@@ -28813,8 +28989,11 @@ function mineUnifiedHTML(){
           }
         }
         /* R35 (F-D5): لا احتياطي موضعي — ترتيب الرسوم تصاعديًا كان
-           يُسند رسوم قرية لقرية أخرى عند إضافة/حذف صف. بلا تطابق
-           يبقى رسم المنطقة المحلي كما هو. */        if(fee === null || isNaN(fee)) return;
+           يُسند رسوم قرية لقرية أخرى عند إضافة/حذف صف. S3: بلا صف
+           مطابق (حذف المالك الشريحة مثلًا) يبقى رسم المنطقة هو
+           الرسوم الافتراضية الحيّة (إعداد المالك)، لا قيمة
+           CITY_CONFIG المُصلّبة — فلا يبقى سعر محذوف حيًّا أبدًا. */
+        if(fee === null || isNaN(fee)){ fee = (typeof defaultDeliveryFee === 'function') ? defaultDeliveryFee() : 15; matchedRow = null; }
         z.fee = fee;
         /* R35 (F-D7): الوقت المتوقع للمنطقة يأتي من صف الشريحة
            المطابق (etaMin) متى وُجد، فيبقى zoneEtaMin حيًّا. */
@@ -28837,6 +29016,9 @@ function mineUnifiedHTML(){
   window.__w5Zones = function(){
     try{ return (typeof S !== 'undefined' && S && S.zones) ? S.zones.map(function(z){ return {id: z.id, fee: z.fee}; }) : []; }catch(e){ return []; }
   };
+  /* S3: تصدير المزامنة — w3LoadFees (خارج هذه الحاوية) يستدعيها بعد
+     كل جلب لجدول الرسوم، فتنعكس تعديلات المالك في S.zones فورًا. */
+  window.w5ApplyFeeList = w5ApplyFeeList;
   function w5SyncZones(){
     try{
       apiGet('/delivery-fees').then(function(list){
@@ -35654,7 +35836,7 @@ function w3DeleteFee(feeId){
   if(!feeId) return;
   apiDelete('/admin/delivery-fees/' + feeId).then(function(){
     addLog('حذف المالك منطقة تغطية من رسوم المنصة.');
-    w3LoadFees().then(function(){ render(); });
+    w3ReloadFeeLists();
     toast('حُذفت المنطقة من مناطق التغطية.');
   }).catch(function(e){ toast((e&&e.message)||'تعذّر حذف المنطقة.', true); });
 }
