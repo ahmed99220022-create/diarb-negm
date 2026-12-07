@@ -200,4 +200,38 @@ describe('PushService (R55 VAPID web push)', () => {
     expect(rows[0]).not.toHaveProperty('auth');
     expect(rows[0].endpoint).toBe(SUB.endpoint);
   });
+
+  // PUSH-PREP (finish-line slice) — the real-device plan relies on the
+  // self-test hook (POST /push/test -> sendTest) and on unsubscribe
+  // only ever touching the caller's own rows. A test push must NEVER
+  // reach another user's device: sendTest is scoped to the caller.
+  it('sendTest() sends only to the caller’s own subscriptions, never to another user’s', async () => {
+    fakeRepoStore.rows = [
+      { id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth },
+      { id: 'r2', userId: 'u2', endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint-2', p256dh: SUB.keys.p256dh, auth: SUB.keys.auth },
+    ];
+    const sender = jest.fn(async () => ({ statusCode: 201 }));
+    const { svc } = service(sender);
+    const res = await svc.sendTest('u1');
+    expect(res.subscriptions).toBe(1);
+    expect(res.sent).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(sender).toHaveBeenCalledTimes(1);
+    const [sub, payload] = sender.mock.calls[0] as unknown as [any, any];
+    expect(sub.endpoint).toBe(SUB.endpoint);
+    expect(JSON.parse(payload as string)).toEqual(
+      expect.objectContaining({
+        title: 'ديرب نجم — إشعار تجريبي',
+        body: 'وصل الإشعار! ستظهر هنا تحديثات طلباتك وحجوزاتك.',
+      }),
+    );
+  });
+
+  it('sendTest() reports zero subscriptions when the caller has none', async () => {
+    const sender = jest.fn(async () => ({ statusCode: 201 }));
+    const { svc } = service(sender);
+    const res = await svc.sendTest('u1');
+    expect(res).toEqual({ subscriptions: 0, sent: 0, failed: 0, results: [] });
+    expect(sender).not.toHaveBeenCalled();
+  });
 });
