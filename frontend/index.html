@@ -1443,6 +1443,11 @@ function applyMe(me){
     if(me.mustChangePassword && typeof openChangePass === 'function'){
       toast('كلمة مرورك مؤقتة — غيّرها الآن لتكمل استخدام المنصة.', true);
       /* R40 (temp-login): forced change — the modal must stay open (no ✕/إلغاء). */
+      /* R2L-D1: استعادة جلسة من توكن محفوظ (boot-restore) تفتح النافذة
+         الإجبارية من هنا لا من submitLogin — فاضبط علم الهبوط هنا أيضًا
+         ليُعاد جلب القوائم بعد التغيير ويهبط المستخدم على لوحته، كما في
+         الدخول العادي. */
+      window.__r40AfterChangePanel = true;
       openChangePass(true);
     }
   }catch(e){}
@@ -4198,6 +4203,10 @@ function renderVendor(){
   if(vendorVis('paydetails')) _vtAllowed.push('paydetails');
   if(vendorVis('ads')) _vtAllowed.push('ads');
   if(vendorVis('team') && !vendorStaff) _vtAllowed.push('team');
+  /* R2L-D2: «تقاريري» زرّه بلا قيد (يُرسَم دائمًا أعلاه) فتبويبه بلا
+     قيد أيضًا — كان غائبًا هنا فيُعاد ضبط vendorTab إلى 'products'
+     (نموذج إضافة المنتج) بينما الزر نفسه يبقى مضاءً على 'reports'. */
+  _vtAllowed.push('reports');
   if(_vtAllowed.indexOf(vendorTab)<0) vendorTab = _vtAllowed.length ? _vtAllowed[0] : '';
   if(vendorTab==='reports') h += wfinMyReportHTML('vendor', 'تقاريري — مبيعات نشاطي وحجوزاته: المباعة والمؤكدة، والبانتظار، والمستردة');
   else if(vendorTab==='products') h += vendorProducts(b);
@@ -28574,12 +28583,20 @@ submitChangePass = function(){
       window.__r40AfterChangePanel = false;
       try{ if(typeof EMP_SESSION !== 'undefined' && EMP_SESSION){ var _ae = actingEmployee(); if(_ae) _ae.mustChangePassword = false; } }catch(e){}
       fetchServerPerms().then(function(){
-        try{
-          if((typeof EMP_SESSION !== 'undefined' && EMP_SESSION) || S.isOwner){ w15OpenPanel('admin'); return; }
-          if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length)){ w15OpenPanel('vendor'); return; }
-          if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
-        }catch(e){}
-        render();
+        var land = function(){
+          try{
+            if((typeof EMP_SESSION !== 'undefined' && EMP_SESSION) || S.isOwner){ w15OpenPanel('admin'); return; }
+            if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length)){ w15OpenPanel('vendor'); return; }
+            if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
+          }catch(e){}
+          render();
+        };
+        /* R2L-D1: مزامنة الإقلاع التي سبقت التغيير رُفضت كلها 403
+           (كلمة المرور المؤقتة ما زالت مفروضة) ومع ذلك ضُبطت
+           lastSync — فبقيت المرايا فارغة بعد التغيير. أعد المزامنة
+           الآن بعد زوال القيد، ثم اهبط على اللوحة ببيانات صحيحة. */
+        if(typeof w3RefreshAll === 'function'){ try{ w3RefreshAll().then(land, land); }catch(e){ land(); } }
+        else land();
       });
     }
   }).catch(function(err){
@@ -33716,6 +33733,51 @@ function w10OrdersBookingsCount(){
   try{ n = (S.orders || []).length + (S.bookings || []).length + (S.tableBookings || []).length + (S.medAppts || []).length + (S.svcBookings || []).length + (S.orphanBookings || []).length; }catch(e){}
   return n;
 }
+/* R2L-D1 — جلب التبويب نفسه لقوائم الخادم (ضمان التبويب، لا بديل
+   عن المزامنة العامة): مرايا W3 قد تبقى فارغة لجلسة موظف رغم أن
+   الخادم يعيد الصفوف لها — أشهرها دخول أول بكلمة مرور مؤقتة: مزامنة
+   الإقلاع (w3Init عبر applyMe) تضرب كل GET المحروس فيُرفَض 403
+   «غيّر كلمة المرور المؤقتة أولًا» ومع ذلك تُضبط lastSync فيُقرأ
+   التبويب 0 إلى الأبد. هنا يجلب التبويب نفسه GET /orders و
+   GET /bookings للموظف (غير المالك) ويمثّلهما في المرايا نفسها
+   (w3SyncOrders/w3SyncBookings مع تقليم w3RefreshAll نفسه) فيُرسَم
+   التبويب من الصفوف نفسها التي يعيدها الخادم لهذه الجلسة: المنصة
+   كلها لموظف بلا نطاق يحمل orders/bookings.view، ونطاقه فقط لذي
+   النطاق، وطلباته هو فقط لعميل عادي — القاعدة على الخادم (F16)
+   بلا تغيير هنا. المالك لا يُمسّ: مراياه ممتلئة أصلًا من المزامنة.
+   يُطلق مرة عند فتح التبويب ثم بفاصل 30 ث كحد أقصى، ويعيد الرسم
+   فور وصول الرد — لا اعتماد على إعادة فتح القسم. */
+var W10_OB = {loading:false, loadedAt:0};
+function w10FetchStaffOrdersBookings(){
+  if(typeof w4IsOwner === 'function' && w4IsOwner()) return;
+  /* لا جلب لمن لا يرى التبويب أصلًا (بلا orders/bookings.view) —
+     الخادم سيرفض 403؛ وإن لم تصل الصلاحيات بعد (null) يُعاد الرسم
+     عند وصولها (fetchServerPerms) فيُطلق الجلب حينها. */
+  if(typeof serverCan === 'function' && !serverCan('orders', 'r') && !serverCan('bookings', 'r')) return;
+  if(W10_OB.loading) return;
+  if(W10_OB.loadedAt && Date.now() - W10_OB.loadedAt < 30000) return;
+  W10_OB.loading = true;
+  var done = function(){
+    W10_OB.loading = false; W10_OB.loadedAt = Date.now();
+    try{ if(typeof adminTab !== 'undefined' && adminTab === 'ordersbookings' && typeof render === 'function') render(); }catch(e){}
+  };
+  var jobs = [];
+  jobs.push(apiGet('/orders').then(function(l){
+    W3.srvOrders = Array.isArray(l) ? l : []; w3SyncOrders(W3.srvOrders); w3SyncRxOrders(W3.srvOrders);
+    var keepO = {}; W3.srvOrders.forEach(function(o){ keepO[o.id] = 1; });
+    S.orders = S.orders.filter(function(x){ return keepO[x.serverId] || (!window.__API_BOOT && !x.serverId); });
+    S.rxOrders = S.rxOrders.filter(function(x){ return !x.serverId || keepO[x.serverId]; });
+  }).catch(function(){}));
+  jobs.push(apiGet('/bookings').then(function(l){
+    W3.srvBookings = Array.isArray(l) ? l : []; w3SyncBookings(W3.srvBookings);
+    var keepB = {}; W3.srvBookings.forEach(function(b){ keepB[b.id] = 1; });
+    var pruneB = function(x){ return keepB[x.serverId] || (!window.__API_BOOT && !x.serverId); };
+    S.bookings = S.bookings.filter(pruneB); S.tableBookings = S.tableBookings.filter(pruneB);
+    S.medAppts = S.medAppts.filter(pruneB); S.orphanBookings = (S.orphanBookings || []).filter(pruneB);
+    S.svcBookings = S.svcBookings.filter(function(x){ return !x.serverId || keepB[x.serverId]; });
+  }).catch(function(){}));
+  Promise.all(jobs).then(done, done);
+}
 function adminOrdersBookings(){
   /* N6: لا تُعرض أي صفوف طلبات/حجوزات قبل وصول أول GET /orders — حالة
      تحميل بدل صفوف البذور المحلية التي كانت تظهر كأنها بيانات خادم */
@@ -33723,6 +33785,9 @@ function adminOrdersBookings(){
     return '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والمنصة.</p>'
       + '<div class="empty">جارٍ التحميل…</div>';
   }
+  /* R2L-D1: للموظف (غير المالك) يجلب التبويب قوائم الخادم بنفسه —
+     انظر w10FetchStaffOrdersBookings أعلاه. */
+  if(typeof w10FetchStaffOrdersBookings === 'function') w10FetchStaffOrdersBookings();
   var h = '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والمنصة. الحذف هنا نهائي ولا يمكن التراجع عنه، وهو لمالك المنصة فقط.</p>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-ob-q">بحث داخل الطلبات والحجوزات</label><input id="w45-ob-q" placeholder="ابحث برقم الطلب/الحجز أو اسم العميل أو النشاط…" oninput="w45FilterCards(this)" /></div></section>';
   var orders = (typeof S !== 'undefined' && S && S.orders) || [];
