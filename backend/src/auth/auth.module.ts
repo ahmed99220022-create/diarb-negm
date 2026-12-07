@@ -13,7 +13,8 @@ import { Repository, IsNull, Not } from 'typeorm';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import { IsString, IsOptional, MinLength, IsEmail, IsBoolean } from 'class-validator';
+import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn } from 'class-validator';
+import { isValidGender, normalizeGender } from '../vendor-titles';
 import { User, OtpCode, Employee, Vendor, Courier, Notification } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -69,6 +70,9 @@ export class RegisterDto {
   @IsString() @MinLength(6) password!: string;
   @IsString() fullName!: string;
   @IsOptional() @IsString() city?: string;
+  /** Optional gender at signup (male/female) — recorded as-is, NULL
+   *  when omitted. Never inferred; an invalid value is rejected. */
+  @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female';
 }
 export class LoginDto {
   @IsString() phone!: string;
@@ -86,6 +90,8 @@ export class RegisterEmailDto {
   @IsEmail() email!: string;
   @IsString() @MinLength(6) password!: string;
   @IsString() phone!: string;
+  /** Optional gender at signup — see RegisterDto. */
+  @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female';
 }
 export class VerifyEmailDto {
   @IsEmail() email!: string;
@@ -128,6 +134,10 @@ export class UpdateMeDto {
    *  any account correcting its number). Same Egyptian-mobile format
    *  + uniqueness rule as registration; validated in updateMe(). */
   @IsOptional() @IsString() phone?: string;
+  /** The user sets/clears their own recorded gender ('male' |
+   *  'female'; null clears it back to unknown). Invalid values are
+   *  rejected — gender is never inferred. */
+  @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female' | null;
 }
 /** Employee login (the app's «دخول الموظف» screen: name select + password).
  *  Resolved server-side via the employee record — no phone is exposed. */
@@ -215,6 +225,7 @@ export class AuthService {
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role, token: await this.token(u),
+      gender: u.gender ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
       ...b,
     };
@@ -286,6 +297,7 @@ export class AuthService {
       // self-select vendor/courier; grants go through Ahmed alone.
       role: 'customer',
       city: dto.city,
+      gender: normalizeGender(dto.gender),
       // R35 (S11-D-01): a phone account starts UNVERIFIED, exactly like
       // the email path — no token is issued until the 6-digit phone
       // activation code is verified (POST /auth/verify-phone).
@@ -455,6 +467,12 @@ export class AuthService {
         existing.phone = phone;
         await this.users.save(existing);
       }
+      // Re-registering an unverified account may also supply the
+      // gender it never recorded — store it when still unknown.
+      if (dto.gender && !existing.gender) {
+        existing.gender = normalizeGender(dto.gender);
+        await this.users.save(existing);
+      }
       const code = await this.issueEmailCode(email, 'activation', existing.fullName);
       return { ...code, id: existing.id, email: existing.email, fullName: existing.fullName, reissued: true };
     }
@@ -467,6 +485,7 @@ export class AuthService {
       fullName: dto.fullName,
       role: 'customer',
       emailVerified: false,
+      gender: normalizeGender(dto.gender),
     });
     // Fix round 10 (duplicate-email race, verified live 2026-11-29):
     // the pre-check above is NOT enough — two parallel registers for
@@ -582,6 +601,7 @@ export class AuthService {
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role, status: u.status,
+      gender: u.gender ?? null,
       canAds: u.canAds ?? true,
       emailVerified: u.emailVerified ?? false,
       mustChangePassword: u.mustChangePassword ?? false,
@@ -602,6 +622,12 @@ export class AuthService {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('User not found');
     if (dto.fullName !== undefined) u.fullName = dto.fullName.trim();
+    if (dto.gender !== undefined) {
+      if (!isValidGender(dto.gender)) {
+        throw new BadRequestException("gender must be 'male' or 'female'");
+      }
+      u.gender = normalizeGender(dto.gender);
+    }
     if (dto.phone !== undefined) {
       const phone = normalizeEgyptianPhone(dto.phone);
       if (!isEgyptianMobile(phone)) {

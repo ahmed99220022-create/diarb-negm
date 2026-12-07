@@ -12,6 +12,7 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not, QueryFailedError, Brackets } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty } from 'class-validator';
+import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles';
 import {
   RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
   BookableResource, Category, Order, Employee, Vendor, Subscription,
@@ -724,6 +725,12 @@ export class AdminService {
     // the ONE subscription truth (PeopleService), with the raw row
     // status kept only as `subscriptionRowStatus`.
     const subSummaries = await this.people.subscriptionSummariesFor(myVendors.map((v) => v.id));
+    // Vendor titles in the user file: category slug per vendor, so
+    // each owned vendor carries its computed ownerTitle.
+    const detailCats = myVendors.length
+      ? await this.ds.getRepository(Category).find({ where: myVendors.map((v) => ({ id: v.categoryId })) })
+      : [];
+    const detailSlugByCat = new Map(detailCats.map((c) => [c.id, c.slug]));
     const vendorDetails: Array<Record<string, unknown>> = [];
     for (const v of myVendors) {
       const sub = await subsRepo.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
@@ -736,6 +743,8 @@ export class AdminService {
       const standing = subSummaries[v.id]?.status ?? null;
       vendorDetails.push({
         id: v.id, nameAr: v.nameAr, status: v.status, categoryId: v.categoryId,
+        categorySlug: detailSlugByCat.get(v.categoryId) ?? null,
+        ownerTitle: vendorTitleFor(detailSlugByCat.get(v.categoryId) ?? null, normalizeGender(u.gender)),
         phone: v.phone ?? null, commissionPercent: Number(v.commissionPercent),
         // R65 — the per-vendor revenue model.
         revenueModel: (v as Vendor).revenueModel ?? 'subscription',
@@ -865,7 +874,7 @@ export class AdminService {
    *  reuses the Egyptian-mobile rule; email must look like an email;
    *  fullName must be non-empty when sent. Uniqueness is enforced:
    *  a phone/email already held by another account is a 409. */
-  async updateUserProfile(id: string, dto: { fullName?: unknown; phone?: unknown; email?: unknown; city?: unknown }, admin: AuthedUser) {
+  async updateUserProfile(id: string, dto: { fullName?: unknown; phone?: unknown; email?: unknown; city?: unknown; gender?: unknown }, admin: AuthedUser) {
     await this.assertOwner(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
@@ -908,12 +917,23 @@ export class AdminService {
       const city = asText('city', dto.city);
       if (city !== u.city) { u.city = city ?? undefined; changes.city = city; }
     }
+    // Vendor titles / customer honorifics: the owner sets a user's
+    // recorded gender (the backfill path for existing users). 'male' |
+    // 'female' only; null clears it back to unknown. Anything else
+    // is a 400 — gender is never inferred.
+    if (dto.gender !== undefined) {
+      if (!isValidGender(dto.gender)) {
+        throw new BadRequestException("gender must be 'male' or 'female'");
+      }
+      const gender = normalizeGender(dto.gender);
+      if (gender !== (u.gender ?? null)) { u.gender = gender; changes.gender = gender; }
+    }
     const saved = await this.users.save(u);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'user.profile_updated', resourceType: 'user', resourceId: id,
       resourceName: saved.fullName, details: changes,
     }));
-    return { id: saved.id, fullName: saved.fullName, phone: saved.phone, email: saved.email, city: saved.city, status: saved.status };
+    return { id: saved.id, fullName: saved.fullName, phone: saved.phone, email: saved.email, city: saved.city, status: saved.status, gender: saved.gender ?? null };
   }
   /** R35 (D-23) — owner toggle for one user's right to write reviews:
    *  PATCH /admin/users/:id/can-review {canReview: boolean}. Owner-only
@@ -1770,6 +1790,7 @@ export class AdminService {
     const categoryUnresolvable = !!opts.category?.trim() && !categoryId;
     const resById = new Map(resources.map((r) => [r.id, r]));
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
+    const catSlug = new Map(cats.map((c) => [c.id, c.slug]));
     const bySection: Record<string, number> = {};
     const byType: Record<string, number> = {};
     let total = 0;
@@ -1840,16 +1861,21 @@ export class AdminService {
       if (allowedVendorIds.size && !allowedVendorIds.has(vendorId)) return false;
       return true;
     };
-    type Row = { vendorId: string; vendorName: string; ownerName: string | null; category: string; categoryName: string; revenueModel: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number; refundsOwed: number };
+    type Row = { vendorId: string; vendorName: string; ownerName: string | null; ownerTitle: string | null; category: string; categoryName: string; revenueModel: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number; refundsOwed: number };
     const rows = new Map<string, Row>();
     const ensure = (vendorId: string, category: string): Row => {
       const key = `${vendorId}::${category}`;
       let row = rows.get(key);
       if (!row) {
         const v = venById.get(vendorId);
+        const _rowOwner = v ? userById.get(v.ownerId) : null;
         row = {
           vendorId, vendorName: v?.nameAr ?? '—',
-          ownerName: v ? (userById.get(v.ownerId)?.fullName ?? null) : null,
+          ownerName: _rowOwner?.fullName ?? null,
+          // Vendor title for the reports table owner cell (null when
+          // gender unknown / no personal title — frontend falls back
+          // to the neutral «صاحب النشاط»).
+          ownerTitle: vendorTitleFor(catSlug.get(category) ?? null, normalizeGender(_rowOwner?.gender)),
           category, categoryName: catName.get(category) ?? category,
           // R65 — the per-vendor revenue model, on every row.
           revenueModel: (v as Vendor)?.revenueModel ?? 'subscription',
@@ -2380,11 +2406,15 @@ export class AdminService {
     out.push(line(['إيرادات اليوم (ج.م)', todayRep.totals.revenue]));
     out.push('');
     // Detail rows — identical to the JSON report's rows for this query.
-    out.push(line(['التاجر', 'النشاط', 'الحجوزات', 'الطلبات', 'الإيرادات (ج.م)', 'العمولات (ج.م)', 'المستردات (ج.م)']));
+    // Vendor titles: the old first header 'التاجر' mislabelled a
+    // BUSINESS-name column as a person title. Split into two columns:
+    // «اللقب» (per-row computed title, neutral fallback when unknown)
+    // + «النشاط» (the business name).
+    out.push(line(['اللقب', 'النشاط', 'القسم', 'الحجوزات', 'الطلبات', 'الإيرادات (ج.م)', 'العمولات (ج.م)', 'المستردات (ج.م)']));
     for (const r of rep.rows) {
-      out.push(line([r.vendorName, r.categoryName, r.bookings, r.orders, r.revenue, r.commissions, r.refunds]));
+      out.push(line([r.ownerTitle ?? 'صاحب النشاط', r.vendorName, r.categoryName, r.bookings, r.orders, r.revenue, r.commissions, r.refunds]));
     }
-    out.push(line(['الإجمالي', '', rep.totals.bookings, rep.totals.orders, rep.totals.revenue, rep.totals.commissions, rep.totals.refunds]));
+    out.push(line(['الإجمالي', '', '', rep.totals.bookings, rep.totals.orders, rep.totals.revenue, rep.totals.commissions, rep.totals.refunds]));
     out.push('');
     // R35 (S12-D-08) — the per-section table of the same reports screen
     // (fields/tables/svc/med + rx) for the same filtered set, from the
@@ -2465,7 +2495,7 @@ export class AdminController {
   /** R45 (owner-options G2-1/G9-1) — edit a member's identity
    *  (name/phone/email/city). Owner-only (DB role); see service. */
   @RequirePermissions('admin.users') @Patch('users/:id')
-  updateUserProfile(@Param('id') id: string, @Body() dto: { fullName?: unknown; phone?: unknown; email?: unknown; city?: unknown }, @CurrentUser() u: AuthedUser) {
+  updateUserProfile(@Param('id') id: string, @Body() dto: { fullName?: unknown; phone?: unknown; email?: unknown; city?: unknown; gender?: unknown }, @CurrentUser() u: AuthedUser) {
     return this.svc.updateUserProfile(id, dto ?? {}, u);
   }
   /** Fix round 16 (grants suspend) — suspend / re-activate a user

@@ -5980,7 +5980,10 @@ def _r15_parse_csv(text):
     rows = list(_csv15.reader(_io15.StringIO(text)))
     summary, data, totals, header_i = {}, [], None, None
     for i, r in enumerate(rows):
-        if r and r[0] == "التاجر":
+        # Vendor titles (2026-12-06): the detail header is now
+        # «اللقب,النشاط,القسم,...» — the old first header «التاجر»
+        # mislabelled a business-name column as a person title.
+        if r and r[0] == "اللقب":
             header_i = i
             break
         if len(r) >= 2 and r[0]:
@@ -5993,12 +5996,12 @@ def _r15_parse_csv(text):
                 # blocks that follow are separate tables, not detail rows.
                 break
             if r[0] == "الإجمالي":
-                totals = {"bookings": int(float(r[2])), "orders": int(float(r[3])),
-                          "revenue": float(r[4]), "commissions": float(r[5]), "refunds": float(r[6])}
+                totals = {"bookings": int(float(r[3])), "orders": int(float(r[4])),
+                          "revenue": float(r[5]), "commissions": float(r[6]), "refunds": float(r[7])}
             else:
-                data.append({"vendorName": r[0], "categoryName": r[1],
-                             "bookings": int(float(r[2])), "orders": int(float(r[3])),
-                             "revenue": float(r[4]), "commissions": float(r[5]), "refunds": float(r[6])})
+                data.append({"vendorName": r[1], "categoryName": r[2],
+                             "bookings": int(float(r[3])), "orders": int(float(r[4])),
+                             "revenue": float(r[5]), "commissions": float(r[6]), "refunds": float(r[7])})
     return summary, data, totals
 def _r15_close(a, b):
     return abs(float(a) - float(b)) < 0.01

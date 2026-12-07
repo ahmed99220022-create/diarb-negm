@@ -36,6 +36,7 @@ import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
+import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCustomerName } from '../vendor-titles';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
@@ -281,7 +282,7 @@ async function enrichVendor(
   /** Fix round 6, I8 — preloaded row/plan/owner for list enrichment
    *  (enrichVendors loads all three once for the whole list instead of
    *  3 queries per vendor). Single reads omit it and load as before. */
-  preload?: { sub?: Subscription | null; plan?: SubscriptionPlan | null; owner?: User | null },
+  preload?: { sub?: Subscription | null; plan?: SubscriptionPlan | null; owner?: User | null; categorySlug?: string | null },
 ) {
   // R35 — `full` is the ONLY path to payment values and subscription
   // money: the vendor's owner, the platform owner, or a customer with
@@ -315,6 +316,14 @@ async function enrichVendor(
     // Do NOT invent review counts: ratingCount stays 0.
     ratingAvg: v.ratingCount === 0 ? null : Number(v.ratingAvg),
     ownerName: owner?.fullName ?? null,
+    // Vendor titles (Ahmed 2026-12-06): server-computed profession
+    // title for this vendor's owner in this category — «دكتور» for a
+    // clinic, «التاجر» for a restaurant/shop, «أستاذ» for education.
+    // Null when gender is unknown, the slug is unmapped, or the section
+    // has no personal title (government/news/home-services): the
+    // frontend then renders the neutral «صاحب النشاط». The raw gender
+    // is deliberately NOT exposed on this public shape.
+    ownerTitle: vendorTitleFor(preload?.categorySlug ?? null, normalizeGender(owner?.gender)),
     active: v.status === 'approved',
     // Fix round 6, I2 — the owner's explicit toggle intent, so the
     // panel can show WHY a business is off (owner-switched-off vs
@@ -372,6 +381,9 @@ async function enrichVendors(
   /** R35 — per-row full-read set: null = every row full (owner),
    *  undefined/empty = no row full (guest). */
   fullIds?: Set<string> | null,
+  /** Category slug by category UUID — the title needs the slug, and
+   *  the vendor row carries only the UUID. */
+  slugByCategoryId?: Map<string, string>,
 ) {
   if (!list.length) return [];
   // Fix round 6, I8 — bulk-load the three per-vendor lookups ONCE for
@@ -395,6 +407,7 @@ async function enrichVendors(
     return enrichVendor(subs, plans, v, full, summaries?.[v.id], users, {
       sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
       owner: userById.get(v.ownerId) ?? null,
+      categorySlug: slugByCategoryId?.get(v.categoryId) ?? null,
     });
   }));
 }
@@ -431,6 +444,22 @@ export class CatalogService {
     if (!adminId) throw new ForbiddenException('Only the owner can do this');
     const db = await this.users.findOne({ where: { id: adminId } });
     if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
+
+  /** Vendor titles: category slug by UUID (one query for the set),
+   *  then the single-row enrich with the slug preloaded so `ownerTitle`
+   *  is computed. Every single-vendor read goes through here. */
+  private async categorySlugMap(ids: string[]): Promise<Map<string, string>> {
+    const uniq = [...new Set(ids.filter(Boolean))];
+    if (!uniq.length) return new Map();
+    const cats = await this.cats.find({ where: uniq.map((id) => ({ id })) });
+    return new Map(cats.map((c) => [c.id, c.slug]));
+  }
+  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any) {
+    const slugs = await this.categorySlugMap([v.categoryId]);
+    return enrichVendor(this.subs, this.plans, v, full, summary ?? (await this.summaryFor(v.id)), this.users, {
+      categorySlug: slugs.get(v.categoryId) ?? null,
+    });
   }
 
   /** R35 — the vendors this requester may read IN FULL (payment values
@@ -618,7 +647,7 @@ export class CatalogService {
       order: { createdAt: 'ASC' },
     });
     if (existing) {
-      const out: any = await enrichVendor(this.subs, this.plans, existing, true, await this.summaryFor(existing.id), this.users);
+      const out: any = await this.enrichVendorRow(existing, true, await this.summaryFor(existing.id));
       out.__deduped = true;
       return out;
     }
@@ -638,8 +667,9 @@ export class CatalogService {
     // duplicates userId so both frontend lookup paths resolve.
     const _r18applicant = await this.users.findOne({ where: { id: ownerId } });
     const _r18applicantName = _r18applicant?.fullName?.trim() || null;
-    await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد من «${_r18applicantName ?? 'مستخدم'}» — نشاط «${saved.nameAr}» بانتظار الاعتماد`, { vendorId: saved.id, actionKind: 'vendor_approval', customerName: _r18applicantName, userId: ownerId, ownerId });
-    return enrichVendor(this.subs, this.plans, saved, true, await this.summaryFor(saved.id), this.users);
+    const _r18applicantTitle = titledCustomerName(normalizeGender(_r18applicant?.gender), _r18applicantName);
+    await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد من «${titledCustomerNameStandalone(normalizeGender(_r18applicant?.gender), _r18applicantName)}» — نشاط «${saved.nameAr}» بانتظار الاعتماد`, { vendorId: saved.id, actionKind: 'vendor_approval', customerName: _r18applicantName, customerTitle: _r18applicantTitle || null, userId: ownerId, ownerId });
+    return this.enrichVendorRow(saved, true, await this.summaryFor(saved.id));
   }
   /** Fix round 6, I1(a) — OWNER creates a business FOR a merchant
    *  (the «إضافة نشاط» flow in the owner panel). The old flow had no
@@ -696,7 +726,7 @@ export class CatalogService {
       resourceId: saved.id, details: { nameAr: saved.nameAr, ownerId: dto.ownerId, amountMonthly: amountMonthly ?? null, revenueModel: revenueModel ?? 'subscription' },
     }));
     const fresh = (await this.vendors.findOne({ where: { id: saved.id } }))!;
-    return enrichVendor(this.subs, this.plans, fresh, true, await this.summaryFor(saved.id), this.users);
+    return this.enrichVendorRow(fresh, true, await this.summaryFor(saved.id));
   }
   /** Fix round 14, B6 (note 47) — merchant search: `q` matches the
    *  business name, the business phone, or the owner's name/phone;
@@ -742,7 +772,7 @@ export class CatalogService {
         return true;
       });
     }
-    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, await this.fullVendorIdsFor(requester));
+    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, await this.fullVendorIdsFor(requester), await this.categorySlugMap(out.map((v) => v.categoryId)));
   }
   async getVendor(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -755,7 +785,7 @@ export class CatalogService {
     // subscription money — the round-10 rule that carried the full
     // paymentDetails on every read is reversed here.
     const full = await this.canSeeVendorFull(v, requester);
-    return enrichVendor(this.subs, this.plans, v, full, await this.summaryFor(v.id), this.users);
+    return this.enrichVendorRow(v, full, await this.summaryFor(v.id));
   }
   /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {
@@ -819,7 +849,7 @@ export class CatalogService {
         editedBy: isAdmin ? 'owner' : 'vendor',
       },
     }));
-    return enrichVendor(this.subs, this.plans, saved, true, await this.summaryFor(vendorId), this.users);
+    return this.enrichVendorRow(saved, true, await this.summaryFor(vendorId));
   }
   /** Fix round 19 (B-01, X7) — generic profile update for the
    *  onboarding wizard's APPROVED path: the wizard's step-1 fields
@@ -1133,7 +1163,7 @@ export class CatalogService {
     // summary + enrich is pure waste there. Return the saved row —
     // the approve caller only needs ownerId off it.
     if (opts?.skipEnrich) return saved;
-    return enrichVendor(this.subs, this.plans, saved, true, await this.summaryFor(id), this.users);
+    return this.enrichVendorRow(saved, true, await this.summaryFor(id));
   }
 
   /** H6 — ONE-CALL join approval (owner-only). Approves the pending
@@ -1303,7 +1333,7 @@ export class CatalogService {
     // Re-read the vendor after the terms so the response IS the truth.
     const freshRow = await this.vendors.findOne({ where: { id } });
     const freshVendor = freshRow
-      ? await enrichVendor(this.subs, this.plans, freshRow, true, await this.summaryFor(id), this.users)
+      ? await this.enrichVendorRow(freshRow, true, await this.summaryFor(id))
       : vendor;
     return {
       vendor: freshVendor,
@@ -1341,7 +1371,7 @@ export class CatalogService {
       sub.status = 'suspended';
       await this.subs.save(sub);
     }
-    return enrichVendor(this.subs, this.plans, (await this.vendors.findOne({ where: { id } }))!, true, await this.summaryFor(id), this.users);
+    return this.enrichVendorRow((await this.vendors.findOne({ where: { id } }))!, true, await this.summaryFor(id));
   }
 
   /** R35 (Ordering D5 / settings C-D2 / sections 21) — the server-side
@@ -1611,7 +1641,7 @@ export class CatalogService {
     // the vendor after the terms land, so this intermediate summary +
     // enrich is pure waste there. Return the saved row (approve
     // discards it — it only needs subscription + plan from here).
-    return { vendor: opts?.skipEnrich ? v : await enrichVendor(this.subs, this.plans, v, true, await this.summaryFor(id), this.users), subscription: sub, plan };
+    return { vendor: opts?.skipEnrich ? v : await this.enrichVendorRow(v, true, await this.summaryFor(id)), subscription: sub, plan };
   }
 
   /** Owner hard-delete of a business (Ahmed 2026-11-28: the owner can
