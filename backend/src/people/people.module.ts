@@ -3155,7 +3155,22 @@ export class PeopleService {
    *  subscription path and must never run here). The amount is
    *  re-checked against the CURRENT owed at confirm time: a cash
    *  payment recorded after the submit could have shrunk the owed
-   *  below the receipt amount — confirming it would overpay. */
+   *  below the receipt amount — confirming it would overpay.
+   *  Revenue-followup-2 W1 — ALREADY-SETTLED confirm: when the
+   *  shrinkage IS the receipt itself (the manual path settled the
+   *  very obligation the receipt evidences after the vendor
+   *  submitted it), the receipt is confirmed WITHOUT a second ledger
+   *  row — no double-count — audited under its own distinct action
+   *  ('commission.receipt_already_settled' /
+   *  'subscription.receipt_already_settled': no money moves at this
+   *  confirm, so it must NOT write '*.receipt_confirmed', and a
+   *  genuinely-paid receipt must NOT be '*.receipt_rejected').
+   *  Only a receipt whose amount is NOT covered by post-submit
+   *  payments is still refused (genuine over-owed: the owner rejects
+   *  it or records the remainder first). The subscription branch has
+   *  the same shape: a receipt whose month was settled manually after
+   *  submission confirms without re-running
+   *  finalizeSubscriptionPayment. */
   async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
@@ -3168,7 +3183,51 @@ export class PeopleService {
       const summary = await this.subscriptionSummary(v, null, null);
       const owed = Number((summary as any).commissionOwed ?? 0);
       if (Number(r.amount) > owed + 0.009) {
-        throw new ConflictException(`Receipt amount ${Number(r.amount)} exceeds the commission owed (${owed}) — part of it may have been paid already`);
+        // Revenue-followup-2 W1 — ALREADY-SETTLED confirm: the
+        // receipt's money may already have arrived through the MANUAL
+        // path (markCommissionCashPaid) after the vendor submitted
+        // it. The manual settlement writes the ledger row and drops
+        // the owed below the receipt amount, so the plain re-check
+        // above would strand the receipt pending forever with no
+        // owner action that clears it (live vendor B: 1 EGP receipt,
+        // owed 0 after a manual settle — confirm failed with the red
+        // toast below). A receipt is already-settled when the
+        // commission paid AFTER it was submitted covers its amount:
+        // confirm it WITHOUT a second ledger row (that would
+        // double-count the money), audit it as confirmed with
+        // alreadySettled, and tell the vendor. Only when the
+        // post-submit payments do NOT cover the amount is the receipt
+        // genuinely over-owed — the owner rejects it or records the
+        // remainder first. Note the check is money-arrived, not
+        // owed-is-0: an owed of 0 caused by a model switch (or a
+        // cancelled order) settles nothing and must still refuse.
+        const paidSinceSubmit = (await this.payments.find({ where: { vendorId: r.vendorId } }))
+          .filter((p) => p.kind === 'commission' && new Date(p.paidAt) >= new Date(r.createdAt))
+          .reduce((a, p) => a + Number(p.amount), 0);
+        if (Number(r.amount) > paidSinceSubmit + 0.009) {
+          throw new ConflictException(`Receipt amount ${Number(r.amount)} exceeds the commission owed (${owed}) — part of it may have been paid already`);
+        }
+        r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
+        await this.subReceipts.save(r);
+        // Revenue-followup-2 W2 (audit guidance) — this confirm moves
+        // NO money, so it must NOT write 'commission.receipt_confirmed'
+        // (that action denotes the confirm that settled the money) and
+        // must NOT use 'commission.receipt_rejected' (that would
+        // mislabel a genuinely-paid receipt). The resolution gets its
+        // own distinct action: 'commission.receipt_already_settled'.
+        await this.audit.save(this.audit.create({
+          actorId: admin.id, action: 'commission.receipt_already_settled', resourceType: 'subscription_payment_receipt',
+          resourceId: r.id, details: {
+            vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
+            settledVia: 'commission.cash_paid', paidSinceSubmit: Math.round(paidSinceSubmit * 100) / 100,
+          },
+        }));
+        await this.notifications.save(this.notifications.create({
+          userId: v.ownerId, type: 'commission', titleAr: 'تم تأكيد إيصال عمولتك',
+          bodyAr: `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+          data: { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, alreadySettled: true },
+        }));
+        return { ...r, alreadySettled: true };
       }
       r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
       await this.subReceipts.save(r);
@@ -3187,8 +3246,54 @@ export class PeopleService {
       }));
       return { ...r };
     }
-    const paidMonths = new Set((await this.payments.find({ where: { vendorId: r.vendorId } }))
-      .filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
+    // Revenue-followup-2 W1 — the paid-months set is computed the
+    // summary's way (periodStart month first, paidAt only as the
+    // legacy fallback): a manual settlement of an old month made in a
+    // later calendar month credits THAT month (see
+    // subscriptionSummary). The old paidAt-only set missed exactly
+    // that case — and, conversely, blocked confirming a current-month
+    // receipt when the owner had merely settled an old month today.
+    const subPayments = (await this.payments.find({ where: { vendorId: r.vendorId } }))
+      .filter((p) => p.kind === 'subscription');
+    const paidMonths = new Set(subPayments.map((p) => {
+      const ps: any = (p as any).periodStart;
+      const key = ps ? dayStr(ps)?.slice(0, 7) : null;
+      return key ?? this.monthOf(new Date(p.paidAt));
+    }));
+    // Revenue-followup-2 W1 — ALREADY-SETTLED confirm (subscription
+    // analogue of the commission case above): the month this receipt
+    // evidences may already have been settled after submission via a
+    // manual path (markCashPaid / recordSubscriptionPayment). Submit
+    // 409s while the month is already paid, so a payment covering the
+    // receipt's month necessarily landed after the receipt was filed.
+    // Confirm it WITHOUT finalizeSubscriptionPayment (it would write
+    // a SECOND ledger row for the same month and re-mark the
+    // subscription); audit it as confirmed with alreadySettled.
+    const receiptMonth = this.monthOf(new Date(r.createdAt));
+    if (paidMonths.has(receiptMonth)) {
+      const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+      r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
+      await this.subReceipts.save(r);
+      // Revenue-followup-2 W2 (audit guidance) — same as the commission
+      // branch: no money moves here, so the resolution gets its own
+      // distinct action, never 'subscription.receipt_confirmed' (the
+      // money-settling confirm) and never 'subscription.receipt_rejected'.
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'subscription.receipt_already_settled', resourceType: 'subscription_payment_receipt',
+        resourceId: r.id, details: {
+          vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
+          receiptMonth, settledVia: 'manual',
+        },
+      }));
+      if (v) {
+        await this.notifications.save(this.notifications.create({
+          userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفعة اشتراكك',
+          bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}) — حسابك نشط.`,
+          data: { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, alreadySettled: true },
+        }));
+      }
+      return { ...r, alreadySettled: true };
+    }
     if (paidMonths.has(this.monthOf(new Date()))) {
       throw new ConflictException('This month is already paid for this vendor');
     }
