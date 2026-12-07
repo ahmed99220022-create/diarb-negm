@@ -4,7 +4,7 @@ Covers: auth, order flow with direct payment (method-only detail),
 vendor payment confirmation, courier pool accept->deliver, booking
 conflict (409), Fawry-not-active (400), and RBAC 403 denials per role.
 Prints PASS/FAIL per check; exit code 0 only if all pass."""
-import json, sys, urllib.request, urllib.error, urllib.parse, datetime, random, time, os
+import json, re, sys, urllib.request, urllib.error, urllib.parse, datetime, random, time, os
 from zoneinfo import ZoneInfo as _ZoneInfo
 _CAIRO_TZ = _ZoneInfo('Africa/Cairo')
 def _cairo_today():
@@ -10886,6 +10886,40 @@ s, _r2_job_nope = call("POST", "/jobs", _r2_cust, {"vendorId": _r2_rest["id"], "
 check("D8 customer may not create jobs -> 403", s == 403, _r2_job_nope)
 s, _r2_job_del = call("DELETE", f"/jobs/{_r2_job_id}", admin)
 check("D8 owner deletes the test job -> 200", s == 200, _r2_job_del)
+# F26 follow-up (fix round 2) — owner-panel «تشخيص البريد» section.
+# Live endpoint: owner 200 with the four safe fields and no secret;
+# customer 403. Static frontend pins: the section exists in the owner
+# Settings tab, calls GET /admin/mail-status, has a refresh button and
+# a failure retry, shows a loading state, and its renderer reads only
+# transport/configured/reachable/stage (no token/password/secret value
+# is ever rendered — the endpoint itself returns no last-error field,
+# so the UI derives its diagnosis line from stage+reachable).
+s, _md = call("GET", "/admin/mail-status", admin)
+check("F26-followup GET /admin/mail-status as owner -> 200 + safe shape, no secrets",
+      s == 200 and _md.get("transport") in ("gmail-api", "smtp", "none")
+      and isinstance(_md.get("configured"), bool) and isinstance(_md.get("reachable"), bool)
+      and _md.get("stage") in ("token-refresh", "smtp-connect", "not-configured")
+      and not re.search(r"GMAIL|REFRESH|SECRET|PASSWORD|token", json.dumps(_md), re.I), _md)
+expect403("F26-followup customer cannot read /admin/mail-status", "GET", "/admin/mail-status", customer)
+_md_fe = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "index.html"), encoding="utf-8").read()
+def _md_fn_span(name):
+    _i = _md_fe.find("function " + name)
+    _j = _md_fe.find("\nfunction ", _i + 1) if _i >= 0 else -1
+    return _md_fe[_i:_j] if _i >= 0 else ""
+check("F26-followup frontend: «تشخيص البريد» section in owner Settings (id mail-diag)",
+      'id="mail-diag"' in _md_fe and "تشخيص البريد" in _md_fe and "h += mailDiagHTML();" in _md_fe, "")
+check("F26-followup frontend: section calls GET /admin/mail-status + refresh + retry + loading state",
+      "apiGet('/admin/mail-status'" in _md_fe and "إعادة الفحص" in _md_fe
+      and "إعادة المحاولة" in _md_fe and "جارٍ فحص نقل البريد…" in _md_fe
+      and "تعذّر فحص نقل البريد" in _md_fe, "")
+_md_span = _md_fn_span("mailDiagHTML")
+check("F26-followup frontend: renderer reads only the four safe fields, never a secret",
+      "d.transport" in _md_span and "d.configured" in _md_span and "d.reachable" in _md_span
+      and "d.stage" in _md_span
+      and not re.search(r"d\.(refreshToken|token|password|secret|clientSecret|accessToken)", _md_span)
+      and not re.search(r"GMAIL_[A-Z_]+|REFRESH_TOKEN", _md_span), "")
+check("F26-followup frontend: section is owner-only (Settings tab __owner__, loader guards on owner)",
+      "settings:'__owner__'" in _md_fe and "w4IsOwner" in _md_fn_span("w4LoadMailDiag"), "")
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

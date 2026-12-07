@@ -2931,6 +2931,59 @@ describe('F26 — mail transport status (admin-only, no mail sent)', () => {
   });
 });
 
+// F26 follow-up (fix round 2) — the owner-panel «تشخيص البريد»
+// section. Static pins on frontend/index.html (the live rendering
+// itself is covered by the jsdom DOM smoke in the fix report):
+// the section exists in the owner Settings tab, calls the endpoint,
+// has refresh + retry, and its renderer reads ONLY the four safe
+// fields (transport/configured/reachable/stage) — never a secret.
+// NOTE: the endpoint has NO last-error field; the UI derives its
+// diagnosis line from stage+reachable instead of inventing one.
+describe('F26 follow-up — mail diagnostics UI in the owner panel', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const fe = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+    'utf-8',
+  ) as string;
+  const fnSpan = (name: string): string => {
+    const i = fe.indexOf('function ' + name);
+    if (i < 0) return '';
+    const j = fe.indexOf('\nfunction ', i + 1);
+    return j < 0 ? fe.slice(i) : fe.slice(i, j);
+  };
+
+  it('owner Settings tab contains the «تشخيص البريد» section', () => {
+    expect(fe).toContain('id="mail-diag"');
+    expect(fe).toContain('تشخيص البريد');
+    expect(fe).toContain('h += mailDiagHTML();');
+  });
+
+  it('the section calls GET /admin/mail-status with refresh + retry', () => {
+    expect(fe).toContain("apiGet('/admin/mail-status'");
+    expect(fe).toContain('إعادة الفحص');
+    expect(fe).toContain('إعادة المحاولة');
+    expect(fe).toContain('جارٍ فحص نقل البريد…');
+    expect(fe).toContain('تعذّر فحص نقل البريد');
+  });
+
+  it('the renderer reads only the four safe fields, never a secret', () => {
+    const span = fnSpan('mailDiagHTML');
+    expect(span.length).toBeGreaterThan(0);
+    expect(span).toContain('d.transport');
+    expect(span).toContain('d.configured');
+    expect(span).toContain('d.reachable');
+    expect(span).toContain('d.stage');
+    expect(span).not.toMatch(/d\.(refreshToken|token|password|secret|clientSecret|accessToken)/);
+    expect(span).not.toMatch(/GMAIL_[A-Z_]+|REFRESH_TOKEN/);
+  });
+
+  it('the section is owner-only: Settings tab is __owner__ and the loader guards on owner', () => {
+    expect(fe).toContain("settings:'__owner__'");
+    expect(fnSpan('w4LoadMailDiag')).toMatch(/w4IsOwner/);
+  });
+});
+
 // S3 (2026-12-07, Ahmed: «أجور التوصيل أنا اللي بحددها — أقدر
 // أغيّرها في أي وقت وأضيف أماكن جديدة»): delivery fees are
 // owner-managed settings in the server fee table + the default city
