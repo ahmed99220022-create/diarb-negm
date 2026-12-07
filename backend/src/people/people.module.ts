@@ -2298,6 +2298,32 @@ export class PeopleService {
     };
     return { subscribers: rows, totals, owners, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
   }
+  /** Revenue-followup-1 W2 (D3) — owner-only ledger of the
+   *  `subscription_payments` table (subscription + commission rows,
+   *  newest first, with the vendor/owner names the ledger row needs).
+   *  The finance tab's «سجل العمليات المالية» renders local-only
+   *  S.payments, so a confirmed commission receipt / manual cash
+   *  settlement wrote its ledger row server-side (recordPayment,
+   *  kind='commission') and the owner still saw «0 عملية». This is
+   *  the read side that surfaces those rows; the write side already
+   *  exists (confirmSubscriptionReceipt commission branch +
+   *  markCommissionCashPaid both call recordPayment). */
+  async listLedgerPayments() {
+    const rows = await this.payments.find({ order: { paidAt: 'DESC' } });
+    if (!rows.length) return [];
+    const vendors = await this.vendors.find({ where: rows.map((r) => ({ id: r.vendorId })) });
+    const venById = new Map(vendors.map((x) => [x.id, x]));
+    const users = await this.users.find();
+    const userById = new Map(users.map((u) => [u.id, u]));
+    return rows.map((r) => ({
+      id: r.id, vendorId: r.vendorId,
+      vendorName: venById.get(r.vendorId)?.nameAr ?? null,
+      ownerName: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.fullName ?? null,
+      kind: r.kind, amount: Number(r.amount), method: r.method ?? null,
+      paidAt: r.paidAt, periodStart: r.periodStart ?? null, periodEnd: r.periodEnd ?? null,
+      source: r.source,
+    }));
+  }
   /** Dashboard dues alert (fix round 4, G1/F10): the SAME summary
    *  rows as listSubscribers, aggregated. totalOwed is the sum of
    *  owedAmount over all vendors; overdue lists every vendor with
@@ -3999,6 +4025,13 @@ export class SubscriptionsController {
   @Get('admin/subscribers') subscribers(
     @Query('from') from?: string, @Query('to') to?: string, @Query('q') q?: string,
   ) { return this.svc.listSubscribers({ from, to, q }); }
+  /** Revenue-followup-1 W2 (D3) — owner-only subscription/commission
+   *  ledger for the finance tab's «سجل العمليات المالية» (see
+   *  listLedgerPayments). Same guard as the subscribers list: vendors
+   *  hold subscriptions.view for their own vendor/:id view, so .view
+   *  here would leak the whole platform's payment ledger. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('admin/payments') ledgerPayments() { return this.svc.listLedgerPayments(); }
   /** G1/F10 — dashboard dues alert: the SAME summary rows as the
    *  subscribers list, aggregated (totalOwed, overdue list,
    *  allSettled). The frontend alert must read this, not local data.
