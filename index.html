@@ -1073,7 +1073,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = 'cead96f';
+var DN_BUILD = 'b31de79';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -3441,12 +3441,16 @@ function mineHead(){
         + '</section>';
     }
   }catch(e){}
-  /* R55 — إشعارات المتصفح (Web Push عبر VAPID): بطاقة في «حسابي» تفعّل
+  /* R55 — إشعارات التطبيق (Web Push عبر VAPID): بطاقة في «حسابي» تفعّل
      التنبيهات على هذا الجهاز وتوقفها، وتجرّب وصول إشعار. المحتوى يُملأ
-     بواسطة refreshPushCard() بعد الرسم (setTimeout أدناه). */
+     بواسطة refreshPushCard() بعد الرسم (setTimeout أدناه).
+     push-mobile-steps — الخطوات هنا مكتوبة لعميل فاتح «التطبيق» نفسه
+     (PWA مثبّت على أندرويد/آيفون)، مش لمتصفح على كمبيوتر: النص يتبدّل
+     حسب المنصة (pushPlatformInfo) — انظر pushDeniedHTML /
+     pushUnsupportedHTML / pushPromptHTML أدناه. */
   if(typeof accountActive==='function' && accountActive() && S.account){
-    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>إشعارات المتصفح</b><br />'
-      + '<span class="small">استلم تنبيهًا على جهازك عند تحديث طلبك أو حجزك — حتى لو أغلقت الصفحة.</span>'
+    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>إشعارات التطبيق</b><br />'
+      + '<span class="small">استلم تنبيهًا على جهازك عند تحديث طلبك أو حجزك — حتى لو قفلت التطبيق.</span>'
       + '<div id="pushCardBody" class="small" style="margin-top:8px">جارٍ فحص دعم الإشعارات…</div>'
       + '<div class="form-actions" style="margin-top:10px">'
       + '<button class="btn btn-gold btn-sm" id="pushToggleBtn" onclick="togglePush()">تفعيل الإشعارات</button>'
@@ -3456,17 +3460,84 @@ function mineHead(){
   }
   return h;
 }
-/* ================= إشعارات المتصفح — Web Push عبر VAPID (R55) =================
+/* ================= إشعارات التطبيق — Web Push عبر VAPID (R55) =================
    لا مورّد ولا حساب ولا بطاقة: الخادم يولّد مفتاح VAPID مرة واحدة، والمتصفح
    يشترك لدى خدمة الدفع الخاصة بمورّده (FCM لكروم، موزيلا لفايرفوكس، أبل
    لسفاري) مجانًا. الاشتراك يُحفظ في الخادم (POST /push/subscriptions)،
    وإيقافه يحذفه من الخادم ومن المتصفح معًا.
    - عامل الخدمة sw.js يُسجَّل بمسار نسبي (./sw.js بنطاق ./) ليعمل تحت
      /diarb-negm/ على GitHub Pages كما يعمل محليًا.
-   - على آيفون/آيباد: الإشعارات لا تعمل إلا بعد «إضافة إلى الشاشة
-     الرئيسية» (iOS 16.4+) وفتح التطبيق من الأيقونة — نعرض التلميح بدل
-     زر تفعيل لا يعمل.
+   - التطبيق نفسه هو PWA (manifest: display standalone، scope ./): عميل
+     الموبايل يفتح «التطبيق» نفسه على أندرويد وآيفون — مفيش متصفح لحد
+     فيهم (أحمد 2026-12-07). لذلك كل نصوص البطاقة للموبايل من داخل
+     التطبيق بس: التفعيل من زر «تفعيل الإشعارات» هنا، ولو الإذن مرفوض
+     فالحل من إعدادات نظام الموبايل للتطبيق نفسه («ديرب نجم» ←
+     الإشعارات) — ولا خطوة تثبيت ولا Safari ولا Chrome ولا إعدادات موقع
+     ولا إرسال عميل الموبايل لجهاز كمبيوتر لأي عميل موبايل. خطوات المتصفح (إعدادات
+     الموقع) بتظهر على سطح المكتب بس، لأن التطبيق هناك صفحة ويب.
+   - على آيفون/آيباد بإصدار أقدم من 16.4: Web Push مش مدعوم أصلًا —
+     نعرض رسالة تحديث iOS بدل أي زر.
    - الإذن يُطلب فقط داخل نقرة المستخدم (togglePush)، لا عند تحميل الصفحة. */
+/* push-mobile-steps — كشف المنصة من الـ user agent وحالة التثبيت.
+   الدالة نقية (pure) عشان اختبارها من غير متصفح: ua نص الـ user agent،
+   standalone يعني التطبيق مفتوح من أيقونته (display-mode: standalone أو
+   navigator.standalone)، وtouchPoints عدد نقاط اللمس — لازم عشان آيباد
+   iPadOS 13+ بيعرّف نفسه «Macintosh» في الـ UA، فبنعرفه من اللمس.
+   ترجع { os: 'ios'|'android'|'desktop', installed: bool,
+           iosMajor: رقم إصدار iOS الرئيسي أو null,
+           iosMinor: رقم إصدار iOS الفرعي أو null }. */
+function pushPlatformInfo(ua, standalone, touchPoints){
+  var u = ua || '';
+  var ios = /iphone|ipad|ipod/i.test(u);
+  /* iPadOS 13+‎: UA شكله Macintosh، لكن الجهاز فيه لمس — آيباد. */
+  if(!ios && /macintosh/i.test(u) && (touchPoints || 0) > 1) ios = true;
+  var android = !ios && /android/i.test(u);
+  var iosMajor = null, iosMinor = null;
+  if(ios){
+    var m = u.match(/OS (\d+)[_.](\d+)/);
+    if(m){ iosMajor = parseInt(m[1], 10); iosMinor = parseInt(m[2], 10); }
+  }
+  return { os: ios ? 'ios' : (android ? 'android' : 'desktop'), installed: !!standalone, iosMajor: iosMajor, iosMinor: iosMinor };
+}
+/* push-mobile-steps — قراءة المنصة من المتصفح الحالي. */
+function pushDetect(){
+  var standalone = false;
+  try{ standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true; }catch(e){}
+  var tp = 0;
+  try{ tp = navigator.maxTouchPoints || 0; }catch(e){}
+  return pushPlatformInfo(navigator.userAgent || '', standalone, tp);
+}
+/* push-mobile-steps (تصحيح أحمد 2026-12-07: الآيفون نفس تطبيق الأندرويد،
+   مفيش متصفح لحد فيهم) — نص «غير مدعوم» حسب المنصة. على الموبايل
+   (آيفون/أندرويد) مفيش أي خطوة متصفح أو تثبيت — التحديث من إعدادات
+   النظام بس؛ خطوات المتصفح على سطح المكتب بس. */
+function pushUnsupportedHTML(p){
+  if(p.os === 'ios'){
+    if(p.iosMajor !== null && (p.iosMajor < 16 || (p.iosMajor === 16 && (p.iosMinor || 0) < 4)))
+      return 'إصدار iOS عندك أقدم من 16.4، والإشعارات مش مدعومة فيه. حدّث الآيفون من «الإعدادات» ← «عام» ← «تحديث البرنامج»، وبعدين فعّل الإشعارات من هنا.';
+    return 'الجهاز ده مش بيدعم إشعارات التطبيق — حدّث الآيفون لآخر إصدار وحاول تاني.';
+  }
+  if(p.os === 'android')
+    return 'الجهاز ده مش بيدعم إشعارات التطبيق — حدّث نظام أندرويد لآخر إصدار وحاول تاني.';
+  return 'متصفحك مش بيدعم إشعارات التطبيق — حدّث Chrome أو Firefox لآخر إصدار وحاول تاني.';
+}
+/* push-mobile-steps (تصحيح أحمد 2026-12-07) — نص «الإذن مرفوض» حسب
+   المنصة. على آيفون وأندرويد الحل واحد: إعدادات نظام الموبايل للتطبيق
+   نفسه («ديرب نجم» ← الإشعارات)؛ إعدادات موقع Chrome بتظهر على سطح
+   المكتب بس. */
+function pushDeniedHTML(p){
+  if(p.os === 'ios')
+    return 'الإشعارات مقفولة للتطبيق ده. فعّلها كده:<br>1) افتح «الإعدادات» في الآيفون<br>2) انزل لحد ما تلاقي «ديرب نجم» ودوس عليه<br>3) «الإشعارات» ← فعّل «السماح بالإشعارات»<br>4) ارجع هنا ودوس «أعد فحص الإذن»، وبعدين دوس «تفعيل الإشعارات».';
+  if(p.os === 'android')
+    return 'الإشعارات مقفولة للتطبيق ده. فعّلها كده:<br>1) افتح «الإعدادات» في موبايلك<br>2) «التطبيقات» ← «ديرب نجم»<br>3) «الإشعارات» ← فعّلها<br>4) ارجع هنا ودوس «أعد فحص الإذن»، وبعدين دوس «تفعيل الإشعارات».';
+  return 'الإشعارات مقفولة للموقع ده. فعّلها كده:<br>1) دوس أيقونة الضبط اللي جنب عنوان الموقع فوق<br>2) اختار «إعدادات الموقع»<br>3) الإشعارات ← «سماح»<br>4) ارجع هنا ودوس «أعد فحص الإذن» (أو حدّث الصفحة)، وبعدين دوس «تفعيل الإشعارات».';
+}
+/* push-mobile-steps (تصحيح أحمد 2026-12-07) — نص الدعوة للتفعيل (لسه
+   ما اتفعّلش): واحد لكل المنصات — التفعيل من داخل التطبيق، ومفيش خطوة
+   تثبيت أو متصفح للموبايل. */
+function pushPromptHTML(p){
+  return 'دوس «تفعيل الإشعارات» وسيطلب منك التطبيق الإذن مرة واحدة.';
+}
 function pushBasePath(){
   var p = location.pathname || '/';
   var base = p.slice(0, p.lastIndexOf('/') + 1);
@@ -3488,13 +3559,20 @@ async function refreshPushCard(){
   var body = document.getElementById('pushCardBody');
   var btn = document.getElementById('pushToggleBtn');
   if(!body) return;
+  /* push-mobile-steps — المنصة أولًا: كل نص بعد كده منصة-حسب-المنصة. */
+  var platform = pushDetect();
   if(!('serviceWorker' in navigator) || !('PushManager' in window)){
-    body.textContent = 'متصفحك لا يدعم إشعارات المتصفح — جرّب Chrome أو Firefox على أندرويد أو الكمبيوتر.';
+    body.textContent = pushUnsupportedHTML(platform);
     if(btn) btn.style.display = 'none';
     return;
   }
-  var isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
-  var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+  /* push-mobile-steps — آيفون بإصدار أقدم من 16.4: Web Push مش مدعوم
+     أصلًا، حتى لو service worker موجود — رسالة التحديث بدل أي زر. */
+  if(platform.os === 'ios' && platform.iosMajor !== null && (platform.iosMajor < 16 || (platform.iosMajor === 16 && (platform.iosMinor || 0) < 4))){
+    body.textContent = pushUnsupportedHTML(platform);
+    if(btn) btn.style.display = 'none';
+    return;
+  }
   try{
     var cfg = await apiGet('/push/vapid-public-key');
     if(!cfg || !cfg.configured){
@@ -3503,7 +3581,7 @@ async function refreshPushCard(){
       return;
     }
     if(window.Notification && Notification.permission === 'denied'){
-      body.innerHTML = 'الإشعارات مقفولة للموقع ده. فعّلها كده:<br>1) دوس أيقونة الضبط اللي جنب عنوان الموقع فوق<br>2) اختار «إعدادات الموقع»<br>3) الإشعارات ← «سماح»<br>4) ارجع هنا ودوس «أعد فحص الإذن» (أو حدّث الصفحة)، وبعدين دوس «تفعيل الإشعارات».<br>ولو لسه مفيش إشعارات بعد كده، اتأكد إن إشعارات تطبيق Chrome نفسه مفتوحة من إعدادات الموبايل (الإعدادات ← التطبيقات ← Chrome ← الإشعارات).';
+      body.innerHTML = pushDeniedHTML(platform);
       if(btn){ btn.style.display = ''; btn.textContent = 'أعد فحص الإذن'; btn.onclick = function(){ refreshPushCard(); }; }
       return;
     }
@@ -3512,16 +3590,11 @@ async function refreshPushCard(){
     if(sub){
       body.innerHTML = '<b>الإشعارات مفعّلة على هذا الجهاز.</b>';
       if(btn){ btn.style.display = ''; btn.textContent = 'إيقاف الإشعارات على هذا الجهاز'; btn.onclick = togglePush; }
-    } else if(isIOS && !standalone){
-      /* R62 (D2) — push cannot work on iOS until the app is added to the
-         Home Screen, so there is no «تفعيل» button here: it would promise
-         an activation the tap cannot deliver. The text tells the user
-         what to do; once opened from the Home Screen icon this branch no
-         longer applies and the button appears. */
-      body.textContent = 'على آيفون: أضف التطبيق إلى الشاشة الرئيسية أولًا (مشاركة ← إضافة إلى الشاشة الرئيسية)، ثم افتحه من الأيقونة وفعّل الإشعارات من هنا.';
-      if(btn) btn.style.display = 'none';
     } else {
-      body.textContent = 'اضغط «تفعيل الإشعارات» وسيطلب منك المتصفح الإذن مرة واحدة.';
+      /* تصحيح أحمد 2026-12-07: الآيفون نفس تطبيق الأندرويد — مفيش
+         متصفح لحد فيهم، فزر «تفعيل الإشعارات» ظاهر دايمًا على الموبايل
+         (فرع iOS-مش-مثبّت القديم اللي كان يخفي الزر اتشال). */
+      body.textContent = pushPromptHTML(platform);
       if(btn){ btn.style.display = ''; btn.textContent = 'تفعيل الإشعارات'; btn.onclick = togglePush; }
     }
   }catch(e){
@@ -3533,7 +3606,7 @@ async function togglePush(){
     var cfg = await apiGet('/push/vapid-public-key');
     if(!cfg || !cfg.configured){ toast('الإشعارات ليست مفعّلة على الخادم بعد.', true); return; }
     var reg = await pushSW();
-    if(!reg){ toast('متصفحك لا يدعم إشعارات المتصفح.', true); return; }
+    if(!reg){ toast('الجهاز ده مش بيدعم إشعارات التطبيق.', true); return; }
     var sub = await reg.pushManager.getSubscription();
     if(sub){
       await api('/push/subscriptions', 'DELETE', { endpoint: sub.endpoint });
