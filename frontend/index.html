@@ -1180,9 +1180,6 @@ var LOCAL_TO_SLUG = {'food':'restaurants','pharmacy':'pharmacies','grocery':'sup
 function slugToLocal(slug){ return SLUG_TO_LOCAL[slug] || slug; }
 function localToSlug(local){ return LOCAL_TO_SLUG[local] || local; }
 
-/* كلمة المرور المؤقتة التي دخل بها الموظف — في الذاكرة فقط، لاستخدامها عند تغييرها إجباريًا */
-var EMP_TEMP_PASS = '';
-
 /* حالة هيكلية فارغة: نفس شكل الحالة الكاملة لكن بلا أي بيانات كتالوج أو مستخدمين —
    تُستخدم أثناء الاتصال بالخادم فقط (وشاشة البداية تغطي الواجهة)، ثم تُستبدل كلها
    ببيانات الخادم عند نجاح الإقلاع. لا تحتوي أي بيانات تجريبية. */
@@ -1759,9 +1756,11 @@ function empDisplayRole(e){
    R36-FB (D-V2-3): سجل الموظف من الخادم (S.meEmployee) بلا اسم — الخادم
    يعيد {id, jobTitle, ...} فقط — فكان الاسم يسقط على S.account.name،
    وهو اسم الجلسة السابقة (المالك «أحمد») بعد تبديل مالك←موظف في نفس
-   الصفحة، لأن empLogin() لا يحدّث S.account أبدًا. الاسم الصحيح موجود
-   في سجل الموظفين المحلي (S.employees[].name — من res.fullName في
-   رد employee-login أو من قائمة الأسماء)؛ يُفضَّل قبل S.account. */
+   الصفحة، لأن empLogin() القديم (قبل توحيد الدخول 2026-12-07) لا يحدّث
+   S.account أبدًا. في الدخول الموحّد applyMe() يحدّث S.account من رد
+   الدخول نفسه، لكن الاسم الصحيح يبقى في سجل الموظفين المحلي
+   (S.employees[].name — من res.fullName في رد الدخول أو من قائمة
+   الأسماء)؛ يُفضَّل قبل S.account. */
 function panelWhoLine(){
   var emp = null;
   try{ if(typeof S !== 'undefined' && S && S.meEmployee) emp = S.meEmployee; }catch(_){}
@@ -1770,7 +1769,8 @@ function panelWhoLine(){
     /* R36-FB (D-V2-3): الاسم من سجل الموظفين المحلي أولًا — S.meEmployee
        بلا اسم، وS.account.name قد يكون اسم جلسة سابقة (المالك) بعد
        تبديل في نفس الصفحة. actingEmployee() يقرأ S.employees حسب
-       actingAs، وهو مضبوط في empLogin() وstartActAs() معًا.
+       actingAs، وهو مضبوط في submitLogin() (setupEmployeeSession)
+       وstartActAs() معًا.
        R36-FB3 (D-RV2-1): بمجرد تعيين S.meEmployee لا يكون S.account
        مصدر اسم أبدًا — إن تعذّر الاسم يُعرض المسمى وحده، لا اسم المالك. */
     var aeName = '';
@@ -1789,7 +1789,7 @@ function actorLabel(){
    (`if(!actingAs) return true`) meant "no impersonation = full owner
    powers", which was true for a guest, for a directly-logged-in
    employee whose session was restored from a token (actingAs is only
-   set by the live empLogin/impersonation flows, not by boot), and for
+   set by the live login/impersonation flows, not by boot), and for
    any caller that reached an admin action without a session at all.
    Now the answer comes from the SESSION, in order:
      1. actingAs set (owner impersonating an employee, or a direct
@@ -8498,7 +8498,7 @@ function adminRoles(){
     + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="onleave">إجازة</option></select></div>'
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات)</label><select id="emp-f-role"><option value="">لا دور مُسندًا — بلا صلاحيات</option>'+S.roles.map(function(x){ return '<option value="'+x.id+'">'+esc(x.name)+'</option>'; }).join('')+'</select></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveEmployeeForm()">حفظ سجل الموظف</button><button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
-    + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته. عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول ← دخول فريق المنصة» ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
+    + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته. عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول» بإيميله أو رقم موبايله وكلمة المرور المؤقتة، ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
   h += '<div class="sec-head"><h2>الموظفون وإسناد الأدوار</h2><span class="demo-badge">موظفون مسجَّلون</span><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.employees.forEach(function(e){
     var r = roleOf(e.roleId);
@@ -8700,7 +8700,7 @@ function saveEmployeeForm(){
     S.employees.unshift(ne);
     addLog('أضاف المالك موظفًا جديدًا: '+name+' — المسمى «'+title+'»، القسم «'+deptName(deptId)+'»، الحالة: '+empStatusLabel(status)+'، الدور: '+(roleOf(roleId)?roleOf(roleId).name:'لا دور مُسندًا')+' — ووُلّدت له كلمة مرور مؤقتة تُعرض للمالك مرة واحدة فقط، ويجب تغييرها عند أول دخول.');
     saveState(); render();
-    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أُضيف الموظف — كلمة مروره المؤقتة</h3><div class="notice notice-green">'+icon('info')+'<span><b>'+esc(name)+'</b> أصبح في سجلات الشركة ويستطيع الدخول بنفسه من «تسجيل الدخول ← دخول فريق المنصة» باسمه وكلمة المرور المؤقتة.<br />كلمة المرور المؤقتة: <b dir="ltr">'+esc(temp)+'</b><br />أرسلها له مرة واحدة — ولن تظهر مرة أخرى بهذه الشاشة؛ سيُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقته.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
+    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أُضيف الموظف — كلمة مروره المؤقتة</h3><div class="notice notice-green">'+icon('info')+'<span><b>'+esc(name)+'</b> أصبح في سجلات الشركة ويستطيع الدخول بنفسه من «تسجيل الدخول» بإيميله أو رقم موبايله وكلمة المرور المؤقتة.<br />كلمة المرور المؤقتة: <b dir="ltr">'+esc(temp)+'</b><br />أرسلها له مرة واحدة — ولن تظهر مرة أخرى بهذه الشاشة؛ سيُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقته.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
   }
 }
 /* تغيير حالة حساب موظف (نشط/موقوف/إجازة) — الإيقاف يمنعه من تنفيذ أفعال
@@ -17728,25 +17728,60 @@ function verifyRegCode(){
   });
 }
 function openLogin(){
+  /* الدخول الموحّد (أحمد 2026-12-07): نموذج واحد للجميع — العميل والتاجر
+     والمندوب وعضو فريق المنصة يدخلون من هنا بإيميلهم أو رقم موبايلهم
+     والرقم السري، والتطبيق يعرف من الحساب نفسه أن صاحبه من الفريق. */
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل الدخول</h3>'
-    + '<p class="small muted" style="margin-top:0">ادخل بإيميلك أو رقم موبايلك والرقم السري.</p>'
+    + '<p class="small muted" style="margin-top:0">ادخل بإيميلك أو رقم موبايلك والرقم السري — نفس الدخول للجميع: أعضاء فريق المنصة يدخلون من هنا أيضًا بإيميلهم أو رقم موبايلهم.</p>'
     + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" type="email" dir="ltr" placeholder="name@mail.com أو 01xxxxxxxxx" autocomplete="email" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" type="password" dir="ltr" autocomplete="current-password" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitLogin()">دخول</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
-    + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p>'
-    + '<div style="border-top:1.5px dashed var(--line);margin-top:16px;padding-top:12px"><p class="small" style="margin:0 0 10px"><b>دخول فريق المنصة</b> — عضو في فريق إدارة المنصة؟ ادخل بنفسك باسمك وكلمة المرور التي أعطاها لك مالك المنصة (المؤقتة في أول مرة — وسيُطلب منك تغييرها فورًا — ثم كلمتك الخاصة بعد ذلك).</p>'
-    + '<div class="field"><label for="el-name">اسمك *</label><select id="el-name"><option value="">جارٍ تحميل الأسماء…</option></select></div>'
-    + '<div class="field" style="margin-top:10px"><label for="el-pass">كلمة المرور *</label><input id="el-pass" type="password" dir="ltr" autocomplete="current-password" /></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="empLogin()">دخول فريق المنصة</button></div></div>');
-  /* أسماء الموظفين تأتي من الخادم (أسماء فقط) وتُحفظ في الذاكرة لتعمل بها بقية الشاشات */
-  apiGet('/auth/employees').then(function(list){
-    S.employees = (list || []).map(function(e){ return {id:e.id, name:e.fullName, roleId:null, title:(e.jobTitle || (e.employee && e.employee.jobTitle) || ''), deptId:(e.departmentId || null), managerId:null, hireDate:(e.hireDate || ''), status:'active', tempPassword:null, mustChangePassword:false}; });
-    var sel = document.getElementById('el-name');
-    if(sel) sel.innerHTML = '<option value="">— اختر اسمك —</option>' + S.employees.map(function(e){ return '<option value="'+e.id+'">'+esc(e.name)+'</option>'; }).join('');
-  }).catch(function(){
-    var sel = document.getElementById('el-name');
-    if(sel) sel.innerHTML = '<option value="">— تعذّر تحميل الأسماء —</option>';
-  });
+    + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p>');
+}
+/* جلسة الموظف الداخل بنفسه من الدخول الموحّد — نفس إعداد دخول الموظف
+   القديم حرفيًا (قبل توحيد الدخول 2026-12-07): EMP_SESSION=true تعني
+   أن الموظف دخل بنفسه — فالخروج هنا تسجيل خروج له، ولا يوجد له أي
+   طريق إلى «وضع المالك». يُستدعى من نموذج الدخول الواحد بعد applyMe(res)
+   حين يعيد الخادم سجل موظف نشط لحساب غير المالك (res.employee مع
+   accountStatus === 'active' و res.role !== 'admin'). */
+function setupEmployeeSession(res){
+  /* R36 (frontend-guards2, Decision 10 follow-up) — دخول موظف في صفحة
+     كانت تحمل جلسة مالك يجب ألا يرث أي حالة مالك: تُمسح كل أعلام
+     جلسة المالك كما يفعل doLogout()/empLogout()، ثم تُعاد بناء
+     الجلسة من رد الدخول أدناه (res.vendorId / res.permissions حيث
+     وُجدت، وfetchServerPerms() يعيد مزامنة الباقي). هذا لا يمس
+     التدفق المتعمَّد «تصرّف كموظف» (startActAs يُبقي S.isOwner=true
+     بينما actingAs مضبوط — مسار منفصل)؛ هنا EMP_SESSION/actingAs
+     يُضبطان أدناه، فتعامل حراس «المالك أولًا» هذه كجلسة موظف. */
+  S.isOwner = false;
+  S.serverPerms = null;
+  S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
+  var empId = (res && res.employee && res.employee.id) || '';
+  /* الدخول الموحّد يحدّث S.account من applyMe() — على عكس دخول الموظف
+     القديم الذي لم يحدّثه أبدًا — فالاسم الصحيح هنا اسم الحساب نفسه. */
+  var empName = (S.account && S.account.name) || (res && res.fullName) || '';
+  if(!Array.isArray(S.employees)) S.employees = [];
+  var rec = null;
+  S.employees.forEach(function(x){ if(x.id===empId) rec = x; });
+  if(!rec){ rec = {id:empId, name:empName, roleId:null, title:'', deptId:null, managerId:null, hireDate:'', status:'active', tempPassword:null, mustChangePassword:false}; S.employees.push(rec); }
+  if(empName) rec.name = empName;
+  /* دور الموظف من الخادم نفسه (res.employee): يُحفظ سجله كما هو ويُربط بصلاحيات
+     الخادم فقط — لا يُدمج أي دور خادم في S.roles المحلي التجريبي، وroleId يبقى
+     بلا دور محلي حتى لا يرث الموظف صلاحيات تجريبية */
+  if(res && res.employee){
+    S.meEmployee = res.employee;
+    if(res.employee.jobTitle) rec.title = res.employee.jobTitle;
+    if(res.employee.hireDate) rec.hireDate = res.employee.hireDate;
+    if(res.employee.departmentId) rec.deptId = res.employee.departmentId;
+  }
+  if(res && res.vendorId !== undefined) S.meVendorId = res.vendorId || null;
+  if(res && Array.isArray(res.permissions)) S.serverPerms = res.permissions;
+  rec.mustChangePassword = !!(res && res.mustChangePassword);
+  EMP_SESSION = true;
+  actingAs = empId;
+  window.__actingAsSanctioned = empId;
+  S.meRole = (res && res.role) || 'employee';
+  return rec;
 }
 function submitLogin(){
   var ident = ((document.getElementById('lg-email')||{}).value || '').trim();
@@ -17790,6 +17825,15 @@ function submitLogin(){
   apiPost(loginPath, loginBody).then(function(res){
     if(res && res.token) setToken(res.token);
     applyMe(res);
+    /* الدخول الموحّد (أحمد 2026-12-07 «الدخول للكل زي بعضه»): الحساب
+       المرتبط بسجل موظف نشط — وليس المالك — يدخل جلسة موظف بنفس
+       إعداد empLogin() القديم (setupEmployeeSession). سجل موظف غير
+       نشط (موقوف/منتهٍ) لا يفتح جلسة موظف: يسقط على المسار العادي
+       أدناه (عميل/تاجر/مندوب حسب دوره) — والخادم نفسه يمنع جلسة
+       الموظف للسجلات المنتهية. */
+    var __isEmp = !!(res && res.employee && res.employee.accountStatus === 'active' && res.role !== 'admin');
+    var __empRec = null;
+    if(__isEmp) __empRec = setupEmployeeSession(res);
     /* R40 (temp-login): a successful temp login MUST stop here. applyMe()
        already opened the forced change-password modal; the old code fell
        through to closeModal() below, which destroyed that modal in the
@@ -17802,7 +17846,8 @@ function submitLogin(){
        after the change (window.__r40AfterChangePanel). */
     if(res && res.mustChangePassword){
       S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
-      addLog('سجّل «'+S.account.name+'» الدخول بالإيميل والرقم السري.');
+      if(__isEmp && __empRec) addLog('سجّل الموظف '+__empRec.name+' الدخول بنفسه من شاشة الدخول — تُطبق عليه صلاحيات دوره فقط.');
+      else addLog('سجّل «'+S.account.name+'» الدخول بالإيميل والرقم السري.');
       if(!document.getElementById('cp-old')){
         /* The forced modal did not open (defensive: never leave the
            login button stuck disabled with no way forward). */
@@ -17815,6 +17860,16 @@ function submitLogin(){
     }
     /* جلسة جديدة: تُمسح مرايا أي جلسة سابقة وتُبنى «طلباتي» من الخادم فقط */
     S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
+    /* الدخول الموحّد: الموظف يهبط في لوحة الإدارة بصلاحيات دوره فقط —
+       نفس هبوط empLogin() القديم (fetchServerPerms ثم w15OpenPanel). */
+    if(__isEmp && __empRec){
+      addLog('سجّل الموظف '+__empRec.name+' الدخول بنفسه من شاشة الدخول — تُطبق عليه صلاحيات دوره فقط.');
+      fetchServerPerms();
+      closeModal();
+      w15OpenPanel('admin');
+      toast('أهلًا بعودتك، '+__empRec.name+' — دي لوحة الإدارة بصلاحيات دورك بس، وأي إجراء برّه صلاحياتك هيتمنع برسالة واضحة.');
+      return;
+    }
     addLog('سجّل «'+S.account.name+'» الدخول بالإيميل والرقم السري.');
     fetchServerPerms().then(function(){
       /* P03: الهبوط بعد الدخول يُحسم من جلسة الخادم نفسها — صاحب لوحة
@@ -17859,143 +17914,13 @@ function submitLogin(){
     else toast(m || 'تعذّر تسجيل الدخول — حاول مرة أخرى.', true);
   });
 }
-/* ---------- دخول الموظف بنفسه: بالاسم وكلمة المرور (مؤقتة أول مرة ثم خاصته) ----------
-   جلسة الموظف تفعّل نفس آلية فرض الصلاحيات القائمة: actingAs = معرّف الموظف،
-   فتُطبَّق عليه صلاحيات دوره بدالة can() عبر guardPerm/guardOwnerOnly على كل إجراء
-   إداري حساس، وتبويبات لوحة الإدارة تظهر له على قدّ صلاحياته فقط (adminTabVisible).
-   الفرق عن «تصرّف كموظف»: EMP_SESSION=true تعني أن الموظف دخل بنفسه — فالخروج هنا
-   تسجيل خروج له، ولا يوجد له أي طريق إلى «وضع المالك». */
+/* ---------- جلسة الموظف الداخل بنفسه (الدخول الموحّد 2026-12-07) ----------
+   كان هنا empLogin() + openEmpChangePass() + submitEmpChangePass() لقسم
+   «دخول فريق المنصة» المنفصل (اختيار الاسم + كلمة المرور المؤقتة) — حُذف
+   مع توحيد الدخول: الموظف يدخل الآن من النموذج الواحد في submitLogin()
+   (setupEmployeeSession)، وكلمة المرور المؤقتة تُغيَّر من نافذة التغيير
+   الإجبارية الموحّدة (openChangePass/submitChangePass عبر applyMe). */
 var EMP_SESSION = false;
-function empLogin(){
-  var sel = document.getElementById('el-name');
-  var passEl = document.getElementById('el-pass');
-  var id = sel ? sel.value : '';
-  var pass = passEl ? passEl.value : '';
-  if(!id){ toast('اختر اسمك من قائمة الموظفين أولًا.', true); return; }
-  if(!pass){ toast('أدخل كلمة المرور التي أعطاها لك مالك المنصة.', true); return; }
-  var selName = (sel && sel.options && sel.selectedIndex >= 0) ? sel.options[sel.selectedIndex].text : '';
-  /* دخول الموظف على الخادم: التحقق وكلمة المرور المؤقتة عند الخادم، والتوكن يُحفظ للجلسة */
-  apiPost('/auth/employee-login', {employeeId:id, password:pass}).then(function(res){
-    if(res && res.token) setToken(res.token);
-    /* R42 (owner-signin) — the picked row may belong to the OWNER
-       himself: the R36 re-check registered an employees row on the
-       owner's phone, listPublicEmployees lists it with no role filter
-       (auth.module.ts:523-531), and employeeLogin (:469-487)
-       authenticates it against the OWNER user's hash and returns
-       role 'admin' with employee:null (sessionBinding's owner-first
-       rule, R36 decision 10). That is an OWNER login, not an employee
-       login. The code below used to flag EVERY team login as an
-       employee session (EMP_SESSION, actingAs, S.isOwner=false), so the
-       first panel sync ran w25RevalidateImpersonation, GET /auth/me
-       returned role admin + employee null, and w25 dropped the session
-       as 'owner-employee' → empLogout → visitor home (live v146
-       2026-12-03 21:30). Role 'admin' therefore takes the owner path:
-       applyMe() (S.isOwner=true, S.meEmployee=null), no EMP_SESSION,
-       no actingAs — the same landing as the main owner login. A forced
-       temp password keeps applyMe's own forced modal (R40 pattern:
-       __r40AfterChangePanel lands on the owner panel after the change);
-       the employee change modal (openEmpChangePass, EMP_TEMP_PASS) is
-       never used for the owner. */
-    if(res && res.role === 'admin'){
-      S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
-      applyMe(res);
-      addLog('سجّل مالك المنصة الدخول من شاشة «دخول فريق المنصة» — سجل الموظف مرتبط بحسابه هو، فدخل بصفته مالكًا بصلاحياته الكاملة.');
-      if(res.mustChangePassword){
-        window.__r40AfterChangePanel = true;
-        return;
-      }
-      fetchServerPerms();
-      closeModal();
-      w15OpenPanel('admin');
-      toast('أهلًا بعودتك، '+(S.account && S.account.name ? S.account.name : 'أحمد — مالك المنصة')+'.');
-      return;
-    }
-    EMP_TEMP_PASS = pass;
-    /* R36 (frontend-guards2, Decision 10 follow-up) — an employee login
-       in a page that previously held an owner session must not inherit
-       any owner state: boot restore (GET /auth/me → applyMe) or a
-       previous login may have left S.isOwner=true — and owner server
-       perms / vendor / courier / scope fields — in memory, and direct
-       readers like w4IsOwner() read S.isOwner as-is. Clear every
-       owner-session flag the way doLogout()/empLogout() do, then
-       rebuild the session from the employee-login response below
-       (res.vendorId / res.permissions re-apply where present, and
-       fetchServerPerms() re-syncs the rest). This does NOT touch the
-       deliberate act-as flow (startActAs keeps S.isOwner=true while
-       actingAs is set — a separate path); here EMP_SESSION/actingAs
-       are set below, so the owner-first guards keep treating this as
-       an employee session. */
-    S.isOwner = false;
-    S.serverPerms = null;
-    S.meVendorId = null; S.meVendorIds = []; S.meCourier = null; S.scopeVendorId = null;
-    var empId = (res && res.employeeId) || id;
-    var empName = (res && res.fullName) || selName || '';
-    if(!Array.isArray(S.employees)) S.employees = [];
-    var rec = null;
-    S.employees.forEach(function(x){ if(x.id===empId) rec = x; });
-    if(!rec){ rec = {id:empId, name:empName, roleId:null, title:'', deptId:null, managerId:null, hireDate:'', status:'active', tempPassword:null, mustChangePassword:false}; S.employees.push(rec); }
-    if(empName) rec.name = empName;
-    /* دور الموظف من الخادم نفسه (res.employee): يُحفظ سجله كما هو ويُربط بصلاحيات
-       الخادم فقط — لا يُدمج أي دور خادم في S.roles المحلي التجريبي، وroleId يبقى
-       بلا دور محلي حتى لا يرث الموظف صلاحيات تجريبية */
-    if(res && res.employee){
-      S.meEmployee = res.employee;
-      if(res.employee.jobTitle) rec.title = res.employee.jobTitle;
-      if(res.employee.hireDate) rec.hireDate = res.employee.hireDate;
-      if(res.employee.departmentId) rec.deptId = res.employee.departmentId;
-    }
-    if(res && res.vendorId !== undefined) S.meVendorId = res.vendorId || null;
-    if(res && Array.isArray(res.permissions)) S.serverPerms = res.permissions;
-    /* جلسة جديدة: لا مرايا طلبات/حجوزات من جلسة سابقة */
-    S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
-    rec.mustChangePassword = !!(res && res.mustChangePassword);
-    EMP_SESSION = true;
-    actingAs = empId;
-    window.__actingAsSanctioned = empId;
-    S.meRole = (res && res.role) || 'employee';
-    addLog('سجّل الموظف '+rec.name+' الدخول بنفسه من شاشة الدخول — تُطبق عليه صلاحيات دوره فقط.');
-    fetchServerPerms();
-    closeModal();
-    w15OpenPanel('admin');
-    if(res && res.mustChangePassword){
-      openEmpChangePass();
-      toast('أهلًا '+rec.name+' — غيّر كلمة المرور المؤقتة أولًا قبل ما تبدأ شغلك.');
-      return;
-    }
-    toast('أهلًا بعودتك، '+rec.name+' — دي لوحة الإدارة بصلاحيات دورك بس، وأي إجراء برّه صلاحياتك هيتمنع برسالة واضحة.');
-  }).catch(function(err){
-    if(err && err.status===401) toast('كلمة المرور غير صحيحة — راجع مالك المنصة لو نسيتها ليعيد تعيينها لك.', true);
-    else toast((err && err.message) || 'تعذّر تسجيل الدخول — حاول مرة أخرى.', true);
-  });
-}
-/* تغيير كلمة المرور المؤقتة عند أول دخول — إجباري: النافذة بلا زر إغلاق،
-   ولا تُفتح اللوحة للعمل قبل حفظ كلمة مرور خاصة بالموظف. */
-function openEmpChangePass(){
-  var e = actingEmployee(); if(!e) return;
-  openModal('<h3>تغيير كلمة المرور المؤقتة</h3>'
-    + '<p class="small muted" style="margin-top:0">أهلًا <b>'+esc(e.name)+'</b> — دي أول مرة تدخل فيها بكلمة المرور المؤقتة التي أعطاها لك مالك المنصة. اعمل كلمة مرور خاصة بيك دلوقتي؛ بعد الحفظ لن تعمل المؤقتة مرة أخرى.</p>'
-    + '<div class="field"><label for="ecp-new">كلمة المرور الجديدة *</label><input id="ecp-new" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="ecp-new2">تأكيد كلمة المرور الجديدة *</label><input id="ecp-new2" type="password" dir="ltr" autocomplete="new-password" /></div>'
-    + '<div class="form-actions"><button class="btn btn-gold" onclick="submitEmpChangePass()">حفظ كلمة المرور ودخول اللوحة</button></div>');
-}
-function submitEmpChangePass(){
-  var e = actingEmployee(); if(!e){ toast('انتهت جلسة الموظف — سجّل الدخول من جديد.', true); return; }
-  var nw = ((document.getElementById('ecp-new')||{}).value || '');
-  var nw2 = ((document.getElementById('ecp-new2')||{}).value || '');
-  if(nw.length<6){ toast('كلمة المرور الجديدة قصيرة — 6 أحرف أو أرقام على الأقل.', true); return; }
-  if(nw!==nw2){ toast('تأكيد كلمة المرور غير مطابق للجديد.', true); return; }
-  /* التغيير على الخادم بالمؤقتة التي دخل بها الموظف (محفوظة في الذاكرة فقط) */
-  apiPost('/auth/change-password', {currentPassword: EMP_TEMP_PASS, newPassword: nw}).then(function(){
-    EMP_TEMP_PASS = nw;
-    e.mustChangePassword = false;
-    addLog('غيّر الموظف '+e.name+' كلمة مروره المؤقتة عند أول دخول وعيّن كلمة مروره الخاصة — لم تعد المؤقتة صالحة.');
-    closeModal();
-    toast('تم حفظ كلمة مرورك — أهلًا بيك في لوحة الإدارة بصلاحيات دورك.');
-    render();
-  }).catch(function(err){
-    toast((err && err.message) || 'تعذّر تغيير كلمة المرور — حاول مرة أخرى.', true);
-  });
-}
 /* تسجيل خروج الموظف: ينهي جلسته وصلاحيات دوره، ويعيده للتصفح العادي —
    لا يمس حساب أي مستخدم مسجّل ولا بيانات التطبيق. */
 function empLogout(){
@@ -18004,7 +17929,6 @@ function empLogout(){
   actingAs = null;
   window.__actingAsSanctioned = null;
   EMP_SESSION = false;
-  EMP_TEMP_PASS = '';
   /* إنهاء الجلسة يمسح مرايا طلباتها وحجوزاتها وسجل الموظف من الذاكرة */
   S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
   /* R35 (F-LocalOnly, D-49): same as doLogout — the employee logout
@@ -19648,10 +19572,7 @@ __bridge('ownerInbox',function(){return ownerInbox;},function(v){ownerInbox=v;})
 __bridge('gotoAdminAction',function(){return gotoAdminAction;},function(v){gotoAdminAction=v;});
 __bridge('openLogin',function(){return openLogin;},function(v){openLogin=v;});
 __bridge('submitLogin',function(){return submitLogin;},function(v){submitLogin=v;});
-__bridge('empLogin',function(){return empLogin;},function(v){empLogin=v;});
 __bridge('empLogout',function(){return empLogout;},function(v){empLogout=v;});
-__bridge('openEmpChangePass',function(){return openEmpChangePass;},function(v){openEmpChangePass=v;});
-__bridge('submitEmpChangePass',function(){return submitEmpChangePass;},function(v){submitEmpChangePass=v;});
 __bridge('empTempPass',function(){return empTempPass;},function(v){empTempPass=v;});
 __bridge('EMP_SESSION',function(){return EMP_SESSION;},function(v){EMP_SESSION=v;});
 __bridge('doLogout',function(){return doLogout;},function(v){doLogout=v;});
@@ -24197,8 +24118,9 @@ function w25RevalidateImpersonation(){
       var ownerAsEmp = !!(me && me.role === 'admin');
       var gone = !emp || emp.id !== targetId;
       if(ownerAsEmp){
-        /* R42 (owner-signin) — defence in depth for the empLogin fix
-           above: a session whose token user IS the owner (role admin)
+        /* R42 (owner-signin) — defence in depth for the owner-signin
+           fix (ex-empLogin, unified login keeps the same rule): a session
+           whose token user IS the owner (role admin)
            is an owner session, whatever actingAs / EMP_SESSION say —
            e.g. a session created before the fix, or any path that
            still flags the owner-linked row as an employee session.
@@ -25029,15 +24951,10 @@ function w4Init(){
     }
   }catch(e){}
   try{
-    if(typeof empLogin === 'function' && !window.__w4empLoginWrapped){
-      window.__w4empLoginWrapped = true;
-      var __w4orig_empLogin = empLogin;
-      empLogin = function(){ var r = __w4orig_empLogin.apply(this, arguments); setTimeout(function(){ w4RefreshAll().then(function(){ try{ render(); }catch(e){} }); }, 1500); return r; };
-    }
-  }catch(e){}
-  try{
     /* Regular (email / admin-username) login does NOT call bootFromApi, so
-       without this the server mirrors stayed stale after a login change
+       without this the server mirrors stayed stale after a login change.
+       Unified login (2026-12-07): team logins flow through this same
+       submitLogin(), so the wrapper now refreshes mirrors for them too.
        without a page reload (the bell opened empty after employee -> owner). */
     if(typeof submitLogin === 'function' && !window.__w4submitLoginWrapped){
       window.__w4submitLoginWrapped = true;
@@ -26249,7 +26166,7 @@ adminRoles = function(){
     W4._usersSyncedAt = Date.now();
     w4SyncUsers().then(function(){ if(!w6IsEmpFormDirty()) render(); else W6.pendingRefresh = true; });
   }
-  var h = '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('users') + '<span><b>أحمد — مالك المنصة ومديرها الوحيد — صلاحياته كاملة دائمًا ولا تُقيَّد بهذه الشاشة.</b> الموظفون أدناه سجلات حقيقية على المنصة: أنشئ سجل موظف مع حساب دخول، وستُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة — يدخل بها من «تسجيل الدخول ← دخول فريق المنصة» ويُجبر على تغييرها عند أول دخول. إسناد الدور يتم من بطاقة الموظف، وكل تغيير يُسجَّل في سجل التدقيق.</span></div>';
+  var h = '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('users') + '<span><b>أحمد — مالك المنصة ومديرها الوحيد — صلاحياته كاملة دائمًا ولا تُقيَّد بهذه الشاشة.</b> الموظفون أدناه سجلات حقيقية على المنصة: أنشئ سجل موظف مع حساب دخول، وستُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة — يدخل بها من «تسجيل الدخول» بإيميله أو رقم موبايله ويُجبر على تغييرها عند أول دخول. إسناد الدور يتم من بطاقة الموظف، وكل تغيير يُسجَّل في سجل التدقيق.</span></div>';
   var rcC = roleOf('role-content'), rcA = roleOf('role-accountant');
   h += '<div class="notice notice-green" style="margin-bottom:14px">' + icon('check') + '<span><b>فحص حي الآن بدالة can():</b> دور «مدير المحتوى» ← اعتماد المدفوعات: <b>' + (rcC ? (can(rcC, 'payments', 'a') ? 'مسموح' : 'ممنوع') : '—') + '</b>، وتعديل الأقسام: <b>' + (rcC ? (can(rcC, 'cats', 'w') ? 'مسموح' : 'ممنوع') : '—') + '</b> — دور «المحاسب» ← اعتماد المدفوعات: <b>' + (rcA ? (can(rcA, 'payments', 'a') ? 'مسموح' : 'ممنوع') : '—') + '</b>، وتعديل الأقسام: <b>' + (rcA ? (can(rcA, 'cats', 'w') ? 'مسموح' : 'ممنوع') : '—') + '</b> — المالك: <b>مسموح دائمًا في كل شيء</b>.</span></div>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إنشاء دور جديد لموظف</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="role-name" placeholder="اسم الدور — مثال: مسؤول مخزون" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" /><button class="btn btn-green" data-enter-action onclick="createRole()">' + icon('plus') + ' إنشاء الدور (يبدأ بلا صلاحيات)</button></div></section>';
@@ -26324,10 +26241,10 @@ adminRoles = function(){
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات) — من المنصة</label><select id="emp-f-role"' + (!w4StaffRoles().length ? ' disabled' : '') + '><option value="">لا دور مُسندًا — بلا صلاحيات</option>' + w4StaffRoles().map(function(x){ return '<option value="' + x.id + '">' + esc(x.name) + '</option>'; }).join('') + '</select></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="saveEmployeeForm()"' + (!(W4.departments || []).length ? ' disabled title="أضف قسمًا أولًا من «الأقسام» أعلاه — لا يمكن حفظ سجل موظف بلا قسم"' : '') + '>حفظ سجل الموظف</button>' + (!(W4.departments || []).length ? '<span class="small" style="color:#c0392b">الحفظ متوقف — لا توجد أقسام محمّلة بعد؛ أضف قسمًا أولًا من «الأقسام» أعلاه، أو حدّث الصفحة وحاول مجددًا.</span>' : '') + '<button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
     + (!(W4.departments || []).length ? ((W4.departmentsLoaded ? '<div class="notice notice-gold" style="margin:8px 0 0">' + icon('info') + '<span><b>لا توجد أقسام بعد — لا يمكن حفظ سجل موظف بلا قسم.</b> أنشئ قسمًا أولًا من قسم «الأقسام» أعلاه (حقل «اسم القسم الجديد» + زر «إضافة القسم»)، ثم احفظ سجل الموظف. <button class="btn btn-gold btn-sm" onclick="document.getElementById(\'dept-name\').scrollIntoView();document.getElementById(\'dept-name\').focus()">إنشاء قسم الآن</button></span></div>' : '<p class="small muted" style="margin:8px 0 0">جارٍ تحميل الأقسام…</p>')) : '')
-    + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته (الاسم والهاتف لا يُعدَّلان من هنا — هما بيانات الحساب). عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول ← دخول فريق المنصة» ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
+    + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته (الاسم والهاتف لا يُعدَّلان من هنا — هما بيانات الحساب). عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول» بإيميله أو رقم موبايله وكلمة المرور المؤقتة، ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
   /* تعيين مستخدم مسجل كموظف — من الخادم (أحمد 2026-11-27): اختر أي مستخدم
      مسجل (باحثًا كان أم صاحب نشاط أم مندوبًا) وامنحه سجل موظف + دورًا بصلاحيات
-     تختارها أنت؛ يحتفظ بكلمة مروره الخاصة ويدخل من «دخول الموظف» باسمه. */
+     تختارها أنت؛ يحتفظ بكلمة مروره الخاصة ويدخل من «تسجيل الدخول» بإيميله أو رقم موبايله. */
   h += '<div class="sec-head"><h2>تعيين مستخدم مسجل كموظف — من المنصة</h2><span class="demo-badge">مالك المنصة فقط</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">اختر أي حساب مسجل على المنصة وحوّله إلى موظف بصلاحيات تختارها — بلا حاجة لإنشاء حساب جديد. الدور المُسند <b>يحل محل</b> صلاحياته الأساسية أثناء إسناده (كما تحدده المنصة)، فاختر الدور بعناية؛ وسحب الدور يعيد صلاحياته الأصلية فورًا. كل منح أو سحب يُسجَّل في سجل التدقيق.</p>'
     + '<div class="form-grid">'
@@ -28188,12 +28105,15 @@ submitChangePass = function(){
        replaced the :15457 definition at load — the min-6 note above).
        If the change came from a forced temp login, land on the user's
        panel now that the flag is cleared (same P03 landing as
-       submitLogin); voluntary changes from «حسابي» leave the flag unset. */
+       submitLogin); voluntary changes from «حسابي» leave the flag unset.
+       Unified login (2026-12-07): an employee session lands on the
+       admin panel too — S.isOwner alone never fires for staff. */
     if(window.__r40AfterChangePanel){
       window.__r40AfterChangePanel = false;
+      try{ if(typeof EMP_SESSION !== 'undefined' && EMP_SESSION){ var _ae = actingEmployee(); if(_ae) _ae.mustChangePassword = false; } }catch(e){}
       fetchServerPerms().then(function(){
         try{
-          if(S.isOwner){ w15OpenPanel('admin'); return; }
+          if((typeof EMP_SESSION !== 'undefined' && EMP_SESSION) || S.isOwner){ w15OpenPanel('admin'); return; }
           if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length)){ w15OpenPanel('vendor'); return; }
           if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
         }catch(e){}

@@ -148,6 +148,20 @@ except AssertionError:
 customer = login("01000000003", SEED_PW)
 courier = login("01000000004", SEED_PW)
 
+# Unified login — the seeded fixture employee منى عبد الله signs in
+# through the SAME POST /auth/login as everyone else (seed password,
+# no temp password, mustChangePassword false); the response carries
+# her employee record (jobTitle 'موظفة').
+s, b = call("POST", "/auth/login", body={"phone": "01000000200", "password": SEED_PW})
+check("unified login: fixture employee منى عبد الله signs in via /auth/login",
+      s in (200, 201) and b.get("token") and (b.get("employee") or {}).get("jobTitle") == "موظفة"
+      and (b.get("employee") or {}).get("accountStatus") == "active"
+      and b.get("mustChangePassword") is False, b)
+s, b = call("GET", "/auth/employees")
+check("unified login: GET /auth/employees is gone (404)", s == 404, s)
+s, b = call("POST", "/auth/employee-login", body={"employeeId": "00000000-0000-4000-8000-000000000000", "password": "x"})
+check("unified login: POST /auth/employee-login is gone (404)", s == 404, s)
+
 # --- health & public catalog ---
 s, b = call("GET", "/health")
 check("health 200", s == 200 and b.get("status") == "ok", b)
@@ -745,20 +759,27 @@ check("owner approves ad", s in (200, 201) and b.get("status") == "approved", b)
 s, active = call("GET", "/ads/active")
 check("approved ad IS in active ads", s == 200 and any(a["id"] == ad2["id"] for a in active), len(active))
 
-# employee with-user: temp password once, forced change on first login
+# employee with-user: temp password once, forced change on first login —
+# unified login: the employee signs in with PHONE + temp password
+# through the same POST /auth/login as everyone else (the old
+# POST /auth/employee-login + GET /auth/employees are gone — 404,
+# checked at the top of the suite).
 s, emp2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار", "phone": EMP_PHONE, "jobTitle": "كاشير"})
 check("employee created with temp password once", s in (200, 201) and (emp2.get("tempPassword") or "").startswith("Diarb-Temp-"), emp2)
 emp2_id = emp2["employee"]["id"]
 temp2 = emp2["tempPassword"]
-s, pub_emps = call("GET", "/auth/employees")
-check("public employee list has the new name", s == 200 and any(e["id"] == emp2_id and "موظف اختبار" in e["fullName"] for e in pub_emps), len(pub_emps))
-s, elog = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": temp2})
-check("employee logs in with temp password, must change", s in (200, 201) and elog.get("token") and elog.get("mustChangePassword") is True, elog)
+s, elog = call("POST", "/auth/login", body={"phone": EMP_PHONE, "password": temp2})
+check("employee logs in via unified login with temp password, must change",
+      s in (200, 201) and elog.get("token") and elog.get("mustChangePassword") is True
+      and (elog.get("employee") or {}).get("id") == emp2_id
+      and (elog.get("employee") or {}).get("jobTitle") == "كاشير", elog)
 s, b = call("POST", "/auth/change-password", elog["token"], {"currentPassword": temp2, "newPassword": "empnew123"})
 check("employee forced password change works", s in (200, 201) and b.get("changed") is True, b)
-s, elog2 = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": "empnew123"})
-check("employee logs in with new password, flag cleared", s in (200, 201) and elog2.get("token") and elog2.get("mustChangePassword") is False, elog2)
-s, b = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": temp2})
+s, elog2 = call("POST", "/auth/login", body={"phone": EMP_PHONE, "password": "empnew123"})
+check("employee logs in via unified login with new password, flag cleared",
+      s in (200, 201) and elog2.get("token") and elog2.get("mustChangePassword") is False
+      and (elog2.get("employee") or {}).get("id") == emp2_id, elog2)
+s, b = call("POST", "/auth/login", body={"phone": EMP_PHONE, "password": temp2})
 check("old temp password rejected after change", s == 401, b)
 
 # ===== FIX BATCH 2026-11-28 (D2 / D3 / D-ADS / D-ADDR / D-AVAIL / D1 / D-GPS + minors) =====
@@ -1271,7 +1292,7 @@ _r7_role_id = _r7_role.get("id") if s in (200, 201) else None
 if _r7_uid and _r7_role_id:
     s, _r7_asg = call("POST", f"/admin/users/{_r7_uid}/assign-role", admin, {"customRoleId": _r7_role_id, "scopeVendorId": rest["id"]})
     check("R7 scoped setup: employee scoped to the restaurant", s in (200, 201) and _r7_asg.get("scopeVendorId") == rest["id"], _r7_asg)
-    s, _r7_elog = call("POST", "/auth/employee-login", body={"employeeId": emp2_id, "password": "empnew123"})
+    s, _r7_elog = call("POST", "/auth/login", body={"phone": EMP_PHONE, "password": "empnew123"})
     check("R7 scoped employee re-logs in", s in (200, 201) and _r7_elog.get("token"), _r7_elog)
     _r7_tok = _r7_elog.get("token")
     s, b = call("GET", f"/orders/{o6['id']}", _r7_tok)
@@ -8533,7 +8554,8 @@ if _r28_o.get("id"):
     check("R28 X1 the cancelled order still EXISTS (it is excluded from the counts, not deleted)",
           s == 200 and any(o.get("id") == _r28_o["id"] and o.get("status") == "cancelled" for o in (_r28_mine if isinstance(_r28_mine, list) else [])), f"mine={len(_r28_mine) if isinstance(_r28_mine, list) else _r28_mine}")
 
-# --- Z1-server: termination refuses re-impersonation + employee login ---
+# --- Z1-server: termination refuses re-impersonation; the unified
+# login keeps working for the underlying account (employee:null) ---
 _r28_z_phone, _r28_z_temp, _r28_z_uid = _r15_mk_employee("r28z1", "موظف اختبار Z1")
 s, _r28_z_emps = call("GET", "/admin/employees", admin)
 _r28_z_emp = next((e for e in _r28_z_emps if e.get("userId") == _r28_z_uid), None) if s == 200 else None
@@ -8549,12 +8571,28 @@ if _r28_z_emp_id:
     s, _r28_z_reimp = call("POST", "/auth/impersonate", admin, {"employeeId": _r28_z_emp_id})
     check("R28 Z1 re-impersonating a TERMINATED employee is refused (400)",
           s == 400, (_r28_z_reimp, s))
-    s, _r28_z_elog = call("POST", "/auth/employee-login", body={"employeeId": _r28_z_emp_id, "password": _r28_z_temp})
-    check("R28 Z1 terminated employee's own login is refused (401)",
-          s == 401, (_r28_z_elog, s))
-    s, _r28_z_pub = call("GET", "/auth/employees")
-    check("R28 Z1 terminated employee is gone from the public employee list",
-          s == 200 and all(e.get("id") != _r28_z_emp_id for e in (_r28_z_pub if isinstance(_r28_z_pub, list) else [])), f"count={len(_r28_z_pub) if isinstance(_r28_z_pub, list) else _r28_z_pub}")
+    # Unified login: termination ends the EMPLOYEE session, not the
+    # account — the terminated employee still signs in through the
+    # same POST /auth/login, as a plain customer (employee:null), and
+    # employee-only endpoints 403 for him.
+    s, _r28_z_elog = call("POST", "/auth/login", body={"phone": _r28_z_phone, "password": _r28_z_temp})
+    check("R28 Z1 terminated employee still signs in via unified login — as plain customer, employee:null",
+          s in (200, 201) and _r28_z_elog.get("token") and _r28_z_elog.get("employee") is None
+          and _r28_z_elog.get("role") == "customer", (_r28_z_elog, s))
+    s, _r28_z_me = call("GET", "/auth/me", _r28_z_elog.get("token"))
+    check("R28 Z1 terminated employee's /auth/me carries no employee record",
+          s == 200 and _r28_z_me.get("employee") is None, (_r28_z_me, s))
+    s, _r28_z_ch = call("POST", "/auth/change-password", _r28_z_elog.get("token"),
+                        {"currentPassword": _r28_z_temp, "newPassword": "TermZ1123"})
+    check("R28 Z1 terminated employee can still change his temp password",
+          s in (200, 201) and _r28_z_ch.get("changed") is True, (_r28_z_ch, s))
+    s, _r28_z_re = call("POST", "/auth/login", body={"phone": _r28_z_phone, "password": "TermZ1123"})
+    check("R28 Z1 terminated employee re-logs in with the new password, still no employee session",
+          s in (200, 201) and _r28_z_re.get("token") and _r28_z_re.get("employee") is None
+          and _r28_z_re.get("mustChangePassword") is False, (_r28_z_re, s))
+    s, _r28_z_forbid = call("GET", "/admin/employees", _r28_z_re.get("token"))
+    check("R28 Z1 terminated employee is 403 on the employee-only list",
+          s == 403, (_r28_z_forbid, s))
     s, _r28_z_del = call("DELETE", f"/admin/employees/{_r28_z_emp_id}", admin)
     check("R28 Z1 terminated probe employee record deleted in cleanup",
           s == 200 and _r28_z_del.get("deleted") is True, (_r28_z_del, s))
