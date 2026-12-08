@@ -17,7 +17,7 @@ import { IsString, IsNumber, Min, IsNotEmpty, Matches } from 'class-validator';
 import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
-  AdPayment, AdCampaign, Vendor,
+  SubscriptionPlan, AdPayment, AdCampaign, Vendor,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
@@ -31,6 +31,14 @@ import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
 } from './finance-buckets';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
+// التدفق النقدي — شريحة 4 من 8: السلسلة اليومية/الأسبوعية من الدفتر،
+// والمتوقع من الاشتراكات (دوال نقية في budget-cashflow.ts).
+import {
+  CASHFLOW_GAPS, FORECAST_HORIZON_DAYS,
+  cashflowDailySeries, cashflowTotals, cashflowWeeklySeries,
+  currentMonthRange, dueSubscriptions,
+} from './budget-cashflow';
+import type { DueSubscriptionInput } from './budget-cashflow';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -132,7 +140,100 @@ export class FinanceService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PlatformCost) private costs: Repository<PlatformCost>,
+    @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
   ) {}
+
+  /** هل يملك المستخدم صلاحية ميزانية؟ المالك يملك كل شيء؛ وإلا
+   *  تُقرأ الصلاحيات الفعالة (الدور المخصص). */
+  private async hasBudgetPermission(user: AuthedUser, action: 'view' | 'manage'): Promise<boolean> {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser) return false;
+    if (dbUser.role === 'admin') return true;
+    const eff = await effectivePermissions(this.ds, user);
+    if (eff.permissions.includes('*')) return true;
+    if (eff.permissions.includes(`budget.${action}`)) return true;
+    // manage يضمّ view لغرض القراءة (نفس قاعدة الواجهة).
+    if (action === 'view' && eff.permissions.includes('budget.manage')) return true;
+    return false;
+  }
+
+  /** اليوم الحالي بتوقيت القاهرة (YYYY-MM-DD) — الفترة الافتراضية
+   *  للتدفق النقدي هي الشهر الحالي حتى اليوم. */
+  private cairoToday(): string {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+      }).formatToParts(new Date());
+      const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+      return `${get('year')}-${get('month')}-${get('day')}`;
+    } catch {
+      return dayStr(new Date()) ?? '';
+    }
+  }
+
+  // ---- GET /finance/cashflow — التدفق النقدي (شريحة 4 من 8) ----
+  // السلسلة اليومية/الأسبوعية داخل مقابل خارج من الدفتر (ledger)
+  // وحده — بلا حساب محاسبي جديد — والمتوقع من الاشتراكات.
+  // الصلاحية: المالك أو budget.view/budget.manage؛ التاجر/العميل/
+  // المندوب والموظف بلا الصلاحية 403 (لا نطاق جزئي هنا — القسم
+  // مخفي عنهم تمامًا في الواجهة، والخادم يرفضهم أيضًا).
+  async cashflow(user: AuthedUser, q: { from?: string; to?: string }) {
+    if (!(await this.hasBudgetPermission(user, 'view'))) {
+      throw new ForbiddenException('budget.view is required');
+    }
+    const range = this.parseRange(q);
+    const today = this.cairoToday();
+    const def = currentMonthRange(today);
+    const from = range.from ?? def.from;
+    const to = range.to ?? def.to;
+    if (from > to) throw new BadRequestException('from must be <= to');
+    // الدفتر بالنطاق الكامل (resolveScope يمنح حامل budget النطاق
+    // الكامل) — صفوفه هي مصدر السلسلة الوحيد.
+    const ledgerRows = await this.ledger(user, { from, to });
+    const daily = cashflowDailySeries(ledgerRows, from, to);
+    const totals = cashflowTotals(daily);
+    const weekly = cashflowWeeklySeries(daily);
+    // المتوقع: أحدث اشتراك (غير ملغي/موقوف) لكل تاجر — تاريخ
+    // الاستحقاق = endsAt، والمبلغ = سعر الباقة الشهري الحالي.
+    const subs = await this.ds.getRepository(Subscription).find({ order: { createdAt: 'ASC' } });
+    const planById = new Map((await this.plans.find()).map((p) => [p.id, p]));
+    const vendorById = new Map((await this.vendors.find()).map((v) => [v.id, v]));
+    const latestByVendor = new Map<string, Subscription>();
+    for (const s of subs) latestByVendor.set(s.vendorId, s);
+    const inputs: DueSubscriptionInput[] = [];
+    for (const s of latestByVendor.values()) {
+      const plan = planById.get(s.planId);
+      const v = vendorById.get(s.vendorId);
+      inputs.push({
+        vendorId: s.vendorId,
+        vendorName: v?.nameAr ?? s.vendorId,
+        endsAt: s.endsAt,
+        status: s.status,
+        priceMonthly: plan ? Number(plan.priceMonthly) : null,
+      });
+    }
+    const due = dueSubscriptions(inputs, today, FORECAST_HORIZON_DAYS);
+    const inTotal = round2(due.reduce((s, r) => s + r.amount, 0));
+    return {
+      from, to,
+      series: daily,
+      weekly,
+      totals,
+      forecast: {
+        horizonDays: FORECAST_HORIZON_DAYS,
+        in: due,
+        inTotal,
+        // لا مصروفات قادمة مسجلة في النظام اليوم (المصروفات
+        // المتكررة — البند 4 — لم تُنفذ بعد) — فالخرج المتوقع 0
+        // صراحةً، لا رقم مخترع.
+        out: [] as { label: string; dueDate: string; amount: number }[],
+        outTotal: 0,
+        net: inTotal,
+        gaps: CASHFLOW_GAPS,
+      },
+      source: 'GET /finance/ledger (in/out per day) + subscriptions (forecast)',
+    };
+  }
 
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
   private async resolveScope(user: AuthedUser): Promise<FinanceScope> {
@@ -143,8 +244,12 @@ export class FinanceService {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // الموظف: admin.reports فقط (المحاسب يملكها) — وإلا 403.
+    // التدفق النقدي (شريحة 4): حامل budget.view/budget.manage يرى
+    // التقرير بالنطاق الكامل مثل حامل admin.reports — وإلا ما كان
+    // لقسم «التدفق النقدي» بيانات أصلًا (نفس نمط شريحة قائمة الدخل).
     const eff = await effectivePermissions(this.ds, user);
-    if (eff.permissions.includes('*') || eff.permissions.includes('admin.reports')) {
+    if (eff.permissions.includes('*') || eff.permissions.includes('admin.reports')
+      || eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage')) {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // التاجر: أنشطته هو فقط (أي حالة — حتى الموقوف يرى تقاريره).
@@ -1028,17 +1133,14 @@ export class FinanceService {
     return rows.slice(0, 500);
   }
 
-  // ---- GET /finance/costs + POST /finance/costs (مالك فقط) ----
-  private async assertOwner(user: AuthedUser): Promise<void> {
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') {
-      throw new ForbiddenException('Only the owner can manage platform costs');
-    }
-  }
-
+  // ---- GET /finance/costs + POST /finance/costs ----
   // تكاليف المنصة المسجلة (ما يسجله المالك) — تُطرح من الربح.
+  // القراءة: المالك أو حامل budget.view/budget.manage (شريحة
+  // التدفق النقدي/قائمة الدخل)؛ التاجر/العميل 403.
   async listCosts(user: AuthedUser) {
-    await this.assertOwner(user);
+    if (!(await this.hasBudgetPermission(user, 'view'))) {
+      throw new ForbiddenException('budget.view is required');
+    }
     const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
     return rows.map((c) => ({
       id: c.id, date: c.date, label: c.label,
@@ -1046,9 +1148,12 @@ export class FinanceService {
     }));
   }
 
-  // سجّل تكلفة جديدة (المالك فقط) — تظهر في التقرير وتُطرح من الربح.
+  // سجّل تكلفة جديدة — المالك أو حامل budget.manage فقط؛ حامل
+  // budget.view (قراءة فقط) يُرفض بـ 403.
   async createCost(user: AuthedUser, dto: CreateCostDto) {
-    await this.assertOwner(user);
+    if (!(await this.hasBudgetPermission(user, 'manage'))) {
+      throw new ForbiddenException('budget.manage is required');
+    }
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('label is required');
     const row = await this.costs.save(this.costs.create({
@@ -1219,6 +1324,12 @@ export class FinanceController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get('cashflow')
+  cashflow(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.cashflow(u, { from, to });
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Get('ledger')
   ledger(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
     return this.svc.ledger(u, { from, to });
@@ -1248,7 +1359,7 @@ export class FinanceController {
   imports: [TypeOrmModule.forFeature([
     Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
     PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor,
-    User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
+    User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, SubscriptionPlan,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],

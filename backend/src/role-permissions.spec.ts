@@ -106,13 +106,15 @@ describe('role permissions — F13/F14 can() from the stored arrays', () => {
 });
 
 describe('role permissions — F13a matrix tick counts match the audit', () => {
-  it('stored length vs matrix ticks: 7/4, 15/8, 14/4, 14/3', () => {
+  it('stored length vs matrix ticks: 7/4, 15/8, 15/4, 14/3', () => {
     expect(VENDOR_RECEPTIONIST_PERMISSIONS.length).toBe(7);
     expect(roleMatrixTickCount(VENDOR_RECEPTIONIST_PERMISSIONS)).toBe(4);
     const byName = new Map(STAFF_ROLE_DEFS.map((d) => [d.name, d.permissions]));
     expect(byName.get('role-content')!.length).toBe(15);
     expect(roleMatrixTickCount(byName.get('role-content')!)).toBe(8);
-    expect(byName.get('role-accountant')!.length).toBe(14);
+    // المحاسب: 14 + 'budget.view' (قراءة التدفق النقدي/قائمة الدخل)؛
+    // budget خارج مجالات المصفوفة الثمانية فخاناتها 4 كما قبل.
+    expect(byName.get('role-accountant')!.length).toBe(15);
     expect(roleMatrixTickCount(byName.get('role-accountant')!)).toBe(4);
     expect(byName.get('role-support')!.length).toBe(14);
     expect(roleMatrixTickCount(byName.get('role-support')!)).toBe(3);
@@ -152,6 +154,7 @@ describe('role permissions — matrix save must not strip invisible powers', () 
     });
     expect(merged).toContain('admin.reports');
     expect(merged).toContain('refunds.view');
+    expect(merged).toContain('budget.view');
     expect(merged).toContain('orders.view');
     expect(merged).not.toContain('orders.create');
   });
@@ -222,6 +225,9 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       'orders.delete', 'bookings.delete', 'tickets.delete',
       'categories.manage', 'employees.manage', 'departments.manage',
       'service_requests.manage', 'vendor_team.manage', 'resources.create',
+      // ميزانية الشركة (التدفق النقدي/قائمة الدخل): view للعرض،
+      // manage لإدارة التكاليف — وإلا لا يقدر المالك على منحهما.
+      'budget.view', 'budget.manage',
     ];
     for (const c of codes) expect(isGrantablePermission(c)).toBe(true);
     expect(normalizeRolePermissions(codes)).toEqual([...new Set(codes)].sort());

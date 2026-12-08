@@ -60,7 +60,7 @@ function emptyPermsRow(): { r: number; w: number; a: number; d: number; m: numbe
  *  the explicit full-code list so e.g. 'tickets.confirm_payment'
  *  cannot be invented. */
 const GRANTABLE_DOMAINS: ReadonlySet<string> = new Set([
-  'addresses', 'ads', 'badges', 'bookings', 'categories', 'couriers',
+  'addresses', 'ads', 'badges', 'bookings', 'budget', 'categories', 'couriers',
   'deliveries', 'departments', 'employees', 'hall-pricing', 'jobs',
   'myorders', 'notifications', 'ops', 'orders', 'products', 'refunds',
   'resources', 'seekers', 'service_requests', 'subscriptions', 'tasks',
@@ -371,7 +371,7 @@ export const STAFF_ROLE_DEFS: { name: string; description: string; permissions: 
       'orders.view', 'bookings.view', 'products.view', 'vendors.view',
       'subscriptions.view', 'refunds.view', 'admin.reports', 'wallet.view',
       'notifications.view', 'myorders.view', 'deliveries.view',
-      'addresses.manage', 'hall-pricing.view', 'viewing.view',
+      'addresses.manage', 'hall-pricing.view', 'viewing.view', 'budget.view',
     ],
   },
   {
