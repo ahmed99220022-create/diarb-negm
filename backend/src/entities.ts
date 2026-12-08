@@ -4,7 +4,7 @@
 // EGP with 2 decimals (type 'decimal'), matching the spec currency EGP.
 import {
   Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn,
-  Index, ManyToOne, OneToMany, JoinColumn,
+  Index, Unique, ManyToOne, OneToMany, JoinColumn,
 } from 'typeorm';
 
 /** TIMESTAMP RULE (fix round 15, R-17, 2026-11-30) — every column that
@@ -2862,6 +2862,30 @@ export class RecurringOrder {
   /** موعد التجهيز الجاي (يُحسب عند الإنشاء ويتقدم أسبوعًا بعد كل توليد). */
   @Column({ type: 'timestamptz' }) nextRunAt!: Date;
   @Column({ type: 'timestamptz', nullable: true }) lastDraftAt?: Date | null;
+/** قاعدة مصروف متكرر (شريحة الميزانية 7/8 — مصروفات متكررة
+ *  وتذكيرات، Ahmed 2026-12-08): المالك (أو حامل budget.manage)
+ *  يعرّفها مرة واحدة — الفئة + المبلغ + يوم الشهر للاستحقاق +
+ *  بيان — وتوليد الشهر ينشئ منها مصروفًا فعليًا (PlatformCost)
+ *  في يوم استحقاقها. يوم الشهر 1–31؛ إن زاد عن أيام الشهر
+ *  (مثلًا 31 في فبراير) يستحق في آخر يوم فيه (انظر
+ *  recurring-expenses.ts: dueDateForMonth). لا مجدول داخلي
+ *  في التطبيق — التوليد يدوي من زر/نقطة نهاية (موثّق في الواجهة
+ *  وفي عقد التقرير المالي). */
+@Entity('recurring_expense_rules')
+@Index(['categoryId'])
+@Index(['isActive'])
+export class RecurringExpenseRule {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** فئة المصروف (ExpenseCategory) — إلزامية (بلا «غير مصنّف» هنا). */
+  @Column({ type: 'uuid' }) categoryId!: string;
+  /** بيان المصروف المولَّد (مثلًا «إيجار المقر»). */
+  @Column() label!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** يوم الشهر للاستحقاق (1–31). */
+  @Column({ type: 'int' }) dayOfMonth!: number;
+  /** false = متوقفة (لا توليد ولا تذكير حتى تُفعَّل). */
+  @Column({ type: 'boolean', default: true }) isActive!: boolean;
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -2914,6 +2938,50 @@ export class ReceivableAlert {
   @Column({ type: 'varchar', length: 10 }) level!: string;
   /** نوع البند وقت الإرسال (للعرض — لا يُستخدم في المطابقة). */
   @Column({ type: 'varchar', length: 30 }) kind!: string;
+/** علامة توليد شهر لقاعدة متكررة — قيد فريد (قاعدة/شهر) يجعل
+ *  التوليد لا يتكرر (idempotent) حتى مع ضغط الزر مرتين أو
+ *  استدعاء نقطة النهاية مرتين: التوليد الثاني يرى العلامة
+ *  فيتخطى القاعدة. costId هو المصروف الفعلي المولَّد (يبقى
+ *  مصروفًا عاديًا في PlatformCost حتى لو مُسحت القاعدة). */
+@Entity('recurring_expense_generations')
+@Unique(['ruleId', 'month'])
+export class RecurringExpenseGeneration {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) ruleId!: string;
+  /** شهر التوليد بصيغة YYYY-MM. */
+  @Column({ type: 'varchar', length: 7 }) month!: string;
+  /** المصروف الفعلي المولَّد (PlatformCost). */
+  @Column({ type: 'uuid' }) costId!: string;
+  @Column({ type: 'varchar', nullable: true }) generatedById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** تنبيه تذكير مصروف متكرر مرسَل (متابعة إشعارات المتكررة — قاعدة
+ *  الإشعارات العامة Ahmed 2026-12-08 22:26: push + صف جرس لكل طرف
+ *  معني). صف واحد لكل قاعدة وكل حالة وكل شهر استحقاق — القيد الفريد
+ *  (ruleId + level + dueMonth) هو ما يمنع السبام: كل قاعدة تُنبَّه مرة
+ *  واحدة بس لكل حالة؛ وانتقالها من «قادم» إلى «متأخر» حالة جديدة
+ *  تُرسَل مرة واحدة أيضًا؛ واستحقاق الشهر التالي القريب شهر جديد
+ *  فيُنبَّه عنه مرة واحدة أيضًا. المبلغ والتاريخ والبيان لقطة وقت
+ *  الإرسال (لا تتحدث بعدها — القاعدة نفسها قد تُعدَّل أو تُمسح).
+ *  ملاحظة دمج: كيان BudgetAlert (تنبيهات الميزانية) وReceivableAlert
+ *  (تنبيهات المستحقات) مستقلان عن هذا الكيان تمامًا. */
+@Entity('recurring_reminder_alerts')
+@Index(['ruleId', 'level', 'dueMonth'], { unique: true })
+@Index(['dueMonth'])
+export class RecurringReminderAlert {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** القاعدة المتكررة (recurring_expense_rules.id). */
+  @Column({ type: 'uuid' }) ruleId!: string;
+  /** المستوى: 'due-soon' (قادم خلال 7 أيام) أو 'overdue' (متأخر). */
+  @Column({ type: 'varchar', length: 10 }) level!: string;
+  /** شهر الاستحقاق YYYY-MM (شهر dueDate) — يميز استحقاقات الشهور
+   *  المتتالية لنفس القاعدة عن بعضها. */
+  @Column({ type: 'varchar', length: 7 }) dueMonth!: string;
+  /** فئة القاعدة وقت الإرسال (للعرض — لا تُستخدم في المطابقة). */
+  @Column({ type: 'uuid', nullable: true }) categoryId?: string | null;
+  /** بيان القاعدة وقت الإرسال (لقطة لا تتغير). */
+  @Column({ type: 'varchar', nullable: true }) label?: string | null;
   /** المبلغ وقت الإرسال (جنيه) — لقطة لا تتغير. */
   @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
   /** تاريخ الاستحقاق وقت الإرسال (YYYY-MM-DD — يوم وليس لحظة). */
@@ -2960,4 +3028,5 @@ export const ALL_ENTITIES = [
   Review,
   PushSubscription,
   ServiceRequestQuote, NewsItem, PlatformCost,
-  RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,];
+  RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
+  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,];

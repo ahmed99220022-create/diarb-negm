@@ -62,8 +62,9 @@ const FIXTURE = {
 describe('company-expenses — frontend pins', () => {
   it('التبويب مربوط بنطاق الصلاحية، والمجموعة والصلاحيات مسجلة', () => {
     expect(HTML).toContain("expenses:'expenses'");
-    expect(HTML).toContain("['expenses','مصروفات الشركة'],['admin.reports'");
-    expect(HTML).toContain("['comm','العمولات والمتابعة'],['expenses','مصروفات الشركة']");
+    expect(HTML).toContain("['expenses','مصروفات الشركة'],['budget','مصروفات متكررة'],['admin.reports'");
+    // القائمة امتدت بتبويب «مصروفات متكررة» بعدها (شريحة 7/8).
+    expect(HTML).toContain("['comm','العمولات والمتابعة'],['expenses','مصروفات الشركة'],['recurring','مصروفات متكررة']");
     expect(HTML).toContain("else if(adminTab==='expenses') h += adminExpenses();");
   });
 

@@ -13,14 +13,16 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, Between, In, IsNull, QueryFailedError } from 'typeorm';
-import { IsString, IsNumber, Min, IsNotEmpty, Matches, IsOptional, IsUUID, MaxLength } from 'class-validator';
+import { IsString, IsNumber, Min, Max, IsNotEmpty, Matches, IsOptional, IsUUID, IsInt, IsBoolean, MaxLength } from 'class-validator';
 import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
   SubscriptionPlan, PlanPriceHistory, Settlement, Employee, AdPayment, AdCampaign, Vendor, Category,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
   DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, ReceivableAlert, Notification, Budget,
+  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,
 } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
@@ -42,6 +44,15 @@ import {
   isValidMonth, currentBudgetMonth, monthRangeOf,
   budgetComparison, mergeBudgetRows,
 } from './budget-planning';
+import {
+  isValidMonth, monthOf, dueDateForMonth, planGeneration,
+  buildReminders, generatedCostLabel, REMINDER_WINDOW_DAYS,
+} from './recurring-expenses';
+import {
+  recurringReminderRecipients, recurringReminderTitleAr,
+  recurringReminderBodyAr, recurringReminderDueMonth,
+} from './recurring-reminder-notifications';
+import type { RecurringReminderLevel } from './recurring-reminder-notifications';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
 import {
   currentMonthRange, previousRange, computeBudgetCompare, computeBudgetCompareSections,
@@ -129,6 +140,27 @@ export class UpdateBudgetDto {
 export class CopyBudgetsDto {
   @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) fromMonth!: string;
   @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) toMonth!: string;
+// ---- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----
+export class CreateRecurringRuleDto {
+  @IsUUID() categoryId!: string;
+  @IsString() @IsNotEmpty() @MaxLength(300) label!: string;
+  @IsNumber() @Min(0.01) amount!: number;
+  // يوم الشهر للاستحقاق (1–31)؛ إن زاد عن أيام الشهر يستحق آخر يوم فيه.
+  @IsInt() @Min(1) @Max(31) dayOfMonth!: number;
+}
+
+export class UpdateRecurringRuleDto {
+  @IsOptional() @IsUUID() categoryId?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(300) label?: string;
+  @IsOptional() @IsNumber() @Min(0.01) amount?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(31) dayOfMonth?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
+export class GenerateRecurringExpensesDto {
+  // شهر التوليد YYYY-MM — افتراضيًا الشهر الحالي (تقويم القاهرة).
+  // شهر مستقبلي 400 (لا توليد لما لم يحلّ).
+  @IsOptional() @IsString() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) month?: string;
 }
 
 /** تسميات الحالات وطرق الدفع بالعربية — نفس ألفاظ الواجهة. */
@@ -228,6 +260,12 @@ export class FinanceService {
     @InjectRepository(ReceivableAlert) private receivableAlerts: Repository<ReceivableAlert>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(Budget) private budgets: Repository<Budget>,
+    @InjectRepository(RecurringExpenseRule) private recRules: Repository<RecurringExpenseRule>,
+    @InjectRepository(RecurringExpenseGeneration) private recGens: Repository<RecurringExpenseGeneration>,
+    @InjectRepository(RecurringReminderAlert) private recReminderAlerts: Repository<RecurringReminderAlert>,
+    // إشعارات المستحقات والتذكيرات (قاعدة الإشعارات العامة Ahmed 2026-12-08 22:26):
+    // كل تنبيه يوصل push + صف جرس — PushService هنا لنفس الغرض (نمط commerce.notify()).
+    private push: PushService,
   ) {}
 
   /** هل يملك المستخدم صلاحية ميزانية؟ المالك يملك كل شيء؛ وإلا
@@ -1972,6 +2010,116 @@ export class FinanceService {
     const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
     await this.logExpense(user, 'budget.deleted', 'budget', id, {
       categoryId: row.categoryId, categoryName: cat?.name ?? null, month: row.month, amount: row.amount,
+  // ---- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----
+  // الصلاحية يفرضها الحارس على نقاط النهاية (budget.view/manage)؛
+  // الخدمة نفسها لا تعيد فحصها — القسم كله لموظفي الشركة فقط (بلا
+  // نطاق تاجر/عميل: قاعدة متكررة تُرى كاملةً لمن يحمل الصلاحية).
+  // لا مجدول داخلي في التطبيق: التوليد يدوي من زر «توليد مصروفات
+  // الشهر» (أو من نقطة النهاية POST /finance/recurring-expenses/
+  // generate تُستدعى خارجيًا) — لا مصروف يتولد لوحده في الخلفية.
+  private recurringRuleView(
+    r: RecurringExpenseRule,
+    cats: Map<string, ExpenseCategory>,
+    names: Map<string, string | null>,
+    generatedIds: ReadonlySet<string>,
+  ) {
+    return {
+      id: r.id, categoryId: r.categoryId,
+      categoryName: cats.get(r.categoryId)?.name ?? null,
+      label: r.label, amount: round2(Number(r.amount)),
+      dayOfMonth: r.dayOfMonth, isActive: r.isActive,
+      generatedThisMonth: generatedIds.has(r.id),
+      createdById: r.createdById ?? null,
+      createdByName: names.get(r.createdById ?? '') ?? null,
+      createdAt: r.createdAt, updatedAt: r.updatedAt,
+    };
+  }
+
+  private async recurringGeneratedIds(month: string): Promise<Set<string>> {
+    const gens = await this.recGens.find({ where: { month } });
+    return new Set(gens.map((g) => g.ruleId));
+  }
+
+  // قواعد المصروفات المتكررة (بيوم الاستحقاق + نشطة/متوقفة).
+  async listRecurringRules() {
+    await this.ensureDefaultCategories();
+    const rules = await this.recRules.find({ order: { dayOfMonth: 'ASC', createdAt: 'ASC' } });
+    const cats = await this.categoryMap();
+    const today = dayStr(new Date()) ?? '';
+    const generatedIds = await this.recurringGeneratedIds(monthOf(today));
+    const creatorIds = [...new Set(rules.map((r) => r.createdById).filter((x): x is string => !!x))];
+    const creators = creatorIds.length
+      ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
+      : [];
+    const names = new Map(creators.map((u) => [u.id, u.fullName]));
+    return rules.map((r) => this.recurringRuleView(r, cats, names, generatedIds));
+  }
+
+  async createRecurringRule(user: AuthedUser, dto: CreateRecurringRuleDto) {
+    await this.ensureDefaultCategories();
+    const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+    if (!cat) throw new NotFoundException('Category not found');
+    const label = dto.label.trim();
+    if (!label) throw new BadRequestException('label is required');
+    if (!Number.isInteger(dto.dayOfMonth) || dto.dayOfMonth < 1 || dto.dayOfMonth > 31) {
+      throw new BadRequestException('dayOfMonth must be 1-31');
+    }
+    const row = await this.recRules.save(this.recRules.create({
+      categoryId: dto.categoryId, label, amount: round2(Number(dto.amount)),
+      dayOfMonth: dto.dayOfMonth, isActive: true, createdById: user.id,
+    }));
+    await this.logExpense(user, 'budget.recurring_rule_created', 'recurring_expense_rule', row.id, {
+      label: row.label, amount: row.amount, dayOfMonth: row.dayOfMonth, categoryName: cat.name,
+    });
+    const cats = await this.categoryMap();
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    return this.recurringRuleView(row, cats, new Map([[user.id, actor?.fullName ?? null]]), new Set());
+  }
+
+  async updateRecurringRule(user: AuthedUser, id: string, dto: UpdateRecurringRuleDto) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Recurring rule not found');
+    const row = await this.recRules.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Recurring rule not found');
+    if (dto.categoryId !== undefined) {
+      const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+      if (!cat) throw new NotFoundException('Category not found');
+      row.categoryId = dto.categoryId;
+    }
+    if (dto.label !== undefined) {
+      const label = dto.label.trim();
+      if (!label) throw new BadRequestException('label is required');
+      row.label = label;
+    }
+    if (dto.amount !== undefined) row.amount = round2(Number(dto.amount));
+    if (dto.dayOfMonth !== undefined) {
+      if (!Number.isInteger(dto.dayOfMonth) || dto.dayOfMonth < 1 || dto.dayOfMonth > 31) {
+        throw new BadRequestException('dayOfMonth must be 1-31');
+      }
+      row.dayOfMonth = dto.dayOfMonth;
+    }
+    if (dto.isActive !== undefined) row.isActive = dto.isActive;
+    await this.recRules.save(row);
+    const cats = await this.categoryMap();
+    await this.logExpense(user, 'budget.recurring_rule_updated', 'recurring_expense_rule', row.id, {
+      label: row.label, amount: row.amount, dayOfMonth: row.dayOfMonth,
+      categoryName: cats.get(row.categoryId)?.name ?? null, isActive: row.isActive,
+    });
+    const today = dayStr(new Date()) ?? '';
+    const generatedIds = await this.recurringGeneratedIds(monthOf(today));
+    const actor = row.createdById ? await this.users.findOne({ where: { id: row.createdById } }) : null;
+    return this.recurringRuleView(row, cats, new Map([[row.createdById ?? '', actor?.fullName ?? null]]), generatedIds);
+  }
+
+  async deleteRecurringRule(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Recurring rule not found');
+    const row = await this.recRules.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Recurring rule not found');
+    // علامات توليد القاعدة تُمسح معها؛ المصروفات المولَّدة منها
+    // تبقى مصروفات عادية في PlatformCost (لا تُمسح).
+    await this.recGens.delete({ ruleId: id });
+    await this.recRules.remove(row);
+    await this.logExpense(user, 'budget.recurring_rule_deleted', 'recurring_expense_rule', id, {
+      label: row.label, amount: row.amount, dayOfMonth: row.dayOfMonth,
     });
     return { deleted: true };
   }
@@ -2001,6 +2149,221 @@ export class FinanceService {
       fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped,
     });
     return { fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped };
+  // توليد مصروفات الشهر: مصروف فعلي (PlatformCost) لكل قاعدة نشطة
+  // حلّ يومها في الشهر ولم تُولَّد بعد — بطريقة لا تكرر (قيد فريد
+  // قاعدة/شهر + فحص داخل معاملة لكل قاعدة؛ سباق متزامن ينتهي
+  // بانتهاك القيد 23505 فيُحسب تخطيًا لا مصروفًا مكررًا).
+  async generateRecurringExpenses(user: AuthedUser, dto?: GenerateRecurringExpensesDto) {
+    const today = dayStr(new Date()) ?? '';
+    const month = dto?.month ?? monthOf(today);
+    if (!isValidMonth(month)) throw new BadRequestException('month must be YYYY-MM');
+    if (month > monthOf(today)) throw new BadRequestException('cannot generate a future month');
+    await this.ensureDefaultCategories();
+    const rules = await this.recRules.find({ order: { dayOfMonth: 'ASC', createdAt: 'ASC' } });
+    const cats = await this.categoryMap();
+    const generatedIds = await this.recurringGeneratedIds(month);
+    const plan = planGeneration(
+      rules.map((r) => ({
+        id: r.id, categoryId: r.categoryId,
+        categoryName: cats.get(r.categoryId)?.name ?? null,
+        label: r.label, amount: Number(r.amount),
+        dayOfMonth: r.dayOfMonth, isActive: r.isActive,
+      })),
+      month, today, generatedIds,
+    );
+    const generated: Record<string, unknown>[] = [];
+    const skipped: { ruleId: string; reason: string }[] = [];
+    for (const item of plan) {
+      if (item.action !== 'generate') {
+        skipped.push({ ruleId: item.rule.id, reason: item.action });
+        continue;
+      }
+      try {
+        const cost = await this.ds.transaction(async (man) => {
+          const genRepo = man.getRepository(RecurringExpenseGeneration);
+          const costRepo = man.getRepository(PlatformCost);
+          const existing = await genRepo.findOne({ where: { ruleId: item.rule.id, month } });
+          if (existing) return null;
+          const c = await costRepo.save(costRepo.create({
+            date: item.dueDate, label: generatedCostLabel(item.rule.label, month),
+            amount: round2(Number(item.rule.amount)),
+            categoryId: item.rule.categoryId, receiptUrl: null, createdById: user.id,
+          }));
+          await genRepo.save(genRepo.create({
+            ruleId: item.rule.id, month, costId: c.id, generatedById: user.id,
+          }));
+          return c;
+        });
+        if (!cost) {
+          skipped.push({ ruleId: item.rule.id, reason: 'already_generated' });
+          continue;
+        }
+        generated.push({
+          ruleId: item.rule.id, costId: cost.id, date: cost.date,
+          label: cost.label, amount: round2(Number(cost.amount)),
+          categoryId: cost.categoryId ?? null,
+          categoryName: cats.get(cost.categoryId ?? '')?.name ?? null,
+        });
+      } catch (e) {
+        // سباق توليد متزامن: القيد الفريد رفض الثاني — تخطٍ لا خطأ.
+        if (e instanceof QueryFailedError && (e as unknown as { code?: string }).code === '23505') {
+          skipped.push({ ruleId: item.rule.id, reason: 'already_generated' });
+          continue;
+        }
+        throw e;
+      }
+    }
+    await this.logExpense(user, 'budget.recurring_generated', 'recurring_expense_generation', `generate:${month}`, {
+      month, generated: generated.map((g) => g.ruleId), skipped: skipped.length,
+    });
+    return {
+      month, generated, skipped,
+      counts: { generated: generated.length, skipped: skipped.length },
+    };
+  }
+
+  // قائمة «مستحقات قادمة» الداخلية (يستخدمها العرض والفحص اليدوي
+  // معًا — نفس القائمة، بلا حسابين مختلفين).
+  private async recurringRemindersInternal() {
+    const today = dayStr(new Date()) ?? '';
+    const month = monthOf(today);
+    await this.ensureDefaultCategories();
+    const rules = await this.recRules.find({ order: { dayOfMonth: 'ASC', createdAt: 'ASC' } });
+    const cats = await this.categoryMap();
+    const generatedIds = await this.recurringGeneratedIds(month);
+    const items = buildReminders(
+      rules.map((r) => ({
+        id: r.id, categoryId: r.categoryId,
+        categoryName: cats.get(r.categoryId)?.name ?? null,
+        label: r.label, amount: Number(r.amount),
+        dayOfMonth: r.dayOfMonth, isActive: r.isActive,
+        createdById: r.createdById ?? null,
+      })),
+      today, generatedIds,
+    );
+    return { today, month, items };
+  }
+
+  // قائمة «مستحقات قادمة»: القواعد النشطة اللي موعدها خلال 7 أيام
+  // + المتأخرة اللي فات موعدها ولم تُولَّد (تقويم القاهرة).
+  async listRecurringReminders() {
+    const { today, month, items } = await this.recurringRemindersInternal();
+    return { today, month, windowDays: REMINDER_WINDOW_DAYS, items };
+  }
+
+  // ---- POST /finance/recurring-reminders/check — إشعارات التذكيرات ----
+  // متابعة شريحة المصروفات المتكررة (قاعدة الإشعارات العامة Ahmed
+  // 2026-12-08 22:26: كل واحد يتنبّه بكل حاجة تخصه في كل خطوة،
+  // push + صف جرس). الفحص يدوي فقط — التطبيق مفيهوش مجدول داخلي،
+  // فلا فحص تلقائي عند إنشاء قاعدة ولا عند فتح تبويب التذكيرات
+  // (فتح التبويب قراءة — ولو أرسل إشعارات لصار كل فتح إرسالًا بلا
+  // فعل صريح، ولرجع 403 لصاحب القراءة فقط وهو يتصفح قسمه)؛
+  // المالك/حامل budget.manage يشغّله من نقطة النهاية (أو من زر
+  // «فحص إشعارات التذكيرات» في تبويب المصروفات المتكررة).
+  // كل فحص يعيد حساب قائمة التذكيرات ويرسل الجديد فقط:
+  // - قرب موعد (خلال 7 أيام) → منشئ القاعدة + المالك.
+  // - متأخر (فات موعده ولم تُولَّد) → منشئ القاعدة + المالك.
+  // - استحقاق راتب/إيجار قادم هو نفسه قرب الموعد أعلاه: المالك +
+  //   منشئ القاعدة — لا مستلم ثالث (القاعدة فئة رواتب/إيجارات).
+  // - كل قاعدة تُنبَّه مرة واحدة بس لكل حالة ولكل شهر استحقاق (صف
+  //   RecurringReminderAlert بقيد فريد قاعدة+حالة+شهر استحقاق؛
+  //   وسباق متزامن على نفس القاعدة ينتهي بانتهاك القيد فيُحسب
+  //   تخطيًا لا تنبيهًا مكررًا — نفس نمط توليد المتكررة وتنبيهات
+  //   الميزانية). انتقال القاعدة من «قادم» إلى «متأخر» حالة جديدة
+  //   تُرسَل مرة واحدة أيضًا.
+  // - اللي ملوش علاقة بالقاعدة لا يصله شيء أصلًا — لا جرس ولا push
+  //   (المستلمون منشئ القاعدة + المالك فقط؛ حامل budget.view الذي
+  //   لم ينشئ القاعدة لا يُنبَّه).
+  // - الـ push بأفضل جهد: فشله (ومنها VAPID غير مهيأ: 503
+  //   push-not-configured) لا يُفشل التنبيه ولا الفحص — والجرس هو
+  //   السجل الدائم (نمط commerce.notify()).
+  // ملاحظة: مفاتيح بيانات الإشعار (data) لا تحمل orderId /
+  // bookingId / vendorId / ticketId عمدًا — كسح أيتام الجرس عند
+  // المالك يحذف صفوفًا تحمل تلك المفاتيح لسجلات محذوفة، وإشعار
+  // التذكير يبقى صحيحًا حتى لو عُدّلت القاعدة أو مُسحت بعد إرساله.
+  private recurringReminderAlertView(a: RecurringReminderAlert) {
+    return {
+      id: a.id, ruleId: a.ruleId, level: a.level as RecurringReminderLevel,
+      dueMonth: a.dueMonth, categoryId: a.categoryId ?? null,
+      label: a.label ?? null, amount: round2(Number(a.amount)),
+      dueDate: a.dueDate ?? null, sentAt: a.createdAt,
+    };
+  }
+
+  // الفحص اليدوي: يعيد حساب التذكيرات ويرسل الجديد فقط.
+  // يرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد؛ فحص ثانٍ
+  // فورًا يرجع createdCount: 0 (الحالة المرسلة محفوظة).
+  async checkRecurringReminders(user: AuthedUser) {
+    const { today, month, items } = await this.recurringRemindersInternal();
+    const sent = await this.recReminderAlerts.find();
+    const sentKeys = new Set(sent.map((s) => `${s.ruleId}:${s.level}:${s.dueMonth}`));
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    const ownerIds = admins.map((u) => u.id);
+    const created: Array<ReturnType<FinanceService['recurringReminderAlertView']> & {
+      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
+    }> = [];
+    for (const item of items) {
+      const level = item.status as RecurringReminderLevel;
+      const dueMonth = recurringReminderDueMonth(item);
+      if (sentKeys.has(`${item.ruleId}:${level}:${dueMonth}`)) continue;
+      let alert: RecurringReminderAlert;
+      try {
+        alert = await this.recReminderAlerts.save(this.recReminderAlerts.create({
+          ruleId: item.ruleId, level, dueMonth,
+          categoryId: item.categoryId, label: item.label,
+          amount: item.amount, dueDate: item.dueDate.slice(0, 10),
+        }));
+      } catch (e) {
+        // سباق: القاعدة نفسها أُرسلت في هذه الأثناء — تخطٍ لا تكرار.
+        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') continue;
+        throw e;
+      }
+      const titleAr = recurringReminderTitleAr(level, item);
+      const bodyAr = recurringReminderBodyAr(level, item);
+      const recipients = recurringReminderRecipients(item, ownerIds);
+      const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
+      for (const userId of recipients) {
+        await this.notifications.save(this.notifications.create({
+          userId, type: 'recurring_reminder', titleAr, bodyAr,
+          data: {
+            alertId: alert.id, ruleId: item.ruleId,
+            categoryId: item.categoryId, categoryName: item.categoryName,
+            level, amount: round2(item.amount), dueDate: item.dueDate,
+            label: item.label,
+          },
+        }));
+        try {
+          const res = await this.push.sendToUser(userId, {
+            title: titleAr, body: bodyAr, url: '/',
+            tag: `recurring-reminder-${alert.id}`,
+          });
+          pushSummary.attempted = true;
+          pushSummary.subscriptions += res.subscriptions;
+          pushSummary.sent += res.sent;
+          pushSummary.failed += res.failed;
+        } catch (e) {
+          // VAPID غير مهيأ (503) أو فشل إرسال — الجرس وصل أصلًا.
+          if (!pushSummary.attempted && pushSummary.reason === null) {
+            pushSummary.reason = this.push.configured() ? 'push-send-failed' : 'push-not-configured';
+          }
+          void e;
+        }
+      }
+      await this.logExpense(user, 'budget.recurring_reminder_sent', 'recurring_reminder_alert', alert.id, {
+        ruleId: item.ruleId, categoryId: item.categoryId,
+        categoryName: item.categoryName, level, dueMonth,
+        amount: round2(item.amount), dueDate: item.dueDate, label: item.label,
+        recipients: recipients.length,
+        pushAttempted: pushSummary.attempted,
+        pushSubscriptions: pushSummary.subscriptions,
+        pushSent: pushSummary.sent, pushFailed: pushSummary.failed,
+      });
+      created.push({ ...this.recurringReminderAlertView(alert), push: pushSummary });
+    }
+    await this.logExpense(user, 'budget.recurring_reminders_checked', 'recurring_reminder_alert', today, {
+      asOf: today, month, checked: items.length, created: created.length,
+    });
+    return { today, month, checked: items.length, createdCount: created.length, created };
   }
 
   // ---- GET /finance/approvals ----
@@ -2932,6 +3295,14 @@ export class FinanceController {
   @Get('budget-comparison')
   budgetComparison(@CurrentUser() u: AuthedUser, @Query('month') month?: string) {
     return this.svc.budgetComparison(u, month);
+  // ---- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----
+  // الحارس يفرض budget.view/manage على الخادم؛ المالك '*' يمر دائمًا.
+  // التوليد يدوي من الزر/نقطة النهاية — التطبيق مفيهوش مجدول داخلي.
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.view')
+  @Get('recurring-rules')
+  recurringRules(@CurrentUser() u: AuthedUser) {
+    return this.svc.listRecurringRules();
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -2939,6 +3310,9 @@ export class FinanceController {
   @Post('budgets')
   createBudget(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateBudgetDto) {
     return this.svc.setBudget(u, dto);
+  @Post('recurring-rules')
+  createRecurringRule(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateRecurringRuleDto) {
+    return this.svc.createRecurringRule(u, dto);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -2946,6 +3320,9 @@ export class FinanceController {
   @Patch('budgets/:id')
   updateBudget(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateBudgetDto) {
     return this.svc.updateBudget(u, id, dto);
+  @Patch('recurring-rules/:id')
+  updateRecurringRule(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateRecurringRuleDto) {
+    return this.svc.updateRecurringRule(u, id, dto);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -2953,6 +3330,9 @@ export class FinanceController {
   @Delete('budgets/:id')
   deleteBudget(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
     return this.svc.deleteBudget(u, id);
+  @Delete('recurring-rules/:id')
+  deleteRecurringRule(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
+    return this.svc.deleteRecurringRule(u, id);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -2960,6 +3340,27 @@ export class FinanceController {
   @Post('budgets/copy')
   copyBudgets(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CopyBudgetsDto) {
     return this.svc.copyBudgets(u, dto);
+  @Post('recurring-expenses/generate')
+  generateRecurringExpenses(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: GenerateRecurringExpensesDto) {
+    return this.svc.generateRecurringExpenses(u, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.view')
+  @Get('recurring-reminders')
+  recurringReminders(@CurrentUser() u: AuthedUser) {
+    return this.svc.listRecurringReminders();
+  }
+
+  // إشعارات التذكيرات — فحص يدوي (مالك/manage فقط): يعيد حساب
+  // التذكيرات ويرسل الجديد (قرب موعد خلال 7 أيام / متأخر) push +
+  // صف جرس لمنشئ القاعدة والمالك فقط. التطبيق مفيهوش مجدول
+  // داخلي — لا فحص تلقائي؛ هذه النقطة هي الفحص (موثّق في التقرير).
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Post('recurring-reminders/check')
+  checkRecurringReminders(@CurrentUser() u: AuthedUser) {
+    return this.svc.checkRecurringReminders(u);
   }
 }
 
@@ -2970,6 +3371,7 @@ export class FinanceController {
     User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, SubscriptionPlan,
     DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, Subscription,
     PlanPriceHistory, Settlement, Employee, ReceivableAlert, Notification, Budget,
+    RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],

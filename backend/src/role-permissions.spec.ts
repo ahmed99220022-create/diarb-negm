@@ -190,6 +190,7 @@ describe('role permissions — matrix save must not strip invisible powers', () 
     });
     expect(merged).toContain('admin.reports');
     expect(merged).toContain('refunds.view');
+    // مصروفات متكررة: budget.view خارج الثمانية فيُحفظ كما هو.
     expect(merged).toContain('budget.view');
     expect(merged).toContain('orders.view');
     expect(merged).not.toContain('orders.create');
@@ -282,6 +283,8 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       'expenses.view', 'expenses.manage',
       // الميزانية التخطيطية (شريحة 6، 2026-12-08): نفس الفجوة —
       // بلا تسجيل النطاق هنا يرفض منح budget.view/manage بـ 400.
+      // مصروفات متكررة (شريحة الميزانية 7/8): نفس الفجوة — نطاق
+      // budget لازم يتسجل وإلا 400 عند منح budget.view/manage.
       'budget.view', 'budget.manage',
     ];
     for (const c of codes) expect(isGrantablePermission(c)).toBe(true);

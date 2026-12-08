@@ -79,8 +79,11 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // for the refund loop (2026-12-08): RefundRequest.proofSubmittedAt +
     // PartialOffer.createdAt/updatedAt/decidedAt = 152, + 2 for
     // ReceivableAlert.createdAt/updatedAt (شريحة المستحقات) = 154, + 2 for
-    // Budget.createdAt/updatedAt (الميزانية التخطيطية) = 156.
-    expect(timestamptz).toBe(156);
+    // Budget.createdAt/updatedAt (الميزانية التخطيطية) = 156, + 5 for
+    // recurring expenses: RecurringExpenseRule.createdAt/updatedAt (2) +
+    // RecurringExpenseGeneration.createdAt (1) +
+    // RecurringReminderAlert.createdAt/updatedAt (2) = 161.
+    expect(timestamptz).toBe(161);
 
 
 

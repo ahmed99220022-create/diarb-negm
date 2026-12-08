@@ -6000,6 +6000,7 @@ function renderAdmin(){
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
   else if(adminTab==='budget-planning') h += adminBudgetPlanning();
+  else if(adminTab==='recurring') h += adminBudgetRecurring();
   else if(adminTab==='loyalty') h += adminLoyalty();
   else h += adminLog();
   return h;
@@ -14722,7 +14723,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -20004,7 +20005,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -20069,6 +20070,7 @@ function renderAdmin(){
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
   else if(adminTab==='budget-planning') h += adminBudgetPlanning();
+  else if(adminTab==='recurring') h += adminBudgetRecurring();
   else if(adminTab==='loyalty') h += adminLoyalty();
   else h += adminLog();
   return h;
@@ -20696,6 +20698,210 @@ function adminBudgetPlanning(){
       });
       h += '</tbody></table></div></section>';
     }
+  }
+  return h;
+}
+/* ---------- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----------
+   القسم مخفي تمامًا عن اللي معندوش budget.view/manage (ADMIN_TAB_DOMAINS
+   + مجموعة «المال والتسويات»)؛ وجوّه القسم: زر التوليد + نموذج القاعدة +
+   أزرار التعديل/الإيقاف/المسح لا تُرسَم أصلًا للي معاه قراءة فقط — مش
+   متعطلة ولا باهتة، مش موجودة في الصفحة إطلاقًا (تأكيد أحمد 20:34).
+   الحارس على الخادم يفرض نفس القاعدة؛ الواجهة عرض فقط.
+   التوليد يدوي: التطبيق مفيهوش مجدول داخلي — لا مصروف يتولد لوحده في
+   الخلفية؛ التوليد من زر «توليد مصروفات الشهر» أو من نقطة النهاية
+   POST /finance/recurring-expenses/generate تُستدعى خارجيًا. القاعدة
+   المولَّدة هذا الشهر لا تتولد تاني (قيد قاعدة/شهر على الخادم). */
+var RECURRING = {rules: null, reminders: null, cats: null, loading: false, error: null, editingId: null, lastGen: null, genBusy: false, lastCheck: null, checkBusy: false};
+function recCanManage(){ return canNow('budget', 'm'); }
+function recCanView(){ return canNow('budget', 'r') || canNow('budget', 'm'); }
+function recLoad(){
+  if(RECURRING.loading) return;
+  RECURRING.loading = true; RECURRING.error = null;
+  apiGet('/finance/recurring-rules').then(function(r){
+    RECURRING.rules = Array.isArray(r) ? r : [];
+    return apiGet('/finance/recurring-reminders');
+  }).then(function(rem){
+    RECURRING.reminders = rem;
+    if(recCanManage()) return apiGet('/finance/expense-categories').catch(function(){ return null; });
+    return null;
+  }).then(function(c){
+    if(Array.isArray(c)) RECURRING.cats = c;
+    RECURRING.loading = false;
+    try{ render(); }catch(e){}
+  }).catch(function(e){
+    RECURRING.rules = null; RECURRING.reminders = null; RECURRING.loading = false;
+    RECURRING.error = (e && e.status === 403) ? 'لا تملك صلاحية عرض المصروفات المتكررة.' : 'تعذّر تحميل المصروفات المتكررة — حاول مرة أخرى.';
+    try{ render(); }catch(e2){}
+  });
+}
+function recGen(){
+  if(guardPerm('budget', 'm', 'توليد مصروفات الشهر')) return;
+  if(RECURRING.genBusy) return;
+  RECURRING.genBusy = true;
+  apiPost('/finance/recurring-expenses/generate', {}).then(function(d){
+    RECURRING.genBusy = false;
+    var g = (d && d.counts) ? d.counts.generated : 0;
+    var s = (d && d.counts) ? d.counts.skipped : 0;
+    RECURRING.lastGen = 'تم توليد ' + fmt(g) + ' مصروف لهذا الشهر — وتخطي ' + fmt(s) + ' قاعدة (مولَّدة أو لم يحلّ يومها أو متوقفة).';
+    toast(RECURRING.lastGen);
+    RECURRING.rules = null; RECURRING.reminders = null;
+    recLoad();
+  }).catch(function(e){ RECURRING.genBusy = false; toast(srvErrMsg(e, 'تعذّر توليد مصروفات الشهر.'), true); });
+}
+/* فحص إشعارات التذكيرات (متابعة الإشعارات): يرسل تذكيرات القادم
+   خلال 7 أيام والمتأخرة push + صف جرس لمنشئ كل قاعدة والمالك —
+   مرة واحدة بس لكل قاعدة وحالة وشهر استحقاق (الخادم يحفظ الحالة
+   المرسلة). زر صريح للإدارة فقط؛ التطبيق مفيهوش مجدول داخلي ولا
+   فحص تلقائي عند فتح التبويب — الفتح قراءة فقط. */
+function recCheck(){
+  if(guardPerm('budget', 'm', 'فحص إشعارات التذكيرات')) return;
+  if(RECURRING.checkBusy) return;
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد الفحص — حدّث الصفحة وحاول مجددًا.', true); return; }
+  w6ConfirmDo('فحص إشعارات التذكيرات', 'سيرسل الفحص تذكيرات القواعد القادمة خلال 7 أيام والمتأخرة (push + صف جرس) لمنشئ كل قاعدة والمالك — مرة واحدة بس لكل قاعدة وحالة. هل أنت متأكد؟', 'فحص وإرسال', function(){
+    RECURRING.checkBusy = true;
+    apiPost('/finance/recurring-reminders/check', {}).then(function(d){
+      RECURRING.checkBusy = false;
+      var c = (d && d.createdCount != null) ? d.createdCount : 0;
+      var n = (d && d.checked != null) ? d.checked : 0;
+      RECURRING.lastCheck = 'تم فحص ' + fmt(n) + ' تذكير — وأُرسل ' + fmt(c) + ' تنبيه جديد لمنشئ القاعدة والمالك (push + صف جرس).';
+      toast(RECURRING.lastCheck);
+      try{ render(); }catch(e){}
+    }).catch(function(e){ RECURRING.checkBusy = false; toast(srvErrMsg(e, 'تعذّر فحص إشعارات التذكيرات.'), true); });
+  });
+}
+function recFormValues(){
+  var ge = function(id){ var n = document.getElementById(id); return n ? n.value : ''; };
+  return {
+    categoryId: ge('rec-cat'),
+    label: ge('rec-label').trim(),
+    amount: parseFloat(ge('rec-amount')),
+    dayOfMonth: parseInt(ge('rec-day'), 10),
+  };
+}
+function recSave(){
+  if(guardPerm('budget', 'm', 'حفظ قاعدة مصروف متكرر')) return;
+  var v = recFormValues();
+  if(!v.categoryId || !v.label || !(v.amount > 0) || !(v.dayOfMonth >= 1 && v.dayOfMonth <= 31)){ toast('أدخل الفئة والبيان ومبلغًا صحيحًا ويومًا من 1 إلى 31.', true); return; }
+  var body = {categoryId: v.categoryId, label: v.label, amount: v.amount, dayOfMonth: v.dayOfMonth};
+  var p = RECURRING.editingId
+    ? apiPatch('/finance/recurring-rules/' + RECURRING.editingId, body)
+    : apiPost('/finance/recurring-rules', body);
+  p.then(function(){
+    toast(RECURRING.editingId ? 'تم حفظ التعديل.' : 'تمت إضافة القاعدة المتكررة.');
+    RECURRING.editingId = null; RECURRING.rules = null; RECURRING.reminders = null;
+    recLoad();
+  }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حفظ القاعدة.'), true); });
+}
+function recEdit(id){
+  if(guardPerm('budget', 'm', 'تعديل قاعدة مصروف متكرر')) return;
+  var row = ((RECURRING.rules || []).filter(function(r){ return r.id === id; })[0]);
+  if(!row) return;
+  RECURRING.editingId = id;
+  try{ render(); }catch(e){}
+  var set = function(elId, val){ var n = document.getElementById(elId); if(n) n.value = val; };
+  set('rec-cat', row.categoryId || '');
+  set('rec-label', row.label || '');
+  set('rec-amount', String(row.amount || ''));
+  set('rec-day', String(row.dayOfMonth || ''));
+  var t = document.getElementById('rec-form-title');
+  if(t) t.textContent = 'تعديل قاعدة: ' + (row.label || '');
+  var h = document.getElementById('rec-form-head');
+  if(h) h.scrollIntoView();
+}
+function recCancelEdit(){
+  RECURRING.editingId = null;
+  try{ render(); }catch(e){}
+}
+function recToggle(id, isActive){
+  if(guardPerm('budget', 'm', 'إيقاف/تفعيل قاعدة مصروف متكرر')) return;
+  apiPatch('/finance/recurring-rules/' + id, {isActive: isActive}).then(function(){
+    toast(isActive ? 'تم تفعيل القاعدة.' : 'تم إيقاف القاعدة — لن تولَّد ولن تظهر في التذكيرات.');
+    RECURRING.rules = null; RECURRING.reminders = null;
+    recLoad();
+  }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر تغيير حالة القاعدة.'), true); });
+}
+function recDel(id, label){
+  if(guardPerm('budget', 'm', 'مسح قاعدة مصروف متكرر')) return;
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد المسح — حدّث الصفحة وحاول مجددًا.', true); return; }
+  w6ConfirmDo('مسح قاعدة متكررة', 'سيُمسح قاعدة «' + esc(label || '') + '» نهائيًا. المصروفات المولَّدة منها قبل اليوم تبقى في تقرير المصروفات. هل أنت متأكد؟', 'مسح نهائيًا', function(){
+    apiDelete('/finance/recurring-rules/' + id).then(function(){
+      toast('تم مسح القاعدة.');
+      RECURRING.rules = null; RECURRING.reminders = null;
+      recLoad();
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر مسح القاعدة.'), true); });
+  });
+}
+function adminBudgetRecurring(){
+  var manage = recCanManage();
+  if(!recCanView()) return '<div class="empty">هذا القسم يتطلب صلاحية «مصروفات متكررة — عرض» (budget.view) — اطلبها من مالك المنصة.</div>';
+  if(!RECURRING.rules && !RECURRING.loading && !RECURRING.error) recLoad();
+  var h = '<p class="muted" style="margin-top:0">قواعد مصروفات تتكرر كل شهر: إيجار يوم 1، رواتب يوم 30 — تُعرَّف مرة واحدة، وزر «توليد مصروفات الشهر» ينشئ منها مصروفًا فعليًا في يوم استحقاقها (يدخل بند «التكاليف» في التقرير المالي ويُطرح من الربح). <b>التوليد يدوي — التطبيق مفيهوش مجدول داخلي</b>، فلا مصروف يتولد لوحده في الخلفية؛ التوليد يتم من هذا الزر أو من نقطة النهاية POST /finance/recurring-expenses/generate تُستدعى خارجيًا. القاعدة المولَّدة هذا الشهر لا تتولد تاني (قيد قاعدة/شهر)، ومسح قاعدة لا يمسح مصروفاتها المولَّدة. كل إضافة/تعديل/إيقاف/مسح/توليد متسجل في التدقيق (مين + إمتى).</p>';
+  if(RECURRING.loading && !RECURRING.rules) return h + '<div class="empty">جارٍ تحميل المصروفات المتكررة من المنصة…</div>';
+  if(RECURRING.error) return h + '<div class="empty">' + esc(RECURRING.error) + '</div>';
+  var rem = RECURRING.reminders;
+  var items = (rem && rem.items) || [];
+  h += '<div class="sec-head"><h2>مستحقات قادمة</h2><span class="line"></span><p>' + (rem ? ('اليوم ' + esc(rem.today || '') + ' — نافذة 7 أيام') : '') + '</p></div>';
+  if(!items.length){
+    h += '<div class="empty">لا مستحقات قادمة خلال 7 أيام ولا قواعد متأخرة — كل القواعد النشطة إما مولَّدة هذا الشهر أو موعدها بعيد.</div>';
+  } else {
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>الاستحقاق</th><th>الفئة</th><th>البيان</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>';
+    items.forEach(function(i){
+      var st = i.status === 'overdue'
+        ? '<b style="color:#c0392b">متأخر ' + fmt(-Number(i.daysLeft || 0)) + ' يوم</b>'
+        : (Number(i.daysLeft) === 0 ? '<b>يستحق اليوم</b>' : 'بعد ' + fmt(Number(i.daysLeft)) + ' يوم');
+      h += '<tr><td>' + esc(i.dueDate || '') + '</td><td>' + esc(i.categoryName || '—') + '</td><td><b>' + esc(i.label || '—') + '</b></td><td><b>' + egp(Number(i.amount || 0)) + '</b></td><td>' + st + '</td></tr>';
+    });
+    h += '</tbody></table></section>';
+  }
+  /* زر فحص الإشعارات: للإدارة فقط — لا يُرسَم أصلًا للي معاه قراءة
+     فقط. الفحص يدوي — التطبيق مفيهوش مجدول داخلي ولا فحص تلقائي
+     عند فتح التبويب؛ والتنبيه نفسه يوصل push + صف جرس لمنشئ
+     القاعدة والمالك (مرة واحدة بس لكل قاعدة وحالة وشهر استحقاق). */
+  if(manage){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 10px">إشعارات التذكيرات</h3>'
+      + '<p class="muted" style="margin:0 0 10px">يرسل تذكيرات القواعد القادمة خلال 7 أيام والمتأخرة (push + صف جرس) لمنشئ كل قاعدة والمالك — مرة واحدة بس لكل قاعدة وحالة وشهر استحقاق، فلا سبام مع كل فحص. <b>الفحص يدوي — التطبيق مفيهوش مجدول داخلي</b>، ولا فحص تلقائي عند فتح التبويب.</p>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="recCheck()">فحص إشعارات التذكيرات</button></div>'
+      + (RECURRING.lastCheck ? '<p class="small" style="margin:10px 0 0">' + esc(RECURRING.lastCheck) + '</p>' : '')
+      + '</section>';
+  }
+  /* زر التوليد: للإدارة فقط — لا يُرسَم أصلًا للي معاه قراءة فقط. */
+  if(manage){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 10px">توليد مصروفات الشهر</h3>'
+      + '<p class="muted" style="margin:0 0 10px">ينشئ مصروفًا فعليًا لكل قاعدة نشطة حلّ يومها في الشهر الحالي ولم تُولَّد بعد. القاعدة المولَّدة تُتخطى تلقائيًا — الضغط مرتين لا يكرر المصروف.</p>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="recGen()">توليد مصروفات الشهر</button></div>'
+      + (RECURRING.lastGen ? '<p class="small" style="margin:10px 0 0">' + esc(RECURRING.lastGen) + '</p>' : '')
+      + '</section>';
+  }
+  var rules = RECURRING.rules || [];
+  h += '<div class="sec-head"><h2>قواعد المصروفات المتكررة</h2><span class="line"></span><p>' + fmt(rules.length) + ' قاعدة</p></div>';
+  if(rules.length){
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>الفئة</th><th>البيان</th><th>المبلغ الشهري</th><th>يوم الاستحقاق</th><th>الحالة</th><th>وُلّدت هذا الشهر؟</th>' + (manage ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>';
+    rules.forEach(function(r){
+      h += '<tr><td>' + esc(r.categoryName || '—') + '</td><td><b>' + esc(r.label || '—') + '</b></td><td><b>' + egp(Number(r.amount || 0)) + '</b></td><td>يوم ' + fmt(Number(r.dayOfMonth || 0)) + '</td><td>' + (r.isActive ? 'نشطة' : 'متوقفة') + '</td><td>' + (r.generatedThisMonth ? 'نعم' : 'لا') + '</td>'
+        + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="recEdit(\'' + esc(r.id) + '\')">تعديل</button> '
+          + (r.isActive
+            ? '<button class="btn btn-soft btn-sm" onclick="recToggle(\'' + esc(r.id) + '\',false)">إيقاف</button> '
+            : '<button class="btn btn-soft btn-sm" onclick="recToggle(\'' + esc(r.id) + '\',true)">تفعيل</button> ')
+          + '<button class="btn btn-danger btn-sm" onclick="recDel(\'' + esc(r.id) + '\',\'' + esc((r.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
+        + '</tr>';
+    });
+    h += '</tbody></table></section>';
+  } else {
+    h += '<div class="empty">' + (manage ? 'لا توجد قواعد متكررة بعد — عرّف أول قاعدة من النموذج أدناه.' : 'لا توجد قواعد متكررة بعد.') + '</div>';
+  }
+  /* نموذج الإضافة/التعديل: للإدارة فقط — لا يُرسَم أصلًا للي معاه
+     قراءة فقط (مش زر معطّل: القسم كله غير موجود). */
+  if(manage){
+    var cats = RECURRING.cats || [];
+    var catOpts = cats.map(function(c){ return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('');
+    h += '<section class="card form-card" style="margin-bottom:14px" id="rec-form-head"><h3 style="margin:0 0 10px" id="rec-form-title">' + (RECURRING.editingId ? 'تعديل قاعدة متكررة' : 'إضافة قاعدة مصروف متكرر') + '</h3><div class="form-grid">'
+      + '<div class="field"><label for="rec-cat">الفئة *</label><select id="rec-cat">' + catOpts + '</select></div>'
+      + '<div class="field"><label for="rec-label">البيان *</label><input id="rec-label" placeholder="مثال: إيجار المقر" /></div>'
+      + '<div class="field"><label for="rec-amount">المبلغ الشهري (ج.م) *</label><input id="rec-amount" type="number" min="1" /></div>'
+      + '<div class="field"><label for="rec-day">يوم الشهر للاستحقاق (1–31) *</label><input id="rec-day" type="number" min="1" max="31" placeholder="مثال: 1 للإيجار، 30 للرواتب" /></div>'
+      + '</div><div class="form-actions"><button class="btn btn-green" onclick="recSave()">' + (RECURRING.editingId ? 'حفظ التعديل' : 'إضافة القاعدة') + '</button>'
+      + (RECURRING.editingId ? '<button class="btn btn-ghost" onclick="recCancelEdit()">إلغاء التعديل</button>' : '')
+      + '</div></section>';
   }
   return h;
 }

@@ -384,6 +384,8 @@ export const STAFF_ROLE_DEFS: { name: string; description: string; permissions: 
       // شريحة تصدير التقارير (ميزانية الشركة): قراءة الميزانية
       // والمصروفات فقط — بلا budget.manage/expenses.manage.
       'budget.view', 'expenses.view',
+      // مصروفات متكررة (شريحة الميزانية 7/8): المحاسب يقرأ القواعد
+      // والتذكيرات فقط — بلا إدارة قواعد ولا توليد (budget.manage).
     ],
   },
   {
