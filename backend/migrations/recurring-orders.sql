@@ -45,3 +45,7 @@ CREATE INDEX IF NOT EXISTS "IDX_recurring_drafts_order" ON recurring_order_draft
 CREATE INDEX IF NOT EXISTS "IDX_recurring_drafts_user" ON recurring_order_drafts ("userId");
 CREATE INDEX IF NOT EXISTS "IDX_recurring_drafts_status" ON recurring_order_drafts (status);
 CREATE INDEX IF NOT EXISTS "IDX_recurring_drafts_expires" ON recurring_order_drafts ("expiresAt");
+
+-- قاعدة 2026-12-09: RLS على الجدولين (بلا سياسات، بلا FORCE).
+ALTER TABLE IF EXISTS recurring_orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS recurring_order_drafts ENABLE ROW LEVEL SECURITY;

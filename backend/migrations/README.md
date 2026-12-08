@@ -22,6 +22,7 @@ later file before an earlier one.
 | 5 | `r61-order-delivery-phone.sql` | `orders.deliveryPhone` | R61 |
 | 6 | `s4-receipt-antifraud.sql` | S4/S4b columns + `receiptNumberNorm` backfill + per-method + photo-hash indexes; **drops the R35 global index** | S4 (2026-12-07) |
 | 7 | `perf-report-indexes.sql` | Report/list hot-path indexes (CONCURRENTLY) | Finish-line perf |
+| 8 | `r3-new-tables-rls.sql` | RLS على الجداول الـ 16 الجديدة في الجولة (بلا سياسات، بلا FORCE) — يُنفذ بعد أول بوت ينشئ الجداول | Round 3 (2026-12-09) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).
