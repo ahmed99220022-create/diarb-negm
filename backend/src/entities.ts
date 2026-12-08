@@ -494,6 +494,13 @@ export class Vendor {
    *  owner (audit row vendor.wrongful_reject_strike). Added by
    *  synchronize (house style, no SQL migration). */
   @Column({ default: 0 }) wrongfulRejectStrikes!: number;
+  /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
+   *  الموظف اللي جاب التاجر ده (Employee.id)، يُختار من dropdown عند
+   *  اعتماد طلب التحويل لتاجر، أو «مباشر / مفيش موظف» = NULL. يظهر في
+   *  ملف التاجر، ويغيّره المالك بس (تصحيح، مع تدقيق). التقرير
+   *  «عمولات الموظفين» يجمع طلبات كل تاجر على جالبه. Added by
+   *  synchronize (NULL لكل الصفوف القديمة = مباشر). */
+  @Column({ type: 'varchar', nullable: true }) recruitedByEmployeeId?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @Column({ default: 0 }) ratingCount!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -1647,6 +1654,40 @@ export class EmployeeActivity {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
+ *  سجل تاريخ نسبة عمولة موظف: النسبة لكل موظف على حدة يحددها المالك
+ *  (1% أو 2% أو أي رقم 0–100) ويغيّرها في أي وقت. التغيير يسري من
+ *  effectiveFrom لقدام مش بأثر رجعي (نفس قاعدة عمولة التاجر): النسبة
+ *  السارية وقت إنشاء الطلب هي اللي تتحسب له. بلا نسبة مسجلة = 0%.
+ *  Added by synchronize. */
+@Entity('employee_commission_rates')
+@Index(['employeeId'])
+export class EmployeeCommissionRate {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() employeeId!: string;
+  @Column({ type: 'decimal', precision: 5, scale: 2 }) ratePercent!: number;
+  @Column({ type: 'timestamptz' }) effectiveFrom!: Date;
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** عمولة الموظف على التجار اللي جابهم — حالة سداد فترة: المالك يعلّم
+ *  فترة موظف «اتدفعت» (من-إلى) عشان التقرير الشهري اللي بعده
+ *  ميخلطش. الدفع نفسه برّه التطبيق (كاش/تحويل) — السجل هنا إثبات
+ *  بس. فترة واحدة لكل (موظف، من، إلى): تكرار نفس الفترة 409.
+ *  Added by synchronize. */
+@Entity('employee_commission_payments')
+@Index(['employeeId'])
+export class EmployeeCommissionPayment {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() employeeId!: string;
+  @Column({ type: 'date' }) fromDate!: string;
+  @Column({ type: 'date' }) toDate!: string;
+  @Column({ type: 'timestamptz' }) paidAt!: Date;
+  @Column({ type: 'varchar', nullable: true }) paidById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 /** Idempotency record for payment confirmations and refunds (friend prompt
  *  §22 rule 3 / §15): the same idempotency key can never execute twice.
  *  Unique on (kind, idempotencyKey). */
@@ -2314,6 +2355,7 @@ export const ALL_ENTITIES = [
   SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,
   Department, Employee, EmployeeActivity, PaymentConfirmation,
+  EmployeeCommissionRate, EmployeeCommissionPayment,
   Job, JobApplication, SeekerProfile,
   PaymentReceipt,
   Coupon,
