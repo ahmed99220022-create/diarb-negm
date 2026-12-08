@@ -464,6 +464,46 @@ describe('security-finish: endpoint authorisation matrix', () => {
     expect((await req('POST', '/admin/reset', undefined, { mode: 'demo', password: 'x' })).status).toBe(401);
   });
 
+  it('finish-32: staff holding grantable subscriptions.manage CANNOT touch subscription money (owner-only)', async () => {
+    // R35 (D-65) class: record-payment / receipt confirm / receipt
+    // reject / due-sweep are money setters behind the GRANTABLE
+    // `subscriptions.manage` guard — the service must re-check the
+    // DB owner role, like markCashPaid / extendGrace already do.
+    // A random UUID proves the gate: staff 403s before the lookup,
+    // the owner passes it and gets 404 (no such row).
+    const owner = await ownerToken();
+    const roleName = `sec-subs-manage-${Date.now()}`;
+    const created = await req('POST', '/admin/roles', owner, {
+      name: roleName, permissions: ['subscriptions.manage'],
+      description: 'security retest probe role',
+    });
+    expect([200, 201]).toContain(created.status);
+    const emp = await freshEmployee('موظف اشتراكات أمني');
+    await assignRole(emp.userId, created.body.id as string);
+    const tok0 = await loginAsEmployeeTemp(emp.phone, emp.tempPassword);
+    await req('POST', '/auth/change-password', tok0, {
+      currentPassword: emp.tempPassword, newPassword: 'Matrix2026!',
+    });
+    const staffTok = (await loginPhone(emp.phone, 'Matrix2026!')).body.token as string;
+    const fakeId = '00000000-0000-4000-8000-000000000000';
+    const probes: Array<[string, string, unknown?]> = [
+      ['POST', `/subscriptions/${fakeId}/record-payment`, { method: 'cash' }],
+      ['POST', `/subscriptions/receipts/${fakeId}/confirm`],
+      ['POST', `/subscriptions/receipts/${fakeId}/reject`, { reason: 'probe' }],
+      ['POST', '/subscriptions/admin/due-sweep', { force: false }],
+    ];
+    for (const [method, path, payload] of probes) {
+      const asStaff = await req(method, path, staffTok, payload);
+      expect(asStaff.status).toBe(403);
+    }
+    // The owner passes the gate on the same probes (404 on the fake
+    // ids; the sweep answers 200 — it may report throttled:true).
+    expect((await req('POST', `/subscriptions/${fakeId}/record-payment`, owner, { method: 'cash' })).status).toBe(404);
+    expect((await req('POST', `/subscriptions/receipts/${fakeId}/confirm`, owner)).status).toBe(404);
+    expect((await req('POST', `/subscriptions/receipts/${fakeId}/reject`, owner, { reason: 'probe' })).status).toBe(404);
+    expect((await req('POST', '/subscriptions/admin/due-sweep', owner, { force: false })).status).toBe(200);
+  });
+
   it('finance report is scoped, never cross-tenant: vendor/customer see only their own rows', async () => {
     const asVendor = await get('/finance/report', vendorTok);
     expect(asVendor.status).toBe(200);
