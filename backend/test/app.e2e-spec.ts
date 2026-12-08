@@ -2556,7 +2556,16 @@ beforeAll(async () => {
     resMsg.writeHead(404, { 'Content-Type': 'application/json' });
     resMsg.end(JSON.stringify({ message: 'not found' }));
   });
-  await new Promise<void>((resolve) => fakeStorageServer!.listen(FAKE_STORAGE_PORT, resolve));
+  // Fail FAST on listen errors (e.g. EADDRINUSE when another team's app.e2e
+  // run already holds :3999 — every worktree defaults to the same port).
+  // Without an error handler the promise never settles and jest reports a
+  // 120s hook timeout with all tests failing and no cause.
+  await new Promise<void>((resolve, reject) => {
+    fakeStorageServer!.once('error', (err: any) => reject(new Error(
+      `fake storage listen on :${FAKE_STORAGE_PORT} failed: ${err?.message ?? err} (port already in use? set FAKE_STORAGE_PORT to a free port)`,
+    )));
+    fakeStorageServer!.listen(FAKE_STORAGE_PORT, () => resolve());
+  });
 });
 
 afterAll(async () => {
