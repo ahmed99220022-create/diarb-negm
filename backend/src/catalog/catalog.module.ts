@@ -644,14 +644,49 @@ export class CatalogService {
 
   // categories
   listCategories() { return this.cats.find({ order: { sortOrder: 'ASC' } }); }
+  /** OWNER-24 (2026-12-08): the panel's add-category form already
+   *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
+   *  بالفعل»), but the API accepted the same name with a different
+   *  slug — two identically-named sections confuse the owner, the
+   *  vendors and the storefront, and a second tab/race bypassed the
+   *  client guard entirely. The server is the authority now: a
+   *  duplicate name (trimmed, case-insensitive) or a duplicate slug
+   *  is a 409, never a second row and never a 500 from the slug's
+   *  unique index. */
+  private async categoryNameTaken(name: string, excludeId?: string): Promise<boolean> {
+    const qb = this.cats.createQueryBuilder('c')
+      .where('LOWER(TRIM(c."nameAr")) = LOWER(:n)', { n: name.trim() });
+    if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
+    return (await qb.getCount()) > 0;
+  }
+  private async categorySlugTaken(slug: string, excludeId?: string): Promise<boolean> {
+    const qb = this.cats.createQueryBuilder('c').where('c.slug = :s', { s: slug });
+    if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
+    return (await qb.getCount()) > 0;
+  }
   async createCategory(dto: CategoryDto) {
-    return this.cats.save(this.cats.create(dto));
+    const nameAr = (dto.nameAr ?? '').trim();
+    if (!nameAr) throw new BadRequestException('nameAr is required');
+    if (await this.categoryNameTaken(nameAr)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
+    if (await this.categorySlugTaken(dto.slug)) throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+    return this.cats.save(this.cats.create({ ...dto, nameAr }));
   }
   async updateCategory(id: string, dto: Partial<CategoryDto>) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const c = await this.cats.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Category not found');
+    // OWNER-24: renaming onto another category's name (or slug) is
+    // the same duplicate the create path refuses.
+    if (dto.nameAr !== undefined) {
+      const nameAr = dto.nameAr.trim();
+      if (!nameAr) throw new BadRequestException('nameAr is required');
+      if (await this.categoryNameTaken(nameAr, id)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
+      dto = { ...dto, nameAr };
+    }
+    if (dto.slug !== undefined && dto.slug !== c.slug && await this.categorySlugTaken(dto.slug, id)) {
+      throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+    }
     Object.assign(c, dto);
     const saved = await this.cats.save(c);
     // F21 (role-audit): the news category's isActive and the

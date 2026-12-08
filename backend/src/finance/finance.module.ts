@@ -1114,17 +1114,28 @@ export class FinanceService {
     const collectIds = (type: string) => [...new Set(
       rows.filter((r) => r.resourceType === type && r.resourceId && UUID_RE.test(r.resourceId)).map((r) => r.resourceId!),
     )];
+    // OWNER-24 (2026-12-08): نطاق التاجر في قائمة الاعتمادات — صاحب
+    // النشاط يرى اعتمادات أنشطته هو فقط. صفوف تأكيد/رفض إيصالات
+    // الطلبات والحجوزات والاستردادات (order/booking.receipt_confirmed،
+    // order/booking.payment_confirmed، order/booking.refunded،
+    // refund.approved/…) لا تحمل vendorId في التفاصيل، فكان الفلتر
+    // القديم يمرّرها لأي تاجر — فيرى رقم طلب تاجر آخر ومبلغه واسم من
+    // اعتمده. وصفوف بلا مورد أصلًا (user.granted…) كانت تمرّر أيضًا.
+    // الحل: نحلّ التاجر من المورد نفسه بدفعات مجمّعة، وأي صف بلا تاجر
+    // معروف لا يظهر للتاجر أبدًا (للمالك/الموظف فقط، كما يقول التعليق
+    // القديم دون أن ينفّذه).
+    const vendorOfResource = new Map<string, string>();
     const orderIds = collectIds('order');
     if (orderIds.length) {
-      for (const o of await this.orders.findBy({ id: In(orderIds) })) resNameById.set(o.id, o.orderNumber);
+      for (const o of await this.orders.findBy({ id: In(orderIds) })) { resNameById.set(o.id, o.orderNumber); if (o.vendorId) vendorOfResource.set(o.id, o.vendorId); }
     }
     const bookingIds = collectIds('booking');
     if (bookingIds.length) {
-      for (const b of await this.bookings.findBy({ id: In(bookingIds) })) resNameById.set(b.id, b.bookingNumber);
+      for (const b of await this.bookings.findBy({ id: In(bookingIds) })) { resNameById.set(b.id, b.bookingNumber); if (b.vendorId) vendorOfResource.set(b.id, b.vendorId); }
     }
     const vendorResIds = collectIds('vendor');
     if (vendorResIds.length) {
-      for (const v of await this.vendors.findBy({ id: In(vendorResIds) })) resNameById.set(v.id, v.nameAr);
+      for (const v of await this.vendors.findBy({ id: In(vendorResIds) })) { resNameById.set(v.id, v.nameAr); vendorOfResource.set(v.id, v.id); }
     }
     const userResIds = collectIds('user');
     if (userResIds.length) {
@@ -1132,7 +1143,7 @@ export class FinanceService {
     }
     const adIds = collectIds('ad_campaign');
     if (adIds.length) {
-      for (const a of await this.ads.findBy({ id: In(adIds) })) resNameById.set(a.id, a.titleAr);
+      for (const a of await this.ads.findBy({ id: In(adIds) })) { resNameById.set(a.id, a.titleAr); if (a.vendorId) vendorOfResource.set(a.id, a.vendorId); }
     }
     const subReceiptIds = collectIds('subscription_payment_receipt');
     if (subReceiptIds.length) {
@@ -1141,6 +1152,7 @@ export class FinanceService {
       const vById = new Map((await this.vendors.findBy({ id: In(vIds) })).map((v) => [v.id, v.nameAr]));
       for (const x of recs) {
         resNameById.set(x.id, `إيصال ${x.receiptNumber ?? ''} — ${vById.get(x.vendorId) ?? ''}`.trim());
+        if (x.vendorId) vendorOfResource.set(x.id, x.vendorId);
       }
     }
     const subIds = collectIds('subscription');
@@ -1148,7 +1160,11 @@ export class FinanceService {
       const subs = await this.ds.getRepository(Subscription).findBy({ id: In(subIds) });
       const vIds = [...new Set(subs.map((x) => x.vendorId))];
       const vById = new Map((await this.vendors.findBy({ id: In(vIds) })).map((v) => [v.id, v.nameAr]));
-      for (const x of subs) resNameById.set(x.id, vById.get(x.vendorId) ?? x.id);
+      for (const x of subs) { resNameById.set(x.id, vById.get(x.vendorId) ?? x.id); if (x.vendorId) vendorOfResource.set(x.id, x.vendorId); }
+    }
+    const refundIds = collectIds('refund_request');
+    if (refundIds.length) {
+      for (const rf of await this.refunds.findBy({ id: In(refundIds) })) if (rf.vendorId) vendorOfResource.set(rf.id, rf.vendorId);
     }
     const out: {
       action: string; actorName: string | null; actorRole: string | null;
@@ -1161,10 +1177,13 @@ export class FinanceService {
       if (!isApprovalAction && !isStaff) continue;
       // نطاق الموظف/التاجر/العميل: الاعتماد يخص نطاقه فقط — الاعتماد
       // بلا مورد معروف (مثل منح دور) يظهر للمالك/الموظف فقط.
+      // OWNER-24: التاجر يرى صفًا فقط إذا كان تاجره معروفًا ومن أنشطته
+      // — التفاصيل أولًا، ثم التاجر المحلول من المورد؛ بلا تاجر معروف
+      // يُحجب الصف عنه (لا يمرّر كما كان يفعل الفلتر القديم).
       if (scope.kind === 'vendor' && scope.vendorIds) {
-        const vId = detailsOf(r)?.vendorId as string | undefined;
-        if (vId && !scope.vendorIds.includes(vId)) continue;
-        if (!vId && r.resourceType === 'vendor' && r.resourceId && !scope.vendorIds.includes(r.resourceId)) continue;
+        const vId = (detailsOf(r)?.vendorId as string | undefined)
+          || (r.resourceId ? vendorOfResource.get(r.resourceId) : undefined);
+        if (!vId || !scope.vendorIds.includes(vId)) continue;
       }
       if (scope.kind === 'customer' && scope.customerId) {
         if (r.actorId !== scope.customerId) continue;
