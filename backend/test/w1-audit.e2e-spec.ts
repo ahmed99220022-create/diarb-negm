@@ -403,6 +403,10 @@ describe('W1 1.13 cancel after shipping/delivery', () => {
     const { restaurant, meal } = await seedFixtures();
     const c = await freshCustomer();
     const vToken = await loginAs('01000000001');
+    // بطاقة مهمة المندوب (§3): تجهيز فوري للنشاط قبل إنشاء الطلب
+    // (الاستلام ممنوع قبل الجاهزية)؛ يُعاد للافتراضي 30 بعدها.
+    const prep0 = await req('PATCH', `/vendors/${restaurant.id}/prep`, vToken, { prepMinutes: 0 });
+    expect([200, 201]).toContain(prep0.status);
     const order = await makePaidOrder(c.token, vToken, restaurant.id, meal.id, 'vodafone_cash', 'W1-R-006');
     const courier = await makeCourier('x');
     const dels = await get('/deliveries/vendor', vToken);
@@ -426,6 +430,8 @@ describe('W1 1.13 cancel after shipping/delivery', () => {
     expect(mine).toBeTruthy();
     expect(Number(mine.amount)).toBe(0);
     expect(mine.rule).toBe('order_dispatched_none');
+    const back = await req('PATCH', `/vendors/${restaurant.id}/prep`, vToken, { prepMinutes: 30, pickupWindowMinutes: 30 });
+    expect([200, 201]).toContain(back.status);
   });
 });
 
@@ -541,6 +547,10 @@ describe('W1 1.19-1.22 delivery', () => {
     const c = await freshCustomer();
     const vToken = await loginAs('01000000001');
     const courier = await makeCourier('h');
+    // بطاقة مهمة المندوب (§3+§5): تجهيز فوري للنشاط قبل إنشاء
+    // الطلب (الاستلام ممنوع قبل الجاهزية)؛ يُعاد للافتراضي 30 بعدها.
+    const prep0 = await req('PATCH', `/vendors/${restaurant.id}/prep`, vToken, { prepMinutes: 0 });
+    expect([200, 201]).toContain(prep0.status);
     const order = await makePaidOrder(c.token, vToken, restaurant.id, meal.id, 'vodafone_cash', 'W1-R-010');
     const dels = await get('/deliveries/vendor', vToken);
     const d = (dels.body as any[]).find((x) => x.orderId === order.id);
@@ -552,13 +562,22 @@ describe('W1 1.19-1.22 delivery', () => {
     }
     const fin = await req('PATCH', `/deliveries/${d.id}/status`, courier.token, { status: 'delivered', proofImageUrl: 'https://example.test/pod.jpg' });
     expect(fin.status).toBe(200);
-    expect(fin.body.status).toBe('delivered');
+    // ضغطة «تم التسليم» تطلب كود العميل فقط — لا تُتم التسليم.
+    expect(fin.body.handoverPending).toBe(true);
     expect(fin.body.proofImageUrl).toBe('https://example.test/pod.jpg');
+    const track0 = await get('/deliveries/my-orders', c.token);
+    const t0 = (track0.body as any[]).find((x) => x.orderId === order.id);
+    expect(t0?.deliveryCodeSet).toBe(true);
+    const conf = await req('POST', `/deliveries/${d.id}/confirm-code`, c.token, { code: String(t0.deliveryCode) });
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('delivered');
     const ord = await get(`/orders/${order.id}`, c.token);
     expect(ord.body.status).toBe('delivered');
     const track = await get('/deliveries/my-orders', c.token);
     const t = (track.body as any[]).find((x) => x.orderId === order.id);
     expect(t.status).toBe('delivered');
+    const back = await req('PATCH', `/vendors/${restaurant.id}/prep`, vToken, { prepMinutes: 30, pickupWindowMinutes: 30 });
+    expect([200, 201]).toContain(back.status);
   });
 });
 

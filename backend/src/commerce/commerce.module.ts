@@ -1080,6 +1080,8 @@ export class CommerceService {
       // كل القراءات الأخرى تحمل deliveryCodeSet (هل يوجد كود فعّال).
       deliveryCodeSet: deliveryCodeActive(d),
       deliveryCode: revealDeliveryCode && deliveryCodeActive(d) ? (d.deliveryCode ?? null) : null,
+      // كود مقفل بعد استنفاد المحاولات — يظهر للمالك ليفك القفل.
+      deliveryCodeLocked: !!d.deliveryCodeLockedAt,
       // بانتظار كود العميل: المندوب ضغط «تم التسليم» والسيستم ينتظر
       // الكود من العميل قبل تأكيد التسليم.
       handoverPending: !!(d.handoverRequestedAt && d.status === 'on_way'),
@@ -8237,7 +8239,7 @@ export class CommerceService {
     // body tells the vendor to pick another courier — not the customer).
     if (o) {
       const customerBody = verb === 'accepted'
-        ? `قَبِل مسؤول التوصيل ${courierWithPhone} مهمة توصيل طلبك ${o.orderNumber} — هيروح يجيب الطلب من «${merchantName ?? 'النشاط'}» ويوصّله إليك`
+        ? `قَبِل مسؤول التوصيل ${courierWithPhone} مهمة توصيل طلبك ${o.orderNumber} — هيروح يجيب الطلب من «${merchantName ?? 'النشاط'}» والطلب في طريقه إليك`
         : verb === 'apologized'
         ? `اعتذر مسؤول التوصيل ${courierWithPhone} عن توصيل طلبك ${o.orderNumber} بعد قبوله — سنسند طلبك إلى مسؤول توصيل آخر`
         : `اعتذر مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» عن توصيل طلبك ${o.orderNumber} — سنسند طلبك إلى مسؤول توصيل آخر`;

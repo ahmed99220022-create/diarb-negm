@@ -195,7 +195,9 @@ describe('Finish-line — notifications audit', () => {
     const admin = await ownerToken();
     const courier = await courierToken();
     const order = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
-    const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+    // بطاقة مهمة المندوب (§3+§5): تجهيز فوري لهذا الطلب (prepMinutes
+    // 0) فالاستلام مسموح مباشرة؛ والمراحل بالترتيب ثم كود العميل.
+    const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
     expect([200, 201]).toContain(acc.status);
     const pool = await req('GET', '/deliveries/pool', admin);
     expect(pool.status).toBe(200);
@@ -217,9 +219,22 @@ describe('Finish-line — notifications audit', () => {
     expect(cAccept).toBeTruthy();
     expect(cAccept.data.senderName).toBeTruthy();
     expect(cAccept.bodyAr).toContain('في طريقه إليك');
-    // Courier marks delivered: customer + vendor + owner.
+    // Courier marks delivered: stages in order, then the customer's
+    // code confirms it (بطاقة مهمة المندوب §5 — the courier tap alone
+    // only requests the handover now).
+    for (const st of ['picked_up', 'on_way']) {
+      const step = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: st });
+      expect([200, 201]).toContain(step.status);
+    }
     const del = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: 'delivered' });
     expect([200, 201]).toContain(del.status);
+    expect(del.body.handoverPending).toBe(true);
+    const mine = await req('GET', '/deliveries/my-orders', customer);
+    const myD = (mine.body as any[]).find((d) => d.id === task.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer, { code: String(myD.deliveryCode) });
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('delivered');
     expect(findNote(await bell(customer), 'orderId', order.id, 'تم توصيل طلبك')).toBeTruthy();
     expect(findNote(await bell(vTok), 'orderId', order.id, 'تم توصيل الطلب')).toBeTruthy();
     expect(findNote(await bell(admin), 'orderId', order.id, 'تم توصيل طلب')).toBeTruthy();

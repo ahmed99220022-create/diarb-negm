@@ -4199,6 +4199,13 @@ function renderVendor(){
   }catch(e){}
   h += '<div class="notice notice-gold">'+icon('store')+'<span><b>حسابك واحد لكل شيء:</b> من هنا تدير نشاطك، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCustomer(\'mine\')">عرض حسابي</button></span></div>';
   h += vendorTrustBoxHTML(b);
+  /* بطاقة مهمة المندوب (§3): وقت تجهيز الطلبات ونافذة الاستلام —
+     يحددهما التاجر من لوحته؛ يظهران على بطاقة المهمة في مجمّع
+     المناديب، ويمنعان «تم الاستلام» قبل الجاهزية. */
+  h += '<section class="card" style="margin-bottom:14px;padding:14px"><b>وقت تجهيز الطلبات</b><p class="muted small" style="margin:4px 0 10px">الوقت الذي يحتاجه طلبك عادة ليكون جاهزًا للاستلام، ونافذة الاستلام بعده — يظهر للمندوب على بطاقة المهمة («جاهز بعد X دقيقة / الساعة HH:MM») فيقبل وهو يعرف قدامه انتظار قد إيه.</p>'
+    + '<div class="row" style="gap:10px;flex-wrap:wrap"><label class="small">وقت التجهيز (دقيقة) <input id="w3prep-min" type="number" min="0" max="480" step="1" value="'+(Number(b.prepMinutes ?? 30))+'" style="width:80px" /></label>'
+    + '<label class="small">نافذة الاستلام بعد الجاهزية (دقيقة) <input id="w3prep-win" type="number" min="5" max="240" step="1" value="'+(Number(b.pickupWindowMinutes ?? 30))+'" style="width:80px" /></label>'
+    + '<button class="btn btn-green btn-sm" onclick="w3SaveVendorPrep()">حفظ وقت التجهيز</button></div></section>';
   /* R18 (إصلاح 6): نشاط «قيد الانتظار» (active=false) ليس موقوفًا — لا
      اشتراك له أصلًا — فلا يظهر له تنبيه تأخر السداد؛ التنبيه للموقوف فقط. */
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending') || sub.status === 'suspended'){
@@ -8126,6 +8133,32 @@ function w3CourierLivePositionHTML(d){
   }
   return '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span>مسؤول التوصيل لم يشارك موقعه الحي بعد — يظهر موقعه هنا فور مشاركته (الموقع مطلوب طوال فترة التوصيل).</span></div>';
 }
+/* بطاقة مهمة المندوب (§5): كود التسليم في تتبع العميل — يظهر الكود
+   لصاحب الطلب فقط (الخادم يكشفه في /deliveries/my-orders فقط)،
+   وعند طلب المندوب «تم التسليم» يظهر حقل إدخال الكود لتأكيد التسليم
+   والمندوب يشوف التأكيد قدامه على السيستم وهو واقف. */
+function w3DeliveryCodeBoxHTML(d){
+  if(!d) return '';
+  if(d.status === 'delivered') return '';
+  if(d.handoverPending){
+    return '<div class="notice notice-gold" style="margin-top:10px">'+icon('check')+'<span><b>المندوب وصل — أكّد الاستلام بالكود:</b> أدخل كود التسليم المكوّن من 6 أرقام الذي وصلك لتأكيد الاستلام أمام المندوب.</span></div>'
+      + '<div class="row" style="margin-top:8px;gap:8px"><input id="w3code-'+d.id+'" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="كود التسليم (6 أرقام)" style="width:170px;text-align:center" dir="ltr" />'
+      + '<button class="btn btn-green btn-sm" onclick="w3ConfirmDeliveryCode(\''+d.id+'\')">تأكيد الاستلام</button></div>';
+  }
+  if(d.deliveryCodeSet){
+    return '<div class="notice" style="margin-top:10px">'+icon('check')+'<span>كود التسليم: <b dir="ltr">'+esc(d.deliveryCode || '••••••')+'</b> — احتفظ به، وأدخله هنا عندما يطلب منك المندوب تأكيد التسليم عند وصوله.</span></div>';
+  }
+  return '';
+}
+function w3ConfirmDeliveryCode(id){
+  var inp = document.getElementById('w3code-'+id);
+  var code = inp ? inp.value.trim() : '';
+  if(!/^[0-9]{6}$/.test(code)){ toast('كود التسليم مكوّن من 6 أرقام — أدخل الكود كما وصلك.', true); return; }
+  apiPost('/deliveries/'+id+'/confirm-code', {code:code}).then(function(){
+    toast('تم تأكيد الاستلام — شكرًا لك!');
+    w3RefreshAll().then(function(){ return w4SyncMyOrders(); }).then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر تأكيد الاستلام.', true); });
+}
 function routeSchematicHTML(t){
   var idx = {pending:0, accepted:1, picked:2, onway:3, delivered:4}[t.status] || 0;
   function cls(nodeIdx){ return idx>nodeIdx ? 'done' : (idx===nodeIdx ? 'on' : ''); }
@@ -8185,7 +8218,7 @@ function renderTrackingTab(){
       + (o.status==='delivered' ? '<br /><span class="pill pill-done">✓ استلمتها — تم التسليم</span>' : '')
       + trackSteps(o.status)
       + (t ? '<div class="kv" style="margin-top:8px"><span>مسؤول التوصيل</span><b>'+esc(t.courier?courierName(t.courier):'بانتظار قبول مسؤول توصيل من المجمّع')+'</b></div><div class="kv"><span>الوقت المتوقع للتوصيل</span><b>'+(t.status==='delivered'?'تم التسليم':('~'+(t.etaMin||30)+' دقيقة من قبول مسؤول التوصيل — حسب منطقة عنوانك ('+esc(zoneName(t.zone||o.zone||'z-city'))+')'))+'</b></div>' : '')
-      + (t ? deliveryStepsHTML(t) + '<div style="margin-top:12px">' + routeSchematicHTML(t) + '</div>'
+      + (t ? deliveryStepsHTML(t) + '<div style="margin-top:12px">' + routeSchematicHTML(t) + '</div>' + w3DeliveryCodeBoxHTML(_srvD)
            : '<div class="notice notice-gold" style="margin-top:10px">'+icon('truck')+'<span>لم يخرج الطلب مع مسؤول توصيل بعد — يبدأ تتبع التوصيل عند تسليم النشاط الطلب لمسؤول التوصيل.</span></div>')
       + '</div></div>';
   });
@@ -20285,6 +20318,10 @@ function srvVendorToBiz(v){
     /* R63: القائمة الصريحة — إن غابت من الرد يُحفَظ ما في المرآة (ردود PATCH لا تحملها دائمًا). */
     enabledPaymentMethods: Array.isArray(v.enabledPaymentMethods) ? v.enabledPaymentMethods.slice() : (((bizOf(v.id) || {}).enabledPaymentMethods) || null),
     paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : ((bizOf(v.id) || {}).paymentDetails || {}),
+    /* بطاقة مهمة المندوب (§3): وقت التجهيز ونافذة الاستلام — من
+       الخادم، وإلا ما في المرآة، وإلا الافتراضي 30/30 دقيقة. */
+    prepMinutes: (v.prepMinutes == null ? (((bizOf(v.id) || {}).prepMinutes ?? 30)) : v.prepMinutes),
+    pickupWindowMinutes: (v.pickupWindowMinutes == null ? (((bizOf(v.id) || {}).pickupWindowMinutes ?? 30)) : v.pickupWindowMinutes),
       reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))  };
 }
 /* R35 (D-MOB-1): مفتاح مقارنة مشتق من اسم المنتج — منتجا تاجرين
@@ -24096,6 +24133,11 @@ renderCourier = function(){
       + '<div class="grow"><b class="t">توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+' '+(mineTask ? '<span class="pill pill-new">مسندة إليك</span>' : '<span class="pill pill-conf">متاحة — غير مسندة بعد</span>')+'<br />'
       + '<span>استلام من: '+esc(d.vendorName||d.pickupAddress||'')+'</span><br />'
       + '<span>'+icon('pin')+' التسليم إلى: '+esc(d.deliveryAddress||'—')+'</span><br />'
+      /* بطاقة مهمة المندوب (أحمد 2026-12-08 §1+§3): وقت الجاهزية
+         ونافذة الاستلام ظاهران في البطاقة — المندوب يقبل وهو يعرف
+         قدامه انتظار قد إيه؛ القبول قبل الجاهزية مسموح تمامًا. */
+      + (d.readyAt ? '<span>جاهز '+esc(w3ReadyLabel(d))+'</span><br />' : '')
+      + ((d.readyAt && d.pickupWindowEnd) ? '<span class="muted small">نافذة الاستلام: حتى '+esc(w3ClockOf(d.pickupWindowEnd))+'</span><br />' : '')
       /* R35 (D-56/D3): delivery contact phone — the courier can reach
          the customer at delivery (address phone, else account phone). */
       + ((d.deliveryPhone || d.customerPhone) ? '<span>هاتف التواصل عند التوصيل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b></span><br />' : '')
@@ -24112,13 +24154,36 @@ renderCourier = function(){
   h += '</div>';
   return h;
 };
+/* بطاقة مهمة المندوب (أحمد 2026-12-08 §1+§3): صياغة وقت الجاهزية
+   للبطاقة — «جاهز بعد X دقيقة / الساعة HH:MM»، و«جاهز الآن» بعد
+   انقضاء الوقت. w3ClockOf صياغة ساعة فقط لنافذة الاستلام. */
+function w3ClockOf(v){
+  if(!v) return '';
+  var dt = new Date(v); if(isNaN(dt.getTime())) return '';
+  return String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0');
+}
+function w3ReadyLabel(d){
+  if(!d.readyAt) return '';
+  var ready = new Date(d.readyAt); if(isNaN(ready.getTime())) return '';
+  var wait = Math.max(0, Math.ceil((ready.getTime()-Date.now())/60000));
+  if(wait <= 0) return 'الآن — جاهز للاستلام';
+  return 'بعد '+wait+' دقيقة / الساعة '+w3ClockOf(d.readyAt);
+}
 function w3CourierTaskActions(d, mineTask){
   if(d.status==='pending'){
     if(mineTask) return '<button class="btn btn-green btn-sm" onclick="w3CourierAccept(\''+d.id+'\')">قبول المهمة</button><button class="btn btn-danger btn-sm" onclick="w3CourierReject(\''+d.id+'\')">رفض</button>';
     return '<button class="btn btn-green btn-sm" onclick="w3CourierAccept(\''+d.id+'\')">قبول المهمة</button>';
   }
   if(!mineTask) return '';
-  if(d.status==='accepted') return '<button class="btn btn-green btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'picked_up\')">استلمت الطلب</button>';
+  /* بطاقة مهمة المندوب (§4أ+§5): الاعتذار بعد القبول يرجع المهمة
+     للمجمّع؛ «استلمت» معطّل قبل الجاهزية (الخادم يرفض أيضًا)؛
+     «تم التسليم» يطلب كود العميل. */
+  if(d.status==='accepted'){
+    var notReady = d.readyAt && Date.now() < new Date(d.readyAt).getTime();
+    return '<button class="btn btn-green btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'picked_up\')"'+(notReady ? ' disabled title="الطلب ليس جاهزًا بعد — '+esc(w3ReadyLabel(d))+'"' : '')+'>استلمت الطلب</button>'
+      + (notReady ? '<span class="muted small">جاهز '+esc(w3ReadyLabel(d))+'</span>' : '')
+      + '<button class="btn btn-danger btn-sm" onclick="w3CourierApologize(\''+d.id+'\')">اعتذار عن المهمة</button>';
+  }
   if(d.status==='picked_up') return '<button class="btn btn-green btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'on_way\')">في الطريق للتسليم</button>';
   if(d.status==='on_way') return '<button class="btn btn-gold btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'delivered\')">تم التسليم</button>';
   return '';
@@ -24329,17 +24394,28 @@ function w3CourierReject(id){
   }).catch(function(e){ toast((e&&e.message)||'تعذّر رفض المهمة.', true); });
 }
 function w3CourierStatus(id, st){
-  apiPatch('/deliveries/'+id+'/status', {status:st}).then(function(){
-    toast(st==='delivered' ? 'تم التسليم — أُضيف الأجر لمستحقاتك.' : ({picked_up:'استلمت الطلب من النشاط', on_way:'في الطريق إلى المستخدم'})[st]||'حُدّثت حالة المهمة.');
+  apiPatch('/deliveries/'+id+'/status', {status:st}).then(function(res){
+    /* بطاقة مهمة المندوب (§5): «تم التسليم» لا تُتم التسليم مباشرة
+       — تطلب كود العميل (handoverPending). المندوب يبقى على الطلب
+       حتى يدخل العميل الكود الصح؛ بعدها تُقلب المهمة delivered. */
     if(st==='delivered'){
-      /* بعد إتمام التوصيل يعود مسؤول التوصيل «متاحًا» تلقائيًا على الخادم */
-      return apiPatch('/couriers/me/availability', {availability:'available'}).then(function(c){
-        if(c) W3.myCourier = c;
-        return apiGet('/couriers/me').then(function(me){ if(me) W3.myCourier = me; }).catch(function(){});
-      }).catch(function(){}).then(function(){ w3RefreshAll().then(function(){ return w4SyncMyOrders(); }).then(function(){ render(); }); });
+      toast('طلبت تأكيد التسليم من العميل — أدخل كود التسليم في تطبيقه لتأكيد الاستلام.');
+      w3RefreshAll().then(function(){ render(); });
+      return;
     }
+    toast(({picked_up:'استلمت الطلب من النشاط', on_way:'في الطريق إلى المستخدم'})[st]||'حُدّثت حالة المهمة.');
     w3RefreshAll().then(function(){ render(); });
   }).catch(function(e){ toast((e&&e.message)||'تعذّر تحديث حالة المهمة.', true); });
+}
+/* بطاقة مهمة المندوب (§4أ): اعتذار المندوب عن مشوار قبله — يلغي
+   قبوله ويرجع المهمة للمجمّع فورًا (سبب اختياري). */
+function w3CourierApologize(id){
+  var reason = prompt('اعتذار عن المهمة — اكتب سبب الاعتذار (اختياري):', '');
+  if(reason === null) return;
+  apiPost('/deliveries/'+id+'/apologize', {reason:reason||undefined}).then(function(){
+    toast('اعتذرت عن المهمة — عادت إلى مجمّع المهام.');
+    w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر الاعتذار عن المهمة.', true); });
 }
 /* مهام محلية قديمة بنفس المعرّفات — إن وصلت مهمة خادم إلى setTask المحلية، حوّلها */
 var __w3orig_setTask = setTask;
@@ -24373,7 +24449,7 @@ vendorCourierBox = function(o){
   if(!d){
     h += '<span class="small muted">مهمة التوصيل تُنشأ تلقائيًا عند تأكيد الطلب المدفوع (أو قبول الدفع عند الاستلام) — تظهر بعدها في مجمّع فريق التوصيل.</span>';
   } else {
-    h += '<span class="small"><b>مهمة التوصيل:</b> '+w3DeliveryPill(d.status).replace(/<[^>]+>/g,'')+' — '+(d.courierId?('مسؤول التوصيل: <b>'+esc(d.courierName||'')+'</b>' + ((['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')):'في المجمّع بانتظار قبول مسؤول توصيل')+(d.isPickup ? ' — استلام من المتجر — بلا مهمة توصيل ولا أجر' : ' — أجر مسؤول التوصيل: <b>'+egp(Number(d.fee||0))+'</b>')+'</span><br />';
+    h += '<span class="small"><b>مهمة التوصيل:</b> '+w3DeliveryPill(d.status).replace(/<[^>]+>/g,'')+' — '+(d.courierId?('مسؤول التوصيل: <b>'+esc(d.courierName||'')+'</b>' + (d.courierPhone ? ' — هاتف: <b dir="ltr">'+esc(d.courierPhone)+'</b>' : '') + ((['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')):'في المجمّع بانتظار قبول مسؤول توصيل')+(d.isPickup ? ' — استلام من المتجر — بلا مهمة توصيل ولا أجر' : ' — أجر مسؤول التوصيل: <b>'+egp(Number(d.fee||0))+'</b>')+(d.readyAt ? ' — جاهز '+esc(w3ReadyLabel(d)) : '')+'</span><br />';
     if(!d.courierId && d.status==='pending'){
       h += '<span class="small muted">مسؤولو التوصيل المتاحون — اختر واحدًا لإسناد المهمة إليه (إن رفض، اختر آخر):</span><br /><span id="w3-vc-wrap-'+o.id+'"><button class="btn btn-gold btn-sm" onclick="w3LoadFreeCouriers(\''+o.id+'\',\''+d.id+'\')">عرض المتاحين</button></span>';
     } else if(d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1){
@@ -24458,6 +24534,23 @@ function w3VendorAssign(orderLocalId, deliveryId){
     toast('تم عرض المهمة على مسؤول التوصيل — سيقبلها أو يرفضها أونلاين.');
     w3RefreshAll().then(function(){ render(); });
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إسناد المهمة.', true); });
+}
+/* بطاقة مهمة المندوب (§3): حفظ وقت التجهيز ونافذة الاستلام من لوحة
+   التاجر — PATCH /vendors/:id/prep. */
+function w3SaveVendorPrep(){
+  var pmEl = document.getElementById('w3prep-min');
+  var pwEl = document.getElementById('w3prep-win');
+  var pm = pmEl ? parseInt(pmEl.value, 10) : NaN;
+  var pw = pwEl ? parseInt(pwEl.value, 10) : NaN;
+  if(!isFinite(pm) || pm < 0 || pm > 480){ toast('وقت التجهيز عدد صحيح بين 0 و480 دقيقة.', true); return; }
+  if(!isFinite(pw) || pw < 5 || pw > 240){ toast('نافذة الاستلام عدد صحيح بين 5 و240 دقيقة.', true); return; }
+  var bizId = (typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) ? VENDOR_BIZ : ((typeof S !== 'undefined' && S.meVendorId) ? S.meVendorId : '');
+  if(!bizId){ toast('تعذّر تحديد نشاطك — أعد تحميل الصفحة.', true); return; }
+  apiPatch('/vendors/' + bizId + '/prep', {prepMinutes: pm, pickupWindowMinutes: pw}).then(function(upd){
+    if(upd && upd.id) upsertBizFromServer(upd);
+    toast('تم حفظ وقت التجهيز ونافذة الاستلام.');
+    render();
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ وقت التجهيز.', true); });
 }
 var __w3orig_vendorAssignCourier = vendorAssignCourier;
 vendorAssignCourier = function(oid){
@@ -24583,7 +24676,7 @@ adminDelivery = function(){
   if(!(W4.ownerDeliveries||[]).length) h += W4.ownerDeliveries ? '<div class="empty">لا توجد مهام توصيل.</div>' : '<div class="empty">جارٍ تحميل مهام التوصيل من المنصة…</div>';
   (W4.ownerDeliveries||[]).forEach(function(d){
     /* R64: حذف مهمة التوصيل — زر المالك في «كل مهام التوصيل»؛ الخادم يرفض 409 الجارية والمجمّعة. */
-    var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — '+(d.isPickup ? 'استلام — بلا أجر توصيل' : 'أجر '+egp(Number(d.fee||0)))+'</span></div>'+w3DeliveryPill(d.status)+'<div class="row-actions">' + ((S.isOwner && !actingAs && typeof w6AskDeleteDelivery === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteDelivery(\''+d.id+'\')">حذف نهائي</button>' : '') + '</div></div>';  });  return h + '</div>';};
+    var _dc2 = w4DeliveryCustomerName(d);    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(d.orderNumber||'')+'» من «'+esc(d.vendorName||d.pickupAddress||'')+'»</b><br /><span class="muted small">العميل: <b>'+esc(_dc2)+'</b> — التسليم إلى: '+esc(d.deliveryAddress||'—')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+' — مسؤول التوصيل: '+esc(d.courierId?(d.courierName||''):'غير مسند')+((d.courierId && d.courierPhone) ? ' — هاتف: <b dir="ltr">'+esc(d.courierPhone)+'</b>' : '')+((d.courierId && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.courierHasFreshLocation===false) ? ' <span class="pill pill-late">بدون موقع حي</span>' : '')+' — '+(d.isPickup ? 'استلام — بلا أجر توصيل' : 'أجر '+egp(Number(d.fee||0)))+(d.readyAt ? ' — جاهز '+esc(w3ReadyLabel(d)) : '')+(d.deliveryCodeLocked ? ' <span class="pill pill-late">كود التسليم مقفل</span>' : '')+'</span><span id="w3-reasg-wrap-'+d.id+'"></span></div>'+w3DeliveryPill(d.status)+'<div class="row-actions">' + ((S.isOwner && !actingAs && d.status==='accepted') ? '<button class="btn btn-gold btn-sm" onclick="w3LoadFreeCouriersReassign(\''+d.id+'\')">إعادة إسناد</button>' : '') + ((S.isOwner && !actingAs && d.deliveryCodeLocked) ? '<button class="btn btn-green btn-sm" onclick="w3UnlockDeliveryCode(\''+d.id+'\')">فك قفل الكود</button>' : '') + ((S.isOwner && !actingAs && typeof w6AskDeleteDelivery === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteDelivery(\''+d.id+'\')">حذف نهائي</button>' : '') + '</div></div>';  });  return h + '</div>';};
 function w3LoadFreeCouriersAdmin(deliveryId){
   var _dv = null; (W4.ownerDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv = x; });
   /* R53: أرسل deliveryId دائمًا (انظر w3LoadFreeCouriers) — الخادم
@@ -24606,6 +24699,39 @@ function w3AdminAssign(deliveryId){
     toast('تم عرض المهمة على مسؤول التوصيل.');
     w3RefreshAll().then(function(){ render(); });
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إسناد المهمة.', true); });
+}
+/* بطاقة مهمة المندوب (§4ب+§5): إعادة إسناد مهمة مقبولة من المالك —
+   يختار مندوبًا آخر متاحًا فيُعرض عليه؛ القديم يُفرَّغ ويُشعَر.
+   وفك قفل كود التسليم بعد استنفاد المحاولات (يرسل كودًا جديدًا). */
+function w3LoadFreeCouriersReassign(deliveryId){
+  var _dv = null; (W4.ownerDeliveries||[]).forEach(function(x){ if(x.id===deliveryId) _dv = x; });
+  var _q2 = '?deliveryId=' + encodeURIComponent(deliveryId) + ((_dv && _dv.vendorId) ? ('&vendorId=' + encodeURIComponent(_dv.vendorId)) : '');
+  apiGet('/deliveries/available-couriers' + _q2).then(function(list){
+    W3.freeCouriers = w3SortCouriersByLocation(Array.isArray(list)?list:[]);
+    var wrap = document.getElementById('w3-reasg-wrap-'+deliveryId);
+    if(!wrap) return;
+    if(!W3.freeCouriers.length){ wrap.innerHTML = '<br /><span class="small muted">لا يوجد مسؤول توصيل متاح حاليًا لإعادة الإسناد.</span>'; return; }
+    wrap.innerHTML = '<br /><label class="small muted">إعادة الإسناد إلى <select id="w3-reasg-'+deliveryId+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)">'
+      + W3.freeCouriers.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name||'')+' — '+w3VehicleLabelAr(c.vehicleType)+' — '+esc(w8CourierCompanyLabel(c))+' — '+esc((c.coverageAreas||[]).join('، ')||'')+ w3CourierDistanceLabel(c) +'</option>'; }).join('')
+      + '</select></label> <button class="btn btn-gold btn-sm" onclick="w3AdminReassign(\''+deliveryId+'\')">تأكيد إعادة الإسناد</button>';
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر تحميل المتاحين.', true); });
+}
+function w3AdminReassign(deliveryId){
+  var sel = document.getElementById('w3-reasg-'+deliveryId);
+  if(!sel || !sel.value){ toast('اختر مسؤول توصيل أولًا.', true); return; }
+  var reason = prompt('إعادة إسناد المهمة — اكتب السبب (اختياري):', '');
+  if(reason === null) return;
+  apiPost('/deliveries/'+deliveryId+'/reassign', {courierId:sel.value, reason:reason||undefined}).then(function(){
+    toast('تمت إعادة الإسناد — عُرضت المهمة على مسؤول التوصيل الجديد.');
+    w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إعادة الإسناد.', true); });
+}
+function w3UnlockDeliveryCode(deliveryId){
+  if(!confirm('فك قفل كود التسليم؟ سيُرسل كود جديد للعميل.')) return;
+  apiPost('/deliveries/'+deliveryId+'/unlock-code', {}).then(function(){
+    toast('تم فك القفل — أُرسل كود تسليم جديد للعميل.');
+    w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر فك القفل.', true); });
 }
 function w3RefreshCouriers(){
   /* R18 (إصلاح 6): من لا يملك couriers.manage لا تُجلب له قائمة

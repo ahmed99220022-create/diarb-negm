@@ -60,8 +60,11 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // weakening the rule above.
     // + 3 for the fix-round-2 Coupon.createdAt/updatedAt/expiresAt
     // (D7) = 125, + 2 for S4: User.onlinePayLockedAt +
-    // PaymentReceipt.escalationNotifiedAt = 127.
-    expect(timestamptz).toBe(127);
+    // PaymentReceipt.escalationNotifiedAt = 127, + 6 for the courier
+    // job-card (أحمد 2026-12-08): Delivery.readyAt +
+    // deliveryCodeIssuedAt/deliveryCodeExpiresAt/deliveryCodeUsedAt/
+    // deliveryCodeLockedAt + handoverRequestedAt = 133.
+    expect(timestamptz).toBe(133);
     await ds.destroy().catch(() => undefined);
   });
 });
