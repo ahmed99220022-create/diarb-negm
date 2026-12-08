@@ -40,6 +40,9 @@ export interface BudgetCompareTotalsInput {
   commission: number;
   refunded: number;
   costs: number;
+  /** عمولة الموظفين (إحالة) المتراكمة في الفترة — المصروف الوحيد
+   *  من العمولات (قرار أحمد 2026-12-08 23:09: عمولة التجار دخل). */
+  employeeCommission?: number;
   /** ربح الخادم (totals.profit) — للمطابقة فقط، لا يُحسب منه شيء. */
   profit?: number;
 }
@@ -137,6 +140,7 @@ export interface BudgetCompareLines {
   adRevenue: BudgetCompareValue;
   revenueTotal: BudgetCompareValue;
   commission: BudgetCompareValue;
+  employeeCommission: BudgetCompareValue;
   refunded: BudgetCompareValue;
   costs: BudgetCompareValue;
   expensesTotal: BudgetCompareValue;
@@ -151,22 +155,26 @@ export interface BudgetCompareLines {
 
 function totalsToLines(t: BudgetCompareTotalsInput): {
   paid: number; subscription: number; adRevenue: number; revenueTotal: number;
-  commission: number; refunded: number; costs: number; expensesTotal: number;
+  commission: number; employeeCommission: number; refunded: number; costs: number; expensesTotal: number;
   net: number; serverProfit: number | null;
 } {
   const paid = round2(t.paid);
   const subscription = round2(t.subscription);
   const adRevenue = round2(t.adRevenue);
   const commission = round2(t.commission);
+  // عمولة التجار دخل مضمّن في «المدفوع» — تُعرض إخباريًا ولا تدخل
+  // المصروفات أبدًا (قرار أحمد 2026-12-08 23:09). المصروف الوحيد
+  // من العمولات هو عمولة الموظفين (إحالة).
+  const employeeCommission = round2(t.employeeCommission ?? 0);
   const refunded = round2(t.refunded);
   const costs = round2(t.costs);
   const revenueTotal = round2(paid + subscription + adRevenue);
-  const expensesTotal = round2(commission + refunded + costs);
+  const expensesTotal = round2(employeeCommission + refunded + costs);
   const computedNet = round2(revenueTotal - expensesTotal);
   const serverProfit = t.profit == null ? null : round2(t.profit);
   return {
     paid, subscription, adRevenue, revenueTotal,
-    commission, refunded, costs, expensesTotal,
+    commission, employeeCommission, refunded, costs, expensesTotal,
     // الصافي المعروض هو ربح الخادم نفسه حيث وُجد — المحسوب من
     // السطور للمطابقة فقط (إن اختلفا ظهر تنبيه لا رقم بديل).
     net: serverProfit ?? computedNet,
@@ -185,7 +193,7 @@ export function computeBudgetCompare(
   // أعد الحساب من المدخلات الخام لا من net المعروض (هو ربح الخادم).
   const computedNet = (t: BudgetCompareTotalsInput): number => round2(
     round2(t.paid) + round2(t.subscription) + round2(t.adRevenue)
-    - round2(t.commission) - round2(t.refunded) - round2(t.costs),
+    - round2(t.employeeCommission ?? 0) - round2(t.refunded) - round2(t.costs),
   );
   const matchesServerProfit =
     (current.profit == null || Math.abs(computedNet(current) - round2(current.profit)) <= 0.01)
@@ -196,6 +204,7 @@ export function computeBudgetCompare(
     adRevenue: compareValue(c.adRevenue, p.adRevenue),
     revenueTotal: compareValue(c.revenueTotal, p.revenueTotal),
     commission: compareValue(c.commission, p.commission),
+    employeeCommission: compareValue(c.employeeCommission, p.employeeCommission),
     refunded: compareValue(c.refunded, p.refunded),
     costs: compareValue(c.costs, p.costs),
     expensesTotal: compareValue(c.expensesTotal, p.expensesTotal),
@@ -207,9 +216,11 @@ export function computeBudgetCompare(
 }
 
 /** صف قسم بعد المقارنة — الإيراد الإجمالي والصافي والعدد.
- *  صافي القسم = مدفوع + اشتراك + إعلانات − عمولة − مسترد؛ التكاليف
- *  تكاليف منصة عامة لا تُنسَب لقسم بعينه فلا تدخل في صافي القسم
- *  (الصافي الكلي وحده يطرحها — انظر computeBudgetCompare). */
+ *  صافي القسم = مدفوع + اشتراك + إعلانات − مسترد؛ عمولة التجار
+ *  دخل مضمّن في «المدفوع» فلا تُطرح (قرار أحمد 2026-12-08
+ *  23:09)، وعمولة الموظفين والتكاليف تكاليف منصة عامة لا تُنسَب
+ *  لقسم بعينه فلا تدخل في صافي القسم (الصافي الكلي وحده
+ *  يطرحها — انظر computeBudgetCompare). */
 export interface BudgetCompareSectionRow {
   id: string | null;
   name: string;
@@ -221,7 +232,7 @@ export interface BudgetCompareSectionRow {
 function sectionNet(s: BudgetCompareSectionInput): number {
   return round2(
     round2(s.paid) + round2(s.subscription) + round2(s.adRevenue)
-    - round2(s.commission) - round2(s.refunded),
+    - round2(s.refunded),
   );
 }
 

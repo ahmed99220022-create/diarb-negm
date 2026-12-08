@@ -68,11 +68,11 @@ describe('budget-compare — pctChange / compareValue', () => {
 describe('budget-compare — computeBudgetCompare (معادلة الربح الثابتة)', () => {
   const cur = {
     paid: 1000, subscription: 200, adRevenue: 100,
-    commission: 50, refunded: 30, costs: 120, profit: 1100,
+    commission: 50, refunded: 30, costs: 120, profit: 1150,
   };
   const prev = {
     paid: 800, subscription: 200, adRevenue: 0,
-    commission: 40, refunded: 10, costs: 100, profit: 850,
+    commission: 40, refunded: 10, costs: 100, profit: 890,
   };
   it('كل بند: الحالي والسابق والفرق والنسبة', () => {
     const c = computeBudgetCompare(cur, prev);
@@ -80,17 +80,29 @@ describe('budget-compare — computeBudgetCompare (معادلة الربح ال�
     expect(c.subscription.direction).toBe('flat');
     expect(c.adRevenue.pct).toBeNull(); // السابق صفر
     expect(c.revenueTotal).toEqual({ current: 1300, previous: 1000, diff: 300, pct: 30, direction: 'up' });
-    expect(c.commission.diff).toBe(10);
-    expect(c.expensesTotal).toEqual({ current: 200, previous: 150, diff: 50, pct: 33.33, direction: 'up' });
+    expect(c.commission.diff).toBe(10); // عمولة التجار دخل — تُقارَن إخباريًا ولا تدخل المصروفات
+    expect(c.employeeCommission).toEqual({ current: 0, previous: 0, diff: 0, pct: null, direction: 'flat' });
+    expect(c.expensesTotal).toEqual({ current: 150, previous: 110, diff: 40, pct: 36.36, direction: 'up' });
     // الصافي = ربح الخادم في كل فترة، وفرقه فرق الربحين.
-    expect(c.net).toEqual({ current: 1100, previous: 850, diff: 250, pct: 29.41, direction: 'up' });
+    expect(c.net).toEqual({ current: 1150, previous: 890, diff: 260, pct: 29.21, direction: 'up' });
     expect(c.matchesServerProfit).toBe(true);
-    expect(c.formula).toBe('paid + subscription + adRevenue - commission - refunded - costs');
+    expect(c.formula).toBe('paid + subscription + adRevenue - refunded - costs - employeeCommission');
   });
   it('الصافي المحسوب يطابق ربح الخادم، وفرق الصافي = فرق الإيرادات − فرق المصروفات', () => {
     const c = computeBudgetCompare(cur, prev);
     expect(c.net.diff).toBe(c.revenueTotal.diff - c.expensesTotal.diff);
     expect(c.net.current).toBe(c.revenueTotal.current - c.expensesTotal.current);
+  });
+  it('عمولة الموظفين هي المصروف الوحيد من العمولات: تُطرح في الصافي والمصروفات', () => {
+    const withEmp = computeBudgetCompare({ ...cur, employeeCommission: 20, profit: 1130 }, prev);
+    expect(withEmp.employeeCommission.current).toBe(20);
+    expect(withEmp.expensesTotal.current).toBe(170); // 20 + 30 + 120
+    expect(withEmp.net.current).toBe(1130); // 1300 − 170
+    expect(withEmp.matchesServerProfit).toBe(true);
+    // عمولة التجار مهما كبرت لا تغيّر الصافي: دخل مضمّن في المدفوع.
+    const bigVendorComm = computeBudgetCompare({ ...cur, commission: 500, profit: 1150 }, prev);
+    expect(bigVendorComm.net.current).toBe(1150);
+    expect(bigVendorComm.matchesServerProfit).toBe(true);
   });
   it('ربح خادم مخالف للسطور ← matchesServerProfit false (تنبيه لا رقم بديل)', () => {
     const bad = computeBudgetCompare({ ...cur, profit: 9999 }, prev);
@@ -102,7 +114,7 @@ describe('budget-compare — computeBudgetCompare (معادلة الربح ال�
     const { profit: _c, ...curNoProfit } = cur;
     const { profit: _p, ...prevNoProfit } = prev;
     const c = computeBudgetCompare(curNoProfit, prevNoProfit);
-    expect(c.net.current).toBe(1100);
+    expect(c.net.current).toBe(1150);
     expect(c.serverProfit).toEqual({ current: null, previous: null });
     expect(c.matchesServerProfit).toBe(true);
   });
@@ -121,9 +133,9 @@ describe('budget-compare — computeBudgetCompareSections (اتحاد الأقس
     );
     expect(rows).toHaveLength(1);
     expect(rows[0].gross).toEqual({ current: 500, previous: 400, diff: 100, pct: 25, direction: 'up' });
-    expect(rows[0].net.current).toBe(360); // 400 − 40
-    expect(rows[0].net.previous).toBe(270);
-    expect(rows[0].net.diff).toBe(90);
+    expect(rows[0].net.current).toBe(400); // عمولة التجار دخل — لا تُطرح من صافي القسم
+    expect(rows[0].net.previous).toBe(300);
+    expect(rows[0].net.diff).toBe(100);
   });
   it('قسم جديد في الحالية فقط يُقارَن بصفر لا يختفي، والقديم فقط كذلك', () => {
     const rows = computeBudgetCompareSections(

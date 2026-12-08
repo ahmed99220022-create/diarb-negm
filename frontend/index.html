@@ -37042,15 +37042,15 @@ function adminBudgetCompare(){
     + budgetCompareRowHTML('مدفوعات مؤكدة', c.paid, true, 'أموال مستلمة فعلًا في الفترة — المدفوعات المؤكدة فقط')
     + budgetCompareRowHTML('اشتراكات', c.subscription, true, 'مدفوعات اشتراكات مؤكدة في الفترة')
     + budgetCompareRowHTML('إعلانات', c.adRevenue, true, 'إيراد الإعلانات المدفوعة المؤكدة في الفترة')
+    + budgetCompareRowHTML('عمولة تجار (دخل مضمّن في المدفوع)', c.commission, true, 'عمولة المنصة على الطلبات الأونلاين المباعة — دخل مضمّن في «مدفوع» فلا تُطرح ولا تُضاف')
     + budgetCompareRowHTML('إجمالي الإيرادات', c.revenueTotal, true, null, true)
     + '</tbody></table></div>';
-  /* المصروفات — الزيادة شر. العمولة تُطرح في المعادلة الثابتة فهي
-     هنا لا في الإيرادات؛ والعمولة المسددة فعلًا إخبارية لا تدخل
-     المعادلة. تفصيل فئات المصروفات يأتي مع فرع مصروفات الشركة
-     (fix-company-expenses) حين يكتمل — بند «تكاليف المنصة» أدناه
-     حتى ذلك الحين هو تكاليف المنصة المسجلة فقط. */
+  /* المصروفات — الزيادة شر. عمولة التجار دخل مضمّن في «المدفوع»
+     فهي في الإيرادات أعلاه لا هنا؛ والمصروف الوحيد من العمولات
+     هو عمولة الموظفين (إحالة). والعمولة المسددة فعلًا إخبارية لا
+     تدخل المعادلة. */
   h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table">' + head + '<tbody>'
-    + budgetCompareRowHTML('عمولة مستحقة', c.commission, false, 'عمولة المنصة على الطلبات الأونلاين المباعة — تُطرح في معادلة الربح الثابتة، وليست إيرادًا مضافًا')
+    + budgetCompareRowHTML('عمولة موظفين (إحالة)', c.employeeCommission, false, 'عمولة الموظف اللي جاب التاجر، المتراكمة في الفترة — مصروف يُطرح في الربح')
     + budgetCompareRowHTML('مسترد', c.refunded, false, 'استردادات معتمدة في الفترة')
     + budgetCompareRowHTML('تكاليف المنصة', c.costs, false, 'تكاليف مسجلة في الفترة (GET /finance/costs) — تفصيل فئاتها يأتي مع فرع مصروفات الشركة حين يكتمل')
     + budgetCompareRowHTML('إجمالي المصروفات', c.expensesTotal, false, null, true)
