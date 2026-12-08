@@ -2026,6 +2026,30 @@ export class CommerceService {
     }
     const finalDeliveryFee = groupLegFee ?? deliveryFee;
 
+    // Finish-32 edge-cases (duplicate submits): a replayed checkout —
+    // double-click / double-tap on «تأكيد الطلبات», or a retried POST
+    // whose first attempt already landed — re-sends the SAME
+    // deliveryGroupId for the same customer + vendor. The frontend
+    // generates one group id per checkout modal (not per submit) and
+    // guards the button, but the server is the last line of defence:
+    // return the ORIGINAL order instead of creating a second one
+    // (same idempotent-replay contract as confirmPayment/refundOrder).
+    // Cancelled orders don't count — a re-order after a cancellation
+    // is a genuinely new order, and it gets a fresh group id anyway.
+    if (dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup') {
+      const prior = await this.orders.findOne({
+        where: {
+          deliveryGroupId: dto.deliveryGroupId.trim(),
+          userId: user.id,
+          vendorId: vendor.id,
+        },
+        order: { createdAt: 'DESC' },
+      });
+      if (prior && prior.status !== 'cancelled') {
+        return this.getOrder(prior.id, user);
+      }
+    }
+
     const order = await this.ds.transaction(async (tx) => {
       let subtotal = 0;
       const items: OrderItem[] = [];
@@ -2237,16 +2261,33 @@ export class CommerceService {
     throw new ForbiddenException('Not your order');
   }
 
-  async listOrders(user: AuthedUser) {
+  /** Finish-32 edge-cases (huge lists): the admin «الطلبات والحجوزات»
+   *  tab renders every row the server returns, and GET /orders +
+   *  GET /bookings used to return the WHOLE table unbounded — a
+   *  platform with thousands of orders would ship megabytes of JSON
+   *  and freeze the panel. Both lists now take ?limit= (default 200,
+   *  max 500) and ?offset=; the array shape is unchanged so existing
+   *  clients keep working, and the frontend caps what it renders. */
+  private listPage(limit?: unknown, offset?: unknown): { take: number; skip: number } {
+    const n = typeof limit === 'string' ? parseInt(limit, 10) : Number(limit);
+    const o = typeof offset === 'string' ? parseInt(offset, 10) : Number(offset);
+    return {
+      take: Number.isFinite(n) ? Math.min(Math.max(n, 1), 500) : 200,
+      skip: Number.isFinite(o) ? Math.max(o, 0) : 0,
+    };
+  }
+
+  async listOrders(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+    const { take, skip } = this.listPage(page?.limit, page?.offset);
     if (user.role === 'admin') {
-      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
+      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' }, take, skip });
       return this.presentOrders(all);
     }
     // F16: موظف منصة بلا نطاق يحمل orders.view يقرأ طلبات المنصة كلها
     // (انظر unscopedStaffMayReadAll) — وإلا بقي تبويب «الطلبات
     // والحجوزات» فارغًا له بينما عدّاد اللوحة يعرض أرقام المنصة.
     if (await this.unscopedStaffMayReadAll(user, 'orders.view')) {
-      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
+      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' }, take, skip });
       return this.presentOrders(all);
     }
     // R35 — role-column free: a courier-role user who owns a business
@@ -2258,7 +2299,7 @@ export class CommerceService {
       ...ids.map((id) => ({ vendorId: id })),
       { userId: user.id },
     ];
-    const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
+    const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' }, take, skip });
     return this.presentOrders(rows);
   }
 
@@ -6937,14 +6978,15 @@ export class CommerceService {
     };
   }
 
-  async listBookings(user: AuthedUser) {
+  async listBookings(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+    const { take, skip } = this.listPage(page?.limit, page?.offset);
     if (user.role === 'admin') {
-      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
+      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' }, take, skip }));
     }
     // F16: موظف منصة بلا نطاق يحمل bookings.view يقرأ حجوزات المنصة
     // كلها (انظر unscopedStaffMayReadAll) — نفس قاعدة listOrders أعلاه.
     if (await this.unscopedStaffMayReadAll(user, 'bookings.view')) {
-      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
+      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' }, take, skip }));
     }
     // R35 — role-column free: a courier-role user who owns a business
     // sees that business's bookings (and a scoped employee sees his
@@ -6963,7 +7005,7 @@ export class CommerceService {
       ...vIds.map((id) => ({ vendorId: id })),
       { userId: user.id },
     ];
-    return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }));
+    return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' }, take, skip }));
   }
 
   /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
@@ -8359,7 +8401,7 @@ export class OrdersController {
     return this.svc.createOrder(u, dto);
   }
   @RequirePermissions('orders.view')
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listOrders(u); }
+  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) { return this.svc.listOrders(u, { limit, offset }); }
   /** Fix round 10 (W20-B2) — GET /orders/mine NEVER existed: the call
    *  fell through to @Get(':id') with id='mine', Postgres rejected the
    *  uuid cast, and every customer got a persistent 500. This static
@@ -8604,7 +8646,7 @@ export class BookingsController {
     return this.svc.createServiceBooking(u, dto);
   }
   @RequirePermissions('bookings.view')
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listBookings(u); }
+  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) { return this.svc.listBookings(u, { limit, offset }); }
   /** Fix round 10 (W20-B2) — GET /bookings/mine NEVER existed: the
    *  call fell through to @Get(':id') with id='mine' and 500'd on the
    *  uuid cast for every customer. Static route before :id; returns

@@ -1108,7 +1108,15 @@ function apiAttempt(path, method, body, attempt, opts){
      15 s abort cancels only the client, the server keeps cascading,
      and the retry starts a SECOND full delete for the same user. */
   var __timeoutMs = (typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0) ? opts.timeoutMs : 15000;
-  var __maxRetries = (typeof opts.retries === 'number' && opts.retries >= 0) ? opts.retries : 2;
+  /* Finish-32 edge-cases: a blind retry is safe ONLY for GET. The old
+     default retried ANY method on a network error («لم يصل أي رد،
+     فإعادة المحاولة آمنة لأي طريقة») — false for a POST: the first
+     attempt may already have landed server-side before the connection
+     dropped, so the retry creates a DUPLICATE (order, ticket, coupon,
+     settlement, payment). Mutations now default to retries: 0; a
+     caller that knows its call is idempotent may still pass
+     opts.retries explicitly. dnCreatePost / apiDelete already pass 0. */
+  var __maxRetries = (typeof opts.retries === 'number' && opts.retries >= 0) ? opts.retries : (((method || 'GET') === 'GET') ? 2 : 0);
   var headers = {'Content-Type':'application/json'};
   var tok = getToken();
   if(tok) headers['Authorization'] = 'Bearer ' + tok;
@@ -1132,6 +1140,21 @@ function apiAttempt(path, method, body, attempt, opts){
         if(data && data.message){
           msg = Array.isArray(data.message) ? data.message.join('، ') : String(data.message);
         }
+        /* Finish-32 edge-cases: 429 / 5xx must never surface as a raw
+           English server string («Too many requests», «Internal server
+           error») or a blank screen. 429 (flood guard / login lockout)
+           tells the user how long to wait; 5xx is a generic Arabic
+           message — the stack stays in the server logs only (the
+           backend filter already returns a generic body, never a
+           trace). err.status / err.data are kept for callers that
+           branch on them. */
+        if(res.status === 429){
+          msg = /15\s*min/i.test(msg)
+            ? 'محاولات كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة'
+            : 'طلبات كثيرة جدًا — انتظر دقيقة وحاول مرة أخرى';
+        } else if(res.status >= 500){
+          msg = 'حصل خطأ في المنصة — حاول مرة أخرى بعد لحظات';
+        }
         var err = new Error(msg || ('خطأ من المنصة (' + res.status + ')'));
         err.status = res.status;
         err.data = data;
@@ -1143,7 +1166,9 @@ function apiAttempt(path, method, body, attempt, opts){
     if(__timer){ clearTimeout(__timer); __timer = null; }
     var retryable = false;
     if(e && e.status){ retryable = (method==='GET') && (e.status >= 500 && e.status <= 599); }
-    else retryable = true; /* خطأ شبكة / إلغاء / مهلة — لم يصل أي رد، فإعادة المحاولة آمنة لأي طريقة */
+    /* خطأ شبكة / إلغاء / مهلة — لم يصل أي رد. يُعاد فقط لـ GET: إعادة
+       POST/PATCH/PUT قد تكرّر عملية وصلت للخادم فعلًا (انظر أعلاه). */
+    else retryable = (method==='GET');
     if(retryable && (attempt||0) < __maxRetries){
       var delay = (attempt===0) ? 800 : 2000;
       return new Promise(function(res){ setTimeout(res, delay); }).then(function(){ return apiAttempt(path, method, body, (attempt||0)+1, opts); });
@@ -1190,6 +1215,23 @@ function apiDelete(path, opts){ return api(path, 'DELETE', undefined, opts || { 
   __p.then(__clear, __clear);
   return __p;
 }
+/* Finish-32 edge-cases (duplicate submits): one in-flight lock per
+   submit action. A double-click / double-tap while the first request
+   is still in flight is IGNORED instead of posting twice — the retry
+   guard above covers transport retries, this covers a second, separate
+   user gesture. The lock is per key (unrelated actions stay
+   independent) and MUST be cleared on every settle path (success or
+   failure) so a failed attempt can be retried by the user. Returns
+   true when the action is already in flight (caller returns at once). */
+function dnSubmitLock(key){
+  try{
+    window.__dnSubmitLocks = window.__dnSubmitLocks || {};
+    if(window.__dnSubmitLocks[key]) return true;
+    window.__dnSubmitLocks[key] = true;
+  }catch(e){}
+  return false;
+}
+function dnSubmitUnlock(key){ try{ if(window.__dnSubmitLocks) window.__dnSubmitLocks[key] = false; }catch(e){} }
 
 /* خريطة أقسام الخادم (slug) إلى معرّفات الواجهة المحلية — والباقي مطابق كما هو */
 var SLUG_TO_LOCAL = {'restaurants':'food','pharmacies':'pharmacy','supermarkets':'grocery','real-estate':'estate','education':'edu','home-services':'homesvc','government':'gov','classifieds':'classified'};
@@ -7689,13 +7731,19 @@ function createSettlement(){
   var dupS = null; S.settlements.forEach(function(x){ if(x.biz===bizId && x.period===period && (x.status==='review' || x.status==='paid')) dupS=x; });
   if(dupS){ toast('توجد تسوية '+(dupS.status==='paid'?'مدفوعة':'قيد المراجعة')+' بالفعل لهذا صاحب النشاط عن فترة «'+period+'» ('+dupS.no+') — لا يمكن إنشاء تسوية مكررة.', true); return; }
   if(typeof getToken === 'function' && getToken()){
-    apiPost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
+    /* Finish-32 edge-cases: this create used apiPost (default retries)
+       with no lock — a timeout retry re-posted it (the server 409s on
+       the vendor+period dup, but the user saw a failure toast for a
+       settlement that WAS created). dnCreatePost (retries: 0) + lock. */
+    if(dnSubmitLock('settlement')){ toast('جارٍ إنشاء التسوية — انتظر لحظة.', true); return; }
+    dnCreatePost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
       return w35RefreshSettlements().then(function(){ return s; });
     }).then(function(s){
+      dnSubmitUnlock('settlement');
       var disp = s ? w35SettlementFromServer(s) : null;
       addLog('أنشأ المالك تسوية '+(disp?disp.no:'')+' لـ«'+bizOf(bizId).name+'» بصافي '+egp(net)+' — الحالة: قيد المراجعة.');
       toast('أُنشئت التسوية '+(disp?disp.no:'')+' بصافي '+egp(net)+' — سجّلها «مدفوعة» من القائمة بعد صرفها.');
-    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر إنشاء التسوية — حاول مرة أخرى.'), true); });
+    }).catch(function(e){ dnSubmitUnlock('settlement'); toast(srvErrMsg(e, 'تعذّر إنشاء التسوية — حاول مرة أخرى.'), true); });
     return;
   }
   S.seq.stl++;
@@ -8554,6 +8602,9 @@ function createCoupon(){
      server at once (no reopen needed). The server is the duplicate
      authority (409) — the local check above is only a pre-check. */
   if(window.__API_BOOT){
+    /* Finish-32 edge-cases (duplicate submits): a double-click used to
+       post the same coupon twice (the second got a confusing 409). */
+    if(dnSubmitLock('coupon')){ toast('جارٍ إنشاء الكوبون — انتظر لحظة.', true); return; }
     var vendorId = (el('cp-vendor') ? el('cp-vendor').value : '') || undefined;
     var exp = (el('cp-exp') ? el('cp-exp').value : '') || undefined;
     var body = {code: code, type: type, value: value, description: desc};
@@ -8562,11 +8613,12 @@ function createCoupon(){
     dnCreatePost('/coupons', body).then(function(){
       return w9RefreshCoupons(true);
     }).then(function(){
+      dnSubmitUnlock('coupon');
       addLog('أنشأ المالك كوبونًا جديدًا: «'+code+'» ('+(type==='pct'? value+'%' : egp(value))+') — على المنصة.');
       if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['cp-code', 'cp-type', 'cp-value', 'cp-desc', 'cp-vendor', 'cp-exp']);
       render();
       toast('أُنشئ الكوبون «'+code+'» — يمكن للمستخدمين استخدامه في السلة فورًا.');
-    }).catch(function(e){ toast((e && e.message) || 'تعذّر إنشاء الكوبون.', true); });
+    }).catch(function(e){ dnSubmitUnlock('coupon'); toast((e && e.message) || 'تعذّر إنشاء الكوبون.', true); });
     return;
   }
   S.coupons.unshift({id:'cp'+Date.now(), code:code, type:type, value:value, desc:desc, active:true});
@@ -8758,12 +8810,17 @@ function addBanner(){
   var color = document.getElementById('bn-color').value;
   if(!title || !text){ toast('أدخل عنوان البنر ونصه.', true); return; }
   if(typeof getToken === 'function' && getToken()){
-    apiPost('/banners', {title: title, text: text, color: color}).then(function(){
+    /* Finish-32 edge-cases: same class as addCat — apiPost with
+       default retries and no lock posted duplicate banners on a
+       timeout retry or a double-click. dnCreatePost (retries: 0) + lock. */
+    if(dnSubmitLock('banner')){ toast('جارٍ إضافة البنر — انتظر لحظة.', true); return; }
+    dnCreatePost('/banners', {title: title, text: text, color: color}).then(function(){
       return w35RefreshBanners(true);
     }).then(function(){
+      dnSubmitUnlock('banner');
       addLog('أضاف المالك بنرًا جديدًا للصفحة الرئيسية: «'+title+'».');
       toast('أُضيف البنر «'+title+'» — يظهر الآن في الصفحة الرئيسية للمستخدم.');
-    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر إضافة البنر — حاول مرة أخرى.'), true); });
+    }).catch(function(e){ dnSubmitUnlock('banner'); toast(srvErrMsg(e, 'تعذّر إضافة البنر — حاول مرة أخرى.'), true); });
     return;
   }
   S.banners.unshift({id:'bn'+Date.now(), title:title, text:text, color:color, active:true});
@@ -10432,6 +10489,9 @@ function submitRx(){
      الرقم أولًا ثم يُعاد إرسال الروشتة (النموذج باقٍ في الصفحة). */
   if(!w3AccountPhone()){ w3PromptAccountPhone(function(){ try{ closeModal(); }catch(e){} try{ submitRx(); }catch(e){} }); return; }
   var place = w3AddressPlace(addr);
+  /* Finish-32 edge-cases (duplicate submits): a double-tap used to
+     send the same prescription twice. */
+  if(dnSubmitLock('rx')){ toast('جارٍ إرسال الروشتة — انتظر لحظة.', true); return; }
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the Rx anyway with no address at all. */
@@ -10439,6 +10499,7 @@ function submitRx(){
     var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId};
     if(img) body.rxImageDataUrl = img;
     return dnCreatePost('/orders', body);  }).then(function(o){
+    dnSubmitUnlock('rx');
     var r = w3MirrorRxOrder(o);
     if(r){ r.kind = 'rx'; r.label = 'روشتة مرفوعة'; r.note = note||'بانتظار مراجعة الصيدلي لتحديد الأدوية والسعر'; r.status = 'received'; r.price = 0; }
     pushHistory(r, r.status, 'أُرسلت الروشتة — بانتظار تحديد الصيدلي للسعر');
@@ -10449,7 +10510,7 @@ function submitRx(){
     if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
     else render();
     toast('تم إرسال الروشتة '+(r && r.no ? r.no : '')+' — سيحدّد الصيدلي السعر، ثم تدفع مسبقًا قبل التوصيل. تابع حالتها هنا.');
-  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إرسال الروشتة إلى المنصة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ dnSubmitUnlock('rx'); toast(srvErrMsg(err, 'تعذّر إرسال الروشتة إلى المنصة — حاول مرة أخرى.'), true); });
 }
 /* ---------- 2. Education ---------- */
 var EDUF = {subject:'', subtype:'', stage:'', max:'', biz:''};
@@ -11254,7 +11315,12 @@ function submitReview(bizId){
      العملية المكتملة ومن canReview، ويعيد المتوسط الجديد المحسوب من
      جدول التقييمات (لا متوسط محسوب في المتصفح). النشر الثاني من نفس
      المستخدم لنفس النشاط يحدّث تقييمه بدل تكراره. */
+  /* Finish-32 edge-cases: lock the submit too — the server upsert
+     makes a retry harmless, but a double-tap still flashed a second
+     «شكرًا» and re-rendered mid-flight. */
+  if(dnSubmitLock('review')){ toast('جارٍ نشر تقييمك — انتظر لحظة.', true); return; }
   apiPost('/reviews', {vendorId: bizId, stars: stars, comment: comment}).then(function(res){
+    dnSubmitUnlock('review');
     var avg = (res && res.ratingAvg != null) ? Number(res.ratingAvg) : null;
     var cnt = (res && res.ratingCount != null) ? Number(res.ratingCount) : null;
     if(avg != null){ b.rating = avg; b.ratingCount = cnt; }
@@ -11263,6 +11329,7 @@ function submitReview(bizId){
     toast('شكرًا! نُشر تقييمك'+(avg != null ? ' وأصبح متوسط «'+b.name+'» هو '+avg.toFixed(2)+' نجوم.' : '.'));
     try{ render(); }catch(e){}
   }).catch(function(e){
+    dnSubmitUnlock('review');
     var code = (e && e.data && e.data.code) || '';
     if(code === 'NO_COMPLETED_TRANSACTION') toast('التقييم متاح فقط بعد عملية مكتملة مع هذا النشاط — أتمم طلبًا (تم التسليم) أو حجزًا مدفوعًا ومؤكدًا أولًا، ثم عُد للتقييم.', true);
     else if(code === 'REVIEWS_DISABLED') toast('كتابة التقييمات ممنوعة لحسابك بقرار من الإدارة.', true);
@@ -14491,6 +14558,9 @@ function confirmMedOrder(mid){
      الرقم أولًا ثم تُعاد نافذة الدواء من جديد. */
   if(!w3AccountPhone()){ w3PromptAccountPhone(function(){ try{ orderMed(mid); }catch(e){} }); return; }
   var place = w3AddressPlace(addr);
+  /* Finish-32 edge-cases (duplicate submits): a double-tap on «تأكيد»
+     used to post the medicine order twice. */
+  if(dnSubmitLock('medorder')){ toast('جارٍ إنشاء طلب الدواء — انتظر لحظة.', true); return; }
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the medicine order anyway with no address. */
@@ -14498,6 +14568,7 @@ function confirmMedOrder(mid){
     var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name, addressId:serverAddrId};
     return dnCreatePost('/orders', body);
   }).then(function(o){
+    dnSubmitUnlock('medorder');
     var r = w3MirrorRxOrder(o);
     closeModal();
     saveState();
@@ -14506,7 +14577,7 @@ function confirmMedOrder(mid){
     toast('أُنشئ طلبك '+(r && r.no ? r.no : '')+' — أكمل الدفع المسبق الآن ليتم تأكيده وإرساله للصيدلية.');
     if(r && r.vendorPaymentDetail && typeof w3PayDetailHTML==='function') openModal(w3PayDetailHTML(r, 'تم إنشاء الطلب — بيانات الدفع'));
     else if(r) openPayment({refType:'rx', refIds:[r.id], amount:m.price, codFee:fee, label:'طلب دواء '+(r.no||'')+' — '+m.name, biz:m.biz, mine:true, customer:((S.account&&S.account.name)||'أنت'), prepaid:true});
-  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إنشاء طلب الدواء على المنصة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ dnSubmitUnlock('medorder'); toast(srvErrMsg(err, 'تعذّر إنشاء طلب الدواء على المنصة — حاول مرة أخرى.'), true); });
 }
 function payRxNow(id){
   var r = null; S.rxOrders.forEach(function(x){ if(x.id===id) r=x; });
@@ -15001,15 +15072,21 @@ function addCat(){
      push evaporated on reload. */
   if(typeof getToken === 'function' && getToken()){
     var slug = w35CatSlug(name);
-    apiPost('/categories', {nameAr: name, slug: slug, icon: icon, sortOrder: (S.cats.length+1)*10}).then(function(){
+    /* Finish-32 edge-cases: this create used apiPost (default retries)
+       with no submit lock — a network timeout retried the POST and a
+       double-click posted twice, each with a fresh slug, so the server
+       made TWO same-named categories. dnCreatePost (retries: 0) + lock. */
+    if(dnSubmitLock('cat')){ toast('جارٍ إضافة القسم — انتظر لحظة.', true); return; }
+    dnCreatePost('/categories', {nameAr: name, slug: slug, icon: icon, sortOrder: (S.cats.length+1)*10}).then(function(){
       return w35RefreshCats();
     }).then(function(){
+      dnSubmitUnlock('cat');
       var created = catOf(slug);
       if(created){ if(!S.tiers) S.tiers = {}; S.tiers[created.id] = tier; }
       addLog('أضاف المالك قسمًا جديدًا: «'+name+'» — اشتراك '+(tier>0?egp(tier)+'/شهر':'بلا اشتراك')+'.');
       saveState(); render();
       toast('أُضيف القسم «'+name+'» — يظهر الآن في الصفحة الرئيسية ويمكن إضافة أنشطة إليه.');
-    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر إضافة القسم — حاول مرة أخرى.'), true); });
+    }).catch(function(e){ dnSubmitUnlock('cat'); toast(srvErrMsg(e, 'تعذّر إضافة القسم — حاول مرة أخرى.'), true); });
     return;
   }
   var id = 'cat'+Date.now();
@@ -22986,7 +23063,10 @@ placeOrder = function(){
       + '<div class="kv"><span>إجمالي أجرة التوصيل — كاش لمسؤول التوصيل عند التسليم</span><b class="price" id="w3-grand-cod">'+w3GrandCodText()+'</b></div>'
       + '<p class="small muted" style="margin:6px 0 0">تدفع أونلاين فلوس كل صاحب نشاط لوحده، وتدفع أجرة التوصيل كاش لمسؤول التوصيل لما يوصّل لك الطلب.</p></section>'
       + '<div class="form-actions"><button class="btn btn-green" id="w3-confirm-btn" onclick="w3SubmitCheckout()"'+((window.__w3feeQuote || window.__w3feeFailed) ? '' : ' disabled title="جارٍ تحميل رسوم التوصيل من المنصة…"')+'>تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
-    window.__w3checkout = {groups:groups, bizIds:bizIds, addr:addr};
+    /* Finish-32 edge-cases: ONE delivery-group id per checkout modal
+       (not per submit) — a double-click re-sends the same group id and
+       the server returns the original order instead of a duplicate. */
+    window.__w3checkout = {groups:groups, bizIds:bizIds, addr:addr, groupId:'dg-' + Date.now() + '-' + Math.floor(Math.random()*100000)};
     openModal(h);
   }).catch(function(e){
     toast((e&&e.message)||'تعذّر تحميل طرق الدفع — حاول مجددًا.', true);
@@ -23009,8 +23089,8 @@ function w3CheckoutFeeUpdate(){
 }
 function w3SubmitCheckout(){
   var ctx = window.__w3checkout;
-  /* R14/F7 (تكييف E): معرّف مجموعة توصيل واحد لكل عملية شراء — الطلبات التي تشاركه تُعد شراءً واحدًا ويشارك القريبون منها مشوارًا ومسؤول توصيل واحدًا على الخادم. */
-  var groupId = 'dg-' + Date.now() + '-' + Math.floor(Math.random()*100000);
+  /* R14/F7 (تكييف E): معرّف مجموعة توصيل واحد لكل عملية شراء — الطلبات التي تشاركه تُعد شراءً واحدًا ويشارك القريبون منها مشوارًا ومسؤول توصيل واحدًا على الخادم. Finish-32: يُولَّد مرة واحدة عند فتح نافذة التأكيد (ctx.groupId) — لا يُولَّد هنا من جديد، وإلا حصلت كل ضغطة على معرّف مختلف وألغت حماية الخادم من التكرار. */
+  var groupId = (ctx && ctx.groupId) || ('dg-' + Date.now() + '-' + Math.floor(Math.random()*100000));
   /* Fix round 2 (D7): the validated coupon rides on the first order
      actually posted (reset per checkout attempt). */
   window.__w3couponSent = false;
@@ -23029,6 +23109,16 @@ function w3SubmitCheckout(){
     delPh = ((document.getElementById('w3-alt-phone')||{}).value || '').trim();
     if(!isValidEgMobile(delPh)){ toast('اكتب رقم موبايل صحيح للاستلام: 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015.', true); return; }
   }
+  /* Finish-32 edge-cases (duplicate submits): a double-click /
+     double-tap here used to fire the whole multi-vendor chain twice
+     and create DUPLICATE orders — the cart is only cleared per order
+     after its POST succeeds, so the second chain re-posted everything.
+     Ignore the second tap while the first chain is in flight (and
+     disable the button so it reads as busy, not dead). The lock clears
+     in the final settle callback below, success or failure. */
+  if(dnSubmitLock('checkout')){ toast('جارٍ إنشاء طلباتك — انتظر لحظة.', true); return; }
+  var __cb = document.getElementById('w3-confirm-btn');
+  if(__cb){ __cb.disabled = true; __cb.textContent = 'جارٍ إنشاء الطلبات…'; }
   /* R35 (D-56/D4): مكان التوصيل مشتق من العنوان المختار نفسه، لا من
      قائمة الأماكن (المقفلة الآن) — والخادم يفرض الشيء نفسه. */
   var place = w3AddressPlace(ctx.addr);
@@ -23102,6 +23192,10 @@ function w3SubmitCheckout(){
     });
   });
   seq.then(function(){
+    /* Finish-32: the checkout chain has settled (success or failure) —
+       release the submit lock FIRST, so a later throw below can never
+       leave the button dead until reload. */
+    dnSubmitUnlock('checkout');
     /* السلة: تُمسح أصناف الناجح فقط — الفاشل يبقى لتعيد المحاولة.
        R15 (R-14): المسح بمجموعة معرّفات المنتجات التي أُنشئت طلباتها
        فعلًا (من _checkoutPids) — لا يعتمد على prodOf إطلاقًا. */
@@ -34666,8 +34760,11 @@ function adminOrdersBookings(){
   h += '<div class="sec-head"><h2>الطلبات</h2><span class="line"></span><p>' + orders.length + '</p></div>';
   if(!orders.length) h += '<div class="empty">لا توجد طلبات مسجلة.</div>';
   else{
+    /* Finish-32 edge-cases (huge lists): GET /orders is capped at 200
+       server-side, but 200 heavy cards still freeze the panel — render
+       at most 100 and say so; the search box above narrows the rest. */
     h += '<div class="grid" style="gap:10px">';
-    orders.forEach(function(o){
+    orders.slice(0, 100).forEach(function(o){
       var b = null; try{ b = bizOf(o.biz); }catch(e){}
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('order', o.id) : (o.serverId || o.id);
       h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
@@ -34676,6 +34773,7 @@ function adminOrdersBookings(){
         + '</div><div class="row-actions">' + w45OrderStatusSelect(o, sid) + '<button class="btn btn-soft btn-sm" onclick="w45AskCancelOrder(\'' + sid + '\')">إلغاء الطلب</button><button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
     });
     h += '</div>';
+    if(orders.length > 100) h += '<div class="empty">عرض أول 100 طلب من أصل ' + orders.length + ' — استخدم البحث أعلاه لتضييق النتائج.</div>';
   }
   var groups = [
     {key: 'bookings', label: 'حجوزات الملاعب', kind: 'field'},
@@ -34690,8 +34788,10 @@ function adminOrdersBookings(){
     var list = (typeof S !== 'undefined' && S && S[g.key]) || [];
     h += '<div class="sec-head"><h2>' + g.label + '</h2><span class="line"></span><p>' + list.length + '</p></div>';
     if(!list.length){ h += '<div class="empty">لا توجد سجلات.</div>'; return; }
+    /* Finish-32 edge-cases (huge lists): same 100-card render cap as
+       the orders list above. */
     h += '<div class="grid" style="gap:10px">';
-    list.forEach(function(x){
+    list.slice(0, 100).forEach(function(x){
       var who = '';
       try{
         if(g.kind === 'med'){ var d = doctorOf(x.doctorId); who = d ? d.name : ''; }
@@ -34714,6 +34814,7 @@ function adminOrdersBookings(){
         + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w4OpsShowBooking(\'' + sid + '\')">فتح الحجز</button><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45AskCancelBooking(\'' + sid + '\')">إلغاء الحجز</button><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45CompleteBooking(\'' + sid + '\')">تأكيد إتمام الحجز</button><button class="btn btn-danger btn-sm" onclick="event.stopPropagation();w7AskDeleteBooking(\'' + sid + '\')">حذف نهائيًا</button></div></div>';
     });
     h += '</div>';
+    if(list.length > 100) h += '<div class="empty">عرض أول 100 سجل من أصل ' + list.length + ' — استخدم البحث أعلاه لتضييق النتائج.</div>';
   });
   return h;
 }
@@ -37876,7 +37977,11 @@ function wfinTotalsHTML(t, opts){
     + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = مدفوع (' + egp(Number(t.paid || 0)) + ') + اشتراك (' + egp(Number(t.subscription || 0)) + ') + إعلانات (' + egp(Number(t.adRevenue || 0)) + ') − عمولة (' + egp(Number(t.commission || 0)) + ') − مسترد (' + egp(Number(t.refunded || 0)) + ') − تكاليف (' + egp(Number(t.costs || 0)) + ') = ' + egp(Number(t.profit || 0)) + '</b> — إجمالي المبالغ (قبل التصفية): ' + egp(Number(t.gross || 0)) + '.</p>';
 }
 function wfinAggTableHTML(title, rows, kind){
-  if(!rows || !rows.length) return '';
+  /* Finish-32 edge-cases (empty states): an empty aggregate used to
+     return '' — the whole section (header included) vanished with no
+     explanation, so a filtered/empty period looked like a broken
+     report. Show the header + a proper empty message instead. */
+  if(!rows || !rows.length) return '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div class="empty">لا توجد سطور مجمّعة في هذه الفترة — جرّب توسيع الفترة أو إزالة الفلاتر.</div>';
   /* Fix round 2 (D9b) — جدول النشاط يُظهر مال الاشتراكات/الإعلانات
      في أعمدة «الإجمالي/اشتراك/إعلانات» (كانت صفرًا في أعمدة مدفوع/
      مورَّد رغم عدّ السطور)؛ وصف «بلا عميل محدد» في جدول العميل
@@ -37939,10 +38044,15 @@ function wfinAddCost(){
   var dEl = document.getElementById('wfin-cost-date'), lEl = document.getElementById('wfin-cost-label'), aEl = document.getElementById('wfin-cost-amount');
   var date = dEl ? dEl.value : '', label = lEl ? lEl.value.trim() : '', amount = aEl ? parseFloat(aEl.value) : NaN;
   if(!date || !label || !(amount > 0)){ toast('أدخل التاريخ والبيان ومبلغًا صحيحًا.', true); return; }
-  apiPost('/finance/costs', {date: date, label: label, amount: amount}).then(function(){
+  /* Finish-32 edge-cases: this create used apiPost (default retries)
+     with no lock — a timeout retry posted the same cost twice.
+     dnCreatePost (retries: 0) + lock; the list re-loads after save. */
+  if(dnSubmitLock('cost')){ toast('جارٍ تسجيل التكلفة — انتظر لحظة.', true); return; }
+  dnCreatePost('/finance/costs', {date: date, label: label, amount: amount}).then(function(){
+    dnSubmitUnlock('cost');
     toast('سُجّلت التكلفة — ستظهر في الربح فورًا.');
     wfinLoad('owner', true);
-  }).catch(function(e){ toast((e && e.message) || 'تعذّر تسجيل التكلفة.', true); });
+  }).catch(function(e){ dnSubmitUnlock('cost'); toast((e && e.message) || 'تعذّر تسجيل التكلفة.', true); });
 }
 function wfinLedgerHTML(view){
   var st = wfinState(view);

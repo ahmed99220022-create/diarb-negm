@@ -234,6 +234,10 @@ async function bootstrap() {
     const now = Date.now();
     const hits = (authHits.get(ip) ?? []).filter((t) => now - t < 60 * 1000);
     if (hits.length >= 300) {
+      // Finish-32 edge-cases: tell the client how long to wait — the
+      // frontend maps a 429 to an Arabic "try again in a minute" message
+      // and honours Retry-After instead of showing a blank screen.
+      res.set('Retry-After', '60');
       res.status(429).json({ statusCode: 429, message: 'Too many requests — try again in a minute' });
       return;
     }
