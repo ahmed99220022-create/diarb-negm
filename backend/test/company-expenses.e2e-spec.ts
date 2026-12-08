@@ -110,6 +110,12 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
   let monthTo = '';
   let prevMonthDate = '';
   let createdIds: string[] = [];
+  // عزل كل تشغيل عن غيره (الفئات والتسميات مشتركة على المنصة):
+  // فئة وتسميات فريدة لكل تشغيل، والإجماليات المطلقة تُقاس عليها
+  // وحدها؛ وإلا تراكمت مصروفات التشغيلات السابقة وكسرت الفحص.
+  const TAG = Date.now();
+  let testCatId = '';
+  let testCatName = '';
 
   beforeAll(async () => {
     owner = await ownerToken();
@@ -138,24 +144,27 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     monthTo = rep.body.to as string;
     expect(monthFrom).toMatch(/^\d{4}-\d{2}-01$/);
     prevMonthDate = prevMonthMid(monthFrom);
+    // فئة فريدة لهذا التشغيل — كل إجمالي مطلق يُقاس عليها وحدها.
+    testCatName = `مصروفات اختبار ${TAG}`;
+    const tc = await req('POST', '/finance/expense-categories', owner, { name: testCatName });
+    expect([200, 201]).toContain(tc.status);
+    testCatId = tc.body.id as string;
   }, 120000);
 
   it('الفئات الخمس الجاهزة موجودة، والمالك يضيف فئة جديدة (تكرار الاسم 400)', async () => {
     const { status, body } = await get('/finance/expense-categories', owner);
     expect(status).toBe(200);
     const names = (body as any[]).map((c) => c.name);
-    expect(names).toEqual(['رواتب الموظفين', 'عمولات', 'إيجارات', 'لوازم للشركة', 'استضافات']);
+    for (const d of ['رواتب الموظفين', 'عمولات', 'إيجارات', 'لوازم للشركة', 'استضافات']) {
+      expect(names).toContain(d);
+    }
+    expect(names).toContain(testCatName);
     cats = body as any[];
     salariesId = cats.find((c) => c.name === 'رواتب الموظفين')!.id;
     rentId = cats.find((c) => c.name === 'إيجارات')!.id;
     hostingId = cats.find((c) => c.name === 'استضافات')!.id;
-    const created = await req('POST', '/finance/expense-categories', owner, { name: 'صيانة' });
-    expect([200, 201]).toContain(created.status);
-    expect(created.body.name).toBe('صيانة');
-    const dup = await req('POST', '/finance/expense-categories', owner, { name: 'صيانة' });
+    const dup = await req('POST', '/finance/expense-categories', owner, { name: testCatName });
     expect(dup.status).toBe(400);
-    const again = await get('/finance/expense-categories', owner);
-    expect((again.body as any[]).length).toBe(6);
   });
 
   it('بلا صلاحية: 403 على القراءة والإضافة؛ قراءة فقط: تقرأ بس (403 على إضافة/تعديل/مسح وفئات)', async () => {
@@ -199,10 +208,10 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
       createdIds.push(r.body.id as string);
       return r.body;
     };
-    await mk(monthFrom, 'راتب موظف أ', 5000, salariesId);
-    await mk(monthFrom, 'راتب موظف ب', 3000, salariesId, 'https://example.com/receipt.jpg');
-    await mk(monthFrom, 'إيجار مقر', 2000, rentId);
-    await mk(prevMonthDate, 'استضافة الشهر الماضي', 150, hostingId);
+    await mk(monthFrom, `راتب موظف أ ${TAG}`, 5000, testCatId);
+    await mk(monthFrom, `راتب موظف ب ${TAG}`, 3000, testCatId, 'https://example.com/receipt.jpg');
+    await mk(monthFrom, `إيجار مقر ${TAG}`, 2000, rentId);
+    await mk(prevMonthDate, `استضافة الشهر الماضي ${TAG}`, 150, hostingId);
     // التقرير الشهري الافتراضي: الشهر الحالي فقط (10000 — بلا استضافة الشهر الماضي).
     const rep = await get('/finance/expenses', owner);
     expect(rep.status).toBe(200);
@@ -211,19 +220,18 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     expect(Number(rep.body.totals.total) - baseTotal).toBe(10000);
     expect(Number(rep.body.totals.count)).toBeGreaterThanOrEqual(3);
     const byCat = new Map((rep.body.totals.byCategory as any[]).map((c: any) => [c.categoryName, Number(c.total)]));
-    expect(byCat.get('رواتب الموظفين')).toBe(8000);
-    expect(byCat.get('إيجارات')).toBe(2000);
+    expect(byCat.get(testCatName)).toBe(8000);
     expect(byCat.has('استضافات')).toBe(false);
     // فترة من–إلى تشمل الشهر الماضي: الإجمالي 10150.
     const wide = await get(`/finance/expenses?from=${prevMonthDate.slice(0, 7)}-01&to=${monthTo}`, owner);
     expect(Number(wide.body.totals.total) - baseTotal).toBe(10150);
-    expect(new Map((wide.body.totals.byCategory as any[]).map((c: any) => [c.categoryName, Number(c.total)])).get('استضافات')).toBe(150);
-    // فلتر الفئة: رواتب بس.
-    const filt = await get(`/finance/expenses?categoryId=${salariesId}`, owner);
-    expect(Number(filt.body.totals.total) - baseTotal).toBe(8000);
-    expect((filt.body.items as any[]).every((i: any) => i.categoryName === 'رواتب الموظفين')).toBe(true);
+    expect(new Map((wide.body.totals.byCategory as any[]).map((c: any) => [c.categoryName, Number(c.total)])).get('استضافات')).toBeGreaterThanOrEqual(150);
+    // فلتر الفئة: فئة الاختبار بس.
+    const filt = await get(`/finance/expenses?categoryId=${testCatId}`, owner);
+    expect(Number(filt.body.totals.total)).toBe(8000);
+    expect((filt.body.items as any[]).every((i: any) => i.categoryName === testCatName)).toBe(true);
     // التفصيلة: الإيصال يظهر، واللي أضافه يظهر.
-    const withReceipt = (rep.body.items as any[]).find((i: any) => i.label === 'راتب موظف ب');
+    const withReceipt = (rep.body.items as any[]).find((i: any) => i.label === `راتب موظف ب ${TAG}`);
     expect(withReceipt).toBeTruthy();
     expect(withReceipt.receiptUrl).toBe('https://example.com/receipt.jpg');
     expect(withReceipt.createdByName).toBeTruthy();
@@ -236,47 +244,54 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     expect(Number(upd.body.amount)).toBe(5500);
     const rep = await get('/finance/expenses', owner);
     const byCat = new Map((rep.body.totals.byCategory as any[]).map((c: any) => [c.categoryName, Number(c.total)]));
-    expect(byCat.get('رواتب الموظفين')).toBe(8500);
-    // مسح مصروف الإيجار (الثالث المضاف).
-    const rentItem = (rep.body.items as any[]).find((i: any) => i.label === 'إيجار مقر');
+    expect(byCat.get(testCatName)).toBe(8500);
+    // مسح مصروف الإيجار (الثالث المضاف — بتسمية هذا التشغيل).
+    const rentItem = (rep.body.items as any[]).find((i: any) => i.label === `إيجار مقر ${TAG}`);
     expect(rentItem).toBeTruthy();
     const del = await req('DELETE', `/finance/expenses/${rentItem.id}`, empManage.token);
     expect([200, 201]).toContain(del.status);
     const after = await get('/finance/expenses', owner);
     expect((after.body.items as any[]).some((i: any) => i.id === rentItem.id)).toBe(false);
-    expect(new Map((after.body.totals.byCategory as any[]).map((c: any) => [c.categoryName, Number(c.total)])).has('إيجارات')).toBe(false);
     // تعديل/مسح غير الموجود 404 (لا 500).
     const fakeId = '00000000-0000-0000-0000-000000000000';
     expect((await req('PATCH', `/finance/expenses/${fakeId}`, empManage.token, { amount: 5 })).status).toBe(404);
     expect((await req('DELETE', `/finance/expenses/${fakeId}`, empManage.token)).status).toBe(404);
     // مبلغ غير صالح 400.
     const bad = await req('POST', '/finance/expenses', empManage.token, {
-      date: monthFrom, label: 'مبلغ صفر', amount: 0, categoryId: salariesId,
+      date: monthFrom, label: 'مبلغ صفر', amount: 0, categoryId: testCatId,
     });
     expect(bad.status).toBe(400);
   });
 
   it('فئة مستخدمة لا تُمسح (400)؛ الفارغة تُمسح', async () => {
-    const used = await req('DELETE', `/finance/expense-categories/${salariesId}`, owner);
+    const used = await req('DELETE', `/finance/expense-categories/${testCatId}`, owner);
     expect(used.status).toBe(400);
-    const catsNow = await get('/finance/expense-categories', owner);
-    const maintenance = (catsNow.body as any[]).find((c: any) => c.name === 'صيانة');
-    expect(maintenance).toBeTruthy();
-    const del = await req('DELETE', `/finance/expense-categories/${maintenance.id}`, owner);
+    const emptyName = `فئة فارغة ${TAG}`;
+    const created = await req('POST', '/finance/expense-categories', owner, { name: emptyName });
+    expect([200, 201]).toContain(created.status);
+    const del = await req('DELETE', `/finance/expense-categories/${created.body.id}`, owner);
     expect([200, 201]).toContain(del.status);
     const after = await get('/finance/expense-categories', owner);
-    expect((after.body as any[]).some((c: any) => c.name === 'صيانة')).toBe(false);
+    expect((after.body as any[]).some((c: any) => c.name === emptyName)).toBe(false);
   });
 
   it('تقرير المالك المالي: التكاليف بالفئة والربح يطرحها (المعادلة كما هي)', async () => {
+    const before = await get(`/finance/report?from=${monthFrom}&to=${monthTo}`, owner);
+    expect(before.status).toBe(200);
+    const baseCosts = Number(before.body.totals.costs);
+    const byCatBefore = new Map((before.body.costsByCategory as any[]).map((c: any) => [c.categoryName, Number(c.total)]));
+    const baseCat = Number(byCatBefore.get(testCatName) ?? 0);
+    // مصروف جديد في فئة الاختبار — الفرق لازم يظهر في التكاليف والتفصيلة.
+    const add = await req('POST', '/finance/expenses', empManage.token, {
+      date: monthFrom, label: `مصروف تقرير ${TAG}`, amount: 700, categoryId: testCatId,
+    });
+    expect([200, 201]).toContain(add.status);
     const rep = await get(`/finance/report?from=${monthFrom}&to=${monthTo}`, owner);
     expect(rep.status).toBe(200);
     const t = rep.body.totals;
-    // المصروفات في النطاق بعد التعديل/المسح: 5500 + 3000 = 8500.
-    expect(Number(t.costs)).toBe(8500);
+    expect(Number(t.costs) - baseCosts).toBe(700);
     const byCat = new Map((rep.body.costsByCategory as any[]).map((c: any) => [c.categoryName, Number(c.total)]));
-    expect(byCat.get('رواتب الموظفين')).toBe(8500);
-    expect(byCat.has('إيجارات')).toBe(false);
+    expect(Number(byCat.get(testCatName)) - baseCat).toBe(700);
     // المعادلة: paid + subscription + adRevenue − commission − refunded − costs = profit.
     const expected = Number(t.paid) + Number(t.subscription) + Number(t.adRevenue)
       - Number(t.commission) - Number(t.refunded) - Number(t.costs);
