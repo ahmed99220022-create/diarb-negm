@@ -38,6 +38,7 @@ import { defaultDeliveryFeeOf } from '../delivery-math';
 /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
  *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
 import { computeEmployeeCommission, rateAt } from '../employee-commission';
+import { bookingPaymentParts, isSoldBookingStatus } from '../finance/finance-buckets';
 import type { CommissionRateRow } from '../employee-commission';
 /** حالات الاسترداد المعتمدة — نفس قائمة finance.module.ts
  *  (APPROVED_REFUND_STATUSES، غير مصدَّرة): المال خرج فعلًا من ذمة
@@ -2564,6 +2565,9 @@ export class OpsService {
    *  التاجر تقتصر على تجاره هو.
    *  - الفترة حسب تاريخ إنشاء الطلب (نفس قاعدة التقارير المالية)،
    *    والاسترداد حسب وقت اعتماده (reviewedAt وإلا createdAt).
+   *  - الحجوزات: عمولتها تتراكم مع كل دفعة فعلية (bookingPaymentParts:
+   *    دفعة أولى بتاريخ paidAt + باقي بتاريخ balancePaidAt) — النسبة
+   *    السارية وقت كل دفعة، والفترة حسب تاريخ الدفع لا إنشاء الحجز.
    *  - المنفذ = حالة مباعة (isSoldOrderStatus)؛ المعلّق = بانتظار
    *    تأكيد الدفع/جديد؛ الملغي لا يُحسب في أي عمود. */
   async employeeCommissionsReport(user: AuthedUser, q: { employeeId?: string; vendorId?: string; from?: string; to?: string }) {
@@ -2636,7 +2640,7 @@ export class OpsService {
     // الاستردادات المعتمدة: حسب وقت الاعتماد (reviewedAt وإلا createdAt).
     const refundRows = vendorIds.length
       ? await this.refunds.createQueryBuilder('r')
-        .where('r.kind = :kind', { kind: 'order' })
+        .where('r.kind IN (:...kinds)', { kinds: ['order', 'booking'] })
         .andWhere('r."vendorId" IN (:...vids)', { vids: vendorIds })
         .andWhere('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] })
         .getMany()
@@ -2659,6 +2663,18 @@ export class OpsService {
       list.push({ fromDate: p.fromDate, toDate: p.toDate, paidAt: p.paidAt });
       paidByEmp.set(p.employeeId, list);
     }
+    // الحجوزات: تُحمّل كلها (بلا فلتر تاريخ إنشاء — تاريخ الدفع
+    // الفعلي هو ما يحكم)، ويُؤخذ منها المباع فقط.
+    const bookings = vendorIds.length
+      ? await this.bookings.find({ where: { vendorId: In(vendorIds) }, order: { createdAt: 'ASC' } })
+      : [];
+    const bookingsByVendor = new Map<string, typeof bookings>();
+    for (const b of bookings) {
+      if (!b.vendorId || !isSoldBookingStatus(b.status)) continue;
+      const list = bookingsByVendor.get(b.vendorId) ?? [];
+      list.push(b);
+      bookingsByVendor.set(b.vendorId, list);
+    }
     const ordersByVendor = new Map<string, typeof orders>();
     for (const o of orders) {
       if (!o.vendorId) continue; // طلب مفتوح بلا تاجر: لا عمولة موظف عليه.
@@ -2668,7 +2684,7 @@ export class OpsService {
     }
     const refundsByVendor = new Map<string, typeof refundsInRange>();
     for (const r of refundsInRange) {
-      if (!r.orderId) continue;
+      if (!r.orderId && !r.bookingId) continue;
       const list = refundsByVendor.get(r.vendorId) ?? [];
       list.push(r);
       refundsByVendor.set(r.vendorId, list);
@@ -2686,8 +2702,27 @@ export class OpsService {
         net: number; commission: number; ratesUsed: number[];
       }> = [];
       for (const v of empVendors) {
+        // أجزاء دفع الحجوزات المباعة: كل دفعة فعلية صف مستقل بتاريخ
+        // دفعها (النسبة السارية وقت الدفعة، والفترة حسب تاريخ الدفع).
+        const bookingRows = (bookingsByVendor.get(v.id) ?? []).flatMap((b) =>
+          bookingPaymentParts({
+            paidAmount: Number(b.paidAmount ?? 0),
+            paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+            paidCashAmount: Number(b.paidCashAmount ?? 0),
+            paidAt: b.paidAt ?? null,
+            balancePaidAt: b.balancePaidAt ?? null,
+          }).flatMap((part) => {
+            const at = part.at ?? b.paidAt ?? b.createdAt;
+            if (from && at < from) return [];
+            if (to && at > to) return [];
+            return [{ vendorId: v.id, total: part.amount, status: 'delivered', createdAt: at }];
+          }),
+        );
         const c = computeEmployeeCommission(
-          (ordersByVendor.get(v.id) ?? []).map((o) => ({ vendorId: v.id, total: Number(o.total), status: o.status, createdAt: o.createdAt })),
+          [
+            ...(ordersByVendor.get(v.id) ?? []).map((o) => ({ vendorId: v.id, total: Number(o.total), status: o.status, createdAt: o.createdAt })),
+            ...bookingRows,
+          ],
           (refundsByVendor.get(v.id) ?? []).map((r) => ({ vendorId: v.id, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt })),
           rates,
         );

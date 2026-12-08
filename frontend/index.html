@@ -15893,7 +15893,7 @@ function exportStatsCSV(){
   var t = st.data.totals || {};
   rows.push([]);
   rows.push(['الإجماليات','','','','','','','','','','', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
-  rows.push(['الربح (مدفوع + اشتراك + إعلانات − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
+  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة موظفين − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
@@ -41173,9 +41173,9 @@ function wfinTotalsHTML(t, opts){
     + (opts.extra ? statCard('wallet', 'اشتراك مدفوع', egp(Number(t.subscription || 0)), 'مدفوعات اشتراكات مؤكدة في الفترة') : '')
     + (opts.extra ? statCard('tag', 'إعلانات مدفوعة', egp(Number(t.adRevenue || 0)), 'إيراد الإعلانات المدفوعة المؤكدة في الفترة') : '')
     + (opts.extra ? statCard('wallet', 'عمولة مسددة للمالك', egp(Number(t.commissionSettled || 0)), 'عمولات سُددت للمالك فعلًا في الفترة — رقم إخباري، لا يدخل في معادلة الربح') : '')
-    + statCard('wallet', 'الربح', egp(Number(t.profit || 0)), 'مدفوع + اشتراك + إعلانات − مسترد − تكاليف — عمولة التجار دخل مضمّن في المدفوع')
+    + statCard('wallet', 'الربح', egp(Number(t.profit || 0)), 'مدفوع + اشتراك + إعلانات − عمولة موظفين − مسترد − تكاليف — عمولة التجار دخل مضمّن في المدفوع')
     + '</div>'
-    + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = مدفوع (' + egp(Number(t.paid || 0)) + ') + اشتراك (' + egp(Number(t.subscription || 0)) + ') + إعلانات (' + egp(Number(t.adRevenue || 0)) + ') − مسترد (' + egp(Number(t.refunded || 0)) + ') − تكاليف (' + egp(Number(t.costs || 0)) + ') = ' + egp(Number(t.profit || 0)) + '</b> — عمولة التجار (' + egp(Number(t.commission || 0)) + ') دخل للمنصة مضمّن في المدفوع فلا تُطرح ولا تُضاف؛ إجمالي المبالغ (قبل التصفية): ' + egp(Number(t.gross || 0)) + '.</p>';
+    + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = مدفوع (' + egp(Number(t.paid || 0)) + ') + اشتراك (' + egp(Number(t.subscription || 0)) + ') + إعلانات (' + egp(Number(t.adRevenue || 0)) + ') − عمولة موظفين (' + egp(Number(t.employeeCommission || 0)) + ') − مسترد (' + egp(Number(t.refunded || 0)) + ') − تكاليف (' + egp(Number(t.costs || 0)) + ') = ' + egp(Number(t.profit || 0)) + '</b> — عمولة التجار (' + egp(Number(t.commission || 0)) + ') دخل للمنصة مضمّن في المدفوع فلا تُطرح ولا تُضاف؛ إجمالي المبالغ (قبل التصفية): ' + egp(Number(t.gross || 0)) + '.</p>';
 }
 function wfinAggTableHTML(title, rows, kind){
   if(!rows || !rows.length) return '';
@@ -41435,8 +41435,8 @@ function budgetPLCompute(t){
   /* عمولة التجار دخل للمنصة (قرار أحمد 2026-12-08: «طالعة من التاجر
      وداخلة عندي») — شريحة من «المدفوع» فتُعرض في الإيرادات ولا تُضاف
      إلى الإجمالي. وعمولة الموظفين (إحالة) هي وحدها سطر مصروف من نوع
-     العمولة (0 في هذا الفرع — لا إجمالي لها من الخادم بعد؛ تُمرَّر
-     من totals.employeeCommission عند دمج فرع عمولات الموظفين). */
+     العمولة (تُمرَّر من totals.employeeCommission — المتراكمة في
+     الفترة على طلبات/حجوزات التجار اللي جابهم الموظف). */
   var vendorComm = Number(t.commission || 0), empComm = Number(t.employeeCommission || 0);
   var ref = Number(t.refunded || 0), costs = Number(t.costs || 0);
   var rev = Math.round((paid + sub + ad) * 100) / 100;
@@ -41506,7 +41506,7 @@ function adminBudgetPL(){
   /* المصروفات — سطر العمولة الوحيد هنا عمولة الموظفين (إحالة)؛
      عمولة التجار دخل فهي في الإيرادات أعلاه لا هنا. */
   h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>البند</th><th style="text-align:end">المبلغ</th></tr></thead><tbody>'
-    + budgetPLRowHTML('عمولة موظفين (إحالة)', pl.employeeCommission, 'مصروف على المنصة — عمولة الموظف اللي جاب التاجر؛ لا إجمالي لها من الخادم في هذا الفرع بعد، فتظهر صفرًا حتى دمج فرع عمولات الموظفين')
+    + budgetPLRowHTML('عمولة موظفين (إحالة)', pl.employeeCommission, 'مصروف على المنصة — عمولة الموظف اللي جاب التاجر، المتراكمة في الفترة')
     + budgetPLRowHTML('مسترد', pl.refunded, 'استردادات معتمدة في الفترة')
     + budgetPLRowHTML('تكاليف المنصة', pl.costs, 'تكاليف مسجلة في الفترة (GET /finance/costs) — تفصيلها أدناه')
     + '<tr><td><b>إجمالي المصروفات</b></td><td style="text-align:end"><b>' + egp(pl.expensesTotal) + '</b></td></tr>'

@@ -21,6 +21,7 @@ import {
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
   DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, ReceivableAlert, Notification, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
+  EmployeeCommissionRate,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
@@ -33,7 +34,9 @@ import {
 } from '../commission';
 import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
+  bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus,
 } from './finance-buckets';
+import { computeEmployeeCommission } from '../employee-commission';
 import {
   DEFAULT_EXPENSE_CATEGORIES, UNCATEGORIZED_EXPENSE_NAME,
   expenseReportRange, groupExpensesByCategory,
@@ -282,6 +285,7 @@ export class FinanceService {
     // كل تنبيه يوصل push + صف جرس — PushService هنا لنفس الغرض (نمط commerce.notify()).
     @InjectRepository(BudgetAlert) private alerts: Repository<BudgetAlert>,
     @InjectRepository(RoleEntity) private roleRows: Repository<RoleEntity>,
+    @InjectRepository(EmployeeCommissionRate) private empCommRates: Repository<EmployeeCommissionRate>,
     private push: PushService,
   ) {}
 
@@ -529,6 +533,78 @@ export class FinanceService {
       });
     }
     return out;
+  }
+
+  /** عمولة الموظفين (إحالة) المتراكمة في نطاق التقرير وفترته —
+   *  المصروف الوحيد للعمولات في قائمة الدخل. نفس قواعد تقرير
+   *  العمولات (ops): الطلب المباع × النسبة السارية وقت إنشائه،
+   *  والحجز المباع بأجزاء دفعه (العربون بتاريخ paidAt والباقي
+   *  بتاريخ balancePaidAt — النسبة السارية وقت كل دفعة)، ناقص
+   *  الاستردادات المعتمدة × النسبة وقت اعتمادها. الفترة للطلبات
+   *  بتاريخ الإنشاء (orderList مصفّاة عليها أصلًا) ولأجزاء الحجز
+   *  بتاريخ الدفع (الحجوزات تُحمّل هنا بلا فلتر إنشاء). تجار بلا
+   *  جالب (recruitedByEmployeeId null) بلا عمولة. نطاق العميل/
+   *  المندوب (vendorRows فارغة): تجار سطور التقرير نفسها. */
+  private async accruedEmployeeCommission(
+    vendorRows: Vendor[],
+    orderList: Order[],
+    range: { start: Date | null; end: Date | null },
+  ): Promise<number> {
+    let vendors = vendorRows;
+    if (!vendors.length) {
+      const ids = [...new Set(orderList.map((o) => o.vendorId).filter((x): x is string => !!x))];
+      vendors = ids.length ? await this.vendors.find({ where: ids.map((id) => ({ id })) }) : [];
+    }
+    const recruited = vendors.filter((v) => !!v.recruitedByEmployeeId);
+    if (!recruited.length) return 0;
+    const vendorIds = recruited.map((v) => v.id);
+    const rateRows = await this.empCommRates.find({ order: { effectiveFrom: 'ASC' } });
+    const ratesByEmp = new Map<string, { ratePercent: number; effectiveFrom: Date | string }[]>();
+    for (const r of rateRows) {
+      const list = ratesByEmp.get(r.employeeId) ?? [];
+      list.push({ ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom });
+      ratesByEmp.set(r.employeeId, list);
+    }
+    const bookings = await this.bookings.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
+    const refundRows = await this.refunds.createQueryBuilder('r')
+      .where('r."vendorId" IN (:...vids)', { vids: vendorIds })
+      .andWhere('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] })
+      .getMany();
+    const refundsInRange = refundRows.filter((r) => {
+      const at = r.reviewedAt ?? r.createdAt;
+      if (range.start && at < range.start) return false;
+      if (range.end && at > range.end) return false;
+      return true;
+    });
+    let total = 0;
+    for (const v of recruited) {
+      const rates = ratesByEmp.get(v.recruitedByEmployeeId!) ?? [];
+      if (!rates.length) continue;
+      const orderRows = orderList
+        .filter((o) => o.vendorId === v.id && isSoldOrderStatus(o.status))
+        .map((o) => ({ vendorId: v.id, total: Number(o.total), status: o.status, createdAt: o.createdAt }));
+      const bookingRows = bookings
+        .filter((b) => b.vendorId === v.id && isSoldBookingStatus(b.status))
+        .flatMap((b) => bookingPaymentParts({
+          paidAmount: Number(b.paidAmount ?? 0),
+          paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+          paidCashAmount: Number(b.paidCashAmount ?? 0),
+          paidAt: b.paidAt ?? null,
+          balancePaidAt: b.balancePaidAt ?? null,
+        }).flatMap((part) => {
+          const at = part.at ?? b.paidAt ?? b.createdAt;
+          if (range.start && at < range.start) return [];
+          if (range.end && at > range.end) return [];
+          return [{ vendorId: v.id, total: part.amount, status: 'delivered', createdAt: at }];
+        }));
+      const refundPartRows = refundsInRange
+        .filter((r) => r.vendorId === v.id)
+        .map((r) => ({ vendorId: v.id, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt }));
+      total = round2(total + computeEmployeeCommission(
+        [...orderRows, ...bookingRows], refundPartRows, rates,
+      ).commission);
+    }
+    return total;
   }
 
   // ---- GET /finance/vendor-account ----
@@ -1080,6 +1156,14 @@ export class FinanceService {
       }))).byCategory;
     }
 
+    // عمولة الموظفين (إحالة) المتراكمة في الفترة — مصروف قائمة
+    // الدخل الوحيد من العمولات (قرار أحمد 2026-12-08 23:09: عمولة
+    // التجار دخل لا مصروف). تُحسب بنفس دالة تقرير العمولات على
+    // طلبات/حجوزات الفترة في نطاق التقرير.
+    const employeeCommission = await this.accruedEmployeeCommission(
+      vendorRows, orderList, range,
+    );
+
     // ترتيب السطور: الأحدث أولًا (بالتاريخ ثم الوقت).
     lines.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
 
@@ -1087,6 +1171,7 @@ export class FinanceService {
       lines, buckets: lines.map((l) => l.bucket),
       subscription: subscriptionTotal, adRevenue: adRevenueTotal, costs: costsTotal,
       commissionSettled: commissionSettledTotal,
+      employeeCommission,
     });
 
     // ---- byVendor (F8 — النسبة الفعالة + النموذج في كل صف) ----
@@ -3617,6 +3702,7 @@ export class FinanceController {
     DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, Subscription,
     PlanPriceHistory, Settlement, Employee, ReceivableAlert, Notification, Budget,
     RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
+    EmployeeCommissionRate,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],
