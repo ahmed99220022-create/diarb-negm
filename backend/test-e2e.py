@@ -9743,19 +9743,20 @@ check("R35 D11 customer cancels a >24h service booking on the server (full refun
 s, _r35_bk_v = call("GET", "/bookings", hsv_owner)
 check("R35 D11 vendor sees the cancelled service booking (no longer live)",
       s == 200 and any(b.get("id") == _r35_bk_far["id"] and b.get("status") == "cancelled" for b in _r35_bk_v), len(_r35_bk_v) if isinstance(_r35_bk_v, list) else _r35_bk_v)
-# The near booking must land <24h from now at ANY run hour: today
-# evening (19:00) when run before noon, else tomorrow morning (09:00).
-# (Booking «tomorrow morning» at 03:00 Cairo is 30h away — the server
-# correctly applies the full-refund rule, so the old fixed date flaked.)
-_r35_now_cairo = datetime.datetime.now(_CAIRO_TZ)
-if _r35_now_cairo.hour < 12:
-    _r35_near_date, _r35_near_slot = _cairo_today().isoformat(), "evening"
-else:
-    _r35_near_date, _r35_near_slot = (_cairo_today() + datetime.timedelta(days=1)).isoformat(), "morning"
-_r35_tomorrow = _r35_near_date
+_r35_tomorrow = (_cairo_today() + datetime.timedelta(days=1)).isoformat()
+# F32-bookings — the near case is now DETERMINISTIC: a service slot
+# ~5h out is inside 24h at ANY hour of the day. (The old version
+# booked tomorrow 09:00 and expected 0, which is only true when the
+# suite runs after 09:00 Cairo — before that the booking is truly
+# >24h away and the correct rule refunds in full. The refund is
+# priced by TRUE time-to-booking, never by the hour the suite runs.)
+_r35_near_dt = datetime.datetime.now(_CAIRO_TZ) + datetime.timedelta(hours=5)
+_r35_near_date = _r35_near_dt.date().isoformat()
+_r35_near_time = _r35_near_dt.strftime("%H:%M")
 s, _r35_bk_near = call("POST", "/bookings/service", customer, {
     "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_near_date,
-    "timeSlot": _r35_near_slot, "paymentMethod": "vodafone_cash"})
+    "timeSlot": _r35_near_time, "paymentMethod": "vodafone_cash"})
+>>>>>>> d8f0b0b (F32 bookings-deep: Cairo-time refunds, orphan product leg, unresolvable-refund review)
 assert s in (200, 201), f"R35 near service booking -> {s} {_r35_bk_near}"
 s, _r35_mp2 = call("POST", f"/bookings/{_r35_bk_near['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
 assert s in (200, 201) and _r35_mp2.get("paymentStatus") == "receipt_submitted", f"R35 mark-paid 2 -> {s} {_r35_mp2}"
@@ -9766,6 +9767,29 @@ check("R35 D11 customer cancels a ≤24h service booking on the server (ZERO ref
       s in (200, 201) and _r35_cx_near.get("status") == "cancelled"
       and float(_r35_cx_near.get("refund", {}).get("amount") or 0) == 0
       and _r35_cx_near.get("refund", {}).get("rule") == "booking_none_24h", _r35_cx_near.get("refund"))
+# F32-bookings — tomorrow 09:00 Cairo: the expected refund follows
+# TRUE time-to-booking, whatever hour the suite runs at (full when
+# >24h away, zero when ≤24h). This pins the Cairo-time computation:
+# the old naive-UTC parse read 2h long and refunded in full for a
+# booking truly 22–24h away.
+_r35_bnd_date = (_cairo_today() + datetime.timedelta(days=1)).isoformat()
+_r35_bnd_appt = datetime.datetime.fromisoformat(_r35_bnd_date + "T09:00:00").replace(tzinfo=_CAIRO_TZ)
+_r35_bnd_hours = (_r35_bnd_appt - datetime.datetime.now(_CAIRO_TZ)).total_seconds() / 3600
+_r35_bnd_full = _r35_bnd_hours > 24
+s, _r35_bk_bnd = call("POST", "/bookings/service", customer, {
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_bnd_date,
+    "timeSlot": "morning", "paymentMethod": "vodafone_cash"})
+assert s in (200, 201), f"R35 boundary service booking -> {s} {_r35_bk_bnd}"
+s, _r35_mp3 = call("POST", f"/bookings/{_r35_bk_bnd['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
+assert s in (200, 201) and _r35_mp3.get("paymentStatus") == "receipt_submitted", f"R35 mark-paid 3 -> {s} {_r35_mp3}"
+s, _r35_cf3 = call("POST", f"/bookings/{_r35_bk_bnd['id']}/confirm-payment", hsv_owner)
+assert s in (200, 201) and _r35_cf3.get("paymentStatus") == "paid", f"R35 vendor confirm 3 -> {s} {_r35_cf3}"
+s, _r35_cx_bnd = call("POST", f"/bookings/{_r35_bk_bnd['id']}/cancel", customer, {})
+check("R35 D11 tomorrow-09:00 cancel follows true time-to-booking (F32 Cairo fix)",
+      s in (200, 201) and _r35_cx_bnd.get("status") == "cancelled"
+      and float(_r35_cx_bnd.get("refund", {}).get("amount") or 0) == (200 if _r35_bnd_full else 0)
+      and _r35_cx_bnd.get("refund", {}).get("rule") == ("booking_full_24h" if _r35_bnd_full else "booking_none_24h"),
+      {"hours": round(_r35_bnd_hours, 2), "expect_full": _r35_bnd_full, "refund": _r35_cx_bnd.get("refund")})
 
 # --- R35 D-44: news is published on the server, not local-only ---
 _r35_news_title = f"خبر اختبار R35-{int(time.time())}"

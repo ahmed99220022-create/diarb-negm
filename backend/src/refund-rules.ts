@@ -169,6 +169,43 @@ export function hoursUntil(appointmentAt: string | Date | null | undefined, now:
   return (t - now.getTime()) / 3600000;
 }
 
+/** F32-bookings — the appointment instant for a booking's Cairo wall
+ *  time (date YYYY-MM-DD + startTime HH:MM). Booking times ARE Cairo
+ *  wall time (the app pins TZ=Africa/Cairo in main.ts), but the naive
+ *  ISO string `${date}T${startTime}:00` parses as UTC, so hoursUntil
+ *  used to read 2h too long in winter (3h in summer) and flipped
+ *  refunds across the 24h/48h bands: a booking truly 22h away read as
+ *  24h+ and refunded in full when the rule says 0, and a field booking
+ *  truly 47h away read as 49h and refunded 100% instead of 50%.
+ *  This helper resolves the wall time in Africa/Cairo via Intl
+ *  (DST-correct, independent of the process TZ) so the refund is
+ *  priced by TRUE time-to-booking. Callers must pass its result —
+ *  never the naive ISO string — into hoursUntil/computeBookingRefund. */
+const CAIRO_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Africa/Cairo', hour12: false,
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+function cairoOffsetMs(t: number): number {
+  const parts = CAIRO_FMT.formatToParts(new Date(t));
+  const get = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  let hour = get('hour');
+  if (hour === 24) hour = 0; // Intl midnight quirk with hour12:false
+  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second'));
+  return asUtc - t;
+}
+export function cairoAppointmentInstant(date: string, startTime: string): Date {
+  const [y, m, d] = String(date).split('-').map(Number);
+  const [hh, mm] = String(startTime).split(':').map(Number);
+  if (!y || !m || !d || Number.isNaN(hh) || Number.isNaN(mm)) return new Date(NaN);
+  const wallAsUtc = Date.UTC(y, m - 1, d, hh || 0, mm || 0);
+  // Offset at the wall time, then re-check at the resolved instant
+  // (DST transitions move the offset; two passes converge).
+  let t = wallAsUtc - cairoOffsetMs(wallAsUtc);
+  t = wallAsUtc - cairoOffsetMs(t);
+  return new Date(t);
+}
+
 export interface ComputeBookingRefundInput {
   /** Paid amount (booking totalPrice; for tables the deposit). */
   paidAmount: number;
