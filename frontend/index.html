@@ -4568,6 +4568,12 @@ function r63StoredName(b, input){
   if(input === 'instapay') return d.instapayName || '';
   return w[input] || '';
 }
+/* اسم البنك المسجّل للتحويل البنكي (أحمد 2026-12-08): يظهر للعميل مع
+   رقم الحساب في شاشة الدفع — ده اسم البنك نفسه مش اسم صاحب الحساب. */
+function r63StoredBankName(b){
+  var d = (b && b.paymentDetails) || {};
+  return d.bankName || '';
+}
 /* حقول طرق الدفع الست (مربع تفعيل + رقم) — تُستخدم في تبويب بيانات
    الدفع (prefix 'vpd') ونافذة تعديل المالك (prefix 'w45') بالقيم
    نفسها. الطريقة المقفولة: حقلها معطّل (رمادي) لكن الرقم المحفوظ
@@ -4587,6 +4593,9 @@ function r63PayFieldsHTML(b, prefix){
     return '<div class="field">' + cb
       + '<input id="' + prefix + '-' + m.input + '" dir="ltr" value="' + esc(val) + '" placeholder="' + m.ph + '"' + (on ? '' : ' disabled') + ' />'
       + '<input id="' + prefix + '-name-' + m.input + '" value="' + esc(nm) + '" placeholder="اسم صاحب الحساب كما يظهر عند الدفع (مثال: محمد أحمد)"' + (on ? '' : ' disabled') + ' />'
+      /* اسم البنك إجباري مع رقم الحساب (أحمد 2026-12-08) — حقل تالت
+         للتحويل البنكي بس؛ العميل يشوفه مع الرقم في شاشة الدفع. */
+      + ((m.code === 'bank_transfer') ? '<input id="' + prefix + '-bankname" value="' + esc(r63StoredBankName(b)) + '" placeholder="اسم البنك (مثال: البنك الأهلي المصري)"' + (on ? '' : ' disabled') + ' />' : '')
       + '<span class="small muted" id="' + prefix + '-hint-' + m.code + '" style="display:' + hintShow + '">محفوظ — فعّله لعرضه</span></div>';
   }).join('');
 }
@@ -4602,6 +4611,11 @@ function r63SyncPayInput(prefix, code){
   var on = !!(cb && cb.checked);
   if(inp) inp.disabled = !on;
   if(nmInp) nmInp.disabled = !on;
+  /* حقل اسم البنك يتبع مربع التحويل البنكي بس. */
+  if(m.code === 'bank_transfer'){
+    var bnInp = document.getElementById(prefix + '-bankname');
+    if(bnInp) bnInp.disabled = !on;
+  }
   if(hint) hint.style.display = (!on && inp && inp.value.trim()) ? '' : 'none';
 }
 /* تغيير مربع تفعيل: إلغاء تفعيل آخر طريقة مفعّلة مرفوض — لازم تفضل
@@ -4624,9 +4638,12 @@ function r63ReadPayForm(prefix){
   var bank = v(prefix + '-bank'), vf = v(prefix + '-vodafone'), et = v(prefix + '-etisalat'), orr = v(prefix + '-orange'), ip = v(prefix + '-instapay');
   /* S4b — أسماء أصحاب الحسابات (إجبارية مع الأرقام، انظر التحقق). */
   var bankName = v(prefix + '-name-bank'), vfName = v(prefix + '-name-vodafone'), etName = v(prefix + '-name-etisalat'), orName = v(prefix + '-name-orange'), ipName = v(prefix + '-name-instapay');
+  /* اسم البنك (أحمد 2026-12-08) — حقل منفصل عن اسم صاحب الحساب. */
+  var bankNm = v(prefix + '-bankname');
   var pd = {};
   if(bank) pd.bankAccount = bank;
   if(bankName) pd.bankAccountName = bankName;
+  if(bankNm) pd.bankName = bankNm;
   if(vf || et || orr) pd.wallets = {};
   if(vf) pd.wallets.vodafone = vf;
   if(et) pd.wallets.etisalat = et;
@@ -4639,7 +4656,7 @@ function r63ReadPayForm(prefix){
   if(ipName) pd.instapayName = ipName;
   var enabled = [];
   R63_METHODS.forEach(function(m){ var cb = document.getElementById(prefix + '-en-' + m.code); if(cb && cb.checked) enabled.push(m.code); });
-  return {pd: pd, enabled: enabled, vals: {bank: bank, vodafone: vf, etisalat: et, orange: orr, instapay: ip}, names: {bank: bankName, vodafone: vfName, etisalat: etName, orange: orName, instapay: ipName}};
+  return {pd: pd, enabled: enabled, vals: {bank: bank, vodafone: vf, etisalat: et, orange: orr, instapay: ip}, names: {bank: bankName, vodafone: vfName, etisalat: etName, orange: orName, instapay: ipName}, bankName: bankNm};
 }
 /* تحقق قبل أي طلب للخادم (نمط saveAddressForm): طريقة مفعّلة لازم
    يكون لها رقم صحيح الشكل؛ رسالة لكل حقل والتبويب/النافذة يفضلان مكانهما. */
@@ -4666,6 +4683,9 @@ function r63ValidatePayForm(f){
        الدفع (النظام يقارن به اسم المستلم في الإيصال). */
     var nmKey = (c.code === 'vodafone_cash') ? 'vodafone' : (c.code === 'etisalat_cash') ? 'etisalat' : (c.code === 'orange_cash') ? 'orange' : (c.code === 'instapay') ? 'instapay' : 'bank';
     if(!(f.names && f.names[nmKey])){ toast('اكتب اسم صاحب الحساب لـ «' + c.label + '» زي ما بيظهر عند الدفع — من غيره النظام مش هيقدر يطابق اسم المستلم في الإيصالات.', true); return false; }
+    /* اسم البنك إجباري مع رقم الحساب (أحمد 2026-12-08): العميل لازم
+       يشوف البنك مع الرقم عشان يعرف يحوّل على أنهو بنك. */
+    if(c.code === 'bank_transfer' && !(f.bankName && f.bankName.trim().length >= 2 && f.bankName.trim().length <= 60)){ toast('اكتب اسم البنك لـ «التحويل البنكي» (مثال: البنك الأهلي المصري) — من غيره العميل مش هيعرف يحوّل على أنهو بنك.', true); return false; }
   }
   return true;
 }
@@ -4686,6 +4706,8 @@ function vendorPayDetailsTab(b){
        المطابقة تتخطاها، فكمّل الاسم عشان النظام يقدر يطابق اسم
        المستلم في الإيصالات. */
     + (function(){ var missing = []; R63_METHODS.forEach(function(m){ if(!m.input) return; if(enabled.indexOf(m.code) > -1 && r63StoredValue(b, m.input) && !r63StoredName(b, m.input)) missing.push(m.label); }); return missing.length ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل اسم صاحب الحساب لـ: <b>'+missing.join('، ')+'</b> — من غير الاسم النظام مش هيقدر يطابق اسم المستلم في الإيصالات (الاسم بيظهر لك وللمالك بس، والعميل بيشوف الرقم بس).</span></div>' : ''; })()
+    /* اسم البنك ناقص (أحمد 2026-12-08): رقم بنكي مسجّل بلا اسم بنك. */
+    + (function(){ if(enabled.indexOf('bank_transfer') === -1 || !r63StoredValue(b, 'bank') || r63StoredBankName(b)) return ''; return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل <b>اسم البنك</b> للتحويل البنكي — من غيره العميل هيشوف رقم الحساب بس ومش هيعرف يحوّل على أنهو بنك.</span></div>'; })()
     + '<div class="notice '+(dig.length ? 'notice-green' : 'notice-red')+' style="margin-bottom:12px">'+icon('info')+'<span>'+(dig.length ? 'طرق الدفع المفعّلة عندك الآن: <b>'+enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'</b> — يستطيع المستخدمين الدفع المسبق عبر أي طريقة رقمية منها.' : (enabled.indexOf('cash_on_delivery') > -1 ? '<b>مفعّل عندك «الدفع عند الاستلام» بس</b> — لن يستطيع المستخدمين إتمام أي دفع مسبق إليك (حجوزات وأدوية وطلبات مدفوعة) حتى تفعّل طريقة رقمية واحدة على الأقل أدناه.' : '<b>مفيش طريقة دفع مفعّلة</b> — فعّل طريقة واحدة على الأقل أدناه.'))+'</span></div>'
     + '<div class="form-grid">'
     + r63PayFieldsHTML(b, 'vpd')
@@ -5927,6 +5949,7 @@ function adminMerchants(){
     + '<div class="field"><label for="mf-phone">رقم الهاتف *</label><input id="mf-phone" required placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="mf-area">المنطقة</label><input id="mf-area" placeholder="وسط البلد" value="وسط البلد" /></div>'
     + '<div class="field"><label for="mf-bank">رقم الحساب البنكي (اختياري — بيانات الدفع المباشر)</label><input id="mf-bank" dir="ltr" placeholder="رقم الحساب البنكي لصاحب النشاط" /></div>'
+    + '<div class="field"><label for="mf-bankname">اسم البنك (اختياري — مع رقم الحساب البنكي)</label><input id="mf-bankname" placeholder="مثال: البنك الأهلي المصري" /></div>'
     + '<div class="field"><label for="mf-vodafone">فودافون كاش (اختياري)</label><input id="mf-vodafone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="mf-etisalat">اتصالات كاش (اختياري)</label><input id="mf-etisalat" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="mf-orange">أورنج كاش (اختياري)</label><input id="mf-orange" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
@@ -5986,11 +6009,13 @@ function addMerchant(ev){
   var hours = ((document.getElementById('mf-hours') || {}).value || '').trim();
   var pd = {};
   var _bank = (document.getElementById('mf-bank')||{value:''}).value.trim();
+  var _bankNm = (document.getElementById('mf-bankname')||{value:''}).value.trim();
   var _vf = (document.getElementById('mf-vodafone')||{value:''}).value.trim();
   var _et = (document.getElementById('mf-etisalat')||{value:''}).value.trim();
   var _or = (document.getElementById('mf-orange')||{value:''}).value.trim();
   var _ip = (document.getElementById('mf-instapay')||{value:''}).value.trim();
   if(_bank) pd.bankAccount = _bank;
+  if(_bank && _bankNm) pd.bankName = _bankNm;
   if(_vf || _et || _or) pd.wallets = {};
   if(_vf) pd.wallets.vodafone = _vf;
   if(_et) pd.wallets.etisalat = _et;
@@ -21367,6 +21392,17 @@ finishOnboarding = function(){
           pd.wallets = {vodafone: _prevW.vodafone || '', etisalat: _prevW.etisalat || '', orange: _prevW.orange || ''};
           pd.wallets[wType] = wallet || '';
         }catch(e){}
+        /* اسم البنك + أسماء أصحاب الحسابات (أحمد 2026-12-08 / S4b):
+           المعالج بيعدّل الأرقام بس — رجّع الأسماء المحفوظة في pd،
+           وإلا الـ PATCH (استبدال كامل) يمسحها والخادم يرفض 400 على
+           قاعدة «الاسم إجباري مع الرقم» و«اسم البنك إجباري». */
+        try{
+          var _prevPd2 = (biz && biz.paymentDetails) || {};
+          if(_prevPd2.bankName && !pd.bankName) pd.bankName = _prevPd2.bankName;
+          if(_prevPd2.bankAccountName && !pd.bankAccountName) pd.bankAccountName = _prevPd2.bankAccountName;
+          if(_prevPd2.instapayName && !pd.instapayName) pd.instapayName = _prevPd2.instapayName;
+          if(_prevPd2.walletNames) pd.walletNames = Object.assign({}, _prevPd2.walletNames, pd.walletNames || {});
+        }catch(e){}
         return apiPatch('/vendors/' + biz.id + '/payment-details', {paymentDetails: pd});
       }).then(function(){
         biz = bizOf(biz.id) || biz;
@@ -22830,6 +22866,9 @@ function w3PayDetailHTML(ent, title){
       + ((typeof S !== 'undefined' && S.onlinePayLocked) ? '<div class="notice notice-red">'+icon('x')+'<span><b>الدفع أونلاين مقفول مؤقتًا على حسابك</b> — تقدر تدفع كاش بس لحد ما الإدارة تراجع حسابك.</span></div>' : '')
       + '<div class="kv"><span>طريقة الدفع</span><b>'+esc(W3_METHOD_AR[d.method]||d.method)+'</b></div>'
       + '<div class="kv"><span>'+esc(d.label||'بيانات التحويل')+'</span><b dir="ltr" style="font-size:1.15rem">'+esc(d.value||'')+'</b></div>'
+      /* اسم البنك مع رقم الحساب (أحمد 2026-12-08) — العميل يشوف البنك
+         اللي هيحوّل عليه؛ اسم صاحب الحساب لا يظهر هنا أبدًا. */
+      + ((d.method === 'bank_transfer' && d.bankName) ? '<div class="kv"><span>البنك</span><b>'+esc(d.bankName)+'</b></div>' : '')
       + '<div class="kv"><span>رقم الطلب / الحجز</span><b>'+esc(ent.no||'')+'</b></div>'
       + ((ent.visitReason) ? '<div class="kv"><span>سبب الزيارة</span><b>'+esc(ent.visitReason==='followup' ? ('إعادة رقم '+(ent.followupIndex||'؟')) : 'كشف جديد')+'</b></div>' : '')
       + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price" style="font-size:1.15rem">'+egp(online)+'</b></div>'

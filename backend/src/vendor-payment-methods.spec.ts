@@ -10,6 +10,7 @@ import type { PaymentDetails, PaymentMethod } from './entities';
 
 const DETAILS: PaymentDetails = {
   bankAccount: 'EG001234567890123456789',
+  bankName: 'البنك الأهلي المصري',
   bankAccountName: 'محمد أحمد علي حسن',
   wallets: { vodafone: '01001234567', etisalat: '01111234567' },
   walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
@@ -69,6 +70,22 @@ describe('R63 paymentDetailForMethod with enabled list', () => {
     expect(paymentDetailForMethod('cash_on_delivery', DETAILS, ['cash_on_delivery'])).toBeNull();
     expect(paymentDetailForMethod('orange_cash', DETAILS, ['orange_cash'])).toBeNull();
   });
+
+  it('bank_transfer detail carries the bank name with the number (Ahmed 2026-12-08)', () => {
+    expect(paymentDetailForMethod('bank_transfer', DETAILS, ['bank_transfer'])).toEqual({
+      method: 'bank_transfer', label: 'Bank account', value: 'EG001234567890123456789',
+      bankName: 'البنك الأهلي المصري',
+    });
+    // Other methods never carry a bankName key.
+    expect(paymentDetailForMethod('vodafone_cash', DETAILS, null)).toEqual({
+      method: 'vodafone_cash', label: 'Vodafone Cash', value: '01001234567',
+    });
+    // No bank name stored -> the key is absent (not an empty string).
+    const noBankName: PaymentDetails = { bankAccount: 'EG001234567890123456789', bankAccountName: 'محمد أحمد علي حسن' };
+    expect(paymentDetailForMethod('bank_transfer', noBankName, null)).toEqual({
+      method: 'bank_transfer', label: 'Bank account', value: 'EG001234567890123456789',
+    });
+  });
 });
 
 describe('R63 validateVendorPaymentSave', () => {
@@ -125,6 +142,36 @@ describe('R63 validateVendorPaymentSave', () => {
     // A number for a DISABLED method without a name is inert (legacy
     // rows without names skip payee matching quietly — no false warning).
     expect(validateVendorPaymentSave(noName, ['cash_on_delivery'])).toBeNull();
+  });
+
+  it('(bank name, Ahmed 2026-12-08) bank_transfer with number + holder name but no bank name -> 400', () => {
+    const noBankName: PaymentDetails = {
+      bankAccount: 'EG001234567890123456789',
+      bankAccountName: 'محمد أحمد علي حسن',
+    };
+    expect(validateVendorPaymentSave(noBankName, ['bank_transfer', 'cash_on_delivery']))
+      .toMatch(/bank_transfer.*requires the bank name/);
+    // Legacy derive mode (null list) also requires it on a fresh save.
+    expect(validateVendorPaymentSave(noBankName, null))
+      .toMatch(/bank_transfer.*requires the bank name/);
+    // With the bank name the same save passes.
+    expect(validateVendorPaymentSave({ ...noBankName, bankName: 'البنك الأهلي المصري' }, ['bank_transfer', 'cash_on_delivery'])).toBeNull();
+    expect(validateVendorPaymentSave({ ...noBankName, bankName: 'البنك الأهلي المصري' }, null)).toBeNull();
+  });
+
+  it('(bank name) a blank or too-short/too-long bank name -> 400; disabled bank_transfer without one is inert', () => {
+    const base: PaymentDetails = {
+      bankAccount: 'EG001234567890123456789',
+      bankAccountName: 'محمد أحمد علي حسن',
+    };
+    expect(validateVendorPaymentSave({ ...base, bankName: ' ' }, ['bank_transfer']))
+      .toMatch(/bank_transfer.*requires the bank name/);
+    expect(validateVendorPaymentSave({ ...base, bankName: 'ب' }, ['bank_transfer']))
+      .toMatch(/Invalid bank name.*bank_transfer/);
+    expect(validateVendorPaymentSave({ ...base, bankName: 'ب'.repeat(61) }, ['bank_transfer']))
+      .toMatch(/Invalid bank name.*bank_transfer/);
+    // Disabled method: no number offered, no bank-name check (D2).
+    expect(validateVendorPaymentSave(base, ['cash_on_delivery'])).toBeNull();
   });
 });
 

@@ -262,6 +262,9 @@ function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
   if (trim(d?.instapay)) out.instapay = trim(d?.instapay);
   if (trim(d?.instapayName)) out.instapayName = trim(d?.instapayName);
   if (trim(d?.bankAccount)) out.bankAccount = trim(d?.bankAccount);
+  // اسم البنك يتحفظ مع الرقم (أحمد 2026-12-08) — إسقاطه هنا كان
+  // هيمسح البنك من أي حفظ جديد.
+  if (trim(d?.bankName)) out.bankName = trim(d?.bankName);
   if (trim(d?.bankAccountName)) out.bankAccountName = trim(d?.bankAccountName);
   return out;
 }
@@ -277,6 +280,9 @@ function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetails {
   if (d.wallets) out.wallets = d.wallets;
   if (d.instapay) out.instapay = d.instapay;
   if (d.bankAccount) out.bankAccount = d.bankAccount;
+  // اسم البنك يفضل (أحمد 2026-12-08) — ده اسم البنك نفسه مش اسم
+  // صاحب الحساب، والعميل محتاجه مع الرقم عشان يعرف يحوّل على أنهو بنك.
+  if (d.bankName) out.bankName = d.bankName;
   return out;
 }
 

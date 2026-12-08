@@ -1728,12 +1728,17 @@ export class CommerceService {
     if (!method) {
       const out: PaymentDetails = {};
       if (d.bankAccount) out.bankAccount = d.bankAccount;
+      // اسم البنك يفضل مع الرقم (أحمد 2026-12-08) — مش اسم صاحب الحساب.
+      if (d.bankName) out.bankName = d.bankName;
       if (d.wallets) out.wallets = { ...d.wallets };
       if (d.instapay) out.instapay = d.instapay;
       return out;
     }
     const out: PaymentDetails = {};
-    if (method === 'bank_transfer' && d.bankAccount) out.bankAccount = d.bankAccount;
+    if (method === 'bank_transfer' && d.bankAccount) {
+      out.bankAccount = d.bankAccount;
+      if (d.bankName) out.bankName = d.bankName;
+    }
     if (method === 'instapay' && d.instapay) out.instapay = d.instapay;
     if (method === 'vodafone_cash' && d.wallets?.vodafone) out.wallets = { vodafone: d.wallets.vodafone };
     if (method === 'etisalat_cash' && d.wallets?.etisalat) out.wallets = { etisalat: d.wallets.etisalat };
