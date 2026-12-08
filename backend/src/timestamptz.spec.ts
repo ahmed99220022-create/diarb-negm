@@ -61,7 +61,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 3 for the fix-round-2 Coupon.createdAt/updatedAt/expiresAt
     // (D7) = 125, + 2 for S4: User.onlinePayLockedAt +
     // PaymentReceipt.escalationNotifiedAt = 127.
-    expect(timestamptz).toBe(127);
+    // + 1 for the vendor-payment-policy Booking.balancePaidAt
+    // (Ahmed 2026-12-08: per-payment employee commission) = 128.
+    expect(timestamptz).toBe(128);
     await ds.destroy().catch(() => undefined);
   });
 });

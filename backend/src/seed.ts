@@ -163,6 +163,33 @@ export async function backfillRevenueModels(ds: DataSource) {
   return { backfilled: true, flipped };
 }
 
+/** سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29) — heal: تجار
+ *  اتعملوا قبل السياسة (paymentMode NULL) وعندهم مورد قاعة بعربون
+ *  بيحتفظوا بسلوكهم القديم (عربون + باقي) لو وضعهم بقى
+ *  'split_online' — الافتراضي 'online_full' كان هيتجاوز العربون
+ *  من غير ما حد يطلب. الأوضاع الصريحة مبتتلمسش أبدًا؛ وتاجر قاعة
+ *  عايز الكامل أونلاين يظبط 'online_full' بنفسه. Idempotent: صفوف
+ *  NULL بس اللي بتتقلب. */
+export async function healVendorPaymentModes(ds: DataSource) {
+  const resources = ds.getRepository(BookableResource);
+  const halls = await resources.find({ where: { type: 'hall' } });
+  const hallVendorIds = [...new Set(
+    halls.filter((r) => Number(r.depositAmount ?? 0) > 0).map((r) => r.vendorId),
+  )];
+  if (!hallVendorIds.length) return { healed: false, reason: 'no hall vendor with a deposit', flipped: 0 };
+  const vendors = ds.getRepository(Vendor);
+  let flipped = 0;
+  for (const id of hallVendorIds) {
+    const v = await vendors.findOne({ where: { id } });
+    if (v && v.paymentMode == null) {
+      v.paymentMode = 'split_online';
+      await vendors.save(v);
+      flipped += 1;
+    }
+  }
+  return { healed: flipped > 0, flipped };
+}
+
 export async function healMergedAdsActivity(ds: DataSource) {
   const cats = ds.getRepository(Category);
   const cls = await cats.findOne({ where: { slug: 'classifieds' } });

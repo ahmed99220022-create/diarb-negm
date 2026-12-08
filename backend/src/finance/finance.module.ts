@@ -472,6 +472,17 @@ export class FinanceService {
           status: b.status, paymentStatus: b.paymentStatus,
           totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
           approvedRefundAmount: refunded,
+          // سياسة دفع التاجر — تقسيمة المدفوع/المعلّق حسب طريقة
+          // التحصيل (Ahmed 2026-12-08 20:26/20:29/20:30). العربون
+          // الفعلي: القاعة من المورد، والتقسيم من لقطة التاجر.
+          paymentMethod: b.paymentMethod ?? null,
+          balanceMethod: b.balanceMethod ?? null,
+          paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+          paidCashAmount: Number(b.paidCashAmount ?? 0),
+          balancePaidMethod: b.balancePaidMethod ?? null,
+          depositAmount: r?.type === 'hall'
+            ? Number(r.depositAmount ?? 0)
+            : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : 0),
         });
         const cu = bUserById.get(b.userId);
         lines.push({
@@ -607,6 +618,11 @@ export class FinanceService {
           paid: delivered ? fee : 0, supplied: 0,
           hold: delivered || d.status === 'cancelled' ? 0 : fee,
           refunded: 0, commission: 0, gross: fee,
+          // أجرة التوصيل كاش عند التسليم (Ahmed 2026-12-08 20:30) —
+          // تقسيمة المندوب في تقريره: مدفوع كاش بعد التسليم، ومعلّق
+          // كاش قبله.
+          paidCash: delivered ? fee : 0, paidOnline: 0,
+          holdCash: delivered || d.status === 'cancelled' ? 0 : fee, holdOnline: 0,
           kind: 'delivery', no: o?.orderNumber ?? d.id.slice(0, 8),
           date: dayStr(d.createdAt) ?? '', time: timeStr(d.createdAt),
           item: `توصيل — ${o ? dVendorById.get(o.vendorId)?.nameAr ?? 'طلب' : 'طلب'}`,
@@ -669,11 +685,15 @@ export class FinanceService {
       hold: number; refunded: number; commission: number; gross: number;
       subscription: number; adRevenue: number;
       commissionRate: number; commissionModel: string; commissionReason: string;
+      /** تقسيمة المدفوع/المعلّق حسب طريقة التحصيل (Ahmed 2026-12-08
+       *  20:26/20:29/20:30) — بتتصالح مع paid/hold في كل صف. */
+      paidOnline: number; paidCash: number; holdOnline: number; holdCash: number;
     };
     const newByVendorRow = (id: string | null, name: string, rate: number, model: string, reason: string): ByVendorRow => ({
       id, name, count: 0, paid: 0, supplied: 0, hold: 0,
       refunded: 0, commission: 0, gross: 0, subscription: 0, adRevenue: 0,
       commissionRate: rate, commissionModel: model, commissionReason: reason,
+      paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
     });
     const byVendorMap = new Map<string, ByVendorRow>();
     for (const v of vendorRows) {
@@ -684,6 +704,10 @@ export class FinanceService {
     const addToByVendorRow = (row: ByVendorRow, l: ReportLine) => {
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
+      row.paidOnline = round2(row.paidOnline + (l.paidOnline ?? 0));
+      row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
+      row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
+      row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
       row.supplied = round2(row.supplied + l.supplied);
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
@@ -717,15 +741,21 @@ export class FinanceService {
     const byCustomerMap = new Map<string, {
       id: string | null; name: string | null; phone: string | null; count: number;
       paid: number; supplied: number; hold: number; refunded: number; gross: number;
+      paidOnline: number; paidCash: number; holdOnline: number; holdCash: number;
     }>();
     const unattributedCustomer = {
       id: null as string | null, name: 'بلا عميل محدد', phone: null as string | null,
       count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0,
+      paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
     };
     for (const l of lines) {
       if (!l.customerId) {
         unattributedCustomer.count += 1;
         unattributedCustomer.paid = round2(unattributedCustomer.paid + l.paid);
+        unattributedCustomer.paidOnline = round2(unattributedCustomer.paidOnline + (l.paidOnline ?? 0));
+        unattributedCustomer.paidCash = round2(unattributedCustomer.paidCash + (l.paidCash ?? 0));
+        unattributedCustomer.holdOnline = round2(unattributedCustomer.holdOnline + (l.holdOnline ?? 0));
+        unattributedCustomer.holdCash = round2(unattributedCustomer.holdCash + (l.holdCash ?? 0));
         unattributedCustomer.supplied = round2(unattributedCustomer.supplied + l.supplied);
         unattributedCustomer.hold = round2(unattributedCustomer.hold + l.hold);
         unattributedCustomer.refunded = round2(unattributedCustomer.refunded + l.refunded);
@@ -735,9 +765,14 @@ export class FinanceService {
       const row = byCustomerMap.get(l.customerId) ?? {
         id: l.customerId, name: l.customerName, phone: l.customerPhone,
         count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0,
+        paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
       };
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
+      row.paidOnline = round2(row.paidOnline + (l.paidOnline ?? 0));
+      row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
+      row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
+      row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
       row.supplied = round2(row.supplied + l.supplied);
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
@@ -781,10 +816,10 @@ export class FinanceService {
     const byProduct = [...byProductMap.values()].sort((a, b) => b.sold - a.sold);
 
     // ---- daily: صف لكل يوم في الفترة (حدود القاهرة) ----
-    const dailyMap = new Map<string, { date: string; count: number; paid: number; supplied: number; hold: number; refunded: number }>();
+    const dailyMap = new Map<string, { date: string; count: number; paid: number; supplied: number; hold: number; refunded: number; paidOnline: number; paidCash: number; holdOnline: number; holdCash: number }>();
     const ensureDay = (date: string) => {
       if (!dailyMap.has(date)) {
-        dailyMap.set(date, { date, count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0 });
+        dailyMap.set(date, { date, count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0 });
       }
       return dailyMap.get(date)!;
     };
@@ -800,6 +835,10 @@ export class FinanceService {
       const row = ensureDay(l.date);
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
+      row.paidOnline = round2(row.paidOnline + (l.paidOnline ?? 0));
+      row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
+      row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
+      row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
       row.supplied = round2(row.supplied + l.supplied);
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);

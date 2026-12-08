@@ -4,7 +4,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
-import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels } from './seed';
+import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes } from './seed';
 import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
@@ -322,6 +322,17 @@ async function bootstrap() {
     console.log('[revenue-model-backfill]', JSON.stringify(r65));
   } catch (e) {
     console.error('[revenue-model-backfill] failed:', (e as Error).message);
+  }
+  // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29) — heal: تجار
+  // قاعات بعربون ولسه مظبطوش سياستهم بيبقوا 'split_online' عشان
+  // العربون ميتتجاوزش بالافتراضي. Idempotent؛ الأوضاع الصريحة
+  // مبتتلمسش. الفشل هنا مبيفشلش البوت أبدًا.
+  try {
+    const ds = app.get(DataSource);
+    const vpm = await healVendorPaymentModes(ds);
+    console.log('[vendor-payment-modes-heal]', JSON.stringify(vpm));
+  } catch (e) {
+    console.error('[vendor-payment-modes-heal] failed:', (e as Error).message);
   }
   // Subscription truth heal (fix round 4, G1): materialise missing
   // category-tier terms for approved vendors that have none (the seed

@@ -132,6 +132,39 @@ export const ENABLEABLE_PAYMENT_METHODS: PaymentMethod[] = [
   ...DIRECT_PAYMENT_METHODS, 'cash_on_delivery',
 ];
 
+/** سياسة دفع الحجوزات للتاجر (Ahmed 2026-12-08 20:24 + 20:29):
+ *  4 اختيارات يختار التاجر واحدًا منها — كله أونلاين، كله كاش،
+ *  جزء أونلاين + الباقي كاش عند الحضور، جزء أونلاين + الباقي
+ *  أونلاين عند الحضور. */
+export type VendorPaymentMode = 'online_full' | 'cash_full' | 'split_cash' | 'split_online';
+export const VENDOR_PAYMENT_MODES: VendorPaymentMode[] = [
+  'online_full', 'cash_full', 'split_cash', 'split_online',
+];
+/** طريقة تحصيل الباقي في التقسيم: كاش عند الحضور أو أونلاين عند الحضور. */
+export type BalanceMethod = 'cash_on_delivery' | 'online';
+/** حدود مبلغ العربون اللي التاجر بيحدده (جنيه): 10 حد أدنى معقول
+ *  (يمنع عربون رمزي بجنيه)، و100000 حد أعلى (يمنع غلطة كتابة). */
+export const VENDOR_DEPOSIT_MIN_EGP = 10;
+export const VENDOR_DEPOSIT_MAX_EGP = 100000;
+/** الوضع الافتراضي لتاجر لسه محددش سياسته: كله أونلاين. */
+export const DEFAULT_VENDOR_PAYMENT_MODE: VendorPaymentMode = 'online_full';
+/** الوضع الفعلي لتاجر: NULL (لسه محددش) = الافتراضي. */
+export function vendorPaymentMode(v: { paymentMode?: VendorPaymentMode | null } | null | undefined): VendorPaymentMode {
+  return (v && VENDOR_PAYMENT_MODES.includes(v.paymentMode as VendorPaymentMode))
+    ? (v.paymentMode as VendorPaymentMode)
+    : DEFAULT_VENDOR_PAYMENT_MODE;
+}
+/** هل الوضع ده تقسيم (عربون + باقي)؟ */
+export function isSplitPaymentMode(mode: VendorPaymentMode | null | undefined): boolean {
+  return mode === 'split_cash' || mode === 'split_online';
+}
+/** طريقة تحصيل الباقي لوضعٍ ما (null للكامل — مفيش باقي أصلًا). */
+export function balanceMethodForMode(mode: VendorPaymentMode | null | undefined): BalanceMethod | null {
+  if (mode === 'split_cash') return 'cash_on_delivery';
+  if (mode === 'split_online') return 'online';
+  return null;
+}
+
 /** Return ONLY the vendor payment detail for the chosen method — never the whole object. */
 export function paymentDetailForMethod(
   method: PaymentMethod,
@@ -237,6 +270,50 @@ export function paymentMethodValueValid(method: PaymentMethod, value: string): b
  *  will actually be offered is well-formed (D6). A number kept for
  *  a DISABLED method is inert data and is never format-checked, so
  *  disabling never forces a re-type (D2). */
+/** سياسة دفع الحجوزات للتاجر (Ahmed 2026-12-08 20:24 + 20:29) —
+ *  تحقق خادم من اختيار التاجر. `mode` هو الوضع الجديد (null /
+ *  undefined = «سيب الوضع الحالي» — مفيش تحقق إضافي على وضع قديم
+ *  متسجّل). `depositAmount` مبلغ العربون الجديد (null = سيبه).
+ *  القواعد: الوضع لازم من الأربعة؛ التقسيم لازم معاه عربون
+ *  (10–100000 جنيه) ولازم طريقة أونلاين مفعّلة (العربون بيتدفع
+ *  أونلاين دائمًا)؛ كله-كاش لازم الكاش يكون مفعّل؛ كله-أونلاين
+ *  لازم طريقة أونلاين مفعّلة. بترمي Error برسالة عربية عند أول
+ *  مشكلة (موقع الاستدعاء بيحوّلها لـ BadRequestException) وبتكمل
+ *  من غير خطأ لو السياسة سليمة. */
+export function validateVendorPaymentPolicy(
+  mode: unknown,
+  depositAmount: unknown,
+  details: PaymentDetails | null | undefined,
+  enabled?: PaymentMethod[] | null,
+): void {
+  if (mode === undefined || mode === null) return;
+  if (typeof mode !== 'string' || !VENDOR_PAYMENT_MODES.includes(mode as VendorPaymentMode)) {
+    throw new Error(`Unknown payment mode: ${String(mode)}`);
+  }
+  const m = mode as VendorPaymentMode;
+  const offered = availablePaymentMethods(details ?? {}, enabled ?? null);
+  const hasDirect = offered.some((x) => DIRECT_PAYMENT_METHODS.includes(x));
+  const hasCash = offered.includes('cash_on_delivery');
+  if (m === 'online_full' && !hasDirect) {
+    throw new Error('الدفع الكامل أونلاين يحتاج طريقة أونلاين مفعّلة واحدة على الأقل');
+  }
+  if (m === 'cash_full' && !hasCash) {
+    throw new Error('الدفع الكامل كاش يحتاج «الدفع عند الاستلام» مفعّلًا');
+  }
+  if (isSplitPaymentMode(m)) {
+    if (!hasDirect) {
+      throw new Error('الدفع الجزئي يحتاج طريقة أونلاين مفعّلة — العربون بيتدفع أونلاين دائمًا');
+    }
+    if (depositAmount === undefined || depositAmount === null || depositAmount === '') {
+      throw new Error('الدفع الجزئي يحتاج مبلغ عربون — حدد مبلغ العربون');
+    }
+    const dep = Number(depositAmount);
+    if (!Number.isFinite(dep)) throw new Error('مبلغ العربون لازم يكون رقمًا');
+    if (dep < VENDOR_DEPOSIT_MIN_EGP) throw new Error(`مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MIN_EGP} جنيه على الأقل`);
+    if (dep > VENDOR_DEPOSIT_MAX_EGP) throw new Error(`مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MAX_EGP} جنيه على الأكثر`);
+  }
+}
+
 export function validateVendorPaymentSave(
   d: PaymentDetails | null | undefined,
   enabled?: PaymentMethod[] | null,
@@ -494,6 +571,22 @@ export class Vendor {
    *  owner (audit row vendor.wrongful_reject_strike). Added by
    *  synchronize (house style, no SQL migration). */
   @Column({ default: 0 }) wrongfulRejectStrikes!: number;
+  /** سياسة دفع الحجوزات (Ahmed 2026-12-08 20:24 + 20:26 + 20:29 —
+   *  يلغي قاعدة «ملعب/دكتور = كامل بس» الصلبة من فرع
+   *  fix-field-booking-fullpay): التاجر هو اللي يحدد. 4 اختيارات:
+   *  'online_full' (كله أونلاين مقدمًا)، 'cash_full' (كله كاش عند
+   *  الحضور)، 'split_cash' (جزء أونلاين + الباقي كاش عند الحضور)،
+   *  'split_online' (جزء أونلاين + الباقي أونلاين عند الحضور).
+   *  NULL = لسه محددش = كله أونلاين (الافتراضي). الطلبات (الأونلاين)
+   *  برّه السياسة دي: بتدفع كامل أونلاين أو كاش عند الاستلام حسب
+   *  الطرق المفعّلة — التقسيم (عربون + باقي) للحجوزات بس. */
+  @Column({ type: 'varchar', nullable: true }) paymentMode?: VendorPaymentMode | null;
+  /** مبلغ العربون اللي التاجر حدده بنفسه (جنيه) — إجباري لما يفعّل
+   *  التقسيم (split_cash / split_online)، وبيسري على الحجوزات اللي
+   *  ملهاش عربون محدد من نوعها (ملعب/كشف/خدمة/درس). القاعة عربونها
+   *  من المورد نفسه (BookableResource.depositAmount)، والطاولة
+   *  إجماليها هو العربون نفسه — فالمبلغ ده مبيسريش عليهم. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) depositAmount?: number | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @Column({ default: 0 }) ratingCount!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -861,6 +954,32 @@ export class Booking {
    *  until a receipt is vendor-confirmed; legacy rows stay 0 and the
    *  refund path falls back to paymentStatus='paid' => totalPrice. */
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidAmount!: number;
+  /** سياسة الدفع اللي اتحجز بيها (لقطة من التاجر وقت الإنشاء —
+   *  تغيير التاجر لسياسته بعدها مبيغيّرش حجوزات قديمة):
+   *  'online_full' | 'cash_full' | 'split_cash' | 'split_online'.
+   *  NULL = حجز قديم قبل الميزة = كله أونلاين. */
+  @Column({ type: 'varchar', nullable: true }) paymentMode?: VendorPaymentMode | null;
+  /** طريقة تحصيل الباقي (لقطة — للتقسيم بس): 'cash_on_delivery'
+   *  (كاش عند الحضور) أو 'online' (أونلاين عند الحضور). NULL
+   *  للكامل (مفيش باقي أصلًا) وللحجوزات القديمة. */
+  @Column({ type: 'varchar', nullable: true }) balanceMethod?: 'cash_on_delivery' | 'online' | null;
+  /** مبلغ العربون اللي اتحجز بيه (لقطة من التاجر وقت الإنشاء —
+   *  للقاعة بييجي من المورد مش من هنا). NULL للكامل وللقاعة
+   *  والطاولة وللحجوزات القديمة. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) vendorDepositAmount?: number | null;
+  /** طريقة تحصيل الباقي فعلًا (لما يتحصّل): 'cash_on_delivery' أو
+   *  'online'. NULL لحد ما الباقي يتحصّل. التقارير بتقسم المدفوع
+   *  بيها (paidOnline / paidCash). */
+  @Column({ type: 'varchar', nullable: true }) balancePaidMethod?: 'cash_on_delivery' | 'online' | null;
+  /** وقت تحصيل الباقي (لعمولة الموظف على كل دفعة: العربون بعمولة
+   *  وقت دفعه paidAt، والباقي بعمولة وقت دفعه balancePaidAt). */
+  @Column({ type: 'timestamptz', nullable: true }) balancePaidAt?: Date | null;
+  /** المدفوع أونلاين فعلًا (إيصالات مؤكدة) والمدفوع كاش فعلًا
+   *  (تأكيد التاجر لاستلام الكاش) — مجموعهما = paidAmount دائمًا.
+   *  صفوف قديمة (قبل الميزة) بصفر في الاتنين: التقارير بترجع
+   *  لطريقة الدفع (paymentMethod) في الحالة دي. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidOnlineAmount!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidCashAmount!: number;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: BookingStatus;
   @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;

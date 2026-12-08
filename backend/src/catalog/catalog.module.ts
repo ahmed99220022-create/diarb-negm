@@ -32,11 +32,11 @@ import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Mat
 import {
   AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
-  paymentDetailForMethod, validateVendorPaymentSave,
+  paymentDetailForMethod, validateVendorPaymentSave, validateVendorPaymentPolicy,
   BookableResource, Order, Booking, RefundRequest,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
-import type { PaymentDetails, PaymentMethod } from '../entities';
+import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import type { Response } from 'express';
@@ -171,6 +171,13 @@ export class PaymentDetailsDto {
    *  codes only, ≥1 method, every enabled non-cash method needs a
    *  number — see validateVendorPaymentSave). */
   @IsOptional() @IsArray() @IsString({ each: true }) enabledPaymentMethods?: PaymentMethod[] | null;
+  /** سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): التاجر هو
+   *  اللي يختار من الأربع أوضاع — online_full / cash_full /
+   *  split_cash / split_online. اختياري: غيابه = السياسة الحالية
+   *  زي ما هي. المالك (admin) مبيغيرهاش — قراءة بس (403 لو بعتها).
+   *  العربون إجباري مع التقسيم (10–100000 جنيه). */
+  @IsOptional() @IsString() paymentMode?: string | null;
+  @IsOptional() @IsNumber() depositAmount?: number | null;
 }
 export class ProductDto {
   @IsString() nameAr!: string;
@@ -958,6 +965,12 @@ export class CatalogService {
     const me = await this.users.findOne({ where: { id: u.id } });
     const isAdmin = me?.role === 'admin';
     if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('Not your vendor');
+    // سياسة دفع التاجر (Ahmed 2026-12-08 20:24): القرار للتاجر —
+    // المالك يشوفها بس، مبيغيرهاش. لو المالك بعت حقول السياسة
+    // بنفسه يترفض بوضوح بدل ما تتسجّل من وراه.
+    if (isAdmin && (dto.paymentMode !== undefined || dto.depositAmount !== undefined)) {
+      throw new ForbiddenException('سياسة الدفع قرار التاجر — المالك يشوفها بس ومبيغيرهاش');
+    }
     // Fix round 14 — normalize on write (trim + drop blanks), so no
     // blank string ever counts as a registered method.
     const details = sanitizePaymentDetails(dto.paymentDetails);
@@ -966,9 +979,25 @@ export class CatalogService {
       : dto.enabledPaymentMethods;
     const problem = validateVendorPaymentSave(details, enabled);
     if (problem) throw new BadRequestException(problem);
+    // سياسة الدفع: تُدمج مع الحالية (غياب الحقل = زي ما هي) وتتحقق
+    // على النتيجة المدموجة — العربون إجباري 10–100000 مع التقسيم،
+    // وطريقة التحصيل لازم تكون متاحة (العربون دايمًا أونلاين).
+    const mergedMode = dto.paymentMode === undefined ? (v.paymentMode ?? null) : dto.paymentMode;
+    const mergedDeposit = dto.depositAmount === undefined ? (v.depositAmount ?? null) : dto.depositAmount;
+    try {
+      validateVendorPaymentPolicy(mergedMode, mergedDeposit, details, enabled);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
     v.paymentDetails = details;
     if (dto.enabledPaymentMethods !== undefined) {
       v.enabledPaymentMethods = dto.enabledPaymentMethods;
+    }
+    if (dto.paymentMode !== undefined) {
+      v.paymentMode = dto.paymentMode as VendorPaymentMode | null;
+    }
+    if (dto.depositAmount !== undefined) {
+      v.depositAmount = dto.depositAmount == null ? null : Number(dto.depositAmount);
     }
     const saved = await this.vendors.save(v);
     const offered = availablePaymentMethods(saved.paymentDetails, saved.enabledPaymentMethods);
@@ -985,6 +1014,8 @@ export class CatalogService {
         enabled: offered,
         hasNumber,
         editedBy: isAdmin ? 'owner' : 'vendor',
+        paymentMode: saved.paymentMode ?? null,
+        depositAmount: saved.depositAmount != null ? Number(saved.depositAmount) : null,
       },
     }));
     // FINISH-LINE (notifications-audit): a vendor changing his own

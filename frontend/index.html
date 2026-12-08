@@ -1300,6 +1300,12 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       paymentMethods: v.paymentMethods || [],
       /* R63: القائمة الصريحة للطرق المفعّلة — null تعني «وضع قديم» (اشتقاق من الأرقام + الكاش). */
       enabledPaymentMethods: Array.isArray(v.enabledPaymentMethods) ? v.enabledPaymentMethods.slice() : null,
+      /* سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): الوضع
+         المختار من الأربع (online_full افتراضيًا عند غيابه) +
+         العربون للتقسيم — العميل يشوفها في نافذة الحجز، والتاجر
+         يظبطها من تبويب بيانات الدفع. */
+      paymentMode: v.paymentMode || null,
+      depositAmount: (v.depositAmount == null ? null : (parseFloat(v.depositAmount) || 0)),
       /* بيانات الدفع الحقيقية لا تأتي إلا من الخادم (للمالك/الإدارة فقط) — لا تُشتق محليًا أبدًا */
       paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : {},
       reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))    };
@@ -4590,6 +4596,34 @@ function r63PayFieldsHTML(b, prefix){
       + '<span class="small muted" id="' + prefix + '-hint-' + m.code + '" style="display:' + hintShow + '">محفوظ — فعّله لعرضه</span></div>';
   }).join('');
 }
+/* سياسة دفع التاجر للحجوزات (Ahmed 2026-12-08 20:24 + 20:29) — 4
+   اختيارات يختار التاجر واحدًا منها في تبويب بيانات الدفع
+   (prefix 'vpd'). نافذة المالك (prefix 'w45') مفيهاش القسم ده —
+   المالك بيشوف السياسة قراءة بس (w45PolicyHTML). العربون إجباري
+   مع التقسيم (10–100000 جنيه) وبيتدفع أونلاين دايمًا. */
+var R63_PAYMENT_MODES = [
+  {code:'online_full', label:'كله أونلاين', hint:'العميل يدفع الإجمالي كاملًا أونلاين قبل الحجز.'},
+  {code:'cash_full', label:'كله كاش', hint:'العميل يدفع الإجمالي كاملًا نقدًا عند الحضور — مفيش تحويل مسبق.'},
+  {code:'split_cash', label:'جزء أونلاين والباقي كاش', hint:'العميل يدفع العربون أونلاين دلوقتي، والباقي نقدًا عند الحضور.'},
+  {code:'split_online', label:'جزء أونلاين والباقي أونلاين', hint:'العميل يدفع العربون أونلاين دلوقتي، والباقي أونلاين عند الحضور.'}
+];
+function r63PolicyModeOf(b){ return (b && b.paymentMode && R63_PAYMENT_MODES.some(function(m){ return m.code===b.paymentMode; })) ? b.paymentMode : 'online_full'; }
+function r63PolicyLabelAr(mode){
+  var found = null;
+  R63_PAYMENT_MODES.forEach(function(m){ if(m.code===mode) found = m.label; });
+  return found || 'كله أونلاين';
+}
+function r63PolicyFieldsHTML(b, prefix){
+  var mode = r63PolicyModeOf(b);
+  var dep = (b && b.depositAmount != null) ? Number(b.depositAmount) : '';
+  var h = '<div class="field" style="grid-column:1/-1"><b>سياسة الدفع للحجوزات</b><span class="small muted"> — اختر طريقة الدفع اللي تناسبك للحجوزات (الطلبات بتتدفع كاملة — أونلاين أو كاش عند الاستلام — حسب الطرق المفعّلة فوق).</span></div>';
+  R63_PAYMENT_MODES.forEach(function(m){
+    h += '<label class="pay-card" style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="'+prefix+'-paymode" value="'+m.code+'"'+(mode===m.code?' checked':'')+' style="width:17px;height:17px;accent-color:var(--green-700);margin-top:2px" /><span>'+m.label+'<small>'+m.hint+'</small></span></label>';
+  });
+  h += '<div class="field"><label for="'+prefix+'-deposit">مبلغ العربون (جنيه) — إجباري لما تختار الدفع الجزئي</label><input id="'+prefix+'-deposit" type="number" min="10" max="100000" step="1" dir="ltr" value="'+(dep===''?'':dep)+'" placeholder="مثال: 50" />'
+    + '<span class="small muted">من 10 لـ 100000 جنيه. العربون بيتدفع أونلاين دايمًا؛ والباقي حسب اختيارك فوق. (حجز القاعة بياخد عربونه من القاعة نفسها، وحجز الطاولة إجماليه هو العربون).</span></div>';
+  return h;
+}
 /* مزامنة حقل رقم مع مربع تفعيله (تفعيل/تعطيل + إظهار التلميح). */
 function r63SyncPayInput(prefix, code){
   var m = null;
@@ -4639,7 +4673,17 @@ function r63ReadPayForm(prefix){
   if(ipName) pd.instapayName = ipName;
   var enabled = [];
   R63_METHODS.forEach(function(m){ var cb = document.getElementById(prefix + '-en-' + m.code); if(cb && cb.checked) enabled.push(m.code); });
-  return {pd: pd, enabled: enabled, vals: {bank: bank, vodafone: vf, etisalat: et, orange: orr, instapay: ip}, names: {bank: bankName, vodafone: vfName, etisalat: etName, orange: orName, instapay: ipName}};
+  /* سياسة الدفع (حجوزات): تُقرأ بس لو قسم السياسة موجود في النموذج
+     (تبويب التاجر 'vpd') — نافذة المالك 'w45' مفيهاش القسم، فترجع
+     undefined عشان الحفظ ميبعتش السياسة أبدًا (القرار للتاجر). */
+  var modeEl = document.querySelector('input[name="' + prefix + '-paymode"]:checked');
+  var depEl = document.getElementById(prefix + '-deposit');
+  var policy = undefined;
+  if(modeEl){
+    var depVal = depEl ? depEl.value.trim() : '';
+    policy = {paymentMode: modeEl.value, depositAmount: depVal === '' ? null : Number(depVal)};
+  }
+  return {pd: pd, enabled: enabled, vals: {bank: bank, vodafone: vf, etisalat: et, orange: orr, instapay: ip}, names: {bank: bankName, vodafone: vfName, etisalat: etName, orange: orName, instapay: ipName}, policy: policy};
 }
 /* تحقق قبل أي طلب للخادم (نمط saveAddressForm): طريقة مفعّلة لازم
    يكون لها رقم صحيح الشكل؛ رسالة لكل حقل والتبويب/النافذة يفضلان مكانهما. */
@@ -4667,6 +4711,21 @@ function r63ValidatePayForm(f){
     var nmKey = (c.code === 'vodafone_cash') ? 'vodafone' : (c.code === 'etisalat_cash') ? 'etisalat' : (c.code === 'orange_cash') ? 'orange' : (c.code === 'instapay') ? 'instapay' : 'bank';
     if(!(f.names && f.names[nmKey])){ toast('اكتب اسم صاحب الحساب لـ «' + c.label + '» زي ما بيظهر عند الدفع — من غيره النظام مش هيقدر يطابق اسم المستلم في الإيصالات.', true); return false; }
   }
+  /* سياسة الدفع (حجوزات): التقسيم لازم له عربون 10–100000؛
+     كله-كاش لازم الكاش مفعّل؛ كله-أونلاين لازم طريقة رقمية مفعّلة.
+     غياب القسم (نافذة المالك) = مفيش تحقق سياسة هنا. */
+  if(f.policy){
+    var pm = f.policy.paymentMode;
+    if(['online_full','cash_full','split_cash','split_online'].indexOf(pm) === -1){ toast('اختر سياسة دفع صحيحة للحجوزات.', true); return false; }
+    var hasDirect = f.enabled.some(function(m){ return m !== 'cash_on_delivery'; });
+    if(pm === 'cash_full' && f.enabled.indexOf('cash_on_delivery') === -1){ toast('«كله كاش» لازم تفعّل «الدفع عند الاستلام» فوق.', true); return false; }
+    if(pm === 'online_full' && !hasDirect){ toast('«كله أونلاين» لازم تفعّل طريقة رقمية واحدة على الأقل.', true); return false; }
+    if(pm === 'split_cash' || pm === 'split_online'){
+      if(!hasDirect){ toast('الدفع الجزئي لازم تفعّل طريقة رقمية واحدة على الأقل — العربون بيتدفع أونلاين دايمًا.', true); return false; }
+      var dep = f.policy.depositAmount;
+      if(dep == null || isNaN(dep) || dep < 10 || dep > 100000){ toast('اكتب مبلغ العربون (من 10 لـ 100000 جنيه) — إجباري مع الدفع الجزئي.', true); return false; }
+    }
+  }
   return true;
 }
 /* نص توست النجاح بعد حفظ طرق الدفع من القائمة المفعّلة. */
@@ -4689,6 +4748,7 @@ function vendorPayDetailsTab(b){
     + '<div class="notice '+(dig.length ? 'notice-green' : 'notice-red')+' style="margin-bottom:12px">'+icon('info')+'<span>'+(dig.length ? 'طرق الدفع المفعّلة عندك الآن: <b>'+enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'</b> — يستطيع المستخدمين الدفع المسبق عبر أي طريقة رقمية منها.' : (enabled.indexOf('cash_on_delivery') > -1 ? '<b>مفعّل عندك «الدفع عند الاستلام» بس</b> — لن يستطيع المستخدمين إتمام أي دفع مسبق إليك (حجوزات وأدوية وطلبات مدفوعة) حتى تفعّل طريقة رقمية واحدة على الأقل أدناه.' : '<b>مفيش طريقة دفع مفعّلة</b> — فعّل طريقة واحدة على الأقل أدناه.'))+'</span></div>'
     + '<div class="form-grid">'
     + r63PayFieldsHTML(b, 'vpd')
+    + r63PolicyFieldsHTML(b, 'vpd')
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveVendorPayDetails()">حفظ بيانات الدفع</button></div></section>';
   return h;
@@ -4699,12 +4759,54 @@ function saveVendorPayDetails(){
   if(!r63ValidatePayForm(f)) return;
   b.paymentDetails = f.pd;
   b.enabledPaymentMethods = f.enabled.slice();
+  /* سياسة دفع التاجر (حجوزات) — حفظ محلي للنشاط التجريبي بلا
+     معرّف خادم؛ نشاط الخادم بيحفظها عبر W4 أدناه. */
+  if(f.policy){ b.paymentMode = f.policy.paymentMode; b.depositAmount = f.policy.depositAmount; }
   addLog('حدّث صاحب النشاط «'+b.name+'» بيانات دفعه المباشر — الطرق المفعّلة الآن: '+f.enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'.');
   saveState(); render();
   toast(r63PaySavedToast(f, false));
 }
 function switchVendorBiz(id){
   w15SwitchVendorBiz(id);
+}
+/* سياسة دفع التاجر (Ahmed 2026-12-08 20:26 + 20:29) — سطر الرصيد
+   في بطاقة التاجر: العربون/المدفوع/الباقي وطريقة تحصيله (كاش عند
+   الحضور / أونلاين عند الحضور). */
+function w3VendorBookingBalanceHTML(bk){
+  if(!bk || bk.paid) return '';
+  var mode = bk.paymentMode || 'online_full';
+  if(mode === 'cash_full') return '<br /><span class="small muted">الدفع: كاش بالكامل عند الحضور — '+egp(bk.total||0)+' — بانتظار تأكيدك استلام الكاش.</span>';
+  if(bk.paymentStatus === 'partially_paid'){
+    var bal = Math.max(0, (Number(bk.total)||0) - (Number(bk.paidOnlineAmount)||0) - (Number(bk.paidCashAmount)||0));
+    var how = (bk.balanceMethod === 'cash_on_delivery') ? 'كاش عند الحضور' : 'أونلاين عند الحضور';
+    return '<br /><span class="small muted">المدفوع أونلاين: '+egp(bk.paidOnlineAmount||0)+' — الباقي: '+egp(bal)+' ('+how+').</span>';
+  }
+  return '';
+}
+/* زر تأكيد الكاش في بطاقة التاجر: كله-كاش بانتظار الحضور، أو باقي
+   كاش بعد العربون. غيره (باقي أونلاين/مدفوع/ملغي) مفيش زر. */
+function w3ConfirmCashBtnHTML(bk){
+  if(!bk || !bk.serverId || bk.status === 'cancelled') return '';
+  if(bk.paymentStatus === 'pending_cod' && bk.paymentMode === 'cash_full') return '<button class="btn btn-green btn-sm" onclick="confirmCashBooking(\''+bk.id+'\')">تم استلام الكاش — '+egp(bk.total||0)+'</button>';
+  if(bk.paymentStatus === 'partially_paid' && bk.balanceMethod === 'cash_on_delivery'){
+    var bal = Math.max(0, (Number(bk.total)||0) - (Number(bk.paidOnlineAmount)||0) - (Number(bk.paidCashAmount)||0));
+    return '<button class="btn btn-green btn-sm" onclick="confirmCashBooking(\''+bk.id+'\')">تم استلام باقي الكاش — '+egp(bal)+'</button>';
+  }
+  return '';
+}
+/* تأكيد التاجر لاستلام الكاش عند الحضور — POST /bookings/:id/confirm-cash
+   (بلا إيصال): حجز كله-كاش كاملًا، أو باقي التقسيم الكاش. */
+function confirmCashBooking(id){
+  var bk = null;
+  [S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(l){
+    (l||[]).forEach(function(x){ if(x && x.id===id) bk=x; });
+  });
+  if(!bk || !bk.serverId){ toast('تعذّر العثور على الحجز.', true); return; }
+  apiPost('/bookings/' + bk.serverId + '/confirm-cash', {}).then(function(res){
+    if(typeof w3MirrorBooking === 'function') w3MirrorBooking(res);
+    if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); }); else render();
+    toast('تم تأكيد استلام الكاش — الحجز مدفوع بالكامل.');
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر تأكيد استلام الكاش.', true); });
 }
 function vendorBookings(b, isField){
   var h = '';
@@ -4718,8 +4820,9 @@ function vendorBookings(b, isField){
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (bk.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>')))+'<br />'
         + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + w47BookingContactHTML(bk)
+        + w3VendorBookingBalanceHTML(bk)
         + '<br /><span class="small muted">الدفع: '+(bk.paid? 'مدفوع — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من صاحب النشاط — الفترة غير محجوبة حتى التأكيد' : (bk.status==='pending_payment' ? 'بانتظار الدفع المسبق — الفترة غير محجوبة حتى الدفع' : 'غير مدفوع بعد')))+' — أُنشئ: '+esc(bk.created)+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + '<button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -4743,8 +4846,8 @@ function vendorBookings(b, isField){
         + '<span>'+esc(bk.date)+' — '+(isNight ? 'فرح ليلي' : 'حفلة نهارية')+' ('+fmtHour(bk.time)+') — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">العربون: '+egp(bk.deposit||0)+' — المدفوع منه: '+egp(bk.depositPaid||0)+' — المتبقي من الإجمالي: '+egp(bal)+'</span>'
-        + '<br /><span class="small muted">الدفع: '+(bk.paid ? 'مدفوع بالكامل — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفعة الحالية من صاحب النشاط' : (bk.paymentStatus==='partially_paid' ? 'العربون مدفوع — الباقي '+egp(bal)+' بانتظار تحويل العميل' : 'غير مدفوع بعد')))+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + '<br /><span class="small muted">الدفع: '+(bk.paid ? 'مدفوع بالكامل — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفعة الحالية من صاحب النشاط' : (bk.paymentStatus==='partially_paid' ? 'العربون مدفوع — الباقي '+egp(bal)+' '+(bk.balanceMethod==='cash_on_delivery' ? 'كاش عند الحضور — أكّد استلامه من زر «تم استلام باقي الكاش»' : 'بانتظار تحويل العميل') : (bk.paymentStatus==='pending_cod' ? 'كاش بالكامل عند الحضور — '+egp(bk.total)+' — بانتظار تأكيدك استلام الكاش' : 'غير مدفوع بعد'))))+'</span></div>'
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — سيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + '<button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -9659,14 +9762,23 @@ function w8OpenServiceBooking(opts){
   var b = bizOf(opts.vendorId); if(!b){ toast('تعذّر العثور على مقدّم الخدمة.', true); return; }
   window.__w8svc = opts;
   w3VendorMethods(opts.vendorId).then(function(methods){
-    var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد الحجز — دفع مسبق مباشر لصاحب النشاط</h3>'
+    /* سياسة دفع التاجر (حجوزات): طرق النافذة + الملاحظة حسب سياسة
+       التاجر — كله-كاش يعرض الكاش بس، والتقسيم يشرح العربون/الباقي. */
+    var _pmode = w3BookingPolicyMode(b);
+    var _payMethods = w3BookingPayMethods(b, methods);
+    var _polNote = w3BookingPolicyNoteHTML(b, opts.price);
+    var _prepaidNote = '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا</b>: الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستا باي، حساب بنكي — الدفع المسبق إلكتروني فقط (لا نقدي هنا) — ويُؤكَّد الحجز فور تأكيد صاحب النشاط استلام الدفع.</span></div>';
+    var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد الحجز' + (_pmode === 'cash_full' ? ' — كاش عند الحضور' : ' — دفع مسبق مباشر لصاحب النشاط') + '</h3>'
       + '<div class="kv"><span>الخدمة</span><b>'+esc(opts.title)+'</b></div>'
       + '<div class="kv"><span>الجهة</span><b>'+esc(b.name)+'</b></div>'
       + '<div class="kv"><span>الموعد</span><b>'+esc(opts.date)+' — '+fmtHour(opts.timeHour)+'</b></div>'
       + '<div class="kv"><span>السعر (من المنصة)</span><b class="price" style="font-size:1.15rem">'+egp(opts.price)+'</b></div>'
-      + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا</b>: الدفع مباشر لصاحب النشاط بإحدى الطرق الإلكترونية: محفظة، إنستا باي، حساب بنكي — الدفع المسبق إلكتروني فقط (لا نقدي هنا) — ويُؤكَّد الحجز فور تأكيد صاحب النشاط استلام الدفع.</span></div>'
-      + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label>'+w3MethodOptionsHTML(methods, 'w8svc-method', true)+'</div>'
-      + '<div class="form-actions"><button class="btn btn-green" onclick="w8ConfirmServiceBooking()">تأكيد الحجز — '+egp(opts.price)+'</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>';
+      + (_pmode === 'online_full' ? _prepaidNote : _polNote)
+      + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label>'+w3MethodOptionsHTML(_payMethods, 'w8svc-method', _pmode !== 'cash_full')+'</div>'
+      + '<div class="form-actions">' + (_payMethods.length
+        ? '<button class="btn btn-green" onclick="w8ConfirmServiceBooking()">تأكيد الحجز — '+egp(opts.price)+'</button>'
+        : '<button class="btn btn-green" disabled>لا توجد طريقة دفع متاحة</button>')
+      + '<button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>';
     openModal(h);
   }).catch(function(e){ toast((e&&e.message)||'تعذّرت قراءة طرق دفع النشاط.', true); });
 }
@@ -14934,13 +15046,13 @@ function exportStatsCSV(){
      لا مصدر ثانٍ، فلا يختلف الملف عن الصفوف والإجماليات على الشاشة. */
   var st = wfinState('owner');
   if(!st.data){ toast('التقرير لم يُحمَّل بعد — انتظر اكتمال التحميل ثم أعد المحاولة.', true); return; }
-  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد']];
+  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد','مدفوع أونلاين','مدفوع كاش','معلّق أونلاين','معلّق كاش']];
   wfinBucketFilter(st.data.lines || [], st.bucket).forEach(function(l){
-    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0]);
+    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0, l.paidOnline || 0, l.paidCash || 0, l.holdOnline || 0, l.holdCash || 0]);
   });
   var t = st.data.totals || {};
   rows.push([]);
-  rows.push(['الإجماليات','','','','','','','','','','', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0]);
+  rows.push(['الإجماليات','','','','','','','','','','', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
   rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
@@ -19684,26 +19796,44 @@ function bookEvent(bizId){
     var times = ''; for(var hr=10; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
     var openWithMethods = function(methods){
       /* Final-audit W6 (D-W4-1) — same guard as w3BookResource: no
-         prepaid method registered, no enabled confirm button. */
-      var prepaid = (typeof w3PrepaidMethods === 'function') ? w3PrepaidMethods(methods) : [];
+         prepaid method registered, no enabled confirm button.
+         سياسة دفع التاجر (حجوزات): طرق النافذة + المبلغ المستحق
+         حسب سياسة التاجر — كله-كاش بلا جدية (كاش عند الحضور)،
+         كله-أونلاين الإجمالي كاملًا (الجدية متجاوزة)، والتقسيم
+         جدية التعاقد من المورد. */
+      var _hmode = w3BookingPolicyMode(b);
+      var payMethods = (typeof w3BookingPayMethods === 'function') ? w3BookingPayMethods(b, methods) : w3PrepaidMethods(methods);
+      var depShown = (_hmode === 'cash_full') ? null : (_hmode === 'online_full' ? q.price : dep);
+      var depLabel = (_hmode === 'online_full') ? 'المطلوب دفعه الآن' : 'جدية التعاقد المطلوبة الآن';
+      var meetNote = (_hmode === 'cash_full')
+        ? 'في المقابلة هتتفق مع صاحب القاعة على كل الارتباطات والتجهيزات. الدفع كاش بالكامل عند الحضور.'
+        : (_hmode === 'online_full'
+          ? 'في المقابلة هتتفق مع صاحب القاعة على كل الارتباطات والتجهيزات. اختر طريقة الدفع التي ستحوّل بها الإجمالي كاملًا مباشرة لصاحب القاعة.'
+          : 'في المقابلة هتتفق مع صاحب القاعة على كل الارتباطات والتجهيزات، وجدية التعاقد بتتخصم من الإجمالي. اختر طريقة الدفع التي ستحوّل بها جدية التعاقد مباشرة لصاحب القاعة.');
+      var confirmLabel = (_hmode === 'cash_full')
+        ? 'تأكيد الحجز — كاش عند الحضور'
+        : (_hmode === 'online_full'
+          ? 'تأكيد والانتقال للدفع — '+egp(q.price)
+          : 'تأكيد والانتقال لدفع جدية التعاقد'+(dep != null ? ' — '+egp(dep) : ''));
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إتمام حجز المناسبة — '+esc(b.name)+'</h3>'
         + '<div class="kv"><span>القاعة</span><b>'+esc(b.name)+'</b></div>'
         + '<div class="kv"><span>يوم المناسبة</span><b>'+esc(date)+' — '+(period==='night' ? 'فرح ليلي' : 'حفلة نهارية')+' — '+esc(q.seasonAr || hallSeasonLabel(q.season))+(q.isThursday ? ' — يوم خميس' : '')+'</b></div>'
         + '<div class="kv"><span>إجمالي سعر الخدمة (حسب المنصة)</span><b class="price">'+egp(q.price)+'</b></div>'
         + (q.isThursday ? '<div class="kv"><span>منها زيادة الخميس</span><b class="price">+ '+egp(q.thursdayExtra != null ? q.thursdayExtra : Math.round(q.price - q.basePrice))+'</b></div>' : '')
-        + (dep != null ? '<div class="kv"><span>جدية التعاقد المطلوبة الآن</span><b class="price" style="font-size:1.12rem">'+egp(dep)+'</b></div>' : '')
+        + (depShown != null ? '<div class="kv"><span>'+depLabel+'</span><b class="price" style="font-size:1.12rem">'+egp(depShown)+'</b></div>' : '')
         + '<div class="form-grid" style="margin-top:10px">'
         + '<div class="field"><label for="evm-occ">نوع المناسبة *</label><select id="evm-occ"><option>فرح</option><option>خطوبة</option><option>عيد ميلاد</option><option>مناسبة أخرى</option></select></div>'
         + '<div class="field"><label for="evm-mdate">موعد مقابلة صاحب القاعة *</label><input id="evm-mdate" type="date" min="'+dateISO(0)+'" max="'+date+'" value="'+dateISO(1)+'" /></div>'
         + '<div class="field"><label for="evm-mtime">وقت المقابلة</label><select id="evm-mtime">'+times+'</select></div>'
         + '</div>'
         + '<div class="field" style="margin-top:12px"><label>طريقة الدفع *</label>'
-        + w3MethodOptionsHTML(methods, 'w3bk-method', true)
+        + w3MethodOptionsHTML(payMethods, 'w3bk-method', _hmode !== 'cash_full')
         + '</div>'
-        + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>في المقابلة هتتفق مع صاحب القاعة على كل الارتباطات والتجهيزات، وجدية التعاقد بتتخصم من الإجمالي. اختر طريقة الدفع التي ستحوّل بها جدية التعاقد مباشرة لصاحب القاعة.</span></div>'
-        + '<div class="form-actions">' + (prepaid.length
-          ? '<button class="btn btn-gold" onclick="confirmEventBooking(\''+bizId+'\',\''+date+'\',\''+period+'\')">تأكيد والانتقال لدفع جدية التعاقد'+(dep != null ? ' — '+egp(dep) : '')+'</button>'
-          : '<button class="btn btn-gold" disabled>لا توجد طريقة دفع مسبق متاحة</button>')
+        + w3BookingPolicyNoteHTML(b, q.price, dep)
+        + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>'+meetNote+'</span></div>'
+        + '<div class="form-actions">' + (payMethods.length
+          ? '<button class="btn btn-gold" onclick="confirmEventBooking(\''+bizId+'\',\''+date+'\',\''+period+'\')">'+confirmLabel+'</button>'
+          : '<button class="btn btn-gold" disabled>لا توجد طريقة دفع متاحة</button>')
         + '<button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
     };
     if(typeof w3VendorMethods === 'function') w3VendorMethods(bizId).then(openWithMethods).catch(function(){ openWithMethods([]); });
@@ -21912,6 +22042,24 @@ function w3MirrorOrphanBooking(b){
   if(!S.orphanBookings) S.orphanBookings=[];
   S.orphanBookings.unshift(ob); return ob;
 }
+/* سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29) — المستحق
+   الأونلاين الحالي لحجز: مرآة stagedReceiptExpectation في الخادم.
+   كله-كاش → 0 (الدفع كاش عند الحضور). باقي كاش بعد العربون → 0.
+   قبل العربون (قاعة/تقسيم) → العربون — والعميل يقدر يدفع
+   الإجمالي كاملًا أونلاين من الأول. وضع قديم بلا سياسة (paymentMode
+   null) يحتفظ بسلوك القاعة القديم (العربون أولًا). */
+function w3BookingDueOnline(b){
+  var total = Number(b.totalPrice) || 0;
+  var paid = Number(b.paidAmount) || 0;
+  if(paid >= total - 0.005) return 0;
+  var mode = b.paymentMode || null;
+  if(mode === 'cash_full') return 0;
+  if(b.balanceMethod === 'cash_on_delivery' && b.paymentStatus === 'partially_paid') return 0;
+  var dep = (b.depositAmount != null) ? Number(b.depositAmount) : 0;
+  var depPaid = Number(b.depositPaid) || 0;
+  if(dep >= 10 && dep < total - 0.005 && depPaid < dep - 0.005 && mode !== 'online_full') return dep;
+  return Math.round((total - paid) * 100) / 100;
+}
 function w3MirrorBooking(b){
   if(w9IsDeleted('booking', b.id)) return null;
   if(!b.resourceId) return w3MirrorServiceBooking(b);
@@ -21934,7 +22082,10 @@ function w3MirrorBooking(b){
   if(r.type==='field'){
     var bk = {id:'srvb-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||((r.type==='doctor' ? 'موعد طبي ' : 'حجز ')+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
-      date:b.date, start:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin/60)+(b.hoursCount||1)), hours:b.hoursCount||1, slotMinutes:(slotMins || (b.hoursCount||1)*60), total:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null),
+      date:b.date, start:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin/60)+(b.hoursCount||1)), hours:b.hoursCount||1, slotMinutes:(slotMins || (b.hoursCount||1)*60), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b),
+      /* سياسة دفع التاجر (حجوزات): الوضع + طريقة تحصيل الباقي +
+         المبالغ المتتبعة — بطاقة العميل/التاجر والتقرير بيقروها. */
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
@@ -21947,7 +22098,8 @@ function w3MirrorBooking(b){
   if(r.type==='table'){
     var tb = {id:'srvt-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||((r.type==='doctor' ? 'موعد طبي ' : 'حجز ')+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
-      date:b.date, time:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin + (slotMins || 60))/60), slotMinutes:(slotMins || 60), guests:'—', deposit:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null),
+      date:b.date, time:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin + (slotMins || 60))/60), slotMinutes:(slotMins || 60), guests:'—', deposit:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b),
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),
       /* R35 fix (D-77) — the server stores the terminal state as
          'completed'; a table booking completed by the vendor reads
          'attended' on the vendor panel (pill «حضر المستخدم» + the
@@ -21968,7 +22120,8 @@ function w3MirrorBooking(b){
     var medMins = slotMins || 60;
     var a = {id:'srvm-'+b.id, serverId:b.id, no:b.bookingNumber, doctorId:docId, biz:r.vendorId,
       patient:(b.patientName || (mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.patient||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||((r.type==='doctor' ? 'موعد طبي ' : 'حجز ')+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))))), reason:(b.visitReason==='followup' ? ('إعادة رقم '+(b.followupIndex||'؟')) : 'كشف جديد'),
-      date:b.date, time:startMin/60, from:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin+medMins)/60), slotMinutes:medMins, total:Number(b.totalPrice), fee:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null), visitReason:(b.visitReason||'new'), followupIndex:(b.followupIndex!=null ? b.followupIndex : null), followupUsed:(b.followupUsed!=null ? b.followupUsed : null), followupAllowed:(b.followupAllowed!=null ? b.followupAllowed : null),
+      date:b.date, time:startMin/60, from:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin+medMins)/60), slotMinutes:medMins, total:Number(b.totalPrice), fee:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), visitReason:(b.visitReason||'new'), followupIndex:(b.followupIndex!=null ? b.followupIndex : null), followupUsed:(b.followupUsed!=null ? b.followupUsed : null), followupAllowed:(b.followupAllowed!=null ? b.followupAllowed : null),
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
@@ -21987,12 +22140,16 @@ function w3MirrorBooking(b){
     var paidAmt = (b.paidAmount != null ? Number(b.paidAmount) : 0);
     var depPaidAmt = (b.depositPaid != null ? Number(b.depositPaid) : 0);
     var balDueAmt = (b.balanceDue != null ? Number(b.balanceDue) : Math.max(0, Number(b.totalPrice) - paidAmt));
-    var dueOnlineAmt = (depAmt != null && depPaidAmt < depAmt) ? depAmt : balDueAmt;
+    /* المستحق الأونلاين حسب سياسة التاجر (w3BookingDueOnline):
+       كله-كاش/باقي كاش → 0؛ قاعة كاملة أونلاين → الإجمالي؛
+       غيره → العربون ثم الباقي. */
+    var dueOnlineAmt = w3BookingDueOnline(b);
     var hal = {id:'srvh-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId, hall:true,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||'')||('حجز '+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
       date:b.date, startTime:(b.startTime||null), endTime:(b.endTime||null), time:startMin/60,
       total:Number(b.totalPrice), deposit:depAmt, depositPaid:depPaidAmt, paidAmount:paidAmt, balanceDue:balDueAmt,
       fee:0, amountDueOnline:dueOnlineAmt,
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),
       status:st, paid:paid, paymentStatus:b.paymentStatus||null, payMethod:pm, mine:mine,
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
@@ -22014,7 +22171,8 @@ function w3MirrorBooking(b){
     var les = {id:'srvs-'+b.id, serverId:b.id, no:b.bookingNumber, type:'edu', biz:r.vendorId,
       title:(r.nameAr||b.resourceName||b.productName||'حجز خدمة'),
       date:b.date, time:parseHHMM(b.startTime), startTime:(b.startTime||null), endTime:(b.endTime||null),
-      slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null), fee:0,
+      slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), fee:0,
+      paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),
       /* نفس ترجمة حجوزات الخدمة (D-77): 'completed' على الخادم
          تقرأ 'done' («مكتملة») في لوحة البائع. */
       status:(b.status==='completed' ? 'done' : st), paid:paid, paymentStatus:b.paymentStatus||null,
@@ -22041,7 +22199,8 @@ function w3MirrorServiceBooking(b){
   var sv = {id:'srvs-'+b.id, serverId:b.id, no:b.bookingNumber, type:type, biz:b.vendorId,
     title:(b.productName||b.resourceName||'حجز خدمة'),
     date:b.date, time:parseHHMM(b.startTime), startTime:(b.startTime||null), endTime:(b.endTime||null),
-    slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), amountDueOnline:(b.totalPrice!=null ? Number(b.totalPrice) : null), fee:0,
+    slotMinutes:(Number(b.slotMinutes||b.durationMinutes)||60), price:Number(b.totalPrice), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b), fee:0,
+    paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),
     /* R35 fix (D-77) — same translation as tables: the server's
        'completed' reads 'done' («مكتملة») on the vendor panel. */
     status:(b.status==='completed' ? 'done' : st), paid:(b.paymentStatus==='paid'), paymentStatus:b.paymentStatus||null,
@@ -22192,6 +22351,28 @@ function w3MethodOptionsHTML(methods, radioName, prepaidOnly){
   return '<div class="pay-grid">' + list.map(function(m,i){
     return '<label class="pay-card"><input type="radio" name="'+radioName+'" value="'+m+'"'+(i===0?' checked':'')+' /><span>'+esc(W3_METHOD_AR[m])+'<small>'+(m==='cash_on_delivery'?'يُحصَّل نقدًا عند التسليم':(m==='cash_on_site'?'يُدفع نقدًا داخل النشاط':'تحويل مباشر لصاحب النشاط'))+'</small></span></label>';
   }).join('') + '</div>';
+}
+/* سياسة دفع التاجر في نوافذ الحجز (Ahmed 2026-12-08 20:24 + 20:29):
+   العميل يشوف بس الطرق اللي التاجر اختارها وطبيعة الدفع (كامل/جزئي).
+   كله-كاش → الكاش بس؛ غيره → الأونلاين بس. mode من مرآة النشاط
+   (biz.paymentMode — افتراضي online_full)؛ الخادم هو الحارس
+   النهائي (400 على طريقة مخالفة). */
+function w3BookingPolicyMode(biz){ return (biz && biz.paymentMode) || 'online_full'; }
+function w3BookingPayMethods(biz, methods){
+  var mode = w3BookingPolicyMode(biz);
+  if(mode === 'cash_full') return (methods||[]).filter(function(m){ return m==='cash_on_delivery'; });
+  return w3PrepaidMethods(methods);
+}
+function w3BookingPolicyNoteHTML(biz, total, depOverride){
+  var mode = w3BookingPolicyMode(biz);
+  if(mode === 'cash_full') return '<div class="notice notice-gold">'+icon('info')+'<span>الدفع <b>كاش بالكامل عند الحضور</b> — مفيش تحويل مسبق؛ هتدفع '+egp(total||0)+' نقدًا لصاحب النشاط عند الحضور.</span></div>';
+  var dep = (depOverride != null) ? Number(depOverride) : ((biz && biz.depositAmount != null) ? Number(biz.depositAmount) : null);
+  if((mode === 'split_cash' || mode === 'split_online') && dep != null && dep > 0){
+    var bal = Math.max(0, (Number(total)||0) - dep);
+    var restHow = (mode === 'split_cash') ? 'نقدًا عند الحضور' : 'أونلاين عند الحضور';
+    return '<div class="notice notice-gold">'+icon('info')+'<span>الدفع <b>جزئي</b>: ادفع العربون <b>'+egp(dep)+'</b> أونلاين دلوقتي، والباقي <b>'+egp(bal)+'</b> '+restHow+'.</span></div>';
+  }
+  return '';
 }
 function w3VendorMethods(bizId){
   return apiGet('/vendors/'+bizId+'/payment-methods').then(function(r){
@@ -22633,8 +22814,15 @@ function w3ReceiptFormHTML(ent){
   /* R60: بداية نظيفة لكل نموذج — لا تتسرب صورة إيصال طلب سابق إلى طلب آخر. */
   try{ IMG_TMP['w3-receipt-photo']=''; }catch(e){}
   /* R15 (R-01/R-06): لا مبلغ مستحق (إعادة طبية مجانية مثلًا) — لا تحويل
-     ولا إيصال؛ الخادم يرفض amount=0 أصلًا. */
-  if(ent && w3ReceiptAmountOf(ent)<=0) return '<div class="notice notice-green">'+icon('check')+'<span>لا يوجد مبلغ مستحق لهذا الحجز — لا حاجة لتحويل أو إيصال.</span></div>';
+     ولا إيصال؛ الخادم يرفض amount=0 أصلًا. سياسة دفع التاجر (Ahmed
+     2026-12-08 20:26 + 20:29): كله-كاش أو باقي كاش — المبلغ المستحق
+     الأونلاين صفر عشان الدفع كاش عند الحضور، فالرسالة تشرح الكاش
+     بدل «لا يوجد مبلغ مستحق». */
+  if(ent && w3ReceiptAmountOf(ent)<=0){
+    if(ent.paymentMode==='cash_full') return '<div class="notice notice-gold">'+icon('info')+'<span>الدفع <b>كاش بالكامل عند الحضور</b> — مفيش تحويل مسبق ولا إيصال؛ هتدفع '+egp(ent.total||0)+' نقدًا لصاحب النشاط عند الحضور.</span></div>';
+    if(ent.paymentStatus==='partially_paid' && ent.balanceMethod==='cash_on_delivery') return '<div class="notice notice-gold">'+icon('info')+'<span>العربون اتدفع أونلاين — الباقي <b>'+egp(Math.max(0,(Number(ent.total)||0)-(Number(ent.paidOnlineAmount)||0)))+'</b> <b>كاش عند الحضور</b>؛ التاجر بيأكد استلامه من لوحته، ومفيش إيصال أونلاين للباقي.</span></div>';
+    return '<div class="notice notice-green">'+icon('check')+'<span>لا يوجد مبلغ مستحق لهذا الحجز — لا حاجة لتحويل أو إيصال.</span></div>';
+  }
   /* R16 (R-09) + R60: إيصال مرفوض = إعادة إرسال برقم صحيح أو بصورة
      صحيحة — الخادم يبقي الإيصال المرفوض على السجل (receiptStatus='rejected')
      ويرجع الحالة إلى بانتظار الدفع؛ إشعار «أُرسل إيصالك» يُعرض للمعلّق فقط، لا للمرفوض. */
@@ -22663,7 +22851,7 @@ function w3ReceiptFormInnerHTML(ent, title){
     /* S4 — ملاحظة قراءة الـ OCR (تُملأ تلقائيًا عند رفع الصورة). */
     + '<p class="small muted" id="w3-ocr-note" style="margin:0"></p>'
     + '<div class="field"><label>صورة الإيصال (اختياري — أو رقم الإيصال)</label>' + imgUploadHTML('w3-receipt-photo', '') + '</div>'
-    + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">أرسل الإيصال — '+egp(w3OnlineAmount(ent))+'</button></div>'
+    + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">أرسل الإيصال — '+egp(w3ReceiptAmountOf(ent))+'</button></div>'
     + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الإيصال وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p>'
     + '<p class="small muted">لديك <b>24 ساعة</b> من إنشاء الحجز لإتمام الدفع — بعدها تُحرَّر الفترة تلقائيًا ويمكن لغيرك حجزها.</p></section>';
 }
@@ -23727,20 +23915,31 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
         /* Final-audit W6 (D-W4-1) — no prepaid method registered: the
            confirm button stays DISABLED, so the customer is stopped
            here with the notice above instead of reaching a checkout
-           that can only 400 («اختر طريقة الدفع أولًا»). */
-        var prepaid = (typeof w3PrepaidMethods === 'function') ? w3PrepaidMethods(methods) : [];
-        var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد الحجز — دفع مسبق مباشر لصاحب النشاط</h3>'
+           that can only 400 («اختر طريقة الدفع أولًا»).
+           سياسة دفع التاجر (حجوزات): طرق النافذة + الملاحظة + زر
+           التأكيد حسب سياسة التاجر — الطاولة إجماليها هو العربون
+           (بلا تقسيم)، فملاحظة التقسيم متظهرش لها. */
+        var _rmode = w3BookingPolicyMode(biz);
+        var _payMethods = (typeof w3BookingPayMethods === 'function') ? w3BookingPayMethods(biz, methods) : w3PrepaidMethods(methods);
+        var _isTable = (type === 'table');
+        var _dep = (!_isTable && Number(est) > 0 && (_rmode === 'split_cash' || _rmode === 'split_online') && biz.depositAmount != null) ? Number(biz.depositAmount) : null;
+        var _polNote = (_isTable || Number(est) === 0) ? '' : w3BookingPolicyNoteHTML(biz, est, _dep);
+        var _prepaidNote = '<div class="notice notice-gold">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا فقط</b> — يُحوَّل المبلغ مباشرة لصاحب النشاط، ويؤكد الحجز فور تأكيده استلام الدفع. لا يوجد دفع عند الاستلام للحجوزات.</span></div>';
+        var _confirmLabel = (_rmode === 'cash_full')
+          ? 'تأكيد الحجز — كاش عند الحضور — '+egp(est)
+          : (_dep != null ? 'تأكيد الحجز — العربون '+egp(_dep) : 'تأكيد الحجز — '+egp(est));
+        var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد الحجز' + (_rmode === 'cash_full' ? ' — كاش عند الحضور' : ' — دفع مسبق مباشر لصاحب النشاط') + '</h3>'
           + '<div class="kv"><span>النشاط</span><b>'+esc(biz.name)+'</b></div>'
           + '<div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+esc(startTime)+(hoursCount>1 ? ' ('+hoursCount+' ساعات)' : '')+'</b></div>'
           + (visit ? '<div class="kv"><span>سبب الزيارة</span><b>'+(visit.visitReason==='followup' ? 'إعادة رقم '+visit.followupIndex : 'كشف جديد')+' — المريض: '+esc(visit.patientName||'')+'</b></div>' : '')
           + (visit ? '<div class="kv"><span>'+(visit.visitReason==='followup' ? 'سعر هذه الإعادة' : 'سعر الكشف')+'</span><b class="price" style="font-size:1.15rem">'+(Number(est)===0 ? 'مجانية (0 ج.م)' : egp(est))+'</b></div>' : '<div class="kv"><span>'+(type==='table' ? 'العربون (حسب المنصة)' : 'الإجمالي (حسب المنصة)')+'</span><b class="price" style="font-size:1.15rem">'+egp(est)+'</b></div>')
-          + '<div class="notice notice-gold">'+icon('info')+'<span>الحجز <b>مدفوع مسبقًا فقط</b> — يُحوَّل المبلغ مباشرة لصاحب النشاط، ويؤكد الحجز فور تأكيده استلام الدفع. لا يوجد دفع عند الاستلام للحجوزات.</span></div>'
+          + (_rmode === 'online_full' || _isTable ? _prepaidNote : _polNote)
           + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label>'
-          + w3MethodOptionsHTML(methods, 'w3bk-method', true)
+          + w3MethodOptionsHTML(_payMethods, 'w3bk-method', _rmode !== 'cash_full')
           + '</div>'
-          + '<div class="form-actions">' + (prepaid.length
-            ? '<button class="btn btn-green" onclick="w3SubmitBooking(\''+res.id+'\',\''+esc(date)+'\',\''+esc(startTime)+'\','+hoursCount+',\''+mirrorKind+'\',\''+esc(biz.id)+'\')">تأكيد الحجز — '+egp(est)+'</button>'
-            : '<button class="btn btn-green" disabled>لا توجد طريقة دفع مسبق متاحة</button>')
+          + '<div class="form-actions">' + (_payMethods.length
+            ? '<button class="btn btn-green" onclick="w3SubmitBooking(\''+res.id+'\',\''+esc(date)+'\',\''+esc(startTime)+'\','+hoursCount+',\''+mirrorKind+'\',\''+esc(biz.id)+'\')">'+_confirmLabel+'</button>'
+            : '<button class="btn btn-green" disabled>لا توجد طريقة دفع متاحة</button>')
           + '<button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
         window.__w3booking = {res:res, date:date, startTime:startTime, hoursCount:hoursCount, mirrorKind:mirrorKind, bizId:biz.id, onDone:onDone, visit:visit, est:est};
         openModal(h);
@@ -29493,9 +29692,14 @@ saveVendorPayDetails = function(){
   var f = (typeof r63ReadPayForm === 'function') ? r63ReadPayForm('vpd') : null;
   if(!f){ __w4orig_saveVendorPayDetails(); return; }
   if(!r63ValidatePayForm(f)) return;
-  apiPatch('/vendors/' + b.id + '/payment-details', {paymentDetails: f.pd, enabledPaymentMethods: f.enabled}).then(function(res){
+  /* سياسة دفع التاجر (حجوزات): تُبعت مع الحفظ بس لو قسم السياسة
+     موجود (تبويب التاجر) — غيابها = السياسة الحالية زي ما هي. */
+  var payBody = {paymentDetails: f.pd, enabledPaymentMethods: f.enabled};
+  if(f.policy){ payBody.paymentMode = f.policy.paymentMode; payBody.depositAmount = f.policy.depositAmount; }
+  apiPatch('/vendors/' + b.id + '/payment-details', payBody).then(function(res){
     b.paymentDetails = f.pd;
     b.enabledPaymentMethods = f.enabled.slice();
+    if(f.policy){ b.paymentMode = f.policy.paymentMode; b.depositAmount = f.policy.depositAmount; }
     /* R64-followup-2 — أبطل أي جلب تبويب قديم ما زال في الطريق:
        رده يحمل القائمة قبل هذا الحفظ، فإن طُبّق بعده أعاد السطر القديم. */
     try{ W4._pdFetchGen = W4._pdFetchGen || {}; W4._pdFetchGen[b.id] = (W4._pdFetchGen[b.id] || 0) + 1; }catch(e){}
@@ -36950,7 +37154,24 @@ function w45EditVendorForm(b){
     + '<div class="field"><label for="w45-v-hours">ساعات العمل</label><input id="w45-v-hours" value="' + esc(b.hours || '') + '" placeholder="مثال: 9ص — 11م" /></div>'
     + '<div class="field"><label for="w45-v-desc">وصف النشاط</label><textarea id="w45-v-desc" rows="3">' + esc(b.desc || '') + '</textarea></div>'
     + '<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px"><b>طرق الدفع المتاحة للنشاط</b><p class="small muted" style="margin:4px 0 10px">فعّل بس الطرق اللي تناسب النشاط — الطريقة المقفولة مش هتظهر للمستخدمين عند الدفع، ورقمها بيفضل محفوظ وتقدر تفعّلها تاني في أي وقت. التعديل هنا يصل صاحب النشاط فورًا.</p><div class="form-grid">' + r63PayFieldsHTML(b, 'w45') + '</div></div>'
+    + w45PolicyHTML(b)
     + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveVendor(\'' + b.id + '\')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+/* سياسة دفع التاجر (Ahmed 2026-12-08 20:24) — المالك يشوفها قراءة
+   بس: القرار للتاجر، والخادم بيرفض أي تعديل مالك للسياسة (403).
+   نافذة المالك مبتعرضش حقول السياسة أصلًا، فـ r63ReadPayForm('w45')
+   بيرجع policy: undefined والحفظ مبيبعتش سياسة. */
+function w45PolicyHTML(b){
+  var mode = (typeof r63PolicyModeOf === 'function') ? r63PolicyModeOf(b) : (b.paymentMode || 'online_full');
+  var label = (typeof r63PolicyLabelAr === 'function') ? r63PolicyLabelAr(mode) : mode;
+  var dep = (b && b.depositAmount != null) ? Number(b.depositAmount) : null;
+  var detail = mode === 'cash_full'
+    ? 'العميل بيدفع الإجمالي كاملًا نقدًا عند الحضور.'
+    : (mode === 'split_cash' ? 'العربون ' + egp(dep || 0) + ' أونلاين دلوقتي، والباقي نقدًا عند الحضور.'
+    : (mode === 'split_online' ? 'العربون ' + egp(dep || 0) + ' أونلاين دلوقتي، والباقي أونلاين عند الحضور.'
+    : 'العميل بيدفع الإجمالي كاملًا أونلاين قبل الحجز.'));
+  return '<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px"><b>سياسة الدفع للحجوزات</b> <span class="pill">قرار التاجر — قراءة بس</span>'
+    + '<p class="small muted" style="margin:4px 0 0">سياسة التاجر للحجوزات: <b>' + esc(label) + '</b> — ' + esc(detail) + ' المالك مبيغيرهاش؛ التاجر هو اللي يظبطها من لوحته.</p></div>';
 }
 function w45SaveVendor(bizId){
   var b = (typeof bizOf === 'function') ? bizOf(bizId) : null;
@@ -37902,17 +38123,31 @@ function wfinLinesTableHTML(lines, opts){
       + (opts.hideVendor ? '' : '<td>' + esc(l.vendorName || '—') + '</td>')
       + (opts.hideCustomer ? '' : '<td>' + esc((opts.vendorView ? (l.customerName || '') : (l.customerName || l.vendorName || ''))) + (l.customerPhone ? '<br /><span class="small muted" dir="ltr">' + esc(l.customerPhone) + '</span>' : '') + '</td>')
       + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td>' + egp(Number(l.itemsAmount != null ? l.itemsAmount : l.amount || 0)) + '</td><td>' + egp(Number(l.deliveryFee || 0)) + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
-      + '<td>' + egp(Number(l.paid || 0)) + '</td><td>' + egp(Number(l.supplied || 0)) + '</td><td>' + egp(Number(l.hold || 0)) + '</td><td>' + egp(Number(l.refunded || 0)) + '</td></tr>';
+      + '<td>' + egp(Number(l.paid || 0)) + wfinSplitSub(l.paidOnline, l.paidCash) + '</td><td>' + egp(Number(l.supplied || 0)) + '</td><td>' + egp(Number(l.hold || 0)) + wfinSplitSub(l.holdOnline, l.holdCash) + '</td><td>' + egp(Number(l.refunded || 0)) + '</td></tr>';
   });
   h += '</tbody></table></div>';
   return h;
 }
+/* سياسة دفع التاجر — تفصيلة التقسيمة في التقرير: «أونلاين X — كاش Y»
+   (تظهر بس لو فيه كاش أصلًا — سطر أونلاين خالص بيفضل نضيف). */
+function wfinSplitSub(online, cash){
+  var o = Number(online || 0), c = Number(cash || 0);
+  if(c <= 0) return '';
+  return '<br /><span class="small muted">أونلاين ' + egp(o) + ' — كاش ' + egp(c) + '</span>';
+}
+function wfinTotalsSplitText(online, cash, isHold){
+  var o = Number(online || 0), c = Number(cash || 0);
+  if(!(o > 0 || c > 0)) return '';
+  var s = ' — منها أونلاين ' + egp(o) + ' — كاش ' + egp(c);
+  if(isHold && c > 0) s += ' (الكاش عند التسليم/الحضور)';
+  return s;
+}
 function wfinTotalsHTML(t, opts){
   t = t || {}; opts = opts || {};
   return '<div class="grid stat-grid">'
-    + statCard('wallet', 'مدفوع (مؤكد)', egp(Number(t.paid || 0)), 'أموال مستلمة فعلًا في الفترة')
+    + statCard('wallet', 'مدفوع (مؤكد)', egp(Number(t.paid || 0)), 'أموال مستلمة فعلًا في الفترة' + wfinTotalsSplitText(t.paidOnline, t.paidCash, false))
     + statCard('box', 'مورَّد (اتورد)', egp(Number(t.supplied || 0)), 'قيمة ما سُلّم فعلًا من سلع/خدمات')
-    + statCard('clock', 'معلّق (Hold)', egp(Number(t.hold || 0)), 'بانتظار تأكيد الدفع — ليس إيرادًا بعد')
+    + statCard('clock', 'معلّق (Hold)', egp(Number(t.hold || 0)), 'بانتظار تأكيد الدفع — ليس إيرادًا بعد' + wfinTotalsSplitText(t.holdOnline, t.holdCash, true))
     + statCard('x', 'مسترد', egp(Number(t.refunded || 0)), 'استردادات معتمدة في الفترة')
     + statCard('users', 'سطور التقرير', fmt(Number(t.count || 0)), fmt(Number(t.soldCount || 0)) + ' مباعة — ' + fmt(Number(t.pendingCount || 0)) + ' بانتظار — ' + fmt(Number(t.refundedCount || 0)) + ' مستردة')
     + (opts.extra ? statCard('chart', 'عمولة مستحقة', egp(Number(t.commission || 0)), 'عمولة المنصة على الطلبات الأونلاين المباعة في الفترة') : '')
@@ -37929,12 +38164,13 @@ function wfinAggTableHTML(title, rows, kind){
      مورَّد رغم عدّ السطور)؛ وصف «بلا عميل محدد» في جدول العميل
      يجمع سطور الاشتراكات/الإعلانات بلا عميل. */
   var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : 'اليوم')) + '</th><th>السطور</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th>' + (kind === 'vendor' ? '<th>عمولة</th><th>الإجمالي</th><th>اشتراك</th><th>إعلانات</th>' : '') + '</tr></thead><tbody>';
-  var tp = 0, ts = 0, th = 0, tr = 0, tc = 0, tg = 0, tsub = 0, tad = 0;
+  var tp = 0, ts = 0, th = 0, tr = 0, tc = 0, tg = 0, tsub = 0, tad = 0, tpo = 0, tpc = 0, tho = 0, thc = 0;
   rows.forEach(function(r){
     tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0);
-    h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (kind === 'vendor' ? '<td>' + egp(Number(r.commission || 0)) + '</td><td>' + egp(Number(r.gross || 0)) + '</td><td>' + egp(Number(r.subscription || 0)) + '</td><td>' + egp(Number(r.adRevenue || 0)) + '</td>' : '') + '</tr>';
+    tpo += Number(r.paidOnline || 0); tpc += Number(r.paidCash || 0); tho += Number(r.holdOnline || 0); thc += Number(r.holdCash || 0);
+    h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + wfinSplitSub(r.paidOnline, r.paidCash) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + wfinSplitSub(r.holdOnline, r.holdCash) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (kind === 'vendor' ? '<td>' + egp(Number(r.commission || 0)) + '</td><td>' + egp(Number(r.gross || 0)) + '</td><td>' + egp(Number(r.subscription || 0)) + '</td><td>' + egp(Number(r.adRevenue || 0)) + '</td>' : '') + '</tr>';
   });
-  h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b></td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b></td><td><b>' + egp(tr) + '</b></td>' + (kind === 'vendor' ? '<td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
+  h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b>' + wfinSplitSub(tpo, tpc) + '</td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b>' + wfinSplitSub(tho, thc) + '</td><td><b>' + egp(tr) + '</b></td>' + (kind === 'vendor' ? '<td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
   return h + '</tbody></table></div>';
 }
 function wfinByProductHTML(rows){
