@@ -186,8 +186,14 @@ export class FinanceService {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // الموظف: admin.reports فقط (المحاسب يملكها) — وإلا 403.
+    // قائمة الدخل (شريحة 1 من 8، 2026-12-08): حامل budget.view أو
+    // budget.manage يرى النطاق الكامل نفسه — قائمة الدخل تُبنى من
+    // هذا التقرير، فبلا النطاق الكامل لا يرى إلا طلباته هو.
     const eff = await effectivePermissions(this.ds, user);
-    if (eff.permissions.includes('*') || eff.permissions.includes('admin.reports')) {
+    if (eff.permissions.includes('*')
+      || eff.permissions.includes('admin.reports')
+      || eff.permissions.includes('budget.view')
+      || eff.permissions.includes('budget.manage')) {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // التاجر: أنشطته هو فقط (أي حالة — حتى الموقوف يرى تقاريره).
@@ -1356,17 +1362,29 @@ export class FinanceService {
     };
   }
 
-  // ---- GET /finance/costs + POST /finance/costs (مالك فقط) ----
-  private async assertOwner(user: AuthedUser): Promise<void> {
+  // ---- GET /finance/costs + POST /finance/costs ----
+  // قائمة الدخل (شريحة 1 من 8، 2026-12-08): قراءة التكاليف للمالك
+  // أو حامل budget.view/budget.manage؛ تسجيلها للمالك أو حامل
+  // budget.manage فقط — حامل budget.view (قراءة فقط) يُرفض بـ 403
+  // على POST. التاجر/العميل/المندوب بلا أيٍّ منها يُرفضون على الاثنين.
+  private async assertCostsAccess(user: AuthedUser, needManage: boolean): Promise<void> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') {
-      throw new ForbiddenException('Only the owner can manage platform costs');
+    if (!dbUser) throw new ForbiddenException('Unknown user');
+    if (dbUser.role === 'admin') return;
+    const eff = await effectivePermissions(this.ds, user);
+    const ok = needManage
+      ? eff.permissions.includes('budget.manage')
+      : eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage');
+    if (!ok) {
+      throw new ForbiddenException(needManage
+        ? 'Only the owner or a budget.manage holder can record platform costs'
+        : 'Only the owner or a budget viewer can list platform costs');
     }
   }
 
   // تكاليف المنصة المسجلة (ما يسجله المالك) — تُطرح من الربح.
   async listCosts(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertCostsAccess(user, false);
     const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
     const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
     return rows.map((c) => ({
@@ -1378,9 +1396,9 @@ export class FinanceService {
     }));
   }
 
-  // سجّل تكلفة جديدة (المالك فقط) — تظهر في التقرير وتُطرح من الربح.
+  // سجّل تكلفة جديدة (المالك أو حامل budget.manage) — تظهر في التقرير وتُطرح من الربح.
   async createCost(user: AuthedUser, dto: CreateCostDto) {
-    await this.assertOwner(user);
+    await this.assertCostsAccess(user, true);
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('label is required');
     if (dto.categoryId) {

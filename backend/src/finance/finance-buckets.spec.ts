@@ -147,7 +147,7 @@ describe('payment method helpers', () => {
 });
 
 describe('computeTotals', () => {
-  it('profit follows paid + subscription + adRevenue - commission - refunded - costs', () => {
+  it('profit follows paid + subscription + adRevenue - refunded - costs', () => {
     const t = computeTotals({
       lines: [
         { paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 },
@@ -165,8 +165,29 @@ describe('computeTotals', () => {
     expect(t.netSales).toBe(80);
     expect(t.commission).toBe(10);
     expect(t.gross).toBe(165);
-    expect(t.profit).toBe(100 + 300 + 150 - 10 - 20 - 40);
-    expect(t.profitFormula).toBe('paid + subscription + adRevenue - commission - refunded - costs');
+    // تصحيح 2026-12-08 (قرار أحمد: عمولة التاجر دخل): كانت 480
+    // حين كانت العمولة المستلمة تُطرح خطأً؛ الآن 490.
+    expect(t.profit).toBe(100 + 300 + 150 - 20 - 40);
+    expect(t.profitFormula).toBe('paid + subscription + adRevenue - refunded - costs');
+  });
+
+  it('عمولة التجار دخل مضمّن في المدفوع: لا تغيّر الربح', () => {
+    // نفس المدفوع والاشتراك والإعلانات والمسترد والتكاليف، بعمولة
+    // 10 مرة و0 مرة — الربح واحد في الحالتين، لأن العمولة شريحة
+    // من المدفوع لا تُطرح ولا تُضاف مرة ثانية.
+    const withComm = computeTotals({
+      lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115 }],
+      buckets: ['sold'],
+      subscription: 0, adRevenue: 0, costs: 0,
+    });
+    const noComm = computeTotals({
+      lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 0, gross: 115 }],
+      buckets: ['sold'],
+      subscription: 0, adRevenue: 0, costs: 0,
+    });
+    expect(withComm.profit).toBe(100);
+    expect(noComm.profit).toBe(100);
+    expect(withComm.commission).toBe(10);
   });
 
   it('commissionSettled is informational only — it never enters the profit formula', () => {

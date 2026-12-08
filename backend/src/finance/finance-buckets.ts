@@ -9,6 +9,13 @@
 //  - الحجوزات لا تحمل عمولة أبدًا (نموذج الإيراد للحجوزات اشتراك فقط).
 //  - العمولة تُحتسب على الطلبات الأونلاين المباعة فقط (حالة مباعة +
 //    طريقة دفع مباشرة)، لا على الحجوزات ولا على COD.
+//  - عمولة التاجر دخلٌ للمنصة لا مصروف (قرار أحمد 2026-12-08 23:09:
+//    «طالعة من التاجر وداخلة عندي»): هي شريحة من «المدفوع» نفسه
+//    (التاجر يستلم الإجمالي كاملًا من العميل ويدين للمنصة بالنسبة)،
+//    فلا تُطرح في معادلة الربح ولا تُضاف مرة ثانية. والمصروف هو
+//    عمولة الموظف الذي جلب التاجر فقط — وهي ليست في هذه المعادلة
+//    بعد (تُحسب في فرع عمولات الموظفين fix-employee-referral-commission
+//    غير المدموج؛ خطاف الدمج في computeTotals أدناه).
 
 /** حُزم التقرير: مباع / معلّق / مسترد / ملغي. */
 export type FinanceBucket = 'sold' | 'pending' | 'refunded' | 'cancelled';
@@ -256,7 +263,15 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
 }
 
 /** إجماليات التقرير من السطور + مبالغ الاشتراكات والإعلانات والتكاليف.
- *  صيغة الربح (من العقد): paid + subscription + adRevenue − commission − refunded − costs. */
+ *  صيغة الربح (من العقد، بعد تصحيح اتجاه العمولة 2026-12-08):
+ *  paid + subscription + adRevenue − refunded − costs.
+ *  عمولة التجار (totals.commission) دخلٌ للمنصة مضمّن في «المدفوع»
+ *  (شريحة من إجمالي الطلب يدين بها التاجر للمنصة)، فلا تُطرح ولا
+ *  تُضاف مرة ثانية — طرحها كان يخصم دخلًا. عمولة الموظفين (إحالة)
+ *  ليست في الصيغة بعد: لا يوجد لها إجمالي في هذا الفرع (فرع
+ *  fix-employee-referral-commission غير مدموج)؛ وعند الدمج يُضاف
+ *  totals.employeeCommission ويُطرح في الربح كمصروف — انظر خطاف
+ *  الدمج في تقرير fix-budget-pl-REPORT.md. */
 export interface FinanceTotalsInput {
   lines: LineMoney[];
   subscription: number;
@@ -298,9 +313,11 @@ export interface FinanceTotals {
   holdCash: number;
 }
 
-export const PROFIT_FORMULA = 'paid + subscription + adRevenue - commission - refunded - costs';
+export const PROFIT_FORMULA = 'paid + subscription + adRevenue - refunded - costs';
 
-// إجماليات الفترة من السطور: مدفوع + اشتراكات + إعلانات − عمولة − مسترد − تكاليف = الربح.
+// إجماليات الفترة من السطور: مدفوع + اشتراكات + إعلانات − مسترد − تكاليف = الربح.
+// عمولة التجار (l.commission) دخلٌ مضمّن في المدفوع فلا تدخل الصيغة
+// لا طرحًا ولا إضافةً — وثّق التصحيح اختبارًا في finance-buckets.spec.ts.
 export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBucket[] }): FinanceTotals {
   const sum = (pick: (l: LineMoney) => number) =>
     round2(input.lines.reduce((s, l) => s + pick(l), 0));
@@ -328,7 +345,7 @@ export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBuck
     subscription,
     adRevenue,
     costs,
-    profit: round2(paid + subscription + adRevenue - commission - refunded - costs),
+    profit: round2(paid + subscription + adRevenue - refunded - costs),
     profitFormula: PROFIT_FORMULA,
     paidOnline: sum((l) => l.paidOnline ?? 0),
     paidCash: sum((l) => l.paidCash ?? 0),

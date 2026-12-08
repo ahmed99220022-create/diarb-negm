@@ -1019,7 +1019,7 @@ function defaultState(){
          لا يمنحه أي صلاحية مدفوعات). 'm' = إدارة (manage). */
       {id:'vendor_receptionist', name:'موظف استقبال', perms:{cats:{r:1,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}}},
       {id:'role-content', name:'مدير محتوى', perms:{cats:{r:1,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, ads:{r:1,w:0,a:0,d:0,m:1}, badges:{r:1,w:0,a:0,d:0,m:0}, tickets:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, myorders:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}, addresses:{r:0,w:0,a:0,d:0,m:1}, 'hall-pricing':{r:1,w:0,a:0,d:0,m:0}, viewing:{r:1,w:0,a:0,d:0,m:0}}},
-      {id:'role-accountant', name:'محاسب', perms:{cats:{r:0,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, subs:{r:1,w:0,a:0,d:0,m:0}, refunds:{r:1,w:0,a:0,d:0,m:0}, 'admin.reports':{r:1,w:0,a:0,d:0,m:0}, wallet:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, myorders:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}, addresses:{r:0,w:0,a:0,d:0,m:1}, 'hall-pricing':{r:1,w:0,a:0,d:0,m:0}, viewing:{r:1,w:0,a:0,d:0,m:0}}},
+      {id:'role-accountant', name:'محاسب', perms:{cats:{r:0,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, subs:{r:1,w:0,a:0,d:0,m:0}, refunds:{r:1,w:0,a:0,d:0,m:0}, 'admin.reports':{r:1,w:0,a:0,d:0,m:0}, budget:{r:1,w:0,a:0,d:0,m:0}, wallet:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, myorders:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}, addresses:{r:0,w:0,a:0,d:0,m:1}, 'hall-pricing':{r:1,w:0,a:0,d:0,m:0}, viewing:{r:1,w:0,a:0,d:0,m:0}}},
       {id:'role-support', name:'دعم فني', perms:{tickets:{r:1,w:0,a:0,d:0,m:1}, 'tickets.assign':{r:1,w:0,a:0,d:0,m:0}, tasks:{r:0,w:0,a:0,d:0,m:1}, ops:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, myorders:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}, addresses:{r:0,w:0,a:0,d:0,m:1}, badges:{r:1,w:0,a:0,d:0,m:0}}},
       {id:'role-merchants', name:'مشرف أنشطة', perms:{cats:{r:1,w:0,a:0,d:0,m:0}, merchants:{r:1,w:1,a:1,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, payments:{r:1,w:0,a:0,d:0,m:0}, subs:{r:1,w:1,a:0,d:0,m:0}, ads:{r:1,w:0,a:0,d:0,m:0}}}
     ],
@@ -1502,7 +1502,7 @@ function fetchServerPerms(){
 }
 /* صلاحيات الخادم: قائمة أكواد مثل orders.view و vendors.approve و categories.manage —
    تُترجم إلى مجالات وإجراءات الواجهة المحلية. '*' تعني الكل، و manage تعني الكل في مجالها. */
-var SRV_DOM = {orders:'orders', merchants:'vendors', vendors:'vendors', cats:'categories', categories:'categories', subs:'subscriptions', subscriptions:'subscriptions', ads:'ads', bookings:'bookings', payments:'payments', deliveries:'deliveries', delivery:'deliveries', couriers:'deliveries'};
+var SRV_DOM = {orders:'orders', merchants:'vendors', vendors:'vendors', cats:'categories', categories:'categories', subs:'subscriptions', subscriptions:'subscriptions', ads:'ads', bookings:'bookings', payments:'payments', deliveries:'deliveries', delivery:'deliveries', couriers:'deliveries', budget:'budget'};
 /* F14: 'manage' فعل مستقل عند الخادم (الحارس يطابق الأكواد حرفيًا) —
    كان serverCan يعتبر manage اعتمادًا وحذفًا وكتابةً معًا. */
 var SRV_ACT = {r:['view'], read:['view'], view:['view'], w:['edit','update','create'], write:['edit','update','create'], edit:['edit','update'], a:['approve'], approve:['approve'], d:['delete'], del:['delete'], 'delete':['delete'], m:['manage'], manage:['manage']};
@@ -9721,7 +9721,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    الحذف. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -14707,7 +14707,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -15874,7 +15874,7 @@ function exportStatsCSV(){
   var t = st.data.totals || {};
   rows.push([]);
   rows.push(['الإجماليات','','','','','','','','','','', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
-  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
+  rows.push(['الربح (مدفوع + اشتراك + إعلانات − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
@@ -19987,7 +19987,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -20026,6 +20026,7 @@ function renderAdmin(){
   else if(adminTab==='prodreview') h += adminProdReview();
   else if(adminTab==='finance') h += adminFinance();
   else if(adminTab==='empcomm') h += adminEmpComm();
+  else if(adminTab==='budget') h += adminBudgetPL();
   else if(adminTab==='pendreceipts') h += adminPendingReceipts();
   else if(adminTab==='refunds') h += adminRefunds();
   else if(adminTab==='delivery') h += adminDelivery();
@@ -29400,7 +29401,7 @@ function _rolePerms(r){
   var map = {};
   if(!r) return map;
   if(r.perms && typeof r.perms === 'object' && !Array.isArray(r.perms)) return r.perms;
-  var domMap = {orders: 'orders', vendors: 'merchants', merchants: 'merchants', categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs', ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing', products: 'products', tickets: 'tickets', notifications: 'notifications', deliveries: 'deliveries', refunds: 'refunds', wallet: 'wallet', badges: 'badges', addresses: 'addresses', 'hall-pricing': 'hall-pricing', viewing: 'viewing', myorders: 'myorders', tasks: 'tasks', ops: 'ops', hosting: 'hosting'};
+  var domMap = {orders: 'orders', vendors: 'merchants', merchants: 'merchants', categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs', ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing', products: 'products', tickets: 'tickets', notifications: 'notifications', deliveries: 'deliveries', refunds: 'refunds', wallet: 'wallet', badges: 'badges', addresses: 'addresses', 'hall-pricing': 'hall-pricing', viewing: 'viewing', myorders: 'myorders', tasks: 'tasks', ops: 'ops', hosting: 'hosting', budget: 'budget'};
   /* F13: الأكواد الكاملة (بلا فعل قابل للاشتقاق) مجالٌ بذاتها — 'admin.reports'
      خانة قراءة في مجال 'admin.reports'، و'tickets.assign' كذلك — كما
      يحوّلها الخادم (rolePermissionsFromMap) تمامًا. */
@@ -40036,7 +40037,11 @@ if(__w45orig_w6SearchAll){
    للمالك) ولا تحسب أي رقم مالي محليًا — كل الأرقام من الرد نفسه. */
 var WFIN_VIEWS = {};
 function wfinState(view){
-  if(!WFIN_VIEWS[view]) WFIN_VIEWS[view] = {data:null, loading:false, err:'', from:'', to:'', personType:'', personId:'', bucket:'', costs:null, costsErr:false, ledger:null, ledgerErr:false, ledgerTotal:0, ledgerTruncated:false};
+  if(!WFIN_VIEWS[view]){ WFIN_VIEWS[view] = {data:null, loading:false, err:'', from:'', to:'', personType:'', personId:'', bucket:'', costs:null, costsErr:false, ledger:null, ledgerErr:false, ledgerTotal:0, ledgerTruncated:false};
+    /* قائمة الدخل (شريحة 1 من 8): الفترة الافتراضية الشهر الحالي
+       (من أول الشهر إلى اليوم بتوقيت القاهرة) لا كل الفترات. */
+    if(view === 'budget'){ var _bt = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0); WFIN_VIEWS[view].from = _bt.slice(0, 8) + '01'; WFIN_VIEWS[view].to = _bt; }
+  }
   return WFIN_VIEWS[view];
 }
 /* F27 (role-audit): التسمية كانت «مفعّل بكود التفعيل» دائمًا حتى للحسابات
@@ -40068,6 +40073,7 @@ function wfinRerender(view){
        نفسه (متابعة المبيعات من byProduct)، فإعادة العرض عند اكتمال
        التحميل واجبة في الحالتين وإلا بقيت «جارٍ تحميل…» للأبد. */
     if(view === 'owner' && typeof adminTab !== 'undefined' && (adminTab === 'stats' || adminTab === 'comm')) render();
+    else if(view === 'budget' && typeof adminTab !== 'undefined' && adminTab === 'budget') render();
     else if((view === 'customer' || view === 'vendor' || view === 'courier') && typeof render === 'function') render();
   }catch(e){}
 }
@@ -40088,9 +40094,12 @@ function wfinLoad(view, force){
     st.data = d || null; st.loading = false;
     if(!st.data) st.err = 'empty';
     /* تكاليف المنصة + دفتر العمليات — للمالك/الموظف فقط؛ فشلهما لا
-       يمنع التقرير (يُعرض التقرير بلا هذين القسمين). */
-    if(view === 'owner' || view === 'employee'){
+       يمنع التقرير (يُعرض التقرير بلا هذين القسمين). قائمة الدخل
+       ('budget') تجلب التكاليف أيضًا (سطور مصروفاتها) بلا الدفتر. */
+    if(view === 'owner' || view === 'employee' || view === 'budget'){
       apiGet('/finance/costs').then(function(c){ st.costs = Array.isArray(c) ? c : (c && c.items) || []; try{ render(); }catch(e){} }).catch(function(){ st.costsErr = true; });
+    }
+    if(view === 'owner' || view === 'employee'){
       apiGet('/finance/ledger' + wfinQS(st)).then(function(l){ st.ledger = Array.isArray(l) ? l : (l && l.items) || []; st.ledgerTotal = Array.isArray(l) ? l.length : (l && typeof l.total === 'number' ? l.total : st.ledger.length); st.ledgerTruncated = !!(l && l.truncated); try{ render(); }catch(e){} }).catch(function(){ st.ledgerErr = true; });
     }
     wfinRerender(view);
@@ -40112,6 +40121,7 @@ function wfinSetRange(view, preset){
   var st = wfinState(view);
   var today = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
   if(preset === 'today'){ st.from = today; st.to = today; }
+  else if(preset === 'month'){ st.from = today.slice(0, 8) + '01'; st.to = today; }
   else if(preset === '7d'){ st.from = (typeof cairoToday === 'function') ? cairoToday(-6) : dateISO(-6); st.to = today; }
   else if(preset === '30d'){ st.from = (typeof cairoToday === 'function') ? cairoToday(-29) : dateISO(-29); st.to = today; }
   else { st.from = ''; st.to = ''; }
@@ -40213,9 +40223,9 @@ function wfinTotalsHTML(t, opts){
     + (opts.extra ? statCard('wallet', 'اشتراك مدفوع', egp(Number(t.subscription || 0)), 'مدفوعات اشتراكات مؤكدة في الفترة') : '')
     + (opts.extra ? statCard('tag', 'إعلانات مدفوعة', egp(Number(t.adRevenue || 0)), 'إيراد الإعلانات المدفوعة المؤكدة في الفترة') : '')
     + (opts.extra ? statCard('wallet', 'عمولة مسددة للمالك', egp(Number(t.commissionSettled || 0)), 'عمولات سُددت للمالك فعلًا في الفترة — رقم إخباري، لا يدخل في معادلة الربح') : '')
-    + statCard('wallet', 'الربح', egp(Number(t.profit || 0)), 'مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف')
+    + statCard('wallet', 'الربح', egp(Number(t.profit || 0)), 'مدفوع + اشتراك + إعلانات − مسترد − تكاليف — عمولة التجار دخل مضمّن في المدفوع')
     + '</div>'
-    + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = مدفوع (' + egp(Number(t.paid || 0)) + ') + اشتراك (' + egp(Number(t.subscription || 0)) + ') + إعلانات (' + egp(Number(t.adRevenue || 0)) + ') − عمولة (' + egp(Number(t.commission || 0)) + ') − مسترد (' + egp(Number(t.refunded || 0)) + ') − تكاليف (' + egp(Number(t.costs || 0)) + ') = ' + egp(Number(t.profit || 0)) + '</b> — إجمالي المبالغ (قبل التصفية): ' + egp(Number(t.gross || 0)) + '.</p>';
+    + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = مدفوع (' + egp(Number(t.paid || 0)) + ') + اشتراك (' + egp(Number(t.subscription || 0)) + ') + إعلانات (' + egp(Number(t.adRevenue || 0)) + ') − مسترد (' + egp(Number(t.refunded || 0)) + ') − تكاليف (' + egp(Number(t.costs || 0)) + ') = ' + egp(Number(t.profit || 0)) + '</b> — عمولة التجار (' + egp(Number(t.commission || 0)) + ') دخل للمنصة مضمّن في المدفوع فلا تُطرح ولا تُضاف؛ إجمالي المبالغ (قبل التصفية): ' + egp(Number(t.gross || 0)) + '.</p>';
 }
 function wfinAggTableHTML(title, rows, kind){
   if(!rows || !rows.length) return '';
@@ -40280,16 +40290,16 @@ function wfinCostsHTML(view){
     st.costs.forEach(function(c){ h += '<tr><td>' + esc(c.date || '') + '</td><td>' + esc(c.categoryName || 'غير مصنّف') + '</td><td>' + esc(c.label || '—') + '</td><td>' + egp(Number(c.amount || 0)) + '</td><td>' + (c.receiptUrl ? '<a href="' + esc(c.receiptUrl) + '" target="_blank" rel="noopener">عرض</a>' : '—') + '</td></tr>'; });
     h += '</tbody></table></div>';
   } else h += '<div class="empty">لا توجد تكاليف مسجلة في هذه الفترة.</div>';
-  /* تسجيل التكاليف للمالك فقط — الموظف حامل admin.reports يرى الجدول
-     لكن النموذج لا يظهر له أصلًا (POST /finance/costs مالك فقط). */
-  if(typeof w4IsOwner === 'function' && w4IsOwner()){
+  /* تسجيل التكاليف للمالك أو حامل budget.manage — الموظف حامل
+     budget.view (قراءة فقط) يرى الجدول لكن النموذج لا يظهر له أصلًا. */
+  if((typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('budget', 'm'))){
     h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 10px">تسجيل تكلفة جديدة (للمالك فقط)</h3><div class="form-grid">'
     + '<div class="field"><label for="wfin-cost-date">التاريخ *</label><input id="wfin-cost-date" type="date" value="' + dateISO(0) + '" /></div>'
     + '<div class="field"><label for="wfin-cost-label">البيان *</label><input id="wfin-cost-label" placeholder="مثال: إعلان ممول للمنصة" /></div>'
     + '<div class="field"><label for="wfin-cost-amount">المبلغ (ج.م) *</label><input id="wfin-cost-amount" type="number" min="1" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="wfinAddCost()">تسجيل التكلفة</button></div></section>';
   } else {
-    h += '<p class="small muted" style="margin-top:12px">تسجيل التكاليف للمالك فقط.</p>';
+    h += '<p class="small muted" style="margin-top:12px">تسجيل التكاليف للمالك أو لمن يحمل صلاحية budget.manage.</p>';
   }
   return h;
 }
@@ -40301,6 +40311,8 @@ function wfinAddCost(){
   apiPost('/finance/costs', {date: date, label: label, amount: amount}).then(function(){
     toast('سُجّلت التكلفة — ستظهر في الربح فورًا.');
     wfinLoad('owner', true);
+    /* قائمة الدخل مفتوحة؟ أعد تحميلها هي الأخرى حتى يتحدث صافيها. */
+    try{ if(typeof WFIN_VIEWS !== 'undefined' && WFIN_VIEWS['budget'] && WFIN_VIEWS['budget'].data) wfinLoad('budget', true); }catch(e){}
   }).catch(function(e){ toast((e && e.message) || 'تعذّر تسجيل التكلفة.', true); });
 }
 function wfinLedgerHTML(view){
@@ -40387,7 +40399,7 @@ function wfinExportCSV(view){
   var pad = ['الإجماليات'];
   while(pad.length < header.indexOf('مدفوع')) pad.push('');
   rows.push(pad.concat([t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0]));
-  var pad2 = ['الربح (مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف)'];
+  var pad2 = ['الربح (مدفوع + اشتراك + إعلانات − مسترد − تكاليف)'];
   while(pad2.length < header.indexOf('مدفوع')) pad2.push('');
   rows.push(pad2.concat([t.profit != null ? t.profit : '']));
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
@@ -40407,6 +40419,139 @@ function wfinMyReportHTML(view, title){
   var h = '<p class="muted" style="margin-top:0">' + esc(title || 'تقاريري') + ' — من المنصة مباشرة (GET /finance/report): المباعة والمؤكدة، والبانتظار، والمستردة، مع إجمالي كل عمود للفترة.</p>'
     + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'' + view + '\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'' + view + '\', true)">إعادة تحميل التقرير</button></div>';
   return h + wfinReportHTML(view, {filters:true, hideVendor: view === 'vendor', hideCustomer: view === 'customer'});
+}
+/* ================= قائمة الدخل — شريحة 1 من 8 (منسق ميزانية الشركة، 2026-12-08) =================
+   صفحة واحدة موحّدة من المصدر القانوني نفسه: GET /finance/report
+   (totals) + GET /finance/costs الحالي (تكاليف المنصة المسجلة).
+   معادلة الربح — بلا أي حساب جديد هنا (بعد تصحيح اتجاه العمولة
+   بقرار أحمد 2026-12-08 «طالعة من التاجر وداخلة عندي»):
+     الإيرادات = مدفوع + اشتراك + إعلانات
+       (منها: عمولة التجار المستحقة — دخل للمنصة، جزء من المدفوع
+        فتُعرض ولا تُضاف مرة ثانية)
+     المصروفات = عمولة موظفين (إحالة) + مسترد + تكاليف
+     الصافي = الإيرادات − المصروفات = totals.profit من الخادم.
+   نقطة ربط مصروفات الشركة: فرع fix-company-expenses لم يكتمل بعد؛
+   حين يكتمل ستُغذّى التكاليف منه عبر totals.costs نفسه (مصروفات
+   الشركة تدخل بند «التكاليف» في تقرير المالك المالي)، فتلتقطها هذه
+   الصفحة تلقائيًا بلا تغيير هنا — والتكاليف المعروضة أدناه حتى ذلك
+   الحين هي تكاليف المنصة المسجلة في GET /finance/costs فقط.
+   الصلاحيات: budget.view للعرض (قراءة فقط)، budget.manage للإدارة
+   (تسجيل التكاليف). القسم مخفي تمامًا عمّن لا يحمل أيًّا منهما
+   (adminTabVisible عبر ADMIN_TAB_DOMAINS) — والتاجر/العميل/المندوب
+   لا يرونه أبدًا؛ الخادم أيضًا يفرض النطاق (حامل budget.view يرى
+   الكل، وغيره يرى نطاقه هو فقط وتكاليفه صفر). */
+/* هل يحق للجلسة الحالية رؤية قائمة الدخل؟ المالك دائمًا، والموظف
+   بحامل budget.view أو budget.manage — عبر canNow نفسها التي تحترم
+   وضع «تصرّف كموظف» وجلسة الخادم. */
+function budgetCanView(){
+  try{ return canNow('budget', 'r') || canNow('budget', 'm'); }catch(e){ return false; }
+}
+/* هل يحق لها إدارتها (تسجيل تكلفة)؟ المالك أو حامل budget.manage. */
+function budgetCanManage(){
+  try{ return canNow('budget', 'm'); }catch(e){ return false; }
+}
+/* رياضيات العرض — مرآة computeBudgetPL في backend/src/finance/
+   budget-pl.ts حرفيًا؛ الصافي المعروض هو totals.profit من الخادم،
+   والمحسوب هنا للمطابقة فقط (إن اختلفا ظهر تنبيه لا رقم بديل). */
+function budgetPLCompute(t){
+  t = t || {};
+  var paid = Number(t.paid || 0), sub = Number(t.subscription || 0), ad = Number(t.adRevenue || 0);
+  /* عمولة التجار دخل للمنصة (قرار أحمد 2026-12-08: «طالعة من التاجر
+     وداخلة عندي») — شريحة من «المدفوع» فتُعرض في الإيرادات ولا تُضاف
+     إلى الإجمالي. وعمولة الموظفين (إحالة) هي وحدها سطر مصروف من نوع
+     العمولة (0 في هذا الفرع — لا إجمالي لها من الخادم بعد؛ تُمرَّر
+     من totals.employeeCommission عند دمج فرع عمولات الموظفين). */
+  var vendorComm = Number(t.commission || 0), empComm = Number(t.employeeCommission || 0);
+  var ref = Number(t.refunded || 0), costs = Number(t.costs || 0);
+  var rev = Math.round((paid + sub + ad) * 100) / 100;
+  var exp = Math.round((empComm + ref + costs) * 100) / 100;
+  var net = Math.round((rev - exp) * 100) / 100;
+  var serverProfit = (t.profit == null) ? null : (Math.round(Number(t.profit) * 100) / 100);
+  return {paid: paid, subscription: sub, adRevenue: ad, vendorCommission: vendorComm,
+    revenueTotal: rev,
+    employeeCommission: empComm, refunded: ref, costs: costs, expensesTotal: exp,
+    net: net, serverProfit: serverProfit,
+    matches: serverProfit == null ? true : Math.abs(net - serverProfit) <= 0.01};
+}
+function budgetPLRowHTML(label, amount, note){
+  return '<tr><td><b>' + esc(label) + '</b>' + (note ? '<br /><span class="small muted">' + esc(note) + '</span>' : '') + '</td><td style="text-align:end"><b>' + egp(amount) + '</b></td></tr>';
+}
+function wfinBudgetCostsHTML(st){
+  var h = '<div class="sec-head"><h2>تفصيل التكاليف في الفترة</h2><span class="line"></span></div>';
+  if(st.costsErr) return h + '<div class="empty">تعذّر تحميل قائمة التكاليف — إجمالي التكاليف أعلاه من التقرير نفسه (GET /finance/report) وهو المرجع.</div>';
+  if(!st.costs) return h + '<div class="empty">جارٍ تحميل التكاليف…</div>';
+  /* GET /finance/costs بلا بارامتر فترة، فتُصفّى القائمة هنا حسب
+     الفترة المختارة؛ أما totals.costs فمجموع الخادم للفترة نفسها. */
+  var rows = (st.costs || []).filter(function(c){
+    if(st.from && c.date < st.from) return false;
+    if(st.to && c.date > st.to) return false;
+    return true;
+  });
+  if(!rows.length) return h + '<div class="empty">لا توجد تكاليف مسجلة في هذه الفترة — إجمالي التكاليف في المصروفات أعلاه ' + egp(0) + ' إن كان التقرير صفرًا، وإلا فهو من التقرير نفسه.</div>';
+  h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th></tr></thead><tbody>';
+  rows.forEach(function(c){ h += '<tr><td>' + esc(c.date || '') + '</td><td>' + esc(c.label || '—') + '</td><td>' + egp(Number(c.amount || 0)) + '</td></tr>'; });
+  return h + '</tbody></table></div><p class="small muted" style="margin:6px 0 0">مجموع التكاليف المعروضة هنا يجب أن يساوي سطر «تكاليف المنصة» في المصروفات أعلاه — كلاهما من الفترة نفسها.</p>';
+}
+function wfinBudgetCostFormHTML(){
+  return '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 10px">تسجيل تكلفة جديدة</h3><div class="form-grid">'
+    + '<div class="field"><label for="wfin-cost-date">التاريخ *</label><input id="wfin-cost-date" type="date" value="' + dateISO(0) + '" /></div>'
+    + '<div class="field"><label for="wfin-cost-label">البيان *</label><input id="wfin-cost-label" placeholder="مثال: إعلان ممول للمنصة" /></div>'
+    + '<div class="field"><label for="wfin-cost-amount">المبلغ (ج.م) *</label><input id="wfin-cost-amount" type="number" min="1" /></div>'
+    + '</div><div class="form-actions"><button class="btn btn-green" onclick="wfinAddCost()">تسجيل التكلفة</button></div></section>';
+}
+function adminBudgetPL(){
+  /* دفاع في العمق: التبويب مخفي أصلًا عمّن بلا الصلاحية
+     (adminTabVisible)، لكن الاستدعاء المباشر لا يعرض شيئًا أيضًا. */
+  if(!budgetCanView()) return '<div class="empty">لا تملك صلاحية عرض قائمة الدخل (يلزم budget.view) — اطلبها من مالك المنصة.</div>';
+  var st = wfinState('budget');
+  if(!st.data && !st.loading && !st.err) wfinLoad('budget');
+  var h = '<p class="muted" style="margin-top:0">قائمة الدخل — إيرادات مقابل مصروفات = صافي الربح/الخسارة. المصدر واحد فقط: <b>GET /finance/report</b> (الإجماليات) + <b>GET /finance/costs</b> (تفصيل التكاليف) — الخادم يفرض النطاق حسب دورك، والمعادلة ثابتة لا تتغير.</p>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'budget\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'budget\', true)">إعادة تحميل التقرير</button></div>';
+  if(st.loading && !st.data) return h + '<div class="empty">جارٍ تحميل قائمة الدخل من المنصة…</div>';
+  if(st.err === 'forbidden') return h + '<div class="empty">لا تملك صلاحية عرض قائمة الدخل (يلزم budget.view) — اطلبها من مالك المنصة.</div>';
+  if(st.err) return h + '<div class="empty">تعذّر تحميل قائمة الدخل من المنصة (' + esc(String(st.err)) + '). <button class="btn btn-soft btn-sm" onclick="wfinLoad(\'budget\', true)">إعادة المحاولة</button></div>';
+  if(!st.data) return h + '<div class="empty">لا توجد بيانات تقرير بعد.</div>';
+  var d = st.data, t = d.totals || {};
+  var pl = budgetPLCompute(t);
+  /* فلاتر الفترة — الافتراضي الشهر الحالي (من أول الشهر إلى اليوم). */
+  h += '<section class="card form-card" style="margin-bottom:14px"><div class="form-actions" style="margin-bottom:10px"><span class="small muted">الفترة:</span> <button class="btn btn-soft btn-sm" onclick="wfinSetRange(\'budget\',\'month\')">الشهر الحالي</button> <button class="btn btn-soft btn-sm" onclick="wfinSetRange(\'budget\',\'30d\')">آخر 30 يومًا</button> <button class="btn btn-soft btn-sm" onclick="wfinSetRange(\'budget\',\'all\')">الكل</button></div><div class="form-grid">'
+    + '<div class="field"><label for="wfin-from-budget">من تاريخ</label><input id="wfin-from-budget" type="date" value="' + esc(st.from || '') + '" onchange="wfinSet(\'budget\',\'from\',this.value)" /></div>'
+    + '<div class="field"><label for="wfin-to-budget">إلى تاريخ</label><input id="wfin-to-budget" type="date" value="' + esc(st.to || '') + '" onchange="wfinSet(\'budget\',\'to\',this.value)" /></div>'
+    + '</div><p class="small muted" style="margin:8px 0 0">الفترة: ' + esc(d.from || st.from || 'البداية') + ' → ' + esc(d.to || st.to || 'اليوم') + ' — النطاق: ' + esc(d.scope || 'budget') + '</p></section>';
+  /* الإيرادات — عمولة التجار سطر إيراد (دخل للمنصة، جزء من
+     «المدفوعات المؤكدة» أعلاه فلا تُضاف مرة ثانية). */
+  h += '<div class="sec-head"><h2>الإيرادات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>البند</th><th style="text-align:end">المبلغ</th></tr></thead><tbody>'
+    + budgetPLRowHTML('مدفوعات مؤكدة', pl.paid, 'أموال مستلمة فعلًا في الفترة — المدفوعات المؤكدة فقط، لا المبالغ غير المسددة')
+    + budgetPLRowHTML('عمولة التجار المستحقة', pl.vendorCommission, 'دخل للمنصة — طالعة من التاجر وداخلة عندي؛ جزء من «مدفوعات مؤكدة» أعلاه فلا تُضاف مرة ثانية')
+    + budgetPLRowHTML('اشتراكات', pl.subscription, 'مدفوعات اشتراكات مؤكدة في الفترة')
+    + budgetPLRowHTML('إعلانات', pl.adRevenue, 'إيراد الإعلانات المدفوعة المؤكدة في الفترة')
+    + '<tr><td><b>إجمالي الإيرادات</b></td><td style="text-align:end"><b>' + egp(pl.revenueTotal) + '</b></td></tr>'
+    + '</tbody></table></div>';
+  /* المصروفات — سطر العمولة الوحيد هنا عمولة الموظفين (إحالة)؛
+     عمولة التجار دخل فهي في الإيرادات أعلاه لا هنا. */
+  h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>البند</th><th style="text-align:end">المبلغ</th></tr></thead><tbody>'
+    + budgetPLRowHTML('عمولة موظفين (إحالة)', pl.employeeCommission, 'مصروف على المنصة — عمولة الموظف اللي جاب التاجر؛ لا إجمالي لها من الخادم في هذا الفرع بعد، فتظهر صفرًا حتى دمج فرع عمولات الموظفين')
+    + budgetPLRowHTML('مسترد', pl.refunded, 'استردادات معتمدة في الفترة')
+    + budgetPLRowHTML('تكاليف المنصة', pl.costs, 'تكاليف مسجلة في الفترة (GET /finance/costs) — تفصيلها أدناه')
+    + '<tr><td><b>إجمالي المصروفات</b></td><td style="text-align:end"><b>' + egp(pl.expensesTotal) + '</b></td></tr>'
+    + '</tbody></table></div>';
+  /* الصافي — أخضر للربح، أحمر للخسارة، من ربح الخادم نفسه. */
+  var isProfit = (pl.serverProfit == null ? pl.net : pl.serverProfit) >= 0;
+  var netVal = (pl.serverProfit == null ? pl.net : pl.serverProfit);
+  h += '<div class="notice ' + (isProfit ? 'notice-green' : 'notice-red') + '" style="margin:14px 0"><span><b style="font-size:1.25rem">' + (isProfit ? 'صافي ربح: ' : 'صافي خسارة: ') + egp(netVal) + '</b><br />'
+    + 'الإيرادات (' + egp(pl.revenueTotal) + ') − المصروفات (' + egp(pl.expensesTotal) + ') = ' + egp(netVal)
+    + ' — المعادلة: مدفوع (' + egp(pl.paid) + ') + اشتراك (' + egp(pl.subscription) + ') + إعلانات (' + egp(pl.adRevenue) + ') − عمولة موظفين (' + egp(pl.employeeCommission) + ') − مسترد (' + egp(pl.refunded) + ') − تكاليف (' + egp(pl.costs) + '). عمولة التجار (' + egp(pl.vendorCommission) + ') دخل مضمّن في المدفوع فلا تُطرح ولا تُضاف.</span></div>';
+  if(!pl.matches) h += '<div class="notice notice-red"><span><b>تنبيه مطابقة:</b> الصافي المحسوب من السطور (' + egp(pl.net) + ') يختلف عن ربح الخادم (' + egp(pl.serverProfit) + ') — المعروض أعلاه ربح الخادم، والفرق يحتاج مراجعة.</span></div>';
+  h += wfinBudgetCostsHTML(st);
+  /* نقطة ربط مصروفات الشركة (فرع fix-company-expenses — لم يكتمل
+     بعد): حين يكتمل ستُغذّى التكاليف منه عبر totals.costs نفسه،
+     فتظهر هنا تلقائيًا بلا تغيير في هذه الصفحة. */
+  h += '<p class="small muted" style="margin:12px 0 0">التكاليف هنا من تكاليف المنصة المسجلة (GET /finance/costs). مصروفات الشركة المفصّلة (رواتب/عمولات/إيجارات/لوازم/استضافات) قيد التنفيذ في فرع منفصل (fix-company-expenses) — وحين تكتمل ستُغذّى التكاليف منها تلقائيًا عبر بند «التكاليف» في التقرير المالي، بلا تغيير في قائمة الدخل.</p>';
+  /* الإدارة: نموذج تسجيل التكلفة لحامل budget.manage فقط — حامل
+     budget.view (قراءة فقط) لا يرى أي زر تعديل. */
+  if(budgetCanManage()) h += wfinBudgetCostFormHTML();
+  else h += '<p class="small muted" style="margin-top:12px">أنت تتصفح قائمة الدخل قراءةً فقط — تسجيل التكاليف للمالك أو لمن يحمل صلاحية budget.manage.</p>';
+  return h;
 }
 /* F33: «مهامي» للمندوب — مهامه هو فقط (مسندة إليه أو أكملها)، بفلتر
    حالة، من W3.myDeliveries — منفصلة عن مجمّع المهام العام. */
