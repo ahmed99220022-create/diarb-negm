@@ -31064,6 +31064,16 @@ function w6ResolveDelRecord(kind, id){
   /* audit-followup-4 W2 (RP-101): بلاغ مستخدم — يُحلّ من مرآة
      S.reports التي تعرضها اللوحة؛ الاسم هو رقم البلاغ (RP-…). */
   if(kind === 'user-report'){ var rp = null; (S.reports || []).forEach(function(x){ if(x.id === id) rp = x; }); return rp ? {name: String(rp.no || rp.id || '')} : null; }
+  /* Fix company-task delete (live re-check 2026-12-08, build 73a9696):
+     the gaps slice added the «حذف نهائيًا» button with kind
+     'company-task' but no resolver branch here — w6ConfirmRun's
+     confirm-time guard got null for EVERY company task and cancelled
+     the delete with «لم يعد هذا السجل موجودًا» before run() ever
+     fired. Resolve from S.internalTasks (the mirror the panel
+     renders); the name is title || no — the same expression the
+     delete handler passes as entry.name, so the confirm-time name
+     check passes. */
+  if(kind === 'company-task'){ var ct = null; (S.internalTasks || []).forEach(function(x){ if(x.id === id) ct = x; }); return ct ? {name: String(ct.title || ct.no || '')} : null; }
   if(kind === 'courier-company'){
     /* الشركة اسم نصي لا معرّف — تُحلّ بوجود أي مسؤول توصيل يحمل
        هذا الانتماء في المرآة (w8CourierCompany: companyName ثم company). */
