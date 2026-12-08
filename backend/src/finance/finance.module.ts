@@ -17,6 +17,7 @@ import { IsString, IsNumber, Min, IsNotEmpty, Matches } from 'class-validator';
 import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
+  SubscriptionPlan, PlanPriceHistory, Settlement, Employee,
   AdPayment, AdCampaign, Vendor,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
 } from '../entities';
@@ -31,6 +32,12 @@ import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
 } from './finance-buckets';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
+import {
+  cairoToday, dayKey, subscriptionArrears, bookingInstallmentBalance,
+  codCashHeld, pendingRefundItem, employeeCommissionDue, salaryRentDue,
+  receivablesTotals,
+} from './budget-receivables';
+import type { ReceivableItem } from './budget-receivables';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -132,6 +139,11 @@ export class FinanceService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PlatformCost) private costs: Repository<PlatformCost>,
+    @InjectRepository(Subscription) private subscriptions: Repository<Subscription>,
+    @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
+    @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
+    @InjectRepository(Settlement) private settlements: Repository<Settlement>,
+    @InjectRepository(Employee) private employees: Repository<Employee>,
   ) {}
 
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
@@ -143,8 +155,11 @@ export class FinanceService {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // الموظف: admin.reports فقط (المحاسب يملكها) — وإلا 403.
+    // وحامل budget.view/budget.manage (ميزانية الشركة) يرى النطاق
+    // الكامل أيضًا: تقرير الميزانية والدفتر والمستحقات بلا قيود.
     const eff = await effectivePermissions(this.ds, user);
-    if (eff.permissions.includes('*') || eff.permissions.includes('admin.reports')) {
+    if (eff.permissions.includes('*') || eff.permissions.includes('admin.reports')
+      || eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage')) {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // التاجر: أنشطته هو فقط (أي حالة — حتى الموقوف يرى تقاريره).
@@ -1201,6 +1216,338 @@ export class FinanceService {
     return out;
   }
 
+  // ---- GET /finance/receivables — المستحقات (ليه وعليه) ----
+  // شريحة 5 من 8 من منسق ميزانية الشركة. قراءة فقط بالكامل: لا
+  // تُنشئ ولا تُعدّل أي سجل مالي، وتقرأ من السجلات القائمة فقط.
+  // النطاق يُفرض من الخادم (نفس resolveScope): المالك وحامل
+  // budget.view/manage أو admin.reports يرى الكل؛ التاجر يرى
+  // مستحقات تجاره فقط؛ العميل يرى مسترداته هو فقط؛ المندوب يرى
+  // النقدية التي بحوزته هو فقط. لا بند يظهر لمن لا يخصه.
+  //
+  // فجوات موثقة (ليست تخمينًا): نموذجا عمولة الموظف والرواتب/
+  // الإيجارات يعيشان في فرعين غير مندمجين بعد — تُقرأ جداولهما
+  // دفاعيًا فقط إن وُجدت (فحص information_schema)، وإلا يُرجع
+  // القسم فارغًا مع فجوة موثقة في الرد، ولا يُخترع أي مبلغ.
+  private async tableExists(table: string): Promise<boolean> {
+    try {
+      const rows = await this.ds.query(
+        `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1`,
+        [table],
+      );
+      return rows.length > 0;
+    } catch { return false; }
+  }
+
+  private async columnExists(table: string, column: string): Promise<boolean> {
+    try {
+      const rows = await this.ds.query(
+        `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+        [table, column],
+      );
+      return rows.length > 0;
+    } catch { return false; }
+  }
+
+  async receivables(user: AuthedUser) {
+    const scope = await this.resolveScope(user);
+    const today = cairoToday();
+    const gaps: { code: string; message: string }[] = [];
+    const notes: { code: string; message: string }[] = [
+      {
+        code: 'installment_model',
+        message: 'بواقي الأقساط تُقرأ من حالة الدفع الجزئي على main؛ عند الدمج مع فرع سياسة دفع التاجر (fix-vendor-payment-policy) تُؤخذ طريقة تحصيل الباقي (كاش/أونلاين عند الحضور) من لقطة الحجز (bookingPaymentParts).',
+      },
+      {
+        code: 'refund_loop',
+        message: 'الاستردادات المعلّقة تُقرأ من سجلات RF-... الحالية؛ عند الدمج مع فرع دورة الاسترداد الكاملة (fix-refund-loop) تنقسم إلى «بانتظار دفع التاجر» و«بانتظار تأكيد العميل» (بعد تسجيل الإيصال) وتسقط المُسوّاة من القائمة.',
+      },
+    ];
+    const items: ReceivableItem[] = [];
+    const isAll = scope.kind === 'all';
+    const myVendorIds = scope.vendorIds ?? null;
+
+    // أسماء العملاء (مدينو الأقساط ودائنو الاستردادات).
+    const userName = async (ids: string[]): Promise<Map<string, string>> => {
+      const uniq = [...new Set(ids.filter(Boolean))];
+      if (!uniq.length) return new Map();
+      const rows = await this.users.find({ where: uniq.map((id) => ({ id })) });
+      return new Map(rows.map((u) => [u.id, u.fullName ?? '']));
+    };
+
+    // ---- 1) اشتراكات تجار متأخرة (ليه) ----
+    const vendors = isAll
+      ? await this.vendors.find()
+      : myVendorIds
+        ? await this.vendors.find({ where: myVendorIds.map((id) => ({ id })) })
+        : [];
+    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    if (vendors.length) {
+      const vIds = vendors.map((v) => v.id);
+      const [subs, pays, plans, history] = await Promise.all([
+        this.subscriptions.find({ where: vIds.map((id) => ({ vendorId: id })), order: { startsAt: 'ASC' } }),
+        this.subPayments.find({ where: vIds.map((id) => ({ vendorId: id, kind: 'subscription' })) }),
+        this.plans.find(),
+        this.priceHistory.find(),
+      ]);
+      const planById = new Map(plans.map((p) => [p.id, p]));
+      const subsByVendor = new Map<string, Subscription[]>();
+      const paysByVendor = new Map<string, SubscriptionPayment[]>();
+      const histByPlan = new Map<string, PlanPriceHistory[]>();
+      for (const s of subs) {
+        const l = subsByVendor.get(s.vendorId) ?? [];
+        l.push(s); subsByVendor.set(s.vendorId, l);
+      }
+      for (const p of pays) {
+        const l = paysByVendor.get(p.vendorId) ?? [];
+        l.push(p); paysByVendor.set(p.vendorId, l);
+      }
+      for (const h of history) {
+        const l = histByPlan.get(h.planId) ?? [];
+        l.push(h); histByPlan.set(h.planId, l);
+      }
+      for (const v of vendors) {
+        const vSubs = subsByVendor.get(v.id) ?? [];
+        if (!vSubs.length) continue;
+        const latest = vSubs[vSubs.length - 1];
+        const plan = planById.get(latest.planId);
+        items.push(...subscriptionArrears({
+          vendorId: v.id, vendorName: v.nameAr,
+          planName: plan?.nameAr ?? null,
+          planPrice: plan ? Number(plan.priceMonthly) : null,
+          priceHistory: histByPlan.get(latest.planId) ?? [],
+          subs: vSubs.map((s) => ({ startsAt: s.startsAt })),
+          payments: (paysByVendor.get(v.id) ?? []).map((p) => ({ periodStart: p.periodStart, paidAt: p.paidAt })),
+          revenueModel: v.revenueModel, today,
+        }));
+      }
+    }
+
+    // ---- 2) بواقي دفعات مقسطة (ليه) ----
+    const partialBookings = await this.bookings.find({
+      where: { paymentStatus: 'partially_paid' },
+    });
+    if (partialBookings.length) {
+      const resIds = [...new Set(partialBookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+      const resRows = resIds.length
+        ? await this.resources.find({ where: resIds.map((id) => ({ id })) })
+        : [];
+      const resById = new Map(resRows.map((r) => [r.id, r]));
+      const custIds = [...new Set(partialBookings.map((b) => b.userId))];
+      const names = await userName(custIds);
+      for (const b of partialBookings) {
+        const vendorId = b.vendorId ?? (b.resourceId ? resById.get(b.resourceId)?.vendorId ?? null : null);
+        if (!vendorId) continue;
+        if (myVendorIds && !myVendorIds.includes(vendorId)) continue;
+        if (scope.kind === 'customer' || scope.kind === 'courier') continue;
+        const v = vendorById.get(vendorId)
+          ?? await this.vendors.findOne({ where: { id: vendorId } });
+        if (v) vendorById.set(v.id, v);
+        const item = bookingInstallmentBalance({
+          id: b.id, bookingNumber: b.bookingNumber, vendorId,
+          vendorName: v?.nameAr ?? null, customerId: b.userId,
+          customerName: names.get(b.userId) ?? null,
+          totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
+          date: b.date, status: b.status, paymentStatus: b.paymentStatus, today,
+        });
+        if (item) items.push(item);
+      }
+    }
+
+    // ---- 3) نقدية COD بحوزة شركة توصيل (ليه) ----
+    const codOrders = await this.orders.find({
+      where: { status: 'delivered', paymentStatus: 'pending_cod' },
+    });
+    if (codOrders.length && scope.kind !== 'customer') {
+      const orderIds = codOrders.map((o) => o.id);
+      const dels = await this.deliveries.find({ where: orderIds.map((id) => ({ orderId: id })) });
+      const delByOrder = new Map(dels.map((d) => [d.orderId, d]));
+      const courierIds = [...new Set(dels.map((d) => d.courierId).filter((x): x is string => !!x))];
+      const courierRows = courierIds.length
+        ? await this.couriers.find({ where: courierIds.map((id) => ({ id })) })
+        : [];
+      const courierById = new Map(courierRows.map((c) => [c.id, c]));
+      const courierUserNames = await userName(courierRows.map((c) => c.userId));
+      for (const o of codOrders) {
+        const d = delByOrder.get(o.id);
+        if (!d || !d.courierId) continue;
+        if (scope.kind === 'courier' && scope.courierId !== d.courierId) continue;
+        if (myVendorIds && !myVendorIds.includes(o.vendorId)) continue;
+        const c = courierById.get(d.courierId);
+        const v = vendorById.get(o.vendorId)
+          ?? await this.vendors.findOne({ where: { id: o.vendorId } });
+        if (v) vendorById.set(v.id, v);
+        const item = codCashHeld({
+          orderId: o.id, orderNumber: o.orderNumber, total: Number(o.total),
+          vendorId: o.vendorId, vendorName: v?.nameAr ?? null,
+          orderStatus: o.status, paymentStatus: o.paymentStatus,
+          paymentMethod: o.paymentMethod ?? null,
+          delivery: { courierId: d.courierId, deliveredAt: d.deliveredAt ?? null },
+          courierName: c ? (courierUserNames.get(c.userId) ?? null) : null,
+          companyName: c?.company ?? null, today,
+        });
+        if (item) items.push(item);
+      }
+    }
+
+    // ---- 4) استردادات معلّقة (وعليه — التاجر مدين للعميل) ----
+    const pendingRefunds = await this.refunds.find({
+      where: { status: In(['pending', 'approved', 'cash_pending_admin']) },
+      order: { createdAt: 'ASC' },
+    });
+    if (pendingRefunds.length && scope.kind !== 'courier') {
+      const custIds = [...new Set(pendingRefunds.map((r) => r.userId))];
+      const names = await userName(custIds);
+      for (const r of pendingRefunds) {
+        if (myVendorIds && !myVendorIds.includes(r.vendorId)) continue;
+        if (scope.kind === 'customer' && scope.customerId !== r.userId) continue;
+        const v = vendorById.get(r.vendorId)
+          ?? await this.vendors.findOne({ where: { id: r.vendorId } });
+        if (v) vendorById.set(v.id, v);
+        const item = pendingRefundItem({
+          id: r.id, requestNumber: r.requestNumber, vendorId: r.vendorId,
+          vendorName: r.vendorName ?? v?.nameAr ?? null,
+          customerId: r.userId, customerName: names.get(r.userId) ?? null,
+          kind: r.kind, orderNumber: r.orderNumber ?? null,
+          bookingNumber: r.bookingNumber ?? null, amount: Number(r.amount),
+          status: r.status, ruleLabelAr: r.ruleLabelAr ?? null,
+          proofImageUrl: r.proofImageUrl ?? null, proofNote: r.proofNote ?? null,
+          createdAt: r.createdAt, today,
+        });
+        if (item) items.push(item);
+      }
+    }
+
+    // ---- 5) عمولات موظفين مستحقة (وعليه) — نموذج الفرع الشقيق، دفاعيًا ----
+    const empModelPresent = (await this.tableExists('employee_commission_rates'))
+      && (await this.tableExists('employee_commission_payments'))
+      && (await this.columnExists('vendors', 'recruitedByEmployeeId'));
+    if (!empModelPresent) {
+      gaps.push({
+        code: 'employee_commission_model',
+        message: 'عمولات الموظفين: نموذج الإحالة (فرع fix-employee-referral-commission) غير مدمج بعد — لا توجد عمولات محسوبة هنا، والأرقام لا تُخترع.',
+      });
+    } else if (isAll || scope.kind !== 'customer') {
+      // الموظف المتصل يرى عمولته هو فقط؛ المالك يرى الكل.
+      const meEmployee = await this.employees.findOne({ where: { userId: user.id } });
+      const ratesRows: { employeeId: string; ratePercent: string; effectiveFrom: Date }[] =
+        await this.ds.query(`SELECT "employeeId", "ratePercent", "effectiveFrom" FROM employee_commission_rates ORDER BY "effectiveFrom" ASC`);
+      const paidRows: { employeeId: string; fromDate: string; toDate: string }[] =
+        await this.ds.query(`SELECT "employeeId", "fromDate", "toDate" FROM employee_commission_payments`);
+      const recruited: { id: string; recruitedByEmployeeId: string }[] =
+        await this.ds.query(`SELECT id, "recruitedByEmployeeId" FROM vendors WHERE "recruitedByEmployeeId" IS NOT NULL`);
+      const employeeIds = [...new Set(ratesRows.map((r) => r.employeeId))];
+      const visibleEmployees = isAll
+        ? employeeIds
+        : meEmployee ? employeeIds.filter((id) => id === meEmployee.id) : [];
+      if (recruited.length && visibleEmployees.length) {
+        const vendorIds = recruited.map((v) => v.id);
+        const soldOrders: { vendorId: string; total: string; status: string; createdAt: Date }[] =
+          await this.ds.query(
+            `SELECT "vendorId", total, status, "createdAt" FROM orders WHERE "vendorId" = ANY($1) AND status IN ('confirmed','preparing','with_courier','on_way','delivered')`,
+            [vendorIds],
+          );
+        const approvedRefunds: { vendorId: string; amount: string; reviewedAt: Date | null; createdAt: Date }[] =
+          await this.ds.query(
+            `SELECT "vendorId", amount, "reviewedAt", "createdAt" FROM refund_requests WHERE "vendorId" = ANY($1) AND status IN ('approved','cash_pending_admin','settled_cash','settled_wallet')`,
+            [vendorIds],
+          );
+        const empRows = await this.employees.find({ where: visibleEmployees.map((id) => ({ id })) });
+        const empUserNames = await userName(empRows.map((e) => e.userId));
+        const vendorNames = new Map(vendorById.size
+          ? [...vendorById.values()].map((v) => [v.id, v.nameAr] as [string, string])
+          : []);
+        if (!vendorNames.size) {
+          const vRows = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+          for (const v of vRows) vendorNames.set(v.id, v.nameAr);
+        }
+        for (const empId of visibleEmployees) {
+          const myVendors = recruited.filter((v) => v.recruitedByEmployeeId === empId).map((v) => v.id);
+          if (!myVendors.length) continue;
+          const emp = empRows.find((e) => e.id === empId);
+          const item = employeeCommissionDue({
+            employeeId: empId,
+            employeeName: emp ? (empUserNames.get(emp.userId) ?? emp.jobTitle) : null,
+            rates: ratesRows.filter((r) => r.employeeId === empId)
+              .map((r) => ({ ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom })),
+            orders: soldOrders.filter((o) => myVendors.includes(o.vendorId))
+              .map((o) => ({ vendorId: o.vendorId, total: Number(o.total), status: o.status, createdAt: o.createdAt })),
+            refunds: approvedRefunds.filter((r) => myVendors.includes(r.vendorId))
+              .map((r) => ({ vendorId: r.vendorId, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt })),
+            paidPeriods: paidRows.filter((p) => p.employeeId === empId)
+              .map((p) => ({ fromDate: p.fromDate, toDate: p.toDate })),
+            vendorNames, today,
+          });
+          if (item) items.push(item);
+        }
+      }
+    }
+
+    // ---- 6) رواتب/إيجارات قرب موعدها (وعليه) — نموذج الفرع الشقيق، دفاعيًا ----
+    const salaryModelPresent = (await this.columnExists('platform_costs', 'categoryId'))
+      && (await this.tableExists('expense_categories'));
+    if (!salaryModelPresent) {
+      gaps.push({
+        code: 'salary_rent_model',
+        message: 'الرواتب/الإيجارات: فئات المصروفات (فرع fix-company-expenses) غير مدمجة بعد — لا توجد مصروفات مجدولة هنا، والأرقام لا تُخترع.',
+      });
+    } else if (isAll) {
+      const horizon = new Date(`${today}T00:00:00`);
+      horizon.setDate(horizon.getDate() + 30);
+      const horizonKey = dayKey(horizon) ?? today;
+      const schedRows: { id: string; label: string; amount: string; date: string; categoryName: string | null }[] =
+        await this.ds.query(
+          `SELECT pc.id, pc.label, pc.amount, pc.date, ec.name AS "categoryName" FROM platform_costs pc LEFT JOIN expense_categories ec ON ec.id = pc."categoryId" WHERE pc.date >= $1 AND pc.date <= $2 ORDER BY pc.date ASC`,
+          [today, horizonKey],
+        );
+      items.push(...salaryRentDue(schedRows.map((r) => ({
+        id: r.id, label: r.label, amount: Number(r.amount), date: r.date, categoryName: r.categoryName,
+      })), today));
+    }
+
+    // ---- 7) تسويات تجار بانتظار الصرف (وعليه) ----
+    if (isAll || myVendorIds) {
+      const stRows = await this.settlements.find({
+        where: { status: 'review' }, order: { createdAt: 'ASC' },
+      });
+      for (const s of stRows) {
+        if (myVendorIds && !myVendorIds.includes(s.vendorId)) continue;
+        const net = round2(Number(s.net) || 0);
+        if (!(net > 0)) continue;
+        const v = vendorById.get(s.vendorId)
+          ?? await this.vendors.findOne({ where: { id: s.vendorId } });
+        if (v) vendorById.set(v.id, v);
+        items.push({
+          id: `setl:${s.id}`,
+          kind: 'settlement', side: 'due_from_us', amount: net,
+          dueDate: dayKey(s.createdAt) ?? today, status: 'due',
+          debtorName: 'المنصة', debtorId: null,
+          creditorName: v?.nameAr ?? null, creditorId: s.vendorId,
+          ref: s.period,
+          label: `تسوية ${v?.nameAr ?? 'تاجر'} — فترة ${s.period}`,
+          details: { period: s.period, sales: Number(s.sales), refundsAmt: Number(s.refundsAmt) },
+        });
+      }
+    }
+
+    // الترتيب: المتأخر أولًا، ثم الأقرب استحقاقًا.
+    const rank = (i: ReceivableItem) => (i.status === 'overdue' ? 0 : i.status === 'due' ? 1 : 2);
+    const sortItems = (list: ReceivableItem[]) => list.sort((a, b) =>
+      rank(a) - rank(b)
+      || (a.dueDate ?? '').localeCompare(b.dueDate ?? '')
+      || b.amount - a.amount);
+    const dueToUs = sortItems(items.filter((i) => i.side === 'due_to_us'));
+    const dueFromUs = sortItems(items.filter((i) => i.side === 'due_from_us'));
+    const totals = receivablesTotals(items);
+    return {
+      asOf: today,
+      scope: scope.kind,
+      dueToUs: { total: totals.dueToUs, count: totals.countToUs, items: dueToUs },
+      dueFromUs: { total: totals.dueFromUs, count: totals.countFromUs, items: dueFromUs },
+      totals,
+      gaps, notes,
+    };
+  }
+
   // من وافق على ماذا ومتى: سجل الاعتمادات (اسم الموظف ودوره ووقته بتوقيت القاهرة) للفترة.
   async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string }) {
     return this.listApprovalsInternal(user, q);
@@ -1242,12 +1589,21 @@ export class FinanceController {
     @Query('actorId') actorId?: string) {
     return this.svc.approvals(u, { from, to, actorId });
   }
+
+  // المستحقات (ليه وعليه) — قراءة فقط؛ النطاق يُفرض من الخادم.
+  @UseGuards(JwtAuthGuard)
+  @Get('receivables')
+  receivables(@CurrentUser() u: AuthedUser) {
+    return this.svc.receivables(u);
+  }
 }
 
 @Module({
   imports: [TypeOrmModule.forFeature([
     Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
-    PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor,
+    PaymentReceipt, SubscriptionPayment, Subscription, SubscriptionPlan,
+    PlanPriceHistory, Settlement, Employee,
+    AdPayment, AdCampaign, Vendor,
     User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
   ])],
   providers: [FinanceService],
