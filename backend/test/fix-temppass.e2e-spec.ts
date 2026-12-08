@@ -340,7 +340,7 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
     expect(product?.id).toBeTruthy();
     const order = await req('POST', '/orders', custTok, {
       vendorId: vendor!.id, items: [{ productId: product!.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash', place: 'ديرب نجم',
+      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
     });
     if (![200, 201].includes(order.status)) {
       // Diagnostic: surface the server's 400 reason in the log.
