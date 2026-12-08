@@ -47,7 +47,7 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
  *  the phone fallbacks (see common.ts). */
-import { isEgyptianMobile, normalizeEgyptianPhone, realPhone } from '../common';
+import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
 import { AppConfig } from '../entities';
@@ -1100,6 +1100,10 @@ export class CommerceService {
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    // F32 RTL: isolate LTR tokens (order/refund/booking codes, phones,
+    // emails) inside the Arabic notice so the bell renders them in order.
+    titleAr = isolateLtrAr(titleAr);
+    bodyAr = isolateLtrAr(bodyAr);
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // the bell's «من:» line is rendered from data, and the old
     // call sites never named the SENDER — so the frontend fell back
@@ -2138,7 +2142,7 @@ export class CommerceService {
     // جولة إصلاح تدقيق الأدوار (F24): إنشاء الطلب نفسه حدثٌ للعميل —
     // كان الإشعار يذهب للتاجر والمالك فقط، فبقي مركز إشعارات العميل
     // فارغًا بعد إنشاء طلبه (أحد أسباب F24).
-    await this.notify(order.userId, 'order', 'تم استلام طلبك', `استلمنا طلبك ${order.orderNumber} من «${vendor.nameAr}» بقيمة ${order.total} جنيه — سنُعلمك فور تأكيده`, { orderId: order.id, customerId: order.userId, merchantName: vendor.nameAr, vendorId: vendor.id });
+    await this.notify(order.userId, 'order', 'تم استلام طلبك', `استلمنا طلبك ${order.orderNumber} من «${vendor.nameAr}» بقيمة ${order.total} جنيه — هنبلّغك أول ما يتأكد`, { orderId: order.id, customerId: order.userId, merchantName: vendor.nameAr, vendorId: vendor.id });
     // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
     // == 0) has nothing left to transfer, so there is no receipt the
     // customer could ever submit for it; leaving it in
@@ -2335,7 +2339,7 @@ export class CommerceService {
       orderId: o.id, status: o.status, changedBy: user.id,
       note: `${wasPriced ? 'Pharmacist re-priced the prescription' : 'Pharmacist priced the prescription'} — ${price} EGP`,
     });
-    await this.notify(o.userId, 'payment', 'تم تحديد سعر الروشتة', `حدّدت «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${price} جنيه — ادفع مسبقًا ليتم التوصيل`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    await this.notify(o.userId, 'payment', 'تم تحديد سعر الروشتة', `حدّدت «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${price} جنيه — ادفع مقدّم عشان التوصيل يتم`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrder(fresh ?? o);
   }
@@ -7521,7 +7525,7 @@ export class CommerceService {
         details: { bookingNumber: row.bookingNumber, vendorId: row.vendorId, holdHours: 24, actor: 'system' },
       }));
       await this.notify(row.userId, 'booking', 'انتهت مهلة الدفع لحجزك',
-        `انتهت مهلة الـ 24 ساعة لدفع حجزك ${row.bookingNumber} دون تأكيد الدفع، فأُلغي الحجز وتحرّرت فترته — يمكنك الحجز من جديد في أي وقت.`,
+        `انتهت مهلة الـ 24 ساعة لدفع حجزك ${row.bookingNumber} دون تأكيد الدفع، فأُلغي الحجز وتحرّرت فترته — تقدر تحجز من جديد في أي وقت.`,
         { bookingId: row.id, merchantName: (await this.merchantNameOf(row.vendorId)), vendorId: row.vendorId });
       // FINISH-LINE (notifications-audit): the expiry freed the
       // vendor's slot but told him nothing — and the owner never saw

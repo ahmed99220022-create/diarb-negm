@@ -1745,7 +1745,7 @@ function addLog(text){
     else if(S && S.isOwner) actor = 'مالك المنصة';
   }catch(e){}
   if(actor) text += ' — الفاعل: ' + actor;
-  S.logs.unshift({t: nowStr(), text: text}); if(S.logs.length>60) S.logs.length = 60;
+  S.logs.unshift({t: nowStr(), text: isolateLtr(text)}); if(S.logs.length>60) S.logs.length = 60;
 }
 function resetState(){ S = defaultState(); if(typeof migratePhase6==='function') migratePhase6(); if(typeof migratePhase7==='function') migratePhase7(); if(typeof migratePhase8==='function') migratePhase8(); if(typeof migratePhase9==='function') migratePhase9(); saveState(); }
 
@@ -2006,6 +2006,23 @@ function actAsBarHTML(){
    وكل وقت معروض بتوقيت Africa/Cairo، لا توقيت الجهاز. لا تستخدم
    'ar-EG' الصافية (أرقام مشرقية ١٢٣) في أي نص يظهر للمستخدم. */
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function ltr(x){ return '<bdi dir="ltr">'+esc(x)+'</bdi>'; }
+/* F32 RTL: isolate LTR tokens (order/refund/booking codes, phones, emails)
+   inside Arabic sentences with Unicode isolates (U+2066 LRI … U+2069 PDI)
+   so the bidi algorithm can't reorder them. For plain-text sinks only
+   (toast/notify/addLog) whose text is escaped on render — a <bdi> tag
+   there would show up as literal text. Idempotent: existing isolates
+   are stripped first, so double application is a no-op. */
+function isolateLtr(text){
+  if(text == null) return '';
+  var s = String(text).replace(/[\u2066\u2069]/g, '');
+  var LRI = '\u2066', PDI = '\u2069';
+  function wrap(m){ return LRI + m + PDI; }
+  s = s.replace(/(DN|BK|RF|TK|ORD|LEDGER|SUB)-[A-Z0-9-]+/g, wrap);
+  s = s.replace(/01[0-9](?: ?[0-9]){8}/g, wrap);
+  s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, wrap);
+  return s;
+}
 function fmt(n){ var num = Number(n||0); if(isNaN(num)) return String(n); return num.toLocaleString('en-US'); } /* R19 (P19-2): قيمة غير رقمية (مثل «…») تُعرض كما هي — لا NaN أبدًا. */
 function egp(n){ return fmt(n) + ' ج.م'; }
 function catOf(id){
@@ -2242,7 +2259,7 @@ function taskPill(st){
 function toast(msg, err){
   var z = document.getElementById('toastZone');
   var d = document.createElement('div'); d.className = 'toast' + (err?' err':''); d.setAttribute('role', err ? 'alert' : 'status');
-  d.innerHTML = icon(err?'x':'check') + '<span>'+esc(msg)+'</span>';
+  d.innerHTML = icon(err?'x':'check') + '<span>'+esc(isolateLtr(msg))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   z.appendChild(d);
   setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, 3400);
@@ -3251,7 +3268,7 @@ function placeOrder(){
   } else {
     /* الدفع المباشر: كل صاحب نشاط يُدفع له على حدة ببيانات دفعه الخاصة — لا يوجد دفع موحّد */
     var multi = orderIds.map(function(id){ var o = S.orders.filter(function(x){return x.id===id;})[0]; return o; }).filter(Boolean);
-    var rows = multi.map(function(o){ var b = bizOf(o.biz); return '<div class="kv"><span>'+esc(b?b.name:'')+' — '+esc(o.no)+'</span><b>'+egp(o.total)+'</b> ( + توصيل '+egp(o.fee)+' كاش)</div>'; }).join('');
+    var rows = multi.map(function(o){ var b = bizOf(o.biz); return '<div class="kv"><span>'+esc(b?b.name:'')+' — '+ltr(o.no)+'</span><b>'+egp(o.total)+'</b> ( + توصيل '+egp(o.fee)+' كاش)</div>'; }).join('');
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم إنشاء طلباتك — ادفع لكل صاحب نشاط على حدة</h3>'
       + '<div class="notice notice-gold">'+icon('info')+'<span>الدفع هنا <b>مباشر لكل صاحب نشاط</b> ببيانات دفعه الخاصة — لا يوجد دفع موحّد لعدة أصحاب أنشطة. اضغط «ادفع لهذا صاحب النشاط» لكل طلب بالأسفل لتحوّل إليه على طول، أو ادفع بعدين من «طلباتي وحجوزاتي» في «حسابي».</span></div>'
       + rows
@@ -3342,7 +3359,7 @@ function confirmBooking(){
 function showBookingReceipt(bk){
   var b = bizOf(bk.biz);
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم الحجز بنجاح</h3>'
-    + '<div class="receipt"><h4>إيصال حجز ملعب — '+esc(bk.no)+'</h4>'
+    + '<div class="receipt"><h4>إيصال حجز ملعب — '+ltr(bk.no)+'</h4>'
     + '<div class="kv"><span>الملعب</span><b>'+esc(b.name)+'</b></div>'
     + '<div class="kv"><span>التاريخ</span><b>'+esc(bk.date)+'</b></div>'
     + '<div class="kv"><span>الوقت</span><b>من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة)</b></div>'
@@ -3361,7 +3378,7 @@ function askCancelBooking(id){
   if(!bk) return;
   var rf = refundFor(bk.date, bk.start, 'field');
   var refundAmt = Math.round(bk.total * rf.pct / 100);
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الحجز '+esc(bk.no)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الحجز '+ltr(bk.no)+'</h3>'
     + '<p>الملعب: <b>'+esc(bizOf(bk.biz).name)+'</b> — '+esc(bk.date)+' الساعة '+fmtHour(bk.start)+' — المبلغ المدفوع: <b>'+egp(bk.total)+'</b></p>'
     + '<div class="notice '+(rf.pct===100?'notice-green':(rf.pct===50?'notice-gold':'notice-red'))+'">'+icon('info')+'<span>وفق سياسة الإلغاء المعلنة: <b>'+esc(rf.label)+'</b> — مبلغ الاسترداد: <b>'+egp(refundAmt)+'</b></span></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelBooking(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
@@ -3435,7 +3452,7 @@ function confirmTableBooking(bizId, date, time, guests){
 }
 function showTableReceipt(tb){
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم حجز طاولتك بنجاح</h3>'
-    + '<div class="receipt"><h4>إيصال حجز طاولة — '+esc(tb.no)+'</h4>'
+    + '<div class="receipt"><h4>إيصال حجز طاولة — '+ltr(tb.no)+'</h4>'
     + '<div class="kv"><span>المطعم</span><b>'+esc(bizOf(tb.biz).name)+'</b></div>'
     + '<div class="kv"><span>الموعد</span><b>'+esc(tb.date)+' — من '+fmtHour((tb.time!==undefined && tb.time!==null && tb.time!=='') ? tb.time : parseHHMM(tb.startTime))+' إلى '+fmtHour(bkEndHour(tb))+'</b></div>'
     + '<div class="kv"><span>عدد الأشخاص</span><b>'+tb.guests+'</b></div>'
@@ -3453,7 +3470,7 @@ function askCancelTable(id){
   if(!tb) return;
   var rf = refundFor(tb.date, tb.time);
   var refundable = rf.pct===100;
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء حجز الطاولة '+esc(tb.no)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء حجز الطاولة '+ltr(tb.no)+'</h3>'
     + '<p>المطعم: <b>'+esc(bizOf(tb.biz).name)+'</b> — '+esc(tb.date)+' الساعة '+fmtHour(tb.time)+' — العربون: <b>'+egp(tb.deposit)+'</b></p>'
     + '<div class="notice '+(refundable?'notice-green':'notice-red')+'">'+icon('info')+'<span>'+(refundable ? 'الإلغاء قبل أكثر من 24 ساعة من الموعد — هيرجع العربون كامل: <b>'+egp(tb.deposit)+'</b>' : 'تبقّى أقل من 24 ساعة على الموعد — وفق الشروط المعلنة <b>لا يُسترد العربون</b> عند هذا الإلغاء.')+'</span></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelTable(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
@@ -3561,7 +3578,7 @@ function mineHead(){
       + '</span></section>';
   }
   if(typeof accountActive==='function' && accountActive() && S.account){
-    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+esc(S.account.name||'')+(S.account.email ? ' — '+esc(S.account.email) : '')+' — </span><span class="pill pill-paid">'+esc(wfinActivationLabel())+'</span>'
+    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+esc(S.account.name||'')+(S.account.email ? ' — '+ltr(S.account.email) : '')+' — </span><span class="pill pill-paid">'+esc(wfinActivationLabel())+'</span>'
       + '<div class="form-actions" style="margin-top:10px">'
       + ((cu) ? '<button class="btn btn-gold btn-sm" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button>' : '')
       + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
@@ -3887,7 +3904,7 @@ function minePayLine(e){
 function mineRefundLine(e){
   if(e.refundRec){
     var rr = e.refundRec;
-    return '<br /><span class="pill '+(rr.status==='rejected'?'pill-late':(rr.status==='pending'?'pill-conf':'pill-paid'))+'">طلب الاسترداد '+esc(rr.no||'')+(rr.ruleLabelAr?' — '+esc(rr.ruleLabelAr):'')+'</span>'
+    return '<br /><span class="pill '+(rr.status==='rejected'?'pill-late':(rr.status==='pending'?'pill-conf':'pill-paid'))+'">طلب الاسترداد '+ltr(rr.no||'')+(rr.ruleLabelAr?' — '+esc(rr.ruleLabelAr):'')+'</span>'
       + ' ' + w8RefundStatusPill(rr.status)
       + (rr.status==='approved' ? ' <span class="small muted">اتضاف '+egp(rr.amount||0)+' إلى محفظتك.</span>' : '')
       + (rr.status==='rejected' ? ' <span class="small muted">سبب الرفض: '+esc(rr.rejectReason||rr.ruleLabelAr||'—')+'</span>' : '')
@@ -3925,7 +3942,7 @@ function openOrderTimeline(kind, id){
   var found = null;
   mineUnifiedList().forEach(function(e){ if(e.kind===kind && e.id===id) found = e; });
   if(!found){ toast('ماقدرناش نلاقي هذا الطلب/الحجز.', true); return; }
-  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+esc(found.typeLabel)+' — '+esc(found.provider)+' — '+esc(found.no||found.id)+'</h3>'
+  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+esc(found.typeLabel)+' — '+esc(found.provider)+' — '+ltr(found.no||found.id)+'</h3>'
     + '<div class="kv"><span>صاحب الطلب</span><b>'+esc(w4TitledCustomerName(found) || (S.account && S.account.name) || '—')+'</b></div>'
     + ((['field','table','med','svc'].indexOf(found.kind)>-1 && found.ent && (found.ent.customerPhone || found.ent.customerAddress)) ? '<div class="kv"><span>هاتف صاحب الحجز</span><b dir="ltr">'+esc(found.ent.customerPhone || '—')+'</b></div><div class="kv"><span>عنوان صاحب الحجز</span><b>'+esc(found.ent.customerAddress || '—')+'</b></div>' : '')
     + '<div class="kv"><span>نوع الخدمة</span><b>'+esc(found.typeLabel)+'</b></div>'
@@ -3941,7 +3958,7 @@ function openOrderTimeline(kind, id){
     + (found.ent && w3HasReceipt(found.ent) ? w3SentReceiptKV(found.ent)+'<div class="kv"><span>حالة الإيصال</span><b>'+(found.ent.receiptStatus==='confirmed' ? 'مؤكد — تم تأكيد استلام الدفع' : (found.ent.receiptStatus==='rejected' ? 'مرفوض — أرسل رقم صحيح من «طلباتي»' : 'بانتظار تأكيد صاحب النشاط'))+'</b></div>' : '')
     + '<div class="kv"><span>الحالة الحالية</span><b>'+esc(orderStatusLabel(found.status))+'</b></div>'
     + '<div class="kv"><span>وقت الإنشاء</span><b>'+esc(found.created||'—')+'</b></div>'
-    + (found.refundRec ? '<div class="kv"><span>الاسترداد '+esc(found.refundRec.no)+'</span><b>'+({pending:'قيد مراجعة الإدارة',approved:'اتعمد',rejected:'مرفوض'})[found.refundRec.status]+' — '+egp(found.refundRec.amount)+(found.refundRec.rejectReason ? ' — السبب: '+esc(found.refundRec.rejectReason) : '')+'</b></div>' : (found.refund ? '<div class="kv"><span>الاسترداد وفق السياسة</span><b>'+egp(found.refund)+'</b></div>' : ''))
+    + (found.refundRec ? '<div class="kv"><span>الاسترداد '+ltr(found.refundRec.no)+'</span><b>'+({pending:'قيد مراجعة الإدارة',approved:'اتعمد',rejected:'مرفوض'})[found.refundRec.status]+' — '+egp(found.refundRec.amount)+(found.refundRec.rejectReason ? ' — السبب: '+esc(found.refundRec.rejectReason) : '')+'</b></div>' : (found.refund ? '<div class="kv"><span>الاسترداد وفق السياسة</span><b>'+egp(found.refund)+'</b></div>' : ''))
     + '<h4 style="margin:14px 0 4px">سجل تغيّر الحالة</h4>' + orderTimelineHTML(found.ent)
     + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>';
   openModal(h);
@@ -3958,7 +3975,7 @@ function renderMineOrders(){
     h += '<div class="grid" style="gap:10px">';
     myOrders.forEach(function(o){
       var b = bizOf(o.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?ltr(o.no):'')+'</span><br />'
         + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
         + '<span>'+esc(o.items)+'</span><br />'
         + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — العنوان: '+esc(o.address||'—')+' — وسيلة الدفع: '+(o.payMethod? esc(methodLabel(o.payMethod)) : 'لم تُختَر بعد')+'</span><br />'
@@ -3975,7 +3992,7 @@ function renderMineOrders(){
     h += '<div class="grid" style="gap:10px">';
     myBk.forEach(function(bk){
       var b = bizOf(bk.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+esc(bk.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(w4TitledCustomerName(bk) || (S.account && S.account.name) || '—')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+ltr(bk.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(w4TitledCustomerName(bk) || (S.account && S.account.name) || '—')+'</span><br />'
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع — لا يحجب الفترة</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
         + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + w47BookingContactHTML(bk)
@@ -3993,7 +4010,7 @@ function renderMineOrders(){
     h += '<div class="grid" style="gap:10px">';
     myTb.forEach(function(tb){
       var b = bizOf(tb.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+esc(tb.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(tb.customer || (S.account && S.account.name) || '—')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+ltr(tb.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(tb.customer || (S.account && S.account.name) || '—')+'</span><br />'
         + (tb.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (tb.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع العربون</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
         + '<span>'+esc(tb.date)+' — '+fmtHour(tb.time)+' — '+tb.guests+' أشخاص — العربون: </span><b class="price">'+egp(tb.deposit)+'</b>'
         + w47BookingContactHTML(tb)
@@ -4494,7 +4511,7 @@ function vendorTeamTab(b){
     + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>من غير ما تشارك كلمة مرورك أبدًا</b>. كل عضو يدخل بحسابه الخاص وكلمة مرور مؤقتة تمنحها له أنت. الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إدارة المنتجات، عرض المدفوعات. <b>مايقدرش أي عضو</b>: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات الدفع، أو إدارة الفريق (هذه الشاشة لك وحدك).</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="tm-customer">اختيار مستخدم موجود (ابحث بالاسم أو الهاتف)</label><select id="tm-customer"><option value="">— اختر مستخدمًا —</option>'
-    + (S.customers||[]).filter(function(c){ return c.status==='active'; }).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(c.phone)+'</option>'; }).join('')
+    + (S.customers||[]).filter(function(c){ return c.status==='active'; }).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+ltr(c.phone)+'</option>'; }).join('')
     + '</select></div>'
     + '<div class="field"><label for="tm-new-name">أو اسم لحساب جديد (بلا رقم هاتف)</label><input id="tm-new-name" placeholder="مثال: أحمد الشريف — كاشير" /></div>'
     + '</div>'
@@ -4738,12 +4755,12 @@ function vendorBookings(b, isField){
     if(!list.length) return h + '<div class="empty">لا توجد حجوزات بعد.</div>';
     h += '<div class="grid" style="gap:10px">';
     list.forEach(function(bk){
-      h += '<div class="card row-card"><div class="grow"><b class="t">حجز ملعب — '+esc(bk.no)+'</b> — '+esc(w4TitledCustomerName(bk))+' '
+      h += '<div class="card row-card"><div class="grow"><b class="t">حجز ملعب — '+ltr(bk.no)+'</b> — '+esc(w4TitledCustomerName(bk))+' '
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (bk.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>')))+'<br />'
         + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">الدفع: '+(bk.paid? 'مدفوع — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من صاحب النشاط — الفترة غير محجوبة حتى التأكيد' : (bk.status==='pending_payment' ? 'بانتظار الدفع المسبق — الفترة غير محجوبة حتى الدفع' : 'غير مدفوع بعد')))+' — اتعمل: '+esc(bk.created)+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+ltr(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -4762,13 +4779,13 @@ function vendorBookings(b, isField){
     hlist.forEach(function(bk){
       var isNight = (parseInt(String(bk.startTime||'0').split(':')[0],10) || 0) >= nf;
       var bal = (bk.balanceDue != null ? Number(bk.balanceDue) : Math.max(0, (Number(bk.total)||0) - (Number(bk.paidAmount)||0)));
-      h += '<div class="card row-card"><div class="grow"><b class="t">حجز قاعة — '+esc(bk.no)+'</b> — '+esc(w4TitledCustomerName(bk))+' '
+      h += '<div class="card row-card"><div class="grow"><b class="t">حجز قاعة — '+ltr(bk.no)+'</b> — '+esc(w4TitledCustomerName(bk))+' '
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (bk.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : (bk.paymentStatus==='partially_paid' ? '<span class="pill pill-conf">مؤكد — العربون مدفوع، الباقي بانتظار الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>'))))+'<br />'
         + '<span>'+esc(bk.date)+' — '+(isNight ? 'فرح ليلي' : 'حفلة نهارية')+' ('+fmtHour(bk.time)+') — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">العربون: '+egp(bk.deposit||0)+' — المدفوع منه: '+egp(bk.depositPaid||0)+' — المتبقي من الإجمالي: '+egp(bal)+'</span>'
         + '<br /><span class="small muted">الدفع: '+(bk.paid ? 'مدفوع بالكامل — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفعة الحالية من صاحب النشاط' : (bk.paymentStatus==='partially_paid' ? 'العربون مدفوع — الباقي '+egp(bal)+' بانتظار تحويل العميل' : 'غير مدفوع بعد')))+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+ltr(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -4778,12 +4795,12 @@ function vendorBookings(b, isField){
   if(!tlist.length) return h + '<div class="empty">لا توجد حجوزات طاولات بعد.</div>';
   h += '<div class="grid" style="gap:10px">';
   tlist.forEach(function(tb){
-    h += '<div class="card row-card"><div class="grow"><b class="t">حجز طاولة — '+esc(tb.no)+'</b> — '+esc(tb.customer)+' '
+    h += '<div class="card row-card"><div class="grow"><b class="t">حجز طاولة — '+ltr(tb.no)+'</b> — '+esc(tb.customer)+' '
       + (tb.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (tb.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع العربون</span>' : (tb.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام العربون</span>' : (tb.status==='attended' ? '<span class="pill pill-done">حضر المستخدم</span>' : '<span class="pill pill-paid">مؤكد</span>'))))+'<br />'
       + '<span>'+esc(tb.date)+' — '+fmtHour(tb.time)+' — '+tb.guests+' أشخاص — العربون: </span><b class="price">'+egp(tb.deposit)+'</b>'
       + w47BookingContactHTML(tb)
       + '</div>'
-      + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(tb) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تم استلام المبلغ — '+esc(tb.no||'')+' — '+egp(tb.deposit)+'</button>' + w3ReceiptPhotoThumb(tb.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : (tb.status==='confirmed' ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : ''))
+      + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(tb) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تم استلام المبلغ — '+ltr(tb.no||'')+' — '+egp(tb.deposit)+'</button>' + w3ReceiptPhotoThumb(tb.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : (tb.status==='confirmed' ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : ''))
       + '</div>';
   });
   return h + '</div>';
@@ -5071,7 +5088,7 @@ function vendorViewingCardsHTML(list){
   (list || []).forEach(function(v){
     var b = (typeof bizOf === 'function') ? bizOf(v.biz) : null;
     var bn = b ? b.name : ((v.title || '').replace(/^طلب معاينة — /, ''));
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.customer || 'صاحب الطلب')+' — طلب معاينة</b> <b>'+esc(v.no||'')+'</b> '
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.customer || 'صاحب الطلب')+' — طلب معاينة</b> <b>'+ltr(v.no||'')+'</b> '
       + (v.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (v.status==='rejected' ? '<span class="pill pill-late">مرفوض</span>' : (v.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : (v.status==='resolved' || v.status==='closed' ? '<span class="pill pill-done">تم</span>' : '<span class="pill pill-conf">بانتظار التأكيد</span>'))))
       + '<br /><span>'+esc(bn)+' — '+esc(v.date||'')+' — '+esc(v.startTime||'')+'</span>'
       + '<br /><span class="small muted">اتعمل: '+esc(v.time||'—')+'</span></div>'
@@ -5199,7 +5216,7 @@ function vendorOrders(myOrders){
   if(!myOrders.length) return '<div class="empty">لا توجد طلبات بعد.</div>';
   h += '<div class="grid" style="gap:10px">';
   myOrders.forEach(function(o){
-    h += '<div class="card row-card"><div class="grow"><b class="t">طلب '+esc(o.no||'')+' — '+esc(w4TitledCustomerName(o)||'صاحب الطلب')+'</b> '+orderPill(o.status)+'<br />'
+    h += '<div class="card row-card"><div class="grow"><b class="t">طلب '+ltr(o.no||'')+' — '+esc(w4TitledCustomerName(o)||'صاحب الطلب')+'</b> '+orderPill(o.status)+'<br />'
       + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+w3OrderPhonesHTML(o)+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(o.receiptPhotoUrl ? ' — <a href="'+esc(o.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+'</span><br />'
       + '<span>'+esc(o.items)+'</span><br />'
       + (o.flow==='v2' ? '<span class="muted small">العنوان: '+esc(o.address||'—')+'</span><br />' : '')
@@ -5220,7 +5237,7 @@ function vendorOrders(myOrders){
 function orderActions(o){
   if(o.flow==='v2'){
     var btns = '';
-    if(o.status==='awaiting_payment_confirmation') btns = (w3HasReceipt(o) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'order\',\''+o.id+'\')">تم استلام المبلغ — '+esc(o.no||'')+' — '+egp(w3OnlineTotalOf(o))+'</button>' : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>')+(o.fee? '<span class="small muted">+ توصيل '+egp(o.fee)+' كاش لمسؤول التوصيل عند الاستلام (ليست من مبلغ التحويل)</span>':'')+'<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'order\',\''+o.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>';
+    if(o.status==='awaiting_payment_confirmation') btns = (w3HasReceipt(o) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'order\',\''+o.id+'\')">تم استلام المبلغ — '+ltr(o.no||'')+' — '+egp(w3OnlineTotalOf(o))+'</button>' : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>')+(o.fee? '<span class="small muted">+ توصيل '+egp(o.fee)+' كاش لمسؤول التوصيل عند الاستلام (ليست من مبلغ التحويل)</span>':'')+'<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'order\',\''+o.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>';
     else if(o.status==='received') btns = '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'preparing\')">قبول وبدء التحضير</button><button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>';
     else if(o.status==='preparing') btns = '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'with_courier\')">تسليم الطلب لمسؤول التوصيل</button>';
     else if(o.status==='with_courier') btns = '<button class="btn btn-gold btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'delivered\')">تأكيد التسليم للمستخدم</button>';
@@ -6632,7 +6649,7 @@ function adminLoyalty(){
     + '<label class="radio-card"><input type="radio" name="loy-aud" value="none"'+(L.audience==='none'?' checked':'')+' /> لا أحد (مخفي)</label>'
     + '</div></div>'
     + '<div class="field" style="margin-top:10px"><label>مستخدمين محددون (عند اختيار «مستخدمين محددون»)</label><div class="grid" style="gap:6px">'
-    + S.customers.map(function(cu){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="loy-cust" value="'+cu.id+'"'+((L.audienceIds||[]).indexOf(cu.id)>-1?' checked':'')+' style="width:17px;height:17px;accent-color:var(--green-700)" /> '+esc(cu.name)+' — '+esc(cu.phone)+'</label>'; }).join('')
+    + S.customers.map(function(cu){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="loy-cust" value="'+cu.id+'"'+((L.audienceIds||[]).indexOf(cu.id)>-1?' checked':'')+' style="width:17px;height:17px;accent-color:var(--green-700)" /> '+esc(cu.name)+' — '+ltr(cu.phone)+'</label>'; }).join('')
     + '</div></div>'
     + '<div class="form-grid" style="margin-top:12px">'
     + '<div class="field"><label for="loy-earn">نقاط مكتسبة عن كل 100 ج.م مدفوعة</label><input id="loy-earn" type="number" min="0" step="1" value="'+(L.earnPer100||10)+'" /></div>'
@@ -6701,7 +6718,7 @@ function payStatusPill(st){
 }
 function notify(to, text, biz, userId){
   /* userId: صاحب الإشعار تحديدًا — إشعار موافقة/رفض لا يظهر إلا لصاحبه */
-  S.notifications.unshift({id:'n'+Date.now()+Math.floor(Math.random()*999), to:to, biz:biz||null, userId:userId||null, text:text, time: nowStr()});
+  S.notifications.unshift({id:'n'+Date.now()+Math.floor(Math.random()*999), to:to, biz:biz||null, userId:userId||null, text:isolateLtr(text), time: nowStr()});
   if(S.notifications.length>40) S.notifications.length = 40;
 }
 var PAYCTX = null;
@@ -6884,7 +6901,7 @@ function showTransferAwaiting(pay){
   window.__afterPay = null;
   var _taTitle = (function(){ try{ var _b = bizOf(pay.biz); return w4VendorTitleFor(_b) || 'صاحب النشاط'; }catch(e){ return 'صاحب النشاط'; } })();
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تسجيل تحويلك — بانتظار تأكيد '+esc(_taTitle)+'</h3>'
-    + '<div class="notice notice-gold">'+icon('clock')+'<span>اتسجّل تحويلك <b>'+esc(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' إلى «'+esc(bizOf(pay.biz)?bizOf(pay.biz).name:'')+'»'+(pay.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(pay.receiptNumber)+'</b>' : '')+'. طلبك الآن <b>«بانتظار تأكيد استلام الدفع»</b> — هيأكد '+esc(_taTitle)+' الاستلام من لوحته '+(pay.refType==='med' ? 'وموعدك هيتأكد' : (pay.refType==='booking' ? 'وحجزك هيتأكد' : 'وطلبك هيتأكد وهيبدأ التجهيز/التوصيل'))+'، وهيوصلك إشعار أول ما يتأكد.</span></div>'
+    + '<div class="notice notice-gold">'+icon('clock')+'<span>اتسجّل تحويلك <b>'+ltr(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' إلى «'+esc(bizOf(pay.biz)?bizOf(pay.biz).name:'')+'»'+(pay.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(pay.receiptNumber)+'</b>' : '')+'. طلبك الآن <b>«بانتظار تأكيد استلام الدفع»</b> — هيأكد '+esc(_taTitle)+' الاستلام من لوحته '+(pay.refType==='med' ? 'وموعدك هيتأكد' : (pay.refType==='booking' ? 'وحجزك هيتأكد' : 'وطلبك هيتأكد وهيبدأ التجهيز/التوصيل'))+'، وهيوصلك إشعار أول ما يتأكد.</span></div>'
     + '<p class="small muted" style="margin:10px 0 0">تابع حالة طلبك من «طلباتي وحجوزاتي» في «حسابي» — وهتتغير حالته لـ«مؤكد» أول ما يأكد '+esc(_taTitle)+'. إن أفاد '+esc(_taTitle)+' بأنه لم يصله المبلغ، هترجع حالة الطلب إلى «بانتظار الدفع» لتتحقق من بيانات التحويل وتعيد المحاولة.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض طلباتي وحجوزاتي</button><button class="btn btn-ghost" onclick="copyText(\''+pay.txn+'\')">نسخ رقم العملية</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
@@ -7091,8 +7108,8 @@ function payAttempt(outcome){
 }
 function receiptHTML(pay){
   var b = pay.biz ? bizOf(pay.biz) : null;
-  return '<div class="receipt"><h4>إيصال إلكتروني — '+esc(pay.txn)+'</h4>'
-    + '<div class="kv"><span>رقم العملية</span><b>'+esc(pay.txn)+'</b></div>'
+  return '<div class="receipt"><h4>إيصال إلكتروني — '+ltr(pay.txn)+'</h4>'
+    + '<div class="kv"><span>رقم العملية</span><b>'+ltr(pay.txn)+'</b></div>'
     + '<div class="kv"><span>الطلب / الحجز المرتبط</span><b>'+esc(pay.label)+'</b></div>'
     + (b ? '<div class="kv"><span>النشاط</span><b>'+esc(b.name)+'</b></div>' : '')
     + '<div class="kv"><span>طريقة الدفع</span><b>'+esc(methodLabel(pay.method))+'</b></div>'
@@ -7109,12 +7126,12 @@ function showPayReceipt(pay){
 }
 function showPayPending(pay){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>العملية معلّقة</h3>'
-    + '<div class="notice notice-gold">'+icon('clock')+'<span>عملية الدفع <b>'+esc(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' بقىت <b>معلّقة</b> بانتظار تأكيد المزوّد — لم يُحتسب الدفع بعد، وتقدر تكمّله دلوقتي بمحاكاة تأكيد المزوّد أو بعدين من «مدفوعاتي».</span></div>'
+    + '<div class="notice notice-gold">'+icon('clock')+'<span>عملية الدفع <b>'+ltr(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' بقىت <b>معلّقة</b> بانتظار تأكيد المزوّد — لم يُحتسب الدفع بعد، وتقدر تكمّله دلوقتي بمحاكاة تأكيد المزوّد أو بعدين من «مدفوعاتي».</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="completePending(\''+pay.id+'\',true)">محاكاة تأكيد المزوّد — إتمام الدفع</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق — أكمل بعدين</button></div>');
 }
 function showPayFailed(pay){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>فشلت عملية الدفع (محاكاة)</h3>'
-    + '<div class="notice notice-red">'+icon('x')+'<span>فشلت العملية <b>'+esc(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' — اتسجّلت في السجل المالي بحالة «فاشلة» ولم يُحتسب أي دفع. تقدر تحاول تاني على طول بطريقة تانية.</span></div>'
+    + '<div class="notice notice-red">'+icon('x')+'<span>فشلت العملية <b>'+ltr(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' — اتسجّلت في السجل المالي بحالة «فاشلة» ولم يُحتسب أي دفع. تقدر تحاول تاني على طول بطريقة تانية.</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="openPayment(PAYCTX)">إعادة محاولة الدفع</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق — ادفع بعدين من طلباتي</button></div>');
 }
 function completePending(payId, fromModal){
@@ -7245,7 +7262,7 @@ function renderPaymentsTab(){
 /* R15: ميت بعد W4.7 — تبويب «مدفوعاتي» يعرض طلبات الخادم عبر w8RefundRowHTML؛ يُبقى ولا يُحذف. */
 function refundStatusCard(r){
   var pill = r.status==='pending' ? '<span class="pill pill-conf">قيد مراجعة الإدارة</span>' : (r.status==='approved' ? '<span class="pill pill-paid">تم الاعتماد — استُرد المبلغ</span>' : '<span class="pill pill-late">مرفوض</span>');
-  return '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> '+pill+' <span class="demo-badge">'+esc(r.no)+'</span><br /><span>'+esc(r.label)+'</span><br /><span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — سبب الطلب: '+esc(r.reason)+' — '+esc(r.time)+'</span>'
+  return '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> '+pill+' <span class="demo-badge">'+ltr(r.no)+'</span><br /><span>'+esc(r.label)+'</span><br /><span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — سبب الطلب: '+esc(r.reason)+' — '+esc(r.time)+'</span>'
     + (r.status==='rejected' ? '<br /><span class="small">سبب الرفض من الإدارة: <b>'+esc(r.rejectReason||'—')+'</b></span>' : '')
     + (r.status==='approved' ? '<br /><span class="small">اتضاف المبلغ إلى رصيد محفظتك — راجعه في تبويب «محفظتي».</span>' : '')
     + '</div></div>';
@@ -7302,7 +7319,7 @@ function renderWalletTab(){
 }
 /* R15: صف طلب استرداد واحد موحّد — الحقول كلها من عرض الخادم presentRefund. */
 function w8RefundRowHTML(r, who){
-  var h = '<div class="card row-card"><div class="grow"><b class="t">'+esc(w8RefundTitle(r))+'</b> '+w8RefundStatusPill(r.status)+' <span class="demo-badge">'+esc(r.requestNumber||'')+'</span><br />'
+  var h = '<div class="card row-card"><div class="grow"><b class="t">'+esc(w8RefundTitle(r))+'</b> '+w8RefundStatusPill(r.status)+' <span class="demo-badge">'+ltr(r.requestNumber||'')+'</span><br />'
     + '<span class="muted small">المستخدم: '+esc(w4TitledCustomerName(r)||'—')+' — النشاط: '+esc(r.vendorName||'')+' — '+(r.orderNumber ? 'طلب <bdi dir="ltr">'+esc(r.orderNumber)+'</bdi>' : (r.bookingNumber ? 'حجز <bdi dir="ltr">'+esc(r.bookingNumber)+'</bdi>' : ''))+'</span><br />'
     + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount||0)+'</b>'
     + (r.deliveryFeeIncluded ? '<span class="small muted"> (شامل رسوم التوصيل المدفوعة أونلاين)</span>' : '')
@@ -7356,9 +7373,9 @@ function refundBtnHTML(refType, ent){
   if(rr) r = {no:rr.requestNumber, status:rr.status, amount:rr.amount, rejectReason:rr.rejectReason};
   else S.refunds.forEach(function(x){ if(x.refId===ent.id) r = x; });
   if(r){
-    if(r.status==='pending') return '<br /><span class="pill pill-conf">طلب الاسترداد '+esc(r.no)+' قيد مراجعة الإدارة</span>';
-    if(r.status==='approved') return '<br /><span class="pill pill-paid">اتعمد الاسترداد '+esc(r.no)+' — اتضاف '+egp(r.amount)+' إلى محفظتك</span>';
-    return '<br /><span class="pill pill-late">رُفض طلب الاسترداد '+esc(r.no)+'</span> <span class="small muted">سبب الرفض: '+esc(r.rejectReason||'—')+'</span>';
+    if(r.status==='pending') return '<br /><span class="pill pill-conf">طلب الاسترداد '+ltr(r.no)+' قيد مراجعة الإدارة</span>';
+    if(r.status==='approved') return '<br /><span class="pill pill-paid">اتعمد الاسترداد '+ltr(r.no)+' — اتضاف '+egp(r.amount)+' إلى محفظتك</span>';
+    return '<br /><span class="pill pill-late">رُفض طلب الاسترداد '+ltr(r.no)+'</span> <span class="small muted">سبب الرفض: '+esc(r.rejectReason||'—')+'</span>';
   }
   var amt = refundAmountFor(refType, ent);
   if(amt<=0) return '<br /><span class="small muted">وفق سياسة الإلغاء المعلنة لا يوجد مبلغ قابل للاسترداد لهذا الحجز.</span>';
@@ -7570,7 +7587,7 @@ function adminFinance(){
     h += '<section class="card" style="padding:6px 10px;overflow-x:auto"><table class="fin-table"><thead><tr><th>رقم العملية</th><th>التاريخ والوقت</th><th>المرتبط</th><th>النشاط</th><th>المستخدم</th><th>النوع</th><th>المبلغ</th><th>الاتجاه</th></tr></thead><tbody>';
     ledgerRows.forEach(function(p){
       var b = bizOf(p.biz);
-      h += '<tr><td><b>'+esc(p.txn)+'</b></td><td>'+esc(p.time)+'</td><td>'+esc(p.label)+(p.srvLedger ? ' <span class="pill pill-conf">'+esc(p.kindAr || p.kind)+'</span>' : '')+'</td><td>'+esc(b?b.name:'—')+'</td><td>'+esc(p.customer)+'</td><td>'+esc(p.kindAr || methodLabel(p.method))+'</td><td><b>'+egp(p.amount)+'</b></td><td>'+(p.direction === 'out' ? '<span class="pill pill-grace">خارج</span>' : '<span class="pill pill-paid">داخل</span>')+'</td></tr>';
+      h += '<tr><td><b>'+ltr(p.txn)+'</b></td><td>'+esc(p.time)+'</td><td>'+esc(p.label)+(p.srvLedger ? ' <span class="pill pill-conf">'+esc(p.kindAr || p.kind)+'</span>' : '')+'</td><td>'+esc(b?b.name:'—')+'</td><td>'+esc(p.customer)+'</td><td>'+esc(p.kindAr || methodLabel(p.method))+'</td><td><b>'+egp(p.amount)+'</b></td><td>'+(p.direction === 'out' ? '<span class="pill pill-grace">خارج</span>' : '<span class="pill pill-paid">داخل</span>')+'</td></tr>';
     });
     h += '</tbody></table></section>';
   }
@@ -7595,7 +7612,7 @@ function adminFinance(){
     h += '<div class="grid" style="gap:10px">';
     S.settlements.forEach(function(s){
       var b = bizOf(s.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(s.no)+' — '+esc(b?b.name:'')+'</b> '+(s.status==='paid' ? '<span class="pill pill-paid">مدفوعة</span>' : '<span class="pill pill-conf">قيد المراجعة</span>')+'<br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+ltr(s.no)+' — '+esc(b?b.name:'')+'</b> '+(s.status==='paid' ? '<span class="pill pill-paid">مدفوعة</span>' : '<span class="pill pill-conf">قيد المراجعة</span>')+'<br />'
         + '<span class="small muted">الفترة: '+esc(s.period)+' — المبيعات: '+egp(s.sales)+' — المسترد: '+egp(s.refundsAmt)+' — <b>الصافي: '+egp(s.net)+'</b></span><br />'
         + '<span class="small muted">اتعملت بواسطة: '+esc(s.by)+' — '+esc(s.created)+'</span>'
         + (s.status==='paid' ? '<br /><span class="small">اتسجّلت مدفوعة بواسطة: <b>'+esc(s.paidBy)+'</b> — '+esc(s.paidDate)+'</span>' : '')
@@ -7976,7 +7993,7 @@ function adminDelivery(){
     h += '<div class="grid" style="gap:10px">';
     unassigned.forEach(function(t){
       var _to = w4TaskOrder(t);
-      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+esc(_to ? (_to.no || '') : '')+'» من «'+esc(t.from)+'»</b> '+taskPill(t.status)+'<br /><span>صاحب الطلب: <b>'+esc(_to ? (_to.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+'</span><br /><span class="muted small">قيمة الطلب '+egp(t.value)+' — أجر مسؤول التوصيل '+egp(t.fee)+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة توصيل — طلب «'+ltr(_to ? (_to.no || '') : '')+'» من «'+esc(t.from)+'»</b> '+taskPill(t.status)+'<br /><span>صاحب الطلب: <b>'+esc(_to ? (_to.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+'</span><br /><span class="muted small">قيمة الطلب '+egp(t.value)+' — أجر مسؤول التوصيل '+egp(t.fee)+'</span></div>'
         + '<div class="row-actions"><label class="small muted">مسؤول التوصيل (المتاحون المعتمدون بس) <select id="asg-'+t.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)">'
         + availableCouriers(t).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(zoneName(c.zone))+'</option>'; }).join('')
         + '</select></label><button class="btn btn-green btn-sm" onclick="assignTask(\''+t.id+'\')">إسناد المهمة</button></div></div>';
@@ -7989,7 +8006,7 @@ function adminDelivery(){
   else{
     h += '<div class="grid" style="gap:10px;margin-bottom:14px">';
     pendingC.forEach(function(c){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> <span class="pill pill-conf">بانتظار الاعتماد</span><br /><span class="small muted">'+esc(c.phone)+' — وسيلة النقل: '+esc(c.vehicle||'—')+' — منطقة التغطية: '+esc(zoneName(c.zone))+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> <span class="pill pill-conf">بانتظار الاعتماد</span><br /><span class="small muted">'+ltr(c.phone)+' — وسيلة النقل: '+esc(c.vehicle||'—')+' — منطقة التغطية: '+esc(zoneName(c.zone))+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveCourier(\''+c.id+'\')">اعتماد وتفعيل</button><button class="btn btn-danger btn-sm" onclick="rejectCourier(\''+c.id+'\')">رفض التسجيل</button></div></div>';
     });
     h += '</div>';
@@ -8000,7 +8017,7 @@ function adminDelivery(){
     var cActive = S.tasks.filter(function(t){ return t.courier===c.id && ['accepted','picked','onway'].indexOf(t.status)>-1; }).length;
     var _veh2 = c.vehicleType ? ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : c.vehicleType) : (c.vehicle || '—');
     var _zones2 = (c.coverageAreas && c.coverageAreas.length) ? c.coverageAreas.join('، ') : zoneName(c.zone);
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+' '+(c.available===false ? '<span class="pill pill-late">مشغول</span>' : '<span class="pill pill-new">متاح</span>')+'<br /><span class="small muted">'+esc(c.phone)+' — '+esc(_veh2)+' — منطقة التغطية: '+esc(_zones2)+' — '+cDone+' توصيلة مكتملة — '+cActive+' مهمة نشطة</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+' '+(c.available===false ? '<span class="pill pill-late">مشغول</span>' : '<span class="pill pill-new">متاح</span>')+'<br /><span class="small muted">'+ltr(c.phone)+' — '+esc(_veh2)+' — منطقة التغطية: '+esc(_zones2)+' — '+cDone+' توصيلة مكتملة — '+cActive+' مهمة نشطة</span></div>'
       + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+(c.available===false?'جعله متاح':'جعله مشغول')+'</button>'
       + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
       + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
@@ -8033,7 +8050,7 @@ function adminDelivery(){
   if(!S.tasks.length) h += '<div class="empty">لا توجد مهام توصيل.</div>';
   S.tasks.forEach(function(t){
     var _to2 = w4TaskOrder(t);
-    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+esc(_to2 ? (_to2.no || '') : '')+'» من «'+esc(t.from)+'»</b><br /><span class="muted small">صاحب الطلب: <b>'+esc(_to2 ? (_to2.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+' — مسؤول التوصيل: '+esc(t.courier?courierName(t.courier):'غير مسند')+' — قيمة الطلب '+egp(t.value)+' — الأجر '+egp(t.fee)+(t.proof?' — إثبات التسليم: '+esc(t.proof):'')+'</span></div>'+taskPill(t.status)+'</div>';
+    h += '<div class="card row-card"><div class="grow"><b>مهمة توصيل — طلب «'+ltr(_to2 ? (_to2.no || '') : '')+'» من «'+esc(t.from)+'»</b><br /><span class="muted small">صاحب الطلب: <b>'+esc(_to2 ? (_to2.customer || 'غير معروف') : 'غير معروف')+'</b> — التسليم إلى: '+esc(t.to)+' — مسؤول التوصيل: '+esc(t.courier?courierName(t.courier):'غير مسند')+' — قيمة الطلب '+egp(t.value)+' — الأجر '+egp(t.fee)+(t.proof?' — إثبات التسليم: '+esc(t.proof):'')+'</span></div>'+taskPill(t.status)+'</div>';
   });
   return h + '</div>';
 }
@@ -8202,7 +8219,7 @@ function renderTrackingTab(){
         if(_srvD.courierName) t._srvCourierName = _srvD.courierName;
       }
     }
-    h += '<div class="card row-card" style="display:block"><div class="grow" style="min-width:0"><b class="t">'+esc(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
+    h += '<div class="card row-card" style="display:block"><div class="grow" style="min-width:0"><b class="t">'+esc(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?ltr(o.no):'')+'</span><br />'
       + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
       + '<span>'+esc(o.items)+'</span><br />'
       + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — الإجمالي: </span><b class="price">'+egp(orderPayable(o))+'</b>'
@@ -8217,7 +8234,7 @@ function renderTrackingTab(){
     h += '<div class="sec-head"><h2>طلبات ملغاة / مرفوضة — لا تتبع نشط لها</h2><span class="line"></span><p>'+cancelledOrders.length+'</p></div><div class="grid" style="gap:10px">';
     cancelledOrders.forEach(function(o){
       var b2 = bizOf(o.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب — '+esc(b2?b2.name:'')+'</b> <span class="pill pill-late">'+(o.status==='cancelled'?'ملغي':'مرفوض')+'</span> <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب — '+esc(b2?b2.name:'')+'</b> <span class="pill pill-late">'+(o.status==='cancelled'?'ملغي':'مرفوض')+'</span> <span class="demo-badge">'+(o.no?ltr(o.no):'')+'</span><br />'
         + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
         + '<span>'+esc(o.items)+'</span><br />'
         + '<span class="muted small">الإجمالي: </span><b class="price">'+egp(orderPayable(o))+'</b><span class="muted small"> — '+esc(o.time||'')+'</span></div></div>';
@@ -8227,7 +8244,7 @@ function renderTrackingTab(){
   if(myBookings.length){
     h += '<div class="sec-head"><h2>حجوزاتي — الحالة الآن</h2><span class="line"></span><p>'+myBookings.length+'</p></div><div class="grid" style="gap:10px">';
     myBookings.forEach(function(e){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.typeLabel)+' — '+esc(e.provider)+'</b> <span class="pill">'+esc(orderStatusLabel(e.status))+'</span>'+(e.no ? ' <span class="demo-badge">'+esc(e.no)+'</span>' : '')+'<br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.typeLabel)+' — '+esc(e.provider)+'</b> <span class="pill">'+esc(orderStatusLabel(e.status))+'</span>'+(e.no ? ' <span class="demo-badge">'+ltr(e.no)+'</span>' : '')+'<br />'
         + '<span>'+esc(e.details)+'</span><br />'
         + ((['field','table','med','svc'].indexOf(e.kind)>-1) ? w47BookingContactHTML(e.ent) : '')
         + '<span class="muted small">المبلغ: </span><b class="price">'+egp((e.amount||0)+(e.fee||0))+'</b><span class="muted small"> — '+esc(e.created||'')+'</span></div></div>';
@@ -8334,7 +8351,7 @@ function vendorPaymentsTab(b){
   else{
     h += '<div class="grid" style="gap:10px">';
     stls.forEach(function(s){
-      h += '<div class="card row-card"><div class="grow"><b class="t">تسوية «'+esc(s.period)+'»</b> '+(s.status==='paid' ? '<span class="pill pill-paid">مدفوعة</span>' : '<span class="pill pill-conf">قيد المراجعة</span>')+' <span class="demo-badge">'+esc(s.no)+'</span><br /><span class="small muted">الفترة: '+esc(s.period)+' — المبيعات: '+egp(s.sales)+' — المسترد: '+egp(s.refundsAmt)+' — <b>الصافي: '+egp(s.net)+'</b></span>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">تسوية «'+esc(s.period)+'»</b> '+(s.status==='paid' ? '<span class="pill pill-paid">مدفوعة</span>' : '<span class="pill pill-conf">قيد المراجعة</span>')+' <span class="demo-badge">'+ltr(s.no)+'</span><br /><span class="small muted">الفترة: '+esc(s.period)+' — المبيعات: '+egp(s.sales)+' — المسترد: '+egp(s.refundsAmt)+' — <b>الصافي: '+egp(s.net)+'</b></span>'
         + (s.status==='paid' ? '<br /><span class="small">دُفعت بواسطة '+esc(s.paidBy)+' — '+esc(s.paidDate)+'</span>' : '')
         + '</div></div>';
     });
@@ -8358,7 +8375,7 @@ function openCashProofModal(refundId){
   if(!r){ toast('ماقدرناش نلاقي طلب الاسترداد.', true); return; }
   if(r.status!=='approved'){ toast('الإثبات كاش يتطلب طلب استرداد معتمد.', true); return; }
   imgCtxSwitch('rf-proof', refundId);
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إثبات الدفع كاش — '+esc(r.requestNumber||'')+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إثبات الدفع كاش — '+ltr(r.requestNumber||'')+'</h3>'
     + '<p style="margin-top:0">المبلغ: <b class="price">'+egp(r.amount||0)+'</b> — المستخدم: '+esc(w4TitledCustomerName(r)||'')+'</p>'
     + '<div class="notice notice-gold">'+icon('info')+'<span>سلّم المبلغ كاش للمستخدم الأول، وبعدين ارفع صورة تثبت ذلك (المستخدم وهو يستلم الفلوس، أو إيصال الدفع). <b>لا يكتمل الاسترداد ولا يُصفَّر الرصيد إلا بعد موافقة الإدارة على هذا الإثبات.</b></span></div>'
     + (r.cashHold ? '<div class="notice">'+icon('check')+'<span>المبلغ <b>محجوز</b> للدفع كاش — لن يُصرف في طلب آخر أثناء تسليمه.</span></div>' : '<div class="notice notice-red">'+icon('x')+'<span><b>المبلغ غير محجوز بعد</b> — قد يصرفه المستخدم في طلب آخر قبل أن تسلّمه. اقفل الشاشة دي واضغط «احجز المبلغ للدفع كاش» من صف الاسترداد الأول، وبعدين سلّم النقد وارفَع الإثبات.</span></div>')
@@ -8958,11 +8975,11 @@ function adminRoles(){
     + '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">حساب المستخدم الحالي في النموذج</h3>'
     + '<p class="small muted" style="margin:0 0 10px">اختر أي مستخدم ليصبح «الحساب الحالي» الذي تُنفَّذ باسمه الطلبات والحجوزات من واجهة المستخدم — مفيد لاختبار الإيقاف بنفسك.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800">المستخدم الحالي <select id="cu-pick" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
-    + S.customers.map(function(c){ return '<option value="'+c.id+'"'+(c.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' selected':'')+'>'+esc(c.name)+' — '+esc(c.phone)+'</option>'; }).join('')
+    + S.customers.map(function(c){ return '<option value="'+c.id+'"'+(c.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' selected':'')+'>'+esc(c.name)+' — '+ltr(c.phone)+'</option>'; }).join('')
     + '</select></label><button class="btn btn-green btn-sm" onclick="setCurrentCustomer(document.getElementById(\'cu-pick\').value)">تعيين كحساب حالي</button></div></section>'
     + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقت أو حظره مع سبب. <b>الحظر والإيقاف يسريان على طول:</b> المستخدم المميز بشارة «الحساب الحالي» هو حسابك الحالي — جرّب إيقافه وبعدين بدّل إلى حساب مستخدم عادي وحاول الطلب أو الحجز لترى الرسالة بنفسك.</p><div class="grid" style="gap:10px">';  S.customers.forEach(function(cu, idx){
     var pill = cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقت</span>' : '<span class="pill pill-late">محظور</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '+pill+(cu.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' <span class="demo-badge">الحساب الحالي</span>':'')+'<br /><span class="small muted">'+esc(cu.phone)+(cu.reason?' — سبب الإجراء: '+esc(cu.reason):'')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '+pill+(cu.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' <span class="demo-badge">الحساب الحالي</span>':'')+'<br /><span class="small muted">'+ltr(cu.phone)+(cu.reason?' — سبب الإجراء: '+esc(cu.reason):'')+'</span></div>'
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-'+cu.id+'" '+(cu.canAds?'checked':'')+' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-'+cu.id+'" '+(cu.canReview?'checked':'')+' /><span class="tr"></span></span>تقييمات</label>'
@@ -9753,7 +9770,7 @@ function w8IsServiceProduct(p){
 function showSvcReceipt(sv){
   var b = bizOf(sv.biz);
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تأكيد الحجز بنجاح</h3>'
-    + '<div class="receipt"><h4>إيصال حجز خدمة — '+esc(sv.no)+'</h4>'
+    + '<div class="receipt"><h4>إيصال حجز خدمة — '+ltr(sv.no)+'</h4>'
     + '<div class="kv"><span>الخدمة</span><b>'+esc(sv.title)+'</b></div>'
     + '<div class="kv"><span>الجهة</span><b>'+esc(b?b.name:'')+'</b></div>'
     + '<div class="kv"><span>النوع</span><b>'+svcTypeLabel(sv.type)+'</b></div>'
@@ -9780,7 +9797,7 @@ function askCancelSvc(id){
   if(!sv) return;
   var rf = refundForSvc(sv.date, sv.time);
   var amt = Math.round(sv.price * rf.pct / 100);
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الحجز '+esc(sv.no)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الحجز '+ltr(sv.no)+'</h3>'
     + '<p><b>'+esc(sv.title)+'</b> — '+esc(sv.date)+' '+fmtHour(sv.time)+' — المدفوع: <b>'+egp(sv.price)+'</b></p>'
     + '<div class="notice '+(rf.pct===100?'notice-green':(rf.pct===50?'notice-gold':'notice-red'))+'">'+icon('info')+'<span>وفق سياسة الإلغاء المعلنة: <b>'+esc(rf.label)+'</b> — مبلغ الاسترداد: <b>'+egp(amt)+'</b></span></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelSvc(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
@@ -9821,7 +9838,7 @@ function payMedNow(id){
 function showMedReceipt(a){
   var d = doctorOf(a.doctorId); var b = bizOf(a.biz);
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تأكيد موعد الكشف</h3>'
-    + '<div class="receipt"><h4>إيصال حجز موعد طبي — '+esc(a.no)+'</h4>'
+    + '<div class="receipt"><h4>إيصال حجز موعد طبي — '+ltr(a.no)+'</h4>'
     + '<div class="kv"><span>الطبيب</span><b>'+esc(d?d.name:'')+' — '+esc(d?d.spec:'')+'</b></div>'
     + '<div class="kv"><span>العيادة</span><b>'+esc(b?b.name:'')+'</b></div>'
     + '<div class="kv"><span>الموعد</span><b>'+esc(a.date)+' — من '+fmtHour(medSlotFrom(a))+' إلى '+fmtHour(medSlotTo(a))+'</b></div>'
@@ -9847,7 +9864,7 @@ function askCancelMed(id){
   /* R35 fix (Fields D3 sub-defect) — an unpaid appointment has nothing
      to refund: the dialog shows 0, like cancelSvc/cancelBooking do. */
   var amt = a.paid ? Math.round(a.fee * rf.pct / 100) : 0;
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الموعد '+esc(a.no)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الموعد '+ltr(a.no)+'</h3>'
     + '<div class="notice '+(rf.pct===100?'notice-green':(rf.pct===50?'notice-gold':'notice-red'))+'">'+icon('info')+'<span>وفق سياسة الإلغاء: <b>'+esc(rf.label)+'</b> — مبلغ الاسترداد: <b>'+egp(amt)+'</b>. هتتحرر الفترة على طول لمرضى آخرين.</span></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelMed(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
@@ -10268,7 +10285,7 @@ function doctorsExtraHTML(){
   S.doctors.forEach(function(d){
     var b = bizOf(d.biz);
     h += '<section class="card" style="padding:16px 18px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline"><b style="font-size:1.15rem">'+esc(d.name)+'</b><span class="pill pill-new">'+esc(d.spec)+'</span><span style="flex:1"></span>'+(b?w8RatingStarsHTML(b):'')+'</div>'
-      + '<div class="biz-meta" style="margin-top:4px"><span>'+icon('pin')+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span>'+'<span>'+icon('clock')+'أيام العمل: '+esc(docDaysLabel(d))+'</span>'+'<span>'+icon('tel')+esc(b?b.phone:'')+'</span></div>'
+      + '<div class="biz-meta" style="margin-top:4px"><span>'+icon('pin')+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span>'+'<span>'+icon('clock')+'أيام العمل: '+esc(docDaysLabel(d))+'</span>'+'<span>'+icon('tel')+ltr(b?b.phone:'')+'</span></div>'
       + (d.quals ? '<p class="small" style="margin:6px 0 0;color:var(--ink-2)"><b>المؤهلات:</b> '+esc(d.quals)+'</p>' : '')
       + '<div class="kv"><span>ساعات العمل</span><b>'+(d.workFrom!=null && d.workTo!=null ? ('من '+fmtHour(d.workFrom)+' إلى '+fmtHour(d.workTo)) : '…')+'</b></div>'
       + '<div class="kv"><span>سعر الكشف</span><b class="price">'+(d.fee!=null && Number(d.fee)>0 ? egp(d.fee) : '…')+'</b></div>'
@@ -10357,7 +10374,7 @@ function pharmacyExtraHTML(){
   else{
     h += '<div class="grid" style="gap:10px">';
     mine.forEach(function(r){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br /><span class="demo-badge">'+esc(r.no||'…')+'</span><br /><span class="small muted">'+esc(bizOf(r.biz)?bizOf(r.biz).name:'')+(r.price? ' — '+egp(r.price) : '')+(r.fee? ' + توصيل '+egp(r.fee) : '')+(r.address? ' — العنوان: '+esc(r.address) : '')+(r.note? ' — '+esc(r.note) : '')+(r.rxImage? ' — <span class="pill pill-new">صورة الروشتة مرفقة</span>' : '')+'</span>'+rxStepsHTML(r.status)+payLineRx(r)+'</div>'+rxPill(r.status)+'</div>';
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br /><span class="demo-badge">'+ltr(r.no||'…')+'</span><br /><span class="small muted">'+esc(bizOf(r.biz)?bizOf(r.biz).name:'')+(r.price? ' — '+egp(r.price) : '')+(r.fee? ' + توصيل '+egp(r.fee) : '')+(r.address? ' — العنوان: '+esc(r.address) : '')+(r.note? ' — '+esc(r.note) : '')+(r.rxImage? ' — <span class="pill pill-new">صورة الروشتة مرفقة</span>' : '')+'</span>'+rxStepsHTML(r.status)+payLineRx(r)+'</div>'+rxPill(r.status)+'</div>';
     });
     h += '</div>';
   }
@@ -10811,7 +10828,7 @@ function homesvcExtraHTML(){
     h += '<div class="grid" style="gap:10px">';
     _srvSvc.forEach(function(sv){
       var _b = bizOf(sv.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(sv.title || 'خدمة منزلية')+'</b> <span class="demo-badge">'+esc(sv.no||'')+'</span><br /><span class="small muted">'+esc(_b?_b.name:'')+' — '+esc(sv.date||'')+' '+fmtHour(sv.time||0)+' — '+egp(sv.price||sv.total||0)+'</span>'+payLineSvc(sv)+'</div></div>';
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(sv.title || 'خدمة منزلية')+'</b> <span class="demo-badge">'+ltr(sv.no||'')+'</span><br /><span class="small muted">'+esc(_b?_b.name:'')+' — '+esc(sv.date||'')+' '+fmtHour(sv.time||0)+' — '+egp(sv.price||sv.total||0)+'</span>'+payLineSvc(sv)+'</div></div>';
     });
     h += '</div>';
   }
@@ -11330,7 +11347,7 @@ function mineExtraHTML(){
     h += '<div class="grid" style="gap:10px">';
     myMed.forEach(function(a){
       var d = doctorOf(a.doctorId); var b = bizOf(a.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">موعد طبي — '+esc(visitReasonLabel(a))+' — '+esc(d?d.name:'')+'</b> <span class="demo-badge">'+esc(a.no||'…')+'</span> '
+      h += '<div class="card row-card"><div class="grow"><b class="t">موعد طبي — '+esc(visitReasonLabel(a))+' — '+esc(d?d.name:'')+'</b> <span class="demo-badge">'+ltr(a.no||'…')+'</span> '
         + (a.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (a.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع الكشف</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
         + '<span>'+esc(b?b.name:'')+' — '+esc(a.date)+' — من '+fmtHour(medSlotFrom(a))+' إلى '+fmtHour(medSlotTo(a))+' — المريض: '+esc(a.patient)+'</span><br />'
         + '<span class="muted small">'+(a.visitReason==='followup' ? 'سعر هذه الإعادة' : 'قيمة الكشف')+': </span><b class="price">'+egp(a.fee)+'</b>'
@@ -11349,7 +11366,7 @@ function mineExtraHTML(){
     h += '<div class="grid" style="gap:10px">';
     mySvc.forEach(function(sv){
       var b = bizOf(sv.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+' — '+esc(sv.title)+'</b> <b>'+esc(sv.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(sv.customer || (S.account && S.account.name) || '—')+'</span><br /> <span class="pill pill-new">'+svcTypeLabel(sv.type)+'</span> '
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+' — '+esc(sv.title)+'</b> <b>'+ltr(sv.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(sv.customer || (S.account && S.account.name) || '—')+'</span><br /> <span class="pill pill-new">'+svcTypeLabel(sv.type)+'</span> '
         + (sv.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (sv.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
         + '<span>'+esc(b?b.name:'')+' — '+esc(sv.date)+' — '+fmtHour(sv.time)+'</span>'
         + (sv.note ? '<br /><span class="small muted">'+esc(sv.note)+'</span>' : '')
@@ -11366,7 +11383,7 @@ function mineExtraHTML(){
   if(myReq.length){
     h += '<div class="sec-head"><h2>طلبات الخدمات المنزلية</h2><span class="line"></span><p>'+myReq.length+' طلب</p></div><div class="grid" style="gap:10px">';
     myReq.forEach(function(r){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+esc(r.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(r.customer || (S.account && S.account.name) || '—')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+ltr(r.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(r.customer || (S.account && S.account.name) || '—')+'</span><br />'
         + (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : (r.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : '<span class="pill pill-conf">بانتظار اختيار عرض</span>'))+'<br />'
         + '<span class="small muted">'+esc(r.area)+' — '+esc(r.date)+' '+fmtHour(r.time)+' — '+esc(r.desc)+'</span>'
         + (r.status==='confirmed' ? '<br /><span class="small">المقدم: <b>'+esc(r.chosen.name)+'</b> — '+egp(r.chosen.price)+' — حجز رقم '+esc(r.bookingNo||'')+'</span>' : '<br /><span class="small">اختر عرضًا من قسم «الخدمات المنزلية».</span>')
@@ -11499,7 +11516,7 @@ function renderHelpTab(){
     h += '<div class="grid" style="gap:10px">';
     mine.forEach(function(c){
       /* ملاحظات الموظفين الداخلية (c.notes) لا تُعرض هنا عمدًا — المستخدم يرى الحالة والرد بس */
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.customer||'مستخدم')+' — '+esc(c.subject)+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+esc(c.no)+' — '+esc(c.type)+' — '+esc(TICKET_KINDS[c.kind||'other'])+'</span><br /><span class="small muted">'+esc(c.details)+'</span>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.customer||'مستخدم')+' — '+esc(c.subject)+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+ltr(c.no)+' — '+esc(c.type)+' — '+esc(TICKET_KINDS[c.kind||'other'])+'</span><br /><span class="small muted">'+esc(c.details)+'</span>'
         + (c.refCode ? '<br /><span class="small muted">مرتبطة بـ: '+esc(c.refCode)+'</span>' : (c.refId && !(typeof w4IsUuid === 'function' && w4IsUuid(c.refId)) ? '<br /><span class="small muted">مرتبطة بـ: '+esc(c.refId)+'</span>' : ''))
         + ((c.attachments||[]).length ? '<br /><span class="small muted">المرفق: '+esc(c.attachments[0].name)+(c.attachments[0].note ? ' — '+esc(c.attachments[0].note) : '')+'</span>' : '')
         + (c.reply ? '<br /><span class="small"><b>رد الإدارة:</b> '+esc(c.reply)+'</span>' : '')
@@ -11634,13 +11651,13 @@ function vendorDoctorTab(b){
     else{
       h += '<div class="grid" style="gap:10px;margin-bottom:14px">';
       appts.forEach(function(a){
-        h += '<div class="card row-card"><div class="grow"><b class="t">موعد ' + esc(visitReasonLabel(a)) + ' — المريض: ' + esc(a.patient) + '</b> <span class="demo-badge">' + esc(a.no||'…') + '</span> '
+        h += '<div class="card row-card"><div class="grow"><b class="t">موعد ' + esc(visitReasonLabel(a)) + ' — المريض: ' + esc(a.patient) + '</b> <span class="demo-badge">' + ltr(a.no||'…') + '</span> '
           + (a.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (a.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (a.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>')))+'<br />'
           + '<span class="small">سبب الزيارة: ' + esc(visitReasonLabel(a)) + '</span><br />'
           + '<span class="small muted">' + esc(a.date) + ' — ' + fmtHour(a.time) + ' — ' + (a.visitReason==='followup' ? 'سعر الإعادة' : 'الكشف') + ': ' + egp(a.fee) + ' — الدفع: ' + (a.paid?'مدفوع ('+(a.payMethod?methodLabel(a.payMethod):'')+')':(a.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من الطبيب':'غير مدفوع بعد')) + '</span>'
           + w47BookingContactHTML(a)
           + '</div>'
-          + (a.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(a) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'med\',\''+a.id+'\')">تم استلام المبلغ — '+esc(a.no||'')+' — '+egp(a.fee)+'</button>' + w3ReceiptPhotoThumb(a.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'med\',\''+a.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : (a.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : ''))
+          + (a.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(a) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'med\',\''+a.id+'\')">تم استلام المبلغ — '+ltr(a.no||'')+' — '+egp(a.fee)+'</button>' + w3ReceiptPhotoThumb(a.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'med\',\''+a.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : (a.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : ''))
           + '</div>';
       });
       h += '</div>';
@@ -11860,7 +11877,7 @@ function vendorRxTab(b){
        لم توجد مهمة محلية — حتى يرى الصيدلي حالة المجمّع الحقيقية. */
     var sd = null;
     if(!t && r.serverId && typeof W3!=='undefined' && W3){ (W3.vendorDeliveries||[]).forEach(function(x){ if(x.orderId===r.serverId) sd=x; }); }
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="demo-badge">'+esc(r.no)+'</span> '+rxPill(r.status)+'<br />'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="demo-badge">'+ltr(r.no)+'</span> '+rxPill(r.status)+'<br />'
       + '<span class="small"><b>صاحب الطلب:</b> '+esc(w4TitledCustomerName(r) || '—')+w3OrderPhonesInline(r)+'</span><br />'
       + (r.rxImage ? '<a href="'+esc(r.rxImage)+'" target="_blank" rel="noopener"><img src="'+esc(r.rxImage)+'" alt="صورة الروشتة" style="max-width:150px;max-height:150px;border-radius:8px;margin-top:6px" /></a><br />' : '')
       + '<span class="small muted">'+(r.kind==='rx' ? 'طلب روشتة — راجع الأدوية وحدّد السعر مع المستخدم قبل الصرف (لا تُصرف أدوية الروشتات المقيدة إلا بوصفة سارية)' : 'طلب دواء مباشر')+(r.price? ' — '+egp(r.price) : ' — السعر لم يُحدد بعد')+(r.fee? ' + توصيل '+egp(r.fee) : '')+(r.address? ' — العنوان: '+esc(r.address) : '')+(r.note? ' — '+esc(r.note) : '')+' — '+esc(r.time)+'</span><br />'
@@ -11869,7 +11886,7 @@ function vendorRxTab(b){
       + '<div class="row-actions">'
       + (r.kind==='rx' ? '<label class="small muted">سعر الروشتة (ج.م) <input id="rxp-'+r.id+'" type="number" min="1" step="any" value="'+(r.price||'')+'" placeholder="حدّد السعر" style="width:96px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label><button class="btn btn-gold btn-sm" onclick="setRxPrice(\''+r.id+'\')">حفظ السعر وإشعار المستخدم</button>' : '')
       + vendorRxCourierBox(r)
-      + (r.status==='awaiting_payment_confirmation' ? (w3HasReceipt(r) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'rx\',\''+r.id+'\')">تم استلام المبلغ — '+esc(r.no||'')+' — '+egp(r.price||0)+'</button>' + w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'rx\',\''+r.id+'\')">لم يصلني الدفع</button>' : (r.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع المستخدم المسبق</span>' : (next ? '<button class="btn btn-green btn-sm" onclick="setRxStatus(\''+r.id+'\',\''+next[0]+'\')">'+next[1]+'</button>' : '<span class="pill pill-done">مكتمل</span>')))
+      + (r.status==='awaiting_payment_confirmation' ? (w3HasReceipt(r) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'rx\',\''+r.id+'\')">تم استلام المبلغ — '+ltr(r.no||'')+' — '+egp(r.price||0)+'</button>' + w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'rx\',\''+r.id+'\')">لم يصلني الدفع</button>' : (r.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع المستخدم المسبق</span>' : (next ? '<button class="btn btn-green btn-sm" onclick="setRxStatus(\''+r.id+'\',\''+next[0]+'\')">'+next[1]+'</button>' : '<span class="pill pill-done">مكتمل</span>')))
       + '</div></div>';
   });
   return h + '</div>';
@@ -11923,7 +11940,7 @@ function vendorJobsTab(b){
     apps.forEach(function(a){
       var j = null; S.jobsList.forEach(function(x){ if(x.id===a.jobId) j=x; });
       var pill = a.status==='review' ? '<span class="pill pill-conf">قيد المراجعة</span>' : (a.status==='accepted' ? '<span class="pill pill-paid">مقبول</span>' : '<span class="pill pill-late">مرفوض</span>');
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.name)+'</b> '+pill+' <span class="demo-badge">'+esc(a.no)+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.name)+'</b> '+pill+' <span class="demo-badge">'+ltr(a.no)+'</span><br />'
         + '<span class="small muted">الوظيفة: '+esc(j?j.title:'')+' — الهاتف: <bdi dir="ltr">'+esc(a.phone)+'</bdi> — السيرة الذاتية: '+esc(a.cv)+' — '+esc(a.time)+'</span>'
         + (a.hasCvFile ? '<br /><button class="btn btn-soft btn-sm" onclick="w8OpenCv(\''+a.id+'\')">فتح السيرة الذاتية</button>' : '')
         + '</div>'
@@ -12044,7 +12061,7 @@ function vendorSvcReqTab(b){
     }else{
       _qHtml += '<div class="small muted" style="margin-top:8px">لإرسال عرض سعر أضف الأول خدمة قابلة للحجز من «منتجاتي» (نوعها: خدمة قابلة للحجز).</div>';
     }
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+esc(r.no||r.requestNumber||'')+'</b> '
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+ltr(r.no||r.requestNumber||'')+'</b> '
       + (r.status==='open' ? '<span class="pill pill-new">مفتوح</span>' : (r.status==='accepted' ? '<span class="pill pill-conf">مقبول</span>' : (r.status==='confirmed' ? '<span class="pill pill-paid">مؤكد</span>' : '<span class="pill">'+esc(r.status)+'</span>')))
       + (targeted ? ' <span class="pill pill-paid">موجّه إليك</span>' : '')
       + '<br /><span class="small muted">العميل: '+esc(w4TitledCustomerName(r)||'—')+' — '+esc(r.pickup||r.area||'')+(r.destination ? ' — إلى '+esc(r.destination) : '')+' — '+esc(r.date||'')+' '+fmtHour(hr)+' — '+(r.offers ? r.offers.length+' عرض من الكتالوج' : '')+(r.quotes ? ' — '+r.quotes.length+' عرض سعر' : '')+'</span><br />'
@@ -12072,13 +12089,13 @@ function vendorSvcTab(b){
   if(!list.length) return h + emptyState('لا توجد حجوزات خدمات واردة بعد — هتظهر هنا أول ما يحجز مستخدم خدمة من نشاطك.','عرض طلبات نشاطي','vendorTab=\'orders\';render()');
   h += '<div class="grid" style="gap:10px">';
   list.forEach(function(sv){
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(sv.customer || 'صاحب الطلب')+' — '+esc(sv.title)+'</b> <b>'+esc(sv.no)+'</b> <span class="pill pill-new">'+svcTypeLabel(sv.type)+'</span> '
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(sv.customer || 'صاحب الطلب')+' — '+esc(sv.title)+'</b> <b>'+ltr(sv.no)+'</b> <span class="pill pill-new">'+svcTypeLabel(sv.type)+'</span> '
       + (sv.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (sv.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (sv.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : (sv.status==='done' ? '<span class="pill pill-done">تم التنفيذ</span>' : '<span class="pill pill-paid">مؤكد</span>'))))+'<br />'
       + '<span class="small muted">'+esc(sv.date)+' — '+fmtHour(sv.time)+' — المبلغ: </span><b class="price">'+egp(sv.price)+'</b>'
       + w47BookingContactHTML(sv)
       + '<span class="small muted"> — الدفع: '+(sv.paid?'مدفوع ('+(sv.payMethod?methodLabel(sv.payMethod):'')+')':(sv.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من النشاط':'غير مدفوع بعد'))+(sv.note?' — '+esc(sv.note):'')+'</span></div>'
       + '<div class="row-actions">'
-      + (sv.status==='awaiting_payment_confirmation' ? (w3HasReceipt(sv) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'svc\',\''+sv.id+'\')">تم استلام المبلغ — '+esc(sv.no||'')+' — '+egp(sv.price)+'</button>' + w3ReceiptPhotoThumb(sv.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'svc\',\''+sv.id+'\')">لم يصلني الدفع</button>' : (sv.status==='confirmed' ? '<button class="btn btn-green btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'done\')">تم التنفيذ</button>' : ''))
+      + (sv.status==='awaiting_payment_confirmation' ? (w3HasReceipt(sv) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'svc\',\''+sv.id+'\')">تم استلام المبلغ — '+ltr(sv.no||'')+' — '+egp(sv.price)+'</button>' + w3ReceiptPhotoThumb(sv.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'svc\',\''+sv.id+'\')">لم يصلني الدفع</button>' : (sv.status==='confirmed' ? '<button class="btn btn-green btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'done\')">تم التنفيذ</button>' : ''))
       + ((sv.status==='confirmed' || sv.status==='pending_payment' || sv.status==='awaiting_payment_confirmation') ? '<button class="btn btn-danger btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'cancelled\')">إلغاء الحجز</button>' : '')
       + '</div></div>';
   });
@@ -12416,7 +12433,7 @@ function adminReports(){
     h += '<div class="grid" style="gap:10px">';
     S.reports.forEach(function(r){
       var pill = r.status==='new' ? '<span class="pill pill-new">جديد — بانتظار المراجعة</span>' : (r.status==='actioned' ? '<span class="pill pill-paid">تم اتخاذ إجراء</span>' : '<span class="pill pill-off">تم التجاهل بعد المراجعة</span>');
-      h += '<div class="card row-card"><div class="grow"><b class="t">بلاغ عن «'+esc(r.targetLabel)+'»</b> '+pill+' <span class="demo-badge">'+esc(r.no)+' — '+(r.kind==='ad'?'بلاغ عن إعلان':'بلاغ عن محتوى')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">بلاغ عن «'+esc(r.targetLabel)+'»</b> '+pill+' <span class="demo-badge">'+ltr(r.no)+' — '+(r.kind==='ad'?'بلاغ عن إعلان':'بلاغ عن محتوى')+'</span><br />'
         + '<span>المُبلِّغ: <b>'+esc(r.by)+'</b></span><br /><span class="small muted">سبب البلاغ: '+esc(r.reason)+' — '+esc(r.time)+'</span></div>';
       if(r.status==='new'){
         h += '<div class="row-actions">'
@@ -12959,10 +12976,10 @@ function openInternalTaskDetail(id){
   if(t.sourceType==='ticket') srcBtn = '<button class="btn btn-soft btn-sm" onclick="closeModal();adminTab=\'complaints\';render()">فتح التذكرة في لوحة الدعم</button>';
   else if(t.sourceType==='order'){
     var o = null; (S.orders||[]).forEach(function(x){ if(x.id===t.sourceId) o=x; });
-    srcBtn = o ? '<p class="small" style="margin:6px 0">الطلب: <b>'+esc(o.no||o.id)+'</b> — '+esc(o.customer||'')+' — '+esc(o.items)+' — <b class="price">'+egp(o.total)+'</b> — '+orderPill(o.status)+'</p>' : '<p class="small muted">الطلب المرتبط غير موجود الآن.</p>';
+    srcBtn = o ? '<p class="small" style="margin:6px 0">الطلب: <b>'+ltr(o.no||o.id)+'</b> — '+esc(o.customer||'')+' — '+esc(o.items)+' — <b class="price">'+egp(o.total)+'</b> — '+orderPill(o.status)+'</p>' : '<p class="small muted">الطلب المرتبط غير موجود الآن.</p>';
   }
   else srcBtn = '<p class="small muted">مصدر تشغيلي — اتعملت هذه المهمة يدوي من لوحة المهام الداخلية.</p>';
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تفاصيل المهمة '+esc(t.no)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تفاصيل المهمة '+ltr(t.no)+'</h3>'
     + '<div class="kv"><span>العنوان</span><b>'+esc(t.title)+'</b></div>'
     + '<div class="kv"><span>الحالة</span><b>'+ITASK_LABELS[t.status]+(itaskOverdue(t) ? ' — متأخرة' : '')+'</b></div>'
     + '<div class="kv"><span>الأولوية</span><b>'+ITASK_PRIORITIES[t.priority||'normal']+'</b></div>'
@@ -13000,7 +13017,7 @@ function adminInternalTasks(){
   filtered.forEach(function(t){
     var od = itaskOverdue(t);
     var nextBtns = (ITASK_NEXT[t.status]||[]).map(function(st){ return '<button class="btn '+(st==='done' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setInternalTaskStatus(\''+t.id+'\',\''+st+'\')">'+(st==='done' ? 'إكمال المهمة' : ITASK_LABELS[st])+'</button>'; }).join('');
-    h += '<section class="card" style="padding:14px 16px;'+(od ? 'border:2px solid #b3261e;' : '')+'"><b>'+esc(t.title)+'</b> '+itaskPill(t.status)+' '+itaskPriorityPill(t.priority||'normal')+(od ? ' <span class="pill pill-late">متأخرة</span>' : '')+' <span class="demo-badge">'+esc(t.no)+'</span><br />'
+    h += '<section class="card" style="padding:14px 16px;'+(od ? 'border:2px solid #b3261e;' : '')+'"><b>'+esc(t.title)+'</b> '+itaskPill(t.status)+' '+itaskPriorityPill(t.priority||'normal')+(od ? ' <span class="pill pill-late">متأخرة</span>' : '')+' <span class="demo-badge">'+ltr(t.no)+'</span><br />'
       + '<span class="small muted">المسؤول: '+esc(itaskAssignee(t))+' — الموعد النهائي: <b'+(od ? ' style="color:#b3261e"' : '')+'>'+esc(t.due||'بدون موعد')+'</b> — المصدر: '+esc(itaskSourceLabel(t))+'</span>'
       + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="openInternalTaskDetail(\''+t.id+'\')">التفاصيل والمصدر</button>'+nextBtns+itaskDeleteBtnHTML(t)+'</div></section>';
   });
@@ -13018,7 +13035,7 @@ function adminComplaints(){
   h += '<div class="grid" style="gap:12px">';
   S.complaints.forEach(function(c){
     var nextBtns = (TICKET_NEXT[c.status]||[]).map(function(st){ return '<button class="btn '+(st==='resolved' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setTicketStatus(\''+c.id+'\',\''+st+'\')">'+TICKET_LABELS[st]+' + حفظ الرد</button>'; }).join('');
-    h += '<section class="card" style="padding:15px 17px"><b>'+esc(c.subject)+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+esc(c.no)+' — '+esc(c.type)+' — '+esc(TICKET_KINDS[c.kind||'other'])+'</span><br />'
+    h += '<section class="card" style="padding:15px 17px"><b>'+esc(c.subject)+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+ltr(c.no)+' — '+esc(c.type)+' — '+esc(TICKET_KINDS[c.kind||'other'])+'</span><br />'
       + '<span class="small muted">صاحب الشكوى: '+esc(c.customer || '—')+' — '+esc(c.time)+' — المسؤول: '+esc(ticketAssignee(c))+(c.refId ? ' — مرتبطة بـ: '+esc(c.refId) : '')+(c.reopenCount ? ' — اتعاد فتحها '+c.reopenCount+' مرة' : '')+'</span><p style="margin:6px 0;color:var(--ink-2)">'+esc(c.details)+'</p>'
       + ((c.attachments||[]).length ? '<p class="small muted" style="margin:4px 0">المرفقات (أسماء ملفات بس): '+c.attachments.map(function(a){ return esc(a.name)+(a.note ? ' — '+esc(a.note) : ''); }).join('، ')+'</p>' : '')
       + '<div class="field"><label for="tka-'+c.id+'">تعيين موظف مسؤول</label><select id="tka-'+c.id+'"><option value="">— غير مُسندة —</option>'+(S.employees||[]).map(function(e){ return '<option value="'+e.id+'"'+(c.assignee===e.id ? ' selected' : '')+'>'+esc(e.name)+'</option>'; }).join('')+'</select></div>'
@@ -13186,7 +13203,7 @@ function adminOps(){
     h += '<div class="grid" style="gap:10px">';
     d.late.forEach(function(o){
       var b = bizOf(o.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب متأخر — '+esc(o.no||o.id)+'</b> '+orderPill(o.status)+'<br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب متأخر — '+ltr(o.no||o.id)+'</b> '+orderPill(o.status)+'<br />'
         + '<span class="small"><b>صاحب الطلب:</b> '+esc(w4TitledCustomerName(o) || '—')+'</span><br />'
         + '<span class="small muted">'+esc(b ? b.name : '')+' — '+esc(o.items||'')+' — '+egp(o.total||0)+' — المنطقة: '+esc(zoneName(o.zone||'z-city'))+' — الوقت المتوقع: '+zoneEtaMin(o.zone||'z-city')+' دقيقة — منذ: '+esc(o.time||'')+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="opsOpenOrder(\''+o.id+'\')">فتح الطلب</button><button class="btn btn-green btn-sm" onclick="opsAssignCourierModal(\''+o.id+'\')">إسناد مسؤول توصيل</button></div></div>';
@@ -13199,7 +13216,7 @@ function adminOps(){
   else{
     h += '<div class="grid" style="gap:10px">';
     d.issues.forEach(function(s){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(s.title)+'</b> <span class="pill '+(s.status==='new'?'pill-new':'pill-conf')+'">'+(s.status==='new'?'جديدة':'قيد المعالجة')+'</span> <span class="demo-badge">'+esc(s.no)+' — '+(s.kind==='complaint'?'شكوى':'بلاغ')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(s.title)+'</b> <span class="pill '+(s.status==='new'?'pill-new':'pill-conf')+'">'+(s.status==='new'?'جديدة':'قيد المعالجة')+'</span> <span class="demo-badge">'+ltr(s.no)+' — '+(s.kind==='complaint'?'شكوى':'بلاغ')+'</span><br />'
         + '<span class="small"><b>صاحب '+(s.kind==='complaint'?'الشكوى':'البلاغ')+':</b> '+esc(s.sender || '—')+'</span><br />'
         + '<span class="small muted">'+esc(s.time||'')+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="opsOpenTicket(\''+s.kind+'\',\''+s.id+'\')">فتح '+(s.kind==='complaint'?'الشكوى':'البلاغ')+'</button><button class="btn btn-gold btn-sm" onclick="opsConvertToTask(\''+s.kind+'\',\''+s.id+'\')">تحويل إلى مهمة</button></div></div>';
@@ -13214,7 +13231,7 @@ function adminOps(){
     h += '<div class="grid" style="gap:10px">';
     d.couriers.overdue.forEach(function(t){
       var c = courierById(t.courier);
-      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة '+esc(t.id)+'</b> '+taskPill(t.status)+'<br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">مهمة '+ltr(t.id)+'</b> '+taskPill(t.status)+'<br />'
         + '<span class="small muted">مسؤول التوصيل: '+esc(c ? c.name : '—')+' — من: '+esc(t.from||'')+' — إلى: '+esc(t.to||'')+' — القيمة: '+egp(t.value||0)+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="opsOpenTask(\''+t.id+'\')">فتح المهمة</button><button class="btn btn-green btn-sm" onclick="opsOpenOrderByTask(\''+t.id+'\')">فتح الطلب المرتبط</button></div></div>';
     });
@@ -13253,7 +13270,7 @@ function opsOpenOrder(id){
     var c = t.courier ? courierById(t.courier) : null;
     courierLine = 'مهمة التوصيل: '+taskPill(t.status)+' — مسؤول التوصيل: '+esc(c ? c.name : 'لم يُسند بعد')+' — المنطقة: '+esc(zoneName(t.zone||'z-city'));
   }
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب '+esc(o.no||o.id)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>طلب '+ltr(o.no||o.id)+'</h3>'
     + '<p>'+orderPill(o.status)+' <span class="small muted">'+esc(b ? b.name : '')+' — '+esc(o.customer||'')+'</span></p>'
     + '<p>'+esc(o.items||'')+' — <b>'+egp(o.total||0)+'</b> + رسوم توصيل '+egp(o.fee||0)+' — العنوان: '+esc(o.address||'—')+' — المنطقة: '+esc(zoneName(o.zone||'z-city'))+'</p>'
     + '<p class="small muted">'+courierLine+'</p>'
@@ -13269,10 +13286,10 @@ function opsAssignCourierModal(oid){
   if(!t){ t = createTaskForOrder(o); saveState(); }
   var free = availableCouriers(t);
   if(!free.length){
-    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>لا يوجد مسؤول توصيل متاح</h3><p>لا يوجد مسؤول توصيل معتمد ومتاح وبلا مهمة نشطة الآن لإسناد طلب '+esc(o.no||o.id)+' إليه. راجع تبويب «التوصيل ومسؤولو التوصيل والمناطق».</p><div class="form-actions"><button class="btn btn-soft" onclick="closeModal();adminTab=\'delivery\';render()">فتح تبويب التوصيل</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
+    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>لا يوجد مسؤول توصيل متاح</h3><p>لا يوجد مسؤول توصيل معتمد ومتاح وبلا مهمة نشطة الآن لإسناد طلب '+ltr(o.no||o.id)+' إليه. راجع تبويب «التوصيل ومسؤولو التوصيل والمناطق».</p><div class="form-actions"><button class="btn btn-soft" onclick="closeModal();adminTab=\'delivery\';render()">فتح تبويب التوصيل</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
     return;
   }
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إسناد مسؤول توصيل — '+esc(o.no||o.id)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إسناد مسؤول توصيل — '+ltr(o.no||o.id)+'</h3>'
     + '<div class="field"><label for="vc-'+oid+'">اختر مسؤول توصيل متاح</label><select id="vc-'+oid+'">'
     + free.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(zoneName(c.zone))+' — '+esc(c.vehicle||'')+'</option>'; }).join('')
     + '</select></div>'
@@ -13336,7 +13353,7 @@ function opsOpenTask(id){
   var t = null; (S.tasks||[]).forEach(function(x){ if(x.id===id) t=x; });
   if(!t){ toast('ماقدرناش نلاقي المهمة.', true); return; }
   var c = t.courier ? courierById(t.courier) : null;
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>مهمة توصيل '+esc(t.id)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>مهمة توصيل '+ltr(t.id)+'</h3>'
     + '<p>'+taskPill(t.status)+' — مسؤول التوصيل: '+esc(c ? c.name : 'لم يُسند بعد')+'</p>'
     + '<p>من: '+esc(t.from||'')+'<br />إلى: '+esc(t.to||'')+'<br />القيمة: '+egp(t.value||0)+' — رسوم التوصيل: '+egp(t.fee||0)+' — المنطقة: '+esc(zoneName(t.zone||'z-city'))+'</p>'
     + '<div class="form-actions"><button class="btn btn-soft" onclick="closeModal();adminTab=\'delivery\';render()">فتح تبويب التوصيل</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
@@ -13359,7 +13376,7 @@ function opsOpenBooking(refKind, refId){
   if(refKind==='med'){ var d = doctorOf(r.doctorId); who = d ? d.name : ''; }
   else{ var b = bizOf(r.biz); who = b ? b.name : ''; }
   var when = (r.date||'') + (r.start!==undefined ? ' — من '+fmtHour(r.start)+' إلى '+fmtHour(bkEndHour(r)) : '') + (r.time!==undefined && r.from===undefined ? ' — الساعة '+fmtHour(r.time) : '') + (r.from!==undefined ? ' — من '+fmtHour(r.from)+' إلى '+fmtHour(bkEndHour(r)) : '');
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز '+(esc(r.no)||esc(r.id))+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز '+(ltr(r.no)||esc(r.id))+'</h3>'
     + '<p><b>'+esc(who)+'</b> — الحالة: '+esc(orderStatusLabel(r.status))+' — '+(r.paid ? 'مدفوع' : 'غير مدفوع')+'</p>'
     /* R64-followup-4 — نفس فجوة حوار المالك: حجز الخدمة/الدرس بلا
        عنوان وبلا نوع هنا أيضًا (يُفتح من قفزة البحث برقم الحجز). */
@@ -14367,7 +14384,7 @@ function renderAddressesTab(){
   if(!(S.addresses||[]).length) return h + emptyState('لا توجد عناوين محفوظة بعد — أضف عنوانك الأول ليتم التوصيل إليك.','إضافة عنوان جديد','openAddressForm()');
   S.addresses.forEach(function(a){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.label||'عنوان')+'</b> '+(a.isDefault?'<span class="pill pill-paid">افتراضي</span>':'')+'<br />'
-      + '<span class="small muted">'+esc(composeAddressText(a))+' — '+esc(a.placeName || zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(w3FeeForAddress(a))+'</b> — هاتف التواصل: <b>'+esc(a.phone)+'</b></span></div>'      + '<div class="row-actions">'
+      + '<span class="small muted">'+esc(composeAddressText(a))+' — '+esc(a.placeName || zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(w3FeeForAddress(a))+'</b> — هاتف التواصل: <b>'+ltr(a.phone)+'</b></span></div>'      + '<div class="row-actions">'
       + (a.isDefault ? '' : '<button class="btn btn-gold btn-sm" onclick="setDefaultAddress(\''+a.id+'\')">تعيين افتراضي</button>')
       + '<button class="btn btn-soft btn-sm" onclick="openAddressForm(\''+a.id+'\')">تعديل</button>'
       + '<button class="btn btn-danger btn-sm" onclick="deleteAddress(\''+a.id+'\')">مسح</button></div></div>';
@@ -15258,10 +15275,10 @@ function inProgressCardHTML(){
   if(mine.length){
     var o = mine[0];
     var b = bizOf(o.biz);
-    h += '<section class="card" style="margin-top:16px;border-inline-start:5px solid var(--green-700)"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><b style="font-size:1.05rem">طلبك الجاري: '+esc(b?b.name:'')+'</b> <span class="pill pill-new">'+esc(ORDER_LABELS[o.status]||o.status)+'</span> <span class="small muted">'+esc(o.no||'')+' — '+esc(o.items||'')+'</span><span style="flex:1"></span><button class="btn btn-green btn-sm" onclick="mineTab=\'tracking\';goMine()">تتبع الطلب</button></div></section>';
+    h += '<section class="card" style="margin-top:16px;border-inline-start:5px solid var(--green-700)"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><b style="font-size:1.05rem">طلبك الجاري: '+esc(b?b.name:'')+'</b> <span class="pill pill-new">'+esc(ORDER_LABELS[o.status]||o.status)+'</span> <span class="small muted">'+ltr(o.no||'')+' — '+esc(o.items||'')+'</span><span style="flex:1"></span><button class="btn btn-green btn-sm" onclick="mineTab=\'tracking\';goMine()">تتبع الطلب</button></div></section>';
   }
   if(lastPaid && (!mine.length || lastPaid.id!==mine[0].id)){
-    h += '<section class="card" style="margin-top:10px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><b>آخر طلب مدفوع: '+esc(lastPaid.no||'')+'</b><span class="small muted">'+esc(lastPaid.items||'')+' — '+egp((lastPaid.total||0)+(lastPaid.fee||0))+'</span><span style="flex:1"></span><button class="btn btn-gold btn-sm" onclick="reorderOrder(\''+lastPaid.id+'\')">إعادة هذا الطلب</button></div></section>';
+    h += '<section class="card" style="margin-top:10px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><b>آخر طلب مدفوع: '+ltr(lastPaid.no||'')+'</b><span class="small muted">'+esc(lastPaid.items||'')+' — '+egp((lastPaid.total||0)+(lastPaid.fee||0))+'</span><span style="flex:1"></span><button class="btn btn-gold btn-sm" onclick="reorderOrder(\''+lastPaid.id+'\')">إعادة هذا الطلب</button></div></section>';
   }
   return h;
 }
@@ -15296,7 +15313,7 @@ function homeCurrentOrdersHTML(){
   if(!items.length) return '';
   var h = '<div class="sec-head"><h2>طلباتي الحالية</h2><span class="line"></span><p>طلباتك الجارية الآن — اضغط «تتبع الطلب» لمتابعة أي طلب</p></div><div class="grid" style="gap:10px">';
   items.forEach(function(e){
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.provider||'')+'</b> <span class="pill pill-new">'+esc((typeof ORDER_LABELS!=='undefined' && ORDER_LABELS[e.status])||e.status||'')+'</span><br /><span class="small muted">'+esc(e.no||'')+' — '+esc(e.details||'')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.provider||'')+'</b> <span class="pill pill-new">'+esc((typeof ORDER_LABELS!=='undefined' && ORDER_LABELS[e.status])||e.status||'')+'</span><br /><span class="small muted">'+ltr(e.no||'')+' — '+esc(e.details||'')+'</span></div>'
       + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="mineTab=\'tracking\';goMine()">تتبع الطلب</button></div></div>';
   });
   return h + '</div>';
@@ -16876,7 +16893,7 @@ function openRegister(msg, edit){
   if(accountActive()){
     var cu = currentCustomer();
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حسابك مفعّل</h3>'
-      + '<div class="notice notice-green">'+icon('check')+'<span>حسابك مسجّل و'+esc(typeof wfinActivationLabel==='function'?wfinActivationLabel():'مفعّل')+':<br /><b>'+esc(S.account.name||'')+'</b>'+(S.account.email ? ' — '+esc(S.account.email) : '')+'<br />تقدر دلوقتي تطلب وتحجز وتستخدم كل خدمات المنصة.</span></div>'
+      + '<div class="notice notice-green">'+icon('check')+'<span>حسابك مسجّل و'+esc(typeof wfinActivationLabel==='function'?wfinActivationLabel():'مفعّل')+':<br /><b>'+esc(S.account.name||'')+'</b>'+(S.account.email ? ' — '+ltr(S.account.email) : '')+'<br />تقدر دلوقتي تطلب وتحجز وتستخدم كل خدمات المنصة.</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">فتح حسابي</button>'
       + ((cu) ? '<button class="btn btn-gold" onclick="closeModal();openAdvertise()">أنا صاحب نشاط — أريد الإعلان</button>' : '')
       + '<button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
@@ -17797,7 +17814,7 @@ function subRevenue(){
 
 /* ---------- إشعارات المالك: كل حدث في التطبيق يصل للمالك، وبزر إجراء عند الحاجة ---------- */
 function ownerInbox(text, actionTab, actionLabel){
-  S.notifications.unshift({id:'n'+Date.now()+Math.floor(Math.random()*999), to:'admin', biz:null, text:text, time:nowStr(), read:false, actionTab:actionTab||'', actionLabel:actionLabel||''});
+  S.notifications.unshift({id:'n'+Date.now()+Math.floor(Math.random()*999), to:'admin', biz:null, text:isolateLtr(text), time:nowStr(), read:false, actionTab:actionTab||'', actionLabel:actionLabel||''});
   if(S.notifications.length>60) S.notifications.length = 60;
   try{ if(typeof updateBell==='function') updateBell(); }catch(e){}
 }
@@ -17827,7 +17844,7 @@ addLog = function(text){
   try{
     if(role==='admin') return;
     if(!text || text.indexOf('بدء تشغيل')===0) return;
-    S.notifications.unshift({id:'n'+Date.now()+Math.floor(Math.random()*999), to:'admin', biz:null, text:'نشاط في التطبيق: '+text, time:nowStr(), read:false, actionTab:'', actionLabel:''});
+    S.notifications.unshift({id:'n'+Date.now()+Math.floor(Math.random()*999), to:'admin', biz:null, text:'نشاط في التطبيق: '+isolateLtr(text), time:nowStr(), read:false, actionTab:'', actionLabel:''});
     if(S.notifications.length>60) S.notifications.length = 60;
   }catch(e){}
 };
@@ -18912,7 +18929,7 @@ function adminProdReview(){
     h += '<div class="grid" style="gap:10px">';
     pb.forEach(function(b){
       var s = S.subs[b.id];
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' <span class="pill pill-conf">قيد المراجعة</span><br /><span class="small muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+' — '+esc(b.area||'')+' — '+esc(b.phone||'')+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'<br />المعتمد له: '+revTermsText(b)+' — منتجاته قيد المراجعة: '+S.products.filter(function(p){return p.biz===b.id && p.reviewStatus==='pending';}).length+'</span><br /><span class="small">'+esc(b.desc||'')+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' <span class="pill pill-conf">قيد المراجعة</span><br /><span class="small muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+' — '+esc(b.area||'')+' — '+ltr(b.phone||'')+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'<br />المعتمد له: '+revTermsText(b)+' — منتجاته قيد المراجعة: '+S.products.filter(function(p){return p.biz===b.id && p.reviewStatus==='pending';}).length+'</span><br /><span class="small">'+esc(b.desc||'')+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveReview(\'biz\',\''+b.id+'\')">اعتماد ونشر النشاط</button><button class="btn btn-danger btn-sm" onclick="rejectReview(\'biz\',\''+b.id+'\')">رفض</button></div></div>';
     });
     h += '</div>';
@@ -19970,7 +19987,7 @@ function estateReceiptFormHTML(l){
   var st = estatePayState(l);
   if(st.fee == null || !(st.fee > 0)) return '';
   if(st.paymentStatus === 'paid') return '<br /><span class="small">رسم النشر مدفوع (' + egp(st.fee) + ') — بانتظار اعتماد الإدارة للنشر.</span>';
-  if(st.paymentStatus === 'receipt_submitted') return '<br /><span class="small">أرسلت إيصال رسم النشر (رقم ' + esc(st.receiptNumber) + ') — قيد مراجعة الإدارة.</span>';
+  if(st.paymentStatus === 'receipt_submitted') return '<br /><span class="small">أرسلت إيصال رسم النشر (رقم ' + ltr(st.receiptNumber) + ') — قيد مراجعة الإدارة.</span>';
   return '<br /><span class="small">رسم النشر: <b>' + egp(st.fee) + '</b> — حوّل المبلغ وبعدين أرسل رقم الإيصال:</span>'
     + '<div class="form-grid" style="margin-top:6px">'
     + '<div class="field"><label for="est-pay-method-' + l.id + '">طريقة الدفع</label><select id="est-pay-method-' + l.id + '"><option value="vodafone_cash">Vodafone Cash</option><option value="etisalat_cash">Etisalat Cash</option><option value="orange_cash">Orange Cash</option><option value="instapay">InstaPay</option><option value="bank_transfer">حساب بنكي</option></select></div>'
@@ -23220,7 +23237,7 @@ function w3SubmitCheckout(){
       + '<div class="notice notice-green">'+icon('check')+'<span>أُفرغت سلتك من أصناف '+(done.length===1 ? 'هذا الطلب' : 'هذه الطلبات')+' — لن تُطلب مرة أخرى عند إتمام شراء جديد.</span></div>';
     done.forEach(function(m){
       var b = bizOf(m.biz);
-      h += '<section class="card form-card" style="margin-top:10px"><h3 style="margin:0 0 6px">طلب '+esc(m.no||'')+' — '+esc(b?b.name:'')+'</h3>'
+      h += '<section class="card form-card" style="margin-top:10px"><h3 style="margin:0 0 6px">طلب '+ltr(m.no||'')+' — '+esc(b?b.name:'')+'</h3>'
         + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price">'+egp(m.total||0)+'</b></div>'
         + w3CodFeeLine(m);
       if(m.vendorPaymentDetail){
@@ -23302,8 +23319,8 @@ payLineTable = function(tb){
 function w3AskCancelOrder(localId){
   var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
   if(!o) return;
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+esc(o.no||'')+'</h3>'
-    + '<p>هيتلغي الطلب «'+esc(o.no||'')+'» لدى «'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+'» — الإجمالي: <b class="price">'+egp(o.total)+'</b></p>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+ltr(o.no||'')+'</h3>'
+    + '<p>هيتلغي الطلب «'+ltr(o.no||'')+'» لدى «'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+'» — الإجمالي: <b class="price">'+egp(o.total)+'</b></p>'
     + '<div class="field"><label for="w3-cancel-reason">سبب الإلغاء (اختياري)</label><input id="w3-cancel-reason" placeholder="مثال: غيّرت رأيي" /></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="w3CancelOrder(\''+localId+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
@@ -24532,7 +24549,7 @@ adminDelivery = function(){
   else{
     h += '<div class="grid" style="gap:10px;margin-bottom:14px">';
     pendingC.forEach(function(c){
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب انضمام لفريق التوصيل — '+esc(c.name||'')+'</b> <span class="pill pill-conf">بانتظار الاعتماد</span><br /><span class="small muted">'+esc(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — إقرار الموقع: '+(c.gpsAcknowledged?'مؤكَّد':'غير مؤكَّد')+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب انضمام لفريق التوصيل — '+esc(c.name||'')+'</b> <span class="pill pill-conf">بانتظار الاعتماد</span><br /><span class="small muted">'+ltr(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — إقرار الموقع: '+(c.gpsAcknowledged?'مؤكَّد':'غير مؤكَّد')+'</span></div>'
         + (w4HasSrvPerm('couriers.approve') ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w3ApproveCourier(\''+c.id+'\')">اعتماد وتفعيل</button><button class="btn btn-danger btn-sm" onclick="w3RejectCourier(\''+c.id+'\')">رفض التسجيل</button></div>' : '')
         + '</div>';
     });
@@ -24542,7 +24559,7 @@ adminDelivery = function(){
   (W3.srvCouriers||[]).forEach(function(c){
     var cDone = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && d.status==='delivered'; }).length;
     var cActive = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && ['accepted','picked_up','on_way'].indexOf(d.status)>-1; }).length;
-    h += '<div class="card row-card"><div class="grow"><b class="t">مسؤول توصيل — '+esc(c.name||'')+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+'<br /><span class="small muted">'+esc(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — '+(((c.availability==='busy' || c.hasActiveDelivery) ? 'مشغول' : 'متاح'))+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — '+cDone+' مكتملة، '+cActive+' نشطة</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">مسؤول توصيل — '+esc(c.name||'')+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+'<br /><span class="small muted">'+ltr(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — '+(((c.availability==='busy' || c.hasActiveDelivery) ? 'مشغول' : 'متاح'))+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — '+cDone+' مكتملة، '+cActive+' نشطة</span></div>'
       + ((S.isOwner || w4CanSeeServerCouriers()) ? '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+((c.availability==='busy' || c.available===false) ? 'جعله متاح' : 'جعله مشغول')+'</button>'
       + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
       + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
@@ -27924,7 +27941,7 @@ function w4TicketListHTML(withActions){
     var focus = (W4.focusTicket === c.id);
     var notes = c.notes || [];
     var notesLoaded = !!W4.ticketNotes[c.id];
-    h += '<section class="card"' + ' data-w4-ticket="' + c.id + '"' + ' style="padding:15px 17px' + (focus ? ';border:2px solid var(--green-700)' : '') + '"><b>' + esc(c.subject) + '</b> ' + ticketPill(c.status) + ' ' + ticketPriorityPill(c.priority || 'normal') + ' <span class="demo-badge">' + esc(c.no) + ' — ' + esc(c.type) + ' — ' + esc(TICKET_KINDS[c.kind || 'other']) + '</span><br />'
+    h += '<section class="card"' + ' data-w4-ticket="' + c.id + '"' + ' style="padding:15px 17px' + (focus ? ';border:2px solid var(--green-700)' : '') + '"><b>' + esc(c.subject) + '</b> ' + ticketPill(c.status) + ' ' + ticketPriorityPill(c.priority || 'normal') + ' <span class="demo-badge">' + ltr(c.no) + ' — ' + esc(c.type) + ' — ' + esc(TICKET_KINDS[c.kind || 'other']) + '</span><br />'
       + '<span class="small muted">' + ((typeof w4IsViewingTicket === 'function' && w4IsViewingTicket(c)) ? 'صاحب طلب المعاينة: ' : 'صاحب الشكوى: ') + esc(c.customer || '—') + ' — ' + esc(c.time) + ' — المسؤول: ' + esc(ticketAssignee(c)) + (c.refCode ? ' — مرتبطة بـ: ' + esc(c.refCode) : (c.refId && !(typeof w4IsUuid === 'function' && w4IsUuid(c.refId)) ? ' — مرتبطة بـ: ' + esc(c.refId) : '')) + (c.reopenCount ? ' — اتعاد فتحها ' + c.reopenCount + ' مرة' : '') + '</span><p style="margin:6px 0;color:var(--ink-2)">' + esc(c.details) + '</p>'
       + ((c.replies || []).length ? '<div class="small" style="margin:4px 0 8px"><b>الردود:</b>' + c.replies.map(function(r){ return '<div style="border-right:3px solid var(--green-700);padding:4px 8px;margin:4px 0"><b>' + esc(r.by) + '</b> <span class="muted">' + esc(r.time) + '</span><br />' + esc(r.text) + '</div>'; }).join('') + '</div>' : '')
       + (withActions ? ('<div class="field"><label for="tka-' + c.id + '">تعيين موظف مسؤول</label><select id="tka-' + c.id + '"><option value="">— غير مُسندة —</option>'
@@ -28129,7 +28146,7 @@ adminInternalTasks = function(){
   filtered.forEach(function(t){
     var od = itaskOverdue(t);
     var nextBtns = (W4_TASK_NEXT_LOCAL[t.status] || []).map(function(st){ return '<button class="btn ' + (st === 'done' ? 'btn-green' : 'btn-soft') + ' btn-sm" onclick="setInternalTaskStatus(\'' + t.id + '\',\'' + st + '\')">' + (st === 'done' ? 'إكمال المهمة' : ITASK_LABELS[st]) + '</button>'; }).join('');
-    h += '<section class="card" style="padding:14px 16px;' + (od ? 'border:2px solid #b3261e;' : '') + '"><b>' + esc(t.title) + '</b> ' + itaskPill(t.status) + ' ' + itaskPriorityPill(t.priority || 'normal') + (od ? ' <span class="pill pill-late">متأخرة</span>' : '') + ' <span class="demo-badge">' + esc(t.no) + '</span><br />'
+    h += '<section class="card" style="padding:14px 16px;' + (od ? 'border:2px solid #b3261e;' : '') + '"><b>' + esc(t.title) + '</b> ' + itaskPill(t.status) + ' ' + itaskPriorityPill(t.priority || 'normal') + (od ? ' <span class="pill pill-late">متأخرة</span>' : '') + ' <span class="demo-badge">' + ltr(t.no) + '</span><br />'
       + '<span class="small muted">المسؤول: ' + esc(itaskAssignee(t)) + ' — الموعد النهائي: <b' + (od ? ' style="color:#b3261e"' : '') + '>' + esc(t.due || 'بدون موعد') + '</b> — المصدر: ' + esc(itaskSourceLabel(t)) + '</span>'
       + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="openInternalTaskDetail(\'' + t.id + '\')">التفاصيل والمصدر</button>' + nextBtns + itaskDeleteBtnHTML(t) + '</div></section>';
   });
@@ -28194,10 +28211,10 @@ openInternalTaskDetail = function(id){
   else if(t.sourceType === 'order'){
     var o = null;
     (S.orders || []).forEach(function(x){ if(x.id === t.sourceId || x.serverId === t.sourceId) o = x; });
-    srcBtn = o ? '<p class="small" style="margin:6px 0">الطلب: <b>' + esc(o.no || o.id) + '</b> — ' + esc(o.customer || '') + ' — ' + esc(o.items) + ' — <b class="price">' + egp(o.total) + '</b> — ' + orderPill(o.status) + '</p>' : '<p class="small muted">الطلب المرتبط غير موجود الآن.</p>';
+    srcBtn = o ? '<p class="small" style="margin:6px 0">الطلب: <b>' + ltr(o.no || o.id) + '</b> — ' + esc(o.customer || '') + ' — ' + esc(o.items) + ' — <b class="price">' + egp(o.total) + '</b> — ' + orderPill(o.status) + '</p>' : '<p class="small muted">الطلب المرتبط غير موجود الآن.</p>';
   }
   else srcBtn = '<p class="small muted">مصدر تشغيلي — اتعملت هذه المهمة يدوي من لوحة المهام الداخلية.</p>';
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تفاصيل المهمة ' + esc(t.no) + '</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تفاصيل المهمة ' + ltr(t.no) + '</h3>'
     + '<div class="kv"><span>العنوان</span><b>' + esc(t.title) + '</b></div>'
     + '<div class="kv"><span>الحالة</span><b>' + ITASK_LABELS[t.status] + (itaskOverdue(t) ? ' — متأخرة' : '') + '</b></div>'
     + '<div class="kv"><span>الأولوية</span><b>' + ITASK_PRIORITIES[t.priority || 'normal'] + '</b></div>'
@@ -28283,7 +28300,7 @@ adminOps = function(){
     h += '<div class="grid" style="gap:10px">';
     d.late.forEach(function(o){
       var _lb = (o.biz && typeof bizOf === 'function') ? bizOf(o.biz) : null;
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (_lb ? ' — «' + esc(_lb.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (_lb ? ' — «' + esc(_lb.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + ltr(o.no || o.id) + '</span><br />'
         + '<span class="small"><b>صاحب الطلب:</b> ' + esc(o.customer || '—') + '</span><br />'
         + '<span class="small muted">' + esc(o.items || '') + (o.total ? ' — ' + egp(o.total) : '') + ' — منذ: ' + esc(o.time || '') + '</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w4OpsShowOrder(\'' + o.id + '\')">فتح الطلب</button></div></div>';
@@ -28295,7 +28312,7 @@ adminOps = function(){
   else{
     h += '<div class="grid" style="gap:10px">';
     d.issues.forEach(function(s){
-      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(s.title) + '</b> <span class="pill ' + (s.status === 'new' ? 'pill-new' : 'pill-conf') + '">' + (s.status === 'new' ? 'جديدة' : 'قيد المعالجة') + '</span> <span class="demo-badge">' + esc(s.no) + ' — ' + (s.kind === 'report' ? 'بلاغ' : 'شكوى') + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(s.title) + '</b> <span class="pill ' + (s.status === 'new' ? 'pill-new' : 'pill-conf') + '">' + (s.status === 'new' ? 'جديدة' : 'قيد المعالجة') + '</span> <span class="demo-badge">' + ltr(s.no) + ' — ' + (s.kind === 'report' ? 'بلاغ' : 'شكوى') + '</span><br />'
         + '<span class="small"><b>صاحب ' + (s.kind === 'report' ? 'البلاغ' : 'الشكوى') + ':</b> ' + esc(s.sender || s.customer || '—') + '</span><br />'
         + '<span class="small muted">' + esc(s.time || '') + '</span></div>'
         + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w4OpsOpenTicket(\'' + s.id + '\')">فتح التذكرة</button><button class="btn btn-gold btn-sm" onclick="w4OpsTicketToTask(\'' + s.id + '\')">تحويل إلى مهمة</button></div></div>';
@@ -28323,7 +28340,7 @@ function w4OpsShowOrder(orderId){
   if(!o){ toast('ماقدرناش نلاقي هذا الطلب في المرايا المحلية.', true); return; }
   var b = null;
   try{ b = bizOf(o.biz); }catch(e){}
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>الطلب ' + esc(o.no || o.id) + '</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>الطلب ' + ltr(o.no || o.id) + '</h3>'
     + '<div class="kv"><span>صاحب الطلب</span><b>' + esc(o.customer || '—') + '</b></div>' + '<div class="kv"><span>الأصناف</span><b>' + esc(o.items || '—') + '</b></div>' + '<div class="kv"><span>النشاط</span><b>' + esc(b ? b.name : '') + '</b></div>'
     + '<div class="kv"><span>الحالة</span><b>' + esc(orderStatusLabel(o.status)) + '</b></div>'
     + '<div class="kv"><span>الإجمالي</span><b class="price">' + egp(o.total || 0) + '</b></div>'
@@ -28344,7 +28361,7 @@ function w4OpsShowBooking(bookingId){
      بس — فالصفّ الفارغ يُخفى بدل عرضه فارغ). */
   var bkWho = '';
   try{ var _bkB = bizOf(bk.biz); bkWho = _bkB ? _bkB.name : ''; }catch(e){}
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — ' + esc(bk.no || bk.id) + '</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — ' + ltr(bk.no || bk.id) + '</h3>'
     + '<div class="kv"><span>صاحب الحجز</span><b>' + esc(bk.customer || '—') + '</b></div>'
     + (bkWho ? '<div class="kv"><span>النشاط</span><b>' + esc(bkWho) + '</b></div>' : '')
     + (bk.title ? '<div class="kv"><span>' + (bk.orphan ? 'المورد' : 'الدرس / الخدمة') + '</span><b>' + esc(bk.title) + '</b></div>' : '')
@@ -28935,7 +28952,7 @@ mineRefundLine = function(e){
     /* R15: طلب الاسترداد من GET /refunds/mine (بالمعرّف الخادم)، لا من S.refunds. */
     var rr = w8RefundForServerId(e.id) || (e.ent && e.ent._refundSrv ? {requestNumber:(e.ent._refundSrv.requestNumber||''), amount:Number(e.ent._refundSrv.amount||0), ruleLabelAr:(e.ent._refundSrv.ruleLabelAr||''), status:(e.ent._refundSrv.status||'pending'), rejectReason:''} : null);
     if(rr){
-      return '<br /><span class="pill '+(rr.status==='rejected'?'pill-late':(rr.status==='pending'?'pill-conf':'pill-paid'))+'">طلب الاسترداد '+esc(rr.requestNumber||'')+' — '+esc(rr.ruleLabelAr||'')+'</span>'
+      return '<br /><span class="pill '+(rr.status==='rejected'?'pill-late':(rr.status==='pending'?'pill-conf':'pill-paid'))+'">طلب الاسترداد '+ltr(rr.requestNumber||'')+' — '+esc(rr.ruleLabelAr||'')+'</span>'
         + ' ' + w8RefundStatusPill(rr.status)
         + (rr.status==='approved' ? ' <span class="small muted">اتضاف '+egp(rr.amount||0)+' إلى محفظتك.</span>' : '')
         + (rr.status==='rejected' ? ' <span class="small muted">سبب الرفض: '+esc(rr.rejectReason||rr.ruleLabelAr||'—')+'</span>' : '')
@@ -28986,7 +29003,7 @@ vendorTeamTab = function(b){
     + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>من غير ما تشارك كلمة مرورك أبدًا</b>. كل عضو يدخل بحسابه الخاص على المنصة. الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إدارة المنتجات، عرض المدفوعات. <b>مايقدرش أي عضو</b>: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات الدفع، أو إدارة الفريق (هذه الشاشة لك وحدك).</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="tm-customer">اختيار مستخدم موجود (بالاسم أو الهاتف)</label><select id="tm-customer"><option value="">— اختر مستخدمًا —</option>'
-    + (S.customers || []).filter(function(c){ return c.status === 'active'; }).map(function(c){ return '<option value="' + c.id + '">' + esc(c.name) + ' — ' + esc(c.phone) + '</option>'; }).join('')
+    + (S.customers || []).filter(function(c){ return c.status === 'active'; }).map(function(c){ return '<option value="' + c.id + '">' + esc(c.name) + ' — ' + ltr(c.phone) + '</option>'; }).join('')
     + '</select></div>'
     + '<div class="field"><label for="tm-userid">أو معرّف حساب المستخدم (UUID)</label><input id="tm-userid" dir="ltr" placeholder="مثال: 09a36591-abd2-413a-9c26-7fc5849befcb" /></div>'
     + '<div class="field"><label for="tm-role">دور العضو في النشاط</label><select id="tm-role"><option value="staff">موظف</option><option value="manager">مدير نشاط</option><option value="cashier">كاشير</option><option value="receptionist">استقبال</option></select></div>'
@@ -29231,7 +29248,7 @@ function w4DirRowHTML(u){
      but no suspension pill: a suspended-but-activated user looked
      identical to an active one. Both pills now render, side by side. */
   return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc(w4TitledCustomerName({customerName: (u && u.fullName) || '', gender: (u && u.gender) || null}) || ((u && u.fullName) || '—')) + '</b> ' + w4DirRolePill(u) + w4StatusPill(u && u.status) + w4ActivationPill(u) + '<br />'
-    + '<span class="small muted">' + esc((u && u.phone) || '') + (u && u.email ? ' — <span dir="ltr">' + esc(u.email) + '</span>' : '') + '</span></div>'
+    + '<span class="small muted">' + ltr((u && u.phone) || '') + (u && u.email ? ' — <span dir="ltr">' + esc(u.email) + '</span>' : '') + '</span></div>'
     + (uid
       ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w4DirDetails(\'' + uid + '\')">عرض الملف الكامل</button>' + actBtn + '<button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + uid + '\')">إعادة تعيين كلمة المرور</button></div></div>'
       : '<div class="row-actions"><span class="small muted">ماقدرناش نحدّد هذا الحساب</span></div></div>');
@@ -29571,8 +29588,8 @@ function w4CancelUnified(kind, id){
         toast('ماقدرناش نلاقي الطلب — حدّث القائمة وحاول تاني.', true);
         return;
       }
-      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+esc(rx.no||'')+'</h3>'
-        + '<p>هيتلغي الطلب «'+esc(rx.no||'')+'» لدى «'+esc(bizOf(rx.biz)?bizOf(rx.biz).name:'')+'» — الإجمالي: <b class="price">'+egp(rx.price||0)+'</b></p>'
+      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+ltr(rx.no||'')+'</h3>'
+        + '<p>هيتلغي الطلب «'+ltr(rx.no||'')+'» لدى «'+esc(bizOf(rx.biz)?bizOf(rx.biz).name:'')+'» — الإجمالي: <b class="price">'+egp(rx.price||0)+'</b></p>'
         + '<div class="field"><label for="w3-cancel-reason">سبب الإلغاء (اختياري)</label><input id="w3-cancel-reason" placeholder="مثال: غيّرت رأيي" /></div>'
         + '<div class="form-actions"><button class="btn btn-danger" onclick="w4CancelRxGo(\''+esc(rx.serverId||'')+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
       return;
@@ -29692,7 +29709,7 @@ function mineUnifiedHTML(){
       var pillCls = grp==='cancelled' ? 'pill-late' : (grp==='done' ? 'pill-done' : (grp==='refund' ? 'pill-conf' : 'pill-new'));
       var lastEv = e.history[e.history.length-1];
       var rowTitle = w4MineRowTitle(e);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(rowTitle)+'</b> <span class="pill pill-new">'+esc(e.typeLabel||'طلب/حجز')+'</span> <span class="pill '+pillCls+'">'+esc(orderStatusLabel(e.status))+'</span> <span class="demo-badge">'+esc(e.no||e.id)+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(rowTitle)+'</b> <span class="pill pill-new">'+esc(e.typeLabel||'طلب/حجز')+'</span> <span class="pill '+pillCls+'">'+esc(orderStatusLabel(e.status))+'</span> <span class="demo-badge">'+ltr(e.no||e.id)+'</span><br />'
         + '<span class="small"><b>صاحب الطلب:</b> '+esc(w4TitledCustomerName(e) || (S.account && S.account.name) || '—')+'</span><br />'
         + (e.items && e.items.length ? '<span>'+e.items.map(function(x){ return esc(x.name)+' ×'+x.qty+' — <b class="price">'+egp(x.lineTotal)+'</b>'; }).join('<br />')+'</span><br />' : '<span>'+esc(e.details)+'</span><br />')
         + (e.sizeText ? '<br /><span class="small">المقاس: '+esc(e.sizeText)+'</span>' : '')
@@ -31010,7 +31027,7 @@ if(__w6orig_w4OpsShowBooking){
       var b = null;
       try{ if(r) b = bizOf(r.vendorId); }catch(e){}
       var st = (typeof W3_BK_STATUS !== 'undefined' && W3_BK_STATUS[srv.status]) || srv.status;
-      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>الحجز ' + esc(srv.bookingNumber || srv.id) + '</h3>'
+      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>الحجز ' + ltr(srv.bookingNumber || srv.id) + '</h3>'
         + '<div class="kv"><span>النشاط</span><b>' + esc(b ? b.name : '') + '</b></div>'
         + '<div class="kv"><span>هاتف صاحب الحجز</span><b dir="ltr">' + esc(srv.customerPhone || '—') + '</b></div>'
         + '<div class="kv"><span>عنوان صاحب الحجز</span><b>' + esc(srv.customerAddress || '—') + '</b></div>'
@@ -31960,7 +31977,7 @@ if(__w6orig_adminAdsReview){
            والخادم يرفض الاعتماد أيضًا؛ وإيصال مرسل يُراجَع من هنا. */
         var feeDue = (l.kind === 'estate' && l.listingFee != null && Number(l.listingFee) > 0);
         var feeGate = feeDue && l.paymentStatus !== 'paid';
-        var feeLine = feeDue ? '<br /><span class="small">رسم النشر: <b>' + egp(Number(l.listingFee)) + '</b> — ' + (l.paymentStatus === 'paid' ? 'مدفوع ✓' : (l.paymentStatus === 'receipt_submitted' ? 'إيصال رقم ' + esc(l.receiptNumber || '') + ' (' + esc(l.receiptMethod || '') + ') قيد المراجعة' : 'لم يُدفع بعد — ماينفعش تعتمد قبل دفعه وتأكيد استلامه')) + '</span>' : '';
+        var feeLine = feeDue ? '<br /><span class="small">رسم النشر: <b>' + egp(Number(l.listingFee)) + '</b> — ' + (l.paymentStatus === 'paid' ? 'مدفوع ✓' : (l.paymentStatus === 'receipt_submitted' ? 'إيصال رقم ' + ltr(l.receiptNumber || '') + ' (' + esc(l.receiptMethod || '') + ') قيد المراجعة' : 'لم يُدفع بعد — ماينفعش تعتمد قبل دفعه وتأكيد استلامه')) + '</span>' : '';
         var srvActions = feeGate
           ? '<button class="btn btn-green btn-sm" disabled title="ماينفعش تعتمد قبل دفع رسم النشر وتأكيد استلامه">اعتماد ونشر (بانتظار رسم النشر)</button>'
           : '<button class="btn btn-green btn-sm" onclick="w6ReviewSrvAd(\'' + l.serverAdId + '\',\'approved\')">اعتماد ونشر</button>';
@@ -34694,7 +34711,7 @@ function adminOrdersBookings(){
     orders.forEach(function(o){
       var b = null; try{ b = bizOf(o.biz); }catch(e){}
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('order', o.id) : (o.serverId || o.id);
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + ltr(o.no || o.id) + '</span><br />'
         + '<span class="small muted">' + esc(o.customer || '—') + (b ? ' — ' + esc(b.name) : '') + (o.items ? ' — ' + esc(o.items) : '') + (o.time ? ' — ' + esc(o.time) : '') + '</span><br />'
         + '<span class="small">القيمة: </span><b class="price">' + egp(o.total || 0) + '</b>' + (o.fee ? ' <span class="small muted">+ رسوم توصيل ' + egp(o.fee) + '</span>' : '')
         + '</div><div class="row-actions">' + w45OrderStatusSelect(o, sid) + '<button class="btn btn-soft btn-sm" onclick="w45AskCancelOrder(\'' + sid + '\')">إلغاء الطلب</button><button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">امسح نهائي</button></div></div>';
@@ -34731,7 +34748,7 @@ function adminOrdersBookings(){
       }
       var when = (x.date || '') + (bkStartH !== undefined ? ' — من ' + fmtHour(bkStartH) + (bkEndH !== undefined && !isNaN(bkEndH) ? ' إلى ' + fmtHour(bkEndH) : '') : '');
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('booking', x.id) : (x.serverId || x.id);
-      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + ((g.kind==='svc' || g.kind==='orphan') && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
+      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + ((g.kind==='svc' || g.kind==='orphan') && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : (x.status || '')) + '</span> <span class="demo-badge">' + ltr(x.no || x.id) + '</span><br />'
         + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
         + w47BookingContactHTML(x)
         + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b>'
@@ -35733,7 +35750,7 @@ function w11AskDeleteTicket(id){
   /* R56 F7: lookup + removal cover the union (a viewing ticket deleted
      from the Support tab must vanish from W4.viewingTickets too). */
   var c = (typeof w4FindTicket === 'function') ? w4FindTicket(id) : null;
-  w6ConfirmDo('مسح التذكرة نهائي', 'هيتمسح تذكرة الدعم' + (c ? ' «<b>' + esc(c.subject || '') + '</b>» (' + esc(c.no || '') + ')' : '') + ' نهائي من المنصة بكل ردودها وملاحظاتها. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'ticket', id: id, name: c ? (c.subject || '') : '', no: c ? (c.no || '') : '', run: function(){
+  w6ConfirmDo('مسح التذكرة نهائي', 'هيتمسح تذكرة الدعم' + (c ? ' «<b>' + esc(c.subject || '') + '</b>» (' + ltr(c.no || '') + ')' : '') + ' نهائي من المنصة بكل ردودها وملاحظاتها. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'ticket', id: id, name: c ? (c.subject || '') : '', no: c ? (c.no || '') : '', run: function(){
     var snapComplaints = (S.complaints || []).slice();
     var snapViewingTickets = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.viewingTickets)) ? W4.viewingTickets.slice() : null;
     var snapTickets = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.tickets)) ? W4.tickets.slice() : null;
@@ -37387,14 +37404,14 @@ function w45OwnerOps(){
   h += '<div class="sec-head"><h2>طلبات التوظيف (' + __w45.apps.length + ')</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-apps-q">بحث داخل طلبات التوظيف</label><input id="w45-oo-apps-q" placeholder="ابحث باسم المتقدم أو الوظيفة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-apps\')" /></div></section>'
     + '<div id="w45-oo-apps">' + (__w45.loaded.all && !__w45.apps.length ? '<div class="empty">لا توجد طلبات توظيف.</div>' : '') + __w45.apps.map(function(a){
-      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(a.name || '') + '</b><br /><span class="small muted">' + esc(a.jobTitle || '') + ' — ' + esc(a.companyName || '') + ' — ' + esc(a.phone || '') + ' — الحالة: ' + esc(a.status || '') + '</span>' + (a.notes ? '<br /><span class="small">' + esc(a.notes) + '</span>' : '') + '</div>'
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(a.name || '') + '</b><br /><span class="small muted">' + esc(a.jobTitle || '') + ' — ' + esc(a.companyName || '') + ' — ' + ltr(a.phone || '') + ' — الحالة: ' + esc(a.status || '') + '</span>' + (a.notes ? '<br /><span class="small">' + esc(a.notes) + '</span>' : '') + '</div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'accepted\')">قبول</button><button class="btn btn-danger btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'rejected\')">رفض</button><button class="btn btn-ghost btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'review\')">إعادة للمراجعة</button><button class="btn btn-danger btn-sm" onclick="w45DeleteApp(\'' + a.id + '\')">مسح</button></div></div>';
     }).join('') + '</div>';
   /* seekers */
   h += '<div class="sec-head"><h2>الباحثون عن عمل (' + __w45.seekers.length + ')</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-seek-q">بحث داخل الباحثين عن عمل</label><input id="w45-oo-seek-q" placeholder="ابحث بالاسم أو التخصص أو المنطقة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-seek\')" /></div></section>'
     + '<div id="w45-oo-seek">' + (__w45.loaded.all && !__w45.seekers.length ? '<div class="empty">لا توجد ملفات باحثين عن عمل.</div>' : '') + __w45.seekers.map(function(s2){
-      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(s2.name || '') + '</b><br /><span class="small muted">' + esc(s2.specialization || '') + ' — ' + esc(s2.area || '') + ' — ' + esc(s2.phone || '') + '</span>' + (s2.note || s2.notes ? '<br /><span class="small">' + esc(s2.note || s2.notes) + '</span>' : '') + '</div>'
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(s2.name || '') + '</b><br /><span class="small muted">' + esc(s2.specialization || '') + ' — ' + esc(s2.area || '') + ' — ' + ltr(s2.phone || '') + '</span>' + (s2.note || s2.notes ? '<br /><span class="small">' + esc(s2.note || s2.notes) + '</span>' : '') + '</div>'
         + '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w45DeleteSeeker(\'' + s2.id + '\')">مسح الملف</button></div></div>';
     }).join('') + '</div>';
   /* service requests */
@@ -37875,7 +37892,7 @@ function wfinLinesTableHTML(lines, opts){
        البضاعة + التوصيل = الإجمالي. */
     + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>البضاعة</th><th>التوصيل</th><th>الإجمالي</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
   shown.forEach(function(l){
-    h += '<tr><td>' + esc((l.date || '') + (l.time ? ' ' + l.time : '')) + '</td><td><b>' + esc(l.no || '—') + '</b></td><td>' + esc(l.item || '—') + '</td>'
+    h += '<tr><td>' + esc((l.date || '') + (l.time ? ' ' + l.time : '')) + '</td><td><b>' + ltr(l.no || '—') + '</b></td><td>' + esc(l.item || '—') + '</td>'
       + (opts.hideVendor ? '' : '<td>' + esc(l.vendorName || '—') + '</td>')
       + (opts.hideCustomer ? '' : '<td>' + esc((opts.vendorView ? (l.customerName || '') : (l.customerName || l.vendorName || ''))) + (l.customerPhone ? '<br /><span class="small muted" dir="ltr">' + esc(l.customerPhone) + '</span>' : '') + '</td>')
       + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td>' + egp(Number(l.itemsAmount != null ? l.itemsAmount : l.amount || 0)) + '</td><td>' + egp(Number(l.deliveryFee || 0)) + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'

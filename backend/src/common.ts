@@ -228,7 +228,23 @@ export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted,
 export const PROTECTED_COURIER_PHONE = '01000000004';
 export const PROTECTED_EMAIL = 'aaa@aaa.com';
 /** رسالة الرفض الموحدة عند محاولة حذف حساب محمي. */
-export const PROTECTED_ACCOUNT_MESSAGE = 'هذا الحساب محمي ولا يمكن حذفه';
+export const PROTECTED_ACCOUNT_MESSAGE = 'الحساب ده محمي وماينفعش يتمسح';
+
+/** F32 RTL: isolate LTR tokens (order/refund/booking codes, phones, emails)
+ *  inside Arabic notification sentences with Unicode isolates (U+2066 LRI
+ *  … U+2069 PDI) so the bidi algorithm can't reorder them. The code stays
+ *  contiguous inside the isolates, so `.includes(code)` checks still pass.
+ *  Idempotent: existing isolates are stripped first. */
+export function isolateLtrAr(text: string | null | undefined): string {
+  if (text == null) return '';
+  const s = String(text).replace(/[\u2066\u2069]/g, '');
+  const LRI = '\u2066', PDI = '\u2069';
+  const wrap = (m: string) => LRI + m + PDI;
+  return s
+    .replace(/(DN|BK|RF|TK|ORD|LEDGER|SUB)-[A-Z0-9-]+/g, wrap)
+    .replace(/01[0-9](?: ?[0-9]){8}/g, wrap)
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, wrap);
+}
 export function isProtectedUser(
   target: { id?: string; role?: string; phone?: string | null; email?: string | null } | null | undefined,
   actorId?: string,

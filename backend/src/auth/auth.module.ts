@@ -499,7 +499,7 @@ export class AuthService {
     // R61 — name script: every part Arabic-script or Latin letters
     // only (no digits/symbols); the 4-part rule above still applies.
     if (!isNameScriptValid(dto.fullName)) {
-      throw new BadRequestException('الاسم يجب أن يتكوّن من حروف عربية أو إنجليزية فقط بدون أرقام أو رموز');
+      throw new BadRequestException('الاسم لازم يتكوّن من حروف عربي أو إنجليزي بس، من غير أرقام أو رموز');
     }
     // R61 — phone is REQUIRED on the email path now and must be a
     // valid Egyptian mobile, unique across accounts (same 400 message

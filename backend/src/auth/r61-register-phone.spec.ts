@@ -128,7 +128,7 @@ describe('R61 registerEmail', () => {
     const users = stubRepo();
     const svc = makeService(users);
     await expect(svc.registerEmail({ ...base, fullName: 'عميل الجولة رقم 8' }))
-      .rejects.toThrow('حروف عربية أو إنجليزية');
+      .rejects.toThrow('حروف عربي أو إنجليزي');
     expect(users.create).not.toHaveBeenCalled();
   });
 
