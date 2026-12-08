@@ -3,7 +3,7 @@
 // no Nest, no DB (same pattern as role-permissions.spec.ts).
 import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals,
-  isDirectPaymentMethod, isCodPaymentMethod,
+  isDirectPaymentMethod, isCodPaymentMethod, bookingPaymentParts,
 } from './finance-buckets';
 
 describe('finance buckets', () => {
@@ -86,7 +86,18 @@ describe('booking money', () => {
   it('a partially-paid booking pays only the paid portion, holds the rest', () => {
     const m = bookingMoney({ status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 500, paidAmount: 200, approvedRefundAmount: 0 });
     expect(m.paid).toBe(200);
+    // المعلّق = الباقي المنتظر (الإجمالي − المدفوع) — كان صفر غلط.
+    expect(m.hold).toBe(300);
+  });
+  it('a cancelled partially-paid booking holds nothing', () => {
+    const m = bookingMoney({ status: 'cancelled', paymentStatus: 'partially_paid', totalPrice: 500, paidAmount: 200, approvedRefundAmount: 0 });
+    expect(m.paid).toBe(200);
     expect(m.hold).toBe(0);
+  });
+  it('a receipt-submitted booking with a deposit paid holds the unpaid remainder', () => {
+    const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 10000, paidAmount: 3000, approvedRefundAmount: 0 });
+    expect(m.paid).toBe(0);
+    expect(m.hold).toBe(7000);
   });
   it('a receipt-submitted booking holds the unpaid remainder', () => {
     const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 0, approvedRefundAmount: 0 });
@@ -150,5 +161,128 @@ describe('computeTotals', () => {
     });
     expect(t.commissionSettled).toBe(0);
     expect(t.profit).toBe(0);
+  });
+});
+
+describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/20:29/20:30)', () => {
+  it('split_cash partially-paid: paid online = deposit, hold cash = balance', () => {
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 200, paidAmount: 50,
+      approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'cash_on_delivery',
+      paidOnlineAmount: 50, paidCashAmount: 0, depositAmount: 50,
+    });
+    expect(m.paid).toBe(50);
+    expect(m.paidOnline).toBe(50);
+    expect(m.paidCash).toBe(0);
+    expect(m.hold).toBe(150);
+    expect(m.holdCash).toBe(150);
+    expect(m.holdOnline).toBe(0);
+  });
+  it('split_cash before deposit: hold splits into deposit online + balance cash', () => {
+    const m = bookingMoney({
+      status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 200, paidAmount: 0,
+      approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'cash_on_delivery',
+      paidOnlineAmount: 0, paidCashAmount: 0, depositAmount: 50,
+    });
+    expect(m.paid).toBe(0);
+    expect(m.hold).toBe(200);
+    expect(m.holdOnline).toBe(50);
+    expect(m.holdCash).toBe(150);
+  });
+  it('split_online partially-paid: hold online = balance', () => {
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 200, paidAmount: 50,
+      approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'online',
+      paidOnlineAmount: 50, paidCashAmount: 0, depositAmount: 50,
+    });
+    expect(m.paidOnline).toBe(50);
+    expect(m.holdOnline).toBe(150);
+    expect(m.holdCash).toBe(0);
+  });
+  it('split_cash fully paid: paid splits online deposit + cash balance', () => {
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'paid', totalPrice: 200, paidAmount: 200,
+      approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'cash_on_delivery',
+      paidOnlineAmount: 50, paidCashAmount: 150,
+    });
+    expect(m.paid).toBe(200);
+    expect(m.paidOnline).toBe(50);
+    expect(m.paidCash).toBe(150);
+    expect(m.hold).toBe(0);
+  });
+  it('cash_full pending_cod: hold cash = total, nothing paid', () => {
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'pending_cod', totalPrice: 200, paidAmount: 0,
+      approvedRefundAmount: 0, paymentMethod: 'cash_on_delivery',
+    });
+    expect(m.paid).toBe(0);
+    expect(m.hold).toBe(200);
+    expect(m.holdCash).toBe(200);
+    expect(m.holdOnline).toBe(0);
+  });
+  it('cash_full paid: paid cash = total', () => {
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'paid', totalPrice: 200, paidAmount: 200,
+      approvedRefundAmount: 0, paymentMethod: 'cash_on_delivery',
+      paidOnlineAmount: 0, paidCashAmount: 200,
+    });
+    expect(m.paidCash).toBe(200);
+    expect(m.paidOnline).toBe(0);
+  });
+  it('legacy booking without tracking: paid falls back to payment method', () => {
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'paid', totalPrice: 500, paidAmount: 500,
+      approvedRefundAmount: 0, paymentMethod: 'wallet',
+    });
+    expect(m.paidOnline).toBe(500);
+    expect(m.paidCash).toBe(0);
+  });
+  it('computeTotals reconciles the split: paid = paidOnline + paidCash, hold = holdOnline + holdCash', () => {
+    const t = computeTotals({
+      lines: [
+        bookingMoney({ status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 200, paidAmount: 50, approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'cash_on_delivery', paidOnlineAmount: 50, paidCashAmount: 0, depositAmount: 50 }),
+        bookingMoney({ status: 'confirmed', paymentStatus: 'pending_cod', totalPrice: 200, paidAmount: 0, approvedRefundAmount: 0, paymentMethod: 'cash_on_delivery' }),
+      ],
+      buckets: ['sold', 'pending'],
+      subscription: 0, adRevenue: 0, costs: 0,
+    });
+    expect(t.paid).toBe(50);
+    expect(t.paidOnline).toBe(50);
+    expect(t.paidCash).toBe(0);
+    expect(t.hold).toBe(350);
+    expect(t.holdOnline).toBe(0);
+    expect(t.holdCash).toBe(350);
+    expect(t.paid).toBe(t.paidOnline + t.paidCash);
+    expect(t.hold).toBe(t.holdOnline + t.holdCash);
+  });
+});
+
+describe('bookingPaymentParts — employee commission accrues per payment (Ahmed 2026-12-08 20:31)', () => {
+  it('deposit-only: one part, the deposit, at paidAt', () => {
+    const d1 = new Date('2026-12-08T10:00:00Z');
+    const parts = bookingPaymentParts({ paidAmount: 50, paidOnlineAmount: 50, paidCashAmount: 0, paidAt: d1, balancePaidAt: null });
+    expect(parts).toEqual([{ amount: 50, at: d1 }]);
+  });
+  it('deposit + balance: two parts — balance at balancePaidAt, total = paid', () => {
+    const d1 = new Date('2026-12-08T10:00:00Z');
+    const d2 = new Date('2026-12-08T18:00:00Z');
+    const parts = bookingPaymentParts({ paidAmount: 200, paidOnlineAmount: 50, paidCashAmount: 150, paidAt: d1, balancePaidAt: d2 });
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toEqual({ amount: 50, at: d1 });
+    expect(parts[1]).toEqual({ amount: 150, at: d2 });
+    expect(parts.reduce((s, p) => s + p.amount, 0)).toBe(200);
+  });
+  it('cash_full: one cash part at balancePaidAt', () => {
+    const d2 = new Date('2026-12-08T18:00:00Z');
+    const parts = bookingPaymentParts({ paidAmount: 200, paidOnlineAmount: 0, paidCashAmount: 200, paidAt: d2, balancePaidAt: d2 });
+    expect(parts).toEqual([{ amount: 200, at: d2 }]);
+  });
+  it('unpaid booking: no parts', () => {
+    expect(bookingPaymentParts({ paidAmount: 0, paidOnlineAmount: 0, paidCashAmount: 0, paidAt: null, balancePaidAt: null })).toEqual([]);
+  });
+  it('legacy row without tracking: one part with the full paid amount', () => {
+    const d1 = new Date('2026-12-08T10:00:00Z');
+    const parts = bookingPaymentParts({ paidAmount: 500, paidOnlineAmount: 0, paidCashAmount: 0, paidAt: d1, balancePaidAt: null });
+    expect(parts).toEqual([{ amount: 500, at: d1 }]);
   });
 });

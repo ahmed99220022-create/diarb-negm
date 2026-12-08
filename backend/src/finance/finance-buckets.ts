@@ -91,6 +91,15 @@ export interface LineMoney {
   refunded: number;
   commission: number;
   gross: number;
+  /** سياسة دفع التاجر (Ahmed 2026-12-08 20:26/20:29/20:30) — تقسيمة
+   *  المدفوع/المعلّق حسب طريقة التحصيل، فكل تقرير (مالك/تاجر/عميل/
+   *  مندوب/موظف) يوري «مدفوع أونلاين / مدفوع كاش / معلّق أونلاين /
+   *  معلّق كاش» والإجماليات تتصالح: paid = paidOnline + paidCash،
+   *  hold = holdOnline + holdCash. */
+  paidOnline?: number;
+  paidCash?: number;
+  holdOnline?: number;
+  holdCash?: number;
 }
 
 // تقريب مبلغ لجنيهين عشريين — كل أموال التقارير تمر من هنا حتى لا تختلف الإجماليات بالقروش.
@@ -119,10 +128,15 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
       : cod && o.status !== 'delivered'
         ? total
         : 0;
+  // تقسيمة الطلبات: الكاش أونلاين/كاش حسب طريقة الدفع (COD = كاش).
+  const paidOnline = paid > 0 && !cod ? paid : 0;
+  const paidCash = paid > 0 && cod ? paid : 0;
+  const holdOnline = hold > 0 && !cod ? hold : 0;
+  const holdCash = hold > 0 && cod ? hold : 0;
   const commission = sold && !cod && isDirectPaymentMethod(o.paymentMethod) && o.commissionAccrues
     ? round2((total * Number(o.commissionRate || 0)) / 100)
     : 0;
-  return { paid, supplied, hold, refunded, commission, gross: round2(total + fee) };
+  return { paid, supplied, hold, refunded, commission, gross: round2(total + fee), paidOnline, paidCash, holdOnline, holdCash };
 }
 
 /** أرقام المال لسطر حجز واحد.
@@ -132,7 +146,12 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
  *    (mark-paid يترك paymentStatus 'receipt_submitted' — انظر R35).
  *  - supplied: totalPrice عندما وصل الحجز إلى حالة مباعة.
  *  - hold: الباقي المنتظر (totalPrice − paidAmount) أثناء
- *    receipt_submitted / awaiting_payment_confirmation؛ الملغي صفر.
+ *    partially_paid (عربون قاعة اتأكد والباقي لسه — والطاولة
+ *    جزئي بالتصميم) أو receipt_submitted /
+ *    awaiting_payment_confirmation؛ الملغي صفر.
+ *    قرار أحمد 2026-12-08: الملعب والكشف دفع كامل بس، فـ
+ *    partially_paid مينفعش يطلع منهم أصلًا — السطر ده للقاعات
+ *    والطاولات بس.
  *  - commission: صفر دائمًا — الحجوزات اشتراك فقط بلا عمولة. */
 export interface BookingMoneyInput {
   status: string;
@@ -140,6 +159,22 @@ export interface BookingMoneyInput {
   totalPrice: number;
   paidAmount: number;
   approvedRefundAmount: number;
+  /** سياسة دفع التاجر — تقسيمة المدفوع/المعلّق حسب طريقة التحصيل
+   *  (Ahmed 2026-12-08 20:26/20:29/20:30). اختياري: غيابه = سلوك
+   *  قديم (كل المدفوع أونلاين). */
+  paymentMethod?: string | null;
+  /** طريقة تحصيل الباقي: 'cash_on_delivery' = كاش عند الحضور،
+   *  'online' = أونلاين عند الحضور، null = كامل أونلاين/قديم. */
+  balanceMethod?: string | null;
+  /** المبالغ المتتبعة وقت الكتابة (من stageConfirmedReceipt /
+   *  confirmCashBooking) — مصدر التقسيمة الأول. */
+  paidOnlineAmount?: number | null;
+  paidCashAmount?: number | null;
+  /** طريقة تحصيل الباقي الفعلية بعد دفعه (للمدفوع الكامل). */
+  balancePaidMethod?: string | null;
+  /** العربون الفعلي للحجز (لقطة التاجر أو عربون مورد القاعة) —
+   *  لتقسيم المعلّق قبل دفع العربون: العربون أونلاين والباقي كاش. */
+  depositAmount?: number | null;
 }
 
 // مال سطر حجز واحد: مدفوع/مورّد/معلّق/مسترد — الحجوزات اشتراك فقط بلا عمولة أبدًا.
@@ -154,12 +189,55 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
       ? paidSoFar
       : 0;
   const supplied = sold ? total : 0;
+  // المعلّق = الباقي المنتظر (الإجمالي − المدفوع): للحجز الجزئي
+  // (عربون قاعة اتأكد والباقي لسه) وللإيصال المقدَّم/بانتظار التأكيد.
+  // الملغي/no-show صفر. اسم الاختبار «holds the rest» هو السلوك
+  // المقصود — القيمة كانت صفر غلط (2026-12-08).
   const hold = b.status === 'cancelled' || b.status === 'no_show'
     ? 0
-    : b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'awaiting_payment_confirmation'
+    : b.paymentStatus === 'partially_paid'
+      || b.paymentStatus === 'receipt_submitted'
+      || b.paymentStatus === 'awaiting_payment_confirmation'
+      || b.paymentStatus === 'pending_cod'
       ? round2(total - paidSoFar)
       : 0;
-  return { paid, supplied, hold, refunded, commission: 0, gross: total };
+  // تقسيمة المدفوع/المعلّق حسب طريقة التحصيل: المصدر الأول
+  // المبالغ المتتبعة وقت الكتابة (paidOnlineAmount/paidCashAmount)
+  // — مجموعها يساوي paid دايمًا. البديل لصفوف قديمة بلا تتبع:
+  // طريقة الدفع (كاش = كاش، غيره = أونلاين).
+  const trackedOnline = round2(b.paidOnlineAmount ?? 0);
+  const trackedCash = round2(b.paidCashAmount ?? 0);
+  const cod = isCodPaymentMethod(b.paymentMethod);
+  let paidOnline: number;
+  let paidCash: number;
+  if (trackedOnline + trackedCash > 0) {
+    paidOnline = Math.min(trackedOnline, paid);
+    paidCash = round2(paid - paidOnline);
+  } else if (cod) {
+    paidOnline = 0;
+    paidCash = paid;
+  } else {
+    paidOnline = paid;
+    paidCash = 0;
+  }
+  // المعلّق: كله-كاش (pending_cod) → كاش كله. باقي كاش: لو العربون
+  // لسه مدفعش، الجزء الأونلاين من المعلّق هو العربون بس والباقي
+  // كاش؛ ولو العربون اتدفع (partially_paid) فالمعلّق كله باقي
+  // كاش. غيره (عربون/باقي أونلاين، إيصال بانتظار التأكيد) أونلاين.
+  let holdOnline: number;
+  let holdCash: number;
+  if (cod) {
+    holdOnline = 0;
+    holdCash = hold;
+  } else if (b.balanceMethod === 'cash_on_delivery') {
+    const depDue = b.paymentStatus === 'partially_paid' ? 0 : round2(b.depositAmount ?? 0);
+    holdOnline = Math.min(depDue, hold);
+    holdCash = round2(hold - holdOnline);
+  } else {
+    holdOnline = hold;
+    holdCash = 0;
+  }
+  return { paid, supplied, hold, refunded, commission: 0, gross: total, paidOnline, paidCash, holdOnline, holdCash };
 }
 
 /** إجماليات التقرير من السطور + مبالغ الاشتراكات والإعلانات والتكاليف.
@@ -192,6 +270,14 @@ export interface FinanceTotals {
   costs: number;
   profit: number;
   profitFormula: string;
+  /** تقسيمة المدفوع/المعلّق حسب طريقة التحصيل (Ahmed 2026-12-08
+   *  20:26/20:29/20:30) — بتتصالح: paid = paidOnline + paidCash،
+   *  hold = holdOnline + holdCash. سطور قديمة بلا تقسيمة بتتجمّع
+   *  بـ ?? 0 (كلها أونلاين أصلًا في bookingMoney/orderMoney). */
+  paidOnline: number;
+  paidCash: number;
+  holdOnline: number;
+  holdCash: number;
 }
 
 export const PROFIT_FORMULA = 'paid + subscription + adRevenue - commission - refunded - costs';
@@ -225,5 +311,51 @@ export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBuck
     costs,
     profit: round2(paid + subscription + adRevenue - commission - refunded - costs),
     profitFormula: PROFIT_FORMULA,
+    paidOnline: sum((l) => l.paidOnline ?? 0),
+    paidCash: sum((l) => l.paidCash ?? 0),
+    holdOnline: sum((l) => l.holdOnline ?? 0),
+    holdCash: sum((l) => l.holdCash ?? 0),
   };
+}
+
+/** أجزاء الدفع لحجز واحد — لعمولة الموظف المتراكمة مع كل دفعة
+ *  (Ahmed 2026-12-08 20:31): العمولة بتنزل على قد اللي اتدفع
+ *  فعلًا، وكل دفعة بتاخد عمولتها وقتها. الحجز بيتفكك لجزأين:
+ *  - الجزء الأول (العربون/الدفعة الأونلاين الأولى): المبلغ
+ *    الأونلاين المتتبع، بتاريخ paidAt (أول تأكيد دفع).
+ *  - الباقي: المبلغ المتبقي (paidAmount − الجزء الأول)، بتاريخ
+ *    balancePaidAt إن وُجد (دفع الباقي عند الحضور)، وإلا paidAt.
+ *  حجز مدفوع كاملًا دفعة واحدة → جزء واحد بالإجمالي. حجز بلا
+ *  دفعات → ولا جزء. معدل ثابت ⇒ مجموع عمولة الجزأين = عمولة
+ *  الإجمالي. الصفوف القديمة بلا تتبع: الجزء الأول = paidAmount
+ *  كاملًا بتاريخ paidAt (سلوك فرع الإحالة الأصلي). */
+export interface BookingPaymentPart {
+  amount: number;
+  at: Date | null;
+}
+export function bookingPaymentParts(b: {
+  paidAmount?: number | null;
+  paidOnlineAmount?: number | null;
+  paidCashAmount?: number | null;
+  paidAt?: Date | null;
+  balancePaidAt?: Date | null;
+}): BookingPaymentPart[] {
+  const totalPaid = round2(b.paidAmount ?? 0);
+  if (totalPaid <= 0) return [];
+  const online = round2(b.paidOnlineAmount ?? 0);
+  const cash = round2(b.paidCashAmount ?? 0);
+  if (online + cash <= 0) {
+    // صف قديم بلا تتبع: دفعة واحدة بالإجمالي المدفوع.
+    return [{ amount: totalPaid, at: b.paidAt ?? null }];
+  }
+  const parts: BookingPaymentPart[] = [];
+  if (online > 0) parts.push({ amount: online, at: b.paidAt ?? null });
+  // الباقي (كاش عند الحضور أو أونلاين عند الحضور): بتاريخ دفعه
+  // الفعلي balancePaidAt؛ وكله-كاش دفعة واحدة بيوصل هنا برضه
+  // (online = 0 فالباقي = الإجمالي).
+  const rest = round2(totalPaid - online);
+  if (rest > 0) {
+    parts.push({ amount: rest, at: b.balancePaidAt ?? b.paidAt ?? null });
+  }
+  return parts;
 }

@@ -74,8 +74,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // the courier-nearby once-only flag
     // Delivery.courierNearbyNotifiedAt (فكرة 8) = 145, + 1 for the
     // order-chat OrderMessage.createdAt = 146, + 1 for
-    // ExpenseCategory.createdAt (مصروفات الشركة 2026-12-08) = 147.
-    expect(timestamptz).toBe(147);
+    // ExpenseCategory.createdAt (مصروفات الشركة 2026-12-08) = 147, + 1
+    // for Booking.balancePaidAt (سياسة دفع التاجر 2026-12-08) = 148.
+    expect(timestamptz).toBe(148);
+
 
 
     await ds.destroy().catch(() => undefined);

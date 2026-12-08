@@ -31,6 +31,7 @@ import {
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
   ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket,
+  vendorPaymentMode, isSplitPaymentMode, balanceMethodForMode, VENDOR_PAYMENT_MODES,
 } from '../entities';
 import {
   normalizeReceiptRef, extractReceiptPayee, namesMatch, sha256Hex,
@@ -42,7 +43,7 @@ import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
 import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
-import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails } from '../entities';
+import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails, VendorPaymentMode } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
@@ -161,6 +162,14 @@ function cairoNowMinutes(): number {
  *  scheduler, F-Subs, cancels such rows for real; until it runs, the
  *  slot is already free here). */
 export const BOOKING_HOLD_MS = 24 * 3600 * 1000;
+/** سياسة دفع الحجوزات للتاجر (Ahmed 2026-12-08 20:24 + 20:26 + 20:29)
+ *  — تلغي قاعدة «ملعب/دكتور = كامل بس» الصلبة من فرع
+ *  fix-field-booking-fullpay (الفرع ده اتلغى واستُبدل بفرع
+ *  fix-vendor-payment-policy): التاجر هو اللي يحدد من 4 اختيارات
+ *  (online_full / cash_full / split_cash / split_online — انظر
+ *  Vendor.paymentMode في entities.ts). الوضع الافتراضي لتاجر لسه
+ *  محددش: كله أونلاين. stagedReceiptExpectation وstageConfirmedReceipt
+ *  بيقروا الوضع من التاجر (أو من لقطة الحجز)، مش من نوع المورد. */
 export function isStaleAwaitingBooking(b: { status: string; createdAt?: Date | string | null }): boolean {
   if (b.status !== 'awaiting_payment_confirmation') return false;
   if (!b.createdAt) return false;
@@ -4265,6 +4274,26 @@ export class CommerceService {
   /** Customer submits his payment receipt for a booking. Bookings are
    *  prepaid-only, so the amount must equal totalPrice exactly and the
    *  method must match the booking's method. */
+  /** الوضع الفعلي لحجز: لقطته وقت الإنشاء أولًا (تغيير التاجر
+   *  لسياسته بعدها مبيغيّرش حجوزات قديمة)، وإلا وضع التاجر الحالي
+   *  (حجوزات قديمة قبل الميزة لقطتها null). */
+  private bookingPaymentMode(bk: Booking, vendor?: Vendor | null): VendorPaymentMode {
+    if (bk.paymentMode && (VENDOR_PAYMENT_MODES as readonly string[]).includes(bk.paymentMode)) {
+      return bk.paymentMode as VendorPaymentMode;
+    }
+    return vendorPaymentMode(vendor ?? null);
+  }
+
+  /** عربون التاجر للتقسيم (لقطة الحجز، وإلا الوضع الحالي للتاجر) —
+   *  للأنواع اللي ملهاش عربون من نوعها بس (ملعب/كشف/خدمة/درس).
+   *  القاعة عربونها من المورد، والطاولة إجماليها هو العربون نفسه —
+   *  فالـ helper ده بيرجع 0 ليهم. */
+  private vendorDepositFor(bk: Booking, r: BookableResource | null, vendor?: Vendor | null): number {
+    if (r?.type === 'hall' || r?.type === 'table') return 0;
+    if (!isSplitPaymentMode(this.bookingPaymentMode(bk, vendor))) return 0;
+    return Number(bk.vendorDepositAmount ?? vendor?.depositAmount ?? 0);
+  }
+
   /** R35-HALLS (D-02 staged deposit): the amount a hall booking
    *  currently accepts as a receipt. Stage 1 = the deposit
    *  (depositAmount, while depositPaid < depositAmount); stage 2 =
@@ -4277,18 +4306,71 @@ export class CommerceService {
    *  also accepted (alsoAccepts): a customer may pay everything up
    *  front instead of the deposit — the legacy full-pay path (R15
    *  pay_booking) stays valid; the confirm tail settles depositPaid +
-   *  paidAmount either way. */
-  private stagedReceiptExpectation(bk: Booking, r: BookableResource | null): { expected: number; stage: 'deposit' | 'balance' | 'full'; alsoAccepts?: number } | null {
+   *  paidAmount either way.
+   *
+   *  سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29) — الوضع
+   *  بييجي من التاجر (vendor.paymentMode، والافتراضي كله أونلاين):
+   *  - cash_full: مفيش إيصال أونلاين أصلًا (الدفع كاش عند الحضور).
+   *  - online_full: الإجمالي كاملًا؛ وسطر جزئي قديم مسجّل يترفض
+   *    400 «راجع الإدارة» بدل ما نطالب بالإجمالي فوق الجزئي فيدفع
+   *    العميل مرتين (الحارس ده من فرع fix-field-booking-fullpay —
+   *    نحتفظ بيه).
+   *  - split_cash / split_online: القاعة عربونها من المورد (منطق
+   *    موجود)، والطاولة إجماليها هو العربون نفسه، وأي نوع تاني
+   *    (ملعب/كشف/خدمة/درس) عربونه من لقطة الحجز
+   *    (vendorDepositAmount — من التاجر وقت الإنشاء). */
+  private stagedReceiptExpectation(bk: Booking, r: BookableResource | null, vendor?: Vendor | null): { expected: number; stage: 'deposit' | 'balance' | 'full'; alsoAccepts?: number } | null {
     const total = Number(bk.totalPrice);
     const paid = Number(bk.paidAmount ?? 0);
     if (paid >= total - 0.005) return null;
-    if (r?.type !== 'hall') return { expected: total, stage: 'full' };
-    const deposit = Number(r.depositAmount ?? 0);
-    const depositPaid = Number(bk.depositPaid ?? 0);
-    if (deposit > 0 && depositPaid < deposit - 0.005) {
-      return { expected: deposit, stage: 'deposit', alsoAccepts: total };
+    const mode: VendorPaymentMode = this.bookingPaymentMode(bk, vendor);
+    // كله-كاش: مفيش إيصال أونلاين — الدفع كاش عند الحضور.
+    if (mode === 'cash_full') {
+      throw new BadRequestException('هذا الحجز كله كاش عند الحضور — مفيش إيصال أونلاين');
     }
-    return { expected: round2(total - paid), stage: 'balance' };
+    // حارس الدفع المزدوج (من الفرع القديم — نحتفظ بيه): تاجر
+    // كامل-بس وفيه سطر جزئي قديم مسجّل → نرفض بدل ما نطالب
+    // بالإجمالي كاملًا فوق الجزئي. submitBookingReceipt وmarkBookingPaid
+    // الاتنين بيعدّوا من هنا.
+    if (mode === 'online_full' && paid > 0 && paid < total - 0.005) {
+      throw new BadRequestException('هذا الحجز مسجّل عليه دفعة جزئية قديمة — راجع الإدارة');
+    }
+    if (r?.type === 'hall') {
+      // القاعة: التاجر الكامل-بس بياخد الإجمالي كاملًا (العربون
+      // متجاوز)؛ التاجر المقسّط بياخد عربون المورد ثم الباقي.
+      if (mode === 'online_full') return { expected: total, stage: 'full' };
+      const deposit = Number(r.depositAmount ?? 0);
+      const depositPaid = Number(bk.depositPaid ?? 0);
+      if (deposit > 0 && depositPaid < deposit - 0.005) {
+        return { expected: deposit, stage: 'deposit', alsoAccepts: total };
+      }
+      // الباقي كاش عند الحضور (split_cash): مفيش إيصال أونلاين
+      // للباقي — التاجر بيأكد استلام الكاش عند الحضور.
+      if (bk.balanceMethod === 'cash_on_delivery') {
+        throw new BadRequestException('الباقي كاش عند الحضور — مفيش إيصال أونلاين للباقي، التاجر بيأكد استلام الكاش عند الحضور');
+      }
+      return { expected: round2(total - paid), stage: 'balance' };
+    }
+    // الطاولة: إجماليها هو العربون نفسه — التقسيم مبيغيّرش حاجة.
+    if (r?.type === 'table') return { expected: total, stage: 'full' };
+    if (isSplitPaymentMode(mode)) {
+      // عربون التاجر (لقطة الحجز — من التاجر وقت الإنشاء).
+      const dep = this.vendorDepositFor(bk, r, vendor);
+      if (dep >= 10 && dep < total - 0.005) {
+        const depPaid = Number(bk.depositPaid ?? 0);
+        if (depPaid < dep - 0.005) {
+          return { expected: dep, stage: 'deposit', alsoAccepts: total };
+        }
+        // الباقي كاش عند الحضور (split_cash): مفيش إيصال أونلاين
+        // للباقي — التاجر بيأكد استلام الكاش عند الحضور.
+        if (bk.balanceMethod === 'cash_on_delivery') {
+          throw new BadRequestException('الباقي كاش عند الحضور — مفيش إيصال أونلاين للباقي، التاجر بيأكد استلام الكاش عند الحضور');
+        }
+        return { expected: round2(total - paid), stage: 'balance' };
+      }
+      // عربون ناقص/تالف/أكبر من الإجمالي → نرجع للكامل (دفاع).
+    }
+    return { expected: total, stage: 'full' };
   }
 
   /** R35-HALLS (D-02): the shared tail of a vendor-confirmed booking
@@ -4297,21 +4379,50 @@ export class CommerceService {
    *  lands in depositPaid; the booking CONFIRMS on the deposit
    *  receipt (status='confirmed'); paymentStatus is 'partially_paid'
    *  until the cumulative money reaches the total. Used by
-   *  confirmBookingReceipt and its confirmBookingPayment alias. */
-  private stageConfirmedReceipt(b: Booking, r: BookableResource | null) {
+   *  confirmBookingReceipt and its confirmBookingPayment alias.
+   *
+   *  سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): الإيصال
+   *  الأونلاين بيتحسب في paidOnlineAmount (عشان التقارير تقسم
+   *  المدفوع أونلاين/كاش)؛ والعربون بيتتبع في depositPaid للقاعة
+   *  ولعربون التاجر. تاجر online_full مبيقبلش جزئي بعد التأكيد
+   *  (الحارس ده بدل FULL_PAY الصلب من الفرع القديم)؛ وحجز
+   *  cash_full مبيوصلش هنا أصلًا (مفيش إيصال — دفاع في العمق).
+   *  لما إيصال الباقي يكمّل الدفع، بيتسجّل balancePaidMethod =
+   *  'online' + balancePaidAt (لعمولة الموظف على كل دفعة). */
+  private stageConfirmedReceipt(b: Booking, r: BookableResource | null, vendor?: Vendor | null) {
+    const wasPartial = b.paymentStatus === 'partially_paid';
     const receipt = Number(b.receiptAmount ?? 0);
     b.paidAmount = round2(Number(b.paidAmount ?? 0) + receipt);
-    if (r?.type === 'hall') {
-      const deposit = Number(r.depositAmount ?? 0);
-      if (deposit > 0 && Number(b.depositPaid ?? 0) < deposit) {
-        b.depositPaid = Math.min(deposit, round2(Number(b.depositPaid ?? 0) + receipt));
-      }
+    // المدفوع أونلاين فعلًا (التقارير بتقسم بيه): كل إيصال مؤكد
+    // أونلاين — ومجموع paidOnlineAmount + paidCashAmount = paidAmount.
+    b.paidOnlineAmount = round2(Number(b.paidOnlineAmount ?? 0) + receipt);
+    // تتبع العربون: قاعة (منطق موجود) أو عربون التاجر.
+    const dep = r?.type === 'hall'
+      ? Number(r.depositAmount ?? 0)
+      : this.vendorDepositFor(b, r, vendor);
+    if (dep > 0 && Number(b.depositPaid ?? 0) < dep) {
+      b.depositPaid = Math.min(dep, round2(Number(b.depositPaid ?? 0) + receipt));
+    }
+    const mode: VendorPaymentMode = this.bookingPaymentMode(b, vendor);
+    // حارس الكامل-بس: تاجر online_full + جزئي بعد التأكيد → 400.
+    // الرمي قبل أي save فمفيش كتابة جزئية.
+    if (mode === 'cash_full') {
+      throw new BadRequestException('هذا الحجز كله كاش عند الحضور — مفيش إيصال أونلاين');
+    }
+    if (mode === 'online_full' && Number(b.paidAmount) < Number(b.totalPrice) - 0.005) {
+      throw new BadRequestException('التاجر ده بيقبل الدفع الكامل أونلاين بس — مفيش دفع جزئي');
     }
     b.status = 'confirmed';
     b.paymentStatus = Number(b.paidAmount) >= Number(b.totalPrice) - 0.005 ? 'paid' : 'partially_paid';
     b.receiptStatus = 'confirmed';
     b.receiptConfirmedAt = new Date();
     if (!b.paidAt) b.paidAt = new Date();
+    // إيصال الباقي كمّل الدفع: الباقي اتحصّل أونلاين — لحظته
+    // بتتسجّل لعمولة الموظف على كل دفعة.
+    if (wasPartial && b.paymentStatus === 'paid') {
+      b.balancePaidMethod = 'online';
+      if (!b.balancePaidAt) b.balancePaidAt = new Date();
+    }
   }
 
   async submitBookingReceipt(bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
@@ -4348,7 +4459,7 @@ export class CommerceService {
     // FULL total is also accepted (a customer may pay everything up
     // front). Anything else keeps the exact-amount rule.
     const bkResource = bk.resourceId ? await this.resources.findOne({ where: { id: bk.resourceId } }) : null;
-    const staged = this.stagedReceiptExpectation(bk, bkResource);
+    const staged = this.stagedReceiptExpectation(bk, bkResource, bkVendor);
     if (!staged) throw new BadRequestException('Booking is already paid in full');
     const expected = staged.expected;
     const alsoOk = staged.alsoAccepts != null && Math.abs(input.amount - staged.alsoAccepts) <= 0.005;
@@ -4622,7 +4733,9 @@ export class CommerceService {
     // R35-HALLS (D-02): staged deposit — the confirmed receipt moves
     // paidAmount/depositPaid and the booking confirms on the deposit.
     const crResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
-    this.stageConfirmedReceipt(b, crResource);
+    const crVendorId = await this.vendorIdForBooking(b);
+    const crVendor = crVendorId ? await this.vendors.findOne({ where: { id: crVendorId } }) : null;
+    this.stageConfirmedReceipt(b, crResource, crVendor);
     await this.bookings.save(b);
     await this.receipts.update(
       { kind: 'booking', bookingId: b.id, status: 'pending' },
@@ -4946,7 +5059,9 @@ export class CommerceService {
           const b = await this.bookings.findOne({ where: { id: receipt.bookingId } });
           if (b && (b.status === 'awaiting_payment_confirmation' || b.status === 'confirmed')) {
             const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
-            this.stageConfirmedReceipt(b, r);
+            const rVendorId = await this.vendorIdForBooking(b);
+            const rVendor = rVendorId ? await this.vendors.findOne({ where: { id: rVendorId } }) : null;
+            this.stageConfirmedReceipt(b, r, rVendor);
             await this.bookings.save(b);
             await this.receipts.update({ id: receipt.id }, { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() });
             await this.notify(b.userId, 'booking', 'تم تأكيد الحجز بعد النزاع', `المالك راجع النزاع وأكّد دفع الحجز ${b.bookingNumber}`, { bookingId: b.id, actionKind: 'dispute_upheld' });
@@ -7012,7 +7127,15 @@ export class CommerceService {
       // booking read, so the UI prices the staged receipts without a
       // second call — depositAmount (the resource's), depositPaid and
       // paidAmount (already on the row via ...b), balanceDue.
-      depositAmount: r ? Number(r.depositAmount ?? 0) : null,
+      // سياسة دفع التاجر (Ahmed 2026-12-08 20:29): العربون الفعلي —
+      // القاعة من المورد، والتقسيم من لقطة التاجر
+      // (vendorDepositAmount)، وغيره من المورد (0 للملعب/الكشف).
+      // اللقطة وباقي حقول السياسة (paymentMode / balanceMethod /
+      // balancePaidMethod / paidOnlineAmount / paidCashAmount) بتيجي
+      // من ...b فوق.
+      depositAmount: r?.type === 'hall'
+        ? Number(r.depositAmount ?? 0)
+        : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : (r ? Number(r.depositAmount ?? 0) : null)),
       balanceDue: Math.max(0, round2(Number(b.totalPrice) - Number(b.paidAmount ?? 0))),
       // S4b — same snapshot / changed-warning / 1-hour deadline as
       // presentOrder (names stripped — the customer sees the number
@@ -7149,11 +7272,19 @@ export class CommerceService {
     if (dto.date === todayStr && minutesOf(startTime) <= cairoNowMinutes()) {
       throw new BadRequestException('Cannot book a time that already passed today');
     }    assertSupportedMethod(dto.paymentMethod);
-    if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
-      throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
-    }
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
+    // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): التاجر هو
+    // اللي يحدد — كله أونلاين (الافتراضي) يرفض الكاش؛ كله كاش يرفض
+    // الأونلاين؛ التقسيم عربونه أونلاين دائمًا فالكاش مرفوض عند الإنشاء.
+    const bkMode = vendorPaymentMode(vendor);
+    if (bkMode === 'cash_full') {
+      if (dto.paymentMethod !== 'cash_on_delivery') {
+        throw new BadRequestException('التاجر ده بيقبل الكاش بس — الدفع كاش عند الحضور');
+      }
+    } else if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
+      throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
+    }
     // Fix round 23 (X3): createBooking checked NO vendor status at
     // all — a pending (or suspended) vendor's resource could be
     // booked. Checkout is approved-vendors only.
@@ -7181,8 +7312,14 @@ export class CommerceService {
         if (!_st.exhausted && _st.hasPriorConsultation && _st.price === 0) zeroTotalFollowup = true;
       }
     }
-    const detail = zeroTotalFollowup ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
-    if (!zeroTotalFollowup && !detail) throw new BadRequestException('Vendor does not offer this payment method');
+    // الكاش بلا رقم: تفاصيل الدفع تُفحص للطرق الأونلاين بس؛ الكاش
+    // يُفحص تفعيله في القائمة (نمط createOrder نفسه).
+    const isCashBooking = dto.paymentMethod === 'cash_on_delivery';
+    const detail = zeroTotalFollowup || isCashBooking ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
+    if (!zeroTotalFollowup && !isCashBooking && !detail) throw new BadRequestException('Vendor does not offer this payment method');
+    if (!zeroTotalFollowup && isCashBooking && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes('cash_on_delivery')) {
+      throw new BadRequestException('Vendor does not offer this payment method');
+    }
 
     // Fix round 8 — optional productId: the product must belong to the
     // resource's vendor, and when present the price comes from it (the
@@ -7441,9 +7578,19 @@ export class CommerceService {
           date: dto.date, startTime: startTime, endTime,
           hoursCount: hours, totalPrice,
           depositPaid: r.type === 'table' ? Number(r.depositAmount) : 0,
-          status: 'awaiting_payment_confirmation',
+          // سياسة الدفع (لقطة من التاجر وقت الإنشاء): الوضع + طريقة
+          // تحصيل الباقي + مبلغ العربون (للتقسيم في الأنواع اللي ملهاش
+          // عربون من نوعها — القاعة من المورد، والطاولة إجماليها هو
+          // العربون). كله-كاش: الحجز مؤكد من إنشائه والدفع معلّق كاش
+          // عند الحضور (pending_cod) — مفيش إيصال أونلاين أصلًا.
+          paymentMode: bkMode,
+          balanceMethod: balanceMethodForMode(bkMode),
+          vendorDepositAmount: isSplitPaymentMode(bkMode) && r.type !== 'hall' && r.type !== 'table'
+            ? Number(vendor.depositAmount ?? 0) || null
+            : null,
+          status: bkMode === 'cash_full' ? 'confirmed' : 'awaiting_payment_confirmation',
           paymentMethod: dto.paymentMethod,
-          paymentStatus: 'awaiting_payment_confirmation',
+          paymentStatus: bkMode === 'cash_full' ? 'pending_cod' : 'awaiting_payment_confirmation',
           vendorPaymentDetail: detail,
           // S4b — payment-setup snapshot at BOOKING time (same purpose
           // as the order snapshot; names stripped by the presenter).
@@ -7561,7 +7708,14 @@ export class CommerceService {
       quotedPrice = Number(quote.price);
     }
     assertSupportedMethod(dto.paymentMethod);
-    if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
+    // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29 — نفس قاعدة
+    // createBooking): كله-كاش يرفض الأونلاين، وغيره يرفض الكاش.
+    const svcMode = vendorPaymentMode(vendor);
+    if (svcMode === 'cash_full') {
+      if (dto.paymentMethod !== 'cash_on_delivery') {
+        throw new BadRequestException('التاجر ده بيقبل الكاش بس — الدفع كاش عند الحضور');
+      }
+    } else if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
       throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
@@ -7573,10 +7727,15 @@ export class CommerceService {
       throw new BadRequestException('timeSlot must be morning, afternoon, evening or HH:MM');
     }
     // R35 (D2) — a free service (price 0) owes nothing: no vendor
-    // payment detail can be required for it.
+    // payment detail can be required for it. الكاش بلا رقم: تفاصيل
+    // الدفع تُفحص للطرق الأونلاين بس (نمط createBooking نفسه).
     const zeroTotalService = Number(product.price) === 0;
-    const detail = zeroTotalService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
-    if (!zeroTotalService && !detail) throw new BadRequestException('Vendor does not offer this payment method');
+    const isCashService = dto.paymentMethod === 'cash_on_delivery';
+    const detail = zeroTotalService || isCashService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
+    if (!zeroTotalService && !isCashService && !detail) throw new BadRequestException('Vendor does not offer this payment method');
+    if (!zeroTotalService && isCashService && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes('cash_on_delivery')) {
+      throw new BadRequestException('Vendor does not offer this payment method');
+    }
     const endTime = addMinutes(startTime, 60);
     // R35 fix (Sections item 24 / D-43) — LESSON bookings (education-
     // category vendors) DO get a conflict check + hours enforcement,
@@ -7598,9 +7757,14 @@ export class CommerceService {
       userId: user.id, resourceId: null, vendorId: vendor.id,
       productId: product.id, date: dto.date, startTime, endTime,
       hoursCount: 1, totalPrice: quotedPrice ?? Number(product.price), depositPaid: 0,
-      status: 'awaiting_payment_confirmation' as const,
+      // سياسة الدفع (لقطة — نفس createBooking): حجوزات الخدمة بلا
+      // مورد، فعربون التاجر يسري عليها في التقسيم.
+      paymentMode: svcMode,
+      balanceMethod: balanceMethodForMode(svcMode),
+      vendorDepositAmount: isSplitPaymentMode(svcMode) ? Number(vendor.depositAmount ?? 0) || null : null,
+      status: (svcMode === 'cash_full' ? 'confirmed' : 'awaiting_payment_confirmation') as 'confirmed' | 'awaiting_payment_confirmation',
       paymentMethod: dto.paymentMethod,
-      paymentStatus: 'awaiting_payment_confirmation' as const,
+      paymentStatus: (svcMode === 'cash_full' ? 'pending_cod' : 'awaiting_payment_confirmation') as 'pending_cod' | 'awaiting_payment_confirmation',
       vendorPaymentDetail: detail,
       // S4b — snapshot the vendor's payment details at booking creation
       // (same as createOrder/createBooking): if the vendor changes his
@@ -7944,7 +8108,9 @@ export class CommerceService {
     // the canonical path; this legacy endpoint must not 400 it as
     // "already confirmed"). Non-staged bookings keep the old gate.
     const mpResource = bk.resourceId ? await this.resources.findOne({ where: { id: bk.resourceId } }) : null;
-    const mpStaged = this.stagedReceiptExpectation(bk, mpResource);
+    const mpVendorId = await this.vendorIdForBooking(bk);
+    const mpVendor = mpVendorId ? await this.vendors.findOne({ where: { id: mpVendorId } }) : null;
+    const mpStaged = this.stagedReceiptExpectation(bk, mpResource, mpVendor);
     if (!mpStaged) return this.presentBookingLoaded(bk);
     if (bk.status !== 'awaiting_payment_confirmation' && !(bk.status === 'confirmed' && mpStaged.stage !== 'full')) {
       throw new BadRequestException(`Booking is ${bk.status}`);
@@ -8038,7 +8204,7 @@ export class CommerceService {
     // table is updated unconditionally below (the gate above proved
     // a pending receipt existed).
     const cbResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
-    this.stageConfirmedReceipt(b, cbResource);
+    this.stageConfirmedReceipt(b, cbResource, v);
     // Fix round 14 — a direct confirm also confirms a pending receipt
     // (same rule as confirmPayment: the receipt path is canonical,
     // this endpoint is its alias with the same receipt requirement —
@@ -8063,6 +8229,65 @@ export class CommerceService {
     // Fix round 6, I3 — the confirm response used to return the RAW row
     // (no endTime enrichment: no durationMinutes/slotMinutes/endHour),
     // while create/list/single all return the enriched shape.
+    return this.presentBookingLoaded(b);
+  }
+
+  /** تأكيد التاجر لاستلام الكاش (Ahmed 2026-12-08 20:26 + 20:29) —
+   *  POST /bookings/:id/confirm-cash. بلا إيصال (الكاش بلا إيصال):
+   *  التاجر هو اللي بيأكد إنه استلم الكاش عند الحضور. حالتان:
+   *  - كله-كاش (cash_full): الحجز مؤكد + pending_cod → paid كاملًا
+   *    كاش (paidCashAmount = الإجمالي).
+   *  - تقسيم والباقي كاش (split_cash): الحجز مؤكد + partially_paid
+   *    → paid؛ الباقي (الإجمالي − المدفوع أونلاين) بيتسجّل كاش
+   *    (paidCashAmount) + balancePaidMethod = 'cash_on_delivery' +
+   *    balancePaidAt (لعمولة الموظف على كل دفعة).
+   *  الباقي الأونلاين (split_online) مبيعديش من هنا أبدًا — ليه
+   *  مسار الإيصال (confirm-receipt). الملغي/المدفوع أصلًا 400،
+   *  وغير التاجر/المالك 403. */
+  async confirmCashBooking(bookingId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    const b = await this.bookings.findOne({ where: { id: bookingId } });
+    if (!b) throw new NotFoundException('Booking not found');
+    const vendorId = await this.vendorIdForBooking(b);
+    const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the vendor can confirm cash payment');
+    }
+    if (b.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
+    if (b.paymentStatus === 'paid') throw new BadRequestException('Booking is already paid');
+    const mode = this.bookingPaymentMode(b, v);
+    const total = Number(b.totalPrice);
+    const paidSoFar = Number(b.paidAmount ?? 0);
+    if (mode === 'cash_full') {
+      if (b.paymentStatus !== 'pending_cod') {
+        throw new BadRequestException(`Booking is ${b.paymentStatus} — cash confirmation needs a cash booking`);
+      }
+      b.paidAmount = total;
+      b.paidCashAmount = total;
+      b.paymentStatus = 'paid';
+    } else if (mode === 'split_cash') {
+      if (b.paymentStatus !== 'partially_paid' || b.balanceMethod !== 'cash_on_delivery') {
+        throw new BadRequestException('الباقي الكاش يُؤكَّد بعد دفع العربون أونلاين — الحجز ده لسه مدفعش العربون');
+      }
+      const balance = round2(total - paidSoFar);
+      b.paidAmount = total;
+      b.paidCashAmount = round2(Number(b.paidCashAmount ?? 0) + balance);
+      b.paymentStatus = 'paid';
+      b.balancePaidMethod = 'cash_on_delivery';
+      b.balancePaidAt = new Date();
+    } else {
+      throw new BadRequestException('الحجز ده مش كاش — الباقي الأونلاين بيتأكد بالإيصال (confirm-receipt)');
+    }
+    if (!b.paidAt) b.paidAt = new Date();
+    await this.bookings.save(b);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'booking.cash_confirmed', resourceType: 'booking',
+      resourceId: b.id, resourceName: b.bookingNumber,
+      details: { bookingNumber: b.bookingNumber, amount: total, cashAmount: Number(b.paidCashAmount ?? 0), mode },
+    }));
+    await this.notify(b.userId, 'booking', 'تم تأكيد الدفع نقدًا', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» أكّد استلام المبلغ نقدًا — حجزك ${b.bookingNumber} مدفوع بالكامل`, { bookingId: b.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
     return this.presentBookingLoaded(b);
   }
 
@@ -9886,6 +10111,13 @@ export class BookingsController {
   @RequirePermissions('bookings.confirm_payment')
   @Post(':id/confirm-receipt') confirmReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.confirmBookingReceipt(id, u);
+  }
+  /** سياسة دفع التاجر (Ahmed 2026-12-08 20:26 + 20:29) — التاجر
+   *  بيأكد استلام الكاش عند الحضور: حجز كله-كاش كاملًا، أو باقي
+   *  التقسيم الكاش. بلا إيصال. */
+  @RequirePermissions('bookings.confirm_payment')
+  @Post(':id/confirm-cash') confirmCash(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.confirmCashBooking(id, u);
   }
   @RequirePermissions('bookings.confirm_payment')
   @Post(':id/reject-receipt') rejectReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string; reasonCode?: string }) {
