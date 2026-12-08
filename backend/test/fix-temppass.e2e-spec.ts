@@ -242,9 +242,10 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     expect([200, 201]).toContain(login.status);
     expect(login.body.token).toBeTruthy();
     expect(login.body.mustChangePassword).toBe(true);
-    // Restore a known password so later specs on this fresh DB are unaffected.
+    // Restore the SEED password (not a new one) so later specs on this
+    // fresh DB — e.g. unified-login's seed-courier login — are unaffected.
     const ch = await req('POST', '/auth/change-password', login.body.token as string, {
-      currentPassword: temp, newPassword: 'SeedCourier123',
+      currentPassword: temp, newPassword: seedPassword(),
     });
     expect([200, 201]).toContain(ch.status);
   });
@@ -259,9 +260,10 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     const emp = login.body.employee as Record<string, unknown> | null;
     expect(emp).toBeTruthy();
     expect(emp!.accountStatus).toBe('active');
-    // Restore a known password so later specs on this fresh DB are unaffected.
+    // Restore the SEED password (not a new one) so later specs on this
+    // fresh DB — e.g. unified-login's seed-منى login — are unaffected.
     const ch = await req('POST', '/auth/change-password', login.body.token as string, {
-      currentPassword: temp, newPassword: 'SeedMona123',
+      currentPassword: temp, newPassword: seedPassword(),
     });
     expect([200, 201]).toContain(ch.status);
   });
@@ -340,6 +342,10 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
       vendorId: vendor!.id, items: [{ productId: product!.id, quantity: 1 }],
       deliveryType: 'delivery', paymentMethod: 'cash', place: 'ديرب نجم',
     });
+    if (![200, 201].includes(order.status)) {
+      // Diagnostic: surface the server's 400 reason in the log.
+      console.log('D1-1 order failed:', JSON.stringify(order.body));
+    }
     expect([200, 201]).toContain(order.status);
     const orderId = (order.body as Record<string, unknown>).id as string;
     const resources = await req('GET', '/resources?type=field');
