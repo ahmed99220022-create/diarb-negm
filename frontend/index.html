@@ -3960,7 +3960,12 @@ function openOrderTimeline(kind, id){
     + '<div class="kv"><span>وقت الإنشاء</span><b>'+esc(found.created||'—')+'</b></div>'
     + (found.refundRec ? '<div class="kv"><span>الاسترداد '+esc(found.refundRec.no)+'</span><b>'+({pending:'قيد مراجعة الإدارة',approved:'اعتُمد',rejected:'مرفوض'})[found.refundRec.status]+' — '+egp(found.refundRec.amount)+(found.refundRec.rejectReason ? ' — السبب: '+esc(found.refundRec.rejectReason) : '')+'</b></div>' : (found.refund ? '<div class="kv"><span>الاسترداد وفق السياسة</span><b>'+egp(found.refund)+'</b></div>' : ''))
     + '<h4 style="margin:14px 0 4px">سجل تغيّر الحالة</h4>' + orderTimelineHTML(found.ent)
-    + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>';
+    /* تعديل الطلب (فكرة 7): زر «تعديل الطلب» جوه تفاصيل الطلب للعميل
+       بس، ويظهر بس والطلب قابل للتعديل (canEdit من الخادم: لسه
+       بانتظار تأكيد التاجر وبلا إيصال مدفوع). */
+    + '<div class="form-actions">'
+    + ((found.kind==='order' && found.ent && found.ent.mine && found.ent.canEdit && found.ent.serverId) ? '<button class="btn btn-green" onclick="closeModal();w3EditOrder(\''+found.ent.id+'\')">تعديل الطلب</button>' : '')
+    + '<button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>';
   openModal(h);
 }
 function renderMineOrders(){
@@ -22453,6 +22458,9 @@ function w3MirrorOrder(o){
     mine:o.userId===w3MeId(),
     time:w3FmtCairo(o.createdAt), ts:o.createdAt||new Date().toISOString(),
     stockLines:[], stockDeducted:true,
+    /* تعديل الطلب (فكرة 7): هل الطلب قابل للتعديل الآن؟ من الخادم
+       (canEdit) — لسه بانتظار تأكيد التاجر وبلا إيصال مدفوع. */
+    canEdit:!!o.canEdit,
     vendorPaymentDetail:o.vendorPaymentDetail||null, serverStatus:o.status,
     amountDueOnline:(o.amountDueOnline!=null ? Number(o.amountDueOnline) : (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : null)),
     walletCreditApplied:(o.walletCreditApplied!=null ? Number(o.walletCreditApplied) : 0),
@@ -24037,6 +24045,96 @@ function w3CancelOrder(localId){
     else toast('تم إلغاء الطلب '+esc(o.no||''));
     w8ReloadWalletRefunds();
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الطلب.', true); });
+}
+/* ---- تعديل الطلب بعد الإرسال (فكرة 7 من better-features-PROPOSAL.md §ب) ----
+   زر «تعديل الطلب» جوه تفاصيل الطلب للعميل بس، ويظهر بس والطلب قابل
+   للتعديل (canEdit من الخادم: لسه بانتظار تأكيد التاجر وبلا إيصال
+   مدفوع — بعد التأكيد أو الدفع بإيصال الخادم يرفض بـ 409). النافذة:
+   كمية كل بند (+/−)، حذف بند، إضافة صنف من نفس النشاط، وإجمالي تقديري
+   — والخادم هو من يعيد الحساب النهائي ويتحقق من المخزون. المسودة
+   محلية في W3_EDIT_DRAFT حتى الحفظ؛ لا شيء يُرسَل قبل «حفظ التعديل». */
+var W3_EDIT_DRAFT = null;
+function w3EditOrder(localId){
+  var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
+  if(!o || !o.serverId){ toast('تعذّر فتح التعديل.', true); return; }
+  if(!o.canEdit){ toast('لا يمكن تعديل هذا الطلب — أكّده صاحب النشاط أو دُفع بإيصال.', true); return; }
+  var raw = (o.itemsRaw || []).slice();
+  if(!raw.length){ toast('هذا الطلب بلا أصناف قابلة للتعديل.', true); return; }
+  W3_EDIT_DRAFT = { localId: localId, serverId: o.serverId, vendorId: o.biz, no: o.no||'',
+    lines: raw.map(function(it){ return { productId: it.productId, name: it.nameSnapshot||it.nameAr||'منتج', price: Number(it.priceSnapshot||0), qty: Number(it.quantity||1), size: it.size||null }; }),
+    products: null, loading: true };
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تعديل الطلب '+esc(o.no||'')+'</h3><p class="muted">غيّر الكميات أو احذف أصنافًا أو أضف من نفس النشاط — التعديل متاح بس قبل ما يأكد صاحب النشاط الطلب، وسيُعلَم بالتعديل فور حفظه.</p><div id="w3-edit-body"><p class="muted">جارٍ تحميل أصناف النشاط…</p></div>');
+  apiGet('/vendors/'+o.biz+'/products').then(function(prods){
+    if(!W3_EDIT_DRAFT || W3_EDIT_DRAFT.localId!==localId) return;
+    W3_EDIT_DRAFT.products = (prods||[]).filter(function(p){ return p.isAvailable!==false; });
+    W3_EDIT_DRAFT.loading = false;
+    w3EditOrderRender();
+  }).catch(function(){
+    if(!W3_EDIT_DRAFT || W3_EDIT_DRAFT.localId!==localId) return;
+    W3_EDIT_DRAFT.products = []; W3_EDIT_DRAFT.loading = false; w3EditOrderRender();
+  });
+  w3EditOrderRender();
+}
+function w3EditOrderRender(){
+  var d = W3_EDIT_DRAFT; if(!d) return;
+  var el = document.getElementById('w3-edit-body'); if(!el) return;
+  var h = '';
+  d.lines.forEach(function(l, i){
+    h += '<div class="kv"><span>'+esc(l.name)+(l.size ? ' — مقاس '+esc(l.size) : '')+'<br /><span class="muted small">'+egp(l.price)+' للواحد</span></span><b>'
+      + '<button class="btn btn-soft btn-sm" onclick="w3EditQty('+i+',-1)">−</button> '
+      + '<span style="min-width:26px;display:inline-block;text-align:center">'+l.qty+'</span> '
+      + '<button class="btn btn-soft btn-sm" onclick="w3EditQty('+i+',1)">+</button> '
+      + '<button class="btn btn-danger btn-sm" onclick="w3EditRemove('+i+')">حذف</button></b></div>';
+  });
+  var total = 0; d.lines.forEach(function(l){ total += l.price*l.qty; });
+  h += '<div class="kv"><span>الإجمالي الجديد (تقديري — الخادم يعيد الحساب)</span><b class="price">'+egp(total)+'</b></div>';
+  h += '<p class="small muted">رسوم التوصيل تُعاد حسابها من الخادم — الإجمالي هنا للبنود فقط.</p>';
+  if(!d.loading && d.products && d.products.length){
+    var inList = {}; d.lines.forEach(function(l){ inList[l.productId+'|'+(l.size||'')] = true; });
+    var opts = d.products.filter(function(p){ return !inList[p.id+'|']; }).map(function(p){ return '<option value="'+p.id+'">'+esc(p.nameAr)+' — '+egp(p.price)+(p.stock!=null ? ' (متاح: '+p.stock+')' : '')+'</option>'; }).join('');
+    if(opts){
+      h += '<div class="field"><label for="w3-edit-add">إضافة صنف من نفس النشاط</label><div style="display:flex;gap:6px"><select id="w3-edit-add" style="flex:1">'+opts+'</select>'
+        + '<input id="w3-edit-add-qty" type="number" min="1" value="1" style="width:64px" aria-label="الكمية" />'
+        + '<button class="btn btn-soft" onclick="w3EditAdd()">إضافة</button></div></div>';
+    }
+  }
+  h += '<div class="form-actions"><button class="btn btn-green" onclick="w3EditSave()">حفظ التعديل</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
+  el.innerHTML = h;
+}
+function w3EditQty(i, delta){
+  var dr = W3_EDIT_DRAFT; if(!dr || !dr.lines[i]) return;
+  var nq = dr.lines[i].qty + delta;
+  if(nq < 1){ w3EditRemove(i); return; }
+  dr.lines[i].qty = nq; w3EditOrderRender();
+}
+function w3EditRemove(i){
+  var dr = W3_EDIT_DRAFT; if(!dr) return;
+  if(dr.lines.length <= 1){ toast('الطلب لازم يفضل فيه صنف واحد على الأقل — للحذف الكامل ألغِ الطلب.', true); return; }
+  dr.lines.splice(i, 1); w3EditOrderRender();
+}
+function w3EditAdd(){
+  var dr = W3_EDIT_DRAFT; if(!dr || !dr.products) return;
+  var sel = document.getElementById('w3-edit-add');
+  var qEl = document.getElementById('w3-edit-add-qty');
+  if(!sel || !sel.value) return;
+  var p = null; dr.products.forEach(function(x){ if(x.id===sel.value) p=x; });
+  if(!p) return;
+  var q = qEl ? Math.max(1, parseInt(qEl.value, 10) || 1) : 1;
+  dr.lines.push({ productId: p.id, name: p.nameAr, price: Number(p.price||0), qty: q, size: null });
+  w3EditOrderRender();
+}
+function w3EditSave(){
+  var dr = W3_EDIT_DRAFT; if(!dr) return;
+  if(!dr.lines.length){ toast('الطلب لازم يفضل فيه صنف واحد على الأقل.', true); return; }
+  var items = dr.lines.map(function(l){ var it = { productId: l.productId, quantity: l.qty }; if(l.size) it.size = l.size; return it; });
+  var no = dr.no;
+  apiPost('/orders/'+dr.serverId+'/edit', { items: items }).then(function(res){
+    w3MirrorOrder(res);
+    closeModal(); W3_EDIT_DRAFT = null;
+    if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
+    else if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
+    toast('تم تعديل الطلب '+esc(no||'')+' — الإجمالي الجديد '+egp(res && res.total!=null ? res.total : 0)+' — وأُعلم صاحب النشاط.');
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'تعذّر تعديل الطلب.') : ((e && e.message) || 'تعذّر تعديل الطلب.')), true); });
 }
 /* ---- تأكيد استلام الدفع من لوحة صاحب النشاط (طلب/حجز) ---- */
 var __w3orig_confirmPaymentReceived = confirmPaymentReceived;
