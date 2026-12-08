@@ -1458,7 +1458,7 @@ describe('R56 F8 — vendor imageUrl (D-V1b-1)', () => {
     const name = 'نشاط صورة R56 F8 ' + Date.now();
     const { status, body } = await req('POST', '/vendors', me.token, {
       nameAr: name, categoryId: food.id, imageUrl: IMG,
-    });
+    area: 'وسط البلد', lat: 30.751545, lng: 31.457491});
     expect([200, 201]).toContain(status);
     expect((body as any).imageUrl).toBe(IMG);
     const again = await req('GET', `/vendors/${(body as any).id}`, me.token);
@@ -1525,7 +1525,7 @@ describe('Round 63 — per-vendor payment methods', () => {
     const name = `نشاط R63 ${tag} ` + Date.now();
     const { status, body } = await req('POST', '/vendors', owner.token, {
       nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
-    });
+    lat: 30.751545, lng: 31.457491});
     expect([200, 201]).toContain(status);
     const vendorId = body.id as string;
     const admin = await ownerToken();
@@ -1770,7 +1770,7 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
     const name = `نشاط R64f-W2 ${tag} ` + Date.now();
     const { status, body } = await req('POST', '/vendors', owner.token, {
       nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
-    });
+    lat: 30.751545, lng: 31.457491});
     expect([200, 201]).toContain(status);
     const vendorId = body.id as string;
     const admin = await ownerToken();
@@ -1954,7 +1954,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const name = nameAr ?? `نشاط R64 ${tag} ` + Date.now();
     const { status, body } = await reqB('POST', '/vendors', owner.token, {
       nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
-    });
+    lat: 30.751545, lng: 31.457491});
     expect([200, 201]).toContain(status);
     const vendorId = body.id as string;
     const admin = await ownerTokenB();
@@ -2330,7 +2330,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const prot = await reqB('POST', '/vendors/owner', admin, {
       nameAr: `نشاط محمي R64f ${Date.now()}`, categoryId: rest.id,
       city: 'ديرب نجم', area: 'وسط البلد', ownerId: courierUser.id,
-    });
+    lat: 30.751545, lng: 31.457491});
     expect([200, 201]).toContain(prot.status);
     const protId = (prot.body as any).id as string;
     expect((await reqB('DELETE', `/vendors/${protId}`, admin)).status).toBe(403);
@@ -2340,7 +2340,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const scratch = await reqB('POST', '/vendors/owner', admin, {
       nameAr: `نشاط اختبار مالك R64f ${Date.now()}`, categoryId: rest.id,
       city: 'ديرب نجم', area: 'وسط البلد', ownerId: adminUser.id,
-    });
+    lat: 30.751545, lng: 31.457491});
     expect([200, 201]).toContain(scratch.status);
     const scratchId = (scratch.body as any).id as string;
     const del = await reqB('DELETE', `/vendors/${scratchId}`, admin);
@@ -2429,7 +2429,7 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
     const v = await reqB('POST', '/vendors', owner.token, {
       nameAr: 'عربيات', categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
-    });
+    lat: 30.751545, lng: 31.457491});
     expect([200, 201]).toContain(v.status);
     await reqB('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
     const pre = await preview(admin, 'demo');
@@ -2616,7 +2616,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
       const v = await freq('POST', '/vendors', owner.token, {
         nameAr: `نشاط دلو R64 ${tag} ${Date.now()}`, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
-      });
+      lat: 30.751545, lng: 31.457491});
       expect([200, 201]).toContain(v.status);
       await freq('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
       const bucketPath = `product/${owner.id}/test.jpg`;

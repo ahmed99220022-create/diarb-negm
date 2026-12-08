@@ -134,7 +134,7 @@ async function makeProbeVendor(token: string, ownerId: string, tag: string, amou
   const { status, body } = await req('POST', '/vendors/owner', token, {
     nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
     ownerId, amountMonthly,
-  }, base);
+  lat: 30.751545, lng: 31.457491}, base);
   expect([200, 201]).toContain(status);
   expect((body as any).id).toBeTruthy();
   return (body as any).id as string;

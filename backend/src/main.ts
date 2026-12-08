@@ -5,8 +5,7 @@ import { arabicValidationMessage } from './validation-ar';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
-import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes } from './seed';
-import { PeopleService } from './people/people.module';
+import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes, backfillDeliveryFeeMatrix } from './seed';import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
 import { RecurringService } from './recurring/recurring.service';
@@ -349,6 +348,18 @@ async function bootstrap() {
     console.log('[vendor-payment-modes-heal]', JSON.stringify(vpm));
   } catch (e) {
     console.error('[vendor-payment-modes-heal] failed:', (e as Error).message);
+  }
+  // Zone-to-zone (2026-12-08) — one-time matrix backfill: the live
+  // city → zone fees become the city row of the fee matrix, so the
+  // owner keeps every price he already set. Guarded to run once ever
+  // (see backfillDeliveryFeeMatrix); a failure here must never fail
+  // the boot.
+  try {
+    const ds = app.get(DataSource);
+    const z2z = await backfillDeliveryFeeMatrix(ds);
+    console.log('[delivery-fee-matrix-backfill]', JSON.stringify(z2z));
+  } catch (e) {
+    console.error('[delivery-fee-matrix-backfill] failed:', (e as Error).message);
   }
   // Subscription truth heal (fix round 4, G1): materialise missing
   // category-tier terms for approved vendors that have none (the seed

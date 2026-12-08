@@ -1534,6 +1534,35 @@ export class DeliveryFee {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** Zone-to-zone delivery fees (2026-12-08 — Ahmed: «مفيش من منطقة
+ *  لمنطقة»): the owner-set price of ONE trip from an origin zone to a
+ *  destination zone (z-city / z-near / z-far / z-hamlet). The origin is
+ *  the vendor's registered area (automatic, never typed by the
+ *  customer); the destination is the customer's address zone. One row
+ *  per pair (unique); an UNSET pair is not an error — the resolver
+ *  falls back (same-zone fee when origin == destination, else the
+ *  reverse pair, else the legacy city → destination fee), so deleting
+ *  a cell returns that pair to the published price. A fee of 0 is a
+ *  real price (free delivery for that pair). The row for origin
+ *  z-city is seeded/backfilled from the live per-place fee table, so
+ *  nothing the owner already set is lost; the owner edits any cell
+ *  from the delivery tab (POST /admin/delivery-fee-matrix).
+ *  Added by synchronize. */
+// رسم توصيل من منطقة لمنطقة (صف واحد لكل زوج؛ الغائب يرجع للقاعدة الاحتياطية لا للصفر).
+@Entity('delivery_fee_matrix')
+@Index(['originZoneId', 'destinationZoneId'], { unique: true })
+export class DeliveryFeeMatrix {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Origin zone id (z-city / z-near / z-far / z-hamlet) — the vendor's zone. */
+  @Column({ type: 'varchar' }) originZoneId!: string;
+  /** Destination zone id — the customer's address zone. */
+  @Column({ type: 'varchar' }) destinationZoneId!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) fee!: number;
+  @Column({ default: true }) isActive!: boolean;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 @Entity('notifications')
 @Index(['userId'])
 export class Notification {
@@ -3083,8 +3112,7 @@ export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, Notification, RoleEntity,  AuditLog, AppConfig,
-  VendorVerification, VerificationDocument, VendorViolation,
+  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,  VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,
   Department, Employee, EmployeeActivity, PaymentConfirmation,

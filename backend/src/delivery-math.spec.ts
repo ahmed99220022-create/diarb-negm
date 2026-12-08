@@ -9,7 +9,8 @@ import {
   DEFAULT_DELIVERY_FEE, defaultDeliveryFeeOf,
   COURIER_NEARBY_KM, COURIER_NEARBY_TOWN_SPEED_KMH, isValidLatLng,
   etaMinutesForKm, etaMinutesAr, courierNearDestination, courierNearbyPushTag,
-} from './delivery-math';
+  SAME_ZONE_DELIVERY_FEE, sameZoneDeliveryFeeOf, placeZoneId, resolveRouteFee,
+  vendorLocationComplete, vendorDirectionsUrl, DELIVERY_ZONE_IDS,} from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
 const CITY = { lat: 30.751545, lng: 31.457491, area: 'ديرب نجم' };
@@ -364,5 +365,95 @@ describe('courier nearby (فكرة 8 — تنبيه «المندوب قرب من
     // A short/non-UUID id still yields a valid tag.
     expect(courierNearbyPushTag('abc')).toBe('near-abc');
     expect(courierNearbyPushTag('')).toBe('near-');
+  });
+});
+
+describe('zone-to-zone fees (2026-12-08 — Ahmed: «مفيش من منطقة لمنطقة»)', () => {
+  it('the four zone ids are the fee-table tiers', () => {
+    expect([...DELIVERY_ZONE_IDS]).toEqual(['z-city', 'z-near', 'z-far', 'z-hamlet']);
+  });
+
+  it('placeZoneId: namesake first, then keyword (city / village / hamlet)', () => {
+    expect(placeZoneId('بهنيا')).toBe('z-far');
+    expect(placeZoneId('صفط زريق')).toBe('z-near');
+    expect(placeZoneId('وسط البلد')).toBe('z-city');
+    expect(placeZoneId('ديرب نجم')).toBe('z-city');
+    expect(placeZoneId('عزبة النور')).toBe('z-hamlet');
+    expect(placeZoneId('قرية الاختبار ر14')).toBeNull();
+    expect(placeZoneId('قرية مجهولة تماما')).toBeNull();
+    expect(placeZoneId(null)).toBeNull();
+    expect(placeZoneId('')).toBeNull();
+  });
+
+  it('sameZoneDeliveryFeeOf: the owner-set same-zone rate, default 10', () => {
+    expect(SAME_ZONE_DELIVERY_FEE).toBe(10);
+    expect(sameZoneDeliveryFeeOf({ fee: 12 })).toBe(12);
+    expect(sameZoneDeliveryFeeOf({ fee: 0 })).toBe(0);
+    expect(sameZoneDeliveryFeeOf(undefined)).toBe(10);
+    expect(sameZoneDeliveryFeeOf(null)).toBe(10);
+    expect(sameZoneDeliveryFeeOf({})).toBe(10);
+    expect(sameZoneDeliveryFeeOf({ fee: '10' })).toBe(10);
+    expect(sameZoneDeliveryFeeOf({ fee: NaN })).toBe(10);
+    expect(sameZoneDeliveryFeeOf({ fee: -1 })).toBe(10);
+  });
+
+  it('resolveRouteFee: an explicit cell wins over everything', () => {
+    expect(resolveRouteFee({ originZone: 'z-city', destZone: 'z-far', matrixFee: 35, reverseFee: 99, sameZoneFee: 10, fallbackFee: 35 }))
+      .toEqual({ fee: 35, source: 'matrix' });
+    expect(resolveRouteFee({ originZone: 'z-far', destZone: 'z-far', matrixFee: 20, reverseFee: null, sameZoneFee: 10, fallbackFee: 35 }))
+      .toEqual({ fee: 20, source: 'matrix' });
+    // A 0 cell is a real price (free delivery for that pair), not "no cell".
+    expect(resolveRouteFee({ originZone: 'z-city', destZone: 'z-near', matrixFee: 0, reverseFee: null, sameZoneFee: 10, fallbackFee: 25 }))
+      .toEqual({ fee: 0, source: 'matrix' });
+  });
+
+  it('resolveRouteFee: same zone with no cell pays the same-zone rate (cheapest)', () => {
+    expect(resolveRouteFee({ originZone: 'z-far', destZone: 'z-far', matrixFee: null, reverseFee: null, sameZoneFee: 10, fallbackFee: 35 }))
+      .toEqual({ fee: 10, source: 'same-zone' });
+    expect(resolveRouteFee({ originZone: 'z-near', destZone: 'z-near', matrixFee: null, reverseFee: null, sameZoneFee: 12, fallbackFee: 25 }))
+      .toEqual({ fee: 12, source: 'same-zone' });
+  });
+
+  it('resolveRouteFee: unset cross-zone pair tries the reverse pair, then the city → destination fee', () => {
+    // Village → city: the reverse cell (city → village) prices the same road.
+    expect(resolveRouteFee({ originZone: 'z-far', destZone: 'z-city', matrixFee: null, reverseFee: 35, sameZoneFee: 10, fallbackFee: 15 }))
+      .toEqual({ fee: 35, source: 'reverse' });
+    // Nothing set either way: the published city → destination fee.
+    expect(resolveRouteFee({ originZone: 'z-near', destZone: 'z-far', matrixFee: null, reverseFee: null, sameZoneFee: 10, fallbackFee: 35 }))
+      .toEqual({ fee: 35, source: 'fallback' });
+  });
+
+  it('resolveRouteFee: an unknown zone falls back to the legacy fee (never a silent 0)', () => {
+    expect(resolveRouteFee({ originZone: null, destZone: 'z-far', matrixFee: null, reverseFee: null, sameZoneFee: 10, fallbackFee: 35 }))
+      .toEqual({ fee: 35, source: 'fallback' });
+    expect(resolveRouteFee({ originZone: 'z-city', destZone: null, matrixFee: null, reverseFee: null, sameZoneFee: 10, fallbackFee: 15 }))
+      .toEqual({ fee: 15, source: 'fallback' });
+    expect(resolveRouteFee({ originZone: null, destZone: null, matrixFee: null, reverseFee: null, sameZoneFee: 10, fallbackFee: 15 }))
+      .toEqual({ fee: 15, source: 'fallback' });
+  });
+
+  it('resolveRouteFee: a corrupt cell (negative / NaN) counts as unset', () => {
+    expect(resolveRouteFee({ originZone: 'z-city', destZone: 'z-far', matrixFee: -5, reverseFee: NaN, sameZoneFee: 10, fallbackFee: 35 }))
+      .toEqual({ fee: 35, source: 'fallback' });
+  });
+
+  it('vendorLocationComplete: area + both coords (numbers or TypeORM decimal strings)', () => {
+    expect(vendorLocationComplete({ area: 'وسط البلد', lat: 30.751545, lng: 31.457491 })).toBe(true);
+    expect(vendorLocationComplete({ area: 'بهنيا', lat: '30.85' as unknown as number, lng: '31.55' as unknown as number })).toBe(true);
+    // Legacy rows: missing area, missing pin, or half a pin are incomplete — never blocked, just prompted.
+    expect(vendorLocationComplete({ area: 'وسط البلد', lat: null, lng: null })).toBe(false);
+    expect(vendorLocationComplete({ area: null, lat: 30.75, lng: 31.45 })).toBe(false);
+    expect(vendorLocationComplete({ area: '  ', lat: 30.75, lng: 31.45 })).toBe(false);
+    expect(vendorLocationComplete({ area: 'وسط البلد', lat: 30.75, lng: null })).toBe(false);
+    expect(vendorLocationComplete({})).toBe(false);
+  });
+
+  it('vendorDirectionsUrl: a free Google Maps link for the pin, null without one', () => {
+    expect(vendorDirectionsUrl({ lat: 30.751545, lng: 31.457491 }))
+      .toBe('https://www.google.com/maps/dir/?api=1&destination=30.751545,31.457491');
+    expect(vendorDirectionsUrl({ lat: '30.85' as unknown as number, lng: '31.55' as unknown as number }))
+      .toBe('https://www.google.com/maps/dir/?api=1&destination=30.85,31.55');
+    expect(vendorDirectionsUrl({ lat: null, lng: null })).toBeNull();
+    expect(vendorDirectionsUrl({})).toBeNull();
   });
 });

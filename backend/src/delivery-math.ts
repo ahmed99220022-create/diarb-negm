@@ -125,6 +125,131 @@ export function namesakeZoneId(area?: string | null, keywords: Record<string, st
  *  quote funnels through (deliveryFeeForPlace, public-settings). */
 export const DEFAULT_DELIVERY_FEE = 15;
 
+/** Zone-to-zone fees (2026-12-08 — Ahmed: «مفيش من منطقة لمنطقة»):
+ *  today's table prices everything as city → zone, so a vendor in a
+ *  village delivering to a customer in the SAME village was charged
+ *  the city → village price. The matrix prices origin zone →
+ *  destination zone instead. The four zone ids are the same tiers the
+ *  fee table already uses (z-city / z-near / z-far / z-hamlet). */
+// معرّفات مناطق التوصيل الأربع — نفس شرائح جدول الرسوم.
+export const DELIVERY_ZONE_IDS = ['z-city', 'z-near', 'z-far', 'z-hamlet'] as const;
+
+/** Arabic display name of each delivery zone (the seeded tier-row
+ *  names; the matrix editor prefers the live tier-row name when it
+ *  can read the fee table, and falls back to these). */
+// الاسم العربي لكل منطقة توصيل (لجدول المصفوفة في اللوحة).
+export const DELIVERY_ZONE_AR: Record<string, string> = {
+  'z-city': 'داخل مدينة ديرب نجم',
+  'z-near': 'صفط زريق والقرى القريبة',
+  'z-far': 'القرى البعيدة',
+  'z-hamlet': 'عزبة / تجمع سكني بعيد',
+};
+
+/** Same-zone fee (2026-12-08): a vendor delivering inside his own
+ *  zone pays the cheapest rate — the owner-set app_config
+ *  `same_zone_delivery_fee` ({fee}), seeded 10 EGP. It applies ONLY
+ *  when no matrix cell exists for that pair: an explicit cell always
+ *  wins (so the seeded city → city cell, 15 on a fresh DB / the live
+ *  city fee on the live DB, keeps charging the city rate inside the
+ *  city). `SAME_ZONE_DELIVERY_FEE` is only the last resort when the
+ *  config row is missing or corrupt. */
+// رسم التوصيل داخل المنطقة نفسها (الافتراضي 10 ج.م — يحدده المالك).
+export const SAME_ZONE_DELIVERY_FEE = 10;
+
+/** مفتاح إعداد رسم المنطقة نفسها في app_config. */
+export const SAME_ZONE_DELIVERY_FEE_KEY = 'same_zone_delivery_fee';
+
+/** Read the owner-set same-zone fee out of an app_config value
+ *  ({fee}); anything missing, non-numeric or negative falls back to
+ *  10 — a corrupt row must never price a quote NaN or negative. */
+// اقرأ رسم المنطقة نفسها من الإعداد؛ الغائب/الفاسد يرجع 10.
+export function sameZoneDeliveryFeeOf(value: unknown): number {
+  const fee = (value as { fee?: unknown } | null)?.fee;
+  return typeof fee === 'number' && Number.isFinite(fee) && fee >= 0
+    ? fee
+    : SAME_ZONE_DELIVERY_FEE;
+}
+
+/** The zone a place string maps to: the strict namesake rule first
+ *  («بهنيا» IS the far tier), then the looser keyword rule («وسط
+ *  البلد» is in the city). Null when the place maps to no zone — the
+ *  caller falls back to the legacy per-place fee table. */
+// منطقة مكان ما (بالاسم الصارم أولًا ثم الكلمات المفتاحية)؛ null إن لم تُعرف.
+export function placeZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
+  return namesakeZoneId(area, keywords) ?? areaZoneId(area, keywords);
+}
+
+/** Zone-to-zone fee resolution (pure — the DB-backed caller in
+ *  CommerceService supplies the inputs; the rule itself is unit-
+ *  tested here with no imports). Precedence, in order:
+ *    1. an explicit matrix cell for (origin → destination);
+ *    2. same zone, no cell → the owner-set same-zone fee (cheapest);
+ *    3. an explicit cell for the REVERSE pair (destination →
+ *       origin) — the same road in the other direction, so a
+ *       village → city leg costs what city → village costs until
+ *       the owner prices it separately;
+ *    4. otherwise the legacy city → destination fee (the published
+ *       zone price) — never a silent 0, never a crash.
+ *  A fee of 0 is a real price (free delivery for that pair) and is
+ *  honoured; only a missing / non-finite / negative cell is treated
+ *  as "no cell". When either zone is unknown the caller passes the
+ *  legacy fee as `fallbackFee`, so the result is the old behaviour. */
+// حلّ رسم التوصيل من منطقة لمنطقة: خلية صريحة، ثم رسم المنطقة نفسها، ثم الاتجاه العكسي، ثم رسم المدينة→الوجهة.
+export interface RouteFeeInput {
+  originZone: string | null;
+  destZone: string | null;
+  /** Explicit matrix cell (origin → destination), or null when unset. */
+  matrixFee: number | null;
+  /** Explicit matrix cell (destination → origin), or null when unset. */
+  reverseFee: number | null;
+  /** Owner-set same-zone fee (default 10). */
+  sameZoneFee: number;
+  /** Legacy city → destination fee (never 0 by construction). */
+  fallbackFee: number;
+}
+
+export interface RouteFeeResult {
+  fee: number;
+  source: 'matrix' | 'same-zone' | 'reverse' | 'fallback';
+}
+
+export function resolveRouteFee(i: RouteFeeInput): RouteFeeResult {
+  const cell = (v: number | null): number | null =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+  const matrixFee = cell(i.matrixFee);
+  const reverseFee = cell(i.reverseFee);
+  if (i.originZone && i.destZone) {
+    if (matrixFee !== null) return { fee: matrixFee, source: 'matrix' };
+    if (i.originZone === i.destZone) return { fee: i.sameZoneFee, source: 'same-zone' };
+    if (reverseFee !== null) return { fee: reverseFee, source: 'reverse' };
+  }
+  return { fee: i.fallbackFee, source: 'fallback' };
+}
+
+/** Vendor location (2026-12-08 — Ahmed: every vendor registers his
+ *  EXACT place — GPS pin / map pick + area). A vendor's registered
+ *  place is the fee origin AND the customer's directions target. The
+ *  coordinates are postgres `decimal`, so TypeORM reads them back as
+ *  STRINGS — `numCoord` coerces numeric strings, so a stored pin
+ *  counts as complete. `locationComplete` is false for legacy rows
+ *  that predate the registration requirement: they keep working
+ *  (listings, orders, fees fall back to the area) and the owner /
+ *  vendor panel prompts them to add the pin instead of breaking. */
+// هل سجّل التاجر موقعه كاملًا (منطقة + إحداثيات)؟ الصفوف القديمة بلا موقع تستمر وتُطالب بإضافته.
+export function vendorLocationComplete(v: { area?: string | null; lat?: unknown; lng?: unknown }): boolean {
+  return !!(v.area?.trim() && numCoord(v.lat) !== null && numCoord(v.lng) !== null);
+}
+
+/** Google Maps directions URL for a vendor's registered pin (free
+ *  external link — no API key), or null when the vendor has no pin. */
+// رابط اتجاهات جوجل لموقع التاجر؛ null بلا دبوس مسجل.
+export function vendorDirectionsUrl(v: { lat?: unknown; lng?: unknown }): string | null {
+  const lat = numCoord(v.lat);
+  const lng = numCoord(v.lng);
+  if (lat === null || lng === null) return null;
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+}
+
 /** Read the owner-set default fee out of an app_config value ({fee});
  *  anything missing, non-numeric or negative falls back to the city
  *  rate — a corrupt row must never price a quote NaN or negative. */

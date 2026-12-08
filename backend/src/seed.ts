@@ -19,7 +19,7 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import {
   User, Category, Vendor, Product, BookableResource, Courier,
-  SubscriptionPlan, DeliveryFee, AppConfig, RoleEntity, Job, ALL_ENTITIES,
+  SubscriptionPlan, DeliveryFee, DeliveryFeeMatrix, AppConfig, RoleEntity, Job, ALL_ENTITIES,
   AdCampaign, Subscription, SubscriptionPayment, Booking, Order,
   VendorTeamMember, VendorVerification, VendorViolation, Department, Employee,
 } from './entities';
@@ -27,6 +27,7 @@ import { BASE_ROLE_PERMISSIONS, ADMIN_PERMISSIONS } from './rbac';
 import { STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS } from './role-permissions';
 import { ORDER_CATEGORY_SLUGS } from './commission';
 import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
+import { areaZoneId, DELIVERY_ZONE_IDS } from './delivery-math';
 
 export const CATEGORIES_18: [string, string, string][] = [
   ['sports', 'الملاعب والرياضة', 'Sports & Fields'],
@@ -115,6 +116,55 @@ export async function seedDefaultDepartments(ds: DataSource) {
     await deps.save(deps.create({ nameAr }));
   }
   return { seeded: true, names: [...DEFAULT_DEPARTMENTS] };
+}
+
+/** Zone-to-zone fees (2026-12-08 — Ahmed: «مفيش من منطقة لمنطقة»):
+ *  one-time backfill of the CITY row of the fee matrix from the live
+ *  per-place fee table: the current city → zone fees BECOME the row
+ *  for origin = Diarb Negm city, so nothing the owner already set is
+ *  lost or silently changed. For each destination zone, the fee comes
+ *  from that zone's TIER row (placeType center/near/far/hamlet with
+ *  the zone link) — the row the owner last touched wins when two rows
+ *  share a zone (the live «داخل مدينة ديرب نجم» 20 vs the untouched
+ *  «ديرب نجم» 15: the edited row is the live city fee), then the
+ *  longer name. Only MISSING cells are created: a cell the owner
+ *  already set in the matrix editor is never overwritten, and a cell
+ *  he deleted stays deleted (the pair returns to the fallback chain).
+ *  Guarded by the AppConfig key below, so it runs ONCE ever — a later
+ *  owner edit of a tier row moves the cell through the admin sync
+ *  (see AdminService.syncTierToCityCell), never through a reboot.
+ *  A failure here must never fail the boot (see main.ts). */
+// تعبئة صف المدينة في المصفوفة من جدول الرسوم الحي (مرة واحدة فقط).
+export const DELIVERY_FEE_MATRIX_BACKFILL_KEY = 'delivery_fee_matrix_backfill_v1';
+export async function backfillDeliveryFeeMatrix(ds: DataSource) {
+  const cfg = ds.getRepository(AppConfig);
+  if (await cfg.findOne({ where: { key: DELIVERY_FEE_MATRIX_BACKFILL_KEY } })) {
+    return { backfilled: false, reason: 'already done', created: 0 };
+  }
+  const fees = ds.getRepository(DeliveryFee);
+  const matrix = ds.getRepository(DeliveryFeeMatrix);
+  const TIER_TYPES = ['center', 'near', 'far', 'hamlet'];
+  let created = 0;
+  for (const destZone of DELIVERY_ZONE_IDS) {
+    const existing = await matrix.findOne({ where: { originZoneId: 'z-city', destinationZoneId: destZone } });
+    if (existing) continue;
+    const rows = await fees.find({ where: { zoneId: destZone, isActive: true } });
+    const tier = rows
+      .filter((r) => TIER_TYPES.includes(r.placeType))
+      .sort((a, b) =>
+        (+new Date(b.updatedAt) - +new Date(a.updatedAt))
+        || (b.placeName.length - a.placeName.length))[0];
+    if (!tier) continue;
+    await matrix.save(matrix.create({
+      originZoneId: 'z-city', destinationZoneId: destZone, fee: Number(tier.fee),
+    }));
+    created++;
+  }
+  await cfg.save(cfg.create({
+    key: DELIVERY_FEE_MATRIX_BACKFILL_KEY,
+    value: { doneAt: new Date().toISOString(), created },
+  }));
+  return { backfilled: true, created };
 }
 
 /** R65 — one-time revenue-model backfill (Ahmed 2026-12-06: subscription
@@ -477,14 +527,38 @@ export async function seed(ds: DataSource) {
   };
   const vendors = ds.getRepository(Vendor);
   const vendorByBiz = new Map<string, Vendor>();
+  // Zone-to-zone (2026-12-08) — seed pins: every demo vendor gets an
+  // approximate pin for his zone (city centre for in-town places; the
+  // zone centroid for village rows), with a small deterministic offset
+  // per row so pins are not all identical. These are DEMO pins for
+  // demo rows — a real vendor pins his exact place at registration.
+  // 'أونلاين' rows (online-only activities, no shop) get NO pin on
+  // purpose: they never take delivery, and their locationComplete
+  // stays false so the panel prompt can reach them.
+  const SEED_ZONE_PINS: Record<string, [number, number]> = {
+    'z-city': [30.751545, 31.457491],
+    'z-near': [30.78, 31.48],
+    'z-far': [30.85, 31.55],
+    'z-hamlet': [30.72, 31.42],
+  };
+  let bizIdx = 0;
   for (const [bizId, nameAr, fcat, area, rating, phone, hours, description] of BIZ_SEED) {
     const slug = CAT_MAP[fcat];
     const cleanPhone = phone.replace(/\s+/g, '');
+    const bizPin = area.trim() === 'أونلاين'
+      ? null
+      : (() => {
+        const zone = areaZoneId(area) ?? 'z-city';
+        const [plat, plng] = SEED_ZONE_PINS[zone] ?? SEED_ZONE_PINS['z-city'];
+        return { lat: plat + (bizIdx % 5) * 0.0004, lng: plng + (bizIdx % 7) * 0.0004 };
+      })();
+    bizIdx++;
     const v = await vendors.save(vendors.create({
       ownerId: OWNER_BY_CAT[fcat].id, nameAr,
       categoryId: catBySlug.get(slug)!.id, city: 'ديرب نجم', area,
       status: 'approved', description, hours,
       phone: cleanPhone === '—' ? undefined : cleanPhone,
+      ...(bizPin ? { lat: bizPin.lat, lng: bizPin.lng } : {}),
       // Final-audit W5 (§10 item 3 / 4.17): the seed used to write the
       // display rating (4.x) with ratingCount 0 — a self-contradiction
       // (an average of no reviews) that leaked to the live fashion
@@ -529,11 +603,17 @@ export async function seed(ds: DataSource) {
   const pharmacy = await vendors.save(vendors.create({
     ownerId: vendorOwner.id, nameAr: 'صيدلية النور', categoryId: catBySlug.get('pharmacies')!.id,
     city: 'ديرب نجم', area: 'وسط البلد', status: 'approved',
+    // Zone-to-zone (2026-12-08): seed pin for the fixture pharmacy
+    // (city centre, like the fixture restaurant above).
+    lat: 30.7518, lng: 31.4578,
     paymentDetails: { wallets: { vodafone: '01007654321' }, walletNames: { vodafone: 'صيدلية النور' }, instapay: 'nour-pharmacy@instapay', instapayName: 'صيدلية النور' },
   }));
   const clinic = await vendors.save(vendors.create({
     ownerId: doctorOwner.id, nameAr: 'عيادة د. أحمد — أطفال', categoryId: catBySlug.get('doctors')!.id,
     city: 'ديرب نجم', area: 'حي السلام', status: 'approved',
+    // Zone-to-zone (2026-12-08): seed pin for the fixture clinic
+    // (حي السلام, just north-east of the centre).
+    lat: 30.758, lng: 31.462,
     // Fix round 8 — the clinic vendor had no description/hours at all
     // (the audit fills them from here); hours match its resource
     // (09:00–17:00). No phone on record — left unset, never invented.
@@ -544,6 +624,9 @@ export async function seed(ds: DataSource) {
   const field = await vendors.save(vendors.create({
     ownerId: fieldOwner.id, nameAr: 'ملعب النجوم الخماسي', categoryId: catBySlug.get('sports')!.id,
     city: 'ديرب نجم', area: 'أطراف المدينة', status: 'approved',
+    // Zone-to-zone (2026-12-08): seed pin for the fixture field
+    // (city outskirts, south-west of the centre).
+    lat: 30.745, lng: 31.45,
     paymentDetails: { wallets: { vodafone: '01009876543' }, walletNames: { vodafone: 'ملعب النجوم' } },
   }));
 
@@ -870,6 +953,14 @@ export async function seed(ds: DataSource) {
   if (!await cfg.findOne({ where: { key: 'subscription_grace_days' } })) {
     await cfg.save(cfg.create({ key: 'subscription_grace_days', value: { days: 7 }, description: 'Subscription payment grace period (days after the 1st before a vendor owing only the current month is suspended). Owner-editable; default 7.' }));
   }
+  // Zone-to-zone fees (2026-12-08): the same-zone rate ({fee}) — what
+  // a vendor charges delivering inside his own zone when no matrix
+  // cell prices that pair. Seeded 10 EGP; the owner changes it from
+  // the delivery tab (POST /admin/config). Upsert: re-seeding never
+  // overwrites a rate the owner already changed.
+  if (!await cfg.findOne({ where: { key: 'same_zone_delivery_fee' } })) {
+    await cfg.save(cfg.create({ key: 'same_zone_delivery_fee', value: { fee: 10 }, description: 'Same-zone delivery fee (EGP) — what a vendor charges delivering inside his own zone when no matrix cell prices that pair. Owner-editable; default 10.' }));
+  }
   // R35 (D-1) — Ahmed's registered payment details: where merchants pay
   // their subscription / commission TO (bank account, wallets, InstaPay).
   // Seeded EMPTY on purpose — Ahmed fills in his real details from the
@@ -896,6 +987,11 @@ export async function seed(ds: DataSource) {
   // works out of the box on a fresh DB (no-op when the table is not
   // empty — see seedDefaultDepartments).
   await seedDefaultDepartments(ds);
+
+  // Zone-to-zone (2026-12-08): fill the city row of the fee matrix
+  // from the live fee table (see backfillDeliveryFeeMatrix — also run
+  // from main.ts on every boot for DBs seeded before this round).
+  await backfillDeliveryFeeMatrix(ds);
 
   return {
     seeded: true,

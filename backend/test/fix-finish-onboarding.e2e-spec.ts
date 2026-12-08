@@ -84,7 +84,7 @@ async function freshVendorWithProduct() {
   const nameAr = `متجر البوابة ${Date.now().toString().slice(-6)}`;
   const { status, body } = await req('POST', '/vendors', u.token, {
     nameAr, categoryId: catId, phone: u.phone, city: 'ديرب نجم', area: 'وسط البلد',
-  });
+  lat: 30.751545, lng: 31.457491});
   expect([200, 201]).toContain(status);
   const vendorId = body.id as string;
   const admin = await ownerToken();
