@@ -63,7 +63,8 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // PaymentReceipt.escalationNotifiedAt = 127.
     // ExpenseCategory.createdAt = 128 (مصروفات الشركة 2026-12-08).
     // Budget.createdAt/updatedAt = 130 (الميزانية التخطيطية 2026-12-08).
-    expect(timestamptz).toBe(130);
+    // BudgetAlert.createdAt/updatedAt = 132 (تنبيهات الميزانية 2026-12-08).
+    expect(timestamptz).toBe(132);
     await ds.destroy().catch(() => undefined);
   });
 });
