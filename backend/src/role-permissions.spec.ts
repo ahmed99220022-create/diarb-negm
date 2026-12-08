@@ -239,3 +239,38 @@ describe('role permissions — R35 whitelist (D-65)', () => {
     ]);
   });
 });
+
+describe('role permissions — hosting panel (2026-12-08)', () => {
+  it('hosting.view and hosting.pay are grantable to a custom role', () => {
+    expect(isGrantablePermission('hosting.view')).toBe(true);
+    expect(isGrantablePermission('hosting.pay')).toBe(true);
+    expect(isGrantablePermission('hosting.manage')).toBe(true);
+    // 'pay' is NOT a generic action: no other domain may invent it.
+    expect(isGrantablePermission('orders.pay')).toBe(false);
+    expect(isGrantablePermission('hosting.delete')).toBe(true);
+    expect(isGrantablePermission('hosting.frobnicate')).toBe(false);
+  });
+  it('the editor map round-trips hosting rows exactly as the frontend sends them', () => {
+    // The frontend role editor sends domain 'hosting' (r -> view) and
+    // full code 'hosting.pay' (r -> itself) — see PERM_DOMAINS.
+    expect(rolePermissionsFromMap({
+      hosting: { r: 1, w: 0, a: 0, d: 0, m: 0 },
+      'hosting.pay': { r: 1, w: 1, a: 1, d: 1, m: 1 },
+    })).toEqual(['hosting.pay', 'hosting.view']);
+    expect(rolePermissionsFromMap(rolePermissionsToMap(['hosting.view', 'hosting.pay'])))
+      .toEqual(['hosting.pay', 'hosting.view']);
+  });
+  it('roleCan distinguishes view from pay', () => {
+    expect(roleCan(['hosting.view'], 'hosting', 'r')).toBe(true);
+    expect(roleCan(['hosting.view'], 'hosting', 'pay')).toBe(false);
+    expect(roleCan(['hosting.pay'], 'hosting', 'pay')).toBe(true);
+    expect(roleCan(['hosting.pay'], 'hosting', 'r')).toBe(false);
+  });
+  it('a matrix save never strips hosting codes (outside the eight domains)', () => {
+    const kept = mergeRolePermissionsFromMap(
+      ['hosting.view', 'hosting.pay', 'orders.view'],
+      { orders: { r: 0, w: 0, a: 0, d: 0, m: 0 } },
+    );
+    expect(kept).toEqual(['hosting.pay', 'hosting.view']);
+  });
+});
