@@ -204,8 +204,8 @@ describe('employee-deep — roles, departments, منى panel', () => {
     const ownerBk = await get('/bookings', admin);
     const { status, body } = await get('/admin/reports/dashboard-counters', mona);
     expect(status).toBe(200);
-    expect(body.orders).toBe((ownerOrders.body as unknown[]).length);
-    expect(body.bookings).toBe((ownerBk.body as unknown[]).length);
+    expect(body.orders).toBe((ownerOrders.body as unknown as unknown[]).length);
+    expect(body.bookings).toBe((ownerBk.body as unknown as unknown[]).length);
     expect(body.users).toBeNull();
   });
 
