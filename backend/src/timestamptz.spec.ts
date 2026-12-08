@@ -63,8 +63,12 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // PaymentReceipt.escalationNotifiedAt = 127, + 4 for the
     // employee-referral-commission feature (Ahmed 2026-12-08 19:01):
     // EmployeeCommissionRate.effectiveFrom/createdAt +
-    // EmployeeCommissionPayment.paidAt/createdAt = 131.
-    expect(timestamptz).toBe(131);
+    // EmployeeCommissionPayment.paidAt/createdAt = 131, + 7 for
+    // courier-affiliation billing (2026-12-08): DeliveryCompany
+    // createdAt/updatedAt (2) + DeliveryCompanyRateHistory
+    // validFrom/validTo/createdAt (3) + DeliveryCompanyPayment
+    // paidAt/createdAt (2) = 138.
+    expect(timestamptz).toBe(138);
     await ds.destroy().catch(() => undefined);
   });
 });

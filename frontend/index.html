@@ -8040,6 +8040,8 @@ function adminDelivery(){
       + '</div></div>';
   });
   h += '</div>';
+  /* شركات التوصيل: تسجيل الشركات + محاسبتها (2026-12-08) — للمالك فقط. */
+  h += w8CompaniesSectionHTML();
   h += '<div class="sec-head"><h2>مسؤولو التوصيل ومستحقاتهم</h2><span class="line"></span></div><div class="grid stat-grid">';
   S.couriers.forEach(function(c){
     var doneT = S.tasks.filter(function(t){ return t.courier===c.id && t.status==='delivered'; });
@@ -15924,6 +15926,7 @@ function renderJoinTab(){
   } else {
     h += '<p class="small muted" style="margin:0 0 10px">أرسل طلبك لمالك المنصة، وبعد موافقته اليدوية تُكمل بيانات التوصيل الخاصة بك فتظهر لك المهام. لا يوجد أي تحويل تلقائي ولا تفعيل ذاتي. <b>تنبيه مهم:</b> يجب أن يبقى الموقع (GPS) شغّالًا معك طوال فترة عملك، عشان لما ييجي طلب أونلاين يبان عند صاحب النشاط مين أقرب واحد ليه — وستؤكد هذا التنبيه بنفسك عند إكمال بيانات التوصيل.</p>'
       + '<div class="field"><label for="jrd-detail">نبذة (اختياري)</label><textarea id="jrd-detail" rows="2" placeholder="مثال: معايا موتوسيكل وساكن في وسط البلد" oninput="JRS.deliver=this.value; jrSaveDraft()">'+esc(JRS.deliver||'')+'</textarea></div>'
+      + '<div class="field"><label for="jrd-company">تبع شركة ولا حر؟ *</label><select id="jrd-company">' + w8CompanyOptions('') + '</select><span class="small muted">اختر شركة التوصيل التي تنتمي إليها من القائمة، أو «حر» إن كنت تعمل لحسابك.</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'deliver\')">إرسال طلب الانضمام</button></div>';
   }
   h += '</section>';
@@ -15987,8 +15990,12 @@ function submitJoinRequest(type){
   if(type==='deliver'){
     /* R15: طلب التوصيل لا يُحفَظ محليًا أبدًا — يُرسَل إلى الخادم
        (POST /couriers/join-request) حتى لو وصل هذا المسار الأصلي
-       بدل غلاف W11. إقرار الموقع إلزامي في الجسم (الخادم يرفض بدونه). */
-    dnCreatePost('/couriers/join-request', {gpsAcknowledged:true, detail:detail||undefined}).then(function(){
+       بدل غلاف W11. إقرار الموقع إلزامي في الجسم (الخادم يرفض بدونه).
+       الانتماء إجباري (2026-12-08): قيمة القائمة المنسدلة — معرّف
+       شركة مسجلة، أو null = حر. */
+    var compEl = document.getElementById('jrd-company');
+    var companyId = compEl ? compEl.value : '';
+    dnCreatePost('/couriers/join-request', {gpsAcknowledged:true, detail:detail||undefined, companyId: companyId || null}).then(function(){
       /* R29 (S1): نجح إرسال طلب التوصيل — تُمسح نبذته من المسودة فقط. */
       JRS.deliver = ''; try{ jrSaveDraft(); }catch(e){}
       /* R38: نفس الفئة — احذف مسودة R15 للنبذة أيضًا وإلا أعاد أول رسم
@@ -19744,7 +19751,7 @@ function renderCourierSetup(){
     + '<div class="field"><label for="cs-phone">رقم الهاتف *</label><input id="cs-phone" value="'+esc(cu.phone||'')+'" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="cs-vehicle">وسيلة التوصيل *</label><select id="cs-vehicle"><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>توكتوك</option><option>سيرًا على الأقدام</option></select></div>'
     + '<div class="field"><label for="cs-idno">رقم البطاقة (عند الحاجة)</label><input id="cs-idno" dir="ltr" placeholder="اختياري في النموذج" /></div>'
-    + '<div class="field"><label for="cs-company">انتماء الشركة (اختياري)</label><input id="cs-company" placeholder="اسم شركة التوصيل التي تنتمي إليها — أو اتركه فارغًا إن كنت حرًا" /></div>'
+    + '<div class="field"><label for="cs-company">تبع شركة ولا حر؟ *</label><select id="cs-company">' + w8CompanyOptions('') + '</select><span class="small muted">اختر شركة التوصيل التي تنتمي إليها، أو «حر» إن كنت تعمل لحسابك.</span></div>'
     + '<div class="field"><label for="cs-from">متاح من</label><input id="cs-from" type="time" value="09:00" /></div>'
     + '<div class="field"><label for="cs-to">متاح حتى</label><input id="cs-to" type="time" value="23:00" /></div>'
     + '</div>'
@@ -22509,6 +22516,13 @@ function w3RefreshAll(){
   jobs.push(w4SyncNews().catch(function(){}));
   jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ فقط عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود فورًا إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} /* R53: فشل الاستئناف الصامت بعد التحديث — إن كان إذن الموقع مرفوضًا في المتصفح فلن تبدأ المشاركة أبدًا ولن يعرف المندوب إلا من حبة اللوحة؛ نبّهه مرة واحدة هنا (Permissions API إن توفر، وإلا لا شيء). */ try{ if(navigator.permissions && navigator.permissions.query){ navigator.permissions.query({name:'geolocation'}).then(function(r){ if(r && r.state==='denied'){ toast('الموقع (GPS) مرفوض من المتصفح — موقعك مش بيتبعت دلوقتي رغم إنك «متاح». فعّله من إعدادات المتصفح عشان تفضل ظاهر كأقرب مسؤول توصيل.', true); } }).catch(function(){}); } }catch(e){} } }).catch(function(){ W3.myCourier=null; }));  /* W20-M1: role-gated fetches never fire for a plain customer. */
   if(w4IsOwner()) jobs.push(w3RefreshCouriers());
+  /* Courier-affiliation billing (2026-12-08): the public list of
+     registered delivery companies — only id+name, no billing terms —
+     feeds the mandatory «تبع شركة ولا حر» dropdown in the courier
+     registration/setup forms. Loaded for every signed-in user. */
+  jobs.push(apiGet('/delivery-companies').then(function(l){ W3.deliveryCompanies=Array.isArray(l)?l:[]; }).catch(function(){ W3.deliveryCompanies=[]; }));
+  /* Owner only: full company rows + dues for the owner «شركات التوصيل» section. */
+  if(w4IsOwner()) jobs.push(w8RefreshAdminCompanies().catch(function(){}));
   if(w3IsCourier()) jobs.push(apiGet('/deliveries/mine').then(function(l){ W3.myDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myDeliveries=[]; }));
   /* R35 (S5-D6, spec §14 «تتبع على الخريطة»): the customer's own orders'
      deliveries, so «تتبع طلباتي» can show the courier's live position —
@@ -24358,7 +24372,9 @@ saveCourierSetup = function(){
   var zones = areas;
   var ack = document.getElementById('cs-loc');
   if(!ack || !ack.checked){ toast('لازم تأكّد تنبيه الموقع الأول: الموقع يفضل شغّال معاك طول الوقت عشان تظهر كأقرب مسؤول توصيل.', true); return; }
-  dnCreatePost('/couriers/register', {vehicleType:(W3_VEHICLE[vehicle]||'motorcycle'), licenseNo:v('cs-idno')||undefined, coverageAreas:areas, gpsAcknowledged:true, company:v('cs-company')||undefined}).then(function(c){
+  var compSel = document.getElementById('cs-company');
+  var compId = compSel ? compSel.value : '';
+  dnCreatePost('/couriers/register', {vehicleType:(W3_VEHICLE[vehicle]||'motorcycle'), licenseNo:v('cs-idno')||undefined, coverageAreas:areas, gpsAcknowledged:true, companyId: compId || null}).then(function(c){
     W3.myCourier = c||null;
     cu.courierId = c?c.id:cu.courierId;
     toast('تم إرسال طلبك — ستظهر لك مهام التوصيل بعد اعتماد مالك المنصة. وخليك فاكر: الموقع شغّال على طول.');
@@ -33965,6 +33981,16 @@ var W8 = { _notifKick: false, _adsKickAt: 0, _dashWatch: false, empsLoading: fal
 window.W8 = W8;
 
 /* ---------- F16: انتماء مسؤول التوصيل (شركة / حر) ---------- */
+/* خيارات قائمة «تبع شركة ولا حر» — شركات التوصيل المسجلة عند
+   المالك + «حر» أولًا (محاسبة شركات التوصيل 2026-12-08). القائمة
+   العامة تحمل الاسم والمعرّف فقط، بلا أي بيانات محاسبة. */
+function w8CompanyOptions(selectedId){
+  var opts = '<option value="">حر — لا أنتمي لأي شركة</option>';
+  ((typeof W3 !== 'undefined' && W3 && W3.deliveryCompanies) || []).forEach(function(c){
+    opts += '<option value="' + esc(c.id) + '"' + (selectedId === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>';
+  });
+  return opts;
+}
 function w8CourierCompany(c){
   if(!c) return 'حر';
   var v = c.companyName || c.company || c.affiliation || c.companyAffiliation || c.deliveryCompany || '';
@@ -33975,25 +34001,176 @@ function w8CourierCompanyLabel(c){
   var v = w8CourierCompany(c);
   return v === 'حر' ? 'حر' : 'شركة ' + v;
 }
-/* تحكم المالك: تعديل انتماء أي مسؤول توصيل — PATCH /couriers/:id */
+/* تحكم المالك: تعديل انتماء أي مسؤول توصيل — PATCH /couriers/:id.
+   قائمة منسدلة بالشركات المسجلة + «حر» (2026-12-08) بدل كتابة نص حر. */
 function w8EditCourierCompany(id){
   var c = null;
   (W3.srvCouriers || []).forEach(function(x){ if(x.id === id) c = x; });
-  var cur = c ? w8CourierCompany(c) : 'حر';
+  var selId = c && c.companyId ? c.companyId : '';
+  if(!selId && c && c.company){
+    var nm = String(c.company).trim();
+    (W3.deliveryCompanies || []).forEach(function(x){ if(String(x.name).trim() === nm) selId = x.id; });
+  }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>انتماء مسؤول التوصيل — ' + esc(c ? (c.name || '') : '') + '</h3>'
-    + '<p class="small muted" style="margin-top:0">اكتب اسم شركة التوصيل التي ينتمي إليها، أو اترك الحقل فارغًا ليظهر «حر» (لا ينتمي لأي شركة). الانتماء صفة ظاهرة فقط — مسؤول التوصيل يبقى مشتركًا لمجمّع مهام المنصة كلها.</p>'
-    + '<div class="field"><label for="w8-cc-name">اسم شركة التوصيل</label><input id="w8-cc-name" value="' + esc(cur === 'حر' ? '' : cur) + '" placeholder="مثال: شركة النيل للتوصيل — أو فارغ = حر" /></div>'
+    + '<p class="small muted" style="margin-top:0">اختر شركة التوصيل المسجلة التي ينتمي إليها، أو «حر» إن كان يعمل لحسابه. الانتماء صفة ظاهرة فقط — مسؤول التوصيل يبقى مشتركًا لمجمّع مهام المنصة كلها.</p>'
+    + '<div class="field"><label for="w8-cc-id">شركة التوصيل</label><select id="w8-cc-id">' + w8CompanyOptions(selId) + '</select></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="w8SaveCourierCompany(\'' + id + '\')">حفظ الانتماء</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function w8SaveCourierCompany(id){
-  var v = ((document.getElementById('w8-cc-name') || {}).value || '').trim();
-  apiPatch('/couriers/' + id, {company: v || null}).then(function(){
-    (W3.srvCouriers || []).forEach(function(x){ if(x.id === id){ x.company = v; x.companyName = v; } });
-    if(W3.myCourier && W3.myCourier.id === id){ W3.myCourier.company = v; W3.myCourier.companyName = v; }
+  var el = document.getElementById('w8-cc-id');
+  var cid = el ? el.value : '';
+  var body = cid ? {companyId: cid} : {companyId: null, company: null};
+  apiPatch('/couriers/' + id, body).then(function(){
+    var nm = '';
+    if(cid) (W3.deliveryCompanies || []).forEach(function(x){ if(x.id === cid) nm = x.name; });
+    (W3.srvCouriers || []).forEach(function(x){ if(x.id === id){ x.company = nm || null; x.companyId = cid || null; x.companyName = nm || null; } });
+    if(W3.myCourier && W3.myCourier.id === id){ W3.myCourier.company = nm || null; W3.myCourier.companyId = cid || null; W3.myCourier.companyName = nm || null; }
     closeModal();
-    toast(v ? 'تم حفظ الانتماء: شركة ' + v + '.' : 'تم حفظ الانتماء: حر (لا ينتمي لشركة).');
+    toast(nm ? 'تم حفظ الانتماء: شركة ' + nm + '.' : 'تم حفظ الانتماء: حر (لا ينتمي لشركة).');
     render();
   }).catch(function(e){ toast((e && e.message) || 'تعذّر حفظ الانتماء.', true); });
+}
+
+/* ---------- شركات التوصيل: إدارة المالك + المحاسبة (2026-12-08) ---------- */
+function w8RefreshAdminCompanies(){
+  return apiGet('/admin/delivery-companies').then(function(l){ W3.adminCompanies = Array.isArray(l) ? l : []; return W3.adminCompanies; }).catch(function(){ W3.adminCompanies = []; return []; });
+}
+function w8CompanyModelLabel(m){
+  return m === 'subscription' ? 'اشتراك فقط' : m === 'commission' ? 'عمولة فقط' : m === 'both' ? 'اشتراك + عمولة' : 'بلا نموذج محاسبة';
+}
+/* قسم المالك «شركات التوصيل»: تسجيل/تعديل + مستحقات كل شركة. */
+function w8CompaniesSectionHTML(){
+  if(!S.isOwner) return '';
+  var list = W3.adminCompanies || [];
+  var h = '<div class="sec-head"><h2>شركات التوصيل — التسجيل والمحاسبة</h2><span class="line"></span></div>'
+    + '<p class="small muted" style="margin-top:0">سجّل شركات التوصيل هنا؛ يختار منها المندوب عند التسجيل («تبع شركة ولا حر»). لكل شركة نموذج محاسبة زي التجار: اشتراك شهري و/أو عمولة % من أجرة طلبات مناديبها المنفذة فعلًا — والمبالغ يحددها المالك ويغيّرها في أي وقت، والتغيير يسري من تاريخه لقدام مش بأثر رجعي.</p>'
+    + '<div class="form-actions" style="margin-bottom:10px"><button class="btn btn-green" onclick="w8OpenCompanyForm()">+ إضافة شركة توصيل</button></div>';
+  if(!list.length){
+    h += '<div class="empty">لا توجد شركات توصيل مسجلة بعد — المناديب يسجّلون «حر» حتى تسجّل أول شركة.</div>';
+    return h;
+  }
+  h += '<div class="grid" style="gap:10px;margin-bottom:14px">';
+  list.forEach(function(c){
+    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(c.name) + '</b> '
+      + (c.isActive ? '<span class="pill pill-paid">نشطة</span>' : '<span class="pill pill-late">موقوفة</span>')
+      + '<br /><span class="small muted">' + esc(c.phone || '—') + (c.email ? ' — ' + esc(c.email) : '')
+      + ' — النموذج: <b>' + w8CompanyModelLabel(c.revenueModel) + '</b>'
+      + (c.revenueModel !== 'commission' ? ' — اشتراك ' + egp(c.subscriptionAmountMonthly || 0) + '/شهر' : '')
+      + (c.revenueModel !== 'subscription' ? ' — عمولة ' + (c.commissionPercent || 0) + '% من أجرة التوصيل' : '')
+      + '<br />مناديبها: <b>' + (c.courierCount || 0) + '</b> — مستحق عليها: <b>' + egp(c.totalDue || 0) + '</b> — مدفوع: <b>' + egp(c.totalPaid || 0) + '</b></span></div>'
+      + '<div class="row-actions">'
+      + '<button class="btn btn-soft btn-sm" onclick="w8OpenCompanyBilling(\'' + c.id + '\')">كشف الحساب</button>'
+      + '<button class="btn btn-soft btn-sm" onclick="w8OpenCompanyForm(\'' + c.id + '\')">تعديل</button>'
+      + '<button class="btn btn-danger btn-sm" onclick="w8DeleteCompany(\'' + c.id + '\')">حذف</button>'
+      + '</div></div>';
+  });
+  h += '</div>';
+  return h;
+}
+/* نافذة إضافة/تعديل شركة: الاسم + التواصل + نموذج المحاسبة ومبالغه. */
+function w8OpenCompanyForm(id){
+  var c = null;
+  (W3.adminCompanies || []).forEach(function(x){ if(x.id === id) c = x; });
+  var m = c ? c.revenueModel : 'subscription';
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>' + (c ? 'تعديل شركة توصيل — ' + esc(c.name) : 'إضافة شركة توصيل جديدة') + '</h3>'
+    + '<div class="field"><label for="w8-dc-name">اسم الشركة *</label><input id="w8-dc-name" value="' + esc(c ? c.name : '') + '" /></div>'
+    + '<div class="form-grid"><div class="field"><label for="w8-dc-phone">هاتف التواصل</label><input id="w8-dc-phone" dir="ltr" value="' + esc(c ? (c.phone || '') : '') + '" /></div>'
+    + '<div class="field"><label for="w8-dc-email">البريد الإلكتروني</label><input id="w8-dc-email" dir="ltr" value="' + esc(c ? (c.email || '') : '') + '" /></div></div>'
+    + '<div class="field"><label for="w8-dc-address">العنوان</label><input id="w8-dc-address" value="' + esc(c ? (c.address || '') : '') + '" /></div>'
+    + '<div class="field"><label for="w8-dc-model">نموذج المحاسبة *</label><select id="w8-dc-model" onchange="w8CompanyModelToggle()">'
+    + '<option value="subscription"' + (m === 'subscription' ? ' selected' : '') + '>اشتراك فقط</option>'
+    + '<option value="commission"' + (m === 'commission' ? ' selected' : '') + '>عمولة فقط</option>'
+    + '<option value="both"' + (m === 'both' ? ' selected' : '') + '>اشتراك + عمولة</option></select></div>'
+    + '<div class="form-grid"><div class="field" id="w8-dc-sub-wrap"><label for="w8-dc-sub">الاشتراك الشهري (ج.م)</label><input id="w8-dc-sub" type="number" min="0" step="1" value="' + (c ? (c.subscriptionAmountMonthly || 0) : 0) + '" /></div>'
+    + '<div class="field" id="w8-dc-com-wrap"><label for="w8-dc-com">نسبة العمولة % من أجرة التوصيل</label><input id="w8-dc-com" type="number" min="0" max="100" step="0.5" value="' + (c ? (c.commissionPercent || 0) : 0) + '" /></div></div>'
+    + '<p class="small muted">تغيير النموذج أو المبالغ يسري من تاريخ التغيير لقدام — الشهور والطلبات القديمة تحتفظ بشروطها، ولا رجعية.</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w8SaveCompany(' + (c ? ("'" + c.id + "'") : 'null') + ')">حفظ الشركة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+  w8CompanyModelToggle();
+}
+function w8CompanyModelToggle(){
+  var m = ((document.getElementById('w8-dc-model') || {}).value || 'subscription');
+  var s = document.getElementById('w8-dc-sub-wrap');
+  var k = document.getElementById('w8-dc-com-wrap');
+  if(s) s.style.display = m === 'commission' ? 'none' : '';
+  if(k) k.style.display = m === 'subscription' ? 'none' : '';
+}
+function w8SaveCompany(id){
+  var name = ((document.getElementById('w8-dc-name') || {}).value || '').trim();
+  if(!name){ toast('اكتب اسم الشركة.', true); return; }
+  var model = ((document.getElementById('w8-dc-model') || {}).value || 'subscription');
+  var sub = Number(((document.getElementById('w8-dc-sub') || {}).value || 0));
+  var com = Number(((document.getElementById('w8-dc-com') || {}).value || 0));
+  if(model !== 'commission' && (!isFinite(sub) || sub < 0)){ toast('الاشتراك الشهري لازم يكون رقم ≥ 0.', true); return; }
+  if(model !== 'subscription' && (!isFinite(com) || com < 0 || com > 100)){ toast('نسبة العمولة لازم تكون بين 0 و 100.', true); return; }
+  var body = {name: name, phone: ((document.getElementById('w8-dc-phone') || {}).value || '').trim() || null,
+    email: ((document.getElementById('w8-dc-email') || {}).value || '').trim() || null,
+    address: ((document.getElementById('w8-dc-address') || {}).value || '').trim() || null,
+    revenueModel: model, subscriptionAmountMonthly: model === 'commission' ? 0 : sub,
+    commissionPercent: model === 'subscription' ? 0 : com};
+  var req = id ? apiPatch('/admin/delivery-companies/' + id, body) : dnCreatePost('/admin/delivery-companies', body);
+  req.then(function(){
+    closeModal();
+    toast(id ? 'تم حفظ تعديلات الشركة.' : 'تم تسجيل شركة التوصيل — تظهر الآن في قائمة التسجيل للمناديب.');
+    w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر حفظ الشركة.', true); });
+}
+/* كشف حساب الشركة + تسجيل دفعة مستلمة منها (نفس طرق الدفع الأربع). */
+function w8OpenCompanyBilling(id){
+  var c = null;
+  (W3.adminCompanies || []).forEach(function(x){ if(x.id === id) c = x; });
+  if(!c) return;
+  apiGet('/admin/delivery-companies/' + id + '/billing').then(function(b){
+    var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>كشف حساب شركة — ' + esc(c.name) + '</h3>'
+      + '<p class="small muted" style="margin-top:0">النموذج: <b>' + w8CompanyModelLabel(b.revenueModel) + '</b> — مستحق: <b>' + egp(b.totals.due) + '</b> — مدفوع: <b>' + egp(b.totals.paid) + '</b> — المتبقي: <b>' + egp(b.totals.balance) + '</b></p>';
+    var months = (b.subscription && b.subscription.months) || [];
+    var orders = (b.commission && b.commission.orders) || [];
+    if(!months.length && !orders.length) h += '<div class="empty">لا توجد مستحقات بعد — ' + (b.billable ? 'تظهر الاشتراكات والعمولات هنا مع تنفيذ مناديب الشركة لطلبات.' : 'الشركة بلا نموذج محاسبة أو بمبالغ صفر؛ حدّد شروط المحاسبة من «تعديل» أولًا.') + '</div>';
+    else {
+      h += '<div class="grid" style="gap:8px;max-height:300px;overflow:auto">';
+      months.forEach(function(m){
+        h += '<div class="card row-card"><div class="grow"><b class="t">اشتراك شهري — ' + esc(m.month) + '</b><br /><span class="small muted">' + (Number(m.due) === 0 ? 'مدفوع' : 'مستحق') + ' — مدفوع منه ' + egp(m.paid || 0) + '</span></div><b>' + egp(m.amount) + '</b></div>';
+      });
+      orders.forEach(function(o){
+        h += '<div class="card row-card"><div class="grow"><b class="t">عمولة طلب ' + esc(o.orderNumber || '') + '</b><br /><span class="small muted">' + esc(o.courierName || '') + ' — أجرة ' + egp(o.fee) + ' × ' + o.rate + '% — ' + esc((o.deliveredAt || '').slice(0, 10)) + '</span></div><b>' + egp(o.commission) + '</b></div>';
+      });
+      h += '</div>';
+    }
+    h += '<div class="sec-head" style="margin-top:12px"><h3 style="font-size:15px">تسجيل دفعة مستلمة من الشركة</h3><span class="line"></span></div>'
+      + '<div class="form-grid"><div class="field"><label for="w8-dcp-kind">نوع الدفعة</label><select id="w8-dcp-kind"><option value="subscription">اشتراك شهري</option><option value="commission">عمولة</option></select></div>'
+      + '<div class="field"><label for="w8-dcp-amount">المبلغ (ج.م) *</label><input id="w8-dcp-amount" type="number" min="0" step="0.01" /></div></div>'
+      + '<div class="form-grid"><div class="field"><label for="w8-dcp-method">طريقة الدفع</label><select id="w8-dcp-method"><option value="cash">كاش</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank_transfer">حساب بنكي</option></select></div>'
+      + '<div class="field"><label for="w8-dcp-month">شهر الاشتراك (للاشتراك فقط)</label><input id="w8-dcp-month" type="month" /></div></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="w8RecordCompanyPayment(\'' + c.id + '\')">تسجيل الدفعة</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>';
+    openModal(h);
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر تحميل كشف الحساب.', true); });
+}
+function w8RecordCompanyPayment(id){
+  var kind = ((document.getElementById('w8-dcp-kind') || {}).value || 'subscription');
+  var amount = Number(((document.getElementById('w8-dcp-amount') || {}).value || 0));
+  if(!isFinite(amount) || amount <= 0){ toast('اكتب مبلغًا صحيحًا أكبر من صفر.', true); return; }
+  var method = ((document.getElementById('w8-dcp-method') || {}).value || 'cash');
+  var month = ((document.getElementById('w8-dcp-month') || {}).value || '');
+  var body = {kind: kind, amount: amount, method: method};
+  if(kind === 'subscription'){
+    if(!month){ toast('حدّد شهر الاشتراك المدفوع.', true); return; }
+    body.periodStart = month + '-01';
+  }
+  dnCreatePost('/admin/delivery-companies/' + id + '/payments', body).then(function(){
+    toast('تم تسجيل الدفعة — ظهرت في التقارير المالية.');
+    w3RefreshAll().then(function(){ render(); w8OpenCompanyBilling(id); });
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر تسجيل الدفعة.', true); });
+}
+function w8DeleteCompany(id){
+  var c = null;
+  (W3.adminCompanies || []).forEach(function(x){ if(x.id === id) c = x; });
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حذف شركة توصيل</h3><p>حذف «<b>' + esc(c ? c.name : '') + '» نهائيًا؟ مناديبها يصبحون «حر» (بلا انتماء)، وتُحذف شروطها ودفعاتها معها. حسابات المناديب نفسها لا تُحذف.</p><div class="form-actions"><button class="btn btn-danger" onclick="w8DoDeleteCompany(\'' + id + '\')">نعم، احذف الشركة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w8DoDeleteCompany(id){
+  apiDelete('/admin/delivery-companies/' + id).then(function(){
+    closeModal();
+    toast('تم حذف الشركة — مناديبها أصبحوا «حر».');
+    w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر حذف الشركة.', true); });
 }
 
 /* ---------- F1 (تتمة الطاولات): أسعار التوافر على الطاولات في شبكة الخانات ---------- */
