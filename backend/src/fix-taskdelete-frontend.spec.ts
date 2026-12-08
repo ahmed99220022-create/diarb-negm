@@ -137,8 +137,8 @@ describe('Company-task delete — confirm-time resolver (live re-check 2026-12-0
     await tick();
     await tick();
     expect(calls.apiDelete).toEqual(['/admin/company-tasks/' + TASK_UUID]);
-    expect(calls.toasts).toContain('تم حذف المهمة نهائيًا.');
-    expect(calls.toasts.join(' ')).not.toContain('لم يعد هذا السجل موجودًا');
+    expect(calls.toasts).toContain('اتمسح المهمة نهائي.'); // RTL wave: نفس الرسالة بالصياغة المصرية
+    expect(calls.toasts.join(' ')).not.toContain('مبقاش هذا السجل موجودًا'); // RTL wave: نفس رسالة الحارس بالصياغة المصرية
     const tasks = (sandbox.S as { internalTasks: { id: string }[] }).internalTasks;
     expect(tasks.some((t) => t.id === TASK_UUID)).toBe(false);
     expect(tasks.some((t) => t.id === '0caa8319-7777-4888-9999-000011112222')).toBe(true);
@@ -155,7 +155,7 @@ describe('Company-task delete — confirm-time resolver (live re-check 2026-12-0
     run(fakeConfirmButton(token, TASK_UUID));
     await tick();
     expect(calls.apiDelete).toEqual([]);
-    expect(calls.toasts).toContain('لم يعد هذا السجل موجودًا — أُلغي الحذف وستُحدَّث القائمة.');
+    expect(calls.toasts).toContain('مبقاش هذا السجل موجودًا — اتلغى المسح وستُحدَّث القائمة.'); // RTL wave
   });
 
   it('full flow: title changed between open and confirm → name guard cancels, no DELETE', async () => {

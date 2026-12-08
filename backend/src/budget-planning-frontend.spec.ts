@@ -74,9 +74,15 @@ const FIXTURE = {
 describe('budget-planning — frontend pins', () => {
   it('التبويب مربوط بنطاق الصلاحية، والمجموعة والصلاحيات مسجلة', () => {
     expect(HTML).toContain("budget:'budget'");
-    expect(HTML).toContain("['admin.reports','التقارير المالية'],['budget','الميزانية التخطيطية']");
-    expect(HTML).toContain("['expenses','مصروفات الشركة'],['budget','الميزانية التخطيطية']");
-    expect(HTML).toContain("else if(adminTab==='budget') h += adminBudgetPlanning();");
+    // Round 3: تبويب التخطيط أُعيدت تسميته 'budget' ← 'budget-planning'
+    // (تعارض مع تبويب قائمة الدخل)، ونطاق 'budget' يحمل تسمية قائمة
+    // الدخل في PERM_DOMAINS — الترتيب المجاور القديم لم يعد قائمًا.
+    expect(HTML).toContain("'budget-planning':'budget'");
+    expect(HTML).toContain("['budget-planning','الميزانية التخطيطية']");
+    expect(HTML).toContain("['budget','قائمة الدخل (الميزانية)']");
+    expect(HTML).toContain("['admin.reports','التقارير المالية']");
+    expect(HTML).toContain("['expenses','مصروفات الشركة']");
+    expect(HTML).toContain("else if(adminTab==='budget-planning') h += adminBudgetPlanning();");
   });
 
   it('الإدارة ترى نموذج التحديد وزر النسخ وأزرار التعديل/المسح', () => {

@@ -11,7 +11,7 @@ const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index
 describe('WhatsApp toggle — frontend pins', () => {
   it('قسم «تنبيهات واتساب» في إعدادات المالك (للمالك فقط)', () => {
     expect(HTML).toContain('تنبيهات واتساب');
-    expect(HTML).toContain('للمالك فقط');
+    expect(HTML).toContain('للمالك بس'); // RTL wave: «فقط» → «بس» (نفس المعنى، الصياغة المصرية)
     expect(HTML).toContain('الافتراضي غير مفعّل');
   });
 

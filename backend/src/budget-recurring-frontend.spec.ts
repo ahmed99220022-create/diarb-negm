@@ -60,8 +60,13 @@ function runRecurring(canManage: boolean) {
 describe('budget-recurring — frontend pins', () => {
   it('التبويب مربوط بنطاق budget، والمجموعة والصلاحيات مسجلة', () => {
     expect(HTML).toContain("recurring:'budget'");
-    expect(HTML).toContain("['expenses','مصروفات الشركة'],['budget','مصروفات متكررة'],['admin.reports'");
-    expect(HTML).toContain("['expenses','مصروفات الشركة'],['recurring','مصروفات متكررة']");
+    // Round 3: نطاق 'budget' يحمل تسمية قائمة الدخل في PERM_DOMAINS
+    // (لا «مصروفات متكررة»)، والترتيب المجاور القديم لم يعد قائمًا
+    // بعد دمج الشرائح — الوجود نفسه هو المثبَّت هنا.
+    expect(HTML).toContain("['budget','قائمة الدخل (الميزانية)']");
+    expect(HTML).toContain("['admin.reports','التقارير المالية']");
+    expect(HTML).toContain("['expenses','مصروفات الشركة']");
+    expect(HTML).toContain("['recurring','مصروفات متكررة']");
     expect(HTML).toContain("else if(adminTab==='recurring') h += adminBudgetRecurring();");
     // المحاسب يقرأ محليًا أيضًا (بذرة الواجهة).
     expect(HTML).toContain("budget:{r:1,w:0,a:0,d:0,m:0}");

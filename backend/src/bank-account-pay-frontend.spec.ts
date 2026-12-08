@@ -43,6 +43,10 @@ function makeR63Ctx(toasts: string[], els: Record<string, { value: string; check
     toast: (m: string) => { toasts.push(String(m)); },
     document: {
       getElementById: (id: string) => els[id] ?? null,
+      // سياسة الدفع (vendor-payment-policy): r63ReadPayForm يقرأ
+      // زر الراديو المختار بـ querySelector — لا قسم سياسة في هذا
+      // الـ fixture فيرجع null (policy undefined).
+      querySelector: () => null,
     },
   };
   const ctx = vm.createContext(sandbox);

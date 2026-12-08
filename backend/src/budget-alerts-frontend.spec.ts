@@ -69,7 +69,10 @@ const FIXTURE = {
 describe('budget-alerts — frontend pins', () => {
   it('التبويب مربوط بنطاق الصلاحية، والمجموعة والمساران يوزعان عليه', () => {
     expect(HTML).toContain("'budget-alerts':'budget'");
-    expect(HTML).toContain("['budget','الميزانية التخطيطية'],['budget-alerts','تنبيهات الميزانية']");
+    // Round 3: تبويب التخطيط 'budget' ← 'budget-planning'، والمتكررة
+    // تجلس بين التخطيط والتنبيهات في المجموعة — الوجود هو المثبَّت.
+    expect(HTML).toContain("['budget-planning','الميزانية التخطيطية']");
+    expect(HTML).toContain("['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية']");
     expect(HTML.match(/else if\(adminTab==='budget-alerts'\) h \+= adminBudgetAlerts\(\);/g)?.length).toBe(2);
   });
 
