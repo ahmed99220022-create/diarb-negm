@@ -1447,9 +1447,9 @@ export class FinanceService {
   // حلّ يومها في الشهر ولم تُولَّد بعد — بطريقة لا تكرر (قيد فريد
   // قاعدة/شهر + فحص داخل معاملة لكل قاعدة؛ سباق متزامن ينتهي
   // بانتهاك القيد 23505 فيُحسب تخطيًا لا مصروفًا مكررًا).
-  async generateRecurringExpenses(user: AuthedUser, dto: GenerateRecurringExpensesDto) {
+  async generateRecurringExpenses(user: AuthedUser, dto?: GenerateRecurringExpensesDto) {
     const today = dayStr(new Date()) ?? '';
-    const month = dto.month ?? monthOf(today);
+    const month = dto?.month ?? monthOf(today);
     if (!isValidMonth(month)) throw new BadRequestException('month must be YYYY-MM');
     if (month > monthOf(today)) throw new BadRequestException('cannot generate a future month');
     await this.ensureDefaultCategories();
