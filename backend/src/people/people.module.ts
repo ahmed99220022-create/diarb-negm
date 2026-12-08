@@ -3039,6 +3039,9 @@ export class PeopleService {
    *  pricing, race guard) that this single-month helper cannot do. */
   private async finalizeSubscriptionPayment(s: Subscription, opts: {
     method: string; admin: AuthedUser; auditAction: string; auditDetails?: Record<string, unknown>;
+    // دفع المستحقات: معرّف الإيصال المؤكد (إن وُجد) حتى يحمل إشعار
+    // التاجر مرجع الإيصال نفسه.
+    receiptId?: string;
   }) {
     s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = new Date();
     s.graceUntil = null;
@@ -3069,7 +3072,7 @@ export class PeopleService {
     if (v) {
       await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
         `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط.`,
-        { vendorId: v.id, subscriptionId: s.id, method: opts.method });
+        { vendorId: v.id, subscriptionId: s.id, method: opts.method, subscriptionReceiptId: opts.receiptId ?? null });
     }
     return s;
   }
@@ -3644,7 +3647,7 @@ export class PeopleService {
       if (v) {
         await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
           `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}) — حسابك نشط.`,
-          { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, alreadySettled: true });
+          { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, subscriptionReceiptId: r.id, alreadySettled: true });
       }
       return { ...r, alreadySettled: true };
     }
@@ -3660,6 +3663,7 @@ export class PeopleService {
     await this.finalizeSubscriptionPayment(s, {
       method: r.method, admin, auditAction: 'subscription.receipt_confirmed',
       auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null },
+      receiptId: r.id,
     });
     return { ...r };
   }
