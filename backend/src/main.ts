@@ -9,6 +9,7 @@ import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments
 import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
+import { RecurringService } from './recurring/recurring.service';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
@@ -553,6 +554,13 @@ async function bootstrap() {
     // inside the hour. The owner can also force it from POST
     // /payments/admin/escalate-stale-receipts.
     sched.registerIntervalTask('escalate-stale-receipts', () => commerce.escalateStaleReceipts(), RECEIPT_ESCALATION_SWEEP_MINUTES * 60 * 1000);
+    // الطلب الدوري المتكرر (شريحة 6 — feat-bf-recurring-order): توليد
+    // مسودات «بانتظار التأكيد» + إنهاء المنتهية (12 ساعة) يركب على
+    // المؤقّت نفسه كمهمة فاصلة كل 15 دقيقة — لا نظام جدولة جديد، ولا
+    // طلب ولا خصم هنا أبدًا (المسودة + إشعار فقط؛ التنفيذ بتأكيد
+    // العميل الصريح في كل مرة).
+    const recurring = app.get(RecurringService);
+    sched.registerIntervalTask('generate-recurring-drafts', () => recurring.sweep(), 15 * 60 * 1000);
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + 24h interval)');
   } catch (e) {
