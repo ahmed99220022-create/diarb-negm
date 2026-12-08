@@ -1511,13 +1511,17 @@ export class FinanceService {
       const horizon = new Date(`${today}T00:00:00`);
       horizon.setDate(horizon.getDate() + 30);
       const horizonKey = dayKey(horizon) ?? today;
-      const schedRows: { id: string; label: string; amount: string; date: string; categoryName: string | null }[] =
+      const schedRows: { id: string; label: string; amount: string; date: string | Date; categoryName: string | null }[] =
         await this.ds.query(
           `SELECT pc.id, pc.label, pc.amount, pc.date, ec.name AS "categoryName" FROM platform_costs pc LEFT JOIN expense_categories ec ON ec.id = pc."categoryId" WHERE pc.date >= $1 AND pc.date <= $2 ORDER BY pc.date ASC`,
           [today, horizonKey],
         );
+      // الاستعلام الخام يعيد عمود date ككائن Date لا كنص (node-postgres)
+      // — يُطبَّع إلى YYYY-MM-DD قبل الدخول في البند، وإلا خرج في الرد
+      // كنص ISO كامل ('2026-12-12T22:00:00.000Z') وكسر إدخال التنبيه
+      // (varchar(10)) عند الفحص.
       items.push(...salaryRentDue(schedRows.map((r) => ({
-        id: r.id, label: r.label, amount: Number(r.amount), date: r.date, categoryName: r.categoryName,
+        id: r.id, label: r.label, amount: Number(r.amount), date: dayKey(r.date) ?? today, categoryName: r.categoryName,
       })), today));
     }
 
@@ -1711,7 +1715,9 @@ export class FinanceService {
       try {
         alert = await this.receivableAlerts.save(this.receivableAlerts.create({
           receivableId: item.id, level, kind: item.kind,
-          amount: item.amount, dueDate: item.dueDate ?? null,
+          // دفاع: تاريخ الاستحقاق يُحفظ يومًا فقط (YYYY-MM-DD) — أي
+          // قيمة ISO كاملة تسرّبت من مصدر خام تُقصّ هنا لا أن تكسر الإدخال.
+          amount: item.amount, dueDate: item.dueDate ? item.dueDate.slice(0, 10) : null,
         }));
       } catch (e) {
         // سباق: البند نفسه أُرسل في هذه الأثناء — تخطٍ لا تكرار.
