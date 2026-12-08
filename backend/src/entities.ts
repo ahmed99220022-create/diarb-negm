@@ -918,6 +918,13 @@ export class Courier {
    *  Couriers stay platform-wide (pooled jobs) — this is a visible
    *  attribute on the courier, NOT a private company roster. */
   @Column({ type: 'varchar', nullable: true }) company?: string | null;
+  /** Link to the registered delivery company (courier-affiliation
+   *  billing, 2026-12-08): the company the courier picked from the
+   *  registration dropdown («تبع شركة ولا حر»). Null = freelance.
+   *  `company` (the name string) stays as the display value and is
+   *  kept in sync with this link, so every existing surface that reads
+   *  the name keeps working; the id is the truth for billing. */
+  @Column({ type: 'uuid', nullable: true }) companyId?: string | null;
   /** Free-text note the courier wrote with his join request (fix round 4,
    *  G7: the join page's «عايز توصّل طلبات؟» form has only an optional
    *  detail field — the note is kept so the owner sees it with the
@@ -954,6 +961,86 @@ export class Courier {
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** A registered delivery company (courier-affiliation billing,
+ *  2026-12-08 — Ahmed: the courier picks his company (or «حر») from
+ *  a dropdown at registration, and the owner bills the company for
+ *  its couriers' work). Companies are registered by the OWNER only;
+ *  couriers never create one — they only pick from the registered
+ *  list. A courier whose `company` name has no row here is a legacy
+ *  free-text affiliation: visible, but not billable until the owner
+ *  registers the company. */
+@Entity('delivery_companies')
+@Index(['name'], { unique: true })
+export class DeliveryCompany {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Company name — unique, the same name couriers see in the
+   *  registration dropdown and in their affiliation label. */
+  @Column() name!: string;
+  @Column({ nullable: true }) phone?: string | null;
+  @Column({ nullable: true }) email?: string | null;
+  @Column({ nullable: true }) address?: string | null;
+  /** Billing model, exactly like a vendor's (R65): 'subscription' =
+   *  monthly fee only, 'commission' = % of delivered-order delivery
+   *  fees only, 'both' = both. Null = no billing model yet — the
+   *  company is registered but NOT billable (billing reads billable
+   *  false and recording a payment 400s) until the owner sets terms. */
+  @Column({ type: 'varchar', nullable: true }) revenueModel?: 'subscription' | 'commission' | 'both' | null;
+  /** Monthly subscription amount (EGP) when the model includes it. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subscriptionAmountMonthly!: number;
+  /** Commission % of the delivery fees of delivered orders executed
+   *  by the company's couriers, when the model includes it. */
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  @Column({ default: true }) isActive!: boolean;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** Delivery-company terms history (same D-17 rule as PlanPriceHistory):
+ *  a terms edit NEVER rewrites past dues — it closes the open row
+ *  (validTo = now) and opens a new one (validFrom = now). Subscription
+ *  months are priced from the row in effect during that month and each
+ *  delivered order takes the commission % in effect at its delivery
+ *  time, so a change applies forward only, never retroactively. */
+@Entity('delivery_company_rate_history')
+@Index(['companyId'])
+@Index(['validFrom'])
+export class DeliveryCompanyRateHistory {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() companyId!: string;
+  @Column({ type: 'varchar', nullable: true }) revenueModel?: 'subscription' | 'commission' | 'both' | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subscriptionAmountMonthly!: number;
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  @Column({ type: 'timestamptz' }) validFrom!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) validTo?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** One recorded payment from a delivery company to the owner — the
+ *  company ledger, mirroring SubscriptionPayment for vendors. Every
+ *  payment is written here at the moment the owner records it; the
+ *  finance report reads these rows as platform-revenue lines, and the
+ *  company billing endpoint subtracts them from accrued dues. A
+ *  subscription payment covers ONE calendar month (periodStart/End);
+ *  paying an already-paid month again is a 409. */
+@Entity('delivery_company_payments')
+@Index(['companyId'])
+@Index(['paidAt'])
+export class DeliveryCompanyPayment {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() companyId!: string;
+  /** 'subscription' = monthly fee; 'commission' = commission on delivered-order delivery fees. */
+  @Column({ type: 'varchar' }) kind!: 'subscription' | 'commission';
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** cash | wallet | instapay | bank_transfer — the four real methods. */
+  @Column({ type: 'varchar', nullable: true }) method?: string | null;
+  @Column({ type: 'timestamptz' }) paidAt!: Date;
+  /** Calendar month the subscription payment covers. Null for commission. */
+  @Column({ type: 'date', nullable: true }) periodStart?: string | null;
+  @Column({ type: 'date', nullable: true }) periodEnd?: string | null;
+  @Column({ type: 'varchar', default: 'live' }) source!: 'live' | 'backfill';
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 @Entity('deliveries')
@@ -2309,6 +2396,7 @@ export class PlatformCost {
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
+  DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
   SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, Notification, RoleEntity,  AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,

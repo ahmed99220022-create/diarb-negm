@@ -26,6 +26,7 @@ import {
   ViewingHours, ViewingRequest, ServiceRequest, PaymentReceipt,
   RefundRequest, WalletLedgerEntry, Review, Settlement,
   PushSubscription, SubscriptionPaymentReceipt,
+  DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import { zoneIdFromPlaceType } from '../delivery-math';
@@ -1447,19 +1448,33 @@ export class AdminService {
    *  (null = حرّ). الحذف = تصفير company لكل مسؤول يحمل هذا الاسم في
    *  معاملة واحدة فيصبحون أحرارًا (قابل للعكس بإعادة إسناد الشركة).
    *  الاسم يصل URL-encoded من المسار. التفاصيل تحمل الاسم + العدد فقط
-   *  — لا هواتف مسؤولين أبدًا. */
+   *  — لا هواتف مسؤولين أبدًا.
+   *  Courier-affiliation billing (2026-12-08): the registered
+   *  DeliveryCompany row with this name (if any) is deleted too, with
+   *  its rate history and payment ledger — and the couriers' companyId
+   *  link is cleared alongside the name, so no courier keeps pointing
+   *  at a deleted company. */
   async deleteCourierCompany(company: string, admin: AuthedUser) {
     await this.assertOwner(admin);
     const name = (company ?? '').trim();
     if (!name) throw new NotFoundException('Courier company not found');
     const all = await this.ds.getRepository(Courier).find();
     const mine = all.filter((c) => (c.company ?? '').trim() === name);
-    if (!mine.length) throw new NotFoundException('Courier company not found');
+    const companyRows = await this.ds.getRepository(DeliveryCompany).find();
+    const entity = companyRows.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+    if (!mine.length && !entity) throw new NotFoundException('Courier company not found');
     const ids = mine.map((c) => c.id);
     await this.ds.transaction(async (tx) => {
-      await tx.getRepository(Courier).createQueryBuilder()
-        .update().set({ company: () => 'NULL' })
-        .where('id IN (:...ids)', { ids }).execute();
+      if (ids.length) {
+        await tx.getRepository(Courier).createQueryBuilder()
+          .update().set({ company: () => 'NULL', companyId: () => 'NULL' })
+          .where('id IN (:...ids)', { ids }).execute();
+      }
+      if (entity) {
+        await tx.getRepository(DeliveryCompanyRateHistory).delete({ companyId: entity.id });
+        await tx.getRepository(DeliveryCompanyPayment).delete({ companyId: entity.id });
+        await tx.getRepository(DeliveryCompany).remove(entity);
+      }
     });
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({

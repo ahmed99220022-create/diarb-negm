@@ -19,6 +19,7 @@ import {
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
   AdPayment, AdCampaign, Vendor,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
+  DeliveryCompany, DeliveryCompanyPayment,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
@@ -132,6 +133,8 @@ export class FinanceService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PlatformCost) private costs: Repository<PlatformCost>,
+    @InjectRepository(DeliveryCompanyPayment) private companyPayments: Repository<DeliveryCompanyPayment>,
+    @InjectRepository(DeliveryCompany) private companies: Repository<DeliveryCompany>,
   ) {}
 
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
@@ -527,6 +530,43 @@ export class FinanceService {
           status: sp.kind === 'commission' ? 'عمولة مسددة' : 'مدفوع',
           bucket: 'sold', commissionRate: 0, commissionModel: null,
         });
+      }
+    }
+
+    // ---- مدفوعات شركات التوصيل (محاسبة الشركات 2026-12-08 — مال
+    //  الشركة للمنصة، مثل اشتراكات التجار تمامًا: سطر مستقل لكل دفعة
+    //  في gross، والاشتراك فقط يدخل بند «الاشتراكات» في الإجمالي؛
+    //  عمولة الشركة المسددة سطر مستقل بذاته ولا تدخل فيه — نفس قاعدة
+    //  عمولة التاجر المسددة أعلاه. المالك/الموظف فقط (نطاق all). ----
+    if (scope.kind === 'all') {
+      const cpWhere: Record<string, unknown> = {};
+      if (between) cpWhere.paidAt = Between(between.start, between.end);
+      const cpList = await this.companyPayments.find({ where: cpWhere as never, order: { paidAt: 'DESC' } });
+      if (cpList.length) {
+        const cpCompanyIds = [...new Set(cpList.map((p) => p.companyId))];
+        const cpCompanies = await this.companies.find({ where: cpCompanyIds.map((id) => ({ id })) });
+        const cpNameById = new Map(cpCompanies.map((c) => [c.id, c.name]));
+        for (const cp of cpList) {
+          if (cp.kind === 'subscription') {
+            subscriptionTotal = round2(subscriptionTotal + Number(cp.amount));
+          }
+          lines.push({
+            paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0,
+            gross: round2(Number(cp.amount)),
+            kind: 'subscription', no: `DCP-${cp.id.slice(0, 8)}`,
+            date: dayStr(cp.paidAt) ?? '', time: timeStr(cp.paidAt),
+            item: cp.kind === 'commission'
+              ? `عمولة شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`
+              : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`,
+            vendorId: null, vendorName: cpNameById.get(cp.companyId) ?? null,
+            customerId: null, customerName: null, customerPhone: null,
+            quantity: 1, amount: round2(Number(cp.amount)),
+            itemsAmount: round2(Number(cp.amount)), deliveryFee: 0,
+            paymentMethod: cp.method ? (PAYMENT_METHOD_AR[cp.method] ?? cp.method) : '',
+            status: cp.kind === 'commission' ? 'عمولة مسددة' : 'مدفوع',
+            bucket: 'sold', commissionRate: 0, commissionModel: null,
+          });
+        }
       }
     }
 
@@ -1249,6 +1289,7 @@ export class FinanceController {
     Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
     PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor,
     User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
+    DeliveryCompany, DeliveryCompanyPayment,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],

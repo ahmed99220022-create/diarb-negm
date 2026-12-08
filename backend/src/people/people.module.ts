@@ -15,7 +15,7 @@ import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
-  DeliveryFee,
+  DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
 } from '../entities';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS } from '../delivery-math';
 import { normalizeReceiptRef } from '../receipt-antifraud';
@@ -23,8 +23,9 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, daySt
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf } from './subscription-math';
+import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
-import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues } from '../commission';
+import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel } from '../commission';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -143,6 +144,11 @@ export class CourierRegisterDto {
   /** Delivery company the courier belongs to (F16). Optional; null/empty
    *  = freelance («حر»). Visible attribute only — couriers stay pooled. */
   @IsOptional() @IsString() company?: string;
+  /** Registered delivery company picked from the dropdown (courier-
+   *  affiliation billing, 2026-12-08): the id of a company the owner
+   *  registered, or null = freelance («حر»). Wins over `company` when
+   *  both are sent; an unknown id is a 400. */
+  @IsOptional() @IsString() companyId?: string | null;
   /** Mandatory (Ahmed 2026-11-26): the courier must keep location ON at
    *  all times so the merchant sees the nearest courier. Registration is
    *  rejected when this is missing or false. */
@@ -156,6 +162,8 @@ export class CourierJoinRequestDto {
   @IsOptional() @IsString() licenseNo?: string;
   @IsOptional() @IsArray() coverageAreas?: string[];
   @IsOptional() @IsString() company?: string;
+  /** Registered delivery company id (see CourierRegisterDto). */
+  @IsOptional() @IsString() companyId?: string | null;
   @IsOptional() @IsString() detail?: string;
   /** Mandatory (Ahmed 2026-11-26): the courier must keep location ON at
    *  all times. The join form shows the GPS warning; the request is
@@ -166,6 +174,9 @@ export class CourierUpdateDto {
   /** Owner sets/changes the courier's company (F16). Empty string or
    *  null clears it → freelance («حر»). */
   @IsOptional() @IsString() company?: string | null;
+  /** Registered delivery company id (see CourierRegisterDto) — wins
+   *  over `company` when both are sent. */
+  @IsOptional() @IsString() companyId?: string | null;
   /** Fix round 14 (note 10): the owner may also correct the vehicle
    *  (tuk-tuk included) and the coverage-area list. */
   @IsOptional() @IsString() vehicleType?: string;
@@ -178,6 +189,46 @@ export class CourierSelfUpdateDto {
   @IsOptional() @IsString() vehicleType?: string;
   @IsOptional() @IsArray() coverageAreas?: string[];
   @IsOptional() @IsString() company?: string | null;
+  /** Registered delivery company id (see CourierRegisterDto) — wins
+   *  over `company` when both are sent. */
+  @IsOptional() @IsString() companyId?: string | null;
+}
+/** Delivery-company registration (owner only, 2026-12-08): a company
+ *  is created by the OWNER — couriers only pick from the registered
+ *  list. Billing model is required (subscription / commission / both,
+ *  like a vendor's); amounts default to 0 — a 0-EGP company is
+ *  registered but not billable until the owner sets real terms. */
+export class DeliveryCompanyCreateDto {
+  @IsString() @IsNotEmpty() name!: string;
+  @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsString() email?: string;
+  @IsOptional() @IsString() address?: string;
+  @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel!: 'subscription' | 'commission' | 'both';
+  @IsOptional() @IsNumber() @Min(0) subscriptionAmountMonthly?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
+}
+/** Owner edits a delivery company: contact fields any time; terms
+ *  (model/amounts) through the same call — a terms change closes the
+ *  open rate-history row and opens a new one (forward-only). */
+export class DeliveryCompanyUpdateDto {
+  @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  @IsOptional() @IsString() phone?: string | null;
+  @IsOptional() @IsString() email?: string | null;
+  @IsOptional() @IsString() address?: string | null;
+  @IsOptional() @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel?: 'subscription' | 'commission' | 'both';
+  @IsOptional() @IsNumber() @Min(0) subscriptionAmountMonthly?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+/** Owner records a payment received from a delivery company (same four
+ *  real methods as vendor payments). A subscription payment must name
+ *  its month (periodStart YYYY-MM-DD); paying an already-paid month
+ *  again is a 409. */
+export class DeliveryCompanyPaymentDto {
+  @IsString() @IsIn(['subscription', 'commission']) kind!: 'subscription' | 'commission';
+  @IsNumber() @Min(0.01) amount!: number;
+  @IsString() @IsIn(['cash', 'wallet', 'instapay', 'bank_transfer']) method!: string;
+  @IsOptional() @IsString() periodStart?: string;
 }
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
@@ -285,6 +336,11 @@ export class PeopleService {
     @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
+    // Delivery-company billing (2026-12-08): registered companies,
+    // their forward-only terms history, and their payment ledger.
+    @InjectRepository(DeliveryCompany) private companies: Repository<DeliveryCompany>,
+    @InjectRepository(DeliveryCompanyRateHistory) private companyRateHistory: Repository<DeliveryCompanyRateHistory>,
+    @InjectRepository(DeliveryCompanyPayment) private companyPayments: Repository<DeliveryCompanyPayment>,
     // R64 (D1-2) — deleteSubscription runs its cascade in one transaction.
     @InjectDataSource() private ds: DataSource,
   ) {}
@@ -502,6 +558,8 @@ export class PeopleService {
       lat: c.lat != null ? Number(c.lat) : null,
       lng: c.lng != null ? Number(c.lng) : null,
       company,
+      // الاسم تحت الاسمين اللذين تقرأهما الواجهة (companyName ثم company).
+      companyName: company,
       affiliationLabel: labelName ? `شركة ${labelName}` : 'حر',
       coverageAreas: c.coverageAreas ?? [],
       vehicleTypeLabelAr: c.vehicleType
@@ -515,6 +573,33 @@ export class PeopleService {
     const u = await this.users.findOne({ where: { id: user.id } });
     if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
   }
+  /** Resolve a courier affiliation input to the stored pair
+   *  (companyId, company name) — courier-affiliation billing,
+   *  2026-12-08. A `companyId` wins over a free-text `company` when
+   *  both are sent; an unknown or inactive company id is a 400 (the
+   *  courier must pick from the registered list, never invent one).
+   *  A legacy free-text name links to the registered company with
+   *  that name when one exists (case-insensitive); otherwise it stays
+   *  a free-text affiliation with no id — visible, but not billable
+   *  until the owner registers the company. Empty/absent = freelance. */
+  private async resolveCompanyAffiliation(input: {
+    companyId?: string | null; company?: string | null;
+  }): Promise<{ companyId: string | null; company: string | null }> {
+    const id = typeof input.companyId === 'string' ? input.companyId.trim() : null;
+    if (id) {
+      if (!UUID_RE.test(id)) throw new BadRequestException('Unknown delivery company');
+      const row = await this.companies.findOne({ where: { id } });
+      if (!row) throw new BadRequestException('Unknown delivery company');
+      if (!row.isActive) throw new BadRequestException('Delivery company is inactive');
+      return { companyId: row.id, company: row.name };
+    }
+    const name = typeof input.company === 'string' ? input.company.trim() : null;
+    if (!name) return { companyId: null, company: null };
+    const all = await this.companies.find();
+    const hit = all.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+    if (hit) return { companyId: hit.id, company: hit.name };
+    return { companyId: null, company: name };
+  }
   /** Shared create/re-open for a courier join request (fix round 4, G7).
    *  A REJECTED courier may register again — the old row is re-opened as
    *  `pending_approval` with the new details instead of a 400 (the old
@@ -522,7 +607,7 @@ export class PeopleService {
    *  never come back). A pending/approved/suspended row still 400s. */
   private async upsertCourierRequest(userId: string, dto: {
     vehicleType?: string; licenseNo?: string; coverageAreas?: string[];
-    company?: string; note?: string | null;
+    company?: string; companyId?: string | null; note?: string | null;
   }) {
     const existing = await this.couriers.findOne({ where: { userId } });
     if (existing && existing.status !== 'rejected') {
@@ -532,13 +617,14 @@ export class PeopleService {
     // an unknown vehicle is a 400, never stored silently.
     const vehicleType = normalizeVehicleType(dto.vehicleType) ?? dto.vehicleType;
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas) ?? dto.coverageAreas;
-    const company = dto.company?.trim() ? dto.company.trim() : null;
+    const aff = await this.resolveCompanyAffiliation(dto);
     let saved: Courier;
     if (existing) {
       existing.vehicleType = vehicleType ?? existing.vehicleType;
       existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
       existing.coverageAreas = coverageAreas ?? existing.coverageAreas;
-      existing.company = company;
+      existing.company = aff.company;
+      existing.companyId = aff.companyId;
       existing.note = dto.note ?? existing.note ?? null;
       existing.status = 'pending_approval';
       existing.gpsAcknowledged = true;
@@ -548,7 +634,7 @@ export class PeopleService {
       saved = await this.couriers.save(this.couriers.create({
         userId, vehicleType, licenseNo: dto.licenseNo,
         coverageAreas: coverageAreas ?? [], status: 'pending_approval',
-        company, note: dto.note ?? null,
+        company: aff.company, companyId: aff.companyId, note: dto.note ?? null,
         gpsAcknowledged: true, gpsAckAt: new Date(),
       }));
     }
@@ -588,7 +674,7 @@ export class PeopleService {
     }
     return this.upsertCourierRequest(userId, {
       vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
-      coverageAreas: dto.coverageAreas, company: dto.company,
+      coverageAreas: dto.coverageAreas, company: dto.company, companyId: dto.companyId,
       note: dto.detail?.trim() ? dto.detail.trim() : null,
     });
   }
@@ -602,7 +688,14 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
-    c.company = dto.company?.trim() ? dto.company.trim() : null;
+    // Affiliation: only touched when the caller sends companyId/company
+    // (a patch without them leaves the affiliation alone — the old code
+    // cleared it on every PATCH). companyId wins over the free text.
+    if (dto.companyId !== undefined || dto.company !== undefined) {
+      const aff = await this.resolveCompanyAffiliation(dto);
+      c.company = aff.company;
+      c.companyId = aff.companyId;
+    }
     const vehicleType = normalizeVehicleType(dto.vehicleType);
     if (vehicleType !== undefined) c.vehicleType = vehicleType;
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
@@ -610,7 +703,7 @@ export class PeopleService {
     const saved = await this.couriers.save(c);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'courier.company_set', resourceType: 'courier',
-      resourceId: id, details: { company: saved.company ?? null },
+      resourceId: id, details: { company: saved.company ?? null, companyId: saved.companyId ?? null },
     }));
     return this.courierView(saved);
   }
@@ -625,16 +718,274 @@ export class PeopleService {
     if (vehicleType !== undefined) c.vehicleType = vehicleType;
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
     if (coverageAreas !== undefined) c.coverageAreas = coverageAreas;
-    if (dto.company !== undefined) {
-      c.company = dto.company?.trim() ? dto.company.trim() : null;
+    if (dto.companyId !== undefined || dto.company !== undefined) {
+      const aff = await this.resolveCompanyAffiliation(dto);
+      c.company = aff.company;
+      c.companyId = aff.companyId;
     }
     const saved = await this.couriers.save(c);
     await this.audit.save(this.audit.create({
       actorId: userId, action: 'courier.profile_updated', resourceType: 'courier',
       resourceId: saved.id,
-      details: { vehicleType: saved.vehicleType ?? null, coverageAreas: saved.coverageAreas ?? [] },
+      details: { vehicleType: saved.vehicleType ?? null, coverageAreas: saved.coverageAreas ?? [], company: saved.company ?? null, companyId: saved.companyId ?? null },
     }));
     return this.courierView(saved);
+  }
+  // ---------- شركات التوصيل: التسجيل + المحاسبة (2026-12-08) ----------
+  // الشركة كيان يسجله المالك فقط؛ المندوب يختار منها في التسجيل
+  // (أو «حر»). محاسبتها زي التاجر بالظبط: اشتراك شهري و/أو عمولة %
+  // من أجرة طلبات مناديبها المنفذة فعلًا، بتاريخ سريان يمنع الرجعية.
+  private companyView(c: DeliveryCompany) {
+    return {
+      ...c,
+      subscriptionAmountMonthly: Number(c.subscriptionAmountMonthly),
+      commissionPercent: Number(c.commissionPercent),
+    };
+  }
+  /** القائمة العامة للتسجيل: الاسم والمعرّف فقط، للشركات النشطة —
+   *  بلا أي بيانات محاسبة (الأسعار والنسب للمالك وحده). */
+  async listDeliveryCompanies() {
+    const rows = await this.companies.find({ where: { isActive: true }, order: { name: 'ASC' } });
+    return rows.map((c) => ({ id: c.id, name: c.name }));
+  }
+  /** قائمة المالك: كل شركة + عدد مناديبها + مستحقاتها الحالية. */
+  async listDeliveryCompaniesAdmin(admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const rows = await this.companies.find({ order: { createdAt: 'DESC' } });
+    const out: any[] = [];
+    for (const c of rows) {
+      const billing = await this.getDeliveryCompanyBilling(c.id, admin, null, null);
+      const courierCount = await this.couriers.count({ where: { companyId: c.id } });
+      out.push({
+        ...this.companyView(c),
+        courierCount,
+        billable: billing.billable,
+        totalDue: billing.totals.balance,
+        totalPaid: billing.totals.paid,
+      });
+    }
+    return out;
+  }
+  /** المالك يسجّل شركة توصيل جديدة (الاسم فريد؛ النموذج إجباري).
+   *  يُفتح صف شروط أول (validFrom = الآن). مناديب قدامى يحملون
+   *  الاسم نفسه كنص حر يُربطون تلقائيًا بالشركة الجديدة. */
+  async createDeliveryCompany(admin: AuthedUser, dto: DeliveryCompanyCreateDto) {
+    await this.assertOwner(admin);
+    const name = (dto.name ?? '').trim();
+    if (!name) throw new BadRequestException('Company name is required');
+    if (!isRevenueModel(dto.revenueModel)) throw new BadRequestException('revenueModel must be subscription, commission or both');
+    const amount = Number(dto.subscriptionAmountMonthly ?? 0);
+    const rate = Number(dto.commissionPercent ?? 0);
+    if (!Number.isFinite(amount) || amount < 0) throw new BadRequestException('subscriptionAmountMonthly must be >= 0');
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new BadRequestException('commissionPercent must be 0-100');
+    const all = await this.companies.find();
+    if (all.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) {
+      throw new ConflictException('A delivery company with this name already exists');
+    }
+    const saved = await this.companies.save(this.companies.create({
+      name, phone: dto.phone?.trim() || null, email: dto.email?.trim() || null,
+      address: dto.address?.trim() || null, revenueModel: dto.revenueModel,
+      subscriptionAmountMonthly: amount, commissionPercent: rate, isActive: true,
+    }));
+    await this.companyRateHistory.save(this.companyRateHistory.create({
+      companyId: saved.id, revenueModel: dto.revenueModel,
+      subscriptionAmountMonthly: amount, commissionPercent: rate,
+      validFrom: new Date(), validTo: null,
+    }));
+    // ربط المناديب القدامى: من يحمل الاسم نفسه كنص حر يُربط بالشركة.
+    const couriers = await this.couriers.find();
+    const mine = couriers.filter((c) => !c.companyId && (c.company ?? '').trim().toLowerCase() === name.toLowerCase());
+    for (const c of mine) {
+      c.companyId = saved.id;
+      c.company = name;
+      await this.couriers.save(c);
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: await this.auditActorName(admin.id),
+      action: 'delivery_company.created', resourceType: 'delivery_company',
+      resourceId: saved.id, resourceName: name,
+      details: { revenueModel: dto.revenueModel, subscriptionAmountMonthly: amount, commissionPercent: rate, linkedCouriers: mine.length },
+    }));
+    return { ...this.companyView(saved), linkedCouriers: mine.length };
+  }
+  /** المالك يعدّل شركة: بيانات التواصل في أي وقت؛ تغيير الشروط
+   *  (نموذج/مبالغ) يغلق صف الشروط المفتوح ويفتح صفًا جديدًا —
+   *  الشهور والطلبات القديمة تحتفظ بسعرها (لا رجعية). تغيير الاسم
+   *  يزامن نص الانتماء عند مناديب الشركة. */
+  async updateDeliveryCompany(id: string, admin: AuthedUser, dto: DeliveryCompanyUpdateDto) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery company not found');
+    const c = await this.companies.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Delivery company not found');
+    if (dto.name !== undefined) {
+      const name = (dto.name ?? '').trim();
+      if (!name) throw new BadRequestException('Company name is required');
+      const all = await this.companies.find();
+      if (all.some((x) => x.id !== id && x.name.trim().toLowerCase() === name.toLowerCase())) {
+        throw new ConflictException('A delivery company with this name already exists');
+      }
+      if (name !== c.name) {
+        const mine = await this.couriers.find({ where: { companyId: id } });
+        for (const cur of mine) { cur.company = name; await this.couriers.save(cur); }
+        c.name = name;
+      }
+    }
+    if (dto.phone !== undefined) c.phone = dto.phone?.trim() ? dto.phone.trim() : null;
+    if (dto.email !== undefined) c.email = dto.email?.trim() ? dto.email.trim() : null;
+    if (dto.address !== undefined) c.address = dto.address?.trim() ? dto.address.trim() : null;
+    if (dto.isActive !== undefined) c.isActive = !!dto.isActive;
+    const newModel = dto.revenueModel ?? c.revenueModel;
+    const newAmount = dto.subscriptionAmountMonthly !== undefined ? Number(dto.subscriptionAmountMonthly) : Number(c.subscriptionAmountMonthly);
+    const newRate = dto.commissionPercent !== undefined ? Number(dto.commissionPercent) : Number(c.commissionPercent);
+    if (!isRevenueModel(newModel)) throw new BadRequestException('revenueModel must be subscription, commission or both');
+    if (!Number.isFinite(newAmount) || newAmount < 0) throw new BadRequestException('subscriptionAmountMonthly must be >= 0');
+    if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) throw new BadRequestException('commissionPercent must be 0-100');
+    const termsChanged = newModel !== c.revenueModel
+      || newAmount !== Number(c.subscriptionAmountMonthly)
+      || newRate !== Number(c.commissionPercent);
+    if (termsChanged) {
+      const now = new Date();
+      const history = await this.companyRateHistory.find({ where: { companyId: id }, order: { validFrom: 'DESC' } });
+      const open = history.find((h) => !h.validTo);
+      if (open) { open.validTo = now; await this.companyRateHistory.save(open); }
+      await this.companyRateHistory.save(this.companyRateHistory.create({
+        companyId: id, revenueModel: newModel,
+        subscriptionAmountMonthly: newAmount, commissionPercent: newRate,
+        validFrom: now, validTo: null,
+      }));
+      c.revenueModel = newModel;
+      c.subscriptionAmountMonthly = newAmount;
+      c.commissionPercent = newRate;
+    }
+    const saved = await this.companies.save(c);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: await this.auditActorName(admin.id),
+      action: 'delivery_company.updated', resourceType: 'delivery_company',
+      resourceId: saved.id, resourceName: saved.name,
+      details: { revenueModel: saved.revenueModel, subscriptionAmountMonthly: Number(saved.subscriptionAmountMonthly), commissionPercent: Number(saved.commissionPercent), termsChanged },
+    }));
+    return this.companyView(saved);
+  }
+  /** المالك يحذف شركة: مناديبها يصبحون «حر» (بلا انتماء وبلا رابط)،
+   *  وتُحذف شروطها ودفعاتها معها. حسابات المناديب نفسها لا تُحذف. */
+  async deleteDeliveryCompany(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery company not found');
+    const c = await this.companies.findOne({ where: { id } });
+    if (!c) throw new NotFoundException('Delivery company not found');
+    const mine = await this.couriers.find({ where: { companyId: id } });
+    for (const cur of mine) { cur.companyId = null; cur.company = null; await this.couriers.save(cur); }
+    await this.companyRateHistory.delete({ companyId: id });
+    await this.companyPayments.delete({ companyId: id });
+    await this.companies.remove(c);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: await this.auditActorName(admin.id),
+      action: 'delivery_company.deleted', resourceType: 'delivery_company',
+      resourceId: id, resourceName: c.name,
+      details: { company: c.name, count: mine.length },
+    }));
+    return { deleted: true, company: c.name, count: mine.length };
+  }
+  /** كشف حساب شركة: اشتراكات الشهور + عمولة الطلبات المنفذة −
+   *  الدفعات. `from`/`to` بصيغة YYYY-MM-DD تضيّق النطاق. المالك فقط. */
+  async getDeliveryCompanyBilling(companyId: string, admin: AuthedUser, from: string | null, to: string | null) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(companyId)) throw new NotFoundException('Delivery company not found');
+    const c = await this.companies.findOne({ where: { id: companyId } });
+    if (!c) throw new NotFoundException('Delivery company not found');
+    if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
+      throw new BadRequestException('from/to must be YYYY-MM-DD');
+    }
+    if (from && to && from > to) throw new BadRequestException('from must be <= to');
+    const history = await this.companyRateHistory.find({ where: { companyId }, order: { validFrom: 'ASC' } });
+    const couriers = await this.couriers.find({ where: { companyId } });
+    const courierIds = couriers.map((x) => x.id);
+    const userIds = [...new Set(couriers.map((x) => x.userId))];
+    const users = userIds.length
+      ? await this.users.find({ where: userIds.map((id) => ({ id })) })
+      : [];
+    const nameByUserId = new Map(users.map((u) => [u.id, u.fullName ?? '']));
+    const courierNameById = new Map(couriers.map((x) => [x.id, nameByUserId.get(x.userId) ?? '']));
+    const deliveries = courierIds.length
+      ? (await this.deliveries.find({ where: { courierId: In(courierIds), status: 'delivered' } }))
+        .filter((d) => !!d.deliveredAt)
+      : [];
+    const orderIds = [...new Set(deliveries.map((d) => d.orderId))];
+    const orders = orderIds.length
+      ? await this.ds.getRepository(Order).find({ where: orderIds.map((id) => ({ id })) })
+      : [];
+    const orderNoById = new Map(orders.map((o: any) => [o.id, o.orderNumber ?? null]));
+    const payments = await this.companyPayments.find({ where: { companyId }, order: { paidAt: 'ASC' } });
+    return computeCompanyBilling({
+      companyId: c.id, createdAt: c.createdAt,
+      revenueModel: c.revenueModel ?? null,
+      subscriptionAmountMonthly: Number(c.subscriptionAmountMonthly),
+      commissionPercent: Number(c.commissionPercent),
+      history: history.map((h) => ({
+        revenueModel: h.revenueModel ?? null,
+        subscriptionAmountMonthly: Number(h.subscriptionAmountMonthly),
+        commissionPercent: Number(h.commissionPercent),
+        validFrom: h.validFrom, validTo: h.validTo ?? null,
+      })),
+      deliveries: deliveries.map((d) => ({
+        id: d.id, orderId: d.orderId, orderNumber: orderNoById.get(d.orderId) ?? null,
+        courierId: d.courierId ?? '', courierName: courierNameById.get(d.courierId ?? '') ?? null,
+        fee: Number(d.fee), deliveredAt: d.deliveredAt!,
+      })),
+      payments: payments.map((p) => ({
+        kind: p.kind, amount: Number(p.amount), paidAt: p.paidAt,
+        periodStart: p.periodStart ?? null, periodEnd: p.periodEnd ?? null,
+      })),
+      from, to,
+    });
+  }
+  /** المالك يسجّل دفعة استلمها من شركة (نفس طرق الدفع الأربع).
+   *  شركة بلا نموذج محاسبة (أو بمبالغ صفر) لا تُحاسَب — 400.
+   *  دفع اشتراك يسمّي شهره (periodStart)؛ دفع شهر مدفوع مسبقًا 409. */
+  async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(companyId)) throw new NotFoundException('Delivery company not found');
+    const c = await this.companies.findOne({ where: { id: companyId } });
+    if (!c) throw new NotFoundException('Delivery company not found');
+    const billing = await this.getDeliveryCompanyBilling(companyId, admin, null, null);
+    if (!billing.billable) {
+      throw new BadRequestException('Company has no billing model — set subscription/commission terms first');
+    }
+    if (dto.kind !== 'subscription' && dto.kind !== 'commission') {
+      throw new BadRequestException('kind must be subscription or commission');
+    }
+    const amount = Number(dto.amount);
+    if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('amount must be > 0');
+    if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(dto.method)) {
+      throw new BadRequestException('method must be cash, wallet, instapay or bank_transfer');
+    }
+    let period: { first: string; last: string } | null = null;
+    if (dto.kind === 'subscription') {
+      if (!dto.periodStart || !/^\d{4}-\d{2}-\d{2}$/.test(dto.periodStart)) {
+        throw new BadRequestException('periodStart (YYYY-MM-DD) is required for a subscription payment');
+      }
+      const d = new Date(dto.periodStart + 'T00:00:00');
+      if (isNaN(d.getTime())) throw new BadRequestException('periodStart must be a valid date');
+      const b = this.monthBounds(d);
+      if (!b.first || !b.last) throw new BadRequestException('periodStart must be a valid date');
+      period = { first: b.first, last: b.last };
+      const dup = await this.companyPayments.findOne({
+        where: { companyId, kind: 'subscription', periodStart: period.first },
+      });
+      if (dup) throw new ConflictException('This month is already paid for this company');
+    }
+    const saved = await this.companyPayments.save(this.companyPayments.create({
+      companyId, kind: dto.kind, amount, method: dto.method,
+      paidAt: new Date(), periodStart: period?.first ?? null, periodEnd: period?.last ?? null,
+      source: 'live',
+    }));
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, actorName: await this.auditActorName(admin.id),
+      action: 'delivery_company.payment_recorded', resourceType: 'delivery_company',
+      resourceId: companyId, resourceName: c.name,
+      details: { kind: dto.kind, amount, method: dto.method, periodStart: period?.first ?? null },
+    }));
+    return saved;
   }
   listCouriers(status?: string) {
     return this.couriers.find({ where: status ? { status: status as Courier['status'] } : {}, order: { createdAt: 'DESC' } });
@@ -4296,6 +4647,42 @@ export class CouriersController {
   }
 }
 
+/** Public company list for the courier registration dropdown: id +
+ *  name of active companies only — no billing terms (owner-only). */
+@Controller('delivery-companies')
+@UseGuards(JwtAuthGuard)
+export class DeliveryCompaniesController {
+  constructor(private svc: PeopleService) {}
+  @Get() list() { return this.svc.listDeliveryCompanies(); }
+}
+
+/** Owner-only delivery-company management + billing (assertOwner in
+ *  the service — DB role check, like deleteCourierCompany). */
+@Controller('admin/delivery-companies')
+@UseGuards(JwtAuthGuard)
+export class DeliveryCompanyAdminController {
+  constructor(private svc: PeopleService) {}
+  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listDeliveryCompaniesAdmin(u); }
+  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryCompanyCreateDto) {
+    return this.svc.createDeliveryCompany(u, dto);
+  }
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryCompanyUpdateDto) {
+    return this.svc.updateDeliveryCompany(id, u, dto);
+  }
+  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteDeliveryCompany(id, u);
+  }
+  @Get(':id/billing') billing(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.getDeliveryCompanyBilling(id, u, from ?? null, to ?? null);
+  }
+  @Post(':id/payments') recordPayment(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryCompanyPaymentDto) {
+    return this.svc.recordDeliveryCompanyPayment(id, u, dto);
+  }
+}
+
 @Controller('subscriptions')
 @UseGuards(JwtAuthGuard)
 export class SubscriptionsController {
@@ -4598,10 +4985,10 @@ export class NotificationsController {
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
     SubscriptionPaymentReceipt, AppConfig,
     Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
-    DeliveryFee,
+    DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
   ])],
   providers: [PeopleService, SubscriptionSchedulerService],
-  controllers: [AddressesController, CouriersController, SubscriptionsController, JoinRequestsController, NotificationsController],
+  controllers: [AddressesController, CouriersController, DeliveryCompaniesController, DeliveryCompanyAdminController, SubscriptionsController, JoinRequestsController, NotificationsController],
   exports: [PeopleService, SubscriptionSchedulerService],
 })
 export class PeopleModule {}

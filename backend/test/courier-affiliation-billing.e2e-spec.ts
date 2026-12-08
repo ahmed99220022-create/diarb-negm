@@ -1,0 +1,376 @@
+// Courier-affiliation billing e2e (HTTP, real API over $API_BASE — same
+// pattern as test/hosting.e2e-spec.ts). The API must be running on a
+// FRESH seeded DB (SEED=true); OWNER_PASSWORD + SEED_DEFAULT_PASSWORD
+// are required.
+//
+// Pins the courier-affiliation + delivery-company billing contract
+// (Ahmed 2026-12-08: «تبع شركة ولا حر» at courier registration +
+// company billing like vendors):
+//  1. Public company list: owner creates a company (name + contact +
+//     billing model subscription/commission/both, amounts set by the
+//     owner); the public list shows id+name only, never billing terms.
+//     A duplicate name is a 409; a non-owner create is a 403.
+//  2. Courier registration: join-request AND setup register accept a
+//     companyId from the registered list (courier is linked, company
+//     name visible in profile / team list / assignment); null = free-
+//     lance («حر»); an unknown companyId is a 400.
+//  3. A company with a model but zero amounts is NOT billable, and a
+//     payment for it is a 400 (a company with no real terms is never
+//     charged).
+//  4. Billing ties dues to the company's couriers' ACTUAL delivered
+//     orders: subscription line for the current month + one commission
+//     line per delivered delivery (rate at deliveredAt). The vendor's
+//     order commission / delivery fee are untouched.
+//  5. Forward-only terms: a delivery before a terms change keeps the
+//     old commission rate; a delivery after it uses the new rate.
+//  6. Payment recording: subscription payment needs its month; paying
+//     the same month twice is a 409; paid amounts lower the balance.
+//  7. Company payments surface in the owner finance report as their
+//     own DCP- lines (subscription-kind into the subscriptions total).
+//  8. Deleting a company frees its couriers (they become «حر») —
+//     both the new entity delete and the legacy delete-by-name.
+const BASE = process.env.API_BASE || 'http://localhost:3000';
+
+jest.setTimeout(60000);
+
+async function req(method: string, path: string, token?: string, payload?: unknown) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body: body as Record<string, unknown> };
+}
+
+function ownerPassword(): string {
+  const pw = process.env.OWNER_PASSWORD;
+  if (!pw) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  return pw;
+}
+function seedPassword(): string {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  return pw;
+}
+
+let seq = 0;
+function freshPhone(): string {
+  return `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
+}
+async function ownerToken(): Promise<string> {
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000', password: ownerPassword(),
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+async function seedLogin(phone: string): Promise<string> {
+  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+async function freshCustomer(tag: string) {
+  const phone = freshPhone();
+  const { status, body } = await req('POST', '/auth/register', undefined, {
+    phone, password: 'TestPass2026!', fullName: `مندوب اختبار ${tag}`,
+  });
+  expect(status).toBe(201);
+  expect(body.code).toBeTruthy();
+  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  expect([200, 201]).toContain(v.status);
+  expect(v.body.token).toBeTruthy();
+  return { id: body.id as string, phone, token: v.body.token as string };
+}
+
+async function makeCompany(admin: string, tag: string, model: string, sub: number, com: number) {
+  const { status, body } = await req('POST', '/admin/delivery-companies', admin, {
+    name: `شركة اختبار ${tag}`, phone: freshPhone(), email: `co-${tag}-${Date.now()}@example.com`,
+    revenueModel: model, subscriptionAmountMonthly: sub, commissionPercent: com,
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.id).toBeTruthy();
+  return body as Record<string, unknown>;
+}
+async function courierRow(admin: string, courierId: string) {
+  const list = await req('GET', '/couriers', admin);
+  expect(list.status).toBe(200);
+  const rows = list.body as unknown as Record<string, unknown>[];
+  const row = rows.find((c) => c.id === courierId);
+  expect(row).toBeTruthy();
+  return row!;
+}
+/** Fresh courier registered with an affiliation (join-request path). */
+async function freshCourier(admin: string, companyId: string | null, tag: string) {
+  const u = await freshCustomer(tag);
+  const { status, body } = await req('POST', '/couriers/join-request', u.token, {
+    detail: 'مندوب اختبار انتماء', gpsAcknowledged: true, companyId,
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.id).toBeTruthy();
+  const ap = await req('PATCH', `/couriers/${body.id}/approve`, admin, {});
+  expect([200, 201]).toContain(ap.status);
+  return { ...u, courierId: body.id as string };
+}
+async function seededRestaurant() {
+  const vendors = await req('GET', '/vendors');
+  expect(vendors.status).toBe(200);
+  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  expect(vendor).toBeTruthy();
+  const prods = await req('GET', `/vendors/${vendor.id}/products`);
+  expect(prods.status).toBe(200);
+  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  expect(product).toBeTruthy();
+  return { vendor, product };
+}
+async function makeOrder(token: string, vendorId: string, productId: string) {
+  const { status, body } = await req('POST', '/orders', token, {
+    vendorId, items: [{ productId, quantity: 1 }],
+    deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.id).toBeTruthy();
+  return body;
+}
+/** Full loop: order → vendor confirms → task → assign → accept → delivered.
+ *  Returns the delivered task (with its fee). */
+async function deliverOne(admin: string, courierToken: string, courierId: string) {
+  const { vendor, product } = await seededRestaurant();
+  const customer = await freshCustomer('زبون-توصيل');
+  const vTok = await seedLogin('01000000001');
+  const order = await makeOrder(customer.token, vendor.id, product.id);
+  const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+  expect([200, 201]).toContain(conf.status);
+  const pool = await req('GET', '/deliveries/pool', admin);
+  expect(pool.status).toBe(200);
+  const task = (pool.body as any[]).find((d) => d.orderId === order.id);
+  expect(task).toBeTruthy();
+  const fee = Number(task.fee);
+  expect(fee).toBeGreaterThan(0);
+  const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, { courierId });
+  expect([200, 201]).toContain(asg.status);
+  const ok = await req('POST', `/deliveries/${task.id}/accept`, courierToken);
+  expect([200, 201]).toContain(ok.status);
+  const del = await req('PATCH', `/deliveries/${task.id}/status`, courierToken, { status: 'delivered' });
+  expect([200, 201]).toContain(del.status);
+  return { task, fee, order };
+}
+function monthStart(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+}
+
+describe('courier affiliation + delivery-company billing', () => {
+  let admin = '';
+
+  beforeAll(async () => {
+    admin = await ownerToken();
+  });
+
+  it('(1) public company list: empty at first, no billing terms leak, no-token 401', async () => {
+    const noAuth = await req('GET', '/delivery-companies');
+    expect(noAuth.status).toBe(401);
+    const list = await req('GET', '/delivery-companies', admin);
+    expect(list.status).toBe(200);
+    expect(Array.isArray(list.body)).toBe(true);
+    for (const c of list.body as any[]) {
+      expect(Object.keys(c).sort()).toEqual(['id', 'name']);
+    }
+  });
+
+  it('(2) owner creates a company; duplicate name 409; customer create 403', async () => {
+    const tag = `a${Date.now()}`;
+    const c = await makeCompany(admin, tag, 'both', 300, 10);
+    expect(c.revenueModel).toBe('both');
+    expect(Number(c.subscriptionAmountMonthly)).toBe(300);
+    expect(Number(c.commissionPercent)).toBe(10);
+    const dup = await req('POST', '/admin/delivery-companies', admin, {
+      name: `شركة اختبار ${tag}`, revenueModel: 'subscription',
+      subscriptionAmountMonthly: 100, commissionPercent: 0,
+    });
+    expect(dup.status).toBe(409);
+    const cust = await freshCustomer('زبون-شركة');
+    const denied = await req('POST', '/admin/delivery-companies', cust.token, {
+      name: `شركة اختبار زبون ${Date.now()}`, revenueModel: 'subscription',
+      subscriptionAmountMonthly: 100, commissionPercent: 0,
+    });
+    expect(denied.status).toBe(403);
+    // The public list now carries the new company (id+name only).
+    const list = await req('GET', '/delivery-companies', admin);
+    expect((list.body as any[]).some((x) => x.id === c.id && x.name === c.name)).toBe(true);
+    expect((list.body as any[]).find((x) => x.id === c.id)).not.toHaveProperty('subscriptionAmountMonthly');
+  });
+
+  it('(3) join-request with companyId links the courier; null = freelance; unknown id 400', async () => {
+    const tag = `b${Date.now()}`;
+    const c = await makeCompany(admin, tag, 'subscription', 200, 0);
+    const linked = await freshCourier(admin, c.id as string, `مرتبط-${tag}`);
+    const row = await courierRow(admin, linked.courierId);
+    expect(row.companyId).toBe(c.id);
+    expect(row.company).toBe(c.name);
+    expect(row.companyName).toBe(c.name);
+    // Profile endpoint shows the same affiliation.
+    const me = await req('GET', '/couriers/me', linked.token);
+    expect(me.status).toBe(200);
+    expect(me.body.companyId).toBe(c.id);
+    expect(me.body.companyName).toBe(c.name);
+    // Freelance: null companyId.
+    const free = await freshCourier(admin, null, `حر-${tag}`);
+    const freeRow = await courierRow(admin, free.courierId);
+    expect(freeRow.companyId).toBeNull();
+    expect(freeRow.company).toBeNull();
+    // Unknown company id is rejected, never stored.
+    const u = await freshCustomer(`مجهول-${tag}`);
+    const bad = await req('POST', '/couriers/join-request', u.token, {
+      detail: 'x', gpsAcknowledged: true, companyId: '00000000-0000-0000-0000-000000000000',
+    });
+    expect(bad.status).toBe(400);
+  });
+
+  it('(4) setup register with companyId links the courier too', async () => {
+    const tag = `c${Date.now()}`;
+    const c = await makeCompany(admin, tag, 'commission', 0, 15);
+    const u = await freshCustomer(`إعداد-${tag}`);
+    const { status, body } = await req('POST', '/couriers/register', u.token, {
+      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'],
+      gpsAcknowledged: true, companyId: c.id,
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.companyId).toBe(c.id);
+    expect(body.company).toBe(c.name);
+  });
+
+  it('(5) zero-terms company is not billable; its payment is a 400', async () => {
+    const tag = `d${Date.now()}`;
+    const c = await makeCompany(admin, tag, 'both', 0, 0);
+    const billing = await req('GET', `/admin/delivery-companies/${c.id}/billing`, admin);
+    expect(billing.status).toBe(200);
+    expect(billing.body.billable).toBe(false);
+    expect(billing.body.totals.due).toBe(0);
+    expect((billing.body.lines as any[])).toHaveLength(0);
+    const pay = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
+      kind: 'subscription', amount: 100, method: 'cash', periodStart: monthStart(),
+    });
+    expect(pay.status).toBe(400);
+  });
+
+  it('(6) billing ties dues to delivered orders; vendor fee untouched; forward-only rates', async () => {
+    const tag = `e${Date.now()}`;
+    const c = await makeCompany(admin, tag, 'both', 300, 10);
+    const courier = await freshCourier(admin, c.id as string, `محاسبة-${tag}`);
+    // First delivery at 10%.
+    const first = await deliverOne(admin, courier.token, courier.courierId);
+    let billing = await req('GET', `/admin/delivery-companies/${c.id}/billing`, admin);
+    expect(billing.status).toBe(200);
+    expect(billing.body.billable).toBe(true);
+    const lines1 = billing.body.lines as any[];
+    const subLine = lines1.find((l) => l.kind === 'subscription');
+    expect(subLine).toBeTruthy();
+    expect(Number(subLine.amount)).toBe(300);
+    const comLine1 = lines1.find((l) => l.kind === 'commission' && l.deliveryId === first.task.id);
+    expect(comLine1).toBeTruthy();
+    expect(Number(comLine1.amount)).toBeCloseTo(first.fee * 0.1, 2);
+    expect(Number(billing.body.totals.due)).toBeCloseTo(300 + first.fee * 0.1, 2);
+    // The delivery fee itself is unchanged (vendor math untouched).
+    expect(Number(first.task.fee)).toBeGreaterThan(0);
+    // Owner raises the terms: subscription 500, commission 20%.
+    const upd = await req('PATCH', `/admin/delivery-companies/${c.id}`, admin, {
+      subscriptionAmountMonthly: 500, commissionPercent: 20,
+    });
+    expect(upd.status).toBe(200);
+    expect(Number(upd.body.subscriptionAmountMonthly)).toBe(500);
+    // Second delivery at the NEW rate; the first keeps the OLD rate.
+    const second = await deliverOne(admin, courier.token, courier.courierId);
+    billing = await req('GET', `/admin/delivery-companies/${c.id}/billing`, admin);
+    const lines2 = billing.body.lines as any[];
+    const comOld = lines2.find((l) => l.kind === 'commission' && l.deliveryId === first.task.id);
+    const comNew = lines2.find((l) => l.kind === 'commission' && l.deliveryId === second.task.id);
+    expect(Number(comOld.amount)).toBeCloseTo(first.fee * 0.1, 2);
+    expect(Number(comNew.amount)).toBeCloseTo(second.fee * 0.2, 2);
+    // The current month is priced by the latest covering row (D-17 rule).
+    const subLine2 = lines2.find((l) => l.kind === 'subscription');
+    expect(Number(subLine2.amount)).toBe(500);
+  });
+
+  it('(7) payments: subscription month recorded once (dup 409), balance drops, finance report shows DCP- lines', async () => {
+    const tag = `f${Date.now()}`;
+    const c = await makeCompany(admin, tag, 'both', 300, 10);
+    const courier = await freshCourier(admin, c.id as string, `دفع-${tag}`);
+    await deliverOne(admin, courier.token, courier.courierId);
+    const before = await req('GET', `/admin/delivery-companies/${c.id}/billing`, admin);
+    const dueBefore = Number(before.body.totals.due);
+    expect(dueBefore).toBeGreaterThan(0);
+    // Subscription payment for the current month.
+    const pay = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
+      kind: 'subscription', amount: 300, method: 'cash', periodStart: monthStart(),
+    });
+    expect([200, 201]).toContain(pay.status);
+    // Same month twice is a conflict.
+    const dup = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
+      kind: 'subscription', amount: 300, method: 'cash', periodStart: monthStart(),
+    });
+    expect(dup.status).toBe(409);
+    // Commission payment (any amount) is accepted.
+    const com = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
+      kind: 'commission', amount: 50, method: 'instapay',
+    });
+    expect([200, 201]).toContain(com.status);
+    const after = await req('GET', `/admin/delivery-companies/${c.id}/billing`, admin);
+    expect(Number(after.body.totals.paid)).toBe(350);
+    expect(Number(after.body.totals.balance)).toBeCloseTo(dueBefore - 350, 2);
+    // Owner finance report carries the company payment lines.
+    const rep = await req('GET', '/finance/report', admin);
+    expect(rep.status).toBe(200);
+    const lines = (rep.body.lines as any[]) ?? [];
+    const dcp = lines.filter((l) => String(l.no || '').startsWith('DCP-'));
+    expect(dcp.length).toBeGreaterThanOrEqual(2);
+    expect(dcp.some((l) => String(l.item || '').includes(c.name as string))).toBe(true);
+    expect(Number((rep.body.totals as any)?.subscription ?? 0)).toBeGreaterThanOrEqual(300);
+  });
+
+  it('(8) owner moves a courier between companies and to freelance; affiliation follows', async () => {
+    const tag = `g${Date.now()}`;
+    const c1 = await makeCompany(admin, tag, 'subscription', 100, 0);
+    const c2 = await makeCompany(admin, `${tag}2`, 'subscription', 100, 0);
+    const courier = await freshCourier(admin, c1.id as string, `نقل-${tag}`);
+    let row = await courierRow(admin, courier.courierId);
+    expect(row.companyId).toBe(c1.id);
+    const moved = await req('PATCH', `/couriers/${courier.courierId}`, admin, { companyId: c2.id });
+    expect(moved.status).toBe(200);
+    row = await courierRow(admin, courier.courierId);
+    expect(row.companyId).toBe(c2.id);
+    expect(row.company).toBe(c2.name);
+    const freed = await req('PATCH', `/couriers/${courier.courierId}`, admin, { companyId: null, company: null });
+    expect(freed.status).toBe(200);
+    row = await courierRow(admin, courier.courierId);
+    expect(row.companyId).toBeNull();
+    expect(row.company).toBeNull();
+  });
+
+  it('(9) deleting a company frees its couriers — entity delete and legacy delete-by-name', async () => {
+    const tag = `h${Date.now()}`;
+    const c1 = await makeCompany(admin, tag, 'subscription', 100, 0);
+    const courier1 = await freshCourier(admin, c1.id as string, `حذف1-${tag}`);
+    const del = await req('DELETE', `/admin/delivery-companies/${c1.id}`, admin);
+    expect(del.status).toBe(200);
+    let row = await courierRow(admin, courier1.courierId);
+    expect(row.companyId).toBeNull();
+    expect(row.company).toBeNull();
+    // Legacy path: delete by name also clears the link.
+    const c2 = await makeCompany(admin, `${tag}2`, 'subscription', 100, 0);
+    const courier2 = await freshCourier(admin, c2.id as string, `حذف2-${tag}`);
+    const delName = await req('DELETE', `/admin/courier-companies/${encodeURIComponent(c2.name as string)}`, admin);
+    expect(delName.status).toBe(200);
+    row = await courierRow(admin, courier2.courierId);
+    expect(row.companyId).toBeNull();
+    expect(row.company).toBeNull();
+    // The company is gone from the admin list too.
+    const adminList = await req('GET', '/admin/delivery-companies', admin);
+    expect((adminList.body as any[]).some((x) => x.id === c2.id)).toBe(false);
+  });
+});
