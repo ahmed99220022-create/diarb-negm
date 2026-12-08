@@ -278,10 +278,20 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       // مقارنة الفترات (2026-12-08): budget.view للعرض، budget.manage للإدارة.
       // ميزانية الشركة (التدفق النقدي/قائمة الدخل): view للعرض،
       // manage لإدارة التكاليف — وإلا لا يقدر المالك على منحهما.
+      // ميزانية الشركة (شريحة المستحقات): العرض والإدارة قابلان للمنح.
       'budget.view', 'budget.manage',
     ];
     for (const c of codes) expect(isGrantablePermission(c)).toBe(true);
     expect(normalizeRolePermissions(codes)).toEqual([...new Set(codes)].sort());
+  });
+  it('budget.view is grantable, budget.manage is grantable, budget.frobnicate is not', () => {
+    expect(isGrantablePermission('budget.view')).toBe(true);
+    expect(isGrantablePermission('budget.manage')).toBe(true);
+    expect(isGrantablePermission('budget.frobnicate')).toBe(false);
+    // المحاسب يحمل budget.view قراءةً فقط — بلا budget.manage.
+    const accountant = STAFF_ROLE_DEFS.find((d) => d.name === 'role-accountant')!.permissions;
+    expect(accountant).toContain('budget.view');
+    expect(accountant).not.toContain('budget.manage');
   });
   it('the editor legacy local domains stay storable (inert, as today)', () => {
     expect(rolePermissionsFromMap({

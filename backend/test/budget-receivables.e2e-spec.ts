@@ -1,0 +1,382 @@
+// المستحقات (ليه وعليه) — شريحة 5 من 8 من منسق ميزانية الشركة.
+//
+// Real HTTP against $API_BASE (default http://localhost:3000).
+// The local API must be running with a seeded DB (SEED=true), exactly
+// like fix-r2-finance.e2e-spec.ts, AND with
+// ~/workspace/diarb-negm-test/finish-32-2026-12-08/budget-receivables/sim-merge.sql
+// applied after boot (merge simulation: sibling-branch tables/columns
+// for employee commissions + salary/rent categories — see REPORT §2).
+// Every test builds its own fresh customer/orders/booking, so it is
+// safe to run alongside the other e2e specs (fresh DB per run).
+//
+// - Owner sees every kind: overdue subscription, installment balance,
+//   delivery-company COD cash, employee commission, pending refund
+//   (vendor as debtor to the customer), salary/rent due soon, settlement.
+// - Subscription total reconciles with GET /admin/reports/dues.
+// - Scope: vendor sees only his own vendors' items; hall vendor sees
+//   only his installment; customer sees only her own refunds; courier
+//   sees only his own held COD cash; a stranger sees nothing.
+// - Profit formula untouched (report still satisfies it).
+const BASE = process.env.API_BASE || 'http://localhost:3000';
+
+async function get(path: string, token?: string) {
+  const res = await fetch(BASE + path, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+
+async function req(method: string, path: string, token?: string, payload?: unknown) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+
+async function ownerToken(): Promise<string> {
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000', password: ownerPassword,
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+
+function seedPassword(): string {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  return pw;
+}
+
+let phoneSeq = 0;
+async function freshCustomer() {
+  const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
+  const { status, body } = await req('POST', '/auth/register', undefined, {
+    phone, password: 'TestPass2026!', fullName: 'مستحقات اختبار عام أول',
+  });
+  expect(status).toBe(201);
+  expect(body.code).toBeTruthy();
+  expect(body.id).toBeTruthy();
+  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  expect([200, 201]).toContain(v.status);
+  expect(v.body.token).toBeTruthy();
+  return { id: body.id as string, token: v.body.token as string, phone };
+}
+
+async function seedLogin(phone: string, password: string): Promise<string> {
+  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+
+const vendorToken = () => seedLogin('01000000001', seedPassword());
+const hallToken = () => seedLogin('01000000011', seedPassword());
+
+async function seededRestaurant() {
+  const vendors = await get('/vendors');
+  expect(vendors.status).toBe(200);
+  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  expect(vendor).toBeTruthy();
+  const prods = await get(`/vendors/${vendor.id}/products`);
+  expect(prods.status).toBe(200);
+  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  expect(product).toBeTruthy();
+  return { vendor, product };
+}
+
+async function makeOrder(token: string, vendorId: string, productId: string, method: string) {
+  const { status, body } = await req('POST', '/orders', token, {
+    vendorId, items: [{ productId, quantity: 1 }],
+    deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.id).toBeTruthy();
+  return body;
+}
+
+async function makePaidOrder(customerToken: string, vTok: string, vendorId: string, productId: string, tag: string) {
+  const order = await makeOrder(customerToken, vendorId, productId, 'vodafone_cash');
+  const rn = `RCPT-BRC-${tag}-${Date.now()}`;
+  const sub = await req('POST', `/orders/${order.id}/receipt`, customerToken, {
+    method: 'vodafone_cash', receiptNumber: rn, amount: Number(order.onlinePayableTotal ?? order.total),
+  });
+  expect([200, 201]).toContain(sub.status);
+  const conf = await req('POST', `/orders/${order.id}/confirm-payment`, vTok);
+  expect([200, 201]).toContain(conf.status);
+  expect(conf.body.paymentStatus).toBe('paid');
+  return order;
+}
+
+describe('budget-receivables (ليه وعليه)', () => {
+  let owner = '';
+  let vTok = '';
+  let hTok = '';
+  let customer: { id: string; token: string; phone: string };
+  let stranger: { id: string; token: string; phone: string };
+  let courier: { id: string; token: string; phone: string; courierId: string };
+  let restaurant: { vendor: any; product: any };
+  let hallBookingNo = '';
+  let hallBalance = 0;
+  let refundNo = '';
+  let codOrderNo = '';
+  let today = '';
+
+  beforeAll(async () => {
+    owner = await ownerToken();
+    vTok = await vendorToken();
+    hTok = await hallToken();
+    customer = await freshCustomer();
+    stranger = await freshCustomer();
+    restaurant = await seededRestaurant();
+    today = new Date().toISOString().slice(0, 10);
+
+    // مندوب جديد تابع لشركة توصيل (F16: company اسم ظاهر، لا قائمة خاصة).
+    const courierUser = await freshCustomer();
+    const reg = await req('POST', '/couriers/register', courierUser.token, {
+      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'],
+      company: 'شركة البراق للتوصيل', gpsAcknowledged: true,
+    });
+    expect([200, 201]).toContain(reg.status);
+    expect(reg.body.id).toBeTruthy();
+    const ap = await req('PATCH', `/couriers/${reg.body.id}/approve`, owner, {});
+    expect([200, 201]).toContain(ap.status);
+    courier = { ...courierUser, courierId: reg.body.id as string };
+
+    // (أ) طلب مدفوع يبقى مباعًا — أساس عمولة الموظف (120 × 2%).
+    await makePaidOrder(customer.token, vTok, restaurant.vendor.id, restaurant.product.id, 'A');
+
+    // (ب) طلب COD: تأكيد التاجر → مهمة توصيل → المندوب يقبل → يسلّم.
+    // النقدية (120) بحوزة شركة البراق حتى تُسلَّم، والطلب مباع (120 × 2% عمولة).
+    const cod = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'cash_on_delivery');
+    codOrderNo = cod.orderNumber as string;
+    // COD بلا إيصال: التاجر يقبل الطلب بـ PATCH status=confirmed
+    // (confirm-payment مسار الأونلاين ويشترط إيصالًا معلّقًا) —
+    // القبول يضع الطلب في مجمع التوصيل، ويبقى pending_cod.
+    const codConf = await req('PATCH', `/orders/${cod.id}/status`, vTok, { status: 'confirmed' });
+    expect([200, 201]).toContain(codConf.status);
+    expect(codConf.body.paymentStatus).toBe('pending_cod');
+    expect(codConf.body.status).toBe('confirmed');
+    const pool = await get('/deliveries?status=pending', owner);
+    expect(pool.status).toBe(200);
+    const job = (pool.body as any[]).find((d) => d.orderId === cod.id);
+    expect(job).toBeTruthy();
+    const acc = await req('POST', `/deliveries/${job.id}/accept`, courier.token, {});
+    expect([200, 201]).toContain(acc.status);
+    const del = await req('PATCH', `/deliveries/${job.id}/status`, courier.token, { status: 'delivered' });
+    expect([200, 201]).toContain(del.status);
+    expect(del.body.status).toBe('delivered');
+
+    // (ج) حجز قاعة: العربون 3000 من الإجمالي (10000 أساسي + علاوة
+    // الخميس 20% حسب اليوم — يُقرأ الإجمالي الفعلي لا يُفترض).
+    const resList = await get('/resources?type=hall');
+    expect(resList.status).toBe(200);
+    const hall = (resList.body as any[]).find((r) => (r.nameAr as string).includes('ليالينا'));
+    expect(hall).toBeTruthy();
+    expect(Number(hall.depositAmount)).toBe(3000);
+    const slotDay = new Date(Date.now() + (30 + (Date.now() % 200)) * 86400000);
+    const slotDate = slotDay.toISOString().slice(0, 10);
+    const { status: bkStatus, body: booking } = await req('POST', '/bookings', customer.token, {
+      resourceId: hall.id, date: slotDate, startTime: '12:00',
+      hoursCount: 1, paymentMethod: 'instapay',
+    });
+    expect([200, 201]).toContain(bkStatus);
+    expect(Number(booking.totalPrice)).toBeGreaterThan(3000);
+    hallBalance = Number(booking.totalPrice) - 3000;
+    hallBookingNo = booking.bookingNumber as string;
+    const brc = await req('POST', `/bookings/${booking.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: `RCPT-BRC-HALL-${Date.now()}`, amount: 3000,
+    });
+    expect([200, 201]).toContain(brc.status);
+    const bconf = await req('POST', `/bookings/${booking.id}/confirm-payment`, hTok);
+    expect([200, 201]).toContain(bconf.status);
+    expect(bconf.body.paymentStatus).toBe('partially_paid');
+
+    // (د) طلب مدفوع يُلغى → مسترد معلّق 120 (التاجر مدين للعميل).
+    const doomed = await makePaidOrder(customer.token, vTok, restaurant.vendor.id, restaurant.product.id, 'D');
+    const cancelled = await req('POST', `/orders/${doomed.id}/cancel`, customer.token, { reason: 'إلغاء اختبار مستحقات' });
+    expect([200, 201]).toContain(cancelled.status);
+    expect(cancelled.body.refund).toBeTruthy();
+    refundNo = (cancelled.body.refund.requestNumber ?? cancelled.body.refund.refundRequestNumber) as string;
+    expect(refundNo).toBeTruthy();
+
+    // (هـ) تسوية تاجر بانتظار الصرف (صافٍ 120).
+    const st = await req('POST', '/settlements', owner, {
+      vendorId: restaurant.vendor.id, period: '2026-12',
+      sales: 240, refundsAmt: 120, net: 120,
+    });
+    expect([200, 201]).toContain(st.status);
+    expect(st.body.status).toBe('review');
+  }, 180000);
+
+  async function receivables(token?: string) {
+    const r = await get('/finance/receivables', token);
+    expect(r.status).toBe(200);
+    return r.body as any;
+  }
+
+  test('المالك يرى كل الأنواع السبعة بإجماليات متصالحة', async () => {
+    const d = await receivables(owner);
+    expect(d.scope).toBe('all');
+    expect(d.asOf).toBe(today);
+    const kindsToUs = d.dueToUs.items.map((i: any) => i.kind);
+    const kindsFromUs = d.dueFromUs.items.map((i: any) => i.kind);
+    for (const k of ['subscription', 'installment', 'delivery_company']) expect(kindsToUs).toContain(k);
+    for (const k of ['employee_commission', 'refund', 'salary_rent', 'settlement']) expect(kindsFromUs).toContain(k);
+    // بواقي القسط: الإجمالي − العربون 3000، بتاريخ الحجز ورقمه.
+    const inst = d.dueToUs.items.find((i: any) => i.kind === 'installment');
+    expect(inst).toBeTruthy();
+    expect(Number(inst.amount)).toBe(hallBalance);
+    expect(inst.ref).toBe(hallBookingNo);
+    expect(inst.creditorId).toBeTruthy();
+    // نقدية COD: 120 بحوزة شركة البراق (مال التاجر فقط).
+    const cod = d.dueToUs.items.find((i: any) => i.kind === 'delivery_company');
+    expect(cod).toBeTruthy();
+    expect(Number(cod.amount)).toBe(120);
+    expect(cod.debtorName).toBe('شركة البراق للتوصيل');
+    expect(cod.ref).toBe(codOrderNo);
+    // مسترد معلّق: التاجر مدين للعميل بالمبلغ.
+    const rf = d.dueFromUs.items.find((i: any) => i.kind === 'refund');
+    expect(rf).toBeTruthy();
+    expect(Number(rf.amount)).toBe(120);
+    expect(rf.ref).toBe(refundNo);
+    expect(rf.debtorId).toBe(restaurant.vendor.id);
+    expect(rf.creditorId).toBe(customer.id);
+    // عمولة موظف: طلبان مباعان × 120 × 2% = 4.8 (الملغي لا يُحسب).
+    const comm = d.dueFromUs.items.find((i: any) => i.kind === 'employee_commission');
+    expect(comm).toBeTruthy();
+    expect(Number(comm.amount)).toBeCloseTo(4.8, 2);
+    expect(comm.creditorName).toBeTruthy();
+    // راتب مجدول (محاكاة الدمج): 5000 بعد 5 أيام.
+    const sal = d.dueFromUs.items.find((i: any) => i.kind === 'salary_rent');
+    expect(sal).toBeTruthy();
+    expect(Number(sal.amount)).toBe(5000);
+    expect(sal.status).toBe('due_soon');
+    // تسوية بانتظار الصرف: 120.
+    const stl = d.dueFromUs.items.find((i: any) => i.kind === 'settlement');
+    expect(stl).toBeTruthy();
+    expect(Number(stl.amount)).toBe(120);
+    expect(stl.ref).toBe('2026-12');
+    // الإجماليات = مجموع البنود، والصافي = ليه − عليه.
+    const sum = (items: any[]) => items.reduce((a, i) => a + Number(i.amount), 0);
+    expect(Number(d.totals.dueToUs)).toBeCloseTo(sum(d.dueToUs.items), 2);
+    expect(Number(d.totals.dueFromUs)).toBeCloseTo(sum(d.dueFromUs.items), 2);
+    expect(Number(d.totals.net)).toBeCloseTo(Number(d.totals.dueToUs) - Number(d.totals.dueFromUs), 2);
+    expect(d.totals.countToUs).toBe(d.dueToUs.items.length);
+    expect(d.totals.countFromUs).toBe(d.dueFromUs.items.length);
+    // محاكاة الدمج مطبقة: بلا فجوات، وملاحظتا التنسيق موجودتان.
+    expect(d.gaps).toEqual([]);
+    expect(d.notes.map((n: any) => n.code).sort()).toEqual(['installment_model', 'refund_loop']);
+  });
+
+  test('اشتراكات متأخرة: المجموع يطابق تقرير المستحقات الحالي', async () => {
+    const d = await receivables(owner);
+    const subTotal = d.dueToUs.items
+      .filter((i: any) => i.kind === 'subscription')
+      .reduce((a: number, i: any) => a + Number(i.amount), 0);
+    expect(subTotal).toBeGreaterThan(0);
+    const dues = await get('/admin/reports/dues', owner);
+    expect(dues.status).toBe(200);
+    expect(typeof dues.body.totalOwed).toBe('number');
+    expect(subTotal).toBeCloseTo(Number(dues.body.totalOwed), 2);
+    // كل بند اشتراك بتاريخ استحقاق أول الشهر وحالة متأخر/مستحق.
+    for (const i of d.dueToUs.items.filter((x: any) => x.kind === 'subscription')) {
+      expect(String(i.dueDate)).toMatch(/^\d{4}-\d{2}-01$/);
+      expect(['overdue', 'due']).toContain(i.status);
+      expect(Number(i.amount)).toBeGreaterThan(0);
+    }
+  });
+
+  test('نطاق التاجر: صاحب المطعم يرى مستحقات تجاره هو فقط', async () => {
+    const d = await receivables(vTok);
+    expect(d.scope).toBe('vendor');
+    const kinds = [...d.dueToUs.items, ...d.dueFromUs.items].map((i: any) => i.kind);
+    expect(kinds).toContain('subscription');
+    expect(kinds).toContain('refund');
+    expect(kinds).toContain('settlement');
+    expect(kinds).toContain('delivery_company');
+    expect(kinds).not.toContain('installment'); // حجز القاعة لتاجر آخر.
+    expect(kinds).not.toContain('salary_rent');
+    expect(kinds).not.toContain('employee_commission');
+    // بنوده مجموعة جزئية من بنود المالك (نفس المعرفات — لا تسريب).
+    const all = await receivables(owner);
+    const ownerIds = new Set([...all.dueToUs.items, ...all.dueFromUs.items].map((i: any) => i.id));
+    for (const i of [...d.dueToUs.items, ...d.dueFromUs.items]) expect(ownerIds.has(i.id)).toBe(true);
+    // بنود المطعم نفسه حاضرة (صاحب الحساب يملك أنشطة أخرى أيضًا،
+    // فاشتراكاته ليست للمطعم وحده — المجموعة الجزئية هي الضمان).
+    expect(d.dueToUs.items.some((i: any) => i.kind === 'subscription' && i.debtorId === restaurant.vendor.id)).toBe(true);
+    expect(d.dueFromUs.items.some((i: any) => i.kind === 'refund' && i.debtorId === restaurant.vendor.id)).toBe(true);
+    expect(d.dueFromUs.items.some((i: any) => i.kind === 'settlement' && i.creditorId === restaurant.vendor.id)).toBe(true);
+    expect(d.dueToUs.items.some((i: any) => i.kind === 'delivery_company' && i.creditorId === restaurant.vendor.id)).toBe(true);
+  });
+
+  test('نطاق تاجر القاعة: يرى باقي قسطه، لا مستحقات المطعم', async () => {
+    const d = await receivables(hTok);
+    expect(d.scope).toBe('vendor');
+    const inst = d.dueToUs.items.filter((i: any) => i.kind === 'installment');
+    expect(inst.length).toBe(1);
+    expect(Number(inst[0].amount)).toBe(hallBalance);
+    expect(inst[0].ref).toBe(hallBookingNo);
+    // لا بند واحد يخص المطعم (اشتراك/مسترد/تسوية/نقدية).
+    for (const i of [...d.dueToUs.items, ...d.dueFromUs.items]) {
+      expect(i.debtorId).not.toBe(restaurant.vendor.id);
+      expect(i.creditorId).not.toBe(restaurant.vendor.id);
+    }
+    expect(d.dueFromUs.items.filter((i: any) => i.kind === 'refund').length).toBe(0);
+  });
+
+  test('نطاق العميل: يرى مسترداته هو فقط، ولا شيء «ليه»', async () => {
+    const d = await receivables(customer.token);
+    expect(d.scope).toBe('customer');
+    expect(d.dueToUs.items).toEqual([]);
+    expect(d.dueFromUs.items.length).toBe(1);
+    const rf = d.dueFromUs.items[0];
+    expect(rf.kind).toBe('refund');
+    expect(rf.ref).toBe(refundNo);
+    expect(rf.creditorId).toBe(customer.id);
+    expect(Number(rf.amount)).toBe(120);
+  });
+
+  test('نطاق المندوب: يرى النقدية التي بحوزته هو فقط', async () => {
+    const d = await receivables(courier.token);
+    expect(d.scope).toBe('courier');
+    expect(d.dueToUs.items.length).toBe(1);
+    const cod = d.dueToUs.items[0];
+    expect(cod.kind).toBe('delivery_company');
+    expect(cod.debtorId).toBe(courier.courierId);
+    expect(cod.ref).toBe(codOrderNo);
+    expect(d.dueFromUs.items).toEqual([]);
+  });
+
+  test('عميل غريب: لا يرى أي مستحق', async () => {
+    const d = await receivables(stranger.token);
+    expect(d.scope).toBe('customer');
+    expect(d.dueToUs.items).toEqual([]);
+    expect(d.dueFromUs.items).toEqual([]);
+  });
+
+  test('بلا توكن: 401', async () => {
+    const r = await get('/finance/receivables');
+    expect(r.status).toBe(401);
+  });
+
+  test('معادلة الربح الثابتة لم تُمس: التقرير المالي ما زال يصالحها', async () => {
+    const r = await get('/finance/report', owner);
+    expect(r.status).toBe(200);
+    const t = r.body.totals;
+    expect(Number(t.profit)).toBeCloseTo(
+      Number(t.paid) + Number(t.subscription) + Number(t.adRevenue)
+      - Number(t.commission) - Number(t.refunded) - Number(t.costs),
+      2,
+    );
+  });
+});

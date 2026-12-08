@@ -12,18 +12,19 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, Between, In, IsNull } from 'typeorm';
+import { Repository, DataSource, Between, In, IsNull, QueryFailedError } from 'typeorm';
 import { IsString, IsNumber, Min, IsNotEmpty, Matches, IsOptional, IsUUID, MaxLength } from 'class-validator';
 import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
-  SubscriptionPlan, AdPayment, AdCampaign, Vendor, Category,
+  SubscriptionPlan, PlanPriceHistory, Settlement, Employee, AdPayment, AdCampaign, Vendor, Category,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
-  DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory,
+  DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, ReceivableAlert, Notification,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
+
 import {
   effectiveCommissionPercentForModel, commissionAccrues,
   parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
@@ -49,6 +50,16 @@ import {
   currentMonthRange, dueSubscriptions,
 } from './budget-cashflow';
 import type { DueSubscriptionInput } from './budget-cashflow';
+  cairoToday, dayKey, subscriptionArrears, bookingInstallmentBalance,
+  codCashHeld, pendingRefundItem, employeeCommissionDue, salaryRentDue,
+  receivablesTotals,
+} from './budget-receivables';
+import type { ReceivableItem } from './budget-receivables';
+import {
+  receivableNotifyLevel, receivableNotifyParties,
+  receivableAlertTitleAr, receivableAlertBodyAr,
+} from './budget-receivables-notifications';
+import type { ReceivableNotifyLevel, ReceivablePartyRef } from './budget-receivables-notifications';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -189,6 +200,12 @@ export class FinanceService {
     @InjectRepository(DeliveryCompany) private companies: Repository<DeliveryCompany>,
     @InjectRepository(ExpenseCategory) private expenseCats: Repository<ExpenseCategory>,
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
+    @InjectRepository(Subscription) private subscriptions: Repository<Subscription>,
+    @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
+    @InjectRepository(Settlement) private settlements: Repository<Settlement>,
+    @InjectRepository(Employee) private employees: Repository<Employee>,
+    @InjectRepository(ReceivableAlert) private receivableAlerts: Repository<ReceivableAlert>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
   ) {}
 
   /** هل يملك المستخدم صلاحية ميزانية؟ المالك يملك كل شيء؛ وإلا
@@ -313,6 +330,8 @@ export class FinanceService {
     // التدفق النقدي (شريحة 4): حامل budget.view/budget.manage يرى
     // التقرير بالنطاق الكامل مثل حامل admin.reports — وإلا ما كان
     // لقسم «التدفق النقدي» بيانات أصلًا (نفس نمط شريحة قائمة الدخل).
+    // وحامل budget.view/budget.manage (ميزانية الشركة) يرى النطاق
+    // الكامل أيضًا: تقرير الميزانية والدفتر والمستحقات بلا قيود.
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // التاجر: أنشطته هو فقط (أي حالة — حتى الموقوف يرى تقاريره).
@@ -1993,6 +2012,546 @@ export class FinanceService {
     return out;
   }
 
+  // ---- GET /finance/receivables — المستحقات (ليه وعليه) ----
+  // شريحة 5 من 8 من منسق ميزانية الشركة. قراءة فقط بالكامل: لا
+  // تُنشئ ولا تُعدّل أي سجل مالي، وتقرأ من السجلات القائمة فقط.
+  // النطاق يُفرض من الخادم (نفس resolveScope): المالك وحامل
+  // budget.view/manage أو admin.reports يرى الكل؛ التاجر يرى
+  // مستحقات تجاره فقط؛ العميل يرى مسترداته هو فقط؛ المندوب يرى
+  // النقدية التي بحوزته هو فقط. لا بند يظهر لمن لا يخصه.
+  //
+  // فجوات موثقة (ليست تخمينًا): نموذجا عمولة الموظف والرواتب/
+  // الإيجارات يعيشان في فرعين غير مندمجين بعد — تُقرأ جداولهما
+  // دفاعيًا فقط إن وُجدت (فحص information_schema)، وإلا يُرجع
+  // القسم فارغًا مع فجوة موثقة في الرد، ولا يُخترع أي مبلغ.
+  private async tableExists(table: string): Promise<boolean> {
+    try {
+      const rows = await this.ds.query(
+        `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1`,
+        [table],
+      );
+      return rows.length > 0;
+    } catch { return false; }
+  }
+
+  private async columnExists(table: string, column: string): Promise<boolean> {
+    try {
+      const rows = await this.ds.query(
+        `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+        [table, column],
+      );
+      return rows.length > 0;
+    } catch { return false; }
+  }
+
+  async receivables(user: AuthedUser) {
+    const scope = await this.resolveScope(user);
+    const today = cairoToday();
+    const gaps: { code: string; message: string }[] = [];
+    const notes: { code: string; message: string }[] = [
+      {
+        code: 'installment_model',
+        message: 'بواقي الأقساط تُقرأ من حالة الدفع الجزئي على main؛ عند الدمج مع فرع سياسة دفع التاجر (fix-vendor-payment-policy) تُؤخذ طريقة تحصيل الباقي (كاش/أونلاين عند الحضور) من لقطة الحجز (bookingPaymentParts).',
+      },
+      {
+        code: 'refund_loop',
+        message: 'الاستردادات المعلّقة تُقرأ من سجلات RF-... الحالية؛ عند الدمج مع فرع دورة الاسترداد الكاملة (fix-refund-loop) تنقسم إلى «بانتظار دفع التاجر» و«بانتظار تأكيد العميل» (بعد تسجيل الإيصال) وتسقط المُسوّاة من القائمة.',
+      },
+    ];
+    const items: ReceivableItem[] = [];
+    const isAll = scope.kind === 'all';
+    const myVendorIds = scope.vendorIds ?? null;
+
+    // أسماء العملاء (مدينو الأقساط ودائنو الاستردادات).
+    const userName = async (ids: string[]): Promise<Map<string, string>> => {
+      const uniq = [...new Set(ids.filter(Boolean))];
+      if (!uniq.length) return new Map();
+      const rows = await this.users.find({ where: uniq.map((id) => ({ id })) });
+      return new Map(rows.map((u) => [u.id, u.fullName ?? '']));
+    };
+
+    // ---- 1) اشتراكات تجار متأخرة (ليه) ----
+    const vendors = isAll
+      ? await this.vendors.find()
+      : myVendorIds
+        ? await this.vendors.find({ where: myVendorIds.map((id) => ({ id })) })
+        : [];
+    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    if (vendors.length) {
+      const vIds = vendors.map((v) => v.id);
+      const [subs, pays, plans, history] = await Promise.all([
+        this.subscriptions.find({ where: vIds.map((id) => ({ vendorId: id })), order: { startsAt: 'ASC' } }),
+        this.subPayments.find({ where: vIds.map((id) => ({ vendorId: id, kind: 'subscription' })) }),
+        this.plans.find(),
+        this.priceHistory.find(),
+      ]);
+      const planById = new Map(plans.map((p) => [p.id, p]));
+      const subsByVendor = new Map<string, Subscription[]>();
+      const paysByVendor = new Map<string, SubscriptionPayment[]>();
+      const histByPlan = new Map<string, PlanPriceHistory[]>();
+      for (const s of subs) {
+        const l = subsByVendor.get(s.vendorId) ?? [];
+        l.push(s); subsByVendor.set(s.vendorId, l);
+      }
+      for (const p of pays) {
+        const l = paysByVendor.get(p.vendorId) ?? [];
+        l.push(p); paysByVendor.set(p.vendorId, l);
+      }
+      for (const h of history) {
+        const l = histByPlan.get(h.planId) ?? [];
+        l.push(h); histByPlan.set(h.planId, l);
+      }
+      for (const v of vendors) {
+        // نفس فلتر subscriberRows في تقرير المستحقات (duesSummary):
+        // المعلّق/المرفوض لا يدخل في المستحقات — وإلا اختلف السطحان.
+        if (v.status === 'pending' || v.status === 'rejected') continue;
+        const vSubs = subsByVendor.get(v.id) ?? [];
+        if (!vSubs.length) continue;
+        const latest = vSubs[vSubs.length - 1];
+        const plan = planById.get(latest.planId);
+        items.push(...subscriptionArrears({
+          vendorId: v.id, vendorName: v.nameAr,
+          planName: plan?.nameAr ?? null,
+          planPrice: plan ? Number(plan.priceMonthly) : null,
+          priceHistory: histByPlan.get(latest.planId) ?? [],
+          subs: vSubs.map((s) => ({ startsAt: s.startsAt })),
+          payments: (paysByVendor.get(v.id) ?? []).map((p) => ({ periodStart: p.periodStart, paidAt: p.paidAt })),
+          revenueModel: v.revenueModel, today,
+        }));
+      }
+    }
+
+    // ---- 2) بواقي دفعات مقسطة (ليه) ----
+    const partialBookings = await this.bookings.find({
+      where: { paymentStatus: 'partially_paid' },
+    });
+    if (partialBookings.length) {
+      const resIds = [...new Set(partialBookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+      const resRows = resIds.length
+        ? await this.resources.find({ where: resIds.map((id) => ({ id })) })
+        : [];
+      const resById = new Map(resRows.map((r) => [r.id, r]));
+      const custIds = [...new Set(partialBookings.map((b) => b.userId))];
+      const names = await userName(custIds);
+      for (const b of partialBookings) {
+        const vendorId = b.vendorId ?? (b.resourceId ? resById.get(b.resourceId)?.vendorId ?? null : null);
+        if (!vendorId) continue;
+        if (myVendorIds && !myVendorIds.includes(vendorId)) continue;
+        if (scope.kind === 'customer' || scope.kind === 'courier') continue;
+        const v = vendorById.get(vendorId)
+          ?? await this.vendors.findOne({ where: { id: vendorId } });
+        if (v) vendorById.set(v.id, v);
+        const item = bookingInstallmentBalance({
+          id: b.id, bookingNumber: b.bookingNumber, vendorId,
+          vendorName: v?.nameAr ?? null, customerId: b.userId,
+          customerName: names.get(b.userId) ?? null,
+          totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
+          date: b.date, status: b.status, paymentStatus: b.paymentStatus, today,
+        });
+        if (item) items.push(item);
+      }
+    }
+
+    // ---- 3) نقدية COD بحوزة شركة توصيل (ليه) ----
+    const codOrders = await this.orders.find({
+      where: { status: 'delivered', paymentStatus: 'pending_cod' },
+    });
+    if (codOrders.length && scope.kind !== 'customer') {
+      const orderIds = codOrders.map((o) => o.id);
+      const dels = await this.deliveries.find({ where: orderIds.map((id) => ({ orderId: id })) });
+      const delByOrder = new Map(dels.map((d) => [d.orderId, d]));
+      const courierIds = [...new Set(dels.map((d) => d.courierId).filter((x): x is string => !!x))];
+      const courierRows = courierIds.length
+        ? await this.couriers.find({ where: courierIds.map((id) => ({ id })) })
+        : [];
+      const courierById = new Map(courierRows.map((c) => [c.id, c]));
+      const courierUserNames = await userName(courierRows.map((c) => c.userId));
+      for (const o of codOrders) {
+        const d = delByOrder.get(o.id);
+        if (!d || !d.courierId) continue;
+        if (scope.kind === 'courier' && scope.courierId !== d.courierId) continue;
+        if (myVendorIds && !myVendorIds.includes(o.vendorId)) continue;
+        const c = courierById.get(d.courierId);
+        const v = vendorById.get(o.vendorId)
+          ?? await this.vendors.findOne({ where: { id: o.vendorId } });
+        if (v) vendorById.set(v.id, v);
+        const item = codCashHeld({
+          orderId: o.id, orderNumber: o.orderNumber, total: Number(o.total),
+          vendorId: o.vendorId, vendorName: v?.nameAr ?? null,
+          orderStatus: o.status, paymentStatus: o.paymentStatus,
+          paymentMethod: o.paymentMethod ?? null,
+          delivery: { courierId: d.courierId, deliveredAt: d.deliveredAt ?? null },
+          courierName: c ? (courierUserNames.get(c.userId) ?? null) : null,
+          companyName: c?.company ?? null, today,
+        });
+        if (item) items.push(item);
+      }
+    }
+
+    // ---- 4) استردادات معلّقة (وعليه — التاجر مدين للعميل) ----
+    const pendingRefunds = await this.refunds.find({
+      where: { status: In(['pending', 'approved', 'cash_pending_admin']) },
+      order: { createdAt: 'ASC' },
+    });
+    if (pendingRefunds.length && scope.kind !== 'courier') {
+      const custIds = [...new Set(pendingRefunds.map((r) => r.userId))];
+      const names = await userName(custIds);
+      for (const r of pendingRefunds) {
+        if (myVendorIds && !myVendorIds.includes(r.vendorId)) continue;
+        if (scope.kind === 'customer' && scope.customerId !== r.userId) continue;
+        const v = vendorById.get(r.vendorId)
+          ?? await this.vendors.findOne({ where: { id: r.vendorId } });
+        if (v) vendorById.set(v.id, v);
+        const item = pendingRefundItem({
+          id: r.id, requestNumber: r.requestNumber, vendorId: r.vendorId,
+          vendorName: r.vendorName ?? v?.nameAr ?? null,
+          customerId: r.userId, customerName: names.get(r.userId) ?? null,
+          kind: r.kind, orderNumber: r.orderNumber ?? null,
+          bookingNumber: r.bookingNumber ?? null, amount: Number(r.amount),
+          status: r.status, ruleLabelAr: r.ruleLabelAr ?? null,
+          proofImageUrl: r.proofImageUrl ?? null, proofNote: r.proofNote ?? null,
+          createdAt: r.createdAt, today,
+        });
+        if (item) items.push(item);
+      }
+    }
+
+    // ---- 5) عمولات موظفين مستحقة (وعليه) — نموذج الفرع الشقيق، دفاعيًا ----
+    const empModelPresent = (await this.tableExists('employee_commission_rates'))
+      && (await this.tableExists('employee_commission_payments'))
+      && (await this.columnExists('vendors', 'recruitedByEmployeeId'));
+    if (!empModelPresent) {
+      gaps.push({
+        code: 'employee_commission_model',
+        message: 'عمولات الموظفين: نموذج الإحالة (فرع fix-employee-referral-commission) غير مدمج بعد — لا توجد عمولات محسوبة هنا، والأرقام لا تُخترع.',
+      });
+    } else if (isAll || scope.kind !== 'customer') {
+      // الموظف المتصل يرى عمولته هو فقط؛ المالك يرى الكل.
+      const meEmployee = await this.employees.findOne({ where: { userId: user.id } });
+      const ratesRows: { employeeId: string; ratePercent: string; effectiveFrom: Date }[] =
+        await this.ds.query(`SELECT "employeeId", "ratePercent", "effectiveFrom" FROM employee_commission_rates ORDER BY "effectiveFrom" ASC`);
+      const paidRows: { employeeId: string; fromDate: string; toDate: string }[] =
+        await this.ds.query(`SELECT "employeeId", "fromDate", "toDate" FROM employee_commission_payments`);
+      const recruited: { id: string; recruitedByEmployeeId: string }[] =
+        await this.ds.query(`SELECT id, "recruitedByEmployeeId" FROM vendors WHERE "recruitedByEmployeeId" IS NOT NULL`);
+      const employeeIds = [...new Set(ratesRows.map((r) => r.employeeId))];
+      const visibleEmployees = isAll
+        ? employeeIds
+        : meEmployee ? employeeIds.filter((id) => id === meEmployee.id) : [];
+      if (recruited.length && visibleEmployees.length) {
+        const vendorIds = recruited.map((v) => v.id);
+        const soldOrders: { vendorId: string; total: string; status: string; createdAt: Date }[] =
+          await this.ds.query(
+            `SELECT "vendorId", total, status, "createdAt" FROM orders WHERE "vendorId" = ANY($1) AND status IN ('confirmed','preparing','with_courier','on_way','delivered')`,
+            [vendorIds],
+          );
+        const approvedRefunds: { vendorId: string; amount: string; reviewedAt: Date | null; createdAt: Date }[] =
+          await this.ds.query(
+            `SELECT "vendorId", amount, "reviewedAt", "createdAt" FROM refund_requests WHERE "vendorId" = ANY($1) AND status IN ('approved','cash_pending_admin','settled_cash','settled_wallet')`,
+            [vendorIds],
+          );
+        const empRows = await this.employees.find({ where: visibleEmployees.map((id) => ({ id })) });
+        const empUserNames = await userName(empRows.map((e) => e.userId));
+        const vendorNames = new Map(vendorById.size
+          ? [...vendorById.values()].map((v) => [v.id, v.nameAr] as [string, string])
+          : []);
+        if (!vendorNames.size) {
+          const vRows = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+          for (const v of vRows) vendorNames.set(v.id, v.nameAr);
+        }
+        for (const empId of visibleEmployees) {
+          const myVendors = recruited.filter((v) => v.recruitedByEmployeeId === empId).map((v) => v.id);
+          if (!myVendors.length) continue;
+          const emp = empRows.find((e) => e.id === empId);
+          const item = employeeCommissionDue({
+            employeeId: empId,
+            employeeName: emp ? (empUserNames.get(emp.userId) ?? emp.jobTitle) : null,
+            rates: ratesRows.filter((r) => r.employeeId === empId)
+              .map((r) => ({ ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom })),
+            orders: soldOrders.filter((o) => myVendors.includes(o.vendorId))
+              .map((o) => ({ vendorId: o.vendorId, total: Number(o.total), status: o.status, createdAt: o.createdAt })),
+            refunds: approvedRefunds.filter((r) => myVendors.includes(r.vendorId))
+              .map((r) => ({ vendorId: r.vendorId, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt })),
+            paidPeriods: paidRows.filter((p) => p.employeeId === empId)
+              .map((p) => ({ fromDate: p.fromDate, toDate: p.toDate })),
+            vendorNames, today,
+          });
+          if (item) items.push(item);
+        }
+      }
+    }
+
+    // ---- 6) رواتب/إيجارات قرب موعدها (وعليه) — نموذج الفرع الشقيق، دفاعيًا ----
+    const salaryModelPresent = (await this.columnExists('platform_costs', 'categoryId'))
+      && (await this.tableExists('expense_categories'));
+    if (!salaryModelPresent) {
+      gaps.push({
+        code: 'salary_rent_model',
+        message: 'الرواتب/الإيجارات: فئات المصروفات (فرع fix-company-expenses) غير مدمجة بعد — لا توجد مصروفات مجدولة هنا، والأرقام لا تُخترع.',
+      });
+    } else if (isAll) {
+      const horizon = new Date(`${today}T00:00:00`);
+      horizon.setDate(horizon.getDate() + 30);
+      const horizonKey = dayKey(horizon) ?? today;
+      const schedRows: { id: string; label: string; amount: string; date: string | Date; categoryName: string | null }[] =
+        await this.ds.query(
+          `SELECT pc.id, pc.label, pc.amount, pc.date, ec.name AS "categoryName" FROM platform_costs pc LEFT JOIN expense_categories ec ON ec.id = pc."categoryId" WHERE pc.date >= $1 AND pc.date <= $2 ORDER BY pc.date ASC`,
+          [today, horizonKey],
+        );
+      // الاستعلام الخام يعيد عمود date ككائن Date لا كنص (node-postgres)
+      // — يُطبَّع إلى YYYY-MM-DD قبل الدخول في البند، وإلا خرج في الرد
+      // كنص ISO كامل ('2026-12-12T22:00:00.000Z') وكسر إدخال التنبيه
+      // (varchar(10)) عند الفحص.
+      items.push(...salaryRentDue(schedRows.map((r) => ({
+        id: r.id, label: r.label, amount: Number(r.amount), date: dayKey(r.date) ?? today, categoryName: r.categoryName,
+      })), today));
+    }
+
+    // ---- 7) تسويات تجار بانتظار الصرف (وعليه) ----
+    if (isAll || myVendorIds) {
+      const stRows = await this.settlements.find({
+        where: { status: 'review' }, order: { createdAt: 'ASC' },
+      });
+      for (const s of stRows) {
+        if (myVendorIds && !myVendorIds.includes(s.vendorId)) continue;
+        const net = round2(Number(s.net) || 0);
+        if (!(net > 0)) continue;
+        const v = vendorById.get(s.vendorId)
+          ?? await this.vendors.findOne({ where: { id: s.vendorId } });
+        if (v) vendorById.set(v.id, v);
+        items.push({
+          id: `setl:${s.id}`,
+          kind: 'settlement', side: 'due_from_us', amount: net,
+          dueDate: dayKey(s.createdAt) ?? today, status: 'due',
+          debtorName: 'المنصة', debtorId: null,
+          creditorName: v?.nameAr ?? null, creditorId: s.vendorId,
+          ref: s.period,
+          label: `تسوية ${v?.nameAr ?? 'تاجر'} — فترة ${s.period}`,
+          details: { period: s.period, sales: Number(s.sales), refundsAmt: Number(s.refundsAmt) },
+        });
+      }
+    }
+
+    // الترتيب: المتأخر أولًا، ثم الأقرب استحقاقًا.
+    const rank = (i: ReceivableItem) => (i.status === 'overdue' ? 0 : i.status === 'due' ? 1 : 2);
+    const sortItems = (list: ReceivableItem[]) => list.sort((a, b) =>
+      rank(a) - rank(b)
+      || (a.dueDate ?? '').localeCompare(b.dueDate ?? '')
+      || b.amount - a.amount);
+    const dueToUs = sortItems(items.filter((i) => i.side === 'due_to_us'));
+    const dueFromUs = sortItems(items.filter((i) => i.side === 'due_from_us'));
+    const totals = receivablesTotals(items);
+    return {
+      asOf: today,
+      scope: scope.kind,
+      dueToUs: { total: totals.dueToUs, count: totals.countToUs, items: dueToUs },
+      dueFromUs: { total: totals.dueFromUs, count: totals.countFromUs, items: dueFromUs },
+      totals,
+      gaps, notes,
+    };
+  }
+
+  // ---- POST /finance/receivables/check — إشعارات المستحقات ----
+  // متابعة شريحة المستحقات (قاعدة الإشعارات العامة Ahmed 2026-12-08
+  // 22:26: كل واحد يتنبّه بكل حاجة تخصه في كل خطوة، push + صف جرس).
+  // الفحص يدوي فقط — التطبيق مفيهوش مجدول داخلي، فلا فحص تلقائي
+  // عند إنشاء مستحق جديد؛ المالك/حامل budget.manage يشغّله من نقطة
+  // النهاية (أو من زر «فحص إشعارات المستحقات» في تبويب المستحقات).
+  // كل فحص يعيد حساب كل المستحقات بالنطاق الكامل (المتصل مالك
+  // النطاق — النقطة نفسها ترفض غير حامل budget.manage، والخدمة
+  // ترفض أي نطاق غير كامل دفاعًا في العمق)، ويرسل الجديد فقط:
+  // - متأخر → المدين + الدائن (وإن كان الدائن المنصة فالمالك).
+  // - قادم خلال 7 أيام → المالك + الطرف المعني.
+  // - كل مستحق يُنبَّه مرة واحدة بس لكل حالة (صف ReceivableAlert
+  //   بقيد فريد receivableId+level؛ وسباق متزامن على نفس البند
+  //   ينتهي بانتهاك القيد فيُحسب تخطيًا لا تنبيهًا مكررًا — نفس نمط
+  //   توليد المصروفات المتكررة وتنبيهات الميزانية).
+  // - اللي ملوش علاقة بالمستحق لا يصله شيء أصلًا — لا جرس ولا push
+  //   (المستلمون يُحسبون من طرفي البند فقط + المالك للقادم).
+  // - الـ push بأفضل جهد: فشله (ومنها VAPID غير مهيأ: 503
+  //   push-not-configured) لا يُفشل التنبيه ولا الفحص — والجرس هو
+  //   السجل الدائم (نمط commerce.notify()).
+  // ملاحظة: مفاتيح بيانات الإشعار (data) لا تحمل orderId /
+  // bookingId / vendorId / ticketId عمدًا — كسح أيتام الجرس عند
+  // المالك يحذف صفوفًا تحمل تلك المفاتيح لسجلات محذوفة، وإشعار
+  // المستحق يبقى صحيحًا حتى لو سُدّد البند أو حُذف أصله.
+  private receivableAlertView(a: ReceivableAlert) {
+    return {
+      id: a.id, receivableId: a.receivableId, level: a.level as ReceivableNotifyLevel,
+      kind: a.kind, amount: round2(Number(a.amount)), dueDate: a.dueDate ?? null,
+      sentAt: a.createdAt,
+    };
+  }
+
+  // سجل تدقيق محلي لقسم المستحقات (هذا الفرع مبني من main مباشرة،
+  // فلا يوجد مساعد logExpense المشترك من فروع الميزانية — نفس الشكل
+  // والحقول، باسم مستقل حتى لا يتعارض عند الدمج).
+  private async logReceivablesAudit(
+    user: AuthedUser, action: string, resourceType: string, resourceId: string,
+    details: Record<string, unknown> = {},
+  ) {
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: actor?.fullName ?? null,
+      action, resourceType, resourceId, details,
+      resourceName: (details.label as string) ?? null,
+    }));
+  }
+
+  // ترجمة طرف (نطاقه من نوع البند) إلى userId يصله الإشعار —
+  // المنصة (id = null) تُترجم إلى null هنا (المتصل يضيف المالك
+  // بنفسه حسب المستوى). خرائط التاجر/المندوب/الموظف تُحمَّل مرة
+  // واحدة لكل فحص وتُمرَّر — لا استعلام لكل بند.
+  private async receivablePartyUserId(
+    ref: ReceivablePartyRef,
+    maps: {
+      vendorOwner: Map<string, string>;
+      courierUser: Map<string, string>;
+      employeeUser: Map<string, string>;
+    },
+  ): Promise<string | null> {
+    if (ref.domain === 'platform' || !ref.id) return null;
+    if (ref.domain === 'customer') return ref.id; // User.id مباشرة.
+    if (ref.domain === 'vendor') {
+      const ownerId = maps.vendorOwner.get(ref.id);
+      return ownerId ?? null;
+    }
+    if (ref.domain === 'courier') {
+      let uid: string | null | undefined = maps.courierUser.get(ref.id);
+      if (uid === undefined) {
+        const c = await this.couriers.findOne({ where: { id: ref.id } });
+        uid = c?.userId ?? null;
+        if (uid) maps.courierUser.set(ref.id, uid);
+      }
+      return uid ?? null;
+    }
+    // employee
+    let uid: string | null | undefined = maps.employeeUser.get(ref.id);
+    if (uid === undefined) {
+      const e = await this.employees.findOne({ where: { id: ref.id } });
+      uid = e?.userId ?? null;
+      if (uid) maps.employeeUser.set(ref.id, uid);
+    }
+    return uid ?? null;
+  }
+
+  // مستلمو تنبيه بند واحد في مستوى ما:
+  // - متأخر: المدين + الدائن (والمالك بدل الدائن إن كان الدائن المنصة).
+  // - قادم: المالك + المدين + الدائن.
+  private async receivableAlertRecipients(
+    level: ReceivableNotifyLevel, item: ReceivableItem,
+    ctx: {
+      ownerIds: string[];
+      vendorOwner: Map<string, string>;
+      courierUser: Map<string, string>;
+      employeeUser: Map<string, string>;
+    },
+  ): Promise<string[]> {
+    const { debtor, creditor } = receivableNotifyParties(item);
+    const ids = new Set<string>();
+    const debtorUser = await this.receivablePartyUserId(debtor, ctx);
+    const creditorUser = await this.receivablePartyUserId(creditor, ctx);
+    if (level === 'overdue') {
+      if (debtorUser) ids.add(debtorUser);
+      else if (debtor.domain === 'platform') for (const o of ctx.ownerIds) ids.add(o);
+      if (creditorUser) ids.add(creditorUser);
+      else if (creditor.domain === 'platform') for (const o of ctx.ownerIds) ids.add(o);
+    } else {
+      for (const o of ctx.ownerIds) ids.add(o);
+      if (debtorUser) ids.add(debtorUser);
+      if (creditorUser) ids.add(creditorUser);
+    }
+    return [...ids];
+  }
+
+  // الفحص اليدوي: يعيد حساب كل المستحقات ويرسل الجديد فقط.
+  // يرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد؛ فحص ثانٍ
+  // فورًا يرجع createdCount: 0 (الحالة المرسلة محفوظة).
+  async checkReceivables(user: AuthedUser) {
+    const scope = await this.resolveScope(user);
+    if (scope.kind !== 'all') {
+      throw new ForbiddenException('Receivables check requires owner scope');
+    }
+    const today = cairoToday();
+    const res = await this.receivables(user);
+    const items: ReceivableItem[] = [...res.dueToUs.items, ...res.dueFromUs.items];
+    const sent = await this.receivableAlerts.find();
+    const sentKeys = new Set(sent.map((s) => `${s.receivableId}:${s.level}`));
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    const ownerIds = admins.map((u) => u.id);
+    const vendorRows = await this.vendors.find();
+    const ctx = {
+      ownerIds,
+      vendorOwner: new Map(vendorRows.map((v) => [v.id, v.ownerId] as [string, string])),
+      courierUser: new Map<string, string>(),
+      employeeUser: new Map<string, string>(),
+    };
+    const created: Array<ReturnType<FinanceService['receivableAlertView']> & {
+      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
+    }> = [];
+    for (const item of items) {
+      const level = receivableNotifyLevel(item, today);
+      if (!level) continue;
+      if (sentKeys.has(`${item.id}:${level}`)) continue;
+      let alert: ReceivableAlert;
+      try {
+        alert = await this.receivableAlerts.save(this.receivableAlerts.create({
+          receivableId: item.id, level, kind: item.kind,
+          // دفاع: تاريخ الاستحقاق يُحفظ يومًا فقط (YYYY-MM-DD) — أي
+          // قيمة ISO كاملة تسرّبت من مصدر خام تُقصّ هنا لا أن تكسر الإدخال.
+          amount: item.amount, dueDate: item.dueDate ? item.dueDate.slice(0, 10) : null,
+        }));
+      } catch (e) {
+        // سباق: البند نفسه أُرسل في هذه الأثناء — تخطٍ لا تكرار.
+        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') continue;
+        throw e;
+      }
+      const titleAr = receivableAlertTitleAr(level, item);
+      const bodyAr = receivableAlertBodyAr(level, item);
+      const recipients = await this.receivableAlertRecipients(level, item, ctx);
+      const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
+      for (const userId of recipients) {
+        await this.notifications.save(this.notifications.create({
+          userId, type: 'receivable_alert', titleAr, bodyAr,
+          data: {
+            alertId: alert.id, receivableId: item.id, kind: item.kind,
+            level, amount: round2(item.amount), dueDate: item.dueDate ?? null,
+            ref: item.ref ?? null,
+          },
+        }));
+        try {
+          const r = await this.push.sendToUser(userId, {
+            title: titleAr, body: bodyAr, url: '/',
+            tag: `receivable-alert-${alert.id}`,
+          });
+          pushSummary.attempted = true;
+          pushSummary.subscriptions += r.subscriptions;
+          pushSummary.sent += r.sent;
+          pushSummary.failed += r.failed;
+        } catch (e) {
+          // VAPID غير مهيأ (503) أو فشل إرسال — الجرس وصل أصلًا.
+          if (!pushSummary.attempted && pushSummary.reason === null) {
+            pushSummary.reason = this.push.configured() ? 'push-send-failed' : 'push-not-configured';
+          }
+          void e;
+        }
+      }
+      await this.logReceivablesAudit(user, 'receivables.alert_sent', 'receivable_alert', alert.id, {
+        receivableId: item.id, kind: item.kind, level,
+        amount: round2(item.amount), dueDate: item.dueDate ?? null,
+        label: item.label, recipients: recipients.length,
+        pushAttempted: pushSummary.attempted,
+        pushSubscriptions: pushSummary.subscriptions,
+        pushSent: pushSummary.sent, pushFailed: pushSummary.failed,
+      });
+      created.push({ ...this.receivableAlertView(alert), push: pushSummary });
+    }
+    await this.logReceivablesAudit(user, 'receivables.alerts_checked', 'receivable_alert', today, {
+      asOf: today, checked: items.length, created: created.length,
+    });
+    return { asOf: today, checked: items.length, createdCount: created.length, created };
+  }
+
   // من وافق على ماذا ومتى: سجل الاعتمادات (اسم الموظف ودوره ووقته بتوقيت القاهرة) للفترة.
   async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string; limit?: string; offset?: string }) {
     return this.listApprovalsInternal(user, q);
@@ -2190,14 +2749,33 @@ export class FinanceController {
   exportCosts(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
     return this.svc.exportCosts(u, { from, to });
   }
+
+  // المستحقات (ليه وعليه) — قراءة فقط؛ النطاق يُفرض من الخادم.
+  @UseGuards(JwtAuthGuard)
+  @Get('receivables')
+  receivables(@CurrentUser() u: AuthedUser) {
+    return this.svc.receivables(u);
+  }
+
+  // إشعارات المستحقات — فحص يدوي (مالك/manage فقط): يعيد حساب كل
+  // المستحقات ويرسل الجديد (متأخر/قادم خلال 7 أيام) push + صف جرس
+  // للأطراف المعنية فقط. التطبيق مفيهوش مجدول داخلي — لا فحص
+  // تلقائي؛ هذه النقطة هي الفحص (موثّق في التقرير).
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Post('receivables/check')
+  checkReceivables(@CurrentUser() u: AuthedUser) {
+    return this.svc.checkReceivables(u);
+  }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PushModule, TypeOrmModule.forFeature([
     Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
     PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor, Category,
     User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, SubscriptionPlan,
-    DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory,
+    DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, Subscription,
+    PlanPriceHistory, Settlement, Employee, ReceivableAlert, Notification,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],

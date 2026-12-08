@@ -5950,6 +5950,7 @@ function renderAdmin(){
     + atb('subs','إدارة الاشتراكات')
     + atb('finance','القسم المالي والتسويات')
     + atb('cashflow','التدفق النقدي')
+    + atb('receivables','المستحقات (ليه وعليه)')
     + atb('refunds','الاستردادات ('+((typeof W4!=='undefined' && W4 && W4.refundsSrv) ? W4.refundsSrv.filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length : 0)+' قيد الانتظار)') /* R15: تعريف ميت (renderAdmin القديم) — العدّاد من الخادم */
     + atb('delivery','التوصيل ومسؤولو التوصيل والمناطق')
     + atb('offers','العروض والكوبونات والأسعار')
@@ -5979,6 +5980,7 @@ function renderAdmin(){
   else if(adminTab==='subs') h += adminSubs();
   else if(adminTab==='finance') h += adminFinance();
   else if(adminTab==='cashflow') h += adminBudgetCashflow();
+  else if(adminTab==='receivables') h += adminReceivables();
   else if(adminTab==='refunds') h += adminRefunds();
   else if(adminTab==='delivery') h += adminDelivery();
   else if(adminTab==='offers') h += adminOffers();
@@ -14719,7 +14721,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -20001,7 +20003,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['receivables','المستحقات (ليه وعليه)'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -20043,6 +20045,7 @@ function renderAdmin(){
   else if(adminTab==='budget') h += adminBudgetPL();
   else if(adminTab==='budget-compare') h += adminBudgetCompare();
   else if(adminTab==='cashflow') h += adminBudgetCashflow();
+  else if(adminTab==='receivables') h += adminReceivables();
   else if(adminTab==='pendreceipts') h += adminPendingReceipts();
   else if(adminTab==='refunds') h += adminRefunds();
   else if(adminTab==='delivery') h += adminDelivery();
@@ -40244,6 +40247,105 @@ if(__w45orig_w6SearchAll){
    admin.reports، وصاحب النشاط يرى أنشطته فقط، والعميل طلباته هو فقط،
    والمندوب توصيلاته هو فقط. الواجهة تمرّر from/to فقط (+ محدد الشخص
    للمالك) ولا تحسب أي رقم مالي محليًا — كل الأرقام من الرد نفسه. */
+/* ================= المستحقات (ليه وعليه) — شريحة 5 من 8 (ميزانية الشركة) =================
+   المصدر: GET /finance/receivables (الخادم يفرض النطاق — نفس قاعدة التقارير المالية:
+   المالك الكل، والتاجر مستحقات تجاره فقط، والعميل مسترداته هو فقط، والمندوب النقدية
+   التي بحوزته هو فقط). الصلاحية: المالك أو budget.view/budget.manage؛ التبويب مخفي
+   تمامًا عمّن لا يحملها (ADMIN_TAB_DOMAINS.receivables = 'budget')، ودفاع في العمق
+   داخل adminReceivables نفسه. البيانات قراءة فقط بالكامل — لا زر تعديل لأي بند في أي
+   حالة (حتى لحامل budget.manage)؛ الاستثناء الوحيد زر «فحص إشعارات المستحقات»
+   (إدارة فقط، يُبنى داخل فرع manage أصلًا فلا يظهر للقراءة فقط — نفس قاعدة
+   الإخفاء حرفيًا): يرسل إشعارات (جرس + push) للأطراف المعنية بالمستحقات المتأخرة
+   أو القريبة ولا يعدّل أي سجل مالي. معادلة الربح لا تُحسب هنا أصلًا. */
+function budgetCanView(){
+  try{
+    if(typeof S !== 'undefined' && S && S.isOwner) return true;
+    return (typeof serverCan === 'function') && serverCan('budget', 'r');
+  }catch(e){ return false; }
+}
+function budgetCanManage(){
+  try{
+    if(typeof S !== 'undefined' && S && S.isOwner) return true;
+    return (typeof serverCan === 'function') && serverCan('budget', 'm');
+  }catch(e){ return false; }
+}
+var WRC = {data:null, loading:false, err:''};
+function wrcLoad(force){
+  if(!budgetCanView()) return Promise.resolve(null);
+  if(WRC.loading && !force) return Promise.resolve(WRC.data);
+  WRC.loading = true; WRC.err = '';
+  return apiGet('/finance/receivables').then(function(d){
+    WRC.data = d; WRC.loading = false;
+    try{ if(typeof adminTab !== 'undefined' && adminTab === 'receivables' && typeof render === 'function') render(); }catch(e){}
+    return d;
+  }).catch(function(e){
+    WRC.loading = false; WRC.err = (e && e.message) || 'تعذّر تحميل المستحقات';
+    try{ if(typeof render === 'function') render(); }catch(err){}
+    return null;
+  });
+}
+function wrcStatusBadge(st){
+  if(st === 'overdue') return '<span class="badge badge-red">متأخر</span>';
+  if(st === 'due_soon') return '<span class="badge badge-amber">قرب موعده</span>';
+  return '<span class="badge badge-green">مستحق</span>';
+}
+/* فحص إشعارات المستحقات (متابعة الشريحة — قاعدة الإشعارات العامة
+   Ahmed 2026-12-08 22:26): زر إدارة فقط (الدالة نفسها ترفض بلا
+   manage، والزر يُبنى داخل فرع manage أصلًا فلا يظهر للقراءة فقط)،
+   بنافذة تأكيد w6ConfirmDo؛ يرسل الجديد فقط (كل مستحق مرة واحدة
+   بس لكل حالة)، والنتيجة سطر نصي هنا لا جدول — الإشعار نفسه في
+   صف الجرس (وpush على جهاز المشترك). التطبيق مفيهوش مجدول داخلي —
+   هذا الزر (أو نقطة POST /finance/receivables/check) هو الفحص. */
+var WRC_CHECK = {msg:''};
+function wrcCheckNotifs(){
+  if(!budgetCanManage()) return;
+  w6ConfirmDo('فحص إشعارات المستحقات', 'سيُعاد حساب كل المستحقات، وتُرسَل إشعارات (جرس + push) للأطراف المعنية بالمستحقات المتأخرة أو القريبة (خلال 7 أيام) التي لم تُرسَل بعد — كل مستحق يُنبَّه مرة واحدة بس لكل حالة، واللي ملوش علاقة لا يصله شيء.', 'فحص وإرسال', function(){
+    return apiPost('/finance/receivables/check', {}).then(function(d){
+      WRC_CHECK.msg = 'تم الفحص: ' + (d && d.createdCount != null ? d.createdCount : 0) + ' تنبيه جديد من ' + (d && d.checked != null ? d.checked : 0) + ' بند مستحق.';
+      try{ if(typeof render === 'function') render(); }catch(e){}
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر فحص إشعارات المستحقات.'), true); });
+  });
+}
+var WRC_KIND_AR = {subscription:'اشتراك متأخر', installment:'باقي قسط', delivery_company:'نقدية توصيل', employee_commission:'عمولة موظف', refund:'مسترد معلّق', salary_rent:'راتب/إيجار', settlement:'تسوية تاجر'};
+function wrcItemsTable(title, items, emptyText){
+  var h = '<h4 style="margin:18px 0 6px">' + esc(title) + '</h4>';
+  if(!items || !items.length) return h + '<div class="empty">' + esc(emptyText) + '</div>';
+  h += '<div class="table-wrap"><table class="tbl"><thead><tr><th>النوع</th><th>البيان</th><th>المدين</th><th>الدائن</th><th>تاريخ الاستحقاق</th><th>الحالة</th><th>المبلغ</th></tr></thead><tbody>';
+  items.forEach(function(it){
+    h += '<tr><td>' + esc(WRC_KIND_AR[it.kind] || it.kind) + '</td><td>' + esc(it.label || '') + (it.ref ? ' <span class="muted">(' + esc(it.ref) + ')</span>' : '') + '</td><td>' + esc(it.debtorName || '—') + '</td><td>' + esc(it.creditorName || '—') + '</td><td>' + esc(it.dueDate || '—') + '</td><td>' + wrcStatusBadge(it.status) + '</td><td><b>' + esc(egp(it.amount)) + '</b></td></tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+function adminReceivables(){
+  if(!budgetCanView()) return '<div class="empty">هذا القسم يتطلب صلاحية «ميزانية الشركة — عرض» (budget.view) — اطلبها من مالك المنصة.</div>';
+  var d = WRC.data;
+  if(!d && !WRC.err) { wrcLoad(); return '<div class="empty">جارٍ تحميل المستحقات…</div>'; }
+  if(WRC.err) return '<div class="empty">تعذّر تحميل المستحقات: ' + esc(WRC.err) + ' <button class="btn btn-ghost btn-sm" onclick="wrcLoad(true)">إعادة المحاولة</button></div>';
+  if(!d) return '<div class="empty">لا توجد بيانات مستحقات بعد.</div>';
+  var h = '<section class="card"><h3 style="margin:0 0 4px">المستحقات (ليه وعليه)</h3>'
+    + '<p class="small muted" style="margin:0 0 12px">المصدر: GET /finance/receivables (الخادم يفرض النطاق حسب دورك) — بتاريخ ' + esc(d.asOf || '') + '. «ليه» ما تستحقه المنصة/التجار، و«عليه» ما تستحقه المنصة للغير. البيانات قراءة فقط — بلا أي زر تعديل للبنود.</p>'
+    + '<div class="stat-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:8px">'
+    + '<div class="stat-card"><div class="stat-label">ليه (مستحق للمنصة)</div><div class="stat-value" style="color:green">' + esc(egp(d.totals.dueToUs)) + '</div><div class="small muted">' + esc(String(d.totals.countToUs)) + ' بند</div></div>'
+    + '<div class="stat-card"><div class="stat-label">وعليه (مستحق على المنصة)</div><div class="stat-value" style="color:#b3261e">' + esc(egp(d.totals.dueFromUs)) + '</div><div class="small muted">' + esc(String(d.totals.countFromUs)) + ' بند</div></div>'
+    + '<div class="stat-card"><div class="stat-label">الصافي (ليه − عليه)</div><div class="stat-value">' + esc(egp(d.totals.net)) + '</div><div class="small muted">إجمالي المستحقات</div></div>'
+    + '</div>'
+    + '<button class="btn btn-ghost btn-sm" onclick="wrcLoad(true)">تحديث</button>'
+    + (budgetCanManage() ? '<button class="btn btn-ghost btn-sm" onclick="wrcCheckNotifs()">فحص إشعارات المستحقات</button>' : '')
+    + (WRC_CHECK.msg ? '<p class="small" style="margin:8px 0 0">' + esc(WRC_CHECK.msg) + '</p>' : '')
+    + wrcItemsTable('ليه — مستحق للمنصة', d.dueToUs.items, 'لا توجد مستحقات للمنصة حاليًا.')
+    + wrcItemsTable('وعليه — مستحق على المنصة', d.dueFromUs.items, 'لا توجد مستحقات على المنصة حاليًا.');
+  if(d.gaps && d.gaps.length){
+    h += '<h4 style="margin:18px 0 6px">فجوات موثقة — ليست أرقامًا مخترعة</h4><ul class="small muted">';
+    d.gaps.forEach(function(g){ h += '<li>' + esc(g.message) + '</li>'; });
+    h += '</ul>';
+  }
+  if(d.notes && d.notes.length){
+    h += '<h4 style="margin:18px 0 6px">ملاحظات تنسيق عند الدمج</h4><ul class="small muted">';
+    d.notes.forEach(function(n){ h += '<li>' + esc(n.message) + '</li>'; });
+    h += '</ul>';
+  }
+  return h + '</section>';
+}
 var WFIN_VIEWS = {};
 function wfinState(view){
   if(!WFIN_VIEWS[view]){ WFIN_VIEWS[view] = {data:null, loading:false, err:'', from:'', to:'', personType:'', personId:'', bucket:'', costs:null, costsErr:false, ledger:null, ledgerErr:false, ledgerTotal:0, ledgerTruncated:false};
