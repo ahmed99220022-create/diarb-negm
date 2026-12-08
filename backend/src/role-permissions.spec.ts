@@ -106,13 +106,15 @@ describe('role permissions — F13/F14 can() from the stored arrays', () => {
 });
 
 describe('role permissions — F13a matrix tick counts match the audit', () => {
-  it('stored length vs matrix ticks: 7/4, 15/8, 14/4, 14/3', () => {
+  it('stored length vs matrix ticks: 7/4, 15/8, 16/4, 14/3', () => {
     expect(VENDOR_RECEPTIONIST_PERMISSIONS.length).toBe(7);
     expect(roleMatrixTickCount(VENDOR_RECEPTIONIST_PERMISSIONS)).toBe(4);
     const byName = new Map(STAFF_ROLE_DEFS.map((d) => [d.name, d.permissions]));
     expect(byName.get('role-content')!.length).toBe(15);
     expect(roleMatrixTickCount(byName.get('role-content')!)).toBe(8);
-    expect(byName.get('role-accountant')!.length).toBe(14);
+    // المحاسب 16: 14 القديمة + budget.view + expenses.view (قراءة
+    // فقط — خانات المصفوفة 4 كما قبل: النطاقان خارج المجالات الثمانية).
+    expect(byName.get('role-accountant')!.length).toBe(16);
     expect(roleMatrixTickCount(byName.get('role-accountant')!)).toBe(4);
     expect(byName.get('role-support')!.length).toBe(14);
     expect(roleMatrixTickCount(byName.get('role-support')!)).toBe(3);
@@ -121,6 +123,25 @@ describe('role permissions — F13a matrix tick counts match the audit', () => {
     expect(roleMatrixTickCount(['ads.manage'])).toBe(4);
     expect(roleMatrixTickCount(['ads.create', 'ads.update'])).toBe(1);
     expect(roleMatrixTickCount(['ads.view', 'ads.create', 'ads.approve', 'ads.delete'])).toBe(4);
+  });
+  it('the accountant reads the budget and the expenses, but manages neither', () => {
+    const accountant = STAFF_ROLE_DEFS.find((d) => d.name === 'role-accountant')!.permissions;
+    expect(accountant).toContain('budget.view');
+    expect(accountant).toContain('expenses.view');
+    expect(accountant).not.toContain('budget.manage');
+    expect(accountant).not.toContain('expenses.manage');
+    expect(roleCan(accountant, 'budget', 'r')).toBe(true);
+    expect(roleCan(accountant, 'expenses', 'r')).toBe(true);
+    expect(roleCan(accountant, 'budget', 'm')).toBe(false);
+  });
+  it('a map save preserves budget/expenses view codes (outside the matrix)', () => {
+    const accountant = STAFF_ROLE_DEFS.find((d) => d.name === 'role-accountant')!.permissions;
+    const merged = mergeRolePermissionsFromMap(accountant, {
+      orders: { r: 1, w: 0, a: 0, d: 0, m: 0 },
+    });
+    expect(merged).toContain('budget.view');
+    expect(merged).toContain('expenses.view');
+    expect(merged).toContain('admin.reports');
   });
   it('codes outside the eight matrix domains add no ticks', () => {
     expect(roleMatrixTickCount(['admin.reports', 'tickets.view', 'tasks.manage'])).toBe(0);
@@ -206,6 +227,15 @@ describe('role permissions — R35 whitelist (D-65)', () => {
     expect(() => rolePermissionsFromMap({ 'admin.config': { r: 1 } }))
       .toThrow(/not grantable/);
   });
+  it('budget/expenses view+manage are grantable; invented suffixes are not', () => {
+    for (const c of ['budget.view', 'budget.manage', 'expenses.view', 'expenses.manage']) {
+      expect(isGrantablePermission(c)).toBe(true);
+    }
+    for (const bad of ['budget.frobnicate', 'expenses.frobnicate', 'budget.view2']) {
+      expect(isGrantablePermission(bad)).toBe(false);
+      expect(() => normalizeRolePermissions([bad])).toThrow(/not grantable/);
+    }
+  });
   it('every seeded staff-role code and every guard code is grantable', () => {
     const codes = [
       'orders.view', 'bookings.view', 'products.view', 'vendors.view',
@@ -214,6 +244,7 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       'ops.view', 'notifications.view', 'myorders.view', 'deliveries.view',
       'addresses.manage', 'hall-pricing.view', 'viewing.view',
       'subscriptions.view', 'refunds.view', 'admin.reports', 'wallet.view',
+      'budget.view', 'budget.manage', 'expenses.view', 'expenses.manage',
       'orders.cancel', 'bookings.cancel', 'deliveries.accept',
       'deliveries.assign', 'deliveries.update_status', 'jobs.apply',
       'orders.confirm_payment', 'bookings.confirm_payment',
