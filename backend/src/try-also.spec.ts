@@ -165,6 +165,59 @@ describe('try-also — pickPreviouslyOrdered (طلبته قبل كده)', () => 
   });
 });
 
+describe('try-also — TryAlsoService (مسارات فاضية، مستودعات وهمية)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { TryAlsoService } = require('./try-also');
+  const { NotFoundException } = require('@nestjs/common');
+
+  function stubService(over: {
+    vendor?: unknown; orders?: unknown[]; items?: unknown[]; products?: unknown[];
+  }) {
+    const repo = (rows: unknown, one: unknown = null) => ({
+      find: jest.fn(async () => rows),
+      findOne: jest.fn(async () => one),
+    });
+    // 'vendor' in over — مش ?? — عشان null الصريح (تاجر مش موجود) يفضل null.
+    const vendorOne = 'vendor' in over ? over.vendor : { id: 'v-1' };
+    return new TryAlsoService(
+      repo(over.orders ?? [], null),
+      repo(over.items ?? [], null),
+      repo(over.products ?? [], null),
+      repo([], vendorOne),
+    );
+  }
+
+  const VENDOR_UUID = '11111111-1111-1111-1111-111111111111';
+
+  it('تاجر جديد بلا طلبات -> رد فاضي من غير خطأ', async () => {
+    const svc = stubService({ orders: [], items: [] });
+    await expect(svc.getSuggestions('u-1', VENDOR_UUID, [])).resolves.toEqual({
+      vendorId: VENDOR_UUID, previouslyOrdered: [], boughtTogether: [],
+    });
+  });
+
+  it('طلبات بلا بنود -> رد فاضي من غير خطأ', async () => {
+    const svc = stubService({
+      orders: [{ id: 'o1', userId: 'u-1', createdAt: new Date() }], items: [],
+    });
+    await expect(svc.getSuggestions('u-1', VENDOR_UUID, [])).resolves.toEqual({
+      vendorId: VENDOR_UUID, previouslyOrdered: [], boughtTogether: [],
+    });
+  });
+
+  it('تاجر مش موجود -> 404', async () => {
+    const svc = stubService({ vendor: null });
+    await expect(svc.getSuggestions('u-1', VENDOR_UUID, []))
+      .rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('vendorId مش uuid -> 404 (مش 500 من Postgres)', async () => {
+    const svc = stubService({});
+    await expect(svc.getSuggestions('u-1', 'not-a-uuid', []))
+      .rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
 describe('try-also — isSuggestibleProduct (صلاحية الاقتراح)', () => {
   it('سلعة متاحة بمخزون > 0 تصلح', () => {
     expect(isSuggestibleProduct(prod({}))).toBe(true);

@@ -205,14 +205,14 @@ export class TryAlsoService {
     // كل طلبات التاجر غير الملغاة (الملغاة لم تتم — لا تُحسب).
     const orders = await this.orders.find({
       where: { vendorId, status: Not('cancelled') },
-      select: ['id', 'userId', 'createdAt'],
+      select: { id: true, userId: true, createdAt: true },
     });
     if (!orders.length) return empty;
     const orderIds = orders.map((o) => o.id);
     const orderById = new Map(orders.map((o) => [o.id, o]));
     const lines = await this.items.find({
       where: { orderId: In(orderIds) },
-      select: ['orderId', 'productId'],
+      select: { orderId: true, productId: true },
     });
     if (!lines.length) return empty;
 
