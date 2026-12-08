@@ -126,6 +126,9 @@ export const ADMIN_PERMISSIONS = [
   'refunds.view', 'refunds.create',
   // مصروفات الشركة (Ahmed 2026-12-08 20:34): قراءة فقط وإدارة.
   'expenses.view', 'expenses.manage',
+  // الميزانية التخطيطية (منسق ميزانية الشركة — شريحة 6، 2026-12-08):
+  // قراءة المقارنة فقط، وتحديد/تعديل/مسح الميزانيات ونسخ الشهور.
+  'budget.view', 'budget.manage',
   // Fix round 3 (F6): owner-only hard deletes — admin role only.
   'orders.delete', 'bookings.delete',
   // Fix round 4 (G2): owner-only support-ticket delete.

@@ -18,7 +18,7 @@ import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
   AdPayment, AdCampaign, Vendor,
-  User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, ExpenseCategory,
+  User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, ExpenseCategory, Budget,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
@@ -34,6 +34,10 @@ import {
   DEFAULT_EXPENSE_CATEGORIES, UNCATEGORIZED_EXPENSE_NAME,
   expenseReportRange, groupExpensesByCategory,
 } from './expenses';
+import {
+  isValidMonth, currentBudgetMonth, monthRangeOf,
+  budgetComparison, mergeBudgetRows,
+} from './budget-planning';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -83,6 +87,23 @@ export class CreateExpenseCategoryDto {
 
 export class UpdateExpenseCategoryDto {
   @IsString() @IsNotEmpty() @MaxLength(60) name!: string;
+}
+
+// ---- الميزانية التخطيطية (منسق ميزانية الشركة — شريحة 6، 2026-12-08) ----
+// الشهر YYYY-MM؛ والمبلغ المخطط لفئة في شهر واحد فقط (قيد فريد).
+export class CreateBudgetDto {
+  @IsString() @IsNotEmpty() @IsUUID() categoryId!: string;
+  @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) month!: string;
+  @IsNumber() @Min(0.01) amount!: number;
+}
+
+export class UpdateBudgetDto {
+  @IsNumber() @Min(0.01) amount!: number;
+}
+
+export class CopyBudgetsDto {
+  @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) fromMonth!: string;
+  @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) toMonth!: string;
 }
 
 /** تسميات الحالات وطرق الدفع بالعربية — نفس ألفاظ الواجهة. */
@@ -166,6 +187,7 @@ export class FinanceService {
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PlatformCost) private costs: Repository<PlatformCost>,
     @InjectRepository(ExpenseCategory) private expenseCats: Repository<ExpenseCategory>,
+    @InjectRepository(Budget) private budgets: Repository<Budget>,
   ) {}
 
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
@@ -1207,7 +1229,10 @@ export class FinanceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const row = await this.expenseCats.findOne({ where: { id } });
     if (!row) throw new NotFoundException('Category not found');
-    const used = await this.costs.count({ where: { categoryId: id } });
+    // الفئة «مستخدمة» إن كان فيها مصروف فعلي أو ميزانية محددة —
+    // الميزانية تشير للفئة، فمسحها كان سيترك ميزانية يتيمة بلا اسم.
+    const used = (await this.costs.count({ where: { categoryId: id } }))
+      + (await this.budgets.count({ where: { categoryId: id } }));
     if (used > 0) throw new BadRequestException('category is in use by expenses');
     await this.expenseCats.remove(row);
     await this.logExpense(user, 'expense.category_deleted', 'expense_category', id, { name: row.name });
@@ -1297,6 +1322,140 @@ export class FinanceService {
     await this.costs.remove(row);
     await this.logExpense(user, 'expense.deleted', 'expense', id, { label: row.label, amount: row.amount, date: row.date });
     return { deleted: true };
+  }
+
+  // ---- الميزانية التخطيطية (منسق ميزانية الشركة — شريحة 6، 2026-12-08) ----
+  // الصلاحية يفرضها الحارس على نقاط النهاية (budget.view/manage)؛
+  // الخدمة نفسها لا تعيد فحصها — القسم كله لموظفي الشركة فقط (بلا
+  // نطاق تاجر/عميل: ميزانية الشركة تُرى كاملة لمن يحمل الصلاحية).
+  // الفعلي لا يُخزَّن — يُحسب من المصروفات الفعلية (PlatformCost)
+  // في نفس الشهر، فالمقارنة لا يمكن أن تختلف عن المصروفات المسجلة.
+  private budgetView(b: Budget, catName: string | null, setByName: string | null) {
+    return {
+      id: b.id, categoryId: b.categoryId, categoryName: catName,
+      month: b.month, amount: round2(Number(b.amount)),
+      setById: b.setById ?? null, setByName,
+      setAt: b.createdAt, updatedAt: b.updatedAt,
+    };
+  }
+
+  // تقرير المقارنة: لكل فئة المخطط والفعلي والمتبقي ونسبة الاستهلاك
+  // والتجاوز + الإجمالي العام؛ الشهر الحالي افتراضي (تقويم القاهرة).
+  async budgetComparison(user: AuthedUser, month?: string) {
+    if (month !== undefined && !isValidMonth(month)) {
+      throw new BadRequestException('month must be YYYY-MM');
+    }
+    const m = month ?? currentBudgetMonth();
+    const range = monthRangeOf(m);
+    await this.ensureDefaultCategories();
+    const cats = await this.categoryMap();
+    const budgets = await this.budgets.find({ where: { month: m } });
+    const rows = await this.costs.createQueryBuilder('c')
+      .where('c.date >= :from', { from: range.from })
+      .andWhere('c.date <= :to', { to: range.to })
+      .getMany();
+    const actuals = groupExpensesByCategory(rows.map((r) => ({
+      categoryId: r.categoryId ?? null,
+      categoryName: r.categoryId ? cats.get(r.categoryId)?.name ?? null : null,
+      amount: Number(r.amount),
+    }))).byCategory.map((c) => ({
+      categoryId: c.categoryId, categoryName: c.categoryName, amount: c.total,
+    }));
+    const merged = mergeBudgetRows(
+      budgets.map((b) => ({
+        categoryId: b.categoryId,
+        categoryName: cats.get(b.categoryId)?.name ?? null,
+        amount: Number(b.amount),
+      })),
+      actuals,
+    );
+    const cmp = budgetComparison(merged);
+    const setterIds = [...new Set(budgets.map((b) => b.setById).filter((x): x is string => !!x))];
+    const setters = setterIds.length
+      ? await this.users.find({ where: setterIds.map((id) => ({ id })) })
+      : [];
+    const names = new Map(setters.map((u) => [u.id, u.fullName]));
+    return {
+      month: m, from: range.from, to: range.to,
+      rows: cmp.rows, totals: cmp.totals,
+      budgets: budgets.map((b) => this.budgetView(
+        b, cats.get(b.categoryId)?.name ?? null,
+        b.setById ? names.get(b.setById) ?? null : null,
+      )),
+      categories: [...cats.values()].map((c) => ({ id: c.id, name: c.name, isDefault: c.isDefault })),
+    };
+  }
+
+  // تحديد ميزانية فئة لشهر (فئة + شهر = صف واحد؛ المكرر 400).
+  async setBudget(user: AuthedUser, dto: CreateBudgetDto) {
+    const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+    if (!cat) throw new NotFoundException('Category not found');
+    const dup = await this.budgets.findOne({ where: { categoryId: dto.categoryId, month: dto.month } });
+    if (dup) throw new BadRequestException('budget already exists for this category and month');
+    const row = await this.budgets.save(this.budgets.create({
+      categoryId: dto.categoryId, month: dto.month,
+      amount: round2(Number(dto.amount)), setById: user.id,
+    }));
+    await this.logExpense(user, 'budget.created', 'budget', row.id, {
+      categoryId: row.categoryId, categoryName: cat.name, month: row.month, amount: row.amount,
+    });
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    return this.budgetView(row, cat.name, actor?.fullName ?? null);
+  }
+
+  // تعديل مبلغ ميزانية (اللي عدّل يبقى «اللي حددها» + وقت التحديد يتحدث).
+  async updateBudget(user: AuthedUser, id: string, dto: UpdateBudgetDto) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Budget not found');
+    const row = await this.budgets.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Budget not found');
+    row.amount = round2(Number(dto.amount));
+    row.setById = user.id;
+    await this.budgets.save(row);
+    const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
+    await this.logExpense(user, 'budget.updated', 'budget', row.id, {
+      categoryId: row.categoryId, categoryName: cat?.name ?? null, month: row.month, amount: row.amount,
+    });
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    return this.budgetView(row, cat?.name ?? null, actor?.fullName ?? null);
+  }
+
+  async deleteBudget(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Budget not found');
+    const row = await this.budgets.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Budget not found');
+    await this.budgets.remove(row);
+    const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
+    await this.logExpense(user, 'budget.deleted', 'budget', id, {
+      categoryId: row.categoryId, categoryName: cat?.name ?? null, month: row.month, amount: row.amount,
+    });
+    return { deleted: true };
+  }
+
+  // نسخ ميزانية شهر كامل لشهر جديد بزر واحد: الفئات المحددة أصلًا
+  // في الشهر الهدف تُترك كما هي (لا تُستبدل أبدًا) وتُعدّ في skipped؛
+  // والباقي يُنسخ كما هو (نفس المبلغ) باسم الناسخ.
+  async copyBudgets(user: AuthedUser, dto: CopyBudgetsDto) {
+    if (dto.fromMonth === dto.toMonth) {
+      throw new BadRequestException('fromMonth and toMonth must differ');
+    }
+    const source = await this.budgets.find({ where: { month: dto.fromMonth } });
+    const existing = new Set(
+      (await this.budgets.find({ where: { month: dto.toMonth } })).map((b) => b.categoryId),
+    );
+    let copied = 0;
+    let skipped = 0;
+    for (const b of source) {
+      if (existing.has(b.categoryId)) { skipped += 1; continue; }
+      await this.budgets.save(this.budgets.create({
+        categoryId: b.categoryId, month: dto.toMonth,
+        amount: Number(b.amount), setById: user.id,
+      }));
+      copied += 1;
+    }
+    await this.logExpense(user, 'budget.copied', 'budget', `${dto.fromMonth}->${dto.toMonth}`, {
+      fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped,
+    });
+    return { fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped };
   }
 
   // ---- GET /finance/approvals ----
@@ -1539,13 +1698,50 @@ export class FinanceController {
   deleteExpenseCategory(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
     return this.svc.deleteExpenseCategory(u, id);
   }
+
+  // ---- الميزانية التخطيطية (منسق ميزانية الشركة — شريحة 6، 2026-12-08) ----
+  // الحارس يفرض budget.view/manage على الخادم؛ المالك '*' يمر دائمًا.
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.view')
+  @Get('budget-comparison')
+  budgetComparison(@CurrentUser() u: AuthedUser, @Query('month') month?: string) {
+    return this.svc.budgetComparison(u, month);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Post('budgets')
+  createBudget(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateBudgetDto) {
+    return this.svc.setBudget(u, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Patch('budgets/:id')
+  updateBudget(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateBudgetDto) {
+    return this.svc.updateBudget(u, id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Delete('budgets/:id')
+  deleteBudget(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
+    return this.svc.deleteBudget(u, id);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Post('budgets/copy')
+  copyBudgets(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CopyBudgetsDto) {
+    return this.svc.copyBudgets(u, dto);
+  }
 }
 
 @Module({
   imports: [TypeOrmModule.forFeature([
     Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
     PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor,
-    User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, ExpenseCategory,
+    User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, ExpenseCategory, Budget,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],
