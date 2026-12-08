@@ -4,7 +4,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ConflictException, ValidationPipe, Optional,
+  ConflictException, ValidationPipe, Optional, Inject,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -19,7 +19,7 @@ import {
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
-import { normalizeReceiptRef } from '../receipt-antifraud';
+import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -255,6 +255,10 @@ export class SubmitSubscriptionReceiptDto {
   @IsString() method!: string;
   @IsNumber() amount!: number;
   @IsOptional() @IsString() receiptNumber?: string;
+  /** دفع المستحقات (أحمد 2026-12-08): صورة الإيصال — بديل لرقم
+   *  الإيصال (واحد من الاتنين يكفي لغير الكاش). رابط عام مرفوع عبر
+   *  POST /uploads/photo (kind 'receipt'). */
+  @IsOptional() @IsString() receiptPhotoUrl?: string;
   // R65 reconciliation: the frontend's vendor commission card posts its
   // receipts to this same endpoint with kind 'commission' — without
   // this field the whitelist silently dropped it and every commission
@@ -345,11 +349,11 @@ export class PeopleService {
     @InjectRepository(DeliveryCompanyPayment) private companyPayments: Repository<DeliveryCompanyPayment>,
     // R64 (D1-2) — deleteSubscription runs its cascade in one transaction.
     @InjectDataSource() private ds: DataSource,
-    // تنبيه «المندوب قرب منك» (فكرة 8) — PushService لإرسال الإشعار
-    // للعميل؛ @Optional() حتى لا يكسر أي وحدة اختبار تُنشئ
-    // PeopleService من غير PushModule — وmaybeNotifyCourierNearby يحرس
-    // غيابه (الجرس هو السجل الدائم، والـ push جهد إضافي).
-    @Optional() private push?: PushService,
+    // تنبيه «المندوب قرب منك» (فكرة 8) + دفع المستحقات (أحمد 2026-12-08 22:26) —
+    // PushService لإرسال الإشعار push + صف جرس؛ @Optional() حتى لا يكسر أي
+    // وحدة اختبار تُنشئ PeopleService من غير PushModule — والجرس هو السجل
+    // الدائم، والـ push جهد إضافي.
+    @Optional() @Inject(PushService) private push?: PushService,
   ) {}
 
   /** Fix round 2 (D9c) — نفس نمط commerce: صفوف تأكيد إيصالات
@@ -3476,6 +3480,9 @@ export class PeopleService {
    *  pricing, race guard) that this single-month helper cannot do. */
   private async finalizeSubscriptionPayment(s: Subscription, opts: {
     method: string; admin: AuthedUser; auditAction: string; auditDetails?: Record<string, unknown>;
+    // دفع المستحقات: معرّف الإيصال المؤكد (إن وُجد) حتى يحمل إشعار
+    // التاجر مرجع الإيصال نفسه.
+    receiptId?: string;
   }) {
     s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = new Date();
     s.graceUntil = null;
@@ -3507,7 +3514,7 @@ export class PeopleService {
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
       await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
         `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط.`,
-        { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة' });
+        { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', subscriptionReceiptId: opts.receiptId ?? null });
     }
     return s;
   }
@@ -3706,6 +3713,53 @@ export class PeopleService {
     }
   }
 
+  /** دفع المستحقات (أحمد 2026-12-08): تدقيق صورة إيصال المستحقات
+   *  S4.3 — نفس قواعد commerce.checkReceiptPhotoHashFree: رابط
+   *  https? ≤ 2048 حرف، بصمة SHA-256، والصورة الحية لا تثبت دفعتين
+   *  (داخل المستحقات أو عبر جدول إيصالات العملاء). إخفاق الجلب
+   *  fail-open (null + audit) حتى لا يمنع دفعًا حقيقيًا. */
+  private async checkDuesReceiptPhotoHash(photoUrl: string, vendorId: string, submittedBy: string): Promise<string | null> {
+    if (!photoUrl) return null;
+    if (!/^https?:\/\/.+/i.test(photoUrl) || photoUrl.length > 2048) {
+      throw new BadRequestException('رابط صورة الإيصال لازم يكون https? وطوله 2048 حرف أو أقل');
+    }
+    let bytes: Buffer | null = null;
+    try {
+      bytes = await fetchReceiptPhotoBytes(photoUrl);
+    } catch (e) {
+      const host = (() => { try { return new URL(photoUrl).host; } catch { return null; } })();
+      console.warn('[dues-receipt-photo] could not fetch receipt photo', { host, message: (e as any)?.message });
+      await this.audit.save(this.audit.create({
+        actorId: submittedBy, action: 'receipt.photo_unfetchable', resourceType: 'subscription_payment_receipt',
+        resourceId: vendorId, details: { photoHost: host },
+      })).catch(() => undefined);
+      return null;
+    }
+    if (!bytes) return null;
+    const hash = sha256Hex(bytes);
+    const liveSame = await this.subReceipts.find({ where: { receiptPhotoHash: hash } });
+    if (liveSame.some((r) => r.status !== 'rejected')) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_PHOTO',
+        message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
+      });
+    }
+    if (liveSame.some((r) => r.status === 'rejected' && r.submittedBy !== submittedBy)) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_PHOTO',
+        message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
+      });
+    }
+    const customerLive = await this.paymentReceipts.find({ where: { receiptPhotoHash: hash } });
+    if (customerLive.some((r) => r.status !== 'rejected')) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_PHOTO',
+        message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
+      });
+    }
+    return hash;
+  }
+
   /** R35 (D-1) — the merchant submits the evidence of a subscription
    *  payment he made outside the app. NOTHING is written to the money
    *  ledger here: the row stays 'pending' until the owner confirms it
@@ -3735,8 +3789,11 @@ export class PeopleService {
       throw new BadRequestException(`Amount must equal the monthly subscription (${amountMonthly})`);
     }
     const receiptNumber = String(dto?.receiptNumber ?? '').trim();
-    if (method !== 'cash' && !receiptNumber) {
-      throw new BadRequestException('A receipt number is required for wallet / InstaPay / bank transfer');
+    // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
+    // من الاتنين يكفي لغير الكاش.
+    const receiptPhotoUrl = String(dto?.receiptPhotoUrl ?? '').trim();
+    if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
+      throw new BadRequestException('A receipt number or a receipt photo is required for wallet / InstaPay / bank transfer');
     }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'subscription' } });
     if (pending) throw new ConflictException('A subscription payment receipt is already pending confirmation for this vendor');
@@ -3749,9 +3806,11 @@ export class PeopleService {
     // (same method, normalised; rejected frees it for the same
     // submitter only; cross-table check against customer receipts).
     if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
+    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
     const saved = await this.subReceipts.save(this.subReceipts.create({
       vendorId, subscriptionId: (s as any).id ?? null, kind: 'subscription', amount: amountMonthly, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
+      receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
       status: 'pending', submittedBy: user.id,
     }));
     // Notify the owner (every active admin) — he must confirm it.
@@ -3799,16 +3858,21 @@ export class PeopleService {
       throw new BadRequestException(`Amount ${amount} exceeds the commission owed (${owed})`);
     }
     const receiptNumber = String(dto?.receiptNumber ?? '').trim();
-    if (method !== 'cash' && !receiptNumber) {
-      throw new BadRequestException('A receipt number is required for wallet / InstaPay / bank transfer');
+    // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
+    // من الاتنين يكفي لغير الكاش.
+    const receiptPhotoUrl = String(dto?.receiptPhotoUrl ?? '').trim();
+    if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
+      throw new BadRequestException('A receipt number or a receipt photo is required for wallet / InstaPay / bank transfer');
     }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'commission' } });
     if (pending) throw new ConflictException('A commission payment receipt is already pending confirmation for this vendor');
     // S4 — same uniqueness rule as the subscription path.
     if (receiptNumber) await this.assertSubReceiptNumberFree('commission', vendorId, receiptNumber, method, user.id);
+    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
     const saved = await this.subReceipts.save(this.subReceipts.create({
       vendorId, subscriptionId: null, kind: 'commission', amount, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
+      receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
       status: 'pending', submittedBy: user.id,
     }));
     // Notify the owner (every active admin) — he must confirm it.
@@ -3843,6 +3907,47 @@ export class PeopleService {
         ownerTitle: vendorTitleFor(_rcSlugById.get(_rv?.categoryId ?? '') ?? null, normalizeGender(_ro?.gender)),
       };
     });
+  }
+
+  /** دفع المستحقات (أحمد 2026-12-08 22:24): محفظة المالك تتبّع
+   *  المستحق بانتظار التأكيد — كل إيصال معلّق بند فيها (pending +
+   *  pendingTotal)؛ التأكيد يصفّر البند (يختفي من pending) والرفض
+   *  يلغيه بلا مال محصّل. collected = ما حُصّل فعلًا من دفتر
+   *  المدفوعات (اشتراك/عمولة، كل الوقت والشهر الحالي). المالك فقط. */
+  async ownerWallet(user: AuthedUser) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can view the owner wallet');
+    const pending = await this.listPendingSubscriptionReceipts();
+    const pendingTotal = pending.reduce((a, r) => a + Number((r as any).amount ?? 0), 0);
+    const all = await this.payments.find();
+    const curMonth = this.monthOf(new Date());
+    const sumKind = (kind: string, month?: string) => all
+      .filter((p) => p.kind === kind && (!month || this.monthOf(new Date(p.paidAt)) === month))
+      .reduce((a, p) => a + Number(p.amount ?? 0), 0);
+    return {
+      pending,
+      pendingTotal,
+      pendingCount: pending.length,
+      collected: {
+        subscriptionLifetime: sumKind('subscription'),
+        commissionLifetime: sumKind('commission'),
+        subscriptionThisMonth: sumKind('subscription', curMonth),
+        commissionThisMonth: sumKind('commission', curMonth),
+      },
+    };
+  }
+
+  /** دفع المستحقات: إيصالات تاجر واحد (معلّق/مؤكد/مرفوض) — يراها
+   *  التاجر نفسه أو المالك؛ تاجر آخر 403. */
+  async vendorReceipts(user: AuthedUser, vendorId: string) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (user.role !== 'admin' && v.ownerId !== user.id) {
+      throw new ForbiddenException('Not your vendor');
+    }
+    const rows = await this.subReceipts.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    return rows.map((r) => ({ ...r, vendorName: v.nameAr }));
   }
   /** Owner-only: confirm a pending receipt — THIS is the only step
    *  that writes money: the ledger row + paid subscription + vendor
@@ -3992,7 +4097,7 @@ export class PeopleService {
         // F32: via notify() — adds sender + best-effort push.
         await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
           `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}) — حسابك نشط.`,
-          { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, alreadySettled: true, senderName: 'مالك المنصة' });
+          { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, subscriptionReceiptId: r.id, alreadySettled: true, senderName: 'مالك المنصة' });
       }
       return { ...r, alreadySettled: true };
     }
@@ -4008,6 +4113,7 @@ export class PeopleService {
     await this.finalizeSubscriptionPayment(s, {
       method: r.method, admin, auditAction: 'subscription.receipt_confirmed',
       auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null },
+      receiptId: r.id,
     });
     return { ...r };
   }
@@ -4464,6 +4570,21 @@ export class PeopleService {
           { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid, senderName: 'مالك المنصة' });
         suspended++; suspendedVendors.push(v.id);
       }
+    }
+    // دفع المستحقات (أحمد 2026-12-08 22:26): الاستحقاق المتأخر
+    // ينبّه التاجر والمالك — التذكير يصل التاجر من sendDueReminder،
+    // وهذا الملخص يصل كل المالكين النشطين كلما ذكّر السويب الكامل
+    // تاجرًا جديدًا (مرة/يوم لكل تاجر بالفعل، فلا تكرار ولا إزعاج).
+    if (!single && remindedVendors.length) {
+      const names = remindedVendors.map((id) => {
+        const s = summaryById.get(id);
+        const vn = vendors.find((x) => x.id === id);
+        return `«${vn?.nameAr ?? id}» — ${Number((s as any)?.owedAmount ?? 0)} جنيه`;
+      });
+      const commissionTotal = rows.reduce((a, r) => a + Number((r as any).commissionOwed ?? 0), 0);
+      await this.notifyAdmins('subscription_overdue_digest', 'مستحقات متأخرة بانتظار التحصيل',
+        `${remindedVendors.length} ${remindedVendors.length === 1 ? 'تاجر' : 'تجار'} عليهم مستحقات متأخرة: ${names.join('، ')}. إجمالي العمولة المستحقة على المنصة: ${commissionTotal} جنيه.`,
+        { vendorIds: remindedVendors, commissionOwedTotal: commissionTotal });
     }
     return { skipped: false, reminded, suspended, remindedVendors, suspendedVendors, alreadySuspended, alreadySuspendedVendors, suspendedTotal: suspended + alreadySuspendedVendors.length };
   }
@@ -4960,6 +5081,18 @@ export class SubscriptionsController {
   @Get('receipts/pending') pendingReceipts() {
     return this.svc.listPendingSubscriptionReceipts();
   }
+  /** دفع المستحقات (أحمد 2026-12-08 22:24): محفظة المالك — الإيصالات
+   *  المعلقة بانتظار التأكيد + ما حُصّل فعلًا. المالك فقط. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('owner-wallet') ownerWallet(@CurrentUser() u: AuthedUser) {
+    return this.svc.ownerWallet(u);
+  }
+  /** دفع المستحقات: إيصالات تاجر واحد — التاجر نفسه أو المالك. */
+  @Get('vendor/:vendorId/receipts') vendorReceipts(
+    @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.vendorReceipts(u, vendorId);
+  }
   /** R35 (D-1) — owner confirms a pending receipt: the ledger row +
    *  paid subscription + reactivation happen here, and only here. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
@@ -5065,6 +5198,8 @@ export class NotificationsController {
     return this.svc.deleteNotification(u.id, id);
   }
 }
+
+import { PushModule } from '../push/push.module';
 
 @Module({
   imports: [PushModule, TypeOrmModule.forFeature([

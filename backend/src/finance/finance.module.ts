@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, Between, In } from 'typeorm';
+import { Repository, DataSource, Between, In, IsNull } from 'typeorm';
 import { IsString, IsNumber, Min, IsNotEmpty, Matches, IsOptional, IsUUID, MaxLength } from 'class-validator';
 import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
@@ -308,6 +308,95 @@ export class FinanceService {
       });
     }
     return out;
+  }
+
+  // ---- GET /finance/vendor-account ----
+  /** دفع المستحقات (أحمد 2026-12-08): حساب التاجر على السيستم =
+   *  مبيعاته (المدفوع فعلًا من طلبات/حجوزات، بعد المرتجعات المعتمدة)
+   *  − اشتراكاته المدفوعة − عمولاته المدفوعة. كل دفعة مستحقات
+   *  مؤكدة صف في دفتر المدفوعات، فتُطرح هنا كقيد سالب (مثل
+   *  المرتجع). قبل التأكيد لا خصم: الإيصالات المعلقة لا تظهر هنا
+   *  إطلاقًا. التاجر يرى أنشطته فقط؛ المالك/الموظف (admin.reports)
+   *  يرى الكل أو نشاطًا واحدًا عبر vendorId. العميل/المندوب 403. */
+  async vendorAccount(user: AuthedUser, q: { vendorId?: string }) {
+    const scope = await this.resolveScope(user);
+    if (scope.kind === 'customer' || scope.kind === 'courier') {
+      throw new ForbiddenException('Only vendors and the owner can view a vendor account');
+    }
+    let vendorIds: string[];
+    if (scope.kind === 'vendor') {
+      vendorIds = scope.vendorIds ?? [];
+      if (q.vendorId && !vendorIds.includes(q.vendorId)) {
+        throw new ForbiddenException('Not your vendor');
+      }
+      if (q.vendorId) vendorIds = [q.vendorId];
+    } else if (q.vendorId) {
+      const v = await this.vendors.findOne({ where: { id: q.vendorId } });
+      if (!v) throw new NotFoundException('Vendor not found');
+      vendorIds = [q.vendorId];
+    } else {
+      vendorIds = (await this.vendors.find()).map((v) => v.id);
+    }
+    if (!vendorIds.length) return { vendors: [] };
+    const refunds = await this.approvedRefundMap(
+      { kind: 'vendor', vendorIds, customerId: null, courierId: null, isOwnerLike: false },
+      { start: null, end: null },
+    );
+    const orderList = await this.orders.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
+    const bookingList = await this.bookings.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
+    // الحجوزات اليتيمة (vendorId null — G1) تُنسب عبر المورد، كما
+    // يفعل التقرير، حتى لا تضيع مبيعاتها من الحساب.
+    const orphanBookings = await this.bookings.find({ where: { vendorId: IsNull() } });
+    if (orphanBookings.length) {
+      const resIds = [...new Set(orphanBookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+      const resRows = resIds.length
+        ? await this.resources.find({ where: resIds.map((id) => ({ id })) })
+        : [];
+      const resById = new Map(resRows.map((r) => [r.id, r]));
+      for (const b of orphanBookings) {
+        const vId = b.resourceId ? resById.get(b.resourceId)?.vendorId : null;
+        if (vId && vendorIds.includes(vId)) {
+          (b as any)._resolvedVendorId = vId;
+          bookingList.push(b);
+        }
+      }
+    }
+    const payRows = await this.subPayments.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
+    const vendorRows = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
+    const vendors = vendorIds.map((vid) => {
+      let sales = 0; let returns = 0;
+      for (const o of orderList.filter((o) => o.vendorId === vid)) {
+        const m = orderMoney({
+          status: o.status, paymentMethod: o.paymentMethod ?? null,
+          paymentStatus: o.paymentStatus, total: Number(o.total),
+          subtotal: Number(o.subtotal),
+          cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+          approvedRefundAmount: refunds.get(`o:${o.id}`) ?? 0,
+          commissionRate: 0, commissionAccrues: false,
+        });
+        sales = round2(sales + m.paid);
+        returns = round2(returns + m.refunded);
+      }
+      for (const b of bookingList.filter((b) => (b.vendorId ?? null) === vid || (b as any)._resolvedVendorId === vid)) {
+        const m = bookingMoney({
+          status: b.status, paymentStatus: b.paymentStatus,
+          totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
+          approvedRefundAmount: refunds.get(`b:${b.id}`) ?? 0,
+        });
+        sales = round2(sales + m.paid);
+        returns = round2(returns + m.refunded);
+      }
+      const mine = payRows.filter((p) => p.vendorId === vid);
+      const subscriptionPaid = round2(mine.filter((p) => p.kind === 'subscription').reduce((a, p) => a + Number(p.amount ?? 0), 0));
+      const commissionPaid = round2(mine.filter((p) => p.kind === 'commission').reduce((a, p) => a + Number(p.amount ?? 0), 0));
+      const accountBalance = round2(sales - returns - subscriptionPaid - commissionPaid);
+      return {
+        vendorId: vid, vendorName: vendorById.get(vid)?.nameAr ?? null,
+        sales, returns, subscriptionPaid, commissionPaid, accountBalance,
+      };
+    });
+    return { vendors };
   }
 
   // ---- GET /finance/report ----
@@ -1672,6 +1761,14 @@ export class FinanceController {
   report(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
     @Query('personType') personType?: string, @Query('personId') personId?: string) {
     return this.svc.report(u, { from, to, personType, personId });
+  }
+
+  /** دفع المستحقات (أحمد 2026-12-08): حساب التاجر على السيستم —
+   *  مبيعاته − اشتراكاته المدفوعة − عمولاته المدفوعة. */
+  @UseGuards(JwtAuthGuard)
+  @Get('vendor-account')
+  vendorAccount(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId?: string) {
+    return this.svc.vendorAccount(u, { vendorId });
   }
 
   @UseGuards(JwtAuthGuard)
