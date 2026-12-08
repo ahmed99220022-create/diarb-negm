@@ -12,6 +12,8 @@ import {
   isSeedVendor,
   seedTermsStartsAt,
   SEED_ARREARS_RESET_STARTS_AT,
+  subscriptionGraceDaysOf,
+  DEFAULT_SUBSCRIPTION_GRACE_DAYS,
 } from './subscription-math';
 
 describe('unpaidMonths', () => {
@@ -73,6 +75,58 @@ describe('shouldSuspendVendor (spec: 1-week reminders, then suspension)', () => 
   });
 });
 
+describe('subscriptionGraceDaysOf (owner-configurable grace, 2026-12-08)', () => {
+  it('defaults to 7 when the row is absent or invalid', () => {
+    expect(DEFAULT_SUBSCRIPTION_GRACE_DAYS).toBe(7);
+    expect(subscriptionGraceDaysOf(undefined)).toBe(7);
+    expect(subscriptionGraceDaysOf(null)).toBe(7);
+    expect(subscriptionGraceDaysOf({})).toBe(7);
+    expect(subscriptionGraceDaysOf({ days: '15' })).toBe(7);
+    expect(subscriptionGraceDaysOf({ days: 7.5 })).toBe(7);
+    expect(subscriptionGraceDaysOf({ days: -1 })).toBe(7);
+    expect(subscriptionGraceDaysOf({ days: 61 })).toBe(7);
+  });
+  it('passes through a valid 0..60 integer', () => {
+    expect(subscriptionGraceDaysOf({ days: 0 })).toBe(0);
+    expect(subscriptionGraceDaysOf({ days: 15 })).toBe(15);
+    expect(subscriptionGraceDaysOf({ days: 60 })).toBe(60);
+  });
+});
+
+describe('shouldSuspendVendor — owner-configurable graceDays (2026-12-08)', () => {
+  it('day 10, only the current month owed: grace 15 does NOT suspend, grace 7 does', () => {
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 10, graceActive: false, graceDays: 15 })).toBe(false);
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 10, graceActive: false, graceDays: 7 })).toBe(true);
+  });
+  it('grace 0 suspends from day 1; grace 60 never suspends on the current month alone', () => {
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 1, graceActive: false, graceDays: 0 })).toBe(true);
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 28, graceActive: false, graceDays: 60 })).toBe(false);
+  });
+  it('the boundary is strict: day == grace does not suspend, day == grace + 1 does', () => {
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 15, graceActive: false, graceDays: 15 })).toBe(false);
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 16, graceActive: false, graceDays: 15 })).toBe(true);
+  });
+  it('omitted graceDays keeps the 7-day default', () => {
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 7, graceActive: false })).toBe(false);
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 8, graceActive: false })).toBe(true);
+  });
+});
+
+describe('shouldSuspendVendor — 0-EGP rule (R45 follow-up, 2026-12-08)', () => {
+  it('a vendor owing 0 EGP is never suspended, even past the grace with months owed', () => {
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 20, graceActive: false, graceDays: 7, owedAmount: 0 })).toBe(false);
+    expect(shouldSuspendVendor({ owedMonths: 5, dayOfMonth: 20, graceActive: false, graceDays: 0, owedAmount: 0 })).toBe(false);
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 20, graceActive: false, graceDays: 0, owedAmount: -50 })).toBe(false);
+  });
+  it('a vendor owing a positive amount follows the normal rule', () => {
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 20, graceActive: false, graceDays: 7, owedAmount: 300 })).toBe(true);
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 5, graceActive: false, graceDays: 7, owedAmount: 300 })).toBe(false);
+  });
+  it('omitted owedAmount keeps the old behaviour (assumed owed)', () => {
+    expect(shouldSuspendVendor({ owedMonths: 1, dayOfMonth: 20, graceActive: false })).toBe(true);
+  });
+});
+
 describe('oldestUnpaidMonth (R43)', () => {
   it('returns the earliest unpaid month in the window', () => {
     expect(oldestUnpaidMonth('2026-10', ['2026-11'], '2026-12')).toBe('2026-10');
@@ -121,6 +175,18 @@ describe('shouldSuspendVendorDaily (R43: spec-aligned daily-job predicate)', () 
   it('single-month arrears still suspend on day 8+ (reminder week is the first 7 days of the month)', () => {
     expect(shouldSuspendVendorDaily({ ...base, owedMonths: 1, dayOfMonth: 8, oldestUnpaidMonth: '2026-12', today: '2026-12-08' })).toBe(true);
     expect(shouldSuspendVendorDaily({ ...base, owedMonths: 1, dayOfMonth: 7, oldestUnpaidMonth: '2026-12', today: '2026-12-07' })).toBe(false);
+  });
+  it('owner-configurable grace (2026-12-08): day 10, current month only — grace 15 does NOT suspend, grace 7 does, grace 0 does', () => {
+    const day10 = { ...base, owedMonths: 1, dayOfMonth: 10, oldestUnpaidMonth: '2026-12', today: '2026-12-10' };
+    expect(shouldSuspendVendorDaily({ ...day10, graceDays: 15 })).toBe(false);
+    expect(shouldSuspendVendorDaily({ ...day10, graceDays: 7 })).toBe(true);
+    expect(shouldSuspendVendorDaily({ ...day10, graceDays: 0 })).toBe(true);
+  });
+  it('0-EGP rule (R45 follow-up): a vendor owing 0 EGP never suspends, even past the grace', () => {
+    const day10 = { ...base, owedMonths: 1, dayOfMonth: 10, oldestUnpaidMonth: '2026-12', today: '2026-12-10' };
+    expect(shouldSuspendVendorDaily({ ...day10, graceDays: 0, owedAmount: 0 })).toBe(false);
+    expect(shouldSuspendVendorDaily({ ...day10, graceDays: 7, owedAmount: 0 })).toBe(false);
+    expect(shouldSuspendVendorDaily({ ...day10, graceDays: 0, owedAmount: 300 })).toBe(true);
   });
   it('a payment in the last 7 days buys a fresh week even with two months owed', () => {
     expect(shouldSuspendVendorDaily({ ...base, owedMonths: 2, oldestUnpaidMonth: '2026-11', today: '2026-12-08', lastPaidDay: '2026-12-05' })).toBe(false);

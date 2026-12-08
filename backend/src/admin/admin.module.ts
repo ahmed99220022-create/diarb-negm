@@ -1571,6 +1571,14 @@ export class AdminService {
       // delivery for unmatched places); the ceiling is a sanity cap.
       const o = asObj(value, 'expected {fee: number >= 0}');
       if (!numIn(o.fee, 0, 1e6)) bad('expected {fee: number >= 0}');
+    } else if (key === 'subscription_grace_days') {
+      // Owner-configurable subscription grace period (2026-12-08):
+      // days after the 1st before a vendor owing only the current
+      // month is suspended. 0 = suspend from day 1; 60 = effectively
+      // never on the current month alone. Integer 0..60; a missing
+      // row means the 7-day default, so only the shape is validated.
+      const o = asObj(value, 'expected {days: integer 0..60}');
+      if (!Number.isInteger(o.days) || (o.days as number) < 0 || (o.days as number) > 60) bad('expected {days: integer 0..60}');
     } else if (key === 'ad_packages') {
       const o = asObj(value, 'expected {packages: [...]} with at least one package');
       if (!Array.isArray(o.packages) || !o.packages.length) bad('expected {packages: [...]} with at least one package');

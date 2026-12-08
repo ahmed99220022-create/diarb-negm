@@ -802,6 +802,13 @@ export async function seed(ds: DataSource) {
   // list the seed plans above were built from. Owner-editable from
   // the panel (GET/PATCH /subscriptions/tiers); 0 = no subscription.
   await cfg.save(cfg.create({ key: 'subscription_tiers', value: SEED_SUBSCRIPTION_TIERS, description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.' }));
+  // Owner-configurable subscription grace period (2026-12-08): days
+  // after the 1st before a vendor owing only the current month is
+  // suspended. Upsert: re-seeding never overwrites a grace the owner
+  // already changed via POST /admin/config.
+  if (!await cfg.findOne({ where: { key: 'subscription_grace_days' } })) {
+    await cfg.save(cfg.create({ key: 'subscription_grace_days', value: { days: 7 }, description: 'Subscription payment grace period (days after the 1st before a vendor owing only the current month is suspended). Owner-editable; default 7.' }));
+  }
   // R35 (D-1) — Ahmed's registered payment details: where merchants pay
   // their subscription / commission TO (bank account, wallets, InstaPay).
   // Seeded EMPTY on purpose — Ahmed fills in his real details from the
