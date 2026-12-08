@@ -6,7 +6,10 @@ import {
   NEAR_MERCHANT_KM, haversineKm, merchantsAreNear, allMerchantsNear,
   maxPairwiseKm, normalizeArea, areaZoneId, namesakeZoneId, courierDistanceKm,
   sortCouriersForVendor, numCoord, FRESH_LOCATION_MINUTES,
-  DEFAULT_DELIVERY_FEE, defaultDeliveryFeeOf,} from './delivery-math';
+  DEFAULT_DELIVERY_FEE, defaultDeliveryFeeOf,
+  COURIER_NEARBY_KM, COURIER_NEARBY_TOWN_SPEED_KMH, isValidLatLng,
+  etaMinutesForKm, etaMinutesAr, courierNearDestination, courierNearbyPushTag,
+} from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
 const CITY = { lat: 30.751545, lng: 31.457491, area: 'ديرب نجم' };
@@ -273,5 +276,93 @@ describe('defaultDeliveryFeeOf (S3 — owner-set default delivery fee)', () => {
     expect(defaultDeliveryFeeOf({ fee: '22' })).toBe(15);
     expect(defaultDeliveryFeeOf({ fee: NaN })).toBe(15);
     expect(defaultDeliveryFeeOf({ fee: -5 })).toBe(15);
+  });
+});
+
+describe('courier nearby (فكرة 8 — تنبيه «المندوب قرب منك»)', () => {
+  // نقطة توصيل ثابتة: ~460 م شمال شرق المطعم البذرة (وسط البلد).
+  const DEST = { lat: 30.755, lng: 31.46 };
+
+  it('the threshold is 1 km — the same NEAR rule as merchants', () => {
+    expect(COURIER_NEARBY_KM).toBe(1);
+    expect(COURIER_NEARBY_KM).toBe(NEAR_MERCHANT_KM);
+    expect(COURIER_NEARBY_TOWN_SPEED_KMH).toBe(20);
+  });
+
+  it('courier at the door (~30 m) is NEAR with a ~1-minute ETA', () => {
+    const r = courierNearDestination(30.7552, 31.4602, DEST.lat, DEST.lng);
+    expect(r).not.toBeNull();
+    expect(r!.near).toBe(true);
+    expect(r!.distanceKm).toBeLessThan(0.1);
+    expect(r!.etaMinutes).toBe(1);
+  });
+
+  it('courier 0.9 km away is NEAR, 1.1 km away is FAR (boundary)', () => {
+    const inside = courierNearDestination(CITY.lat + 0.008, CITY.lng, CITY.lat, CITY.lng);
+    expect(inside).not.toBeNull();
+    expect(inside!.distanceKm).toBeLessThan(1);
+    expect(inside!.near).toBe(true);
+    const outside = courierNearDestination(CITY.lat + 0.0105, CITY.lng, CITY.lat, CITY.lng);
+    expect(outside).not.toBeNull();
+    expect(outside!.distanceKm).toBeGreaterThan(1);
+    expect(outside!.near).toBe(false);
+  });
+
+  it('courier ~6 km away is FAR', () => {
+    const r = courierNearDestination(30.8, 31.5, DEST.lat, DEST.lng);
+    expect(r).not.toBeNull();
+    expect(r!.near).toBe(false);
+    expect(r!.distanceKm).toBeGreaterThan(5);
+  });
+
+  it('missing coordinates on either side -> null (never a guessed near/far)', () => {
+    expect(courierNearDestination(null, null, DEST.lat, DEST.lng)).toBeNull();
+    expect(courierNearDestination(30.75, 31.45, null, null)).toBeNull();
+    expect(courierNearDestination(30.75, 31.45, DEST.lat, undefined)).toBeNull();
+    expect(courierNearDestination(undefined, 31.45, DEST.lat, DEST.lng)).toBeNull();
+  });
+
+  it('out-of-range coordinates -> null, never a distance', () => {
+    expect(courierNearDestination(91, 31.45, DEST.lat, DEST.lng)).toBeNull();
+    expect(courierNearDestination(30.75, 181, DEST.lat, DEST.lng)).toBeNull();
+    expect(courierNearDestination(30.75, 31.45, -91, DEST.lng)).toBeNull();
+    expect(isValidLatLng(30.75, 31.45)).toBe(true);
+    expect(isValidLatLng(91, 31.45)).toBe(false);
+    expect(isValidLatLng(30.75, 181)).toBe(false);
+    expect(isValidLatLng(NaN, 31.45)).toBe(false);
+    expect(isValidLatLng('30.75', 31.45)).toBe(false);
+  });
+
+  it('TypeORM decimal strings still count as coordinates', () => {
+    const r = courierNearDestination('30.7552', '31.4602', '30.755', '31.46');
+    expect(r).not.toBeNull();
+    expect(r!.near).toBe(true);
+  });
+
+  it('etaMinutesForKm: 1 km at town speed is 3 minutes; zero is 1, never 0', () => {
+    expect(etaMinutesForKm(1)).toBe(3);
+    expect(etaMinutesForKm(0.5)).toBe(2);
+    expect(etaMinutesForKm(0)).toBe(1);
+    expect(etaMinutesForKm(2)).toBe(6);
+    expect(etaMinutesForKm(1, 60)).toBe(1);
+  });
+
+  it('etaMinutesAr: correct Arabic plural (1 دقيقة واحدة / 2 دقيقتان / 3+ دقائق)', () => {
+    expect(etaMinutesAr(1)).toBe('دقيقة واحدة');
+    expect(etaMinutesAr(2)).toBe('دقيقتان');
+    expect(etaMinutesAr(3)).toBe('3 دقائق');
+    expect(etaMinutesAr(0)).toBe('دقيقة واحدة');
+  });
+
+  it('courierNearbyPushTag: ≤ 32 chars, web-push-safe charset, unique per order', () => {
+    const a = courierNearbyPushTag('a61e5e34-1111-2222-3333-444455556666');
+    const b = courierNearbyPushTag('b72f6f45-1111-2222-3333-444455556666');
+    expect(a.length).toBeLessThanOrEqual(32);
+    expect(a).toMatch(/^[A-Za-z0-9\-_]{1,32}$/);
+    expect(a.startsWith('near-')).toBe(true);
+    expect(a).not.toBe(b);
+    // A short/non-UUID id still yields a valid tag.
+    expect(courierNearbyPushTag('abc')).toBe('near-abc');
+    expect(courierNearbyPushTag('')).toBe('near-');
   });
 });

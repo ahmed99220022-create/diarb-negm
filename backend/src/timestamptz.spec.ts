@@ -70,8 +70,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // paidAt/createdAt (2) = 138, + 6 for the courier job-card
     // (أحمد 2026-12-08): Delivery.readyAt +
     // deliveryCodeIssuedAt/deliveryCodeExpiresAt/deliveryCodeUsedAt/
-    // deliveryCodeLockedAt + handoverRequestedAt = 144.
-    expect(timestamptz).toBe(144);
+    // deliveryCodeLockedAt + handoverRequestedAt = 144, + 1 for
+    // the courier-nearby once-only flag
+    // Delivery.courierNearbyNotifiedAt (فكرة 8) = 145.
+    expect(timestamptz).toBe(145);
     await ds.destroy().catch(() => undefined);
   });
 });

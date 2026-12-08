@@ -316,3 +316,82 @@ export function sortCouriersForVendor<T extends CourierPoint>(
   });
   return withDist.map(({ _fresh, _hasLoc, _lastMs, _createdMs, ...rest }) => rest as (T & { distanceKm: number | null }));
 }
+
+// ---- تنبيه «المندوب قرب منك» (فكرة 8 من better-features-PROPOSAL.md) ----
+//
+// القاعدة: لما المندوب يحدّث موقعه الحي وهو في طريقه للعميل (استلم
+// الطلب، حالته picked_up/on_way)، نحسب المسافة بين موقعه الحي وبين
+// إحداثيات التوصيل المخزنة على الطلب (Order.deliveryLat/deliveryLng).
+// إن كان على بعد COURIER_NEARBY_KM أو أقل يُبعت إشعار واحد للعميل —
+// مرة واحدة بس لكل مهمة توصيل (علَم Delivery.courierNearbyNotifiedAt).
+//
+// الحد: 1 كم — نفس حد «قريب» المعتمد في هذا الملف أصلًا
+// (NEAR_MERCHANT_KM: تاجران على بعد أقل من 1 كم = مشوار واحد).
+// بسرعة المدينة المفترضة 20 كم/ساعة (موتوسيكل/توكتوك داخل ديرب نجم)
+// 1 كم ≈ 3 دقائق، أي داخل «على بعد دقائق» التي وعد بها المقترح.
+// المسافة خط مستقيم (هافرساين)، لا مسافة طريق — فالوقت المتوقع
+// تقريبي ويُعرض بكلمة «حوالي» في نص الإشعار، لا كرقم دقيق.
+
+/** حد القرب: المندوب «قرب منك» حين يبعد عن مكان التوصيل هذا القدر أو أقل. */
+export const COURIER_NEARBY_KM = 1;
+/** سرعة المدينة المفترضة (كم/ساعة) لتحويل المسافة إلى وقت متوقع. */
+export const COURIER_NEARBY_TOWN_SPEED_KMH = 20;
+
+// هل الإحداثيتان صالحتان (أرقام محدودة وفي النطاق الجغرافي)؟
+export function isValidLatLng(lat: unknown, lng: unknown): lat is number {
+  return typeof lat === 'number' && typeof lng === 'number'
+    && Number.isFinite(lat) && Number.isFinite(lng)
+    && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+/** الوقت المتوقع بالدقائق لمسافة (كم) بالسرعة المعطاة — سقف صحيح،
+// بحد أدنى دقيقة واحدة (مسافة صفر لا تعني «وصل فورًا» في نص الإشعار). */
+export function etaMinutesForKm(km: number, speedKmh: number = COURIER_NEARBY_TOWN_SPEED_KMH): number {
+  if (!Number.isFinite(km) || km <= 0 || !Number.isFinite(speedKmh) || speedKmh <= 0) return 1;
+  return Math.max(1, Math.ceil((km / speedKmh) * 60));
+}
+
+/** صياغة عدد الدقائق بالعربية (1 → «دقيقة واحدة»، 2 → «دقيقتان»،
+// 3+ → «N دقائق») لنص الإشعار. */
+export function etaMinutesAr(etaMinutes: number): string {
+  if (etaMinutes <= 1) return 'دقيقة واحدة';
+  if (etaMinutes === 2) return 'دقيقتان';
+  return `${etaMinutes} دقائق`;
+}
+
+/** نتيجة فحص القرب: المسافة والوقت المتوقع، أو null حين تنقص
+ *  إحداثيات أي طرف أو تكون غير صالحة — null تعني «لا نعرف»، لا «قريب»
+ *  ولا «بعيد»، فلا إشعار يُبنى على تخمين أبدًا. */
+// هل المندوب قريب من مكان التوصيل؟ null بلا إحداثيات صالحة من الطرفين.
+export function courierNearDestination(
+  courierLat: unknown, courierLng: unknown,
+  destLat: unknown, destLng: unknown,
+  thresholdKm: number = COURIER_NEARBY_KM,
+): { near: boolean; distanceKm: number; etaMinutes: number } | null {
+  const cLat = numCoord(courierLat);
+  const cLng = numCoord(courierLng);
+  const dLat = numCoord(destLat);
+  const dLng = numCoord(destLng);
+  if (cLat === null || cLng === null || dLat === null || dLng === null) return null;
+  if (!isValidLatLng(cLat, cLng) || !isValidLatLng(dLat, dLng)) return null;
+  const distanceKm = haversineKm(cLat, cLng, dLat, dLng);
+  return {
+    near: distanceKm <= thresholdKm,
+    distanceKm,
+    etaMinutes: etaMinutesForKm(distanceKm),
+  };
+}
+
+/** وسم الـ push لإشعار قرب المندوب لطلب واحد: قصير عمدًا (≤ 32 حرفًا
+ *  وبحروف [A-Za-z0-9-_] فقط) لأن web-push 4.0.0 يرفض أي topic أطول
+ *  من 32 حرفًا أو بحروف خارج مجموعة Base64 الآمنة (إصلاح P0-14 في
+ *  finish-32-journeys — على main ما زال fcmTopic() يسمح بـ 64 حرفًا،
+ *  فوسم `order-<uuid>` الكامل (42 حرفًا) كان سيُسقِط الإرسال صامتًا).
+ *  `near-` + أول 26 حرفًا من الـ UUID = 31 حرفًا كحد أقصى، وما زال
+ *  فريدًا لكل طلب عمليًا، فينهار إشعارا قرب المندوب لنفس الطلب في
+ *  إشعار واحد على الجهاز بينما تتراكم إشعارات الطلبات المختلفة. */
+// وسم push قصير (≤32 حرفًا) لإشعار قرب المندوب — فريد لكل طلب.
+export function courierNearbyPushTag(orderId: string): string {
+  const clean = String(orderId ?? '').replace(/[^A-Za-z0-9\-_]/g, '');
+  return (`near-${clean}`).slice(0, 32);
+}

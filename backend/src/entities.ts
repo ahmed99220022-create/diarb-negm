@@ -652,6 +652,12 @@ export class Order {
    *  pre-existing rows); backend/migrations/r61-order-delivery-phone.sql
    *  is the backstop for a DB_SYNCHRONIZE=false deploy. */
   @Column({ type: 'varchar', nullable: true }) deliveryPhone?: string | null;
+  /** تنبيه «المندوب قرب منك» (فكرة 8) — إحداثيات مكان التوصيل لهذا
+   *  الطلب، تُرسل اختياريًا من العميل عند إنشاء الطلب (الدفع). بلا
+   *  إحداثيات لا يُحسب قربٌ أبدًا: لا إشعار يُبنى على عنوان نصي.
+   *  Nullable — كل الطلبات السابقة بلا إحداثيات (synchronize). */
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) deliveryLat?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) deliveryLng?: number | null;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: OrderStatus;
   @Column({ type: 'varchar', default: 'delivery' }) deliveryType!: string;
   /** Fix round 10 follow-up (2026-11-29) — Rx prescription orders have
@@ -1171,6 +1177,14 @@ export class Delivery {
   /** لحظة ضغطة المندوب «تم التسليم» — من هنا ينتظر السيستم كود العميل
    *  (handoverPending). تُمسح عند تأكيد الكود (تسليم) أو الإلغاء. */
   @Column({ type: 'timestamptz', nullable: true }) handoverRequestedAt?: Date | null;
+  /** تنبيه «المندوب قرب منك» (فكرة 8) — علَم مرة-واحدة: لحظة إرسال
+   *  إشعار القرب لعميل هذه المهمة. null = لم يُرسل بعد؛ غير null =
+   *  أُرسل ولن يُرسل مجددًا مهما تحدّث موقع المندوب بعدها. علَم واحد
+   *  لكل مهمة توصيل (لا لكل طلب): مهمة المجموعة القريبة مشوار واحد
+   *  لعنوان واحد (قاعدة ONE courier، جولة 14)، فإشعار واحد يكفي
+   *  العميل بدل N إشعارات متطابقة. يُحجز ذرّيًا (UPDATE بشرط
+   *  IS NULL) قبل الإرسال، فيفوز به أول تحديث موقع يعبر الحد فقط. */
+  @Column({ type: 'timestamptz', nullable: true }) courierNearbyNotifiedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
