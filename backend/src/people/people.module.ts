@@ -4,11 +4,11 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ConflictException, ValidationPipe,
+  ConflictException, ValidationPipe, Optional,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In, LessThan } from 'typeorm';
+import { Repository, DataSource, In, LessThan, IsNull } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import {
@@ -17,7 +17,8 @@ import {
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
   DeliveryFee,
 } from '../entities';
-import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS } from '../delivery-math';
+import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
+import { PushModule, PushService } from '../push/push.module';
 import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
@@ -287,6 +288,11 @@ export class PeopleService {
     @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
     // R64 (D1-2) — deleteSubscription runs its cascade in one transaction.
     @InjectDataSource() private ds: DataSource,
+    // تنبيه «المندوب قرب منك» (فكرة 8) — PushService لإرسال الإشعار
+    // للعميل؛ @Optional() حتى لا يكسر أي وحدة اختبار تُنشئ
+    // PeopleService من غير PushModule — وmaybeNotifyCourierNearby يحرس
+    // غيابه (الجرس هو السجل الدائم، والـ push جهد إضافي).
+    @Optional() private push?: PushService,
   ) {}
 
   /** Fix round 2 (D9c) — نفس نمط commerce: صفوف تأكيد إيصالات
@@ -815,7 +821,78 @@ export class PeopleService {
     if (!c) throw new NotFoundException('Courier profile not found');
     if (c.status !== 'approved') throw new ForbiddenException('Courier not approved');
     c.lat = lat; c.lng = lng; c.lastLocationAt = new Date();
-    return this.courierView(await this.couriers.save(c));
+    const saved = await this.couriers.save(c);
+    // تنبيه «المندوب قرب منك» (فكرة 8) — بعد حفظ الموقع الحي مباشرة.
+    // الفحص معزول الفشل تمامًا (انظر maybeNotifyCourierNearby) فلا
+    // يُسقِط تحديث الموقع أبدًا مهما حصل في الإشعار.
+    await this.maybeNotifyCourierNearby(saved, lat, lng);
+    return this.courierView(saved);
+  }
+  /** تنبيه «المندوب قرب منك» (فكرة 8 من better-features-PROPOSAL.md) —
+   *  يُستدعى بعد كل تحديث موقع حي للمندوب، ويُبقي الإشعار مرة واحدة
+   *  بس لكل مهمة توصيل:
+   *  - النافذة: مهمة بحالة picked_up/on_way فقط — المندوب استلم
+   *    الطلب فعلًا وفي طريقه للعميل. مهمة accepted لسه ما اتحركتش
+   *    (المندوب قد يكون قريبًا من بيت العميل بالصدفة وهو لسه عند
+   *    التاجر)، وpending بلا مندوب أصلًا.
+   *  - المسافة: هافرساين بين الموقع الحي المُرسل الآن وبين إحداثيات
+   *    التوصيل المخزنة على الطلب؛ الحد COURIER_NEARBY_KM (1 كم ≈
+   *    3 دقائق بسرعة المدينة). بلا إحداثيات على الطلب: لا فحص ولا
+   *    إشعار — لا يُخترع قرب من عنوان نصي.
+   *  - مرة-واحدة: علَم Delivery.courierNearbyNotifiedAt يُحجز ذرّيًا
+   *    (UPDATE بشرط IS NULL) قبل الإرسال — تحديثان متزامنان يعبران
+   *    الحد لا يرسلان إلا مرة واحدة، وكل تحديث لاحق يرى العلَم
+   *    فيتخطى المهمة.
+   *  - الإرسال: جرس داخل التطبيق (السجل الدائم، عبر notify) + push
+   *    ويب best-effort بوسم قصير (courierNearbyPushTag، ≤ 32 حرفًا —
+   *    قيد web-push 4.0.0، انظر P0-14). فشل الـ push — ومنه غياب
+   *    إعداد VAPID (503) — لا يفشل تحديث الموقع أبدًا.
+   *  - عزل الفشل: أي استثناء في هذا المسار كله يُبتلع هنا؛ تحديث
+   *    الموقع الحي نفسه لا يتأثر أبدًا بالإشعار.
+   *  - مهمة المجموعة القريبة (groupOrderIds): مشوار واحد لعنوان
+   *    واحد، فإشعار واحد بالطلب الأساسي (anchor) يكفي العميل بدل
+   *    إشعار لكل طلب في المجموعة. */
+  private async maybeNotifyCourierNearby(c: Courier, lat: number, lng: number): Promise<void> {
+    try {
+      const jobs = await this.deliveries.find({ where: [
+        { courierId: c.id, status: 'picked_up' },
+        { courierId: c.id, status: 'on_way' },
+      ] });
+      if (!jobs.length) return;
+      const ordersRepo = this.ds.getRepository(Order);
+      for (const d of jobs) {
+        if (d.courierNearbyNotifiedAt) continue; // أُرسل من قبل — مرة واحدة بس
+        const order = await ordersRepo.findOne({ where: { id: d.orderId } });
+        if (!order) continue;
+        const check = courierNearDestination(lat, lng, numCoord(order.deliveryLat), numCoord(order.deliveryLng));
+        if (!check || !check.near) continue;
+        // حجز ذرّي للعلَم قبل الإرسال: الفائز الوحيد يكمل.
+        const claimed = await this.deliveries.update(
+          { id: d.id, courierNearbyNotifiedAt: IsNull() },
+          { courierNearbyNotifiedAt: new Date() },
+        );
+        if ((claimed.affected ?? 0) !== 1) continue;
+        const vendor = order.vendorId
+          ? await this.vendors.findOne({ where: { id: order.vendorId } }).catch(() => null)
+          : null;
+        const titleAr = 'المندوب قرب منك';
+        const bodyAr = `المندوب على بعد حوالي ${etaMinutesAr(check.etaMinutes)} من مكان التوصيل — جهّز نفسك لاستلام طلبك رقم ${order.orderNumber}.`;
+        await this.notify(order.userId, 'courier_nearby', titleAr, bodyAr, {
+          orderId: order.id, orderNumber: order.orderNumber, deliveryId: d.id,
+          courierId: c.id, customerId: order.userId,
+          merchantName: vendor?.nameAr ?? null, vendorId: order.vendorId,
+        });
+        // Push ويب — جهد إضافي فقط: غياب الإعداد (503) أو أي فشل
+        // إرسال لا يمس الجرس ولا تحديث الموقع.
+        if (this.push) {
+          try {
+            await this.push.sendToUser(order.userId, {
+              title: titleAr, body: bodyAr, url: '/', tag: courierNearbyPushTag(order.id),
+            });
+          } catch { /* best-effort only */ }
+        }
+      }
+    } catch { /* عزل كامل: الإشعار لا يُسقِط تحديث الموقع أبدًا */ }
   }
   async myCourier(userId: string) {
     const c = await this.couriers.findOne({ where: { userId } });
@@ -4594,7 +4671,7 @@ export class NotificationsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PushModule, TypeOrmModule.forFeature([
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
     SubscriptionPaymentReceipt, AppConfig,
     Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,

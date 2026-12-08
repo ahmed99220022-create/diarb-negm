@@ -22,7 +22,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean, IsNotEmpty } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, BookableResource, Booking,
@@ -640,6 +640,12 @@ export class CreateOrderDto {
    *  when present it must be an Egyptian mobile (validated in
    *  createOrder) and is stored on the order, never on the address. */
   @IsOptional() @IsString() deliveryPhone?: string;
+  /** تنبيه «المندوب قرب منك» (فكرة 8) — إحداثيات مكان التوصيل لهذا
+   *  الطلب، يرسلها العميل اختياريًا مع الطلب (من موقعه الحالي عند
+   *  الدفع). بلا إحداثيات لا قرب ولا إشعار — العنوان النصي وحده لا
+   *  يكفي لحساب مسافة. نطاق خط العرض/الطول يُتحقق هنا وفي createOrder. */
+  @IsOptional() @IsNumber() @Min(-90) @Max(90) deliveryLat?: number;
+  @IsOptional() @IsNumber() @Min(-180) @Max(180) deliveryLng?: number;
   @IsOptional() @IsIn(['delivery', 'pickup']) deliveryType?: string;
   /** Fix round 10 follow-up (2026-11-29) — Rx prescription orders send
    *  EMPTY items and NO paymentMethod (the pharmacist prices the
@@ -1891,6 +1897,25 @@ export class CommerceService {
         throw new BadRequestException('رقم موبايل المستلم غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
       }
     }
+    // تنبيه «المندوب قرب منك» (فكرة 8) — إحداثيات مكان التوصيل لهذا
+    // الطلب: اختياريتان، معًا أو لا شيء (نصف زوج بلا معنى → 400)،
+    // وفي النطاق الجغرافي (الـ DTO يتحقق أيضًا؛ هذا حارس ثانٍ لمن
+    // ينادي createOrder من غير أنبوب التحقق). لطلب الاستلام (pickup)
+    // لا معنى لهما — العميل يستلم بنفسه — فتُتجاهلان حتى لو أُرسلتا.
+    let deliveryLat: number | null = null;
+    let deliveryLng: number | null = null;
+    if (dto.deliveryType !== 'pickup'
+      && (dto.deliveryLat !== undefined || dto.deliveryLng !== undefined)) {
+      if (dto.deliveryLat === undefined || dto.deliveryLng === undefined) {
+        throw new BadRequestException('أرسل إحداثيات مكان التوصيل كاملة (خط عرض وخط طول) أو لا ترسل شيئًا');
+      }
+      const la = Number(dto.deliveryLat);
+      const ln = Number(dto.deliveryLng);
+      if (!Number.isFinite(la) || !Number.isFinite(ln) || la < -90 || la > 90 || ln < -180 || ln > 180) {
+        throw new BadRequestException('إحداثيات مكان التوصيل غير صحيحة — خط العرض بين -90 و 90 وخط الطول بين -180 و 180');
+      }
+      deliveryLat = la; deliveryLng = ln;
+    }
     /** Fix round 10 follow-up (2026-11-29) — Rx prescription order:
      *  empty items + no paymentMethod yet (pharmacist prices it later).
      *  A normal order (items present) without a paymentMethod is still
@@ -2059,6 +2084,9 @@ export class CommerceService {
         // R61 — the explicit per-order recipient mobile (null = fall
         // back to address/account phone in the presenters).
         deliveryPhone,
+        // تنبيه «المندوب قرب منك» (فكرة 8) — إحداثيات مكان التوصيل
+        // (null = العميل لم يرسلها؛ بلا إحداثيات لا إشعار قرب أبدًا).
+        deliveryLat, deliveryLng,
         deliveryType: dto.deliveryType ?? 'delivery',
         paymentMethod: dto.paymentMethod ?? null,
         // Rx orders wait on the pharmacist to price the prescription
