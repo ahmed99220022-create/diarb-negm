@@ -5605,6 +5605,9 @@ function orderActions(o){
     else if(o.status==='preparing') btns = '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'with_courier\')">تسليم الطلب لمسؤول التوصيل</button>';
     else if(o.status==='with_courier') btns = '<button class="btn btn-gold btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'delivered\')">تأكيد التسليم للمستخدم</button>';
     else btns = '<span class="pill '+(o.status==='rejected'?'pill-late':'pill-done')+'">'+orderStatusLabel(o.status)+'</span>';
+    /* التوفير الجزئي §7 — التاجر يبلّغ العميل بأصناف غير متوفرة قبل
+       التجهيز (المتوفر + غير المتوفر + المبلغ المسترد المقترح). */
+    if(o.serverId && (o.status==='new' || o.status==='confirmed' || o.status==='received')) btns += '<button class="btn btn-gold btn-sm" onclick="w8OpenPartialOfferModal(\''+o.serverId+'\')">أصناف غير متوفرة</button>';
     btns += '<label class="small muted">تغيير مباشر: <select onchange="setOrderStatus(\''+o.id+'\',this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)">'
       + ['received','preparing','with_courier','delivered','rejected'].map(function(s){ return '<option value="'+s+'"'+(o.status===s?' selected':'')+'>'+ORDER_LABELS[s]+'</option>'; }).join('')
       + '</select></label>';
@@ -5615,6 +5618,8 @@ function orderActions(o){
   var h = (next ? '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\''+next+'\')">'+nextLabel+'</button>'
             : '<span class="pill pill-done">مكتمل</span>')
     + ((o.status==='new' || o.status==='confirmed') ? '<button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>' : '')
+    /* التوفير الجزئي §7 — التاجر يبلّغ العميل بأصناف غير متوفرة قبل التجهيز. */
+    + ((o.status==='new' || o.status==='confirmed') && o.serverId ? '<button class="btn btn-gold btn-sm" onclick="w8OpenPartialOfferModal(\''+o.serverId+'\')">أصناف غير متوفرة</button>' : '')
     + '<label class="small muted">تغيير مباشر: <select onchange="setOrderStatus(\''+o.id+'\',this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)">'
     + ['new','confirmed','preparing','delivered','rejected'].map(function(s){ return '<option value="'+s+'"'+(o.status===s?' selected':'')+'>'+({new:'جديد',confirmed:'مؤكد',preparing:'يُجهَّز',delivered:'تم التسليم',rejected:'مرفوض'})[s]+'</option>'; }).join('')
     + '</select></label>';
@@ -7643,7 +7648,7 @@ function renderWalletTab(){
   /* R15: المحفظة استردادات فقط — تُقرأ من GET /wallet/mine؛ لا شحن، لا رصيد محلي. */
   if(!W4.walletSrv && mineTab==='wallet') w8LoadWallet().then(function(){ try{ if(mineTab==='wallet') render(); }catch(e){} });
   var w = W4.walletSrv;
-  var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('wallet')+'<span><b>محفظتك — أموال مستردة لك فقط</b> — هذا الرصيد <b>فلوس مستحقة لك فعلًا</b> من استردادات معتمدة من الإدارة، وليس رصيدًا تشحنه: لا يوجد شحن رصيد في المنصة أبدًا. الرصيد يزيد فقط باسترداد معتمد، وينقص فقط بصرفه في طلب تالٍ من نفس النشاط أو باستلامه نقدًا من النشاط بإثبات وموافقة الإدارة — وبعدها يعود إلى صفر.</span></div>';
+  var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('wallet')+'<span><b>محفظتك — أموال مستردة لك فقط</b> — هذا الرصيد <b>فلوس مستحقة لك فعلًا</b> من استردادات معتمدة، وليس رصيدًا تشحنه: لا يوجد شحن رصيد في المنصة أبدًا. الرصيد يزيد فقط باسترداد معتمد، وينقص فقط بصرفه في طلب تالٍ من نفس النشاط، أو باستلامه نقدًا من النشاط بإثبات وموافقة الإدارة، أو بتحويله لك من النشاط بنفس وسيلة الدفع الأصلية وتأكيدك الاستلام — وبعدها يعود إلى صفر.</span></div>';
   if(!w){
     h += '<div class="empty">جارٍ تحميل محفظتك من المنصة…</div>';
     return h;
@@ -7677,15 +7682,43 @@ function renderWalletTab(){
     pend.forEach(function(r){ h += w8RefundRowHTML(r, 'customer'); });
     h += '</div>';
   }
+  /* Refund loop §2 — استردادات معتمدة بانتظار دفع التاجر أو تأكيدك
+     (أو متنازع عليها): المال في محفظتك لكنه معلّق — كل بند يوضح
+     المبلغ + التاجر + رقم الطلب + تفاصيل الطلب. */
+  var awaiting = w.awaitingRefunds||[];
+  h += '<div class="sec-head"><h2>استردادات بانتظار دفع التاجر أو تأكيدك</h2><span class="line"></span><p>'+awaiting.length+' استرداد</p></div>';
+  if(!awaiting.length) h += '<div class="empty">لا توجد استردادات معلّقة — عندما يلغي تاجر طلبًا مدفوعًا يظهر هنا حتى يحوّل لك المبلغ وتؤكد الاستلام.</div>';
+  else{
+    h += '<div class="grid" style="gap:10px">';
+    awaiting.forEach(function(r){ h += w8RefundRowHTML(r, 'customer'); });
+    h += '</div>';
+  }
   /* سجل الحركات من دفتر الخادم — لا سجل محلي. */
   h += '<div class="sec-head"><h2>سجل حركات المحفظة</h2><span class="line"></span></div><section class="card" style="padding:8px 18px"><div class="log-list">';
   var entries = w.entries||[];
   if(!entries.length) h += '<div class="empty" style="border:0">لا توجد حركات بعد.</div>';
   entries.forEach(function(en){
-    var kindLabel = Number(en.amount)>=0 ? 'استرداد معتمد' : (en.kind==='cash_payout' ? 'استرداد نقدي' : 'صرف في طلب');
-    h += '<div class="log-item"><time>'+esc(w3FmtCairo(en.createdAt))+'</time><span><b>'+esc(kindLabel)+' — «'+esc(en.vendorName||'')+'»</b> — '+(Number(en.amount)>=0?'+':'')+egp(en.amount)+' <span class="pill pill-off">'+esc(kindLabel)+'</span><br /><span class="small muted">'+esc(en.note||'')+(en.requestNumber ? ' — '+esc(en.requestNumber) : '')+' — الرصيد بعدها: '+egp(en.balanceAfter)+'</span></span></div>';
+    var kindLabel = Number(en.amount)>=0 ? 'استرداد معتمد' : (en.kind==='cash_payout' ? 'استرداد نقدي' : (en.kind==='vendor_payout' ? 'استرداد مدفوع من النشاط' : 'صرف في طلب'));
+    h += '<div class="log-item"><time>'+esc(w3FmtCairo(en.createdAt))+'</time><span><b>'+esc(kindLabel)+' — «'+esc(en.vendorName||'')+'»</b> — '+(Number(en.amount)>=0?'+':'')+egp(en.amount)+' <span class="pill pill-off">'+esc(kindLabel)+'</span><br /><span class="small muted">'+esc(en.note||'')+(en.requestNumber ? ' — '+esc(en.requestNumber) : '')+' — الرصيد بعدها: '+egp(en.balanceAfter)+'</span>'+(en.orderDetail ? '<br /><span class="small muted">مقابل '+(en.orderDetail.kind==='booking' ? 'حجز ' : 'طلب ')+esc(en.orderDetail.number||'')+(en.orderDetail.originalTotal!=null ? ' — المبلغ الأصلي: '+egp(en.orderDetail.originalTotal) : '')+'</span>' : '')+'</span></div>';
   });
   return h + '</div></section>';
+}
+/* Refund loop §2 — سطر تفصيلة الطلب/الحجز في صف الاسترداد: مقابل
+   طلب رقم كذا + المنتجات/الخدمة + التاريخ + المبلغ الأصلي. */
+function w8RefundOrderDetailHTML(d){
+  var items = (d.items||[]).map(function(it){ return esc(it.name)+' × '+it.quantity+' — '+egp(it.lineTotal); }).join('، ');
+  return '<br /><span class="small">مقابل '+(d.kind==='booking' ? 'حجز ' : 'طلب ')+esc(d.number||'')+(d.date ? ' — بتاريخ '+esc(w3FmtCairo(d.date)) : '')+(d.originalTotal!=null ? ' — المبلغ الأصلي: <b>'+egp(d.originalTotal)+'</b>' : '')+(items ? '<br />المنتجات/الخدمة: '+items : '')+'</span>';
+}
+/* Refund loop — نص حالة الدفع المشتقة (واحد موحّد في كل شاشة). */
+function w8PayoutStateText(ps){
+  if(ps==='awaiting_vendor_payment') return 'بانتظار دفع التاجر — المبلغ في محفظتك دينًا على النشاط حتى يحوّله لك.';
+  if(ps==='awaiting_customer_confirmation') return 'التاجر أرفق إثبات التحويل — شيّك إن الفلوس وصلتك وأكّد الاستلام.';
+  if(ps==='awaiting_admin_proof_review') return 'إثبات الدفع النقدي بانتظار موافقة الإدارة.';
+  if(ps==='awaiting_review') return 'بانتظار مراجعة الإدارة.';
+  if(ps==='disputed') return 'نزاع مفتوح — العميل يقول مستلمش — بانتظار حسم المالك.';
+  if(ps==='settled') return 'تمت التسوية.';
+  if(ps==='rejected') return 'مرفوض.';
+  return '';
 }
 /* R15: صف طلب استرداد واحد موحّد — الحقول كلها من عرض الخادم presentRefund. */
 function w8RefundRowHTML(r, who){
@@ -7693,8 +7726,17 @@ function w8RefundRowHTML(r, who){
     + '<span class="muted small">المستخدم: '+esc(w4TitledCustomerName(r)||'—')+' — النشاط: '+esc(r.vendorName||'')+' — '+(r.orderNumber ? 'طلب '+esc(r.orderNumber) : (r.bookingNumber ? 'حجز '+esc(r.bookingNumber) : ''))+'</span><br />'
     + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount||0)+'</b>'
     + (r.deliveryFeeIncluded ? '<span class="small muted"> (شامل رسوم التوصيل المدفوعة أونلاين)</span>' : '')
-    + ((r.status==='approved' || r.status==='cash_pending_admin') && r.remainingBalance!=null ? '<span class="small muted"> — المتبقي منه: <b>'+egp(r.remainingBalance)+'</b></span>' : '')
+    + ((r.status==='approved' || r.status==='cash_pending_admin' || r.status==='disputed') && r.remainingBalance!=null ? '<span class="small muted"> — المتبقي منه: <b>'+egp(r.remainingBalance)+'</b></span>' : '')
     + '<br /><span class="small">القاعدة: '+esc(r.ruleLabelAr||'')+'</span>'
+    /* Refund loop §2 — تفصيلة الطلب/الحجز ورا البند المسترد: المبلغ +
+       التاجر + رقم الطلب + المنتجات/الخدمة + التاريخ + المبلغ الأصلي —
+       عشان العميل يعرف كل جنيه من مين وعن إيه. */
+    + (r.orderDetail ? w8RefundOrderDetailHTML(r.orderDetail) : '')
+    + (r.cancelledItems ? '<br /><span class="small">الأصناف الملغاة (قبول جزئي): '+r.cancelledItems.map(function(it){ return esc(it.name)+' × '+it.quantity+' — '+egp(it.lineTotal); }).join('، ')+'</span>' : '')
+    /* Refund loop — حالة الدفع: بانتظار دفع التاجر / بانتظار تأكيد
+       العميل / نزاع — نص واحد موحّد في كل شاشة. */
+    + (r.payoutState ? '<br /><span class="small">'+esc(w8PayoutStateText(r.payoutState))+'</span>' : '')
+    + (r.proofSubmittedAt ? '<br /><span class="small">إثبات تحويل التاجر: '+(r.receiptNumber ? 'رقم الإيصال <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.payoutMethod ? ' — عبر '+esc(methodLabel(r.payoutMethod)) : '')+(r.proofImageUrl ? ' — <a href="'+esc(r.proofImageUrl)+'" target="_blank" rel="noopener">صورة الإثبات</a>' : '')+(r.proofNote ? ' — '+esc(r.proofNote) : '')+' — أُرفق: '+esc(w3FmtCairo(r.proofSubmittedAt))+'</span>' : '')
     /* S4b (G4, fix-s4-n1) — the refund destination is PINNED to the
        original payment: show the method + reference on every refund
        row (owner, vendor, customer). No pin (null) = the original
@@ -7714,7 +7756,17 @@ function w8RefundRowHTML(r, who){
     var rfDelBtn = ((typeof S !== 'undefined' && S && S.isOwner && !actingAs && typeof w6AskDeleteRefund === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteRefund(\''+r.id+'\')">حذف نهائيًا</button>' : '');
     if(r.status==='pending') acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveRefund(\''+r.id+'\')">اعتماد الاسترداد</button><button class="btn btn-danger btn-sm" onclick="openRejectRefund(\''+r.id+'\')">رفض مع سبب</button>' + rfDelBtn + '</div>';
     else if(r.status==='cash_pending_admin') acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveCashRefund(\''+r.id+'\')">اعتماد الإثبات النقدي</button>' + rfDelBtn + '</div>';
+    /* Refund loop — نزاع الاسترداد يحسمه المالك (لصالح العميل أو
+       التاجر) من تذكرة النزاع المربوطة بالطلب. */
+    else if(r.status==='disputed' && r.disputeTicketId) acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w8ResolveRefundDispute(\''+r.id+'\',\''+r.disputeTicketId+'\',true)">النزاع لصالح العميل</button><button class="btn btn-gold btn-sm" onclick="w8ResolveRefundDispute(\''+r.id+'\',\''+r.disputeTicketId+'\',false)">النزاع لصالح التاجر</button>' + rfDelBtn + '</div>';
     else if(rfDelBtn) acts = '<div class="row-actions">' + rfDelBtn + '</div>';
+  }
+  if(who==='customer'){
+    /* Refund loop — التاجر أرفق إثبات التحويل: العميل يشيّك ويضغط
+       «تم الاستلام» فيتصفّر الرصيد، أو «مستلمتش» فيتفتح نزاع. */
+    if(r.payoutState==='awaiting_customer_confirmation'){
+      acts = '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w8ConfirmRefundReceived(\''+r.id+'\')">تم الاستلام</button><button class="btn btn-danger btn-sm" onclick="w8DisputeRefundNotReceived(\''+r.id+'\')">مستلمتش</button></div>';
+    }
   }
   if(who==='vendor'){
     /* R35 (D-04 / item 6) — cash first needs a HOLD: while the credit
@@ -7726,7 +7778,13 @@ function w8RefundRowHTML(r, who){
         + (r.cashHold
           ? '<button class="btn btn-ghost btn-sm" onclick="w8ReleaseRefundCashHold(\''+r.id+'\')">إلغاء حجز المبلغ</button>'
           : '<button class="btn btn-gold btn-sm" onclick="w8HoldRefundCash(\''+r.id+'\')">احجز المبلغ للدفع النقدي</button>')
-        + '<button class="btn btn-gold btn-sm" onclick="openCashProofModal(\''+r.id+'\')">أرفقت إثبات الدفع النقدي</button></div>';
+        + '<button class="btn btn-gold btn-sm" onclick="openCashProofModal(\''+r.id+'\')">أرفقت إثبات الدفع النقدي</button>'
+        /* Refund loop — تحويل الاسترداد للعميل بنفس الوسيلة الأصلية:
+           رقم إيصال و/أو صورة، ثم العميل يؤكد الاستلام فيتصفّر الرصيد. */
+        + (r.proofSubmittedAt
+          ? '<span class="small muted">الإثبات مرفق — بانتظار تأكيد العميل.</span>'
+          : '<button class="btn btn-green btn-sm" onclick="openPayoutProofModal(\''+r.id+'\')">أرفقت إثبات التحويل (رقم/صورة)</button>')
+        + '</div>';
     }
     else if(r.status==='cash_pending_admin') acts = '<div class="row-actions"><span class="small muted">الإثبات مرفق — بانتظار موافقة الإدارة.</span></div>';
   }
@@ -7745,6 +7803,8 @@ function refundBtnHTML(refType, ent){
   if(r){
     if(r.status==='pending') return '<br /><span class="pill pill-conf">طلب الاسترداد '+esc(r.no)+' قيد مراجعة الإدارة</span>';
     if(r.status==='approved') return '<br /><span class="pill pill-paid">اعتُمد الاسترداد '+esc(r.no)+' — أُضيف '+egp(r.amount)+' إلى محفظتك</span>';
+    /* Refund loop — نزاع مفتوح: ليس مرفوضًا، بانتظار حسم المالك. */
+    if(r.status==='disputed') return '<br /><span class="pill pill-late">نزاع مفتوح على الاسترداد '+esc(r.no)+' — بانتظار حسم المالك</span>';
     return '<br /><span class="pill pill-late">رُفض طلب الاسترداد '+esc(r.no)+'</span> <span class="small muted">سبب الرفض: '+esc(r.rejectReason||'—')+'</span>';
   }
   var amt = refundAmountFor(refType, ent);
@@ -7763,7 +7823,7 @@ function submitRefund(refType, id){
   if(!srvId){ toast('هذا الطلب/الحجز غير مسجّل على المنصة — لا يمكن طلب استرداد له من هنا.', true); return; }
   /* QA-fix M18: one live refund request per order/booking — no duplicates (من الخادم). */
   var dup = w8RefundForServerId(srvId);
-  if(dup && ['pending','approved','cash_pending_admin'].indexOf(dup.status)>-1){ toast('يوجد طلب استرداد '+(dup.status==='pending'?'قيد المراجعة':'معتمد بالفعل')+' لهذا الطلب ('+dup.requestNumber+') — لا يمكن إرسال طلب آخر.', true); return; }
+  if(dup && ['pending','approved','cash_pending_admin','disputed'].indexOf(dup.status)>-1){ toast('يوجد طلب استرداد '+(dup.status==='pending'?'قيد المراجعة':(dup.status==='disputed'?'متنازع عليه':'معتمد بالفعل'))+' لهذا الطلب ('+dup.requestNumber+') — لا يمكن إرسال طلب آخر.', true); return; }
   var reasonEl = document.getElementById('rf-reason');
   if(!reasonEl){ toast('تعذّر فتح نموذج الاسترداد — حدّث الصفحة وحاول مجددًا.', true); return; }
   var reason = reasonEl.value.trim();
@@ -7827,12 +7887,19 @@ function adminRefunds(){
   if(!W4.refundsSrv) w8LoadRefundsSrv(true).then(function(){ try{ if(adminTab==='refunds') render(); }catch(e){} });
   if(!W4.refundsSrv) return h + '<div class="empty">جارٍ تحميل طلبات الاسترداد من المنصة…</div>';
   var list = W4.refundsSrv;
-  /* فلتر حالة بسيط — الافتراضي: الكل، مع إبراز المعلّق. */
+  /* فلتر حالة بسيط — الافتراضي: الكل، مع إبراز المعلّق.
+     Refund loop — مرشحا حالة الدفع الافتراضيان (بانتظار دفع التاجر /
+     بانتظار تأكيد العميل) يُطابقان payoutState لا status. */
+  var matchRefundFilter = function(r, f){
+    if(f==='all' || !f) return true;
+    if(f==='awaiting_vendor_payment' || f==='awaiting_customer_confirmation') return r.payoutState===f;
+    return r.status===f;
+  };
   h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'
-    + [['','الكل'],['pending','قيد المراجعة'],['approved','معتمدة'],['cash_pending_admin','إثبات نقدي بانتظار الاعتماد'],['settled_cash','تمت نقدًا'],['settled_wallet','تمت بالصرف'],['rejected','مرفوضة']].map(function(o){
-        return '<button class="btn btn-sm '+(W4._refundsFilter===(o[0]||'all')?'btn-gold':'btn-soft')+'" onclick="W4._refundsFilter=\''+(o[0]||'all')+'\';render()">'+o[1]+' ('+list.filter(function(r){ return !o[0] || r.status===o[0]; }).length+')</button>';
+    + [['','الكل'],['pending','قيد المراجعة'],['approved','معتمدة'],['awaiting_vendor_payment','بانتظار دفع التاجر'],['awaiting_customer_confirmation','بانتظار تأكيد العميل'],['disputed','نزاع'],['cash_pending_admin','إثبات نقدي بانتظار الاعتماد'],['settled_cash','تمت نقدًا'],['settled_wallet','تمت بالصرف'],['settled_customer','تمت بتأكيد العميل'],['rejected','مرفوضة']].map(function(o){
+        return '<button class="btn btn-sm '+(W4._refundsFilter===(o[0]||'all')?'btn-gold':'btn-soft')+'" onclick="W4._refundsFilter=\''+(o[0]||'all')+'\';render()">'+o[1]+' ('+list.filter(function(r){ return matchRefundFilter(r, o[0]||'all'); }).length+')</button>';
       }).join('') + '</div>';
-  var shown = list.filter(function(r){ var f = W4._refundsFilter||'all'; return f==='all' || r.status===f; });
+  var shown = list.filter(function(r){ return matchRefundFilter(r, W4._refundsFilter||'all'); });
   if(!shown.length) return h + emptyState('لا توجد طلبات استرداد بعد.','عرض العمليات المالية','adminTab=\'finance\';render()');
   h += '<div class="grid" style="gap:10px">';
   shown.forEach(function(r){ h += w8RefundRowHTML(r, 'owner'); });
@@ -8947,6 +9014,144 @@ function submitCashProof(refundId){
     W4.vendorRefundsAt = 0; W4.refundsSrvAt = 0;
     w8LoadVendorRefunds(VENDOR_BIZ, true).then(function(){ try{ render(); }catch(e){} });
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إرسال الإثبات — حاول مجددًا.', true); });
+}
+/* Refund loop — تسمية وسيلة دفع بقيم الخادم (vodafone_cash…).
+   methodLabel يعرف المعرّفات القصيرة القديمة فقط. */
+function w8SrvMethodLabel(id){
+  var map = {vodafone_cash:'Vodafone Cash', etisalat_cash:'Etisalat Cash', orange_cash:'Orange Cash', instapay:'InstaPay', bank_transfer:'تحويل بنكي', cash_on_delivery:'الدفع عند الاستلام', cash_on_site:'نقدي في الموقع', cash:'نقدي', wallet:'محفظة'};
+  return map[id] || methodLabel(id);
+}
+/* Refund loop — مودال إثبات تحويل الاسترداد (التاجر): رقم إيصال
+   و/أو صورة، على نفس الوسيلة الأصلية المثبّتة (S4) — تُعرض نصًا
+   لا اختيارًا؛ بلا وسيلة أصلية (دفع كاش أصلًا) يختار التاجر وسيلة. */
+function openPayoutProofModal(refundId){
+  var r = null; (W4.vendorRefunds||[]).forEach(function(x){ if(x.id===refundId) r = x; });
+  if(!r){ toast('تعذّر العثور على طلب الاسترداد.', true); return; }
+  if(r.status!=='approved'){ toast('إثبات التحويل يتطلب طلب استرداد معتمدًا.', true); return; }
+  var pinned = r.refundDestination ? r.refundDestination.method : null;
+  imgCtxSwitch('rf-payout-proof', refundId);
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إثبات تحويل الاسترداد — '+esc(r.requestNumber||'')+'</h3>'
+    + '<p style="margin-top:0">المبلغ: <b class="price">'+egp(r.amount||0)+'</b> — العميل: '+esc(w4TitledCustomerName(r)||'')+'</p>'
+    + '<div class="notice notice-gold">'+icon('info')+'<span>حوّل المبلغ للعميل <b>بنفس وسيلة الدفع الأصلية</b> أولًا، ثم أرفق رقم الإيصال و/أو صورة التحويل. العميل يشيّك إن الفلوس وصلته ويضغط «تم الاستلام» فيتصفّر الرصيد؛ لو قال مستلمش يتفتح نزاع للمالك.</span></div>'
+    + (pinned
+      ? '<p>وسيلة الدفع (مثبّتة على الأصلية): <b>'+esc(w8SrvMethodLabel(pinned))+'</b>'+(r.refundDestination.reference ? ' — المرجع الأصلي <b dir="ltr">'+esc(r.refundDestination.reference)+'</b>' : '')+'</p>'
+      : '<div class="field"><label for="rf-payout-method">وسيلة الدفع</label><select id="rf-payout-method"><option value="vodafone_cash">Vodafone Cash</option><option value="etisalat_cash">Etisalat Cash</option><option value="orange_cash">Orange Cash</option><option value="instapay">InstaPay</option><option value="bank_transfer">تحويل بنكي</option></select></div>')
+    + '<div class="field"><label for="rf-payout-number">رقم الإيصال / المرجع (إن وُجد)</label><input id="rf-payout-number" dir="ltr" placeholder="مثال: 1234567890" /></div>'
+    + imgUploadHTML('rf-payout-proof', '')
+    + '<div class="field" style="margin-top:10px"><label for="rf-payout-note">ملاحظة (اختياري)</label><input id="rf-payout-note" placeholder="مثال: حوّلت المبلغ على إنستاباي" /></div>'
+    + '<p class="small muted">رقم الإيصال أو صورة الإثبات إجباري — واحد على الأقل.</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="submitPayoutProof(\''+refundId+'\',\''+esc(pinned||'')+'\')">أرسل الإثبات إلى العميل</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function submitPayoutProof(refundId, pinned){
+  var numEl = document.getElementById('rf-payout-number');
+  var receiptNumber = numEl ? numEl.value.trim() : '';
+  var img = imgVal('rf-payout-proof', '');
+  if(!receiptNumber && !img){ toast('أرفق رقم الإيصال أو صورة الإثبات — واحد على الأقل.', true); return; }
+  var noteEl = document.getElementById('rf-payout-note');
+  var note = noteEl ? noteEl.value.trim() : '';
+  var methodEl = document.getElementById('rf-payout-method');
+  var payoutMethod = pinned || (methodEl ? methodEl.value : undefined);
+  apiPost('/refunds/'+refundId+'/payout-proof', {receiptNumber: receiptNumber||undefined, proofImageUrl: img||undefined, payoutMethod: payoutMethod||undefined, proofNote: note||undefined}).then(function(r){
+    closeModal();
+    toast('أُرسل إثبات تحويل الاسترداد '+(r.requestNumber||'')+' إلى العميل — بانتظار تأكيد العميل الاستلام؛ الرصيد محجوز حتى يؤكد.');
+    W4.vendorRefundsAt = 0; W4.refundsSrvAt = 0;
+    w8LoadVendorRefunds(VENDOR_BIZ, true).then(function(){ try{ render(); }catch(e){} });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إرسال إثبات التحويل — حاول مجددًا.', true); });
+}
+/* Refund loop — العميل أكّد استلام الاسترداد («تم الاستلام»): الرصيد
+   يتصفّر والاسترداد يُسوَّى. */
+function w8ConfirmRefundReceived(refundId){
+  apiPost('/refunds/'+refundId+'/confirm-received', {}).then(function(r){
+    toast('أكّدت استلام '+egp(r.amount||0)+' جنيه للاسترداد '+(r.requestNumber||'')+' — رصيدك من هذا النشاط عاد إلى صفر.');
+    w8ReloadWalletRefunds();
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر تأكيد الاستلام — حاول مجددًا.', true); });
+}
+/* Refund loop — العميل قال «مستلمتش»: نزاع (مسار S4) للمالك. */
+function w8DisputeRefundNotReceived(refundId){
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أكّد إنك مستلمتش الاسترداد</h3>'
+    + '<p style="margin-top:0">هيتفتح نزاع للمالك يراجعه ويحسمه — الاسترداد يفضل معلّقًا حتى الحسم، والرصيد لا يُصرف ولا يُسوَّى.</p>'
+    + '<div class="field"><label for="rf-dispute-reason">سبب النزاع (اختياري)</label><textarea id="rf-dispute-reason" rows="3" placeholder="مثال: التاجر قال حوّل لكن الفلوس موصلتش حسابي"></textarea></div>'
+    + '<div class="form-actions"><button class="btn btn-danger" onclick="w8ConfirmDisputeRefund(\''+refundId+'\')">فتح النزاع</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+}
+function w8ConfirmDisputeRefund(refundId){
+  var reasonEl = document.getElementById('rf-dispute-reason');
+  var reason = reasonEl ? reasonEl.value.trim() : '';
+  apiPost('/refunds/'+refundId+'/dispute-not-received', {reason: reason||undefined}).then(function(r){
+    closeModal();
+    toast('اتفتح نزاع على الاسترداد '+(r.requestNumber||'')+' — المالك هيراجعه ويحسمه، وأُشعر التاجر.');
+    w8ReloadWalletRefunds();
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر فتح النزاع — حاول مجددًا.', true); });
+}
+/* Refund loop — المالك يحسم نزاع الاسترداد (لصالح العميل/التاجر). */
+function w8ResolveRefundDispute(refundId, ticketId, upheld){
+  apiPost('/refunds/disputes/'+ticketId+'/resolve', {upheld: !!upheld}).then(function(){
+    toast(upheld ? 'اتحسم النزاع لصالح العميل — على التاجر يدفع تاني، أو العميل يصرف الرصيد.' : 'اتحسم النزاع لصالح التاجر — اتسوّى الاسترداد.');
+    w8ReloadWalletRefunds();
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حسم النزاع — حاول مجددًا.', true); });
+}
+/* التوفير الجزئي §7 — مودال التاجر: يعلّم الأصناف غير المتوفرة
+   (كمية كل صنف، الافتراضي كامل الكمية) قبل التجهيز، فيُبلَّغ العميل
+   بالمتوفر وغير المتوفر والمبلغ المسترد المقترح. */
+function w8OpenPartialOfferModal(orderServerId){
+  var o = null; S.orders.forEach(function(x){ if(x.serverId===orderServerId) o=x; });
+  if(!o || !o.serverId){ toast('تعذّر العثور على هذا الطلب.', true); return; }
+  var items = o.itemsRaw || [];
+  if(!items.length){ toast('لا توجد أصناف في هذا الطلب.', true); return; }
+  var rows = items.map(function(it){
+    var pid = it.productId || '';
+    return '<label style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)"><input type="checkbox" class="w8-po-item" data-pid="'+esc(pid)+'" />'
+      + '<span class="grow"><b>'+esc(it.nameSnapshot||'')+'</b> — '+egp(it.priceSnapshot||0)+' × '+it.quantity+' = '+egp(it.total||0)+'</span>'
+      + '<span class="small muted">الكمية غير المتوفرة: <input type="number" min="1" max="'+it.quantity+'" value="'+it.quantity+'" style="width:64px" data-qty-for="'+esc(pid)+'" /></span></label>';
+  }).join('');
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أصناف غير متوفرة — طلب '+esc(o.no||'')+'</h3>'
+    + '<p style="margin-top:0">علّم الأصناف اللي مش متوفرة عندك — العميل هيتبلّغ بيها وبالمبلغ المسترد المقترح قبل ما تجهز أي حاجة، ويختار يقبل الجزئي أو يرفض والطلب كله يتلغي. <b>مينفعش تجهز من غير ما تبلّغ.</b></p>'
+    + rows
+    + '<div class="field" style="margin-top:10px"><label for="w8-po-note">ملاحظة للعميل (اختياري)</label><input id="w8-po-note" placeholder="مثال: الزيت خلص من عند المورد" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w8SubmitPartialOffer(\''+orderServerId+'\')">بلّغ العميل</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function w8SubmitPartialOffer(orderServerId){
+  var items = [];
+  var boxes = document.querySelectorAll('.w8-po-item:checked');
+  for(var i=0;i<boxes.length;i++){
+    var b = boxes[i];
+    var pid = b.getAttribute('data-pid');
+    var qtyEl = document.querySelector('[data-qty-for="'+pid+'"]');
+    var qty = qtyEl ? parseInt(qtyEl.value, 10) : NaN;
+    if(!pid || isNaN(qty) || qty<=0){ toast('حدد كمية صحيحة لكل صنف معلَّم.', true); return; }
+    items.push({productId: pid, quantity: qty});
+  }
+  if(!items.length){ toast('علّم صنف واحد على الأقل مش متوفر.', true); return; }
+  var noteEl = document.getElementById('w8-po-note');
+  var note = noteEl ? noteEl.value.trim() : '';
+  apiPost('/orders/'+orderServerId+'/partial-offer', {items: items, note: note||undefined}).then(function(offer){
+    closeModal();
+    toast('اتبلّغ العميل بالأصناف غير المتوفرة — المبلغ المسترد المقترح '+egp(offer.proposedRefund||0)+' جنيه — بانتظار قراره قبل التجهيز.');
+    if(typeof w8Invalidate==='function') w8Invalidate('mine');
+    try{ render(); }catch(e){}
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إبلاغ العميل — حاول مجددًا.', true); });
+}
+/* التوفير الجزئي §7 — العميل يرد على العرض: قبول جزئي أو رفض (كلي). */
+function w8RespondPartialOffer(offerId, accept){
+  apiPost('/partial-offers/'+offerId+'/respond', {accept: !!accept}).then(function(res){
+    if(accept) toast('قبلت العرض الجزئي'+(res && res.refund ? ' — الاسترداد '+egp(res.refund.amount||0)+' جنيه نزل في محفظتك' : ' — الأصناف غير المتوفرة اتشالت من طلبك')+'.');
+    else toast('رفضت العرض الجزئي — أُلغي الطلب كله والاسترداد الكامل نزل في محفظتك.');
+    if(typeof w8RefreshAndRender==='function') w8RefreshAndRender('mine');
+    else if(typeof w3RefreshAll==='function') w3RefreshAll().then(function(){ render(); });
+    w8ReloadWalletRefunds();
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إرسال ردك — حاول مجددًا.', true); });
+}
+/* التوفير الجزئي §7 — بانر العرض الجزئي المعلّق في صف طلب العميل
+   («طلباتي»): يُجلب كسولًا لكل طلب جديد/مؤكد. */
+function w8LoadPartialOfferBanner(serverId, localId){
+  var box = document.getElementById('w8-po-banner-'+localId);
+  if(!box) return;
+  apiGet('/orders/'+serverId+'/partial-offer').then(function(res){
+    var offer = res && res.offer;
+    if(!offer || offer.status!=='pending'){ box.innerHTML = ''; return; }
+    var items = (offer.items||[]).map(function(it){ return esc(it.name)+' × '+it.quantity+' — '+egp(it.lineTotal); }).join('، ');
+    box.innerHTML = '<div class="notice notice-gold" style="margin-top:8px">'+icon('info')+'<span><b>أصناف غير متوفرة في طلبك:</b> '+items+' — المبلغ المسترد المقترح: <b class="price">'+egp(offer.proposedRefund||0)+'</b>'+(offer.note ? '<br />ملاحظة التاجر: '+esc(offer.note) : '')+'<br />اقبل الجزئي (الأصناف دي بس تتلغي ومبلغها يرجع لك) أو ارفض (الطلب كله يتلغي والاسترداد الكامل يرجع لك).</span></div>'
+      + '<div class="form-actions" style="margin-top:6px"><button class="btn btn-green btn-sm" onclick="w8RespondPartialOffer(\''+offer.id+'\',true)">أقبل الجزئي</button><button class="btn btn-danger btn-sm" onclick="w8RespondPartialOffer(\''+offer.id+'\',false)">أرفض — ألغي الطلب كله</button></div>';
+  }).catch(function(){ if(box) box.innerHTML = ''; });
 }
 /* ================= Phase 5: owner control — coupons, banners, policies, roles ================= */
 function s2pol(k){ return (S.policies && S.policies[k]) || ''; }
@@ -23909,6 +24114,9 @@ function w8RefundStatusPill(st){
   if(st==='cash_pending_admin') return '<span class="pill pill-conf">إثبات نقدي بانتظار موافقة الإدارة</span>';
   if(st==='settled_wallet') return '<span class="pill pill-paid">تمت التسوية — صُرف في طلب لاحق</span>';
   if(st==='settled_cash') return '<span class="pill pill-paid">تم الاسترداد نقدًا</span>';
+  /* Refund loop — نزاع مفتوح (العميل يقول مستلمش) + تسوية بتأكيد العميل. */
+  if(st==='disputed') return '<span class="pill pill-late">نزاع — العميل يقول مستلمش</span>';
+  if(st==='settled_customer') return '<span class="pill pill-paid">تمت التسوية — أكّد العميل الاستلام</span>';
   if(st==='rejected') return '<span class="pill pill-late">مرفوض</span>';
   return '<span class="pill pill-conf">'+esc(st||'')+'</span>';
 }
@@ -24595,6 +24803,12 @@ payLineOrder = function(o){
        فالزر نفسه يختفي بدل ما يبقى زر ميت. */
     h += ' <button class="btn btn-danger btn-sm" onclick="w3AskCancelOrder(\''+o.id+'\')">إلغاء الطلب</button>';
   }
+  /* التوفير الجزئي §7 — بانر العرض الجزئي المعلّق (كسول): يظهر للعميل
+     قبل التجهيز ليقبل أو يرفض. */
+  if(o.serverId && (o.status==='new'||o.status==='confirmed')){
+    h += '<span id="w8-po-banner-'+o.id+'"></span>';
+    setTimeout(function(){ w8LoadPartialOfferBanner(o.serverId, o.id); }, 0);
+  }
   return h;
 };
 var __w3orig_payLineBooking = payLineBooking;
@@ -24643,6 +24857,11 @@ function w3CancelRefundMsg(res, cancelledText, withRule){
      الآن: المباشر أولًا، ثم المتداخل. */
   var reqNo = rf.requestNumber || (req && req.requestNumber) || '';
   var reqStatus = (req && req.status) || rf.status || '';
+  /* Refund loop — إلغاء التاجر/المالك/الموظف يعتمد الاسترداد فورًا:
+     المبلغ نزل محفظة العميل لحظة الإلغاء، بلا «بانتظار اعتماد». */
+  if(reqNo && reqStatus === 'approved'){
+    return cancelledText + ' — أُنشئ طلب استرداد ' + reqNo + ' بمبلغ ' + egp(rf.amount || 0) + (withRule ? ' (' + (rf.ruleLabelAr || '') + ')' : '') + ' — اعتُمد فورًا ونزل في محفظة العميل.';
+  }
   /* طلب حيّ بانتظار الاعتماد — الصيغة القديمة حرفيًا. */
   if(reqNo && reqStatus !== 'rejected' && reqStatus !== 'not_paid' && rf.rule !== 'not_paid'){
     return cancelledText + ' — أُنشئ طلب استرداد ' + reqNo + ' بمبلغ ' + egp(rf.amount || 0) + (withRule ? ' (' + (rf.ruleLabelAr || '') + ')' : '') + ' — بانتظار اعتماد الإدارة.';
@@ -39789,6 +40008,7 @@ function wfinTotalsHTML(t, opts){
     + statCard('box', 'مورَّد (اتورد)', egp(Number(t.supplied || 0)), 'قيمة ما سُلّم فعلًا من سلع/خدمات')
     + statCard('clock', 'معلّق (Hold)', egp(Number(t.hold || 0)), 'بانتظار تأكيد الدفع — ليس إيرادًا بعد' + wfinTotalsSplitText(t.holdOnline, t.holdCash, true))
     + statCard('x', 'مسترد', egp(Number(t.refunded || 0)), 'استردادات معتمدة في الفترة')
+    + statCard('wallet', 'صافي المبيعات', egp(Number(t.netSales || 0)), 'مدفوع − مسترد — رصيد مبيعات الفترة (قد يكون سالبًا لو زادت المرتجعات)')
     + statCard('users', 'سطور التقرير', fmt(Number(t.count || 0)), fmt(Number(t.soldCount || 0)) + ' مباعة — ' + fmt(Number(t.pendingCount || 0)) + ' بانتظار — ' + fmt(Number(t.refundedCount || 0)) + ' مستردة')
     + (opts.extra ? statCard('chart', 'عمولة مستحقة', egp(Number(t.commission || 0)), 'عمولة المنصة على الطلبات الأونلاين المباعة في الفترة') : '')
     + (opts.extra ? statCard('wallet', 'اشتراك مدفوع', egp(Number(t.subscription || 0)), 'مدفوعات اشتراكات مؤكدة في الفترة') : '')
@@ -39808,13 +40028,14 @@ function wfinAggTableHTML(title, rows, kind){
      القسم»؛ وعمود «عمولة مسددة» الجديد (نشاط + قسم) يفصل العمولة
      المسددة للمالك عن عمود «اشتراك» (كانت تُجمع فيه خطأً). */
   var extra = (kind === 'vendor' || kind === 'section');
-  var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : (kind === 'section' ? 'القسم' : 'اليوم'))) + '</th><th>السطور</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th>' + (extra ? '<th>عمولة</th><th>الإجمالي</th><th>اشتراك</th><th>عمولة مسددة</th><th>إعلانات</th>' : '') + '</tr></thead><tbody>';
-  var tp = 0, ts = 0, th = 0, tr = 0, tc = 0, tg = 0, tsub = 0, tad = 0, tcp = 0, tpo = 0, tpc = 0, tho = 0, thc = 0;
+  var extraNet = (kind === 'vendor'); // صافي المبيعات: للتاجر فقط — صفوف «حسب القسم» بلا netSales من الخادم.
+  var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : (kind === 'section' ? 'القسم' : 'اليوم'))) + '</th><th>السطور</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th>' + (extraNet ? '<th>صافي المبيعات</th>' : '') + (extra ? '<th>عمولة</th><th>الإجمالي</th><th>اشتراك</th><th>عمولة مسددة</th><th>إعلانات</th>' : '') + '</tr></thead><tbody>';
+  var tp = 0, ts = 0, th = 0, tr = 0, tn = 0, tc = 0, tg = 0, tsub = 0, tad = 0, tcp = 0, tpo = 0, tpc = 0, tho = 0, thc = 0;
   rows.forEach(function(r){
-    tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0); tcp += Number(r.commissionPaid || 0); tpo += Number(r.paidOnline || 0); tpc += Number(r.paidCash || 0); tho += Number(r.holdOnline || 0); thc += Number(r.holdCash || 0);
-    h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + wfinSplitSub(r.paidOnline, r.paidCash) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + wfinSplitSub(r.holdOnline, r.holdCash) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (extra ? '<td>' + egp(Number(r.commission || 0)) + '</td><td>' + egp(Number(r.gross || 0)) + '</td><td>' + egp(Number(r.subscription || 0)) + '</td><td>' + egp(Number(r.commissionPaid || 0)) + '</td><td>' + egp(Number(r.adRevenue || 0)) + '</td>' : '') + '</tr>';
+    tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tn += Number(r.netSales || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0); tcp += Number(r.commissionPaid || 0); tpo += Number(r.paidOnline || 0); tpc += Number(r.paidCash || 0); tho += Number(r.holdOnline || 0); thc += Number(r.holdCash || 0);
+    h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + wfinSplitSub(r.paidOnline, r.paidCash) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + wfinSplitSub(r.holdOnline, r.holdCash) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (extraNet ? '<td>' + egp(Number(r.netSales || 0)) + '</td>' : '') + (extra ? '<td>' + egp(Number(r.commission || 0)) + '</td><td>' + egp(Number(r.gross || 0)) + '</td><td>' + egp(Number(r.subscription || 0)) + '</td><td>' + egp(Number(r.commissionPaid || 0)) + '</td><td>' + egp(Number(r.adRevenue || 0)) + '</td>' : '') + '</tr>';
   });
-  h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b>' + wfinSplitSub(tpo, tpc) + '</td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b>' + wfinSplitSub(tho, thc) + '</td><td><b>' + egp(tr) + '</b></td>' + (extra ? '<td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tcp) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
+  h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b>' + wfinSplitSub(tpo, tpc) + '</td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b>' + wfinSplitSub(tho, thc) + '</td><td><b>' + egp(tr) + '</b></td>' + (extraNet ? '<td><b>' + egp(tn) + '</b></td>' : '') + (extra ? '<td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tcp) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
   return h + '</tbody></table></div>';
 }
 function wfinByProductHTML(rows){

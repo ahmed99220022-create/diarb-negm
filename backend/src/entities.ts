@@ -2357,6 +2357,17 @@ export class HallPricing {
  *      -> settled_cash (ledger debit zeroes the balance), OR
  *    pending -> rejected (owner, with a reason; e.g. amount 0 because
  *      the cancellation was inside the no-refund window).
+ *  Refund loop (2026-12-08, Ahmed — دورة الاسترداد الكاملة): a
+ *  vendor/owner/employee cancel of a paid order auto-approves the
+ *  request (credit lands at cancel — no owner review for a cancel
+ *  the vendor himself admits), and the vendor then pays the
+ *  customer OUTSIDE the system on the SAME original method and
+ *  submits the receipt number and/or photo as proof
+ *  (submitPayoutProof) -> the customer confirms «تم الاستلام»
+ *  (confirmRefundReceived) -> settled_customer (ledger debit zeroes
+ *  the balance). If the customer says «مستلمتش» the request becomes
+ *  'disputed' and the owner resolves it (upheld -> back to approved,
+ *  proof cleared; rejected -> settled as if confirmed).
  *  A refund is deducted from the business EXACTLY ONCE: either the
  *  customer's next invoice from that business is reduced (wallet
  *  spend) or the business pays it in cash (cash payout). Both paths
@@ -2422,7 +2433,8 @@ export class RefundRequest {
   @Column({ type: 'varchar', nullable: true }) reason?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!:
     | 'pending' | 'approved' | 'rejected'
-    | 'cash_pending_admin' | 'settled_cash' | 'settled_wallet';
+    | 'cash_pending_admin' | 'settled_cash' | 'settled_wallet'
+    | 'disputed' | 'settled_customer';
   /** R35 (refunds D7 / D-04) — cash-hold: the vendor reserves this
    *  approved refund for a cash payout BEFORE handing the cash over.
    *  While held, applyWalletCreditTx skips it, so the customer cannot
@@ -2440,6 +2452,35 @@ export class RefundRequest {
    *  reach cash_pending_admin. No new file-storage infra in R35. */
   @Column({ type: 'text', nullable: true }) proofImageUrl?: string | null;
   @Column({ type: 'varchar', nullable: true }) proofNote?: string | null;
+
+  /** Refund loop — رقم الإيصال اللي دفع بيه التاجر للعميل (تحويل خارجي). */
+  @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+
+  /** Refund loop — وسيلة دفع التاجر للعميل (لازم نفس الوسيلة الأصلية — S4). */
+  @Column({ type: 'varchar', nullable: true }) payoutMethod?: string | null;
+
+  /** Refund loop — SHA-256 لصورة إثبات التحويل (منع تكرار نفس الإيصال — S4). */
+  @Column({ type: 'varchar', nullable: true }) proofImageSha?: string | null;
+
+  /** Refund loop — وقت إرفاق التاجر إثبات التحويل (رقم/صورة). */
+  @Column({ type: 'timestamptz', nullable: true }) proofSubmittedAt?: Date | null;
+
+  /** Refund loop — رقم تذكرة النزاع المفتوحة (العميل يقول مستلمش). */
+  @Column({ type: 'varchar', nullable: true }) disputeTicketId?: string | null;
+
+  /** Refund loop — سبب النزاع كما كتبه العميل. */
+  @Column({ type: 'varchar', nullable: true }) disputeReason?: string | null;
+
+  /** التوفير الجزئي — id عرض الأصناف غير المتوفرة اللي نتج عنه الاسترداد. */
+  @Column({ type: 'varchar', nullable: true }) partialOfferId?: string | null;
+
+  /**
+   * Refund loop — المبلغ الأصلي للطلب/الحجز وقت إنشاء الاسترداد،
+   * عشان محفظة العميل تعرض «المبلغ الأصلي» حتى بعد ما يتقلّل
+   * إجمالي الطلب بقبول جزئي (المبلغ الأصلي لا يتغيّر).
+   */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  originalTotal?: number | null;
   @Column({ type: 'varchar', nullable: true }) reviewedBy?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date | null;
   @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;
@@ -2605,6 +2646,40 @@ export class ServiceRequestQuote {
 
 /** R35 (D-44): an owner-published news item. Published ONLY by the
 
+/** التوفير الجزئي (refund loop §7 — 2026-12-08، أحمد): عرض التاجر
+ *  على العميل قبل التجهيز: أصناف موجودة وأصناف مش متوفرة، والمبلغ
+ *  المسترد المقترح لقيمة الأصناف غير المتوفرة. العميل يقبل (تُلغى
+ *  الأصناف غير المتوفرة بس ومبلغها يمشي في دورة الاسترداد) أو يرفض
+ *  (يُلغى الطلب كله وتتم دورة الاسترداد الكاملة). عرض واحد معلّق
+ *  بس لكل طلب؛ لو التاجر لغى الطلب والعرض معلّق يبقى void. */
+@Entity('partial_offers')
+@Index(['orderId'])
+@Index(['vendorId'])
+@Index(['status'])
+export class PartialOffer {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() orderId!: string;
+  @Column() vendorId!: string;
+  /** العميل صاحب الطلب (المستلم اللي يقرر القبول/الرفض). */
+  @Column() userId!: string;
+  /** الأصناف غير المتوفرة: [{productId, name, quantity, unitPrice, lineTotal}]. */
+  @Column({ type: 'jsonb' }) items!: Array<{
+    productId: string;
+    name: string;
+    quantity: number;
+    unitPrice: number;
+    lineTotal: number;
+  }>;
+  /** المبلغ المسترد المقترح = مجموع قيمة الأصناف غير المتوفرة. */
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) proposedRefund!: number;
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'accepted' | 'rejected' | 'void';
+  /** ملاحظة التاجر للعميل (اختياري). */
+  @Column({ type: 'varchar', nullable: true }) note?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) decidedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** One wallet movement. Signed amounts; the per-business balance is
  *  the SUM of rows for (userId, vendorId). balanceAfter is the running
  *  per-business balance after this row (audit convenience — the sum
@@ -2613,7 +2688,9 @@ export class ServiceRequestQuote {
  *  cash_payout (−, business paid cash), spend_reversal (+) — a spend
  *  undone because the order it was applied to was cancelled BEFORE
  *  payment (an unpaid cancelled order must not eat the customer's
- *  refund balance). */
+ *  refund balance), vendor_payout (−, the business paid the refund
+ *  by an off-system transfer on the original method and the customer
+ *  confirmed receiving it — refund loop, 2026-12-08). */
 @Entity('wallet_ledger')
 @Index(['userId'])
 @Index(['vendorId'])
@@ -2639,7 +2716,7 @@ export class WalletLedgerEntry {
    *  backfill. */
   @Column({ type: 'varchar', nullable: true }) requestNumber?: string | null;
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
-  @Column({ type: 'varchar' }) kind!: 'refund_credit' | 'wallet_spend' | 'cash_payout' | 'spend_reversal';
+  @Column({ type: 'varchar' }) kind!: 'refund_credit' | 'wallet_spend' | 'cash_payout' | 'spend_reversal' | 'vendor_payout';
   /** Signed EGP: +credit, −spend, −payout. */
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) balanceAfter!: number;
@@ -2835,4 +2912,4 @@ export const ALL_ENTITIES = [
   Review,
   PushSubscription,
   ServiceRequestQuote, NewsItem, PlatformCost,
-  RecurringOrder, RecurringOrderDraft, ExpenseCategory,];
+  RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer,];

@@ -15,9 +15,12 @@
 // dispatch signal), create the request after the save, reverse wallet
 // credit on unpaid orders, and return the refund block in the reply.
 //
-// - PATCH-cancel a paid order -> pending refund request for the full
-//   paid amount, visible in GET /refunds and GET /refunds/mine with
-//   the order-number snapshot.
+// - PATCH-cancel a paid order -> AUTO-APPROVED refund for the full
+//   paid amount (refund loop 2026-12-08: a vendor/owner cancel credits
+//   the wallet at cancel time — no owner review), visible in
+//   GET /refunds and GET /refunds/mine with the order-number snapshot,
+//   and the amount lands in GET /wallet/mine. A reason is mandatory
+//   for cancelling a paid order.
 // - PATCH-cancel an unpaid COD order -> the visible zero-amount
 //   rejected auto-refund (rule 'not_paid'), exactly like the
 //   POST /cancel path — behaviour unchanged.
@@ -144,7 +147,7 @@ async function refundsAll(admin: string) {
 }
 
 describe('Role-audit fix round — PATCH-cancel creates a refund request', () => {
-  it('PATCH-cancel a PAID order creates a pending refund for the full paid amount', async () => {
+  it('PATCH-cancel a PAID order creates an AUTO-APPROVED refund for the full paid amount (refund loop)', async () => {
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
@@ -153,7 +156,11 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const paidTotal = Number(order.total);
     expect(paidTotal).toBeGreaterThan(0);
 
-    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    // Refund loop §1 — a reason is mandatory for cancelling a paid order.
+    const noReason = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    expect(noReason.status).toBe(400);
+
+    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled', reason: 'المنتج خلص من المخزن' });
     expect([200, 201]).toContain(cancel.status);
     expect(cancel.body.status).toBe('cancelled');
     // The reply carries the refund block, like POST /cancel does.
@@ -161,7 +168,8 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     expect(Number(cancel.body.refund.amount)).toBe(paidTotal);
     expect(cancel.body.refund.rule).toBe('order_preparing_full');
     expect(cancel.body.refund.requestNumber).toBeTruthy();
-    expect(cancel.body.refund.status).toBe('pending');
+    // Refund loop: vendor cancel auto-approves — the credit lands at cancel.
+    expect(cancel.body.refund.status).toBe('approved');
 
     // The customer sees it in their own refunds list, with the
     // order-number snapshot.
@@ -169,14 +177,21 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const rf = mine.find((r: any) => r.orderId === order.id);
     expect(rf).toBeTruthy();
     expect(Number(rf.amount)).toBe(paidTotal);
-    expect(rf.status).toBe('pending');
+    expect(rf.status).toBe('approved');
     expect(rf.rule).toBe('order_preparing_full');
     expect(rf.orderNumber).toBe(order.orderNumber);
     expect(rf.orderDeleted).toBe(false);
     expect(rf.requestNumber).toBe(cancel.body.refund.requestNumber);
+    expect(rf.payoutState).toBe('awaiting_vendor_payment');
     // And the owner sees it in the platform-wide list.
     const all = await refundsAll(admin);
     expect(all.some((r: any) => r.requestNumber === rf.requestNumber)).toBe(true);
+    // And the wallet actually holds the money for this vendor.
+    const w = await req('GET', '/wallet/mine', customer.token);
+    expect(w.status).toBe(200);
+    const pv = (w.body.perVendor || []).find((p: any) => p.vendorId === vendor.id);
+    expect(pv).toBeTruthy();
+    expect(Number(pv.balance)).toBe(paidTotal);
   }, 120000);
 
   it('PATCH-cancel an unpaid COD order keeps the zero-amount auto-refund behaviour', async () => {
@@ -210,10 +225,10 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const vTok = await vendorToken();
     const order = await makePaidOrder(customer.token, vTok, vendor.id, product.id);
 
-    const first = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    const first = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled', reason: 'المنتج خلص من المخزن' });
     expect([200, 201]).toContain(first.status);
     expect(first.body.refund?.requestNumber).toBeTruthy();
-    const second = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    const second = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled', reason: 'مرة تانية' });
     expect([200, 201]).toContain(second.status);
     expect(second.body.status).toBe('cancelled');
     // No refund block on the no-op second cancel.

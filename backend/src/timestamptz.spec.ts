@@ -75,8 +75,11 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // Delivery.courierNearbyNotifiedAt (فكرة 8) = 145, + 1 for the
     // order-chat OrderMessage.createdAt = 146, + 1 for
     // ExpenseCategory.createdAt (مصروفات الشركة 2026-12-08) = 147, + 1
-    // for Booking.balancePaidAt (سياسة دفع التاجر 2026-12-08) = 148.
-    expect(timestamptz).toBe(148);
+    // for Booking.balancePaidAt (سياسة دفع التاجر 2026-12-08) = 148, + 4
+    // for the refund loop (2026-12-08): RefundRequest.proofSubmittedAt +
+    // PartialOffer.createdAt/updatedAt/decidedAt = 152.
+    expect(timestamptz).toBe(152);
+
 
 
 

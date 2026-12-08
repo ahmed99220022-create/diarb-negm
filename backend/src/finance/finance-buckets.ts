@@ -82,6 +82,10 @@ export interface OrderMoneyInput {
   /** النسبة الفعالة للنشاط (0 لنشاط الاشتراك فقط) + هل النموذج يسمح بالعمولة. */
   commissionRate: number;
   commissionAccrues: boolean;
+  /** المال المستلم فعلًا (الإجمالي وقت الدفع) — للاسترداد الجزئي:
+   *  الإجمالي الأصلي قبل تقليل الطلب، فيبقى paid هو ما استلمه
+   *  التاجر فعلًا ويُخصم المرتجع منه مرة واحدة فقط (لا مرتين). */
+  paidTotal?: number;
 }
 
 export interface LineMoney {
@@ -99,7 +103,9 @@ export interface LineMoney {
   paidOnline?: number;
   paidCash?: number;
   holdOnline?: number;
-  holdCash?: number;
+  holdCash?: number;  /** صافي مبيعات السطر = مدفوع − مسترد (رصيد مبيعات التاجر لهذا
+   *  السطر؛ قد يكون سالبًا لو زادت المرتجعات عن المبيعات في الفترة). */
+  netSales: number;
 }
 
 // تقريب مبلغ لجنيهين عشريين — كل أموال التقارير تمر من هنا حتى لا تختلف الإجماليات بالقروش.
@@ -108,6 +114,12 @@ export function round2(n: number): number {
 }
 
 // مال سطر طلب واحد: مدفوع/مورّد/معلّق/مسترد + عمولته — من حالته وطريقة دفعه.
+// تصحيح المرتجع السالب (2026-12-08 — رصيد التاجر = مبيعاته): paid هو
+// المال المستلم فعلًا (الإجمالي وقت الدفع) حتى للسطر المسترد —
+// المرتجع يُخصم من المبيعات مرة واحدة عبر عمود refunded، لا مرتين
+// (قبل هذا الإصلاح كان السطر المسترد يعطي paid=0 مع refunded=المبلغ،
+// فينزل صافي مبيعاته إلى سالب المبلغ بدل صفر). صافي المبيعات
+// netSales = paid − refunded.
 export function orderMoney(o: OrderMoneyInput): LineMoney {
   const total = round2(o.total);
   const subtotal = round2(o.subtotal);
@@ -115,8 +127,9 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const refunded = round2(o.approvedRefundAmount);
   const sold = isSoldOrderStatus(o.status);
   const cod = isCodPaymentMethod(o.paymentMethod);
-  const paid = o.paymentStatus === 'paid'
-    ? total
+  const grossReceived = round2(o.paidTotal ?? total);
+  const paid = o.paymentStatus === 'paid' || o.paymentStatus === 'refunded'
+    ? grossReceived
     : cod && o.status === 'delivered'
       ? total
       : 0;
@@ -136,7 +149,7 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const commission = sold && !cod && isDirectPaymentMethod(o.paymentMethod) && o.commissionAccrues
     ? round2((total * Number(o.commissionRate || 0)) / 100)
     : 0;
-  return { paid, supplied, hold, refunded, commission, gross: round2(total + fee), paidOnline, paidCash, holdOnline, holdCash };
+  return { paid, supplied, hold, refunded, commission, gross: round2(total + fee), paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
 }
 
 /** أرقام المال لسطر حجز واحد.
@@ -178,12 +191,14 @@ export interface BookingMoneyInput {
 }
 
 // مال سطر حجز واحد: مدفوع/مورّد/معلّق/مسترد — الحجوزات اشتراك فقط بلا عمولة أبدًا.
+// نفس تصحيح المرتجع السالب: paid هو المال المستلم فعلًا (paidAmount)
+// حتى للحجز المسترد — المرتجع يُخصم مرة واحدة عبر refunded.
 export function bookingMoney(b: BookingMoneyInput): LineMoney {
   const total = round2(b.totalPrice);
   const paidSoFar = round2(b.paidAmount);
   const refunded = round2(b.approvedRefundAmount);
   const sold = isSoldBookingStatus(b.status);
-  const paid = b.paymentStatus === 'paid'
+  const paid = b.paymentStatus === 'paid' || b.paymentStatus === 'refunded'
     ? (paidSoFar > 0 ? paidSoFar : total)
     : b.paymentStatus === 'partially_paid'
       ? paidSoFar
@@ -237,7 +252,7 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
     holdOnline = hold;
     holdCash = 0;
   }
-  return { paid, supplied, hold, refunded, commission: 0, gross: total, paidOnline, paidCash, holdOnline, holdCash };
+  return { paid, supplied, hold, refunded, commission: 0, gross: total, paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
 }
 
 /** إجماليات التقرير من السطور + مبالغ الاشتراكات والإعلانات والتكاليف.
@@ -262,6 +277,9 @@ export interface FinanceTotals {
   hold: number;
   refunded: number;
   gross: number;
+  /** صافي مبيعات الفترة = مدفوع − مسترد (رصيد المبيعات؛ قد يكون
+   *  سالبًا لو زادت المرتجعات عن المبيعات في الفترة). */
+  netSales: number;
   commission: number;
   /** عمولات مسددة للمالك في الفترة (إخباري — خارج معادلة الربح). */
   commissionSettled: number;
@@ -304,6 +322,7 @@ export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBuck
     hold: sum((l) => l.hold),
     refunded,
     gross: sum((l) => l.gross),
+    netSales: sum((l) => l.netSales),
     commission,
     commissionSettled,
     subscription,
