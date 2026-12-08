@@ -2306,6 +2306,88 @@ export class PlatformCost {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** طلب دوري متكرر — «اشتراك الطلب الأسبوعي» (فكرة 4 من القسم (ب) في
+ *  better-features-PROPOSAL.md، شريحة 6 — فرع feat-bf-recurring-order).
+ *
+ *  العميل يضبط «كل خميس الساعة 10: نفس السلة من سوبر ماركت الخير» —
+ *  يوم أسبوع + وقت (بتوقيت القاهرة) + سلة ثابتة من تاجر واحد. الفكرة
+ *  تعيش جوه «سلاتي المحفوظة»: السلة هنا هي نفس شكل SavedBasket في فرع
+ *  fix-f32-feat-ordering (بنود {productId, quantity, size?} — الأسعار
+ *  لا تُحفظ أبدًا، وتُعاد قراءتها من الكتالوج الحي عند كل تجهيز وعند
+ *  كل تأكيد)، لكن الاشتراك الدوري كيان مستقل حتى لا يعتمد على فرع
+ *  لم يُدمج بعد.
+ *
+ *  قاعدة الفلوس الصارمة: لا خصم تلقائي أبدًا ولا طلب يتنفذ من غير
+ *  موافقة صريحة كل مرة. عند الموعد يتجهز طلب «مسودة بانتظار التأكيد»
+ *  (RecurringOrderDraft) ويُبعت إشعار للعميل؛ الطلب لا يروح للتاجر
+ *  ولا يُدفع إلا بعد ما العميل يأكد صراحة في كل مرة (تأكيد المسودة
+ *  ينشئ طلبًا عاديًا عبر createOrder — فينتظر تأكيد الدفع بالإيصال
+ *  كأي طلب عادي). لو العميل ما أكدش خلال 12 ساعة (مهلة التأكيد —
+ *  RECURRING_DRAFT_CONFIRM_HOURS) المسودة تنتهي ولا يتنفذ أي حاجة.
+ *  الإلغاء يوقف المسودات الجاية فورًا (status='cancelled' يخرج
+ *  الاشتراك من استعلام التوليد). */
+@Entity('recurring_orders')
+@Index(['userId'])
+@Index(['vendorId'])
+@Index(['status'])
+@Index(['nextRunAt'])
+export class RecurringOrder {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  /** اسم يعرضه العميل لاشتراكه، مثلاً «طلب الخميس من سوبر ماركت الخير». */
+  @Column() name!: string;
+  /** بنود السلة الثابتة: [{ productId, quantity, size? }] — بلا أسعار. */
+  @Column({ type: 'jsonb', default: [] }) items!: { productId: string; quantity: number; size?: string | null }[];
+  /** يوم الأسبوع بتوقيت القاهرة: 0 = الأحد … 6 = السبت (JS getDay). */
+  @Column({ type: 'int' }) dayOfWeek!: number;
+  /** وقت التنفيذ بتوقيت القاهرة «HH:MM» (مثلاً «10:00»). */
+  @Column({ type: 'varchar' }) timeOfDay!: string;
+  @Column({ type: 'uuid', nullable: true }) addressId?: string | null;
+  @Column({ type: 'varchar', default: 'delivery' }) deliveryType!: string;
+  /** طريقة الدفع المفضلة للاشتراك (تُستخدم كافتراضي عند التأكيد،
+   *  والعميل يقدر يغيّرها في كل مرة — التأكيد نفسه هو الموافقة). */
+  @Column({ type: 'varchar', nullable: true }) paymentMethod?: PaymentMethod | null;
+  @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'cancelled';
+  /** موعد التجهيز الجاي (يُحسب عند الإنشاء ويتقدم أسبوعًا بعد كل توليد). */
+  @Column({ type: 'timestamptz' }) nextRunAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) lastDraftAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** مسودة طلب دوري بانتظار تأكيد العميل — ليست طلبًا ولا دفعًا.
+ *  تُولد عند موعد الاشتراك، وتعيش 12 ساعة فقط (expiresAt)، ثم
+ *  تنتهي (status='expired') ولا يتنفذ أي حاجة. التأكيد ينشئ طلبًا
+ *  عاديًا (confirmedOrderId)؛ الإلغاء يلغي مسودات الاشتراك المعلقة. */
+@Entity('recurring_order_drafts')
+@Index(['recurringOrderId'])
+@Index(['userId'])
+@Index(['status'])
+@Index(['expiresAt'])
+export class RecurringOrderDraft {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() recurringOrderId!: string;
+  @Column() userId!: string;
+  @Column() vendorId!: string;
+  /** لقطة البنود وقت التجهيز (أسماء وأسعار حية للعرض فقط — التأكيد
+   *  يعيد التسعير من الكتالوج الحي عبر createOrder). */
+  @Column({ type: 'jsonb', default: [] }) items!: { productId: string; nameSnapshot: string; priceSnapshot: number; quantity: number; size?: string | null; total: number }[];
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
+  /** رسوم التوصيل كاش للمندوب (لقطة للعرض — createOrder يعيد حسابها). */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) deliveryFee!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'expired' | 'cancelled';
+  /** موعد الاشتراك الذي ولّد المسودة. */
+  @Column({ type: 'timestamptz' }) scheduledFor!: Date;
+  /** نهاية مهلة التأكيد (الإنشاء + 12 ساعة). */
+  @Column({ type: 'timestamptz' }) expiresAt!: Date;
+  /** الطلب العادي المنشأ عند التأكيد (null حتى التأكيد). */
+  @Column({ type: 'uuid', nullable: true }) confirmedOrderId?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -2322,4 +2404,5 @@ export const ALL_ENTITIES = [
   Banner, Settlement,
   Review,
   PushSubscription,
-  ServiceRequestQuote, NewsItem, PlatformCost,];
+  ServiceRequestQuote, NewsItem, PlatformCost,
+  RecurringOrder, RecurringOrderDraft,];
