@@ -460,35 +460,65 @@ export class AuthService {
     }
   }
 
-  private async issueEmailCode(email: string, purpose = 'activation', fullName = '') {
-    await this.assertResendCooldown(email, purpose);
-    const code = this.makeCode();
-    // R51: save the new code row FIRST, then send. The old code
-    // invalidated every prior code BEFORE sending — so a failed or
-    // hung send left the user with no usable code at all (old code
-    // dead, new code never emailed; live R50 re-check: resend ×2, no
-    // email). Now a failed send deletes the unsent row, so the
-    // previous code stays the latest usable one and the user can
-    // retry the resend or use the old code while it is still valid.
-    const row = this.otps.create({
-      email, purpose, codeHash: await bcrypt.hash(code, 10),
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-    });
-    await this.otps.save(row);
+  // F32 (email double-send race, audit finding A7) — serialize
+  // activation-code issues per email+purpose IN THIS PROCESS. The 60 s
+  // resend cooldown is a read-then-write check: two parallel resends
+  // both read "last code is old", both pass, both send — the user gets
+  // two different codes and only the newest verifies (live audit:
+  // statuses [201, 201], 3 outbox mails for one register + one resend
+  // round). Holding a per-key gate across the whole issue makes the
+  // second caller re-read the cooldown AFTER the first send committed,
+  // so it gets 429 instead of a second mail. Single-instance backend
+  // (same assumption as the process-local login lockout above); a
+  // multi-replica deploy would need a DB-level lock instead.
+  private emailCodeLocks = new Map<string, Promise<void>>();
+
+  private async withEmailCodeLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.emailCodeLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const chained = prev.then(() => gate);
+    this.emailCodeLocks.set(key, chained);
+    await prev;
     try {
-      await this.mailer.sendActivationCode(email, code, fullName);
-    } catch (e) {
-      await this.otps.delete({ id: row.id });
-      throw e;
+      return await fn();
+    } finally {
+      release();
+      if (this.emailCodeLocks.get(key) === chained) this.emailCodeLocks.delete(key);
     }
-    // R35 (D8): issuing a new code invalidates every prior UNUSED code
-    // for this email+purpose — only the newest code can ever verify.
-    // Runs only after a successful send, and excludes the new row.
-    await this.otps.update(
-      { email, purpose, usedAt: IsNull(), id: Not(row.id) },
-      { usedAt: new Date() },
-    );
-    return { email, purpose, sent: true };
+  }
+
+  private async issueEmailCode(email: string, purpose = 'activation', fullName = '') {
+    return this.withEmailCodeLock(`${email}:${purpose}`, async () => {
+      await this.assertResendCooldown(email, purpose);
+      const code = this.makeCode();
+      // R51: save the new code row FIRST, then send. The old code
+      // invalidated every prior code BEFORE sending — so a failed or
+      // hung send left the user with no usable code at all (old code
+      // dead, new code never emailed; live R50 re-check: resend ×2, no
+      // email). Now a failed send deletes the unsent row, so the
+      // previous code stays the latest usable one and the user can
+      // retry the resend or use the old code while it is still valid.
+      const row = this.otps.create({
+        email, purpose, codeHash: await bcrypt.hash(code, 10),
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      });
+      await this.otps.save(row);
+      try {
+        await this.mailer.sendActivationCode(email, code, fullName);
+      } catch (e) {
+        await this.otps.delete({ id: row.id });
+        throw e;
+      }
+      // R35 (D8): issuing a new code invalidates every prior UNUSED code
+      // for this email+purpose — only the newest code can ever verify.
+      // Runs only after a successful send, and excludes the new row.
+      await this.otps.update(
+        { email, purpose, usedAt: IsNull(), id: Not(row.id) },
+        { usedAt: new Date() },
+      );
+      return { email, purpose, sent: true };
+    });
   }
 
   async registerEmail(dto: RegisterEmailDto) {
