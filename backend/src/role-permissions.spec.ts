@@ -279,6 +279,9 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       // ميزانية الشركة (التدفق النقدي/قائمة الدخل): view للعرض،
       // manage لإدارة التكاليف — وإلا لا يقدر المالك على منحهما.
       // ميزانية الشركة (شريحة المستحقات): العرض والإدارة قابلان للمنح.
+      'expenses.view', 'expenses.manage',
+      // الميزانية التخطيطية (شريحة 6، 2026-12-08): نفس الفجوة —
+      // بلا تسجيل النطاق هنا يرفض منح budget.view/manage بـ 400.
       'budget.view', 'budget.manage',
     ];
     for (const c of codes) expect(isGrantablePermission(c)).toBe(true);

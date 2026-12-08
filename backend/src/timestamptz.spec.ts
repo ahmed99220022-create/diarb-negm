@@ -78,8 +78,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // for Booking.balancePaidAt (سياسة دفع التاجر 2026-12-08) = 148, + 4
     // for the refund loop (2026-12-08): RefundRequest.proofSubmittedAt +
     // PartialOffer.createdAt/updatedAt/decidedAt = 152, + 2 for
-    // ReceivableAlert.createdAt/updatedAt (شريحة المستحقات) = 154.
-    expect(timestamptz).toBe(154);
+    // ReceivableAlert.createdAt/updatedAt (شريحة المستحقات) = 154, + 2 for
+    // Budget.createdAt/updatedAt (الميزانية التخطيطية) = 156.
+    expect(timestamptz).toBe(156);
 
 
 

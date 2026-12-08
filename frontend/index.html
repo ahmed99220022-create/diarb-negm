@@ -5999,6 +5999,7 @@ function renderAdmin(){
   else if(adminTab==='hosting') h += adminHosting();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
+  else if(adminTab==='budget-planning') h += adminBudgetPlanning();
   else if(adminTab==='loyalty') h += adminLoyalty();
   else h += adminLog();
   return h;
@@ -14721,7 +14722,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -20003,7 +20004,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['receivables','المستحقات (ليه وعليه)'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -20067,6 +20068,7 @@ function renderAdmin(){
   else if(adminTab==='hosting') h += adminHosting();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
+  else if(adminTab==='budget-planning') h += adminBudgetPlanning();
   else if(adminTab==='loyalty') h += adminLoyalty();
   else h += adminLog();
   return h;
@@ -20521,6 +20523,179 @@ function adminExpenses(){
       h += '</tbody></table></div>';
     }
     h += '<div class="form-grid" style="margin-top:10px"><div class="field"><label for="exp-cat-new">فئة جديدة</label><input id="exp-cat-new" placeholder="مثال: صيانة" /></div></div><div class="form-actions"><button class="btn btn-green" onclick="expCatAdd()">إضافة الفئة</button></div></section>';
+  }
+  return h;
+}
+/* ---------- الميزانية التخطيطية (منسق ميزانية الشركة — شريحة 6، 2026-12-08) ----------
+   القسم مخفي تمامًا عن اللي معندوش budget.view/manage (ADMIN_TAB_DOMAINS
+   + مجموعة «المال والتسويات»)؛ وجوّه القسم: نموذج تحديد الميزانية +
+   زر نسخ الشهر السابق + أزرار التعديل/المسح لا تُرسَم أصلًا للي معاه
+   قراءة فقط — مش متعطلة ولا باهتة، مش موجودة في الصفحة إطلاقًا
+   (تأكيد أحمد 20:34). الحارس على الخادم يفرض نفس القاعدة؛ الواجهة
+   عرض فقط. الفعلي يُحسب من مصروفات الشركة في نفس الشهر، والفئة
+   المتجاوزة ميزانيتها تظهر بالأحمر. */
+var BUDGET = {data: null, loading: false, error: null, month: '', editingId: null};
+function budgetCanView(){ return canNow('budget', 'r') || canNow('budget', 'm'); }
+function budgetCanManage(){ return canNow('budget', 'm'); }
+function budgetMonthDefault(){
+  var today = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
+  return today.slice(0, 7);
+}
+function budgetPrevMonth(m){
+  var y = Number(m.slice(0, 4)), mo = Number(m.slice(5, 7)) - 1;
+  if(mo === 0){ y -= 1; mo = 12; }
+  return y + '-' + String(mo).padStart(2, '0');
+}
+function budgetLoad(){
+  if(BUDGET.loading) return;
+  BUDGET.loading = true; BUDGET.error = null;
+  if(!BUDGET.month) BUDGET.month = budgetMonthDefault();
+  apiGet('/finance/budget-comparison?month=' + encodeURIComponent(BUDGET.month)).then(function(d){
+    BUDGET.data = d; BUDGET.loading = false;
+    try{ render(); }catch(e){}
+  }).catch(function(e){
+    BUDGET.data = null; BUDGET.loading = false;
+    BUDGET.error = (e && e.status === 403) ? 'لا تملك صلاحية عرض الميزانية التخطيطية.' : 'تعذّر تحميل الميزانية — حاول مرة أخرى.';
+    try{ render(); }catch(e2){}
+  });
+}
+function budgetSetMonth(){
+  var n = document.getElementById('bud-month');
+  BUDGET.month = (n && n.value) ? n.value : budgetMonthDefault();
+  BUDGET.editingId = null; BUDGET.data = null;
+  budgetLoad();
+}
+function budgetSave(){
+  if(guardPerm('budget', 'm', 'تحديد ميزانية')) return;
+  var ge = function(id){ var n = document.getElementById(id); return n ? n.value : ''; };
+  var categoryId = ge('bud-cat'), amount = parseFloat(ge('bud-amount'));
+  if(!categoryId || !(amount > 0)){ toast('اختر الفئة وأدخل مبلغًا صحيحًا.', true); return; }
+  var p = BUDGET.editingId
+    ? apiPatch('/finance/budgets/' + BUDGET.editingId, {amount: amount})
+    : apiPost('/finance/budgets', {categoryId: categoryId, month: BUDGET.month, amount: amount});
+  p.then(function(){
+    toast(BUDGET.editingId ? 'تم حفظ التعديل.' : 'تم تحديد الميزانية.');
+    BUDGET.editingId = null; BUDGET.data = null;
+    budgetLoad();
+  }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حفظ الميزانية (قد تكون محددة لهذه الفئة في هذا الشهر — عدّلها من الجدول).'), true); });
+}
+function budgetEdit(id){
+  if(guardPerm('budget', 'm', 'تعديل ميزانية')) return;
+  var row = ((BUDGET.data && BUDGET.data.budgets) || []).filter(function(b){ return b.id === id; })[0];
+  if(!row) return;
+  BUDGET.editingId = id;
+  try{ render(); }catch(e){}
+  var set = function(elId, val){ var n = document.getElementById(elId); if(n) n.value = val; };
+  set('bud-cat', row.categoryId || '');
+  set('bud-amount', String(row.amount || ''));
+  var t = document.getElementById('bud-form-title');
+  if(t) t.textContent = 'تعديل ميزانية: ' + (row.categoryName || '');
+  var h = document.getElementById('bud-form-head');
+  if(h) h.scrollIntoView();
+}
+function budgetSetForCategory(categoryId){
+  if(guardPerm('budget', 'm', 'تحديد ميزانية')) return;
+  BUDGET.editingId = null;
+  try{ render(); }catch(e){}
+  var n = document.getElementById('bud-cat');
+  if(n) n.value = categoryId;
+  var a = document.getElementById('bud-amount');
+  if(a) a.focus();
+  var h = document.getElementById('bud-form-head');
+  if(h) h.scrollIntoView();
+}
+function budgetCancelEdit(){
+  BUDGET.editingId = null;
+  try{ render(); }catch(e){}
+}
+function budgetDel(id, name){
+  if(guardPerm('budget', 'm', 'مسح ميزانية')) return;
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد المسح — حدّث الصفحة وحاول مجددًا.', true); return; }
+  w6ConfirmDo('مسح ميزانية', 'سيُمسح ميزانية «' + esc(name || '') + '» لهذا الشهر نهائيًا. هل أنت متأكد؟', 'مسح نهائيًا', function(){
+    apiDelete('/finance/budgets/' + id).then(function(){
+      toast('تم مسح الميزانية.');
+      BUDGET.data = null;
+      budgetLoad();
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر مسح الميزانية.'), true); });
+  });
+}
+function budgetCopyPrev(){
+  if(guardPerm('budget', 'm', 'نسخ ميزانية شهر')) return;
+  var from = budgetPrevMonth(BUDGET.month || budgetMonthDefault());
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد النسخ — حدّث الصفحة وحاول مجددًا.', true); return; }
+  w6ConfirmDo('نسخ ميزانية شهر', 'سيُنسخ ميزانية شهر ' + from + ' إلى شهر ' + BUDGET.month + ' (الفئات المحددة أصلًا في ' + BUDGET.month + ' تبقى كما هي ولا تُستبدل). هل أنت متأكد؟', 'نسخ الميزانية', function(){
+    apiPost('/finance/budgets/copy', {fromMonth: from, toMonth: BUDGET.month}).then(function(r){
+      toast('تم نسخ ' + (r.copied || 0) + ' ميزانية من شهر ' + from + ' (' + (r.skipped || 0) + ' فئة كانت محددة أصلًا فتُركت).');
+      BUDGET.data = null;
+      budgetLoad();
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر نسخ الميزانية.'), true); });
+  });
+}
+function adminBudgetPlanning(){
+  if(!budgetCanView()) return '<div class="empty">لا تملك صلاحية عرض الميزانية التخطيطية.</div>';
+  var manage = budgetCanManage();
+  if(!BUDGET.data && !BUDGET.loading && !BUDGET.error) budgetLoad();
+  var h = '<p class="muted" style="margin-top:0">الميزانية التخطيطية: مبلغ مخطط لكل فئة مصروفات في شهر معين، ومقارنته بالمصروف الفعلي في نفس الشهر — المخطط والفعلي والمتبقي ونسبة الاستهلاك، والفئة المتجاوزة تظهر بالأحمر. انسخ ميزانية الشهر السابق بزر واحد، وعدّل أو امسح أي ميزانية. الفعلي يُحسب من مصروفات الشركة المسجلة في نفس الشهر.</p>';
+  h += '<section class="card form-card" style="margin-bottom:14px"><div class="form-grid">'
+    + '<div class="field"><label for="bud-month">الشهر</label><input id="bud-month" type="month" value="' + esc(BUDGET.month || budgetMonthDefault()) + '" /></div>'
+    + '</div><div class="form-actions"><button class="btn btn-green" onclick="budgetSetMonth()">عرض الشهر</button>'
+    + (manage ? '<button class="btn btn-soft" onclick="budgetCopyPrev()">نسخ ميزانية الشهر السابق</button>' : '')
+    + '</div></section>';
+  if(BUDGET.loading && !BUDGET.data) return h + '<div class="empty">جارٍ تحميل الميزانية من المنصة…</div>';
+  if(BUDGET.error) return h + '<div class="empty">' + esc(BUDGET.error) + '</div>';
+  var d = BUDGET.data;
+  if(!d) return h + '<div class="empty">لا توجد بيانات بعد.</div>';
+  var t = d.totals || {};
+  h += '<div class="grid bucket-grid">'
+    + '<div class="card bucket"><h4>المخطط (الإجمالي)</h4><span class="amt">' + egp(Number(t.planned || 0)) + '</span><div class="small muted">' + fmt(Number(t.categoriesCount || 0)) + ' فئة</div></div>'
+    + '<div class="card bucket"><h4>الفعلي (الإجمالي)</h4><span class="amt">' + egp(Number(t.actual || 0)) + '</span><div class="small muted">نسبة الاستهلاك ' + (t.usedPercent == null ? '—' : fmt(Number(t.usedPercent)) + '%') + '</div></div>'
+    + '<div class="card bucket"><h4>المتبقي (الإجمالي)</h4><span class="amt">' + egp(Number(t.remaining || 0)) + '</span><div class="small muted">' + fmt(Number(t.overBudgetCount || 0)) + ' فئة متجاوزة</div></div>'
+    + '</div>';
+  var rows = d.rows || [];
+  if(rows.length){
+    h += '<div class="sec-head"><h2>المقارنة: مخطط مقابل فعلي — ' + esc(d.month || '') + '</h2><span class="line"></span><p>' + fmt(rows.length) + ' فئة</p></div>'
+      + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>الفئة</th><th>المخطط</th><th>الفعلي</th><th>المتبقي</th><th>نسبة الاستهلاك</th><th>الحالة</th>' + (manage ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>';
+    rows.forEach(function(r){
+      var over = !!r.overBudget;
+      var b = ((d.budgets || []).filter(function(x){ return x.categoryId === r.categoryId; }))[0];
+      var pct = (r.usedPercent == null) ? '—' : fmt(Number(r.usedPercent)) + '%';
+      var status = over ? '<b style="color:#c0392b">تجاوز الميزانية</b>' : 'ضمن الميزانية';
+      h += '<tr' + (over ? ' style="background:#fdecea"' : '') + '><td><b>' + esc(r.categoryName || '—') + '</b></td>'
+        + '<td>' + egp(Number(r.planned || 0)) + '</td>'
+        + '<td' + (over ? ' style="color:#c0392b;font-weight:700"' : '') + '><b>' + egp(Number(r.actual || 0)) + '</b></td>'
+        + '<td' + (over ? ' style="color:#c0392b;font-weight:700"' : '') + '>' + egp(Number(r.remaining || 0)) + '</td>'
+        + '<td>' + pct + '</td><td>' + status + '</td>'
+        + (manage ? '<td>' + (b
+          ? '<button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + esc(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + esc(b.id) + '\',\'' + esc((r.categoryName || '').replace(/'/g, '')) + '\')">مسح</button>'
+          : (r.categoryId ? '<button class="btn btn-soft btn-sm" onclick="budgetSetForCategory(\'' + esc(r.categoryId) + '\')">تحديد ميزانية</button>' : '—'))
+          + '</td>' : '')
+        + '</tr>';
+    });
+    h += '</tbody></table></section>';
+  } else {
+    h += '<div class="empty">لا توجد ميزانيات ولا مصروفات في هذا الشهر' + (manage ? ' — حدّد أول ميزانية من النموذج أدناه.' : '.') + '</div>';
+  }
+  /* نموذج التحديد/التعديل + جدول الميزانيات المحددة: للإدارة فقط —
+     لا يُرسَم أصلًا للي معاه قراءة فقط (مش زر معطّل: القسم كله غير موجود). */
+  if(manage){
+    var cats = d.categories || [];
+    var catOpts = cats.map(function(c){ return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('');
+    h += '<section class="card form-card" style="margin-bottom:14px" id="bud-form-head"><h3 style="margin:0 0 10px" id="bud-form-title">' + (BUDGET.editingId ? 'تعديل ميزانية' : 'تحديد ميزانية لشهر ' + esc(d.month || '')) + '</h3><div class="form-grid">'
+      + '<div class="field"><label for="bud-cat">الفئة *</label><select id="bud-cat">' + catOpts + '</select></div>'
+      + '<div class="field"><label for="bud-amount">المبلغ المخطط (ج.م) *</label><input id="bud-amount" type="number" min="1" /></div>'
+      + '</div><div class="form-actions"><button class="btn btn-green" onclick="budgetSave()">' + (BUDGET.editingId ? 'حفظ التعديل' : 'تحديد الميزانية') + '</button>'
+      + (BUDGET.editingId ? '<button class="btn btn-ghost" onclick="budgetCancelEdit()">إلغاء التعديل</button>' : '')
+      + '</div></section>';
+    var budgets = d.budgets || [];
+    if(budgets.length){
+      h += '<section class="card form-card"><h3 style="margin:0 0 10px">الميزانيات المحددة لشهر ' + esc(d.month || '') + '</h3><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الفئة</th><th>المبلغ المخطط</th><th>حدّدها</th><th>وقت التحديد</th><th>إجراءات</th></tr></thead><tbody>';
+      budgets.forEach(function(b){
+        var setAt = b.setAt ? String(b.setAt).slice(0, 19).replace('T', ' ') : '—';
+        h += '<tr><td><b>' + esc(b.categoryName || '—') + '</b></td><td>' + egp(Number(b.amount || 0)) + '</td><td>' + esc(b.setByName || '—') + '</td><td>' + esc(setAt) + '</td>'
+          + '<td><button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + esc(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + esc(b.id) + '\',\'' + esc((b.categoryName || '').replace(/'/g, '')) + '\')">مسح</button></td></tr>';
+      });
+      h += '</tbody></table></div></section>';
+    }
   }
   return h;
 }
