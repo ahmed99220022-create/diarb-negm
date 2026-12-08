@@ -145,6 +145,22 @@ export const ADMIN_PERMISSIONS = [
   'company_tasks.delete', 'user_reports.delete',
 ];
 
+/** D1 (fix-temppass, 2026-12-08) — is this user an ACTIVE employee?
+ *  The orders/bookings read-all gate (unscopedStaffMayReadAll) cannot
+ *  tell a matrix-role employee from a plain customer by permissions
+ *  alone: the customer base itself carries orders.view / bookings.view,
+ *  so the gate needs a staff signal. The old signal was
+ *  User.customRoleId only — an employee whose powers come from the
+ *  Employee record (job-title matrix, e.g. منى the receptionist) has
+ *  no customRoleId and fell through to the scoped branch (own rows
+ *  only = empty list while the dashboard shows platform counts).
+ *  Suspended/terminated records never count: the gate must close the
+ *  moment the record stops being active. */
+export async function hasActiveEmployeeRecord(ds: DataSource, userId: string): Promise<boolean> {
+  const emp = await ds.getRepository(Employee).findOne({ where: { userId } });
+  return !!emp && emp.accountStatus === 'active';
+}
+
 /** Resolve a user's effective permissions from the DB (single source of truth).
  *  - admin role -> ['*']
  *  - customRoleId set (staff) -> that role's permissions (scoped to scopeVendorId)

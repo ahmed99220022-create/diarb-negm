@@ -49,7 +49,7 @@ import type { AuthedUser } from '../common';
  *  the phone fallbacks (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, realPhone } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
-import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord } from '../rbac';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService, courierProfileIncomplete, COURIER_PROFILE_INCOMPLETE_MSG } from '../people/people.module';
 import { PushModule, PushService } from '../push/push.module';
@@ -943,7 +943,16 @@ export class CommerceService {
     if (scopeVendorId) return false;
     if (!permissions.includes('*') && !permissions.includes(viewPerm)) return false;
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    return !!dbUser?.customRoleId;
+    if (dbUser?.customRoleId) return true;
+    // fix-temppass (D1): a matrix-role employee — an ACTIVE Employee
+    // record with NO customRoleId (seed منى is the case) — reads the
+    // platform like a custom-role holder. The Employee-record check is
+    // what separates staff from customers here: the customer base
+    // itself carries orders.view/bookings.view (rbac.ts), so the
+    // customRoleId test alone left matrix employees scoped to their
+    // own (empty) rows while the dashboard showed platform counts.
+    // Suspended/terminated records stay scoped (helper returns false).
+    return hasActiveEmployeeRecord(this.ds, user.id);
   }
   /** R35 (D-62) — vendor ids this caller may read business rows for:
    *  vendors he owns, plus his scope vendor when his effective

@@ -1790,7 +1790,10 @@ export class AdminService {
     // R35 (D-66): resetting ANY user's password is Ahmed-alone, like
     // grant/revoke — the "Owner-only" comment always said so, but the
     // check was missing; a staff account with 'admin.users' could reset
-    // any password (including the owner's) and take the account.    await this.assertOwner(admin);
+    // any password (including the owner's) and take the account.
+    // fix-temppass: the call above used to trail on the comment line,
+    // so it never executed — it now stands on its own line.
+    await this.assertOwner(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
     const u = await this.users.findOne({ where: { id } });
