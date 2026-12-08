@@ -60,8 +60,12 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // weakening the rule above.
     // + 3 for the fix-round-2 Coupon.createdAt/updatedAt/expiresAt
     // (D7) = 125, + 2 for S4: User.onlinePayLockedAt +
-    // PaymentReceipt.escalationNotifiedAt = 127.
-    expect(timestamptz).toBe(127);
+    // PaymentReceipt.escalationNotifiedAt = 127, + 7 for courier-
+    // affiliation billing (2026-12-08): DeliveryCompany
+    // createdAt/updatedAt (2) + DeliveryCompanyRateHistory
+    // validFrom/validTo/createdAt (3) + DeliveryCompanyPayment
+    // paidAt/createdAt (2) = 134.
+    expect(timestamptz).toBe(134);
     await ds.destroy().catch(() => undefined);
   });
 });

@@ -64,7 +64,7 @@ describe('computeCompanyBilling', () => {
     const b = computeCompanyBilling({
       companyId: 'c1', createdAt: '2026-11-15', revenueModel: 'subscription',
       subscriptionAmountMonthly: 300, commissionPercent: 0,
-      history: hist([{ validFrom: '2026-11-15T00:00:00' }]),
+      history: hist([{ subscriptionAmountMonthly: 300, validFrom: '2026-11-15T00:00:00' }]),
       deliveries: [], payments: [], now: NOW,
     });
     expect(b.billable).toBe(true);
@@ -76,7 +76,7 @@ describe('computeCompanyBilling', () => {
     const b = computeCompanyBilling({
       companyId: 'c1', createdAt: '2026-11-15', revenueModel: 'subscription',
       subscriptionAmountMonthly: 300, commissionPercent: 0,
-      history: hist([{ validFrom: '2026-11-15T00:00:00' }]),
+      history: hist([{ subscriptionAmountMonthly: 300, validFrom: '2026-11-15T00:00:00' }]),
       deliveries: [],
       payments: [{ kind: 'subscription', amount: 300, paidAt: '2026-11-20T10:00:00', periodStart: '2026-11-01', periodEnd: '2026-11-30' }],
       now: NOW,

@@ -33689,11 +33689,16 @@ function w8OpenCompanyBilling(id){
   apiGet('/admin/delivery-companies/' + id + '/billing').then(function(b){
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>كشف حساب شركة — ' + esc(c.name) + '</h3>'
       + '<p class="small muted" style="margin-top:0">النموذج: <b>' + w8CompanyModelLabel(b.revenueModel) + '</b> — مستحق: <b>' + egp(b.totals.due) + '</b> — مدفوع: <b>' + egp(b.totals.paid) + '</b> — المتبقي: <b>' + egp(b.totals.balance) + '</b></p>';
-    if(!(b.lines || []).length) h += '<div class="empty">لا توجد مستحقات بعد — ' + (b.billable ? 'تظهر الاشتراكات والعمولات هنا مع تنفيذ مناديب الشركة لطلبات.' : 'الشركة بلا نموذج محاسبة أو بمبالغ صفر؛ حدّد شروط المحاسبة من «تعديل» أولًا.') + '</div>';
+    var months = (b.subscription && b.subscription.months) || [];
+    var orders = (b.commission && b.commission.orders) || [];
+    if(!months.length && !orders.length) h += '<div class="empty">لا توجد مستحقات بعد — ' + (b.billable ? 'تظهر الاشتراكات والعمولات هنا مع تنفيذ مناديب الشركة لطلبات.' : 'الشركة بلا نموذج محاسبة أو بمبالغ صفر؛ حدّد شروط المحاسبة من «تعديل» أولًا.') + '</div>';
     else {
       h += '<div class="grid" style="gap:8px;max-height:300px;overflow:auto">';
-      b.lines.forEach(function(l){
-        h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(l.label) + '</b><br /><span class="small muted">' + esc(l.period || '') + ' — ' + (l.status === 'paid' ? 'مدفوع' : l.status === 'partially_paid' ? 'مدفوع جزئيًا' : 'مستحق') + ' — مدفوع منه ' + egp(l.paid || 0) + '</span></div><b>' + egp(l.amount) + '</b></div>';
+      months.forEach(function(m){
+        h += '<div class="card row-card"><div class="grow"><b class="t">اشتراك شهري — ' + esc(m.month) + '</b><br /><span class="small muted">' + (Number(m.due) === 0 ? 'مدفوع' : 'مستحق') + ' — مدفوع منه ' + egp(m.paid || 0) + '</span></div><b>' + egp(m.amount) + '</b></div>';
+      });
+      orders.forEach(function(o){
+        h += '<div class="card row-card"><div class="grow"><b class="t">عمولة طلب ' + esc(o.orderNumber || '') + '</b><br /><span class="small muted">' + esc(o.courierName || '') + ' — أجرة ' + egp(o.fee) + ' × ' + o.rate + '% — ' + esc((o.deliveredAt || '').slice(0, 10)) + '</span></div><b>' + egp(o.commission) + '</b></div>';
       });
       h += '</div>';
     }

@@ -978,9 +978,9 @@ export class DeliveryCompany {
   /** Company name — unique, the same name couriers see in the
    *  registration dropdown and in their affiliation label. */
   @Column() name!: string;
-  @Column({ nullable: true }) phone?: string | null;
-  @Column({ nullable: true }) email?: string | null;
-  @Column({ nullable: true }) address?: string | null;
+  @Column({ type: 'varchar', nullable: true }) phone?: string | null;
+  @Column({ type: 'varchar', nullable: true }) email?: string | null;
+  @Column({ type: 'varchar', nullable: true }) address?: string | null;
   /** Billing model, exactly like a vendor's (R65): 'subscription' =
    *  monthly fee only, 'commission' = % of delivered-order delivery
    *  fees only, 'both' = both. Null = no billing model yet — the
