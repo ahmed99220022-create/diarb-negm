@@ -1134,6 +1134,11 @@ export class SubscriptionPaymentReceipt {
    *  PaymentReceipt.receiptNumberNorm). Backfilled by the S4
    *  migration. */
   @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?: string | null;
+  /** دفع المستحقات (أحمد 2026-12-08): التاجر يرفق رقم الإيصال أو
+   *  صورته — صورة الإيصال (رابط عام) وبصمتها SHA-256 لتدقيق S4.3
+   *  (صورة واحدة لا تثبت دفعتين). Null للكاش ولكل صف قديم. */
+  @Column({ type: 'varchar', nullable: true }) receiptPhotoUrl?: string | null;
+  @Column({ type: 'varchar', length: 64, nullable: true }) receiptPhotoHash?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
   @Column() submittedBy!: string;
   @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;

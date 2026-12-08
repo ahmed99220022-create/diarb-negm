@@ -6962,6 +6962,7 @@ async function openSubPayment(ctx){
     + '</div></div>'
     + '<div id="sub-pay-details" style="margin-top:10px"></div>'
     + '<div class="field" id="sub-receipt-field" style="display:none;margin-top:12px"><label for="sub-receipt-number">رقم العملية / الإيصال (إلزامي للتحويل)</label><input id="sub-receipt-number" type="text" maxlength="64" placeholder="مثال: TXN-123456" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
+    + '<div class="field" style="margin-top:12px"><label for="sub-receipt-photo">صورة الإيصال (اختياري — بديل لرقم العملية)</label><input id="sub-receipt-photo" type="file" accept="image/*" style="width:100%" /><span class="small muted" id="sub-receipt-photo-status"></span></div>'
     + '<div class="form-actions" style="margin-top:16px"><button id="sub-receipt-submit" class="btn btn-green" onclick="submitSubReceipt()">إرسال إيصال الدفع — '+egp(ctx.amount)+'</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small muted" style="margin:12px 0 4px">بعد الإرسال يبقى إيصالك «بانتظار تأكيد المالك» — ولن يتغير اشتراكك إلى «مدفوع» إلا بعد تأكيده.</p>';
   openModal(h);
@@ -6973,19 +6974,36 @@ async function openSubPayment(ctx){
   }
   subPayMethodChanged();
 }
+/* دفع المستحقات (أحمد 2026-12-08): صورة الإيصال المرفقة في نافذة
+   الدفع — اختياري، وبديل لرقم العملية لغير الكاش. */
+async function subReceiptPhotoUrl(){
+  var inp = document.getElementById('sub-receipt-photo');
+  if(!inp || !inp.files || !inp.files.length) return undefined;
+  var st = document.getElementById('sub-receipt-photo-status');
+  if(st) st.textContent = 'جارٍ رفع صورة الإيصال…';
+  var url = await uploadPhotoFile(inp.files[0], 'receipt');
+  if(st) st.textContent = 'تم رفع صورة الإيصال.';
+  return url;
+}
+function subReceiptPhotoSelected(){
+  var inp = document.getElementById('sub-receipt-photo');
+  return !!(inp && inp.files && inp.files.length);
+}
 async function submitSubReceipt(){
   var ctx = PAYCTX; if(!ctx) return;
   var sel = document.querySelector('input[name="sub-pay-method"]:checked');
   var method = sel ? sel.value : 'cash';
   var receiptEl = document.getElementById('sub-receipt-number');
   var receipt = receiptEl ? receiptEl.value.trim() : '';
-  if(method !== 'cash' && !receipt){ toast('أدخل رقم العملية / الإيصال للتحويل.', true); return; }
+  if(method !== 'cash' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
   var b = bizOf(ctx.biz);
   if(!b || !b.uuid){ toast('تعذّر تحديد نشاطك على المنصة — نسّق الدفع مع الإدارة مباشرة.', true); return; }
   var btn = document.getElementById('sub-receipt-submit');
   if(btn) btn.disabled = true;
   try {
-    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: ctx.amount, receiptNumber: receipt || undefined});
+    var photoUrl;
+    try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(btn) btn.disabled = false; toast('تعذّر رفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
+    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: ctx.amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl});
     closeModal();
     addLog('أرسل «'+b.name+'» إيصال دفع اشتراك ('+egp(ctx.amount)+' عبر '+subPayMethodLabel(method)+') — بانتظار تأكيد المالك.');
     toast('تم إرسال الإيصال — بانتظار تأكيد مالك المنصة، وسيُفعَّل اشتراكك فور تأكيده.');
@@ -17613,6 +17631,7 @@ function openCommPayment(bizId){
     + '</div></div>'
     + '<div id="sub-pay-details" style="margin-top:10px"></div>'
     + '<div class="field" id="sub-receipt-field" style="display:none;margin-top:12px"><label for="sub-receipt-number">رقم العملية / الإيصال (إلزامي للتحويل)</label><input id="sub-receipt-number" type="text" maxlength="64" placeholder="مثال: TXN-123456" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
+    + '<div class="field" style="margin-top:12px"><label for="sub-receipt-photo">صورة الإيصال (اختياري — بديل لرقم العملية)</label><input id="sub-receipt-photo" type="file" accept="image/*" style="width:100%" /><span class="small muted" id="sub-receipt-photo-status"></span></div>'
     + '<div class="form-actions" style="margin-top:16px"><button id="comm-receipt-submit" class="btn btn-green" onclick="submitCommReceipt()">إرسال إيصال العمولة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small muted" style="margin:12px 0 4px">بعد الإرسال يبقى إيصالك «بانتظار تأكيد المالك» — ولن تُصفَّر عمولتك إلا بعد تأكيده.</p>';
   openModal(h);
@@ -17630,13 +17649,15 @@ async function submitCommReceipt(){
   if(d && d.owed > 0 && amount > d.owed){ toast('المبلغ أكبر من العمولة المستحقة عليك (' + egp(d.owed) + ').', true); return; }
   var receiptEl = document.getElementById('sub-receipt-number');
   var receipt = receiptEl ? receiptEl.value.trim() : '';
-  if(method !== 'cash' && !receipt){ toast('أدخل رقم العملية / الإيصال للتحويل.', true); return; }
+  if(method !== 'cash' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
   var b = bizOf(ctx.biz);
   if(!b || !b.uuid){ toast('تعذّر تحديد نشاطك على المنصة — نسّق الدفع مع الإدارة مباشرة.', true); return; }
   var btn = document.getElementById('comm-receipt-submit');
   if(btn) btn.disabled = true;
   try{
-    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: amount, receiptNumber: receipt || undefined, kind: 'commission'});
+    var photoUrl;
+    try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(btn) btn.disabled = false; toast('تعذّر رفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
+    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl, kind: 'commission'});
     closeModal();
     W2_VENDOR_COMM[ctx.biz] = null;
     addLog('أرسل «' + b.name + '» إيصال دفع عمولة (' + egp(amount) + ' عبر ' + subPayMethodLabel(method) + ') — بانتظار تأكيد المالك.');
@@ -19153,6 +19174,7 @@ function adminSubs(){
      confirmation + the owner's own payment details (where merchants
      pay him). Both sections are lazy-loaded server data. */
   h += w4PendingSubReceiptsHTML();
+  h += w4OwnerWalletHTML();
   h += w4OwnerPayDetailsHTML();  h += '<div class="sec-head" style="margin-top:8px"><h2>حالة سداد أصحاب الأنشطة</h2><span class="line"></span><p>الاستحقاق: '+nextDueStr()+'</p></div>';
   h += '<div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
@@ -19198,8 +19220,65 @@ function vendorSub(b, sub){
   }
   if(!revHasSub(b)) h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>نشاطك بنموذج «عمولة فقط» — مفيش اشتراك شهري عليك؛ عمولتك المستحقة وطريقة دفعها في بطاقة «عمولة المنصة المستحقة عليك» بالأسفل.</span></div>';
   h += '</section>';
+  h += w2VendorAccountHTML(b);
   if(revHasComm(b)) h += w2VendorCommHTML(b);
   return h;
+}
+/* دفع المستحقات (أحمد 2026-12-08): حساب التاجر على السيستم +
+   إيصالاته (معلّق/مؤكد/مرفوض). undefined = loading, null = failed. */
+var W2_VENDOR_ACCOUNT = undefined;
+var W2_VENDOR_RECEIPTS = undefined;
+var W2_VENDOR_ACCOUNT_BIZ = null;
+var W2_VENDOR_ACCOUNT_SYNCING = false;
+function w2LoadVendorAccount(uuid){
+  return Promise.all([
+    apiGet('/finance/vendor-account?vendorId=' + encodeURIComponent(uuid)).then(function(d){
+      W2_VENDOR_ACCOUNT = (d && d.vendors && d.vendors[0]) || null;
+    }).catch(function(){ W2_VENDOR_ACCOUNT = null; }),
+    apiGet('/subscriptions/vendor/' + encodeURIComponent(uuid) + '/receipts').then(function(d){
+      W2_VENDOR_RECEIPTS = Array.isArray(d) ? d : [];
+    }).catch(function(){ W2_VENDOR_RECEIPTS = null; }),
+  ]);
+}
+function w2VendorAccountHTML(b){
+  var uuid = b && b.uuid;
+  if(!uuid) return '';
+  if(W2_VENDOR_ACCOUNT_BIZ !== uuid){ W2_VENDOR_ACCOUNT = undefined; W2_VENDOR_RECEIPTS = undefined; W2_VENDOR_ACCOUNT_BIZ = uuid; }
+  if(W2_VENDOR_ACCOUNT === undefined || W2_VENDOR_RECEIPTS === undefined){
+    if(!W2_VENDOR_ACCOUNT_SYNCING){
+      W2_VENDOR_ACCOUNT_SYNCING = true;
+      w2LoadVendorAccount(uuid).then(function(){ W2_VENDOR_ACCOUNT_SYNCING = false; try{ render(); }catch(e){} });
+    }
+    return '<section class="card form-card" style="max-width:720px;margin-top:16px"><h3 style="margin:0 0 6px">حسابي على المنصة</h3><div class="empty">جارٍ تحميل حسابك…</div></section>';
+  }
+  var a = W2_VENDOR_ACCOUNT;
+  var h = '<section class="card form-card" style="max-width:720px;margin-top:16px"><h3 style="margin:0 0 6px">حسابي على المنصة</h3>';
+  if(!a){
+    return h + '<div class="empty">تعذّر تحميل حسابك — أعد فتح التبويب.</div></section>';
+  }
+  h += '<div class="kv"><span>مبيعاتي (المدفوعة فعلًا)</span><b>' + egp(Number(a.sales) || 0) + '</b></div>'
+    + '<div class="kv"><span>مرتجعات معتمدة</span><b>' + egp(Number(a.returns) || 0) + '</b></div>'
+    + '<div class="kv"><span>اشتراكات دفعتها</span><b>' + egp(Number(a.subscriptionPaid) || 0) + '</b></div>'
+    + '<div class="kv"><span>عمولات دفعتها</span><b>' + egp(Number(a.commissionPaid) || 0) + '</b></div>'
+    + '<div class="kv"><span>رصيد حسابي</span><b class="price">' + egp(Number(a.accountBalance) || 0) + '</b></div>'
+    + '<p class="small muted" style="margin:8px 0 0">رصيدك = مبيعاتك − المرتجعات − الاشتراكات والعمولات اللي دفعتها فعلًا. الدفعة بتتخصم من رصيدك لحظة ما المالك يأكد استلامها بس — قبل التأكيد مفيش خصم والمبلغ يفضل مستحق.</p>';
+  if(W2_VENDOR_RECEIPTS === null){
+    h += '<div class="empty">تعذّر تحميل إيصالاتك.</div>';
+  } else if(!W2_VENDOR_RECEIPTS.length){
+    h += '<p class="small muted">مفيش إيصالات مستحقات مرسلة لسه.</p>';
+  } else {
+    h += '<h4 style="margin:14px 0 8px">إيصالاتي</h4><div class="grid" style="gap:8px">';
+    W2_VENDOR_RECEIPTS.forEach(function(r){
+      var st = r.status === 'confirmed' ? 'مؤكد' : r.status === 'rejected' ? 'مرفوض' : 'بانتظار تأكيد المالك';
+      h += '<div class="card row-card"><div class="grow"><b class="t">' + (r.kind === 'commission' ? 'عمولة' : 'اشتراك') + ' — ' + egp(Number(r.amount) || 0) + '</b> — <span class="small muted">' + esc(typeof subPayMethodLabel === 'function' ? subPayMethodLabel(r.method) : r.method) + ' — ' + esc(st) + '</span><br />'
+        + '<span class="small muted">رقم الإيصال: <b dir="ltr">' + esc(r.receiptNumber || '—') + '</b>'
+        + (r.receiptPhotoUrl ? ' — <a href="' + esc(r.receiptPhotoUrl) + '" target="_blank" rel="noopener">صورة الإيصال</a>' : '')
+        + (r.rejectReason ? ' — السبب: ' + esc(r.rejectReason) : '')
+        + ' — أُرسل: ' + esc(r.createdAt ? String(r.createdAt).slice(0, 10) : '—') + '</span></div></div>';
+    });
+    h += '</div>';
+  }
+  return h + '</section>';
 }
 function vendorPay(){
   var b = bizOf(VENDOR_BIZ);
@@ -26717,6 +26796,7 @@ function w4PendingSubReceiptsHTML(){
     var meth = (typeof subPayMethodLabel === 'function') ? subPayMethodLabel(r.method) : r.method;
     h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.vendorName || 'نشاط') + ' — ' + egp(Number(r.amount) || 0) + '</b>' + (r.kind ? ' <span class="pill ' + (r.kind === 'commission' ? 'pill-gold' : 'pill-conf') + '">' + (r.kind === 'commission' ? 'عمولة' : 'اشتراك') + '</span>' : '') + ' — <span class="small muted">' + esc(meth) + '</span><br />'
       + '<span class="small muted">رقم الإيصال: <b dir="ltr">' + esc(r.receiptNumber || '—') + '</b>'
+      + (r.receiptPhotoUrl ? ' — <a href="' + esc(r.receiptPhotoUrl) + '" target="_blank" rel="noopener">عرض صورة الإيصال</a>' : '')
       + (r.ownerName ? ' — ' + (r.ownerTitle ? esc(r.ownerTitle) : 'صاحب النشاط') + ': <b>' + esc(r.ownerName) + '</b>' : '')
       + (r.ownerPhone ? ' — <span dir="ltr">' + esc(r.ownerPhone) + '</span>' : '')
       + ' — أُرسل: ' + esc(r.createdAt ? String(r.createdAt).slice(0, 10) : '—') + '</span></div>'
@@ -26733,6 +26813,7 @@ function w4ConfirmSubReceipt(receiptId){
     var _rc = null; try{ (W4_PENDING_SUB_RECEIPTS || []).forEach(function(_x){ if(_x && _x.id === receiptId) _rc = _x; }); }catch(e){}
     toast(_rc && _rc.kind === 'commission' ? 'تم تأكيد إيصال العمولة — سُجّل الدفع.' : 'تم تأكيد الإيصال — سُجّل الدفع ونُشّط الاشتراك.');
     W4_PENDING_SUB_RECEIPTS = undefined;
+    W4_OWNER_WALLET = undefined;
     try{ if(typeof W4_FIN_LEDGER !== 'undefined') W4_FIN_LEDGER = undefined; }catch(e){}
     var p = refreshServerVendors();
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
@@ -26744,8 +26825,41 @@ function w4RejectSubReceipt(receiptId){
   apiPost('/subscriptions/receipts/' + receiptId + '/reject', {}).then(function(){
     toast('تم رفض الإيصال — أُبلغ صاحب النشاط ويمكنه إعادة الإرسال بإيصال صحيح.');
     W4_PENDING_SUB_RECEIPTS = undefined;
+    W4_OWNER_WALLET = undefined;
     try{ render(); }catch(e){}
   }).catch(function(e){ w4Err(e); });
+}
+/* دفع المستحقات (أحمد 2026-12-08 22:24): محفظة المالك — الإيصالات
+   المعلقة بانتظار التأكيد + ما حُصّل فعلًا. undefined = loading,
+   null = failed, object = loaded. */
+var W4_OWNER_WALLET = undefined;
+var W4_OWNER_WALLET_SYNCING = false;
+function w4LoadOwnerWallet(){
+  return apiGet('/subscriptions/owner-wallet').then(function(d){
+    W4_OWNER_WALLET = d || {};
+  }).catch(function(){
+    W4_OWNER_WALLET = null;
+  });
+}
+function w4OwnerWalletHTML(){
+  if(W4_OWNER_WALLET === undefined){
+    if(!W4_OWNER_WALLET_SYNCING){
+      W4_OWNER_WALLET_SYNCING = true;
+      w4LoadOwnerWallet().then(function(){ W4_OWNER_WALLET_SYNCING = false; try{ render(); }catch(e){} });
+    }
+    return '<div class="empty">جارٍ تحميل محفظة المالك…</div>';
+  }
+  if(W4_OWNER_WALLET === null){
+    return '<div class="empty">تعذّر تحميل محفظة المالك — أعد فتح التبويب.</div>';
+  }
+  var c = W4_OWNER_WALLET.collected || {};
+  var h = '<div class="sec-head" style="margin-top:8px"><h2>محفظة المالك — مستحقات بانتظار التأكيد</h2><span class="line"></span><p>' + (W4_OWNER_WALLET.pendingCount || 0) + ' إيصال معلّق</p></div>'
+    + '<section class="card form-card" style="margin-bottom:16px"><div class="kv"><span>معلّق بانتظار تأكيدك</span><b class="price" style="font-size:1.2rem">' + egp(Number(W4_OWNER_WALLET.pendingTotal) || 0) + '</b></div>'
+    + '<div class="kv"><span>حُصّل اشتراكات (كل الوقت)</span><b>' + egp(Number(c.subscriptionLifetime) || 0) + '</b></div>'
+    + '<div class="kv"><span>حُصّل عمولات (كل الوقت)</span><b>' + egp(Number(c.commissionLifetime) || 0) + '</b></div>'
+    + '<div class="kv"><span>حُصّل هذا الشهر (اشتراك / عمولة)</span><b>' + egp(Number(c.subscriptionThisMonth) || 0) + ' / ' + egp(Number(c.commissionThisMonth) || 0) + '</b></div>'
+    + '<p class="small muted" style="margin:8px 0 0">الإيصال المعلّق يظهر هنا لحظة إرساله من التاجر، ويختفي من «معلّق» لحظة ضغطك «تأكيد الاستلام» — فيتصفّر بند المحفظة ويُخصم المبلغ من حساب التاجر على السيستم في نفس اللحظة. الرفض يلغي البند بلا مال محصّل.</p></section>';
+  return h;
 }
 /* Owner payment details (bank / wallets / InstaPay) that merchants
    see when they pay their subscription. undefined = loading,
