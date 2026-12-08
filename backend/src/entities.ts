@@ -2328,6 +2328,52 @@ export class ExpenseCategory {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** قاعدة مصروف متكرر (شريحة الميزانية 7/8 — مصروفات متكررة
+ *  وتذكيرات، Ahmed 2026-12-08): المالك (أو حامل budget.manage)
+ *  يعرّفها مرة واحدة — الفئة + المبلغ + يوم الشهر للاستحقاق +
+ *  بيان — وتوليد الشهر ينشئ منها مصروفًا فعليًا (PlatformCost)
+ *  في يوم استحقاقها. يوم الشهر 1–31؛ إن زاد عن أيام الشهر
+ *  (مثلًا 31 في فبراير) يستحق في آخر يوم فيه (انظر
+ *  recurring-expenses.ts: dueDateForMonth). لا مجدول داخلي
+ *  في التطبيق — التوليد يدوي من زر/نقطة نهاية (موثّق في الواجهة
+ *  وفي عقد التقرير المالي). */
+@Entity('recurring_expense_rules')
+@Index(['categoryId'])
+@Index(['isActive'])
+export class RecurringExpenseRule {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** فئة المصروف (ExpenseCategory) — إلزامية (بلا «غير مصنّف» هنا). */
+  @Column({ type: 'uuid' }) categoryId!: string;
+  /** بيان المصروف المولَّد (مثلًا «إيجار المقر»). */
+  @Column() label!: string;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** يوم الشهر للاستحقاق (1–31). */
+  @Column({ type: 'int' }) dayOfMonth!: number;
+  /** false = متوقفة (لا توليد ولا تذكير حتى تُفعَّل). */
+  @Column({ type: 'boolean', default: true }) isActive!: boolean;
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** علامة توليد شهر لقاعدة متكررة — قيد فريد (قاعدة/شهر) يجعل
+ *  التوليد لا يتكرر (idempotent) حتى مع ضغط الزر مرتين أو
+ *  استدعاء نقطة النهاية مرتين: التوليد الثاني يرى العلامة
+ *  فيتخطى القاعدة. costId هو المصروف الفعلي المولَّد (يبقى
+ *  مصروفًا عاديًا في PlatformCost حتى لو مُسحت القاعدة). */
+@Entity('recurring_expense_generations')
+@Unique(['ruleId', 'month'])
+export class RecurringExpenseGeneration {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) ruleId!: string;
+  /** شهر التوليد بصيغة YYYY-MM. */
+  @Column({ type: 'varchar', length: 7 }) month!: string;
+  /** المصروف الفعلي المولَّد (PlatformCost). */
+  @Column({ type: 'uuid' }) costId!: string;
+  @Column({ type: 'varchar', nullable: true }) generatedById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -2344,4 +2390,5 @@ export const ALL_ENTITIES = [
   Banner, Settlement,
   Review,
   PushSubscription,
-  ServiceRequestQuote, NewsItem, PlatformCost, ExpenseCategory,];
+  ServiceRequestQuote, NewsItem, PlatformCost, ExpenseCategory,
+  RecurringExpenseRule, RecurringExpenseGeneration,];
