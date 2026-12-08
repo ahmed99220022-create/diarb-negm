@@ -17,6 +17,7 @@ import { ServiceRequestsModule } from './service-requests/service-requests.modul
 import { BannersModule } from './banners/banners.module';
 import { SettlementsModule } from './settlements/settlements.module';
 import { ReviewsModule } from './reviews/reviews.module';
+import { TryAlsoModule } from './try-also';
 import { PushModule } from './push/push.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { FinanceModule } from './finance/finance.module';
@@ -130,6 +131,7 @@ export class HealthController {
     BannersModule,
     SettlementsModule,
     ReviewsModule,
+    TryAlsoModule,
     PushModule,
     UploadsModule,
     FinanceModule,
