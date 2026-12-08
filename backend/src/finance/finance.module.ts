@@ -1306,6 +1306,9 @@ export class FinanceService {
         l.push(h); histByPlan.set(h.planId, l);
       }
       for (const v of vendors) {
+        // نفس فلتر subscriberRows في تقرير المستحقات (duesSummary):
+        // المعلّق/المرفوض لا يدخل في المستحقات — وإلا اختلف السطحان.
+        if (v.status === 'pending' || v.status === 'rejected') continue;
         const vSubs = subsByVendor.get(v.id) ?? [];
         if (!vSubs.length) continue;
         const latest = vSubs[vSubs.length - 1];
