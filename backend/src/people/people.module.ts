@@ -538,7 +538,13 @@ export class PeopleService {
       existing.vehicleType = vehicleType ?? existing.vehicleType;
       existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
       existing.coverageAreas = coverageAreas ?? existing.coverageAreas;
-      existing.company = company;
+      // F32 (courier-deep): a re-registration re-opens with the NEW
+      // details — but only the fields the new form actually carries.
+      // Company was unconditionally overwritten (null when the form
+      // sent none), while vehicle/coverage right above preserve on
+      // undefined — so a rejected courier who re-applied via the join
+      // form (no company field) silently lost his affiliation.
+      if (dto.company !== undefined) existing.company = company;
       existing.note = dto.note ?? existing.note ?? null;
       existing.status = 'pending_approval';
       existing.gpsAcknowledged = true;
@@ -602,7 +608,14 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
-    c.company = dto.company?.trim() ? dto.company.trim() : null;
+    // F32 (courier-deep): PATCH is partial — a vehicle/coverage-only
+    // correction must NOT wipe the affiliation. The line below used to
+    // assign unconditionally (null when the body carried no company),
+    // although the vehicle/coverage lines right after preserve on
+    // undefined. Explicit '' / null still clears it → freelance («حر»).
+    if (dto.company !== undefined) {
+      c.company = dto.company?.trim() ? dto.company.trim() : null;
+    }
     const vehicleType = normalizeVehicleType(dto.vehicleType);
     if (vehicleType !== undefined) c.vehicleType = vehicleType;
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas);

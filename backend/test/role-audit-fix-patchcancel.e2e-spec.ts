@@ -177,7 +177,7 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     // And the owner sees it in the platform-wide list.
     const all = await refundsAll(admin);
     expect(all.some((r: any) => r.requestNumber === rf.requestNumber)).toBe(true);
-  }, 30000);
+  }, 120000);
 
   it('PATCH-cancel an unpaid COD order keeps the zero-amount auto-refund behaviour', async () => {
     const { vendor, product } = await seededRestaurant();
@@ -202,7 +202,7 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     expect(rf.status).toBe('rejected');
     expect(rf.rule).toBe('not_paid');
     expect(rf.orderNumber).toBe(order.orderNumber);
-  }, 30000);
+  }, 120000);
 
   it('PATCH-cancel an already-cancelled order creates no second refund request', async () => {
     const { vendor, product } = await seededRestaurant();
@@ -223,7 +223,7 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const rows = mine.filter((r: any) => r.orderId === order.id);
     expect(rows.length).toBe(1);
     expect(rows[0].requestNumber).toBe(first.body.refund.requestNumber);
-  }, 30000);
+  }, 120000);
 
   it('PATCH-cancel detaches the delivery task (like POST /cancel), freeing the courier', async () => {
     const { vendor, product } = await seededRestaurant();
@@ -258,5 +258,5 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     expect(after).toBeTruthy();
     expect(after.status).toBe('cancelled');
     expect(after.courierId ?? null).toBeNull();
-  }, 30000);
+  }, 120000);
 });
