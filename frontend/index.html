@@ -5545,6 +5545,7 @@ function renderAdmin(){
     + atb('complaints','الشكاوى والاقتراحات ('+S.complaints.filter(function(c){return c.status==='new';}).length+' جديدة)')
     + atb('tasks','المهام الداخلية ('+(S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length+' نشطة)')
     + atb('settings','إعدادات المنصة')
+    + atb('hosting','الاستضافة والرصيد')
     + atb('comm','العمولات')
     + atb('log','سجل العمليات')
     + atb('loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)'))
@@ -5572,6 +5573,7 @@ function renderAdmin(){
   else if(adminTab==='tasks' && typeof adminInternalTasks==='function') h += adminInternalTasks();
   else if(adminTab==='ordersbookings' && typeof adminOrdersBookings==='function') h += adminOrdersBookings();
   else if(adminTab==='settings') h += adminSettings();
+  else if(adminTab==='hosting') h += adminHosting();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='loyalty') h += adminLoyalty();
   else h += adminLog();
@@ -8836,7 +8838,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    الحذف. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -13783,7 +13785,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -13835,6 +13837,11 @@ function adminTabVisible(tab){
   /* F15: manage يضمّ القراءة لغرض الظهور — دور يحمل tasks.manage
      (الدعم) يرى تبويب المهام وإن لم يحمل tasks.view صراحةً؛ manage
      خانة مستقلة في المصفوفة (F13) لكنها تعني عمليًا كل شيء في نطاقها. */
+  /* الاستضافة والرصيد (2026-12-08): يظهر لمن يحمل hosting.view أو
+     hosting.pay — والـ pay وحدها تكفي (تضم المتابعة). الفحص عبر
+     wHostHasSrvPerm لا canNow، لأن canNow('hosting','m') يبحث عن
+     كود 'hosting.manage' غير الموجود أصلًا. */
+  if(tab === 'hosting') return wHostCanView();
   return canNow(d, 'r') || canNow(d, 'm');
 }
 function vendorVis(k){
@@ -18977,7 +18984,7 @@ function renderAdmin(){
     {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
-    {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
+    {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
   adminGroups.forEach(function(gr){
     var inner = '';
@@ -19030,9 +19037,177 @@ function renderAdmin(){
   else if(adminTab==='ordersbookings' && typeof adminOrdersBookings==='function') h += adminOrdersBookings();
   else if(adminTab==='ownerops' && typeof w45OwnerOps==='function') h += w45OwnerOps();
   else if(adminTab==='settings') h += adminSettings();
+  else if(adminTab==='hosting') h += adminHosting();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='loyalty') h += adminLoyalty();
   else h += adminLog();
+  return h;
+}
+/* ================= الاستضافة والرصيد (2026-12-08) =================
+   قسم لوحة المالك «الاستضافة والرصيد»: رصيد Railway (مستهلك/متبقي/
+   نسبة/معدل حرق/متوقع يخلص إمتى) + صلاحيتا hosting.view (متابعة بس)
+   و hosting.pay (متابعة + طلب ترقية/دفع + طلب تغيير مزود) + تسجيل
+   طلب تغيير مزود معلّق بعد فحص /health للرابط الجديد.
+   حدود صريحة: مفيش شحن داخل التطبيق (Railway مبتتشحنش) — زر الدفع
+   يسجّل الطلب فقط ويعرض رابط فوترة Railway، والدفع نفسه محتاج بطاقة
+   والبطاقات ممنوعة حاليًا بقرار المالك؛ ومفيش نقل بضغطة واحدة —
+   التفعيل الفعلي (تغيير API_BASE) بيتم في جولة نشر جاية. القسم مخفي
+   تمامًا عمّن لا يحمل الصلاحية (adminTabVisible ← wHostCanView). */
+/* هل يحمل الفاعل كود استضافة؟ نفس نمط w19HasReportsPerm — المالك
+   دائمًا (ما لم يكن منتحلًا)؛ وفي وضع «تصرّف كموظف» تُقرأ صلاحيات
+   الدور المُنتحَل من الخادم (W4.employees ← customRoleId ← W4.roles)
+   أولًا ثم الخريطة المحلية؛ وفي جلسة موظف دخل بنفسه تُقرأ صلاحيات
+   الجلسة (S.serverPerms). قراءة فقط — لا تمنح أي صلاحية جديدة. */
+function wHostHasSrvPerm(code){
+  if(typeof actingAs !== 'undefined' && actingAs){
+    var sp = null;
+    try{
+      var emp = null;
+      (W4.employees || []).forEach(function(x){ if(x && x.id === actingAs) emp = x; });
+      var rid = emp ? w4EmpCustomRoleId(emp) : '';
+      if(rid) (W4.roles || []).forEach(function(x){ if(x && x.id === rid) sp = x; });
+    }catch(e){}
+    if(sp && Array.isArray(sp.permissions)) return sp.permissions.indexOf('*') > -1 || sp.permissions.indexOf(code) > -1;
+    var r = null; try{ r = actingRole(); }catch(e){}
+    if(r && Array.isArray(r.permissions)) return r.permissions.indexOf('*') > -1 || r.permissions.indexOf(code) > -1;
+    if(r && r.perms){
+      try{ return can(r, code === 'hosting.pay' ? 'hosting.pay' : 'hosting', 'r'); }catch(e){ return false; }
+    }
+    /* جلسة موظف دخل بنفسه: actingAs مضبوط لكن لا دور محلّي — لا
+       يُرجَع false هنا؛ صلاحيات الجلسة نفسها (S.serverPerms) هي
+       الحقيقة وتُقرأ أدناه. أما المالك المُنتحِل بلا دور محلول
+       فيُحجب بأمان. */
+    if(typeof w4IsOwner === 'function' && w4IsOwner()) return false;
+  }
+  try{ if(typeof w4IsOwner === 'function' && w4IsOwner()) return true; }catch(e){}
+  if(typeof S !== 'undefined' && S && Array.isArray(S.serverPerms)){
+    var p = S.serverPerms;
+    return p.indexOf('*') > -1 || p.indexOf(code) > -1;
+  }
+  return false;
+}
+function wHostCanView(){ return wHostHasSrvPerm('hosting.view') || wHostHasSrvPerm('hosting.pay'); }
+function wHostCanPay(){ return wHostHasSrvPerm('hosting.pay'); }
+function wHostLoad(){
+  if(!wHostCanView()) return;
+  if(typeof W4 === 'undefined' || !W4) return;
+  if(!W4.hosting) W4.hosting = {};
+  var H = W4.hosting;
+  if(H.loading) return;
+  H.loading = true; H.error = null;
+  Promise.all([
+    apiGet('/admin/hosting/status'),
+    apiGet('/admin/hosting/providers'),
+    apiGet('/admin/hosting/switch/status'),
+  ]).then(function(res){
+    H.status = res[0]; H.providers = res[1]; H.switchStatus = res[2];
+    H.loading = false; H.loadedAt = Date.now();
+    if(adminTab === 'hosting') render();
+  }).catch(function(e){
+    H.loading = false;
+    H.error = (e && e.message) ? e.message : 'تعذّر تحميل حالة الاستضافة';
+    if(adminTab === 'hosting') render();
+  });
+}
+function wHostInitiatePayment(){
+  if(!wHostCanPay()){ denyPerm('طلب ترقية الاستضافة'); return; }
+  var H = W4.hosting || {};
+  if(H.payBusy) return;
+  H.payBusy = true; render();
+  apiPost('/admin/hosting/payment/initiate', {}).then(function(res){
+    H.payBusy = false; H.payResult = res;
+    try{ addLog('سجّل ' + actorLabel() + ' طلب ترقية استضافة إلى Hobby (5 دولار/شهر) — طلب مسجَّل فقط، ولم يُدفع أي مبلغ.'); }catch(e){}
+    render();
+    toast('سُجّل طلب الترقية — ولم يُدفع أي مبلغ. الدفع يتم على صفحة فوترة Railway ويحتاج بطاقة.');
+  }).catch(function(e){ H.payBusy = false; render(); w4Err(e); });
+}
+function wHostRequestSwitch(){
+  if(!wHostCanPay()){ denyPerm('طلب تغيير مزود الاستضافة'); return; }
+  var sel = document.getElementById('host-sw-provider');
+  var inp = document.getElementById('host-sw-url');
+  var provider = sel ? sel.value : '';
+  var url = inp ? inp.value.trim() : '';
+  if(!url){ toast('أدخل رابط الباكند الجديد أولًا.', true); return; }
+  var H = W4.hosting || {};
+  if(H.swBusy) return;
+  H.swBusy = true; H.swError = null; render();
+  apiPost('/admin/hosting/switch/request', {provider: provider, newBaseUrl: url}).then(function(res){
+    H.swBusy = false;
+    H.switchStatus = {pending: res};
+    try{ addLog('سجّل ' + actorLabel() + ' طلب تغيير مزود استضافة إلى ' + provider + ' (' + url + ') بعد فحص /health سليم — طلب معلّق حتى جولة النشر الجاية.'); }catch(e){}
+    render();
+    toast('تم فحص الرابط وتسجيل طلب التغيير — التفعيل في جولة النشر الجاية.');
+  }).catch(function(e){
+    H.swBusy = false;
+    H.swError = (e && e.message) ? String(e.message) : 'تعذّر فحص الرابط';
+    render();
+  });
+}
+function adminHosting(){
+  if(!wHostCanView()) return '';
+  var H = (typeof W4 !== 'undefined' && W4 && W4.hosting) ? W4.hosting : null;
+  if(!H || (!H.status && !H.loading && !H.error)){
+    if(!H){ if(typeof W4 !== 'undefined' && W4) W4.hosting = {}; }
+    wHostLoad();
+    return '<div class="panel-head"><h1>الاستضافة والرصيد</h1></div><div class="empty">جارٍ تحميل حالة الاستضافة…</div>';
+  }
+  if(H.loading && !H.status) return '<div class="panel-head"><h1>الاستضافة والرصيد</h1></div><div class="empty">جارٍ تحميل حالة الاستضافة…</div>';
+  var h = '<div class="panel-head"><h1>الاستضافة والرصيد</h1><span class="demo-badge">Railway</span> <button class="btn btn-ghost btn-sm" onclick="wHostLoad()">تحديث الآن</button></div>';
+  if(H.error && !H.status){
+    return h + '<div class="notice notice-red">' + icon('x') + '<span><b>تعذّر تحميل حالة الاستضافة.</b><br />' + esc(H.error) + '</span></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="wHostLoad()">إعادة المحاولة</button></div>';
+  }
+  var st = H.status || {};
+  var used = Number(st.usedUsd || 0), rem = Number(st.remainingUsd || 0), pct = Number(st.percentUsed || 0);
+  var burn = Number(st.dailyBurnUsd || 0);
+  h += '<section class="card form-card" style="margin-bottom:16px"><div class="sec-head"><h2>رصيد Railway الشهري</h2><span class="line"></span></div>'
+    + '<div style="display:flex;gap:18px;flex-wrap:wrap;font-size:1.05rem"><span>المستهلك: <b>' + used.toFixed(2) + ' $</b></span><span>المتبقي: <b>' + rem.toFixed(2) + ' $</b></span><span>من رصيد: <b>' + Number(st.creditLimitUsd || 5).toFixed(2) + ' $</b></span><span>معدل الحرق: <b>' + burn.toFixed(2) + ' $/يوم</b></span><span>متوقع يخلص: <b>' + (st.projectedExhaustionDate ? esc(st.projectedExhaustionDate) : '—') + '</b></span></div>'
+    + '<div style="height:14px;border-radius:8px;background:var(--line);margin:12px 0 6px;overflow:hidden"><div style="height:100%;width:' + Math.min(100, pct) + '%;background:' + (pct >= 90 ? 'var(--red,#b3261e)' : (pct >= 70 ? 'var(--gold)' : 'var(--green-700)')) + '"></div></div>'
+    + '<p class="small muted" style="margin:0">' + pct.toFixed(1) + '% من الرصيد مستهلك — الفترة من ' + esc(st.periodStart || '—') + ' — حالة الباكند: ' + esc((st.backendHealth && st.backendHealth.status) || '—') + ' — طلبات منذ الإقلاع: ' + Number((st.backendHealth && st.backendHealth.requestCount) || 0) + '</p>'
+    + (st.source === 'estimate'
+      ? '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span><b>تقدير مش رقم Railway الرسمي.</b> ' + esc(st.sourceNoteAr || '') + '</span></div>'
+      : '<div class="notice notice-green" style="margin-top:12px">' + icon('check') + '<span>' + esc(st.sourceNoteAr || 'رقم حيّ من Railway API.') + '</span></div>')
+    + ((!st.tokenConnected)
+      ? '<p class="small muted" style="margin:10px 0 0">القراءة الحيّة غير متصلة — توكن Railway (RAILWAY_API_TOKEN) لم يُضبط بعد. يدخله المالك لاحقًا من تدفق آمن، وممنوع كتابته في أي ملف أو شات.</p>'
+      : '')
+    + '</section>';
+  var provs = (H.providers && H.providers.providers) || [];
+  if(provs.length){
+    h += '<section class="card form-card" style="margin-bottom:16px"><div class="sec-head"><h2>مزودو الاستضافة</h2><span class="line"></span></div><div class="grid" style="gap:8px">'
+      + provs.map(function(p){
+          return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b>' + esc(p.name) + '</b>' + (p.current ? ' <span class="pill pill-paid">الحالي</span>' : '') + '<br /><span class="small muted">' + esc(p.freeNoteAr || '') + '</span></div></div>';
+        }).join('')
+      + '</div></section>';
+  }
+  var canPay = wHostCanPay();
+  h += '<section class="card form-card" style="margin-bottom:16px"><div class="sec-head"><h2>الدفع والترقية</h2><span class="line"></span></div>'
+    + '<div class="notice notice-gold">' + icon('info') + '<span><b>مفيش شحن داخل التطبيق — Railway مبتتشحنش أصلًا.</b> «الدفع» معناه طلب ترقية لخطة Hobby (5 دولار/شهر) + فتح صفحة فوترة Railway لإتمام الدفع هناك. <b>الدفع نفسه محتاج بطاقة، والبطاقات غير مسموحة حاليًا بقرار المالك</b> — فالزر أدناه يسجّل الطلب فقط ولا يدفع أي مبلغ.</span></div>';
+  if(canPay){
+    h += '<div class="form-actions"><button class="btn btn-green" onclick="wHostInitiatePayment()" ' + ((H.payBusy) ? 'disabled' : '') + '>' + (H.payBusy ? 'جارٍ التسجيل…' : 'تسجيل طلب ترقية إلى Hobby (5 دولار/شهر)') + '</button></div>';
+    if(H.payResult){
+      h += '<p style="margin:10px 0 0">طُلبت الترقية بتاريخ ' + esc((H.payResult.requestedAt || '').slice(0, 10)) + ' — رقم الطلب: <b>' + esc(H.payResult.id || '') + '</b><br /><a href="' + esc(H.payResult.billingUrl || 'https://railway.com/account/billing') + '" target="_blank" rel="noopener">فتح صفحة فوترة Railway</a> <span class="small muted">(الدفع هناك محتاج بطاقة — غير مسموح حاليًا)</span></p>';
+    }
+  } else {
+    h += '<p class="small muted" style="margin:10px 0 0">أنت بصلاحية متابعة بس — طلب الترقية/الدفع يحتاج صلاحية «الدفع وتغيير مزود الاستضافة» من المالك.</p>';
+  }
+  h += '</section>';
+  var pend = (H.switchStatus && H.switchStatus.pending) || null;
+  h += '<section class="card form-card" style="margin-bottom:16px"><div class="sec-head"><h2>تغيير مزود الاستضافة</h2><span class="line"></span></div>'
+    + '<p class="small muted" style="margin:0 0 12px">مفيش نقل بضغطة واحدة من اللوحة — النقل الحقيقي محتاج نشر الباكند على المزود الجديد + تغيير API_BASE في الفرونت + إعادة نشر. اللي هنا: تختار المزود الهدف وتدخل رابط الباكند الجديد، واللوحة تفحص <b>/health</b> عليه قبل التسجيل، والطلب يبقى معلّقًا حتى جولة النشر الجاية.</p>';
+  if(canPay){
+    h += '<div class="form-grid"><div class="field"><label for="host-sw-provider">المزود الهدف</label><select id="host-sw-provider">'
+      + provs.map(function(p){ return '<option value="' + esc(p.id) + '"' + (p.id === 'render' ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('')
+      + '</select></div>'
+      + '<div class="field"><label for="host-sw-url">رابط الباكند الجديد</label><input id="host-sw-url" dir="ltr" placeholder="https://myapp.onrender.com" /></div></div>'
+      + (H.swError ? '<div class="notice notice-red" style="margin-top:10px">' + icon('x') + '<span><b>فشل فحص الرابط الجديد.</b><br />' + esc(H.swError) + ' — لم يُسجَّل أي طلب.</span></div>' : '')
+      + '<div class="form-actions"><button class="btn btn-green" onclick="wHostRequestSwitch()" ' + ((H.swBusy) ? 'disabled' : '') + '>' + (H.swBusy ? 'جارٍ فحص الرابط…' : 'فحص الرابط وتسجيل طلب التغيير') + '</button></div>';
+  } else {
+    h += '<p class="small muted" style="margin:0">أنت بصلاحية متابعة بس — طلب تغيير المزود يحتاج صلاحية «الدفع وتغيير مزود الاستضافة» من المالك.</p>';
+  }
+  if(pend){
+    h += '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span><b>طلب تغيير مزود معلّق.</b><br />المزود: <b>' + esc(pend.provider || '') + '</b> — الرابط: <b dir="ltr">' + esc(pend.newBaseUrl || '') + '</b><br />فُحص /health بتاريخ ' + esc((pend.healthCheckedAt || '').slice(0, 10)) + ' — النتيجة: سليم. طُلب بتاريخ ' + esc((pend.requestedAt || '').slice(0, 10)) + '.<br />' + esc(pend.noteAr || '') + '</span></div>';
+  }
+  h += '</section>';
   return h;
 }
 /* ---------- العمولات والمتابعة: صلاحية مالك فقط + متابعة المبيعات والمشاهدات ---------- */
@@ -27343,11 +27518,11 @@ function _rolePerms(r){
   var map = {};
   if(!r) return map;
   if(r.perms && typeof r.perms === 'object' && !Array.isArray(r.perms)) return r.perms;
-  var domMap = {orders: 'orders', vendors: 'merchants', merchants: 'merchants', categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs', ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing', products: 'products', tickets: 'tickets', notifications: 'notifications', deliveries: 'deliveries', refunds: 'refunds', wallet: 'wallet', badges: 'badges', addresses: 'addresses', 'hall-pricing': 'hall-pricing', viewing: 'viewing', myorders: 'myorders', tasks: 'tasks', ops: 'ops'};
+  var domMap = {orders: 'orders', vendors: 'merchants', merchants: 'merchants', categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs', ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing', products: 'products', tickets: 'tickets', notifications: 'notifications', deliveries: 'deliveries', refunds: 'refunds', wallet: 'wallet', badges: 'badges', addresses: 'addresses', 'hall-pricing': 'hall-pricing', viewing: 'viewing', myorders: 'myorders', tasks: 'tasks', ops: 'ops', hosting: 'hosting'};
   /* F13: الأكواد الكاملة (بلا فعل قابل للاشتقاق) مجالٌ بذاتها — 'admin.reports'
      خانة قراءة في مجال 'admin.reports'، و'tickets.assign' كذلك — كما
      يحوّلها الخادم (rolePermissionsFromMap) تمامًا. */
-  var fullCodeMap = {'admin.reports': 'admin.reports', 'tickets.assign': 'tickets.assign', 'vendors.update_own': 'vendors.update_own', 'orders.confirm_payment': 'orders.confirm_payment', 'bookings.confirm_payment': 'bookings.confirm_payment', 'refunds.cash_proof': 'refunds.cash_proof', 'refunds.execute': 'refunds.execute'};
+  var fullCodeMap = {'admin.reports': 'admin.reports', 'tickets.assign': 'tickets.assign', 'vendors.update_own': 'vendors.update_own', 'orders.confirm_payment': 'orders.confirm_payment', 'bookings.confirm_payment': 'bookings.confirm_payment', 'refunds.cash_proof': 'refunds.cash_proof', 'refunds.execute': 'refunds.execute', 'hosting.pay': 'hosting.pay'};
   var allKeys = ['r', 'w', 'a', 'd', 'm'];
   var grant = function(dom, keys){
     if(!dom) return;

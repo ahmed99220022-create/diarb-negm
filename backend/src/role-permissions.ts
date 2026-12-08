@@ -61,7 +61,7 @@ function emptyPermsRow(): { r: number; w: number; a: number; d: number; m: numbe
  *  cannot be invented. */
 const GRANTABLE_DOMAINS: ReadonlySet<string> = new Set([
   'addresses', 'ads', 'badges', 'bookings', 'categories', 'couriers',
-  'deliveries', 'departments', 'employees', 'hall-pricing', 'jobs',
+  'deliveries', 'departments', 'employees', 'hall-pricing', 'hosting', 'jobs',
   'myorders', 'notifications', 'ops', 'orders', 'products', 'refunds',
   'resources', 'seekers', 'service_requests', 'subscriptions', 'tasks',
   'tickets', 'vendor_team', 'vendors', 'viewing', 'wallet',
@@ -78,6 +78,11 @@ const GRANTABLE_FULL_CODES: ReadonlySet<string> = new Set([
   'vendors.update_own',
   'orders.confirm_payment', 'bookings.confirm_payment',
   'refunds.cash_proof', 'refunds.execute',
+  // الاستضافة والرصيد (2026-12-08): 'hosting.view' متابعة بس،
+  // و'hosting.pay' متابعة + طلب ترقية/دفع + طلب تغيير مزود. 'pay'
+  // ليست فعلًا عامًا (لا تُشتق من خريطة r/w/a/d/m) — الكود كامل
+  // بذاته، وخانة قراءته في محرر الأدوار هي التي تمنحه.
+  'hosting.view', 'hosting.pay',
 ]);
 
 /** Is this code grantable to a custom role? (Exported for tests.) */
