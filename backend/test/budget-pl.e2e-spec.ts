@@ -7,9 +7,11 @@
 // ما يثبته هذا الملف (الخادم — أما إخفاء التبويب في الواجهة عن
 // التاجر/العميل فتغيير واجهة يتحقق منه check-frontend-scripts +
 // فحص المتصفح، لا من هنا):
-//  1. معادلة الربح الثابتة: profit = paid + subscription + adRevenue
-//     − commission − refunded − costs، على رد /finance/report نفسه
-//     الذي تبني منه قائمة الدخل سطورها.
+//  1. معادلة الربح (بعد تصحيح اتجاه العمولة 2026-12-08 — قرار أحمد
+//     «طالعة من التاجر وداخلة عندي»): profit = paid + subscription
+//     + adRevenue − refunded − costs، على رد /finance/report نفسه
+//     الذي تبني منه قائمة الدخل سطورها. عمولة التجار دخل مضمّن في
+//     «المدفوع» فلا تُطرح ولا تُضاف مرة ثانية.
 //  2. فلتر الفترة: من–إلى يضيّق السطور، ومن > إلى وتاريخ فاسد 400.
 //  3. التكاليف تغذي الصافي: تكلفة جديدة (POST /finance/costs) ترفع
 //     totals.costs بنفس المبلغ وتخفض الربح بنفس المبلغ.
@@ -199,13 +201,14 @@ describe('budget-pl — قائمة الدخل (إيرادات مقابل مصر�
     managerTok = await mkEmployeeWithRole(owner, 'مدير', `budget-manager-${stamp}`, ['budget.manage']);
   }, 180000);
 
-  test('معادلة الربح الثابتة على رد التقرير نفسه + فلتر الفترة', async () => {
+  test('معادلة الربح على رد التقرير نفسه + فلتر الفترة', async () => {
     const { status, body: d } = await get('/finance/report', owner);
     expect(status).toBe(200);
     const t = d.totals as Record<string, number>;
-    expect(r2(t.paid + t.subscription + t.adRevenue - t.commission - t.refunded - t.costs))
+    // عمولة التجار دخل مضمّن في المدفوع: الربح لا يطرحها ولا يضيفها.
+    expect(r2(t.paid + t.subscription + t.adRevenue - t.refunded - t.costs))
       .toBe(r2(t.profit));
-    expect(t.profitFormula).toBe('paid + subscription + adRevenue - commission - refunded - costs');
+    expect(t.profitFormula).toBe('paid + subscription + adRevenue - refunded - costs');
     // الإيرادات غير صفرية بفضل الطلب المدفوع في beforeAll.
     expect(Number(t.paid)).toBeGreaterThanOrEqual(240);
     const line = (d.lines as any[]).find((l) => l.no === orderNo);

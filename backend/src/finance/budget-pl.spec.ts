@@ -8,15 +8,15 @@ describe('budget-pl — قائمة الدخل من totals التقرير', () =>
   it('ربح: إيرادات − مصروفات = ربح الخادم', () => {
     const pl = computeBudgetPL({
       paid: 240, subscription: 100, adRevenue: 50,
-      commission: 24, refunded: 10, costs: 30, profit: 326,
+      commission: 24, refunded: 10, costs: 30, profit: 350,
     });
-    expect(pl.revenue).toEqual({ paid: 240, subscription: 100, adRevenue: 50, total: 390 });
-    expect(pl.expenses).toEqual({ commission: 24, refunded: 10, costs: 30, total: 64 });
-    expect(pl.net).toBe(326);
-    expect(pl.serverProfit).toBe(326);
+    expect(pl.revenue).toEqual({ paid: 240, subscription: 100, adRevenue: 50, vendorCommission: 24, total: 390 });
+    expect(pl.expenses).toEqual({ employeeCommission: 0, refunded: 10, costs: 30, total: 40 });
+    expect(pl.net).toBe(350);
+    expect(pl.serverProfit).toBe(350);
     expect(pl.matchesServerProfit).toBe(true);
     expect(pl.isProfit).toBe(true);
-    expect(pl.formula).toBe('paid + subscription + adRevenue - commission - refunded - costs');
+    expect(pl.formula).toBe('paid + subscription + adRevenue - refunded - costs');
   });
 
   it('خسارة: صافي سالب يُعلَّم خسارة لا ربحًا', () => {
@@ -39,15 +39,33 @@ describe('budget-pl — قائمة الدخل من totals التقرير', () =>
     expect(pl.matchesServerProfit).toBe(true);
   });
 
-  it('العمولة سطر مصروفات لا إيراد: تطرح ولا تضاف', () => {
-    // لو أُضيفت العمولة للإيرادات خطأً لكان الصافي 348 لا 326.
+  it('عمولة التجار سطر إيراد إخباري: تُعرض ولا تُضاف مرة ثانية', () => {
+    // قرار أحمد 2026-12-08: عمولة التاجر دخل («طالعة من التاجر
+    // وداخلة عندي») — سطر في الإيرادات، وهي شريحة من «المدفوع»
+    // فإجمالي الإيرادات يبقى 390 لا 414، والصافي 350 لا 326
+    // (القديم كان يطرحها) ولا 374 (لو أُضيفت مرة ثانية).
     const pl = computeBudgetPL({
       paid: 240, subscription: 100, adRevenue: 50,
-      commission: 24, refunded: 10, costs: 30, profit: 326,
+      commission: 24, refunded: 10, costs: 30, profit: 350,
     });
+    expect(pl.revenue.vendorCommission).toBe(24);
     expect(pl.revenue.total).toBe(390);
-    expect(pl.expenses.commission).toBe(24);
-    expect(pl.net).toBe(326);
+    expect(pl.expenses.employeeCommission).toBe(0);
+    expect(pl.expenses.total).toBe(40);
+    expect(pl.net).toBe(350);
+  });
+
+  it('عمولة الموظفين (إحالة) سطر مصروف: تُطرح حين تُمرَّر', () => {
+    // بلا إجمالي من الخادم في هذا الفرع (افتراضي 0)؛ وعند دمج فرع
+    // عمولات الموظفين تُمرَّر totals.employeeCommission هنا وتُطرح.
+    const pl = computeBudgetPL({
+      paid: 240, subscription: 100, adRevenue: 50,
+      commission: 24, employeeCommission: 5, refunded: 10, costs: 30, profit: 345,
+    });
+    expect(pl.expenses.employeeCommission).toBe(5);
+    expect(pl.expenses.total).toBe(45);
+    expect(pl.net).toBe(345);
+    expect(pl.matchesServerProfit).toBe(true);
   });
 
   it('عدم تطابق ربح الخادم يُكشف ولا يُخفى', () => {
