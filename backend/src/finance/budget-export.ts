@@ -1,0 +1,252 @@
+// تصدير التقارير المالية — شريحة 3 من 8 (منسق ميزانية الشركة).
+// CSV خادمي مبني من الردود القانونية نفسها (GET /finance/report +
+// /finance/ledger + /finance/costs): لا حساب جديد هنا إطلاقًا —
+// الأرقام منسوخة من التقرير كما هي، فلا يمكن أن يختلف الملف عن
+// الشاشة. معادلة الربح الثابتة (paid + subscription + adRevenue −
+// commission − refunded − costs) لا تُمسّ؛ الربح يُنسخ من
+// totals.profit كما هو، لا يُعاد حسابه من السطور.
+// الدوال نقية (بلا Nest وبلا قاعدة بيانات) حتى يغطيها الـ unit spec
+// دون تشغيل أي شيء — نفس نمط finance-buckets.ts.
+// الصيغة: UTF-8 BOM + CRLF + اقتباس عند الحاجة (RFC 4180) حتى
+// يفتح Excel الملف عربيًا سليمًا؛ المبالغ برقمين عشريين دائمًا.
+import { round2 } from './finance-buckets';
+
+/** الفئة الافتراضية للتكاليف: جدول PlatformCost على main بلا حقل
+ *  فئة أصلًا، فكل تكلفة قديمة «غير مصنّف» — نفس لفظ مواصفة
+ *  مصروفات الشركة (فرع fix-company-expenses غير المندمج) لصف
+ *  التكاليف بلا فئة. حين تُدمج الفئات يُغذَّى هذا العمود منها
+ *  دون تغيير شكل الملف. */
+export const UNCATEGORIZED_COST_CATEGORY = 'غير مصنّف';
+
+/** خلية CSV: تُقتبس فقط عند وجود فاصلة أو علامة اقتباس أو سطر
+ *  جديد (سابقة bookingsCountsCsv في admin.module.ts). */
+export function csvCell(value: unknown): string {
+  const s = value == null ? '' : String(value);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** مبلغ جنيه برقمين عشريين دائمًا — حتى تطابق الأرقام في الملف
+ *  أرقام التقرير عدديًا بلا غموض تقريب. */
+export function fmtMoney(n: number | null | undefined): string {
+  return round2(Number(n ?? 0)).toFixed(2);
+}
+
+/** صفوف CSV إلى نص ملف كامل: BOM + CRLF + سطر أخير فارغ. */
+export function csvBuild(rows: unknown[][]): string {
+  return '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+/** تسميات أنواع السطور والدفتر بالعربية — نفس ألفاظ الواجهة. */
+export const REPORT_KIND_AR: Record<string, string> = {
+  order: 'طلب', booking: 'حجز', delivery: 'توصيل',
+  subscription: 'اشتراك', ad: 'إعلان',
+};
+export const LEDGER_KIND_AR: Record<string, string> = {
+  receipt: 'إيصال مؤكد', subscription: 'اشتراك/عمولة مسددة',
+  ad: 'إعلان مدفوع', refund: 'استرداد معتمد',
+  cost: 'تكلفة', order: 'تحصيل نقدي',
+};
+export const BUCKET_AR: Record<string, string> = {
+  sold: 'مباعة / مؤكدة', pending: 'بانتظار الدفع',
+  refunded: 'مستردة', cancelled: 'ملغاة',
+};
+
+/** حد أدنى من شكل رد GET /finance/report كما يبنيه report() —
+ *  بنيوي فقط، حتى تبقى هذه الوحدة نقية بلا استيراد من الوحدة. */
+export interface ExportReportInput {
+  from: string | null;
+  to: string | null;
+  scope: string;
+  person: { type: string; id: string; name: string } | null;
+  lines: {
+    kind: string; no: string; date: string; time: string; item: string;
+    vendorName: string | null; customerName: string | null; customerPhone: string | null;
+    quantity: number; itemsAmount: number; deliveryFee: number; amount: number;
+    paymentMethod: string; status: string; bucket: string;
+    paid: number; supplied: number; hold: number; refunded: number; commission: number;
+  }[];
+  totals: {
+    count: number; soldCount: number; pendingCount: number; refundedCount: number;
+    paid: number; supplied: number; hold: number; refunded: number; gross: number;
+    commission: number; subscription: number; adRevenue: number; costs: number;
+    profit: number; profitFormula: string;
+  };
+  byVendor: {
+    name: string; count: number; paid: number; supplied: number; hold: number;
+    refunded: number; commission: number; gross: number; subscription: number;
+    adRevenue: number; commissionRate: number;
+  }[];
+  byCustomer: {
+    name: string | null; phone: string | null; count: number; paid: number;
+    supplied: number; hold: number; refunded: number; gross: number;
+  }[];
+  daily: {
+    date: string; count: number; paid: number; supplied: number; hold: number; refunded: number;
+  }[];
+  approvals: {
+    time: string; actorName: string | null; actorRole: string | null;
+    action: string; resourceName: string | null;
+  }[];
+}
+
+export interface ExportLedgerRow {
+  date: string; time: string; kind: string; label: string; amount: number;
+  direction: 'in' | 'out'; ref: string | null; actorName: string | null;
+}
+
+export interface ExportCostRow {
+  date: string; label: string; amount: number; actorName: string | null;
+}
+
+// ---- التقرير المالي الكامل ----
+// فلتر المسار (bucket) اختياري: يصفّي قسم السطور فقط — الإجماليات
+// والتجميعات تبقى إجماليات الفترة كلها، كما يفعل فلتر المسار على
+// الشاشة (wfinBucketFilter). سطر التعريف يذكر المسار صراحةً فلا
+// يظن قارئ الملف أن الإجماليات مصفّاة.
+export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: string }): string {
+  const bucket = opts?.bucket ?? '';
+  const lines = bucket ? report.lines.filter((l) => l.bucket === bucket) : report.lines;
+  const t = report.totals;
+  const rows: unknown[][] = [];
+  rows.push(['التقرير المالي — المنصة الخدمية - ديرب نجم']);
+  rows.push(['الفترة من', report.from ?? 'البداية']);
+  rows.push(['الفترة إلى', report.to ?? 'اليوم']);
+  rows.push(['النطاق', report.scope]);
+  rows.push(['الشخص', report.person ? `${report.person.name} (${report.person.type})` : 'الكل']);
+  rows.push(['المسار', bucket ? BUCKET_AR[bucket] ?? bucket : 'الكل']);
+  rows.push([]);
+  // الإجماليات: نسخة حرفية من totals — لا رقم محسوب هنا.
+  rows.push(['البند', 'القيمة (ج.م)']);
+  rows.push(['عدد السطور', t.count]);
+  rows.push(['سطور مباعة', t.soldCount]);
+  rows.push(['سطور معلقة', t.pendingCount]);
+  rows.push(['سطور مستردة', t.refundedCount]);
+  rows.push(['مدفوع', fmtMoney(t.paid)]);
+  rows.push(['مورَّد', fmtMoney(t.supplied)]);
+  rows.push(['معلَّق', fmtMoney(t.hold)]);
+  rows.push(['مسترد', fmtMoney(t.refunded)]);
+  rows.push(['إجمالي (بضاعة + توصيل)', fmtMoney(t.gross)]);
+  rows.push(['عمولة مستحقة', fmtMoney(t.commission)]);
+  rows.push(['اشتراكات', fmtMoney(t.subscription)]);
+  rows.push(['إعلانات', fmtMoney(t.adRevenue)]);
+  rows.push(['تكاليف المنصة', fmtMoney(t.costs)]);
+  rows.push(['صافي الربح', fmtMoney(t.profit)]);
+  rows.push(['معادلة الربح', t.profitFormula]);
+  rows.push([]);
+  // سطور التقرير — نفس أعمدة التصدير القديم على الشاشة + العمولة.
+  rows.push([
+    'التاريخ', 'الوقت', 'النوع', 'رقم الطلب/الحجز', 'الصنف', 'النشاط',
+    'العميل', 'هاتف العميل', 'الكمية', 'البضاعة (ج.م)', 'التوصيل (ج.م)',
+    'الإجمالي (ج.م)', 'طريقة الدفع', 'الحالة', 'المسار',
+    'مدفوع', 'مورَّد', 'معلَّق', 'مسترد', 'عمولة (ج.م)',
+  ]);
+  for (const l of lines) {
+    rows.push([
+      l.date, l.time, REPORT_KIND_AR[l.kind] ?? l.kind, l.no, l.item,
+      l.vendorName ?? '', l.customerName ?? '', l.customerPhone ?? '',
+      l.quantity, fmtMoney(l.itemsAmount), fmtMoney(l.deliveryFee), fmtMoney(l.amount),
+      l.paymentMethod, l.status, BUCKET_AR[l.bucket] ?? l.bucket,
+      fmtMoney(l.paid), fmtMoney(l.supplied), fmtMoney(l.hold),
+      fmtMoney(l.refunded), fmtMoney(l.commission),
+    ]);
+  }
+  rows.push([]);
+  rows.push(['الإيرادات حسب النشاط']);
+  rows.push([
+    'النشاط', 'عدد السطور', 'مدفوع', 'مورَّد', 'معلَّق', 'مسترد',
+    'عمولة', 'إجمالي', 'اشتراكات', 'إعلانات', 'نسبة العمولة %',
+  ]);
+  for (const r of report.byVendor) {
+    rows.push([
+      r.name, r.count, fmtMoney(r.paid), fmtMoney(r.supplied), fmtMoney(r.hold),
+      fmtMoney(r.refunded), fmtMoney(r.commission), fmtMoney(r.gross),
+      fmtMoney(r.subscription), fmtMoney(r.adRevenue), r.commissionRate,
+    ]);
+  }
+  rows.push([]);
+  rows.push(['الإيرادات حسب العميل']);
+  rows.push(['العميل', 'الهاتف', 'عدد السطور', 'مدفوع', 'مورَّد', 'معلَّق', 'مسترد', 'إجمالي']);
+  for (const r of report.byCustomer) {
+    rows.push([
+      r.name ?? '', r.phone ?? '', r.count, fmtMoney(r.paid), fmtMoney(r.supplied),
+      fmtMoney(r.hold), fmtMoney(r.refunded), fmtMoney(r.gross),
+    ]);
+  }
+  rows.push([]);
+  rows.push(['التفصيل اليومي']);
+  rows.push(['التاريخ', 'عدد السطور', 'مدفوع', 'مورَّد', 'معلَّق', 'مسترد']);
+  for (const r of report.daily) {
+    rows.push([
+      r.date, r.count, fmtMoney(r.paid), fmtMoney(r.supplied),
+      fmtMoney(r.hold), fmtMoney(r.refunded),
+    ]);
+  }
+  rows.push([]);
+  rows.push(['اعتمادات الموظفين — مَن وافق ومتى']);
+  rows.push(['الوقت', 'الموظف', 'الدور', 'الإجراء', 'المورد']);
+  for (const a of report.approvals) {
+    rows.push([a.time, a.actorName ?? '', a.actorRole ?? '', a.action, a.resourceName ?? '']);
+  }
+  return csvBuild(rows);
+}
+
+// ---- دفتر العمليات المالية ----
+// المبلغ موجب دائمًا وعمود «الاتجاه» يفرّق الداخل عن الخارج —
+// نفس شكل صفوف GET /finance/ledger. صفوف الإجمالي في آخر الملف
+// من الصفوف نفسها (لا مصدر ثانٍ).
+export function ledgerExportCsv(rowsIn: ExportLedgerRow[]): string {
+  const rows: unknown[][] = [];
+  rows.push(['دفتر العمليات المالية — المنصة الخدمية - ديرب نجم']);
+  rows.push([
+    'التاريخ', 'الوقت', 'النوع', 'البيان', 'المبلغ (ج.م)', 'الاتجاه', 'المرجع', 'المنفذ',
+  ]);
+  let inTotal = 0;
+  let outTotal = 0;
+  for (const r of rowsIn) {
+    const amount = round2(Number(r.amount ?? 0));
+    if (r.direction === 'out') outTotal = round2(outTotal + amount);
+    else inTotal = round2(inTotal + amount);
+    rows.push([
+      r.date, r.time, LEDGER_KIND_AR[r.kind] ?? r.kind, r.label,
+      fmtMoney(amount), r.direction === 'out' ? 'خارج' : 'داخل',
+      r.ref ?? '', r.actorName ?? '',
+    ]);
+  }
+  rows.push([]);
+  rows.push(['إجمالي الداخل (ج.م)', fmtMoney(inTotal)]);
+  rows.push(['إجمالي الخارج (ج.م)', fmtMoney(outTotal)]);
+  rows.push(['الصافي — داخل ناقص خارج (ج.م)', fmtMoney(round2(inTotal - outTotal))]);
+  return csvBuild(rows);
+}
+
+// ---- ملخص المصروفات (التكاليف) بالفئة ----
+// الصفوف من GET /finance/costs في الفترة نفسها؛ الملخص يجمع حسب
+// الفئة. على main لا فئة في PlatformCost، فكل الصفوف «غير مصنّف»
+// وصف الملخص واحد — الشكل جاهز للفئات حين تُدمج.
+export function costsExportCsv(costs: ExportCostRow[], from?: string | null, to?: string | null): string {
+  const rows: unknown[][] = [];
+  rows.push(['ملخص المصروفات — المنصة الخدمية - ديرب نجم']);
+  rows.push(['الفترة من', from ?? 'البداية']);
+  rows.push(['الفترة إلى', to ?? 'اليوم']);
+  rows.push([]);
+  rows.push(['التاريخ', 'البيان', 'الفئة', 'المبلغ (ج.م)', 'سجّله']);
+  const byCategory = new Map<string, { count: number; total: number }>();
+  let total = 0;
+  for (const c of costs) {
+    const amount = round2(Number(c.amount ?? 0));
+    total = round2(total + amount);
+    const cat = byCategory.get(UNCATEGORIZED_COST_CATEGORY) ?? { count: 0, total: 0 };
+    cat.count += 1;
+    cat.total = round2(cat.total + amount);
+    byCategory.set(UNCATEGORIZED_COST_CATEGORY, cat);
+    rows.push([c.date, c.label, UNCATEGORIZED_COST_CATEGORY, fmtMoney(amount), c.actorName ?? '']);
+  }
+  rows.push([]);
+  rows.push(['ملخص المصروفات بالفئة']);
+  rows.push(['الفئة', 'عدد التكاليف', 'الإجمالي (ج.م)']);
+  for (const [name, agg] of [...byCategory.entries()].sort((a, b) => b[1].total - a[1].total)) {
+    rows.push([name, agg.count, fmtMoney(agg.total)]);
+  }
+  rows.push(['الإجمالي العام', costs.length, fmtMoney(total)]);
+  return csvBuild(rows);
+}
