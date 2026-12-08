@@ -2,7 +2,10 @@
 //
 // Proves every notification the audit slice added actually fires to
 // the RIGHT recipient, over real HTTP against the running API:
-jest.setTimeout(60000);
+// F32 harness: 120 s per test, not 60 — on the shared box a single
+// bcrypt-heavy test (refund/cash flow, lockout) exceeds 60 s of wall
+// time under CPU contention. Timeout only; no product change.
+jest.setTimeout(120000);
 //  - order delivered (vendor PATCH + courier setDeliveryStatus) ->
 //    customer + vendor + owner
 //  - order cancelled (customer POST /cancel) -> vendor + owner

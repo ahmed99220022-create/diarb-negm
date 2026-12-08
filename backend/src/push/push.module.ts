@@ -87,11 +87,18 @@ function uniqueTag(): string {
 
 /** FCM collapse key for the send: mirrors the notification tag when it
  *  is safe for FCM, so same-order messages also collapse in transit
- *  while different orders do not. Falls back to no topic (no
- *  collapsing) for tags with characters FCM rejects. */
+ *  while different orders do not. web-push validates options.topic:
+ *  URL/filename-safe Base64 ([A-Za-z0-9-_]) AND at most 32 chars —
+ *  anything longer/invalid throws inside sendNotification and the
+ *  send is silently lost (the bell row is already saved, so nothing
+ *  visibly fails). `order-<uuid>` tags are 42 chars, so they are
+ *  shortened to the `order-` prefix + the first 26 UUID chars — still
+ *  unique per order, so same-order collapsing is preserved. Tags whose
+ *  first 32 chars contain other characters fall back to no topic. */
 // موضوع FCM المقابل لوسم الإشعار (إن وُجد)؛ undefined بلا موضوع.
 function fcmTopic(tag: string): string | undefined {
-  return /^[A-Za-z0-9\-_.~%]{1,64}$/.test(tag) ? tag : undefined;
+  const t = tag.length > 32 ? tag.slice(0, 32) : tag;
+  return /^[A-Za-z0-9\-_]{1,32}$/.test(t) ? t : undefined;
 }
 
 export interface PushSendResult {
