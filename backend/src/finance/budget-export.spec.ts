@@ -102,7 +102,8 @@ describe('budget-export — خلايا CSV', () => {
 
 describe('budget-export — التقرير المالي', () => {
   const rep = fixtureReport();
-  // الربح من المعادلة: 240 + 50 + 30 − 24 − 0 − 40 = 256.
+  // الربح من المعادلة: 240 + 50 + 30 − 0 − 40 − 0 = 280 — عمولة
+  // التاجر (24) دخل مضمّن في المدفوع فلا تُطرح (تصحيح الاتجاه).
   it('إجماليات الملف تطابق إجماليات التقرير (بما فيها الربح والمعادلة)', () => {
     const csv = reportExportCsv(rep);
     expect(csv).toContain('مدفوع,240.00');
@@ -110,8 +111,8 @@ describe('budget-export — التقرير المالي', () => {
     expect(csv).toContain('إعلانات,30.00');
     expect(csv).toContain('عمولة مستحقة,24.00');
     expect(csv).toContain('تكاليف المنصة,40.00');
-    expect(csv).toContain('صافي الربح,256.00');
-    expect(csv).toContain('paid + subscription + adRevenue - commission - refunded - costs');
+    expect(csv).toContain('صافي الربح,280.00');
+    expect(csv).toContain('paid + subscription + adRevenue - refunded - costs - employeeCommission');
     expect(csv).toContain('عدد السطور,4');
   });
   it('أعمدة عربية وسطر الطلب بأرقامه كاملة', () => {
@@ -129,7 +130,7 @@ describe('budget-export — التقرير المالي', () => {
     expect(csv).not.toContain('BK-77');
     expect(csv).toContain('المسار,مباعة / مؤكدة');
     // الإجماليات لم تُصفَّ: الربح ما زال ربح الفترة الكاملة.
-    expect(csv).toContain('صافي الربح,256.00');
+    expect(csv).toContain('صافي الربح,280.00');
   });
   it('أقسام التجميع والاعتمادات في الملف', () => {
     const csv = reportExportCsv(rep);

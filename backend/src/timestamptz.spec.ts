@@ -83,8 +83,13 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // recurring expenses: RecurringExpenseRule.createdAt/updatedAt (2) +
     // RecurringExpenseGeneration.createdAt (1) +
     // RecurringReminderAlert.createdAt/updatedAt (2) = 161, + 2 for
-    // BudgetAlert.createdAt/updatedAt (تنبيهات الميزانية) = 163.
-    expect(timestamptz).toBe(163);
+    // BudgetAlert.createdAt/updatedAt (تنبيهات الميزانية) = 163, + 8
+    // for the recurring ORDER subscription (feat-bf-recurring-order,
+    // Round 3): RecurringOrder.nextRunAt/lastDraftAt/createdAt/
+    // updatedAt (4) + RecurringOrderDraft.scheduledFor/expiresAt/
+    // createdAt/updatedAt (4) = 171, + 1 for Order.purchasedAt
+    // («اطلب أي حاجة», Round 3) = 172.
+    expect(timestamptz).toBe(172);
 
 
 

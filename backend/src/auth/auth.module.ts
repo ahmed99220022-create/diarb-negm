@@ -773,10 +773,10 @@ export class AuthService {
       // email or the phone needs management approval (WhatsApp
       // 01091463109). R61 is preserved: a phone-less legacy account
       // may still ADD its phone, and re-saving the SAME number is a
-      // no-op that stays allowed.
-      if (u.phone && phone !== normalizeEgyptianPhone(u.phone)) {
-        throw new ForbiddenException('تغيير رقم الموبايل يحتاج موافقة الإدارة — تواصل معنا على واتساب 01091463109');
-      }
+      // no-op that stays allowed. (The duplicate guard that used a
+      // bare `u.phone` check lived above this one and blocked the
+      // legacy placeholder add — removed in Round 3: the realPhone()
+      // guard below is the one that implements this rule.)
       const owner = await this.users.findOne({ where: { phone } });
       if (owner && owner.id !== u.id) {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل لحساب آخر');

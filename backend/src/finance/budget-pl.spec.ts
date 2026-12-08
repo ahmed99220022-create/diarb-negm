@@ -16,7 +16,7 @@ describe('budget-pl — قائمة الدخل من totals التقرير', () =>
     expect(pl.serverProfit).toBe(350);
     expect(pl.matchesServerProfit).toBe(true);
     expect(pl.isProfit).toBe(true);
-    expect(pl.formula).toBe('paid + subscription + adRevenue - refunded - costs');
+    expect(pl.formula).toBe('paid + subscription + adRevenue - refunded - costs - employeeCommission');
   });
 
   it('خسارة: صافي سالب يُعلَّم خسارة لا ربحًا', () => {

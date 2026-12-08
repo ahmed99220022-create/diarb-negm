@@ -219,10 +219,12 @@ describe('computeTotals', () => {
       subscription: 300, adRevenue: 0, costs: 0,
       commissionSettled: 10,
     });
-    // العمولة المسددة للمالك (10) لا تُطرح مرتين: الربح يطرح
-    // العمولة المتراكمة (10) فقط.
+    // العمولة المسددة للمالك (10) لا تدخل المعادلة أصلًا — وعمولة
+    // التاجر المتراكمة (10) دخلٌ مضمّن في المدفوع فلا تُطرح هي
+    // الأخرى (تصحيح اتجاه العمولة، أحمد 2026-12-08): الربح = مدفوع
+    // + اشتراك − مسترد − تكاليف − عمولة موظفين (0 هنا) = 400.
     expect(t.commissionSettled).toBe(10);
-    expect(t.profit).toBe(100 + 300 - 10);
+    expect(t.profit).toBe(100 + 300);
   });
 
   it('commissionSettled defaults to 0 when not supplied', () => {

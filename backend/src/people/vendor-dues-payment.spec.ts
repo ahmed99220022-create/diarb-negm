@@ -21,6 +21,9 @@ function buildService(push: any, admins: any[] = []) {
     mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(),
     mkRepo(), mkRepo(), notifications, mkRepo(), mkRepo(), users,
     mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(),
+    // 3 مستودعات شركات التوصيل (courier-affiliation, Round 3) قبل
+    // الـ DataSource — وإلا يقع الـ push في غير موضعه ويصمت.
+    mkRepo(), mkRepo(), mkRepo(),
     { getRepository: () => mkRepo() },
     push,
   );
