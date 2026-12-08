@@ -126,6 +126,13 @@ export const ADMIN_PERMISSIONS = [
   'refunds.view', 'refunds.create',
   // مصروفات الشركة (Ahmed 2026-12-08 20:34): قراءة فقط وإدارة.
   'expenses.view', 'expenses.manage',
+  // مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08):
+  // قراءة القواعد والتذكيرات فقط، وإدارة القواعد والتوليد.
+  // تنبيه دمج: شريحتا التدفق النقدي والتخطيطية سجلتا budget.view/
+  // manage أيضًا بمعنى مختلف (تسجيل التكاليف / تحديد الميزانيات) —
+  // عند الدمج يُوحَّد المعنى: budget.manage = كل إدارة الميزانية
+  // (قواعد متكررة + ميزانيات + تسجيل تكاليف)، لا ثلاثة معانٍ.
+  'budget.view', 'budget.manage',
   // Fix round 3 (F6): owner-only hard deletes — admin role only.
   'orders.delete', 'bookings.delete',
   // Fix round 4 (G2): owner-only support-ticket delete.
