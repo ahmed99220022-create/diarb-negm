@@ -223,9 +223,11 @@ function publicVendor(v: Vendor) {
   // only (enrichVendor adds it back when `full` is true). Same for
   // `enabledPaymentMethods` (R63): the public shape carries the
   // EFFECTIVE method names only (`paymentMethods`); the raw explicit
-  // list rides on the full read only.
-  const { commissionPercent: _cp, enabledPaymentMethods: _epm, ...rest } = v as Vendor & { commissionPercent?: unknown; enabledPaymentMethods?: unknown };
-  void _cp; void _epm;
+  // list rides on the full read only. Same for `wrongfulRejectStrikes`
+  // (final merge): an internal trust signal — only the vendor himself
+  // and the platform owner ever see it.
+  const { commissionPercent: _cp, enabledPaymentMethods: _epm, wrongfulRejectStrikes: _wrs, ...rest } = v as Vendor & { commissionPercent?: unknown; enabledPaymentMethods?: unknown; wrongfulRejectStrikes?: unknown };
+  void _cp; void _epm; void _wrs;
   return { ...rest, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods) };
 }
 /** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
@@ -336,6 +338,13 @@ async function enrichVendor(
   const base = full ? { ...v } : publicVendor(v);
   if (full && !namesVisible && (base as Vendor).paymentDetails) {
     (base as Vendor).paymentDetails = stripPaymentDetailNames((base as Vendor).paymentDetails);
+  }
+  // Final-merge follow-up — wrongfulRejectStrikes is an internal trust
+  // signal (S4b symmetric flagging): like the registered names above,
+  // a live customer must never see it; only the vendor himself and the
+  // platform owner do (their reads keep the column via the spread).
+  if (full && !namesVisible) {
+    delete (base as any).wrongfulRejectStrikes;
   }
   // S4b (N5) — commissionPercent is a real COLUMN, so the `{ ...v }`
   // spread above carries it: delete it from the base when the money

@@ -475,6 +475,12 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(liveSingle.body.commissionPercent).toBeUndefined();
     expect(liveSingle.body.subscriptionAmount).toBeUndefined();
     expect(liveSingle.body.subscriptionOwedAmount).toBeUndefined();
+    // Final merge — the internal strike counter never reaches a live
+    // customer either (nor a guest: the public shape strips it too).
+    expect(liveSingle.body.wrongfulRejectStrikes).toBeUndefined();
+    const guestSingle = await req('GET', `/vendors/${vendor.id}`);
+    expect(guestSingle.status).toBe(200);
+    expect(guestSingle.body.wrongfulRejectStrikes).toBeUndefined();
     const liveList = await req('GET', '/vendors', customer.token);
     expect(liveList.status).toBe(200);
     const liveRow = (liveList.body as any[]).find((v) => v.id === vendor.id);
@@ -482,16 +488,19 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(JSON.stringify(liveRow)).not.toContain('محمد أحمد علي حسن');
     expect(liveRow.commissionPercent).toBeUndefined();
     expect(liveRow.subscriptionAmount).toBeUndefined();
+    expect(liveRow.wrongfulRejectStrikes).toBeUndefined();
     // The vendor himself and the platform owner still see the names
     // AND the money on the same reads.
     const ownerSingle = await req('GET', `/vendors/${vendor.id}`, admin);
     expect(ownerSingle.status).toBe(200);
     expect(JSON.stringify(ownerSingle.body)).toContain('محمد أحمد علي حسن');
     expect(ownerSingle.body.commissionPercent).toBeDefined();
+    expect(ownerSingle.body.wrongfulRejectStrikes).toBeDefined();
     const vendorSingle = await req('GET', `/vendors/${vendor.id}`, vTok);
     expect(vendorSingle.status).toBe(200);
     expect(JSON.stringify(vendorSingle.body)).toContain('محمد أحمد علي حسن');
     expect(vendorSingle.body.commissionPercent).toBeDefined();
+    expect(vendorSingle.body.wrongfulRejectStrikes).toBeDefined();
     const subA = await submitReceipt(customer.token, orderA.id, {
       method: 'vodafone_cash', receiptNumber: receiptNo(), amount: Number(orderA.onlinePayableTotal),
       ocrText: 'Vodafone Cash\nTo: M A A H\nAmount 150', ocrPayeeName: 'M A A H', ocrPayeeNumber: '01001234567',
