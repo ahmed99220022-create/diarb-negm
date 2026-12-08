@@ -1951,7 +1951,7 @@ function actAsBarHTML(){
   }
   /* خيارات القائمة من موظفي الخادم الحقيقيين (W4.employees) مع الاسم
      العربي للدور؛ وعند غيابهم تُستخدم مرآة الجلسة المحمّلة من الخادم
-     (S.employees عبر /auth/employees)؛ وإن خلت القائمتان فخيار واحد
+     (S.employees عبر /admin/employees)؛ وإن خلت القائمتان فخيار واحد
      معطّل يوضح أنه لا يوجد موظفون مسجلون بعد. */
   var actOpts = '';
   /* R19 (P19-3): موظف منتهية خدمته لا يظهر في القائمة أصلًا — حذف الموظف
@@ -27774,13 +27774,19 @@ openEmpDetails = function(id){
 };
 resetEmpPassword = function(id){
   if(guardOwnerOnly('إعادة تعيين كلمة مرور موظف')) return;
+  /* fix-temppass (D10): single-flight — نفس سباق زر دليل الأعضاء:
+     نقرة ثانية أثناء طلب جارٍ كانت تُصدر كلمة مؤقتة ثانية، فيعرض
+     الحوار الكلمة القديمة إذا وصل الردّان بترتيب معكوس. */
+  if(window.__w4EmpResetBusy){ return; }
+  window.__w4EmpResetBusy = true;
   var e = w4EmpById(id);
   apiPost('/admin/employees/' + id + '/temp-password', {}).then(function(res){
+    window.__w4EmpResetBusy = false;
     var temp = res ? res.tempPassword : '';
     if(temp) w4ShowTempPassOnce('كلمة مرور مؤقتة جديدة', e ? w4EmpNameOf(e) : '', temp);
     else toast('أُعيد تعيين كلمة المرور — لم تصل الكلمة الجديدة من المنصة.', true);
     w4SyncEmployees();
-  }).catch(function(e2){ w4Err(e2); });
+  }).catch(function(e2){ window.__w4EmpResetBusy = false; w4Err(e2); });
 };
 deleteEmployee = function(id){
   if(guardOwnerOnly('إنهاء خدمة موظف')) return;
@@ -27799,7 +27805,7 @@ deleteEmployeeGo = function(id){
        ينتهي فورًا — لا يبقى معرّف ميت يشير إليه، ولا يبقى اسمه مختارًا
        في القائمة بعد إعادة الرسم. */
     if(typeof actingAs !== 'undefined' && actingAs === id){ actingAs = null; window.__actingAsSanctioned = null; }
-    /* R20 (Y3): S.employees هي مرآة الإقلاع من GET /auth/employees
+    /* R20 (Y3): S.employees هي مرآة الإقلاع من GET /admin/employees
        (النشطون فقط من الخادم) ولا تُحدَّث إلا مرة واحدة في الجلسة عبر
        w8LoadActAsEmployees (بحارس W8.empsLoaded) — ولا deleteEmployeeGo
        ولا الحذف النهائي كان يلمسها، وw4SyncEmployees يحدّث W4.employees
@@ -30457,7 +30463,14 @@ function mineUnifiedHTML(){
   /* ---------- إعادة تعيين كلمة مرور مستخدم (مالك المنصة فقط) ---------- */
   window.w4ResetUserPassword = function(userId){
     try{ if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('إعادة تعيين كلمة المرور')) return; }catch(e){}
+    /* fix-temppass (D10): single-flight — نقرة ثانية أثناء طلب جارٍ
+       كانت تُصدر كلمة مؤقتة ثانية على الخادم، وأيّ ردّ يصل أخيرًا يفوز
+       بالحوار؛ فإذا وصل الردّان بترتيب معكوس ظهرت الكلمة القديمة
+       (المستبدَلة) وفشل أول دخول 401. يُمسَح الحارس عند النجاح وعند الفشل. */
+    if(window.__w4ResetBusy){ return; }
+    window.__w4ResetBusy = true;
     apiPost('/admin/users/' + userId + '/reset-password', {}).then(function(res){
+      window.__w4ResetBusy = false;
       var tmp = res ? (res.tempPassword || res.temporaryPassword || res.newPassword || res.password || '') : '';
       var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تمت إعادة تعيين كلمة المرور</h3>';
       if(tmp){
@@ -30480,6 +30493,7 @@ function mineUnifiedHTML(){
       h += '<div class="form-actions"><button class="btn btn-green" onclick="closeModal()">تم — إغلاق</button></div>';
       openModal(h);
     }).catch(function(e){
+      window.__w4ResetBusy = false;
       if(typeof w4Err === 'function') w4Err(e);
       else toast((e && e.message) || 'تعذّرت إعادة تعيين كلمة المرور.', true);
     });
@@ -33734,12 +33748,15 @@ function w8LoadActAsEmployees(){
   if(W8.empsLoaded) return;
   if(typeof apiGet !== 'function'){ W8.empsLoaded = true; return; }
   W8.empsLoading = true;
-  apiGet('/auth/employees').then(function(list){
+  /* fix-temppass (D10/BUG 2): unified login أزال GET /auth/employees
+     (404) — فلم تُحمَّل قائمة الأسماء أبدًا. القائمة الآن من
+     GET /admin/employees، والاسم متداخل في user.fullName. */
+  apiGet('/admin/employees').then(function(list){
     W8.empsLoading = false; W8.empsLoaded = true;
     /* مرآة الخادم حرفيًا: قائمة فارغة من الخادم تُفرّغ S.employees —
        لا تبقى أسماء تجريبية قديمة أبدًا بعد تحميل قائمة فارغة */
     if(Array.isArray(list)){
-      S.employees = list.map(function(e){ return {id: e.id, name: e.fullName, roleId: null, title: (e.jobTitle || (e.employee && e.employee.jobTitle) || ''), deptId: (e.departmentId || null), managerId: null, hireDate: (e.hireDate || ''), status: 'active', tempPassword: null, mustChangePassword: false}; });
+      S.employees = list.map(function(e){ return {id: e.id, name: (e.user && e.user.fullName) || e.fullName || '', roleId: null, title: (e.jobTitle || (e.employee && e.employee.jobTitle) || ''), deptId: (e.departmentId || null), managerId: null, hireDate: (e.hireDate || ''), status: (e.accountStatus || 'active'), tempPassword: null, mustChangePassword: false}; });
     }
     try{ render(); }catch(e){}
     if(W8.empsReloadQueued){ W8.empsReloadQueued = false; W8.empsLoaded = false; w8LoadActAsEmployees(); }
@@ -34507,7 +34524,7 @@ w7AskDeleteUser = function(userId){
       if(W4.users) delete W4.users[userId];
       if(snapEmps) W4.employees = W4.employees.filter(function(e){ return e.userId !== userId && e.id !== userId; });
       /* R20 (Y3c): S.employees entries carry ONLY {id: employee UUID,
-         name} — GET /auth/employees returns no userId — so filtering
+         name} — GET /admin/employees returns no userId — so filtering
          them by userId can never match (verified: the P20-2 filter was
          a no-op). Resolve the employee id from the W4 snapshot (its
          entries DO carry userId) and filter the session mirror by that. */
@@ -34537,7 +34554,7 @@ w7AskDeleteUser = function(userId){
       /* R20 (Y3): أعدّ علم تحميل مرآة الموظفين لتُعاد قراءتها من الخادم */
       try{ if(typeof W8 !== 'undefined' && W8) W8.empsLoaded = false; }catch(e){}
       /* R20 (Y3c): server confirmation — reload the session mirror from
-         GET /auth/employees (active-only), so the dropdown is correct
+         GET /admin/employees (active-only), so the dropdown is correct
          even if the employee record was absent from W4 at delete time.
          The loader is internally guarded (no-op while a load is in
          flight or already loaded), and empsLoaded was just reset above. */
