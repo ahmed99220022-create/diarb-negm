@@ -205,7 +205,14 @@ describe('employee-deep — roles, departments, منى panel', () => {
     const { status, body } = await get('/admin/reports/dashboard-counters', mona);
     expect(status).toBe(200);
     expect(body.orders).toBe((ownerOrders.body as unknown as unknown[]).length);
-    expect(body.bookings).toBe((ownerBk.body as unknown as unknown[]).length);
+    // F32 integration fix: the dashboard bookings counter is ACTIVE
+    // bookings only (status <> 'cancelled') — the same rule as the
+    // bookings-counts report — while GET /bookings lists every booking
+    // including cancelled ones. Compare against the active subset, not
+    // the raw list length (12 total vs 6 active on the merged tree).
+    const activeBk = (ownerBk.body as unknown as { status: string }[])
+      .filter((b) => b.status !== 'cancelled');
+    expect(body.bookings).toBe(activeBk.length);
     expect(body.users).toBeNull();
   });
 
