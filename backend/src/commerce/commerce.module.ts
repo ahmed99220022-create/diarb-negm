@@ -2358,7 +2358,11 @@ export class CommerceService {
     await this.notify(o.userId, 'order', 'المندوب اشترى طلبك',
       `المندوب «${courierName ?? 'مسؤول التوصيل'}» اشترى طلبك المفتوح ${o.orderNumber} بـ ${amount} جنيه من «${o.shopName ?? ''}» — الكاش المستحق عند التسليم ${cashTotalDue(amount, Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0))} جنيه (ثمن الحاجة + أجرة التوصيل)`,
       { orderId: o.id, deliveryId: d.id, merchantName: o.shopName ?? null, vendorId: null });
-    return this.getOrder(o.id, user);
+    // العرض بلا حارس ملكية (presentOrderLoaded): المندوب المسند إليه
+    // مش صاحب الطلب — getOrder(user) كان يرفضه 403 «Not your order»
+    // بعد ما سجّل الشراء بنجاح.
+    const fresh = await this.orders.findOne({ where: { id: o.id } });
+    return this.presentOrderLoaded(fresh ?? o);
   }
 
   /** Fix round 15 (R-06) — system-side confirmation of a zero-amount

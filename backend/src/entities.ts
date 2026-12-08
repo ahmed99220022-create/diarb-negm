@@ -589,7 +589,7 @@ export class Order {
    *  تاجر؛ الـ null هنا معناه «من أي محل مش على التطبيق» مش بيانات
    *  ناقصة. كل قراءة تتعامل مع null (presentOrder/enrichDelivery
    *  يعرضان اسم المحل shopName بدل اسم التاجر). */
-  @Column({ nullable: true }) vendorId: string | null;
+  @Column({ type: 'varchar', nullable: true }) vendorId: string | null;
   @Column({ nullable: true }) addressId?: string;
   /** «اطلب أي حاجة» (مقترح المميزات (ب) فكرة 1): طلب مفتوح من محل
    *  مش مسجل — العميل يكتب اللي عاوزه ومنين، والمندوب يشتري بفلوسه
@@ -1309,7 +1309,7 @@ export class Review {
    *  «اطلب أي حاجة» المفتوح (بلا تاجر). القيد الفريد (userId,
    *  vendorId) يبقى ساريًا لتقييمات التجار؛ الـ NULLات مميزة في
    *  Postgres فلا تتصادم تقييمات المناديب مع بعضها. */
-  @Column({ nullable: true }) vendorId: string | null;
+  @Column({ type: 'varchar', nullable: true }) vendorId: string | null;
   /** «اطلب أي حاجة» — تقييم المندوب بعد تسليم طلب مفتوح: المندوب
    *  المقيَّم والطلب اللي اتقيّم عليه (تقييم واحد لكل طلب — يفرضه
    *  ReviewsService مش القيد الفريد). */
