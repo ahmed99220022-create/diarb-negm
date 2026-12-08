@@ -244,4 +244,30 @@ describe('R61 updateMe (PATCH /auth/me)', () => {
     await svc.updateMe('u1', { fullName: 'عميل اختبار تفعيل عام' } as never);
     expect(self.fullName).toBe('عميل اختبار تفعيل عام');
   });
+
+  // F32 (profile-change rule — Ahmed 2026-12-07 18:14): changing the
+  // phone of an account that already HAS one needs management
+  // approval (WhatsApp 01091463109) — the API refuses it outright,
+  // the frontend dialog only explains it. Adding a phone to a
+  // phoneless legacy account (above) stays allowed.
+  it('rejects changing an existing phone with a 403 naming WhatsApp 01091463109', async () => {
+    const { svc, self } = meSetup('01000000001');
+    await expect(svc.updateMe('u1', { phone: '01000000002' } as never))
+      .rejects.toThrow('01091463109');
+    expect(self.phone).toBe('01000000001');
+  });
+
+  it('rejects changing a phone even when the new number is free and well-formed', async () => {
+    const { svc, self } = meSetup('01000000001');
+    await expect(svc.updateMe('u1', { phone: '01598765432' } as never))
+      .rejects.toThrow('موافقة الإدارة');
+    expect(self.phone).toBe('01000000001');
+  });
+
+  it('still allows adding a phone when the account holds only the legacy placeholder', async () => {
+    const { svc, self } = meSetup('01012345678');
+    const r = await svc.updateMe('u1', { phone: '01000000003' } as never);
+    expect(self.phone).toBe('01000000003');
+    expect(r).toMatchObject({ phone: '01000000003' });
+  });
 });
