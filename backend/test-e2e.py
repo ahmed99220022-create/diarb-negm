@@ -3541,6 +3541,136 @@ check("R47 booking control: phone customer keeps the account phone and carries a
       s == 200 and _r45bkc.get("customerPhone") == "01000000003"
       and isinstance(_r45bkc.get("customerAddress"), str) and len(_r45bkc.get("customerAddress")) > 0
       and "ديرب نجم" in _r45bkc.get("customerAddress"), _r45bkc)
+# R45 date-fragility guard (fix-r45-date-fragility) — settle EVERY
+# approved vendor's current-month dues BEFORE the manual daily job
+# below, so this run passes on any day of the month.
+#
+# The product rule is CORRECT and stays untouched (subscription-math.ts
+# R43: a vendor owing only the current month is suspended once the
+# reminder week has elapsed — Cairo-day 8+). The fragility is in this
+# harness only: the manual run-job is the one trigger that suspends
+# current-month debtors (the boot run never suspends; the due sweep
+# only suspends once the oldest unpaid month ended > 7 days ago, which
+# is never true for the current month). In a fresh seed every tier>0
+# vendor owes the current month, so on day 8+ the job suspends all of
+# them. That breaks the run in TWO places, not one:
+#  (1) R14 — every later seeded-vendor check fails `400 Vendor is
+#      suspended` (14 failures on the clean base, Cairo-day 8).
+#  (2) R14-B2 — the section re-reads a seed vendor's products as a
+#      GUEST, and listVendorProducts returns [] for any vendor whose
+#      status is not approved, so the "محمود السباك" lookup yields
+#      None and the run CRASHES with TypeError at the service-booking
+#      line (all six day-8 base runs — py-final, py-verify2,
+#      py-verify2b, py-base, py-integration — die there; the 860/14
+#      and 856/14 figures are the counts AT that crash, not completed
+#      runs). Paying only the six R14/R35 vendors is therefore NOT
+#      enough: any other seed vendor a later section touches (products,
+#      bookings, orders) breaks the same way. So the guard settles
+#      every approved vendor existing at this point — seed and
+#      run-created alike — which restores exactly the day<=7 state the
+#      later sections were written against. `rest` is already settled
+#      by the paid + grace subscription created at lines 274-281, so
+#      it is verified (owed 0, skipped) instead of paid twice (a second
+#      mark-cash-paid would prepay a future month). Vendors that are
+#      not approved (pending / rejected / already suspended) are left
+#      alone: the job skips them, and paying one could undo a deliberate
+#      manual suspension.
+# The rule itself stays genuinely tested: a sacrificial vendor is left
+# deliberately unpaid, and the post-job checks below assert the job
+# suspends it — and ONLY it — on day 8+, and suspends nothing on
+# day <= 7, while every pre-job vendor must stay approved.
+# Zero-amount carve-out (found by the run-2 verification): a vendor
+# approved at 0 EGP (the S2-A/B/D test vendors — atomic approve with
+# amountMonthly 0 creates a dedicated «... — 0 جنيه» plan) CANNOT be
+# settled by mark-cash-paid: the endpoint returns 200 and stamps the
+# subscription paidAt, but recordPayment silently skips a 0-amount row
+# (`if (!p.amount || ...) return null`), so no ledger row exists, the
+# month stays unpaid, and the job still suspends the vendor on months
+# owed regardless of amount ('owed 1 month(s), 0 EGP'). Paying such a
+# vendor is therefore a no-op for the job. The guard instead extends
+# their grace (extend-grace, 30 days — the same mechanism the test
+# itself uses for `rest`): a grace vendor is skipped by the job, the
+# standing moves to 'grace' instead of 'owed', no money moves, and no
+# later section reads these three vendors at all. Product observation
+# (not a harness bug): a 0-EGP vendor can never clear his debt through
+# the normal pay flow — only grace/reactivate can — while the job still
+# suspends him for owing 0 EGP.
+# Fresh vendor list at this point (seed + run-created) and one
+# subscribers read: vendorId -> months owed through the current month.
+s, _r45_all_vendors = call("GET", "/vendors", admin)
+_r45_all_vendors = _r45_all_vendors if isinstance(_r45_all_vendors, list) else []
+s, _r45_subs_all = call("GET", "/subscriptions/admin/subscribers", admin)
+_r45_owed_map = {r.get("vendorId"): int(r.get("owedMonths") or 0)
+                 for r in ((_r45_subs_all or {}).get("subscribers") or [])}
+_r45_field_id = None
+s, _r45_fr = call("GET", f"/resources/{field_res['id']}")
+if s == 200:
+    _r45_field_id = _r45_fr.get("vendorId")
+# The six vendors the later R14 / R35 sections order from — kept as
+# named checks so a failure names the vendor that matters.
+_r45_keep = [
+    ("rest (الشيف)", rest["id"]),
+    ("pharm (النور)", pharm["id"]),
+    ("field (ملعب النجوم)", _r45_field_id),
+    ("fash (الأميرة)", next((v["id"] for v in _r45_all_vendors if "الأميرة" in v["nameAr"]), None)),
+    ("edu (التفوق)", next((v["id"] for v in _r45_all_vendors if "التفوق" in v["nameAr"]), None)),
+    ("hall (ليالينا)", next((v["id"] for v in _r45_all_vendors if "ليالينا" in v["nameAr"]), None)),
+]
+_r45_settled = {}    # vendorId -> True once settled through the current month
+_r45_n_paid = 0      # vendors whose dues this guard actually paid now
+_r45_n_preset = 0    # vendors already settled (owed 0 — e.g. rest)
+_r45_failed = []     # (name, vendorId, detail) for payments that did not settle
+_r45_graced = []     # (name, vendorId) of 0-amount vendors settled by grace, not payment
+for _r45_v in _r45_all_vendors:
+    _r45_vid = _r45_v.get("id")
+    if not _r45_vid or _r45_v.get("status") != "approved":
+        continue
+    _r45_owed = _r45_owed_map.get(_r45_vid, 0)
+    if _r45_owed <= 0:
+        _r45_settled[_r45_vid] = True
+        _r45_n_preset += 1
+        continue
+    s, _r45_sv = call("GET", f"/subscriptions/vendor/{_r45_vid}", admin)
+    _r45_sid = _r45_sv.get("id") if s == 200 else None
+    if not _r45_sid:
+        _r45_failed.append((_r45_v.get("nameAr"), _r45_vid, "no subscription row"))
+        continue
+    # Zero-amount plan (amountMonthly is the plan price the payment
+    # would charge): mark-cash-paid would return 200 yet record no
+    # ledger row (recordPayment skips 0), leaving the month unpaid —
+    # so settle by grace instead (see the header comment).
+    if not _r45_sv.get("amountMonthly"):
+        s, _r45_gr = call("POST", f"/subscriptions/{_r45_sid}/extend-grace", admin, {"days": 30})
+        if s in (200, 201):
+            _r45_settled[_r45_vid] = True
+            _r45_graced.append((_r45_v.get("nameAr"), _r45_vid))
+        else:
+            _r45_failed.append((_r45_v.get("nameAr"), _r45_vid, _r45_gr))
+        continue
+    s, _r45_paid = call("POST", f"/subscriptions/{_r45_sid}/mark-cash-paid", admin, {"months": min(_r45_owed, 24)})
+    # 409 = the months were already paid between the read and the write
+    # (re-run safety): the vendor is settled either way.
+    if s in (200, 201, 409):
+        _r45_settled[_r45_vid] = True
+        _r45_n_paid += 1
+    else:
+        _r45_failed.append((_r45_v.get("nameAr"), _r45_vid, _r45_paid))
+check("R45 setup: every approved vendor existing before the job is settled through the current month (only the sacrificial vendor below stays unpaid)",
+      not _r45_failed, {"paidNow": _r45_n_paid, "gracedZeroAmount": _r45_graced, "alreadySettled": _r45_n_preset, "failed": _r45_failed})
+for _r45_label, _r45_vid in _r45_keep:
+    check(f"R45 setup: {_r45_label} settled through the current month before the daily job",
+          bool(_r45_vid) and _r45_settled.get(_r45_vid, False), _r45_vid)
+
+# Sacrificial vendor: created + approved + terms, deliberately UNPAID,
+# so the job below genuinely exercises the single-month rule.
+_r45sac_tok, _r45sac_uid, _ = _mk_email_user("r45sac", "صاحب نشاط تضحية R45")
+s, _r45sac_v = call("POST", "/vendors", _r45sac_tok, {"nameAr": f"نشاط تضحية R45 {int(time.time())}", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+_r45sac_vid = _r45sac_v.get("id") if s in (200, 201) else None
+check("R45 setup: sacrificial vendor join request created", s in (200, 201) and _r45sac_vid, _r45sac_v)
+s, _r45sac_ap = call("PATCH", f"/vendors/{_r45sac_vid}/status", admin, {"status": "approved"})
+check("R45 setup: sacrificial vendor approved", s == 200 and _r45sac_ap.get("status") == "approved", _r45sac_ap)
+s, _r45sac_terms = call("PATCH", f"/vendors/{_r45sac_vid}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
+check("R45 setup: sacrificial vendor terms set (500/mo, unpaid)", s in (200, 201) and _r45sac_terms.get("subscription", {}).get("status") == "active", _r45sac_terms)
 # (4) Manual run-job: the response must report the TRUE suspension
 # counts — suspendedTotal == this run + already suspended.
 s, _r45job = call("POST", "/subscriptions/admin/run-daily-job", admin)
@@ -3553,6 +3683,42 @@ _r45lr = _r45last.get("lastRun") or {}
 check("R45 daily-job last-run carries the same true counts",
       s == 200 and _r45lr.get("suspendedTotal") == _r45job.get("suspendedTotal")
       and isinstance(_r45lr.get("alreadySuspended"), list), _r45lr)
+# R45 date-fragility guard (continued) — the rule, verified live on the
+# day this run happens: an unpaid current-month vendor is suspended by
+# the job on day 8+ and is NOT suspended on day <= 7 — and it must be
+# the ONLY vendor the job suspends, because the setup settled every
+# other approved vendor; every pre-job vendor must stay approved.
+_r45_day = _cairo_today().day
+_r45_job_suspended = {x.get("vendorId") for x in (_r45job.get("suspended") or [])}
+if _r45_day >= 8:
+    check("R45 rule: unpaid current-month vendor IS suspended by the daily job on day 8+",
+          _r45sac_vid in _r45_job_suspended, _r45job.get("suspended"))
+    check("R45 rule: the sacrificial vendor is the ONLY vendor the job suspended (every pre-job vendor was settled)",
+          _r45_job_suspended == {_r45sac_vid}, _r45job.get("suspended"))
+else:
+    check("R45 rule: unpaid current-month vendor is NOT suspended by the daily job on day <= 7 (reminder week)",
+          _r45sac_vid not in _r45_job_suspended, _r45job.get("suspended"))
+    check("R45 rule: no vendor at all is suspended by the daily job on day <= 7 (reminder week)",
+          len(_r45_job_suspended) == 0, _r45job.get("suspended"))
+s, _r45sac_after = call("GET", f"/vendors/{_r45sac_vid}", admin)
+check("R45 rule: sacrificial vendor status matches the day rule (suspended on day 8+, approved otherwise)",
+      s == 200 and _r45sac_after.get("status") == ("suspended" if _r45_day >= 8 else "approved"), _r45sac_after)
+_r45_still_bad = []
+for _r45_v in _r45_all_vendors:
+    _r45_vid = _r45_v.get("id")
+    if not _r45_vid or _r45_v.get("status") != "approved":
+        continue
+    s, _r45_vv = call("GET", f"/vendors/{_r45_vid}", admin)
+    if not (s == 200 and _r45_vv.get("status") == "approved"):
+        _r45_still_bad.append((_r45_v.get("nameAr"), _r45_vid, s, (_r45_vv or {}).get("status")))
+check("R45 rule: every pre-job approved vendor is still approved after the daily job",
+      not _r45_still_bad, _r45_still_bad)
+for _r45_label, _r45_vid in _r45_keep:
+    if not _r45_vid:
+        continue
+    s, _r45_vv = call("GET", f"/vendors/{_r45_vid}", admin)
+    check(f"R45 rule: paid vendor {_r45_label} is NOT suspended by the daily job",
+          s == 200 and _r45_vv.get("status") == "approved", _r45_vv)
 # (5) Grace-until: a dedicated vendor is suspended then reactivated
 # (7-day grace), and the grace end date must ride on the subscribers
 # row and the dues overdue row — the two surfaces the owner UI reads.
@@ -6694,11 +6860,16 @@ check("F15 PATCH-bypass COD confirm still works (no receipt step for cash on del
 # ===== ROUND 16 (B16-D): default departments seed (D-ROL-6),
 # merged-ads vendor description (R-18 seed), grants suspend
 # PATCH /admin/users/:id/status (R15 re-test N49) =====
-# --- D-ROL-6: the fresh seed carries the 3 starter departments ---
+# --- D-ROL-6: the fresh seed carries the 13 starter departments
+# (seed.ts DEFAULT_DEPARTMENTS — the spec's «13 قسمًا»; the seed used
+# to plant only 3 of them, المحتوى/المحاسبة/الدعم, so the old
+# expectation is stale). Subset only, never an exact count: earlier
+# sections create departments of their own (e.g. «خدمة العملاء»),
+# so the list legitimately holds more than 13 by this point. ---
 s, _r16_deps = call("GET", "/admin/departments", admin)
 _r16_dep_names = [d.get("nameAr") for d in _r16_deps] if s == 200 else []
-check("R16 D-ROL-6 fresh seed has the 3 default departments",
-      s == 200 and all(n in _r16_dep_names for n in ["المحتوى", "المحاسبة", "الدعم"]), _r16_dep_names)
+check("R16 D-ROL-6 fresh seed has the 13 default departments",
+      s == 200 and all(n in _r16_dep_names for n in ["خدمة المستخدمين", "المبيعات والأنشطة التجارية", "متابعة الطلبات", "العمليات والتشغيل", "إدارة فريق التوصيل", "الحسابات والمالية", "التسويق والإعلانات", "مراجعة وتوثيق الأنشطة", "الدعم الفني", "إدارة الشكاوى", "إدارة الاشتراكات", "إدارة البيانات", "الموارد البشرية"]), _r16_dep_names)
 # --- R-18 seed: merged ads vendor description carries no old name ---
 s, _r16_vendors = call("GET", "/vendors")
 _r16_ads = next((v for v in _r16_vendors if v.get("nameAr") == "الإعلانات المبوبة"), None)
@@ -6723,10 +6894,14 @@ if not _r16_uid:
 _r16_tok = _r16_ver.get("token")
 # --- D-ROL-6: employee creation succeeds on a fresh seed with a SEEDED
 # department only (no manual POST /admin/departments in this section) ---
-_r16_dept = next(d for d in _r16_deps if d.get("nameAr") == "المحتوى")
-s, _r16_emp = call("POST", "/admin/employees", admin, {"userId": _r16_uid, "jobTitle": "موظف محتوى اختبار", "departmentId": _r16_dept["id"], "hireDate": "2026-11-30"})
+# «المحتوى» was one of the old 3 starter departments and no longer
+# exists in the seed (see the check above); use «الموارد البشرية»,
+# one of the 13. None-safe lookup: a missing department must FAIL the
+# check below, never crash the whole run with StopIteration.
+_r16_dept = next((d for d in _r16_deps if d.get("nameAr") == "الموارد البشرية"), None)
+s, _r16_emp = call("POST", "/admin/employees", admin, {"userId": _r16_uid, "jobTitle": "موظف موارد بشرية اختبار", "departmentId": (_r16_dept or {}).get("id"), "hireDate": "2026-11-30"})
 check("R16 D-ROL-6 employee creation works with a seeded department (no manual department)",
-      s in (200, 201) and _r16_emp.get("departmentId") == _r16_dept["id"], _r16_emp)
+      _r16_dept is not None and s in (200, 201) and _r16_emp.get("departmentId") == _r16_dept["id"], _r16_emp)
 # --- suspend: owner suspends the server-only user ---
 s, _r16_sus = call("PATCH", f"/admin/users/{_r16_uid}/status", admin, {"status": "suspended"})
 check("R16 suspend: owner suspends a server-only user -> 200 + status flips",
@@ -10821,7 +10996,10 @@ s, _r2_rest = call("POST", "/vendors", _r2_vtok, {"nameAr": f"مطعم اختب�
 check("D7 own test vendor created (pending)", s in (200, 201) and _r2_rest.get("status") == "pending", _r2_rest)
 s, _r2_appr = call("POST", f"/vendors/{_r2_rest['id']}/approve", admin, {"ownerId": _r2_vuid, "revenueModel": "commission", "commissionPercent": 10, "categoryId": _r2_rest_cat["id"]})
 check("D7 own test vendor approved", s in (200, 201) and (_r2_appr.get("vendor") or {}).get("status") == "approved", _r2_appr)
-s, _r2_payd = call("PATCH", f"/vendors/{_r2_rest['id']}/payment-details", _r2_vtok, {"paymentDetails": {"instapay": "r2@instapay", "wallets": {"vodafone": "01001234567"}}})
+s, _r2_payd = call("PATCH", f"/vendors/{_r2_rest['id']}/payment-details", _r2_vtok, {"paymentDetails": {"instapay": "r2@instapay", "instapayName": "صاحب نشاط اختبار الكوبونات", "wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "صاحب نشاط اختبار الكوبونات"}}})
+# S4b: every payment number needs its account-holder name on save —
+# a number without a name is refused (400), so the names above are
+# required for vodafone_cash to be offered at checkout at all.
 check("D7 vendor payment details set (vodafone cash)", s == 200, _r2_payd)
 s, _r2_p1 = call("POST", f"/vendors/{_r2_rest['id']}/products", _r2_vtok, {"nameAr": "وجبة فراخ مشوية R2", "categoryId": _r2_rest_cat["id"], "price": 120, "stock": 100})
 check("D7 own test product (120 EGP) created", s in (200, 201) and _r2_p1.get("id"), _r2_p1)
@@ -10934,7 +11112,11 @@ check("F26-followup GET /admin/mail-status as owner -> 200 + safe shape, no secr
       and isinstance(_md.get("configured"), bool) and isinstance(_md.get("reachable"), bool)
       and _md.get("stage") in ("token-refresh", "smtp-connect", "not-configured")
       and not re.search(r"GMAIL|REFRESH|SECRET|PASSWORD|token", json.dumps(_md), re.I), _md)
-expect403("F26-followup customer cannot read /admin/mail-status", "GET", "/admin/mail-status", customer)
+# The seed `customer` token is dead after the R64 factory/demo
+# resets (that account no longer exists), so it answers 401 here
+# instead of the 403 this check is about. Use D7's fresh post-reset
+# customer token so the check tests the permission, not the login.
+expect403("F26-followup customer cannot read /admin/mail-status", "GET", "/admin/mail-status", _r2_cust)
 _md_fe = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "index.html"), encoding="utf-8").read()
 def _md_fn_span(name):
     _i = _md_fe.find("function " + name)
