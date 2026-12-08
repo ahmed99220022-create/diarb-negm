@@ -4,7 +4,7 @@
 // EGP with 2 decimals (type 'decimal'), matching the spec currency EGP.
 import {
   Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn,
-  Index, ManyToOne, OneToMany, JoinColumn,
+  Index, Unique, ManyToOne, OneToMany, JoinColumn,
 } from 'typeorm';
 
 /** TIMESTAMP RULE (fix round 15, R-17, 2026-11-30) — every column that
