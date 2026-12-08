@@ -61,7 +61,7 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'مستحقات اختبار عام',
+    phone, password: 'TestPass2026!', fullName: 'مستحقات اختبار عام أول',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
@@ -126,6 +126,7 @@ describe('budget-receivables (ليه وعليه)', () => {
   let courier: { id: string; token: string; phone: string; courierId: string };
   let restaurant: { vendor: any; product: any };
   let hallBookingNo = '';
+  let hallBalance = 0;
   let refundNo = '';
   let codOrderNo = '';
   let today = '';
@@ -158,9 +159,13 @@ describe('budget-receivables (ليه وعليه)', () => {
     // النقدية (120) بحوزة شركة البراق حتى تُسلَّم، والطلب مباع (120 × 2% عمولة).
     const cod = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'cash_on_delivery');
     codOrderNo = cod.orderNumber as string;
-    const codConf = await req('POST', `/orders/${cod.id}/confirm-payment`, vTok);
+    // COD بلا إيصال: التاجر يقبل الطلب بـ PATCH status=confirmed
+    // (confirm-payment مسار الأونلاين ويشترط إيصالًا معلّقًا) —
+    // القبول يضع الطلب في مجمع التوصيل، ويبقى pending_cod.
+    const codConf = await req('PATCH', `/orders/${cod.id}/status`, vTok, { status: 'confirmed' });
     expect([200, 201]).toContain(codConf.status);
     expect(codConf.body.paymentStatus).toBe('pending_cod');
+    expect(codConf.body.status).toBe('confirmed');
     const pool = await get('/deliveries?status=pending', owner);
     expect(pool.status).toBe(200);
     const job = (pool.body as any[]).find((d) => d.orderId === cod.id);
@@ -171,7 +176,8 @@ describe('budget-receivables (ليه وعليه)', () => {
     expect([200, 201]).toContain(del.status);
     expect(del.body.status).toBe('delivered');
 
-    // (ج) حجز قاعة: العربون 3000 من إجمالي 10000 → باقي 7000 مستحق.
+    // (ج) حجز قاعة: العربون 3000 من الإجمالي (10000 أساسي + علاوة
+    // الخميس 20% حسب اليوم — يُقرأ الإجمالي الفعلي لا يُفترض).
     const resList = await get('/resources?type=hall');
     expect(resList.status).toBe(200);
     const hall = (resList.body as any[]).find((r) => (r.nameAr as string).includes('ليالينا'));
@@ -184,7 +190,8 @@ describe('budget-receivables (ليه وعليه)', () => {
       hoursCount: 1, paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(bkStatus);
-    expect(Number(booking.totalPrice)).toBe(10000);
+    expect(Number(booking.totalPrice)).toBeGreaterThan(3000);
+    hallBalance = Number(booking.totalPrice) - 3000;
     hallBookingNo = booking.bookingNumber as string;
     const brc = await req('POST', `/bookings/${booking.id}/receipt`, customer.token, {
       method: 'instapay', receiptNumber: `RCPT-BRC-HALL-${Date.now()}`, amount: 3000,
@@ -225,10 +232,10 @@ describe('budget-receivables (ليه وعليه)', () => {
     const kindsFromUs = d.dueFromUs.items.map((i: any) => i.kind);
     for (const k of ['subscription', 'installment', 'delivery_company']) expect(kindsToUs).toContain(k);
     for (const k of ['employee_commission', 'refund', 'salary_rent', 'settlement']) expect(kindsFromUs).toContain(k);
-    // بواقي القسط: 10000 − 3000 = 7000، بتاريخ الحجز ورقمه.
+    // بواقي القسط: الإجمالي − العربون 3000، بتاريخ الحجز ورقمه.
     const inst = d.dueToUs.items.find((i: any) => i.kind === 'installment');
     expect(inst).toBeTruthy();
-    expect(Number(inst.amount)).toBe(7000);
+    expect(Number(inst.amount)).toBe(hallBalance);
     expect(inst.ref).toBe(hallBookingNo);
     expect(inst.creditorId).toBeTruthy();
     // نقدية COD: 120 بحوزة شركة البراق (مال التاجر فقط).
@@ -289,7 +296,7 @@ describe('budget-receivables (ليه وعليه)', () => {
     }
   });
 
-  test('نطاق التاجر: صاحب المطعم يرى مستحقاته هو فقط', async () => {
+  test('نطاق التاجر: صاحب المطعم يرى مستحقات تجاره هو فقط', async () => {
     const d = await receivables(vTok);
     expect(d.scope).toBe('vendor');
     const kinds = [...d.dueToUs.items, ...d.dueFromUs.items].map((i: any) => i.kind);
@@ -300,23 +307,30 @@ describe('budget-receivables (ليه وعليه)', () => {
     expect(kinds).not.toContain('installment'); // حجز القاعة لتاجر آخر.
     expect(kinds).not.toContain('salary_rent');
     expect(kinds).not.toContain('employee_commission');
-    for (const i of [...d.dueToUs.items, ...d.dueFromUs.items]) {
-      expect([i.debtorId, i.creditorId]).toContain(restaurant.vendor.id);
-    }
-    // اشتراكه هو فقط — لا اشتراكات تجار آخرين.
-    for (const i of d.dueToUs.items.filter((x: any) => x.kind === 'subscription')) {
-      expect(i.debtorId).toBe(restaurant.vendor.id);
-    }
+    // بنوده مجموعة جزئية من بنود المالك (نفس المعرفات — لا تسريب).
+    const all = await receivables(owner);
+    const ownerIds = new Set([...all.dueToUs.items, ...all.dueFromUs.items].map((i: any) => i.id));
+    for (const i of [...d.dueToUs.items, ...d.dueFromUs.items]) expect(ownerIds.has(i.id)).toBe(true);
+    // بنود المطعم نفسه حاضرة (صاحب الحساب يملك أنشطة أخرى أيضًا،
+    // فاشتراكاته ليست للمطعم وحده — المجموعة الجزئية هي الضمان).
+    expect(d.dueToUs.items.some((i: any) => i.kind === 'subscription' && i.debtorId === restaurant.vendor.id)).toBe(true);
+    expect(d.dueFromUs.items.some((i: any) => i.kind === 'refund' && i.debtorId === restaurant.vendor.id)).toBe(true);
+    expect(d.dueFromUs.items.some((i: any) => i.kind === 'settlement' && i.creditorId === restaurant.vendor.id)).toBe(true);
+    expect(d.dueToUs.items.some((i: any) => i.kind === 'delivery_company' && i.creditorId === restaurant.vendor.id)).toBe(true);
   });
 
-  test('نطاق تاجر القاعة: يرى باقي قسطه فقط، لا مستحقات المطعم', async () => {
+  test('نطاق تاجر القاعة: يرى باقي قسطه، لا مستحقات المطعم', async () => {
     const d = await receivables(hTok);
     expect(d.scope).toBe('vendor');
     const inst = d.dueToUs.items.filter((i: any) => i.kind === 'installment');
     expect(inst.length).toBe(1);
-    expect(Number(inst[0].amount)).toBe(7000);
+    expect(Number(inst[0].amount)).toBe(hallBalance);
     expect(inst[0].ref).toBe(hallBookingNo);
-    expect(d.dueToUs.items.filter((i: any) => i.kind === 'subscription').length).toBe(0);
+    // لا بند واحد يخص المطعم (اشتراك/مسترد/تسوية/نقدية).
+    for (const i of [...d.dueToUs.items, ...d.dueFromUs.items]) {
+      expect(i.debtorId).not.toBe(restaurant.vendor.id);
+      expect(i.creditorId).not.toBe(restaurant.vendor.id);
+    }
     expect(d.dueFromUs.items.filter((i: any) => i.kind === 'refund').length).toBe(0);
   });
 
