@@ -24,7 +24,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { IsString, IsOptional, IsInt, Min, Max, MaxLength } from 'class-validator';
-import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification } from '../entities';
+import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification, Delivery } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -37,15 +37,21 @@ import { PermissionsGuard, RequirePermissions } from '../rbac';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CreateReviewDto {
-  @IsString() vendorId!: string;
+  /** تقييم تاجر (المسار الأصلي) — أو تقييم مندوب عن طلب «اطلب أي
+   *  حاجة» مفتوح عبر orderId (بلا vendorId). واحد من الاتنين لازم
+   *  يتبعت؛ الاتنين معًا مرفوض. */
+  @IsOptional() @IsString() vendorId?: string;
+  @IsOptional() @IsString() orderId?: string;
   @IsInt() @Min(1) @Max(5) stars!: number;
   @IsOptional() @IsString() @MaxLength(1000) comment?: string;
 }
 
 function presentReview(r: Review, customerName: string) {
   return {
-    id: r.id, vendorId: r.vendorId, stars: r.stars,
+    id: r.id, vendorId: r.vendorId ?? null, stars: r.stars,
     comment: r.comment ?? null, customerName,
+    // «اطلب أي حاجة» — تقييم المندوب: المندوب المقيَّم والطلب.
+    courierId: r.courierId ?? null, orderId: r.orderId ?? null,
     createdAt: r.createdAt, updatedAt: r.updatedAt,
   };
 }
@@ -61,6 +67,7 @@ export class ReviewsService {
     @InjectRepository(Booking) private bookings: Repository<Booking>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Delivery) private deliveries: Repository<Delivery>,
   ) {}
 
   /** R64 (D1-1) — owner-only guard (F6): the DB role must be admin —
@@ -103,7 +110,8 @@ export class ReviewsService {
     if (!r) throw new NotFoundException('Review not found');
     const { vendorId, userId, stars } = r;
     await this.reviews.remove(r);
-    await this.recomputeVendorRating(vendorId);
+    // «اطلب أي حاجة»: تقييم مندوب بلا تاجر — مفيش متوسط تاجر يُعاد حسابه.
+    if (vendorId) await this.recomputeVendorRating(vendorId);
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: actor?.fullName ?? null,
@@ -177,6 +185,52 @@ export class ReviewsService {
     return { vendorId, ...rating };
   }
 
+  /** «اطلب أي حاجة» — تقييم المندوب بعد تسليم طلب مفتوح (إعادة
+   *  استخدام تدفق التقييم الموجود: نفس بوابة canReview ونفس شكل
+   *  الرد). الشروط: الطلب مفتوح + مسلَّم + ملك العميل، والمهمة لها
+   *  مندوب مسند. تقييم واحد لكل طلب: التقييم التاني يحدّث نفس الصف
+   *  (زي تقييم التاجر — تحديث مش تكرار). بلا إعادة حساب متوسط تاجر
+   *  (مفيش تاجر هنا أصلًا). */
+  private async submitCourierReview(user: User, orderId: string, stars: number, comment?: string) {
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    const order = await this.orders.findOne({ where: { id: orderId } });
+    if (!order || !order.isOpenRequest || order.userId !== user.id || order.status !== 'delivered') {
+      throw new ForbiddenException({
+        code: 'NO_COMPLETED_TRANSACTION',
+        message: 'Review requires a delivered open request of yours',
+      });
+    }
+    const delivery = await this.deliveries.findOne({ where: { orderId: order.id } });
+    if (!delivery?.courierId) {
+      throw new ForbiddenException({
+        code: 'NO_COMPLETED_TRANSACTION',
+        message: 'Review requires a delivered open request of yours',
+      });
+    }
+    const text = (comment ?? '').trim() || undefined;
+    const existing = await this.reviews.findOne({ where: { userId: user.id, orderId: order.id } });
+    let review: Review;
+    let created = false;
+    if (existing) {
+      existing.stars = stars;
+      existing.comment = text;
+      review = await this.reviews.save(existing);
+    } else {
+      review = await this.reviews.save(this.reviews.create({
+        userId: user.id, vendorId: null,
+        courierId: delivery.courierId, orderId: order.id,
+        stars, comment: text,
+      }));
+      created = true;
+    }
+    return {
+      created,
+      review: presentReview(review, user.fullName),
+      courierId: delivery.courierId,
+      orderId: order.id,
+    };
+  }
+
   async listReviews(vendorId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
@@ -198,6 +252,26 @@ export class ReviewsService {
     };
   }
 
+  /** «اطلب أي حاجة» — قراءة تقييمات طلب مفتوح واحد (عامة، بلا
+   *  توكن — زي قائمة تقييمات التاجر): تقييم المندوب بعد التسليم. */
+  async listOrderReviews(orderId: string) {
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    const order = await this.orders.findOne({ where: { id: orderId } });
+    if (!order || !order.isOpenRequest) throw new NotFoundException('Order not found');
+    const rows = await this.reviews.find({
+      where: { orderId }, order: { createdAt: 'DESC' },
+    });
+    const names = new Map<string, string>();
+    if (rows.length) {
+      const users = await this.users.findBy({ id: In(rows.map((r) => r.userId)) });
+      users.forEach((u) => names.set(u.id, u.fullName));
+    }
+    return {
+      orderId,
+      reviews: rows.map((r) => presentReview(r, names.get(r.userId) ?? 'مستخدم')),
+    };
+  }
+
   async submitReview(userId: string, dto: CreateReviewDto) {
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) throw new ForbiddenException('User not found');
@@ -206,6 +280,18 @@ export class ReviewsService {
         code: 'REVIEWS_DISABLED',
         message: 'Reviews are disabled for your account by the platform owner',
       });
+    }
+    // «اطلب أي حاجة» — تقييم المندوب عن طلب مفتوح مسلَّم: vendorId
+    // أو orderId، مش الاتنين. بوابة إتمام المعاملة هنا هي الطلب
+    // المفتوح نفسه (مسلَّم + ملك العميل) — بلا تاجر أصلًا.
+    if (dto.orderId) {
+      if (dto.vendorId) {
+        throw new BadRequestException('Send either vendorId or orderId, not both');
+      }
+      return this.submitCourierReview(user, dto.orderId, dto.stars, dto.comment);
+    }
+    if (!dto.vendorId) {
+      throw new BadRequestException('vendorId or orderId is required');
     }
     // R55: a non-UUID vendorId must 404, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
@@ -252,9 +338,11 @@ export class ReviewsController {
   constructor(private svc: ReviewsService) {}
 
   /** Public read — guests see the same reviews as everyone else.
-   *  400 without vendorId, 404 for an unknown vendor. */
+   *  400 without vendorId/orderId, 404 for an unknown vendor/order.
+   *  ?orderId= يقرأ تقييم المندوب عن طلب «اطلب أي حاجة» مفتوح. */
   @Get()
-  list(@Query('vendorId') vendorId?: string) {
+  list(@Query('vendorId') vendorId?: string, @Query('orderId') orderId?: string) {
+    if (orderId && typeof orderId === 'string') return this.svc.listOrderReviews(orderId);
     if (!vendorId || typeof vendorId !== 'string')
       throw new BadRequestException('vendorId query parameter is required');
     return this.svc.listReviews(vendorId);
@@ -291,7 +379,7 @@ export class ReviewsController {
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification])],
+  imports: [PushModule, TypeOrmModule.forFeature([Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification, Delivery])],
   controllers: [ReviewsController],
   providers: [ReviewsService],
   exports: [ReviewsService],

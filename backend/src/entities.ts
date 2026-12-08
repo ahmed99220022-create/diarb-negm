@@ -642,8 +642,32 @@ export class Order {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() orderNumber!: string;
   @Column() userId!: string;
-  @Column() vendorId!: string;
+  /** «اطلب أي حاجة» — طلب مفتوح بلا تاجر مسجل: vendorId null حين
+   *  يكون الطلب مفتوحًا (isOpenRequest). الطلبات العادية دايمًا لها
+   *  تاجر؛ الـ null هنا معناه «من أي محل مش على التطبيق» مش بيانات
+   *  ناقصة. كل قراءة تتعامل مع null (presentOrder/enrichDelivery
+   *  يعرضان اسم المحل shopName بدل اسم التاجر). */
+  @Column({ type: 'varchar', nullable: true }) vendorId: string | null;
   @Column({ nullable: true }) addressId?: string;
+  /** «اطلب أي حاجة» (مقترح المميزات (ب) فكرة 1): طلب مفتوح من محل
+   *  مش مسجل — العميل يكتب اللي عاوزه ومنين، والمندوب يشتري بفلوسه
+   *  والعميل يدفع كاش عند التسليم (ثمن الحاجة + الأجرة الثابتة حسب
+   *  المنطقة، بلا مزاد وبلا تفاوض). كاش بس: paymentMethod دايمًا
+   *  cash_on_delivery وpaymentStatus pending_cod، ومفيش خصم محفظة
+   *  ولا دفع إلكتروني في الطلب ده أبدًا. */
+  @Column({ type: 'boolean', default: false }) isOpenRequest!: boolean;
+  /** نص الطلب المفتوح: اللي العميل عاوزه (3–500 حرف). */
+  @Column({ type: 'text', nullable: true }) openRequestText?: string | null;
+  /** اسم المحل/المكان اللي المندوب يشتري منه (2–120 حرف). */
+  @Column({ type: 'varchar', nullable: true }) shopName?: string | null;
+  /** المبلغ اللي دفعه المندوب فعلًا من جيبه عند الشراء (جنيه) —
+   *  null قبل ما يشتري. يظهر للعميل قبل/عند التسليم عشان مفيش
+   *  مفاجأة؛ والكاش المستحق = المبلغ ده + أجرة التوصيل الثابتة. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) purchaseAmount?: number | null;
+  /** صورة إيصال المحل (اختياري) — رابط/ـdata URL زي receiptPhotoUrl. */
+  @Column({ type: 'text', nullable: true }) purchaseReceiptPhotoUrl?: string | null;
+  /** وقت تسجيل المندوب مبلغ الشراء. */
+  @Column({ type: 'timestamptz', nullable: true }) purchasedAt?: Date | null;
   /** R61 — the recipient's mobile for THIS order, supplied at checkout
    *  (POST /orders `deliveryPhone`). Per-order, NOT on the address: a
    *  customer may send each order to a different person. Nullable —
@@ -1493,7 +1517,16 @@ export class AppConfig {
 export class Review {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
-  @Column() vendorId!: string;
+  /** تقييم تاجر (المسار الأصلي) — null في تقييم المندوب عن طلب
+   *  «اطلب أي حاجة» المفتوح (بلا تاجر). القيد الفريد (userId,
+   *  vendorId) يبقى ساريًا لتقييمات التجار؛ الـ NULLات مميزة في
+   *  Postgres فلا تتصادم تقييمات المناديب مع بعضها. */
+  @Column({ type: 'varchar', nullable: true }) vendorId: string | null;
+  /** «اطلب أي حاجة» — تقييم المندوب بعد تسليم طلب مفتوح: المندوب
+   *  المقيَّم والطلب اللي اتقيّم عليه (تقييم واحد لكل طلب — يفرضه
+   *  ReviewsService مش القيد الفريد). */
+  @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
+  @Column({ type: 'uuid', nullable: true }) orderId?: string | null;
   /** 1..5 stars. */
   @Column({ type: 'int' }) stars!: number;
   @Column({ nullable: true }) comment?: string;
