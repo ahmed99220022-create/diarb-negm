@@ -96,7 +96,7 @@ describe('fix-finance-reports-complete', () => {
 
   beforeAll(async () => {
     owner = await ownerToken();
-    customer = await freshUser('عميل تقارير مالية');
+    customer = await freshUser('عميل تقارير مالية عام');
     restaurant = await seededRestaurant();
 
     // --- نشاط عمولة جديد (نموذج 'commission' بنسبة 10%) في قسم
@@ -105,7 +105,7 @@ describe('fix-finance-reports-complete', () => {
     expect(cats.status).toBe(200);
     const restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
     expect(restCat).toBeTruthy();
-    const vu = await freshUser('تاجر عمولة تقارير');
+    const vu = await freshUser('تاجر عمولة تقارير عام');
     const vName = `متجر عمولة اختبار ${Date.now().toString().slice(-6)}`;
     const vc = await req('POST', '/vendors', vu.token, {
       nameAr: vName, categoryId: restCat.id, phone: vu.phone,
