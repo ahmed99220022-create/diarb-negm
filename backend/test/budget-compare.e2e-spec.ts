@@ -248,7 +248,7 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
     expect(c.net.current).toBe(r2(ct.profit));
     expect(c.net.previous).toBe(r2(pt.profit));
     expect(c.net.diff).toBe(r2(ct.profit - pt.profit));
-    expect(c.net.diff).toBe(c.revenueTotal.diff - c.expensesTotal.diff);
+    expect(c.net.diff).toBe(Number(c.revenueTotal.diff) - Number(c.expensesTotal.diff));
     expect(c.matchesServerProfit).toBe(true);
     expect(c.formula).toBe('paid + subscription + adRevenue - commission - refunded - costs');
   });
