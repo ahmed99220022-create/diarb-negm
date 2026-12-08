@@ -391,8 +391,13 @@
       .fin-table th,.fin-table td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
       .fin-table th{color:var(--ink-2);font-size:.82rem;background:var(--surface-2)}
       /* S1 (تقارير): الطباعة — تُخفى الأزرار وأشرطة التبويب وأزرار
-         الإجراءات فقط، ويبقى التقرير (الفلاتر والجداول والإجماليات). */
-      @media print{ .tabs,.tab-btn,.form-actions,button,.btn{display:none!important} body{background:#fff!important} .card{box-shadow:none!important} }
+         الإجراءات فقط، ويبقى التقرير (الفلاتر والجداول والإجماليات).
+         تصدير التقارير (ميزانية الشركة): الطباعة هي طريق PDF —
+         بلا مكتبة جديدة: زر «طباعة التقرير» ثم «حفظ كـ PDF» في
+         نافذة الطباعة. عنوان الطباعة (.print-only) يظهر في الورق
+         فقط، والجداول لا تنكسر داخل الصف، وتتكرر رؤوسها كل صفحة. */
+      .print-only{display:none}
+      @media print{ .tabs,.tab-btn,.form-actions,button,.btn{display:none!important} body{background:#fff!important} .card{box-shadow:none!important} .print-only{display:block!important;margin:0 0 10px} @page{size:A4 landscape;margin:12mm} .fin-table{font-size:11px} .fin-table th,.fin-table td{padding:5px 6px} thead{display:table-header-group} tr{break-inside:avoid} }
       .route-box{border:1.5px dashed var(--gold);border-radius:16px;padding:16px;background:var(--gold-bg)}
       .route-nodes{display:flex;align-items:flex-start;margin:14px 0 4px}
       .rnode{flex:1;text-align:center;font-size:.8rem;font-weight:800;color:var(--ink-3);position:relative;padding-top:20px}
@@ -1024,7 +1029,7 @@ function defaultState(){
          لا يمنحه أي صلاحية مدفوعات). 'm' = إدارة (manage). */
       {id:'vendor_receptionist', name:'موظف استقبال', perms:{cats:{r:1,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}}},
       {id:'role-content', name:'مدير محتوى', perms:{cats:{r:1,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, ads:{r:1,w:0,a:0,d:0,m:1}, badges:{r:1,w:0,a:0,d:0,m:0}, tickets:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, myorders:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}, addresses:{r:0,w:0,a:0,d:0,m:1}, 'hall-pricing':{r:1,w:0,a:0,d:0,m:0}, viewing:{r:1,w:0,a:0,d:0,m:0}}},
-      {id:'role-accountant', name:'محاسب', perms:{cats:{r:0,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, subs:{r:1,w:0,a:0,d:0,m:0}, refunds:{r:1,w:0,a:0,d:0,m:0}, 'admin.reports':{r:1,w:0,a:0,d:0,m:0}, budget:{r:1,w:0,a:0,d:0,m:0}, wallet:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, myorders:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}, addresses:{r:0,w:0,a:0,d:0,m:1}, 'hall-pricing':{r:1,w:0,a:0,d:0,m:0}, viewing:{r:1,w:0,a:0,d:0,m:0}}},
+      {id:'role-accountant', name:'محاسب', perms:{cats:{r:0,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, subs:{r:1,w:0,a:0,d:0,m:0}, refunds:{r:1,w:0,a:0,d:0,m:0}, 'admin.reports':{r:1,w:0,a:0,d:0,m:0}, budget:{r:1,w:0,a:0,d:0,m:0}, wallet:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, myorders:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}, addresses:{r:0,w:0,a:0,d:0,m:1}, 'hall-pricing':{r:1,w:0,a:0,d:0,m:0}, viewing:{r:1,w:0,a:0,d:0,m:0}, expenses:{r:1,w:0,a:0,d:0,m:0}}},
       {id:'role-support', name:'دعم فني', perms:{tickets:{r:1,w:0,a:0,d:0,m:1}, 'tickets.assign':{r:1,w:0,a:0,d:0,m:0}, tasks:{r:0,w:0,a:0,d:0,m:1}, ops:{r:1,w:0,a:0,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, merchants:{r:1,w:0,a:0,d:0,m:0}, products:{r:1,w:0,a:0,d:0,m:0}, notifications:{r:1,w:0,a:0,d:0,m:0}, myorders:{r:1,w:0,a:0,d:0,m:0}, deliveries:{r:1,w:0,a:0,d:0,m:0}, addresses:{r:0,w:0,a:0,d:0,m:1}, badges:{r:1,w:0,a:0,d:0,m:0}}},
       {id:'role-merchants', name:'مشرف أنشطة', perms:{cats:{r:1,w:0,a:0,d:0,m:0}, merchants:{r:1,w:1,a:1,d:0,m:0}, orders:{r:1,w:0,a:0,d:0,m:0}, bookings:{r:1,w:0,a:0,d:0,m:0}, payments:{r:1,w:0,a:0,d:0,m:0}, subs:{r:1,w:1,a:0,d:0,m:0}, ads:{r:1,w:0,a:0,d:0,m:0}}}
     ],
@@ -1507,7 +1512,7 @@ function fetchServerPerms(){
 }
 /* صلاحيات الخادم: قائمة أكواد مثل orders.view و vendors.approve و categories.manage —
    تُترجم إلى مجالات وإجراءات الواجهة المحلية. '*' تعني الكل، و manage تعني الكل في مجالها. */
-var SRV_DOM = {orders:'orders', merchants:'vendors', vendors:'vendors', cats:'categories', categories:'categories', subs:'subscriptions', subscriptions:'subscriptions', ads:'ads', bookings:'bookings', payments:'payments', deliveries:'deliveries', delivery:'deliveries', couriers:'deliveries', budget:'budget'};
+var SRV_DOM = {orders:'orders', merchants:'vendors', vendors:'vendors', cats:'categories', categories:'categories', subs:'subscriptions', subscriptions:'subscriptions', ads:'ads', bookings:'bookings', payments:'payments', deliveries:'deliveries', delivery:'deliveries', couriers:'deliveries', budget:'budget', expenses:'expenses'};
 /* F14: 'manage' فعل مستقل عند الخادم (الحارس يطابق الأكواد حرفيًا) —
    كان serverCan يعتبر manage اعتمادًا وحذفًا وكتابةً معًا. */
 var SRV_ACT = {r:['view'], read:['view'], view:['view'], w:['edit','update','create'], write:['edit','update','create'], edit:['edit','update'], a:['approve'], approve:['approve'], d:['delete'], del:['delete'], 'delete':['delete'], m:['manage'], manage:['manage']};
@@ -15862,8 +15867,10 @@ function adminStats(){
      admin.reports يرى الصفحة نفسها (الخادم يفرض نطاقه). */
   var st = wfinState('owner');
   if(!st.data && !st.loading && !st.err) wfinLoad('owner');
-  var h = '<p class="muted" style="margin-top:0">التقارير المالية — مصدر واحد فقط: <b>GET /finance/report</b> (الخادم يفرض النطاق حسب دورك). الإيرادات هنا المدفوعات المؤكدة فقط — لا تُحتسب المبالغ غير المسددة إيرادًا أبدًا.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'owner\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'owner\', true)">إعادة تحميل التقرير</button></div>';
+  var h = '<div class="print-only"><h2 style="margin:0">التقرير المالي — المنصة الخدمية - ديرب نجم</h2></div>'
+    + '<p class="muted" style="margin-top:0">التقارير المالية — مصدر واحد فقط: <b>GET /finance/report</b> (الخادم يفرض النطاق حسب دورك). الإيرادات هنا المدفوعات المؤكدة فقط — لا تُحتسب المبالغ غير المسددة إيرادًا أبدًا.</p>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'owner\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'owner\', true)">إعادة تحميل التقرير</button></div>'
+    + '<p class="small muted" style="margin:-6px 0 12px">للحفظ PDF: زر «طباعة التقرير» ثم اختر «حفظ كـ PDF» في نافذة الطباعة — بلا برنامج إضافي.</p>';
   h += wfinReportHTML('owner', {filters:true, person:true, costs:true, ledger:true, approvals:true, byProduct:true});
   return h;
 }
@@ -29407,7 +29414,7 @@ function _rolePerms(r){
   var map = {};
   if(!r) return map;
   if(r.perms && typeof r.perms === 'object' && !Array.isArray(r.perms)) return r.perms;
-  var domMap = {orders: 'orders', vendors: 'merchants', merchants: 'merchants', categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs', ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing', products: 'products', tickets: 'tickets', notifications: 'notifications', deliveries: 'deliveries', refunds: 'refunds', wallet: 'wallet', badges: 'badges', addresses: 'addresses', 'hall-pricing': 'hall-pricing', viewing: 'viewing', myorders: 'myorders', tasks: 'tasks', ops: 'ops', hosting: 'hosting', budget: 'budget'};
+  var domMap = {orders: 'orders', vendors: 'merchants', merchants: 'merchants', categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs', ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing', products: 'products', tickets: 'tickets', notifications: 'notifications', deliveries: 'deliveries', refunds: 'refunds', wallet: 'wallet', badges: 'badges', addresses: 'addresses', 'hall-pricing': 'hall-pricing', viewing: 'viewing', myorders: 'myorders', tasks: 'tasks', ops: 'ops', hosting: 'hosting', budget: 'budget', expenses: 'expenses'};
   /* F13: الأكواد الكاملة (بلا فعل قابل للاشتقاق) مجالٌ بذاتها — 'admin.reports'
      خانة قراءة في مجال 'admin.reports'، و'tickets.assign' كذلك — كما
      يحوّلها الخادم (rolePermissionsFromMap) تمامًا. */
@@ -40489,6 +40496,10 @@ function wfinCostsHTML(view){
     st.costs.forEach(function(c){ h += '<tr><td>' + esc(c.date || '') + '</td><td>' + esc(c.categoryName || 'غير مصنّف') + '</td><td>' + esc(c.label || '—') + '</td><td>' + egp(Number(c.amount || 0)) + '</td><td>' + (c.receiptUrl ? '<a href="' + esc(c.receiptUrl) + '" target="_blank" rel="noopener">عرض</a>' : '—') + '</td></tr>'; });
     h += '</tbody></table></div>';
   } else h += '<div class="empty">لا توجد تكاليف مسجلة في هذه الفترة.</div>';
+  /* تصدير التكاليف: الزر يظهر فقط حين حمّل الخادم التكاليف فعلًا
+     (أي حين سمح بقراءتها: مالك أو حامل budget/expenses) — فلا
+     يظهر إطلاقًا لمن رفض الخادم قراءته. */
+  h += '<div class="form-actions" style="margin:12px 0 0"><button class="btn btn-green btn-sm" onclick="wfinExportCosts()">تصدير التكاليف كملف CSV</button></div>';
   /* تسجيل التكاليف للمالك أو حامل budget.manage — الموظف حامل
      budget.view (قراءة فقط) يرى الجدول لكن النموذج لا يظهر له أصلًا. */
   if((typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('budget', 'm'))){
@@ -40523,6 +40534,8 @@ function wfinLedgerHTML(view){
   /* شريحة استكمال التقارير المالية: الدفتر مقطوع عند 500 صف على
      الخادم — نُظهر «عرض X من Y» بدل اختفاء الأقدم صامتًا. */
   if(st.ledgerTruncated) h += '<p class="small muted" style="margin:0 0 8px">عرض ' + fmt(st.ledger.length) + ' من أصل ' + fmt(st.ledgerTotal) + ' عملية — ضيّق الفترة لعرض الحركات الأقدم.</p>';
+  /* زر تصدير الدفتر: يظهر فقط حين حُمّل الدفتر فعلًا — لا زر بلا بيانات. */
+  h += '<div class="form-actions" style="margin-bottom:10px"><button class="btn btn-green btn-sm" onclick="wfinExportLedger(\'' + view + '\')">تصدير الدفتر كملف CSV</button></div>';
   h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>النوع</th><th>البيان</th><th>المبلغ</th><th>الاتجاه</th><th>المرجع</th></tr></thead><tbody>';
   st.ledger.forEach(function(e){
     h += '<tr><td>' + esc((e.date || '') + (e.time ? ' ' + e.time : '')) + '</td><td>' + esc(e.kind || '—') + '</td><td>' + esc(e.label || '—') + '</td><td><b>' + egp(Number(e.amount || 0)) + '</b></td><td>' + (e.direction === 'out' ? 'خارج' : 'داخل') + '</td><td>' + esc(e.ref || '') + '</td></tr>';
@@ -40575,48 +40588,68 @@ function wfinSetPerson(view, value){
   else { var parts = String(value).split(':'); st.personType = parts[0] || ''; st.personId = parts.slice(1).join(':') || ''; }
   wfinLoad(view, true);
 }
+/* تنزيل ملف CSV من نقطة خادم (fetch بالتوكن — لا يكفي رابط عادي
+   لأن التوكن في ترويسة Authorization لا في الرابط). أي رد غير
+   ناجح يُقرأ كـ JSON خطأ ويُعرض في toast بدل تنزيل صفحة خطأ. */
+function wfinDownloadCSV(path, filename){
+  var headers = {};
+  try{ var tok = getToken(); if(tok) headers['Authorization'] = 'Bearer ' + tok; }catch(e){}
+  return fetch(API_BASE + path, {headers: headers}).then(function(res){
+    if(!res.ok) return res.text().then(function(txt){
+      var msg = 'تعذّر تصدير الملف.';
+      try{ var d = JSON.parse(txt); if(d && d.message) msg = Array.isArray(d.message) ? d.message.join('، ') : String(d.message); }catch(e){}
+      var err = new Error(msg); err.status = res.status; throw err;
+    });
+    return res.blob();
+  }).then(function(blob){
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url; link.download = filename;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+    toast('تم تصدير الملف كـ CSV — يظهر في التنزيلات.');
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر تصدير الملف.', true); });
+}
+/* شريحة تصدير التقارير (ميزانية الشركة): التصدير الآن من الخادم
+   (GET /finance/export/report.csv) لا من JSON المحمّل في المتصفح —
+   فالملف من التقرير القانوني نفسه بنفس الفترة والشخص، وبأقسامه
+   كاملة (إجماليات + حسب النشاط/العميل + يومي + اعتمادات)، لا
+   السطور فقط. فلتر المسار النشط يُمرَّر كما كان (الإجماليات تبقى
+   إجماليات الفترة). لا حاجة لانتظار تحميل التقرير: الخادم مصدر
+   الحقيقة. */
 function wfinExportCSV(view){
   var st = wfinState(view);
-  if(!st.data){ toast('التقرير لم يُحمَّل بعد — انتظر اكتمال التحميل ثم أعد المحاولة.', true); return; }
-  /* S1: التصدير يطابق ما تراه على الشاشة — فلتر المسار النشط يُطبَّق
-     على السطور المصدَّرة أيضًا (الإجماليات تبقى إجماليات الفترة). */
-  var expLines = wfinBucketFilter(st.data.lines || [], st.bucket);
-  var header = ['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','التوصيل (ج.م)','الإجمالي (ج.م)'];
-  if(view === 'courier') header.push('أجر التوصيل (ج.م)');
-  header.push('الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد');
-  var rows = [header];
-  expLines.forEach(function(l){
-    var r = [l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : ''];
-    if(view === 'courier') r.push(l.deliveryFee != null ? l.deliveryFee : '');
-    r.push(l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0);
-    rows.push(r);
-  });
-  var t = st.data.totals || {};
-  rows.push([]);
-  /* صف الإجماليات: الأعمدة قبل «مدفوع» فارغة — عددها يتبع وجود عمود
-     «أجر التوصيل» (المندوب) حتى لا تنزاح الأرقام. */
-  var pad = ['الإجماليات'];
-  while(pad.length < header.indexOf('مدفوع')) pad.push('');
-  rows.push(pad.concat([t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0]));
-  var pad2 = ['الربح (مدفوع + اشتراك + إعلانات − مسترد − تكاليف)'];
-  while(pad2.length < header.indexOf('مدفوع')) pad2.push('');
-  rows.push(pad2.concat([t.profit != null ? t.profit : '']));
-  var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
-  var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
-  var url = URL.createObjectURL(blob);
-  var link = document.createElement('a');
-  link.href = url; link.download = 'diarb-negm-finance-report-' + view + '.csv';
-  document.body.appendChild(link); link.click(); link.remove();
-  setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
-  toast('تم تصدير التقرير كملف CSV — يظهر في التنزيلات.');
+  var q = wfinQS(st);
+  var sep = q ? '&' : '?';
+  var url = '/finance/export/report.csv' + q + (st.bucket ? sep + 'bucket=' + encodeURIComponent(st.bucket) : '');
+  return wfinDownloadCSV(url, 'diarb-negm-finance-report-' + view + '.csv');
+}
+/* تصدير الدفتر بنفس الفترة (من–إلى فقط — بلا محدد شخص: الدفتر
+   يتبع نطاق التقرير نفسه). */
+function wfinExportLedger(view){
+  var st = wfinState(view);
+  var q = [];
+  if(st.from) q.push('from=' + encodeURIComponent(st.from));
+  if(st.to) q.push('to=' + encodeURIComponent(st.to));
+  return wfinDownloadCSV('/finance/export/ledger.csv' + (q.length ? '?' + q.join('&') : ''), 'diarb-negm-finance-ledger-' + view + '.csv');
+}
+/* تصدير ملخص المصروفات بالفئة بنفس الفترة. */
+function wfinExportCosts(){
+  var st = wfinState('owner');
+  var q = [];
+  if(st.from) q.push('from=' + encodeURIComponent(st.from));
+  if(st.to) q.push('to=' + encodeURIComponent(st.to));
+  return wfinDownloadCSV('/finance/export/costs.csv' + (q.length ? '?' + q.join('&') : ''), 'diarb-negm-finance-costs.csv');
 }
 /* تقرير العميل/صاحب النشاط/المندوب الخاص: نفس النقطة، والخادم يفرض
    النطاق — لا محدد شخص ولا تكاليف ولا دفتر هنا. */
 function wfinMyReportHTML(view, title){
   var st = wfinState(view);
   if(!st.data && !st.loading && !st.err) wfinLoad(view);
-  var h = '<p class="muted" style="margin-top:0">' + esc(title || 'تقاريري') + ' — من المنصة مباشرة (GET /finance/report): المباعة والمؤكدة، والبانتظار، والمستردة، مع إجمالي كل عمود للفترة.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'' + view + '\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'' + view + '\', true)">إعادة تحميل التقرير</button></div>';
+  var h = '<div class="print-only"><h2 style="margin:0">' + esc(title || 'تقاريري') + ' — المنصة الخدمية - ديرب نجم</h2></div>'
+    + '<p class="muted" style="margin-top:0">' + esc(title || 'تقاريري') + ' — من المنصة مباشرة (GET /finance/report): المباعة والمؤكدة، والبانتظار، والمستردة، مع إجمالي كل عمود للفترة.</p>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'' + view + '\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'' + view + '\', true)">إعادة تحميل التقرير</button></div>'
+    + '<p class="small muted" style="margin:-6px 0 12px">للحفظ PDF: زر «طباعة التقرير» ثم اختر «حفظ كـ PDF» في نافذة الطباعة — بلا برنامج إضافي.</p>';
   return h + wfinReportHTML(view, {filters:true, hideVendor: view === 'vendor', hideCustomer: view === 'customer'});
 }
 /* ================= قائمة الدخل — شريحة 1 من 8 (منسق ميزانية الشركة، 2026-12-08) =================

@@ -372,7 +372,7 @@ export const STAFF_ROLE_DEFS: { name: string; description: string; permissions: 
   },
   {
     name: 'role-accountant',
-    description: 'محاسب: قراءة الاشتراكات والاستردادات والتقارير المالية وقائمة الدخل ومقارنة الفترات — بلا اعتماد وبلا تنفيذ دفع',
+    description: 'محاسب: قراءة الاشتراكات والاستردادات والتقارير المالية وقائمة الدخل ومقارنة الفترات والمصروفات — بلا اعتماد وبلا تنفيذ دفع',
     permissions: [
       'orders.view', 'bookings.view', 'products.view', 'vendors.view',
       'subscriptions.view', 'refunds.view', 'admin.reports', 'wallet.view',
@@ -382,6 +382,9 @@ export const STAFF_ROLE_DEFS: { name: string; description: string; permissions: 
       // مقارنة الفترات (شريحة 2 من 8، 2026-12-08): قراءة فقط — بلا
       // budget.manage (تسجيل التكاليف للمالك أو لمن يُمنح الإدارة).
       'budget.view',
+      // شريحة تصدير التقارير (ميزانية الشركة): قراءة الميزانية
+      // والمصروفات فقط — بلا budget.manage/expenses.manage.
+      'budget.view', 'expenses.view',
     ],
   },
   {
