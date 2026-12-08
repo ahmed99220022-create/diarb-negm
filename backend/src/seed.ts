@@ -463,7 +463,9 @@ export async function seed(ds: DataSource) {
     // return a real distanceKm. Before this, ZERO seeded vendors had
     // coordinates and every distanceKm was null on a fresh seed.
     lat: 30.751545, lng: 31.457491,
-    paymentDetails: { bankAccount: 'EG001234567890123456789', bankAccountName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567', etisalat: '01111234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' }, instapay: 'chef@instapay', instapayName: 'محمد أحمد علي حسن' },
+    // اسم البنك (أحمد 2026-12-08) — نفس قاعدة S4b: الحفظ الجديد
+    // لازم يكمّل اسم البنك مع رقم الحساب، فالصف البذري نفسه مكتمل.
+    paymentDetails: { bankAccount: 'EG001234567890123456789', bankAccountName: 'محمد أحمد علي حسن', bankName: 'البنك الأهلي المصري', wallets: { vodafone: '01001234567', etisalat: '01111234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' }, instapay: 'chef@instapay', instapayName: 'محمد أحمد علي حسن' },
   }));
   const pharmacy = await vendors.save(vendors.create({
     ownerId: vendorOwner.id, nameAr: 'صيدلية النور', categoryId: catBySlug.get('pharmacies')!.id,

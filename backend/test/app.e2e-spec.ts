@@ -1509,6 +1509,7 @@ describe('Round 63 — per-vendor payment methods', () => {
   const R63_DETAILS = {
     bankAccount: 'EG001234567890123456789',
     bankAccountName: 'محمد أحمد علي حسن',
+    bankName: 'البنك الأهلي المصري',
     wallets: { vodafone: '01001234567', etisalat: '01111234567' },
     walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
     instapay: 'chef@instapay',
@@ -1938,6 +1939,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
   const R64_DETAILS = {
     bankAccount: 'EG001234567890123456789',
     bankAccountName: 'محمد أحمد علي حسن',
+    bankName: 'البنك الأهلي المصري',
     wallets: { vodafone: '01001234567', etisalat: '01111234567' },
     walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
     instapay: 'chef@instapay',
