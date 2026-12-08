@@ -243,20 +243,20 @@ export function validateVendorPaymentSave(
 ): string | null {
   const details = d ?? {};
   if (enabled !== undefined && enabled !== null) {
-    if (!Array.isArray(enabled)) return 'enabledPaymentMethods must be an array';
+    if (!Array.isArray(enabled)) return 'قائمة طرق الدفع المفعّلة يجب أن تكون قائمة';
     const seen = new Set<string>();
     for (const m of enabled) {
       if (typeof m !== 'string' || !ENABLEABLE_PAYMENT_METHODS.includes(m as PaymentMethod)) {
-        return `Unknown payment method: ${String(m)}`;
+        return `طريقة دفع غير معروفة: ${String(m)}`;
       }
-      if (seen.has(m)) return `Duplicate payment method: ${m}`;
+      if (seen.has(m)) return `طريقة دفع مكررة: ${m}`;
       seen.add(m);
     }
-    if (enabled.length === 0) return 'At least one payment method must be enabled';
+    if (enabled.length === 0) return 'يجب تفعيل طريقة دفع واحدة على الأقل';
     for (const m of enabled) {
       if (m === 'cash_on_delivery') continue;
       if (!paymentDetailForMethod(m as PaymentMethod, details)) {
-        return `Payment method '${m}' requires a registered number`;
+        return `طريقة الدفع '${m}' تحتاج رقمًا مسجلًا`;
       }
     }
   }
@@ -264,7 +264,7 @@ export function validateVendorPaymentSave(
     if (m === 'cash_on_delivery') continue;
     const detail = paymentDetailForMethod(m, details);
     if (detail && !paymentMethodValueValid(m, detail.value)) {
-      return `Invalid number for payment method '${m}'`;
+      return `الرقم المسجل لطريقة الدفع '${m}' غير صحيح`;
     }
     // S4b (Ahmed) — the account-holder NAME is mandatory with the
     // number: the OCR payee check compares the receipt's recipient
@@ -273,7 +273,7 @@ export function validateVendorPaymentSave(
     // name check simply skips them — but any fresh save must complete
     // the name, so legacy gaps close the next time the vendor edits).
     if (detail && !paymentDetailNameForMethod(m, details, enabled ?? null)) {
-      return `Payment method '${m}' requires the account-holder name as it appears on the wallet/account`;
+      return `طريقة الدفع '${m}' تحتاج اسم صاحب الحساب كما يظهر على المحفظة/الحساب`;
     }
   }
   return null;
@@ -1701,8 +1701,16 @@ export class Job {
  *  computed server-side at order creation (see CouponsService), never
  *  trusted from the client. */
 @Entity('coupons')
-@Index(['code'], { unique: true })
-@Index(['vendorId'])
+// F32-MIG-4: explicit names MUST match backend/migrations/
+// r2-forms-coupons.sql (IDX_coupons_code_unique, IDX_coupons_vendorId).
+// Without them TypeORM generates its own auto-named indexes, so a
+// synchronize boot after the SQL ran would create a SECOND index on
+// the same column (verified on a seeded DB: the SQL-named
+// IDX_coupons_vendorId sat beside synchronize's auto-named
+// IDX_f204fd3f2e1f0ea4772d613877 on vendorId). See
+// backend/migrations/README.md §3.
+@Index('IDX_coupons_code_unique', ['code'], { unique: true })
+@Index('IDX_coupons_vendorId', ['vendorId'])
 export class Coupon {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() code!: string;

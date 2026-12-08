@@ -682,7 +682,8 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const bell = await req('GET', '/notifications?limit=100', vTok);
     const note = (bell.body as any[]).find((n) => n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد');
     expect(note).toBeTruthy();
-    expect(note.bodyAr).toContain(`إيصال رقم ${rn}`);
+    expect(note.bodyAr).toContain('إيصال رقم');
+    expect(note.bodyAr).toContain(rn);
     expect(note.bodyAr).toContain('صورة الإيصال');
     const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
     expect(conf.body.paymentStatus).toBe('paid');
@@ -1362,7 +1363,7 @@ describe('Round 48 — owner activation of pending accounts (live blocker 2026-1
     const acc = await freshEmailAccount();
     const login = await req('POST', '/auth/login-email', undefined, { email: acc.email, password: 'TestPass2026!' });
     expect(login.status).toBe(401);
-    expect(String((login.body as any).message || '')).toMatch(/not activated/i);
+    expect(String((login.body as any).message || '')).toMatch(/غير مفعّل/);
     const owner = await ownerToken();
     const pending = await req('GET', '/admin/users?pending=true', owner);
     expect(pending.status).toBe(200);
@@ -1595,7 +1596,7 @@ describe('Round 63 — per-vendor payment methods', () => {
     const { vendorId } = await makeR63Vendor(owner, 'b');
     const noNumber = await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash', 'orange_cash']);
     expect(noNumber.status).toBe(400);
-    expect(String((noNumber.body as any).message ?? '')).toMatch(/orange_cash.*requires a registered number/);
+    expect(String((noNumber.body as any).message ?? '')).toMatch(/orange_cash.*تحتاج رقمًا مسجلًا/);
     const stranger = await freshCustomer();
     expect(await listMethods(vendorId, stranger.token)).not.toContain('orange_cash');
     expect((await setMethods(vendorId, owner.token, [])).status).toBe(400);
@@ -1606,7 +1607,7 @@ describe('Round 63 — per-vendor payment methods', () => {
     const badFormat = await setMethods(vendorId, owner.token, ['vodafone_cash'],
       { wallets: { vodafone: '12345' } });
     expect(badFormat.status).toBe(400);
-    expect(String((badFormat.body as any).message ?? '')).toMatch(/Invalid number.*vodafone_cash/);
+    expect(String((badFormat.body as any).message ?? '')).toMatch(/الرقم المسجل.*vodafone_cash/);
     // A valid save still works after the rejections.
     const ok = await setMethods(vendorId, owner.token, ['cash_on_delivery', 'vodafone_cash']);
     expect(ok.status).toBe(200);
@@ -2981,8 +2982,8 @@ describe('F26 follow-up — mail diagnostics UI in the owner panel', () => {
     expect(fe).toContain("apiGet('/admin/mail-status'");
     expect(fe).toContain('إعادة الفحص');
     expect(fe).toContain('إعادة المحاولة');
-    expect(fe).toContain('جارٍ فحص نقل البريد…');
-    expect(fe).toContain('تعذّر فحص نقل البريد');
+    expect(fe).toContain('جاري فحص نقل البريد…');
+    expect(fe).toContain('ماقدرناش نفحص نقل البريد');
   });
 
   it('the renderer reads only the four safe fields, never a secret', () => {

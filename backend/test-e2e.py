@@ -625,18 +625,20 @@ check("R48 activate of unknown user is 404", s == 404, b)
 s, jv = call("POST", "/vendors", customer, {"nameAr": "مطعم اختبار الواجهة", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "paymentDetails": {"wallets": {"vodafone": "01009998877"}}})
 check("vendor join request created pending", s in (200, 201) and jv.get("status") == "pending", jv)
 jv_id = jv["id"]
-s, pend = call("GET", "/vendors?status=pending")
+s, pend = call("GET", "/vendors?status=pending", admin)
 check("pending queue lists the new request", s == 200 and any(v["id"] == jv_id for v in pend), len(pend))
 s, notes = call("GET", "/notifications", admin)
 check("admin bell has vendor-approval notification", s == 200 and any((n.get("data") or {}).get("actionKind") == "vendor_approval" for n in notes), len(notes))
 s, uc = call("GET", "/notifications/unread-count", admin)
 check("admin unread count > 0", s == 200 and uc.get("unread", 0) > 0, uc)
+s, pub404 = call("GET", f"/vendors/{jv_id}")
+check("F5 pending vendor hidden from public read (404)", s == 404, pub404)
+s, b = call("PATCH", f"/vendors/{jv_id}/status", admin, {"status": "approved"})
+check("admin approves vendor", s == 200 and b.get("status") == "approved", b)
 s, pub = call("GET", f"/vendors/{jv_id}")
 check("R35 public vendor read hides payment values, names only (reverses W20-B3)", s == 200 and (pub.get("paymentDetails") or {}) == {} and "vodafone_cash" in (pub.get("paymentMethods") or []) and "01009998877" not in str(pub), pub)
 s, own = call("GET", f"/vendors/{jv_id}", customer)
 check("owner vendor read shows payment details", s == 200 and (own.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", own)
-s, b = call("PATCH", f"/vendors/{jv_id}/status", admin, {"status": "approved"})
-check("admin approves vendor", s == 200 and b.get("status") == "approved", b)
 s, terms = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
 check("owner sets terms: commission 10 + 500 sub", s == 200 and float(terms["vendor"].get("commissionPercent")) == 10 and terms.get("subscription", {}).get("status") == "active", terms)
 s, audit = call("GET", "/admin/audit-log", admin)
@@ -729,7 +731,7 @@ s, b = call("POST", "/vendors", customer, {"nameAr": "نشاط برقم خاطئ
 check("vendor join with bad phone rejected", s == 400, b)
 s, jv2 = call("POST", "/vendors", customer, {"nameAr": "مخبز اختبار الهاتف", "categoryId": cats[1]["id"], "city": "ديرب نجم", "phone": "01012345678"})
 check("vendor join with valid phone stores it", s in (200, 201) and jv2.get("phone") == "01012345678", jv2)
-s, mine = call("GET", f"/vendors?ownerId={me2['id']}")
+s, mine = call("GET", f"/vendors?ownerId={me2['id']}", customer)
 check("ownerId filter lists my requests", s == 200 and any(v["id"] == jv_id for v in mine) and any(v["id"] == jv2["id"] for v in mine), len(mine))
 s, np = call("POST", f"/vendors/{jv_id}/products", customer, {"nameAr": "منتج اختبار الحذف", "categoryId": cats[1]["id"], "price": 42})
 check("promoted vendor adds product to own business", s in (200, 201) and np.get("nameAr") == "منتج اختبار الحذف", np)
@@ -2234,7 +2236,7 @@ check("H6 approved vendor creates a paid ad with his pre-promotion token (paidAm
 s, _off = call("PATCH", f"/vendors/{_h6_vid}/active", admin, {"active": False})
 check("H6 activation toggle OFF persists (suspended, active false)",
       s == 200 and _off.get("status") == "suspended" and _off.get("active") is False, _off)
-s, _gv2 = call("GET", f"/vendors/{_h6_vid}")
+s, _gv2 = call("GET", f"/vendors/{_h6_vid}", admin)
 check("H6 fresh read still shows the toggle OFF (not flipped back)",
       s == 200 and _gv2.get("active") is False and _gv2.get("status") == "suspended", _gv2)
 s, _on = call("PATCH", f"/vendors/{_h6_vid}/active", admin, {"active": True})
@@ -2539,7 +2541,7 @@ s, _tk4 = call("POST", "/tickets", _r6tk_tok, {"type": "other", "subject": "تذ
 check("I4 non-UUID bookingId is a clear 400 (not a 500)", s == 400, _tk4)
 s, _tk5 = call("POST", "/tickets", _r6tk_tok, {"type": "other", "description": "بلا موضوع"})
 check("I4 ticket without subject/title is a clear 400",
-      s == 400 and "subject" in str(_tk5.get("message", "")).lower(), _tk5)
+      s == 400 and "الموضوع" in str(_tk5.get("message", "")), _tk5)
 field_owner = login("01000000006", SEED_PW)
 s, _tk6 = call("POST", "/tickets", field_owner, {"type": "booking_issue", "subject": "حجز في ملعبي فيه مشكلة", "description": "تفاصيل", "bookingCode": _bk6.get("bookingNumber")})
 check("I4 field owner opens a ticket about a booking at HIS field by BK- code -> 201",
@@ -3203,7 +3205,7 @@ with ThreadPoolExecutor(max_workers=2) as _ex:
 _r10codes = sorted([_r10r1[0], _r10r2[0]])
 check("R10 duplicate-email race -> one 201 + one 400", _r10codes == [201, 400] or _r10codes == [200, 400], f"codes={_r10codes}")
 _r10race_bad = [b for s2, b in (_r10r1, _r10r2) if s2 == 400]
-check("R10 race loser says 'Email already registered'", bool(_r10race_bad) and _r10race_bad[0].get("message") == "Email already registered", _r10race_bad)
+check("R10 race loser says 'Email already registered'", bool(_r10race_bad) and _r10race_bad[0].get("message") == "البريد الإلكتروني مسجّل بالفعل", _r10race_bad)
 _r10race_ok = [b for s2, b in (_r10r1, _r10r2) if s2 in (200, 201)]
 # the race winner is a pending user: visible in /admin/users, deletable by the owner
 _r10pend_id = _r10race_ok[0].get("id") if _r10race_ok else None

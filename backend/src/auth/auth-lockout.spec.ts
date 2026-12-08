@@ -50,42 +50,42 @@ describe('security finish-line — loginEmail alias, change-password limit, OTP 
     const auth = makeFullAuth();
     for (let i = 1; i <= 3; i++) {
       await expect(auth.loginEmail({ email: 'admin', password: `wrong-${i}` }))
-        .rejects.toThrow('Invalid email or password');
+        .rejects.toThrow('البريد الإلكتروني أو كلمة المرور غير صحيحة');
     }
     for (let i = 4; i <= 5; i++) {
       await expect(auth.loginEmail({ email: 'ahmed99220022@gmail.com', password: `wrong-${i}` }))
-        .rejects.toThrow('Invalid email or password');
+        .rejects.toThrow('البريد الإلكتروني أو كلمة المرور غير صحيحة');
     }
     await expect(auth.loginEmail({ email: 'admin', password: 'OwnerPass2026!' }))
-      .rejects.toThrow('Too many login attempts');
+      .rejects.toThrow('محاولات دخول كثيرة جدًا');
     await expect(auth.loginEmail({ email: 'ahmed99220022@gmail.com', password: 'OwnerPass2026!' }))
-      .rejects.toThrow('Too many login attempts');
+      .rejects.toThrow('محاولات دخول كثيرة جدًا');
   });
 
   it('changePassword: 5 wrong current passwords lock the user out; success clears the count', async () => {
     const auth = makeFullAuth();
     for (let i = 1; i <= 5; i++) {
       await expect(auth.changePassword('u-admin', { currentPassword: `wrong-${i}`, newPassword: 'NewPass2026!' }))
-        .rejects.toThrow('Current password is incorrect');
+        .rejects.toThrow('كلمة المرور الحالية غير صحيحة');
     }
     await expect(auth.changePassword('u-admin', { currentPassword: 'OwnerPass2026!', newPassword: 'NewPass2026!' }))
-      .rejects.toThrow('Too many login attempts');
+      .rejects.toThrow('محاولات دخول كثيرة جدًا');
 
     const fresh = makeFullAuth();
     await expect(fresh.changePassword('u-admin', { currentPassword: 'wrong-1', newPassword: 'NewPass2026!' }))
-      .rejects.toThrow('Current password is incorrect');
+      .rejects.toThrow('كلمة المرور الحالية غير صحيحة');
     const ok = await fresh.changePassword('u-admin', { currentPassword: 'OwnerPass2026!', newPassword: 'NewPass2026!' });
     expect(ok.changed).toBe(true);
     // After the success the counter is cleared: a new wrong guess is a
     // plain 401, not a lockout.
     await expect(fresh.changePassword('u-admin', { currentPassword: 'wrong-2', newPassword: 'NewPass2026!' }))
-      .rejects.toThrow('Current password is incorrect');
+      .rejects.toThrow('كلمة المرور الحالية غير صحيحة');
   }, 30000);
 
   it('requestOtp: a code issued within the last 60 s blocks a second request (429)', async () => {
     const recent = { createdAt: new Date() };
     const auth = makeFullAuth(recent);
-    await expect(auth.requestOtp('01000000001')).rejects.toThrow('Please wait a minute');
+    await expect(auth.requestOtp('01000000001')).rejects.toThrow('انتظر دقيقة');
     const free = makeFullAuth(null);
     const r = await free.requestOtp('01000000001');
     expect(r.phone).toBe('01000000001');
@@ -96,20 +96,20 @@ describe('security finish-line — loginEmail alias, change-password limit, OTP 
 describe('R64 reset password gate (D27) — login lockout rule', () => {
   it('correct password verifies and clears the failure count', async () => {
     const auth = makeAuth();
-    await expect(auth.verifyPasswordForReset('u-admin', 'wrong-1')).rejects.toThrow('Invalid password');
+    await expect(auth.verifyPasswordForReset('u-admin', 'wrong-1')).rejects.toThrow('كلمة المرور غير صحيحة');
     const u = await auth.verifyPasswordForReset('u-admin', 'OwnerPass2026!');
     expect(u.id).toBe('u-admin');
     // بعد النجاح صُفّر العداد: إخفاق واحد جديد لا يقفل.
-    await expect(auth.verifyPasswordForReset('u-admin', 'wrong-2')).rejects.toThrow('Invalid password');
+    await expect(auth.verifyPasswordForReset('u-admin', 'wrong-2')).rejects.toThrow('كلمة المرور غير صحيحة');
   });
 
   it('5 failures lock the identifier out — the 6th attempt is 429', async () => {
     const auth = makeAuth();
     for (let i = 1; i <= 5; i++) {
-      await expect(auth.verifyPasswordForReset('u-admin', `wrong-${i}`)).rejects.toThrow('Invalid password');
+      await expect(auth.verifyPasswordForReset('u-admin', `wrong-${i}`)).rejects.toThrow('كلمة المرور غير صحيحة');
     }
-    await expect(auth.verifyPasswordForReset('u-admin', 'OwnerPass2026!')).rejects.toThrow('Too many login attempts');
-    await expect(auth.verifyPasswordForReset('u-admin', 'wrong-6')).rejects.toThrow('Too many login attempts');
+    await expect(auth.verifyPasswordForReset('u-admin', 'OwnerPass2026!')).rejects.toThrow('محاولات دخول كثيرة جدًا');
+    await expect(auth.verifyPasswordForReset('u-admin', 'wrong-6')).rejects.toThrow('محاولات دخول كثيرة جدًا');
   });
 
   it('non-admin cannot use the gate', async () => {

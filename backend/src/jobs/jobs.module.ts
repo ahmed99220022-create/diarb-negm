@@ -6,14 +6,15 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, ConflictException,
-  ValidationPipe,
+  BadRequestException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, ILike } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
 import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog } from '../entities';
-import { PushModule, PushService } from '../push/push.module';import { JwtAuthGuard, CurrentUser } from '../common';
+import { PushModule, PushService } from '../push/push.module';
+import { JwtAuthGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
@@ -310,11 +311,16 @@ export class JobsService {
     if (!UUID_RE.test(jobId)) throw new NotFoundException('Job not found');
     const j = await this.jobs.findOne({ where: { id: jobId } });
     if (!j) throw new NotFoundException('Job not found');
+    // F32 api-contract (F6): the application phone goes to the employer —
+    // same Egyptian-mobile rule as the seeker profile.
+    if (!isEgyptianMobile(dto.phone)) {
+      throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+    }
     const existing = await this.apps.findOne({ where: { jobId, userId: user.id } });
     if (existing) throw new ConflictException('You already applied to this job');
     try {
       const saved = await this.apps.save(this.apps.create({
-        jobId, userId: user.id, name: dto.name, phone: dto.phone, notes: dto.notes,
+        jobId, userId: user.id, name: dto.name, phone: normalizeEgyptianPhone(dto.phone), notes: dto.notes,
         // R35 (S4-D03/D-55): the CV file (data URL) + filename +
         // experience summary the applicant sent are stored now (they
         // used to be whitelisted away, so the employer saw name +
@@ -387,10 +393,21 @@ export class JobsService {
     // (they used to be whitelisted away).
     const title = dto.title?.trim()
       || (dto.specialization?.trim() ? `باحث عن عمل — ${dto.specialization.trim()}` : 'باحث عن عمل');
+    // F32 api-contract (F6): a seeker profile is PUBLIC (the «باحثون
+    // عن عمل» list shows the phone) — a malformed phone must 400 here,
+    // never be stored and published. Same Egyptian-mobile rule as
+    // registration; stored canonical.
+    let phone: string | undefined;
+    if (dto.phone?.trim()) {
+      if (!isEgyptianMobile(dto.phone)) {
+        throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+      }
+      phone = normalizeEgyptianPhone(dto.phone);
+    }
     const saved = await this.seekers.save(this.seekers.create({
       userId: user.id, name: dto.name, title,
       specialization: dto.specialization, experience: dto.experience,
-      phone: dto.phone, area: dto.area,
+      phone, area: dto.area,
       notes: dto.note ?? dto.notes ?? undefined,
     }));
     await this.notifyAdmins('job', 'باحث عن عمل جديد',

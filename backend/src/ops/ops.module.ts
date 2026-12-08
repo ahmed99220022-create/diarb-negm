@@ -46,6 +46,27 @@ const TICKET_TYPE_ALIASES: Record<string, SupportTicket['type']> = {
   complaint: 'other', suggestion: 'other', inquiry: 'other',
 };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** F32 api-contract (F3) — the PUBLIC ad shape. A paid campaign's
+ *  receipt evidence (reference number, method, amount, status,
+ *  timestamps) and the internal fields (idempotency key, creator,
+ *  reviewer, review note) are never public: /ads/active, /ads/unified
+ *  and a non-owner/non-creator GET /ads/:id all serve this shape.
+ *  Kept on purpose: paidAmount / paymentStatus / paidAt — the coarse
+ *  «مدفوع» fact the frontend labels from (not receipt evidence).
+ *  The owner and the ad's own creator/vendor still read the full row
+ *  (their own receipt flow screens need it). */
+function publicAd(a: AdCampaign): Record<string, unknown> {
+  const {
+    receiptNumber: _rn, paymentMethod: _pm, receiptMethod: _rm,
+    receiptAmount: _ra, receiptStatus: _rs, receiptSubmittedAt: _rsa,
+    receiptConfirmedAt: _rca, idempotencyKey: _ik, createdById: _cb,
+    reviewedBy: _rb, reviewNote: _rnote, ...rest
+  } = a as AdCampaign & Record<string, unknown>;
+  void _rn; void _pm; void _rm; void _ra; void _rs; void _rsa;
+  void _rca; void _ik; void _cb; void _rb; void _rnote;
+  return rest;
+}
 /** Fix round 6, I3 — same end-time math as CommerceService
  *  (presentBooking): duration + healed endTime for the unified
  *  «طلباتي وحجوزاتي» items, so no view renders «—»/NaN. */
@@ -505,7 +526,7 @@ export class OpsService {
       ?? (['complaint', 'suggestion', 'inquiry'].includes(rawType)
         ? (rawType as SupportTicket['category']) : undefined);
     const subject = (dto.subject ?? dto.title ?? '').trim();
-    if (!subject) throw new BadRequestException('subject is required (send subject or title)');
+    if (!subject) throw new BadRequestException('الموضوع مطلوب (أرسل الموضوع أو العنوان)');
     const description = dto.description ?? dto.message ?? dto.details ?? undefined;
     let orderId: string | undefined;
     let bookingId: string | undefined;
@@ -679,8 +700,8 @@ export class OpsService {
     // had already been given (or a closure he never saw).
     if ((status === 'resolved' || status === 'closed') && user.id !== t.createdById) {
       await this.notify(t.createdById, 'ticket', status === 'resolved' ? 'تم حل تذكرتك' : 'تم إغلاق تذكرتك', status === 'resolved'
-        ? `تم حل تذكرتك ${t.ticketNumber} «${t.subject}» — إن لم تُحل مشكلتك فعليًا يمكنك إعادة فتحها`
-        : `تم إغلاق تذكرتك ${t.ticketNumber} «${t.subject}» — يمكنك إعادة فتحها خلال 7 أيام إن لزم`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
+        ? `تم حل تذكرتك ${t.ticketNumber} «${t.subject}» — ولو مشكلتك ماتحلّتش فعلًا تقدر تفتحها تاني`
+        : `تم إغلاق تذكرتك ${t.ticketNumber} «${t.subject}» — تقدر تفتحها تاني خلال 7 أيام لو لزم`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
     }
     return t;
   }
@@ -981,13 +1002,13 @@ export class OpsService {
    *  (non-cash) methods: a listing fee is a transfer, never cash. */
   private validateAdReceiptInput(b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
     if (!b || typeof b.method !== 'string' || !DIRECT_PAYMENT_METHODS.includes(b.method as PaymentMethod)) {
-      throw new BadRequestException('method must be one of the direct payment methods (wallet, InstaPay, bank transfer)');
+      throw new BadRequestException('طريقة الدفع يجب أن تكون تحويلًا مباشرًا (محفظة، إنستاباي، تحويل بنكي)');
     }
     if (typeof b.receiptNumber !== 'string' || !b.receiptNumber.trim() || b.receiptNumber.trim().length > 64) {
-      throw new BadRequestException('receiptNumber is required (max 64 characters)');
+      throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا)');
     }
     if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || b.amount < 0) {
-      throw new BadRequestException('amount must be a number >= 0');
+      throw new BadRequestException('المبلغ يجب أن يكون رقمًا أكبر من أو يساوي صفر');
     }
     return { method: b.method as PaymentMethod, receiptNumber: b.receiptNumber.trim(), amount: b.amount };
   }
@@ -1510,7 +1531,9 @@ export class OpsService {
       // package (price > 0) is sponsored even when the payment record
       // was not attached at creation.
       const isFree = Number(a.price) === 0 && (a.paidAmount == null || Number(a.paidAmount) === 0);
-      return { ...a, sponsored: !isFree, isFree };
+      // F32 api-contract (F3): the public list never carries receipt
+      // evidence or internal fields — see publicAd().
+      return { ...publicAd(a), sponsored: !isFree, isFree };
     });
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
@@ -1640,12 +1663,22 @@ export class OpsService {
     }
     return { ...a, bannedSiblingIds };
   }
-  async getAd(id: string) {
+  /** F32 api-contract (F3): a single-ad read serves the PUBLIC shape
+   *  unless the reader is the owner, the ad's creator, or the owning
+   *  vendor — anyone else (another customer/vendor/courier with
+   *  ads.view) must never see the receipt evidence or internal fields. */
+  async getAd(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');
-    return a;
+    if (!requester) return publicAd(a);
+    const me = await this.users.findOne({ where: { id: requester.id } });
+    if (me?.role === 'admin') return a;
+    if (a.createdById && a.createdById === requester.id) return a;
+    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
+    if (v && v.ownerId === requester.id) return a;
+    return publicAd(a);
   }
   /** Owner hard-delete of an ad campaign (Ahmed 2026-11-28: the owner
    *  can delete ANYTHING). Removes the campaign row entirely — it
@@ -2687,7 +2720,7 @@ export class AdsController {
   @Put('packages') savePackages(@Body(new ValidationPipe({ whitelist: true })) dto: AdPackagesDto) {
     return this.svc.saveAdPackages(dto.packages);
   }  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
-  @Get(':id') get(@Param('id') id: string) { return this.svc.getAd(id); }
+  @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getAd(id, u); }
   @Post(':id/impression') impression(@Param('id') id: string) { return this.svc.bumpAd(id, 'impressions'); }
   @Post(':id/click') click(@Param('id') id: string) { return this.svc.bumpAd(id, 'clicks'); }
   /** R35 (D-01) — listing-fee receipt flow (mirrors the order/booking

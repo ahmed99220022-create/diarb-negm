@@ -121,14 +121,14 @@ describe('R61 registerEmail', () => {
     users.findOne.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
       (where.phone ? { id: 'other-user', phone: '01000000001' } : null));
     const svc = makeService(users);
-    await expect(svc.registerEmail({ ...base })).rejects.toThrow('Phone already registered');
+    await expect(svc.registerEmail({ ...base })).rejects.toThrow('رقم الموبايل مسجّل بالفعل');
   });
 
   it('rejects a name with digits/symbols with an Arabic 400', async () => {
     const users = stubRepo();
     const svc = makeService(users);
     await expect(svc.registerEmail({ ...base, fullName: 'عميل الجولة رقم 8' }))
-      .rejects.toThrow('حروف عربية أو إنجليزية');
+      .rejects.toThrow('حروف عربي أو إنجليزي');
     expect(users.create).not.toHaveBeenCalled();
   });
 
@@ -136,7 +136,7 @@ describe('R61 registerEmail', () => {
     const users = stubRepo();
     const svc = makeService(users);
     await expect(svc.registerEmail({ ...base, fullName: 'أحمد نجاح فرج' }))
-      .rejects.toThrow('four parts');
+      .rejects.toThrow('أربعة مقاطع');
   });
 
   it('re-issue branch stores the phone on a still-unverified account', async () => {

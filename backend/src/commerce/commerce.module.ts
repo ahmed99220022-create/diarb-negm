@@ -47,7 +47,7 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
  *  the phone fallbacks (see common.ts). */
-import { isEgyptianMobile, normalizeEgyptianPhone, realPhone } from '../common';
+import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord } from '../rbac';
 import { AppConfig } from '../entities';
@@ -81,7 +81,9 @@ const UNSUPPORTED_METHOD = {
   // display names — the old text said «cash» is a method while
   // rejecting the literal value 'cash' (the real value is
   // 'cash_on_delivery' / 'cash_on_site').
-  message: 'Payment methods are exactly: cash_on_delivery, cash_on_site, vodafone_cash, etisalat_cash, orange_cash, instapay, bank_transfer. Card and gateway payments are not offered.',
+  // F32 api-contract (F1): the message is Arabic (the API values stay
+  // literal — the frontend and the tests match on them).
+  message: 'طرق الدفع المتاحة هي فقط: cash_on_delivery, cash_on_site, vodafone_cash, etisalat_cash, orange_cash, instapay, bank_transfer. لا يوجد دفع بالبطاقة.',
 };
 
 function assertSupportedMethod(method: PaymentMethod) {
@@ -1109,6 +1111,10 @@ export class CommerceService {
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    // F32 RTL: isolate LTR tokens (order/refund/booking codes, phones,
+    // emails) inside the Arabic notice so the bell renders them in order.
+    titleAr = isolateLtrAr(titleAr);
+    bodyAr = isolateLtrAr(bodyAr);
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // the bell's «من:» line is rendered from data, and the old
     // call sites never named the SENDER — so the frontend fell back
@@ -2069,6 +2075,30 @@ export class CommerceService {
     }
     const finalDeliveryFee = groupLegFee ?? deliveryFee;
 
+    // Finish-32 edge-cases (duplicate submits): a replayed checkout —
+    // double-click / double-tap on «تأكيد الطلبات», or a retried POST
+    // whose first attempt already landed — re-sends the SAME
+    // deliveryGroupId for the same customer + vendor. The frontend
+    // generates one group id per checkout modal (not per submit) and
+    // guards the button, but the server is the last line of defence:
+    // return the ORIGINAL order instead of creating a second one
+    // (same idempotent-replay contract as confirmPayment/refundOrder).
+    // Cancelled orders don't count — a re-order after a cancellation
+    // is a genuinely new order, and it gets a fresh group id anyway.
+    if (dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup') {
+      const prior = await this.orders.findOne({
+        where: {
+          deliveryGroupId: dto.deliveryGroupId.trim(),
+          userId: user.id,
+          vendorId: vendor.id,
+        },
+        order: { createdAt: 'DESC' },
+      });
+      if (prior && prior.status !== 'cancelled') {
+        return this.getOrder(prior.id, user);
+      }
+    }
+
     const order = await this.ds.transaction(async (tx) => {
       let subtotal = 0;
       const items: OrderItem[] = [];
@@ -2181,7 +2211,7 @@ export class CommerceService {
     // جولة إصلاح تدقيق الأدوار (F24): إنشاء الطلب نفسه حدثٌ للعميل —
     // كان الإشعار يذهب للتاجر والمالك فقط، فبقي مركز إشعارات العميل
     // فارغًا بعد إنشاء طلبه (أحد أسباب F24).
-    await this.notify(order.userId, 'order', 'تم استلام طلبك', `استلمنا طلبك ${order.orderNumber} من «${vendor.nameAr}» بقيمة ${order.total} جنيه — سنُعلمك فور تأكيده`, { orderId: order.id, customerId: order.userId, merchantName: vendor.nameAr, vendorId: vendor.id });
+    await this.notify(order.userId, 'order', 'تم استلام طلبك', `استلمنا طلبك ${order.orderNumber} من «${vendor.nameAr}» بقيمة ${order.total} جنيه — هنبلّغك أول ما يتأكد`, { orderId: order.id, customerId: order.userId, merchantName: vendor.nameAr, vendorId: vendor.id });
     // Fix round 15 (R-06) — a fully wallet-covered order (amountDueOnline
     // == 0) has nothing left to transfer, so there is no receipt the
     // customer could ever submit for it; leaving it in
@@ -2280,16 +2310,33 @@ export class CommerceService {
     throw new ForbiddenException('Not your order');
   }
 
-  async listOrders(user: AuthedUser) {
+  /** Finish-32 edge-cases (huge lists): the admin «الطلبات والحجوزات»
+   *  tab renders every row the server returns, and GET /orders +
+   *  GET /bookings used to return the WHOLE table unbounded — a
+   *  platform with thousands of orders would ship megabytes of JSON
+   *  and freeze the panel. Both lists now take ?limit= (default 200,
+   *  max 500) and ?offset=; the array shape is unchanged so existing
+   *  clients keep working, and the frontend caps what it renders. */
+  private listPage(limit?: unknown, offset?: unknown): { take: number; skip: number } {
+    const n = typeof limit === 'string' ? parseInt(limit, 10) : Number(limit);
+    const o = typeof offset === 'string' ? parseInt(offset, 10) : Number(offset);
+    return {
+      take: Number.isFinite(n) ? Math.min(Math.max(n, 1), 500) : 200,
+      skip: Number.isFinite(o) ? Math.max(o, 0) : 0,
+    };
+  }
+
+  async listOrders(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+    const { take, skip } = this.listPage(page?.limit, page?.offset);
     if (user.role === 'admin') {
-      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
+      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' }, take, skip });
       return this.presentOrders(all);
     }
     // F16: موظف منصة بلا نطاق يحمل orders.view يقرأ طلبات المنصة كلها
     // (انظر unscopedStaffMayReadAll) — وإلا بقي تبويب «الطلبات
     // والحجوزات» فارغًا له بينما عدّاد اللوحة يعرض أرقام المنصة.
     if (await this.unscopedStaffMayReadAll(user, 'orders.view')) {
-      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' } });
+      const all = await this.orders.find({ relations: { items: true }, order: { createdAt: 'DESC' }, take, skip });
       return this.presentOrders(all);
     }
     // R35 — role-column free: a courier-role user who owns a business
@@ -2301,7 +2348,7 @@ export class CommerceService {
       ...ids.map((id) => ({ vendorId: id })),
       { userId: user.id },
     ];
-    const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' } });
+    const rows = await this.orders.find({ where, relations: { items: true }, order: { createdAt: 'DESC' }, take, skip });
     return this.presentOrders(rows);
   }
 
@@ -2378,7 +2425,7 @@ export class CommerceService {
       orderId: o.id, status: o.status, changedBy: user.id,
       note: `${wasPriced ? 'Pharmacist re-priced the prescription' : 'Pharmacist priced the prescription'} — ${price} EGP`,
     });
-    await this.notify(o.userId, 'payment', 'تم تحديد سعر الروشتة', `حدّدت «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${price} جنيه — ادفع مسبقًا ليتم التوصيل`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    await this.notify(o.userId, 'payment', 'تم تحديد سعر الروشتة', `حدّدت «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${price} جنيه — ادفع مقدّم عشان التوصيل يتم`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrder(fresh ?? o);
   }
@@ -3156,12 +3203,12 @@ export class CommerceService {
   // 2048 leaves ample room and keeps the column out of abuse).
   private validateReceiptInput(b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown; ocrText?: unknown; ocrPayeeName?: unknown; ocrPayeeNumber?: unknown }) {
     if (!b || typeof b.method !== 'string' || !SUPPORTED_PAYMENT_METHODS.includes(b.method as PaymentMethod)) {
-      throw new BadRequestException('method must be a supported payment method');
+      throw new BadRequestException('طريقة الدفع غير مدعومة — اختر طريقة دفع صحيحة');
     }
     const receiptNumber = typeof b.receiptNumber === 'string' && b.receiptNumber.trim()
       ? b.receiptNumber.trim() : null;
     if (receiptNumber && receiptNumber.length > 64) {
-      throw new BadRequestException('receiptNumber is required (max 64 characters)');
+      throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا)');
     }
     // S4b — client-side OCR text (tesseract.js in the pay modal):
     // the raw text the browser read off the receipt photo (capped at
@@ -3177,12 +3224,12 @@ export class CommerceService {
     if (b.receiptPhotoUrl !== undefined && b.receiptPhotoUrl !== null && b.receiptPhotoUrl !== '') {
       if (typeof b.receiptPhotoUrl !== 'string' || !/^https?:\/\//.test(b.receiptPhotoUrl.trim())
         || b.receiptPhotoUrl.trim().length > 2048) {
-        throw new BadRequestException('receiptPhotoUrl must be a URL (max 2048 characters)');
+        throw new BadRequestException('رابط صورة الإيصال يجب أن يكون رابطًا صحيحًا (بحد أقصى 2048 حرفًا)');
       }
       receiptPhotoUrl = b.receiptPhotoUrl.trim();
     }
     if (!receiptNumber && !receiptPhotoUrl) {
-      throw new BadRequestException('receiptNumber or receiptPhotoUrl is required — send the transfer number, a receipt photo, or both');
+      throw new BadRequestException('رقم الإيصال أو صورة الإيصال مطلوبة — أرسل رقم التحويل أو صورة الإيصال أو الاثنين معًا');
     }
     // Fix round 15 (R-06) — amount 0 is allowed here: an order whose
     // refund credit covered the whole total has an online payable of
@@ -3191,7 +3238,7 @@ export class CommerceService {
     // gate — the amount must equal the order/booking payable exactly,
     // so a 0 receipt on a payable > 0 still 400s.
     if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || b.amount < 0) {
-      throw new BadRequestException('amount must be a number >= 0');
+      throw new BadRequestException('المبلغ يجب أن يكون رقمًا أكبر من أو يساوي صفر');
     }
     return { method: b.method as PaymentMethod, receiptNumber, receiptPhotoUrl, amount: b.amount, ocrText, ocrPayeeName, ocrPayeeNumber };
   }
@@ -4183,7 +4230,16 @@ export class CommerceService {
    *  /payments/admin/escalate-stale-receipts (the e2e test uses the
    *  sweep with a 0-hour threshold to prove the escalation without
    *  waiting an hour). Returns how many receipts were escalated. */
-  async escalateStaleReceipts(olderThanHours = RECEIPT_ESCALATION_HOURS): Promise<{ escalated: number }> {
+  async escalateStaleReceipts(olderThanHours = RECEIPT_ESCALATION_HOURS, user?: AuthedUser): Promise<{ escalated: number }> {
+    // F32 api-contract (F4) — owner-only when called through the HTTP
+    // endpoint: vendors hold the confirm permissions, but the manual
+    // escalation sweep is the owner's tool (same pattern as
+    // resolveReceiptDispute). The daily task calls with no user and
+    // stays unaffected.
+    if (user) {
+      const caller = await this.users.findOne({ where: { id: user.id } });
+      if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can run the escalation sweep');
+    }
     const cutoff = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
     const stale = await this.receipts.find({ where: { status: 'pending' } });
     let escalated = 0;
@@ -5245,7 +5301,7 @@ export class CommerceService {
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
     }));
     const _r15mn6 = await this.merchantNameOf(r.vendorId);
-    await this.notify(r.userId, 'refund', 'سيتم دفع الاسترداد نقدًا',
+    await this.notify(r.userId, 'refund', 'هندفع الاسترداد نقدًا',
       `النشاط «${_r15mn6 ?? ''}» حجز الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه للدفع النقدي — لن يُخصم من فاتورتك التالية`, { refundRequestId: r.id, merchantName: _r15mn6, vendorId: r.vendorId });
     return this.presentRefund(r);
   }
@@ -7022,14 +7078,15 @@ export class CommerceService {
     };
   }
 
-  async listBookings(user: AuthedUser) {
+  async listBookings(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+    const { take, skip } = this.listPage(page?.limit, page?.offset);
     if (user.role === 'admin') {
-      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
+      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' }, take, skip }));
     }
     // F16: موظف منصة بلا نطاق يحمل bookings.view يقرأ حجوزات المنصة
     // كلها (انظر unscopedStaffMayReadAll) — نفس قاعدة listOrders أعلاه.
     if (await this.unscopedStaffMayReadAll(user, 'bookings.view')) {
-      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' } }));
+      return this.presentBookings(await this.bookings.find({ order: { createdAt: 'DESC' }, take, skip }));
     }
     // R35 — role-column free: a courier-role user who owns a business
     // sees that business's bookings (and a scoped employee sees his
@@ -7048,7 +7105,7 @@ export class CommerceService {
       ...vIds.map((id) => ({ vendorId: id })),
       { userId: user.id },
     ];
-    return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' } }));
+    return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' }, take, skip }));
   }
 
   /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
@@ -7309,7 +7366,7 @@ export class CommerceService {
     }
     const receiptNumber = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
     if (!receiptNumber || receiptNumber.length > 64) {
-      throw new BadRequestException('receiptNumber is required (max 64 characters) — submit your transfer receipt number');
+      throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا) — submit your transfer receipt number');
     }
     const mpExpected = mpStaged.expected;
     let declaredAmount = mpExpected;
@@ -7609,7 +7666,7 @@ export class CommerceService {
         details: { bookingNumber: row.bookingNumber, vendorId: row.vendorId, holdHours: 24, actor: 'system' },
       }));
       await this.notify(row.userId, 'booking', 'انتهت مهلة الدفع لحجزك',
-        `انتهت مهلة الـ 24 ساعة لدفع حجزك ${row.bookingNumber} دون تأكيد الدفع، فأُلغي الحجز وتحرّرت فترته — يمكنك الحجز من جديد في أي وقت.`,
+        `انتهت مهلة الـ 24 ساعة لدفع حجزك ${row.bookingNumber} دون تأكيد الدفع، فأُلغي الحجز وتحرّرت فترته — تقدر تحجز من جديد في أي وقت.`,
         { bookingId: row.id, merchantName: (await this.merchantNameOf(row.vendorId)), vendorId: row.vendorId });
       // FINISH-LINE (notifications-audit): the expiry freed the
       // vendor's slot but told him nothing — and the owner never saw
@@ -8478,7 +8535,7 @@ export class OrdersController {
     return this.svc.createOrder(u, dto);
   }
   @RequirePermissions('orders.view')
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listOrders(u); }
+  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) { return this.svc.listOrders(u, { limit, offset }); }
   /** Fix round 10 (W20-B2) — GET /orders/mine NEVER existed: the call
    *  fell through to @Get(':id') with id='mine', Postgres rejected the
    *  uuid cast, and every customer got a persistent 500. This static
@@ -8723,7 +8780,7 @@ export class BookingsController {
     return this.svc.createServiceBooking(u, dto);
   }
   @RequirePermissions('bookings.view')
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listBookings(u); }
+  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) { return this.svc.listBookings(u, { limit, offset }); }
   /** Fix round 10 (W20-B2) — GET /bookings/mine NEVER existed: the
    *  call fell through to @Get(':id') with id='mine' and 500'd on the
    *  uuid cast for every customer. Static route before :id; returns
@@ -8844,7 +8901,7 @@ export class PaymentsController {
    *  escalation with olderThanHours: 0 instead of waiting an hour). */
   @RequirePermissions('orders.confirm_payment', 'bookings.confirm_payment')
   @Post('admin/escalate-stale-receipts') escalateStale(@CurrentUser() u: AuthedUser, @Body() b: { olderThanHours?: number }) {
-    return this.svc.escalateStaleReceipts(b?.olderThanHours ?? undefined);
+    return this.svc.escalateStaleReceipts(b?.olderThanHours ?? undefined, u);
   }
   /** S4b — the OWNER resolves a receipt dispute (upheld = the
    *  customer was right: payment confirmed, wrongful-reject strike
