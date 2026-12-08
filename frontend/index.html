@@ -178,6 +178,11 @@
       .btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
       .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-sm)}
       .muted{color:var(--ink-3)} .small{font-size:.86rem}
+      /* مقارنة الفترات (شريحة 2 من 8): أخضر للاتجاه الطيب (زيادة إيراد
+         أو صافي)، أحمر للاتجاه السيئ (زيادة مصروف أو نقصان إيراد) —
+         مع نسخة داكنة للوضع الليلي. */
+      .good{color:#15803d} .bad{color:#b91c1c}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .good{color:#86efac} html:not([data-theme="light"]) .bad{color:#fca5a5}}
       .price{font-weight:900;color:var(--green-800)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .price{color:#8fd3a8}}
       .old-price{color:var(--ink-3);text-decoration:line-through;font-size:.85rem;font-weight:500}
