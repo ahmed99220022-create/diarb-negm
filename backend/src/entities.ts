@@ -2306,6 +2306,34 @@ export class PlatformCost {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** تنبيه مستحق مرسَل (متابعة شريحة المستحقات — قاعدة الإشعارات
+ *  العامة Ahmed 2026-12-08 22:26: push + صف جرس لكل طرف معني).
+ *  صف واحد لكل بند وكل حالة (قادم/متأخر) — القيد الفريد
+ *  (receivableId + level) هو ما يمنع السبام: كل مستحق يُنبَّه مرة
+ *  واحدة بس لكل حالة، وانتقاله من «قادم» إلى «متأخر» حالة جديدة
+ *  تُرسَل مرة واحدة أيضًا. receivableId هو معرّف البند المستقر
+ *  (مثل sub:<vendorId>:2026-11 أو ref:<refundId>)، والمبلغ والتاريخ
+ *  لقطة وقت الإرسال (لا تتحدث بعدها — البند نفسه قد يتغير أو يُسدَّد).
+ *  ملاحظة دمج: فروع الميزانية الشقيقة (التنبيهات/التخطيطية) لها
+ *  كيان BudgetAlert الخاص بها — هذا الكيان مستقل عنه تمامًا. */
+@Entity('receivable_alerts')
+@Index(['receivableId', 'level'], { unique: true })
+export class ReceivableAlert {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** معرّف بند المستحق المستقر (هوية التنبيه — لا يتغير مع الزمن). */
+  @Column() receivableId!: string;
+  /** المستوى: 'due_soon' (قادم خلال 7 أيام) أو 'overdue' (متأخر). */
+  @Column({ type: 'varchar', length: 10 }) level!: string;
+  /** نوع البند وقت الإرسال (للعرض — لا يُستخدم في المطابقة). */
+  @Column({ type: 'varchar', length: 30 }) kind!: string;
+  /** المبلغ وقت الإرسال (جنيه) — لقطة لا تتغير. */
+  @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
+  /** تاريخ الاستحقاق وقت الإرسال (YYYY-MM-DD — يوم وليس لحظة). */
+  @Column({ type: 'varchar', length: 10, nullable: true }) dueDate?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -2322,4 +2350,4 @@ export const ALL_ENTITIES = [
   Banner, Settlement,
   Review,
   PushSubscription,
-  ServiceRequestQuote, NewsItem, PlatformCost,];
+  ServiceRequestQuote, NewsItem, PlatformCost, ReceivableAlert,];
