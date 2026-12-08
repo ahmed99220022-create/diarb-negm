@@ -44,6 +44,9 @@ import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../r
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
 import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCustomerName } from '../vendor-titles';
+// «فاتح دلوقتي» (better-features فكرة 5) — حالة الفتح/الإغلاق
+// بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
+import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
@@ -86,6 +89,17 @@ export class VendorDto {
   @IsOptional() @IsNumber() lat?: number;
   @IsOptional() @IsNumber() lng?: number;
   @IsOptional() @IsObject() paymentDetails?: PaymentDetails;
+  /** «فاتح دلوقتي» — مواعيد العمل والإجازة: workingDays [0=الأحد …
+   *  6=السبت] (null = كل يوم)، workingHours {from,to} "HH:MM" بتوقيت
+   *  القاهرة (null = بلا قيد ساعات)، closedFrom/closedUntil إجازة
+   *  YYYY-MM-DD شاملة الطرفين، closedReason يظهر للعميل. التحقق
+   *  في updateVendorProfile / createVendor عبر
+   *  validateVendorClosedInput — الـ DTO بيبيّضها بس. */
+  @IsOptional() @IsArray() workingDays?: number[] | null;
+  @IsOptional() @IsObject() workingHours?: { from: string; to: string } | null;
+  @IsOptional() @IsString() closedFrom?: string | null;
+  @IsOptional() @IsString() closedUntil?: string | null;
+  @IsOptional() @IsString() closedReason?: string | null;
 }
 /** Fix round 6, I1(a) — owner-created business (POST /vendors/owner).
  *  Same business fields as a join request, PLUS the owner the business
@@ -386,6 +400,11 @@ async function enrichVendor(
     // frontend then renders the neutral «صاحب النشاط». The raw gender
     // is deliberately NOT exposed on this public shape.
     ownerTitle: vendorTitleFor(preload?.categorySlug ?? null, normalizeGender(owner?.gender)),
+    // «فاتح دلوقتي» — حالة الفتح/الإغلاق لحظة القراءة:
+    // {closed, reason, reopensAt, messageAr}. بيانات واجهة محل (زي
+    // `active`) فبتركب على كل قراءة تاجر — بطاقة التاجر بترسم شارة
+    // «فاتح/مغلق» منها، وفلتر ?openNow=1 بيصفّي بيها.
+    closedStatus: vendorClosedStatus(v, new Date()),
     active: v.status === 'approved',
     // Fix round 6, I2 — the owner's explicit toggle intent, so the
     // panel can show WHY a business is off (owner-switched-off vs
@@ -731,6 +750,23 @@ export class CatalogService {
     // enrichment (loadSubscriptionContext reads the stored categoryId
     // back as a Category uuid), so it must be rejected before the save.
     if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
+    // «فاتح دلوقتي» — مواعيد العمل/الإجازة في طلب الانضمام نفسه
+    // بتتحقق هنا برضه (الـ DTO بيبيّضها بس): قيمة غلط متتخزنش.
+    if (dto.workingDays !== undefined || dto.workingHours !== undefined
+      || dto.closedFrom !== undefined || dto.closedUntil !== undefined
+      || dto.closedReason !== undefined) {
+      try {
+        const clean = validateVendorClosedInput({
+          workingDays: dto.workingDays, workingHours: dto.workingHours,
+          closedFrom: dto.closedFrom, closedUntil: dto.closedUntil,
+          closedReason: dto.closedReason,
+        });
+        assertWholeVacationRange(clean.closedFrom ?? null, clean.closedUntil ?? null);
+        Object.assign(dto, clean);
+      } catch (e) {
+        throw new BadRequestException((e as Error).message);
+      }
+    }
     // R35 (sections item 8 / D-48): no details passed -> {} (offer
     // ONLY explicitly registered details). A phone number is not
     // proof of a Vodafone Cash wallet — the old phone-derived
@@ -851,7 +887,7 @@ export class CatalogService {
    *  creation date. A merchant holding two activities is found by
    *  either activity's name; combine with `ownerId` to list all of one
    *  merchant's activities. */
-  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string, requester?: AuthedUser) {
+  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string, requester?: AuthedUser, openNow = false) {
     // Fix round 15, R-18 — lazy ads merge: a legacy two-activity
     // classifieds pair created through the API is merged into the single
     // «الإعلانات المبوبة» activity on the next list read (boot runs the
@@ -898,6 +934,13 @@ export class CatalogService {
         if (to && day > to) return false;
         return true;
       });
+    }
+    // «فاتح دلوقتي» — ?openNow=1 بيرجع الفاتحين بس في لحظة الطلب
+    // (بتوقيت القاهرة): المقفول دلوقتي — إجازة أو برّه أيامه أو
+    // ساعات شغله — بيخرج من القائمة. تاجر مظبطش مواعيد بيفضل فاتح.
+    if (openNow) {
+      const now = new Date();
+      out = out.filter((v) => !vendorClosedStatus(v, now).closed);
     }
     // S4b (N1/N5) — private visibility is per-row: the platform owner
     // (fullIds === null) sees names + money on every row; anyone else
@@ -1021,6 +1064,8 @@ export class CatalogService {
     nameAr?: unknown; description?: unknown; hours?: unknown;
     area?: unknown; city?: unknown; phone?: unknown;
     lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
+    workingDays?: unknown; workingHours?: unknown;
+    closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
   }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
@@ -1056,6 +1101,36 @@ export class CatalogService {
         throw new BadRequestException('phone must be an Egyptian mobile (01 + 9 digits)');
       }
       v.phone = phone;
+    }
+    /* «فاتح دلوقتي» — مواعيد العمل والإجازة (الحد الأدنى من
+     *  vendorops): التاجر (أو المالك) بيحفظ أيامه وساعاته ونطاق
+     *  إجازته من تبويب «مواعيد العمل والإجازات» في لوحته. الغايب
+     *  بيتساب زي ما هو؛ null الصريح بيمسح الحقل. نطاق الإجازة بعد
+     *  الدمج مع المخزّن لازم يبقى كامل (الطرفين أو ولا طرف) — مفتاح
+     *  واحد لوحده بيحتفظ بالطرف التاني المخزّن. رسالة التحقق عربية
+     *  فبترجع زي ما هي (400). */
+    if (b.workingDays !== undefined || b.workingHours !== undefined
+      || b.closedFrom !== undefined || b.closedUntil !== undefined
+      || b.closedReason !== undefined) {
+      let clean;
+      try {
+        clean = validateVendorClosedInput({
+          workingDays: b.workingDays, workingHours: b.workingHours,
+          closedFrom: b.closedFrom, closedUntil: b.closedUntil,
+          closedReason: b.closedReason,
+        });
+        assertWholeVacationRange(
+          clean.closedFrom !== undefined ? clean.closedFrom : (v.closedFrom ?? null),
+          clean.closedUntil !== undefined ? clean.closedUntil : (v.closedUntil ?? null),
+        );
+      } catch (e) {
+        throw new BadRequestException((e as Error).message);
+      }
+      if (clean.workingDays !== undefined) v.workingDays = clean.workingDays;
+      if (clean.workingHours !== undefined) v.workingHours = clean.workingHours;
+      if (clean.closedFrom !== undefined) v.closedFrom = clean.closedFrom;
+      if (clean.closedUntil !== undefined) v.closedUntil = clean.closedUntil;
+      if (clean.closedReason !== undefined) v.closedReason = clean.closedReason;
     }
     /* R35 — place location (real GPS coordinates of the business).
      * lat/lng arrive together or not at all: both numbers (range-checked)
@@ -2598,10 +2673,11 @@ export class VendorsController {
     return this.svc.createVendorByOwner(u, dto);
   }
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @CurrentUser() u?: AuthedUser) {
+  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('openNow') openNow?: string, @CurrentUser() u?: AuthedUser) {
     // R35 — the requester (when signed in) decides which rows come back
     // in full; guests get method names only on every row.
-    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to, u);
+    // «فاتح دلوقتي» — ?openNow=1 بيرجع الفاتحين بس في لحظة الطلب.
+    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to, u, openNow === '1' || openNow === 'true');
   }
   @UseGuards(OptionalJwtGuard)
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
@@ -2653,6 +2729,8 @@ export class VendorsController {
     nameAr?: unknown; description?: unknown; hours?: unknown;
     area?: unknown; city?: unknown; phone?: unknown;
     lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
+    workingDays?: unknown; workingHours?: unknown;
+    closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
   }) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
   }
