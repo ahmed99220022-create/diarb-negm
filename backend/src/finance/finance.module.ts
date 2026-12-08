@@ -19,8 +19,10 @@ import {
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
   AdPayment, AdCampaign, Vendor,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, ExpenseCategory,
-  RecurringExpenseRule, RecurringExpenseGeneration,
+  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,
+  Notification,
 } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
@@ -39,6 +41,11 @@ import {
   isValidMonth, monthOf, dueDateForMonth, planGeneration,
   buildReminders, generatedCostLabel, REMINDER_WINDOW_DAYS,
 } from './recurring-expenses';
+import {
+  recurringReminderRecipients, recurringReminderTitleAr,
+  recurringReminderBodyAr, recurringReminderDueMonth,
+} from './recurring-reminder-notifications';
+import type { RecurringReminderLevel } from './recurring-reminder-notifications';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -196,6 +203,9 @@ export class FinanceService {
     @InjectRepository(ExpenseCategory) private expenseCats: Repository<ExpenseCategory>,
     @InjectRepository(RecurringExpenseRule) private recRules: Repository<RecurringExpenseRule>,
     @InjectRepository(RecurringExpenseGeneration) private recGens: Repository<RecurringExpenseGeneration>,
+    @InjectRepository(RecurringReminderAlert) private recReminderAlerts: Repository<RecurringReminderAlert>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    private push: PushService,
   ) {}
 
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
@@ -1516,9 +1526,9 @@ export class FinanceService {
     };
   }
 
-  // قائمة «مستحقات قادمة»: القواعد النشطة اللي موعدها خلال 7 أيام
-  // + المتأخرة اللي فات موعدها ولم تُولَّد (تقويم القاهرة).
-  async listRecurringReminders() {
+  // قائمة «مستحقات قادمة» الداخلية (يستخدمها العرض والفحص اليدوي
+  // معًا — نفس القائمة، بلا حسابين مختلفين).
+  private async recurringRemindersInternal() {
     const today = dayStr(new Date()) ?? '';
     const month = monthOf(today);
     await this.ensureDefaultCategories();
@@ -1531,10 +1541,133 @@ export class FinanceService {
         categoryName: cats.get(r.categoryId)?.name ?? null,
         label: r.label, amount: Number(r.amount),
         dayOfMonth: r.dayOfMonth, isActive: r.isActive,
+        createdById: r.createdById ?? null,
       })),
       today, generatedIds,
     );
+    return { today, month, items };
+  }
+
+  // قائمة «مستحقات قادمة»: القواعد النشطة اللي موعدها خلال 7 أيام
+  // + المتأخرة اللي فات موعدها ولم تُولَّد (تقويم القاهرة).
+  async listRecurringReminders() {
+    const { today, month, items } = await this.recurringRemindersInternal();
     return { today, month, windowDays: REMINDER_WINDOW_DAYS, items };
+  }
+
+  // ---- POST /finance/recurring-reminders/check — إشعارات التذكيرات ----
+  // متابعة شريحة المصروفات المتكررة (قاعدة الإشعارات العامة Ahmed
+  // 2026-12-08 22:26: كل واحد يتنبّه بكل حاجة تخصه في كل خطوة،
+  // push + صف جرس). الفحص يدوي فقط — التطبيق مفيهوش مجدول داخلي،
+  // فلا فحص تلقائي عند إنشاء قاعدة ولا عند فتح تبويب التذكيرات
+  // (فتح التبويب قراءة — ولو أرسل إشعارات لصار كل فتح إرسالًا بلا
+  // فعل صريح، ولرجع 403 لصاحب القراءة فقط وهو يتصفح قسمه)؛
+  // المالك/حامل budget.manage يشغّله من نقطة النهاية (أو من زر
+  // «فحص إشعارات التذكيرات» في تبويب المصروفات المتكررة).
+  // كل فحص يعيد حساب قائمة التذكيرات ويرسل الجديد فقط:
+  // - قرب موعد (خلال 7 أيام) → منشئ القاعدة + المالك.
+  // - متأخر (فات موعده ولم تُولَّد) → منشئ القاعدة + المالك.
+  // - استحقاق راتب/إيجار قادم هو نفسه قرب الموعد أعلاه: المالك +
+  //   منشئ القاعدة — لا مستلم ثالث (القاعدة فئة رواتب/إيجارات).
+  // - كل قاعدة تُنبَّه مرة واحدة بس لكل حالة ولكل شهر استحقاق (صف
+  //   RecurringReminderAlert بقيد فريد قاعدة+حالة+شهر استحقاق؛
+  //   وسباق متزامن على نفس القاعدة ينتهي بانتهاك القيد فيُحسب
+  //   تخطيًا لا تنبيهًا مكررًا — نفس نمط توليد المتكررة وتنبيهات
+  //   الميزانية). انتقال القاعدة من «قادم» إلى «متأخر» حالة جديدة
+  //   تُرسَل مرة واحدة أيضًا.
+  // - اللي ملوش علاقة بالقاعدة لا يصله شيء أصلًا — لا جرس ولا push
+  //   (المستلمون منشئ القاعدة + المالك فقط؛ حامل budget.view الذي
+  //   لم ينشئ القاعدة لا يُنبَّه).
+  // - الـ push بأفضل جهد: فشله (ومنها VAPID غير مهيأ: 503
+  //   push-not-configured) لا يُفشل التنبيه ولا الفحص — والجرس هو
+  //   السجل الدائم (نمط commerce.notify()).
+  // ملاحظة: مفاتيح بيانات الإشعار (data) لا تحمل orderId /
+  // bookingId / vendorId / ticketId عمدًا — كسح أيتام الجرس عند
+  // المالك يحذف صفوفًا تحمل تلك المفاتيح لسجلات محذوفة، وإشعار
+  // التذكير يبقى صحيحًا حتى لو عُدّلت القاعدة أو مُسحت بعد إرساله.
+  private recurringReminderAlertView(a: RecurringReminderAlert) {
+    return {
+      id: a.id, ruleId: a.ruleId, level: a.level as RecurringReminderLevel,
+      dueMonth: a.dueMonth, categoryId: a.categoryId ?? null,
+      label: a.label ?? null, amount: round2(Number(a.amount)),
+      dueDate: a.dueDate ?? null, sentAt: a.createdAt,
+    };
+  }
+
+  // الفحص اليدوي: يعيد حساب التذكيرات ويرسل الجديد فقط.
+  // يرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد؛ فحص ثانٍ
+  // فورًا يرجع createdCount: 0 (الحالة المرسلة محفوظة).
+  async checkRecurringReminders(user: AuthedUser) {
+    const { today, month, items } = await this.recurringRemindersInternal();
+    const sent = await this.recReminderAlerts.find();
+    const sentKeys = new Set(sent.map((s) => `${s.ruleId}:${s.level}:${s.dueMonth}`));
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    const ownerIds = admins.map((u) => u.id);
+    const created: Array<ReturnType<FinanceService['recurringReminderAlertView']> & {
+      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
+    }> = [];
+    for (const item of items) {
+      const level = item.status as RecurringReminderLevel;
+      const dueMonth = recurringReminderDueMonth(item);
+      if (sentKeys.has(`${item.ruleId}:${level}:${dueMonth}`)) continue;
+      let alert: RecurringReminderAlert;
+      try {
+        alert = await this.recReminderAlerts.save(this.recReminderAlerts.create({
+          ruleId: item.ruleId, level, dueMonth,
+          categoryId: item.categoryId, label: item.label,
+          amount: item.amount, dueDate: item.dueDate.slice(0, 10),
+        }));
+      } catch (e) {
+        // سباق: القاعدة نفسها أُرسلت في هذه الأثناء — تخطٍ لا تكرار.
+        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') continue;
+        throw e;
+      }
+      const titleAr = recurringReminderTitleAr(level, item);
+      const bodyAr = recurringReminderBodyAr(level, item);
+      const recipients = recurringReminderRecipients(item, ownerIds);
+      const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
+      for (const userId of recipients) {
+        await this.notifications.save(this.notifications.create({
+          userId, type: 'recurring_reminder', titleAr, bodyAr,
+          data: {
+            alertId: alert.id, ruleId: item.ruleId,
+            categoryId: item.categoryId, categoryName: item.categoryName,
+            level, amount: round2(item.amount), dueDate: item.dueDate,
+            label: item.label,
+          },
+        }));
+        try {
+          const res = await this.push.sendToUser(userId, {
+            title: titleAr, body: bodyAr, url: '/',
+            tag: `recurring-reminder-${alert.id}`,
+          });
+          pushSummary.attempted = true;
+          pushSummary.subscriptions += res.subscriptions;
+          pushSummary.sent += res.sent;
+          pushSummary.failed += res.failed;
+        } catch (e) {
+          // VAPID غير مهيأ (503) أو فشل إرسال — الجرس وصل أصلًا.
+          if (!pushSummary.attempted && pushSummary.reason === null) {
+            pushSummary.reason = this.push.configured() ? 'push-send-failed' : 'push-not-configured';
+          }
+          void e;
+        }
+      }
+      await this.logExpense(user, 'budget.recurring_reminder_sent', 'recurring_reminder_alert', alert.id, {
+        ruleId: item.ruleId, categoryId: item.categoryId,
+        categoryName: item.categoryName, level, dueMonth,
+        amount: round2(item.amount), dueDate: item.dueDate, label: item.label,
+        recipients: recipients.length,
+        pushAttempted: pushSummary.attempted,
+        pushSubscriptions: pushSummary.subscriptions,
+        pushSent: pushSummary.sent, pushFailed: pushSummary.failed,
+      });
+      created.push({ ...this.recurringReminderAlertView(alert), push: pushSummary });
+    }
+    await this.logExpense(user, 'budget.recurring_reminders_checked', 'recurring_reminder_alert', today, {
+      asOf: today, month, checked: items.length, created: created.length,
+    });
+    return { today, month, checked: items.length, createdCount: created.length, created };
   }
 
   // ---- GET /finance/approvals ----
@@ -1822,14 +1955,26 @@ export class FinanceController {
   recurringReminders(@CurrentUser() u: AuthedUser) {
     return this.svc.listRecurringReminders();
   }
+
+  // إشعارات التذكيرات — فحص يدوي (مالك/manage فقط): يعيد حساب
+  // التذكيرات ويرسل الجديد (قرب موعد خلال 7 أيام / متأخر) push +
+  // صف جرس لمنشئ القاعدة والمالك فقط. التطبيق مفيهوش مجدول
+  // داخلي — لا فحص تلقائي؛ هذه النقطة هي الفحص (موثّق في التقرير).
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Post('recurring-reminders/check')
+  checkRecurringReminders(@CurrentUser() u: AuthedUser) {
+    return this.svc.checkRecurringReminders(u);
+  }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PushModule, TypeOrmModule.forFeature([
     Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
     PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor,
     User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, ExpenseCategory,
-    RecurringExpenseRule, RecurringExpenseGeneration,
+    RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,
+    Notification,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],

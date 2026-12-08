@@ -2399,7 +2399,7 @@ export class RecurringReminderAlert {
   /** فئة القاعدة وقت الإرسال (للعرض — لا تُستخدم في المطابقة). */
   @Column({ type: 'uuid', nullable: true }) categoryId?: string | null;
   /** بيان القاعدة وقت الإرسال (لقطة لا تتغير). */
-  @Column({ nullable: true }) label?: string | null;
+  @Column({ type: 'varchar', nullable: true }) label?: string | null;
   /** المبلغ وقت الإرسال (جنيه) — لقطة لا تتغير. */
   @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
   /** تاريخ الاستحقاق وقت الإرسال (YYYY-MM-DD — يوم وليس لحظة). */
