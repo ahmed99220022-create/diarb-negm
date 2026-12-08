@@ -139,6 +139,27 @@ async function refundsMine(token: string) {
   expect(Array.isArray(list)).toBe(true);
   return list as any[];
 }
+// المرتجع السالب + قاعدة الإشعارات (2026-12-08): جرس كل طرف.
+async function bell(token: string) {
+  const r = await req('GET', '/notifications?limit=100', token);
+  expect(r.status).toBe(200);
+  return r.body as any[];
+}
+function findNote(rows: any[], key: string, id: string, titleAr: string) {
+  return rows.find((n: any) => n.data?.[key] === id && n.titleAr === titleAr);
+}
+// تقرير المالية الكامل (بلا فلاتر تاريخ = كل السطور) + صف التاجر + سطر برقمه.
+async function financeReport(token: string) {
+  const r = await req('GET', '/finance/report', token);
+  expect(r.status).toBe(200);
+  return r.body as any;
+}
+function vendorRow(report: any, vendorId: string) {
+  return (report.byVendor || []).find((row: any) => row.id === vendorId);
+}
+function reportLine(report: any, no: string) {
+  return (report.lines || []).find((l: any) => l.no === no);
+}
 
 async function walletMine(token: string) {
   const r = await req('GET', '/wallet/mine', token);
@@ -379,8 +400,11 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
+    const admin = await ownerToken();
     const order = await makePaidOrder(customer.token, vTok, vendor.id, product.id);
     const paidTotal = Number(order.total);
+    // صافي مبيعات التاجر قبل الإلغاء (لإثبات أن المرتجع يفضل مخصومًا بعد التأكيد).
+    const beforeNet = Number(vendorRow(await financeReport(admin), vendor.id)?.netSales ?? 0);
     const cancel = await req('POST', `/orders/${order.id}/cancel`, vTok, { reason: 'مش متوفر' });
     const refundId = cancelRefundId(cancel.body);
     const proof = await req('POST', `/refunds/${refundId}/payout-proof`, vTok, {
@@ -415,6 +439,11 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(st.status).toBe(200);
     expect(st.body.pendingRefundDeductions.items.some((r: any) => r.requestNumber === cancel.body.refund.requestNumber)).toBe(false);
     expect(Number(st.body.totals.settledCustomerTotal)).toBeGreaterThanOrEqual(paidTotal);
+
+    // المبيعات تفضل مخصومة بعد التسوية النهائية — تأكيد العميل «تم»
+    // لا يرجّع المرتجع السالب.
+    const rowAfter = vendorRow(await financeReport(admin), vendor.id);
+    expect(Number(rowAfter.netSales) - beforeNet).toBe(-paidTotal);
   }, 30000);
 
   it('customer says «مستلمتش» → dispute + ticket; owner upholds → back to approved with proof cleared; vendor re-pays, customer confirms → settled', async () => {
@@ -491,6 +520,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     const { vendor, product, product2 } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
+    const admin = await ownerToken();
 
     // --- Accept path ---
     const order = await makeOrder(customer.token, vendor.id, [
@@ -556,6 +586,14 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(rf.cancelledItems.some((i: any) => i.productId === product2.id)).toBe(true);
     // The partial credit is in the wallet.
     expect(walletBalanceFor(await walletMine(customer.token), vendor.id)).toBe(Number(accept.body.refund.amount));
+    // سطر الطلب في التقرير: مدفوع = الإجمالي الأصلي المستلم، والمسترد
+    // = مبلغ القبول الجزئي مرة واحدة، والصافي = ما يحتفظ به التاجر.
+    const rep = await financeReport(admin);
+    const line = reportLine(rep, order.orderNumber);
+    expect(line).toBeTruthy();
+    expect(Number(line.paid)).toBe(originalTotal);
+    expect(Number(line.refunded)).toBe(Number(accept.body.refund.amount));
+    expect(Number(line.netSales)).toBe(originalTotal - Number(accept.body.refund.amount));
 
     // --- Reject path: full cancel + full refund ---
     // Fresh customer: the first customer's wallet now holds the
@@ -626,6 +664,13 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(Number(rf.amount)).toBe(deposit);
     expect(rf.orderDetail).toBeTruthy();
     expect(rf.orderDetail.number).toBe(booking.body.bookingNumber);
+    // سطر الحجز في التقرير: مدفوع = العربون المستلم، والمسترد = العربون، والصافي صفر.
+    const rep = await financeReport(admin);
+    const line = reportLine(rep, booking.body.bookingNumber);
+    expect(line).toBeTruthy();
+    expect(Number(line.paid)).toBe(deposit);
+    expect(Number(line.refunded)).toBe(deposit);
+    expect(Number(line.netSales)).toBe(0);
   }, 30000);
 
   it('owner virtual filters: awaiting_vendor_payment / awaiting_customer_confirmation show the overdue refund', async () => {
@@ -669,4 +714,114 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     const d2 = Array.isArray(done2.body) ? done2.body : (done2.body.items ?? []);
     expect(d2.some((r: any) => r.requestNumber === reqNo)).toBe(false);
   }, 30000);
+
+  it('negative return FIRST (2026-12-08): vendor cancel deducts the refund from sales (netSales −amount) and only then credits the wallet', async () => {
+    const { vendor, product } = await seededRestaurant();
+    const customer = await freshCustomer();
+    const vTok = await vendorToken();
+    const admin = await ownerToken();
+    const order = await makePaidOrder(customer.token, vTok, vendor.id, product.id);
+    const paidTotal = Number(order.total);
+
+    // بعد الدفع وقبل الإلغاء: صافي مبيعات التاجر يشمل الطلب كاملًا.
+    const before = await financeReport(admin);
+    const beforeRow = vendorRow(before, vendor.id);
+    expect(beforeRow).toBeTruthy();
+    const beforeNet = Number(beforeRow.netSales);
+    const beforeTotalsNet = Number(before.totals?.netSales ?? 0);
+
+    const cancel = await req('POST', `/orders/${order.id}/cancel`, vTok, { reason: 'مش متوفر' });
+    expect([200, 201]).toContain(cancel.status);
+    expect(cancel.body.status).toBe('cancelled');
+    const refundId = cancelRefundId(cancel.body);
+
+    // الإلغاء خصم من المبيعات أولًا (مرتجع سالب) ثم أضاف للمحفظة:
+    // سطر الطلب يبقى مدفوعًا بالإجمالي المستلم فعلًا، والمسترد يُخصم
+    // مرة واحدة — لا صفر + مسترد (خصم مضاعف) ولا محفظة بلا خصم.
+    const after = await financeReport(admin);
+    const afterRow = vendorRow(after, vendor.id);
+    expect(Number(afterRow.paid) - Number(beforeRow.paid)).toBe(0);
+    expect(Number(afterRow.refunded) - Number(beforeRow.refunded)).toBe(paidTotal);
+    expect(Number(afterRow.netSales) - beforeNet).toBe(-paidTotal);
+    expect(Number(after.totals?.netSales ?? 0) - beforeTotalsNet).toBe(-paidTotal);
+    const line = reportLine(after, order.orderNumber);
+    expect(line).toBeTruthy();
+    expect(Number(line.paid)).toBe(paidTotal);
+    expect(Number(line.refunded)).toBe(paidTotal);
+    expect(Number(line.netSales)).toBe(0);
+    // والتاجر نفسه يرى المرتجع السالب في تقريره.
+    const vAfter = await financeReport(vTok);
+    const vRow = vendorRow(vAfter, vendor.id);
+    expect(vRow).toBeTruthy();
+    expect(Number(vRow.netSales)).toBe(Number(afterRow.netSales));
+    // والمحفظة نزل فيها المبلغ (بعد الخصم من المبيعات).
+    expect(walletBalanceFor(await walletMine(customer.token), vendor.id)).toBe(paidTotal);
+    const wallet = await walletMine(customer.token);
+    expect((wallet.entries || []).some((e: any) => e.refundRequestId === refundId && e.kind === 'refund_credit' && Number(e.amount) === paidTotal)).toBe(true);
+  }, 30000);
+
+  it('notifications (rule 2026-12-08): cancel → customer + vendor + owner; proof → customer; dispute → owner + both parties; confirm → vendor; partial → customer at every step', async () => {
+    const { vendor, product, product2 } = await seededRestaurant();
+    const customer = await freshCustomer();
+    const vTok = await vendorToken();
+    const admin = await ownerToken();
+    const order = await makePaidOrder(customer.token, vTok, vendor.id, product.id);
+
+    // الإلغاء من التاجر نفسه: العميل + التاجر (حتى وهو المُلغي) + المالك.
+    const cancel = await req('POST', `/orders/${order.id}/cancel`, vTok, { reason: 'مش متوفر' });
+    expect([200, 201]).toContain(cancel.status);
+    const refundId = cancelRefundId(cancel.body);
+    expect(findNote(await bell(customer.token), 'orderId', order.id, 'تم إلغاء الطلب')).toBeTruthy();
+    expect(findNote(await bell(vTok), 'orderId', order.id, 'تم إلغاء طلب')).toBeTruthy();
+    expect(findNote(await bell(admin), 'orderId', order.id, 'تم إلغاء طلب')).toBeTruthy();
+    expect(findNote(await bell(vTok), 'refundRequestId', refundId, 'طلب استرداد جديد')).toBeTruthy();
+
+    // إثبات دفع التاجر ينبّه العميل.
+    const proof = await req('POST', `/refunds/${refundId}/payout-proof`, vTok, {
+      receiptNumber: receiptNo('RL-NOTIF'), payoutMethod: 'instapay',
+    });
+    expect([200, 201]).toContain(proof.status);
+    expect(findNote(await bell(customer.token), 'refundRequestId', refundId, 'التاجر أرفق إثبات تحويل الاسترداد')).toBeTruthy();
+
+    // النزاع ينبّه المالك والطرفين.
+    const dispute = await req('POST', `/refunds/${refundId}/dispute-not-received`, customer.token, { reason: 'مفيش فلوس وصلت' });
+    expect([200, 201]).toContain(dispute.status);
+    expect(findNote(await bell(customer.token), 'refundRequestId', refundId, 'تم فتح نزاع على الاسترداد')).toBeTruthy();
+    expect(findNote(await bell(vTok), 'refundRequestId', refundId, 'نزاع على استرداد من نشاطك')).toBeTruthy();
+    expect(findNote(await bell(admin), 'refundRequestId', refundId, 'نزاع جديد على استرداد')).toBeTruthy();
+
+    // الحسم لصالح العميل ينبّه الطرفين؛ ثم إثبات جديد + تأكيد ينبّه التاجر.
+    const upheld = await req('POST', `/refunds/disputes/${dispute.body.disputeTicketId}/resolve`, admin, { upheld: true, note: 'الإيصال غير مقنع' });
+    expect([200, 201]).toContain(upheld.status);
+    expect(findNote(await bell(customer.token), 'refundRequestId', refundId, 'النزاع اتحسم لصالحك')).toBeTruthy();
+    expect(findNote(await bell(vTok), 'refundRequestId', refundId, 'نزاع الاسترداد اتحسم لصالح العميل')).toBeTruthy();
+    await req('POST', `/refunds/${refundId}/payout-proof`, vTok, {
+      receiptNumber: receiptNo('RL-NOTIF2'), payoutMethod: 'instapay',
+    });
+    const confirm = await req('POST', `/refunds/${refundId}/confirm-received`, customer.token);
+    expect(confirm.body.status).toBe('settled_customer');
+    expect(findNote(await bell(customer.token), 'refundRequestId', refundId, 'تمت تسوية الاسترداد')).toBeTruthy();
+    expect(findNote(await bell(vTok), 'refundRequestId', refundId, 'العميل أكّد استلام الاسترداد')).toBeTruthy();
+
+    // التوفير الجزئي ينبّه العميل في كل خطوة (والقبول ينبّه التاجر).
+    const order2 = await makeOrder(customer.token, vendor.id, [
+      { productId: product.id, quantity: 1 },
+      { productId: product2.id, quantity: 1 },
+    ], 'instapay');
+    const sub = await req('POST', `/orders/${order2.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: receiptNo('RL-NOTIF3'), amount: Number(order2.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const conf = await req('POST', `/orders/${order2.id}/confirm-receipt`, vTok);
+    expect(conf.body.paymentStatus).toBe('paid');
+    const offer = await req('POST', `/orders/${order2.id}/partial-offer`, vTok, {
+      items: [{ productId: product2.id, quantity: 1 }], note: 'الصنف ده خلص',
+    });
+    expect([200, 201]).toContain(offer.status);
+    expect(findNote(await bell(customer.token), 'orderId', order2.id, 'أصناف غير متوفرة في طلبك')).toBeTruthy();
+    const accept = await req('POST', `/partial-offers/${offer.body.id}/respond`, customer.token, { accept: true });
+    expect([200, 201]).toContain(accept.status);
+    expect(findNote(await bell(customer.token), 'orderId', order2.id, 'تم قبول العرض الجزئي')).toBeTruthy();
+    expect(findNote(await bell(vTok), 'orderId', order2.id, 'العميل قبل العرض الجزئي')).toBeTruthy();
+  }, 60000);
 });

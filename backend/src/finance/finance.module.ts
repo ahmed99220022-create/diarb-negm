@@ -233,15 +233,19 @@ export class FinanceService {
   }
 
   /** مبالغ الاسترداد المعتمدة لكل طلب/حجز (مجموع — وإن كان الطبيعي طلبًا واحدًا).
+   *  معها لقطة الإجمالي الأصلي وقت الاسترداد: للاسترداد الجزئي
+   *  (تقليل total الطلب) يبقى paid هو المال المستلم فعلًا لا الإجمالي
+   *  المقلَّل — وإلا حُسب المرتجع مرتين. القيمة null لغير الجزئي
+   *  (أو للصفوف القديمة بلا لقطة) فيُستخدم إجمالي الطلب الحالي.
    *  PERF — نطاق التاريخ يُدفع إلى قاعدة البيانات (COALESCE(reviewedAt,
    *  createdAt)) بدل تحميل كل الاستردادات المعتمدة وتصفيتها في JS. */
-  private async approvedRefundMap(scope: FinanceScope, range: { start: Date | null; end: Date | null }): Promise<Map<string, number>> {
+  private async approvedRefundMap(scope: FinanceScope, range: { start: Date | null; end: Date | null }): Promise<Map<string, { amount: number; originalTotal: number | null }>> {
     const qb = this.refunds.createQueryBuilder('r')
       .where('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] });
     if (range.start) qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") >= :start', { start: range.start });
     if (range.end) qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") <= :end', { end: range.end });
     const rows = await qb.getMany();
-    const out = new Map<string, number>();
+    const out = new Map<string, { amount: number; originalTotal: number | null }>();
     for (const r of rows) {
       if (scope.kind === 'vendor' && scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
       // customerId null = «كل العملاء» (فلتر personType للمالك بلا
@@ -253,7 +257,12 @@ export class FinanceService {
       if (range.start && at < range.start) continue;
       if (range.end && at > range.end) continue;
       const key = r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`;
-      out.set(key, round2((out.get(key) ?? 0) + Number(r.amount ?? 0)));
+      const prev = out.get(key);
+      const snap = r.originalTotal != null ? Number(r.originalTotal) : null;
+      out.set(key, {
+        amount: round2((prev?.amount ?? 0) + Number(r.amount ?? 0)),
+        originalTotal: prev?.originalTotal != null ? prev.originalTotal : snap,
+      });
     }
     return out;
   }
@@ -383,13 +392,17 @@ export class FinanceService {
               rate: effectiveCommissionPercentForModel('subscription', 0, false, globalPct),
               model: 'subscription', accrues: false, reason: 'اشتراك فقط — لا عمولة',
             };
-        const refunded = refunds.get(`o:${o.id}`) ?? 0;
+        const refundEntry = refunds.get(`o:${o.id}`);
+        const refunded = refundEntry?.amount ?? 0;
         const money = orderMoney({
           status: o.status, paymentMethod: o.paymentMethod ?? null,
           paymentStatus: o.paymentStatus, total: Number(o.total),
           subtotal: Number(o.subtotal),
           cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
           approvedRefundAmount: refunded,
+          // المرتجع السالب: paid هو المال المستلم فعلًا (لقطة الإجمالي
+          // الأصلي للجزئي) — لا الإجمالي المقلَّل بعد القبول الجزئي.
+          paidTotal: refundEntry?.originalTotal ?? undefined,
           commissionRate: terms.rate, commissionAccrues: terms.accrues,
         });
         const cu = userById.get(o.userId);
@@ -467,7 +480,7 @@ export class FinanceService {
         const r = b.resourceId ? resById.get(b.resourceId) : undefined;
         const p = b.productId ? prodById.get(b.productId) : undefined;
         const vId = b.vendorId ?? r?.vendorId ?? null;
-        const refunded = refunds.get(`b:${b.id}`) ?? 0;
+        const refunded = refunds.get(`b:${b.id}`)?.amount ?? 0;
         const money = bookingMoney({
           status: b.status, paymentStatus: b.paymentStatus,
           totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
@@ -514,7 +527,7 @@ export class FinanceService {
           subscriptionTotal = round2(subscriptionTotal + Number(sp.amount));
         }
         lines.push({
-          paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0,
+          paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, netSales: 0,
           gross: round2(Number(sp.amount)),
           kind: 'subscription', no: `SUB-${sp.id.slice(0, 8)}`,
           date: dayStr(sp.paidAt) ?? '', time: timeStr(sp.paidAt),
@@ -552,7 +565,7 @@ export class FinanceService {
         adRevenueTotal = round2(adRevenueTotal + Number(ap.amount));
         const camp = ap.adId ? campById.get(ap.adId) : undefined;
         lines.push({
-          paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0,
+          paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, netSales: 0,
           gross: round2(Number(ap.amount)),
           kind: 'ad', no: `AD-${ap.id.slice(0, 8)}`,
           date: dayStr(ap.paidAt) ?? '', time: timeStr(ap.paidAt),
@@ -606,7 +619,7 @@ export class FinanceService {
         lines.push({
           paid: delivered ? fee : 0, supplied: 0,
           hold: delivered || d.status === 'cancelled' ? 0 : fee,
-          refunded: 0, commission: 0, gross: fee,
+          refunded: 0, commission: 0, gross: fee, netSales: delivered ? fee : 0,
           kind: 'delivery', no: o?.orderNumber ?? d.id.slice(0, 8),
           date: dayStr(d.createdAt) ?? '', time: timeStr(d.createdAt),
           item: `توصيل — ${o ? dVendorById.get(o.vendorId)?.nameAr ?? 'طلب' : 'طلب'}`,
@@ -667,12 +680,15 @@ export class FinanceService {
     type ByVendorRow = {
       id: string | null; name: string; count: number; paid: number; supplied: number;
       hold: number; refunded: number; commission: number; gross: number;
+      /** صافي مبيعات التاجر في الفترة = مدفوع − مسترد (رصيد مبيعاته؛
+       *  قد يكون سالبًا لو زادت مرتجعاته عن مبيعاته). */
+      netSales: number;
       subscription: number; adRevenue: number;
       commissionRate: number; commissionModel: string; commissionReason: string;
     };
     const newByVendorRow = (id: string | null, name: string, rate: number, model: string, reason: string): ByVendorRow => ({
       id, name, count: 0, paid: 0, supplied: 0, hold: 0,
-      refunded: 0, commission: 0, gross: 0, subscription: 0, adRevenue: 0,
+      refunded: 0, commission: 0, gross: 0, netSales: 0, subscription: 0, adRevenue: 0,
       commissionRate: rate, commissionModel: model, commissionReason: reason,
     });
     const byVendorMap = new Map<string, ByVendorRow>();
@@ -689,6 +705,7 @@ export class FinanceService {
       row.refunded = round2(row.refunded + l.refunded);
       row.commission = round2(row.commission + l.commission);
       row.gross = round2(row.gross + l.gross);
+      row.netSales = round2(row.netSales + l.netSales);
       if (l.kind === 'subscription') row.subscription = round2(row.subscription + l.gross);
       if (l.kind === 'ad') row.adRevenue = round2(row.adRevenue + l.gross);
     };
@@ -716,11 +733,11 @@ export class FinanceService {
     // «بلا عميل محدد» آخر الجدول: مجموع counts يساوي totals.count.
     const byCustomerMap = new Map<string, {
       id: string | null; name: string | null; phone: string | null; count: number;
-      paid: number; supplied: number; hold: number; refunded: number; gross: number;
+      paid: number; supplied: number; hold: number; refunded: number; gross: number; netSales: number;
     }>();
     const unattributedCustomer = {
       id: null as string | null, name: 'بلا عميل محدد', phone: null as string | null,
-      count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0,
+      count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0, netSales: 0,
     };
     for (const l of lines) {
       if (!l.customerId) {
@@ -730,11 +747,12 @@ export class FinanceService {
         unattributedCustomer.hold = round2(unattributedCustomer.hold + l.hold);
         unattributedCustomer.refunded = round2(unattributedCustomer.refunded + l.refunded);
         unattributedCustomer.gross = round2(unattributedCustomer.gross + l.gross);
+        unattributedCustomer.netSales = round2(unattributedCustomer.netSales + l.netSales);
         continue;
       }
       const row = byCustomerMap.get(l.customerId) ?? {
         id: l.customerId, name: l.customerName, phone: l.customerPhone,
-        count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0,
+        count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0, netSales: 0,
       };
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
@@ -742,6 +760,7 @@ export class FinanceService {
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
       row.gross = round2(row.gross + l.gross);
+      row.netSales = round2(row.netSales + l.netSales);
       byCustomerMap.set(l.customerId, row);
     }
     const byCustomer = [...byCustomerMap.values()];

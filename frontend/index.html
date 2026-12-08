@@ -38133,6 +38133,7 @@ function wfinTotalsHTML(t, opts){
     + statCard('box', 'مورَّد (اتورد)', egp(Number(t.supplied || 0)), 'قيمة ما سُلّم فعلًا من سلع/خدمات')
     + statCard('clock', 'معلّق (Hold)', egp(Number(t.hold || 0)), 'بانتظار تأكيد الدفع — ليس إيرادًا بعد')
     + statCard('x', 'مسترد', egp(Number(t.refunded || 0)), 'استردادات معتمدة في الفترة')
+    + statCard('wallet', 'صافي المبيعات', egp(Number(t.netSales || 0)), 'مدفوع − مسترد — رصيد مبيعات الفترة (قد يكون سالبًا لو زادت المرتجعات)')
     + statCard('users', 'سطور التقرير', fmt(Number(t.count || 0)), fmt(Number(t.soldCount || 0)) + ' مباعة — ' + fmt(Number(t.pendingCount || 0)) + ' بانتظار — ' + fmt(Number(t.refundedCount || 0)) + ' مستردة')
     + (opts.extra ? statCard('chart', 'عمولة مستحقة', egp(Number(t.commission || 0)), 'عمولة المنصة على الطلبات الأونلاين المباعة في الفترة') : '')
     + (opts.extra ? statCard('wallet', 'اشتراك مدفوع', egp(Number(t.subscription || 0)), 'مدفوعات اشتراكات مؤكدة في الفترة') : '')
@@ -38147,13 +38148,13 @@ function wfinAggTableHTML(title, rows, kind){
      في أعمدة «الإجمالي/اشتراك/إعلانات» (كانت صفرًا في أعمدة مدفوع/
      مورَّد رغم عدّ السطور)؛ وصف «بلا عميل محدد» في جدول العميل
      يجمع سطور الاشتراكات/الإعلانات بلا عميل. */
-  var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : 'اليوم')) + '</th><th>السطور</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th>' + (kind === 'vendor' ? '<th>عمولة</th><th>الإجمالي</th><th>اشتراك</th><th>إعلانات</th>' : '') + '</tr></thead><tbody>';
-  var tp = 0, ts = 0, th = 0, tr = 0, tc = 0, tg = 0, tsub = 0, tad = 0;
+  var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : 'اليوم')) + '</th><th>السطور</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th>' + (kind === 'vendor' ? '<th>صافي المبيعات</th><th>عمولة</th><th>الإجمالي</th><th>اشتراك</th><th>إعلانات</th>' : '') + '</tr></thead><tbody>';
+  var tp = 0, ts = 0, th = 0, tr = 0, tn = 0, tc = 0, tg = 0, tsub = 0, tad = 0;
   rows.forEach(function(r){
-    tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0);
-    h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (kind === 'vendor' ? '<td>' + egp(Number(r.commission || 0)) + '</td><td>' + egp(Number(r.gross || 0)) + '</td><td>' + egp(Number(r.subscription || 0)) + '</td><td>' + egp(Number(r.adRevenue || 0)) + '</td>' : '') + '</tr>';
+    tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tn += Number(r.netSales || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0);
+    h += '<tr><td><b>' + esc(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(Number(r.paid || 0)) + '</td><td>' + egp(Number(r.supplied || 0)) + '</td><td>' + egp(Number(r.hold || 0)) + '</td><td>' + egp(Number(r.refunded || 0)) + '</td>' + (kind === 'vendor' ? '<td>' + egp(Number(r.netSales || 0)) + '</td><td>' + egp(Number(r.commission || 0)) + '</td><td>' + egp(Number(r.gross || 0)) + '</td><td>' + egp(Number(r.subscription || 0)) + '</td><td>' + egp(Number(r.adRevenue || 0)) + '</td>' : '') + '</tr>';
   });
-  h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b></td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b></td><td><b>' + egp(tr) + '</b></td>' + (kind === 'vendor' ? '<td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
+  h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b></td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b></td><td><b>' + egp(tr) + '</b></td>' + (kind === 'vendor' ? '<td><b>' + egp(tn) + '</b></td><td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
   return h + '</tbody></table></div>';
 }
 function wfinByProductHTML(rows){
