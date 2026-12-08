@@ -49,6 +49,9 @@ import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/up
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
+import { sortVendorsNearest } from '../delivery-math';
+import { FavoritesService, FavoritesModule } from '../favorites/favorites.module';
+import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -507,6 +510,9 @@ export class CatalogService {
     private people: PeopleService,
     // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
     private uploads: UploadsService,
+    // F32 DISCOVERY — favorites flags/ordering + back-in-stock hook.
+    private favorites: FavoritesService,
+    private stockWatch: StockWatchService,
   ) {}
 
   /** R35 (D-65) — owner-only guard for vendor approve/suspend/terms:
@@ -851,7 +857,38 @@ export class CatalogService {
    *  creation date. A merchant holding two activities is found by
    *  either activity's name; combine with `ownerId` to list all of one
    *  merchant's activities. */
-  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string, requester?: AuthedUser) {
+  /** F32 DISCOVERY — nearest-first + favorites-first (opt-in query
+   *  params; the default list order is unchanged):
+   *  - sort=nearest&lat=&lng= : vendors sorted by haversine distance
+   *    from the customer's GPS point (real registered lat/lng only);
+   *    vendors without coordinates sort last with distanceKm null —
+   *    a distance is NEVER invented. Rows carry distanceKm (km, 2
+   *    decimals) so the UI can show «على بُعد ~X كم».
+   *  - sort=nearest&area= : the no-GPS fallback — same delivery zone
+   *    first, then same base area, then the rest (zoneRank in
+   *    delivery-math.ts). Rows carry inMyZone so the UI can say
+   *    «في منطقتك» and must state the list is zone-ordered because
+   *    GPS was unavailable.
+   *  - sort=nearest with neither: plain createdAt order.
+   *  - favoritesFirst=1 (signed-in caller): pinned vendors first,
+   *    keeping the nearest order inside each group.
+   *  Every row also carries isFavorite for the signed-in caller
+   *  (false for guests) so the frontend renders the star state
+   *  without a second call. */
+  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string, requester?: AuthedUser, opts?: {
+    sort?: string; lat?: string; lng?: string; area?: string; favoritesFirst?: boolean;
+  }) {
+    // Validate the GPS point BEFORE any DB work (fail fast, honest 400).
+    let gps: { lat: number; lng: number } | null = null;
+    if (opts?.sort === 'nearest' && (opts.lat !== undefined || opts.lng !== undefined)) {
+      const lat = Number(opts.lat);
+      const lng = Number(opts.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)
+        || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        throw new BadRequestException('lat and lng must both be valid numbers (-90..90 / -180..180)');
+      }
+      gps = { lat, lng };
+    }
     // Fix round 15, R-18 — lazy ads merge: a legacy two-activity
     // classifieds pair created through the API is merged into the single
     // «الإعلانات المبوبة» activity on the next list read (boot runs the
@@ -899,13 +936,42 @@ export class CatalogService {
         return true;
       });
     }
+    // F32 DISCOVERY — nearest-first ordering (GPS, else zone fallback)
+    // + favorites-first partition. Annotations ride in maps keyed by
+    // vendor id so enrichment below can attach them to its rows.
+    let distanceById = new Map<string, number | null>();
+    let inZoneById = new Map<string, boolean | null>();
+    let favVendorIds = new Set<string>();
+    if (requester) {
+      const ids = await this.favorites.favoriteIds(requester.id);
+      favVendorIds = new Set(ids.vendors);
+    }
+    if (opts?.sort === 'nearest') {
+      const area = opts.area?.trim() ? opts.area.trim() : null;
+      const byId = new Map(out.map((v) => [v.id, v]));
+      const sorted = sortVendorsNearest(out, gps ? { lat: gps.lat, lng: gps.lng } : area ? { area } : {});
+      out = sorted.map((r) => byId.get(r.id)!);
+      distanceById = new Map(sorted.map((r) => [r.id, r.distanceKm === null ? null : Math.round(r.distanceKm * 100) / 100]));
+      inZoneById = new Map(sorted.map((r) => [r.id, r.inMyZone]));
+    }
+    if (opts?.favoritesFirst && requester) {
+      const favs = out.filter((v) => favVendorIds.has(v.id));
+      const rest = out.filter((v) => !favVendorIds.has(v.id));
+      out = [...favs, ...rest];
+    }
     // S4b (N1/N5) — private visibility is per-row: the platform owner
     // (fullIds === null) sees names + money on every row; anyone else
     // only on the rows he OWNS. A live customer is full on his rows
     // but never private.
     const fullIds = await this.fullVendorIdsFor(requester);
     const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
-    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds);
+    const rows = await enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds);
+    return rows.map((r: any) => ({
+      ...r,
+      isFavorite: requester ? favVendorIds.has(r.id) : false,
+      distanceKm: distanceById.has(r.id) ? distanceById.get(r.id) : null,
+      inMyZone: inZoneById.has(r.id) ? inZoneById.get(r.id) : null,
+    }));
   }
   async getVendor(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -923,7 +989,12 @@ export class CatalogService {
     const fullIds = await this.fullVendorIdsFor(requester);
     const full = await this.canSeeVendorFull(v, requester, fullIds);
     const priv = await this.seesVendorPrivate(v, requester, fullIds);
-    return this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv });
+    const row = await this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv });
+    // F32 DISCOVERY — star state for the vendor page.
+    return {
+      ...row,
+      isFavorite: requester ? await this.favorites.isFavorite(requester.id, 'vendor', v.id) : false,
+    };
   }
   /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {
@@ -2006,6 +2077,23 @@ export class CatalogService {
       ...rest, vendorId, sizes: normalizeSizes(sizes),
     }));
   }
+  /** F32 DISCOVERY — star + bell state on product rows: isFavorite
+   *  (pinned by this caller) and watchingStock («notify me» active).
+   *  One favorites + one watchers query per list call, never per row.
+   *  Guests get false/false. */
+  private async attachProductFlags<T extends { id: string }>(rows: T[], caller?: AuthedUser): Promise<Array<T & { isFavorite: boolean; watchingStock: boolean }>> {
+    if (!caller) return rows.map((r) => ({ ...r, isFavorite: false, watchingStock: false }));
+    const [fav, watching] = await Promise.all([
+      this.favorites.favoriteIds(caller.id),
+      this.stockWatch.watchingIds(caller.id),
+    ]);
+    const favSet = new Set(fav.products);
+    const watchSet = new Set(watching);
+    return rows.map((r) => ({
+      ...r, isFavorite: favSet.has(r.id), watchingStock: watchSet.has(r.id),
+    }));
+  }
+
   /** Fix round 23 (X3): a PENDING vendor's products leaked publicly
    *  through GET /vendors/:id/products (no auth, no status filter) —
    *  the shared mirror reads it. Owner-or-admin still reads
@@ -2020,7 +2108,8 @@ export class CatalogService {
     if (!v) return [];
     const privileged = !!caller && (caller.id === v.ownerId || caller.role === 'admin');
     if (!privileged && v.status !== 'approved') return [];
-    return this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const rows = await this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    return this.attachProductFlags(rows, caller);
   }
   /** Public product catalog (optional vendor filter) — the app boots its
    *  product lists from here instead of one request per vendor.
@@ -2042,7 +2131,7 @@ export class CatalogService {
    *  holds 0 products, so the gap hid 0 rows — but the query
    *  definitions still diverged; getProduct/listVendorProducts
    *  already treat admin as privileged, this list was the outlier). */
-  async listProducts(vendorId?: string, caller?: AuthedUser) {
+  async listProducts(vendorId?: string, caller?: AuthedUser, opts?: { favoritesFirst?: boolean }) {
     // R55: a non-UUID vendorId can match no product (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (vendorId && !UUID_RE.test(vendorId)) return [];
@@ -2056,7 +2145,14 @@ export class CatalogService {
       .leftJoin('p.vendor', 'v');
     if (!ownVendor && !isAdmin) qb.where('v.status = :approved', { approved: 'approved' });
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
-    return qb.orderBy('p.createdAt', 'DESC').getMany();
+    const rows = await qb.orderBy('p.createdAt', 'DESC').getMany();
+    const flagged = await this.attachProductFlags(rows, caller);
+    // F32 DISCOVERY — favorites-first: a signed-in caller who asks
+    // for it gets pinned products first (stable within each group).
+    if (opts?.favoritesFirst && caller) {
+      return [...flagged.filter((r) => r.isFavorite), ...flagged.filter((r) => !r.isFavorite)];
+    }
+    return flagged;
   }
   /** Fix round 23 (X3): a pending vendor's product was fetchable by
    *  id by anyone. A product whose vendor is not approved is a 404
@@ -2070,7 +2166,8 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     const privileged = !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
     if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('Product not found');
-    return p;
+    const [flagged] = await this.attachProductFlags([p], caller);
+    return flagged;
   }
   async updateProduct(id: string, ownerId: string, dto: Partial<ProductDto>) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -2089,12 +2186,20 @@ export class CatalogService {
     }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    const oldStock = p.stock;
+    const oldAvailable = p.isAvailable;
     const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
     Object.assign(p, rest);
     // An explicit sizes value (array, comma text, or null) replaces
     // the stored sizes; omitting the key leaves them untouched.
     if (sizes !== undefined) p.sizes = normalizeSizes(sizes);
-    return this.products.save(p);
+    const saved = await this.products.save(p);
+    // F32 DISCOVERY — restock / sell-out hook: a 0 → >0 transition
+    // notifies the product's «notify me» watchers (once per stockout
+    // event); a >0 → 0 transition arms the next event. Best-effort:
+    // a notification failure must never fail the product save itself.
+    try { await this.stockWatch.noteStockChange(saved.id, oldStock, oldAvailable); } catch { /* best effort — the stock write already succeeded */ }
+    return saved;
   }
   async deleteProduct(id: string, ownerId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -2598,10 +2703,15 @@ export class VendorsController {
     return this.svc.createVendorByOwner(u, dto);
   }
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @CurrentUser() u?: AuthedUser) {
+  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('sort') sort?: string, @Query('lat') lat?: string, @Query('lng') lng?: string, @Query('area') area?: string, @Query('favoritesFirst') favoritesFirst?: string, @CurrentUser() u?: AuthedUser) {
     // R35 — the requester (when signed in) decides which rows come back
     // in full; guests get method names only on every row.
-    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to, u);
+    // F32 DISCOVERY — sort=nearest (+lat/lng, else +area zone
+    // fallback) and favoritesFirst=1 are opt-in; default order kept.
+    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to, u, {
+      sort, lat, lng, area,
+      favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true',
+    });
   }
   @UseGuards(OptionalJwtGuard)
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
@@ -2717,7 +2827,7 @@ export class ProductsController {
   // the approved-only filter for the vendor's owner); guests and other
   // users still get the approved-only public list.
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('vendorId') vendorId?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u); }
+  @Get() list(@Query('vendorId') vendorId?: string, @Query('favoritesFirst') favoritesFirst?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u, { favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true' }); }
   @Get('compare') compare(@Query('nameAr') nameAr: string) { return this.svc.comparePrices(nameAr ?? ''); }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin still
   // read a pending vendor's product by id; the public gets a 404.
@@ -2734,7 +2844,7 @@ export class ProductsController {
 }
 
 @Module({
-  imports: [PeopleModule, UploadsModule, TypeOrmModule.forFeature([
+  imports: [PeopleModule, UploadsModule, FavoritesModule, StockWatchModule, TypeOrmModule.forFeature([
     Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
     BookableResource,
   ])],
