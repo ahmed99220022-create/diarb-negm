@@ -104,9 +104,14 @@ describe('budget-planning (Ahmed 2026-12-08)', () => {
   let testCatId = '';
   let testCatName = '';
   let budgetId = '';
-  // شهران بعيدان لا يلمسهما أي تشغيل آخر — لاختبار النسخ بعدّ دقيق.
-  const COPY_FROM = '2031-05';
-  const COPY_TO = '2031-06';
+  // شهران متتاليان فريدان لكل تشغيل — لاختبار النسخ بعدّ دقيق
+  // (الشهور مشتركة على المنصة، فشهر ثابت كانت ستتراكم فيه
+  // ميزانيات التشغيلات السابقة وتكسر العدّ المطلق — نفس علة
+  // الإجماليات في مواصفة المصروفات).
+  const COPY_YEAR = 2031 + (TAG % 7);
+  const COPY_MON = 1 + (TAG % 10); // 1–10 حتى يبقى التالي في نفس السنة
+  const COPY_FROM = `${COPY_YEAR}-${String(COPY_MON).padStart(2, '0')}`;
+  const COPY_TO = `${COPY_YEAR}-${String(COPY_MON + 1).padStart(2, '0')}`;
 
   beforeAll(async () => {
     owner = await ownerToken();
