@@ -1625,6 +1625,12 @@ export class PeopleService {
     await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // F32-VENDOR — the vendor's own subscription view is where his
+    // panel reads the grace: the owner-set base grace window
+    // (subscription_grace_days, default 7) was never exposed to him,
+    // so his «الاشتراك الشهري» tab could not say how long the grace
+    // lasts before suspension. One read, shared by both shapes below.
+    const graceDays = await this.subscriptionGraceDays();
     const raw = await this.vendorSubscription(vendorId);
     if (!raw) {
       // R65 — no subscription row does NOT mean no commission: a
@@ -1635,6 +1641,7 @@ export class PeopleService {
       return {
         vendorId, subscription: null, amountMonthly: null, planName: null,
         standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
+        subscriptionGraceDays: graceDays,
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
         totalPaidLifetime: 0, totalCommissionLifetime: s0.totalCommissionLifetime, paidThisMonth: 0,
         owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
@@ -1668,6 +1675,8 @@ export class PeopleService {
       commissionAccrued: s.commissionAccrued,
       commissionPaid: s.commissionPaid,
       commissionOwed: s.commissionOwed,
+      // F32-VENDOR — base grace window (see above).
+      subscriptionGraceDays: graceDays,
     };
   }
 
