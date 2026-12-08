@@ -6,7 +6,7 @@
 // المالك كل شيء، والموظف يحتاج admin.reports، والتاجر أنشطته فقط،
 // والعميل طلباته/حجوزاته فقط، والمندوب مهام توصيله فقط.
 import {
-  Module, Injectable, Controller, Get, Post, Body, Query,
+  Module, Injectable, Controller, Get, Post, Body, Query, Header,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
@@ -30,6 +30,9 @@ import {
 import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
 } from './finance-buckets';
+import {
+  reportExportCsv, ledgerExportCsv, costsExportCsv,
+} from './budget-export';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -145,6 +148,13 @@ export class FinanceService {
     // الموظف: admin.reports فقط (المحاسب يملكها) — وإلا 403.
     const eff = await effectivePermissions(this.ds, user);
     if (eff.permissions.includes('*') || eff.permissions.includes('admin.reports')) {
+      return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
+    }
+    // شريحة تصدير التقارير (ميزانية الشركة): حامل budget.view /
+    // budget.manage يرى النطاق الكامل مثل حامل admin.reports
+    // (المحاسب) — وإلا ما استطاع تصدير تقرير المنصة أصلًا، ولا
+    // قراءة التكاليف التي تدخل في ربحه.
+    if (eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage')) {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // التاجر: أنشطته هو فقط (أي حالة — حتى الموقوف يرى تقاريره).
@@ -1028,17 +1038,37 @@ export class FinanceService {
     return rows.slice(0, 500);
   }
 
-  // ---- GET /finance/costs + POST /finance/costs (مالك فقط) ----
-  private async assertOwner(user: AuthedUser): Promise<void> {
+  // ---- GET /finance/costs + POST /finance/costs ----
+  // قراءة التكاليف: المالك أو حامل budget.view/budget.manage أو
+  // expenses.view/expenses.manage. التاجر/العميل/المندوب والموظف
+  // بلا أي منها يرون totals.costs = 0 في تقريرهم أصلًا، فتفصيل
+  // التكاليف محجوب عنهم هنا بـ 403.
+  private async assertCanViewCosts(user: AuthedUser): Promise<void> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') {
-      throw new ForbiddenException('Only the owner can manage platform costs');
-    }
+    if (!dbUser) throw new ForbiddenException('Unknown user');
+    if (dbUser.role === 'admin') return;
+    const eff = await effectivePermissions(this.ds, user);
+    const p = eff.permissions;
+    if (p.includes('*') || p.includes('budget.view') || p.includes('budget.manage')
+      || p.includes('expenses.view') || p.includes('expenses.manage')) return;
+    throw new ForbiddenException('Only the owner or a budget/expenses viewer can read platform costs');
+  }
+
+  // تسجيل التكاليف: المالك أو حامل budget.manage فقط.
+  // (expenses.manage يكتب في /finance/expenses حين تُدمج مصروفات
+  // الشركة، لا في هذه النقطة — انظر تقرير الشريحة.)
+  private async assertCanManageCosts(user: AuthedUser): Promise<void> {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser) throw new ForbiddenException('Unknown user');
+    if (dbUser.role === 'admin') return;
+    const eff = await effectivePermissions(this.ds, user);
+    if (eff.permissions.includes('*') || eff.permissions.includes('budget.manage')) return;
+    throw new ForbiddenException('Only the owner or a budget manager can record platform costs');
   }
 
   // تكاليف المنصة المسجلة (ما يسجله المالك) — تُطرح من الربح.
   async listCosts(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertCanViewCosts(user);
     const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
     return rows.map((c) => ({
       id: c.id, date: c.date, label: c.label,
@@ -1046,9 +1076,9 @@ export class FinanceService {
     }));
   }
 
-  // سجّل تكلفة جديدة (المالك فقط) — تظهر في التقرير وتُطرح من الربح.
+  // سجّل تكلفة جديدة (المالك أو حامل budget.manage) — تظهر في التقرير وتُطرح من الربح.
   async createCost(user: AuthedUser, dto: CreateCostDto) {
-    await this.assertOwner(user);
+    await this.assertCanManageCosts(user);
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('label is required');
     const row = await this.costs.save(this.costs.create({
@@ -1205,6 +1235,53 @@ export class FinanceService {
   async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string }) {
     return this.listApprovalsInternal(user, q);
   }
+
+  // ---- تصدير CSV (شريحة ميزانية الشركة — تصدير التقارير) ----
+  // نفس الردود القانونية بصيغة ملف: التقرير يبنيه report()
+  // والدفتر يبنيه ledger() — فلا رقم في الملف إلا من التقرير
+  // نفسه، وبنفس النطاق الذي يفرضه report() (المالك/الموظف
+  // الكل، والتاجر أنشطته، والعميل طلباته، والمندوب توصيلاته).
+  // فلتر المسار يصفّي قسم السطور فقط؛ الإجماليات تبقى إجماليات
+  // الفترة — نفس اتفاق فلتر الشاشة (wfinBucketFilter).
+  async exportReport(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string }) {
+    if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
+      throw new BadRequestException('bucket must be sold, pending, refunded or cancelled');
+    }
+    const rep = await this.report(user, { from: q.from, to: q.to, personType: q.personType, personId: q.personId });
+    return reportExportCsv(rep, { bucket: q.bucket || undefined });
+  }
+
+  async exportLedger(user: AuthedUser, q: { from?: string; to?: string }) {
+    const rows = await this.ledger(user, q);
+    return ledgerExportCsv(rows);
+  }
+
+  // ملخص المصروفات بالفئة: تكاليف الفترة نفسها التي يراها
+  // التقرير (totals.costs مجموع الخادم للفترة نفسها) — فالملف
+  // وتقرير المالك لا يختلفان أبدًا في بند التكاليف. الوصول
+  // هنا هو وصول قراءة التكاليف نفسه (مالك أو budget/expenses).
+  async exportCosts(user: AuthedUser, q: { from?: string; to?: string }) {
+    await this.assertCanViewCosts(user);
+    const range = this.parseRange(q);
+    const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
+    const creatorIds = [...new Set(rows.map((c) => c.createdById).filter((x): x is string => !!x))];
+    const creators = creatorIds.length
+      ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
+      : [];
+    const creatorById = new Map(creators.map((u) => [u.id, u]));
+    const inRange = rows.filter((c) => {
+      if (range.from && c.date < range.from) return false;
+      if (range.to && c.date > range.to) return false;
+      return true;
+    });
+    return costsExportCsv(
+      inRange.map((c) => ({
+        date: c.date, label: c.label, amount: round2(Number(c.amount)),
+        actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
+      })),
+      range.from, range.to,
+    );
+  }
 }
 
 @Controller('finance')
@@ -1241,6 +1318,36 @@ export class FinanceController {
   approvals(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
     @Query('actorId') actorId?: string) {
     return this.svc.approvals(u, { from, to, actorId });
+  }
+
+  // تصدير CSV خادمي (شريحة ميزانية الشركة): نفس الردود القانونية
+  // بصيغة ملف — سابقة bookings-counts.csv في admin.module.ts
+  // (نفس @Header الثابت ونفس النمط: Content-Type نصي + اسم ملف
+  // ثابت في Content-Disposition).
+  @UseGuards(JwtAuthGuard)
+  @Get('export/report.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-report.csv"')
+  exportReport(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
+    @Query('personType') personType?: string, @Query('personId') personId?: string,
+    @Query('bucket') bucket?: string) {
+    return this.svc.exportReport(u, { from, to, personType, personId, bucket });
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('export/ledger.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-ledger.csv"')
+  exportLedger(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.exportLedger(u, { from, to });
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('export/costs.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-costs.csv"')
+  exportCosts(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.exportCosts(u, { from, to });
   }
 }
 
