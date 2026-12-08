@@ -20,7 +20,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
  *  commerce (see common.ts). */
-import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid } from '../common';
+import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone } from '../common';
 import { effectivePermissions } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
@@ -134,7 +134,12 @@ export class UpdateMeDto {
   @IsOptional() @IsString() @MinLength(2) fullName?: string;
   /** R61 — optional mobile for legacy email-only accounts (and for
    *  any account correcting its number). Same Egyptian-mobile format
-   *  + uniqueness rule as registration; validated in updateMe(). */
+   *  + uniqueness rule as registration; validated in updateMe().
+   *  F32 (profile-change rule — Ahmed 2026-12-07 18:14): CHANGING an
+   *  existing account phone needs MANAGEMENT approval (WhatsApp
+   *  01091463109) — updateMe() rejects it; only ADDING a phone to an
+   *  account that has none (R61/R44 legacy email-only) is allowed
+   *  here. Email is not in this DTO at all (not editable). */
   @IsOptional() @IsString() phone?: string;
   /** The user sets/clears their own recorded gender ('male' |
    *  'female'; null clears it back to unknown). Invalid values are
@@ -735,6 +740,16 @@ export class AuthService {
       const owner = await this.users.findOne({ where: { phone } });
       if (owner && owner.id !== u.id) {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل لحساب آخر');
+      }
+      // F32 (profile-change rule — Ahmed 2026-12-07 18:14): changing
+      // the phone of an account that already HAS a real one needs
+      // management approval — the customer/vendor contacts management
+      // on WhatsApp 01091463109 instead of changing it here. Adding
+      // a phone to a legacy account that has none (R61/R44: phone
+      // NULL or the legacy placeholder) stays allowed — it is an
+      // add, not a change — and re-saving the SAME number is a no-op.
+      if (realPhone(u.phone) && phone !== realPhone(u.phone)) {
+        throw new ForbiddenException('تغيير رقم الهاتف يحتاج موافقة الإدارة — تواصل مع الإدارة على واتساب 01091463109 واطلب تغيير رقمك');
       }
       u.phone = phone;
     }
