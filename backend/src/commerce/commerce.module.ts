@@ -1149,14 +1149,16 @@ export class CommerceService {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
     if (await this.teamMemberHasPerm(user.id, vendorId, viewPerm)) return true;
-    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    const { permissions, scopeVendorId, customRoleId } = await effectivePermissions(this.ds, user);
     if (permissions.includes('*')) return true;
     if (!permissions.includes(viewPerm)) return false;
     if (scopeVendorId) return scopeVendorId === vendorId;
     // F16: موظف منصة بلا نطاق يقرأ المنصة كلها إن حمل دورًا مخصّصًا —
     // انظر unscopedStaffMayReadAll أدناه (نفس قاعدة العدّادات).
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    return !!dbUser?.customRoleId;
+    // F32: الدور هنا هو النشط من effectivePermissions لا العمود الخام —
+    // موظف موقوف يحتفظ بـ customRoleId في الصف لكن دوره مجمّد، فيعود
+    // عميلًا عاديًا يقرأ صفوفه هو فقط.
+    return !!customRoleId;
   }
   /** Refund loop (2026-12-08) — موظف مخوّل يلغي طلب/حجز مدفوع:
    *  نفس قاعدة القراءة (F16) لكن بصلاحية الإجراء: صلاحياته الفعلية
@@ -1168,12 +1170,12 @@ export class CommerceService {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
     if (await this.teamMemberHasPerm(user.id, vendorId, perm)) return true;
-    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    const { permissions, scopeVendorId, customRoleId } = await effectivePermissions(this.ds, user);
     if (permissions.includes('*')) return true;
     if (!permissions.includes(perm)) return false;
     if (scopeVendorId) return scopeVendorId === vendorId;
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    return !!dbUser?.customRoleId;
+    // F32: الدور النشط فقط — موظف موقوف دوره مجمّد ولو العمود باقٍ.
+    return !!customRoleId;
   }
   /** F16 — قراءة المنصة الكاملة لموظف بلا نطاق: حامل دور موظفين مخصّص
    *  (customRoleId) بلا scopeVendorId، وصلاحياته الفعلية تشمل صلاحية
@@ -1185,11 +1187,11 @@ export class CommerceService {
    *  R35 (D-62): بلا صلاحية القراءة لا يُقرأ شيء، وبلا دور مخصّص يبقى
    *  العميل/التاجر على قاعدة صفوفه هو. ذو النطاق يبقى داخل نطاقه. */
   private async unscopedStaffMayReadAll(user: AuthedUser, viewPerm: string): Promise<boolean> {
-    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    const { permissions, scopeVendorId, customRoleId } = await effectivePermissions(this.ds, user);
     if (scopeVendorId) return false;
     if (!permissions.includes('*') && !permissions.includes(viewPerm)) return false;
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (dbUser?.customRoleId) return true;
+    // F32: الدور النشط فقط — موظف موقوف يحتفظ بالعمود لكن دوره مجمّد.
+    if (customRoleId) return true;
     // fix-temppass (D1): a matrix-role employee — an ACTIVE Employee
     // record with NO customRoleId (seed منى is the case) — reads the
     // platform like a custom-role holder. The Employee-record check is
@@ -10801,10 +10803,14 @@ export class CommerceService {
     // `deliveries.view` — they have /deliveries/vendor and
     // /deliveries/pool for their own rows. A scoped employee
     // (scopeVendorId) sees only his vendor's deliveries.
+    // F32: the custom role must be the ACTIVE one from
+    // effectivePermissions — a suspended employee keeps the raw column
+    // value but his role is frozen, so he falls back to a plain
+    // customer here (403) instead of reading all deliveries.
     let scopeVendorId: string | null = null;
     if (dbUser.role !== 'admin') {
-      if (!dbUser.customRoleId) throw new ForbiddenException('Only the owner can list all deliveries');
       const eff = await effectivePermissions(this.ds, user);
+      if (!eff.customRoleId) throw new ForbiddenException('Only the owner can list all deliveries');
       if (!eff.permissions.includes('*') && !eff.permissions.includes('deliveries.view')) {
         throw new ForbiddenException('Only the owner can list all deliveries');
       }
