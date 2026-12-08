@@ -1976,7 +1976,9 @@ export class PeopleService {
       arr.push(p); paymentsByVendor.set(p.vendorId, arr);
     }
     for (const r of refundReqs) {
-      if (r.status !== 'approved' && r.status !== 'cash_pending_admin') continue;
+      // Refund loop — النزاع مال معلّق لسه مدين به التاجر، فيُحسب
+      // مع المعلّق حتى يُحسم.
+      if (r.status !== 'approved' && r.status !== 'cash_pending_admin' && r.status !== 'disputed') continue;
       const remaining = Math.max(0, Math.round(
         walletEntries.filter((e) => e.refundRequestId === r.id)
           .reduce((s, e) => s + Number(e.amount), 0) * 100,

@@ -30,7 +30,7 @@ import {
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
-  ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket,
+  ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer,
 } from '../entities';
 import {
   normalizeReceiptRef, extractReceiptPayee, namesMatch, sha256Hex,
@@ -39,7 +39,7 @@ import {
   VENDOR_WRONGFUL_REJECT_FLAG_STRIKES,
 } from '../receipt-antifraud';
 import {
-  computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
+  computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, REFUND_RULE_LABELS, hoursUntil,
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
 import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails } from '../entities';
@@ -806,6 +806,28 @@ export class CashProofDto {
   @IsOptional() @IsString() proofNote?: string;
 }
 
+/** Refund loop (2026-12-08) — إثبات التاجر لتحويل الاسترداد للعميل
+ *  خارج السيستم: رقم الإيصال و/أو صورة الإثبات، على نفس الوسيلة
+ *  الأصلية. واحد منهما على الأقل إجباري (الخدمة تفرض ذلك). */
+export class PayoutProofDto {
+  @IsOptional() @IsString() receiptNumber?: string;
+  @IsOptional() @IsString() proofImageUrl?: string;
+  @IsOptional() @IsString() payoutMethod?: string;
+  @IsOptional() @IsString() proofNote?: string;
+}
+
+/** التوفير الجزئي (refund loop §7) — التاجر يقترح الأصناف غير
+ *  المتوفرة: [{productId, quantity?}]؛ quantity الافتراضية = كامل
+ *  كمية الصنف في الطلب. */
+export class PartialOfferDto {
+  @IsArray() @ValidateNested({ each: true }) @Type(() => PartialOfferItemDto) items!: PartialOfferItemDto[];
+  @IsOptional() @IsString() note?: string;
+}
+export class PartialOfferItemDto {
+  @IsString() @IsNotEmpty() productId!: string;
+  @IsOptional() @IsInt() @Min(1) quantity?: number;
+}
+
 // ---------------- Fix round 14 (B4) DTOs ----------------
 /** Hall pricing matrix (note 22) — set by the HALL OWNER, never the
  *  admin. Seasonal prices are optional (null = base price applies);
@@ -888,6 +910,8 @@ export class CommerceService {
     @InjectRepository(Category) private categories: Repository<Category>,
     // S4b — receipt disputes open a support ticket for the owner.
     @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
+    // Refund loop §7 — عروض التوفير الجزئي (الأصناف غير المتوفرة).
+    @InjectRepository(PartialOffer) private partialOffers: Repository<PartialOffer>,
     @InjectDataSource() private ds: DataSource,
     // Single availability truth lives in PeopleService (D5).
     private people: PeopleService,
@@ -926,6 +950,21 @@ export class CommerceService {
     if (scopeVendorId) return scopeVendorId === vendorId;
     // F16: موظف منصة بلا نطاق يقرأ المنصة كلها إن حمل دورًا مخصّصًا —
     // انظر unscopedStaffMayReadAll أدناه (نفس قاعدة العدّادات).
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    return !!dbUser?.customRoleId;
+  }
+  /** Refund loop (2026-12-08) — موظف مخوّل يلغي طلب/حجز مدفوع:
+   *  نفس قاعدة القراءة (F16) لكن بصلاحية الإلغاء: صلاحياته الفعلية
+   *  (من قاعدة البيانات) تشمل orders.cancel / bookings.cancel،
+   *  ونطاقه (scopeVendorId) يطابق التاجر أو هو موظف منصة بلا نطاق
+   *  يحمل دورًا مخصّصًا. المالك يمنح الصلاحية من لوحة الأدوار. */
+  private async employeeMayCancelVendor(user: AuthedUser, vendorId: string | null, cancelPerm: string): Promise<boolean> {
+    if (!vendorId) return false;
+    if (user.role === 'admin') return true;
+    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    if (permissions.includes('*')) return true;
+    if (!permissions.includes(cancelPerm)) return false;
+    if (scopeVendorId) return scopeVendorId === vendorId;
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     return !!dbUser?.customRoleId;
   }
@@ -2458,7 +2497,7 @@ export class CommerceService {
     return this.presentOrderLoaded(fresh ?? o);
   }
 
-  async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean } = {}) {
+  async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean; reason?: string } = {}) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -2505,12 +2544,30 @@ export class CommerceService {
       }));
     }
     const statusBefore = o.status;
+    // التوفير الجزئي §7 — مينفعش يجهز من غير ما يبلّغ العميل الأول:
+    // طلب فيه عرض جزئي معلّق لا يتحول لـ preparing حتى يقرر العميل
+    // (قبول أو رفض)؛ وإلا جهّز التاجر أصنافًا العميل لسه مقررش فيها.
+    if (status === 'preparing') {
+      const pendingOffer = await this.partialOffers.findOne({ where: { orderId: o.id, status: 'pending' } });
+      if (pendingOffer) {
+        throw new BadRequestException('في عرض أصناف غير متوفرة معلّق على الطلب — بلّغ العميل الأول واستنى قراره قبل التجهيز');
+      }
+    }
+    // Refund loop §1 — إلغاء التاجر/المالك عبر PATCH بعد بدء التجهيز
+    // ممنوع كما في doCancelOrder (الطلب اتجهز فعلًا).
+    if (status === 'cancelled' && ['preparing', 'with_courier', 'on_way'].includes(statusBefore)) {
+      throw new BadRequestException('لا يمكن إلغاء الطلب بعد بدء التجهيز — الطلب قيد التجهيز أو التوصيل');
+    }
     // جولة إصلاح تدقيق الأدوار — فجوة إلغاء PATCH: إلغاء طلب مدفوع عبر
     // PATCH كان لا يُنشئ طلب استرداد إطلاقًا (خلاف doCancelOrder الذي
     // يُنشئه دائمًا) فكان المال يختفي بصمت. نحسب الاسترداد هنا قبل قلب
     // الحالة — المحرك يحتاج الحالة قبل الإلغاء + إشارة الإرسال — تمامًا
     // كما يفعل doCancelOrder، ونُنشئ الطلب بعد الحفظ.
     const patchCancel = status === 'cancelled' && !['delivered', 'cancelled'].includes(statusBefore);
+    // Refund loop §1 — سبب إجباري لإلغاء طلب مدفوع عبر PATCH أيضًا.
+    if (patchCancel && o.paymentStatus === 'paid' && !(opts.reason ?? '').trim()) {
+      throw new BadRequestException('السبب إجباري عند إلغاء طلب مدفوع — اكتب ليه الطلب اتلغى');
+    }
     const patchCancelDispatched = patchCancel ? await this.orderWasDispatched(o) : false;
     const patchCancelComp = patchCancel ? computeOrderRefund({
       paid: o.paymentStatus === 'paid',
@@ -2560,15 +2617,21 @@ export class CommerceService {
     // — نفس حارس استرجاع المخزون أعلاه.
     let patchCancelRefund: RefundRequest | null = null;
     if (patchCancel && patchCancelComp) {
-      patchCancelRefund = (await this.createRefundRequest({
+      // Refund loop — إلغاء PATCH من التاجر/المالك يعتمد الاسترداد
+      // فورًا وينزّل المبلغ محفظة العميل (autoApprove)، كما في
+      // doCancelOrder؛ لا مراجعة مالك على إلغاء التاجر نفسه.
+      patchCancelRefund = await this.createCancelRefund({
         userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
-        comp: patchCancelComp, actorId: user.id,
-      })).request;
+        comp: patchCancelComp, actorId: user.id, autoApprove: true,
+        reason: opts.reason,
+      });
       // طلب غير مدفوع كان عليه رصيد محفظة مخصوم: أعد الرصيد كما يفعل
       // doCancelOrder — الطلب لن يُدفع أبدًا.
       if (o.paymentStatus !== 'paid' && Number(o.walletCreditApplied) > 0) {
         await this.reverseWalletSpend(o);
       }
+      // التوفير الجزئي — إلغاء الطلب يُبطل أي عرض جزئي معلّق عليه.
+      await this.voidPendingPartialOffer(o.id);
     }
     await this.orders.manager.save(OrderStatusHistory, { orderId: o.id, status, changedBy: user.id });
     // D5: the vendor marking the order delivered also completes the
@@ -2721,9 +2784,18 @@ export class CommerceService {
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
-    const allowed = user.role === 'admin' || user.id === o.userId || (v && v.ownerId === user.id);
+    const isVendor = !!(v && v.ownerId === user.id);
+    // Refund loop — موظف مخوّل (صلاحية orders.cancel + النطاق) يلغي.
+    const isEmployee = await this.employeeMayCancelVendor(user, o.vendorId, 'orders.cancel');
+    const allowed = user.role === 'admin' || user.id === o.userId || isVendor || isEmployee;
     if (!allowed) throw new ForbiddenException('Cannot cancel this order');
-    return this.doCancelOrder(o, user, reason);
+    // Refund loop §1 — إلغاء التاجر/المالك/الموظف لطلب مدفوع لازم
+    // سبب (إجباري)؛ إلغاء العميل يبقى السبب اختياريًا كما كان.
+    const isStaffCancel = user.role === 'admin' || isVendor || isEmployee;
+    if (isStaffCancel && o.paymentStatus === 'paid' && !(reason ?? '').trim()) {
+      throw new BadRequestException('السبب إجباري عند إلغاء طلب مدفوع — اكتب ليه الطلب اتلغى');
+    }
+    return this.doCancelOrder(o, user, reason, { autoApprove: isStaffCancel });
   }
 
   /** Fix round 14 (notes 4–7/15/18) — the business refuses a PAID order
@@ -2740,7 +2812,7 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the business can refuse its order');
     }
-    return this.doCancelOrder(o, user, reason ?? 'رفض صاحب النشاط للطلب', { vendorRefused: true });
+    return this.doCancelOrder(o, user, reason ?? 'رفض صاحب النشاط للطلب', { vendorRefused: true, autoApprove: true });
   }
 
   /** Fix round 21 (Z3) — return an order's reserved stock. Idempotent:
@@ -2768,8 +2840,14 @@ export class CommerceService {
    *  cancelled with zero refund anywhere). The response carries the
    *  refund (amount + rule + request) so the customer sees immediately
    *  where his money went. */
-  private async doCancelOrder(o: Order, user: AuthedUser, reason?: string, opts: { vendorRefused?: boolean } = {}) {
+  private async doCancelOrder(o: Order, user: AuthedUser, reason?: string, opts: { vendorRefused?: boolean; autoApprove?: boolean } = {}) {
     if (['delivered', 'cancelled'].includes(o.status)) throw new BadRequestException(`Order already ${o.status}`);
+    // Refund loop §1 — إلغاء التاجر/المالك/الموظف بعد بدء التجهيز
+    // ممنوع (الطلب اتجهز فعلًا)؛ إلغاء العميل يبقى كما كان (مسلَّم/
+    // ملغًى فقط هما الممنوعان عليه).
+    if (opts.autoApprove && ['preparing', 'with_courier', 'on_way'].includes(o.status)) {
+      throw new BadRequestException('لا يمكن إلغاء الطلب بعد بدء التجهيز — الطلب قيد التجهيز أو التوصيل');
+    }
     const statusBefore = o.status;
     const dispatched = await this.orderWasDispatched(o);
     const comp = computeOrderRefund({
@@ -2835,17 +2913,15 @@ export class CommerceService {
     // gets no second row. Cancel semantics unchanged: the order
     // still ends up 'cancelled'.
     let refundRequest: RefundRequest | null = null;
-    if (o.paymentStatus === 'paid') {
-      refundRequest = (await this.createRefundRequest({
-        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
-        comp, reason, actorId: user.id,
-      })).request;
-    } else {
-      refundRequest = (await this.createRefundRequest({
-        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
-        comp, reason, actorId: user.id,
-      })).request;
-    }
+    // Refund loop — إلغاء التاجر/المالك/الموظف يعتمد الاسترداد فورًا
+    // وينزّل المبلغ محفظة العميل لحظة الإلغاء؛ إلغاء العميل يبقى
+    // بمراجعة المالك كما كان (createCancelRefund يفرّق بـ autoApprove).
+    refundRequest = await this.createCancelRefund({
+      userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+      comp, reason, actorId: user.id, autoApprove: !!opts.autoApprove,
+    });
+    // التوفير الجزئي — إلغاء الطلب يُبطل أي عرض جزئي معلّق عليه.
+    await this.voidPendingPartialOffer(o.id);
     // Unpaid order that had wallet credit applied: the credit was
     // earmarked for an order that will never be paid — reverse the
     // spend so the customer does not lose refund money on an abandoned
@@ -4364,6 +4440,62 @@ export class CommerceService {
     return Math.max(0, round2(rows.reduce((s, e) => s + Number(e.amount), 0)));
   }
 
+  /** Refund loop (2026-12-08) — حالة الدفع المشتقة للعرض: أين وصلت
+   *  فلوس الاسترداد بين التاجر والعميل (الواجهة تعرضها نصًا
+   *  وأزرارًا حسبها). 'disputed' مالها لسه معلّق — الرصيد نزل
+   *  المحفظة أصلًا لكن النزاع مفتوح فلا يُصرف ولا يُسوَّى. */
+  private payoutStateOf(r: RefundRequest): string {
+    if (r.status === 'pending') return 'awaiting_review';
+    if (r.status === 'rejected') return 'rejected';
+    if (r.status === 'disputed') return 'disputed';
+    if (r.status === 'cash_pending_admin') return 'awaiting_admin_proof_review';
+    if (['settled_cash', 'settled_wallet', 'settled_customer'].includes(r.status)) return 'settled';
+    // approved: بلا إثبات → بانتظار دفع التاجر؛ بإثبات → بانتظار تأكيد العميل.
+    return r.proofSubmittedAt ? 'awaiting_customer_confirmation' : 'awaiting_vendor_payment';
+  }
+
+  /** Refund loop §2 (توضيح أحمد 21:19) — تفصيلة الطلب/الحجز ورا كل
+   *  بند مسترد في المحفظة: المبلغ + التاجر + رقم الطلب + المنتجات/
+   *  الخدمة + التاريخ + المبلغ الأصلي — عشان العميل يعرف كل جنيه
+   *  من مين وعن إيه. المبلغ الأصلي من لقطة originalTotal (لا يتغيّر
+   *  بعد قبول جزئي يقلّل إجمالي الطلب)؛ الصفوف القديمة بلا لقطة
+   *  تقرأ الإجمالي الحي. */
+  private async orderDetailFor(r: RefundRequest): Promise<{
+    kind: 'order' | 'booking'; number: string | null; date: string | null;
+    originalTotal: number | null;
+    items: Array<{ name: string; quantity: number; unitPrice: number; lineTotal: number }>;
+  } | null> {
+    if (r.kind === 'order' && r.orderId) {
+      const o = await this.orders.findOne({ where: { id: r.orderId } });
+      const items = await this.orderItems.find({ where: { orderId: r.orderId } });
+      return {
+        kind: 'order',
+        number: r.orderNumber ?? o?.orderNumber ?? null,
+        date: o?.createdAt ? new Date(o.createdAt).toISOString() : null,
+        originalTotal: r.originalTotal != null ? Number(r.originalTotal) : (o ? Number(o.total) : null),
+        items: items.map((it) => ({
+          name: it.nameSnapshot, quantity: it.quantity,
+          unitPrice: Number(it.priceSnapshot), lineTotal: Number(it.total),
+        })),
+      };
+    }
+    if (r.kind === 'booking' && r.bookingId) {
+      const b = await this.bookings.findOne({ where: { id: r.bookingId } });
+      const res = b?.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+      return {
+        kind: 'booking',
+        number: r.bookingNumber ?? b?.bookingNumber ?? null,
+        date: b ? `${b.date} ${b.startTime}` : null,
+        originalTotal: r.originalTotal != null ? Number(r.originalTotal) : (b ? Number(b.totalPrice) : null),
+        items: b ? [{
+          name: res?.nameAr ?? 'حجز',
+          quantity: 1, unitPrice: Number(b.totalPrice), lineTotal: Number(b.totalPrice),
+        }] : [],
+      };
+    }
+    return null;
+  }
+
   /** Present one refund request with the names + numbers every screen
    *  needs (customer, business, order/booking code) and the money
    *  still owed on it. */
@@ -4374,7 +4506,9 @@ export class CommerceService {
       r.orderId ? this.orders.findOne({ where: { id: r.orderId } }) : Promise.resolve(null),
       r.bookingId ? this.bookings.findOne({ where: { id: r.bookingId } }) : Promise.resolve(null),
     ]);
-    const remaining = ['approved', 'cash_pending_admin'].includes(r.status)
+    // Refund loop — النزاع مال معلّق: الرصيد نزل المحفظة أصلًا،
+    // فالمتبقي يُحسب له كالمعتمد (متنازع عليه، لا يُصرف ولا يُسوَّى).
+    const remaining = ['approved', 'cash_pending_admin', 'disputed'].includes(r.status)
       ? await this.remainingForRequest(r.id) : 0;
     // جولة إصلاح تدقيق الأدوار (F18): الطلب/الحجز المحذوف لا يُخفي
     // الاسترداد — الرقم من اللقطة، وعلامة orderDeleted/bookingDeleted
@@ -4382,9 +4516,19 @@ export class CommerceService {
     // من الصف الحي، فإن غاب فالرقم null والعلامة true).
     const orderGone = !!r.orderId && !o;
     const bookingGone = !!r.bookingId && !b;
+    // Refund loop §2 — تفصيلة الطلب/الحجز ورا البند المسترد + الأصناف
+    // الملغاة في قبول جزئي (من العرض المرتبط إن وُجد).
+    const orderDetail = await this.orderDetailFor(r);
+    const partialOffer = r.partialOfferId
+      ? await this.partialOffers.findOne({ where: { id: r.partialOfferId } })
+      : null;
     return {
       ...r,
       amount: Number(r.amount),
+      originalTotal: r.originalTotal != null ? Number(r.originalTotal) : null,
+      payoutState: this.payoutStateOf(r),
+      orderDetail,
+      cancelledItems: partialOffer?.items ?? null,
       // S4b (G4, fix-s4-n1) — the refund DESTINATION, pinned to the
       // original payment: the refund goes back on the SAME method +
       // reference only. Exposed explicitly (not just via the raw
@@ -4426,6 +4570,11 @@ export class CommerceService {
     userId: string; vendorId: string; kind: 'order' | 'booking';
     orderId?: string; bookingId?: string; comp: RefundComputation;
     reason?: string; actorId: string; forceStatus?: 'approved';
+    /** التوفير الجزئي — id العرض اللي نتج عنه الاسترداد. */
+    partialOfferId?: string;
+    /** لقطة المبلغ الأصلي الصريحة (القبول الجزئي: الإجمالي قبل
+     *  التقليل — createRefundRequest تقرأ الأب بعد تقليله). */
+    originalTotalOverride?: number;
   }): Promise<{ request: RefundRequest; created: boolean }> {
     // R35 (refunds D5) — the find-then-insert dedup was not atomic:
     // two concurrent creates for the same order could both pass the
@@ -4436,11 +4585,17 @@ export class CommerceService {
     // notifications go out AFTER the commit, as before.
     // جولة إصلاح تدقيق الأدوار (F18) — لقطة رقم الطلب/الحجز هنا، قبل
     // المعاملة، حتى يبقى الرقم في الصف ولو حُذف الأصل لاحقًا.
-    const parentNumber = input.orderId
-      ? (await this.orders.findOne({ where: { id: input.orderId } }))?.orderNumber ?? null
-      : input.bookingId
-        ? (await this.bookings.findOne({ where: { id: input.bookingId } }))?.bookingNumber ?? null
-        : null;
+    // Refund loop — لقطة المبلغ الأصلي معها (عرض «المبلغ الأصلي» في
+    // المحفظة حتى بعد تقليل إجمالي الطلب بقبول جزئي).
+    const parentOrder = input.orderId
+      ? await this.orders.findOne({ where: { id: input.orderId } })
+      : null;
+    const parentBooking = !input.orderId && input.bookingId
+      ? await this.bookings.findOne({ where: { id: input.bookingId } })
+      : null;
+    const parentNumber = parentOrder?.orderNumber ?? parentBooking?.bookingNumber ?? null;
+    const originalTotal = input.originalTotalOverride ?? (parentOrder ? Number(parentOrder.total)
+      : parentBooking ? Number(parentBooking.totalPrice) : null);
     // S4b — the refund goes back on the SAME payment method and the
     // SAME original reference only: snapshot them from the CONFIRMED
     // receipt for this order/booking (null for cash orders — no
@@ -4465,7 +4620,7 @@ export class CommerceService {
         where: input.kind === 'order' ? { orderId: input.orderId } : { bookingId: input.bookingId },
         order: { createdAt: 'DESC' },
       });
-      if (existing && ['pending', 'approved', 'cash_pending_admin', 'rejected'].includes(existing.status)) {
+      if (existing && ['pending', 'approved', 'cash_pending_admin', 'rejected', 'disputed'].includes(existing.status)) {
         await qr.rollbackTransaction();
         return { request: existing, created: false };
       }
@@ -4484,6 +4639,9 @@ export class CommerceService {
         bookingNumber: input.kind === 'booking' ? parentNumber : null,
         amount: round2(input.comp.amount),
         deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
+        // Refund loop — لقطة المبلغ الأصلي + العرض الجزئي (إن وُجد).
+        originalTotal: originalTotal ?? null,
+        partialOfferId: input.partialOfferId ?? null,
         // S4b — refund destination is pinned to the original payment
         // (same method + same reference) — it can never be redirected
         // to another account.
@@ -4516,7 +4674,9 @@ export class CommerceService {
       const _r15cnP = await this.customerPersonOf(input.userId);
       const _r15cn = _r15cnP.name;
       await this.notify(v.ownerId, 'refund', 'طلب استرداد جديد',
-        `طلب استرداد من «${titledCustomerNameStandalone(_r15cnP.gender, _r15cn)}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه — بانتظار مراجعة الإدارة`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn, customerTitle: titledCustomerName(_r15cnP.gender, _r15cn) || null, merchantName: v.nameAr, vendorId: v.id });
+        // Refund loop — الاسترداد المعتمد فورًا (إلغاء تاجر/مالك/موظف)
+        // إشعاره يقول إنه نزل المحفظة، لا «بانتظار مراجعة الإدارة».
+        `طلب استرداد من «${titledCustomerNameStandalone(_r15cnP.gender, _r15cn)}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه${input.forceStatus ? ' — اعتُمد فورًا ونزل في محفظة العميل (إلغاء من التاجر/الإدارة)' : ' — بانتظار مراجعة الإدارة'}`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn, customerTitle: titledCustomerName(_r15cnP.gender, _r15cn) || null, merchantName: v.nameAr, vendorId: v.id });
     }
     // R35 (S11-D-07) — the old code notified only the FIRST admin row
     // (findOne) and carried no actionKind, so the bell showed no
@@ -4525,9 +4685,38 @@ export class CommerceService {
     // the bell's approve/reject buttons.
     const _r15cn2P = await this.customerPersonOf(input.userId);
     const _r15cn2 = _r15cn2P.name;
-    await this.notifyAdmins('refund', 'طلب استرداد بانتظار الاعتماد',
-      `طلب استرداد من «${titledCustomerNameStandalone(_r15cn2P.gender, _r15cn2)}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه (${input.comp.ruleLabelAr}) — النشاط: «${v?.nameAr ?? ''}»`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn2, customerTitle: titledCustomerName(_r15cn2P.gender, _r15cn2) || null, merchantName: v?.nameAr ?? null, vendorId: input.vendorId }, v ? [v.ownerId] : []);
+    await this.notifyAdmins('refund', input.forceStatus ? 'استرداد اعتُمد فورًا' : 'طلب استرداد بانتظار الاعتماد',
+      `طلب استرداد من «${titledCustomerNameStandalone(_r15cn2P.gender, _r15cn2)}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه (${input.comp.ruleLabelAr}) — النشاط: «${v?.nameAr ?? ''}»${input.forceStatus ? ' — اعتُمد فورًا ونزل في محفظة العميل' : ''}`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn2, customerTitle: titledCustomerName(_r15cn2P.gender, _r15cn2) || null, merchantName: v?.nameAr ?? null, vendorId: input.vendorId }, v ? [v.ownerId] : []);
     return { request, created: true };
+  }
+
+  /** Refund loop (2026-12-08) — الاسترداد الناتج عن إلغاء: التاجر/
+   *  المالك/الموظف المخوّل يلغي → الاسترداد معتمد فورًا والرصيد ينزل
+   *  محفظة العميل لحظة الإلغاء (لا مراجعة مالك على إلغاء اعترف به
+   *  التاجر نفسه)؛ إلغاء العميل يبقى بمراجعة المالك كما كان.
+   *  autoApprove=true فقط عندما يكون المُلغي تاجرًا/مالكًا/موظفًا
+   *  مخوّلًا. الائتمان مرة واحدة: createRefundRequest يمنع الازدواج
+   *  (طلب حي يُعاد كما هو وcreated=false)، والائتمان هنا فقط عند
+   *  الإنشاء (created=true) والمبلغ > 0 والحالة approved — فلا
+   *  ائتمان مزدوج أبدًا. */
+  private async createCancelRefund(input: {
+    userId: string; vendorId: string; kind: 'order' | 'booking';
+    orderId?: string; bookingId?: string; comp: RefundComputation;
+    reason?: string; actorId: string; autoApprove: boolean;
+    partialOfferId?: string;
+    /** التوفير الجزئي: true = لا تعلّم الطلب/الحجز «مسترد» بالكامل. */
+    markRefunded?: boolean;
+    /** لقطة المبلغ الأصلي الصريحة (القبول الجزئي: قبل تقليل الإجمالي). */
+    originalTotalOverride?: number;
+  }): Promise<RefundRequest> {
+    const { request, created } = await this.createRefundRequest({
+      ...input,
+      forceStatus: input.autoApprove && input.comp.amount > 0 ? 'approved' : undefined,
+    });
+    if (created && input.autoApprove && request.status === 'approved' && Number(request.amount) > 0) {
+      await this.creditWalletForApproved(request, { id: input.actorId } as AuthedUser, undefined, { markRefunded: input.markRefunded });
+    }
+    return request;
   }
 
   /** Credit an approved refund to the customer's refunds-only wallet
@@ -4536,7 +4725,7 @@ export class CommerceService {
    *  a pending request (one credit) or create an already-approved one
    *  (one credit). A 0-amount approval (defective replacement) writes
    *  no ledger row: no money moves. */
-  private async creditWalletForApproved(r: RefundRequest, admin: AuthedUser, em?: EntityManager) {
+  private async creditWalletForApproved(r: RefundRequest, admin: AuthedUser, em?: EntityManager, opts: { markRefunded?: boolean } = {}) {
     // R35 (refunds D5) — when `em` is given, every write lands in
     // that transaction (approveRefund's claim + credit commit or roll
     // back together); without it the old repo behaviour is kept for
@@ -4559,6 +4748,10 @@ export class CommerceService {
         note: `استرداد معتمد ${r.requestNumber} — ${r.ruleLabelAr ?? ''}`,
       }));
     }
+    // Refund loop — استرداد جزئي (قبول جزئي) لا يعلّم الطلب كله
+    // «مسترد»: الطلب يبقى مدفوعًا ويكمل تجهيزه بباقي أصنافه؛ مبلغ
+    // الاسترداد الجزئي يعيش على صف طلب الاسترداد نفسه.
+    if (opts.markRefunded === false) return;
     if (r.kind === 'order' && r.orderId) {
       const o = await orders.findOne({ where: { id: r.orderId } });
       if (o && o.paymentStatus !== 'refunded') {
@@ -4747,9 +4940,29 @@ export class CommerceService {
       ],
       order: { createdAt: 'DESC' },
     });
-    const reqNumbers = new Map(
-      (await this.refunds.find({ where: { userId: user.id } })).map((r) => [r.id, r.requestNumber]),
-    );
+    // Refund loop §2 — استردادات معتمدة بانتظار دفع التاجر أو تأكيد
+    // العميل (أو متنازع عليها): المال في المحفظة لكنه معلّق — قسم
+    // مستقل في «محفظتي» يوضح للعميل مَن لسه مدفعش. المتبقي > 0 فقط
+    // (المُسوَّى بالكامل لا يظهر).
+    const awaitingRequests = await this.refunds.find({
+      where: [
+        { userId: user.id, status: 'approved' },
+        { userId: user.id, status: 'disputed' },
+      ],
+      order: { createdAt: 'DESC' },
+    });
+    const awaitingRefunds = (await this.presentRefunds(awaitingRequests))
+      .filter((r) => (r.remainingBalance ?? 0) > 0);
+    const allMyRefunds = await this.refunds.find({ where: { userId: user.id } });
+    const reqNumbers = new Map(allMyRefunds.map((r) => [r.id, r.requestNumber]));
+    // Refund loop §2 — تفصيلة الطلب/الحجز على كل قيد دفتر مرتبط
+    // باسترداد (المبلغ + التاجر + رقم الطلب + الأصناف + التاريخ +
+    // المبلغ الأصلي)، حتى يعرف العميل كل جنيه من مين وعن إيه.
+    const detailByRequest = new Map<string, unknown>();
+    for (const rid of [...new Set(entries.map((e) => e.refundRequestId).filter((x): x is string => !!x))]) {
+      const rr = allMyRefunds.find((r) => r.id === rid);
+      if (rr) detailByRequest.set(rid, await this.orderDetailFor(rr));
+    }
     return {
       userId: user.id,
       totalBalance,
@@ -4766,8 +4979,10 @@ export class CommerceService {
         requestNumber: e.refundRequestId
           ? (e.requestNumber ?? reqNumbers.get(e.refundRequestId) ?? null)
           : null,
+        orderDetail: e.refundRequestId ? (detailByRequest.get(e.refundRequestId) ?? null) : null,
       })),
       pendingRequests: await this.presentRefunds(pendingRequests),
+      awaitingRefunds,
     };
   }
 
@@ -4780,15 +4995,24 @@ export class CommerceService {
   /** All refund requests (owner) or the business's own (business
    *  owner). Optional ?status= / ?vendorId= filters. */
   async listRefunds(user: AuthedUser, opts: { status?: string; vendorId?: string }) {
+    // Refund loop — مرشحان افتراضيان لحالة الدفع (المالك يرى
+    // المتأخرة): awaiting_vendor_payment = معتمد بلا إثبات تحويل؛
+    // awaiting_customer_confirmation = معتمد بإثبات بانتظار تأكيد
+    // العميل. كلاهما يُقرأ من صفوف approved ثم يُصفَّى في الذاكرة.
+    const virtual = opts.status === 'awaiting_vendor_payment' || opts.status === 'awaiting_customer_confirmation';
+    const dbStatus = virtual ? 'approved' : opts.status;
+    const virtualFilter = (list: RefundRequest[]) => virtual
+      ? list.filter((r) => opts.status === 'awaiting_vendor_payment' ? !r.proofSubmittedAt : !!r.proofSubmittedAt)
+      : list;
     if (user.role === 'admin') {
       const list = await this.refunds.find({
         where: {
-          ...(opts.status ? { status: opts.status as RefundRequest['status'] } : {}),
+          ...(dbStatus ? { status: dbStatus as RefundRequest['status'] } : {}),
           ...(opts.vendorId ? { vendorId: opts.vendorId } : {}),
         },
         order: { createdAt: 'DESC' },
       });
-      return this.presentRefunds(list);
+      return this.presentRefunds(virtualFilter(list));
     }
     // R35 — role-column free + scoped: a vendor reads his businesses'
     // refunds; a scoped employee reads his scope vendor's (an employee
@@ -4798,11 +5022,11 @@ export class CommerceService {
     const list = await this.refunds.find({
       where: ids.map((id) => ({
         vendorId: id,
-        ...(opts.status ? { status: opts.status as RefundRequest['status'] } : {}),
+        ...(dbStatus ? { status: dbStatus as RefundRequest['status'] } : {}),
       })),
       order: { createdAt: 'DESC' },
     });
-    return this.presentRefunds(list);
+    return this.presentRefunds(virtualFilter(list));
   }
 
   async getRefund(id: string, user: AuthedUser) {
@@ -4847,7 +5071,7 @@ export class CommerceService {
       const live = await this.refunds.findOne({
         where: { orderId: o.id }, order: { createdAt: 'DESC' },
       });
-      if (live && ['pending', 'approved', 'cash_pending_admin'].includes(live.status)) {
+      if (live && ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(live.status)) {
         throw new ConflictException('A refund request already exists for this order');
       }
       if (o.status === 'delivered' && !dto.defective) {
@@ -4914,7 +5138,7 @@ export class CommerceService {
     const live = await this.refunds.findOne({
       where: { bookingId: b.id }, order: { createdAt: 'DESC' },
     });
-    if (live && ['pending', 'approved', 'cash_pending_admin'].includes(live.status)) {
+    if (live && ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(live.status)) {
       throw new ConflictException('A refund request already exists for this booking');
     }
     if (b.status === 'completed') {
@@ -5278,6 +5502,516 @@ export class CommerceService {
     return this.presentRefund(r);
   }
 
+  /** Refund loop (2026-12-08) — التاجر دفع الاسترداد للعميل خارج
+   *  السيستم ويرفق الإثبات: رقم الإيصال و/أو صورة التحويل، على نفس
+   *  الوسيلة الأصلية (S4: الاسترداد يرجع على نفس الوسيلة والمرجع).
+   *  واحد من الرقم/الصورة إجباري. رقم الإيصال لا يتكرر لنفس الوسيلة
+   *  بين طلبات الاسترداد (قاعدة S4)، وصورة الإثبات لا تتكرر بـ SHA-256
+   *  (نفس قاعدة صور الإيصالات — الجلب يفشل مفتوحًا). الإثبات يحجز
+   *  الرصيد تلقائيًا (cashHold) حتى يؤكد العميل — نفس نافذة الدفع
+   *  المزدوج R35 D7: العميل لا يصرف الرصيد بين التحويل والتأكيد.
+   *  الحالة تبقى approved (المال لسه في المحفظة حتى تأكيد العميل). */
+  async submitPayoutProof(id: string, user: AuthedUser, dto: PayoutProofDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    const r = await this.refunds.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Refund request not found');
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the business can submit payout proof');
+    }
+    if (r.status !== 'approved') {
+      throw new BadRequestException(`Refund request is ${r.status} — payout proof needs an approved request`);
+    }
+    if (Number(r.amount) <= 0) {
+      throw new BadRequestException('This request has no money amount to pay out');
+    }
+    const receiptNumber = (dto.receiptNumber ?? '').trim() || null;
+    const proofImageUrl = (dto.proofImageUrl ?? '').trim() || null;
+    if (!receiptNumber && !proofImageUrl) {
+      throw new BadRequestException('رقم الإيصال أو صورة الإثبات إجباري — أرفق واحدًا على الأقل');
+    }
+    // S4 — نفس الوسيلة الأصلية: لو الاسترداد مثبّت على وسيلة دفع
+    // أصلية، التاجر يدفع عليها هي؛ بلا وسيلة أصلية (كاش أصلًا) أي
+    // وسيلة من الأربع مقبولة.
+    const payoutMethod = (dto.payoutMethod ?? '').trim() || null;
+    if (r.originalMethod && payoutMethod && payoutMethod !== r.originalMethod) {
+      throw new BadRequestException(`الاسترداد لازم يتدفع بنفس وسيلة الدفع الأصلية (${r.originalMethod}) — مش وسيلة تانية`);
+    }
+    const method = payoutMethod ?? r.originalMethod ?? null;
+    // S4 — رقم المرجع لا يتكرر نهائيًا في وسيلة الدفع (بين طلبات
+    // الاسترداد كلها؛ نفس الطلب نفسه مستثنًى — إعادة الإرفاق).
+    if (receiptNumber && method) {
+      const norm = normalizeReceiptRef(receiptNumber);
+      const others = await this.refunds.find({ where: { payoutMethod: method } });
+      const clash = others.find((x) => x.id !== r.id && x.receiptNumber && normalizeReceiptRef(x.receiptNumber) === norm);
+      if (clash) {
+        throw new ConflictException('رقم الإيصال دا مستخدم قبل كده في استرداد تاني على نفس وسيلة الدفع — كل عملية دفع ليها إيصالها الخاص');
+      }
+    }
+    // S4 — صورة الإثبات لا تتكرر (SHA-256)؛ الجلب يفشل مفتوحًا.
+    const photoSha = proofImageUrl ? await this.payoutProofPhotoHash(proofImageUrl, user.id, r) : null;
+    if (photoSha) {
+      const others = await this.refunds.find({ where: { proofImageSha: photoSha } });
+      if (others.some((x) => x.id !== r.id)) {
+        throw new ConflictException('صورة الإثبات دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إيصالها الخاص');
+      }
+    }
+    r.receiptNumber = receiptNumber;
+    r.payoutMethod = method;
+    r.proofImageUrl = proofImageUrl;
+    r.proofImageSha = photoSha;
+    r.proofNote = (dto.proofNote ?? '').trim() || null;
+    r.proofSubmittedAt = new Date();
+    r.cashHold = true;
+    await this.refunds.save(r);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'refund.payout_proof_submitted', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount), method, receiptNumber: receiptNumber ?? null },
+    }));
+    const _ppMn = await this.merchantNameOf(r.vendorId);
+    await this.notify(r.userId, 'refund', 'التاجر أرفق إثبات تحويل الاسترداد',
+      `النشاط «${_ppMn ?? ''}» أرفق إثبات تحويل ${Number(r.amount)} جنيه للاسترداد ${r.requestNumber}${receiptNumber ? ` — رقم الإيصال: ${receiptNumber}` : ''} — شيّك إن الفلوس وصلتك واضغط «تم الاستلام»، أو «مستلمتش» لو موصلتش`, { refundRequestId: r.id, merchantName: _ppMn, vendorId: r.vendorId });
+    return this.presentRefund(r);
+  }
+
+  /** Refund loop — SHA-256 لصورة إثبات التحويل: data URL تُفكّ
+   *  مباشرة؛ http(s) تُجلب عبر fetchReceiptPhotoBytes (نفس قاعدة
+   *  صور الإيصالات). الجلب يفشل مفتوحًا: null = تخطَّى فحص التكرار
+   *  (يُسجَّل في التدقيق — نفس نمط receipt.photo_unfetchable). */
+  private async payoutProofPhotoHash(photoUrl: string, actorId: string, r: RefundRequest): Promise<string | null> {
+    let bytes: Buffer | null = null;
+    const dataMatch = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=]+)$/.exec(photoUrl.trim());
+    if (dataMatch) {
+      try { bytes = Buffer.from(dataMatch[1], 'base64'); } catch { bytes = null; }
+    } else {
+      bytes = await fetchReceiptPhotoBytes(photoUrl);
+    }
+    if (!bytes) {
+      let host = 'unparseable-url';
+      try { host = new URL(photoUrl).host || 'unparseable-url'; } catch { /* keep */ }
+      console.warn('[refund-payout-proof] unfetchable payout proof photo — image dedup skipped (fail-open)', JSON.stringify({ requestId: r.id, host }));
+      await this.audit.save(this.audit.create({
+        actorId, action: 'refund.payout_photo_unfetchable', resourceType: 'refund_request',
+        resourceId: r.id, details: { requestNumber: r.requestNumber, host },
+      })).catch(() => undefined);
+      return null;
+    }
+    return sha256Hex(bytes);
+  }
+
+  /** Refund loop — العميل شيّك إن الفلوس وصلته وضغط «تم الاستلام»:
+   *  الاسترداد يُسوَّى (settled_customer) وقيد دفتر vendor_payout
+   *  بقيمة المتبقي يصفّر رصيد هذا الاسترداد في محفظته. المطالبة
+   *  ذرّية (UPDATE مشروط approved+proof → settled_customer) فتأكيدان
+   *  متزامنان لا يخصمان مرتين. */
+  async confirmRefundReceived(id: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    let r: RefundRequest;
+    let remaining = 0;
+    try {
+      const claimed = await qr.manager.createQueryBuilder()
+        .update(RefundRequest)
+        .set({ status: 'settled_customer', settledAt: new Date(), cashHold: false })
+        .where('id = :id AND status = :st AND "proofSubmittedAt" IS NOT NULL', { id, st: 'approved' })
+        .execute();
+      if ((claimed.affected ?? 0) === 0) {
+        const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
+        await qr.rollbackTransaction();
+        if (!cur) throw new NotFoundException('Refund request not found');
+        if (cur.userId !== user.id) throw new ForbiddenException('Not your refund request');
+        if (cur.status === 'settled_customer') return this.presentRefund(cur);
+        if (cur.status !== 'approved') {
+          throw new BadRequestException(`Refund request is ${cur.status} — nothing to confirm`);
+        }
+        throw new BadRequestException('التاجر لسه مأرفقش إثبات التحويل — استنى إثبات الدفع الأول');
+      }
+      r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
+      if (r.userId !== user.id) {
+        await qr.rollbackTransaction();
+        throw new ForbiddenException('Not your refund request');
+      }
+      remaining = await this.remainingForRequest(r.id, qr.manager);
+      if (remaining <= 0) {
+        throw new BadRequestException('Nothing left to settle on this request');
+      }
+      const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
+      await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
+        userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
+        vendorName: await this.merchantNameOf(r.vendorId),
+        requestNumber: r.requestNumber,
+        kind: 'vendor_payout', amount: -remaining,
+        balanceAfter: round2(balance - remaining),
+        note: `استرداد مدفوع من النشاط ${r.requestNumber} — أكّد العميل الاستلام`,
+      }));
+      await qr.commitTransaction();
+    } catch (e) {
+      if (qr.isTransactionActive) await qr.rollbackTransaction().catch(() => undefined);
+      throw e;
+    } finally {
+      await qr.release();
+    }
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'refund.customer_confirmed', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, amount: remaining },
+    }));
+    const _cfMn = await this.merchantNameOf(r.vendorId);
+    await this.notify(r.userId, 'refund', 'تمت تسوية الاسترداد',
+      `أكّدت استلام ${remaining} جنيه للاسترداد ${r.requestNumber} من «${_cfMn ?? 'النشاط'}» — رصيدك من هذا النشاط عاد إلى صفر`, { refundRequestId: r.id, merchantName: _cfMn, vendorId: r.vendorId });
+    const _cfV = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (_cfV) {
+      const _cfCn = await this.customerNameOf(r.userId);
+      await this.notify(_cfV.ownerId, 'refund', 'العميل أكّد استلام الاسترداد',
+        `أكّد العميل استلام ${remaining} جنيه للاسترداد ${r.requestNumber} — رصيد العميل من نشاطك عاد إلى صفر`, { refundRequestId: r.id, customerId: r.userId, customerName: _cfCn, merchantName: _cfMn, vendorId: r.vendorId });
+    }
+    return this.presentRefund(r);
+  }
+
+  /** Refund loop — العميل قال «مستلمتش»: الاسترداد يبقى disputed
+   *  والرصيد يفضل معلّقًا (لا يُصرف ولا يُسوَّى حتى يحسم المالك)،
+   *  وتتفتح تذكرة نزاع دفع (مسار S4) للمالك فيها المبلغ والوسيلة
+   *  والمرجع والإثبات. */
+  async disputeRefundNotReceived(id: string, user: AuthedUser, reason?: string) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    const r = await this.refunds.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Refund request not found');
+    if (r.userId !== user.id) throw new ForbiddenException('Not your refund request');
+    if (r.status !== 'approved') {
+      throw new BadRequestException(`Refund request is ${r.status} — only an approved request can be disputed`);
+    }
+    if (r.disputeTicketId) {
+      const existing = await this.tickets.findOne({ where: { id: r.disputeTicketId } });
+      if (existing && ['new', 'under_review', 'in_progress', 'waiting_customer'].includes(existing.status)) {
+        throw new ConflictException('A dispute is already open for this refund');
+      }
+    }
+    const customer = await this.users.findOne({ where: { id: user.id } });
+    const customerLabel = customer
+      ? `${customer.fullName ?? 'عميل'} (${customer.phone ?? 'بدون رقم'})`
+      : user.id;
+    const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
+    const num = `TKT-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const ticket = await this.tickets.save(this.tickets.create({
+      ticketNumber: num, createdById: user.id, type: 'payment', category: 'complaint',
+      orderId: r.kind === 'order' ? r.orderId ?? undefined : undefined,
+      bookingId: r.kind === 'booking' ? r.bookingId ?? undefined : undefined,
+      subject: `نزاع على استرداد — ${r.requestNumber}`,
+      description: [
+        reason ? `سبب النزاع: ${reason}` : null,
+        `المبلغ: ${Number(r.amount)} جنيه — وسيلة الدفع الأصلية: ${r.originalMethod ?? '—'} — رقم المرجع الأصلي: ${r.originalReference ?? 'بدون رقم'}`,
+        `إثبات التاجر: ${r.receiptNumber ? `رقم الإيصال ${r.receiptNumber}` : 'بدون رقم'}${r.proofImageUrl ? ' — صورة مرفقة' : ' — بلا صورة'} — وسيلة دفع التاجر: ${r.payoutMethod ?? '—'}`,
+        `النشاط: ${vendor?.nameAr ?? r.vendorId} — العميل: ${customerLabel}`,
+      ].filter(Boolean).join('\n'),
+      priority: 'high', status: 'new',
+    }));
+    r.status = 'disputed';
+    r.disputeTicketId = ticket.id;
+    r.disputeReason = (reason ?? '').trim() || null;
+    await this.refunds.save(r);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'refund.dispute_opened', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, ticketId: ticket.id, ticketNumber: num, amount: Number(r.amount), reason: reason ?? null },
+    }));
+    await this.notifyAdmins('payment', 'نزاع جديد على استرداد',
+      `عميل قال إنه مستلمش استرداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه من النشاط «${vendor?.nameAr ?? ''}» — راجع التذكرة ${num}`,
+      { ticketId: ticket.id, ticketNumber: num, refundRequestId: r.id, actionKind: 'refund_dispute' });
+    if (vendor) {
+      await this.notify(vendor.ownerId, 'refund', 'نزاع على استرداد من نشاطك',
+        `العميل قال إنه مستلمش الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه — راجع التذكرة ${num} ورد على المالك`, { refundRequestId: r.id, ticketId: ticket.id, ticketNumber: num, merchantName: vendor.nameAr, vendorId: vendor.id });
+    }
+    return this.presentRefund(r);
+  }
+
+  /** Refund loop — المالك يحسم نزاع الاسترداد (مسار S4). لصالح
+   *  العميل: يرجع approved وتتفسخ حقول الإثبات ويتحرر الحجز — على
+   *  التاجر يدفع تاني، والعميل يقدر يصرف الرصيد بدل كده. لصالح
+   *  التاجر: يُسوَّى كأن العميل أكّد (settled_customer + قيد
+   *  vendor_payout بالمتبقي) — ذرّي بشرط disputed. رابط التذكرة
+   *  يبقى على الصف للتاريخ (لا يُمسح). */
+  async resolveRefundDispute(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
+    const caller = await this.users.findOne({ where: { id: user.id } });
+    if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can resolve a refund dispute');
+    const ticket = await this.tickets.findOne({ where: { id: ticketId } });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (ticket.type !== 'payment') throw new BadRequestException('This ticket is not a payment dispute');
+    if (!['new', 'under_review', 'in_progress', 'waiting_customer'].includes(ticket.status)) {
+      throw new BadRequestException('This dispute is already closed');
+    }
+    const r = await this.refunds.findOne({ where: { disputeTicketId: ticket.id } });
+    if (!r) throw new BadRequestException('This ticket is not a refund dispute');
+    if (r.status !== 'disputed') {
+      throw new BadRequestException(`Refund request is ${r.status} — the dispute is already resolved`);
+    }
+    const _rdMn = await this.merchantNameOf(r.vendorId);
+    if (upheld) {
+      r.status = 'approved';
+      r.receiptNumber = null;
+      r.payoutMethod = null;
+      r.proofImageUrl = null;
+      r.proofImageSha = null;
+      r.proofNote = null;
+      r.proofSubmittedAt = null;
+      r.cashHold = false;
+      await this.refunds.save(r);
+      await this.tickets.update({ id: ticket.id }, { status: 'resolved', resolvedAt: new Date() } as never);
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'refund.dispute_upheld', resourceType: 'refund_request',
+        resourceId: r.id, details: { requestNumber: r.requestNumber, ticketId: ticket.id, ticketNumber: ticket.ticketNumber, note: note ?? null },
+      }));
+      await this.notify(r.userId, 'refund', 'النزاع اتحسم لصالحك',
+        `المالك راجع نزاعك على الاسترداد ${r.requestNumber} وقرر إنك مستلمتش — على النشاط «${_rdMn ?? ''}» يدفع ${Number(r.amount)} جنيه تاني بنفس الوسيلة الأصلية، أو تقدر تصرف الرصيد من فاتورتك التالية`, { refundRequestId: r.id, ticketId: ticket.id, merchantName: _rdMn, vendorId: r.vendorId });
+      const _ruV = await this.vendors.findOne({ where: { id: r.vendorId } });
+      if (_ruV) {
+        await this.notify(_ruV.ownerId, 'refund', 'نزاع الاسترداد اتحسم لصالح العميل',
+          `المالك قرر إن العميل مستلمش الاسترداد ${r.requestNumber} — ادفع ${Number(r.amount)} جنيه تاني بنفس الوسيلة الأصلية وأرفق إثبات جديد`, { refundRequestId: r.id, ticketId: ticket.id, merchantName: _rdMn, vendorId: r.vendorId });
+      }
+      return this.presentRefund(r);
+    }
+    // لصالح التاجر — يُسوَّى كتأكيد العميل، ذرّي بشرط disputed.
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    await qr.startTransaction();
+    let remaining = 0;
+    try {
+      const claimed = await qr.manager.createQueryBuilder()
+        .update(RefundRequest)
+        .set({ status: 'settled_customer', settledAt: new Date(), cashHold: false })
+        .where('id = :id AND status = :st', { id: r.id, st: 'disputed' })
+        .execute();
+      if ((claimed.affected ?? 0) === 0) {
+        await qr.rollbackTransaction();
+        throw new BadRequestException('Refund request is no longer disputed');
+      }
+      remaining = await this.remainingForRequest(r.id, qr.manager);
+      if (remaining <= 0) {
+        throw new BadRequestException('Nothing left to settle on this request');
+      }
+      const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
+      await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
+        userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
+        vendorName: await this.merchantNameOf(r.vendorId),
+        requestNumber: r.requestNumber,
+        kind: 'vendor_payout', amount: -remaining,
+        balanceAfter: round2(balance - remaining),
+        note: `استرداد مدفوع من النشاط ${r.requestNumber} — حسم المالك النزاع لصالح التاجر`,
+      }));
+      await qr.commitTransaction();
+    } catch (e) {
+      if (qr.isTransactionActive) await qr.rollbackTransaction().catch(() => undefined);
+      throw e;
+    } finally {
+      await qr.release();
+    }
+    await this.tickets.update({ id: ticket.id }, { status: 'resolved', resolvedAt: new Date() } as never);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'refund.dispute_rejected', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, ticketId: ticket.id, ticketNumber: ticket.ticketNumber, amount: remaining, note: note ?? null },
+    }));
+    await this.notify(r.userId, 'refund', 'النزاع اتقفل',
+      `المالك راجع نزاعك على الاسترداد ${r.requestNumber} وقرر إن التاجر دفع — اتسوّى الاسترداد ورصيدك من هذا النشاط عاد إلى صفر${note ? ` — ${note}` : ''}`, { refundRequestId: r.id, ticketId: ticket.id, merchantName: _rdMn, vendorId: r.vendorId });
+    const _rrV = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (_rrV) {
+      await this.notify(_rrV.ownerId, 'refund', 'نزاع الاسترداد اتحسم لصالحك',
+        `المالك حسم نزاع الاسترداد ${r.requestNumber} لصالحك — اتسوّى الاسترداد`, { refundRequestId: r.id, ticketId: ticket.id, merchantName: _rdMn, vendorId: r.vendorId });
+    }
+    return this.presentRefund((await this.refunds.findOne({ where: { id: r.id } }))!);
+  }
+
+  /** التوفير الجزئي §7 — التاجر يبلّغ العميل قبل التجهيز: أصناف
+   *  موجودة وأصناف مش متوفرة + المبلغ المسترد المقترح لقيمة غير
+   *  المتوفر. عرض واحد معلّق بس لكل طلب؛ الطلب لازم يكون new أو
+   *  confirmed (قبل التجهيز). الإشعار للعميل يحمل المتوفر وغير
+   *  المتوفر والمبلغ المقترح — مينفعش يجهز من غير ما يبلّغ. */
+  async proposePartialOffer(orderId: string, user: AuthedUser, dto: PartialOfferDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+      throw new ForbiddenException('Only the business can propose a partial offer');
+    }
+    if (!['new', 'confirmed'].includes(o.status)) {
+      throw new BadRequestException('العرض الجزئي قبل التجهيز بس — الطلب اتجهز فعلًا أو انتهى');
+    }
+    if (!Array.isArray(dto.items) || !dto.items.length) {
+      throw new BadRequestException('حدد صنف واحد على الأقل مش متوفر');
+    }
+    const existing = await this.partialOffers.findOne({ where: { orderId: o.id, status: 'pending' } });
+    if (existing) throw new ConflictException('في عرض جزئي معلّق على الطلب ده — استنى قرار العميل الأول');
+    const orderItems = await this.orderItems.find({ where: { orderId: o.id } });
+    const unavailable: Array<{ productId: string; name: string; quantity: number; unitPrice: number; lineTotal: number }> = [];
+    for (const it of dto.items) {
+      const row = orderItems.find((x) => x.productId === it.productId);
+      if (!row) throw new BadRequestException(`الصنف ${it.productId} مش في الطلب`);
+      const qty = it.quantity ?? row.quantity;
+      if (qty <= 0 || qty > row.quantity) {
+        throw new BadRequestException(`كمية الصنف «${row.nameSnapshot}» لازم تكون بين 1 و ${row.quantity}`);
+      }
+      unavailable.push({
+        productId: row.productId, name: row.nameSnapshot, quantity: qty,
+        unitPrice: Number(row.priceSnapshot), lineTotal: round2(Number(row.priceSnapshot) * qty),
+      });
+    }
+    const proposedRefund = round2(unavailable.reduce((s, x) => s + x.lineTotal, 0));
+    const offer = await this.partialOffers.save(this.partialOffers.create({
+      orderId: o.id, vendorId: o.vendorId, userId: o.userId,
+      items: unavailable, proposedRefund, status: 'pending',
+      note: (dto.note ?? '').trim() || null,
+    }));
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'order.partial_offered', resourceType: 'order',
+      resourceId: o.id, details: { orderNumber: o.orderNumber, offerId: offer.id, proposedRefund, items: unavailable.map((x) => ({ name: x.name, quantity: x.quantity })) },
+    }));
+    const available = orderItems.filter((x) => !unavailable.some((u) => u.productId === x.productId))
+      .map((x) => `«${x.nameSnapshot}» × ${x.quantity}`).join('، ');
+    const _poMn = await this.merchantNameOf(o.vendorId);
+    await this.notify(o.userId, 'order', 'أصناف غير متوفرة في طلبك',
+      `النشاط «${_poMn ?? ''}» بلّغك إن في أصناف مش متوفرة في طلبك ${o.orderNumber}: ${unavailable.map((x) => `«${x.name}» × ${x.quantity}`).join('، ')} — والمبلغ المسترد المقترح ${proposedRefund} جنيه${available ? ` — والمتوفر: ${available}` : ''} — اقبل الجزئي أو ارفض والطلب كله يتلغي`, { orderId: o.id, partialOfferId: offer.id, merchantName: _poMn, vendorId: o.vendorId });
+    return this.presentPartialOffer(offer, o);
+  }
+
+  private async presentPartialOffer(offer: PartialOffer, o?: Order) {
+    const order = o ?? await this.orders.findOne({ where: { id: offer.orderId } });
+    return {
+      ...offer,
+      proposedRefund: Number(offer.proposedRefund),
+      orderNumber: order?.orderNumber ?? null,
+      vendorName: await this.merchantNameOf(offer.vendorId),
+    };
+  }
+
+  /** التوفير الجزئي §7 — العميل يقرر: قبول → تُلغى الأصناف غير
+   *  المتوفرة بس (تتخصم من الطلب بلا استرجاع مخزون — هي أصلًا مش
+   *  موجودة)، ومبلغها يمشي في دورة الاسترداد (معتمد فورًا — إلغاء
+   *  من التاجر). رفض → يتلغي الطلب كله بدورة الاسترداد الكاملة. */
+  async respondPartialOffer(offerId: string, user: AuthedUser, accept: boolean) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(offerId)) throw new NotFoundException('Partial offer not found');
+    const offer = await this.partialOffers.findOne({ where: { id: offerId } });
+    if (!offer) throw new NotFoundException('Partial offer not found');
+    if (offer.userId !== user.id) throw new ForbiddenException('Only the customer can answer this offer');
+    if (offer.status !== 'pending') {
+      throw new BadRequestException(`This offer is ${offer.status} — already decided`);
+    }
+    const o = await this.orders.findOne({ where: { id: offer.orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    if (!['new', 'confirmed'].includes(o.status)) {
+      throw new BadRequestException('الطلب اتجهز فعلًا — العرض انتهى');
+    }
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (accept) {
+      // طلب استرداد حي على الطلب يمنع قبولًا جزئيًا ثانيًا (لا
+      // استردادان على نفس الطلب).
+      const live = await this.refunds.findOne({ where: { orderId: o.id }, order: { createdAt: 'DESC' } });
+      if (live && ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(live.status)) {
+        throw new ConflictException('في طلب استرداد حي على الطلب ده — مينفعش قبول جزئي');
+      }
+      offer.status = 'accepted';
+      offer.decidedAt = new Date();
+      await this.partialOffers.save(offer);
+      // خصم الأصناف غير المتوفرة من الطلب: حذف كامل أو تقليل كمية.
+      // بلا استرجاع مخزون — الأصناف دي مش موجودة أصلًا.
+      let removedTotal = 0;
+      for (const u of offer.items) {
+        const row = await this.orderItems.findOne({ where: { orderId: o.id, productId: u.productId } });
+        if (!row) continue;
+        if (u.quantity >= row.quantity) {
+          removedTotal = round2(removedTotal + Number(row.total));
+          await this.orderItems.remove(row);
+        } else {
+          const cut = round2(Number(row.priceSnapshot) * u.quantity);
+          row.quantity -= u.quantity;
+          row.total = round2(Number(row.total) - cut);
+          removedTotal = round2(removedTotal + cut);
+          await this.orderItems.save(row);
+        }
+      }
+      const refundAmount = round2(Math.min(removedTotal, Number(offer.proposedRefund)));
+      const totalBefore = Number(o.total);
+      o.total = round2(Number(o.total) - refundAmount);
+      o.subtotal = round2(Number(o.subtotal) - refundAmount);
+      await this.orders.save(o);
+      let refundRequest: RefundRequest | null = null;
+      if (o.paymentStatus === 'paid' && refundAmount > 0) {
+        // دورة الاسترداد: معتمد فورًا (إلغاء من التاجر) وينزل المحفظة؛
+        // markRefunded=false — الطلب يبقى مدفوعًا ويكمل تجهيزه.
+        const comp: RefundComputation = {
+          amount: refundAmount, rule: 'partial_items_unavailable',
+          ruleLabelAr: REFUND_RULE_LABELS.partial_items_unavailable,
+          deliveryFeeIncluded: false, hoursUntilAppointment: null,
+        };
+        refundRequest = await this.createCancelRefund({
+          userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+          comp, reason: 'أصناف غير متوفرة — قبول جزئي', actorId: v?.ownerId ?? user.id,
+          autoApprove: true, partialOfferId: offer.id, markRefunded: false,
+          originalTotalOverride: totalBefore,
+        });
+      }
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'order.partial_accepted', resourceType: 'order',
+        resourceId: o.id, details: { orderNumber: o.orderNumber, offerId: offer.id, removedTotal: refundAmount, refundRequestId: refundRequest?.id ?? null },
+      }));
+      if (v) {
+        await this.notify(v.ownerId, 'order', 'العميل قبل العرض الجزئي',
+          `العميل قبل العرض الجزئي على الطلب ${o.orderNumber} — الأصناف غير المتوفرة اتشالت${refundRequest ? ` والاسترداد ${refundRequest.requestNumber} بقيمة ${Number(refundRequest.amount)} جنيه نزل محفظته` : ''} — جهّز باقي الطلب`, { orderId: o.id, partialOfferId: offer.id, merchantName: v.nameAr, vendorId: v.id });
+      }
+      await this.notify(o.userId, 'order', 'تم قبول العرض الجزئي',
+        `قبلت العرض الجزئي على طلبك ${o.orderNumber} — الأصناف غير المتوفرة اتشالت${refundRequest ? ` ومبلغ ${Number(refundRequest.amount)} جنيه نزل في محفظتك (استرداد ${refundRequest.requestNumber})` : ''}`, { orderId: o.id, partialOfferId: offer.id, merchantName: v?.nameAr ?? null, vendorId: o.vendorId });
+      const fresh = await this.orders.findOne({ where: { id: o.id } });
+      return {
+        ...(await this.presentOrderLoaded(fresh ?? o)),
+        partialOffer: await this.presentPartialOffer(offer, fresh ?? o),
+        refund: refundRequest ? await this.presentRefund(refundRequest) : null,
+      };
+    }
+    // رفض → إلغاء الطلب كله بدورة الاسترداد الكاملة (معتمد فورًا —
+    // إلغاء من التاجر، بنفس منطق doCancelOrder).
+    offer.status = 'rejected';
+    offer.decidedAt = new Date();
+    await this.partialOffers.save(offer);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'order.partial_rejected', resourceType: 'order',
+      resourceId: o.id, details: { orderNumber: o.orderNumber, offerId: offer.id },
+    }));
+    const cancelled = await this.doCancelOrder(o, { id: v?.ownerId ?? user.id } as AuthedUser, 'رفض العميل العرض الجزئي — أُلغي الطلب كله', { autoApprove: true });
+    return { ...cancelled, partialOffer: await this.presentPartialOffer(offer, o) };
+  }
+
+  /** العرض الجزئي (المعلّق أو الأخير) على طلب — للعميل والتاجر
+   *  والمالك وموظف بصلاحية قراءة الطلبات. */
+  async getPartialOfferForOrder(orderId: string, user: AuthedUser) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const isVendor = !!(v && v.ownerId === user.id);
+    const isEmployee = await this.employeeMayReadVendor(user, o.vendorId, 'orders.view');
+    if (user.role !== 'admin' && user.id !== o.userId && !isVendor && !isEmployee) {
+      throw new ForbiddenException('Not your order');
+    }
+    const offer = await this.partialOffers.findOne({ where: { orderId: o.id }, order: { createdAt: 'DESC' } });
+    if (!offer) return { offer: null };
+    return { offer: await this.presentPartialOffer(offer, o) };
+  }
+
+  /** إلغاء الطلب يُبطل أي عرض جزئي معلّق عليه (بلا قرار عميل —
+   *  إشعار الإلغاء نفسه يبلّغه). */
+  private async voidPendingPartialOffer(orderId: string): Promise<void> {
+    const pending = await this.partialOffers.find({ where: { orderId, status: 'pending' } });
+    for (const offer of pending) {
+      offer.status = 'void';
+      offer.decidedAt = new Date();
+      await this.partialOffers.save(offer);
+    }
+  }
+
   /** The business's refund settlement (note 5 — auto-deduct): every
    *  APPROVED refund is a pending deduction on the business's next
    *  settlement, until it is settled exactly once — by the customer
@@ -5306,7 +6040,10 @@ export class CommerceService {
     }
     const pendingItems = await Promise.all(
       requests
-        .filter((r) => ['approved', 'cash_pending_admin'].includes(r.status))
+        // Refund loop — النزاع مال معلّق لسه مدين به التاجر، فيبقى
+        // في قائمة الخصم المعلق حتى يُحسم (لصالح العميل → يرجع
+        // approved، لصالح التاجر → يُسوَّى).
+        .filter((r) => ['approved', 'cash_pending_admin', 'disputed'].includes(r.status))
         .filter((r) => (remainingById.get(r.id) ?? 0) > 0)
         .map(async (r) => ({ ...(await this.presentRefund(r)), remainingBalance: remainingById.get(r.id) ?? 0 })),
     );
@@ -5331,11 +6068,13 @@ export class CommerceService {
         userId, customerName: cById.get(userId)?.fullName ?? null, balance,
       })),
       totals: {
-        approvedTotal: round2(requests.filter((r) => ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet'].includes(r.status)).reduce((s, r) => s + Number(r.amount), 0)),
+        approvedTotal: round2(requests.filter((r) => ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer'].includes(r.status)).reduce((s, r) => s + Number(r.amount), 0)),
         settledCashTotal: round2(requests.filter((r) => r.status === 'settled_cash').reduce((s, r) => s + Number(r.amount), 0)),
         settledWalletTotal: round2(requests.filter((r) => r.status === 'settled_wallet').reduce((s, r) => s + Number(r.amount), 0)),
+        // Refund loop — ما سوّاه التاجر بتحويل خارجي وأكّده العميل.
+        settledCustomerTotal: round2(requests.filter((r) => r.status === 'settled_customer').reduce((s, r) => s + Number(r.amount), 0)),
       },
-      noteAr: 'كل استرداد معتمد يُخصم تلقائيًا من تسوية النشاط القادمة: إما بخصمه من فاتورة العميل التالية من نفس النشاط، أو بدفعه نقدًا للعميل بإثبات وموافقة الإدارة — مرة واحدة فقط، بلا خصم مزدوج.',
+      noteAr: 'كل استرداد معتمد يُخصم تلقائيًا من تسوية النشاط القادمة: إما بخصمه من فاتورة العميل التالية من نفس النشاط، أو بدفعه نقدًا للعميل بإثبات وموافقة الإدارة، أو بتحويله للعميل بنفس وسيلة الدفع الأصلية وتأكيد العميل الاستلام — مرة واحدة فقط، بلا خصم مزدوج.',
     };
   }
 
@@ -7336,16 +8075,25 @@ export class CommerceService {
     return this.presentBookingLoaded(b);
   }
 
-  async cancelBooking(bookingId: string, user: AuthedUser) {
+  async cancelBooking(bookingId: string, user: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
-    const allowed = user.role === 'admin' || user.id === b.userId || (v && v.ownerId === user.id);
+    const isVendor = !!(v && v.ownerId === user.id);
+    // Refund loop — موظف مخوّل (صلاحية bookings.cancel + النطاق) يلغي.
+    const isEmployee = await this.employeeMayCancelVendor(user, vendorId, 'bookings.cancel');
+    const allowed = user.role === 'admin' || user.id === b.userId || isVendor || isEmployee;
     if (!allowed) throw new ForbiddenException('Cannot cancel this booking');
     if (b.status === 'cancelled') throw new BadRequestException('Booking already cancelled');
+    // Refund loop §1 — سبب إجباري لإلغاء حجز مدفوع من التاجر/المالك/
+    // الموظف؛ إلغاء العميل يبقى السبب اختياريًا.
+    const isStaffCancel = user.role === 'admin' || isVendor || isEmployee;
+    if (isStaffCancel && b.paymentStatus === 'paid' && !(reason ?? '').trim()) {
+      throw new BadRequestException('السبب إجباري عند إلغاء حجز مدفوع — اكتب ليه الحجز اتلغى');
+    }
     // Fix round 14 (notes 7/15/18) — compute the refund BEFORE the
     // status flips (the engine needs the appointment + resource type),
     // and ALWAYS create a refund request for a paid booking: cancelling
@@ -7355,21 +8103,15 @@ export class CommerceService {
     b.status = 'cancelled';
     await this.bookings.save(b);
     let refundRequest: RefundRequest | null = null;
-    if (b.paymentStatus === 'paid' && vendorId) {
-      refundRequest = (await this.createRefundRequest({
+    if (vendorId) {
+      // Refund loop — إلغاء التاجر/المالك/الموظف يعتمد الاسترداد فورًا
+      // (المبلغ المدفوع فعلًا بس — المحرك يحسب من paidAmount للمدفوع
+      // جزئيًا)؛ إلغاء العميل يبقى بمراجعة المالك. الحجز غير المدفوع
+      // يأخذ النتيجة المرئية الصفرية المرفوضة (قاعدة 'not_paid').
+      refundRequest = await this.createCancelRefund({
         userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
-        comp, actorId: user.id,
-      })).request;
-    } else if (b.paymentStatus !== 'paid' && vendorId) {
-      // Fix round 26 (W1) — booking twin of the order fix above:
-      // cancelling an unpaid booking leaves the same visible
-      // rejected zero-amount request (rule 'not_paid') instead of
-      // no row. Dedup in createRefundRequest prevents a second row
-      // when POST /refunds was called first.
-      refundRequest = (await this.createRefundRequest({
-        userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
-        comp, actorId: user.id,
-      })).request;
+        comp, actorId: user.id, autoApprove: isStaffCancel, reason,
+      });
     }
     // FINISH-LINE (notifications-audit): cancelling a booking told
     // NOBODY — the customer never learned his booking was gone (the
@@ -7693,7 +8435,7 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    if (['pending', 'cash_pending_admin'].includes(r.status)) {
+    if (['pending', 'cash_pending_admin', 'disputed'].includes(r.status)) {
       throw new ConflictException('Cannot delete this refund request: it is still unsettled — approve, reject or settle it first');
     }
     await this.refunds.remove(r);
@@ -8437,11 +9179,24 @@ export class OrdersController {
     return this.svc.setOrderPaymentMethod(id, u, b?.paymentMethod);
   }
   @RequirePermissions('orders.update_status')
-  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status?: string; force?: boolean }) {
+  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status?: string; force?: boolean; reason?: string }) {
     // Fix round 15 follow-up (PATCH-status bypass) — the owner-only
     // {force: true} override rides in the same body; the service
     // enforces it (a vendor's force flag is ignored).
-    return this.svc.setOrderStatus(id, u, b?.status ?? '', { force: b?.force === true });
+    // Refund loop §1 — سبب الإلغاء يمر من هنا لإلغاء PATCH.
+    return this.svc.setOrderStatus(id, u, b?.status ?? '', { force: b?.force === true, reason: b?.reason });
+  }
+  /** التوفير الجزئي §7 — التاجر يبلّغ العميل بأصناف غير متوفرة قبل
+   *  التجهيز (المتوفر + غير المتوفر + المبلغ المسترد المقترح). */
+  @RequirePermissions('orders.update_status')
+  @Post(':id/partial-offer') partialOffer(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: PartialOfferDto) {
+    return this.svc.proposePartialOffer(id, u, dto);
+  }
+  /** التوفير الجزئي §7 — العرض الجزئي (المعلّق أو الأخير) على طلب. */
+  @RequirePermissions('orders.view')
+  @Get(':id/partial-offer') getPartialOffer(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.getPartialOfferForOrder(id, u);
   }
   /** F6 — owner-only hard delete (403 for everyone else, incl. vendors
    *  and staff). The service also checks the DB role = admin. */
@@ -8656,8 +9411,9 @@ export class BookingsController {
     return this.svc.openReceiptDispute('booking', id, u, b?.reason);
   }
   @RequirePermissions('bookings.cancel')
-  @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.cancelBooking(id, u);
+  @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+    // Refund loop §1 — سبب الإلغاء (إجباري للتاجر/المالك/الموظف).
+    return this.svc.cancelBooking(id, u, b?.reason);
   }
   /** R35 fix (D-77) — vendor/owner marks a confirmed booking
    *  completed (table 'attended' / service 'done'). Guarded by
@@ -8839,11 +9595,46 @@ export class RefundsController {
   @Post(':id/approve-cash') approveCash(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.approveCashPayout(id, u);
   }
+  /** Refund loop — التاجر يرفق إثبات تحويل الاسترداد للعميل (رقم
+   *  إيصال و/أو صورة، على نفس الوسيلة الأصلية). */
+  @RequirePermissions('refunds.cash_proof')
+  @Post(':id/payout-proof') payoutProof(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: PayoutProofDto) {
+    return this.svc.submitPayoutProof(id, u, dto);
+  }
+  /** Refund loop — العميل أكّد استلام الاسترداد («تم الاستلام») —
+   *  المحفظة تتصفّر والاسترداد يُسوَّى. */
+  @RequirePermissions('refunds.view')
+  @Post(':id/confirm-received') confirmReceived(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.confirmRefundReceived(id, u);
+  }
+  /** Refund loop — العميل قال «مستلمتش» — نزاع (مسار S4) للمالك. */
+  @RequirePermissions('refunds.view')
+  @Post(':id/dispute-not-received') disputeNotReceived(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+    return this.svc.disputeRefundNotReceived(id, u, b?.reason);
+  }
+  /** Refund loop — المالك يحسم نزاع الاسترداد (لصالح العميل/التاجر). */
+  @RequirePermissions('refunds.execute')
+  @Post('disputes/:ticketId/resolve') resolveDispute(@Param('ticketId') ticketId: string, @CurrentUser() u: AuthedUser, @Body() b: { upheld?: boolean; note?: string }) {
+    return this.svc.resolveRefundDispute(ticketId, u, b?.upheld === true, b?.note);
+  }
   /** R64 (D1-4) — owner-only hard delete of one refund request.
    *  409 while the request is unsettled; wallet ledger rows survive. */
   @RequirePermissions('refunds.delete')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteRefund(id, u);
+  }
+}
+
+/** التوفير الجزئي §7 — العميل يرد على عرض الأصناف غير المتوفرة:
+ *  قبول جزئي (تُلغى الأصناف دي بس) أو رفض (يتلغي الطلب كله). */
+@Controller('partial-offers')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class PartialOffersController {
+  constructor(private svc: CommerceService) {}
+  @RequirePermissions('orders.view')
+  @Post(':offerId/respond') respond(@Param('offerId') offerId: string, @CurrentUser() u: AuthedUser, @Body() b: { accept?: boolean }) {
+    return this.svc.respondPartialOffer(offerId, u, b?.accept === true);
   }
 }
 
@@ -8878,9 +9669,9 @@ export class WalletController {
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
     PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
-    ServiceRequest, ServiceRequestQuote, SupportTicket, ])],
+    ServiceRequest, ServiceRequestQuote, SupportTicket, PartialOffer, ])],
   providers: [CommerceService],
-  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, ReceiptsController, WalletController],
+  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, PartialOffersController, ReceiptsController, WalletController],
   exports: [CommerceService],
 })
 export class CommerceModule {}

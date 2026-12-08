@@ -2038,7 +2038,7 @@ export class AdminService {
          FROM refund_requests rr
          LEFT JOIN (SELECT "refundRequestId", SUM(amount) AS s FROM wallet_ledger WHERE "refundRequestId" IS NOT NULL GROUP BY "refundRequestId") ls
            ON ls."refundRequestId" = rr.id::text
-         WHERE rr.status IN ('approved', 'cash_pending_admin')
+         WHERE rr.status IN ('approved', 'cash_pending_admin', 'disputed')
          GROUP BY rr."vendorId", d`,
       ) as Promise<{ vid: string; d: string; remaining: number }[]>,
       this.ds.query(

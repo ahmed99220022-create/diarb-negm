@@ -61,7 +61,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 3 for the fix-round-2 Coupon.createdAt/updatedAt/expiresAt
     // (D7) = 125, + 2 for S4: User.onlinePayLockedAt +
     // PaymentReceipt.escalationNotifiedAt = 127.
-    expect(timestamptz).toBe(127);
+    // + 4 for the refund loop (2026-12-08): RefundRequest.
+    // proofSubmittedAt + PartialOffer.createdAt/updatedAt/decidedAt
+    // = 131.
+    expect(timestamptz).toBe(131);
     await ds.destroy().catch(() => undefined);
   });
 });

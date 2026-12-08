@@ -37,7 +37,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** حالات الاسترداد المعتمدة — المال خرج فعلًا من ذمة النشاط
  *  (اعتماد ثم تسوية بالمحفظة أو نقدًا). */
-const APPROVED_REFUND_STATUSES = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet'] as const;
+const APPROVED_REFUND_STATUSES = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'] as const;
 
 /** أفعال الاعتماد في سجل التدقيق (من مفردات الكود الفعلية — انظر
  *  grep على action: في الوحدات): تأكيد/اعتماد/رفض إيصال أو استرداد
