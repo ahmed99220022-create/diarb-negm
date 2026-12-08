@@ -2906,7 +2906,7 @@ export class CommerceService {
       // استبدال البنود: حذف القديم كله وإدخال الجديد بأسعار الخادم.
       await tx.remove(oldInTx);
       const newItems = lines.map((l) => tx.create(OrderItem, {
-        productId: l.p.id, nameSnapshot: l.p.nameAr,
+        orderId: o.id, productId: l.p.id, nameSnapshot: l.p.nameAr,
         priceSnapshot: Number(l.p.price), quantity: l.quantity,
         total: Number(l.p.price) * l.quantity, size: l.size || null,
       }));
