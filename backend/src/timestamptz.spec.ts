@@ -72,8 +72,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // deliveryCodeIssuedAt/deliveryCodeExpiresAt/deliveryCodeUsedAt/
     // deliveryCodeLockedAt + handoverRequestedAt = 144, + 1 for
     // the courier-nearby once-only flag
-    // Delivery.courierNearbyNotifiedAt (فكرة 8) = 145.
-    expect(timestamptz).toBe(145);
+    // Delivery.courierNearbyNotifiedAt (فكرة 8) = 145, + 1 for the
+    // order-chat OrderMessage.createdAt = 146.
+    expect(timestamptz).toBe(146);
+
     await ds.destroy().catch(() => undefined);
   });
 });

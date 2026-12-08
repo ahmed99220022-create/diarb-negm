@@ -353,6 +353,19 @@
       .track-step{flex:1;min-width:92px;text-align:center;font-size:.8rem;font-weight:800;border-radius:9px;padding:7px 4px;background:var(--surface-2);color:var(--ink-3)}
       .track-step.on{background:var(--green-800);color:#fff}
       .track-step.done{background:var(--green-100);color:var(--green-800)}
+      /* شات الطلب (فكرة 2 — القسم (ب)): محادثة قصيرة بين العميل والمندوب
+         جوه شاشة تتبع الطلب النشط بس — لا عنصر جديد على الرئيسية.
+         رسائلي على اليمين (بداية السطر RTL)، رسائل الطرف التاني على
+         الشمال؛ بلا أرقام تليفونات في أي حقل. */
+      .chat-box{margin-top:10px;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--surface)}
+      .chat-box h4{margin:0 0 8px;font-size:.95rem}
+      .chat-msgs{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;padding:2px}
+      .chat-msg{max-width:85%;padding:7px 10px;border-radius:12px;font-size:.92rem;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+      .chat-msg.mine{align-self:flex-start;background:var(--green-800);color:#fff}
+      .chat-msg.theirs{align-self:flex-end;background:var(--surface-2);color:var(--ink)}
+      .chat-meta{font-size:.72rem;opacity:.75;margin-top:2px}
+      .chat-input-row{display:flex;gap:6px;margin-top:8px}
+      .chat-input{flex:1;min-width:0;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface);font:inherit;color:var(--ink)}
       .extra-row{display:flex;gap:9px;align-items:center;padding:8px 0;border-bottom:1px dashed var(--line);font-size:.95rem}
       .extra-row:last-of-type{border-bottom:0}
       .extra-row input{width:19px;height:19px;accent-color:var(--green-700);min-height:0}
@@ -8323,6 +8336,107 @@ function routeSchematicHTML(t){
     + (t.proof ? '<div class="kv" style="margin-top:6px"><span>إثبات التسليم</span><b>'+esc(t.proof)+'</b></div>' : '')
     + '</div>';
 }
+/* ================= شات الطلب (فكرة 2 — القسم (ب)) =================
+   محادثة قصيرة بين العميل والمندوب جوه شاشة تتبع الطلب النشط بس —
+   لا عنصر جديد على الرئيسية. القراءة GET /orders/:id/chat والإرسال
+   POST لنفس المسار؛ بلا أرقام تليفونات في أي حقل. التحديث يدوي بزر
+   «تحديث المحادثة» (بلا مؤقّت دوري — لا إعادة رسم تلقائية تسرق
+   تركيز حقل الكتابة)؛ إعادة رسم الصفحة تعيد استخدام الرسائل
+   المحفوظة في ORDER_CHAT بدل إعادة الجلب. */
+var ORDER_CHAT = {}; // orderId -> {loading, data, error, footKey}
+function orderChatTime(iso){
+  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(iso).toLocaleString('ar-EG')); }catch(e){ return ''; }
+}
+function orderChatFootHTML(orderId, d){
+  var st = ORDER_CHAT[orderId] || {};
+  var other = st.otherLabel || 'مسؤول التوصيل';
+  if(!d) return '<p class="small muted" style="margin:8px 0 0">جارٍ تحميل المحادثة…</p>';
+  if(d.readOnly) return '<p class="small muted" style="margin:8px 0 0">انتهى الطلب — المحادثة للقراءة فقط.</p>';
+  if(!d.hasCourier) return '<p class="small muted" style="margin:8px 0 0">يظهر الشات فور إسناد مسؤول توصيل للطلب — راسله هنا عن العنوان أو البوابة من غير تبادل أرقام.</p>';
+  if(!d.canSend) return '<p class="small muted" style="margin:8px 0 0">المحادثة للقراءة فقط.</p>';
+  return '<div class="chat-input-row"><input id="chat-input-'+orderId+'" class="chat-input" type="text" maxlength="500" placeholder="اكتب رسالة لـ'+esc(other)+'… (بلا أرقام تليفونات)" onkeydown="if(event.key===\'Enter\'){orderChatSend(\''+orderId+'\');}" /><button class="btn btn-green btn-sm" onclick="orderChatSend(\''+orderId+'\')">إرسال</button></div>'
+    + '<p class="small muted" style="margin:6px 0 0">رسالة قصيرة عن العنوان أو الاستلام — من غير تبادل أرقام تليفونات.</p>';
+}
+function orderChatRenderBox(orderId){
+  var box = document.getElementById('chat-box-'+orderId);
+  if(!box) return;
+  var st = ORDER_CHAT[orderId] || {};
+  var msgsEl = document.getElementById('chat-msgs-'+orderId);
+  var footEl = document.getElementById('chat-foot-'+orderId);
+  if(st.error){
+    if(msgsEl) msgsEl.innerHTML = '<p class="small muted">تعذّر تحميل المحادثة.</p>';
+    if(footEl) footEl.innerHTML = '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="orderChatLoad(\''+orderId+'\',true)">إعادة المحاولة</button></div>';
+    return;
+  }
+  var d = st.data;
+  if(!d){
+    if(msgsEl) msgsEl.innerHTML = '<p class="small muted">جارٍ تحميل المحادثة…</p>';
+    return;
+  }
+  /* طلب منتهي بلا رسائل: لا صندوق أصلًا — لا ضجيج في شاشة التتبع. */
+  if(d.readOnly && !(d.messages||[]).length){ box.style.display = 'none'; return; }
+  box.style.display = '';
+  if(msgsEl){
+    var ms = d.messages || [];
+    msgsEl.innerHTML = ms.length
+      ? ms.map(function(m){
+          return '<div class="chat-msg '+(m.mine?'mine':'theirs')+'"><div>'+esc(m.body)+'</div><div class="chat-meta">'+esc(m.senderName||'')+' — '+esc(orderChatTime(m.createdAt))+'</div></div>';
+        }).join('')
+      : '<p class="small muted">لا رسائل بعد — ابدأ المحادثة من هنا.</p>';
+    try{ msgsEl.scrollTop = msgsEl.scrollHeight; }catch(e){}
+  }
+  /* حقل الكتابة يُعاد بناؤه فقط إن تغيّرت حالته (نشط/منتهي/بلا
+     مندوب) — حتى لا يفقد المستخدم ما يكتبه عند كل تحديث رسائل. */
+  var footKey = (d.readOnly?'ro':(d.hasCourier?(d.canSend?'send':'ro'):'nocourier'));
+  if(footEl && st.footKey !== footKey){
+    st.footKey = footKey;
+    footEl.innerHTML = orderChatFootHTML(orderId, d)
+      + '<div class="form-actions" style="margin-top:6px"><button class="btn btn-ghost btn-sm" onclick="orderChatLoad(\''+orderId+'\',true)">تحديث المحادثة</button></div>';
+  }
+}
+function orderChatLoad(orderId, force){
+  var st = ORDER_CHAT[orderId] = ORDER_CHAT[orderId] || {};
+  if(st.loading) return;
+  if(st.data && !force){ orderChatRenderBox(orderId); return; }
+  st.loading = true; st.error = null;
+  apiGet('/orders/'+orderId+'/chat').then(function(d){
+    st.loading = false; st.data = d || null;
+    orderChatRenderBox(orderId);
+  }).catch(function(){
+    st.loading = false; st.error = true;
+    orderChatRenderBox(orderId);
+  });
+}
+function orderChatSend(orderId){
+  var input = document.getElementById('chat-input-'+orderId);
+  if(!input) return;
+  var text = (input.value || '').trim();
+  if(!text){ toast('اكتب رسالة أولًا.', true); return; }
+  input.disabled = true;
+  apiPost('/orders/'+orderId+'/chat', {body: text}).then(function(){
+    input.value = '';
+    orderChatLoad(orderId, true);
+    toast('أُرسلت الرسالة — سيصل تنبيه للطرف التاني.');
+  }).catch(function(e){
+    toast((e && e.message) || 'تعذّر إرسال الرسالة — حاول مرة أخرى.', true);
+  }).then(function(){ try{ input.disabled = false; }catch(err){} });
+}
+/* صندوق الشات لطلب على الخادم (serverId): حاوية + تحميل كسول بعد
+   الرسم. يُستدعى من بطاقة الطلب في تتبع العميل ومن مهمة المندوب.
+   otherLabel اسم الطرف التاني كما يظهر في العنوان وحقل الكتابة. */
+function orderChatHTML(orderId, otherLabel){
+  if(!orderId) return '';
+  var st = ORDER_CHAT[orderId] = ORDER_CHAT[orderId] || {};
+  st.otherLabel = otherLabel || 'مسؤول التوصيل';
+  setTimeout(function(){ orderChatLoad(orderId); }, 0);
+  var cached = st.data ? st.data : null;
+  return '<section class="chat-box" id="chat-box-'+orderId+'"><h4>محادثة الطلب — مع '+esc(st.otherLabel)+'</h4>'
+    + '<div class="chat-msgs" id="chat-msgs-'+orderId+'">'
+    + (cached ? '' : '<p class="small muted">جارٍ تحميل المحادثة…</p>')
+    + '</div><div id="chat-foot-'+orderId+'">'
+    + (cached ? orderChatFootHTML(orderId, cached) : '')
+    + '</div></section>';
+}
 function renderTrackingTab(){
   var myOrders = S.orders.filter(function(o){ return o.mine && o.flow==='v2'; });
   var cancelledOrders = myOrders.filter(function(o){ return o.status==='cancelled' || o.status==='rejected'; });
@@ -8363,6 +8477,10 @@ function renderTrackingTab(){
       + (t ? '<div class="kv" style="margin-top:8px"><span>مسؤول التوصيل</span><b>'+esc(t.courier?courierName(t.courier):'بانتظار قبول مسؤول توصيل من المجمّع')+'</b></div><div class="kv"><span>الوقت المتوقع للتوصيل</span><b>'+(t.status==='delivered'?'تم التسليم':('~'+(t.etaMin||30)+' دقيقة من قبول مسؤول التوصيل — حسب منطقة عنوانك ('+esc(zoneName(t.zone||o.zone||'z-city'))+')'))+'</b></div>' : '')
       + (t ? deliveryStepsHTML(t) + '<div style="margin-top:12px">' + routeSchematicHTML(t) + '</div>' + w3DeliveryCodeBoxHTML(_srvD)
            : '<div class="notice notice-gold" style="margin-top:10px">'+icon('truck')+'<span>لم يخرج الطلب مع مسؤول توصيل بعد — يبدأ تتبع التوصيل عند تسليم النشاط الطلب لمسؤول التوصيل.</span></div>')
+      /* شات الطلب (فكرة 2 — القسم (ب)): جوه بطاقة تتبع الطلب النشط
+         بس — يظهر صندوق الإرسال فور إسناد مسؤول توصيل، ويبقى
+         للقراءة فقط بعد التسليم (بلا رسائل يُخفى الصندوق نفسه). */
+      + (o.serverId ? orderChatHTML(o.serverId) : '')
       + '</div></div>';
   });
   if(cancelledOrders.length){
@@ -8372,7 +8490,11 @@ function renderTrackingTab(){
       h += '<div class="card row-card"><div class="grow"><b class="t">طلب — '+esc(b2?b2.name:'')+'</b> <span class="pill pill-late">'+(o.status==='cancelled'?'ملغي':'مرفوض')+'</span> <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
         + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
         + '<span>'+esc(o.items)+'</span><br />'
-        + '<span class="muted small">الإجمالي: </span><b class="price">'+egp(orderPayable(o))+'</b><span class="muted small"> — '+esc(o.time||'')+'</span></div></div>';
+        + '<span class="muted small">الإجمالي: </span><b class="price">'+egp(orderPayable(o))+'</b><span class="muted small"> — '+esc(o.time||'')+'</span>'
+        /* شات الطلب: طلب ملغي بلا رسائل يُخفى صندوقه تلقائيًا؛ وإن
+           كانت فيه رسائل تبقى للقراءة فقط. */
+        + (o.serverId ? orderChatHTML(o.serverId) : '')
+        + '</div></div>';
     });
     h += '</div>';
   }
@@ -24674,6 +24796,9 @@ renderCourier = function(){
          the customer at delivery (address phone, else account phone). */
       + ((d.deliveryPhone || d.customerPhone) ? '<span>هاتف التواصل عند التوصيل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b></span><br />' : '')
       + '<span class="muted small">الطلب: </span><b>'+esc(d.orderNumber||'')+'</b><span class="muted small"> — قيمة الطلب: </span><b class="price">'+egp(deliveryPayable(d))+'</b><span class="muted small"> — أجر التوصيل (كاش عند التسليم): </span><b>'+egp(Number(d.fee||0))+'</b>'
+      /* شات الطلب (فكرة 2 — القسم (ب)): جوه مهمتي النشطة المسندة
+         إليّ بس — لا شات في مهام المجمّع غير المسندة. */
+      + (mineTask && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.orderId ? orderChatHTML(d.orderId, 'العميل') : '')
       + '</div><div class="row-actions">'+w3CourierTaskActions(d, mineTask)+'</div></div>';
   });
   h += '</div>';
@@ -24681,7 +24806,11 @@ renderCourier = function(){
   if(!done.length) h += '<div class="empty">السجل فارغ.</div>';
   h += '<div class="grid" style="gap:10px">';
   done.forEach(function(d){
-    h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(deliveryPayable(d))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span></div></div>';
+    h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(deliveryPayable(d))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span>'
+      /* شات الطلب: التوصيلة المنتهية تبقى محادثتها للقراءة فقط
+         (بلا رسائل يُخفى الصندوق). */
+      + (d.orderId ? orderChatHTML(d.orderId, 'العميل') : '')
+      + '</div></div>';
   });
   h += '</div>';
   return h;
