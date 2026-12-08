@@ -5982,6 +5982,7 @@ function renderAdmin(){
   else if(adminTab==='cashflow') h += adminBudgetCashflow();
   else if(adminTab==='receivables') h += adminReceivables();
   else if(adminTab==='refunds') h += adminRefunds();
+  else if(adminTab==='receipt-review') h += adminReceiptReview();
   else if(adminTab==='delivery') h += adminDelivery();
   else if(adminTab==='offers') h += adminOffers();
   else if(adminTab==='banners') h += adminBanners();
@@ -14724,7 +14725,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', 'budget-alerts':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', 'budget-alerts':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting', 'receipt-review':'__owner__'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -20006,7 +20007,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['receipt-review','مراجعة رفض الإيصالات'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -20051,6 +20052,7 @@ function renderAdmin(){
   else if(adminTab==='receivables') h += adminReceivables();
   else if(adminTab==='pendreceipts') h += adminPendingReceipts();
   else if(adminTab==='refunds') h += adminRefunds();
+  else if(adminTab==='receipt-review') h += adminReceiptReview();
   else if(adminTab==='delivery') h += adminDelivery();
   else if(adminTab==='offers') h += adminOffers();
   else if(adminTab==='banners') h += adminBanners();
@@ -40772,6 +40774,43 @@ function wrcLoad(force){
     try{ if(typeof render === 'function') render(); }catch(err){}
     return null;
   });
+}
+/* قرار منتج 6 (S4 G5) — قائمة مراجعة المالك للتجار اللي بيرفضوا
+ *  إيصالات صحيحة ظلمًا: معدل الرفض > ضعف وسيط المنصة (≥ 5 قرارات).
+ *  بلا عقوبة تلقائية ولا وقف تلقائي — المالك يراجع ويقرر. */
+var WRR = {data:null, loading:false, err:''};
+function wrrLoad(force){
+  if(WRR.loading && !force) return Promise.resolve(WRR.data);
+  WRR.loading = true; WRR.err = '';
+  return apiGet('/orders/receipt-reject-review').then(function(d){
+    WRR.data = d; WRR.loading = false;
+    try{ if(typeof adminTab !== 'undefined' && adminTab === 'receipt-review' && typeof render === 'function') render(); }catch(e){}
+    return d;
+  }).catch(function(e){
+    WRR.loading = false; WRR.err = (e && e.message) || 'تعذّر تحميل القائمة';
+    try{ if(typeof render === 'function') render(); }catch(err){}
+    return null;
+  });
+}
+function adminReceiptReview(){
+  if(!(typeof S !== 'undefined' && S && S.isOwner)) return '<div class="empty">هذا القسم للمالك فقط.</div>';
+  var d = WRR.data;
+  if(!d && !WRR.err) { wrrLoad(); return '<div class="empty">جارٍ تحميل قائمة المراجعة…</div>'; }
+  if(WRR.err) return '<div class="empty">تعذّر تحميل القائمة: ' + esc(WRR.err) + ' <button class="btn btn-ghost btn-sm" onclick="wrrLoad(true)">إعادة المحاولة</button></div>';
+  if(!d || !d.vendors || !d.vendors.length) return '<section class="card"><h3 style="margin:0 0 4px">مراجعة رفض الإيصالات</h3><p class="small muted">لا توجد قرارات إيصالات مسجلة بعد — القائمة تظهر حين يقرر التجار إيصالات (تأكيد/رفض).</p></section>';
+  var h = '<section class="card"><h3 style="margin:0 0 4px">مراجعة رفض الإيصالات</h3>'
+    + '<p class="small muted" style="margin:0 0 12px">قرار منتج 6 (S4 G5): تاجر قراراته ≥ 5 ومعدل رفضه أعلى من ضعف وسيط المنصة يتحط هنا للمراجعة — بلا عقوبة تلقائية ولا وقف تلقائي؛ المالك هو اللي يراجع ويقرر. وسيط المنصة: ' + esc(String(d.median)) + '% — حد الإشارة: ' + esc(String(d.threshold)) + '% — المعلَّم: ' + esc(String(d.flaggedCount)) + ' تاجر.</p>'
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاجر</th><th style="text-align:end">القرارات</th><th style="text-align:end">مؤكد</th><th style="text-align:end">مرفوض</th><th style="text-align:end">معدل الرفض</th><th>الحالة</th></tr></thead><tbody>';
+  d.vendors.forEach(function(v){
+    h += '<tr' + (v.flagged ? ' style="background:#fdf0ef"' : '') + '><td>' + esc(v.vendorName || v.vendorId) + '</td>'
+      + '<td style="text-align:end">' + esc(String(v.decisions)) + '</td>'
+      + '<td style="text-align:end">' + esc(String(v.confirmed)) + '</td>'
+      + '<td style="text-align:end">' + esc(String(v.rejected)) + '</td>'
+      + '<td style="text-align:end">' + esc(String(v.rejectRate)) + '%</td>'
+      + '<td>' + (v.flagged ? '<span class="badge badge-red">يحتاج مراجعة</span>' : '<span class="badge badge-green">طبيعي</span>') + '</td></tr>';
+  });
+  h += '</tbody></table></div><button class="btn btn-ghost btn-sm" onclick="wrrLoad(true)">تحديث</button></section>';
+  return h;
 }
 function wrcStatusBadge(st){
   if(st === 'overdue') return '<span class="badge badge-red">متأخر</span>';

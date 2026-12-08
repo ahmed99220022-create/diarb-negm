@@ -4794,6 +4794,66 @@ export class CommerceService {
     return this.presentOrderLoaded(o);
   }
 
+  /** قرار منتج 6 (S4 G5) — إشارة التاجر اللي بيرفض مدفوعات صحيحة
+   *  ظلمًا: معدل رفض قرارات الإيصالات لكل تاجر (مرفوض ÷ كل القرارات)
+   *  مقابل وسيط المنصة. تاجر قراراته ≥ 5 ومعدل رفضه > ضعف الوسيط
+   *  يتحط في قائمة مراجعة المالك — بلا عقوبة تلقائية ولا وقف تلقائي،
+   *  المالك هو اللي يراجع ويقرر. القرارات من سجل التدقيق (كل تأكيد/
+   *  رفض إيصال طلب سطر فيه) فالعدد تاريخي كامل لا آخر حالة فقط.
+   *  الوسيط 0 (محدش بيرفض) يعني أي معدل > 0 إشارة. */
+  async receiptRejectReview(user: AuthedUser) {
+    await this.assertOwner(user);
+    const rows = await this.audit.find({
+      where: { action: In(['order.receipt_confirmed', 'order.receipt_rejected']) },
+      order: { createdAt: 'DESC' },
+    });
+    const orderIds = [...new Set(rows.map((r) => r.resourceId).filter((x): x is string => !!x))];
+    const orders = orderIds.length
+      ? await this.orders.find({ where: orderIds.map((id) => ({ id })) })
+      : [];
+    const vendorByOrder = new Map(orders.map((o) => [o.id, o.vendorId]));
+    const vendorIds = [...new Set(orders.map((o) => o.vendorId).filter((x): x is string => !!x))];
+    const vendors = vendorIds.length
+      ? await this.vendors.find({ where: vendorIds.map((id) => ({ id })) })
+      : [];
+    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    const stats = new Map<string, { decisions: number; rejected: number; confirmed: number }>();
+    for (const r of rows) {
+      const vid = r.resourceId ? vendorByOrder.get(r.resourceId) : undefined;
+      if (!vid) continue;
+      const st = stats.get(vid) ?? { decisions: 0, rejected: 0, confirmed: 0 };
+      st.decisions += 1;
+      if (r.action === 'order.receipt_rejected') st.rejected += 1;
+      else st.confirmed += 1;
+      stats.set(vid, st);
+    }
+    const rates = [...stats.values()].map((st) => st.rejected / st.decisions).sort((a, b) => a - b);
+    const median = rates.length === 0
+      ? 0
+      : rates.length % 2 === 1
+        ? rates[Math.floor(rates.length / 2)]
+        : (rates[rates.length / 2 - 1] + rates[rates.length / 2]) / 2;
+    const threshold = median * 2;
+    const list = [...stats.entries()].map(([vendorId, st]) => {
+      const rejectRate = st.decisions ? st.rejected / st.decisions : 0;
+      return {
+        vendorId,
+        vendorName: vendorById.get(vendorId)?.nameAr ?? null,
+        decisions: st.decisions,
+        confirmed: st.confirmed,
+        rejected: st.rejected,
+        rejectRate: Math.round(rejectRate * 10000) / 100,
+        flagged: st.decisions >= 5 && rejectRate > threshold,
+      };
+    }).sort((a, b) => b.rejectRate - a.rejectRate || b.decisions - a.decisions);
+    return {
+      median: Math.round(median * 10000) / 100,
+      threshold: Math.round(threshold * 10000) / 100,
+      flaggedCount: list.filter((x) => x.flagged).length,
+      vendors: list,
+    };
+  }
+
   /** Vendor confirms he RECEIVED the payment for a submitted booking
    *  receipt — the booking becomes confirmed (preparation / the
    *  appointment starts). Idempotent replay returns as-is. */
@@ -10683,6 +10743,10 @@ export class OrdersController {
    *  and returns the caller's own orders as a customer
    *  (listMyOrders scopes by userId for EVERY role — a vendor
    *  promoted from customer still sees his own orders here). */
+  /** قرار منتج 6 (S4 G5) — قائمة مراجعة المالك للتجار اللي معدل
+   *  رفضهم للإيصالات أعلى من ضعف وسيط المنصة (≥ 5 قرارات). */
+  @RequirePermissions('admin.reports')
+  @Get('receipt-reject-review') receiptRejectReview(@CurrentUser() u: AuthedUser) { return this.svc.receiptRejectReview(u); }
   @RequirePermissions('orders.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyOrders(u); }
   @RequirePermissions('orders.view')
