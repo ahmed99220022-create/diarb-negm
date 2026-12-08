@@ -13,5 +13,11 @@
 -- is killed by running this file.
 --
 --   psql "$DATABASE_URL" -f backend/migrations/r56-token-version.sql
+--
+-- EMPTY-DB SAFE (finish-32): guarded on the users table existing, so
+-- the file exits 0 on a database with no schema yet.
+SELECT to_regclass('public.users') IS NOT NULL AS has_users \gset
+\if :has_users
 ALTER TABLE users ADD COLUMN IF NOT EXISTS "tokenVersion" integer NOT NULL DEFAULT 0;
 UPDATE users SET "tokenVersion" = 0 WHERE "tokenVersion" IS NULL;
+\endif

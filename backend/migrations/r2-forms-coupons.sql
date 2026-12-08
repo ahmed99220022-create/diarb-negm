@@ -10,6 +10,14 @@
 -- Existing orders get discount 0 / couponCode NULL, which is exactly
 -- what the presenters already treat as "no coupon".
 --
+-- EMPTY-DB SAFE (finish-32): the coupons table + DIARB10 seed work on
+-- a database with no schema yet; only the orders ALTERs are guarded on
+-- the orders table existing. NOTE: the coupons id default needs
+-- uuid_generate_v4() — provided by pgcrypto or by the uuid shim the
+-- harness creates per database (see run-all-final.sh mkdb); the app
+-- itself needs the same function for every uuid PK, so this is not a
+-- new requirement.
+--
 --   psql "$DATABASE_URL" -f backend/migrations/r2-forms-coupons.sql
 CREATE TABLE IF NOT EXISTS coupons (
   id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -32,5 +40,8 @@ INSERT INTO coupons (code, type, value, description, active)
 SELECT 'DIARB10', 'pct', 10, 'خصم 10% على أول طلب', true
 WHERE NOT EXISTS (SELECT 1 FROM coupons WHERE code = 'DIARB10');
 
+SELECT to_regclass('public.orders') IS NOT NULL AS has_orders \gset
+\if :has_orders
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount numeric(10,2) NOT NULL DEFAULT 0;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS "couponCode" varchar;
+\endif

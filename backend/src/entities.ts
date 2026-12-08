@@ -1701,8 +1701,16 @@ export class Job {
  *  computed server-side at order creation (see CouponsService), never
  *  trusted from the client. */
 @Entity('coupons')
-@Index(['code'], { unique: true })
-@Index(['vendorId'])
+// F32-MIG-4: explicit names MUST match backend/migrations/
+// r2-forms-coupons.sql (IDX_coupons_code_unique, IDX_coupons_vendorId).
+// Without them TypeORM generates its own auto-named indexes, so a
+// synchronize boot after the SQL ran would create a SECOND index on
+// the same column (verified on a seeded DB: the SQL-named
+// IDX_coupons_vendorId sat beside synchronize's auto-named
+// IDX_f204fd3f2e1f0ea4772d613877 on vendorId). See
+// backend/migrations/README.md §3.
+@Index('IDX_coupons_code_unique', ['code'], { unique: true })
+@Index('IDX_coupons_vendorId', ['vendorId'])
 export class Coupon {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() code!: string;
