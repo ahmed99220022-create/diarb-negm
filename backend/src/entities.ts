@@ -2328,6 +2328,29 @@ export class ExpenseCategory {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** ميزانية شهرية لفئة مصروف (منسق ميزانية الشركة — شريحة 6،
+ *  الميزانية التخطيطية، Ahmed 2026-12-08): مبلغ مخطط لفئة في شهر
+ *  تقويمي (YYYY-MM) يحدده المالك أو حامل budget.manage. الفئة
+ *  الواحدة لها ميزانية واحدة في الشهر — قيد فريد (categoryId,
+ *  month)؛ والتعديل PATCH على الصف نفسه لا صفًا جديدًا. الفعلي
+ *  لا يُخزَّن هنا أبدًا — يُحسب وقت التقرير من المصروفات الفعلية
+ *  (PlatformCost) في نفس الشهر، فلا يمكن أن يختلفا. */
+@Entity('budgets')
+@Index(['categoryId', 'month'], { unique: true })
+export class Budget {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** فئة المصروف (ExpenseCategory). */
+  @Column({ type: 'uuid' }) categoryId!: string;
+  /** الشهر التقويمي YYYY-MM (تقويم القاهرة). */
+  @Column({ type: 'varchar', length: 7 }) month!: string;
+  /** المبلغ المخطط (جنيه). */
+  @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
+  /** مين اللي حدّد الميزانية (تلقائي — يتحدث مع كل تعديل). */
+  @Column({ type: 'varchar', nullable: true }) setById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -2344,4 +2367,4 @@ export const ALL_ENTITIES = [
   Banner, Settlement,
   Review,
   PushSubscription,
-  ServiceRequestQuote, NewsItem, PlatformCost, ExpenseCategory,];
+  ServiceRequestQuote, NewsItem, PlatformCost, ExpenseCategory, Budget,];
