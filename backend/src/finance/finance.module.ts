@@ -20,7 +20,7 @@ import {
   SubscriptionPlan, PlanPriceHistory, Settlement, Employee, AdPayment, AdCampaign, Vendor, Category,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
   DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, ReceivableAlert, Notification, Budget,
-  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,
+  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
@@ -42,7 +42,7 @@ import {
 } from './budget-export';
 import {
   isValidMonth, currentBudgetMonth, monthRangeOf,
-  budgetComparison, mergeBudgetRows,
+  budgetComparison, budgetComparisonRow, mergeBudgetRows,
 } from './budget-planning';
 import {
   isValidMonth, monthOf, dueDateForMonth, planGeneration,
@@ -53,6 +53,10 @@ import {
   recurringReminderBodyAr, recurringReminderDueMonth,
 } from './recurring-reminder-notifications';
 import type { RecurringReminderLevel } from './recurring-reminder-notifications';
+  newlyCrossedLevels, budgetCategoryStatus, monthOfExpenseDate,
+  budgetAlertTitleAr, budgetAlertBodyAr,
+} from './budget-alerts';
+import type { BudgetAlertLevel } from './budget-alerts';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
 import {
   currentMonthRange, previousRange, computeBudgetCompare, computeBudgetCompareSections,
@@ -163,6 +167,12 @@ export class GenerateRecurringExpensesDto {
   @IsOptional() @IsString() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) month?: string;
 }
 
+// ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8، 2026-12-08) ----
+// الفحص اليدوي: الشهر الحالي افتراضيًا، أو شهر YYYY-MM صريح.
+export class CheckBudgetAlertsDto {
+  @IsOptional() @IsString() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) month?: string;
+}
+
 /** تسميات الحالات وطرق الدفع بالعربية — نفس ألفاظ الواجهة. */
 const ORDER_STATUS_AR: Record<string, string> = {
   awaiting_payment_confirmation: 'بانتظار تأكيد الدفع', new: 'جديد',
@@ -265,6 +275,8 @@ export class FinanceService {
     @InjectRepository(RecurringReminderAlert) private recReminderAlerts: Repository<RecurringReminderAlert>,
     // إشعارات المستحقات والتذكيرات (قاعدة الإشعارات العامة Ahmed 2026-12-08 22:26):
     // كل تنبيه يوصل push + صف جرس — PushService هنا لنفس الغرض (نمط commerce.notify()).
+    @InjectRepository(BudgetAlert) private alerts: Repository<BudgetAlert>,
+    @InjectRepository(RoleEntity) private roleRows: Repository<RoleEntity>,
     private push: PushService,
   ) {}
 
@@ -1718,6 +1730,12 @@ export class FinanceService {
       categoryId: dto.categoryId ?? null, receiptUrl: dto.receiptUrl?.trim() || null,
       createdById: user.id,
     }));
+    // تنبيهات الميزانية (شريحة 8): فحص فئة التكلفة الجديدة في شهر
+    // تاريخها — التنبيه ثانوي ولا يجب أن يُفشل تسجيل التكلفة نفسه.
+    if (row.categoryId) {
+      try { await this.checkBudgetAlertsForCategory(user, row.categoryId, monthOfExpenseDate(row.date)); }
+      catch (e) { console.error('budget alert check failed', e); }
+    }
     return {
       id: row.id, date: row.date, label: row.label,
       amount: round2(Number(row.amount)), createdAt: row.createdAt,
@@ -1870,6 +1888,12 @@ export class FinanceService {
       createdById: user.id,
     }));
     await this.logExpense(user, 'expense.created', 'expense', row.id, { label: row.label, amount: row.amount, date: row.date });
+    // تنبيهات الميزانية (شريحة 8): فحص فئة المصروف الجديد في شهر
+    // تاريخه — التنبيه ثانوي ولا يجب أن يُفشل تسجيل المصروف نفسه.
+    if (row.categoryId) {
+      try { await this.checkBudgetAlertsForCategory(user, row.categoryId, monthOfExpenseDate(row.date)); }
+      catch (e) { console.error('budget alert check failed', e); }
+    }
     const cats = await this.categoryMap();
     return this.expenseView(row, cats, new Map([[user.id, actor?.fullName ?? null]]));
   }
@@ -2364,6 +2388,228 @@ export class FinanceService {
       asOf: today, month, checked: items.length, created: created.length,
     });
     return { today, month, checked: items.length, createdCount: created.length, created };
+  }
+
+  // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8،
+  //  الأخيرة، Ahmed 2026-12-08 + قاعدة الإشعارات العامة 22:26) ----
+  // الصلاحية يفرضها الحارس على نقاط النهاية (budget.view للقراءة،
+  // وbudget.manage للفحص اليدوي وتعليم المقروء)؛ الخدمة نفسها لا
+  // تعيد فحصها — القسم كله لموظفي الشركة فقط (بلا نطاق تاجر/عميل).
+  // العتبتان 80% (تحذير) و100% (تجاوز) ثابتتان في هذه الشريحة
+  // (BUDGET_WARNING_THRESHOLD / BUDGET_OVER_THRESHOLD في
+  // budget-alerts.ts) — جعلهما قابلتين للضبط سؤال مفتوح لاحقًا.
+  // كل عتبة تُرسَل مرة واحدة بس في الشهر لكل فئة (صف BudgetAlert
+  // بقيد فريد فئة+شهر+مستوى)، وكل تنبيه مرسَل يوصل للمستلمين
+  // push + صف جرس (Notification) معًا — لا سطر في صفحة فقط.
+  private budgetAlertView(a: BudgetAlert, catName: string | null) {
+    return {
+      id: a.id, categoryId: a.categoryId,
+      categoryName: catName ?? UNCATEGORIZED_EXPENSE_NAME,
+      month: a.month, level: a.level as BudgetAlertLevel,
+      usedPercent: a.usedPercent == null ? null : round2(Number(a.usedPercent)),
+      planned: round2(Number(a.planned)), actual: round2(Number(a.actual)),
+      isRead: a.isRead, sentAt: a.createdAt,
+    };
+  }
+
+  // مستلمو تنبيهات الميزانية: المالك (كل admin نشط) + كل حساب نشط
+  // يحمل budget.view أو budget.manage في دوره المخصص. موظف موقوف/
+  // منتهٍ يحتفظ بـ customRoleId لكن صلاحيات دوره لا تسري وهو غير
+  // نشط (نفس قاعدة effectivePermissions في rbac.ts) — يُستبعد هنا
+  // حتى لا يصله تنبيه بصلاحية موقوفة. اللي معندوش الصلاحية لا
+  // يصله شيء أصلًا — لا جرس ولا push.
+  private async budgetAlertRecipients(): Promise<string[]> {
+    const roles = await this.roleRows.find();
+    const budgetRoleIds = new Set<string>();
+    const budgetRoleNames = new Set<string>();
+    for (const r of roles) {
+      const perms = r.permissions ?? [];
+      if (perms.includes('budget.view') || perms.includes('budget.manage')) {
+        budgetRoleIds.add(r.id);
+        budgetRoleNames.add(r.name);
+      }
+    }
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    const ids = new Set(admins.map((u) => u.id));
+    if (budgetRoleIds.size > 0) {
+      const holders = await this.users.find({
+        where: [
+          ...[...budgetRoleIds].map((id) => ({ customRoleId: id, status: 'active' as const })),
+          ...[...budgetRoleNames].map((name) => ({ customRoleId: name, status: 'active' as const })),
+        ],
+      });
+      const empRows = holders.length
+        ? await this.employees.find({ where: holders.map((h) => ({ userId: h.id })) })
+        : [];
+      const inactive = new Set(
+        empRows.filter((e) => e.accountStatus !== 'active').map((e) => e.userId),
+      );
+      for (const h of holders) if (!inactive.has(h.id)) ids.add(h.id);
+    }
+    return [...ids];
+  }
+
+  // فحص فئة واحدة في شهر: يحسب المقارنة الحية (الفعلي من مصروفات
+  // الشهر نفسه — لا يُخزَّن)، ويُرسل العتبات المتجاوَزة حديثًا فقط.
+  // بلا ميزانية محددة للفئة في الشهر لا فحص ولا تنبيه (لا عتبة لها).
+  // يُرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد — سباق
+  // متزامن على نفس العتبة ينتهي بانتهاك القيد الفريد فيُحسب تخطيًا
+  // لا تنبيهًا مكررًا (نفس نمط توليد المصروفات المتكررة).
+  private async checkBudgetAlertsForCategory(
+    user: AuthedUser, categoryId: string, month: string,
+  ): Promise<Array<ReturnType<FinanceService['budgetAlertView']> & {
+    push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
+  }>> {
+    const budget = await this.budgets.findOne({ where: { categoryId, month } });
+    if (!budget) return [];
+    const range = monthRangeOf(month);
+    const sum = await this.costs.createQueryBuilder('c')
+      .select('COALESCE(SUM(c.amount), 0)', 'total')
+      .where('c.categoryId = :cat', { cat: categoryId })
+      .andWhere('c.date >= :from', { from: range.from })
+      .andWhere('c.date <= :to', { to: range.to })
+      .getRawOne<{ total: string }>();
+    const cats = await this.categoryMap();
+    const catName = cats.get(categoryId)?.name ?? UNCATEGORIZED_EXPENSE_NAME;
+    const row = budgetComparisonRow({
+      categoryId, categoryName: cats.get(categoryId)?.name ?? null,
+      planned: Number(budget.amount), actual: Number(sum?.total ?? 0),
+    });
+    const sent = await this.alerts.find({ where: { categoryId, month } });
+    const sentLevels = new Set(sent.map((s) => s.level as BudgetAlertLevel));
+    const levels = newlyCrossedLevels(row, sentLevels);
+    const created: Array<ReturnType<FinanceService['budgetAlertView']> & {
+      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
+    }> = [];
+    for (const level of levels) {
+      let alert: BudgetAlert;
+      try {
+        alert = await this.alerts.save(this.alerts.create({
+          categoryId, month, level,
+          usedPercent: row.usedPercent, planned: row.planned, actual: row.actual,
+        }));
+      } catch (e) {
+        // سباق: العتبة نفسها أُرسلت في هذه الأثناء — تخطٍ لا تكرار.
+        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') continue;
+        throw e;
+      }
+      const titleAr = budgetAlertTitleAr(level, catName, month);
+      const bodyAr = budgetAlertBodyAr(
+        level, catName, month,
+        alert.usedPercent == null ? null : Number(alert.usedPercent),
+        Number(alert.planned), Number(alert.actual),
+      );
+      // قاعدة الإشعارات العامة (Ahmed 2026-12-08 22:26): كل تنبيه
+      // يوصل push + صف جرس معًا. الجرس سجل دائم (صف Notification
+      // لكل مستلم)؛ والـ push بأفضل جهد — فشله (ومنها VAPID غير
+      // مهيأ: 503 push-not-configured) لا يُفشل التنبيه ولا المصروف
+      // الذي أطلقه (نمط commerce.notify()).
+      const recipients = await this.budgetAlertRecipients();
+      const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
+      for (const userId of recipients) {
+        await this.notifications.save(this.notifications.create({
+          userId, type: 'budget_alert', titleAr, bodyAr,
+          data: {
+            alertId: alert.id, categoryId, categoryName: catName,
+            month, level, usedPercent: alert.usedPercent == null ? null : Number(alert.usedPercent),
+          },
+        }));
+        try {
+          const res = await this.push.sendToUser(userId, {
+            title: titleAr, body: bodyAr, url: '/',
+            tag: `budget-alert-${alert.id}`,
+          });
+          pushSummary.attempted = true;
+          pushSummary.subscriptions += res.subscriptions;
+          pushSummary.sent += res.sent;
+          pushSummary.failed += res.failed;
+        } catch (e) {
+          // VAPID غير مهيأ (503) أو فشل إرسال — الجرس وصل أصلًا.
+          // السبب يُسجَّل بدقة: مهيأ أم لا، لا تخمين من نوع الخطأ.
+          if (!pushSummary.attempted && pushSummary.reason === null) {
+            pushSummary.reason = this.push.configured() ? 'push-send-failed' : 'push-not-configured';
+          }
+          void e;
+        }
+      }
+      await this.logExpense(user, 'budget.alert_sent', 'budget_alert', alert.id, {
+        categoryId, categoryName: catName, month, level,
+        usedPercent: alert.usedPercent == null ? null : Number(alert.usedPercent),
+        planned: Number(alert.planned), actual: Number(alert.actual),
+        pushAttempted: pushSummary.attempted,
+        pushSubscriptions: pushSummary.subscriptions,
+        pushSent: pushSummary.sent, pushFailed: pushSummary.failed,
+      });
+      created.push({ ...this.budgetAlertView(alert, catName), push: pushSummary });
+    }
+    return created;
+  }
+
+  // قائمة التنبيهات المرسلة في شهر + حالة كل فئة الحالية (أخضر/
+  // أصفر 80%+/أحمر متجاوز — من تقرير المقارنة نفسه، فعلي حي).
+  // الحالات للفئات التي لها ميزانية في الشهر فقط (بلا ميزانية لا
+  // عتبة فلا حالة تنبيه)؛ والشهر الحالي افتراضي (تقويم القاهرة).
+  async listBudgetAlerts(user: AuthedUser, month?: string) {
+    if (month !== undefined && !isValidMonth(month)) {
+      throw new BadRequestException('month must be YYYY-MM');
+    }
+    const m = month ?? currentBudgetMonth();
+    const alerts = await this.alerts.find({ where: { month: m }, order: { createdAt: 'DESC' } });
+    const cats = await this.categoryMap();
+    const cmp = await this.budgetComparison(user, m);
+    const statuses = cmp.rows
+      .filter((r) => r.planned > 0)
+      .map((r) => ({
+        categoryId: r.categoryId, categoryName: r.categoryName,
+        planned: r.planned, actual: r.actual, remaining: r.remaining,
+        usedPercent: r.usedPercent, overBudget: r.overBudget,
+        status: budgetCategoryStatus(r),
+      }));
+    return {
+      month: m,
+      alerts: alerts.map((a) => this.budgetAlertView(a, cats.get(a.categoryId)?.name ?? null)),
+      statuses,
+      unreadCount: alerts.filter((a) => !a.isRead).length,
+    };
+  }
+
+  // الفحص اليدوي «فحص التنبيهات»: يعيد حساب الشهر الحالي (أو شهر
+  // صريح) لكل فئة لها ميزانية، ويُرسل العتبات المتجاوَزة التي لم
+  // تُرسَل بعد — منها ميزانية حُددت بعد عبور المصروف لعتبتها.
+  // لا يعيد إرسال عتبة مرسلة أبدًا (الحالة محفوظة في budget_alerts).
+  async checkBudgetAlerts(user: AuthedUser, month?: string) {
+    if (month !== undefined && !isValidMonth(month)) {
+      throw new BadRequestException('month must be YYYY-MM');
+    }
+    const m = month ?? currentBudgetMonth();
+    const budgets = await this.budgets.find({ where: { month: m } });
+    const created: Array<ReturnType<FinanceService['budgetAlertView']> & {
+      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
+    }> = [];
+    for (const b of budgets) {
+      created.push(...await this.checkBudgetAlertsForCategory(user, b.categoryId, m));
+    }
+    await this.logExpense(user, 'budget.alerts_checked', 'budget_alert', m, {
+      month: m, checked: budgets.length, created: created.length,
+    });
+    return { month: m, checked: budgets.length, createdCount: created.length, created };
+  }
+
+  // تعليم تنبيه كمقروء (إدارة فقط — حامل budget.manage).
+  async markBudgetAlertRead(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Budget alert not found');
+    const row = await this.alerts.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Budget alert not found');
+    if (!row.isRead) {
+      row.isRead = true;
+      await this.alerts.save(row);
+    }
+    const cats = await this.categoryMap();
+    await this.logExpense(user, 'budget.alert_read', 'budget_alert', id, {
+      categoryId: row.categoryId, categoryName: cats.get(row.categoryId)?.name ?? null,
+      month: row.month, level: row.level,
+    });
+    return this.budgetAlertView(row, cats.get(row.categoryId)?.name ?? null);
   }
 
   // ---- GET /finance/approvals ----
@@ -3362,6 +3608,29 @@ export class FinanceController {
   checkRecurringReminders(@CurrentUser() u: AuthedUser) {
     return this.svc.checkRecurringReminders(u);
   }
+
+  // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8، 2026-12-08) ----
+  // الحارس يفرض budget.view/manage على الخادم؛ المالك '*' يمر دائمًا.
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.view')
+  @Get('budget-alerts')
+  budgetAlerts(@CurrentUser() u: AuthedUser, @Query('month') month?: string) {
+    return this.svc.listBudgetAlerts(u, month);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Post('budget-alerts/check')
+  checkBudgetAlerts(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CheckBudgetAlertsDto) {
+    return this.svc.checkBudgetAlerts(u, dto.month);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Patch('budget-alerts/:id/read')
+  markBudgetAlertRead(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
+    return this.svc.markBudgetAlertRead(u, id);
+  }
 }
 
 @Module({
@@ -3371,7 +3640,7 @@ export class FinanceController {
     User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, SubscriptionPlan,
     DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, Subscription,
     PlanPriceHistory, Settlement, Employee, ReceivableAlert, Notification, Budget,
-    RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,
+    RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],

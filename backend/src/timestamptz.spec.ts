@@ -82,8 +82,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // Budget.createdAt/updatedAt (الميزانية التخطيطية) = 156, + 5 for
     // recurring expenses: RecurringExpenseRule.createdAt/updatedAt (2) +
     // RecurringExpenseGeneration.createdAt (1) +
-    // RecurringReminderAlert.createdAt/updatedAt (2) = 161.
-    expect(timestamptz).toBe(161);
+    // RecurringReminderAlert.createdAt/updatedAt (2) = 161, + 2 for
+    // BudgetAlert.createdAt/updatedAt (تنبيهات الميزانية) = 163.
+    expect(timestamptz).toBe(163);
 
 
 

@@ -3009,6 +3009,38 @@ export class Budget {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** تنبيه ميزانية مرسَل (منسق ميزانية الشركة — شريحة 8، الأخيرة،
+ *  Ahmed 2026-12-08): صف واحد لكل عتبة تُرسَل مرة واحدة في الشهر
+ *  لكل فئة — قيد فريد (categoryId, month, level). المستوى 'warning'
+ *  = وصل 80% من الميزانية، و'over' = تجاوز 100%. النسبة والمخطط
+ *  والفعلي لقطة وقت الإرسال (لا تُحدَّث بعدها — التاريخ وقتها هو
+ *  الدليل)؛ أما حالة الفئة الحالية فتُحسب وقت القراءة من تقرير
+ *  المقارنة. isRead حالة مشتركة يديرها حامل budget.manage من قسم
+ *  «تنبيهات الميزانية» (إشعار الجرس الشخصي لكل مستلم له isRead
+ *  الخاص به في جدول notifications نفسه). */
+@Entity('budget_alerts')
+@Index(['categoryId', 'month', 'level'], { unique: true })
+@Index(['month'])
+export class BudgetAlert {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** فئة المصروف (ExpenseCategory) — التنبيه دائمًا لفئة لها ميزانية. */
+  @Column({ type: 'uuid' }) categoryId!: string;
+  /** الشهر التقويمي YYYY-MM (تقويم القاهرة). */
+  @Column({ type: 'varchar', length: 7 }) month!: string;
+  /** المستوى: 'warning' (80%) أو 'over' (تجاوز 100%). */
+  @Column({ type: 'varchar', length: 10 }) level!: string;
+  /** نسبة الاستهلاك وقت الإرسال (فعلي/مخطط × 100) — لقطة لا تتغير. */
+  @Column({ type: 'decimal', precision: 6, scale: 2, nullable: true }) usedPercent?: number | null;
+  /** المبلغ المخطط وقت الإرسال (جنيه) — لقطة. */
+  @Column({ type: 'decimal', precision: 12, scale: 2 }) planned!: number;
+  /** المصروف الفعلي وقت الإرسال (جنيه) — لقطة. */
+  @Column({ type: 'decimal', precision: 12, scale: 2 }) actual!: number;
+  /** قُرئ من قسم التنبيهات؟ (يديرها حامل budget.manage). */
+  @Column({ type: 'boolean', default: false }) isRead!: boolean;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
@@ -3029,4 +3061,4 @@ export const ALL_ENTITIES = [
   PushSubscription,
   ServiceRequestQuote, NewsItem, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
-  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,];
+  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,];
