@@ -25546,7 +25546,7 @@ function w3LoadTesseract(){
    أرقام عربية ← غربية، وأحرف كبيرة — «123 456» و«123-456» رقم واحد. */
 function w3NormalizeReceiptRef(v){
   if(v == null) return null;
-  var s = String(v).trim().replace(/[\s\-.]/g, '').replace(/[٠-٩]/g, function(d){ return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)); }).toUpperCase();
+  var s = String(v).trim().replace(/[\s\-–—_.]/g, '').replace(/[٠-٩]/g, function(d){ return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)); }).toUpperCase();
   return s || null;
 }
 /* S4 — استخراج رقم الإيصال من نص OCR: أنماط وسائل الدفع الأول
@@ -25555,7 +25555,7 @@ function w3NormalizeReceiptRef(v){
 function w3ExtractReceiptRef(text){
   if(!text) return null;
   var t = String(text);
-  var m = t.match(/(?:رقم\s*(?:العملية|التحويل|المرجع|الإيصال)|Transaction\s*(?:ID|No\.?)?|Reference\s*(?:No\.?|Number)?|\bRef\b|Receipt\s*(?:No\.?|Number)?)\s*[:#-]?\s*([A-Za-z0-9][A-Za-z0-9\- ]{5,19})/i);
+  var m = t.match(/(?:رقم\s*(?:العملية|التحويل|المرجع|الإيصال)|Transaction\s*(?:ID|No\.?)?|Reference\s*(?:No\.?|Number)?|\bRef\b|Receipt\s*(?:No\.?|Number)?)\s*[:#\-–—]?\s*([A-Za-z0-9][A-Za-z0-9\- ]{5,19})/i);
   if(m){
     var n = w3NormalizeReceiptRef(m[1]);
     if(n && n.length >= 6) return n;
@@ -25573,7 +25573,7 @@ function w3ExtractReceiptRef(text){
 function w3ExtractReceiptPayee(text){
   if(!text) return null;
   var t = String(text);
-  var m = t.match(/(?:إلى|المستلم|المستفيد|To|Recipient|Beneficiary)\s*[:#-]?\s*([^\n\r]{2,60})/i);
+  var m = t.match(/(?:إلى|المستلم|المستفيد|To|Recipient|Beneficiary)\s*[:#\-–—]?\s*([^\n\r]{2,60})/i);
   var name = null, number = null;
   if(m){
     var seg = m[1].trim().replace(/\s{2,}.*$/, '');
